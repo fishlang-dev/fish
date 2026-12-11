@@ -1,4 +1,3 @@
-
 declare function fsh_rt_cwd(): Ptr<u8>;
 
 // A string's length and the UTF-16 unit at an index, in i64.
@@ -8,7 +7,7 @@ function size(s: string): i64 {
 
 // Past the end there is no unit, as a working directory the system couldn't give is empty.
 function at(s: string, i: i64): i64 {
-  return i >= 0 && i < size(s) ? s.charCodeAt(i as usize) as i64 : -1;
+  return i >= 0 && i < size(s) ? (s.charCodeAt(i as usize) as i64) : -1;
 }
 
 function lastSlashOf(s: string): i64 {
@@ -34,7 +33,12 @@ function normalizeString(path: string, allowAboveRoot: boolean): string {
     if (code === 47) {
       if (lastSlash === i - 1 || dots === 1) {
       } else if (dots === 2) {
-        if (size(res) < 2 || lastSegmentLength !== 2 || at(res, size(res) - 1) !== 46 || at(res, size(res) - 2) !== 46) {
+        if (
+          size(res) < 2 ||
+          lastSegmentLength !== 2 ||
+          at(res, size(res) - 1) !== 46 ||
+          at(res, size(res) - 2) !== 46
+        ) {
           if (size(res) > 2) {
             const lastSlashIndex = size(res) - lastSegmentLength - 1;
             if (lastSlashIndex === -1) {
@@ -80,13 +84,20 @@ function cwd(): string {
 }
 
 export function resolve(...args: string[]): string {
-  if (args.length === 0 || (args.length === 1 && (args[0] === "" || args[0] === "."))) {
+  if (
+    args.length === 0 ||
+    (args.length === 1 && (args[0] === "" || args[0] === "."))
+  ) {
     const here = cwd();
     if (at(here, 0) === 47) return here;
   }
   let resolvedPath = "";
   let resolvedAbsolute = false;
-  for (let i: i64 = (args.length as i64) - 1; i >= 0 && !resolvedAbsolute; i--) {
+  for (
+    let i: i64 = (args.length as i64) - 1;
+    i >= 0 && !resolvedAbsolute;
+    i--
+  ) {
     const path = args[i as usize];
     if (size(path) === 0) continue;
     resolvedPath = path + "/" + resolvedPath;
@@ -151,7 +162,8 @@ export function relative(from: string, to: string): string {
   }
   let out = "";
   for (i = fromStart + lastCommonSep + 1; i <= fromEnd; ++i) {
-    if (i === fromEnd || at(a, i) === 47) out = out + (size(out) === 0 ? ".." : "/..");
+    if (i === fromEnd || at(a, i) === 47)
+      out = out + (size(out) === 0 ? ".." : "/..");
   }
   return out + b.slice(toStart + lastCommonSep);
 }
@@ -251,7 +263,13 @@ export function extname(path: string): string {
       preDotState = -1;
     }
   }
-  if (startDot === -1 || end === -1 || preDotState === 0 || (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)) return "";
+  if (
+    startDot === -1 ||
+    end === -1 ||
+    preDotState === 0 ||
+    (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)
+  )
+    return "";
   return path.slice(startDot, end);
 }
 
@@ -259,7 +277,13 @@ export function isAbsolute(path: string): boolean {
   return at(path, 0) === 47;
 }
 
-export type ParsedPath = { root: string; dir: string; base: string; ext: string; name: string };
+export type ParsedPath = {
+  root: string;
+  dir: string;
+  base: string;
+  ext: string;
+  name: string;
+};
 
 export function parse(path: string): ParsedPath {
   let root = "";
@@ -298,7 +322,11 @@ export function parse(path: string): ParsedPath {
   if (end !== -1) {
     const start = startPart === 0 && absolute ? 1 : startPart;
     base = path.slice(start, end);
-    if (startDot === -1 || preDotState === 0 || (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)) {
+    if (
+      startDot === -1 ||
+      preDotState === 0 ||
+      (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)
+    ) {
       name = base;
     } else {
       name = path.slice(start, startDot);
@@ -310,7 +338,13 @@ export function parse(path: string): ParsedPath {
   return { root, dir, base, ext, name };
 }
 
-export type FormatInputPathObject = { root?: string; dir?: string; base?: string; ext?: string; name?: string };
+export type FormatInputPathObject = {
+  root?: string;
+  dir?: string;
+  base?: string;
+  ext?: string;
+  name?: string;
+};
 
 // The precedence: dir over root, base over name and ext, and an ext given without its dot gets one.
 export function format(pathObject: FormatInputPathObject): string {
@@ -320,7 +354,9 @@ export function format(pathObject: FormatInputPathObject): string {
   let base = pathObject.base ?? "";
   if (size(base) === 0) {
     const ext = pathObject.ext ?? "";
-    base = (pathObject.name ?? "") + (size(ext) === 0 || at(ext, 0) === 46 ? ext : "." + ext);
+    base =
+      (pathObject.name ?? "") +
+      (size(ext) === 0 || at(ext, 0) === 46 ? ext : "." + ext);
   }
   if (size(dir) === 0) return base;
   return dir === root ? dir + base : dir + "/" + base;
@@ -363,7 +399,10 @@ function expandBraces(pattern: string): string[] {
         let from = open + 1;
         commas.push(i);
         for (const comma of commas) {
-          for (const rest of expandBraces(head + pattern.slice(from, comma) + tail)) out.push(rest);
+          for (const rest of expandBraces(
+            head + pattern.slice(from, comma) + tail,
+          ))
+            out.push(rest);
           from = comma + 1;
         }
         return out;
@@ -375,7 +414,12 @@ function expandBraces(pattern: string): string[] {
 
 // Whether names from n match the pattern's segments from g, a '**' taking any run of names that
 // don't start with a dot.
-function globSegments(globs: Ref<string[]>, g: usize, names: Ref<string[]>, n: usize): boolean {
+function globSegments(
+  globs: Ref<string[]>,
+  g: usize,
+  names: Ref<string[]>,
+  n: usize,
+): boolean {
   if (g === globs.length) return n === names.length;
   if (globs[g] === "**") {
     // A last '**' takes the rest, but only when there is some.
@@ -386,7 +430,11 @@ function globSegments(globs: Ref<string[]>, g: usize, names: Ref<string[]>, n: u
     }
     return false;
   }
-  return n < names.length && globName(globs[g], names[n]) && globSegments(globs, g + 1, names, n + 1);
+  return (
+    n < names.length &&
+    globName(globs[g], names[n]) &&
+    globSegments(globs, g + 1, names, n + 1)
+  );
 }
 
 // Whether one name matches one segment's pattern.
@@ -402,14 +450,19 @@ function globFrom(glob: string, g: i64, name: string, n: i64): boolean {
   if (c === 42) {
     let next = g;
     while (at(glob, next) === 42) next++;
-    for (let k = n; k <= size(name); k++) if (globFrom(glob, next, name, k)) return true;
+    for (let k = n; k <= size(name); k++)
+      if (globFrom(glob, next, name, k)) return true;
     return false;
   }
   if (n === size(name)) return false;
   if (c === 63) return globFrom(glob, g + 1, name, n + 1);
   if (c === 91) {
     const end = classEnd(glob, g);
-    if (end > 0) return classHas(glob, g + 1, end, at(name, n)) && globFrom(glob, end + 1, name, n + 1);
+    if (end > 0)
+      return (
+        classHas(glob, g + 1, end, at(name, n)) &&
+        globFrom(glob, end + 1, name, n + 1)
+      );
   }
   return c === at(name, n) && globFrom(glob, g + 1, name, n + 1);
 }

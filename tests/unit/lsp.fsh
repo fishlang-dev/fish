@@ -39,10 +39,18 @@ function made(path: string): void {
 
 test("a file without main is checked as a module", () => {
   const dir = scratch("fishc-lsp-");
-  const src = "export class Oops { code: i64 = 1 }\nexport function f(n: i64): i64 throws Oops {\n  if (n < 0) throw new Oops();\n  return n;\n}\n";
+  const src =
+    "export class Oops { code: i64 = 1 }\nexport function f(n: i64): i64 throws Oops {\n  if (n < 0) throw new Oops();\n  return n;\n}\n";
   try {
-    const { checked } = analyze(cachedSession(), src, file(dir, "module.fsh", src));
-    assert(compiledOf(checked).some((i) => i.symbol === "f"), "no instance of f");
+    const { checked } = analyze(
+      cachedSession(),
+      src,
+      file(dir, "module.fsh", src),
+    );
+    assert(
+      compiledOf(checked).some((i) => i.symbol === "f"),
+      "no instance of f",
+    );
   } catch (e) {
     assert(false, e.message);
   }
@@ -50,42 +58,68 @@ test("a file without main is checked as a module", () => {
 });
 
 // One of the server's checks of the document at `path`, from the last one.
-function diagnosed(path: string, text: string, open: Map<string, string>, kept: Kept | undefined): { warnings: usize; checks: usize; kept: Kept | undefined } throws Error {
+function diagnosed(
+  path: string,
+  text: string,
+  open: Map<string, string>,
+  kept: Kept | undefined,
+): { warnings: usize; checks: usize; kept: Kept | undefined } throws Error {
   try {
     let found = diagnose(cachedSession(), path, text, open, kept);
     const warnings = found.diagnostics.length;
     let checks: usize = 0;
-    if (found.kept !== undefined) checks = found.kept!.checked.tables.counts.checks;
+    if (found.kept !== undefined)
+      checks = found.kept!.checked.tables.counts.checks;
     return { warnings, checks, kept: found.kept };
   } catch (e) {
     throw new Error(`the check failed: ${(e as { message: string }).message}`);
   }
 }
 
-test("a document checked again from the last check checks nothing again, and after an edit only the body that changed", () => {
-  const dir = scratch("fishc-lsp-kept-");
-  const lib = "export function twice(n: i64): i64 { return n * 2; }\n";
-  const src = 'import { twice } from "./lib.fsh";\n\nfunction main() {\n  console.log(twice(21));\n}\n';
-  const libPath = file(dir, "lib.fsh", lib);
-  const path = file(dir, "main.fsh", src);
-  let open = new Map<string, string>();
-  open.set(path, src);
-  open.set(libPath, lib);
-  let first = diagnosed(path, src, open.clone(), undefined);
-  assert(first.warnings === 0, `the first check gave ${first.warnings} diagnostic(s)`);
-  assert(first.checks > 0, "the first check checked nothing");
-  let second = diagnosed(path, src, open.clone(), first.kept);
-  assert(second.checks === first.checks, `the second check checked ${second.checks - first.checks} instances again`);
-  // An unsaved edit to the imported file: only that body and what reads it are checked again, and
-  // its unused local is reported, though the file on disk still has none.
-  let edited = new Map<string, string>();
-  edited.set(path, src);
-  edited.set(libPath, "export function twice(n: i64): i64 { const spare = n; return n * 2; }\n");
-  let third = diagnosed(path, src, edited, second.kept);
-  assert(third.checks > second.checks, "the check after an unsaved edit checked nothing again");
-  assert(third.checks < second.checks * 2, `the check after an edit checked ${third.checks - second.checks} instances, which is not only what changed`);
-  removed(dir);
-}, { timeout: 120_000 });
+test(
+  "a document checked again from the last check checks nothing again, and after an edit only the body that changed",
+  () => {
+    const dir = scratch("fishc-lsp-kept-");
+    const lib = "export function twice(n: i64): i64 { return n * 2; }\n";
+    const src =
+      'import { twice } from "./lib.fsh";\n\nfunction main() {\n  console.log(twice(21));\n}\n';
+    const libPath = file(dir, "lib.fsh", lib);
+    const path = file(dir, "main.fsh", src);
+    let open = new Map<string, string>();
+    open.set(path, src);
+    open.set(libPath, lib);
+    let first = diagnosed(path, src, open.clone(), undefined);
+    assert(
+      first.warnings === 0,
+      `the first check gave ${first.warnings} diagnostic(s)`,
+    );
+    assert(first.checks > 0, "the first check checked nothing");
+    let second = diagnosed(path, src, open.clone(), first.kept);
+    assert(
+      second.checks === first.checks,
+      `the second check checked ${second.checks - first.checks} instances again`,
+    );
+    // An unsaved edit to the imported file: only that body and what reads it are checked again, and
+    // its unused local is reported, though the file on disk still has none.
+    let edited = new Map<string, string>();
+    edited.set(path, src);
+    edited.set(
+      libPath,
+      "export function twice(n: i64): i64 { const spare = n; return n * 2; }\n",
+    );
+    let third = diagnosed(path, src, edited, second.kept);
+    assert(
+      third.checks > second.checks,
+      "the check after an unsaved edit checked nothing again",
+    );
+    assert(
+      third.checks < second.checks * 2,
+      `the check after an edit checked ${third.checks - second.checks} instances, which is not only what changed`,
+    );
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
 
 // The source an analysis of `src` is refused at, or what else happened.
 function refusedAt(src: string, path: string): string {
@@ -93,7 +127,8 @@ function refusedAt(src: string, path: string): string {
     analyze(cachedSession(), src, path);
     return "(checked)";
   } catch (e) {
-    if (e instanceof CompileError) return src.slice(e.start as i64, e.end as i64);
+    if (e instanceof CompileError)
+      return src.slice(e.start as i64, e.end as i64);
     return `(not a CompileError: ${e.message})`;
   }
 }
@@ -107,36 +142,69 @@ test("a type error is thrown at its span", () => {
 
 test("a type error inside a test block is reported, though a build leaves the block out", () => {
   const dir = scratch("fishc-lsp-");
-  const src = 'function main() {}\ntest("adds", () => {\n  const n: i64 = "two";\n});\n';
-  same(refusedAt(src, file(dir, "tested.fsh", src)), '"two"', "the error's span");
-  same(refusedAt('function main() {}\ntest("adds", () => {\n  assert(1 + 1 === 2);\n});\n', file(dir, "passing.fsh", "")), "(checked)", "the passing test block");
+  const src =
+    'function main() {}\ntest("adds", () => {\n  const n: i64 = "two";\n});\n';
+  same(
+    refusedAt(src, file(dir, "tested.fsh", src)),
+    '"two"',
+    "the error's span",
+  );
+  same(
+    refusedAt(
+      'function main() {}\ntest("adds", () => {\n  assert(1 + 1 === 2);\n});\n',
+      file(dir, "passing.fsh", ""),
+    ),
+    "(checked)",
+    "the passing test block",
+  );
   removed(dir);
 });
 
 test("a document's syntax errors are each reported, with what checking the rest of it finds", () => {
   const dir = scratch("fishc-lsp-");
-  const src = 'function a(): void {\n  let x = ;\n}\nfunction b(): i64 {\n  return "s";\n}\nfunction c(): void {\n  const y = 1 "a";\n}\n';
+  const src =
+    'function a(): void {\n  let x = ;\n}\nfunction b(): i64 {\n  return "s";\n}\nfunction c(): void {\n  const y = 1 "a";\n}\n';
   const path = file(dir, "editing.fsh", src);
   let found: string[] = [];
   try {
-    for (const d of diagnose(cachedSession(), path, src, new Map<string, string>(), undefined).diagnostics) found.push(`${d.range.start.line + 1}: ${d.message}`);
+    for (const d of diagnose(
+      cachedSession(),
+      path,
+      src,
+      new Map<string, string>(),
+      undefined,
+    ).diagnostics)
+      found.push(`${d.range.start.line + 1}: ${d.message}`);
   } catch (e) {
     assert(false, e.message);
   }
   found.sort();
-  same(found.join("\n"), "2: expected an expression, found ';'\n5: type '\"s\"' is not assignable to return type 'i64'\n8: expected ';', found a string literal", "the diagnostics");
+  same(
+    found.join("\n"),
+    "2: expected an expression, found ';'\n5: type '\"s\"' is not assignable to return type 'i64'\n8: expected ';', found a string literal",
+    "the diagnostics",
+  );
   removed(dir);
 });
 
 test("imported files are read through the reader given", () => {
   const dir = scratch("fishc-lsp-");
   file(dir, "lib.fsh", "export function two(): i64 { return 2; }\n");
-  const src = 'import { three } from "./lib.fsh";\nfunction main() { print(three()); }\n';
-  const read = (path: string): string | undefined => (path.endsWith("lib.fsh") ? "export function three(): i64 { return 3; }\n" : "");
+  const src =
+    'import { three } from "./lib.fsh";\nfunction main() { print(three()); }\n';
+  const read = (path: string): string | undefined =>
+    path.endsWith("lib.fsh")
+      ? "export function three(): i64 { return 3; }\n"
+      : "";
   try {
     let compilation = newCompilation(cachedSession());
     const loaded = load(compilation, file(dir, "reader.fsh", src), src, read);
-    assert(loaded.sources.some((s) => s.src === "export function three(): i64 { return 3; }\n"), "lib.fsh wasn't read through the reader");
+    assert(
+      loaded.sources.some(
+        (s) => s.src === "export function three(): i64 { return 3; }\n",
+      ),
+      "lib.fsh wasn't read through the reader",
+    );
   } catch (e) {
     assert(false, `loading: ${e.message}`);
   }
@@ -153,11 +221,19 @@ function frame(body: string): string {
 }
 
 test("frames are split by their byte lengths, and a partial one waits", () => {
-  const both = Buffer.from(frame('{"a":"é"}') + frame('{"b":2}') + "Content-Length: 7\r\n\r\n{\"c\"");
+  const both = Buffer.from(
+    frame('{"a":"é"}') + frame('{"b":2}') + 'Content-Length: 7\r\n\r\n{"c"',
+  );
   const { bodies, rest } = frames(both);
-  assert(bodies === ['{"a":"é"}', '{"b":2}'], `the bodies: ${JSON.stringify(bodies)}`);
+  assert(
+    bodies === ['{"a":"é"}', '{"b":2}'],
+    `the bodies: ${JSON.stringify(bodies)}`,
+  );
   const next = frames(Buffer.concat([rest, Buffer.from(":3}")])).bodies;
-  assert(next === ['{"c":3}'], `the bodies after the rest: ${JSON.stringify(next)}`);
+  assert(
+    next === ['{"c":3}'],
+    `the bodies after the rest: ${JSON.stringify(next)}`,
+  );
 });
 
 // What every driver starts with: a running `fishc lsp` and the messages it has sent, the JSON it
@@ -412,9 +488,13 @@ function exited(facts: string, code: i64): void {
   same(fact(facts, "exit"), `${code}`, "the server's exit code");
 }
 
-test("the server starts, refuses what it doesn't know, and shuts down", () => {
-  const dir = scratch("fishc-lsp-");
-  const r = run(dir, String.raw`let s = await server(fishc, dir, 0);
+test(
+  "the server starts, refuses what it doesn't know, and shuts down",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const r = run(
+      dir,
+      String.raw`let s = await server(fishc, dir, 0);
 const init = await s.request("initialize", "{\"capabilities\":{}}");
 const initialized = await s.next(answering(init));
 facts.set("init", canon(at(initialized, "result")));
@@ -435,33 +515,51 @@ facts.set("shutdown", canon(at(shut, "result")));
 await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
-facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"callHierarchyProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentHighlightProvider":true,"documentLinkProvider":{"resolveProvider":false},"documentRangeFormattingProvider":true,"hoverProvider":true,"implementationProvider":true,"inlayHintProvider":true,"referencesProvider":true,"textDocumentSync":1,"typeDefinitionProvider":true},"serverInfo":{"name":"fishc"}}`, "initialize's result");
-  same(fact(r, "unknown"), "-32601", "an unknown request's error code");
-  same(fact(r, "log"), "1", "the logged message's type");
-  same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
-  same(fact(r, "shutdown"), "null", "shutdown's result");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", String(code));`,
+    );
+    same(
+      fact(r, "init"),
+      `{"capabilities":{"callHierarchyProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentHighlightProvider":true,"documentLinkProvider":{"resolveProvider":false},"documentRangeFormattingProvider":true,"hoverProvider":true,"implementationProvider":true,"inlayHintProvider":true,"referencesProvider":true,"textDocumentSync":1,"typeDefinitionProvider":true},"serverInfo":{"name":"fishc"}}`,
+      "initialize's result",
+    );
+    same(fact(r, "unknown"), "-32601", "an unknown request's error code");
+    same(fact(r, "log"), "1", "the logged message's type");
+    same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
+    same(fact(r, "shutdown"), "null", "shutdown's result");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
-test("exit without shutdown is a failure, as the protocol says", () => {
-  const dir = scratch("fishc-lsp-");
-  const r = run(dir, String.raw`let s = await server(fishc, dir, 0);
+test(
+  "exit without shutdown is a failure, as the protocol says",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const r = run(
+      dir,
+      String.raw`let s = await server(fishc, dir, 0);
 await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
-facts.set("exit", String(code));`);
-  exited(r, 1);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", String(code));`,
+    );
+    exited(r, 1);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
-test("a document's error is published at its place, and cleared when fixed or closed", () => {
-  const dir = scratch("fishc-lsp-");
-  const line = '  const _s: string = "😀"; const _n: i64 = true;';
-  const src = `function main() {\n${line}\n}\n`;
-  file(dir, "typo.fsh", src);
-  const r = run(dir, `const src = ${JSON.stringify(src)};
+test(
+  "a document's error is published at its place, and cleared when fixed or closed",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const line = '  const _s: string = "😀"; const _n: i64 = true;';
+    const src = `function main() {\n${line}\n}\n`;
+    file(dir, "typo.fsh", src);
+    const r = run(
+      dir,
+      `const src = ${JSON.stringify(src)};
 const uri = uriOf(join(dir, "typo.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
@@ -481,24 +579,36 @@ await s.notify("textDocument/didClose", "{\\"textDocument\\":{\\"uri\\":" + JSON
 const closed = await s.next(published(uri));
 facts.set("closed", canon(at(at(closed, "params"), "diagnostics")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  const at = line.indexOf("true");
-  same(fact(r, "more"), "[]", "the diagnostics after the first");
-  same(fact(r, "range"), `{"end":{"character":${at + 4},"line":1},"start":{"character":${at},"line":1}}`, "the error's range");
-  same(fact(r, "severity"), "1", "the severity");
-  same(fact(r, "code"), "E0101", "the code");
-  same(fact(r, "source"), "fish", "the source");
-  same(fact(r, "fixed"), "[]", "the diagnostics once fixed");
-  same(fact(r, "closed"), "[]", "the diagnostics once closed");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", code);`,
+    );
+    const at = line.indexOf("true");
+    same(fact(r, "more"), "[]", "the diagnostics after the first");
+    same(
+      fact(r, "range"),
+      `{"end":{"character":${at + 4},"line":1},"start":{"character":${at},"line":1}}`,
+      "the error's range",
+    );
+    same(fact(r, "severity"), "1", "the severity");
+    same(fact(r, "code"), "E0101", "the code");
+    same(fact(r, "source"), "fish", "the source");
+    same(fact(r, "fixed"), "[]", "the diagnostics once fixed");
+    same(fact(r, "closed"), "[]", "the diagnostics once closed");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
-test("each function's error in a document is published, in source order", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = 'function a(): i64 {\n  return "x";\n}\nfunction main() {\n  const _n: i64 = true;\n  console.log(a());\n}\n';
-  file(dir, "several.fsh", src);
-  const r = run(dir, `const src = ${JSON.stringify(src)};
+test(
+  "each function's error in a document is published, in source order",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      'function a(): i64 {\n  return "x";\n}\nfunction main() {\n  const _n: i64 = true;\n  console.log(a());\n}\n';
+    file(dir, "several.fsh", src);
+    const r = run(
+      dir,
+      `const src = ${JSON.stringify(src)};
 const uri = uriOf(join(dir, "several.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
@@ -507,17 +617,29 @@ let found: string[] = [];
 for (const d of diagnostics(first)) found.push("[" + canon(at(d, "severity")) + "," + canon(at(d, "code")) + "," + canon(at(at(d, "range"), "start")) + "]");
 facts.set("found", "[" + found.join(",") + "]");
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "found"), `[[1,"E0101",{"character":9,"line":1}],[1,"E0101",{"character":18,"line":4}]]`, "the diagnostics");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "found"),
+      `[[1,"E0101",{"character":9,"line":1}],[1,"E0101",{"character":18,"line":4}]]`,
+      "the diagnostics",
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
-test("a document's warnings are published with warning severity, and an error replaces them", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "function main() {\n  const unused = 1;\n  return;\n  print(2);\n}\n";
-  file(dir, "warned.fsh", src);
-  const r = run(dir, `const src = ${JSON.stringify(src)};
+test(
+  "a document's warnings are published with warning severity, and an error replaces them",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      "function main() {\n  const unused = 1;\n  return;\n  print(2);\n}\n";
+    file(dir, "warned.fsh", src);
+    const r = run(
+      dir,
+      `const src = ${JSON.stringify(src)};
 const uri = uriOf(join(dir, "warned.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
@@ -531,18 +653,29 @@ let severities: string[] = [];
 for (const d of diagnostics(broken)) severities.push(canon(at(d, "severity")));
 facts.set("broken", "[" + severities.join(",") + "]");
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "found"), `[[2,"W0001","unused variable 'unused'; if it's intentional, name it '_unused'",{"character":8,"line":1}],[2,"W0002","unreachable code after 'return'",{"character":2,"line":3}]]`, "the warnings");
-  same(fact(r, "broken"), "[1]", "the severities once broken");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "found"),
+      `[[2,"W0001","unused variable 'unused'; if it's intentional, name it '_unused'",{"character":8,"line":1}],[2,"W0002","unreachable code after 'return'",{"character":2,"line":3}]]`,
+      "the warnings",
+    );
+    same(fact(r, "broken"), "[1]", "the severities once broken");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
-test("a misspelled name's diagnostic suggests the near name", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "function main() {\n  const count = 1;\n  print(cont);\n}\n";
-  file(dir, "suggest.fsh", src);
-  const r = run(dir, `const src = ${JSON.stringify(src)};
+test(
+  "a misspelled name's diagnostic suggests the near name",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src = "function main() {\n  const count = 1;\n  print(cont);\n}\n";
+    file(dir, "suggest.fsh", src);
+    const r = run(
+      dir,
+      `const src = ${JSON.stringify(src)};
 const uri = uriOf(join(dir, "suggest.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
@@ -551,16 +684,27 @@ const d = item(at(at(first, "params"), "diagnostics"), 0);
 facts.set("message", shown(at(d, "message")));
 facts.set("start", canon(at(at(d, "range"), "start")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "message"), "cannot find name 'cont'; did you mean 'count'?", "the message");
-  same(fact(r, "start"), `{"character":8,"line":2}`, "where it starts");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "message"),
+      "cannot find name 'cont'; did you mean 'count'?",
+      "the message",
+    );
+    same(fact(r, "start"), `{"character":8,"line":2}`, "where it starts");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
-test("a document that can't be checked is logged, and the server keeps serving", () => {
-  const dir = scratch("fishc-lsp-");
-  const r = run(dir, String.raw`const uri = uriOf(join(dir, "never-saved.fsh"));
+test(
+  "a document that can't be checked is logged, and the server keeps serving",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const r = run(
+      dir,
+      String.raw`const uri = uriOf(join(dir, "never-saved.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, "function main() {}\n");
 const log = await s.next((m) => at(m, "method") === "window/logMessage");
@@ -571,20 +715,32 @@ facts.set("shutdown", canon(at(shut, "result")));
 await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
-facts.set("exit", String(code));`);
-  same(fact(r, "log"), "1", "the logged message's type");
-  same(fact(r, "shutdown"), "null", "shutdown's result");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", String(code));`,
+    );
+    same(fact(r, "log"), "1", "the logged message's type");
+    same(fact(r, "shutdown"), "null", "shutdown's result");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
-test("an error in an imported file shows on the importer, saying where it is", () => {
-  const dir = scratch("fishc-lsp-");
-  made(join(dir, "imports"));
-  file(dir, "imports/util.fsh", "export function half(n: i64): i64 {\n  return n / true;\n}\n");
-  const src = 'import { half } from "./util.fsh";\nfunction main() { print(half(4)); }\n';
-  file(dir, "imports/main.fsh", src);
-  const r = run(dir, `const src = ${JSON.stringify(src)};
+test(
+  "an error in an imported file shows on the importer, saying where it is",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    made(join(dir, "imports"));
+    file(
+      dir,
+      "imports/util.fsh",
+      "export function half(n: i64): i64 {\n  return n / true;\n}\n",
+    );
+    const src =
+      'import { half } from "./util.fsh";\nfunction main() { print(half(4)); }\n';
+    file(dir, "imports/main.fsh", src);
+    const r = run(
+      dir,
+      `const src = ${JSON.stringify(src)};
 const uri = uriOf(join(dir, "imports/main.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
@@ -595,38 +751,76 @@ facts.set("message", shown(at(d, "message")));
 facts.set("related", shown(at(at(item(at(d, "relatedInformation"), 0), "location"), "uri")));
 facts.set("util", uriOf(join(dir, "imports/util.fsh")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "range"), `{"end":{"character":0,"line":0},"start":{"character":0,"line":0}}`, "the range");
-  assert(fact(r, "message").startsWith("util.fsh:2:"), `the message: ${fact(r, "message")}`);
-  same(fact(r, "related"), fact(r, "util"), "the related location's uri");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "range"),
+      `{"end":{"character":0,"line":0},"start":{"character":0,"line":0}}`,
+      "the range",
+    );
+    assert(
+      fact(r, "message").startsWith("util.fsh:2:"),
+      `the message: ${fact(r, "message")}`,
+    );
+    same(fact(r, "related"), fact(r, "util"), "the related location's uri");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
 test("each relative import specifier links to the file it resolves to, and nothing else links", () => {
   const dir = scratch("fishc-lsp-");
   made(join(dir, "links/lib"));
   file(dir, "links/a.fsh", "export const a = 1;\n");
   file(dir, "links/lib/index.fsh", "export const b = 2;\n");
-  const src = 'import { a } from "./a";\nexport * from "./lib";\nimport { readFileSync } from "node:fs";\nimport { gone } from "./missing.fsh";\nfunction main() {}\n';
+  const src =
+    'import { a } from "./a";\nexport * from "./lib";\nimport { readFileSync } from "node:fs";\nimport { gone } from "./missing.fsh";\nfunction main() {}\n';
   const path = file(dir, "links/main.fsh", src);
   const found = links(path, src);
   same(`${found.length}`, "2", "the links found");
-  same(found[0]!.target, pathToFileURL(join(dir, "links/a.fsh")).href, "the first link's target");
-  same(`${found[0]!.range.start.line}:${found[0]!.range.start.character}-${found[0]!.range.end.line}:${found[0]!.range.end.character}`, "0:19-0:22", "the first specifier's range");
-  same(found[1]!.target, pathToFileURL(join(dir, "links/lib/index.fsh")).href, "a directory links to its index");
-  same(`${found[1]!.range.start.line}:${found[1]!.range.start.character}-${found[1]!.range.end.line}:${found[1]!.range.end.character}`, "1:15-1:20", "the re-export's specifier's range");
-  same(`${links(path, "import {").length}`, "0", "a document that doesn't parse links nowhere");
+  same(
+    found[0]!.target,
+    pathToFileURL(join(dir, "links/a.fsh")).href,
+    "the first link's target",
+  );
+  same(
+    `${found[0]!.range.start.line}:${found[0]!.range.start.character}-${found[0]!.range.end.line}:${found[0]!.range.end.character}`,
+    "0:19-0:22",
+    "the first specifier's range",
+  );
+  same(
+    found[1]!.target,
+    pathToFileURL(join(dir, "links/lib/index.fsh")).href,
+    "a directory links to its index",
+  );
+  same(
+    `${found[1]!.range.start.line}:${found[1]!.range.start.character}-${found[1]!.range.end.line}:${found[1]!.range.end.character}`,
+    "1:15-1:20",
+    "the re-export's specifier's range",
+  );
+  same(
+    `${links(path, "import {").length}`,
+    "0",
+    "a document that doesn't parse links nowhere",
+  );
   removed(dir);
 });
 
-test("the uses of a name are highlighted in its own document only", () => {
-  const dir = scratch("fishc-lsp-");
-  made(join(dir, "marks"));
-  file(dir, "marks/a.fsh", "export function twice(n: i64): i64 {\n  return n * 2;\n}\n");
-  const src = 'import { twice } from "./a.fsh";\nfunction main() {\n  let total = twice(1);\n  total = total + twice(2);\n  console.log(total);\n}\n';
-  file(dir, "marks/main.fsh", src);
-  let driver = `const uri = uriOf(join(dir, "marks/main.fsh"));
+test(
+  "the uses of a name are highlighted in its own document only",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    made(join(dir, "marks"));
+    file(
+      dir,
+      "marks/a.fsh",
+      "export function twice(n: i64): i64 {\n  return n * 2;\n}\n",
+    );
+    const src =
+      'import { twice } from "./a.fsh";\nfunction main() {\n  let total = twice(1);\n  total = total + twice(2);\n  console.log(total);\n}\n';
+    file(dir, "marks/main.fsh", src);
+    let driver = `const uri = uriOf(join(dir, "marks/main.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
@@ -638,60 +832,104 @@ const linked = await asked(s, "textDocument/documentLink", uri, ${JSON.stringify
 facts.set("links", String(items(linked).length));
 const code = await finish(s);
 facts.set("exit", code);`;
-  const r = run(dir, driver);
-  same(fact(r, "total"), `[${spot(src, "total =")},${spot(src, "total = total")},${spot(src, "total + ")},${spot(src, "total);")}]`, "total's uses");
-  same(fact(r, "twice"), `[${spot(src, "twice(1")},${spot(src, "twice(2")}]`, "the imported function's uses here, not its declaration in a.fsh");
-  same(fact(r, "links"), "1", "the document's one import links");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+    const r = run(dir, driver);
+    same(
+      fact(r, "total"),
+      `[${spot(src, "total =")},${spot(src, "total = total")},${spot(src, "total + ")},${spot(src, "total);")}]`,
+      "total's uses",
+    );
+    same(
+      fact(r, "twice"),
+      `[${spot(src, "twice(1")},${spot(src, "twice(2")}]`,
+      "the imported function's uses here, not its declaration in a.fsh",
+    );
+    same(fact(r, "links"), "1", "the document's one import links");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("a written type, a class's heritage and a re-exported import go to their declarations", () => {
-  const dir = scratch("fishc-lsp-");
-  made(join(dir, "typerefs"));
-  const declaring = "export interface Shape {\n  area(): i64;\n}\nexport class Base {\n  n: i64 = 2;\n}\nexport type Id = i64;\n";
-  file(dir, "typerefs/a.fsh", declaring);
-  file(dir, "typerefs/b.fsh", 'export { Shape, Base } from "./a.fsh";\nexport * from "./a.fsh";\n');
-  const src = 'import { Shape, Base, type Id } from "./b.fsh";\ntype Alias = Shape;\nclass Circle extends Base implements Shape {\n  area(): i64 {\n    return this.n * 3;\n  }\n}\nfunction first<Base>(xs: Base[]): usize {\n  return xs.length;\n}\nfunction main() {\n  const id: Id = 7;\n  const c: Alias = new Circle();\n  console.log(id, c.area(), first([1]));\n}\n';
-  file(dir, "typerefs/main.fsh", src);
-  const refs = ',"context":{"includeDeclaration":true}';
-  let driver = `const uri = uriOf(join(dir, "typerefs/main.fsh"));
+test(
+  "a written type, a class's heritage and a re-exported import go to their declarations",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    made(join(dir, "typerefs"));
+    const declaring =
+      "export interface Shape {\n  area(): i64;\n}\nexport class Base {\n  n: i64 = 2;\n}\nexport type Id = i64;\n";
+    file(dir, "typerefs/a.fsh", declaring);
+    file(
+      dir,
+      "typerefs/b.fsh",
+      'export { Shape, Base } from "./a.fsh";\nexport * from "./a.fsh";\n',
+    );
+    const src =
+      'import { Shape, Base, type Id } from "./b.fsh";\ntype Alias = Shape;\nclass Circle extends Base implements Shape {\n  area(): i64 {\n    return this.n * 3;\n  }\n}\nfunction first<Base>(xs: Base[]): usize {\n  return xs.length;\n}\nfunction main() {\n  const id: Id = 7;\n  const c: Alias = new Circle();\n  console.log(id, c.area(), first([1]));\n}\n';
+    file(dir, "typerefs/main.fsh", src);
+    const refs = ',"context":{"includeDeclaration":true}';
+    let driver = `const uri = uriOf(join(dir, "typerefs/main.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
 facts.set("a", uriOf(join(dir, "typerefs/a.fsh")));
 `;
-  const asks: [string, string][] = [["alias", "Shape;"], ["extends", "Base implements"], ["implements", "Shape {"], ["annotation", "Id = 7"], ["imported", "Shape, Base, type"], ["param", "Base[]"]];
-  for (const [name, text] of asks) {
-    driver += `const ${name}At = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, text, 1))});
+    const asks: [string, string][] = [
+      ["alias", "Shape;"],
+      ["extends", "Base implements"],
+      ["implements", "Shape {"],
+      ["annotation", "Id = 7"],
+      ["imported", "Shape, Base, type"],
+      ["param", "Base[]"],
+    ];
+    for (const [name, text] of asks) {
+      driver += `const ${name}At = await asked(s, "textDocument/definition", uri, ${JSON.stringify(spot(src, text, 1))});
 facts.set("${name}", canon(${name}At));
 `;
-  }
-  driver += `const aliased = await asked(s, "textDocument/references", uri, ${JSON.stringify(spot(src, "Alias =", 1))}, ${JSON.stringify(refs)});
+    }
+    driver += `const aliased = await asked(s, "textDocument/references", uri, ${JSON.stringify(spot(src, "Alias =", 1))}, ${JSON.stringify(refs)});
 facts.set("aliased", starts(aliased));
 const code = await finish(s);
 facts.set("exit", code);`;
-  const r = run(dir, driver);
-  const into = (text: string) => `{"range":{"end":${spot(declaring, text, text.length)},"start":${spot(declaring, text)}},"uri":${JSON.stringify(fact(r, "a"))}}`;
-  same(fact(r, "alias"), into("Shape"), "the alias's type");
-  same(fact(r, "extends"), into("Base"), "the class's base");
-  same(fact(r, "implements"), into("Shape"), "the implemented interface");
-  same(fact(r, "annotation"), into("Id"), "the annotation's type");
-  same(fact(r, "imported"), into("Shape"), "the import through the re-export");
-  assert(!fact(r, "param").includes("a.fsh"), `a type parameter goes nowhere else: ${fact(r, "param")}`);
-  same(fact(r, "aliased"), `[${spot(src, "Alias =")},${spot(src, "Alias = new")}]`, "the alias's references");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+    const r = run(dir, driver);
+    const into = (text: string) =>
+      `{"range":{"end":${spot(declaring, text, text.length)},"start":${spot(declaring, text)}},"uri":${JSON.stringify(fact(r, "a"))}}`;
+    same(fact(r, "alias"), into("Shape"), "the alias's type");
+    same(fact(r, "extends"), into("Base"), "the class's base");
+    same(fact(r, "implements"), into("Shape"), "the implemented interface");
+    same(fact(r, "annotation"), into("Id"), "the annotation's type");
+    same(
+      fact(r, "imported"),
+      into("Shape"),
+      "the import through the re-export",
+    );
+    assert(
+      !fact(r, "param").includes("a.fsh"),
+      `a type parameter goes nowhere else: ${fact(r, "param")}`,
+    );
+    same(
+      fact(r, "aliased"),
+      `[${spot(src, "Alias =")},${spot(src, "Alias = new")}]`,
+      "the alias's references",
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("an importer sees an open file's unsaved text, breaking and fixing it", () => {
-  const dir = scratch("fishc-lsp-");
-  made(join(dir, "unsaved"));
-  const good = "export function half(n: i64): i64 {\n  return n / 2;\n}\n";
-  file(dir, "unsaved/util.fsh", good);
-  const src = 'import { half } from "./util.fsh";\nfunction main() { print(half(4)); }\n';
-  file(dir, "unsaved/main.fsh", src);
-  const r = run(dir, `const src = ${JSON.stringify(src)};
+test(
+  "an importer sees an open file's unsaved text, breaking and fixing it",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    made(join(dir, "unsaved"));
+    const good = "export function half(n: i64): i64 {\n  return n / 2;\n}\n";
+    file(dir, "unsaved/util.fsh", good);
+    const src =
+      'import { half } from "./util.fsh";\nfunction main() { print(half(4)); }\n';
+    file(dir, "unsaved/main.fsh", src);
+    const r = run(
+      dir,
+      `const src = ${JSON.stringify(src)};
 const good = ${JSON.stringify(good)};
 const utilUri = uriOf(join(dir, "unsaved/util.fsh"));
 const uri = uriOf(join(dir, "unsaved/main.fsh"));
@@ -706,13 +944,19 @@ await changed(s, utilUri, 2, good);
 const fixed = await s.next(published(uri));
 facts.set("fixed", canon(at(at(fixed, "params"), "diagnostics")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "before"), "[]", "the diagnostics before");
-  assert(fact(r, "broken").startsWith("util.fsh:2:"), `the message once broken: ${fact(r, "broken")}`);
-  same(fact(r, "fixed"), "[]", "the diagnostics once fixed");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", code);`,
+    );
+    same(fact(r, "before"), "[]", "the diagnostics before");
+    assert(
+      fact(r, "broken").startsWith("util.fsh:2:"),
+      `the message once broken: ${fact(r, "broken")}`,
+    );
+    same(fact(r, "fixed"), "[]", "the diagnostics once fixed");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
 function hinted(): string {
   return `class Oops {
@@ -759,11 +1003,15 @@ function hint(src: string, text: string, tooltip: string): string {
   return `{"label":"throws Oops","paddingLeft":true,"position":{"character":${character},"line":${line}}${tip}}`;
 }
 
-test("fallible calls and awaits are hinted with what they throw", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = hinted();
-  file(dir, "hinted.fsh", src);
-  const r = run(dir, `const src = ${JSON.stringify(src)};
+test(
+  "fallible calls and awaits are hinted with what they throw",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src = hinted();
+    file(dir, "hinted.fsh", src);
+    const r = run(
+      dir,
+      `const src = ${JSON.stringify(src)};
 const uri = uriOf(join(dir, "hinted.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
@@ -782,20 +1030,32 @@ const broken = await s.request("textDocument/inlayHint", asked(all));
 const none = await s.next(answering(broken));
 facts.set("broken", canon(at(none, "result")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  const want = [hint(src, "  return risky(n)", ""), hint(src, "  return risky(1)", "becomes 'ApiError' through 'From'"), hint(src, "print(risky(2)", ""), hint(src, "await later(3)", "")];
-  same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
-  same(fact(r, "some"), "[17]", "the lines hinted in the first lines");
-  same(fact(r, "broken"), "[]", "the hints once broken");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", code);`,
+    );
+    const want = [
+      hint(src, "  return risky(n)", ""),
+      hint(src, "  return risky(1)", "becomes 'ApiError' through 'From'"),
+      hint(src, "print(risky(2)", ""),
+      hint(src, "await later(3)", ""),
+    ];
+    same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
+    same(fact(r, "some"), "[17]", "the lines hinted in the first lines");
+    same(fact(r, "broken"), "[]", "the hints once broken");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
-test("a TS-compat document is refused at its directive, pointing at fishc lint", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "// @fish-edition ts-compat\nfunction main() {}\n";
-  file(dir, "compat.fsh", src);
-  const r = run(dir, `const src = ${JSON.stringify(src)};
+test(
+  "a TS-compat document is refused at its directive, pointing at fishc lint",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src = "// @fish-edition ts-compat\nfunction main() {}\n";
+    file(dir, "compat.fsh", src);
+    const r = run(
+      dir,
+      `const src = ${JSON.stringify(src)};
 const uri = uriOf(join(dir, "compat.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
@@ -810,14 +1070,24 @@ await changed(s, uri, 2, src.replace("ts-compat", "native"));
 const fixed = await s.next(published(uri));
 facts.set("fixed", canon(at(at(fixed, "params"), "diagnostics")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "more"), "[]", "the diagnostics after the first");
-  same(fact(r, "range"), `{"end":{"character":26,"line":0},"start":{"character":0,"line":0}}`, "the range");
-  assert(fact(r, "message").includes("run 'fishc lint'"), `the message: ${fact(r, "message")}`);
-  same(fact(r, "fixed"), "[]", "the diagnostics once native");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 20_000 });
+facts.set("exit", code);`,
+    );
+    same(fact(r, "more"), "[]", "the diagnostics after the first");
+    same(
+      fact(r, "range"),
+      `{"end":{"character":26,"line":0},"start":{"character":0,"line":0}}`,
+      "the range",
+    );
+    assert(
+      fact(r, "message").includes("run 'fishc lint'"),
+      `the message: ${fact(r, "message")}`,
+    );
+    same(fact(r, "fixed"), "[]", "the diagnostics once native");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 20_000 },
+);
 
 // Where `text` is first written in `src`, `by` characters in, as a position with its keys sorted.
 function spot(src: string, text: string, by: usize = 0): string {
@@ -849,12 +1119,19 @@ function main() {
 `;
 }
 
-test("hover, definition, references and hints answer at their places, and still do after a body edit moves the lines below it", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = navigated();
-  const edited = src.replace("  return n * 2;", "  const doubled = n * 2;\n  return doubled;");
-  file(dir, "nav.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "nav.fsh"));
+test(
+  "hover, definition, references and hints answer at their places, and still do after a body edit moves the lines below it",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src = navigated();
+    const edited = src.replace(
+      "  return n * 2;",
+      "  const doubled = n * 2;\n  return doubled;",
+    );
+    file(dir, "nav.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "nav.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
@@ -892,32 +1169,80 @@ const hintedAfter = await s.next(answering(after));
 for (const h of items(at(hintedAfter, "result"))) places.push(canon(at(h, "position")));
 facts.set("edited hints", "[" + places.join(",") + "]");
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "hover"), "```fsh\ntotal: i64\n```\n\nDeclared in `nav.fsh:13`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```", "the hover");
-  same(fact(r, "hover range"), spot(src, "total);"), "the hovered range's start");
-  same(fact(r, "definition"), spot(src, "risky(n"), "risky's definition");
-  same(fact(r, "definition uri"), fact(r, "uri"), "the definition's document");
-  same(fact(r, "references"), `[${spot(src, "twice(n")},${spot(src, "twice(risky")}]`, "twice's references");
-  same(fact(r, "hints"), `[${spot(src, "risky(4)", 8)}]`, "the hints");
-  same(fact(r, "edited hover"), "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```", "the hover in the edited body");
-  same(fact(r, "edited local"), spot(edited, "doubled ="), "the edited body's local's definition");
-  same(fact(r, "edited below"), spot(edited, "total);"), "the hovered range below the edit");
-  same(fact(r, "edited definition"), spot(edited, "risky(n"), "risky's definition after the edit");
-  same(fact(r, "edited references"), `[${spot(edited, "twice(n")},${spot(edited, "twice(risky")}]`, "twice's references after the edit");
-  same(fact(r, "edited hints"), `[${spot(edited, "risky(4)", 8)}]`, "the hints after the edit");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "hover"),
+      "```fsh\ntotal: i64\n```\n\nDeclared in `nav.fsh:13`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```",
+      "the hover",
+    );
+    same(
+      fact(r, "hover range"),
+      spot(src, "total);"),
+      "the hovered range's start",
+    );
+    same(fact(r, "definition"), spot(src, "risky(n"), "risky's definition");
+    same(
+      fact(r, "definition uri"),
+      fact(r, "uri"),
+      "the definition's document",
+    );
+    same(
+      fact(r, "references"),
+      `[${spot(src, "twice(n")},${spot(src, "twice(risky")}]`,
+      "twice's references",
+    );
+    same(fact(r, "hints"), `[${spot(src, "risky(4)", 8)}]`, "the hints");
+    same(
+      fact(r, "edited hover"),
+      "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```",
+      "the hover in the edited body",
+    );
+    same(
+      fact(r, "edited local"),
+      spot(edited, "doubled ="),
+      "the edited body's local's definition",
+    );
+    same(
+      fact(r, "edited below"),
+      spot(edited, "total);"),
+      "the hovered range below the edit",
+    );
+    same(
+      fact(r, "edited definition"),
+      spot(edited, "risky(n"),
+      "risky's definition after the edit",
+    );
+    same(
+      fact(r, "edited references"),
+      `[${spot(edited, "twice(n")},${spot(edited, "twice(risky")}]`,
+      "twice's references after the edit",
+    );
+    same(
+      fact(r, "edited hints"),
+      `[${spot(edited, "risky(4)", 8)}]`,
+      "the hints after the edit",
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("the call hierarchy lists a generic function's callers and a function's callees, each call once across instances", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "function same<T>(x: T): T {\n  return x;\n}\nfunction both(): i64 {\n  const s = same(\"a\");\n  print(s);\n  return same(1) + same(2);\n}\nfunction main() {\n  print(both());\n}\n";
-  file(dir, "calls.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "calls.fsh"));
+test(
+  "the call hierarchy lists a generic function's callers and a function's callees, each call once across instances",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      'function same<T>(x: T): T {\n  return x;\n}\nfunction both(): i64 {\n  const s = same("a");\n  print(s);\n  return same(1) + same(2);\n}\nfunction main() {\n  print(both());\n}\n';
+    file(dir, "calls.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "calls.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
-const prepared = await asked(s, "textDocument/prepareCallHierarchy", uri, ${JSON.stringify(spot(src, "same(\"a", 1))});
+const prepared = await asked(s, "textDocument/prepareCallHierarchy", uri, ${JSON.stringify(spot(src, 'same("a', 1))});
 const found = items(prepared);
 const item = found[0]!.clone();
 facts.set("item", shown(at(item, "name")) + " " + canon(at(item, "kind")) + " " + canon(at(at(item, "selectionRange"), "start")));
@@ -941,19 +1266,35 @@ let callees: string[] = [];
 for (const c of items(outgoing)) callees.push(shown(at(at(c, "to"), "name")) + " " + String(items(at(c, "fromRanges")).length));
 facts.set("outgoing", callees.join(" | "));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "item"), `same 12 ${spot(src, "same<T>")}`, "the prepared item");
-  same(fact(r, "incoming"), `both [${spot(src, "same(\"a")},${spot(src, "same(1")},${spot(src, "same(2")}]`, "same's callers");
-  same(fact(r, "outgoing"), "same 3", "both's callees");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "item"),
+      `same 12 ${spot(src, "same<T>")}`,
+      "the prepared item",
+    );
+    same(
+      fact(r, "incoming"),
+      `both [${spot(src, 'same("a')},${spot(src, "same(1")},${spot(src, "same(2")}]`,
+      "same's callers",
+    );
+    same(fact(r, "outgoing"), "same 3", "both's callees");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("go to implementation goes from an interface and its method to the classes satisfying it, those used as it first, and back", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "interface Shape {\n  area(): i64;\n}\nclass Square {\n  side: i64;\n  constructor(side: i64) {\n    this.side = side;\n  }\n  area(): i64 {\n    return this.side * this.side;\n  }\n}\nclass Circle {\n  r: i64;\n  constructor(r: i64) {\n    this.r = r;\n  }\n  area(): i64 {\n    return 3 * this.r * this.r;\n  }\n}\nclass Point {\n  x: i64 = 0;\n}\nfunction show(s: Shape): i64 {\n  return s.area();\n}\nfunction main() {\n  print(show(new Circle(2)));\n  print(new Square(3).area());\n  print(new Point().x);\n}\n";
-  file(dir, "shapes.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "shapes.fsh"));
+test(
+  "go to implementation goes from an interface and its method to the classes satisfying it, those used as it first, and back",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      "interface Shape {\n  area(): i64;\n}\nclass Square {\n  side: i64;\n  constructor(side: i64) {\n    this.side = side;\n  }\n  area(): i64 {\n    return this.side * this.side;\n  }\n}\nclass Circle {\n  r: i64;\n  constructor(r: i64) {\n    this.r = r;\n  }\n  area(): i64 {\n    return 3 * this.r * this.r;\n  }\n}\nclass Point {\n  x: i64 = 0;\n}\nfunction show(s: Shape): i64 {\n  return s.area();\n}\nfunction main() {\n  print(show(new Circle(2)));\n  print(new Square(3).area());\n  print(new Point().x);\n}\n";
+    file(dir, "shapes.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "shapes.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
@@ -963,21 +1304,41 @@ facts.set("use", starts(await asked(s, "textDocument/implementation", uri, ${JSO
 facts.set("back", starts(await asked(s, "textDocument/implementation", uri, ${JSON.stringify(spot(src, "Square {", 1))})));
 facts.set("none", starts(await asked(s, "textDocument/implementation", uri, ${JSON.stringify(spot(src, "Point {", 1))})));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "interface"), `[${spot(src, "Circle {")},${spot(src, "Square {")}]`, "the classes satisfying Shape, the one used as it first");
-  same(fact(r, "method"), `[${spot(src, "area(): i64 {\n    return 3")},${spot(src, "area(): i64 {")}]`, "the methods standing for Shape's area");
-  same(fact(r, "use"), fact(r, "interface"), "from a use of Shape's name");
-  same(fact(r, "back"), `[${spot(src, "Shape {")}]`, "the interface Square satisfies");
-  same(fact(r, "none"), "[]", "a class satisfying nothing");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "interface"),
+      `[${spot(src, "Circle {")},${spot(src, "Square {")}]`,
+      "the classes satisfying Shape, the one used as it first",
+    );
+    same(
+      fact(r, "method"),
+      `[${spot(src, "area(): i64 {\n    return 3")},${spot(src, "area(): i64 {")}]`,
+      "the methods standing for Shape's area",
+    );
+    same(fact(r, "use"), fact(r, "interface"), "from a use of Shape's name");
+    same(
+      fact(r, "back"),
+      `[${spot(src, "Shape {")}]`,
+      "the interface Square satisfies",
+    );
+    same(fact(r, "none"), "[]", "a class satisfying nothing");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("go to type definition goes from a value to its class, interface or alias, and offers nothing for a type written in place", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "type Point = { x: i64; y: i64 };\ninterface Named {\n  name(): string;\n}\nclass Dog {\n  name(): string {\n    return \"rex\";\n  }\n}\nfunction greet(n: Named): string {\n  return n.name();\n}\nfunction origin(): Point {\n  return { x: 0, y: 0 };\n}\nfunction main() {\n  const d = new Dog();\n  const p = origin();\n  const q = { z: 1 };\n  const k: Dog | undefined = d;\n  print(greet(d), p.x, q.z, k !== undefined);\n}\n";
-  file(dir, "types.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "types.fsh"));
+test(
+  "go to type definition goes from a value to its class, interface or alias, and offers nothing for a type written in place",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      'type Point = { x: i64; y: i64 };\ninterface Named {\n  name(): string;\n}\nclass Dog {\n  name(): string {\n    return "rex";\n  }\n}\nfunction greet(n: Named): string {\n  return n.name();\n}\nfunction origin(): Point {\n  return { x: 0, y: 0 };\n}\nfunction main() {\n  const d = new Dog();\n  const p = origin();\n  const q = { z: 1 };\n  const k: Dog | undefined = d;\n  print(greet(d), p.x, q.z, k !== undefined);\n}\n';
+    file(dir, "types.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "types.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
@@ -992,22 +1353,34 @@ facts.set("optional", canon(at(at(maybe, "range"), "start")));
 const inPlace = await asked(s, "textDocument/typeDefinition", uri, ${JSON.stringify(spot(src, "q.z", 0))});
 facts.set("in place", canon(inPlace));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "class"), spot(src, "Dog {"), "a class instance's class");
-  same(fact(r, "interface"), spot(src, "Named {"), "an interface parameter's interface");
-  same(fact(r, "alias"), spot(src, "Point ="), "an object type's alias");
-  same(fact(r, "optional"), spot(src, "Dog {"), "an optional value's class");
-  same(fact(r, "in place"), "null", "a type written in place");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(fact(r, "class"), spot(src, "Dog {"), "a class instance's class");
+    same(
+      fact(r, "interface"),
+      spot(src, "Named {"),
+      "an interface parameter's interface",
+    );
+    same(fact(r, "alias"), spot(src, "Point ="), "an object type's alias");
+    same(fact(r, "optional"), spot(src, "Dog {"), "an optional value's class");
+    same(fact(r, "in place"), "null", "a type written in place");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("completion after a '.' offers the value's members, and again as the member's name is typed", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "class Point {\n  x: i64;\n  private secret: i64 = 0;\n  constructor(x: i64) {\n    this.x = x;\n  }\n  norm(): i64 {\n    return this.x * this.x;\n  }\n}\nfunction main() {\n  const p = new Point(3);\n  print(p.);\n}\n";
-  const typed = src.replace("print(p.)", "print(p.n)");
-  file(dir, "complete.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "complete.fsh"));
+test(
+  "completion after a '.' offers the value's members, and again as the member's name is typed",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      "class Point {\n  x: i64;\n  private secret: i64 = 0;\n  constructor(x: i64) {\n    this.x = x;\n  }\n  norm(): i64 {\n    return this.x * this.x;\n  }\n}\nfunction main() {\n  const p = new Point(3);\n  print(p.);\n}\n";
+    const typed = src.replace("print(p.)", "print(p.n)");
+    file(dir, "complete.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "complete.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const first = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "p.)", 2))});
@@ -1018,43 +1391,78 @@ facts.set("typed", canon(again));
 const outside = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(typed, "print(", 3))});
 facts.set("outside", canon(outside));
 const code = await finish(s);
-facts.set("exit", code);`);
-  const want = `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"},{"kind":2,"label":"norm"}]}`;
-  same(fact(r, "members"), want, "the members after the '.'");
-  same(fact(r, "typed"), want, "the members as the name is typed");
-  same(fact(r, "outside"), `{"isIncomplete":false,"items":[]}`, "completion away from a '.'");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    const want = `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"},{"kind":2,"label":"norm"}]}`;
+    same(fact(r, "members"), want, "the members after the '.'");
+    same(fact(r, "typed"), want, "the members as the name is typed");
+    same(
+      fact(r, "outside"),
+      `{"isIncomplete":false,"items":[]}`,
+      "completion away from a '.'",
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("a name being typed completes to the names in scope and to another file's export, with its import", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "function main() {\n  const size = 3;\n  print(sc);\n}\n";
-  file(dir, "lib.fsh", "export function scale(x: i64): i64 {\n  return x * 2;\n}\n");
-  file(dir, "main.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "main.fsh"));
+test(
+  "a name being typed completes to the names in scope and to another file's export, with its import",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src = "function main() {\n  const size = 3;\n  print(sc);\n}\n";
+    file(
+      dir,
+      "lib.fsh",
+      "export function scale(x: i64): i64 {\n  return x * 2;\n}\n",
+    );
+    file(dir, "main.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "main.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const typed = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "sc)", 2))});
 facts.set("typed", canon(typed));
 const code = await finish(s);
-facts.set("exit", code);`);
-  const got = fact(r, "typed");
-  const edit = JSON.stringify('import { scale } from "./lib.fsh";\n');
-  const scale = `{"additionalTextEdits":[{"newText":${edit},"range":{"end":{"character":0,"line":0},"start":{"character":0,"line":0}}}],"detail":${JSON.stringify('import from "./lib.fsh"')},"kind":3,"label":"scale","sortText":"~scale"}`;
-  same(String(got.includes(`{"kind":3,"label":"main"}`)), "true", `main in scope in ${got}`);
-  same(String(got.includes(`{"kind":6,"label":"size"}`)), "true", `size in scope in ${got}`);
-  same(String(got.includes(scale)), "true", `scale with its import in ${got}`);
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    const got = fact(r, "typed");
+    const edit = JSON.stringify('import { scale } from "./lib.fsh";\n');
+    const scale = `{"additionalTextEdits":[{"newText":${edit},"range":{"end":{"character":0,"line":0},"start":{"character":0,"line":0}}}],"detail":${JSON.stringify('import from "./lib.fsh"')},"kind":3,"label":"scale","sortText":"~scale"}`;
+    same(
+      String(got.includes(`{"kind":3,"label":"main"}`)),
+      "true",
+      `main in scope in ${got}`,
+    );
+    same(
+      String(got.includes(`{"kind":6,"label":"size"}`)),
+      "true",
+      `size in scope in ${got}`,
+    );
+    same(
+      String(got.includes(scale)),
+      "true",
+      `scale with its import in ${got}`,
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("an enum's members and a class's static fields are completed, defined and referenced", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "enum Color {\n  Red,\n  Green,\n}\nclass Counter {\n  static readonly limit: i64 = 10;\n}\nfunction main() {\n  const c = Color.Green;\n  console.log(c === Color.Red, Counter.limit, Color.Green);\n}\n";
-  file(dir, "statics.fsh", src);
-  const refs = ',"context":{"includeDeclaration":true}';
-  const r = run(dir, `const uri = uriOf(join(dir, "statics.fsh"));
+test(
+  "an enum's members and a class's static fields are completed, defined and referenced",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      "enum Color {\n  Red,\n  Green,\n}\nclass Counter {\n  static readonly limit: i64 = 10;\n}\nfunction main() {\n  const c = Color.Green;\n  console.log(c === Color.Red, Counter.limit, Color.Green);\n}\n";
+    file(dir, "statics.fsh", src);
+    const refs = ',"context":{"includeDeclaration":true}';
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "statics.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
@@ -1069,45 +1477,95 @@ facts.set("field", canon(at(at(field, "range"), "start")));
 const green = await asked(s, "textDocument/references", uri, ${JSON.stringify(spot(src, "Green,", 1))}, ${JSON.stringify(refs)});
 facts.set("green", starts(green));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "members"), `{"isIncomplete":false,"items":[{"kind":20,"label":"Red"},{"kind":20,"label":"Green"}]}`, "the enum's members");
-  same(fact(r, "statics"), `{"isIncomplete":false,"items":[{"kind":5,"label":"limit"}]}`, "the class's static fields");
-  same(fact(r, "member"), spot(src, "Red,"), "Color.Red's definition");
-  same(fact(r, "field"), spot(src, "limit:"), "Counter.limit's definition");
-  same(fact(r, "green"), `[${spot(src, "Green,")},${spot(src, "Green;")},${spot(src, "Green);")}]`, "Color.Green's references");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "members"),
+      `{"isIncomplete":false,"items":[{"kind":20,"label":"Red"},{"kind":20,"label":"Green"}]}`,
+      "the enum's members",
+    );
+    same(
+      fact(r, "statics"),
+      `{"isIncomplete":false,"items":[{"kind":5,"label":"limit"}]}`,
+      "the class's static fields",
+    );
+    same(fact(r, "member"), spot(src, "Red,"), "Color.Red's definition");
+    same(fact(r, "field"), spot(src, "limit:"), "Counter.limit's definition");
+    same(
+      fact(r, "green"),
+      `[${spot(src, "Green,")},${spot(src, "Green;")},${spot(src, "Green);")}]`,
+      "Color.Green's references",
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("completion after a string's, an array's, a Map's or a Set's '.' offers what the checker accepts on it", () => {
-  const dir = scratch("fishc-lsp-");
-  const holders = ['const v = "hi";', "const v: i64[] = [1, 2];", "const v = new Map<string, i64>();", "const v = new Set<i64>();"];
-  let driver = "let s = await started(fishc, dir, 0);\n";
-  for (let i: usize = 0; i < holders.length; i++) {
-    const src = `function main() {\n  ${holders[i]!}\n  const _u = v.;\n}\n`;
-    file(dir, `b${i}.fsh`, src);
-    driver += `await opened(s, uriOf(join(dir, "b${i}.fsh")), ${JSON.stringify(src)});\n`;
-    driver += `const r${i} = await asked(s, "textDocument/completion", uriOf(join(dir, "b${i}.fsh")), ${JSON.stringify(spot(src, "v.;", 2))});\n`;
-    driver += `let n${i}: string[] = [];\nfor (const x of items(at(r${i}, "items"))) n${i}.push(shown(at(x, "label")) + ":" + shown(at(x, "kind")));\nfacts.set("b${i}", n${i}.join(" "));\n`;
-  }
-  driver += "const code = await finish(s);\nfacts.set(\"exit\", code);";
-  const r = run(dir, driver);
-  const methods = (names: string) => names.split(" ").map((n) => `${n}:2`).join(" ");
-  same(fact(r, "b0"), `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith graphemes includes indexOf isWellFormed lastIndexOf match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase toWellFormed trim trimEnd trimStart")}`, "a string's members");
-  const array = fact(r, "b1");
-  assert(array.startsWith("length:10 capacity:10 ") && array.includes(" push:2") && array.includes(" toSorted:2") && !array.includes("toHex"), `an i64[]'s members: ${array}`);
-  same(fact(r, "b2"), `size:10 ${methods("clear delete entries forEach get has keys set update values")}`, "a Map's members");
-  same(fact(r, "b3"), `size:10 ${methods("add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys symmetricDifference union values")}`, "a Set's members");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "completion after a string's, an array's, a Map's or a Set's '.' offers what the checker accepts on it",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const holders = [
+      'const v = "hi";',
+      "const v: i64[] = [1, 2];",
+      "const v = new Map<string, i64>();",
+      "const v = new Set<i64>();",
+    ];
+    let driver = "let s = await started(fishc, dir, 0);\n";
+    for (let i: usize = 0; i < holders.length; i++) {
+      const src = `function main() {\n  ${holders[i]!}\n  const _u = v.;\n}\n`;
+      file(dir, `b${i}.fsh`, src);
+      driver += `await opened(s, uriOf(join(dir, "b${i}.fsh")), ${JSON.stringify(src)});\n`;
+      driver += `const r${i} = await asked(s, "textDocument/completion", uriOf(join(dir, "b${i}.fsh")), ${JSON.stringify(spot(src, "v.;", 2))});\n`;
+      driver += `let n${i}: string[] = [];\nfor (const x of items(at(r${i}, "items"))) n${i}.push(shown(at(x, "label")) + ":" + shown(at(x, "kind")));\nfacts.set("b${i}", n${i}.join(" "));\n`;
+    }
+    driver += 'const code = await finish(s);\nfacts.set("exit", code);';
+    const r = run(dir, driver);
+    const methods = (names: string) =>
+      names
+        .split(" ")
+        .map((n) => `${n}:2`)
+        .join(" ");
+    same(
+      fact(r, "b0"),
+      `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith graphemes includes indexOf isWellFormed lastIndexOf match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase toWellFormed trim trimEnd trimStart")}`,
+      "a string's members",
+    );
+    const array = fact(r, "b1");
+    assert(
+      array.startsWith("length:10 capacity:10 ") &&
+        array.includes(" push:2") &&
+        array.includes(" toSorted:2") &&
+        !array.includes("toHex"),
+      `an i64[]'s members: ${array}`,
+    );
+    same(
+      fact(r, "b2"),
+      `size:10 ${methods("clear delete entries forEach get has keys set update values")}`,
+      "a Map's members",
+    );
+    same(
+      fact(r, "b3"),
+      `size:10 ${methods("add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys symmetricDifference union values")}`,
+      "a Set's members",
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("formatting replaces the whole document with its formatted text, and gives no edit once formatted", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "function main(){\nprint( 1 )\n}\n";
-  const formatted = "function main() {\n  print(1);\n}\n";
-  file(dir, "format.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "format.fsh"));
+test(
+  "formatting replaces the whole document with its formatted text, and gives no edit once formatted",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src = "function main(){\nprint( 1 )\n}\n";
+    const formatted = "function main() {\n  print(1);\n}\n";
+    file(dir, "format.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "format.fsh"));
 const doc = "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"options\\":{\\"tabSize\\":2,\\"insertSpaces\\":true}}";
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
@@ -1119,19 +1577,30 @@ const second = await s.request("textDocument/formatting", doc);
 const none = await s.next(answering(second));
 facts.set("formatted", canon(at(none, "result")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "edits"), `[{"newText":${JSON.stringify(formatted)},"range":{"end":{"character":0,"line":3},"start":{"character":0,"line":0}}}]`, "the formatting edit");
-  same(fact(r, "formatted"), "[]", "the edits once formatted");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "edits"),
+      `[{"newText":${JSON.stringify(formatted)},"range":{"end":{"character":0,"line":3},"start":{"character":0,"line":0}}}]`,
+      "the formatting edit",
+    );
+    same(fact(r, "formatted"), "[]", "the edits once formatted");
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("range formatting formats just the statements the selection touches", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "function main(){\nprint( 1 )\nprint( 2 )\n}\n";
-  const formatted = "function main(){\n  print(1);\nprint( 2 )\n}\n";
-  file(dir, "range.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "range.fsh"));
+test(
+  "range formatting formats just the statements the selection touches",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src = "function main(){\nprint( 1 )\nprint( 2 )\n}\n";
+    const formatted = "function main(){\n  print(1);\nprint( 2 )\n}\n";
+    file(dir, "range.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "range.fsh"));
 const doc = "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":1,\\"character\\":0},\\"end\\":{\\"line\\":2,\\"character\\":0}},\\"options\\":{\\"tabSize\\":2,\\"insertSpaces\\":true}}";
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
@@ -1139,17 +1608,29 @@ const first = await s.request("textDocument/rangeFormatting", doc);
 const edits = await s.next(answering(first));
 facts.set("edits", canon(at(edits, "result")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "edits"), `[{"newText":${JSON.stringify(formatted)},"range":{"end":{"character":0,"line":4},"start":{"character":0,"line":0}}}]`, "the range formatting edit");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "edits"),
+      `[{"newText":${JSON.stringify(formatted)},"range":{"end":{"character":0,"line":4},"start":{"character":0,"line":0}}}]`,
+      "the range formatting edit",
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("code lenses run and debug main and each test", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = 'function main() {\n  print(1);\n}\n\ntest("adds", () => {\n  assert(1 + 1 === 2);\n});\n';
-  file(dir, "lens.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "lens.fsh"));
+test(
+  "code lenses run and debug main and each test",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      'function main() {\n  print(1);\n}\n\ntest("adds", () => {\n  assert(1 + 1 === 2);\n});\n';
+    file(dir, "lens.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "lens.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const id = await s.request("textDocument/codeLens", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "}}");
@@ -1158,19 +1639,31 @@ const answered = await s.next(answering(id));
 for (const l of items(at(answered, "result"))) lenses.push(canon(at(at(at(l, "range"), "start"), "line")) + " " + shown(at(at(l, "command"), "title")) + " " + shown(at(at(l, "command"), "command")) + " " + canon(item(at(at(l, "command"), "arguments"), 1)));
 facts.set("lenses", lenses.join("; "));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "lenses"), `0 Run fsh.run null; 0 Debug fsh.debug null; 4 Run test fsh.runTest "adds"; 4 Debug test fsh.debugTest "adds"; 0 Explain borrows fsh.explainBorrows "main"`, "the lenses");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "lenses"),
+      `0 Run fsh.run null; 0 Debug fsh.debug null; 4 Run test fsh.runTest "adds"; 4 Debug test fsh.debugTest "adds"; 0 Explain borrows fsh.explainBorrows "main"`,
+      "the lenses",
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
-test("fish/explainBorrows explains a document's unsaved text, or one function in it, and gives another error as fishc check writes it", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "class P { n: i64; constructor(n: i64) { this.n = n; } }\nexport function take(p: P): void { console.log(p.n); }\nfunction moved(): void {\n  const a = new P(1);\n  take(a);\n  console.log(a.n);\n}\nfunction main() {\n  moved();\n}\n";
-  const bad = 'function main() { const x: i64 = "no"; }\n';
-  file(dir, "explain.fsh", "function main() {}\n");
-  file(dir, "bad.fsh", bad);
-  const r = run(dir, `const uri = uriOf(join(dir, "explain.fsh"));
+test(
+  "fish/explainBorrows explains a document's unsaved text, or one function in it, and gives another error as fishc check writes it",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      "class P { n: i64; constructor(n: i64) { this.n = n; } }\nexport function take(p: P): void { console.log(p.n); }\nfunction moved(): void {\n  const a = new P(1);\n  take(a);\n  console.log(a.n);\n}\nfunction main() {\n  moved();\n}\n";
+    const bad = 'function main() { const x: i64 = "no"; }\n';
+    file(dir, "explain.fsh", "function main() {}\n");
+    file(dir, "bad.fsh", bad);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "explain.fsh"));
 const badUri = uriOf(join(dir, "bad.fsh"));
 const doc = (u: string, name: string) => "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(u) + "}" + (name === "" ? "" : ",\\"name\\":" + JSON.stringify(name)) + "}";
 let s = await started(fishc, dir, 0);
@@ -1189,9 +1682,11 @@ const other = await s.request("fish/explainBorrows", doc(badUri, ""));
 const otherReply = await s.next(answering(other));
 facts.set("other", shown(at(at(otherReply, "result"), "text")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  const note = "'a' moved here: passing it to 'take' hands it over, as if 'take' kept it; pass 'a.clone()' to keep a copy";
-  const moved = ` 3 | function moved(): void {
+facts.set("exit", code);`,
+    );
+    const note =
+      "'a' moved here: passing it to 'take' hands it over, as if 'take' kept it; pass 'a.clone()' to keep a copy";
+    const moved = ` 3 | function moved(): void {
  4 |   const a = new P(1);
  5 |   take(a);
    |        ^ ${note}
@@ -1200,13 +1695,24 @@ facts.set("exit", code);`);
    |                   line 5: ${note}
    |                   the rest of this function isn't analysed past this error
  7 | }`;
-  same(fact(r, "moved"), moved, "one function, from the unsaved text");
-  assert(fact(r, "whole").includes(" 1 | class P") && fact(r, "whole").includes("error[E0201]") && fact(r, "whole").includes("10 | }"), `the whole document: ${fact(r, "whole")}`);
-  same(fact(r, "gone"), "-32602", "a function the document lacks");
-  assert(fact(r, "other").includes("error[E0101]") && fact(r, "other").includes("bad.fsh:1:34:"), `another error: ${fact(r, "other")}`);
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+    same(fact(r, "moved"), moved, "one function, from the unsaved text");
+    assert(
+      fact(r, "whole").includes(" 1 | class P") &&
+        fact(r, "whole").includes("error[E0201]") &&
+        fact(r, "whole").includes("10 | }"),
+      `the whole document: ${fact(r, "whole")}`,
+    );
+    same(fact(r, "gone"), "-32602", "a function the document lacks");
+    assert(
+      fact(r, "other").includes("error[E0101]") &&
+        fact(r, "other").includes("bad.fsh:1:34:"),
+      `another error: ${fact(r, "other")}`,
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
 // `count` locals, each its own line, which an edit adds to a body.
 function spares(count: usize): string {
@@ -1215,11 +1721,16 @@ function spares(count: usize): string {
   return out;
 }
 
-test("hover adds the layout of a binding's type, a union's tag and words, and a type's name in an annotation", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "class Pair {\n  a: i64 = 1;\n  b: boolean = true;\n}\nfunction main() {\n  const pair: Pair = new Pair();\n  const either: i64 | boolean = 2;\n  print(pair.a);\n  print(either);\n}\n";
-  file(dir, "laid.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "laid.fsh"));
+test(
+  "hover adds the layout of a binding's type, a union's tag and words, and a type's name in an annotation",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      "class Pair {\n  a: i64 = 1;\n  b: boolean = true;\n}\nfunction main() {\n  const pair: Pair = new Pair();\n  const either: i64 | boolean = 2;\n  print(pair.a);\n  print(either);\n}\n";
+    file(dir, "laid.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "laid.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
@@ -1230,33 +1741,85 @@ facts.set("either", shown(at(at(either, "contents"), "value")));
 const annotation = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(src, ": Pair", 3))});
 facts.set("annotation", shown(at(at(annotation, "contents"), "value")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  const p = fact(r, "pair");
-  assert(p.startsWith("```fsh\npair: Pair\n```") && p.includes("```text\nPair\n") && p.includes("  size   16 bytes, align 8\n") && p.includes("  parts  2 parts, 7 bytes of padding\n"), `the binding's hover: ${p}`);
-  const e = fact(r, "either");
-  assert(e.includes("  union  an i32 tag at offset 0, then 1 i64 word at offset 8, for 2 members\n"), `the union's hover: ${e}`);
-  const a = fact(r, "annotation");
-  assert(a.startsWith("```fsh\ntype Pair\n```") && a.includes("  size   16 bytes, align 8\n"), `the type name's hover: ${a}`);
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 120_000 });
+facts.set("exit", code);`,
+    );
+    const p = fact(r, "pair");
+    assert(
+      p.startsWith("```fsh\npair: Pair\n```") &&
+        p.includes("```text\nPair\n") &&
+        p.includes("  size   16 bytes, align 8\n") &&
+        p.includes("  parts  2 parts, 7 bytes of padding\n"),
+      `the binding's hover: ${p}`,
+    );
+    const e = fact(r, "either");
+    assert(
+      e.includes(
+        "  union  an i32 tag at offset 0, then 1 i64 word at offset 8, for 2 members\n",
+      ),
+      `the union's hover: ${e}`,
+    );
+    const a = fact(r, "annotation");
+    assert(
+      a.startsWith("```fsh\ntype Pair\n```") &&
+        a.includes("  size   16 bytes, align 8\n"),
+      `the type name's hover: ${a}`,
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
 
 test("a declaration's doc comment is found before the words leading to its name, and only there", () => {
-  const src = "/**\n * Adds one.\n * @param v the value\n */\nexport async function* inc(v: i64) {}\n/** A point. */ class P {\n  /** Its x. */\n  static readonly x: i64 = 1;\n}\n/* plain */ const a = 1;\n/** two */ const b = 1, c = 2;\n/**/ let d = 0;\n";
-  same(docAt(src, src.indexOf("inc") as usize) ?? "none", "Adds one.\n@param v the value", "a function's doc behind export async function*");
-  same(docAt(src, src.indexOf("P {") as usize) ?? "none", "A point.", "a class's doc on its line");
-  same(docAt(src, src.indexOf("x:") as usize) ?? "none", "Its x.", "a static field's doc");
-  same(docAt(src, src.indexOf("a =") as usize) ?? "none", "none", "a plain comment");
-  same(docAt(src, src.indexOf("b =") as usize) ?? "none", "two", "the first declarator's doc");
-  same(docAt(src, src.indexOf("c =") as usize) ?? "none", "none", "a later declarator, past a comma");
-  same(docAt(src, src.indexOf("d =") as usize) ?? "none", "none", "an empty comment");
+  const src =
+    "/**\n * Adds one.\n * @param v the value\n */\nexport async function* inc(v: i64) {}\n/** A point. */ class P {\n  /** Its x. */\n  static readonly x: i64 = 1;\n}\n/* plain */ const a = 1;\n/** two */ const b = 1, c = 2;\n/**/ let d = 0;\n";
+  same(
+    docAt(src, src.indexOf("inc") as usize) ?? "none",
+    "Adds one.\n@param v the value",
+    "a function's doc behind export async function*",
+  );
+  same(
+    docAt(src, src.indexOf("P {") as usize) ?? "none",
+    "A point.",
+    "a class's doc on its line",
+  );
+  same(
+    docAt(src, src.indexOf("x:") as usize) ?? "none",
+    "Its x.",
+    "a static field's doc",
+  );
+  same(
+    docAt(src, src.indexOf("a =") as usize) ?? "none",
+    "none",
+    "a plain comment",
+  );
+  same(
+    docAt(src, src.indexOf("b =") as usize) ?? "none",
+    "two",
+    "the first declarator's doc",
+  );
+  same(
+    docAt(src, src.indexOf("c =") as usize) ?? "none",
+    "none",
+    "a later declarator, past a comma",
+  );
+  same(
+    docAt(src, src.indexOf("d =") as usize) ?? "none",
+    "none",
+    "an empty comment",
+  );
 });
 
-test("hover shows the doc comment of the declaration named there beneath its type", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "/** How many to add. */\nconst STEP: i64 = 2;\n/**\n * Adds the step.\n */\nfunction bump(v: i64): i64 {\n  return v + STEP;\n}\nfunction main() {\n  print(bump(1));\n}\n";
-  file(dir, "doc.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "doc.fsh"));
+test(
+  "hover shows the doc comment of the declaration named there beneath its type",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src =
+      "/** How many to add. */\nconst STEP: i64 = 2;\n/**\n * Adds the step.\n */\nfunction bump(v: i64): i64 {\n  return v + STEP;\n}\nfunction main() {\n  print(bump(1));\n}\n";
+    file(dir, "doc.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "doc.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
@@ -1265,49 +1828,73 @@ facts.set("step", shown(at(at(step, "contents"), "value")));
 const bump = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(src, "bump(1)", 1))});
 facts.set("bump", shown(at(at(bump, "contents"), "value")));
 const code = await finish(s);
-facts.set("exit", code);`);
-  const st = fact(r, "step");
-  assert(st.includes("```\n\nHow many to add.\n\nDeclared in `doc.fsh:2`"), `the constant's hover: ${st}`);
-  const b = fact(r, "bump");
-  assert(b.includes("```\n\nAdds the step.\n\nDeclared in `doc.fsh:6`"), `the function's hover: ${b}`);
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 120_000 });
+facts.set("exit", code);`,
+    );
+    const st = fact(r, "step");
+    assert(
+      st.includes("```\n\nHow many to add.\n\nDeclared in `doc.fsh:2`"),
+      `the constant's hover: ${st}`,
+    );
+    const b = fact(r, "bump");
+    assert(
+      b.includes("```\n\nAdds the step.\n\nDeclared in `doc.fsh:6`"),
+      `the function's hover: ${b}`,
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
 
-test("each of several open documents, more than the server holds checks of, answers hover after edits to the others", () => {
-  const dir = scratch("fishc-lsp-");
-  const names = ["one", "two", "three", "four", "five", "six"];
-  let driver = "let s = await started(fishc, dir, 0);\n";
-  for (const n of names) {
-    const src = `function ${n}(v: i64): i64 {\n  return v + 1;\n}\nfunction main() {\n  const ${n}Total = ${n}(1);\n  print(${n}Total);\n}\n`;
-    file(dir, `${n}.fsh`, src);
-    driver += `await opened(s, uriOf(join(dir, "${n}.fsh")), ${JSON.stringify(src)});\nconst _${n} = await s.next(published(uriOf(join(dir, "${n}.fsh"))));\n`;
-  }
-  for (let round: usize = 0; round < 2; round++) {
+test(
+  "each of several open documents, more than the server holds checks of, answers hover after edits to the others",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const names = ["one", "two", "three", "four", "five", "six"];
+    let driver = "let s = await started(fishc, dir, 0);\n";
     for (const n of names) {
-      const edited = `function ${n}(v: i64): i64 {\n${spares(round + 1)}  return v + 1;\n}\nfunction main() {\n  const ${n}Total = ${n}(1);\n  print(${n}Total);\n}\n`;
-      driver += `await changed(s, uriOf(join(dir, "${n}.fsh")), ${round + 2}, ${JSON.stringify(edited)});\n`;
-      driver += `const h${n}${round} = await asked(s, "textDocument/hover", uriOf(join(dir, "${n}.fsh")), ${JSON.stringify(spot(edited, `print(${n}`, 6))});\n`;
-      driver += `facts.set("${n} ${round}", shown(at(at(h${n}${round}, "contents"), "value")));\n`;
+      const src = `function ${n}(v: i64): i64 {\n  return v + 1;\n}\nfunction main() {\n  const ${n}Total = ${n}(1);\n  print(${n}Total);\n}\n`;
+      file(dir, `${n}.fsh`, src);
+      driver += `await opened(s, uriOf(join(dir, "${n}.fsh")), ${JSON.stringify(src)});\nconst _${n} = await s.next(published(uriOf(join(dir, "${n}.fsh"))));\n`;
     }
-  }
-  driver += "const code = await finish(s);\nfacts.set(\"exit\", code);";
-  const r = run(dir, driver);
-  for (let round: usize = 0; round < 2; round++) {
-    for (const n of names) same(fact(r, `${n} ${round}`), `\`\`\`fsh\n${n}Total: i64\n\`\`\`\n\nDeclared in \`${n}.fsh:${6 + round}\`\n\n\`\`\`text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n\`\`\``, `the hover in ${n} after edit ${round + 1}`);
-  }
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 120_000 });
+    for (let round: usize = 0; round < 2; round++) {
+      for (const n of names) {
+        const edited = `function ${n}(v: i64): i64 {\n${spares(round + 1)}  return v + 1;\n}\nfunction main() {\n  const ${n}Total = ${n}(1);\n  print(${n}Total);\n}\n`;
+        driver += `await changed(s, uriOf(join(dir, "${n}.fsh")), ${round + 2}, ${JSON.stringify(edited)});\n`;
+        driver += `const h${n}${round} = await asked(s, "textDocument/hover", uriOf(join(dir, "${n}.fsh")), ${JSON.stringify(spot(edited, `print(${n}`, 6))});\n`;
+        driver += `facts.set("${n} ${round}", shown(at(at(h${n}${round}, "contents"), "value")));\n`;
+      }
+    }
+    driver += 'const code = await finish(s);\nfacts.set("exit", code);';
+    const r = run(dir, driver);
+    for (let round: usize = 0; round < 2; round++) {
+      for (const n of names)
+        same(
+          fact(r, `${n} ${round}`),
+          `\`\`\`fsh\n${n}Total: i64\n\`\`\`\n\nDeclared in \`${n}.fsh:${6 + round}\`\n\n\`\`\`text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n\`\`\``,
+          `the hover in ${n} after edit ${round + 1}`,
+        );
+    }
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
 
-test("a completion is checked again once a file it imports changes on disk", () => {
-  const dir = scratch("fishc-lsp-");
-  const lib = "export class Point {\n  x: i64;\n  constructor(x: i64) {\n    this.x = x;\n  }\n}\n";
-  const grown = lib.replace("  x: i64;\n", "  x: i64;\n  z: i64 = 0;\n");
-  const src = 'import { Point } from "./lib.fsh";\nfunction main() {\n  const p = new Point(3);\n  print(p.);\n}\n';
-  file(dir, "lib.fsh", lib);
-  file(dir, "main.fsh", src);
-  const r = run(dir, `const uri = uriOf(join(dir, "main.fsh"));
+test(
+  "a completion is checked again once a file it imports changes on disk",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const lib =
+      "export class Point {\n  x: i64;\n  constructor(x: i64) {\n    this.x = x;\n  }\n}\n";
+    const grown = lib.replace("  x: i64;\n", "  x: i64;\n  z: i64 = 0;\n");
+    const src =
+      'import { Point } from "./lib.fsh";\nfunction main() {\n  const p = new Point(3);\n  print(p.);\n}\n';
+    file(dir, "lib.fsh", lib);
+    file(dir, "main.fsh", src);
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "main.fsh"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, ${JSON.stringify(src)});
 const first = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "p.)", 2))});
@@ -1319,12 +1906,23 @@ await s.notify("textDocument/didSave", "{\\"textDocument\\":{\\"uri\\":" + JSON.
 const after = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "p.)", 2))});
 facts.set("after", canon(after));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "before"), `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"}]}`, "the members before");
-  same(fact(r, "after"), `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"},{"detail":"i64","kind":5,"label":"z"}]}`, "the members once lib.fsh changed on disk");
-  exited(r, 0);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(
+      fact(r, "before"),
+      `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"}]}`,
+      "the members before",
+    );
+    same(
+      fact(r, "after"),
+      `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"},{"detail":"i64","kind":5,"label":"z"}]}`,
+      "the members once lib.fsh changed on disk",
+    );
+    exited(r, 0);
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
 function readOr(path: string): string {
   try {
@@ -1334,12 +1932,16 @@ function readOr(path: string): string {
   }
 }
 
-test("the client's options and settings turn hints and lenses off and on, and --log records the traffic", () => {
-  const dir = scratch("fishc-lsp-");
-  const src = "function main() {\n  print(1);\n}\n";
-  file(dir, "toggle.fsh", src);
-  const log = join(dir, "lsp.log");
-  const r = run(dir, `const uri = uriOf(join(dir, "toggle.fsh"));
+test(
+  "the client's options and settings turn hints and lenses off and on, and --log records the traffic",
+  () => {
+    const dir = scratch("fishc-lsp-");
+    const src = "function main() {\n  print(1);\n}\n";
+    file(dir, "toggle.fsh", src);
+    const log = join(dir, "lsp.log");
+    const r = run(
+      dir,
+      `const uri = uriOf(join(dir, "toggle.fsh"));
 let s = await server(fishc, dir, 0, ${JSON.stringify(log)});
 const init = await s.request("initialize", "{\\"capabilities\\":{\\"workspace\\":{\\"codeLens\\":{\\"refreshSupport\\":true}}},\\"initializationOptions\\":{\\"inlayHints\\":false,\\"codeLens\\":false}}");
 const _init = await s.next(answering(init));
@@ -1359,23 +1961,49 @@ const on = await s.request("textDocument/codeLens", doc + "}");
 const onReply = await s.next(answering(on));
 facts.set("on", String(items(at(onReply, "result")).length));
 const code = await finish(s);
-facts.set("exit", code);`);
-  same(fact(r, "hints"), "[]", "the hints while turned off");
-  same(fact(r, "off"), "[]", "the lenses while turned off");
-  same(fact(r, "refresh"), `"fishc-1"`, "the refresh request's id");
-  same(fact(r, "on"), "3", "the lenses once turned on");
-  exited(r, 0);
-  const lines = readOr(log).split("\n").filter((l) => l !== "");
-  assert(lines.length > 0 && lines.every((l) => /^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\] (<-|->|!!) /.test(l)), `the log's lines:\n${lines.join("\n")}`);
-  assert(lines.some((l) => l.includes(`] <- {"jsonrpc":"2.0","id":1,"method":"initialize"`)), `no initialize received in:\n${lines.join("\n")}`);
-  assert(lines.some((l) => l.includes(`] -> {"jsonrpc":"2.0","id":1,"result":`)), `no initialize result sent in:\n${lines.join("\n")}`);
-  removed(dir);
-}, { timeout: 60_000 });
+facts.set("exit", code);`,
+    );
+    same(fact(r, "hints"), "[]", "the hints while turned off");
+    same(fact(r, "off"), "[]", "the lenses while turned off");
+    same(fact(r, "refresh"), `"fishc-1"`, "the refresh request's id");
+    same(fact(r, "on"), "3", "the lenses once turned on");
+    exited(r, 0);
+    const lines = readOr(log)
+      .split("\n")
+      .filter((l) => l !== "");
+    assert(
+      lines.length > 0 &&
+        lines.every((l) =>
+          /^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\] (<-|->|!!) /.test(l),
+        ),
+      `the log's lines:\n${lines.join("\n")}`,
+    );
+    assert(
+      lines.some((l) =>
+        l.includes(`] <- {"jsonrpc":"2.0","id":1,"method":"initialize"`),
+      ),
+      `no initialize received in:\n${lines.join("\n")}`,
+    );
+    assert(
+      lines.some((l) => l.includes(`] -> {"jsonrpc":"2.0","id":1,"result":`)),
+      `no initialize result sent in:\n${lines.join("\n")}`,
+    );
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);
 
 test("fishc lsp --log refuses a log it can't open", () => {
   const dir = scratch("fishc-lsp-");
-  const ran = spawnSync(fishcPath(), ["lsp", "--log", join(dir, "missing", "lsp.log")]);
+  const ran = spawnSync(fishcPath(), [
+    "lsp",
+    "--log",
+    join(dir, "missing", "lsp.log"),
+  ]);
   same(String(ran.status ?? -1), "2", "the exit code");
-  assert(text(ran.stderr).includes("fishc can't write the log"), text(ran.stderr));
+  assert(
+    text(ran.stderr).includes("fishc can't write the log"),
+    text(ran.stderr),
+  );
   removed(dir);
 });

@@ -1,4 +1,3 @@
-
 import { statSync } from "std:fs";
 import { dirname, resolve } from "std:path";
 import { randomUUIDv7 as uuidV7 } from "std:crypto";
@@ -10,9 +9,19 @@ declare function kill(pid: i32, signal: i32): i32;
 declare function fsh_rt_spawn_release(handle: i64): void;
 declare function fsh_rt_spawn_stdin(handle: i64): i64;
 declare function fsh_rt_spawn_write(fd: i64, data: Ptr<u8>, length: i64): i64;
-declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
+declare function fsh_rt_errno_words(
+  number: i64,
+  code: MutPtr<u8>,
+  codeSize: i64,
+  text: MutPtr<u8>,
+  textSize: i64,
+): void;
 declare function close(fd: i32): i32;
-declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
+declare function fsh_rt_stream_write(
+  stream: i32,
+  bytes: Ptr<u8>,
+  length: i64,
+): void;
 
 // A file read when asked, by its path, or standard input's when name is null. Its calls take it
 // over, so a temporary's, as in Bun.file(path).text(), outlives its statement.
@@ -54,8 +63,12 @@ export function stdin(): BunFile {
 }
 
 // Writes a file whole, making the directories it is in, and gives how many bytes it wrote.
-export async function write(destination: string, data: string | u8[]): Promise<i64> throws IoError {
-  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+export async function write(
+  destination: string,
+  data: string | u8[],
+): Promise<i64> throws IoError {
+  const bytes =
+    typeof data === "string" ? new TextEncoder().encode(data) : data;
   dirMake(dirname(destination), true, 511);
   const length = bytes.length as i64;
   await fileWrite(destination, bytes);
@@ -93,7 +106,9 @@ export function sleepSync(ms: i64): void {
   let left = ms;
   while (left > 0) {
     const now = left < 1000 ? left : 1000;
-    unsafe { usleep((now * 1000) as u32) };
+    unsafe {
+      usleep((now * 1000) as u32);
+    }
     left = left - now;
   }
 }
@@ -135,7 +150,13 @@ function found(command: string, path: string): string | null {
 }
 
 export type SpawnStdio = "pipe" | "inherit" | "ignore";
-export type SpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdin?: u8[] | "pipe" | "inherit" | "ignore"; stdout?: SpawnStdio; stderr?: SpawnStdio };
+export type SpawnOptions = {
+  cwd?: string;
+  env?: { [name: string]: string };
+  stdin?: u8[] | "pipe" | "inherit" | "ignore";
+  stdout?: SpawnStdio;
+  stderr?: SpawnStdio;
+};
 
 export class SyncSubprocess {
   pid: i64;
@@ -144,7 +165,13 @@ export class SyncSubprocess {
   success: boolean;
   stdout: u8[];
   stderr: u8[];
-  constructor(pid: i64, exitCode: i64 | null, signalCode: string | null, stdout: u8[], stderr: u8[]) {
+  constructor(
+    pid: i64,
+    exitCode: i64 | null,
+    signalCode: string | null,
+    stdout: u8[],
+    stderr: u8[],
+  ) {
     this.pid = pid;
     this.exitCode = exitCode;
     this.signalCode = signalCode;
@@ -163,7 +190,12 @@ function streamMode(given: SpawnStdio | null): i64 {
 // Bun's TypeError for a string the C call would cut short, as an IoError with its code.
 function nulFree(s: string, what: string): void throws IoError {
   if (!s.includes("\0")) return;
-  let bad = new IoError("The " + what + " must be a string without null bytes. Received " + JSON.stringify(s));
+  let bad = new IoError(
+    "The " +
+      what +
+      " must be a string without null bytes. Received " +
+      JSON.stringify(s),
+  );
   bad.code = "ERR_INVALID_ARG_VALUE";
   throw bad;
 }
@@ -171,9 +203,16 @@ function nulFree(s: string, what: string): void throws IoError {
 // What a spawn hands the runtime: the command's file, found on PATH unless it has a slash, its
 // stdin's bytes, the runtime's flags and the environment's "K=V" pairs. stdin is options.stdin's
 // unless given, and /dev/null when neither says; "pipe" pipes it with no bytes of its own.
-function spawnPlan(cmd: Ref<string[]>, options: Ref<SpawnOptions>, stdin: "pipe" | "inherit" | "ignore" | null, out: SpawnStdio, err: SpawnStdio): [string, u8[], i64, string[]] throws IoError {
+function spawnPlan(
+  cmd: Ref<string[]>,
+  options: Ref<SpawnOptions>,
+  stdin: "pipe" | "inherit" | "ignore" | null,
+  out: SpawnStdio,
+  err: SpawnStdio,
+): [string, u8[], i64, string[]] throws IoError {
   if (cmd.length === 0) throw new IoError("cmd must not be empty");
-  for (let i: usize = 0; i < cmd.length; i++) nulFree(cmd[i], "argument 'args[" + i + "]'");
+  for (let i: usize = 0; i < cmd.length; i++)
+    nulFree(cmd[i], "argument 'args[" + i + "]'");
   const command = cmd[0];
   let input: u8[] = [];
   // argv[0] travels in the arguments, so the command can be its path while keeping its name.
@@ -205,7 +244,9 @@ function spawnPlan(cmd: Ref<string[]>, options: Ref<SpawnOptions>, stdin: "pipe"
   if (!command.includes("/")) {
     const at = found(command, path);
     if (at === null) {
-      let missing = new IoError('Executable not found in $PATH: "' + command + '"');
+      let missing = new IoError(
+        'Executable not found in $PATH: "' + command + '"',
+      );
       missing.code = "ENOENT";
       missing.path = command;
       throw missing;
@@ -223,23 +264,57 @@ function signalNumber(name: string): i64 {
 }
 
 function signalName(n: i64): string {
-  return unsafe { fsh_rt_signal_name(n).isNull() ? "SIG" + n : fromCString(fsh_rt_signal_name(n)) };
+  return unsafe {
+    fsh_rt_signal_name(n).isNull()
+      ? "SIG" + n
+      : fromCString(fsh_rt_signal_name(n))
+  };
 }
 
 // Runs a command to its end. stdin is /dev/null unless given, and stdout and stderr are piped
 // unless asked otherwise; env, when given, is the child's whole environment, and its PATH, when
 // it has one, is where the command is looked for.
 @blocking
-export function spawnSync(cmd: string[], options: SpawnOptions = {}): SyncSubprocess throws IoError {
-  const [file, input, flags, pairs] = spawnPlan(cmd, options, null, options.stdout ?? "pipe", options.stderr ?? "pipe");
-  const [pid, status, signo, stdout, stderr] = processSpawn(file, cmd, options.cwd ?? "", input, flags, pairs);
+export function spawnSync(
+  cmd: string[],
+  options: SpawnOptions = {},
+): SyncSubprocess throws IoError {
+  const [file, input, flags, pairs] = spawnPlan(
+    cmd,
+    options,
+    null,
+    options.stdout ?? "pipe",
+    options.stderr ?? "pipe",
+  );
+  const [pid, status, signo, stdout, stderr] = processSpawn(
+    file,
+    cmd,
+    options.cwd ?? "",
+    input,
+    flags,
+    pairs,
+  );
   const signal = signo === 0 ? null : signalName(signo);
-  return new SyncSubprocess(pid, status < 0 ? null : status, signal, stdout, stderr);
+  return new SyncSubprocess(
+    pid,
+    status < 0 ? null : status,
+    signal,
+    stdout,
+    stderr,
+  );
 }
 
 // Bun.spawn's options this subset takes: stdio gives all three streams at once, in place of stdin,
 // stdout and stderr, and detached starts the child in a process group of its own.
-export type BunSpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdin?: u8[] | "pipe" | "inherit" | "ignore"; stdout?: SpawnStdio; stderr?: SpawnStdio; stdio?: [SpawnStdio, SpawnStdio, SpawnStdio]; detached?: boolean };
+export type BunSpawnOptions = {
+  cwd?: string;
+  env?: { [name: string]: string };
+  stdin?: u8[] | "pipe" | "inherit" | "ignore";
+  stdout?: SpawnStdio;
+  stderr?: SpawnStdio;
+  stdio?: [SpawnStdio, SpawnStdio, SpawnStdio];
+  detached?: boolean;
+};
 
 // How a child is doing, and the channels its exit code and output come through. The first of
 // exited, stdout and stderr awaited claims the wait, which reads the child's output as it runs and
@@ -265,8 +340,14 @@ class ChildState {
   }
   [Symbol.dispose](): void {
     const fd = this.input.exchange(-1);
-    if (fd >= 0) unsafe { close(fd as i32) };
-    if (!this.claimed.load()) unsafe { fsh_rt_spawn_release(this.handle) };
+    if (fd >= 0)
+      unsafe {
+        close(fd as i32);
+      }
+    if (!this.claimed.load())
+      unsafe {
+        fsh_rt_spawn_release(this.handle);
+      }
   }
 }
 
@@ -284,7 +365,8 @@ export class FileSink {
 
   // Keeps the chunk, a string as UTF-8, to send, and gives its length in bytes.
   write(chunk: string | u8[]): i64 {
-    const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
+    const bytes =
+      typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
     const n = bytes.length as i64;
     this.#state.pending.update((p) => {
       for (const b of bytes) p.push(b);
@@ -303,7 +385,10 @@ export class FileSink {
   }
 }
 
-async function sinkSend(state: shared<ChildState>, closing: boolean): Promise<i64> throws IoError {
+async function sinkSend(
+  state: shared<ChildState>,
+  closing: boolean,
+): Promise<i64> throws IoError {
   if (!state.claimed.exchange(true)) spawn(childWaited(state.clone()));
   const _turn = await state.writing.acquire();
   const bytes = state.pending.update((p): u8[] => p.splice(0));
@@ -311,12 +396,17 @@ async function sinkSend(state: shared<ChildState>, closing: boolean): Promise<i6
   const n = bytes.length as i64;
   if (n > 0) {
     if (fd < 0) throw sinkError(32);
-    const failed = await spawnBlocking(() => unsafe { fsh_rt_spawn_write(fd, ptrOf(bytes[0]), n) });
+    const failed = await spawnBlocking(
+      () => unsafe { fsh_rt_spawn_write(fd, ptrOf(bytes[0]), n) },
+    );
     if (failed !== 0) throw sinkError(failed);
   }
   if (closing) {
     const open = state.input.exchange(-1);
-    if (open >= 0) unsafe { close(open as i32) };
+    if (open >= 0)
+      unsafe {
+        close(open as i32);
+      }
   }
   return n;
 }
@@ -325,9 +415,13 @@ async function sinkSend(state: shared<ChildState>, closing: boolean): Promise<i6
 function sinkError(errno: i64): IoError {
   let code: u8[] = new Array(32).fill(0 as u8);
   let text: u8[] = new Array(200).fill(0 as u8);
-  unsafe { fsh_rt_errno_words(errno, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  unsafe {
+    fsh_rt_errno_words(errno, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200);
+  }
   const name = unsafe { fromCString(ptrOf(code[0])) };
-  let e = new IoError(name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", write");
+  let e = new IoError(
+    name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", write",
+  );
   e.code = name;
   e.syscall = "write";
   return e;
@@ -376,12 +470,12 @@ export class Subprocess {
     return childText(this.#state.clone(), true);
   }
 
-
   // Sends the child a signal, SIGTERM unless named, unless it has already ended.
   kill(signal: string | i64 = "SIGTERM"): void {
     if (this.#state.ended.load()) return;
     const n = typeof signal === "string" ? signalNumber(signal) : signal;
-    if (unsafe { kill(this.pid as i32, n as i32) } === 0) this.#state.killed.store(true);
+    if (unsafe { kill(this.pid as i32, n as i32) } === 0)
+      this.#state.killed.store(true);
   }
 }
 
@@ -399,7 +493,10 @@ async function childExited(state: shared<ChildState>): Promise<i64> {
   }
 }
 
-async function* childText(state: shared<ChildState>, err: boolean): AsyncGenerator<string> {
+async function* childText(
+  state: shared<ChildState>,
+  err: boolean,
+): AsyncGenerator<string> {
   if (!state.claimed.exchange(true)) spawn(childWaited(state.clone()));
   let text: string | null = null;
   if (err) text = await state.err.receive();
@@ -414,7 +511,9 @@ async function childWaited(state: shared<ChildState>): Promise<void> {
   let stdout = "";
   let stderr = "";
   try {
-    const [_pid, status, signo, outBytes, errBytes] = await spawnBlocking(() => processFinish(handle));
+    const [_pid, status, signo, outBytes, errBytes] = await spawnBlocking(() =>
+      processFinish(handle),
+    );
     state.status.store(status);
     state.signal.store(signo);
     code = status >= 0 ? status : 128 + signo;
@@ -431,11 +530,30 @@ async function childWaited(state: shared<ChildState>): Promise<void> {
 
 // Starts a command and gives the running child at once. stdin is /dev/null, stdout piped and
 // stderr inherited unless asked otherwise, as Bun has them; a piped stdin is the child's FileSink.
-function spawning(cmd: string[], options: BunSpawnOptions = {}): Subprocess throws IoError {
+function spawning(
+  cmd: string[],
+  options: BunSpawnOptions = {},
+): Subprocess throws IoError {
   const stdio = options.stdio;
-  const [file, input, flags, pairs] = stdio === null ? spawnPlan(cmd, options, null, options.stdout ?? "pipe", options.stderr ?? "inherit") : spawnPlan(cmd, options, stdio[0], stdio[1], stdio[2]);
+  const [file, input, flags, pairs] =
+    stdio === null
+      ? spawnPlan(
+          cmd,
+          options,
+          null,
+          options.stdout ?? "pipe",
+          options.stderr ?? "inherit",
+        )
+      : spawnPlan(cmd, options, stdio[0], stdio[1], stdio[2]);
   const group: i64 = options.detached === true ? 1024 : 0;
-  const [pid, handle, _signo, _out, _err] = processSpawn(file, cmd, options.cwd ?? "", input, flags + 512 + group, pairs);
+  const [pid, handle, _signo, _out, _err] = processSpawn(
+    file,
+    cmd,
+    options.cwd ?? "",
+    input,
+    flags + 512 + group,
+    pairs,
+  );
   const piped = stdio === null ? options.stdin === "pipe" : stdio[0] === "pipe";
   const fd: i64 = piped ? unsafe { fsh_rt_spawn_stdin(handle) } : -1;
   const state = shared(new ChildState(handle, fd));
@@ -443,14 +561,30 @@ function spawning(cmd: string[], options: BunSpawnOptions = {}): Subprocess thro
 }
 
 // Bun.serve's options this subset takes. fetch is async, and the port 3000 unless given.
-export type BunServeOptions = { port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; signal?: AbortSignal; fetch: (req: Request) => Promise<Response> };
+export type BunServeOptions = {
+  port?: i64;
+  hostname?: string;
+  unix?: string;
+  tls?: { cert: string; key: string };
+  signal?: AbortSignal;
+  fetch: (req: Request) => Promise<Response>;
+};
 
 // Serves until the signal, or the first SIGINT or SIGTERM, stops it: unlike Bun's, it is awaited,
 // or spawned to run beside the rest of the program, and gives no Server.
 async function serving(options: BunServeOptions): Promise<void> throws IoError {
   const unix = options.unix;
-  const port = unix === null ? options.port ?? 3000 : options.port;
-  const server = await serve({ port, hostname: options.hostname, unix, tls: options.tls, signal: options.signal }, options.fetch);
+  const port = unix === null ? (options.port ?? 3000) : options.port;
+  const server = await serve(
+    {
+      port,
+      hostname: options.hostname,
+      unix,
+      tls: options.tls,
+      signal: options.signal,
+    },
+    options.fetch,
+  );
   await server.finished;
 }
 
@@ -463,7 +597,12 @@ type ShellWord = { parts: string[]; values: usize[] };
 const SHELL_SPECIAL = "|&;<>()$`*?[]{}";
 
 function shellRefused(what: string): void {
-  assert(false, "'$' runs one command with its arguments, and " + what + " isn't supported yet; quote it to pass it as text");
+  assert(
+    false,
+    "'$' runs one command with its arguments, and " +
+      what +
+      " isn't supported yet; quote it to pass it as text",
+  );
 }
 
 // The template's words, each its texts with the values between them, split at unquoted
@@ -488,12 +627,13 @@ function shellWords(strings: string[]): ShellWord[] {
       if (quote === "'") {
         if (c === "'") quote = "";
         else parts[last] = parts[last] + c;
-      } else if (quote === "\"") {
-        if (c === "\"") quote = "";
-        else if (c === "\\" && j + 1 < s.length && "\"\\$`".includes(s[j + 1])) {
+      } else if (quote === '"') {
+        if (c === '"') quote = "";
+        else if (c === "\\" && j + 1 < s.length && '"\\$`'.includes(s[j + 1])) {
           j++;
           parts[last] = parts[last] + s[j];
-        } else if (c === "$" || c === "`") shellRefused("'" + c + "' inside double quotes");
+        } else if (c === "$" || c === "`")
+          shellRefused("'" + c + "' inside double quotes");
         else parts[last] = parts[last] + c;
       } else if (c === " " || c === "\t" || c === "\n") {
         if (open) {
@@ -502,7 +642,7 @@ function shellWords(strings: string[]): ShellWord[] {
           values = [];
           open = false;
         }
-      } else if (c === "'" || c === "\"") {
+      } else if (c === "'" || c === '"') {
         quote = c;
         open = true;
       } else if (c === "\\") {
@@ -511,7 +651,8 @@ function shellWords(strings: string[]): ShellWord[] {
           parts[last] = parts[last] + s[j];
           open = true;
         }
-      } else if (SHELL_SPECIAL.includes(c) || (c === "~" && !open)) shellRefused("an unquoted '" + c + "'");
+      } else if (SHELL_SPECIAL.includes(c) || (c === "~" && !open))
+        shellRefused("an unquoted '" + c + "'");
       else {
         parts[last] = parts[last] + c;
         open = true;
@@ -526,7 +667,10 @@ function shellWords(strings: string[]): ShellWord[] {
 }
 
 // The arguments the words give with these values. A word that is only an empty array gives none.
-function shellArgs(words: Ref<ShellWord[]>, values: Ref<ShellValue[]>): string[] {
+function shellArgs(
+  words: Ref<ShellWord[]>,
+  values: Ref<ShellValue[]>,
+): string[] {
   let args: string[] = [];
   for (const w of words) {
     let arg = w.parts[0];
@@ -638,10 +782,17 @@ export class ShellPromise {
     const env = this.variables;
     const r = await spawnBlocking(() => shellRun(args, cwd, env));
     if (!this.silent) {
-      if (r.stdout.length > 0) unsafe { fsh_rt_stream_write(1, ptrOf(r.stdout[0]), r.stdout.length as i64) };
-      if (r.stderr.length > 0) unsafe { fsh_rt_stream_write(2, ptrOf(r.stderr[0]), r.stderr.length as i64) };
+      if (r.stdout.length > 0)
+        unsafe {
+          fsh_rt_stream_write(1, ptrOf(r.stdout[0]), r.stdout.length as i64);
+        }
+      if (r.stderr.length > 0)
+        unsafe {
+          fsh_rt_stream_write(2, ptrOf(r.stderr[0]), r.stderr.length as i64);
+        }
     }
-    if (r.exitCode !== 0 && this.throwing) throw new ShellError(r.stdout, r.stderr, r.exitCode);
+    if (r.exitCode !== 0 && this.throwing)
+      throw new ShellError(r.stdout, r.stderr, r.exitCode);
     return r;
   }
 
@@ -662,20 +813,37 @@ export class ShellPromise {
 // Runs a command to its end, a command that can't start giving exit code 1 and why on stderr,
 // as Bun's shell does.
 @blocking
-function shellRun(args: string[], cwd: string | null, env: { [name: string]: string } | null): ShellOutput {
+function shellRun(
+  args: string[],
+  cwd: string | null,
+  env: { [name: string]: string } | null,
+): ShellOutput {
   try {
-    const r = env === null ? spawnSync(args, { cwd: cwd ?? undefined }) : spawnSync(args, { cwd: cwd ?? undefined, env });
+    const r =
+      env === null
+        ? spawnSync(args, { cwd: cwd ?? undefined })
+        : spawnSync(args, { cwd: cwd ?? undefined, env });
     const code = r.exitCode ?? 128 + signalNumber(r.signalCode ?? "SIGKILL");
     return new ShellOutput(r.stdout, r.stderr, code);
   } catch (e) {
-    const why = e.code === "ENOENT" && e.path !== null ? "command not found: " + e.path : e.message;
-    return new ShellOutput([], new TextEncoder().encode("bun: " + why + "\n"), 1);
+    const why =
+      e.code === "ENOENT" && e.path !== null
+        ? "command not found: " + e.path
+        : e.message;
+    return new ShellOutput(
+      [],
+      new TextEncoder().encode("bun: " + why + "\n"),
+      1,
+    );
   }
 }
 
 // Runs a command parsed from the template, without a shell: each interpolated value is one
 // argument, or one each for an array's elements, however it is spelled.
-export function $(comptime strings: TemplateStringsArray, ...values: ShellValue[]): ShellPromise {
+export function $(
+  comptime strings: TemplateStringsArray,
+  ...values: ShellValue[]
+): ShellPromise {
   return new ShellPromise(shellArgs(comptime shellWords(strings), values));
 }
 
@@ -708,7 +876,7 @@ export class BunHash {
 
   xxHash64(data: string | u8[], seed: i64 | bigint = 0): bigint {
     const [b, n] = hashBytes(data);
-    const s: u64 = typeof seed === "bigint" ? seed as u64 : seed as u64;
+    const s: u64 = typeof seed === "bigint" ? (seed as u64) : (seed as u64);
     return BigInt(unsafe { fsh_rt_xxhash64(s, ptrOf(b[0]), n) });
   }
 }

@@ -44,7 +44,10 @@ function ffiParamName(p: Ref<AstParam>): string {
 }
 
 function ffiEnds(s: string, suffix: string): boolean {
-  return s.length >= suffix.length && s.slice((s.length - suffix.length) as i64) === suffix;
+  return (
+    s.length >= suffix.length &&
+    s.slice((s.length - suffix.length) as i64) === suffix
+  );
 }
 
 function ffiSafeName(c: string): string {
@@ -63,16 +66,34 @@ function ffiSafeName(c: string): string {
 }
 
 // The declared function's parameter `param` marked as owned or borrowed.
-function ffiMarked(input: AstStmt, param: i64, mark: string, what: string): AstStmt {
+function ffiMarked(
+  input: AstStmt,
+  param: i64,
+  mark: string,
+  what: string,
+): AstStmt {
   let d = input;
   if (d.kind !== "declare") return d;
   let f = d.body.clone();
   if (f.kind !== "function") return d;
   let p = f.params[param as usize].clone();
   const name = ffiParamName(p);
-  assert(name.length > 0, "'@" + what + "' marks a parameter written as a name");
-  assert(ffiPointee(p.type).length > 0, "'@" + what + "' marks a pointer to a C type, as 'MutPtr<FILE>', and '" + name + "' isn't one");
-  assert(!ffiEnds(name, FFI_OWNS) && !ffiEnds(name, FFI_BORROWS), "'" + name + "' is marked both '@owns' and '@borrows'");
+  assert(
+    name.length > 0,
+    "'@" + what + "' marks a parameter written as a name",
+  );
+  assert(
+    ffiPointee(p.type).length > 0,
+    "'@" +
+      what +
+      "' marks a pointer to a C type, as 'MutPtr<FILE>', and '" +
+      name +
+      "' isn't one",
+  );
+  assert(
+    !ffiEnds(name, FFI_OWNS) && !ffiEnds(name, FFI_BORROWS),
+    "'" + name + "' is marked both '@owns' and '@borrows'",
+  );
   if (p.pattern.kind === "ident") p.pattern.name = name + mark;
   f.params[param as usize] = p;
   d.body = f;
@@ -91,7 +112,10 @@ function ffiWrapped(input: AstStmt, owned: boolean): Ast[] {
   let cleaned: AstParam[] = [];
   for (const written of f.params) {
     let p = written.clone();
-    assert(!p.rest, "'" + cName + "' takes C varargs, which a safe wrapper can't pass on");
+    assert(
+      !p.rest,
+      "'" + cName + "' takes C varargs, which a safe wrapper can't pass on",
+    );
     let name = ffiParamName(p);
     const t = p.type.clone();
     const pointee = ffiPointee(t);
@@ -105,24 +129,47 @@ function ffiWrapped(input: AstStmt, owned: boolean): Ast[] {
     }
     if (p.pattern.kind === "ident") p.pattern.name = ffiText(name);
     cleaned.push(p.clone());
-    assert(name.length > 0, "'" + cName + "' has a parameter that isn't a name, which a safe wrapper can't pass on");
+    assert(
+      name.length > 0,
+      "'" +
+        cName +
+        "' has a parameter that isn't a name, which a safe wrapper can't pass on",
+    );
     const v = ident(name);
     let wrapped = p.clone();
     if (kind === "") {
-      const cString = t !== null && t.kind === "ref" && t.name === "Ptr" && pointee === "u8";
-      assert(pointee.length === 0 || cString, "'" + name + "' of '" + cName + "' is a pointer; mark it '@borrows' or '@owns' so the wrapper knows who frees it");
+      const cString =
+        t !== null && t.kind === "ref" && t.name === "Ptr" && pointee === "u8";
+      assert(
+        pointee.length === 0 || cString,
+        "'" +
+          name +
+          "' of '" +
+          cName +
+          "' is a pointer; mark it '@borrows' or '@owns' so the wrapper knows who frees it",
+      );
       args.push(v);
     } else {
       const owner = ffiRef("Owned" + pointee, []);
       const raw = kind === "owns" ? quote`${v}.release()` : quote`${v}.raw()`;
-      args.push(ffiIsMut(t) || t === null ? raw : quote`${raw} as ${t.clone()}`);
+      args.push(
+        ffiIsMut(t) || t === null ? raw : quote`${raw} as ${t.clone()}`,
+      );
       wrapped.type = kind === "owns" ? owner : ffiRef("Ref", [owner]);
     }
     params.push(wrapped);
   }
   f.params = cleaned;
   d.body = f.clone();
-  const call: AstExpr = { kind: "call", callee: ident(cName), typeArgs: [], args: args, optional: false, start: 0, end: 0 };
+  const call: AstExpr = {
+    kind: "call",
+    callee: ident(cName),
+    typeArgs: [],
+    args: args,
+    optional: false,
+    start: 0,
+    end: 0,
+  };
   const returns = f.returnType.clone();
   const pointee = ffiPointee(returns);
   const wrapperName = ident(ffiSafeName(cName));
@@ -130,15 +177,25 @@ function ffiWrapped(input: AstStmt, owned: boolean): Ast[] {
     unsafe { ${call.clone()}; }
   }`;
   if (owned) {
-    assert(pointee.length > 0, "'@owns' on '" + cName + "' says the pointer it returns is the caller's to free, but it doesn't return a pointer to a C type");
+    assert(
+      pointee.length > 0,
+      "'@owns' on '" +
+        cName +
+        "' says the pointer it returns is the caller's to free, but it doesn't return a pointer to a C type",
+    );
     const owner = ffiRef("Owned" + pointee, []);
-    const made = ffiIsMut(returns) ? ident("r") : quote`unsafe { ${ident("r")} as ${ffiRef("MutPtr", [ffiRef(pointee, [])])} }`;
+    const made = ffiIsMut(returns)
+      ? ident("r")
+      : quote`unsafe { ${ident("r")} as ${ffiRef("MutPtr", [ffiRef(pointee, [])])} }`;
     wrapper = quote`function ${wrapperName.clone()}(): ${owner.clone()} | null {
       const ${ident("r")} = unsafe { ${call.clone()} };
       if (unsafe { ${ident("r")}.isNull() }) return null;
       return new ${ident("Owned" + pointee)}(${made});
     }`;
-  } else if (returns !== null && !(returns.kind === "ref" && returns.name === "void")) {
+  } else if (
+    returns !== null &&
+    !(returns.kind === "ref" && returns.name === "void")
+  ) {
     wrapper = quote`function ${wrapperName.clone()}(): ${returns.clone()} {
       return unsafe { ${call} };
     }`;
@@ -151,13 +208,18 @@ function ffiWrapped(input: AstStmt, owned: boolean): Ast[] {
 // dropped. `raw()` lends the pointer, valid while the owner lives; `release()` hands it over,
 // leaving nothing to free.
 export macro function frees(input: AstStmt, free: AstExpr): Ast[] {
-  assert(input.kind === "class", "'@frees' applies to the class of a C type, as '@frees(fclose) @c class FILE {}'");
+  assert(
+    input.kind === "class",
+    "'@frees' applies to the class of a C type, as '@frees(fclose) @c class FILE {}'",
+  );
   if (input.kind !== "class") return [input];
   const name = input.name;
   assert(name !== null, "'@frees' needs a named class");
   if (name === null) return [input];
   const t = ffiRef(name, []);
-  return [input, quote`class ${ident("Owned" + name)} {
+  return [
+    input,
+    quote`class ${ident("Owned" + name)} {
     private ptr: MutPtr<${t.clone()}>;
     constructor(ptr: MutPtr<${t.clone()}>) {
       this.ptr = ptr;
@@ -173,14 +235,18 @@ export macro function frees(input: AstStmt, free: AstExpr): Ast[] {
     [Symbol.dispose]() {
       if (!unsafe { this.ptr.isNull() }) unsafe { ${free}(this.ptr); }
     }
-  }`];
+  }`,
+  ];
 }
 
 // @owns on a declared C function: the pointer it returns is the caller's, freed on drop through
 // the type's Owned class. On a parameter: the function takes the pointer over, so the wrapper
 // takes the owner and hands the pointer to C.
 export macro function owns(input: AstStmt, param: i64 = -1): Ast[] {
-  assert(input.kind === "declare" && input.body.kind === "function", "'@owns' applies to a C function written with 'declare function', or to one of its parameters");
+  assert(
+    input.kind === "declare" && input.body.kind === "function",
+    "'@owns' applies to a C function written with 'declare function', or to one of its parameters",
+  );
   if (param >= 0) return [ffiMarked(input, param, FFI_OWNS, "owns")];
   return ffiWrapped(input, true);
 }
@@ -188,7 +254,10 @@ export macro function owns(input: AstStmt, param: i64 = -1): Ast[] {
 // @borrows on a declared C function: it gives nothing for the caller to free, and gets a safe
 // wrapper. On a parameter: the function only uses the pointer, so the wrapper borrows the owner.
 export macro function borrows(input: AstStmt, param: i64 = -1): Ast[] {
-  assert(input.kind === "declare" && input.body.kind === "function", "'@borrows' applies to a C function written with 'declare function', or to one of its parameters");
+  assert(
+    input.kind === "declare" && input.body.kind === "function",
+    "'@borrows' applies to a C function written with 'declare function', or to one of its parameters",
+  );
   if (param >= 0) return [ffiMarked(input, param, FFI_BORROWS, "borrows")];
   return ffiWrapped(input, false);
 }

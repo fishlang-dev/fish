@@ -1,8 +1,22 @@
 import { bodyOf, type Arenas } from "./arenas.fsh";
 import { catalogued, noted, type CompileError } from "./diag.fsh";
 import type { InstanceId } from "./ids.fsh";
-import { nextId, renumberStmt, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
-import type { Declarator, Expr, Func, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
+import {
+  nextId,
+  renumberStmt,
+  walkWhile,
+  type AnyNode,
+  type Ids,
+} from "./nodes.fsh";
+import type {
+  Declarator,
+  Expr,
+  Func,
+  Pattern,
+  Span,
+  Stmt,
+  TypeNode,
+} from "./parser.fsh";
 import { cloneExpr, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
 
 // A program's top-level statements that do something rather than declare, gathered while its
@@ -12,7 +26,22 @@ import { cloneExpr, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
 // The function holding the program's start-up code, named so no program can write it.
 export const START_UP = "start-up";
 
-const RUNS = new Set(["expr", "if", "while", "doWhile", "switch", "labeled", "throw", "try", "for", "forIn", "forOf", "block", "unsafe", "debugger"]);
+const RUNS = new Set([
+  "expr",
+  "if",
+  "while",
+  "doWhile",
+  "switch",
+  "labeled",
+  "throw",
+  "try",
+  "for",
+  "forIn",
+  "forOf",
+  "block",
+  "unsafe",
+  "debugger",
+]);
 
 // Whether a top-level statement runs at start-up rather than declaring something.
 export function runsAtStartUp(s: Ref<Stmt>): boolean {
@@ -22,8 +51,15 @@ export function runsAtStartUp(s: Ref<Stmt>): boolean {
 // An entry file's `main();` or `await main();`, which says only what a native program does anyway.
 export function callsMain(s: Ref<Stmt>): boolean {
   if (s.kind !== "expr") return false;
-  const e: Ref<Expr> = s.expr.kind === "unary" && s.expr.op === "await" ? s.expr.operand : s.expr;
-  return e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "main" && e.args.length === 0 && e.typeArgs.length === 0;
+  const e: Ref<Expr> =
+    s.expr.kind === "unary" && s.expr.op === "await" ? s.expr.operand : s.expr;
+  return (
+    e.kind === "call" &&
+    e.callee.kind === "ident" &&
+    e.callee.name === "main" &&
+    e.args.length === 0 &&
+    e.typeArgs.length === 0
+  );
 }
 
 // What a top-level `const` whose value comptime may refuse to compute is made by at start-up, in its
@@ -37,9 +73,34 @@ export function makings(ids: Mut<Ids>, s: Ref<Stmt>): Stmt[] {
   let out: Stmt[] = [];
   for (const one of d.declarations) {
     const init: Ref<Expr | undefined> = one.init;
-    if (one.target.kind !== "ident" || init === undefined || !madeAtStartUp(init)) continue;
-    const declared: Declarator = { id: 0, target: { id: 0, kind: "ident", name: `const ${one.target.name}`, start: one.target.start, end: one.target.end }, type: one.type === undefined ? undefined : cloneTypeNode(one.type!), init: cloneExpr(init), start: one.start, end: one.end };
-    const making: Stmt = { id: 0, kind: "let", keyword: "const", declarations: [declared], start: one.start, end: one.end };
+    if (
+      one.target.kind !== "ident" ||
+      init === undefined ||
+      !madeAtStartUp(init)
+    )
+      continue;
+    const declared: Declarator = {
+      id: 0,
+      target: {
+        id: 0,
+        kind: "ident",
+        name: `const ${one.target.name}`,
+        start: one.target.start,
+        end: one.target.end,
+      },
+      type: one.type === undefined ? undefined : cloneTypeNode(one.type!),
+      init: cloneExpr(init),
+      start: one.start,
+      end: one.end,
+    };
+    const making: Stmt = {
+      id: 0,
+      kind: "let",
+      keyword: "const",
+      declarations: [declared],
+      start: one.start,
+      end: one.end,
+    };
     out.push(renumberStmt(making, () => nextId(ids)));
   }
   return out;
@@ -48,11 +109,25 @@ export function makings(ids: Mut<Ids>, s: Ref<Stmt>): Stmt[] {
 // Whether a top-level statement declares a const start-up may make.
 export function makesAny(s: Ref<Stmt>): boolean {
   const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
-  return d.kind === "let" && d.keyword === "const" && d.declarations.some((one) => one.target.kind === "ident" && one.init !== undefined && madeAtStartUp(one.init!));
+  return (
+    d.kind === "let" &&
+    d.keyword === "const" &&
+    d.declarations.some(
+      (one) =>
+        one.target.kind === "ident" &&
+        one.init !== undefined &&
+        madeAtStartUp(one.init!),
+    )
+  );
 }
 
 function madeAtStartUp(init: Ref<Expr>): boolean {
-  if (init.kind === "call" && init.callee.kind === "ident" && init.callee.name === "lazy") return false;
+  if (
+    init.kind === "call" &&
+    init.callee.kind === "ident" &&
+    init.callee.name === "lazy"
+  )
+    return false;
   return mayRun(init);
 }
 
@@ -63,22 +138,40 @@ export function madeConst(s: Ref<Stmt>): string | undefined {
 }
 
 function constNamed(target: Ref<Pattern>): string | undefined {
-  return target.kind === "ident" && target.name.startsWith("const ") ? target.name : undefined;
+  return target.kind === "ident" && target.name.startsWith("const ")
+    ? target.name
+    : undefined;
 }
 
-const MAY_RUN = new Set(["call", "new", "tagged", "ident", "yield", "this", "super", "meta", "update", "assign", "destructure"]);
+const MAY_RUN = new Set([
+  "call",
+  "new",
+  "tagged",
+  "ident",
+  "yield",
+  "this",
+  "super",
+  "meta",
+  "update",
+  "assign",
+  "destructure",
+]);
 
 // Whether an initializer does more than put literals together, outside the functions it holds, so
 // comptime may refuse it.
 function mayRun(init: Ref<Expr>): boolean {
   let hit = false;
   walkWhile({ of: "expr", node: init }, (n) => {
-    if (hit || n.of === "classNode" || n.of === "func" || n.of === "typeNode") return false;
+    if (hit || n.of === "classNode" || n.of === "func" || n.of === "typeNode")
+      return false;
     if (n.of !== "expr") return true;
     const e = n.node;
-    if (e.kind === "arrow" || e.kind === "function" || e.kind === "class") return false;
-    if (e.kind === "ident" && ["undefined", "NaN", "Infinity"].includes(e.name)) return false;
-    if (MAY_RUN.has(e.kind) || (e.kind === "unary" && e.op === "await")) hit = true;
+    if (e.kind === "arrow" || e.kind === "function" || e.kind === "class")
+      return false;
+    if (e.kind === "ident" && ["undefined", "NaN", "Infinity"].includes(e.name))
+      return false;
+    if (MAY_RUN.has(e.kind) || (e.kind === "unary" && e.op === "await"))
+      hit = true;
     return !hit;
   });
   return hit;
@@ -87,7 +180,11 @@ function mayRun(init: Ref<Expr>): boolean {
 // The first read in the start-up code of a const made at start-up, `made`, that can run before the
 // const is made: directly, through a function it calls, or through a closure it makes, each file's
 // code running before the files importing it. Consts made earlier are read freely.
-export function readBeforeMade(arenas: Ref<Arenas>, startUp: InstanceId, made: Ref<Map<string, InstanceId>>): CompileError | undefined {
+export function readBeforeMade(
+  arenas: Ref<Arenas>,
+  startUp: InstanceId,
+  made: Ref<Map<string, InstanceId>>,
+): CompileError | undefined {
   const inst = arenas.instanceOf(startUp);
   const body = bodyOf(arenas, inst);
   let pending = new Set<InstanceId>();
@@ -97,14 +194,19 @@ export function readBeforeMade(arenas: Ref<Arenas>, startUp: InstanceId, made: R
     const own = making !== undefined ? made.get(making) : undefined;
     let found: CompileError | undefined = undefined;
     walkWhile({ of: "stmt", node: s }, (n) => {
-      if (found !== undefined || n.of === "classNode" || n.of === "func") return false;
+      if (found !== undefined || n.of === "classNode" || n.of === "func")
+        return false;
       if (n.of !== "expr") return true;
       const e = n.node;
-      if (e.kind === "arrow" || e.kind === "function" || e.kind === "class") return false;
+      if (e.kind === "arrow" || e.kind === "function" || e.kind === "class")
+        return false;
       const target = inst.calls.get(e) ?? inst.setters.get(e);
       if (target === undefined) return true;
-      const read = pending.has(target) ? target : reaches(arenas, target, pending);
-      if (read !== undefined) found = early(arenas, read, { start: e.start, end: e.end });
+      const read = pending.has(target)
+        ? target
+        : reaches(arenas, target, pending);
+      if (read !== undefined)
+        found = early(arenas, read, { start: e.start, end: e.end });
       return found === undefined;
     });
     // A closure the statement makes may run while it does.
@@ -126,7 +228,11 @@ export function readBeforeMade(arenas: Ref<Arenas>, startUp: InstanceId, made: R
 }
 
 // The const of `pending` the function `from`, or one it calls or makes, reads.
-function reaches(arenas: Ref<Arenas>, from: InstanceId, pending: Ref<Set<InstanceId>>): InstanceId | undefined {
+function reaches(
+  arenas: Ref<Arenas>,
+  from: InstanceId,
+  pending: Ref<Set<InstanceId>>,
+): InstanceId | undefined {
   if (pending.size === 0) return undefined;
   let seen = new Set<InstanceId>();
   let stack: InstanceId[] = [from];
@@ -144,9 +250,19 @@ function reaches(arenas: Ref<Arenas>, from: InstanceId, pending: Ref<Set<Instanc
   return undefined;
 }
 
-function early(arenas: Ref<Arenas>, c: InstanceId, at: Ref<Span>): CompileError {
+function early(
+  arenas: Ref<Arenas>,
+  c: InstanceId,
+  at: Ref<Span>,
+): CompileError {
   const b = bodyOf(arenas, arenas.instanceOf(c));
-  let e = catalogued("E0403", "startup.readBeforeMade", [b.name.slice("const ".length as i64)], at.start, at.end);
+  let e = catalogued(
+    "E0403",
+    "startup.readBeforeMade",
+    [b.name.slice("const ".length as i64)],
+    at.start,
+    at.end,
+  );
   e.notes.push(noted("startup.madeHere", [], b.start, b.end));
   return e;
 }
@@ -160,7 +276,12 @@ export function evaluationOrder(imports: Ref<usize[][]>): usize[] {
   return out;
 }
 
-function visit(imports: Ref<usize[][]>, at: usize, seen: Mut<Set<usize>>, out: Mut<usize[]>): void {
+function visit(
+  imports: Ref<usize[][]>,
+  at: usize,
+  seen: Mut<Set<usize>>,
+  out: Mut<usize[]>,
+): void {
   if (seen.has(at)) return;
   seen.add(at);
   for (const to of imports[at]!) visit(imports, to, seen, out);
@@ -171,7 +292,12 @@ function visit(imports: Ref<usize[][]>, at: usize, seen: Mut<Set<usize>>, out: M
 // in the order `imports` gives, and has `main` call it first, awaiting it when the code awaits;
 // a program with no `main` gets one doing only that. Nothing changes when no file has any, and
 // whether one did is given.
-export function startUp(ids: Mut<Ids>, program: Mut<Stmt[]>, runs: Mut<Stmt[][]>, imports: Ref<usize[][]>): boolean {
+export function startUp(
+  ids: Mut<Ids>,
+  program: Mut<Stmt[]>,
+  runs: Mut<Stmt[][]>,
+  imports: Ref<usize[][]>,
+): boolean {
   let body: Stmt[] = [];
   for (const i of evaluationOrder(imports)) {
     let taken = runs[i]!.splice(0);
@@ -179,15 +305,43 @@ export function startUp(ids: Mut<Ids>, program: Mut<Stmt[]>, runs: Mut<Stmt[][]>
     while (taken.length > 0) body.push(taken.pop()!);
   }
   if (body.length === 0) return false;
-  const m = program.findIndex((s) => s.kind === "function" && s.name === "main" && s.body !== undefined);
+  const m = program.findIndex(
+    (s) => s.kind === "function" && s.name === "main" && s.body !== undefined,
+  );
   // Consts alone give a program no main of its own.
   if (m < 0 && body.every((s) => madeConst(s) !== undefined)) return false;
   const awaits = awaitsAtTop(body);
   const at: Span = { start: body[0]!.start, end: body[0]!.end };
-  const made: Func = { id: nextId(ids), kind: "function", name: START_UP, async: awaits, generator: false, macro: false, typeParams: [], params: [], returnType: undefined, body, start: at.start, end: at.end };
+  const made: Func = {
+    id: nextId(ids),
+    kind: "function",
+    name: START_UP,
+    async: awaits,
+    generator: false,
+    macro: false,
+    typeParams: [],
+    params: [],
+    returnType: undefined,
+    body,
+    start: at.start,
+    end: at.end,
+  };
   program.push(made);
   if (m < 0) {
-    const main: Func = { id: nextId(ids), kind: "function", name: "main", async: awaits, generator: false, macro: false, typeParams: [], params: [], returnType: undefined, body: [runStartUp(ids, awaits, at)], start: at.start, end: at.end };
+    const main: Func = {
+      id: nextId(ids),
+      kind: "function",
+      name: "main",
+      async: awaits,
+      generator: false,
+      macro: false,
+      typeParams: [],
+      params: [],
+      returnType: undefined,
+      body: [runStartUp(ids, awaits, at)],
+      start: at.start,
+      end: at.end,
+    };
     program.push(main);
     return true;
   }
@@ -197,26 +351,75 @@ export function startUp(ids: Mut<Ids>, program: Mut<Stmt[]>, runs: Mut<Stmt[][]>
 }
 
 // `main` running the start-up code first, made async when that awaits.
-function runningStartUp(ids: Mut<Ids>, main: Ref<Stmt>, awaits: boolean): Stmt | undefined {
+function runningStartUp(
+  ids: Mut<Ids>,
+  main: Ref<Stmt>,
+  awaits: boolean,
+): Stmt | undefined {
   if (main.kind !== "function") return undefined;
-  let given: Stmt[] = [runStartUp(ids, awaits, { start: main.start, end: main.end })];
-  if (main.body !== undefined) for (const s of main.body!) given.push(cloneStmt(s));
+  let given: Stmt[] = [
+    runStartUp(ids, awaits, { start: main.start, end: main.end }),
+  ];
+  if (main.body !== undefined)
+    for (const s of main.body!) given.push(cloneStmt(s));
   const async = main.async || awaits;
-  const returnType = main.returnType === undefined ? undefined : awaits && !main.async ? promiseOf(ids, cloneTypeNode(main.returnType!)) : cloneTypeNode(main.returnType!);
+  const returnType =
+    main.returnType === undefined
+      ? undefined
+      : awaits && !main.async
+        ? promiseOf(ids, cloneTypeNode(main.returnType!))
+        : cloneTypeNode(main.returnType!);
   const changed: Func = { ...main, async, returnType, body: given };
   return changed;
 }
 
 function runStartUp(ids: Mut<Ids>, awaits: boolean, at: Ref<Span>): Stmt {
-  const call: Expr = { id: nextId(ids), kind: "call", callee: { id: nextId(ids), kind: "ident", name: START_UP, start: at.start, end: at.start }, args: [], typeArgs: [], optional: false, start: at.start, end: at.start };
-  const expr: Expr = awaits ? { id: nextId(ids), kind: "unary", op: "await", operand: call, start: at.start, end: at.start } : call;
-  return { id: nextId(ids), kind: "expr", expr, start: at.start, end: at.start };
+  const call: Expr = {
+    id: nextId(ids),
+    kind: "call",
+    callee: {
+      id: nextId(ids),
+      kind: "ident",
+      name: START_UP,
+      start: at.start,
+      end: at.start,
+    },
+    args: [],
+    typeArgs: [],
+    optional: false,
+    start: at.start,
+    end: at.start,
+  };
+  const expr: Expr = awaits
+    ? {
+        id: nextId(ids),
+        kind: "unary",
+        op: "await",
+        operand: call,
+        start: at.start,
+        end: at.start,
+      }
+    : call;
+  return {
+    id: nextId(ids),
+    kind: "expr",
+    expr,
+    start: at.start,
+    end: at.start,
+  };
 }
 
 function promiseOf(ids: Mut<Ids>, t: TypeNode): TypeNode {
   const start = t.start;
   const end = t.end;
-  return { id: nextId(ids), kind: "ref", name: "Promise", args: [t], start, end };
+  return {
+    id: nextId(ids),
+    kind: "ref",
+    name: "Promise",
+    args: [t],
+    start,
+    end,
+  };
 }
 
 // Whether an initializer awaits outside any function or class it holds.
@@ -235,7 +438,8 @@ function awaitsUnder(root: AnyNode): boolean {
     if (hit || n.of === "classNode" || n.of === "func") return false;
     if (n.of === "expr") {
       const e = n.node;
-      if (e.kind === "function" || e.kind === "arrow" || e.kind === "class") return false;
+      if (e.kind === "function" || e.kind === "arrow" || e.kind === "class")
+        return false;
       if (e.kind === "unary" && e.op === "await") hit = true;
     }
     if (n.of === "stmt") {

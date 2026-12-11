@@ -6,13 +6,28 @@
 // grade, which scripts/leaderboard.fsh shows.
 //   fishc run scripts/corpus.fsh -- [--fishc <path>] [--plan <build-plan.md>] [--json] [--record] [<name>...]
 import { spawnSync } from "std:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "std:fs";
 import { join, resolve } from "std:path";
 import { cacheDir } from "./stage0.fsh";
-import { checkoutOf, picked, readCorpus, recordText, versionOf, type Graded, type Pin } from "./pinned.fsh";
+import {
+  checkoutOf,
+  picked,
+  readCorpus,
+  recordText,
+  versionOf,
+  type Graded,
+  type Pin,
+} from "./pinned.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
-const USAGE = "usage: fishc run scripts/corpus.fsh -- [--fishc <path>] [--plan <build-plan.md>] [--json] [--record] [<name>...]";
+const USAGE =
+  "usage: fishc run scripts/corpus.fsh -- [--fishc <path>] [--plan <build-plan.md>] [--json] [--record] [<name>...]";
 
 function fail(message: string): never {
   console.error(`corpus: ${message}`);
@@ -25,8 +40,10 @@ function text(bytes: Uint8Array): string {
 
 function git(cwd: string, args: string[]): void throws Error {
   const r = spawnSync("git", args.clone(), { cwd });
-  if (r.error !== null) fail("git isn't on PATH, and the corpus is fetched with it");
-  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${text(r.stderr).trim()}`);
+  if (r.error !== null)
+    fail("git isn't on PATH, and the corpus is fetched with it");
+  if (r.status !== 0)
+    throw new Error(`git ${args.join(" ")}: ${text(r.stderr).trim()}`);
 }
 
 // The pin's checkout, fetched at its commit alone the first time; a marker says it finished, so a
@@ -41,7 +58,13 @@ function fetched(cache: string, p: Ref<Pin>): string throws IoError {
   try {
     git(dir, ["init", "-q"]);
     git(dir, ["fetch", "-q", "--depth", "1", p.url, p.commit]);
-    git(dir, ["-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD"]);
+    git(dir, [
+      "-c",
+      "advice.detachedHead=false",
+      "checkout",
+      "-q",
+      "FETCH_HEAD",
+    ]);
   } catch (e) {
     rmSync(dir, { recursive: true, force: true });
     fail(`can't fetch ${p.name}: ${e.message}`);
@@ -51,13 +74,32 @@ function fetched(cache: string, p: Ref<Pin>): string throws IoError {
 }
 
 // A repo's grade, from `fishc survey --json` over its source, run in the cache as the ranking is.
-function graded(fishc: string, cache: string, name: string, source: string): Graded {
+function graded(
+  fishc: string,
+  cache: string,
+  name: string,
+  source: string,
+): Graded {
   const r = spawnSync(fishc, ["survey", "--json", source], { cwd: cache });
-  if (r.error !== null || r.status !== 0) fail(`${fishc} survey of ${name} exited with ${r.status ?? -1}:\n${text(r.stderr)}`);
-  type Survey = { grade: string | null; score: f64; files: usize; lines: usize };
+  if (r.error !== null || r.status !== 0)
+    fail(
+      `${fishc} survey of ${name} exited with ${r.status ?? -1}:\n${text(r.stderr)}`,
+    );
+  type Survey = {
+    grade: string | null;
+    score: f64;
+    files: usize;
+    lines: usize;
+  };
   try {
     const s = JSON.parse<Survey>(text(r.stdout));
-    return { name, grade: s.grade, score: s.score, files: s.files, lines: s.lines };
+    return {
+      name,
+      grade: s.grade,
+      score: s.score,
+      files: s.files,
+      lines: s.lines,
+    };
   } catch (e) {
     return fail(`${fishc} survey of ${name} printed no report: ${e.message}`);
   }
@@ -82,10 +124,14 @@ function main(): void throws IoError {
   // The survey runs in the cache, so paths given are made absolute first.
   if (fishc.includes("/")) fishc = resolve(fishc);
   if (plan !== undefined) plan = resolve(plan!);
-  if (record && names.length > 0) fail("--record keeps the whole corpus's ranking; leave out the names");
+  if (record && names.length > 0)
+    fail("--record keeps the whole corpus's ranking; leave out the names");
   let pins: Pin[] = [];
   try {
-    pins = picked(readCorpus(readFileSync(join(ROOT, "benchmarks", "corpus.json"), "utf8")), names);
+    pins = picked(
+      readCorpus(readFileSync(join(ROOT, "benchmarks", "corpus.json"), "utf8")),
+      names,
+    );
   } catch (e) {
     fail(`benchmarks/corpus.json: ${e.message}`);
   }
@@ -95,7 +141,8 @@ function main(): void throws IoError {
   for (const p of pins) {
     const source = join(checkoutOf(p), p.dir);
     fetched(cache, p);
-    if (!existsSync(join(cache, source))) fail(`${p.name} at ${p.commit.slice(0, 12)} has no '${p.dir}'`);
+    if (!existsSync(join(cache, source)))
+      fail(`${p.name} at ${p.commit.slice(0, 12)} has no '${p.dir}'`);
     dirs.push(source);
   }
   let survey = ["survey", "--rank"];
@@ -103,13 +150,17 @@ function main(): void throws IoError {
   if (plan !== undefined) survey = [...survey, "--plan", plan!];
   const r = spawnSync(fishc, [...survey, ...dirs], { cwd: cache });
   if (r.error !== null) fail(`can't run ${fishc}: ${r.error.message}`);
-  if (r.status !== 0) fail(`${fishc} survey --rank exited with ${r.status ?? -1}:\n${text(r.stderr)}`);
+  if (r.status !== 0)
+    fail(
+      `${fishc} survey --rank exited with ${r.status ?? -1}:\n${text(r.stderr)}`,
+    );
   if (!record) {
     process.stdout.write(text(r.stdout));
     return;
   }
   const v = spawnSync(fishc, ["--version"]);
-  if (v.error !== null || v.status !== 0) fail(`can't ask ${fishc} its version`);
+  if (v.error !== null || v.status !== 0)
+    fail(`can't ask ${fishc} its version`);
   let version = "";
   try {
     version = versionOf(text(v.stdout));
@@ -117,9 +168,12 @@ function main(): void throws IoError {
     fail(e.message);
   }
   let grades: Graded[] = [];
-  for (let i: usize = 0; i < pins.length; i++) grades.push(graded(fishc, cache, pins[i]!.name, dirs[i]!));
+  for (let i: usize = 0; i < pins.length; i++)
+    grades.push(graded(fishc, cache, pins[i]!.name, dirs[i]!));
   const out = join(ROOT, "benchmarks", "rankings", `v${version}.json`);
   mkdirSync(join(ROOT, "benchmarks", "rankings"), { recursive: true });
   writeFileSync(out, recordText(version, pins, grades, text(r.stdout)));
-  console.log(`recorded the ranking of ${pins.length} repos for ${version} in benchmarks/rankings/v${version}.json`);
+  console.log(
+    `recorded the ranking of ${pins.length} repos for ${version} in benchmarks/rankings/v${version}.json`,
+  );
 }

@@ -1,17 +1,42 @@
 import type { BodyId, ClassId, InstanceId, LocalId } from "./ids.fsh";
 import type { PatternInfo } from "./match.fsh";
 import { NodeMap, NodeSet, SiteTable } from "./nodes.fsh";
-import type { ClassNode, Expr, Id, JsName, ObjectProp, Param, Pattern, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import type {
+  ClassNode,
+  Expr,
+  Id,
+  JsName,
+  ObjectProp,
+  Param,
+  Pattern,
+  Span,
+  Stmt,
+  TypeNode,
+  TypeParam,
+} from "./parser.fsh";
 import type { RustName } from "./rust.fsh";
 import type { Deprecation, Unstable } from "./docs.fsh";
-import type { Access, ClassType, ClosureType, FunctionType, FutureType, GeneratorType, Type } from "./typing.fsh";
+import type {
+  Access,
+  ClassType,
+  ClosureType,
+  FunctionType,
+  FutureType,
+  GeneratorType,
+  Type,
+} from "./typing.fsh";
 
 export type { BodyId, ClassId, InstanceId, LocalId } from "./ids.fsh";
 
 // The body an instance checks, from its compilation's arena.
-export function bodyOf<A extends Lifetime>(arenas: Ref<Arenas, A>, instance: Ref<Instance>): Ref<Body, A> {
+export function bodyOf<A extends Lifetime>(
+  arenas: Ref<Arenas, A>,
+  instance: Ref<Instance>,
+): Ref<Body, A> {
   const apart = instance.lowered;
-  return apart !== undefined ? arenas.loweredOf(apart) : arenas.bodyOf(instance.body);
+  return apart !== undefined
+    ? arenas.loweredOf(apart)
+    : arenas.bodyOf(instance.body);
 }
 
 // A compilation's instances, bodies, locals and classes, each kept where it is made and named by
@@ -124,17 +149,26 @@ export class Arenas {
   }
 
   addInstance(this: Mut<this>, instance: Omit<Instance, "id">): Mut<Instance> {
-    this.instances.push({ id: (this.instances.length + 1) as InstanceId, ...instance } as Instance);
+    this.instances.push({
+      id: (this.instances.length + 1) as InstanceId,
+      ...instance,
+    } as Instance);
     return this.instances[this.instances.length - 1]!;
   }
 
   addLocal(this: Mut<this>, local: Omit<Local, "localId">): Mut<Local> {
-    this.locals.push({ ...local, localId: (this.locals.length + 1) as LocalId } as Local);
+    this.locals.push({
+      ...local,
+      localId: (this.locals.length + 1) as LocalId,
+    } as Local);
     return this.locals[this.locals.length - 1]!;
   }
 
   addClass(this: Mut<this>, info: Omit<ClassInfo, "classId">): Mut<ClassInfo> {
-    this.classes.push({ ...info, classId: (this.classes.length + 1) as ClassId } as ClassInfo);
+    this.classes.push({
+      ...info,
+      classId: (this.classes.length + 1) as ClassId,
+    } as ClassInfo);
     return this.classes[this.classes.length - 1]!;
   }
 
@@ -142,9 +176,17 @@ export class Arenas {
   // it, or a copy of one carrying the copied body's id, so it is added the first time it is met as
   // itself: a copy has a node id of its own. The arena keeps its own copy, and the body given is
   // numbered too, so meeting it again finds that copy.
-  addBody(this: Mut<this>, body: Omit<Body, "bodyId"> & { bodyId?: BodyId }): Mut<Body> {
+  addBody(
+    this: Mut<this>,
+    body: Omit<Body, "bodyId"> & { bodyId?: BodyId },
+  ): Mut<Body> {
     const at = body.bodyId;
-    if (at !== undefined && at <= this.bodies.length && this.bodies[at - 1]!.id === body.id) return this.bodies[at - 1]!;
+    if (
+      at !== undefined &&
+      at <= this.bodies.length &&
+      this.bodies[at - 1]!.id === body.id
+    )
+      return this.bodies[at - 1]!;
     const bodyId = (this.bodies.length + 1) as BodyId;
     body.bodyId = bodyId;
     this.bodies.push({ ...body, bodyId });
@@ -156,7 +198,18 @@ export class Arenas {
 // numbers it in its check, naming its slot in the IR; `localId` names it in the compilation's arena.
 // `using` marks one a `using` declaration made: it keeps its value to the end of its scope, so it
 // is never assigned to, moved, or held by a closure.
-export type Local = { name: string; type: Type; mutable: boolean; param: boolean; id: usize; localId: LocalId; generic?: BodyId; using?: boolean; constAt?: usize; at?: usize };
+export type Local = {
+  name: string;
+  type: Type;
+  mutable: boolean;
+  param: boolean;
+  id: usize;
+  localId: LocalId;
+  generic?: BodyId;
+  using?: boolean;
+  constAt?: usize;
+  at?: usize;
+};
 
 // The loop, `switch`, labeled statement or match arm a jump leaves, by its id and span: a copy of
 // the statement would hold its whole body once for every `break` in it.
@@ -164,17 +217,47 @@ export type JumpTarget = Span & { id: usize };
 
 // The error a call or `throw` raises, and the error type it becomes where it goes, wrapped first by
 // a class's static `from` when that type doesn't take it.
-export type Raise = { from: Type; to: Type; wrapper?: ClassType; param?: Type; via?: InstanceId };
+export type Raise = {
+  from: Type;
+  to: Type;
+  wrapper?: ClassType;
+  param?: Type;
+  via?: InstanceId;
+};
 
 // The tables a new instance starts with, each empty.
 // `plain` says the build keeps nothing for a later reader, so `types` keeps only the sites its
 // own passes look at, and `coercions` only where each is written.
-export function emptyTables(plain: boolean): Pick<Instance, "types" | "locals" | "calls" | "setters" | "coercions" | "jumps" | "borrowsFrom" | "raises" | "caught" | "consumes" | "patterns" | "copiesOut"> {
+export function emptyTables(
+  plain: boolean,
+): Pick<
+  Instance,
+  | "types"
+  | "locals"
+  | "calls"
+  | "setters"
+  | "coercions"
+  | "jumps"
+  | "borrowsFrom"
+  | "raises"
+  | "caught"
+  | "consumes"
+  | "patterns"
+  | "copiesOut"
+> {
   return {
-    types: new SiteTable<Type>(plain ? "read" : "all"), locals: new NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>(), calls: new SiteTable<InstanceId>(), setters: new NodeMap<Expr, InstanceId>(),
-    coercions: new SiteTable<Type>(plain ? "spans" : "all"), jumps: new NodeMap<Stmt, JumpTarget>(), borrowsFrom: new NodeMap<Expr, Expr[]>(),
-    raises: new NodeMap<Expr | Stmt, Raise>(), caught: new NodeMap<Stmt, Type>(),
-    consumes: new Set<usize>(), patterns: new NodeMap<Pattern, PatternInfo>(), copiesOut: new NodeSet<Expr>(),
+    types: new SiteTable<Type>(plain ? "read" : "all"),
+    locals: new NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>(),
+    calls: new SiteTable<InstanceId>(),
+    setters: new NodeMap<Expr, InstanceId>(),
+    coercions: new SiteTable<Type>(plain ? "spans" : "all"),
+    jumps: new NodeMap<Stmt, JumpTarget>(),
+    borrowsFrom: new NodeMap<Expr, Expr[]>(),
+    raises: new NodeMap<Expr | Stmt, Raise>(),
+    caught: new NodeMap<Stmt, Type>(),
+    consumes: new Set<usize>(),
+    patterns: new NodeMap<Pattern, PatternInfo>(),
+    copiesOut: new NodeSet<Expr>(),
   };
 }
 
@@ -272,7 +355,10 @@ export type Instance = {
   made?: NodeMap<Expr, { of: InstanceId; env: LocalId[] }[]>;
   // Each call of a type predicate that narrows its argument: the predicate's type, and whether
   // its true and its false answers narrow, which codegen checks against the argument's tag.
-  predicates?: NodeMap<Expr, { index: usize; type: Type; yes: boolean; no: boolean }>;
+  predicates?: NodeMap<
+    Expr,
+    { index: usize; type: Type; yes: boolean; no: boolean }
+  >;
   // Each field read a check narrowed, and the type it reads as declared. Narrowed to one member,
   // its place is inside its union's payload; to several, its value is a copy.
   narrowedFields?: NodeMap<Expr, Type>;
@@ -285,7 +371,13 @@ export type Instance = {
   // A generator's own type, which calling it gives, and where each variable and each
   // `for...of` loop's state lives in its frame.
   generator?: GeneratorType;
-  frame?: { locals: Map<LocalId, usize>; loops: NodeMap<Stmt, usize>; awaits: NodeMap<Expr, usize>; matches: NodeMap<Expr, usize>; copies: Map<LocalId, usize> };
+  frame?: {
+    locals: Map<LocalId, usize>;
+    loops: NodeMap<Stmt, usize>;
+    awaits: NodeMap<Expr, usize>;
+    matches: NodeMap<Expr, usize>;
+    copies: Map<LocalId, usize>;
+  };
   // Each `for...of` over an `Iterable<T>` parameter standing for a class here, and the
   // `[Symbol.iterator]()` call it loops over instead. It isn't written into the body, which every
   // instance shares.
@@ -295,98 +387,128 @@ export type Instance = {
 // A function to compile: a top-level function, a static method, or a class's constructor or
 // instance method, which gets its instance as `this` through a pointer. Only a constructor
 // and a method declared with `this: Mut<this>` may change it.
-export type Body = Span & Id & {
-  // Its place in the compilation's arena, apart from its node id.
-  bodyId: BodyId;
-  name: string;
-  params: Param[];
-  body: Stmt[];
-  returnType: TypeNode | undefined;
-  // The error type a `throws` clause declares.
-  throws?: TypeNode;
-  // Whether it is a `function*`, whose call makes a generator.
-  generator?: boolean;
-  // Whether it is an `async function`, whose call makes a future.
-  async?: boolean;
-  // Whether it is a C function a `declare function` names, which has no body here.
-  foreign?: boolean;
-  // Whether that C function is variadic, its `...args: CVarArgs` left out of its parameters.
-  variadic?: true;
-  // Whether `@blocking` marks it, so an async function calling it warns.
-  blocking?: true;
-  // Whether `@noPanic` marks it, so its body is proven not to panic and other such bodies may call it.
-  noPanic?: true;
-  // The LLVM attributes its `@inline` and `@cold` marks ask for.
-  hints?: string[];
-  // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
-  probe?: true;
-  // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
-  // it warns.
-  deprecated?: Deprecation;
-  // `@mustUse`'s note, "" for none: a call whose result goes unused warns.
-  mustUse?: string;
-  // The JSDoc `@unstable` tag on it, the same way, so a use from another package that hasn't
-  // enabled its feature is refused.
-  unstable?: Unstable;
-  // A package's function, or a const read as one, typed from its declaration.
-  js?: JsName;
-  // A Rust function, a foreign one called through the shim generated for its crate.
-  rust?: RustName;
-  // Whether an `export` names it, so a library builds it into a C function too.
-  exported?: boolean;
-  // A top-level `const`, as a function giving its value, or a `comptime { }` block, as one giving
-  // nothing: each run while compiling, never compiled.
-  comptime?: "const" | "block";
-  // A generic function's type parameters; each set of type arguments gets its own instance.
-  typeParams?: TypeParam[];
-  // An accessor's parameter is the property's type, so it is never generic.
-  accessor?: boolean;
-  // For a member of a generic class's instance: what the class's type parameters stand for.
-  // For a function lifted out of a body, the type of each local it takes from there.
-  scope?: Map<string, Type>;
-  // The locals of the body a function was lifted out of that it takes, by name, as parameters
-  // after its own: each call passes them on, lent for the call.
-  env?: string[];
-  // `owned`: a method declared `this: Own<this>` takes its object over. `interior`: one of std's
-  // declared `this: Cell<this>` changes its object while a caller lends it read-only.
-  self?: { type: ClassType; constructor: boolean; mutable: boolean; owned?: boolean; interior?: boolean; explicit?: boolean; refAt?: usize };
-  // An overloaded function's signatures, in the order a call tries them.
-  overloads?: BodyId[];
-  overloadNames?: string[];
-  // A signature of an overloaded function, whose body calls the implementation.
-  signature?: true;
-  // For a class's constructor and methods: the class, and who may call the method.
-  owner?: ClassType;
-  access?: Access;
-  // A member declared `abstract`: a signature with an empty body, which a template is checked
-  // against but which is never compiled.
-  abstract?: true;
-  // An abstract class's member that reaches an abstract member: checked once against the abstract
-  // class but never compiled itself, and copied into each concrete class that embeds it.
-  template?: true;
-  // Such a copy: the member it copies, and the class it was written in, whose access rules it keeps.
-  copyOf?: BodyId;
-  declared?: ClassType;
-  // An arrow function's body, checked inside the instance it is written in. An expression body
-  // is a `return` of it, `value`.
-  // `expected`, the function type it is given to, types parameters it leaves unwritten.
-  // `move`: it captures everything by value.
-  // A nested function's closure knows its own name, which its body calls itself by.
-  // `made`: the checker wrote it around a function given as a value or a timer's callback.
-  closure?: { value?: Expr; parent: InstanceId; expected?: FunctionType; move: boolean; unsafe?: boolean; self?: string; made?: true; givesRefs?: true };
-};
+export type Body = Span &
+  Id & {
+    // Its place in the compilation's arena, apart from its node id.
+    bodyId: BodyId;
+    name: string;
+    params: Param[];
+    body: Stmt[];
+    returnType: TypeNode | undefined;
+    // The error type a `throws` clause declares.
+    throws?: TypeNode;
+    // Whether it is a `function*`, whose call makes a generator.
+    generator?: boolean;
+    // Whether it is an `async function`, whose call makes a future.
+    async?: boolean;
+    // Whether it is a C function a `declare function` names, which has no body here.
+    foreign?: boolean;
+    // Whether that C function is variadic, its `...args: CVarArgs` left out of its parameters.
+    variadic?: true;
+    // Whether `@blocking` marks it, so an async function calling it warns.
+    blocking?: true;
+    // Whether `@noPanic` marks it, so its body is proven not to panic and other such bodies may call it.
+    noPanic?: true;
+    // The LLVM attributes its `@inline` and `@cold` marks ask for.
+    hints?: string[];
+    // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
+    probe?: true;
+    // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
+    // it warns.
+    deprecated?: Deprecation;
+    // `@mustUse`'s note, "" for none: a call whose result goes unused warns.
+    mustUse?: string;
+    // The JSDoc `@unstable` tag on it, the same way, so a use from another package that hasn't
+    // enabled its feature is refused.
+    unstable?: Unstable;
+    // A package's function, or a const read as one, typed from its declaration.
+    js?: JsName;
+    // A Rust function, a foreign one called through the shim generated for its crate.
+    rust?: RustName;
+    // Whether an `export` names it, so a library builds it into a C function too.
+    exported?: boolean;
+    // A top-level `const`, as a function giving its value, or a `comptime { }` block, as one giving
+    // nothing: each run while compiling, never compiled.
+    comptime?: "const" | "block";
+    // A generic function's type parameters; each set of type arguments gets its own instance.
+    typeParams?: TypeParam[];
+    // An accessor's parameter is the property's type, so it is never generic.
+    accessor?: boolean;
+    // For a member of a generic class's instance: what the class's type parameters stand for.
+    // For a function lifted out of a body, the type of each local it takes from there.
+    scope?: Map<string, Type>;
+    // The locals of the body a function was lifted out of that it takes, by name, as parameters
+    // after its own: each call passes them on, lent for the call.
+    env?: string[];
+    // `owned`: a method declared `this: Own<this>` takes its object over. `interior`: one of std's
+    // declared `this: Cell<this>` changes its object while a caller lends it read-only.
+    self?: {
+      type: ClassType;
+      constructor: boolean;
+      mutable: boolean;
+      owned?: boolean;
+      interior?: boolean;
+      explicit?: boolean;
+      refAt?: usize;
+    };
+    // An overloaded function's signatures, in the order a call tries them.
+    overloads?: BodyId[];
+    overloadNames?: string[];
+    // A signature of an overloaded function, whose body calls the implementation.
+    signature?: true;
+    // For a class's constructor and methods: the class, and who may call the method.
+    owner?: ClassType;
+    access?: Access;
+    // A member declared `abstract`: a signature with an empty body, which a template is checked
+    // against but which is never compiled.
+    abstract?: true;
+    // An abstract class's member that reaches an abstract member: checked once against the abstract
+    // class but never compiled itself, and copied into each concrete class that embeds it.
+    template?: true;
+    // Such a copy: the member it copies, and the class it was written in, whose access rules it keeps.
+    copyOf?: BodyId;
+    declared?: ClassType;
+    // An arrow function's body, checked inside the instance it is written in. An expression body
+    // is a `return` of it, `value`.
+    // `expected`, the function type it is given to, types parameters it leaves unwritten.
+    // `move`: it captures everything by value.
+    // A nested function's closure knows its own name, which its body calls itself by.
+    // `made`: the checker wrote it around a function given as a value or a timer's callback.
+    closure?: {
+      value?: Expr;
+      parent: InstanceId;
+      expected?: FunctionType;
+      move: boolean;
+      unsafe?: boolean;
+      self?: string;
+      made?: true;
+      givesRefs?: true;
+    };
+  };
 
 // A field as declared: its annotation, its initializer, or both give its type.
 // `written` is an optional field's type as written, before `?` made it nullable.
 // `written`: an optional field's type before `?` made it nullable; `undefinedSpelled`: a field
 // written `T | undefined`.
-export type FieldDecl = Span & { name: string; type: TypeNode | undefined; init: Expr | undefined; access: Access; readonly: boolean; written?: TypeNode; undefinedSpelled?: true };
+export type FieldDecl = Span & {
+  name: string;
+  type: TypeNode | undefined;
+  init: Expr | undefined;
+  access: Access;
+  readonly: boolean;
+  written?: TypeNode;
+  undefinedSpelled?: true;
+};
 
 // A member written `override`, by its name and whether it is static.
 export type Overridden = Span & { name: string; static: boolean };
 
 // A member an abstract class declares without a body, for each concrete class to implement.
-export type AbstractMember = Span & { name: string; table: "methods" | "getters" | "setters"; access: Access };
+export type AbstractMember = Span & {
+  name: string;
+  table: "methods" | "getters" | "setters";
+  access: Access;
+};
 
 export type ClassInfo = {
   classId: ClassId;
@@ -432,4 +554,9 @@ export type ClassInfo = {
 // What a type's Dyn runs: each method's instance, each field's getter and setter (none for a
 // field), and what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when
 // the type can't be cloned.
-export type DynTable = { methods: (InstanceId | undefined)[]; fields: (InstanceId | undefined)[]; clone: InstanceId | "copy" | undefined; setters?: (InstanceId | undefined)[] };
+export type DynTable = {
+  methods: (InstanceId | undefined)[];
+  fields: (InstanceId | undefined)[];
+  clone: InstanceId | "copy" | undefined;
+  setters?: (InstanceId | undefined)[];
+};

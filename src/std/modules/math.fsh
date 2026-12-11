@@ -26,7 +26,7 @@ export function swapBytes<T>(x: T): T {
 
 // A magnitude as an unsigned number, so i64's MIN has one.
 function magnitude(x: i64): u64 {
-  return x < 0 ? (0 as u64).wrappingSub(x as u64) : x as u64;
+  return x < 0 ? (0 as u64).wrappingSub(x as u64) : (x as u64);
 }
 
 // The greatest common divisor of a and b, never negative, by Euclid's algorithm: gcd(0, 0) is 0.
@@ -47,8 +47,11 @@ export function gcd(a: i64, b: i64): i64 {
 // an i64 panics.
 export function lcm(a: i64, b: i64): i64 {
   if (a === 0 || b === 0) return 0;
-  const product = (magnitude(a) / magnitude(gcd(a, b))).checkedMul(magnitude(b));
-  if (product === null || product! > 9223372036854775807) panic("attempt to calculate lcm with overflow");
+  const product = (magnitude(a) / magnitude(gcd(a, b))).checkedMul(
+    magnitude(b),
+  );
+  if (product === null || product! > 9223372036854775807)
+    panic("attempt to calculate lcm with overflow");
   return product! as i64;
 }
 
@@ -68,7 +71,7 @@ export function powMod(base: i64, exp: i64, m: i64): i64 {
   if (exp < 0) panic("powMod's exponent must not be negative");
   if (m <= 0) panic("powMod's modulus must be positive");
   const mod = m as i128;
-  let b = ((base as i128) % mod + mod) % mod;
+  let b = (((base as i128) % mod) + mod) % mod;
   let result: i128 = 1 % mod;
   let e = exp;
   while (e > 0) {
@@ -137,13 +140,17 @@ export function median(values: Ref<f64[]>): f64 {
 // ranks as Excel's PERCENTILE.INC and NumPy's default do: NaN when there are none or one is NaN.
 // A p outside 0 to 100 panics.
 export function percentile(values: Ref<f64[]>, p: f64): f64 {
-  if (!(p >= 0 && p <= 100)) panic(`percentile: p must be from 0 to 100, not ${p}`);
+  if (!(p >= 0 && p <= 100))
+    panic(`percentile: p must be from 0 to 100, not ${p}`);
   const sorted = ordered(values);
   if (sorted === null || sorted!.length === 0) return Number.NaN;
   const rank = (p / 100) * ((sorted!.length - 1) as f64);
   const below = Math.floor(rank) as usize;
   const above = Math.ceil(rank) as usize;
-  return sorted![below]! + (sorted![above]! - sorted![below]!) * (rank - (below as f64));
+  return (
+    sorted![below]! +
+    (sorted![above]! - sorted![below]!) * (rank - (below as f64))
+  );
 }
 
 // The population standard deviation of values, the root of the mean squared distance from their
@@ -180,7 +187,7 @@ export function max(values: Ref<f64[]>): f64 {
 // float's bits other than its sign are flipped, so more negative sorts lower.
 function totalKey(x: f64): i64 {
   const bits = unsafe { (ptrOf(x) as Ptr<i64>).read() };
-  return bits ^ (((bits >> 63) as u64) >> 1) as i64;
+  return bits ^ ((((bits >> 63) as u64) >> 1) as i64);
 }
 
 // Floats compared by IEEE 754's totalOrder, as Rust's f64::total_cmp.
@@ -203,13 +210,21 @@ export function approxEqual(a: f64, b: f64, epsilon: f64): boolean {
 // ("" for none); `decimals` digits after the point, rounded as toFixed rounds, or as many as
 // String(n) writes when not given; and `point` between the integer digits and the fraction, "."
 // unless given.
-export type FormatNumberOptions = { group?: string; decimals?: i64; point?: string };
+export type FormatNumberOptions = {
+  group?: string;
+  decimals?: i64;
+  point?: string;
+};
 
 // n written for people to read, as 1,234,567.89, with no locale data: Intl.NumberFormat's grouping
 // for the separators given. NaN, the infinities and numbers String or toFixed write with an
 // exponent are written as they write them.
-export function formatNumber(n: f64, options: FormatNumberOptions = {}): string {
-  const text = options.decimals !== undefined ? n.toFixed(options.decimals!) : String(n);
+export function formatNumber(
+  n: f64,
+  options: FormatNumberOptions = {},
+): string {
+  const text =
+    options.decimals !== undefined ? n.toFixed(options.decimals!) : String(n);
   if (!Number.isFinite(n) || text.includes("e")) return text;
   const negative = text.startsWith("-");
   const digits = negative ? text.slice(1) : text;

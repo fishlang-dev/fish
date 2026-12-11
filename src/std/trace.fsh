@@ -1,4 +1,3 @@
-
 // Tracing: the spans serve and the std:trace module record, std:log's filter and entries, and their
 // export to an OTLP collector, in a program that imports std:trace, std:log or std:metrics. Every
 // name here is one no program writes; the modules hold the public ones.
@@ -11,35 +10,98 @@ type __traceEvent = { name: string; time: i64; attributes: __traceAttribute[] };
 // A span as it is exported: its trace id's two halves, its own id and its parent's, 0 for a
 // root, and flags whose low bit says the trace is sampled. Times are Unix nanoseconds. status is
 // OTLP's code, 0 unset, 1 ok and 2 error, and message goes with an error.
-type __traceRecord = { name: string; hi: i64; lo: i64; id: i64; parent: i64; flags: i64; kind: i64; start: i64; end: i64; attributes: __traceAttribute[]; events: __traceEvent[]; status: i64; message: string };
+type __traceRecord = {
+  name: string;
+  hi: i64;
+  lo: i64;
+  id: i64;
+  parent: i64;
+  flags: i64;
+  kind: i64;
+  start: i64;
+  end: i64;
+  attributes: __traceAttribute[];
+  events: __traceEvent[];
+  status: i64;
+  message: string;
+};
 // logs are std:log's entries as OTLP log records, sent with the spans to the same collector unless
 // OTEL_LOGS_EXPORTER is "none", as std:metrics' families are every metricsEvery milliseconds,
 // OTEL_METRIC_EXPORT_INTERVAL's, unless OTEL_METRICS_EXPORTER is. started is when the settings were
 // first read, the start of every cumulative metric.
-type __traceSettings = { endpoint: string; service: string; delay: i64; armed: boolean; timer: i64; spans: __traceRecord[]; logs: string[]; logsOn: boolean; metricsOn: boolean; metricsEvery: i64; started: i64 };
+type __traceSettings = {
+  endpoint: string;
+  service: string;
+  delay: i64;
+  armed: boolean;
+  timer: i64;
+  spans: __traceRecord[];
+  logs: string[];
+  logsOn: boolean;
+  metricsOn: boolean;
+  metricsEvery: i64;
+  started: i64;
+};
 // Where an endpoint's spans are posted.
-type __traceTarget = { host: string; port: i64; authority: string; path: string };
+type __traceTarget = {
+  host: string;
+  port: i64;
+  authority: string;
+  path: string;
+};
 
 // 0 until the settings are first read, then 1 while tracing is off, 2 while spans go to a collector,
 // 3 while they are printed and 4 while they are kept for takeSpans, so a span site in a program that
 // doesn't trace costs one load.
 const __traceMode = new Atomic(0);
 // The delay is the OpenTelemetry batch processor's default, five seconds.
-const __traceHeld = new Lock<__traceSettings>({ endpoint: "", service: "", delay: 5000, armed: false, timer: 0, spans: [], logs: [], logsOn: true, metricsOn: true, metricsEvery: 60000, started: 0 });
+const __traceHeld = new Lock<__traceSettings>({
+  endpoint: "",
+  service: "",
+  delay: 5000,
+  armed: false,
+  timer: 0,
+  spans: [],
+  logs: [],
+  logsOn: true,
+  metricsOn: true,
+  metricsEvery: 60000,
+  started: 0,
+});
 
 const __logLevels = ["debug", "info", "warn", "error", "off"];
 // FISH_LOG's directives, as env_logger reads RUST_LOG's, and FISH_LOG_SAMPLE's share of request
 // logs kept, read once. Levels index __logLevels.
-type __logFilter = { read: boolean; least: i64; modules: string[]; levels: i64[]; sample: f64 };
-const __logHeld = new Lock<__logFilter>({ read: false, least: 1, modules: [], levels: [], sample: 1 });
+type __logFilter = {
+  read: boolean;
+  least: i64;
+  modules: string[];
+  levels: i64[];
+  sample: f64;
+};
+const __logHeld = new Lock<__logFilter>({
+  read: false,
+  least: 1,
+  modules: [],
+  levels: [],
+  sample: 1,
+});
 
 function __logParse(spec: string, sample: string): __logFilter {
-  let filter: __logFilter = { read: true, least: 1, modules: [], levels: [], sample: 1 };
+  let filter: __logFilter = {
+    read: true,
+    least: 1,
+    modules: [],
+    levels: [],
+    sample: 1,
+  };
   for (const part of spec.split(",")) {
     const d = part.trim();
     if (d.length === 0) continue;
     const eq = d.indexOf("=");
-    const level = __logLevels.indexOf((eq < 0 ? d : d.slice(eq + 1)).trim().toLowerCase());
+    const level = __logLevels.indexOf(
+      (eq < 0 ? d : d.slice(eq + 1)).trim().toLowerCase(),
+    );
     if (eq < 0 && level >= 0) filter.least = level;
     else if (eq < 0) {
       filter.modules.push(d);
@@ -50,7 +112,8 @@ function __logParse(spec: string, sample: string): __logFilter {
     }
   }
   const rate = Number(sample);
-  if (sample.trim().length > 0 && rate !== null && rate! >= 0 && rate! <= 1) filter.sample = rate!;
+  if (sample.trim().length > 0 && rate !== null && rate! >= 0 && rate! <= 1)
+    filter.sample = rate!;
   return filter;
 }
 
@@ -60,7 +123,10 @@ function __logParse(spec: string, sample: string): __logFilter {
 function __logOn(level: i64, module: string): boolean {
   return __logHeld.update((f): boolean => {
     if (!f.read) {
-      const parsed = __logParse(__traceEnv("FISH_LOG"), __traceEnv("FISH_LOG_SAMPLE"));
+      const parsed = __logParse(
+        __traceEnv("FISH_LOG"),
+        __traceEnv("FISH_LOG_SAMPLE"),
+      );
       f.read = true;
       f.least = parsed.least;
       f.modules = parsed.modules;
@@ -82,41 +148,86 @@ function __logOn(level: i64, module: string): boolean {
 
 // Writes one entry, {"ts", "level", "module"?, "msg", "requestId"?, ...fields}, to stderr. An
 // object's fields go into the entry; any other JSON value goes in as "fields".
-function __logWrite(level: i64, module: string, message: string, fields: string): void {
-  let line = '{"ts":' + JSON.stringify(new Date().toISOString()) + ',"level":"' + __logLevels[level as usize] + '"';
+function __logWrite(
+  level: i64,
+  module: string,
+  message: string,
+  fields: string,
+): void {
+  let line =
+    '{"ts":' +
+    JSON.stringify(new Date().toISOString()) +
+    ',"level":"' +
+    __logLevels[level as usize] +
+    '"';
   if (module.length > 0) line += ',"module":' + JSON.stringify(module);
   line += ',"msg":' + JSON.stringify(message);
   const id = __logRequest();
   if (id.length > 0) line += ',"requestId":' + JSON.stringify(id);
   __traceLog(level, module, message, id, fields);
   if (fields.startsWith("{")) {
-    if (fields.length > 2) line += "," + fields.slice(1, (fields.length as i64) - 1);
+    if (fields.length > 2)
+      line += "," + fields.slice(1, (fields.length as i64) - 1);
   } else if (fields.length > 0) line += ',"fields":' + fields;
   console.error(line + "}");
 }
 
 // serve's log of a request it answered, at debug under "http", so off unless FISH_LOG turns it on:
 // FISH_LOG_SAMPLE's share of them is kept, and every 5xx.
-function __logServed(method: string, path: string, status: i64, began: f64, cost: Ref<i64[]>): void {
+function __logServed(
+  method: string,
+  path: string,
+  status: i64,
+  began: f64,
+  cost: Ref<i64[]>,
+): void {
   if (!__logOn(0, "http")) return;
   const sample = __logHeld.update((f): f64 => f.sample);
   if (status < 500 && (sample <= 0 || Math.random() >= sample)) return;
   const ms = Math.round((performance.now() - began) * 1000) / 1000;
   // What it cost, as std:metrics' cost() gives it, when serve counted it.
-  const spent = cost.length === 4 ? ',"cpuMs":' + String(Math.round((cost[3] as f64) / 1000) / 1000) + ',"allocations":' + String(cost[1]) + ',"allocatedBytes":' + String(cost[0]) + ',"tasks":' + String(cost[2]) : "";
-  __logWrite(0, "http", "request", '{"method":' + JSON.stringify(method) + ',"path":' + JSON.stringify(path) + ',"status":' + String(status) + ',"durationMs":' + String(ms) + spent + "}");
+  const spent =
+    cost.length === 4
+      ? ',"cpuMs":' +
+        String(Math.round((cost[3] as f64) / 1000) / 1000) +
+        ',"allocations":' +
+        String(cost[1]) +
+        ',"allocatedBytes":' +
+        String(cost[0]) +
+        ',"tasks":' +
+        String(cost[2])
+      : "";
+  __logWrite(
+    0,
+    "http",
+    "request",
+    '{"method":' +
+      JSON.stringify(method) +
+      ',"path":' +
+      JSON.stringify(path) +
+      ',"status":' +
+      String(status) +
+      ',"durationMs":' +
+      String(ms) +
+      spent +
+      "}",
+  );
 }
 
 // The current context: a trace id's halves, the current span's id and its flags, all 0 outside
 // any span. It belongs to the task, so it follows one through its awaits.
 function __traceWords(): i64[] {
   let words: i64[] = [0, 0, 0, 0];
-  unsafe { fsh_rt_trace_get(mutPtrOf(words[0])) };
+  unsafe {
+    fsh_rt_trace_get(mutPtrOf(words[0]));
+  }
   return words;
 }
 
 function __traceEnter(words: Ref<i64[]>): void {
-  unsafe { fsh_rt_trace_set(ptrOf(words[0])) };
+  unsafe {
+    fsh_rt_trace_set(ptrOf(words[0]));
+  }
 }
 
 function __traceNow(): i64 {
@@ -140,7 +251,8 @@ function __traceParent(header: string): i64[] | null {
     const at: usize = i < 2 ? 4 : i < 19 ? 0 : i < 35 ? 1 : i < 52 ? 2 : 3;
     words[at] = (words[at] << 4) | d;
   }
-  if (words[4] === 255 || (words[0] === 0 && words[1] === 0) || words[2] === 0) return null;
+  if (words[4] === 255 || (words[0] === 0 && words[1] === 0) || words[2] === 0)
+    return null;
   return [words[0], words[1], words[2], words[3] & 1];
 }
 
@@ -175,10 +287,23 @@ function __traceTargetOf(endpoint: string): __traceTarget | null {
 // exporter, as OTEL_TRACES_EXPORTER does: "console" prints spans, "none" turns tracing off,
 // "memory" keeps them for std:trace's takeSpans, and anything else is "otlp". The first read of the environment gives way to a configureTracing that
 // got there before it.
-function __traceApply(endpoint: string, service: string, delay: i64, exporter: string, first: boolean): void {
-  const otlp = exporter !== "console" && exporter !== "none" && exporter !== "memory";
-  const usable = !otlp || endpoint.length === 0 || __traceTargetOf(endpoint) !== null;
-  if (!usable) console.error("tracing is off: its endpoint '" + endpoint + "' isn't an http:// URL of a collector; give one like 'http://localhost:4318' in OTEL_EXPORTER_OTLP_ENDPOINT or configureTracing's 'endpoint'");
+function __traceApply(
+  endpoint: string,
+  service: string,
+  delay: i64,
+  exporter: string,
+  first: boolean,
+): void {
+  const otlp =
+    exporter !== "console" && exporter !== "none" && exporter !== "memory";
+  const usable =
+    !otlp || endpoint.length === 0 || __traceTargetOf(endpoint) !== null;
+  if (!usable)
+    console.error(
+      "tracing is off: its endpoint '" +
+        endpoint +
+        "' isn't an http:// URL of a collector; give one like 'http://localhost:4318' in OTEL_EXPORTER_OTLP_ENDPOINT or configureTracing's 'endpoint'",
+    );
   const logs = __traceEnv("OTEL_LOGS_EXPORTER") !== "none";
   const metrics = __traceEnv("OTEL_METRICS_EXPORTER") !== "none";
   const every = Http1.digits(__traceEnv("OTEL_METRIC_EXPORT_INTERVAL"));
@@ -191,30 +316,73 @@ function __traceApply(endpoint: string, service: string, delay: i64, exporter: s
     s.endpoint = usable && otlp ? endpoint : "";
     s.service = service;
     if (delay >= 0) s.delay = delay;
-    __traceMode.store(exporter === "console" ? 3 : exporter === "memory" ? 4 : s.endpoint.length > 0 ? 2 : 1);
+    __traceMode.store(
+      exporter === "console"
+        ? 3
+        : exporter === "memory"
+          ? 4
+          : s.endpoint.length > 0
+            ? 2
+            : 1,
+    );
   });
 }
 
-function __traceConfigure(endpoint: string | null, service: string | null, delay: i64 | null, exporter: string | null): void {
-  __traceApply(endpoint ?? __traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), service ?? __traceEnv("OTEL_SERVICE_NAME"), delay ?? -1, exporter ?? __traceEnv("OTEL_TRACES_EXPORTER"), false);
+function __traceConfigure(
+  endpoint: string | null,
+  service: string | null,
+  delay: i64 | null,
+  exporter: string | null,
+): void {
+  __traceApply(
+    endpoint ?? __traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+    service ?? __traceEnv("OTEL_SERVICE_NAME"),
+    delay ?? -1,
+    exporter ?? __traceEnv("OTEL_TRACES_EXPORTER"),
+    false,
+  );
 }
 
 // Whether tracing is on. The environment is read once, the first time anything asks.
 function __traceOn(): boolean {
   const mode = __traceMode.load();
   if (mode !== 0) return mode >= 2;
-  __traceApply(__traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"), __traceEnv("OTEL_SERVICE_NAME"), -1, __traceEnv("OTEL_TRACES_EXPORTER"), true);
+  __traceApply(
+    __traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+    __traceEnv("OTEL_SERVICE_NAME"),
+    -1,
+    __traceEnv("OTEL_TRACES_EXPORTER"),
+    true,
+  );
   return __traceMode.load() >= 2;
 }
 
 // Begins a span under a parent context, a new trace when that names no span, and makes it the
 // current one.
-function __traceBegin(name: string, kind: i64, parent: Ref<i64[]>): __traceRecord {
+function __traceBegin(
+  name: string,
+  kind: i64,
+  parent: Ref<i64[]>,
+): __traceRecord {
   const fresh = __traceFresh();
   const root = parent[2] === 0;
   // An id of 0 stands for no span.
   const id = fresh[2] === 0 ? 1 : fresh[2];
-  const record: __traceRecord = { name: name, hi: root ? fresh[0] : parent[0], lo: root ? fresh[1] : parent[1], id: id, parent: parent[2], flags: root ? 1 : parent[3], kind: kind, start: __traceNow(), end: 0, attributes: [], events: [], status: 0, message: "" };
+  const record: __traceRecord = {
+    name: name,
+    hi: root ? fresh[0] : parent[0],
+    lo: root ? fresh[1] : parent[1],
+    id: id,
+    parent: parent[2],
+    flags: root ? 1 : parent[3],
+    kind: kind,
+    start: __traceNow(),
+    end: 0,
+    attributes: [],
+    events: [],
+    status: 0,
+    message: "",
+  };
   __traceEnter([record.hi, record.lo, record.id, record.flags]);
   return record;
 }
@@ -250,8 +418,12 @@ function __traceArmed(s: Mut<__traceSettings>): i64 {
 
 function __traceArm(delay: i64): void {
   if (delay < 0) return;
-  const timer = setTimeout(async () => { await __traceSend(); }, delay);
-  __traceHeld.update((s) => { s.timer = timer; });
+  const timer = setTimeout(async () => {
+    await __traceSend();
+  }, delay);
+  __traceHeld.update((s) => {
+    s.timer = timer;
+  });
 }
 
 // A std:log entry as an OTLP log record, joining the batch while spans go to a collector: its level
@@ -259,17 +431,51 @@ function __traceArm(delay: i64): void {
 // text) as attributes, and the current span's ids.
 // ponytail: fields go as one JSON string attribute; map them to OTLP's key-value list if a
 // collector's queries need them apart.
-function __traceLog(level: i64, module: string, message: string, request: string, fields: string): void {
+function __traceLog(
+  level: i64,
+  module: string,
+  message: string,
+  request: string,
+  fields: string,
+): void {
   if (!__traceOn() || __traceMode.load() !== 2) return;
   const words = __traceWords();
   const now = String(__traceNow());
-  let record = '{"timeUnixNano":"' + now + '","observedTimeUnixNano":"' + now + '","severityNumber":' + String(level * 4 + 5) + ',"severityText":"' + __logLevels[level as usize].toUpperCase() + '","body":{"stringValue":' + JSON.stringify(message) + '},"attributes":[';
+  let record =
+    '{"timeUnixNano":"' +
+    now +
+    '","observedTimeUnixNano":"' +
+    now +
+    '","severityNumber":' +
+    String(level * 4 + 5) +
+    ',"severityText":"' +
+    __logLevels[level as usize].toUpperCase() +
+    '","body":{"stringValue":' +
+    JSON.stringify(message) +
+    '},"attributes":[';
   let attributes: string[] = [];
-  if (module.length > 0) attributes.push('{"key":"module","value":{"stringValue":' + JSON.stringify(module) + "}}");
-  if (request.length > 0) attributes.push('{"key":"request.id","value":{"stringValue":' + JSON.stringify(request) + "}}");
-  if (fields.length > 0) attributes.push('{"key":"fields","value":{"stringValue":' + JSON.stringify(fields) + "}}");
+  if (module.length > 0)
+    attributes.push(
+      '{"key":"module","value":{"stringValue":' + JSON.stringify(module) + "}}",
+    );
+  if (request.length > 0)
+    attributes.push(
+      '{"key":"request.id","value":{"stringValue":' +
+        JSON.stringify(request) +
+        "}}",
+    );
+  if (fields.length > 0)
+    attributes.push(
+      '{"key":"fields","value":{"stringValue":' + JSON.stringify(fields) + "}}",
+    );
   record += attributes.join(",") + "]";
-  if (words[2] !== 0) record += ',"traceId":"' + __traceHex([words[0], words[1]]) + '","spanId":"' + __traceHex([words[2]]) + '"';
+  if (words[2] !== 0)
+    record +=
+      ',"traceId":"' +
+      __traceHex([words[0], words[1]]) +
+      '","spanId":"' +
+      __traceHex([words[2]]) +
+      '"';
   record += "}";
   const delay = __traceHeld.update((s) => {
     if (!s.logsOn || s.logs.length >= 2048) return -1;
@@ -288,7 +494,9 @@ function __traceTake(): __traceRecord[] {
 // when its drain sends them a last time.
 async function __traceMetricsEvery(stop: AbortSignal): Promise<void> {
   if (!__traceOn() || __traceMode.load() !== 2) return;
-  const every = __traceHeld.update((s): i64 => s.metricsOn ? s.metricsEvery : 0);
+  const every = __traceHeld.update((s): i64 =>
+    s.metricsOn ? s.metricsEvery : 0,
+  );
   if (every <= 0) return;
   while (true) {
     try {
@@ -304,7 +512,8 @@ async function __traceMetricsEvery(stop: AbortSignal): Promise<void> {
 // another span has taken its place since.
 function __traceEnd(record: __traceRecord, prior: Ref<i64[]>): void {
   const now = __traceWords();
-  if (now[2] === record.id && now[0] === record.hi && now[1] === record.lo) __traceEnter(prior);
+  if (now[2] === record.id && now[0] === record.hi && now[1] === record.lo)
+    __traceEnter(prior);
   __traceFinish(record);
 }
 
@@ -329,15 +538,20 @@ function __traceServed(open: Mut<__traceRecord[]>, status: i64): void {
 }
 
 // Attributes as OTLP's JSON, each value under the name of its type.
-function __traceAttributesJson(out: Mut<string[]>, attributes: Ref<__traceAttribute[]>): void {
+function __traceAttributesJson(
+  out: Mut<string[]>,
+  attributes: Ref<__traceAttribute[]>,
+): void {
   out.push('"attributes":[');
   for (let j = 0; j < attributes.length; j++) {
     const a: Ref<__traceAttribute> = attributes[j];
     const v = a.value;
     if (j > 0) out.push(",");
     out.push('{"key":' + JSON.stringify(a.key) + ',"value":');
-    if (typeof v === "string") out.push('{"stringValue":' + JSON.stringify(v) + "}}");
-    else if (typeof v === "boolean") out.push('{"boolValue":' + (v ? "true" : "false") + "}}");
+    if (typeof v === "string")
+      out.push('{"stringValue":' + JSON.stringify(v) + "}}");
+    else if (typeof v === "boolean")
+      out.push('{"boolValue":' + (v ? "true" : "false") + "}}");
     else out.push('{"intValue":"' + String(v) + '"}}');
   }
   out.push("]");
@@ -349,7 +563,20 @@ function __traceAttributesJson(out: Mut<string[]>, attributes: Ref<__traceAttrib
 // "root", its name, how long it took in milliseconds, its attributes, and its error when it failed.
 function __traceLine(s: Ref<__traceRecord>): string {
   const took = s.end - s.start;
-  let out = "span " + __traceHex([s.hi, s.lo]) + " " + __traceHex([s.id]) + " <- " + (s.parent === 0 ? "root" : __traceHex([s.parent])) + " " + JSON.stringify(s.name) + " " + String(took / 1000000) + "." + String((took / 1000) % 1000).padStart(3, "0") + "ms";
+  let out =
+    "span " +
+    __traceHex([s.hi, s.lo]) +
+    " " +
+    __traceHex([s.id]) +
+    " <- " +
+    (s.parent === 0 ? "root" : __traceHex([s.parent])) +
+    " " +
+    JSON.stringify(s.name) +
+    " " +
+    String(took / 1000000) +
+    "." +
+    String((took / 1000) % 1000).padStart(3, "0") +
+    "ms";
   for (let j = 0; j < s.attributes.length; j++) {
     const a: Ref<__traceAttribute> = s.attributes[j];
     const v = a.value;
@@ -364,26 +591,59 @@ function __traceLine(s: Ref<__traceRecord>): string {
 
 // A batch as OTLP's JSON: ids in hex, times as decimal strings, each attribute by its type.
 function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
-  let out: string[] = ['{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":' + JSON.stringify(service.length > 0 ? service : "unknown_service") + '}}]},"scopeSpans":[{"scope":{"name":"fish"},"spans":['];
+  let out: string[] = [
+    '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":' +
+      JSON.stringify(service.length > 0 ? service : "unknown_service") +
+      '}}]},"scopeSpans":[{"scope":{"name":"fish"},"spans":[',
+  ];
   for (let i = 0; i < spans.length; i++) {
     const s: Ref<__traceRecord> = spans[i];
     if (i > 0) out.push(",");
-    out.push('{"traceId":"' + __traceHex([s.hi, s.lo]) + '","spanId":"' + __traceHex([s.id]) + '",');
-    if (s.parent !== 0) out.push('"parentSpanId":"' + __traceHex([s.parent]) + '",');
-    out.push('"name":' + JSON.stringify(s.name) + ',"kind":' + String(s.kind) + ',"startTimeUnixNano":"' + String(s.start) + '","endTimeUnixNano":"' + String(s.end) + '",');
+    out.push(
+      '{"traceId":"' +
+        __traceHex([s.hi, s.lo]) +
+        '","spanId":"' +
+        __traceHex([s.id]) +
+        '",',
+    );
+    if (s.parent !== 0)
+      out.push('"parentSpanId":"' + __traceHex([s.parent]) + '",');
+    out.push(
+      '"name":' +
+        JSON.stringify(s.name) +
+        ',"kind":' +
+        String(s.kind) +
+        ',"startTimeUnixNano":"' +
+        String(s.start) +
+        '","endTimeUnixNano":"' +
+        String(s.end) +
+        '",',
+    );
     __traceAttributesJson(out, s.attributes);
     if (s.events.length > 0) {
       out.push(',"events":[');
       for (let j = 0; j < s.events.length; j++) {
         const e: Ref<__traceEvent> = s.events[j];
         if (j > 0) out.push(",");
-        out.push('{"timeUnixNano":"' + String(e.time) + '","name":' + JSON.stringify(e.name) + ",");
+        out.push(
+          '{"timeUnixNano":"' +
+            String(e.time) +
+            '","name":' +
+            JSON.stringify(e.name) +
+            ",",
+        );
         __traceAttributesJson(out, e.attributes);
         out.push("}");
       }
       out.push("]");
     }
-    if (s.status !== 0) out.push(',"status":{"code":' + String(s.status) + (s.status === 2 ? ',"message":' + JSON.stringify(s.message) : "") + "}");
+    if (s.status !== 0)
+      out.push(
+        ',"status":{"code":' +
+          String(s.status) +
+          (s.status === 2 ? ',"message":' + JSON.stringify(s.message) : "") +
+          "}",
+      );
     out.push("}");
   }
   out.push("]}]}]}");
@@ -391,9 +651,23 @@ function __traceJson(spans: Ref<__traceRecord[]>, service: string): string {
 }
 
 // Posts a batch to the collector's /v1/<signal> over HTTP/1.1, giving up after ten seconds.
-async function __tracePost(to: __traceTarget, signal: string, body: string): Promise<void> throws IoError | AbortError {
+async function __tracePost(
+  to: __traceTarget,
+  signal: string,
+  body: string,
+): Promise<void> throws IoError | AbortError {
   const bytes = new TextEncoder().encode(body);
-  let sent = new TextEncoder().encode("POST " + to.path + "/v1/" + signal + " HTTP/1.1\r\nhost: " + to.authority + "\r\ncontent-type: application/json\r\ncontent-length: " + String(bytes.length) + "\r\nconnection: close\r\n\r\n");
+  let sent = new TextEncoder().encode(
+    "POST " +
+      to.path +
+      "/v1/" +
+      signal +
+      " HTTP/1.1\r\nhost: " +
+      to.authority +
+      "\r\ncontent-type: application/json\r\ncontent-length: " +
+      String(bytes.length) +
+      "\r\nconnection: close\r\n\r\n",
+  );
   for (const b of bytes) sent.push(b);
   const limit = AbortSignal.timeout(10000);
   const conn = await TcpStream.connect(to.host, to.port, limit.clone());
@@ -407,21 +681,59 @@ async function __tracePost(to: __traceTarget, signal: string, body: string): Pro
 async function __traceSend(): Promise<void> {
   const batch = __traceHeld.update((s) => {
     s.armed = false;
-    return { spans: s.spans.splice(0), logs: s.logs.splice(0), endpoint: s.endpoint, service: s.service, timer: s.timer, metricsOn: s.metricsOn, started: s.started };
+    return {
+      spans: s.spans.splice(0),
+      logs: s.logs.splice(0),
+      endpoint: s.endpoint,
+      service: s.service,
+      timer: s.timer,
+      metricsOn: s.metricsOn,
+      started: s.started,
+    };
   });
   // A timer still waiting has nothing left to send, and would keep the program running.
   clearTimeout(batch.timer);
   const to = __traceTargetOf(batch.endpoint);
   if (to === null) return;
-  const resource = '{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":' + JSON.stringify(batch.service.length > 0 ? batch.service : "unknown_service") + '}}]},';
-  const metrics = batch.metricsOn ? __metricsOtlp(batch.started, __traceNow()) : "";
+  const resource =
+    '{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":' +
+    JSON.stringify(
+      batch.service.length > 0 ? batch.service : "unknown_service",
+    ) +
+    "}}]},";
+  const metrics = batch.metricsOn
+    ? __metricsOtlp(batch.started, __traceNow())
+    : "";
   try {
-    if (batch.spans.length > 0) await __tracePost(to.clone(), "traces", __traceJson(batch.spans, batch.service));
+    if (batch.spans.length > 0)
+      await __tracePost(
+        to.clone(),
+        "traces",
+        __traceJson(batch.spans, batch.service),
+      );
   } catch (_e) {}
   try {
-    if (batch.logs.length > 0) await __tracePost(to.clone(), "logs", '{"resourceLogs":[' + resource + '"scopeLogs":[{"scope":{"name":"fish"},"logRecords":[' + batch.logs.join(",") + "]}]}]}");
+    if (batch.logs.length > 0)
+      await __tracePost(
+        to.clone(),
+        "logs",
+        '{"resourceLogs":[' +
+          resource +
+          '"scopeLogs":[{"scope":{"name":"fish"},"logRecords":[' +
+          batch.logs.join(",") +
+          "]}]}]}",
+      );
   } catch (_e) {}
   try {
-    if (metrics.length > 0) await __tracePost(to, "metrics", '{"resourceMetrics":[' + resource + '"scopeMetrics":[{"scope":{"name":"fish"},"metrics":[' + metrics + "]}]}]}");
+    if (metrics.length > 0)
+      await __tracePost(
+        to,
+        "metrics",
+        '{"resourceMetrics":[' +
+          resource +
+          '"scopeMetrics":[{"scope":{"name":"fish"},"metrics":[' +
+          metrics +
+          "]}]}]}",
+      );
   } catch (_e) {}
 }

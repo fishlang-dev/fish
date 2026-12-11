@@ -9,7 +9,8 @@ const HEADER = "fishc names 1";
 // since a type argument's literal text may hold a tab or a newline.
 export function namesText(names: Ref<[string, string][]>): string {
   let lines = [HEADER];
-  for (const [symbol, fish] of names) lines.push(`${JSON.stringify(symbol)}\t${JSON.stringify(fish)}`);
+  for (const [symbol, fish] of names)
+    lines.push(`${JSON.stringify(symbol)}\t${JSON.stringify(fish)}`);
   return lines.join("\n") + "\n";
 }
 

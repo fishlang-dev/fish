@@ -21,8 +21,13 @@ function round(seed: i64): boolean {
       for (let e = 0; e < 3; e++) {
         const len = texts[i].length as i64;
         try {
-          if (len > 0 && rng.randomInt(0, 2) === 0) texts[i].delete(rng.randomInt(0, len) as usize, 1);
-          else texts[i].insert(rng.randomInt(0, len + 1) as usize, "xyz".charAt(rng.randomInt(0, 3)));
+          if (len > 0 && rng.randomInt(0, 2) === 0)
+            texts[i].delete(rng.randomInt(0, len) as usize, 1);
+          else
+            texts[i].insert(
+              rng.randomInt(0, len + 1) as usize,
+              "xyz".charAt(rng.randomInt(0, 3)),
+            );
         } catch (err) {
           assert(false, err.message);
         }
@@ -33,7 +38,9 @@ function round(seed: i64): boolean {
       }
     }
     let order: usize[] = [];
-    for (let i: usize = 0; i < texts.length; i++) for (let j: usize = 0; j < texts.length; j++) if (i !== j) order.push(i * 10 + j);
+    for (let i: usize = 0; i < texts.length; i++)
+      for (let j: usize = 0; j < texts.length; j++)
+        if (i !== j) order.push(i * 10 + j);
     rng.shuffle(order);
     for (let pass = 0; pass < 2; pass++) {
       for (const p of order) {
@@ -51,11 +58,13 @@ function round(seed: i64): boolean {
   for (let i: usize = 1; i < texts.length; i++) {
     if (texts[i].toString() !== texts[0].toString()) return false;
     if (counters[i].value !== counters[0].value) return false;
-    for (const k of ["k0", "k1", "k2", "k3"]) if (maps[i].get(k) !== maps[0].get(k)) return false;
+    for (const k of ["k0", "k1", "k2", "k3"])
+      if (maps[i].get(k) !== maps[0].get(k)) return false;
   }
   return true;
 }
 
 test("replicas edited at random and merged in shuffled orders converge", () => {
-  for (let s = 1; s <= 200; s++) assert(round(s), `replicas diverged for seed ${s}`);
+  for (let s = 1; s <= 200; s++)
+    assert(round(s), `replicas diverged for seed ${s}`);
 });

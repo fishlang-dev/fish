@@ -25,24 +25,50 @@ function moduleOf(text: string, name: string): string {
 
 test("the built-ins are their TypeScript equivalents", () => {
   const d = declarations();
-  for (const line of ["type i64 = number;", "type u8 = number;", "type f64 = number;", "type Ref<T, L extends Lifetime = Lifetime> = T;", "type Mut<T, L extends Lifetime = Lifetime> = T;", "type Option<T> = T | null;", "declare function todo(message?: string): never;", "declare function print(...values: unknown[]): void;"]) {
+  for (const line of [
+    "type i64 = number;",
+    "type u8 = number;",
+    "type f64 = number;",
+    "type Ref<T, L extends Lifetime = Lifetime> = T;",
+    "type Mut<T, L extends Lifetime = Lifetime> = T;",
+    "type Option<T> = T | null;",
+    "declare function todo(message?: string): never;",
+    "declare function print(...values: unknown[]): void;",
+  ]) {
     assert(d.includes(line), `missing ${line}`);
   }
 });
 
 test("every std module is declared as its std: name", () => {
   const d = declarations();
-  for (const name of stdModuleNames()) assert(d.includes(`declare module "std:${name}" {`), `std:${name} isn't declared`);
+  for (const name of stdModuleNames())
+    assert(
+      d.includes(`declare module "std:${name}" {`),
+      `std:${name} isn't declared`,
+    );
   assert(!d.includes('declare module "std:Bun"'), "Bun's module is Fish's own");
 });
 
 test("std's declarations keep their signatures and lose what a declaration file can't hold", () => {
   const d = declarations();
   const async = moduleOf(d, "async");
-  assert(async.includes("export function withTimeout<T>(future: Promise<T>, ms: i64): Promise<T>;"), async);
+  assert(
+    async.includes(
+      "export function withTimeout<T>(future: Promise<T>, ms: i64): Promise<T>;",
+    ),
+    async,
+  );
   assert(!async.includes("throws"), "a throws clause is TypeScript-invalid");
-  for (const bad of ["async function", "function*", "@derive", "@blocking", "throws "]) {
-    for (const line of d.split("\n")) if (line.includes(bad) && !line.trimStart().startsWith("//")) assert(false, `'${bad}' left in: ${line}`);
+  for (const bad of [
+    "async function",
+    "function*",
+    "@derive",
+    "@blocking",
+    "throws ",
+  ]) {
+    for (const line of d.split("\n"))
+      if (line.includes(bad) && !line.trimStart().startsWith("//"))
+        assert(false, `'${bad}' left in: ${line}`);
   }
 });
 
@@ -63,15 +89,19 @@ test("the prelude's internal names and TypeScript's own stay out", () => {
   assert(d.includes("declare class IoError"), "IoError is Fish's");
 });
 
-test("fishc dts writes the declarations to -o", () => {
-  const dir = scratch("fish-dts-");
-  ran(fishc(dir, ["dts", "-o", "fish.d.ts"]), 0, "", "", "fishc dts -o");
-  let written = "";
-  try {
-    written = readFileSync(join(dir, "fish.d.ts"), "utf8");
-  } catch (e) {
-    assert(false, `can't read fish.d.ts: ${e.message}`);
-  }
-  same(written, declarations(), "the written file");
-  removed(dir);
-}, { timeout: 120_000 });
+test(
+  "fishc dts writes the declarations to -o",
+  () => {
+    const dir = scratch("fish-dts-");
+    ran(fishc(dir, ["dts", "-o", "fish.d.ts"]), 0, "", "", "fishc dts -o");
+    let written = "";
+    try {
+      written = readFileSync(join(dir, "fish.d.ts"), "utf8");
+    } catch (e) {
+      assert(false, `can't read fish.d.ts: ${e.message}`);
+    }
+    same(written, declarations(), "the written file");
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);

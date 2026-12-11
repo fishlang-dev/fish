@@ -1,9 +1,20 @@
 import type { Compilation } from "./compilation.fsh";
 import type { CompileError, Source } from "./diag.fsh";
 import { AST } from "./ast.fsh";
-import { nextId, renumberStmts, Rewrites, walk, type AnyNode } from "./nodes.fsh";
+import {
+  nextId,
+  renumberStmts,
+  Rewrites,
+  walk,
+  type AnyNode,
+} from "./nodes.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
-import { parseRange, type Pattern, type Stmt, type TypeNode } from "./parser.fsh";
+import {
+  parseRange,
+  type Pattern,
+  type Stmt,
+  type TypeNode,
+} from "./parser.fsh";
 import { SIMD_MASKS, SIMD_TYPES, TYPED_ARRAY_NAMES } from "./typing.fsh";
 import { readText } from "std:comptime";
 
@@ -67,13 +78,80 @@ const URL_LIB = readText("src/std/url-lib.fsh");
 const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
 const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
-const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
+const STREAM_NAMES = [
+  "ReadableStream",
+  "WritableStream",
+  "ReadableStreamDefaultReader",
+  "WritableStreamDefaultWriter",
+  "ReadableStreamDefaultController",
+  "ReadableStreamReadResult",
+  "UnderlyingSource",
+  "UnderlyingSink",
+];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "WebSocket", "EventSource", "MessageEvent", "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError", "Session", "ClientError", "ident"];
+const HIDDEN_NAMES = [
+  ...URL_NAMES,
+  "WebSocket",
+  "EventSource",
+  "MessageEvent",
+  "TypeError",
+  "Date",
+  "RangeError",
+  "Html",
+  "File",
+  "FormData",
+  "lastError",
+  "Session",
+  "ClientError",
+  "ident",
+];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
-export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "FromRequest", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "WebSocket", "WebSocketInit", "WebSocketReconnect", "EventSource", "EventSourceInit", "MessageEvent", "Request", "Response", "Headers", "HeadersInit", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
+export const STD_INTERNAL = new Set([
+  "Http1",
+  "HttpHead",
+  "serveConnection",
+  "Http2",
+  "Http2Hpack",
+  "Http2Stream",
+]);
+const HTTP_NAMES = [
+  "fetch",
+  "serve",
+  "HttpServer",
+  "Router",
+  "StateRouter",
+  "RouteParams",
+  "IntoResponse",
+  "FromRequest",
+  "ServerWebSocket",
+  "ChannelSocket",
+  "WebSocketSender",
+  "WebSocketOptions",
+  "WebSocket",
+  "WebSocketInit",
+  "WebSocketReconnect",
+  "EventSource",
+  "EventSourceInit",
+  "MessageEvent",
+  "Request",
+  "Response",
+  "Headers",
+  "HeadersInit",
+  "CookieMap",
+  "CookieInit",
+  "RequestCookies",
+  "ServeOptions",
+  "ServeInfo",
+  "ServeHandler",
+  "RequestInit",
+  "ResponseInit",
+  "FormData",
+  "File",
+  "FormDataEntryValue",
+  "CookieJar",
+  "Session",
+];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
@@ -148,27 +226,92 @@ ${typedFunctions()}
 const DATA_VIEW = readText("src/std/data-view.fsh");
 
 // Node's Buffer statics std has.
-export const BUFFER_STATICS = ["from", "alloc", "allocUnsafe", "concat", "byteLength", "compare"];
+export const BUFFER_STATICS = [
+  "from",
+  "alloc",
+  "allocUnsafe",
+  "concat",
+  "byteLength",
+  "compare",
+];
 // Node's Buffer reads, each by the helper reading its width.
 export const BUFFER_READS: Record<string, string> = {
-  readUInt8: "u8", readUint8: "u8", readInt8: "i8",
-  readUInt16LE: "u16", readUInt16BE: "u16", readUint16LE: "u16", readUint16BE: "u16", readInt16LE: "i16", readInt16BE: "i16",
-  readUInt32LE: "u32", readUInt32BE: "u32", readUint32LE: "u32", readUint32BE: "u32", readInt32LE: "i32", readInt32BE: "i32",
-  readBigUInt64LE: "u64", readBigUInt64BE: "u64", readBigUint64LE: "u64", readBigUint64BE: "u64", readBigInt64LE: "i64", readBigInt64BE: "i64",
-  readFloatLE: "f32", readFloatBE: "f32", readDoubleLE: "f64", readDoubleBE: "f64",
+  readUInt8: "u8",
+  readUint8: "u8",
+  readInt8: "i8",
+  readUInt16LE: "u16",
+  readUInt16BE: "u16",
+  readUint16LE: "u16",
+  readUint16BE: "u16",
+  readInt16LE: "i16",
+  readInt16BE: "i16",
+  readUInt32LE: "u32",
+  readUInt32BE: "u32",
+  readUint32LE: "u32",
+  readUint32BE: "u32",
+  readInt32LE: "i32",
+  readInt32BE: "i32",
+  readBigUInt64LE: "u64",
+  readBigUInt64BE: "u64",
+  readBigUint64LE: "u64",
+  readBigUint64BE: "u64",
+  readBigInt64LE: "i64",
+  readBigInt64BE: "i64",
+  readFloatLE: "f32",
+  readFloatBE: "f32",
+  readDoubleLE: "f64",
+  readDoubleBE: "f64",
 };
 export const BUFFER_WRITES: Record<string, string> = {
-  writeUInt8: "u8", writeUint8: "u8", writeInt8: "i8",
-  writeUInt16LE: "u16", writeUInt16BE: "u16", writeUint16LE: "u16", writeUint16BE: "u16", writeInt16LE: "i16", writeInt16BE: "i16",
-  writeUInt32LE: "u32", writeUInt32BE: "u32", writeUint32LE: "u32", writeUint32BE: "u32", writeInt32LE: "i32", writeInt32BE: "i32",
-  writeBigUInt64LE: "u64", writeBigUInt64BE: "u64", writeBigUint64LE: "u64", writeBigUint64BE: "u64", writeBigInt64LE: "i64", writeBigInt64BE: "i64",
-  writeFloatLE: "f32", writeFloatBE: "f32", writeDoubleLE: "f64", writeDoubleBE: "f64",
+  writeUInt8: "u8",
+  writeUint8: "u8",
+  writeInt8: "i8",
+  writeUInt16LE: "u16",
+  writeUInt16BE: "u16",
+  writeUint16LE: "u16",
+  writeUint16BE: "u16",
+  writeInt16LE: "i16",
+  writeInt16BE: "i16",
+  writeUInt32LE: "u32",
+  writeUInt32BE: "u32",
+  writeUint32LE: "u32",
+  writeUint32BE: "u32",
+  writeInt32LE: "i32",
+  writeInt32BE: "i32",
+  writeBigUInt64LE: "u64",
+  writeBigUInt64BE: "u64",
+  writeBigUint64LE: "u64",
+  writeBigUint64BE: "u64",
+  writeBigInt64LE: "i64",
+  writeBigInt64BE: "i64",
+  writeFloatLE: "f32",
+  writeFloatBE: "f32",
+  writeDoubleLE: "f64",
+  writeDoubleBE: "f64",
 };
-export const BUFFER_ENCODINGS = ["utf8", "utf-8", "hex", "base64", "base64url", "latin1", "binary", "ascii"];
+export const BUFFER_ENCODINGS = [
+  "utf8",
+  "utf-8",
+  "hex",
+  "base64",
+  "base64url",
+  "latin1",
+  "binary",
+  "ascii",
+];
 // Node's Buffer methods a Uint8Array lacks and std doesn't have yet, refused by name.
 export const BUFFER_REFUSED = new Set([
-  "readUIntLE", "readUIntBE", "readIntLE", "readIntBE", "writeUIntLE", "writeUIntBE", "writeIntLE", "writeIntBE",
-  "toJSON", "toLocaleString", "inspect",
+  "readUIntLE",
+  "readUIntBE",
+  "readIntLE",
+  "readIntBE",
+  "writeUIntLE",
+  "writeUIntBE",
+  "writeIntLE",
+  "writeIntBE",
+  "toJSON",
+  "toLocaleString",
+  "inspect",
 ]);
 // Node's Buffer, a Uint8Array whose methods the checker turns into calls of these, in a program
 // that names it. Text is built as bytes and decoded once, since appending to a string copies it.
@@ -200,7 +343,26 @@ const FILES = readText("src/std/files.fsh");
 // derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
 // CRYPTO_OPENSSL_NAMES, as a build links OpenSSL whenever its IR calls them.
 export const CRYPTO = readText("src/std/modules/crypto.fsh");
-export const CRYPTO_OPENSSL_NAMES = new Set<string>(["AeadAlgorithm", "DecryptError", "encrypt", "decrypt", "KeyType", "JsonWebKey", "KeyError", "KeyObject", "generateKeyPairSync", "createPrivateKey", "createPublicKey", "sign", "verify", "KdfDigest", "pbkdf2", "pbkdf2Sync", "hkdf", "hkdfSync"]);
+export const CRYPTO_OPENSSL_NAMES = new Set<string>([
+  "AeadAlgorithm",
+  "DecryptError",
+  "encrypt",
+  "decrypt",
+  "KeyType",
+  "JsonWebKey",
+  "KeyError",
+  "KeyObject",
+  "generateKeyPairSync",
+  "createPrivateKey",
+  "createPublicKey",
+  "sign",
+  "verify",
+  "KdfDigest",
+  "pbkdf2",
+  "pbkdf2Sync",
+  "hkdf",
+  "hkdfSync",
+]);
 
 export const STD_MODULES: Record<string, string> = {
   // A microcontroller's peripherals, imported as std:mcu.
@@ -209,7 +371,14 @@ export const STD_MODULES: Record<string, string> = {
   // GraphQL over @objectType classes, imported as std:graphql: the document parser, validation,
   // DataLoader, execution, introspection, the graphql-ws protocol, then the macro, Schema and its
   // HTTP handler.
-  graphql: readText("src/std/modules/graphql-parse.fsh") + readText("src/std/modules/graphql-validate.fsh") + readText("src/std/modules/graphql-loader.fsh") + readText("src/std/modules/graphql-execute.fsh") + readText("src/std/modules/graphql-introspect.fsh") + readText("src/std/modules/graphql-ws.fsh") + readText("src/std/modules/graphql.fsh"),
+  graphql:
+    readText("src/std/modules/graphql-parse.fsh") +
+    readText("src/std/modules/graphql-validate.fsh") +
+    readText("src/std/modules/graphql-loader.fsh") +
+    readText("src/std/modules/graphql-execute.fsh") +
+    readText("src/std/modules/graphql-introspect.fsh") +
+    readText("src/std/modules/graphql-ws.fsh") +
+    readText("src/std/modules/graphql.fsh"),
   query: readText("src/std/modules/query.fsh"),
   s3: readText("src/std/modules/s3.fsh"),
   // What a build is for, made per build from its target, release mode and flags by the loader.
@@ -232,11 +401,19 @@ export const STD_MODULES: Record<string, string> = {
   // keeps them from being used as values.
   util: readText("src/std/modules/util.fsh"),
   // A port of Node's path.posix for the functions Fish has, and its path.win32 as `win32`.
-  path: readText("src/std/modules/path.fsh") + readText("src/std/modules/path-win32.fsh"),
+  path:
+    readText("src/std/modules/path.fsh") +
+    readText("src/std/modules/path-win32.fsh"),
   // Files read and written on the runtime's blocking pool. A call naming an encoding, as
   // readFile(path, "utf8"), is linked to readFileText, which gives a string.
-  "fs/promises": readText("src/std/modules/fs-promises.fsh") + FILES.replaceAll("export ", "") + readText("src/std/modules/fs-promises-end.fsh"),
-  fs: readText("src/std/modules/fs.fsh") + FILES + readText("src/std/modules/fs-end.fsh"),
+  "fs/promises":
+    readText("src/std/modules/fs-promises.fsh") +
+    FILES.replaceAll("export ", "") +
+    readText("src/std/modules/fs-promises-end.fsh"),
+  fs:
+    readText("src/std/modules/fs.fsh") +
+    FILES +
+    readText("src/std/modules/fs-end.fsh"),
   // Whole-buffer compression and decompression over the system zlib, which links into a program
   // only when it calls these. The async forms run the sync ones on the blocking pool.
   zlib: readText("src/std/modules/zlib.fsh"),
@@ -322,13 +499,15 @@ export const STD_MODULES: Record<string, string> = {
   xml: readText("src/std/modules/xml.fsh"),
   // CommonMark rendered to HTML, imported as std:markdown: raw HTML in the input escaped unless
   // allowed.
-  markdown: readText("src/std/modules/markdown.fsh") + readText("src/std/entities.fsh"),
+  markdown:
+    readText("src/std/modules/markdown.fsh") + readText("src/std/entities.fsh"),
   // Static sites, imported as std:site: Markdown pages rendered through a JSX layout, as
   // `fishc site` builds and serves them.
   site: readText("src/std/modules/site.fsh"),
   // HTML kept to an allowlist of tags and attributes, imported as std:sanitize, as npm's
   // sanitize-html keeps it.
-  sanitize: readText("src/std/modules/sanitize.fsh") + readText("src/std/entities.fsh"),
+  sanitize:
+    readText("src/std/modules/sanitize.fsh") + readText("src/std/entities.fsh"),
   // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
   // process memory or Redis.
   session: readText("src/std/modules/session.fsh"),
@@ -445,7 +624,9 @@ export const STD_MODULES: Record<string, string> = {
   search: readText("src/std/modules/search.fsh"),
   // Plural rules, imported as std:intl: CLDR's cardinal and ordinal category of a number in every
   // locale, the rules generated by scripts/plurals.fsh.
-  intl: readText("src/std/modules/intl.fsh") + readText("src/std/modules/plurals.fsh"),
+  intl:
+    readText("src/std/modules/intl.fsh") +
+    readText("src/std/modules/plurals.fsh"),
   // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
   // std:test.
   test: readText("src/std/modules/test.fsh"),
@@ -492,7 +673,20 @@ export const STD_MODULES: Record<string, string> = {
 // `process.argv`, called with nothing, and `env` as a table, `process.env.HOME` and
 // `process.env[name]` calling it with the key.
 export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
-  process: { argv: "value", env: "table", shutdown: "value", platform: "value", arch: "value", build: "value", execPath: "value", pid: "value", ppid: "value", stdin: "value", stdout: "value", stderr: "value" },
+  process: {
+    argv: "value",
+    env: "table",
+    shutdown: "value",
+    platform: "value",
+    arch: "value",
+    build: "value",
+    execPath: "value",
+    pid: "value",
+    ppid: "value",
+    stdin: "value",
+    stdout: "value",
+    stderr: "value",
+  },
   Bun: { argv: "value", env: "table", stdin: "value", version: "value" },
   os: { constants: "value" },
 };
@@ -502,7 +696,95 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "httpcache", "pool", "io", "idempotency", "timeout", "etag", "problem", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "mcp", "oauth", "cli", "webauthn", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy", "graphql", "faults", "site", "kv", "cassette", "crdt", "load", "image", "search", "intl", "i18n", "wasm"]);
+export const STD_ONLY = new Set<string>([
+  "tar",
+  "zip",
+  "trace",
+  "inspect",
+  "sim",
+  "grpc",
+  "redis",
+  "auth",
+  "build",
+  "compress",
+  "cors",
+  "ratelimit",
+  "cache",
+  "httpcache",
+  "pool",
+  "io",
+  "idempotency",
+  "timeout",
+  "etag",
+  "problem",
+  "webhook",
+  "smtp",
+  "session",
+  "csrf",
+  "security",
+  "decimal",
+  "random",
+  "ulid",
+  "date",
+  "csv",
+  "toml",
+  "xml",
+  "markdown",
+  "sanitize",
+  "query",
+  "s3",
+  "log",
+  "env",
+  "metrics",
+  "durable",
+  "mcu",
+  "comptime",
+  "mmap",
+  "mem",
+  "systemd",
+  "test",
+  "migrations",
+  "testclient",
+  "jobs",
+  "collections",
+  "jsonrpc",
+  "mcp",
+  "oauth",
+  "cli",
+  "webauthn",
+  "math",
+  "secret",
+  "pprof",
+  "sentry",
+  "health",
+  "async",
+  "encoding",
+  "text",
+  "kafka",
+  "nats",
+  "mqtt",
+  "mongodb",
+  "amqp",
+  "mysql",
+  "db",
+  "services",
+  "peg",
+  "ffi",
+  "email",
+  "proxy",
+  "graphql",
+  "faults",
+  "site",
+  "kv",
+  "cassette",
+  "crdt",
+  "load",
+  "image",
+  "search",
+  "intl",
+  "i18n",
+  "wasm",
+]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only
 // the `std:` specifier imports them, so code written for Node can't come to lean on them.
@@ -515,16 +797,21 @@ export function stdModule(specifier: string): string | undefined {
     const own = specifier.slice("std:".length as i64);
     return STD_MODULES[own] !== undefined && own !== "Bun" ? own : undefined;
   }
-  const bare = specifier.startsWith("node:") ? specifier.slice("node:".length as i64) : specifier;
+  const bare = specifier.startsWith("node:")
+    ? specifier.slice("node:".length as i64)
+    : specifier;
   // "path/posix" is "path", which is POSIX's here.
   const name = bare === "path/posix" ? "path" : bare === "bun" ? "Bun" : bare;
-  return STD_MODULES[name] !== undefined && !STD_ONLY.has(name) ? name : undefined;
+  return STD_MODULES[name] !== undefined && !STD_ONLY.has(name)
+    ? name
+    : undefined;
 }
 
 // The names `std:` reaches, as an error lists them.
 export function stdModuleNames(): string[] {
   let names: string[] = [];
-  for (const name of Object.keys(STD_MODULES)) if (name !== "Bun") names.push(name);
+  for (const name of Object.keys(STD_MODULES))
+    if (name !== "Bun") names.push(name);
   names.sort();
   return names;
 }
@@ -537,7 +824,13 @@ const JS_ERROR = readText("src/std/js-error.fsh");
 const STREAMS = readText("src/std/streams.fsh");
 // CompressionStream, DecompressionStream, TextEncoderStream and TextDecoderStream, over the web
 // streams, zlib's whole-buffer runs and TextDecoder, in a program that names one.
-const TRANSFORM_NAMES = ["CompressionStream", "DecompressionStream", "TextEncoderStream", "TextDecoderStream", "CompressionFormat"];
+const TRANSFORM_NAMES = [
+  "CompressionStream",
+  "DecompressionStream",
+  "TextEncoderStream",
+  "TextDecoderStream",
+  "CompressionFormat",
+];
 const TRANSFORMS = readText("src/std/transform-streams.fsh");
 // The zlib runtime's whole-buffer run, which fetch's decoding and the compression streams call.
 const ZLIB_RUN = readText("src/std/zlib-run.fsh");
@@ -547,7 +840,15 @@ const WS_DEFLATE = readText("src/std/ws-deflate.fsh");
 const WS_DEFLATE_NONE = readText("src/std/ws-deflate-none.fsh");
 
 // Html and what a JSX element is read as, for a program that writes one, names Html, or serves HTTP.
-const HTML_NAMES = ["Html", "__htmlOf", "__htmlFrom", "__htmlChild", "__htmlAttr", "__htmlClass", "__htmlStyle"];
+const HTML_NAMES = [
+  "Html",
+  "__htmlOf",
+  "__htmlFrom",
+  "__htmlChild",
+  "__htmlAttr",
+  "__htmlClass",
+  "__htmlStyle",
+];
 const HTML = readText("src/std/html.fsh");
 
 // Arena<T>, for a program that names it and declares no Arena of its own.
@@ -614,23 +915,162 @@ const PROXY_NONE = readText("src/std/proxy-none.fsh");
 // WeakMap and WeakSet over Rc keys, in a program that names one and doesn't declare it.
 const WEAK = readText("src/std/weak.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE_IDS + TRACE + TRACE_OFF + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + WEAK + TRANSFORMS + ZLIB_RUN + WS_DEFLATE + WS_DEFLATE_NONE;
+export const STD_SOURCE =
+  PRELUDE +
+  HTTP +
+  TRACE_IDS +
+  TRACE +
+  TRACE_OFF +
+  TRACE_SPANS +
+  TRACE_NONE +
+  METRICS +
+  METRICS_NONE +
+  ERRORS +
+  ERRORS_NONE +
+  FETCH +
+  SERVED +
+  URL_CORE +
+  URL_LIB +
+  JSON_VALUE +
+  JSON_NAME +
+  AST +
+  AST_HELPERS +
+  JS_ERROR +
+  BYTES +
+  TYPED +
+  DATA_VIEW +
+  BUFFER +
+  BTOA +
+  ATOB +
+  DATE +
+  DATE_ZONES +
+  DATE_ZONES_NONE +
+  STDIN +
+  TLS +
+  STREAMS +
+  ARENA +
+  BINARY +
+  HTML +
+  PATTERN +
+  SIMD +
+  CONCURRENT +
+  BROADCAST +
+  NOTIFY +
+  WAIT_GROUP +
+  SUPERVISE +
+  SCHEDULE +
+  PLATFORM_SOCKET +
+  PLATFORM_LAMBDA +
+  PLATFORM_EDGE +
+  PLATFORM_DEV +
+  DEV_HOST +
+  SKIP +
+  BLACK_BOX +
+  PARALLEL +
+  TRUSTED +
+  FUZZ_ROUTES +
+  PLATFORM_FUZZ +
+  PROXY_FORWARD +
+  PROXY +
+  PROXY_NONE +
+  WEAK +
+  TRANSFORMS +
+  ZLIB_RUN +
+  WS_DEFLATE +
+  WS_DEFLATE_NONE;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
 
 // One of std's sections: where its text is in STD_SOURCE, and its statements once a program's
 // choice of libraries needed them.
-type Part = { index: usize; start: usize; end: usize; loaded: boolean; statements: Stmt[] };
+type Part = {
+  index: usize;
+  start: usize;
+  end: usize;
+  loaded: boolean;
+  statements: Stmt[];
+};
 
 // The std statements a program is checked with, their spans moved past its own.
 /** @throws {CompileError} */
-export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stmt[] {
+export function stdFor(
+  compilation: Mut<Compilation>,
+  written: Ref<Stmt[]>,
+): Stmt[] {
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE_IDS, TRACE, TRACE_OFF, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, WEAK, TRANSFORMS, ZLIB_RUN, WS_DEFLATE, WS_DEFLATE_NONE]) {
-    sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
+  for (const text of [
+    PRELUDE,
+    HTTP,
+    TRACE_IDS,
+    TRACE,
+    TRACE_OFF,
+    TRACE_SPANS,
+    TRACE_NONE,
+    METRICS,
+    METRICS_NONE,
+    ERRORS,
+    ERRORS_NONE,
+    FETCH,
+    SERVED,
+    URL_CORE,
+    URL_LIB,
+    JSON_VALUE,
+    JSON_NAME,
+    AST + AST_HELPERS,
+    JS_ERROR,
+    BYTES,
+    TYPED,
+    DATA_VIEW,
+    BUFFER,
+    BTOA,
+    ATOB,
+    DATE,
+    DATE_ZONES,
+    DATE_ZONES_NONE,
+    STDIN,
+    TLS,
+    STREAMS,
+    ARENA,
+    BINARY,
+    HTML,
+    PATTERN,
+    SIMD,
+    CONCURRENT,
+    BROADCAST,
+    NOTIFY,
+    WAIT_GROUP,
+    SUPERVISE,
+    SCHEDULE,
+    PLATFORM_SOCKET,
+    PLATFORM_LAMBDA,
+    PLATFORM_EDGE,
+    PLATFORM_DEV,
+    DEV_HOST,
+    SKIP,
+    BLACK_BOX,
+    PARALLEL,
+    TRUSTED,
+    FUZZ_ROUTES,
+    PLATFORM_FUZZ,
+    PROXY_FORWARD,
+    PROXY,
+    PROXY_NONE,
+    WEAK,
+    TRANSFORMS,
+    ZLIB_RUN,
+    WS_DEFLATE,
+    WS_DEFLATE_NONE,
+  ]) {
+    sections.push({
+      index: sections.length,
+      start: from,
+      end: from + text.length,
+      loaded: false,
+      statements: [],
+    });
     from += text.length;
   }
   let prelude = sections.shift()!;
@@ -709,7 +1149,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   renamed(jsonName.statements, { kind: "json" });
   load(compilation, ast);
   let astNames: string[] = [];
-  for (const s of ast.statements) for (const n of declaredNames(s)) astNames.push(n);
+  for (const s of ast.statements)
+    for (const n of declaredNames(s)) astNames.push(n);
   const packages = written.some((s) => fromPackage(s));
   // A program's own URL, URLSearchParams or TypeError keeps its name, and std's takes one no
   // program can write.
@@ -720,51 +1161,122 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
-  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logOn", "__errorsCapture", "router client send", "router service send", "__fetchTapeStart"]);
+  const httpUsed =
+    devHostUsed ||
+    uses(compilation, seen, http, [
+      ...HTTP_NAMES,
+      "__traceOn",
+      "__logOn",
+      "__errorsCapture",
+      "router client send",
+      "router service send",
+      "__fetchTapeStart",
+    ]);
   // std:metrics' module names __metricsRender, and its handler a Response.
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
   // std:sentry's module names __errorsCapture, whose reports go out through fetch.
   const reported = uses(compilation, seen, reporting, ["__errorsCapture"]);
   // Shadowing compares JSON bodies as values, read under the name the json section gives them.
-  const forwarded = httpUsed && (proxyBuild || uses(compilation, seen, forwarding, ["__proxyForward", "__proxyShadow"]));
+  const forwarded =
+    httpUsed &&
+    (proxyBuild ||
+      uses(compilation, seen, forwarding, ["__proxyForward", "__proxyShadow"]));
   if (forwarded) {
     load(compilation, forwarding);
     renamed(forwarding.statements, { kind: "json" });
   }
   // A typed router or service client's methods call std's through its send helpers.
-  const fetchUsed = httpUsed && (lambdaBuild || reported || forwarded || uses(compilation, seen, fetching, ["fetch", "WebSocket", "EventSource", "router client send", "router service send", "__fetchTapeStart"]));
+  const fetchUsed =
+    httpUsed &&
+    (lambdaBuild ||
+      reported ||
+      forwarded ||
+      uses(compilation, seen, fetching, [
+        "fetch",
+        "WebSocket",
+        "EventSource",
+        "router client send",
+        "router service send",
+        "__fetchTapeStart",
+      ]));
   // Only a program that imports std:trace, std:log or std:metrics traces, and only it gets tracing's
   // code; every other one gets its stubs. These names are the trace and log modules' own.
-  const traced = httpUsed && (metered || wants(seen, ["__traceBegin", "__traceConfigure", "__traceEnd", "__traceTake", "__logOn", "__logWrite"]));
-  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || seen.names.has("__idnToAscii") || seen.names.has("__idnToUnicode") || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
+  const traced =
+    httpUsed &&
+    (metered ||
+      wants(seen, [
+        "__traceBegin",
+        "__traceConfigure",
+        "__traceEnd",
+        "__traceTake",
+        "__logOn",
+        "__logWrite",
+      ]));
+  const urlWanted =
+    fetchUsed ||
+    wants(seen, URL_NAMES) ||
+    seen.names.has("__idnToAscii") ||
+    seen.names.has("__idnToUnicode") ||
+    (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
   // The libraries a program gets by naming them; JsError also comes with any package.
   // The fuzzer reads the OpenAPI document as a JSON value, under the name the json section gives it.
-  const fuzzed = httpUsed && (fuzzBuild || uses(compilation, seen, fuzzing, ["__fuzzRoutes"]));
+  const fuzzed =
+    httpUsed &&
+    (fuzzBuild || uses(compilation, seen, fuzzing, ["__fuzzRoutes"]));
   if (fuzzed) {
     load(compilation, fuzzing);
     renamed(fuzzing.statements, { kind: "json" });
   }
-  const jsonUsed = fuzzed || forwarded || uses(compilation, seen, json, ["Json", "JSON"]);
+  const jsonUsed =
+    fuzzed || forwarded || uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
-  const astUsed = uses(compilation, seen, ast, [...astNames, "quote", "quoteType"]);
+  const astUsed = uses(compilation, seen, ast, [
+    ...astNames,
+    "quote",
+    "quoteType",
+  ]);
   const jsUsed = uses(compilation, seen, js, ["JsError"]) || packages;
   const dataViewUsed = uses(compilation, seen, dataView, ["DataView"]);
-  const bufferUsed = seen.names.has("Buffer") || seen.names.has("BufferEncoding");
+  const bufferUsed =
+    seen.names.has("Buffer") || seen.names.has("BufferEncoding");
   const btoaUsed = uses(compilation, seen, btoa, ["btoa"]);
   const atobUsed = uses(compilation, seen, atob, ["atob"]);
-  const readingUsed = (httpUsed && edgeBuild) || uses(compilation, seen, reading, ["readLine", "__stdinTake", "prompt"]);
+  const readingUsed =
+    (httpUsed && edgeBuild) ||
+    uses(compilation, seen, reading, ["readLine", "__stdinTake", "prompt"]);
   // The checker turns 'bytes.toBase64()' and 'u8.fromHex(s)' into calls of these helpers, and
   // btoa, atob and Buffer call them too.
-  const encoding = httpUsed || bufferUsed || (btoaUsed && btoa.statements.length > 0) || (atobUsed && atob.statements.length > 0) || seen.encoder;
+  const encoding =
+    httpUsed ||
+    bufferUsed ||
+    (btoaUsed && btoa.statements.length > 0) ||
+    (atobUsed && atob.statements.length > 0) ||
+    seen.encoder;
   // A schedule reads its cron expression's fields from a time through Date's helpers.
-  const scheduled = uses(compilation, seen, scheduling, ["schedule", "__cronParse", "__cronNext"]);
-  const dated = httpUsed || scheduled || uses(compilation, seen, dates, ["Date"]);
+  const scheduled = uses(compilation, seen, scheduling, [
+    "schedule",
+    "__cronParse",
+    "__cronNext",
+  ]);
+  const dated =
+    httpUsed || scheduled || uses(compilation, seen, dates, ["Date"]);
   // serve takes a TlsListener.
-  const secure = fetchUsed || httpUsed || uses(compilation, seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "__tlsSession", "TlsListener"]);
+  const secure =
+    fetchUsed ||
+    httpUsed ||
+    uses(compilation, seen, tls, [
+      "__tlsClient",
+      "__tlsClientOffering",
+      "__tlsListen",
+      "__tlsSession",
+      "TlsListener",
+    ]);
   const transformed = uses(compilation, seen, transforms, TRANSFORM_NAMES);
-  const streamed = httpUsed || transformed || uses(compilation, seen, streaming, STREAM_NAMES);
+  const streamed =
+    httpUsed || transformed || uses(compilation, seen, streaming, STREAM_NAMES);
   // The checker turns typed arrays' constructors and methods into calls of these helpers.
-  const typing = (dataViewUsed && dataView.statements.length > 0) || seen.typedArray;
+  const typing =
+    (dataViewUsed && dataView.statements.length > 0) || seen.typedArray;
   let chosen: Stmt[] = [];
   take(compilation, chosen, prelude);
   if (dated) {
@@ -814,30 +1326,56 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const socketed = httpUsed && seen.sockets;
   if (httpUsed) take(compilation, chosen, socketed ? wsDeflate : noWsDeflate);
   if (fetchUsed || transformed || socketed) take(compilation, chosen, zlibRun);
-  if (uses(compilation, seen, arenas, ["Arena"])) take(compilation, chosen, arenas);
+  if (uses(compilation, seen, arenas, ["Arena"]))
+    take(compilation, chosen, arenas);
   // A class deriving Binary names these in the members the derive writes.
-  if (uses(compilation, seen, binaries, ["BinaryCursor", "BinaryError"])) take(compilation, chosen, binaries);
+  if (uses(compilation, seen, binaries, ["BinaryCursor", "BinaryError"]))
+    take(compilation, chosen, binaries);
   // Response.html takes an Html, so every program that serves HTTP has it.
-  if (httpUsed || uses(compilation, seen, htmls, HTML_NAMES)) take(compilation, chosen, htmls);
+  if (httpUsed || uses(compilation, seen, htmls, HTML_NAMES))
+    take(compilation, chosen, htmls);
   // The checker turns 's matches T' and 'parsePattern<T>(s)' into calls of these helpers.
-  if (seen.pattern || uses(compilation, seen, patterns, ["parsePattern"])) take(compilation, chosen, patterns);
+  if (seen.pattern || uses(compilation, seen, patterns, ["parsePattern"]))
+    take(compilation, chosen, patterns);
   // The checker turns SIMD vectors' constructors and methods into calls of these helpers.
-  if (uses(compilation, seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])) take(compilation, chosen, simds);
-  if (uses(compilation, seen, concurrent, ["ConcurrentMap"])) take(compilation, chosen, concurrent);
-  if (uses(compilation, seen, broadcasting, ["Broadcast", "BroadcastReceiver", "LaggedError"])) take(compilation, chosen, broadcasting);
-  if (uses(compilation, seen, notifying, ["Notify"])) take(compilation, chosen, notifying);
-  if (uses(compilation, seen, waitGroups, ["WaitGroup"])) take(compilation, chosen, waitGroups);
-  if (uses(compilation, seen, supervising, ["supervise"])) take(compilation, chosen, supervising);
-  if (uses(compilation, seen, skipping, ["skip", "expectType"])) take(compilation, chosen, skipping);
-  if (uses(compilation, seen, blackBoxes, ["blackBox"])) take(compilation, chosen, blackBoxes);
-  if (uses(compilation, seen, parallels, ["parallel", "Parallel"])) take(compilation, chosen, parallels);
-  if (uses(compilation, seen, trusting, ["trusted"])) take(compilation, chosen, trusting);
-  if (uses(compilation, seen, weaks, ["WeakMap", "WeakSet"])) take(compilation, chosen, weaks);
+  if (
+    uses(compilation, seen, simds, [...SIMD_TYPES.keys(), ...SIMD_MASKS.keys()])
+  )
+    take(compilation, chosen, simds);
+  if (uses(compilation, seen, concurrent, ["ConcurrentMap"]))
+    take(compilation, chosen, concurrent);
+  if (
+    uses(compilation, seen, broadcasting, [
+      "Broadcast",
+      "BroadcastReceiver",
+      "LaggedError",
+    ])
+  )
+    take(compilation, chosen, broadcasting);
+  if (uses(compilation, seen, notifying, ["Notify"]))
+    take(compilation, chosen, notifying);
+  if (uses(compilation, seen, waitGroups, ["WaitGroup"]))
+    take(compilation, chosen, waitGroups);
+  if (uses(compilation, seen, supervising, ["supervise"]))
+    take(compilation, chosen, supervising);
+  if (uses(compilation, seen, skipping, ["skip", "expectType"]))
+    take(compilation, chosen, skipping);
+  if (uses(compilation, seen, blackBoxes, ["blackBox"]))
+    take(compilation, chosen, blackBoxes);
+  if (uses(compilation, seen, parallels, ["parallel", "Parallel"]))
+    take(compilation, chosen, parallels);
+  if (uses(compilation, seen, trusting, ["trusted"]))
+    take(compilation, chosen, trusting);
+  if (uses(compilation, seen, weaks, ["WeakMap", "WeakSet"]))
+    take(compilation, chosen, weaks);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);
   // A C function the program declares already, as a std module it imports may, is declared once.
-  if (seen.foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)));
+  if (seen.foreign.size > 0)
+    chosen = chosen.filter(
+      (s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)),
+    );
   if (own.size > 0) renamed(chosen, { kind: "own", names: own });
   // The array iterators' generators and the promise cells take names no program can write, so
   // none hides them.
@@ -850,17 +1388,51 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
 // std's classes, which no program can then reach; std's classes a program declares
 // its own of become `std URL`; and the JSON value alias takes its unwritable name, shown as `Json`,
 // as its readers do, `__jsonField` becoming `json field`.
-type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { kind: "json" };
+type Renaming =
+  { kind: "helpers" } | { kind: "own"; names: Set<string> } | { kind: "json" };
 
 // The name `renaming` gives a node of kind `kind` named `name`, if it renames it.
-function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string | undefined {
-  if (renaming.kind === "json" && (kind === "function" || kind === "ident") && name.startsWith("__json")) return `json ${name.slice(6).toLowerCase()}`;
-  if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
-  if (renaming.kind === "own") return (kind === "class" || kind === "function" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
-  const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
-  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell|collection|dbg)/.test(name)) return undefined;
+function renameOf(
+  renaming: Ref<Renaming>,
+  kind: string,
+  name: string,
+): string | undefined {
+  if (
+    renaming.kind === "json" &&
+    (kind === "function" || kind === "ident") &&
+    name.startsWith("__json")
+  )
+    return `json ${name.slice(6).toLowerCase()}`;
+  if (renaming.kind === "json")
+    return (kind === "ref" || kind === "typeAlias") && name === "JsonValue"
+      ? JSON_VALUE_NAME
+      : undefined;
+  if (renaming.kind === "own")
+    return (kind === "class" ||
+      kind === "function" ||
+      kind === "ident" ||
+      kind === "ref") &&
+      renaming.names.has(name)
+      ? `std ${name}`
+      : undefined;
+  const helper =
+    kind === "function" ||
+    kind === "ident" ||
+    kind === "typeAlias" ||
+    kind === "ref" ||
+    kind === "field" ||
+    kind === "method" ||
+    kind === "member";
+  if (
+    !helper ||
+    !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell|collection|dbg)/.test(
+      name,
+    )
+  )
+    return undefined;
   let out = "";
-  for (const c of name.slice(2)) out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
+  for (const c of name.slice(2))
+    out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
   return out;
 }
 
@@ -877,7 +1449,8 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
         if (name !== undefined) rewrites.replaceStmt(s, { ...s, name });
       } else if (s.kind === "typeAlias") {
         const name = renameOf(renaming, s.kind, s.name);
-        if (name !== undefined && renaming.kind === "json") rewrites.replaceStmt(s, { ...s, name, shown: "Json" });
+        if (name !== undefined && renaming.kind === "json")
+          rewrites.replaceStmt(s, { ...s, name, shown: "Json" });
         else if (name !== undefined) rewrites.replaceStmt(s, { ...s, name });
       }
     } else if (n.of === "expr") {
@@ -923,7 +1496,16 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
 // identifiers and type references write, whether it calls a byte encoder or decoder ('x.toBase64',
 // 'x.toHex', 'u8.fromBase64' or 'u8.fromHex') or names a typed array, whether it writes timeZone as
 // a property, its top-level names, and the C functions it declares.
-type Seen = { names: Set<string>; encoder: boolean; pattern: boolean; typedArray: boolean; zoned: boolean; sockets: boolean; declared: Set<string>; foreign: Map<string, string> };
+type Seen = {
+  names: Set<string>;
+  encoder: boolean;
+  pattern: boolean;
+  typedArray: boolean;
+  zoned: boolean;
+  sockets: boolean;
+  declared: Set<string>;
+  foreign: Map<string, string>;
+};
 
 function seenIn(written: Ref<Stmt[]>): Seen {
   let names = new Set<string>();
@@ -939,22 +1521,47 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
       if (m.name === "ws" || m.name === "channel") sockets = true;
-      if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && (m.object.name === "u8" || m.object.name === "Uint8Array"))) encoder = true;
+      if (
+        BYTE_METHODS.includes(m.name) ||
+        (BYTE_STATICS.includes(m.name) &&
+          m.object.kind === "ident" &&
+          (m.object.name === "u8" || m.object.name === "Uint8Array"))
+      )
+        encoder = true;
     }
   });
   let typedArray = false;
   for (const t of TYPED_ARRAY_NAMES) if (names.has(t)) typedArray = true;
   let declared = new Set<string>();
   for (const s of written) for (const n of declaredNames(s)) declared.add(n);
-  return { names, encoder, pattern, typedArray, zoned, sockets, declared, foreign: foreignShapes(written) };
+  return {
+    names,
+    encoder,
+    pattern,
+    typedArray,
+    zoned,
+    sockets,
+    declared,
+    foreign: foreignShapes(written),
+  };
 }
 
 // The property name a member access, an object literal's key or an object type's member writes.
 function propertyOf(n: Ref<AnyNode>): string | undefined {
   if (n.of === "expr" && n.node.kind === "member") return n.node.name;
-  if (n.of === "objectProp" && n.node.kind === "property" && typeof n.node.key === "string") return n.node.key;
+  if (
+    n.of === "objectProp" &&
+    n.node.kind === "property" &&
+    typeof n.node.key === "string"
+  )
+    return n.node.key;
   if (n.of === "objectProp" && n.node.kind === "shorthand") return n.node.name;
-  if (n.of === "typeMember" && n.node.kind === "property" && typeof n.node.name === "string") return n.node.name;
+  if (
+    n.of === "typeMember" &&
+    n.node.kind === "property" &&
+    typeof n.node.name === "string"
+  )
+    return n.node.name;
   return undefined;
 }
 
@@ -968,18 +1575,32 @@ function nameOf(n: Ref<AnyNode>): string | undefined {
 
 // A declaration a package made, as its imports are linked into the program.
 function fromPackage(s: Ref<Stmt>): boolean {
-  return s.kind === "export" || s.kind === "declare" ? fromPackage(s.body) : "js" in s && s.js !== undefined;
+  return s.kind === "export" || s.kind === "declare"
+    ? fromPackage(s.body)
+    : "js" in s && s.js !== undefined;
 }
 
 // A program that refers to a library by one of its names gets it, unless it declares one of the
 // library's top-level names itself.
 /** @throws {CompileError} */
-function uses(compilation: Mut<Compilation>, seen: Ref<Seen>, library: Mut<Part>, wanted: Ref<string[]>): boolean {
+function uses(
+  compilation: Mut<Compilation>,
+  seen: Ref<Seen>,
+  library: Mut<Part>,
+  wanted: Ref<string[]>,
+): boolean {
   if (!wants(seen, wanted)) return false;
   load(compilation, library);
   // A C function both declare alike is one function, as a std module and a section may each need it.
   // A hidden name the program declares is renamed in std instead, so it doesn't keep the library out.
-  for (const s of library.statements) for (const n of declaredNames(s)) if (seen.declared.has(n) && !HIDDEN_NAMES.includes(n) && !sameForeign(seen.foreign, s, n)) return false;
+  for (const s of library.statements)
+    for (const n of declaredNames(s))
+      if (
+        seen.declared.has(n) &&
+        !HIDDEN_NAMES.includes(n) &&
+        !sameForeign(seen.foreign, s, n)
+      )
+        return false;
   return true;
 }
 
@@ -1012,12 +1633,17 @@ function load(compilation: Mut<Compilation>, part: Mut<Part>): void {
   let ids = { last: compilation.session.std.last };
   part.statements = parseRange(STD_SOURCE, ids, part.start, end);
   compilation.session.std.last = ids.last;
-  if (compilation.session.std.times[i]! > 1) compilation.session.std.kept[i] = part.statements.clone();
+  if (compilation.session.std.times[i]! > 1)
+    compilation.session.std.kept[i] = part.statements.clone();
 }
 
 // Moves `part`'s statements to the end of `chosen`.
 /** @throws {CompileError} */
-function take(compilation: Mut<Compilation>, chosen: Mut<Stmt[]>, part: Mut<Part>): void {
+function take(
+  compilation: Mut<Compilation>,
+  chosen: Mut<Stmt[]>,
+  part: Mut<Part>,
+): void {
   load(compilation, part);
   part.statements.reverse();
   while (part.statements.length > 0) chosen.push(part.statements.pop()!);
@@ -1025,7 +1651,11 @@ function take(compilation: Mut<Compilation>, chosen: Mut<Stmt[]>, part: Mut<Part
 
 // Whether a statement declares a C function, `declare function f(...): T;`.
 function cDeclaration(s: Ref<Stmt>): boolean {
-  return s.kind === "declare" && s.body.kind === "function" && s.body.body === undefined;
+  return (
+    s.kind === "declare" &&
+    s.body.kind === "function" &&
+    s.body.body === undefined
+  );
 }
 
 // The C functions these statements declare, each with its parameters' and result's types.
@@ -1040,16 +1670,26 @@ function foreignShapes(statements: Ref<Stmt[]>): Map<string, string> {
 }
 
 // Whether `s` declares the C function `n` with the types the program's declaration has.
-function sameForeign(foreign: Ref<Map<string, string>>, s: Ref<Stmt>, n: string): boolean {
+function sameForeign(
+  foreign: Ref<Map<string, string>>,
+  s: Ref<Stmt>,
+  n: string,
+): boolean {
   const theirs = foreign.get(n);
   return theirs !== undefined && foreignSignature(s) === theirs;
 }
 
 // A C declaration's parameter types and result type, its parameters' names left out.
 function foreignSignature(s: Ref<Stmt>): string | undefined {
-  if (s.kind !== "declare" || s.body.kind !== "function" || s.body.body !== undefined) return undefined;
+  if (
+    s.kind !== "declare" ||
+    s.body.kind !== "function" ||
+    s.body.body !== undefined
+  )
+    return undefined;
   let parts: string[] = [];
-  for (const p of s.body.params) parts.push(p.type === undefined ? "?" : typeText(p.type));
+  for (const p of s.body.params)
+    parts.push(p.type === undefined ? "?" : typeText(p.type));
   return `(${parts.join(",")})${s.body.returnType === undefined ? "?" : typeText(s.body.returnType)}`;
 }
 
@@ -1080,7 +1720,9 @@ function declaredNames(s: Ref<Stmt>): string[] {
       let out: string[] = [];
       if (s.default !== undefined) out.push(s.default);
       if (s.namespace !== undefined) out.push(s.namespace);
-      if (s.named !== undefined) for (const n of s.named) out.push(n.alias !== undefined ? n.alias : n.name);
+      if (s.named !== undefined)
+        for (const n of s.named)
+          out.push(n.alias !== undefined ? n.alias : n.name);
       return out;
     }
     case "class":

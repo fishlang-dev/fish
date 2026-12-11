@@ -4,7 +4,13 @@ import { RedisClient, type RedisError } from "std:redis";
 // secret signs the session cookie and name names it; maxAge is the seconds a session lasts from
 // its last change; secure sends the cookie over HTTPS only; store holds the sessions, in process
 // memory by default.
-export type SessionOptions = { secret: string; name?: string; maxAge?: i64; secure?: boolean; store?: MemoryStore | RedisStore };
+export type SessionOptions = {
+  secret: string;
+  name?: string;
+  maxAge?: i64;
+  secure?: boolean;
+  store?: MemoryStore | RedisStore;
+};
 
 type StoredSession = { values: Map<string, string>; expires: i64 };
 type StoredSessions = { sessions: Map<string, StoredSession>; sweepAt: usize };
@@ -12,7 +18,10 @@ type StoredSessions = { sessions: Map<string, StoredSession>; sweepAt: usize };
 // Sessions held in process memory, lost when it exits. Expired ones are dropped as they are
 // read, and all of them whenever the table has doubled since the last sweep.
 export class MemoryStore {
-  private state: Lock<StoredSessions> = new Lock<StoredSessions>({ sessions: new Map<string, StoredSession>(), sweepAt: 1024 });
+  private state: Lock<StoredSessions> = new Lock<StoredSessions>({
+    sessions: new Map<string, StoredSession>(),
+    sweepAt: 1024,
+  });
 
   // The session's values, or null when there is none or it expired before now, in milliseconds.
   load(id: string, now: i64): Map<string, string> | null {
@@ -31,7 +40,8 @@ export class MemoryStore {
     this.state.update((s) => {
       if (s.sessions.size >= s.sweepAt) {
         let expired: string[] = [];
-        for (const [k, v] of s.sessions) if (v.expires <= now) expired.push(k.clone());
+        for (const [k, v] of s.sessions)
+          if (v.expires <= now) expired.push(k.clone());
         for (const k of expired) s.sessions.delete(k);
         s.sweepAt = s.sessions.size * 2 < 1024 ? 1024 : s.sessions.size * 2;
       }
@@ -40,7 +50,9 @@ export class MemoryStore {
   }
 
   destroy(id: string) {
-    this.state.update((s) => { s.sessions.delete(id); });
+    this.state.update((s) => {
+      s.sessions.delete(id);
+    });
   }
 
   get size(): i64 {
@@ -59,7 +71,11 @@ export class RedisStore {
   }
 
   // A value that isn't such an array is no session.
-  async load(this: Ref<this>, id: string): Promise<Map<string, string> | null> throws RedisError | IoError | AbortError {
+  async load(
+    this: Ref<this>,
+    id: string,
+  ): Promise<Map<string, string> | null> throws
+    RedisError | IoError | AbortError {
     const text = await this.client.get(this.prefix + id);
     if (text === null) return null;
     let pairs: string[] = [];
@@ -69,20 +85,31 @@ export class RedisStore {
       return null;
     }
     let values = new Map<string, string>();
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2) values.set(pairs[i].clone(), pairs[i + 1].clone());
+    for (let i: usize = 0; i + 1 < pairs.length; i += 2)
+      values.set(pairs[i].clone(), pairs[i + 1].clone());
     return values;
   }
 
-  async save(this: Ref<this>, id: string, values: Ref<Map<string, string>>, seconds: i64): Promise<void> throws RedisError | IoError | AbortError {
+  async save(
+    this: Ref<this>,
+    id: string,
+    values: Ref<Map<string, string>>,
+    seconds: i64,
+  ): Promise<void> throws RedisError | IoError | AbortError {
     let pairs: string[] = [];
     for (const [k, v] of values) {
       pairs.push(k.clone());
       pairs.push(v.clone());
     }
-    await this.client.set(this.prefix + id, JSON.stringify(pairs), { EX: seconds });
+    await this.client.set(this.prefix + id, JSON.stringify(pairs), {
+      EX: seconds,
+    });
   }
 
-  async destroy(this: Ref<this>, id: string): Promise<void> throws RedisError | IoError | AbortError {
+  async destroy(
+    this: Ref<this>,
+    id: string,
+  ): Promise<void> throws RedisError | IoError | AbortError {
     await this.client.del(this.prefix + id);
   }
 }
@@ -124,19 +151,31 @@ function newId(): string {
   return randomBytes(24).toBase64({ alphabet: "base64url", omitPadding: true });
 }
 
-async function loaded(store: Ref<MemoryStore | RedisStore>, id: string): Promise<Map<string, string> | null> throws RedisError | IoError | AbortError {
+async function loaded(
+  store: Ref<MemoryStore | RedisStore>,
+  id: string,
+): Promise<Map<string, string> | null> throws
+  RedisError | IoError | AbortError {
   if (store instanceof MemoryStore) return store.load(id, Date.now());
   return await store.load(id);
 }
 
-async function saved(store: Ref<MemoryStore | RedisStore>, id: string, values: Map<string, string>, seconds: i64): Promise<void> throws RedisError | IoError | AbortError {
+async function saved(
+  store: Ref<MemoryStore | RedisStore>,
+  id: string,
+  values: Map<string, string>,
+  seconds: i64,
+): Promise<void> throws RedisError | IoError | AbortError {
   if (store instanceof MemoryStore) {
     const now = Date.now();
     store.save(id, values, now + seconds * 1000, now);
   } else await store.save(id, values, seconds);
 }
 
-async function dropped(store: Ref<MemoryStore | RedisStore>, id: string): Promise<void> throws RedisError | IoError | AbortError {
+async function dropped(
+  store: Ref<MemoryStore | RedisStore>,
+  id: string,
+): Promise<void> throws RedisError | IoError | AbortError {
   if (store instanceof MemoryStore) store.destroy(id);
   else await store.destroy(id);
 }
@@ -145,8 +184,16 @@ async function dropped(store: Ref<MemoryStore | RedisStore>, id: string): Promis
 // a signed, HttpOnly, SameSite=Lax cookie and the values stay in the store. A session is stored,
 // and its cookie sent, only once a handler changes it; regenerate() moves it to a new ID and
 // destroy() removes it and its cookie. A store that fails answers 500.
-export function session(options: SessionOptions): (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response> {
-  assert(options.secret.length > 0, "session() needs a secret to sign its cookie with");
+export function session(
+  options: SessionOptions,
+): (
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+) => Promise<Response> {
+  assert(
+    options.secret.length > 0,
+    "session() needs a secret to sign its cookie with",
+  );
   const state = shared({ store: options.store ?? new MemoryStore() });
   const secret = options.secret.clone();
   const name = options.name ?? "sid";
@@ -168,12 +215,17 @@ export function session(options: SessionOptions): (req: Request, next: (req: Req
     } catch (e) {
       return new Response("Internal Server Error", { status: 500 });
     }
-    const handle = Session.__open(id === "" ? newId() : id.clone(), values, newId());
+    const handle = Session.__open(
+      id === "" ? newId() : id.clone(),
+      values,
+      newId(),
+    );
     req.session = handle.clone();
     let res = await next(req);
     const end = handle.__close();
     try {
-      if (id !== "" && (end.destroyed || end.id !== id)) await dropped(state.store, id.clone());
+      if (id !== "" && (end.destroyed || end.id !== id))
+        await dropped(state.store, id.clone());
       if (end.destroyed) {
         if (signed !== null) res.cookies.delete(name.clone());
         return res;
@@ -183,7 +235,13 @@ export function session(options: SessionOptions): (req: Request, next: (req: Req
     } catch (e) {
       return new Response("Internal Server Error", { status: 500 });
     }
-    res.cookies.set(name.clone(), sign(end.id, secret), { path: "/", maxAge: maxAge, httpOnly: true, sameSite: "lax", secure: secure });
+    res.cookies.set(name.clone(), sign(end.id, secret), {
+      path: "/",
+      maxAge: maxAge,
+      httpOnly: true,
+      sameSite: "lax",
+      secure: secure,
+    });
     return res;
   };
 }

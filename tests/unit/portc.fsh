@@ -142,9 +142,21 @@ test("the C file's tests give the same output linked to the C build and to the p
   try {
     put(join(dir, "lib.c"), LIBRARY + STRINGS);
     put(join(dir, "test.c"), TESTS);
-    const ran = fishc(dir, ["port", "--from-c", "lib.c", "-o", "lib.fsh", "--compare", "test.c"]);
+    const ran = fishc(dir, [
+      "port",
+      "--from-c",
+      "lib.c",
+      "-o",
+      "lib.fsh",
+      "--compare",
+      "test.c",
+    ]);
     same(String(ran.code), "0", `the comparison's exit code, with ${ran.err}`);
-    same(ran.out, "stdout: same\nstderr: same\nexit code: same (0)\nthe port matches the original\n", "the comparison");
+    same(
+      ran.out,
+      "stdout: same\nstderr: same\nexit code: same (0)\nthe port matches the original\n",
+      "the comparison",
+    );
   } finally {
     removed(dir);
   }

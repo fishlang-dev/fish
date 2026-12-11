@@ -27,7 +27,19 @@ const SAVE_X19: i64 = 0xa9bf4ff4;
 const RESTORE_X19: i64 = 0xa97f4fb4;
 
 test("values live across a call stay in x19 to x21, saved and restored", () => {
-  const low = lowered(["define i64 @f(i64 %a, i64 %b) {", "entry:", "  %c = add i64 %a, %b", "  %d = call i64 @g(i64 %c)", "  %e = add i64 %d, %c", "  ret i64 %e", "}", "declare i64 @g(i64)", ""].join("\n"));
+  const low = lowered(
+    [
+      "define i64 @f(i64 %a, i64 %b) {",
+      "entry:",
+      "  %c = add i64 %a, %b",
+      "  %d = call i64 @g(i64 %c)",
+      "  %e = add i64 %d, %c",
+      "  ret i64 %e",
+      "}",
+      "declare i64 @g(i64)",
+      "",
+    ].join("\n"),
+  );
   assert(has(low, SAVE_X19), "no stp of x19 and x20");
   assert(has(low, RESTORE_X19), "no ldp of x19 and x20");
   // stp x22, x21, [sp, #-16]!: a, b and c are live at once
@@ -38,7 +50,9 @@ test("values live across a call stay in x19 to x21, saved and restored", () => {
 });
 
 test("a function holding no values saves no registers", () => {
-  const low = lowered(["define void @f() {", "entry:", "  ret void", "}", ""].join("\n"));
+  const low = lowered(
+    ["define void @f() {", "entry:", "  ret void", "}", ""].join("\n"),
+  );
   assert(!has(low, SAVE_X19), "x19 saved");
   same(`${low.code.funcSaves[0]!}`, "0", "unwind flags");
 });
@@ -48,8 +62,10 @@ test("more live values than registers fill x19 to x28 and the rest take slots", 
   for (let k = 0; k < 12; k++) lines.push(`  %v${k} = add i64 %a, ${k + 1}`);
   lines.push("  call void @h()");
   lines.push("  %s0 = add i64 %v0, %v1");
-  for (let k = 2; k < 12; k++) lines.push(`  %s${k - 1} = add i64 %s${k - 2}, %v${k}`);
-  for (const line of ["  ret i64 %s10", "}", "declare void @h()", ""]) lines.push(line);
+  for (let k = 2; k < 12; k++)
+    lines.push(`  %s${k - 1} = add i64 %s${k - 2}, %v${k}`);
+  for (const line of ["  ret i64 %s10", "}", "declare void @h()", ""])
+    lines.push(line);
   const low = lowered(lines.join("\n"));
   same(`${low.code.funcSaves[0]!}`, `${0x1f}`, "unwind flags: all five pairs");
   // stp x28, x27, [sp, #-16]!
@@ -57,8 +73,24 @@ test("more live values than registers fill x19 to x28 and the rest take slots", 
 });
 
 test("floats live across a call stay in d8 to d10", () => {
-  const low = lowered(["define double @f(double %p) {", "entry:", "  %q = fadd double %p, %p", "  call void @h()", "  %r = fadd double %q, %p", "  ret double %r", "}", "declare void @h()", ""].join("\n"));
-  same(`${low.code.funcSaves[0]!}`, `${0x300}`, "unwind flags: two d pairs and no x pair");
+  const low = lowered(
+    [
+      "define double @f(double %p) {",
+      "entry:",
+      "  %q = fadd double %p, %p",
+      "  call void @h()",
+      "  %r = fadd double %q, %p",
+      "  ret double %r",
+      "}",
+      "declare void @h()",
+      "",
+    ].join("\n"),
+  );
+  same(
+    `${low.code.funcSaves[0]!}`,
+    `${0x300}`,
+    "unwind flags: two d pairs and no x pair",
+  );
   // stp d9, d8, [sp, #-16]! and ldp d9, d8, [x29, #-16]
   assert(has(low, 0x6dbf23e9), "no stp of d8 and d9");
   assert(has(low, 0x6d7f23a9), "no ldp of d8 and d9");
@@ -107,8 +139,24 @@ test("a program built by the native backend prints what the clang build prints",
   let outs: string[] = [];
   for (const backend of ["native", "llvm"]) {
     const exe = join(dir, backend);
-    const build = spawnSync("env", ["FISH_NATIVE_STRICT=1", fishcPath(), "build", file, "-o", exe, "--backend", backend], { cwd: dir });
-    assert(build.status === 0, `the ${backend} build failed: ${text(build.stderr)}`);
+    const build = spawnSync(
+      "env",
+      [
+        "FISH_NATIVE_STRICT=1",
+        fishcPath(),
+        "build",
+        file,
+        "-o",
+        exe,
+        "--backend",
+        backend,
+      ],
+      { cwd: dir },
+    );
+    assert(
+      build.status === 0,
+      `the ${backend} build failed: ${text(build.stderr)}`,
+    );
     outs.push(text(spawnSync(exe, []).stdout));
   }
   removed(dir);
@@ -118,7 +166,11 @@ test("a program built by the native backend prints what the clang build prints",
 
 // Where `params`, the parameter types of one IR function, are placed, as `at` values joined by spaces.
 function placed(params: string): string {
-  let read = new Ir(new TextEncoder().encode(`define void @f(${params}) {\nentry:\n  ret void\n}\n`));
+  let read = new Ir(
+    new TextEncoder().encode(
+      `define void @f(${params}) {\nentry:\n  ret void\n}\n`,
+    ),
+  );
   const lines = read.scan();
   read.func(lines.defines[0]!);
   let types: i64[] = [];
@@ -143,28 +195,72 @@ function doubles(n: i64): string {
 }
 
 test("an aggregate splits into its leaves, each in the next register or on the stack", () => {
-  same(placed("i64 %p, { i64, i64, i64 } %x"), "0 1 2 3", "a struct after an i64");
-  same(placed(`${ints(6)}, { i64, i64, i64 } %x`), "0 1 2 3 4 5 6 7 64", "a struct split across x7 and the stack");
-  same(placed("i64 %p, { i32, [3 x i64] } %x"), "0 1 2 3 4", "a union's tag and words");
-  same(placed("{ double, double } %x, float %y"), "32 33 34", "doubles in d registers");
-  same(placed(`${doubles(8)}, { float, double } %x`), "32 33 34 35 36 37 38 39 64 72", "floats on the stack at their own alignment");
-  same(placed(`${ints(8)}, { i1, i8, i32, i64 } %x`), "0 1 2 3 4 5 6 7 64 65 68 72", "narrow leaves packed on the stack");
+  same(
+    placed("i64 %p, { i64, i64, i64 } %x"),
+    "0 1 2 3",
+    "a struct after an i64",
+  );
+  same(
+    placed(`${ints(6)}, { i64, i64, i64 } %x`),
+    "0 1 2 3 4 5 6 7 64",
+    "a struct split across x7 and the stack",
+  );
+  same(
+    placed("i64 %p, { i32, [3 x i64] } %x"),
+    "0 1 2 3 4",
+    "a union's tag and words",
+  );
+  same(
+    placed("{ double, double } %x, float %y"),
+    "32 33 34",
+    "doubles in d registers",
+  );
+  same(
+    placed(`${doubles(8)}, { float, double } %x`),
+    "32 33 34 35 36 37 38 39 64 72",
+    "floats on the stack at their own alignment",
+  );
+  same(
+    placed(`${ints(8)}, { i1, i8, i32, i64 } %x`),
+    "0 1 2 3 4 5 6 7 64 65 68 72",
+    "narrow leaves packed on the stack",
+  );
 });
 
 test("an array of i64s or doubles takes consecutive registers or goes whole to the stack", () => {
   same(placed("i64 %p, [3 x i64] %x"), "0 1 2 3", "in registers");
-  same(placed(`${ints(6)}, [3 x i64] %x, i64 %after`), "0 1 2 3 4 5 64 72 80 88", "x6 and x7 left unused");
-  same(placed(`${doubles(6)}, [3 x double] %x, double %after`), "32 33 34 35 36 37 64 72 80 88", "d6 and d7 left unused");
-  same(placed(`${ints(7)}, [3 x i8] %x`), "0 1 2 3 4 5 6 7 64 65", "an array of bytes splits like a struct");
+  same(
+    placed(`${ints(6)}, [3 x i64] %x, i64 %after`),
+    "0 1 2 3 4 5 64 72 80 88",
+    "x6 and x7 left unused",
+  );
+  same(
+    placed(`${doubles(6)}, [3 x double] %x, double %after`),
+    "32 33 34 35 36 37 64 72 80 88",
+    "d6 and d7 left unused",
+  );
+  same(
+    placed(`${ints(7)}, [3 x i8] %x`),
+    "0 1 2 3 4 5 6 7 64 65",
+    "an array of bytes splits like a struct",
+  );
 });
 
 test("an i128 takes the next two registers, or the stack 16-aligned with x7 left unused", () => {
   same(placed("i64 %p, { i128 } %x"), "0 1", "in x1 and x2");
-  same(placed(`${ints(7)}, { i128 } %x, i64 %after`), "0 1 2 3 4 5 6 64 80", "on the stack");
+  same(
+    placed(`${ints(7)}, { i128 } %x, i64 %after`),
+    "0 1 2 3 4 5 6 64 80",
+    "on the stack",
+  );
 });
 
 test("an aggregate comes back in registers when its leaves fit x0-x7 and d0-d7", () => {
-  let read = new Ir(new TextEncoder().encode("define void @f([9 x i64] %a, { [8 x i64], i1 } %b, { [4 x i64], [4 x double], i64 } %c, { i64, i128 } %d) {\nentry:\n  ret void\n}\n"));
+  let read = new Ir(
+    new TextEncoder().encode(
+      "define void @f([9 x i64] %a, { [8 x i64], i1 } %b, { [4 x i64], [4 x double], i64 } %c, { i64, i128 } %d) {\nentry:\n  ret void\n}\n",
+    ),
+  );
   const lines = read.scan();
   read.func(lines.defines[0]!);
   let types: i64[] = [];
@@ -268,11 +364,30 @@ test("a native object and a clang object call each other with aggregates", () =>
   } catch (e) {
     assert(false, `can't read the native unit: ${e.message}`);
   }
-  const native = spawnSync(fishcPath(), ["native-object", "-o", join(dir, "native.o")], { input: unit });
-  assert(native.status === 0, `fishc native-object failed: ${text(native.stderr)}`);
-  const clang = spawnSync("clang", ["-O0", "-Wno-override-module", "-c", join(dir, "clang.ll"), "-o", join(dir, "clang.o")]);
+  const native = spawnSync(
+    fishcPath(),
+    ["native-object", "-o", join(dir, "native.o")],
+    { input: unit },
+  );
+  assert(
+    native.status === 0,
+    `fishc native-object failed: ${text(native.stderr)}`,
+  );
+  const clang = spawnSync("clang", [
+    "-O0",
+    "-Wno-override-module",
+    "-c",
+    join(dir, "clang.ll"),
+    "-o",
+    join(dir, "clang.o"),
+  ]);
   assert(clang.status === 0, `clang failed: ${text(clang.stderr)}`);
-  const link = spawnSync("clang", [join(dir, "native.o"), join(dir, "clang.o"), "-o", join(dir, "both")]);
+  const link = spawnSync("clang", [
+    join(dir, "native.o"),
+    join(dir, "clang.o"),
+    "-o",
+    join(dir, "both"),
+  ]);
   assert(link.status === 0, `linking failed: ${text(link.stderr)}`);
   const run = spawnSync(join(dir, "both"), []);
   removed(dir);

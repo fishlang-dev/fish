@@ -1,4 +1,3 @@
-
 // A span a hook opened, while it is open: empty when none was.
 type __traceOpen = __traceRecord[];
 
@@ -14,7 +13,11 @@ function __traceChild(name: string, kind: i64): __traceOpen {
   return [record];
 }
 
-function __traceSet(open: Mut<__traceOpen>, key: string, value: string | i64 | boolean): void {
+function __traceSet(
+  open: Mut<__traceOpen>,
+  key: string,
+  value: string | i64 | boolean,
+): void {
   if (open.length > 0) open[0].attributes.push({ key: key, value: value });
 }
 
@@ -31,7 +34,12 @@ function __traceDone(open: Mut<__traceOpen>, failure: string | null): void {
 }
 
 // fetch's client span, named by its method as OpenTelemetry's HTTP conventions name one.
-function __traceFetch(method: string, url: string, host: string, port: i64): __traceOpen {
+function __traceFetch(
+  method: string,
+  url: string,
+  host: string,
+  port: i64,
+): __traceOpen {
   let open = __traceChild(method.clone(), 3);
   __traceSet(open, "http.request.method", method);
   __traceSet(open, "url.full", url);
@@ -44,7 +52,14 @@ function __traceFetch(method: string, url: string, host: string, port: i64): __t
 function __traceHeader(open: Ref<__traceOpen>): string {
   if (open.length === 0) return "";
   const r: Ref<__traceRecord> = open[0];
-  return "00-" + __traceHex([r.hi, r.lo]) + "-" + __traceHex([r.id]) + "-0" + String(r.flags & 1);
+  return (
+    "00-" +
+    __traceHex([r.hi, r.lo]) +
+    "-" +
+    __traceHex([r.id]) +
+    "-0" +
+    String(r.flags & 1)
+  );
 }
 
 // A query's client span, named by its statement's first word, the operation, as OpenTelemetry's
@@ -54,7 +69,10 @@ function __traceQuery(system: string, sql: string): __traceOpen {
   const text = sql.trim();
   let end: usize = 0;
   while (end < text.length && (text.charCodeAt(end) as i64) > 32) end++;
-  let open = __traceChild(end > 0 ? text.slice(0, end as i64).toUpperCase() : system.clone(), 3);
+  let open = __traceChild(
+    end > 0 ? text.slice(0, end as i64).toUpperCase() : system.clone(),
+    3,
+  );
   __traceSet(open, "db.system", system);
   __traceSet(open, "db.query.text", sql);
   return open;

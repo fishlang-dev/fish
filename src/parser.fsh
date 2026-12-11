@@ -1,9 +1,36 @@
-import { catalogued, CompileError, compileErrors, foundInstead } from "./diag.fsh";
+import {
+  catalogued,
+  CompileError,
+  compileErrors,
+  foundInstead,
+} from "./diag.fsh";
 import { expression, sequence } from "./expressions.fsh";
-import { docText, isToken, lexer, type Comment, type Lexer, type Token } from "./lexer.fsh";
-import { atClass, atDeclarationKeyword, classDeclaration, decoratorList, exportDeclaration } from "./declarations.fsh";
+import {
+  docText,
+  isToken,
+  lexer,
+  type Comment,
+  type Lexer,
+  type Token,
+} from "./lexer.fsh";
+import {
+  atClass,
+  atDeclarationKeyword,
+  classDeclaration,
+  decoratorList,
+  exportDeclaration,
+} from "./declarations.fsh";
 import { bindingPattern, toPattern } from "./patterns.fsh";
-import { annotation, parameters, returnAnnotation, throwsClause, type, typeMembers, typeParameters, typeReference } from "./types.fsh";
+import {
+  annotation,
+  parameters,
+  returnAnnotation,
+  throwsClause,
+  type,
+  typeMembers,
+  typeParameters,
+  typeReference,
+} from "./types.fsh";
 import { nextId, type Id, type Ids } from "./ids.fsh";
 
 export type Span = { start: usize; end: usize };
@@ -11,176 +38,381 @@ export type Span = { start: usize; end: usize };
 // `id` is not part of `Span`, so spreading a span never copies one.
 export type { Id };
 
-export type TypeNode = Span & Id & (
+export type TypeNode = Span &
+  Id &
   // Keyword types are refs too; `name` is dotted for qualified names, e.g. "A.B".
-  | { kind: "ref"; name: string; args: TypeNode[] }
-  // A string, number, bigint or bool literal, or `-` applied to a number or bigint.
-  | { kind: "literal"; value: Expr }
-  | { kind: "array"; element: TypeNode }
-  | { kind: "tuple"; elements: TupleElement[] }
-  | { kind: "object"; members: TypeMember[] }
-  | { kind: "function"; typeParams: TypeParam[]; params: Param[]; returns: TypeNode; throws?: TypeNode; construct: boolean; abstract: boolean }
-  | { kind: "union" | "intersection"; types: TypeNode[] }
-  | { kind: "operator"; op: "keyof" | "readonly" | "unique"; type: TypeNode }
-  | { kind: "indexed"; object: TypeNode; index: TypeNode }
-  // `typeof x.y<T>`; target is a ref or import naming a value.
-  | { kind: "query"; target: TypeNode }
-  | { kind: "import"; module: string; name: string | undefined; args: TypeNode[] }
-  | { kind: "conditional"; check: TypeNode; extends: TypeNode; then: TypeNode; else: TypeNode }
-  | { kind: "infer"; name: string; constraint: TypeNode | undefined }
-  | { kind: "template"; quasis: string[]; types: TypeNode[] }
-  | { kind: "mapped"; name: string; constraint: TypeNode; as: TypeNode | undefined;
-      type: TypeNode | undefined; readonly: "+" | "-" | undefined; optional: "+" | "-" | undefined }
-  // Only in return positions; name may be "this".
-  | { kind: "predicate"; asserts: boolean; name: string; type: TypeNode | undefined }
-);
+  (
+    | { kind: "ref"; name: string; args: TypeNode[] }
+    // A string, number, bigint or bool literal, or `-` applied to a number or bigint.
+    | { kind: "literal"; value: Expr }
+    | { kind: "array"; element: TypeNode }
+    | { kind: "tuple"; elements: TupleElement[] }
+    | { kind: "object"; members: TypeMember[] }
+    | {
+        kind: "function";
+        typeParams: TypeParam[];
+        params: Param[];
+        returns: TypeNode;
+        throws?: TypeNode;
+        construct: boolean;
+        abstract: boolean;
+      }
+    | { kind: "union" | "intersection"; types: TypeNode[] }
+    | { kind: "operator"; op: "keyof" | "readonly" | "unique"; type: TypeNode }
+    | { kind: "indexed"; object: TypeNode; index: TypeNode }
+    // `typeof x.y<T>`; target is a ref or import naming a value.
+    | { kind: "query"; target: TypeNode }
+    | {
+        kind: "import";
+        module: string;
+        name: string | undefined;
+        args: TypeNode[];
+      }
+    | {
+        kind: "conditional";
+        check: TypeNode;
+        extends: TypeNode;
+        then: TypeNode;
+        else: TypeNode;
+      }
+    | { kind: "infer"; name: string; constraint: TypeNode | undefined }
+    | { kind: "template"; quasis: string[]; types: TypeNode[] }
+    | {
+        kind: "mapped";
+        name: string;
+        constraint: TypeNode;
+        as: TypeNode | undefined;
+        type: TypeNode | undefined;
+        readonly: "+" | "-" | undefined;
+        optional: "+" | "-" | undefined;
+      }
+    // Only in return positions; name may be "this".
+    | {
+        kind: "predicate";
+        asserts: boolean;
+        name: string;
+        type: TypeNode | undefined;
+      }
+  );
 
-export type Expr = Span & Id & (
+export type Expr = Span &
+  Id &
   // Every integer form, in any base.
-  | { kind: "int"; value: bigint }
-  // Has a fraction or an exponent.
-  | { kind: "float"; value: f64 }
-  | { kind: "bigint"; value: bigint }
-  | { kind: "null" } | { kind: "this" } | { kind: "super" }
-  | { kind: "regex"; pattern: string; flags: string }
-  // Decoded text; `quasis` has one more entry than `exprs`, and `raw` holds each as written.
-  | { kind: "template"; quasis: string[]; raw: string[]; exprs: Expr[] }
-  | { kind: "tagged"; tag: Expr; typeArgs: TypeNode[]; template: Expr }
-  | { kind: "bool"; value: boolean }
-  | { kind: "string"; value: string }
-  | { kind: "ident"; name: string }
-  // Only as an array element, an argument, or inside an object literal.
-  | { kind: "spread"; value: Expr }
-  // A hole, as in `[a, , b]`, is undefined.
-  | { kind: "array"; elements: (Expr | undefined)[] }
-  | { kind: "object"; props: ObjectProp[] }
-  | { kind: "function"; name: string | undefined; async: boolean; generator: boolean;
-      typeParams: TypeParam[]; params: Param[]; returnType: TypeNode | undefined; body: Stmt[] }
-  // `body` is an expression, or the statements of a braced block.
-  | { kind: "arrow"; move: boolean; async: boolean; typeParams: TypeParam[]; params: Param[];
-      returnType: TypeNode | undefined; throws?: TypeNode; body: Expr | Stmt[] }
-  // `optional` marks the link written `?.`; later links in the same chain short-circuit with it.
-  | { kind: "member"; object: Expr; name: string; optional: boolean }
-  | { kind: "index"; object: Expr; index: Expr; optional: boolean }
-  | { kind: "call"; callee: Expr; typeArgs: TypeNode[]; args: Expr[]; optional: boolean; implementation?: true; shown?: string }
-  // `args` is undefined for `new C` without parentheses.
-  | { kind: "new"; callee: Expr; typeArgs: TypeNode[]; args: Expr[] | undefined }
-  // `f<T>` without a call.
-  | { kind: "instantiation"; expr: Expr; typeArgs: TypeNode[] }
-  | { kind: "meta"; name: "import.meta" | "new.target" }
-  // `import(specifier, options?)`
-  | { kind: "import"; args: Expr[] }
-  // `narrows`, in an overload signature's body, is the signature's return type, which the
-  // implementation's value is narrowed to.
-  | { kind: "nonNull"; expr: Expr; narrows?: TypeNode; reason?: string; redundant?: boolean }
-  // `throw` as an expression, which never gives a value.
-  | { kind: "throw"; value: Expr }
-  | (ClassNode & { kind: "class" })
-  // `#x` on its own, which is only valid as the left side of `in`.
-  | { kind: "privateName"; name: string }
-  | { kind: "unary"; op: UnaryOp; operand: Expr }
-  | { kind: "update"; op: "++" | "--"; prefix: boolean; operand: Expr }
-  | { kind: "binary"; op: BinaryOp; left: Expr; right: Expr }
-  | { kind: "conditional"; cond: Expr; then: Expr; else: Expr }
-  | { kind: "assign"; op: AssignOp; target: Expr; value: Expr }
-  // `value |> body`, where `body` refers to `value` as `%`.
-  | { kind: "pipe"; value: Expr; body: Expr }
-  | { kind: "topic" }
-  | { kind: "match"; subject: Expr; arms: MatchArm[] }
-  // `comptime expr`: evaluated while compiling.
-  | { kind: "comptime"; expr: Expr }
-  | { kind: "unsafe"; expr: Expr }
-  // `[a, b] = [b, a]`: an assignment whose left side is a pattern.
-  | { kind: "destructure"; pattern: Pattern; value: Expr }
-  // `a, b`; only where a full expression is allowed, never as an argument or element.
-  | { kind: "sequence"; exprs: Expr[] }
-  | { kind: "yield"; value: Expr | undefined; delegate: boolean }
-  // `as const` is an `as` whose type is a ref named "const".
-  | { kind: "as" | "satisfies"; expr: Expr; type: TypeNode }
-  // `s matches T`: whether the string is one of a template literal type's, narrowing it to T.
-  | { kind: "matches"; expr: Expr; type: TypeNode }
-  // `s matches { tag: "a", x }`: whether a match pattern matches, its names bound in the
-  // consequent of the `if` it is the condition of.
-  | { kind: "matchesPattern"; expr: Expr; pattern: Pattern }
-  // `<T>x`
-  | { kind: "assertion"; type: TypeNode; expr: Expr }
-);
+  (
+    | { kind: "int"; value: bigint }
+    // Has a fraction or an exponent.
+    | { kind: "float"; value: f64 }
+    | { kind: "bigint"; value: bigint }
+    | { kind: "null" }
+    | { kind: "this" }
+    | { kind: "super" }
+    | { kind: "regex"; pattern: string; flags: string }
+    // Decoded text; `quasis` has one more entry than `exprs`, and `raw` holds each as written.
+    | { kind: "template"; quasis: string[]; raw: string[]; exprs: Expr[] }
+    | { kind: "tagged"; tag: Expr; typeArgs: TypeNode[]; template: Expr }
+    | { kind: "bool"; value: boolean }
+    | { kind: "string"; value: string }
+    | { kind: "ident"; name: string }
+    // Only as an array element, an argument, or inside an object literal.
+    | { kind: "spread"; value: Expr }
+    // A hole, as in `[a, , b]`, is undefined.
+    | { kind: "array"; elements: (Expr | undefined)[] }
+    | { kind: "object"; props: ObjectProp[] }
+    | {
+        kind: "function";
+        name: string | undefined;
+        async: boolean;
+        generator: boolean;
+        typeParams: TypeParam[];
+        params: Param[];
+        returnType: TypeNode | undefined;
+        body: Stmt[];
+      }
+    // `body` is an expression, or the statements of a braced block.
+    | {
+        kind: "arrow";
+        move: boolean;
+        async: boolean;
+        typeParams: TypeParam[];
+        params: Param[];
+        returnType: TypeNode | undefined;
+        throws?: TypeNode;
+        body: Expr | Stmt[];
+      }
+    // `optional` marks the link written `?.`; later links in the same chain short-circuit with it.
+    | { kind: "member"; object: Expr; name: string; optional: boolean }
+    | { kind: "index"; object: Expr; index: Expr; optional: boolean }
+    | {
+        kind: "call";
+        callee: Expr;
+        typeArgs: TypeNode[];
+        args: Expr[];
+        optional: boolean;
+        implementation?: true;
+        shown?: string;
+      }
+    // `args` is undefined for `new C` without parentheses.
+    | {
+        kind: "new";
+        callee: Expr;
+        typeArgs: TypeNode[];
+        args: Expr[] | undefined;
+      }
+    // `f<T>` without a call.
+    | { kind: "instantiation"; expr: Expr; typeArgs: TypeNode[] }
+    | { kind: "meta"; name: "import.meta" | "new.target" }
+    // `import(specifier, options?)`
+    | { kind: "import"; args: Expr[] }
+    // `narrows`, in an overload signature's body, is the signature's return type, which the
+    // implementation's value is narrowed to.
+    | {
+        kind: "nonNull";
+        expr: Expr;
+        narrows?: TypeNode;
+        reason?: string;
+        redundant?: boolean;
+      }
+    // `throw` as an expression, which never gives a value.
+    | { kind: "throw"; value: Expr }
+    | (ClassNode & { kind: "class" })
+    // `#x` on its own, which is only valid as the left side of `in`.
+    | { kind: "privateName"; name: string }
+    | { kind: "unary"; op: UnaryOp; operand: Expr }
+    | { kind: "update"; op: "++" | "--"; prefix: boolean; operand: Expr }
+    | { kind: "binary"; op: BinaryOp; left: Expr; right: Expr }
+    | { kind: "conditional"; cond: Expr; then: Expr; else: Expr }
+    | { kind: "assign"; op: AssignOp; target: Expr; value: Expr }
+    // `value |> body`, where `body` refers to `value` as `%`.
+    | { kind: "pipe"; value: Expr; body: Expr }
+    | { kind: "topic" }
+    | { kind: "match"; subject: Expr; arms: MatchArm[] }
+    // `comptime expr`: evaluated while compiling.
+    | { kind: "comptime"; expr: Expr }
+    | { kind: "unsafe"; expr: Expr }
+    // `[a, b] = [b, a]`: an assignment whose left side is a pattern.
+    | { kind: "destructure"; pattern: Pattern; value: Expr }
+    // `a, b`; only where a full expression is allowed, never as an argument or element.
+    | { kind: "sequence"; exprs: Expr[] }
+    | { kind: "yield"; value: Expr | undefined; delegate: boolean }
+    // `as const` is an `as` whose type is a ref named "const".
+    | { kind: "as" | "satisfies"; expr: Expr; type: TypeNode }
+    // `s matches T`: whether the string is one of a template literal type's, narrowing it to T.
+    | { kind: "matches"; expr: Expr; type: TypeNode }
+    // `s matches { tag: "a", x }`: whether a match pattern matches, its names bound in the
+    // consequent of the `if` it is the condition of.
+    | { kind: "matchesPattern"; expr: Expr; pattern: Pattern }
+    // `<T>x`
+    | { kind: "assertion"; type: TypeNode; expr: Expr }
+  );
 
 // `doc`, on a declaration or member, is the text of the last `/** ... */` comment written just
 // before it, its markers and each line's leading `*` taken off, as TypeScript attaches JSDoc.
-export type Stmt = Span & Id & (
-  | { kind: "expr"; expr: Expr }
-  | { kind: "let"; keyword: "let" | "const" | "var" | "using" | "await using"; declarations: Declarator[]; doc?: string }
-  | { kind: "return"; value: Expr | undefined }
-  | { kind: "if"; cond: Expr; then: Stmt[]; else: Stmt[] | undefined }
-  | { kind: "while"; cond: Expr; body: Stmt[] }
-  | { kind: "doWhile"; body: Stmt[]; cond: Expr }
-  | { kind: "switch"; discriminant: Expr; cases: SwitchCase[] }
-  | { kind: "labeled"; label: string; body: Stmt }
-  | { kind: "break" | "continue"; label: string | undefined }
-  | { kind: "throw"; value: Expr }
-  // At least one of `handler` and `finalizer` is present; `catch {}` has no `param`.
-  | { kind: "try"; block: Stmt[]; param: Pattern | undefined; paramType: TypeNode | undefined;
-      handler: Stmt[] | undefined; finalizer: Stmt[] | undefined }
-  // `init` is a declaration or an expression.
-  | { kind: "for"; init: Stmt | undefined; test: Expr | undefined; update: Expr | undefined; body: Stmt[] }
-  // `left` is a declaration without an initializer, or an assignment target.
-  // `mutable`: `for (const x of mut xs)`, each element lent as a `Mut`.
-  | { kind: "forIn" | "forOf"; await: boolean; mutable?: true; left: Stmt | Pattern; right: Expr; body: Stmt[] }
-  | { kind: "block"; body: Stmt[] }
-  | { kind: "empty" }
-  | { kind: "debugger" }
-  // `derives`: what `@derive` gave it, which `===` and `JSON` read.
-  | { kind: "enum"; name: string; const: boolean; typeParams: TypeParam[]; members: EnumMember[]; decorators?: Expr[]; derives?: string[]; doc?: string }
-  // `name` is dotted (`A.B`), or the module string in `declare module "m"`, where `quoted` is
-  // set; `global` marks `declare global`. `body` is undefined for `declare module "m";`.
-  | { kind: "namespace"; name: string; quoted: boolean; global: boolean; body: Stmt[] | undefined }
-  | { kind: "declare"; body: Stmt }
-  | { kind: "comptime"; body: Stmt[] }
-  | { kind: "unsafe"; body: Stmt[] }
-  // `named` is undefined without braces; `attributes` is the object after `with`.
-  | { kind: "import"; typeOnly: boolean; defer: boolean; default: string | undefined; namespace: string | undefined;
-      named: Specifier[] | undefined; module: string; attributes: Expr | undefined }
-  // `import x = require("m")` sets `require`; `import x = A.B` sets `entity`.
-  | { kind: "importEquals"; typeOnly: boolean; name: string; require: string | undefined; entity: string | undefined }
-  // `export` before a declaration.
-  | { kind: "export"; body: Stmt }
-  // Exactly one is set: a function, class or interface declaration, or an expression. They
-  // are kept apart because a function or class could otherwise be either.
-  | { kind: "exportDefault"; declaration: Stmt | undefined; value: Expr | undefined }
-  | { kind: "exportNamed"; typeOnly: boolean; specifiers: Specifier[]; module: string | undefined }
-  | { kind: "exportAll"; typeOnly: boolean; alias: string | undefined; module: string }
-  // `export = value`
-  | { kind: "exportAssign"; value: Expr }
-  | { kind: "exportAsNamespace"; name: string }
-) | TypeAlias | Interface | Func | (ClassNode & { kind: "class" });
+export type Stmt =
+  | (Span &
+      Id &
+      (
+        | { kind: "expr"; expr: Expr }
+        | {
+            kind: "let";
+            keyword: "let" | "const" | "var" | "using" | "await using";
+            declarations: Declarator[];
+            doc?: string;
+          }
+        | { kind: "return"; value: Expr | undefined }
+        | { kind: "if"; cond: Expr; then: Stmt[]; else: Stmt[] | undefined }
+        | { kind: "while"; cond: Expr; body: Stmt[] }
+        | { kind: "doWhile"; body: Stmt[]; cond: Expr }
+        | { kind: "switch"; discriminant: Expr; cases: SwitchCase[] }
+        | { kind: "labeled"; label: string; body: Stmt }
+        | { kind: "break" | "continue"; label: string | undefined }
+        | { kind: "throw"; value: Expr }
+        // At least one of `handler` and `finalizer` is present; `catch {}` has no `param`.
+        | {
+            kind: "try";
+            block: Stmt[];
+            param: Pattern | undefined;
+            paramType: TypeNode | undefined;
+            handler: Stmt[] | undefined;
+            finalizer: Stmt[] | undefined;
+          }
+        // `init` is a declaration or an expression.
+        | {
+            kind: "for";
+            init: Stmt | undefined;
+            test: Expr | undefined;
+            update: Expr | undefined;
+            body: Stmt[];
+          }
+        // `left` is a declaration without an initializer, or an assignment target.
+        // `mutable`: `for (const x of mut xs)`, each element lent as a `Mut`.
+        | {
+            kind: "forIn" | "forOf";
+            await: boolean;
+            mutable?: true;
+            left: Stmt | Pattern;
+            right: Expr;
+            body: Stmt[];
+          }
+        | { kind: "block"; body: Stmt[] }
+        | { kind: "empty" }
+        | { kind: "debugger" }
+        // `derives`: what `@derive` gave it, which `===` and `JSON` read.
+        | {
+            kind: "enum";
+            name: string;
+            const: boolean;
+            typeParams: TypeParam[];
+            members: EnumMember[];
+            decorators?: Expr[];
+            derives?: string[];
+            doc?: string;
+          }
+        // `name` is dotted (`A.B`), or the module string in `declare module "m"`, where `quoted` is
+        // set; `global` marks `declare global`. `body` is undefined for `declare module "m";`.
+        | {
+            kind: "namespace";
+            name: string;
+            quoted: boolean;
+            global: boolean;
+            body: Stmt[] | undefined;
+          }
+        | { kind: "declare"; body: Stmt }
+        | { kind: "comptime"; body: Stmt[] }
+        | { kind: "unsafe"; body: Stmt[] }
+        // `named` is undefined without braces; `attributes` is the object after `with`.
+        | {
+            kind: "import";
+            typeOnly: boolean;
+            defer: boolean;
+            default: string | undefined;
+            namespace: string | undefined;
+            named: Specifier[] | undefined;
+            module: string;
+            attributes: Expr | undefined;
+          }
+        // `import x = require("m")` sets `require`; `import x = A.B` sets `entity`.
+        | {
+            kind: "importEquals";
+            typeOnly: boolean;
+            name: string;
+            require: string | undefined;
+            entity: string | undefined;
+          }
+        // `export` before a declaration.
+        | { kind: "export"; body: Stmt }
+        // Exactly one is set: a function, class or interface declaration, or an expression. They
+        // are kept apart because a function or class could otherwise be either.
+        | {
+            kind: "exportDefault";
+            declaration: Stmt | undefined;
+            value: Expr | undefined;
+          }
+        | {
+            kind: "exportNamed";
+            typeOnly: boolean;
+            specifiers: Specifier[];
+            module: string | undefined;
+          }
+        | {
+            kind: "exportAll";
+            typeOnly: boolean;
+            alias: string | undefined;
+            module: string;
+          }
+        // `export = value`
+        | { kind: "exportAssign"; value: Expr }
+        | { kind: "exportAsNamespace"; name: string }
+      ))
+  | TypeAlias
+  | Interface
+  | Func
+  | (ClassNode & { kind: "class" });
 
-export type TupleElement = Span & Id & { name: string | undefined; optional: boolean; rest: boolean; type: TypeNode };
+export type TupleElement = Span &
+  Id & {
+    name: string | undefined;
+    optional: boolean;
+    rest: boolean;
+    type: TypeNode;
+  };
 
 // A string name covers identifier, string and number keys; an Expr is a computed `[key]`.
 export type PropertyName = string | Expr;
 
-export type TypeMember = Span & Id & (
-  | { kind: "property"; name: PropertyName; optional: boolean; readonly: boolean; type: TypeNode | undefined; doc?: string }
-  | { kind: "method"; name: PropertyName; optional: boolean; typeParams: TypeParam[]; params: Param[]; returns: TypeNode | undefined; throws?: TypeNode; doc?: string; static?: true }
-  | { kind: "call" | "construct"; typeParams: TypeParam[]; params: Param[]; returns: TypeNode | undefined }
-  | { kind: "index"; readonly: boolean; params: Param[]; type: TypeNode }
-  | { kind: "get" | "set"; name: PropertyName; params: Param[]; returns: TypeNode | undefined }
-);
+export type TypeMember = Span &
+  Id &
+  (
+    | {
+        kind: "property";
+        name: PropertyName;
+        optional: boolean;
+        readonly: boolean;
+        type: TypeNode | undefined;
+        doc?: string;
+      }
+    | {
+        kind: "method";
+        name: PropertyName;
+        optional: boolean;
+        typeParams: TypeParam[];
+        params: Param[];
+        returns: TypeNode | undefined;
+        throws?: TypeNode;
+        doc?: string;
+        static?: true;
+      }
+    | {
+        kind: "call" | "construct";
+        typeParams: TypeParam[];
+        params: Param[];
+        returns: TypeNode | undefined;
+      }
+    | { kind: "index"; readonly: boolean; params: Param[]; type: TypeNode }
+    | {
+        kind: "get" | "set";
+        name: PropertyName;
+        params: Param[];
+        returns: TypeNode | undefined;
+      }
+  );
 
-export type ObjectProp = Span & Id & (
-  | { kind: "property"; key: PropertyName; value: Expr }
-  // A default, as in `{ a = 1 }`, is only valid once the literal turns out to be a pattern.
-  | { kind: "shorthand"; name: string; default: Expr | undefined }
-  | { kind: "spread"; value: Expr }
-  | { kind: "method"; key: PropertyName; async: boolean; generator: boolean; typeParams: TypeParam[];
-      params: Param[]; returnType: TypeNode | undefined; body: Stmt[] }
-  | { kind: "get" | "set"; key: PropertyName; params: Param[]; returnType: TypeNode | undefined; body: Stmt[] }
-);
+export type ObjectProp = Span &
+  Id &
+  (
+    | { kind: "property"; key: PropertyName; value: Expr }
+    // A default, as in `{ a = 1 }`, is only valid once the literal turns out to be a pattern.
+    | { kind: "shorthand"; name: string; default: Expr | undefined }
+    | { kind: "spread"; value: Expr }
+    | {
+        kind: "method";
+        key: PropertyName;
+        async: boolean;
+        generator: boolean;
+        typeParams: TypeParam[];
+        params: Param[];
+        returnType: TypeNode | undefined;
+        body: Stmt[];
+      }
+    | {
+        kind: "get" | "set";
+        key: PropertyName;
+        params: Param[];
+        returnType: TypeNode | undefined;
+        body: Stmt[];
+      }
+  );
 
 export type Modifier =
-  | "public" | "private" | "protected" | "static" | "readonly" | "abstract"
-  | "override" | "declare" | "accessor" | "async";
+  | "public"
+  | "private"
+  | "protected"
+  | "static"
+  | "readonly"
+  | "abstract"
+  | "override"
+  | "declare"
+  | "accessor"
+  | "async";
 
 // How deep `Cursor.enter` lets nesting go, and what each kind of level costs. The costs follow the
 // stack each level takes through every stage of a release fishc, whose compile runs on a 64 MiB
@@ -201,7 +433,18 @@ export const NEST_OTHER: usize = 2;
 export const NEST_ELSE_IF: usize = 2;
 export const NEST_ARM: usize = 1;
 
-const MODIFIERS: Modifier[] = ["public", "private", "protected", "static", "readonly", "abstract", "override", "declare", "accessor", "async"];
+const MODIFIERS: Modifier[] = [
+  "public",
+  "private",
+  "protected",
+  "static",
+  "readonly",
+  "abstract",
+  "override",
+  "declare",
+  "accessor",
+  "async",
+];
 
 export function isModifier(text: string): boolean {
   return MODIFIERS.some((m) => m === text);
@@ -217,154 +460,334 @@ export function accessorOf(text: string): "get" | "set" {
   return text === "get" ? "get" : "set";
 }
 
-export type ClassNode = Span & Id & {
-  // Undefined for an anonymous class expression or `export default class`.
-  name: string | undefined; abstract: boolean; decorators: Expr[]; typeParams: TypeParam[];
-  // An instantiation expression when written with type arguments, as in `extends Base<T>`.
-  extends: Expr | undefined; implements: TypeNode[]; members: ClassMember[];
-  // What `@derive` gave it, which `JSON` reads, and `C` from `@c`, which lays it out as a C struct.
-  derives?: string[];
-  doc?: string;
-  // The marks the checker reads, as `marks` on a function says.
-  marks?: Expr[];
-};
+export type ClassNode = Span &
+  Id & {
+    // Undefined for an anonymous class expression or `export default class`.
+    name: string | undefined;
+    abstract: boolean;
+    decorators: Expr[];
+    typeParams: TypeParam[];
+    // An instantiation expression when written with type arguments, as in `extends Base<T>`.
+    extends: Expr | undefined;
+    implements: TypeNode[];
+    members: ClassMember[];
+    // What `@derive` gave it, which `JSON` reads, and `C` from `@c`, which lays it out as a C struct.
+    derives?: string[];
+    doc?: string;
+    // The marks the checker reads, as `marks` on a function says.
+    marks?: Expr[];
+  };
 
 // A private name is a string starting with "#". A missing body is an overload signature.
-export type ClassMember = Span & Id & { modifiers: Modifier[]; decorators: Expr[]; doc?: string; marks?: Expr[] } & (
-  | { kind: "field"; name: PropertyName; optional: boolean; definite: boolean; type: TypeNode | undefined; init: Expr | undefined }
-  | { kind: "method"; name: PropertyName; optional: boolean; generator: boolean; typeParams: TypeParam[];
-      params: Param[]; returnType: TypeNode | undefined; throws?: TypeNode; body: Stmt[] | undefined; overloadNames?: string[]; signature?: true }
-  | { kind: "constructor"; params: Param[]; throws?: TypeNode; body: Stmt[] | undefined }
-  | { kind: "get" | "set"; name: PropertyName; params: Param[]; returnType: TypeNode | undefined; throws?: TypeNode; body: Stmt[] | undefined }
-  | { kind: "index"; params: Param[]; type: TypeNode }
-  | { kind: "staticBlock"; body: Stmt[] }
-);
+export type ClassMember = Span &
+  Id & {
+    modifiers: Modifier[];
+    decorators: Expr[];
+    doc?: string;
+    marks?: Expr[];
+  } & (
+    | {
+        kind: "field";
+        name: PropertyName;
+        optional: boolean;
+        definite: boolean;
+        type: TypeNode | undefined;
+        init: Expr | undefined;
+      }
+    | {
+        kind: "method";
+        name: PropertyName;
+        optional: boolean;
+        generator: boolean;
+        typeParams: TypeParam[];
+        params: Param[];
+        returnType: TypeNode | undefined;
+        throws?: TypeNode;
+        body: Stmt[] | undefined;
+        overloadNames?: string[];
+        signature?: true;
+      }
+    | {
+        kind: "constructor";
+        params: Param[];
+        throws?: TypeNode;
+        body: Stmt[] | undefined;
+      }
+    | {
+        kind: "get" | "set";
+        name: PropertyName;
+        params: Param[];
+        returnType: TypeNode | undefined;
+        throws?: TypeNode;
+        body: Stmt[] | undefined;
+      }
+    | { kind: "index"; params: Param[]; type: TypeNode }
+    | { kind: "staticBlock"; body: Stmt[] }
+  );
 
 // `this` is an identifier pattern named "this".
 // `modifiers` make a constructor parameter a parameter property, as in `private readonly x`.
-export type Param = Span & Id & {
-  pattern: Pattern; type: TypeNode | undefined; optional: boolean; rest: boolean; default: Expr | undefined;
-  modifiers: Modifier[]; decorators: Expr[]; comptime: boolean;
-};
+export type Param = Span &
+  Id & {
+    pattern: Pattern;
+    type: TypeNode | undefined;
+    optional: boolean;
+    rest: boolean;
+    default: Expr | undefined;
+    modifiers: Modifier[];
+    decorators: Expr[];
+    comptime: boolean;
+  };
 
-export type Pattern = Span & Id & (
-  | { kind: "ident"; name: string }
-  | { kind: "object"; props: PatternProp[]; rest: Pattern | undefined }
-  // A hole, as in `[, b]`, is undefined.
-  | { kind: "array"; elements: (Pattern | undefined)[]; rest: Pattern | undefined }
-  // `target = value`: a default inside a pattern.
-  | { kind: "default"; target: Pattern; value: Expr }
-  // Only in assignment patterns: a target such as `obj.prop` or `list[0]`.
-  | { kind: "expr"; expr: Expr }
-  // The rest appear only in `match` patterns.
-  | { kind: "wildcard" }
-  // A string, number, bigint, boolean or null literal, or a negated number.
-  | { kind: "literal"; value: Expr }
-  // `low..=high`: an integer, or a one-character string, between two literals, both included.
-  | { kind: "range"; low: Expr; high: Expr }
-  // `` `get ${path}` ``: a string with these pieces around its holes, each hole a name binding
-  // the text there, or `_`.
-  | { kind: "template"; quasis: string[]; holes: Pattern[] }
-  // `n: i64` or `_: string`: the members of a union that are the written type, `target` binding
-  // the value as that type.
-  | { kind: "typed"; target: Pattern; type: TypeNode }
-  // `code @ 400..=499`: `target`, a name, binds the whole value `pattern` tests.
-  | { kind: "at"; target: Pattern; pattern: Pattern }
-  // `Some(v)`, or a dotted name such as `ApiError.NotFound`; `args` is undefined without
-  // parentheses. A bare name such as `None` stays an `ident`: binding or variant is the
-  // checker's call.
-  | { kind: "variant"; name: string; args: Pattern[] | undefined }
-  // `P | Q`: either matches.
-  | { kind: "or"; patterns: Pattern[] }
-);
+export type Pattern = Span &
+  Id &
+  (
+    | { kind: "ident"; name: string }
+    | { kind: "object"; props: PatternProp[]; rest: Pattern | undefined }
+    // A hole, as in `[, b]`, is undefined.
+    | {
+        kind: "array";
+        elements: (Pattern | undefined)[];
+        rest: Pattern | undefined;
+      }
+    // `target = value`: a default inside a pattern.
+    | { kind: "default"; target: Pattern; value: Expr }
+    // Only in assignment patterns: a target such as `obj.prop` or `list[0]`.
+    | { kind: "expr"; expr: Expr }
+    // The rest appear only in `match` patterns.
+    | { kind: "wildcard" }
+    // A string, number, bigint, boolean or null literal, or a negated number.
+    | { kind: "literal"; value: Expr }
+    // `low..=high`: an integer, or a one-character string, between two literals, both included.
+    | { kind: "range"; low: Expr; high: Expr }
+    // `` `get ${path}` ``: a string with these pieces around its holes, each hole a name binding
+    // the text there, or `_`.
+    | { kind: "template"; quasis: string[]; holes: Pattern[] }
+    // `n: i64` or `_: string`: the members of a union that are the written type, `target` binding
+    // the value as that type.
+    | { kind: "typed"; target: Pattern; type: TypeNode }
+    // `code @ 400..=499`: `target`, a name, binds the whole value `pattern` tests.
+    | { kind: "at"; target: Pattern; pattern: Pattern }
+    // `Some(v)`, or a dotted name such as `ApiError.NotFound`; `args` is undefined without
+    // parentheses. A bare name such as `None` stays an `ident`: binding or variant is the
+    // checker's call.
+    | { kind: "variant"; name: string; args: Pattern[] | undefined }
+    // `P | Q`: either matches.
+    | { kind: "or"; patterns: Pattern[] }
+  );
 
 // `body` reads like an arrow function's: an expression, or a block's statements.
-export type MatchArm = Span & Id & { pattern: Pattern; guard: Expr | undefined; body: Expr | Extract<Stmt, { kind: "block" }> };
+export type MatchArm = Span &
+  Id & {
+    pattern: Pattern;
+    guard: Expr | undefined;
+    body: Expr | Extract<Stmt, { kind: "block" }>;
+  };
 
 // In `{ a }` the value is the identifier pattern `a`.
 export type PatternProp = Span & Id & { key: PropertyName; value: Pattern };
 
 // `name` may be a string, as in `import { "a-b" as ab }`.
-export type Specifier = Span & Id & { name: string; alias: string | undefined; typeOnly: boolean };
+export type Specifier = Span &
+  Id & { name: string; alias: string | undefined; typeOnly: boolean };
 
-export type EnumMember = Span & Id & { name: string; init: Expr | undefined; payload: TypeNode[] | undefined; doc?: string };
+export type EnumMember = Span &
+  Id & {
+    name: string;
+    init: Expr | undefined;
+    payload: TypeNode[] | undefined;
+    doc?: string;
+  };
 
 // `default:` has no test.
 export type SwitchCase = Span & Id & { test: Expr | undefined; body: Stmt[] };
 
-export type Declarator = Span & Id & { target: Pattern; type: TypeNode | undefined; init: Expr | undefined };
+export type Declarator = Span &
+  Id & { target: Pattern; type: TypeNode | undefined; init: Expr | undefined };
 
-export type TypeParam = Span & Id & { name: string; constraint: TypeNode | undefined; default: TypeNode | undefined; modifiers: ("const" | "in" | "out")[] };
+export type TypeParam = Span &
+  Id & {
+    name: string;
+    constraint: TypeNode | undefined;
+    default: TypeNode | undefined;
+    modifiers: ("const" | "in" | "out")[];
+  };
 
 // `decorators`, on these and on functions, are the macros applied to them.
 // A package's type, declared in its `.d.ts`, sets `js`: an object type alias is then a JS handle.
-export type TypeAlias = Span & Id & { kind: "typeAlias"; name: string; typeParams: TypeParam[]; type: TypeNode; decorators?: Expr[]; js?: JsName; shown?: string; doc?: string };
+export type TypeAlias = Span &
+  Id & {
+    kind: "typeAlias";
+    name: string;
+    typeParams: TypeParam[];
+    type: TypeNode;
+    decorators?: Expr[];
+    js?: JsName;
+    shown?: string;
+    doc?: string;
+  };
 
 // A package's interface or class, from its `.d.ts`, sets `js`, its values JS handles; a class
 // also has `jsClass`, its constructors' parameters and its statics.
-export type Interface = Span & Id & { kind: "interface"; name: string; typeParams: TypeParam[]; extends: TypeNode[]; members: TypeMember[]; decorators?: Expr[];
-  js?: JsName; jsClass?: { constructors: Param[][]; statics: TypeMember[] };
-  // The declaration a package's interface was copied from, which every copy of it is typed by.
-  jsSource?: Stmt; doc?: string };
+export type Interface = Span &
+  Id & {
+    kind: "interface";
+    name: string;
+    typeParams: TypeParam[];
+    extends: TypeNode[];
+    members: TypeMember[];
+    decorators?: Expr[];
+    js?: JsName;
+    jsClass?: { constructors: Param[][]; statics: TypeMember[] };
+    // The declaration a package's interface was copied from, which every copy of it is typed by.
+    jsSource?: Stmt;
+    doc?: string;
+  };
 
 // What a package's declaration names: the package and the name it exports it by. A const is
 // read as a value.
 // `package` is the specifier's index among the program's, naming it in the bundle.
-export type JsName = { module: string; package: usize; name: string; const?: true;
+export type JsName = {
+  module: string;
+  package: usize;
+  name: string;
+  const?: true;
   // A function declared with several signatures: its other signatures, in the order declared.
   overloads?: Func[];
   // Where the declaration is, as `file:line:col`, which a debug build names when the JS doesn't
   // match it.
-  declared?: string };
-
-export type Func = Span & Id & {
-  // `macro` marks `macro function`, a comptime function over syntax trees, and `lint function`
-  // too, which `lint` marks as a rule run over every declaration rather than applied as a decorator.
-  kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; lint?: true;
-  // Undefined for an overload signature or a `declare function`. `throws` is the error type.
-  typeParams: TypeParam[]; params: Param[]; returnType: TypeNode | undefined; throws?: TypeNode; body: Stmt[] | undefined;
-  decorators?: Expr[];
-  // A package's function, or a const read as one, declared in its `.d.ts`.
-  js?: JsName;
-  overloadNames?: string[];
-  signature?: true;
-  // `@blocking`: a call holds its thread until it returns, which an async function shouldn't do.
-  blocking?: true;
-  // `@noPanic`: the checker proves its body can't panic.
-  noPanic?: true;
-  // The LLVM attributes `@inline`, `@inline("always")`, `@inline("never")` and `@cold` ask for:
-  // `inlinehint`, `alwaysinline`, `noinline` and `cold`.
-  hints?: string[];
-  // `@probe` on a `declare function`: a call fires the USDT tracepoint of its name.
-  probe?: true;
-  doc?: string;
-  // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
-  // when compiling; formatting keeps them where they are written.
-  marks?: Expr[];
+  declared?: string;
 };
 
-export type BinaryOp =
-  | "??" | "||" | "&&" | "|" | "^" | "&" | "===" | "!==" | "==" | "!="
-  | "<" | "<=" | ">" | ">=" | "instanceof" | "in" | "<<" | ">>" | ">>>"
-  | "+" | "-" | "*" | "/" | "%" | "**";
+export type Func = Span &
+  Id & {
+    // `macro` marks `macro function`, a comptime function over syntax trees, and `lint function`
+    // too, which `lint` marks as a rule run over every declaration rather than applied as a decorator.
+    kind: "function";
+    name: string;
+    async: boolean;
+    generator: boolean;
+    macro: boolean;
+    lint?: true;
+    // Undefined for an overload signature or a `declare function`. `throws` is the error type.
+    typeParams: TypeParam[];
+    params: Param[];
+    returnType: TypeNode | undefined;
+    throws?: TypeNode;
+    body: Stmt[] | undefined;
+    decorators?: Expr[];
+    // A package's function, or a const read as one, declared in its `.d.ts`.
+    js?: JsName;
+    overloadNames?: string[];
+    signature?: true;
+    // `@blocking`: a call holds its thread until it returns, which an async function shouldn't do.
+    blocking?: true;
+    // `@noPanic`: the checker proves its body can't panic.
+    noPanic?: true;
+    // The LLVM attributes `@inline`, `@inline("always")`, `@inline("never")` and `@cold` ask for:
+    // `inlinehint`, `alwaysinline`, `noinline` and `cold`.
+    hints?: string[];
+    // `@probe` on a `declare function`: a call fires the USDT tracepoint of its name.
+    probe?: true;
+    doc?: string;
+    // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
+    // when compiling; formatting keeps them where they are written.
+    marks?: Expr[];
+  };
 
-export type UnaryOp = "-" | "+" | "!" | "~" | "typeof" | "void" | "delete" | "await";
+export type BinaryOp =
+  | "??"
+  | "||"
+  | "&&"
+  | "|"
+  | "^"
+  | "&"
+  | "==="
+  | "!=="
+  | "=="
+  | "!="
+  | "<"
+  | "<="
+  | ">"
+  | ">="
+  | "instanceof"
+  | "in"
+  | "<<"
+  | ">>"
+  | ">>>"
+  | "+"
+  | "-"
+  | "*"
+  | "/"
+  | "%"
+  | "**";
+
+export type UnaryOp =
+  "-" | "+" | "!" | "~" | "typeof" | "void" | "delete" | "await";
 
 export type ArithmeticOp = "+" | "-" | "*" | "/" | "%";
 
 export type AssignOp =
-  | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "<<=" | ">>=" | ">>>="
-  | "&=" | "|=" | "^=" | "&&=" | "||=" | "??=";
-
+  | "="
+  | "+="
+  | "-="
+  | "*="
+  | "/="
+  | "%="
+  | "**="
+  | "<<="
+  | ">>="
+  | ">>>="
+  | "&="
+  | "|="
+  | "^="
+  | "&&="
+  | "||="
+  | "??=";
 
 // Whether `name` is reserved in strict-mode JavaScript, so never usable as a name. A switch, as a
 // `Set` built at the top level can't be in Fish.
 export function isReserved(name: string): boolean {
   switch (name) {
-    case "break": case "case": case "catch": case "class": case "const": case "continue": case "debugger": case "default": case "delete":
-    case "do": case "else": case "enum": case "export": case "extends": case "false": case "finally": case "for": case "function": case "if":
-    case "import": case "in": case "instanceof": case "let": case "new": case "null": case "return": case "static": case "super": case "switch":
-    case "this": case "throw": case "true": case "try": case "typeof": case "var": case "void": case "while": case "with": case "yield":
+    case "break":
+    case "case":
+    case "catch":
+    case "class":
+    case "const":
+    case "continue":
+    case "debugger":
+    case "default":
+    case "delete":
+    case "do":
+    case "else":
+    case "enum":
+    case "export":
+    case "extends":
+    case "false":
+    case "finally":
+    case "for":
+    case "function":
+    case "if":
+    case "import":
+    case "in":
+    case "instanceof":
+    case "let":
+    case "new":
+    case "null":
+    case "return":
+    case "static":
+    case "super":
+    case "switch":
+    case "this":
+    case "throw":
+    case "true":
+    case "try":
+    case "typeof":
+    case "var":
+    case "void":
+    case "while":
+    case "with":
+    case "yield":
       return true;
   }
   return false;
@@ -379,7 +802,9 @@ export type Parse<T> = (c: Mut<Cursor>) => T;
 function described(t: Ref<Token>): string {
   if (t.kind === "eof") return "parser.endOfFile";
   if (t.kind === "string") return "parser.stringLiteral";
-  return t.kind.startsWith("template") ? "parser.templateLiteral" : "parser.token";
+  return t.kind.startsWith("template")
+    ? "parser.templateLiteral"
+    : "parser.token";
 }
 
 // The parser's position in the token stream, shared by the grammar modules.
@@ -446,7 +871,12 @@ export class Cursor {
   // expression starts: it may begin a regex, and lexing its body as tokens can fail.
   /** @throws {CompileError} */
   peek(this: Mut<this>, offset: usize = 0): Ref<Token> {
-    while (this.tokens.length <= this.pos + offset && (this.tokens.length === 0 || this.tokens[this.tokens.length - 1]!.kind !== "eof")) this.tokens.push(this.lex.next());
+    while (
+      this.tokens.length <= this.pos + offset &&
+      (this.tokens.length === 0 ||
+        this.tokens[this.tokens.length - 1]!.kind !== "eof")
+    )
+      this.tokens.push(this.lex.next());
     return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)]!;
   }
 
@@ -456,7 +886,11 @@ export class Cursor {
   doc(this: Mut<this>): string | undefined {
     const to = this.peek().start;
     const from = this.pos > 0 ? this.tokens[this.pos - 1]!.end : 0;
-    for (let k = this.lex.comments.length; k > 0 && this.lex.comments[k - 1]!.end > from; k--) {
+    for (
+      let k = this.lex.comments.length;
+      k > 0 && this.lex.comments[k - 1]!.end > from;
+      k--
+    ) {
       const m: Ref<Comment> = this.lex.comments[k - 1]!;
       if (m.end <= to && /^\/\*\*[^/]/.test(m.text)) return docText(m.text);
     }
@@ -511,12 +945,24 @@ export class Cursor {
   }
 
   /** @throws {CompileError} */
-  error(this: Mut<this>, key: string, args: string[], t: Token | undefined = undefined): CompileError {
+  error(
+    this: Mut<this>,
+    key: string,
+    args: string[],
+    t: Token | undefined = undefined,
+  ): CompileError {
     const at = t === undefined ? this.token() : t!;
     // A template with an invalid escape is wrong first for that, wherever it was written.
     if (at.invalid !== undefined) return at.invalid;
     const found = described(at);
-    return foundInstead(key, args, found, found === "parser.token" ? [at.text] : [], at.start, at.end);
+    return foundInstead(
+      key,
+      args,
+      found,
+      found === "parser.token" ? [at.text] : [],
+      at.start,
+      at.end,
+    );
   }
 
   // Items up to and including `close`, separated by commas, with an optional trailing comma.
@@ -607,13 +1053,22 @@ export class Cursor {
   }
 }
 
-function cursor(src: string, ids: Ref<Ids>, from: usize = 0, docs = false): Cursor {
+function cursor(
+  src: string,
+  ids: Ref<Ids>,
+  from: usize = 0,
+  docs = false,
+): Cursor {
   return new Cursor(src, { last: ids.last }, from, docs);
 }
 
 // Parses with the `in` operator allowed or not, restoring the outer setting after.
 /** @throws {CompileError} */
-export function allowingIn<T>(c: Mut<Cursor>, allowed: boolean, parse: Parse<T>): T {
+export function allowingIn<T>(
+  c: Mut<Cursor>,
+  allowed: boolean,
+  parse: Parse<T>,
+): T {
   const outer = c.inAllowed;
   c.inAllowed = allowed;
   const result = parse(c);
@@ -630,7 +1085,12 @@ export function parse(src: string, ids: Mut<Ids>): Stmt[] {
 
 // The statements written from `start` to `end` of `src`, their spans offsets into the whole text.
 /** @throws {CompileError} */
-export function parseRange(src: string, ids: Mut<Ids>, start: usize, end: usize): Stmt[] {
+export function parseRange(
+  src: string,
+  ids: Mut<Ids>,
+  start: usize,
+  end: usize,
+): Stmt[] {
   let c = cursor(src.slice(0, end as i64), ids, start, true);
   try {
     let parsed = statements(c);
@@ -643,7 +1103,11 @@ export function parseRange(src: string, ids: Mut<Ids>, start: usize, end: usize)
 
 // The program, and the comments the lexer kept, for the formatter, and its tokens.
 /** @throws {CompileError} */
-export function parseWithComments(src: string, ids: Mut<Ids>, docs = false): { program: Stmt[]; comments: Comment[]; tokens: Token[] } {
+export function parseWithComments(
+  src: string,
+  ids: Mut<Ids>,
+  docs = false,
+): { program: Stmt[]; comments: Comment[]; tokens: Token[] } {
   let c = cursor(src, ids, 0, docs);
   try {
     let program = statements(c);
@@ -658,7 +1122,10 @@ export function parseWithComments(src: string, ids: Mut<Ids>, docs = false): { p
 // on at the next statement after one that fails, so an editor sees every syntax error at once
 // and the declarations around them still check.
 /** @throws {CompileError} */
-export function parseRecovering(src: string, ids: Mut<Ids>): { program: Stmt[]; errors: CompileError[] } {
+export function parseRecovering(
+  src: string,
+  ids: Mut<Ids>,
+): { program: Stmt[]; errors: CompileError[] } {
   let c = cursor(src, ids, 0, true);
   let program = statements(c);
   ids.last = c.ids.last;
@@ -704,7 +1171,9 @@ function ended(c: Mut<Cursor>, close: string | undefined): boolean {
 
 // Keeps `e` among the cursor's errors, once: a lexer error is met again on each way past it.
 function keep(c: Mut<Cursor>, e: CompileError): void {
-  for (const x of c.errors) if (x.start === e.start && x.end === e.end && x.message === e.message) return;
+  for (const x of c.errors)
+    if (x.start === e.start && x.end === e.end && x.message === e.message)
+      return;
   c.errors.push(e);
 }
 
@@ -770,14 +1239,24 @@ function skipStatement(c: Mut<Cursor>, at: usize): void {
     }
     const past = t!.start >= at;
     const closing = isToken(t!, "}");
-    if (!first && ((closing && !open.includes("{")) || (open.length === 0 && past && t!.newlineBefore))) return;
+    if (
+      !first &&
+      ((closing && !open.includes("{")) ||
+        (open.length === 0 && past && t!.newlineBefore))
+    )
+      return;
     first = false;
     c.next();
-    if (isToken(t!, "(") || isToken(t!, "[") || isToken(t!, "{")) open.push(t!.text);
+    if (isToken(t!, "(") || isToken(t!, "[") || isToken(t!, "{"))
+      open.push(t!.text);
     else if (closing) {
       while (open.length > 0 && open.pop()! !== "{") {}
     } else if (isToken(t!, ")") || isToken(t!, "]")) {
-      if (open.length > 0 && open[open.length - 1]! === (isToken(t!, ")") ? "(" : "[")) open.pop();
+      if (
+        open.length > 0 &&
+        open[open.length - 1]! === (isToken(t!, ")") ? "(" : "[")
+      )
+        open.pop();
     } else if (isToken(t!, ";") && open.length === 0 && past) return;
   }
 }
@@ -816,7 +1295,9 @@ const LEADING = ["export", "default", "declare", "macro", "lint"];
 /** @throws {CompileError} */
 function leading(c: Mut<Cursor>, i: usize): boolean {
   const t: Ref<Token> = c.tokens[i]!;
-  const member = i > 0 && (isToken(c.tokens[i - 1]!, ".") || isToken(c.tokens[i - 1]!, "?."));
+  const member =
+    i > 0 &&
+    (isToken(c.tokens[i - 1]!, ".") || isToken(c.tokens[i - 1]!, "?."));
   return t.kind === "ident" && LEADING.includes(t.text) && !member;
 }
 
@@ -836,7 +1317,11 @@ function addMembers(t: TypeNode, into: Mut<TypeNode[]>): void {
 // stands otherwise, and must agree. `at` is where the declaration starts, and its JSDoc is the
 // `/** ... */` comments between it and the token before.
 /** @throws {CompileError} */
-export function documentedThrows(c: Mut<Cursor>, at: usize, written: Ref<TypeNode | undefined>): TypeNode | undefined {
+export function documentedThrows(
+  c: Mut<Cursor>,
+  at: usize,
+  written: Ref<TypeNode | undefined>,
+): TypeNode | undefined {
   if (!c.docs) return undefined;
   let i = c.pos - 1;
   while (i > 0 && c.tokens[i]!.start > at) i--;
@@ -845,7 +1330,11 @@ export function documentedThrows(c: Mut<Cursor>, at: usize, written: Ref<TypeNod
   const to = c.tokens[i]!.start;
   const src = c.src;
   let jsdoc: Comment[] = [];
-  for (let k = c.lex.comments.length; k > 0 && c.lex.comments[k - 1]!.end > from; k--) {
+  for (
+    let k = c.lex.comments.length;
+    k > 0 && c.lex.comments[k - 1]!.end > from;
+    k--
+  ) {
     const m: Ref<Comment> = c.lex.comments[k - 1]!;
     if (m.end <= to && /^\/\*\*[^/]/.test(m.text)) jsdoc.unshift({ ...m });
   }
@@ -853,7 +1342,9 @@ export function documentedThrows(c: Mut<Cursor>, at: usize, written: Ref<TypeNod
   for (const m of jsdoc) thrownTypes(src, c.ids, m, types);
   if (types.length === 0) return undefined;
   let shown = "";
-  for (const t of types) shown += (shown === "" ? "" : " | ") + src.slice(t.start as i64, t.end as i64);
+  for (const t of types)
+    shown +=
+      (shown === "" ? "" : " | ") + src.slice(t.start as i64, t.end as i64);
   const [start, end] = [types[0]!.start, types[types.length - 1]!.end];
   let doc: TypeNode;
   if (types.length === 1) doc = types.pop()!;
@@ -865,7 +1356,13 @@ export function documentedThrows(c: Mut<Cursor>, at: usize, written: Ref<TypeNod
   }
   if (written === undefined) return doc;
   if (shape(src, doc) !== shape(src, written!)) {
-    throw catalogued("E0602", "parser.throwsDoc", [shown, src.slice(written!.start as i64, written!.end as i64)], doc.start, doc.end);
+    throw catalogued(
+      "E0602",
+      "parser.throwsDoc",
+      [shown, src.slice(written!.start as i64, written!.end as i64)],
+      doc.start,
+      doc.end,
+    );
   }
   return undefined;
 }
@@ -888,12 +1385,16 @@ export function documentedArrow(c: Mut<Cursor>, at: usize, e: Expr): Expr {
 /** @throws {CompileError} */
 function shape(src: string, t: Ref<TypeNode>): string {
   switch (t.kind) {
-    case "ref": return `ref ${t.name}<${shapes(src, t.args)}>`;
-    case "literal": return `literal ${exprShape(src, t.value)}`;
-    case "array": return `array ${shape(src, t.element)}`;
+    case "ref":
+      return `ref ${t.name}<${shapes(src, t.args)}>`;
+    case "literal":
+      return `literal ${exprShape(src, t.value)}`;
+    case "array":
+      return `array ${shape(src, t.element)}`;
     case "tuple": {
       let out = "tuple [";
-      for (const e of t.elements) out += `${orEmpty(e.name)} ${e.optional} ${e.rest} ${shape(src, e.type)}, `;
+      for (const e of t.elements)
+        out += `${orEmpty(e.name)} ${e.optional} ${e.rest} ${shape(src, e.type)}, `;
       return out + "]";
     }
     case "object": {
@@ -910,17 +1411,26 @@ function shape(src: string, t: Ref<TypeNode>): string {
       unique.sort();
       return `union ${unique.join(" | ")}`;
     }
-    case "intersection": return `intersection ${shapes(src, t.types)}`;
-    case "operator": return `operator ${t.op} ${shape(src, t.type)}`;
-    case "indexed": return `indexed ${shape(src, t.object)}[${shape(src, t.index)}]`;
-    case "query": return `query ${shape(src, t.target)}`;
-    case "import": return `import ${JSON.stringify(t.module)} ${orEmpty(t.name)}<${shapes(src, t.args)}>`;
-    case "conditional": return `conditional ${shape(src, t.check)} extends ${shape(src, t.extends)} ? ${shape(src, t.then)} : ${shape(src, t.else)}`;
-    case "infer": return `infer ${t.name} ${optionalShape(src, t.constraint)}`;
-    case "template": return `template ${JSON.stringify(t.quasis)} ${shapes(src, t.types)}`;
+    case "intersection":
+      return `intersection ${shapes(src, t.types)}`;
+    case "operator":
+      return `operator ${t.op} ${shape(src, t.type)}`;
+    case "indexed":
+      return `indexed ${shape(src, t.object)}[${shape(src, t.index)}]`;
+    case "query":
+      return `query ${shape(src, t.target)}`;
+    case "import":
+      return `import ${JSON.stringify(t.module)} ${orEmpty(t.name)}<${shapes(src, t.args)}>`;
+    case "conditional":
+      return `conditional ${shape(src, t.check)} extends ${shape(src, t.extends)} ? ${shape(src, t.then)} : ${shape(src, t.else)}`;
+    case "infer":
+      return `infer ${t.name} ${optionalShape(src, t.constraint)}`;
+    case "template":
+      return `template ${JSON.stringify(t.quasis)} ${shapes(src, t.types)}`;
     case "mapped":
       return `mapped ${t.name} ${shape(src, t.constraint)} ${optionalShape(src, t.as)} ${optionalShape(src, t.type)} ${orEmpty(t.readonly)} ${orEmpty(t.optional)}`;
-    case "predicate": return `predicate ${t.asserts} ${t.name} ${optionalShape(src, t.type)}`;
+    case "predicate":
+      return `predicate ${t.asserts} ${t.name} ${optionalShape(src, t.type)}`;
   }
   // Every kind returns above; Fish doesn't count a switch over all of them as returning yet.
   return "";
@@ -955,7 +1465,8 @@ function optionalShape(src: string, t: Ref<TypeNode | undefined>): string {
 /** @throws {CompileError} */
 function typeParamShapes(src: string, params: Ref<TypeParam[]>): string {
   let out = "";
-  for (const p of params) out += `${p.modifiers.join(" ")} ${p.name} ${optionalShape(src, p.constraint)} ${optionalShape(src, p.default)}, `;
+  for (const p of params)
+    out += `${p.modifiers.join(" ")} ${p.name} ${optionalShape(src, p.constraint)} ${optionalShape(src, p.default)}, `;
   return out;
 }
 
@@ -973,19 +1484,23 @@ function paramShapes(src: string, params: Ref<Param[]>): string {
 
 /** @throws {CompileError} */
 function nameShape(src: string, name: Ref<PropertyName>): string {
-  return typeof name === "string" ? JSON.stringify(name) : `[${exprShape(src, name)}]`;
+  return typeof name === "string"
+    ? JSON.stringify(name)
+    : `[${exprShape(src, name)}]`;
 }
 
 /** @throws {CompileError} */
 function memberShape(src: string, m: Ref<TypeMember>): string {
   switch (m.kind) {
-    case "property": return `property ${nameShape(src, m.name)} ${m.optional} ${m.readonly} ${optionalShape(src, m.type)}`;
+    case "property":
+      return `property ${nameShape(src, m.name)} ${m.optional} ${m.readonly} ${optionalShape(src, m.type)}`;
     case "method":
       return `${m.static === true ? "static " : ""}method ${nameShape(src, m.name)} ${m.optional} <${typeParamShapes(src, m.typeParams)}>(${paramShapes(src, m.params)}) ${optionalShape(src, m.returns)} throws ${optionalShape(src, m.throws)}`;
     case "call":
     case "construct":
       return `${m.kind} <${typeParamShapes(src, m.typeParams)}>(${paramShapes(src, m.params)}) ${optionalShape(src, m.returns)}`;
-    case "index": return `index ${m.readonly} (${paramShapes(src, m.params)}) ${shape(src, m.type)}`;
+    case "index":
+      return `index ${m.readonly} (${paramShapes(src, m.params)}) ${shape(src, m.type)}`;
     case "get":
     case "set":
       return `${m.kind} ${nameShape(src, m.name)} (${paramShapes(src, m.params)}) ${optionalShape(src, m.returns)}`;
@@ -997,12 +1512,18 @@ function memberShape(src: string, m: Ref<TypeMember>): string {
 /** @throws {CompileError} */
 function exprShape(src: string, e: Ref<Expr>): string {
   switch (e.kind) {
-    case "int": return `int ${e.value}`;
-    case "bigint": return `bigint ${e.value}`;
-    case "float": return `float ${e.value}`;
-    case "string": return `string ${JSON.stringify(e.value)}`;
-    case "bool": return `bool ${e.value}`;
-    case "unary": return `unary ${e.op} ${exprShape(src, e.operand)}`;
+    case "int":
+      return `int ${e.value}`;
+    case "bigint":
+      return `bigint ${e.value}`;
+    case "float":
+      return `float ${e.value}`;
+    case "string":
+      return `string ${JSON.stringify(e.value)}`;
+    case "bool":
+      return `bool ${e.value}`;
+    case "unary":
+      return `unary ${e.op} ${exprShape(src, e.operand)}`;
   }
   return tokenShape(src, e.start, e.end);
 }
@@ -1012,7 +1533,8 @@ function exprShape(src: string, e: Ref<Expr>): string {
 function tokenShape(src: string, start: usize, end: usize): string {
   let lex = lexer(src, start);
   let out = "";
-  for (let t = lex.next(); t.kind !== "eof" && t.start < end; t = lex.next()) out += `${t.kind} ${JSON.stringify(t.text)} `;
+  for (let t = lex.next(); t.kind !== "eof" && t.start < end; t = lex.next())
+    out += `${t.kind} ${JSON.stringify(t.text)} `;
   return out;
 }
 
@@ -1020,9 +1542,16 @@ function tokenShape(src: string, start: usize, end: usize): string {
 // type: `@throws INVALID_PARAM` only describes, and so does a tag whose type doesn't parse, such
 // as `{@link E}` or `{?E}`, so any TypeScript file still parses. They're added to `types`.
 /** @throws {CompileError} */
-function thrownTypes(src: string, ids: Mut<Ids>, m: Ref<Comment>, types: Mut<TypeNode[]>): void {
+function thrownTypes(
+  src: string,
+  ids: Mut<Ids>,
+  m: Ref<Comment>,
+  types: Mut<TypeNode[]>,
+): void {
   const close = m.end - 2;
-  for (const tag of m.text.matchAll(/(?<![^\s*])@throws(?![\p{ID_Continue}$])[ \t]*/gu)) {
+  for (const tag of m.text.matchAll(
+    /(?<![^\s*])@throws(?![\p{ID_Continue}$])[ \t]*/gu,
+  )) {
     const start = m.start + (tag.index as usize) + tag[0]!.length;
     if (src.charAt(start as i64) === "{") {
       let end = start;
@@ -1043,7 +1572,12 @@ function thrownTypes(src: string, ids: Mut<Ids>, m: Ref<Comment>, types: Mut<Typ
 // The type written from `start` to `end` of `src`, its spans offsets into the whole text, or
 // undefined when that text isn't one type.
 /** @throws {CompileError} */
-function typeAt(src: string, ids: Mut<Ids>, start: usize, end: usize): TypeNode | undefined {
+function typeAt(
+  src: string,
+  ids: Mut<Ids>,
+  start: usize,
+  end: usize,
+): TypeNode | undefined {
   let c = cursor(src.slice(0, end as i64), ids, start);
   const t = c.attempt((c) => {
     const t = type(c);
@@ -1064,14 +1598,20 @@ const MARKS = new Set(["mustUse", "allow", "warn"]);
 
 function markName(d: Ref<Expr>): string | undefined {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
-  return callee.kind === "ident" && MARKS.has(callee.name) ? callee.name : undefined;
+  return callee.kind === "ident" && MARKS.has(callee.name)
+    ? callee.name
+    : undefined;
 }
 
 // `decorators` split into the macros to run and the marks the checker reads, which are kept as
 // decorators when not compiling, so formatting prints them as written.
 /** @throws {CompileError} */
-export function splitMarks(c: Ref<Cursor>, decorators: Expr[]): { macros: Expr[]; marks: Expr[] | undefined } {
-  if (!c.docs || !decorators.some((d) => markName(d) !== undefined)) return { macros: decorators, marks: undefined };
+export function splitMarks(
+  c: Ref<Cursor>,
+  decorators: Expr[],
+): { macros: Expr[]; marks: Expr[] | undefined } {
+  if (!c.docs || !decorators.some((d) => markName(d) !== undefined))
+    return { macros: decorators, marks: undefined };
   let macros: Expr[] = [];
   let marks: Expr[] = [];
   let rest = decorators;
@@ -1083,16 +1623,28 @@ export function splitMarks(c: Ref<Cursor>, decorators: Expr[]): { macros: Expr[]
       continue;
     }
     const name = markName(d)!;
-    const strings = d.kind !== "call" || d.args.every((a) => a.kind === "string");
-    if (name === "mustUse" && (!strings || (d.kind === "call" && d.args.length > 1))) throw catalogued("E1104", "parser.mustUseNote", [], d.start, d.end);
-    if (name !== "mustUse" && (!strings || d.kind !== "call" || d.args.length === 0)) throw catalogued("E1104", "parser.markNames", [name], d.start, d.end);
+    const strings =
+      d.kind !== "call" || d.args.every((a) => a.kind === "string");
+    if (
+      name === "mustUse" &&
+      (!strings || (d.kind === "call" && d.args.length > 1))
+    )
+      throw catalogued("E1104", "parser.mustUseNote", [], d.start, d.end);
+    if (
+      name !== "mustUse" &&
+      (!strings || d.kind !== "call" || d.args.length === 0)
+    )
+      throw catalogued("E1104", "parser.markNames", [name], d.start, d.end);
     marks.push(d);
   }
   return { macros, marks };
 }
 
 // The note a mark gives, "" for none, or undefined when no mark of that name is among `marks`.
-export function markNote(marks: Ref<Expr[] | undefined>, name: string): string | undefined {
+export function markNote(
+  marks: Ref<Expr[] | undefined>,
+  name: string,
+): string | undefined {
   if (marks === undefined) return undefined;
   for (const d of marks) {
     if (markName(d) !== name) continue;
@@ -1105,16 +1657,29 @@ export function markNote(marks: Ref<Expr[] | undefined>, name: string): string |
 
 function isHintMark(d: Ref<Expr>): boolean {
   if (d.kind === "ident") return d.name === "inline" || d.name === "cold";
-  return d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "inline";
+  return (
+    d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "inline"
+  );
 }
 
 // The LLVM attribute a decorator asks for when it is `@inline`, `@inline("always")`,
 // `@inline("never")` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
 /** @throws {CompileError} */
 function hintOf(d: Ref<Expr>): string | undefined {
-  if (d.kind === "ident") return d.name === "inline" ? "inlinehint" : d.name === "cold" ? "cold" : undefined;
-  if (d.kind !== "call" || d.callee.kind !== "ident" || d.callee.name !== "inline") return undefined;
-  const arg: Ref<Expr> | undefined = d.args.length === 1 ? d.args[0] : undefined;
+  if (d.kind === "ident")
+    return d.name === "inline"
+      ? "inlinehint"
+      : d.name === "cold"
+        ? "cold"
+        : undefined;
+  if (
+    d.kind !== "call" ||
+    d.callee.kind !== "ident" ||
+    d.callee.name !== "inline"
+  )
+    return undefined;
+  const arg: Ref<Expr> | undefined =
+    d.args.length === 1 ? d.args[0] : undefined;
   const how = arg !== undefined && arg.kind === "string" ? arg.value : "";
   if (how === "always") return "alwaysinline";
   if (how === "never") return "noinline";
@@ -1135,14 +1700,35 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   for (const d of given) {
     const hint = hintOf(d);
     if (hint === undefined) continue;
-    if (hints.includes(hint) || (hint !== "cold" && hints.some((h) => h !== "cold"))) throw catalogued("E1104", "parser.inlineCold", [], d.start, d.end);
+    if (
+      hints.includes(hint) ||
+      (hint !== "cold" && hints.some((h) => h !== "cold"))
+    )
+      throw catalogued("E1104", "parser.inlineCold", [], d.start, d.end);
     hints.push(hint);
   }
-  const { macros: decorators, marks } = splitMarks(c, given.filter((d) => !isMark(d, "blocking") && !isMark(d, "noPanic") && !isMark(d, "probe") && !isHintMark(d)));
+  const { macros: decorators, marks } = splitMarks(
+    c,
+    given.filter(
+      (d) =>
+        !isMark(d, "blocking") &&
+        !isMark(d, "noPanic") &&
+        !isMark(d, "probe") &&
+        !isHintMark(d),
+    ),
+  );
   const foreign = c.at("declare") && isToken(next, "function");
-  const ambient = c.at("declare") && isToken(next, "interface") && !next.newlineBefore;
-  const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
-    || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign || ambient;
+  const ambient =
+    c.at("declare") && isToken(next, "interface") && !next.newlineBefore;
+  const at =
+    c.at("function") ||
+    (c.at("async") && isToken(next, "function") && !next.newlineBefore) ||
+    (c.at("type") && next.kind === "ident") ||
+    c.at("interface") ||
+    c.at("enum") ||
+    (c.at("const") && isToken(next, "enum")) ||
+    foreign ||
+    ambient;
   if (!at) throw c.error("parser.afterDecorators", []);
   let s = statement(c);
   // `@component.import declare interface`: the decorators are the interface's.
@@ -1160,10 +1746,20 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     return s;
   }
   if (probe) throw catalogued("E1104", "parser.probe", [], start, s.end);
-  if (blocking && s.kind !== "function") throw catalogued("E1104", "parser.blocking", [], start, s.end);
-  if (noPanic && s.kind !== "function") throw catalogued("E1104", "parser.noPanic", [], start, s.end);
-  if (marks !== undefined && s.kind !== "function") throw catalogued("E1104", "parser.markFunction", [markName(marks[0]!)!], marks[0]!.start, marks[0]!.end);
-  if (hints.length > 0 && (s.kind !== "function" || s.body === undefined)) throw catalogued("E1104", "parser.hintsBody", [], start, s.end);
+  if (blocking && s.kind !== "function")
+    throw catalogued("E1104", "parser.blocking", [], start, s.end);
+  if (noPanic && s.kind !== "function")
+    throw catalogued("E1104", "parser.noPanic", [], start, s.end);
+  if (marks !== undefined && s.kind !== "function")
+    throw catalogued(
+      "E1104",
+      "parser.markFunction",
+      [markName(marks[0]!)!],
+      marks[0]!.start,
+      marks[0]!.end,
+    );
+  if (hints.length > 0 && (s.kind !== "function" || s.body === undefined))
+    throw catalogued("E1104", "parser.hintsBody", [], start, s.end);
   const id = nextId(c.ids);
   // Each kind is written to on its own, which Fish needs to write a field of a union.
   if (s.kind === "function") {
@@ -1211,7 +1807,20 @@ export function func(c: Mut<Cursor>, anonymous = false): Func {
     body = block(c);
     c.depth -= NEST_BODY;
   } else endStatement(c);
-  let f: Func = { id: nextId(c.ids), kind: "function", name, async, generator, macro: false, typeParams, params, returnType, body, start, end: c.end() };
+  let f: Func = {
+    id: nextId(c.ids),
+    kind: "function",
+    name,
+    async,
+    generator,
+    macro: false,
+    typeParams,
+    params,
+    returnType,
+    body,
+    start,
+    end: c.end(),
+  };
   if (throws !== undefined) f.throws = throws;
   return f;
 }
@@ -1259,10 +1868,31 @@ export function statement(c: Mut<Cursor>): Stmt {
 // A declaration, or the one an `export` or `declare` wraps, given its doc comment.
 function withDoc(s: Stmt, doc: string): Stmt {
   let d = s;
-  if (d.kind === "export") return { id: d.id, kind: "export", body: withDoc(d.body, doc), start: d.start, end: d.end };
-  if (d.kind === "declare") return { id: d.id, kind: "declare", body: withDoc(d.body, doc), start: d.start, end: d.end };
+  if (d.kind === "export")
+    return {
+      id: d.id,
+      kind: "export",
+      body: withDoc(d.body, doc),
+      start: d.start,
+      end: d.end,
+    };
+  if (d.kind === "declare")
+    return {
+      id: d.id,
+      kind: "declare",
+      body: withDoc(d.body, doc),
+      start: d.start,
+      end: d.end,
+    };
   if (d.kind === "exportDefault" && d.declaration !== undefined) {
-    return { id: d.id, kind: "exportDefault", declaration: withDoc(d.declaration!, doc), value: undefined, start: d.start, end: d.end };
+    return {
+      id: d.id,
+      kind: "exportDefault",
+      declaration: withDoc(d.declaration!, doc),
+      value: undefined,
+      start: d.start,
+      end: d.end,
+    };
   }
   if (d.kind === "function") d.doc = doc;
   else if (d.kind === "class") d.doc = doc;
@@ -1276,24 +1906,63 @@ function withDoc(s: Stmt, doc: string): Stmt {
 /** @throws {CompileError} */
 function statementAt(c: Mut<Cursor>): Stmt {
   const start = c.peek().start;
-  if (c.at("function") || (c.at("async") && isToken(c.peek(1), "function") && !c.peek(1).newlineBefore)) return func(c);
-  if (c.at("{")) return { id: nextId(c.ids), kind: "block", body: block(c), start, end: c.end() };
+  if (
+    c.at("function") ||
+    (c.at("async") &&
+      isToken(c.peek(1), "function") &&
+      !c.peek(1).newlineBefore)
+  )
+    return func(c);
+  if (c.at("{"))
+    return {
+      id: nextId(c.ids),
+      kind: "block",
+      body: block(c),
+      start,
+      end: c.end(),
+    };
   // All are contextual: in TypeScript `comptime {`, `macro function` and `lint function` are syntax errors.
   if (c.at("comptime") && isToken(c.peek(1), "{") && !c.peek(1).newlineBefore) {
     c.next();
-    return { id: nextId(c.ids), kind: "comptime", body: block(c), start, end: c.end() };
+    return {
+      id: nextId(c.ids),
+      kind: "comptime",
+      body: block(c),
+      start,
+      end: c.end(),
+    };
   }
   if (c.at("unsafe") && isToken(c.peek(1), "{") && !c.peek(1).newlineBefore) {
     c.next();
-    return { id: nextId(c.ids), kind: "unsafe", body: block(c), start, end: c.end() };
+    return {
+      id: nextId(c.ids),
+      kind: "unsafe",
+      body: block(c),
+      start,
+      end: c.end(),
+    };
   }
-  if (c.at("macro") && isToken(c.peek(1), "function") && !c.peek(1).newlineBefore) {
+  if (
+    c.at("macro") &&
+    isToken(c.peek(1), "function") &&
+    !c.peek(1).newlineBefore
+  ) {
     c.next();
     return { ...func(c), id: nextId(c.ids), macro: true, start };
   }
-  if (c.at("lint") && isToken(c.peek(1), "function") && !c.peek(1).newlineBefore) {
+  if (
+    c.at("lint") &&
+    isToken(c.peek(1), "function") &&
+    !c.peek(1).newlineBefore
+  ) {
     c.next();
-    return { ...func(c), id: nextId(c.ids), macro: true, lint: true as const, start };
+    return {
+      ...func(c),
+      id: nextId(c.ids),
+      macro: true,
+      lint: true as const,
+      start,
+    };
   }
   const decorators = decoratorList(c);
   if (atClass(c)) return classDeclaration(c, start, decorators);
@@ -1301,23 +1970,36 @@ function statementAt(c: Mut<Cursor>): Stmt {
   if (decorators.length > 0) return decorated(c, start, decorators);
   const declaration = atDeclarationKeyword(c);
   if (declaration !== undefined) return declaration!;
-  if (c.at(";")) return { id: nextId(c.ids), kind: "empty", start, end: c.next().end };
+  if (c.at(";"))
+    return { id: nextId(c.ids), kind: "empty", start, end: c.next().end };
   if (c.at("if")) return ifStatement(c);
   if (c.at("while")) return whileStatement(c);
   if (c.at("for")) return forStatement(c);
   if (c.at("switch")) return switchStatement(c);
   if (c.at("try")) return tryStatement(c);
-  if (c.peek().kind === "ident" && !isReserved(c.peek().text) && isToken(c.peek(1), ":")) {
+  if (
+    c.peek().kind === "ident" &&
+    !isReserved(c.peek().text) &&
+    isToken(c.peek(1), ":")
+  ) {
     const label = c.next().text;
     c.next();
     const labeled = statement(c);
     const labeledEnd: usize = labeled.end;
-    return { id: nextId(c.ids), kind: "labeled", label, body: labeled, start, end: labeledEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "labeled",
+      label,
+      body: labeled,
+      start,
+      end: labeledEnd,
+    };
   }
   if (c.at("do")) return doWhileStatement(c);
   if (c.at("interface")) return interfaceDeclaration(c);
   let s: Stmt;
-  if (c.at("debugger")) s = { id: nextId(c.ids), kind: "debugger", start, end: c.next().end };
+  if (c.at("debugger"))
+    s = { id: nextId(c.ids), kind: "debugger", start, end: c.next().end };
   else if (atTypeAlias(c)) s = typeAlias(c);
   else s = simpleStatement(c);
   endStatement(c);
@@ -1348,8 +2030,25 @@ function ifStatement(c: Mut<Cursor>): Stmt {
   }
   c.depth -= NEST_ELSE_IF * (starts.length - 1);
   const end = c.end();
-  let s: Stmt = { id: nextId(c.ids), kind: "if", cond: conds.pop()!, then: thens.pop()!, else: otherwise, start: starts.pop()!, end };
-  while (conds.length > 0) s = { id: nextId(c.ids), kind: "if", cond: conds.pop()!, then: thens.pop()!, else: [s], start: starts.pop()!, end };
+  let s: Stmt = {
+    id: nextId(c.ids),
+    kind: "if",
+    cond: conds.pop()!,
+    then: thens.pop()!,
+    else: otherwise,
+    start: starts.pop()!,
+    end,
+  };
+  while (conds.length > 0)
+    s = {
+      id: nextId(c.ids),
+      kind: "if",
+      cond: conds.pop()!,
+      then: thens.pop()!,
+      else: [s],
+      start: starts.pop()!,
+      end,
+    };
   return s;
 }
 
@@ -1360,13 +2059,24 @@ function whileStatement(c: Mut<Cursor>): Stmt {
   const cond = sequence(c);
   c.expect(")");
   const loop = body(c);
-  return { id: nextId(c.ids), kind: "while", cond, body: loop, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "while",
+    cond,
+    body: loop,
+    start,
+    end: c.end(),
+  };
 }
 
 // Whether the token after `mut` in a `for...of` head starts the array it lends: a name, not an
 // operator or a keyword that would make `mut` itself the name.
 function lendsEach(after: Ref<Token>): boolean {
-  return after.kind === "ident" && !["in", "instanceof", "as", "satisfies"].includes(after.text) && !after.newlineBefore;
+  return (
+    after.kind === "ident" &&
+    !["in", "instanceof", "as", "satisfies"].includes(after.text) &&
+    !after.newlineBefore
+  );
 }
 
 // `for (init; test; update)`, `for (left in right)`, `for (left of right)` and `for await`.
@@ -1375,9 +2085,17 @@ function forStatement(c: Mut<Cursor>): Stmt {
   const start = c.expect("for").start;
   const isAwait = c.eat("await");
   c.expect("(");
-  const declared = atDeclaration(c) ? allowingIn(c, false, (c) => declaration(c)) : undefined;
-  const expr = declared !== undefined || c.at(";") ? undefined : allowingIn(c, false, (c) => sequence(c));
-  if ((declared !== undefined || expr !== undefined) && (c.at("in") || c.at("of"))) {
+  const declared = atDeclaration(c)
+    ? allowingIn(c, false, (c) => declaration(c))
+    : undefined;
+  const expr =
+    declared !== undefined || c.at(";")
+      ? undefined
+      : allowingIn(c, false, (c) => sequence(c));
+  if (
+    (declared !== undefined || expr !== undefined) &&
+    (c.at("in") || c.at("of"))
+  ) {
     const kind: "forIn" | "forOf" = c.next().text === "in" ? "forIn" : "forOf";
     let left: Stmt | Pattern;
     if (declared !== undefined) left = declared!;
@@ -1388,8 +2106,28 @@ function forStatement(c: Mut<Cursor>): Stmt {
     // `for...in` takes any expression; `for...of` one without a top-level comma.
     const right = kind === "forIn" ? sequence(c) : expression(c);
     c.expect(")");
-    if (mutable) return { id: nextId(c.ids), kind, await: isAwait, mutable: true, left, right, body: body(c), start, end: c.end() };
-    return { id: nextId(c.ids), kind, await: isAwait, left, right, body: body(c), start, end: c.end() };
+    if (mutable)
+      return {
+        id: nextId(c.ids),
+        kind,
+        await: isAwait,
+        mutable: true,
+        left,
+        right,
+        body: body(c),
+        start,
+        end: c.end(),
+      };
+    return {
+      id: nextId(c.ids),
+      kind,
+      await: isAwait,
+      left,
+      right,
+      body: body(c),
+      start,
+      end: c.end(),
+    };
   }
   c.expect(";");
   const test = c.at(";") ? undefined : sequence(c);
@@ -1399,9 +2137,24 @@ function forStatement(c: Mut<Cursor>): Stmt {
   let initStmt: Stmt | undefined = declared;
   if (expr !== undefined) {
     const [exprStart, exprEnd] = [expr!.start, expr!.end];
-    initStmt = { id: nextId(c.ids), kind: "expr", expr: expr!, start: exprStart, end: exprEnd };
+    initStmt = {
+      id: nextId(c.ids),
+      kind: "expr",
+      expr: expr!,
+      start: exprStart,
+      end: exprEnd,
+    };
   }
-  return { id: nextId(c.ids), kind: "for", init: initStmt, test, update, body: body(c), start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "for",
+    init: initStmt,
+    test,
+    update,
+    body: body(c),
+    start,
+    end: c.end(),
+  };
 }
 
 /** @throws {CompileError} */
@@ -1423,9 +2176,22 @@ function switchStatement(c: Mut<Cursor>): Stmt {
       if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
       body.push(statement(c));
     }
-    cases.push({ id: nextId(c.ids), test, body, start: caseStart, end: c.end() });
+    cases.push({
+      id: nextId(c.ids),
+      test,
+      body,
+      start: caseStart,
+      end: c.end(),
+    });
   }
-  return { id: nextId(c.ids), kind: "switch", discriminant, cases, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "switch",
+    discriminant,
+    cases,
+    start,
+    end: c.end(),
+  };
 }
 
 /** @throws {CompileError} */
@@ -1445,8 +2211,19 @@ function tryStatement(c: Mut<Cursor>): Stmt {
     handler = block(c);
   }
   const finalizer = c.eat("finally") ? block(c) : undefined;
-  if (handler === undefined && finalizer === undefined) throw c.error("parser.catchOrFinally", []);
-  return { id: nextId(c.ids), kind: "try", block: tried, param, paramType, handler, finalizer, start, end: c.end() };
+  if (handler === undefined && finalizer === undefined)
+    throw c.error("parser.catchOrFinally", []);
+  return {
+    id: nextId(c.ids),
+    kind: "try",
+    block: tried,
+    param,
+    paramType,
+    handler,
+    finalizer,
+    start,
+    end: c.end(),
+  };
 }
 
 // The `;` after `do...while (x)` is optional even on the same line, unlike other statements.
@@ -1459,7 +2236,14 @@ function doWhileStatement(c: Mut<Cursor>): Stmt {
   const cond = sequence(c);
   c.expect(")");
   c.eat(";");
-  return { id: nextId(c.ids), kind: "doWhile", body: loop, cond, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "doWhile",
+    body: loop,
+    cond,
+    start,
+    end: c.end(),
+  };
 }
 
 // `using` is contextual: it declares only before a name on its line, so `using(x)`, `using = 1`
@@ -1470,11 +2254,18 @@ function doWhileStatement(c: Mut<Cursor>): Stmt {
 /** @throws {CompileError} */
 function atDeclaration(c: Mut<Cursor>): boolean {
   if (c.at("let") || c.at("const") || c.at("var")) return true;
-  const awaited: usize = c.at("await") && isToken(c.peek(1), "using") && !c.peek(1).newlineBefore ? 1 : 0;
+  const awaited: usize =
+    c.at("await") && isToken(c.peek(1), "using") && !c.peek(1).newlineBefore
+      ? 1
+      : 0;
   if (awaited === 0 && !c.at("using")) return false;
   const next = c.peek(awaited + 1);
   if (next.newlineBefore) return false;
-  return isToken(next, "{") || (next.kind === "ident" && !["in", "instanceof", "as", "satisfies", "of"].includes(next.text));
+  return (
+    isToken(next, "{") ||
+    (next.kind === "ident" &&
+      !["in", "instanceof", "as", "satisfies", "of"].includes(next.text))
+  );
 }
 
 /** @throws {CompileError} */
@@ -1482,17 +2273,34 @@ function declaration(c: Mut<Cursor>): Stmt {
   const start = c.peek().start;
   const word = c.next().text;
   if (word === "await") c.next();
-  const keyword: "let" | "const" | "var" | "using" | "await using" = word === "let" ? "let" : word === "const" ? "const" : word === "using" ? "using" : word === "await" ? "await using" : "var";
+  const keyword: "let" | "const" | "var" | "using" | "await using" =
+    word === "let"
+      ? "let"
+      : word === "const"
+        ? "const"
+        : word === "using"
+          ? "using"
+          : word === "await"
+            ? "await using"
+            : "var";
   let declarations: Declarator[] = [];
   do declarations.push(declarator(c));
   while (c.eat(","));
   // As in TypeScript, a statement's JSDoc belongs to its only declarator, here an arrow's.
   if (declarations.length === 1) {
     let only = declarations.pop()!;
-    if (only.init !== undefined) only.init = documentedArrow(c, start, only.init!);
+    if (only.init !== undefined)
+      only.init = documentedArrow(c, start, only.init!);
     declarations.push(only);
   }
-  return { id: nextId(c.ids), kind: "let", keyword, declarations, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "let",
+    keyword,
+    declarations,
+    start,
+    end: c.end(),
+  };
 }
 
 /** @throws {CompileError} */
@@ -1500,14 +2308,27 @@ function simpleStatement(c: Mut<Cursor>): Stmt {
   const start = c.peek().start;
   if (atDeclaration(c)) return declaration(c);
   if (c.at("break") || c.at("continue")) {
-    const kind: "break" | "continue" = c.next().text === "break" ? "break" : "continue";
+    const kind: "break" | "continue" =
+      c.next().text === "break" ? "break" : "continue";
     // A label must be on the same line, as with `return`'s value.
-    const label = c.peek().kind === "ident" && !c.peek().newlineBefore && !isReserved(c.peek().text) ? c.next().text : undefined;
+    const label =
+      c.peek().kind === "ident" &&
+      !c.peek().newlineBefore &&
+      !isReserved(c.peek().text)
+        ? c.next().text
+        : undefined;
     return { id: nextId(c.ids), kind, label, start, end: c.end() };
   }
   if (c.at("throw")) {
     c.next();
-    if (c.peek().newlineBefore) throw catalogued("E0004", "parser.throwLineBreak", [], start, c.peek().start);
+    if (c.peek().newlineBefore)
+      throw catalogued(
+        "E0004",
+        "parser.throwLineBreak",
+        [],
+        start,
+        c.peek().start,
+      );
     const value = sequence(c);
     const valueEnd: usize = value.end;
     return { id: nextId(c.ids), kind: "throw", value, start, end: valueEnd };
@@ -1515,7 +2336,19 @@ function simpleStatement(c: Mut<Cursor>): Stmt {
   if (c.at("return")) {
     const end = c.next().end;
     // A newline after `return` ends the statement, as in JavaScript.
-    if (c.at(";") || c.at("}") || c.peek().newlineBefore || c.peek().kind === "eof") return { id: nextId(c.ids), kind: "return", value: undefined, start, end };
+    if (
+      c.at(";") ||
+      c.at("}") ||
+      c.peek().newlineBefore ||
+      c.peek().kind === "eof"
+    )
+      return {
+        id: nextId(c.ids),
+        kind: "return",
+        value: undefined,
+        start,
+        end,
+      };
     const value = sequence(c);
     const valueEnd: usize = value.end;
     return { id: nextId(c.ids), kind: "return", value, start, end: valueEnd };
@@ -1555,7 +2388,15 @@ function typeAlias(c: Mut<Cursor>): TypeAlias {
     if (doc !== undefined) t.throws = doc;
   }
   const tEnd: usize = t.end;
-  return { id: nextId(c.ids), kind: "typeAlias", name, typeParams, type: t, start, end: tEnd };
+  return {
+    id: nextId(c.ids),
+    kind: "typeAlias",
+    name,
+    typeParams,
+    type: t,
+    start,
+    end: tEnd,
+  };
 }
 
 /** @throws {CompileError} */
@@ -1570,12 +2411,22 @@ function interfaceDeclaration(c: Mut<Cursor>): Interface {
   }
   c.expect("{");
   const members = typeMembers(c);
-  return { id: nextId(c.ids), kind: "interface", name, typeParams, extends: bases, members, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "interface",
+    name,
+    typeParams,
+    extends: bases,
+    members,
+    start,
+    end: c.end(),
+  };
 }
 
 // Automatic semicolon insertion: a `;`, a newline or a closing brace ends a statement.
 /** @throws {CompileError} */
 export function endStatement(c: Mut<Cursor>) {
   if (c.eat(";")) return;
-  if (!c.at("}") && !c.peek().newlineBefore && c.peek().kind !== "eof") throw c.error("parser.expected", [";"]);
+  if (!c.at("}") && !c.peek().newlineBefore && c.peek().kind !== "eof")
+    throw c.error("parser.expected", [";"]);
 }

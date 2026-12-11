@@ -14,24 +14,101 @@ import { forEachChild, type AnyNode } from "./walk.fsh";
 
 // Fish's built-in names that neither JavaScript, Node nor Bun has as a global.
 const FISH_GLOBALS = new Set<string>([
-  "print", "panic", "todo", "unreachable", "spawn", "spawnBlocking", "sleep", "yieldNow", "dbg", "assert", "Some", "None",
-  "shared", "Rc", "Cell", "Atomic", "Lock", "RwLock", "Semaphore", "Channel", "TaskGroup", "taskGroup", "channel", "select",
-  "lazy", "sizeOf", "alignOf", "ptrOf", "mutPtrOf", "nullPtr", "cString", "fromCString", "quote", "quoteType", "expectType",
-  "property", "fuzz", "jsEvaluate", "FixedArray", "JsValue", "TcpListener", "TcpStream", "UdpSocket", "UnixListener",
-  "UnixStream", "AbortError", "Arena", "BinaryCursor", "BinaryError", "Broadcast", "BroadcastReceiver", "ChannelSocket",
-  "ClientError", "ConcurrentMap", "CookieJar", "CookieMap", "Html", "HttpServer", "IoError", "JsError", "JsonError",
-  "LaggedError", "Notify", "ParseArgsError", "Router", "ServerWebSocket", "StateRouter", "TaskPanic", "TlsListener",
-  "WaitGroup", "WebSocketSender", "httpsRedirect", "schedule", "serve", "serveConnection", "supervise",
+  "print",
+  "panic",
+  "todo",
+  "unreachable",
+  "spawn",
+  "spawnBlocking",
+  "sleep",
+  "yieldNow",
+  "dbg",
+  "assert",
+  "Some",
+  "None",
+  "shared",
+  "Rc",
+  "Cell",
+  "Atomic",
+  "Lock",
+  "RwLock",
+  "Semaphore",
+  "Channel",
+  "TaskGroup",
+  "taskGroup",
+  "channel",
+  "select",
+  "lazy",
+  "sizeOf",
+  "alignOf",
+  "ptrOf",
+  "mutPtrOf",
+  "nullPtr",
+  "cString",
+  "fromCString",
+  "quote",
+  "quoteType",
+  "expectType",
+  "property",
+  "fuzz",
+  "jsEvaluate",
+  "FixedArray",
+  "JsValue",
+  "TcpListener",
+  "TcpStream",
+  "UdpSocket",
+  "UnixListener",
+  "UnixStream",
+  "AbortError",
+  "Arena",
+  "BinaryCursor",
+  "BinaryError",
+  "Broadcast",
+  "BroadcastReceiver",
+  "ChannelSocket",
+  "ClientError",
+  "ConcurrentMap",
+  "CookieJar",
+  "CookieMap",
+  "Html",
+  "HttpServer",
+  "IoError",
+  "JsError",
+  "JsonError",
+  "LaggedError",
+  "Notify",
+  "ParseArgsError",
+  "Router",
+  "ServerWebSocket",
+  "StateRouter",
+  "TaskPanic",
+  "TlsListener",
+  "WaitGroup",
+  "WebSocketSender",
+  "httpsRedirect",
+  "schedule",
+  "serve",
+  "serveConnection",
+  "supervise",
 ]);
 
 // A file of the program, with what it was refused for, in source order.
-export type PortableFile = { file: string; src: string; errors: CompileError[] };
+export type PortableFile = {
+  file: string;
+  src: string;
+  errors: CompileError[];
+};
 
 // What one file holds that Bun can't run, and the relative modules it imports, which are the
 // program's files too.
 export type Portable = { errors: CompileError[]; imports: string[] };
 
-type Found = { errors: CompileError[]; declared: Set<string>; packages: Set<string>; imports: string[] };
+type Found = {
+  errors: CompileError[];
+  declared: Set<string>;
+  packages: Set<string>;
+  imports: string[];
+};
 
 // Every file reached from `entry` through relative `.ts` imports, each with its refusals.
 /** @throws {CompileError | IoError} */
@@ -62,7 +139,10 @@ function fishPackages(entry: string): Set<string> {
   let out = new Set<string>();
   const manifest = findManifest(dirname(resolve(entry)));
   if (manifest === undefined) return out;
-  const read = readManifest(readFileSync(manifest!, "utf8"), dirname(manifest!));
+  const read = readManifest(
+    readFileSync(manifest!, "utf8"),
+    dirname(manifest!),
+  );
   for (const d of read.dependencies) out.add(d.name);
   return out;
 }
@@ -70,21 +150,42 @@ function fishPackages(entry: string): Set<string> {
 // What `src` holds that Bun can't run; `ts` says whether its file is a `.ts` file, the only kind
 // Bun loads, and `packages` names the Fish packages its package depends on.
 /** @throws {CompileError} */
-export function portableIn(src: string, ts: boolean, packages: Ref<Set<string>>): Portable {
+export function portableIn(
+  src: string,
+  ts: boolean,
+  packages: Ref<Set<string>>,
+): Portable {
   const program = parse(src, { last: 0 });
-  let found: Found = { errors: [], declared: new Set(), packages: packages.clone(), imports: [] };
+  let found: Found = {
+    errors: [],
+    declared: new Set(),
+    packages: packages.clone(),
+    imports: [],
+  };
   const firstLine = (): usize => {
     const newline = src.indexOf("\n");
     return newline > 0 ? (newline as usize) : 1;
   };
-  if (!ts) found.errors.push(catalogued("E0007", "portable.file", [], 0, firstLine()));
+  if (!ts)
+    found.errors.push(catalogued("E0007", "portable.file", [], 0, firstLine()));
   else {
     const edition = directive(src);
-    if (edition === undefined || edition.edition === "ts-compat") found.errors.push(catalogued("E0007", "portable.edition", [], edition?.start ?? 0, edition?.end ?? firstLine()));
+    if (edition === undefined || edition.edition === "ts-compat")
+      found.errors.push(
+        catalogued(
+          "E0007",
+          "portable.edition",
+          [],
+          edition?.start ?? 0,
+          edition?.end ?? firstLine(),
+        ),
+      );
   }
   declaredIn({ of: "stmts", node: program }, found.declared);
   visit({ of: "stmts", node: program }, found);
-  found.errors.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  found.errors.sort((a, b) =>
+    a.start < b.start ? -1 : a.start > b.start ? 1 : 0,
+  );
   return { errors: found.errors, imports: found.imports };
 }
 
@@ -93,8 +194,14 @@ export function portableIn(src: string, ts: boolean, packages: Ref<Set<string>>)
 function declaredIn(n: AnyNode, out: Mut<Set<string>>): void {
   if (n.of === "pattern" && n.node.kind === "ident") out.add(n.node.name);
   else if (n.of === "specifier") out.add(n.node.alias ?? n.node.name);
-  else if (n.of === "classNode" && n.node.name !== undefined) out.add(n.node.name!);
-  else if (n.of === "expr" && n.node.kind === "function" && n.node.name !== undefined) out.add(n.node.name!);
+  else if (n.of === "classNode" && n.node.name !== undefined)
+    out.add(n.node.name!);
+  else if (
+    n.of === "expr" &&
+    n.node.kind === "function" &&
+    n.node.name !== undefined
+  )
+    out.add(n.node.name!);
   else if (n.of === "stmt") {
     const s = n.node;
     for (const name of namesOf(s)) out.add(name);
@@ -108,7 +215,13 @@ function declaredIn(n: AnyNode, out: Mut<Set<string>>): void {
   forEachChild(n, (c) => declaredIn(c, out));
 }
 
-function refuse(found: Mut<Found>, key: string, args: string[], start: usize, end: usize): void {
+function refuse(
+  found: Mut<Found>,
+  key: string,
+  args: string[],
+  start: usize,
+  end: usize,
+): void {
   found.errors.push(catalogued("E0007", key, args, start, end));
 }
 
@@ -125,22 +238,50 @@ function visit(n: AnyNode, found: Mut<Found>): void {
       break;
     case "classMember":
       for (const d of n.node.decorators) decorator(d, found);
-      if (n.node.kind === "method" || n.node.kind === "constructor" || n.node.kind === "get" || n.node.kind === "set") {
-        if (n.node.throws !== undefined) refuse(found, "portable.throws", [], n.node.throws!.start, n.node.throws!.end);
+      if (
+        n.node.kind === "method" ||
+        n.node.kind === "constructor" ||
+        n.node.kind === "get" ||
+        n.node.kind === "set"
+      ) {
+        if (n.node.throws !== undefined)
+          refuse(
+            found,
+            "portable.throws",
+            [],
+            n.node.throws!.start,
+            n.node.throws!.end,
+          );
       }
       break;
     case "param":
-      if (n.node.comptime) refuse(found, "portable.comptime", [], n.node.start, n.node.end);
+      if (n.node.comptime)
+        refuse(found, "portable.comptime", [], n.node.start, n.node.end);
       for (const d of n.node.decorators) decorator(d, found);
       break;
     case "typeNode":
-      if (n.node.kind === "function" && n.node.throws !== undefined) refuse(found, "portable.throws", [], n.node.throws!.start, n.node.throws!.end);
+      if (n.node.kind === "function" && n.node.throws !== undefined)
+        refuse(
+          found,
+          "portable.throws",
+          [],
+          n.node.throws!.start,
+          n.node.throws!.end,
+        );
       break;
     case "typeMember":
-      if (n.node.kind === "method" && n.node.throws !== undefined) refuse(found, "portable.throws", [], n.node.throws!.start, n.node.throws!.end);
+      if (n.node.kind === "method" && n.node.throws !== undefined)
+        refuse(
+          found,
+          "portable.throws",
+          [],
+          n.node.throws!.start,
+          n.node.throws!.end,
+        );
       break;
     case "enumMember":
-      if (n.node.payload !== undefined) refuse(found, "portable.payload", [], n.node.start, n.node.end);
+      if (n.node.payload !== undefined)
+        refuse(found, "portable.payload", [], n.node.start, n.node.end);
       break;
     default:
       break;
@@ -162,15 +303,18 @@ function expression(e: Ref<Expr>, found: Mut<Found>): void {
     case "unsafe":
       refuse(found, "portable.unsafe", [], e.start, e.end);
       break;
-    case "matches": case "matchesPattern":
+    case "matches":
+    case "matchesPattern":
       refuse(found, "portable.matches", [], e.start, e.end);
       break;
     case "arrow":
       if (e.move) refuse(found, "portable.move", [], e.start, e.end);
-      if (e.throws !== undefined) refuse(found, "portable.throws", [], e.throws!.start, e.throws!.end);
+      if (e.throws !== undefined)
+        refuse(found, "portable.throws", [], e.throws!.start, e.throws!.end);
       break;
     case "ident":
-      if (FISH_GLOBALS.has(e.name) && !found.declared.has(e.name)) refuse(found, "portable.global", [e.name], e.start, e.end);
+      if (FISH_GLOBALS.has(e.name) && !found.declared.has(e.name))
+        refuse(found, "portable.global", [e.name], e.start, e.end);
       break;
     default:
       break;
@@ -186,24 +330,54 @@ function statement(s: Ref<Stmt>, found: Mut<Found>): void {
       refuse(found, "portable.unsafe", [], s.start, s.end);
       break;
     case "forOf":
-      if (s.mutable === true) refuse(found, "portable.mutOf", [], s.start, s.end);
+      if (s.mutable === true)
+        refuse(found, "portable.mutOf", [], s.start, s.end);
       break;
     case "function":
-      if (s.macro) refuse(found, "portable.macro", [s.lint === true ? "lint" : "macro"], s.start, s.end);
-      if (s.throws !== undefined) refuse(found, "portable.throws", [], s.throws!.start, s.throws!.end);
-      if (s.decorators !== undefined) for (const d of s.decorators!) refuse(found, "portable.decoratorPlace", [], d.start, d.end);
+      if (s.macro)
+        refuse(
+          found,
+          "portable.macro",
+          [s.lint === true ? "lint" : "macro"],
+          s.start,
+          s.end,
+        );
+      if (s.throws !== undefined)
+        refuse(found, "portable.throws", [], s.throws!.start, s.throws!.end);
+      if (s.decorators !== undefined)
+        for (const d of s.decorators!)
+          refuse(found, "portable.decoratorPlace", [], d.start, d.end);
       break;
-    case "enum": case "typeAlias": case "interface":
-      if (s.decorators !== undefined) for (const d of s.decorators!) refuse(found, "portable.decoratorPlace", [], d.start, d.end);
+    case "enum":
+    case "typeAlias":
+    case "interface":
+      if (s.decorators !== undefined)
+        for (const d of s.decorators!)
+          refuse(found, "portable.decoratorPlace", [], d.start, d.end);
       break;
     case "import":
-      if (!s.typeOnly && !(s.default === undefined && s.namespace === undefined && s.named !== undefined && s.named!.length > 0 && s.named!.every((sp) => sp.typeOnly))) module(s.module, s.start, s.end, found);
+      if (
+        !s.typeOnly &&
+        !(
+          s.default === undefined &&
+          s.namespace === undefined &&
+          s.named !== undefined &&
+          s.named!.length > 0 &&
+          s.named!.every((sp) => sp.typeOnly)
+        )
+      )
+        module(s.module, s.start, s.end, found);
       break;
     case "exportAll":
       if (!s.typeOnly) module(s.module, s.start, s.end, found);
       break;
     case "exportNamed":
-      if (s.module !== undefined && !s.typeOnly && !s.specifiers.every((sp) => sp.typeOnly)) module(s.module!, s.start, s.end, found);
+      if (
+        s.module !== undefined &&
+        !s.typeOnly &&
+        !s.specifiers.every((sp) => sp.typeOnly)
+      )
+        module(s.module!, s.start, s.end, found);
       break;
     default:
       break;
@@ -214,7 +388,8 @@ function statement(s: Ref<Stmt>, found: Mut<Found>): void {
 // is Fish's, as `@derive` and `@blocking` are.
 function decorator(d: Ref<Expr>, found: Mut<Found>): void {
   const head = headOf(d);
-  if (head !== undefined && !found.declared.has(head)) refuse(found, "portable.decorator", [head], d.start, d.end);
+  if (head !== undefined && !found.declared.has(head))
+    refuse(found, "portable.decorator", [head], d.start, d.end);
 }
 
 function headOf(e: Ref<Expr>): string | undefined {
@@ -226,8 +401,17 @@ function headOf(e: Ref<Expr>): string | undefined {
 
 // A module Bun loads: one of node: and bun:'s, an npm package, or a file other than a `.fsh` one.
 // A relative one is one of the program's files.
-function module(specifier: string, start: usize, end: usize, found: Mut<Found>): void {
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(specifier) && !specifier.startsWith("node:") && !specifier.startsWith("bun:")) {
+function module(
+  specifier: string,
+  start: usize,
+  end: usize,
+  found: Mut<Found>,
+): void {
+  if (
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(specifier) &&
+    !specifier.startsWith("node:") &&
+    !specifier.startsWith("bun:")
+  ) {
     refuse(found, "portable.module", [specifier], start, end);
     return;
   }
@@ -240,6 +424,10 @@ function module(specifier: string, start: usize, end: usize, found: Mut<Found>):
     return;
   }
   const parts = specifier.split("/");
-  const name = specifier.startsWith("@") && parts.length > 1 ? `${parts[0]!}/${parts[1]!}` : parts[0]!;
-  if (found.packages.has(name)) refuse(found, "portable.fishPackage", [name], start, end);
+  const name =
+    specifier.startsWith("@") && parts.length > 1
+      ? `${parts[0]!}/${parts[1]!}`
+      : parts[0]!;
+  if (found.packages.has(name))
+    refuse(found, "portable.fishPackage", [name], start, end);
 }

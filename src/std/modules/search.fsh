@@ -23,7 +23,41 @@ export type QueryOptions = { limit?: i64; all?: boolean };
 export type SearchHit = { id: string; score: f64 };
 
 // Lucene's English stop words.
-export const ENGLISH_STOP_WORDS: string[] = ["a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "if", "in", "into", "is", "it", "no", "not", "of", "on", "or", "such", "that", "the", "their", "then", "there", "these", "they", "this", "to", "was", "will", "with"];
+export const ENGLISH_STOP_WORDS: string[] = [
+  "a",
+  "an",
+  "and",
+  "are",
+  "as",
+  "at",
+  "be",
+  "but",
+  "by",
+  "for",
+  "if",
+  "in",
+  "into",
+  "is",
+  "it",
+  "no",
+  "not",
+  "of",
+  "on",
+  "or",
+  "such",
+  "that",
+  "the",
+  "their",
+  "then",
+  "there",
+  "these",
+  "they",
+  "this",
+  "to",
+  "was",
+  "will",
+  "with",
+];
 
 type Posting = { doc: usize; tf: i64 };
 
@@ -32,14 +66,22 @@ type Posting = { doc: usize; tf: i64 };
 export function tokenize(text: string, options: SearchOptions = {}): string[] {
   const kind = options.tokenizer ?? "standard";
   const n = options.ngram ?? 3;
-  assert(n >= 1, `an ngram tokenizer needs grams of at least 1 character, not ${n}`);
+  assert(
+    n >= 1,
+    `an ngram tokenizer needs grams of at least 1 character, not ${n}`,
+  );
   let stop = new Set<string>();
   const given = options.stopWords;
   if (given !== null) for (const w of given) stop.add(w.clone());
   return terms(text, kind, n, stop);
 }
 
-function terms(text: string, kind: string, n: i64, stop: Ref<Set<string>>): string[] {
+function terms(
+  text: string,
+  kind: string,
+  n: i64,
+  stop: Ref<Set<string>>,
+): string[] {
   let words: string[] = [];
   if (kind === "whitespace") {
     for (const w of text.split(/\s+/u)) if (w.length > 0) words.push(w.clone());
@@ -55,11 +97,12 @@ function terms(text: string, kind: string, n: i64, stop: Ref<Set<string>>): stri
       continue;
     }
     const chars = Array.from(w);
-    if (chars.length as i64 <= n) {
+    if ((chars.length as i64) <= n) {
       out.push(w.clone());
       continue;
     }
-    for (let i: i64 = 0; i + n <= (chars.length as i64); i++) out.push(chars.slice(i, i + n).join(""));
+    for (let i: i64 = 0; i + n <= (chars.length as i64); i++)
+      out.push(chars.slice(i, i + n).join(""));
   }
   return out;
 }
@@ -79,7 +122,17 @@ function uniqueTerms(terms: string[]): string[] {
 // Best first, ties by id, at most limit of them unless limit is 0 or less.
 function ranked(hits: SearchHit[], limit: i64): SearchHit[] {
   let out = hits;
-  out.sort((x, y) => x.score !== y.score ? (y.score > x.score ? 1 : -1) : (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+  out.sort((x, y) =>
+    x.score !== y.score
+      ? y.score > x.score
+        ? 1
+        : -1
+      : x.id < y.id
+        ? -1
+        : x.id > y.id
+          ? 1
+          : 0,
+  );
   if (limit > 0) while ((out.length as i64) > limit) out.pop();
   return out;
 }
@@ -110,9 +163,15 @@ export class SearchIndex {
     this.#ngram = options.ngram ?? 3;
     this.#k1 = options.k1 ?? 1.2;
     this.#b = options.b ?? 0.75;
-    assert(this.#ngram >= 1, `an ngram tokenizer needs grams of at least 1 character, not ${this.#ngram}`);
+    assert(
+      this.#ngram >= 1,
+      `an ngram tokenizer needs grams of at least 1 character, not ${this.#ngram}`,
+    );
     assert(this.#k1 >= 0.0, `BM25's k1 can't be negative, not ${this.#k1}`);
-    assert(this.#b >= 0.0 && this.#b <= 1.0, `BM25's b is between 0 and 1, not ${this.#b}`);
+    assert(
+      this.#b >= 0.0 && this.#b <= 1.0,
+      `BM25's b is between 0 and 1, not ${this.#b}`,
+    );
     const given = options.stopWords;
     if (given !== null) for (const w of given) this.#stop.add(w.clone());
   }
@@ -194,7 +253,11 @@ export class SearchIndex {
 
   // The documents matching query, best first by BM25, ties by id. Each distinct query term counts
   // once; a query with no terms left after tokenizing matches nothing.
-  search(this: Ref<this>, query: string, options: QueryOptions = {}): SearchHit[] {
+  search(
+    this: Ref<this>,
+    query: string,
+    options: QueryOptions = {},
+  ): SearchHit[] {
     const wanted = uniqueTerms(this.tokenize(query));
     const all = options.all ?? false;
     const docs = this.#numbers.size as f64;
@@ -226,8 +289,9 @@ export class SearchIndex {
   // One term's BM25 score in a document holding it tf times among length terms.
   __bm25(this: Ref<this>, idf: f64, tf: i64, length: i64, avg: f64): f64 {
     const f = tf as f64;
-    const norm = avg > 0.0 ? 1.0 - this.#b + this.#b * (length as f64) / avg : 1.0;
-    return idf * f * (this.#k1 + 1.0) / (f + this.#k1 * norm);
+    const norm =
+      avg > 0.0 ? 1.0 - this.#b + (this.#b * (length as f64)) / avg : 1.0;
+    return (idf * f * (this.#k1 + 1.0)) / (f + this.#k1 * norm);
   }
 }
 
@@ -304,7 +368,12 @@ export class KvSearchIndex {
   }
 
   // Indexes text as the document id, in place of what id held before.
-  add(this: Ref<this>, tx: Mut<KvTx>, id: string, text: string): void throws IoError {
+  add(
+    this: Ref<this>,
+    tx: Mut<KvTx>,
+    id: string,
+    text: string,
+  ): void throws IoError {
     if (!this.#built(tx)) tx.put(this.#prefix + "m", this.#settings);
     this.remove(tx, id);
     let counts = new Map<string, i64>();
@@ -329,7 +398,8 @@ export class KvSearchIndex {
     if (record === "") return false;
     const cut = record.indexOf(SEP);
     const length = parseInt(record.slice(0, cut)) ?? 0;
-    for (const t of unpack(record.slice(cut + 1))) tx.delete(this.#term(t) + id);
+    for (const t of unpack(record.slice(cut + 1)))
+      tx.delete(this.#term(t) + id);
     tx.delete(this.#doc(id));
     const n = this.#counts(tx);
     tx.put(this.#prefix + "n", `${n[0] - 1} ${n[1] - length}`);
@@ -337,7 +407,12 @@ export class KvSearchIndex {
   }
 
   // The documents matching query, scored and ordered as SearchIndex's search does.
-  search(this: Ref<this>, tx: Ref<KvTx>, query: string, options: QueryOptions = {}): SearchHit[] throws IoError {
+  search(
+    this: Ref<this>,
+    tx: Ref<KvTx>,
+    query: string,
+    options: QueryOptions = {},
+  ): SearchHit[] throws IoError {
     this.#built(tx);
     const wanted = uniqueTerms(this.tokenize(query));
     const all = options.all ?? false;
@@ -360,7 +435,12 @@ export class KvSearchIndex {
         if (typeof key !== "string" || typeof value !== "string") continue;
         const id = key.slice(prefix.length as i64);
         const fields = value.split(" ");
-        const s = this.#shape.__bm25(idf, parseInt(fields[0]) ?? 0, parseInt(fields[1]) ?? 0, avg);
+        const s = this.#shape.__bm25(
+          idf,
+          parseInt(fields[0]) ?? 0,
+          parseInt(fields[1]) ?? 0,
+          avg,
+        );
         scores.set(id.clone(), (scores.get(id) ?? 0.0) + s);
         matched.set(id.clone(), (matched.get(id) ?? 0) + 1);
       }
@@ -376,7 +456,10 @@ export class KvSearchIndex {
   // Whether the store holds this index, panicking when it was built with other settings.
   #built(this: Ref<this>, tx: Ref<KvTx>): boolean throws IoError {
     const settings = stored(tx, this.#prefix + "m");
-    assert(settings === "" || settings === this.#settings, "this search index was built with another tokenizer, ngram or stop words; open it with the options it was built with");
+    assert(
+      settings === "" || settings === this.#settings,
+      "this search index was built with another tokenizer, ngram or stop words; open it with the options it was built with",
+    );
     return settings !== "";
   }
 

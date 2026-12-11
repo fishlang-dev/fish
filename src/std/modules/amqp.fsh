@@ -10,21 +10,74 @@ export class AmqpError extends Error {
 }
 
 // A message's properties, as amqplib names them; timestamp is seconds since the epoch.
-export type MessageProperties = { contentType?: string; contentEncoding?: string; deliveryMode?: i64; priority?: i64; correlationId?: string; replyTo?: string; expiration?: string; messageId?: string; timestamp?: i64; type?: string; userId?: string; appId?: string };
+export type MessageProperties = {
+  contentType?: string;
+  contentEncoding?: string;
+  deliveryMode?: i64;
+  priority?: i64;
+  correlationId?: string;
+  replyTo?: string;
+  expiration?: string;
+  messageId?: string;
+  timestamp?: i64;
+  type?: string;
+  userId?: string;
+  appId?: string;
+};
 // Where a message came from: its delivery tag, which ack and nack name, and the exchange and
 // routing key it was published with. consumerTag is "" for a message from get.
-export type MessageFields = { deliveryTag: i64; redelivered: boolean; exchange: string; routingKey: string; consumerTag: string };
+export type MessageFields = {
+  deliveryTag: i64;
+  redelivered: boolean;
+  exchange: string;
+  routingKey: string;
+  consumerTag: string;
+};
 // A message delivered to a consumer or taken by get, as amqplib gives it.
-export type Message = { content: u8[]; fields: MessageFields; properties: MessageProperties };
+export type Message = {
+  content: u8[];
+  fields: MessageFields;
+  properties: MessageProperties;
+};
 
 // What publish and sendToQueue set on a message: its properties, and persistent for deliveryMode 2,
 // so a durable queue keeps it across a restart.
-export type PublishOptions = { contentType?: string; contentEncoding?: string; persistent?: boolean; deliveryMode?: i64; priority?: i64; correlationId?: string; replyTo?: string; expiration?: string; messageId?: string; timestamp?: i64; type?: string; userId?: string; appId?: string };
-export type AssertQueueOptions = { durable?: boolean; exclusive?: boolean; autoDelete?: boolean };
-export type AssertQueueReply = { queue: string; messageCount: i64; consumerCount: i64 };
-export type AssertExchangeOptions = { durable?: boolean; autoDelete?: boolean; internal?: boolean };
+export type PublishOptions = {
+  contentType?: string;
+  contentEncoding?: string;
+  persistent?: boolean;
+  deliveryMode?: i64;
+  priority?: i64;
+  correlationId?: string;
+  replyTo?: string;
+  expiration?: string;
+  messageId?: string;
+  timestamp?: i64;
+  type?: string;
+  userId?: string;
+  appId?: string;
+};
+export type AssertQueueOptions = {
+  durable?: boolean;
+  exclusive?: boolean;
+  autoDelete?: boolean;
+};
+export type AssertQueueReply = {
+  queue: string;
+  messageCount: i64;
+  consumerCount: i64;
+};
+export type AssertExchangeOptions = {
+  durable?: boolean;
+  autoDelete?: boolean;
+  internal?: boolean;
+};
 // noAck delivers without waiting for ack; a consumer gets a tag from the server unless it names one.
-export type ConsumeOptions = { noAck?: boolean; exclusive?: boolean; consumerTag?: string };
+export type ConsumeOptions = {
+  noAck?: boolean;
+  exclusive?: boolean;
+  consumerTag?: string;
+};
 export type GetOptions = { noAck?: boolean };
 
 // A frame as AMQP 0-9-1 sends it: its type (1 method, 2 content header, 3 body, 8 heartbeat), its
@@ -34,16 +87,33 @@ const FRAME_END: u8 = 206;
 
 // What a channel's methods wait for: the method the server answered with and its arguments, a
 // message for get, or code and text when the server closed the channel.
-type Reply = { classId: i64; methodId: i64; args: u8[]; message: Message[]; code: i64; text: string };
+type Reply = {
+  classId: i64;
+  methodId: i64;
+  args: u8[];
+  message: Message[];
+  code: i64;
+  text: string;
+};
 
 // A channel's queues, which the connection's reader fills: replies to its methods and deliveries
 // to its consumer.
 // serial tells a channel from a later one given its number.
-type Route = { id: i64; serial: i64; replies: Channel<Reply>; deliveries: Channel<Message> };
+type Route = {
+  id: i64;
+  serial: i64;
+  replies: Channel<Reply>;
+  deliveries: Channel<Message>;
+};
 
 // What a connection's handles share: its channels' routes, the turn to write a frame, and the
 // largest frame the server takes.
-type Shared = { routes: Lock<Route[]>; writing: Semaphore; frameMax: i64; serials: Atomic<i64> };
+type Shared = {
+  routes: Lock<Route[]>;
+  writing: Semaphore;
+  frameMax: i64;
+  serials: Atomic<i64>;
+};
 
 function put16(out: Mut<u8[]>, n: i64) {
   out.push(((n >> 8) & 255) as u8);
@@ -62,7 +132,13 @@ function put64(out: Mut<u8[]>, n: i64) {
 
 function putShort(out: Mut<u8[]>, s: string): void throws TypeError {
   const bytes = new TextEncoder().encode(s);
-  if (bytes.length > 255) throw new TypeError("an AMQP name is at most 255 bytes, and '" + s.slice(0, 32) + "...' is " + String(bytes.length as i64));
+  if (bytes.length > 255)
+    throw new TypeError(
+      "an AMQP name is at most 255 bytes, and '" +
+        s.slice(0, 32) +
+        "...' is " +
+        String(bytes.length as i64),
+    );
   out.push(bytes.length as u8);
   for (const b of bytes) out.push(b);
 }
@@ -73,7 +149,10 @@ function putLong(out: Mut<u8[]>, bytes: Ref<u8[]>) {
 }
 
 // A field table of string values, as client properties are sent.
-function putTable(out: Mut<u8[]>, entries: Ref<[string, string][]>): void throws TypeError {
+function putTable(
+  out: Mut<u8[]>,
+  entries: Ref<[string, string][]>,
+): void throws TypeError {
   let body: u8[] = [];
   for (const [k, v] of entries) {
     putShort(body, k);
@@ -92,7 +171,8 @@ class Args {
   }
 
   take(this: Mut<this>, n: i64): i64 throws IoError {
-    if (n < 0 || this.at + n > (this.bytes.length as i64)) throw new IoError("the AMQP server sent a malformed frame");
+    if (n < 0 || this.at + n > (this.bytes.length as i64))
+      throw new IoError("the AMQP server sent a malformed frame");
     const start = this.at;
     this.at += n;
     return start;
@@ -104,7 +184,10 @@ class Args {
 
   u16(this: Mut<this>): i64 throws IoError {
     const i = this.take(2);
-    return ((this.bytes[i as usize] as i64) << 8) | (this.bytes[(i + 1) as usize] as i64);
+    return (
+      ((this.bytes[i as usize] as i64) << 8) |
+      (this.bytes[(i + 1) as usize] as i64)
+    );
   }
 
   u32(this: Mut<this>): i64 throws IoError {
@@ -140,22 +223,41 @@ class Args {
 class Frames {
   buffer: u8[] = [];
 
-  async next(this: Mut<this>, stream: Ref<TcpStream>, frameMax: i64): Promise<Frame> throws IoError | AbortError {
+  async next(
+    this: Mut<this>,
+    stream: Ref<TcpStream>,
+    frameMax: i64,
+  ): Promise<Frame> throws IoError | AbortError {
     while (true) {
       if (this.buffer.length >= 7) {
         let head = new Args(this.buffer.slice(0, 7));
         const kind = head.u8();
         const channel = head.u16();
         const size = head.u32();
-        if (size > frameMax) throw new IoError("the AMQP server sent a frame of " + String(size) + " bytes, past the " + String(frameMax) + " agreed");
+        if (size > frameMax)
+          throw new IoError(
+            "the AMQP server sent a frame of " +
+              String(size) +
+              " bytes, past the " +
+              String(frameMax) +
+              " agreed",
+          );
         if ((this.buffer.length as i64) >= size + 8) {
           const whole = this.buffer.splice(0, size + 8);
-          if (whole[(size + 7) as usize] !== FRAME_END) throw new IoError("the AMQP server sent a frame without its end byte");
-          return { kind: kind, channel: channel, payload: whole.slice(7, size + 7) };
+          if (whole[(size + 7) as usize] !== FRAME_END)
+            throw new IoError(
+              "the AMQP server sent a frame without its end byte",
+            );
+          return {
+            kind: kind,
+            channel: channel,
+            payload: whole.slice(7, size + 7),
+          };
         }
       }
       const got = await stream.read(65536);
-      if (got.length === 0) throw new IoError("the AMQP server closed the connection");
+      if (got.length === 0)
+        throw new IoError("the AMQP server closed the connection");
       for (const b of got) this.buffer.push(b);
     }
   }
@@ -172,7 +274,12 @@ function frame(kind: i64, channel: i64, payload: Ref<u8[]>): u8[] {
 }
 
 // A method frame's bytes: its class and method, then its arguments.
-function method(channel: i64, classId: i64, methodId: i64, args: Ref<u8[]>): u8[] {
+function method(
+  channel: i64,
+  classId: i64,
+  methodId: i64,
+  args: Ref<u8[]>,
+): u8[] {
   let payload: u8[] = [];
   put16(payload, classId);
   put16(payload, methodId);
@@ -181,7 +288,11 @@ function method(channel: i64, classId: i64, methodId: i64, args: Ref<u8[]>): u8[
 }
 
 // Writes bytes whole, one writer at a time, so a message's frames aren't split by another's.
-async function send(stream: Ref<TcpStream>, state: Ref<shared<Shared>>, bytes: u8[]): Promise<void> throws IoError | AbortError {
+async function send(
+  stream: Ref<TcpStream>,
+  state: Ref<shared<Shared>>,
+  bytes: u8[],
+): Promise<void> throws IoError | AbortError {
   const _turn = await state.writing.acquire();
   await stream.write(bytes);
 }
@@ -200,7 +311,7 @@ function properties(o: Ref<PublishOptions>): u8[] throws TypeError {
     flags |= 1 << 14;
     putShort(fields, contentEncoding);
   }
-  const mode = o.persistent === true ? 2 : o.deliveryMode ?? 0;
+  const mode = o.persistent === true ? 2 : (o.deliveryMode ?? 0);
   if (mode !== 0) {
     flags |= 1 << 12;
     fields.push(mode as u8);
@@ -210,7 +321,12 @@ function properties(o: Ref<PublishOptions>): u8[] throws TypeError {
     flags |= 1 << 11;
     fields.push(priority as u8);
   }
-  const texts: [string | undefined, i64][] = [[o.correlationId.clone(), 10], [o.replyTo.clone(), 9], [o.expiration.clone(), 8], [o.messageId.clone(), 7]];
+  const texts: [string | undefined, i64][] = [
+    [o.correlationId.clone(), 10],
+    [o.replyTo.clone(), 9],
+    [o.expiration.clone(), 8],
+    [o.messageId.clone(), 7],
+  ];
   for (const [text, bit] of texts) {
     if (text === undefined) continue;
     flags |= 1 << bit;
@@ -221,7 +337,11 @@ function properties(o: Ref<PublishOptions>): u8[] throws TypeError {
     flags |= 1 << 6;
     put64(fields, timestamp);
   }
-  const rest: [string | undefined, i64][] = [[o.type.clone(), 5], [o.userId.clone(), 4], [o.appId.clone(), 3]];
+  const rest: [string | undefined, i64][] = [
+    [o.type.clone(), 5],
+    [o.userId.clone(), 4],
+    [o.appId.clone(), 3],
+  ];
   for (const [text, bit] of rest) {
     if (text === undefined) continue;
     flags |= 1 << bit;
@@ -254,7 +374,14 @@ function readProperties(a: Mut<Args>): MessageProperties throws IoError {
 }
 
 // A message being read: what its method said, then its header and body frames.
-type Pending = { kind: i64; fields: MessageFields; size: i64; properties: MessageProperties; body: u8[]; headed: boolean };
+type Pending = {
+  kind: i64;
+  fields: MessageFields;
+  size: i64;
+  properties: MessageProperties;
+  body: u8[];
+  headed: boolean;
+};
 
 // A close method's arguments: reply code 200, "OK", and no method that caused it.
 function closing(): u8[] {
@@ -282,9 +409,21 @@ function takeRoutes(state: Ref<shared<Shared>>, id: i64): Route[] {
 }
 
 // Ends routes, telling a method waiting on each why when the server closed it.
-async function closeRoutes(routes: Ref<Route[]>, code: i64, text: string): Promise<void> {
+async function closeRoutes(
+  routes: Ref<Route[]>,
+  code: i64,
+  text: string,
+): Promise<void> {
   for (const r of routes) {
-    if (code !== 0) await r.replies.send({ classId: 0, methodId: 0, args: [], message: [], code: code, text: text.clone() });
+    if (code !== 0)
+      await r.replies.send({
+        classId: 0,
+        methodId: 0,
+        args: [],
+        message: [],
+        code: code,
+        text: text.clone(),
+      });
     r.replies.close();
     r.deliveries.close();
   }
@@ -301,7 +440,11 @@ function routesOf(state: Ref<shared<Shared>>, id: i64): Route[] {
 
 // The connection's reader: each frame handed to its channel's route, a message once its body is
 // whole, until the connection ends, when every channel is closed with why.
-async function reading(stream: TcpStream, frames: Frames, state: shared<Shared>): Promise<void> {
+async function reading(
+  stream: TcpStream,
+  frames: Frames,
+  state: shared<Shared>,
+): Promise<void> {
   let f = frames;
   let pending = new Map<i64, Pending>();
   let code: i64 = 320;
@@ -314,8 +457,17 @@ async function reading(stream: TcpStream, frames: Frames, state: shared<Shared>)
         let a = new Args(fr.payload.clone());
         const classId = a.u16();
         const methodId = a.u16();
-        if (classId === 60 && (methodId === 60 || methodId === 71 || methodId === 50)) {
-          let fields: MessageFields = { deliveryTag: 0, redelivered: false, exchange: "", routingKey: "", consumerTag: "" };
+        if (
+          classId === 60 &&
+          (methodId === 60 || methodId === 71 || methodId === 50)
+        ) {
+          let fields: MessageFields = {
+            deliveryTag: 0,
+            redelivered: false,
+            exchange: "",
+            routingKey: "",
+            consumerTag: "",
+          };
           if (methodId === 60) fields.consumerTag = a.short();
           if (methodId === 50) {
             a.u16();
@@ -326,7 +478,14 @@ async function reading(stream: TcpStream, frames: Frames, state: shared<Shared>)
           }
           fields.exchange = a.short();
           fields.routingKey = a.short();
-          pending.set(fr.channel, { kind: methodId, fields: fields, size: 0, properties: {}, body: [], headed: false });
+          pending.set(fr.channel, {
+            kind: methodId,
+            fields: fields,
+            size: 0,
+            properties: {},
+            body: [],
+            headed: false,
+          });
           continue;
         }
         if (fr.channel === 0 && classId === 10 && methodId === 50) {
@@ -346,8 +505,16 @@ async function reading(stream: TcpStream, frames: Frames, state: shared<Shared>)
           await closeRoutes(gone, why, said);
           continue;
         }
-        const reply: Reply = { classId: classId, methodId: methodId, args: fr.payload.slice(4), message: [], code: 0, text: "" };
-        for (const r of routesOf(state, id)) await r.replies.send(reply.clone());
+        const reply: Reply = {
+          classId: classId,
+          methodId: methodId,
+          args: fr.payload.slice(4),
+          message: [],
+          code: 0,
+          text: "",
+        };
+        for (const r of routesOf(state, id))
+          await r.replies.send(reply.clone());
         if (fr.channel === 0 && classId === 10 && methodId === 51) {
           code = 0;
           break;
@@ -364,19 +531,32 @@ async function reading(stream: TcpStream, frames: Frames, state: shared<Shared>)
         message.size = a.u64();
         message.properties = readProperties(a);
         message.headed = true;
-      } else if (fr.kind === 3) for (const b of fr.payload) message.body.push(b);
+      } else if (fr.kind === 3)
+        for (const b of fr.payload) message.body.push(b);
       if (!message.headed || (message.body.length as i64) < message.size) {
         pending.set(fr.channel, message);
         continue;
       }
       pending.delete(fr.channel);
-      const whole: Message = { content: message.body, fields: message.fields, properties: message.properties };
+      const whole: Message = {
+        content: message.body,
+        fields: message.fields,
+        properties: message.properties,
+      };
       // A message the server returned, unroutable, is dropped: publish doesn't ask for returns.
       if (message.kind === 50) continue;
       const id = fr.channel;
       for (const r of routesOf(state, id)) {
         if (message.kind === 60) await r.deliveries.send(whole.clone());
-        else await r.replies.send({ classId: 60, methodId: 71, args: [], message: [whole.clone()], code: 0, text: "" });
+        else
+          await r.replies.send({
+            classId: 60,
+            methodId: 71,
+            args: [],
+            message: [whole.clone()],
+            code: 0,
+            text: "",
+          });
       }
     }
   } catch (_e) {}
@@ -384,7 +564,14 @@ async function reading(stream: TcpStream, frames: Frames, state: shared<Shared>)
   await closeRoutes(all, code, text);
 }
 
-type Config = { host: string; port: i64; user: string; password: string; vhost: string; tls: boolean };
+type Config = {
+  host: string;
+  port: i64;
+  user: string;
+  password: string;
+  vhost: string;
+  tls: boolean;
+};
 
 // An amqp:// or amqps:// URL as what to connect to: user and password (guest by default), host,
 // port and the vhost its path names, "/" when it names none.
@@ -396,13 +583,26 @@ function config(url: string): Config throws TypeError {
     // The URL itself isn't repeated, as it may hold a password.
     throw new TypeError("the AMQP URL can't be read as a URL: " + e.message);
   }
-  if (u.protocol !== "amqp:" && u.protocol !== "amqps:") throw new TypeError("an AMQP URL starts with amqp:// or amqps://, not " + u.protocol);
+  if (u.protocol !== "amqp:" && u.protocol !== "amqps:")
+    throw new TypeError(
+      "an AMQP URL starts with amqp:// or amqps://, not " + u.protocol,
+    );
   const tls = u.protocol === "amqps:";
-  const port = u.port.length === 0 ? (tls ? 5671 : 5672) : parseInt(u.port) ?? 5672;
+  const port =
+    u.port.length === 0 ? (tls ? 5671 : 5672) : (parseInt(u.port) ?? 5672);
   const path = u.pathname.startsWith("/") ? u.pathname.slice(1) : u.pathname;
   const user = decoded(u.username);
-  const host = u.hostname.startsWith("[") ? u.hostname.slice(1, (u.hostname.length as i64) - 1) : u.hostname;
-  return { host: host.length === 0 ? "localhost" : host, port: port, user: user.length === 0 ? "guest" : user, password: user.length === 0 ? "guest" : decoded(u.password), vhost: path.length === 0 ? "/" : decoded(path), tls: tls };
+  const host = u.hostname.startsWith("[")
+    ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
+    : u.hostname;
+  return {
+    host: host.length === 0 ? "localhost" : host,
+    port: port,
+    user: user.length === 0 ? "guest" : user,
+    password: user.length === 0 ? "guest" : decoded(u.password),
+    vhost: path.length === 0 ? "/" : decoded(path),
+    tls: tls,
+  };
 }
 
 // A URL's user, password or vhost with its percent escapes decoded, '+' staying itself.
@@ -411,7 +611,12 @@ function decoded(text: string): string {
 }
 
 // The next method frame of the handshake on channel 0, the server's Connection.Close thrown.
-async function handshake(stream: Ref<TcpStream>, frames: Mut<Frames>, classId: i64, methodId: i64): Promise<Args> throws AmqpError | IoError | AbortError {
+async function handshake(
+  stream: Ref<TcpStream>,
+  frames: Mut<Frames>,
+  classId: i64,
+  methodId: i64,
+): Promise<Args> throws AmqpError | IoError | AbortError {
   while (true) {
     const fr = await frames.next(stream, 131072 + 8);
     if (fr.kind !== 1) continue;
@@ -423,7 +628,18 @@ async function handshake(stream: Ref<TcpStream>, frames: Mut<Frames>, classId: i
       const text = a.short();
       throw new AmqpError(text, code);
     }
-    if (c !== classId || m !== methodId) throw new IoError("the AMQP server sent method " + String(c) + "." + String(m) + " where " + String(classId) + "." + String(methodId) + " belongs");
+    if (c !== classId || m !== methodId)
+      throw new IoError(
+        "the AMQP server sent method " +
+          String(c) +
+          "." +
+          String(m) +
+          " where " +
+          String(classId) +
+          "." +
+          String(methodId) +
+          " belongs",
+      );
     return a;
   }
 }
@@ -431,10 +647,13 @@ async function handshake(stream: Ref<TcpStream>, frames: Mut<Frames>, classId: i
 // Connects to a broker, as amqplib's connect: AMQP 0-9-1, signed in with PLAIN, on the URL's vhost.
 // ponytail: heartbeats are turned off; a connection a firewall drops silently is noticed only at the
 // next write.
-export async function connect(url: string = "amqp://localhost"): Promise<Connection> throws AmqpError | IoError | AbortError | TypeError {
+export async function connect(
+  url: string = "amqp://localhost",
+): Promise<Connection> throws AmqpError | IoError | AbortError | TypeError {
   const c = config(url);
   const stream = await TcpStream.connect(c.host, c.port);
-  if (c.tls) await __tlsClient(stream, c.host, "", new AbortController().signal);
+  if (c.tls)
+    await __tlsClient(stream, c.host, "", new AbortController().signal);
   await stream.write(new TextEncoder().encode("AMQP\u0000\u0000\u0009\u0001"));
   let frames = new Frames();
   let start = await handshake(stream, frames, 10, 10);
@@ -442,12 +661,21 @@ export async function connect(url: string = "amqp://localhost"): Promise<Connect
   start.u8();
   start.skipLong();
   const mechanisms = start.long();
-  if (!mechanisms.split(" ").includes("PLAIN")) throw new IoError("the AMQP server offers no login Fish speaks, only " + mechanisms);
+  if (!mechanisms.split(" ").includes("PLAIN"))
+    throw new IoError(
+      "the AMQP server offers no login Fish speaks, only " + mechanisms,
+    );
   let ok: u8[] = [];
-  const props: [string, string][] = [["product", "Fish"], ["platform", "Fish"]];
+  const props: [string, string][] = [
+    ["product", "Fish"],
+    ["platform", "Fish"],
+  ];
   putTable(ok, props);
   putShort(ok, "PLAIN");
-  putLong(ok, new TextEncoder().encode("\u0000" + c.user + "\u0000" + c.password));
+  putLong(
+    ok,
+    new TextEncoder().encode("\u0000" + c.user + "\u0000" + c.password),
+  );
   putShort(ok, "en_US");
   await stream.write(method(0, 10, 11, ok));
   let tune = await handshake(stream, frames, 10, 30);
@@ -466,9 +694,19 @@ export async function connect(url: string = "amqp://localhost"): Promise<Connect
   for (const b of method(0, 10, 40, open)) both.push(b);
   await stream.write(both);
   await handshake(stream, frames, 10, 41);
-  const zero: Route = { id: 0, serial: 0, replies: new Channel<Reply>(16), deliveries: new Channel<Message>(1) };
+  const zero: Route = {
+    id: 0,
+    serial: 0,
+    replies: new Channel<Reply>(16),
+    deliveries: new Channel<Message>(1),
+  };
   const routes: Route[] = [zero];
-  const state = shared<Shared>({ routes: new Lock<Route[]>(routes), writing: new Semaphore(1), frameMax: frameMax, serials: new Atomic(0) });
+  const state = shared<Shared>({
+    routes: new Lock<Route[]>(routes),
+    writing: new Semaphore(1),
+    frameMax: frameMax,
+    serials: new Atomic(0),
+  });
   spawn(reading(stream.clone(), frames, state.clone()));
   return new Connection(stream, state);
 }
@@ -484,11 +722,18 @@ export class Connection {
   }
 
   // A new channel, numbered by the lowest number free.
-  async createChannel(this: Ref<this>): Promise<AmqpChannel> throws AmqpError | IoError | AbortError {
+  async createChannel(
+    this: Ref<this>,
+  ): Promise<AmqpChannel> throws AmqpError | IoError | AbortError {
     const replies = new Channel<Reply>(16);
     const deliveries = new Channel<Message>(256);
     const serial = this.state.serials.add(1) + 1;
-    const route: Route = { id: 0, serial: serial, replies: replies.clone(), deliveries: deliveries.clone() };
+    const route: Route = {
+      id: 0,
+      serial: serial,
+      replies: replies.clone(),
+      deliveries: deliveries.clone(),
+    };
     const id = this.state.routes.update((rs) => {
       let n: i64 = 1;
       while (rs.some((r) => r.id === n)) n++;
@@ -497,14 +742,23 @@ export class Connection {
       rs.push(r);
       return n;
     });
-    let ch = new AmqpChannel(id, serial, this.stream.clone(), this.state.clone(), replies, deliveries);
+    let ch = new AmqpChannel(
+      id,
+      serial,
+      this.stream.clone(),
+      this.state.clone(),
+      replies,
+      deliveries,
+    );
     let none: u8[] = [0];
     await ch.call(20, 10, none, 11);
     return ch;
   }
 
   // Closes the connection, its channels with it.
-  async close(this: Ref<this>): Promise<void> throws AmqpError | IoError | AbortError {
+  async close(
+    this: Ref<this>,
+  ): Promise<void> throws AmqpError | IoError | AbortError {
     const zero = routesOf(this.state, 0);
     const args = closing();
     await send(this.stream, this.state, method(0, 10, 50, args));
@@ -526,7 +780,14 @@ export class AmqpChannel {
   private deliveries: Channel<Message>;
   private turn: shared<{ gate: Semaphore }>;
 
-  constructor(id: i64, serial: i64, stream: TcpStream, state: shared<Shared>, replies: Channel<Reply>, deliveries: Channel<Message>) {
+  constructor(
+    id: i64,
+    serial: i64,
+    stream: TcpStream,
+    state: shared<Shared>,
+    replies: Channel<Reply>,
+    deliveries: Channel<Message>,
+  ) {
     this.id = id;
     this.serial = serial;
     this.stream = stream;
@@ -537,30 +798,60 @@ export class AmqpChannel {
   }
 
   // Writes a channel's frames, unless the channel was closed, whose number another may have now.
-  private async write(this: Ref<this>, bytes: u8[]): Promise<void> throws IoError | AbortError {
+  private async write(
+    this: Ref<this>,
+    bytes: u8[],
+  ): Promise<void> throws IoError | AbortError {
     const serial = this.serial;
-    const open = this.state.routes.update((rs) => rs.some((r) => r.serial === serial));
+    const open = this.state.routes.update((rs) =>
+      rs.some((r) => r.serial === serial),
+    );
     if (!open) throw new IoError("the AMQP channel is closed");
     await send(this.stream, this.state, bytes);
   }
 
   // Sends a method and gives the reply, which must be methodId of the same class.
-  async call(this: Ref<this>, classId: i64, methodId: i64, args: Ref<u8[]>, answer: i64): Promise<Reply> throws AmqpError | IoError | AbortError {
+  async call(
+    this: Ref<this>,
+    classId: i64,
+    methodId: i64,
+    args: Ref<u8[]>,
+    answer: i64,
+  ): Promise<Reply> throws AmqpError | IoError | AbortError {
     const turn = this.turn.clone();
     const _turn = await turn.gate.acquire();
     await this.write(method(this.id, classId, methodId, args));
     const reply = await this.replies.receive();
     if (reply === null) throw new IoError("the AMQP channel is closed");
     if (reply.code !== 0) throw new AmqpError(reply.text, reply.code);
-    if (reply.classId !== classId || reply.methodId !== answer) throw new IoError("the AMQP server answered method " + String(classId) + "." + String(methodId) + " with " + String(reply.classId) + "." + String(reply.methodId));
+    if (reply.classId !== classId || reply.methodId !== answer)
+      throw new IoError(
+        "the AMQP server answered method " +
+          String(classId) +
+          "." +
+          String(methodId) +
+          " with " +
+          String(reply.classId) +
+          "." +
+          String(reply.methodId),
+      );
     return reply;
   }
 
   // Declares a queue, made when it isn't there; "" asks the server to name it.
-  async assertQueue(this: Ref<this>, queue: string, options: AssertQueueOptions = {}): Promise<AssertQueueReply> throws AmqpError | IoError | AbortError | TypeError {
+  async assertQueue(
+    this: Ref<this>,
+    queue: string,
+    options: AssertQueueOptions = {},
+  ): Promise<AssertQueueReply> throws
+    AmqpError | IoError | AbortError | TypeError {
     let args: u8[] = [0, 0];
     putShort(args, queue);
-    args.push(((options.durable === true ? 2 : 0) | (options.exclusive === true ? 4 : 0) | (options.autoDelete === true ? 8 : 0)) as u8);
+    args.push(
+      ((options.durable === true ? 2 : 0) |
+        (options.exclusive === true ? 4 : 0) |
+        (options.autoDelete === true ? 8 : 0)) as u8,
+    );
     put32(args, 0);
     const reply = await this.call(50, 10, args, 11);
     let a = new Args(reply.args);
@@ -570,7 +861,10 @@ export class AmqpChannel {
   }
 
   // Deletes a queue and gives how many messages it held.
-  async deleteQueue(this: Ref<this>, queue: string): Promise<i64> throws AmqpError | IoError | AbortError | TypeError {
+  async deleteQueue(
+    this: Ref<this>,
+    queue: string,
+  ): Promise<i64> throws AmqpError | IoError | AbortError | TypeError {
     let args: u8[] = [0, 0];
     putShort(args, queue);
     args.push(0);
@@ -580,17 +874,31 @@ export class AmqpChannel {
   }
 
   // Declares an exchange of a type, "direct", "fanout", "topic" or "headers", made when it isn't there.
-  async assertExchange(this: Ref<this>, exchange: string, type: string, options: AssertExchangeOptions = {}): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
+  async assertExchange(
+    this: Ref<this>,
+    exchange: string,
+    type: string,
+    options: AssertExchangeOptions = {},
+  ): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
     let args: u8[] = [0, 0];
     putShort(args, exchange);
     putShort(args, type);
-    args.push(((options.durable === true ? 2 : 0) | (options.autoDelete === true ? 4 : 0) | (options.internal === true ? 8 : 0)) as u8);
+    args.push(
+      ((options.durable === true ? 2 : 0) |
+        (options.autoDelete === true ? 4 : 0) |
+        (options.internal === true ? 8 : 0)) as u8,
+    );
     put32(args, 0);
     await this.call(40, 10, args, 11);
   }
 
   // Routes an exchange's messages whose routing key matches pattern to a queue.
-  async bindQueue(this: Ref<this>, queue: string, source: string, pattern: string): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
+  async bindQueue(
+    this: Ref<this>,
+    queue: string,
+    source: string,
+    pattern: string,
+  ): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
     let args: u8[] = [0, 0];
     putShort(args, queue);
     putShort(args, source);
@@ -601,7 +909,10 @@ export class AmqpChannel {
   }
 
   // Limits how many messages the server sends this channel's consumer before they are acknowledged.
-  async prefetch(this: Ref<this>, count: i64): Promise<void> throws AmqpError | IoError | AbortError {
+  async prefetch(
+    this: Ref<this>,
+    count: i64,
+  ): Promise<void> throws AmqpError | IoError | AbortError {
     let args: u8[] = [0, 0, 0, 0];
     put16(args, count);
     args.push(0);
@@ -611,8 +922,15 @@ export class AmqpChannel {
   // Publishes a message to an exchange with a routing key; "" is the default exchange, which routes
   // to the queue the key names. The server answers nothing: a missing exchange closes the channel,
   // which the channel's next call throws.
-  async publish(this: Ref<this>, exchange: string, routingKey: string, content: string | u8[], options: PublishOptions = {}): Promise<void> throws IoError | AbortError | TypeError {
-    const body: u8[] = typeof content === "string" ? new TextEncoder().encode(content) : content;
+  async publish(
+    this: Ref<this>,
+    exchange: string,
+    routingKey: string,
+    content: string | u8[],
+    options: PublishOptions = {},
+  ): Promise<void> throws IoError | AbortError | TypeError {
+    const body: u8[] =
+      typeof content === "string" ? new TextEncoder().encode(content) : content;
     let args: u8[] = [0, 0];
     putShort(args, exchange);
     putShort(args, routingKey);
@@ -627,7 +945,8 @@ export class AmqpChannel {
     const most = this.state.frameMax - 8;
     let at: i64 = 0;
     while (at < (body.length as i64)) {
-      const end = at + most < (body.length as i64) ? at + most : body.length as i64;
+      const end =
+        at + most < (body.length as i64) ? at + most : (body.length as i64);
       for (const b of frame(3, this.id, body.slice(at, end))) out.push(b);
       at = end;
     }
@@ -637,16 +956,29 @@ export class AmqpChannel {
   }
 
   // Publishes to the queue named, through the default exchange.
-  async sendToQueue(this: Ref<this>, queue: string, content: string | u8[], options: PublishOptions = {}): Promise<void> throws IoError | AbortError | TypeError {
+  async sendToQueue(
+    this: Ref<this>,
+    queue: string,
+    content: string | u8[],
+    options: PublishOptions = {},
+  ): Promise<void> throws IoError | AbortError | TypeError {
     await this.publish("", queue, content, options);
   }
 
   // The messages delivered from a queue, until the channel closes. A channel carries one consumer.
-  async *consume(this: Ref<this>, queue: string, options: ConsumeOptions = {}): AsyncGenerator<Message> throws AmqpError | IoError | AbortError | TypeError {
+  async *consume(
+    this: Ref<this>,
+    queue: string,
+    options: ConsumeOptions = {},
+  ): AsyncGenerator<Message> throws
+    AmqpError | IoError | AbortError | TypeError {
     let args: u8[] = [0, 0];
     putShort(args, queue);
     putShort(args, options.consumerTag ?? "");
-    args.push(((options.noAck === true ? 2 : 0) | (options.exclusive === true ? 4 : 0)) as u8);
+    args.push(
+      ((options.noAck === true ? 2 : 0) |
+        (options.exclusive === true ? 4 : 0)) as u8,
+    );
     put32(args, 0);
     await this.call(60, 20, args, 21);
     while (true) {
@@ -657,7 +989,12 @@ export class AmqpChannel {
   }
 
   // The next message on a queue, or null when it holds none.
-  async get(this: Ref<this>, queue: string, options: GetOptions = {}): Promise<Message | null> throws AmqpError | IoError | AbortError | TypeError {
+  async get(
+    this: Ref<this>,
+    queue: string,
+    options: GetOptions = {},
+  ): Promise<Message | null> throws
+    AmqpError | IoError | AbortError | TypeError {
     let args: u8[] = [0, 0];
     putShort(args, queue);
     args.push(options.noAck === true ? 1 : 0);
@@ -673,7 +1010,11 @@ export class AmqpChannel {
   }
 
   // Acknowledges a message, and with allUpTo every one before it on this channel too.
-  async ack(this: Ref<this>, message: Ref<Message>, allUpTo: boolean = false): Promise<void> throws IoError | AbortError {
+  async ack(
+    this: Ref<this>,
+    message: Ref<Message>,
+    allUpTo: boolean = false,
+  ): Promise<void> throws IoError | AbortError {
     let args: u8[] = [];
     put64(args, message.fields.deliveryTag);
     args.push(allUpTo ? 1 : 0);
@@ -681,7 +1022,12 @@ export class AmqpChannel {
   }
 
   // Refuses a message, put back on its queue unless requeue is false.
-  async nack(this: Ref<this>, message: Ref<Message>, allUpTo: boolean = false, requeue: boolean = true): Promise<void> throws IoError | AbortError {
+  async nack(
+    this: Ref<this>,
+    message: Ref<Message>,
+    allUpTo: boolean = false,
+    requeue: boolean = true,
+  ): Promise<void> throws IoError | AbortError {
     let args: u8[] = [];
     put64(args, message.fields.deliveryTag);
     args.push(((allUpTo ? 1 : 0) | (requeue ? 2 : 0)) as u8);
@@ -689,7 +1035,9 @@ export class AmqpChannel {
   }
 
   // Closes the channel; its consumer's loop ends.
-  async close(this: Ref<this>): Promise<void> throws AmqpError | IoError | AbortError {
+  async close(
+    this: Ref<this>,
+  ): Promise<void> throws AmqpError | IoError | AbortError {
     const args = closing();
     await this.call(20, 40, args, 41);
     const gone = takeRoutes(this.state, this.id);

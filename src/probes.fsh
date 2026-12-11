@@ -10,9 +10,14 @@ export type ProbeKind = "dtrace" | "stapsdt";
 
 // How the build's target is traced, its triple empty for the host: none on Windows, wasm or bare
 // metal, where the call is dropped once its arguments are evaluated.
-export function probeKind(triple: string, platform: string): ProbeKind | undefined {
-  if (triple === "" ? platform === "darwin" : triple.endsWith("-apple-darwin")) return "dtrace";
-  if (triple === "" ? platform === "linux" : triple.includes("-linux-")) return "stapsdt";
+export function probeKind(
+  triple: string,
+  platform: string,
+): ProbeKind | undefined {
+  if (triple === "" ? platform === "darwin" : triple.endsWith("-apple-darwin"))
+    return "dtrace";
+  if (triple === "" ? platform === "linux" : triple.includes("-linux-"))
+    return "stapsdt";
   return undefined;
 }
 
@@ -23,16 +28,23 @@ function dtraceType(t: Type): string {
 
 function hex(text: string): string {
   let out = "";
-  for (const b of new TextEncoder().encode(text)) out += b.toString(16).padStart(2, "0");
+  for (const b of new TextEncoder().encode(text))
+    out += b.toString(16).padStart(2, "0");
   return out;
 }
 
 // The symbols `dtrace -h` would declare for the probe: the call ld64 makes a probe site of, and
 // its is-enabled test.
-export function dtraceSymbols(name: string, params: Ref<Type[]>): { probe: string; enabled: string } {
+export function dtraceSymbols(
+  name: string,
+  params: Ref<Type[]>,
+): { probe: string; enabled: string } {
   let types = "";
   for (const t of params) types += `$${hex(dtraceType(t))}`;
-  return { probe: `@"__dtrace_probe$${PROVIDER}$${name}$v1${types}"`, enabled: `@"__dtrace_isenabled$${PROVIDER}$${name}$v1"` };
+  return {
+    probe: `@"__dtrace_probe$${PROVIDER}$${name}$v1${types}"`,
+    enabled: `@"__dtrace_isenabled$${PROVIDER}$${name}$v1"`,
+  };
 }
 
 // ld64 refuses a provider without its typedefs and stability entries, which `dtrace -h` makes
@@ -55,9 +67,15 @@ export function semaphoreGlobal(name: string): string {
 // A call site's note, as sys/sdt.h writes it: a `nop` where the probe is, then the note naming
 // it, its semaphore and where each argument is, `-8@` for a signed word and `8@` otherwise. The
 // `@` is written `\100` so the IR text holds no `@` that isn't a symbol.
-export function stapsdtCall(name: string, params: Ref<Type[]>, signed: Ref<boolean[]>, args: Ref<string[]>): string {
+export function stapsdtCall(
+  name: string,
+  params: Ref<Type[]>,
+  signed: Ref<boolean[]>,
+  args: Ref<string[]>,
+): string {
   let specs: string[] = [];
-  for (let i: usize = 0; i < params.length; i++) specs.push(`${signed[i]! ? "-" : ""}8\\5C100$${i}`);
+  for (let i: usize = 0; i < params.length; i++)
+    specs.push(`${signed[i]! ? "-" : ""}8\\5C100$${i}`);
   const lines = [
     "990: nop",
     ".pushsection .note.stapsdt,\\22?\\22,\\22note\\22",

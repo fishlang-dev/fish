@@ -3,7 +3,12 @@
 import { readFileSync } from "std:fs";
 import { join } from "std:path";
 import { type CompileError } from "../../src/diag.fsh";
-import { parse, type Expr, type Stmt, type TypeNode } from "../../src/parser.fsh";
+import {
+  parse,
+  type Expr,
+  type Stmt,
+  type TypeNode,
+} from "../../src/parser.fsh";
 
 // A type as the generators read it: the parser's `TypeNode` with only what they look at, so it
 // can be built, copied and compared freely. A literal keeps its value as JSON, and its text when
@@ -21,7 +26,12 @@ export type Field = { name: string; optional: boolean; type: Ty };
 
 // One object type a node may be: its `kind`, when it has one, the type its `kind` is written as,
 // the alias it belongs to, and its fields in order.
-export type Shape = { kind: string | undefined; kindType: string | undefined; owner: string | undefined; fields: Field[] };
+export type Shape = {
+  kind: string | undefined;
+  kindType: string | undefined;
+  owner: string | undefined;
+  fields: Field[];
+};
 
 // How a value of a type is printed.
 export type Form =
@@ -46,8 +56,22 @@ function toTy(t: Ref<TypeNode>): Ty throws Error {
     }
     case "literal": {
       const v: Ref<Expr> = t.value;
-      if (v.kind === "string") return { kind: "literal", json: JSON.stringify(v.value), text: v.value, str: true, bool: false };
-      if (v.kind === "bool") return { kind: "literal", json: JSON.stringify(v.value), text: "", str: false, bool: true };
+      if (v.kind === "string")
+        return {
+          kind: "literal",
+          json: JSON.stringify(v.value),
+          text: v.value,
+          str: true,
+          bool: false,
+        };
+      if (v.kind === "bool")
+        return {
+          kind: "literal",
+          json: JSON.stringify(v.value),
+          text: "",
+          str: false,
+          bool: true,
+        };
       throw new Error(`the generators can't read a '${v.kind}' literal type`);
     }
     case "array":
@@ -55,8 +79,17 @@ function toTy(t: Ref<TypeNode>): Ty throws Error {
     case "object": {
       let fields: Field[] = [];
       for (const m of t.members) {
-        if (m.kind !== "property" || typeof m.name !== "string" || m.type === undefined) throw new Error("the dumper reads only named fields");
-        fields.push({ name: m.name, optional: m.optional, type: toTy(m.type!) });
+        if (
+          m.kind !== "property" ||
+          typeof m.name !== "string" ||
+          m.type === undefined
+        )
+          throw new Error("the dumper reads only named fields");
+        fields.push({
+          name: m.name,
+          optional: m.optional,
+          type: toTy(m.type!),
+        });
       }
       return { kind: "object", fields };
     }
@@ -95,8 +128,10 @@ export function hasWord(line: string, name: string): boolean {
     if (at < 0) return false;
     const start = at as usize;
     const end = start + name.length;
-    const before = start === 0 ? "" : line.slice((start as i64) - 1, start as i64);
-    const after = end >= line.length ? "" : line.slice(end as i64, (end as i64) + 1);
+    const before =
+      start === 0 ? "" : line.slice((start as i64) - 1, start as i64);
+    const after =
+      end >= line.length ? "" : line.slice(end as i64, (end as i64) + 1);
     if (!/^\w$/.test(before) && !/^\w$/.test(after)) return true;
     from = start + 1;
   }
@@ -139,7 +174,8 @@ export class NodeTypes {
       for (const m of t.types) if (!this.isWord(m)) return false;
       return true;
     }
-    if (t.kind === "ref" && this.has(t.name)) return this.isWord(this.types[this.at(t.name)]!);
+    if (t.kind === "ref" && this.has(t.name))
+      return this.isWord(this.types[this.at(t.name)]!);
     return false;
   }
 
@@ -162,7 +198,13 @@ export class NodeTypes {
 
   // A union's member, with an alias of a union that isn't a node type, as `PropertyName`, opened.
   expand(m: Ref<Ty>): Ty[] {
-    if (m.kind === "ref" && this.has(m.name) && !this.isNode(m.name) && !this.isWord(m)) return this.membersOf(this.types[this.at(m.name)]!);
+    if (
+      m.kind === "ref" &&
+      this.has(m.name) &&
+      !this.isNode(m.name) &&
+      !this.isWord(m)
+    )
+      return this.membersOf(this.types[this.at(m.name)]!);
     return [m.clone()];
   }
 
@@ -186,15 +228,36 @@ export class NodeTypes {
   }
 
   shapes(t: Ref<Ty>): Shape[] throws Error {
-    if (ref(t, "Span")) return [{ kind: undefined, kindType: undefined, owner: undefined, fields: [field("start", "usize"), field("end", "usize")] }];
-    if (ref(t, "Id")) return [{ kind: undefined, kindType: undefined, owner: undefined, fields: [field("id", "usize")] }];
+    if (ref(t, "Span"))
+      return [
+        {
+          kind: undefined,
+          kindType: undefined,
+          owner: undefined,
+          fields: [field("start", "usize"), field("end", "usize")],
+        },
+      ];
+    if (ref(t, "Id"))
+      return [
+        {
+          kind: undefined,
+          kindType: undefined,
+          owner: undefined,
+          fields: [field("id", "usize")],
+        },
+      ];
     if (t.kind === "ref" && t.name === "Extract") {
       const want = this.kindOf(t.args[1]!);
       return this.shapes(t.args[0]!).filter((s) => s.kind === want);
     }
     if (t.kind === "ref" && this.has(t.name)) {
       const name = t.name;
-      return this.shapes(this.types[this.at(name)]!).map((s): Shape => ({ kind: s.kind, kindType: s.kindType, owner: s.owner ?? name, fields: s.fields.clone() }));
+      return this.shapes(this.types[this.at(name)]!).map((s): Shape => ({
+        kind: s.kind,
+        kindType: s.kindType,
+        owner: s.owner ?? name,
+        fields: s.fields.clone(),
+      }));
     }
     if (t.kind === "union") {
       let all: Shape[] = [];
@@ -217,18 +280,28 @@ export class NodeTypes {
         let merged: Shape[] = [];
         for (const a of all) {
           for (const b of next) {
-            let fields: Field[] = a.fields.filter((f) => !b.fields.some((g) => g.name === f.name));
+            let fields: Field[] = a.fields.filter(
+              (f) => !b.fields.some((g) => g.name === f.name),
+            );
             for (const f of b.fields) fields.push(f.clone());
             // A node belongs to the alias its `kind` was written in, as `ClassNode & { kind: "class" }`
             // is an `Expr` and not a `ClassNode`.
-            merged.push({ kind: a.kind ?? b.kind, kindType: a.kindType ?? b.kindType, owner: a.kind !== undefined ? a.owner : b.owner, fields });
+            merged.push({
+              kind: a.kind ?? b.kind,
+              kindType: a.kindType ?? b.kindType,
+              owner: a.kind !== undefined ? a.owner : b.owner,
+              fields,
+            });
           }
         }
         all = merged;
       }
       return all;
     }
-    if (t.kind !== "object") throw new Error(`the dumper can't read a '${t.kind === "ref" ? t.name : t.kind === "other" ? t.name : t.kind}' type as a node`);
+    if (t.kind !== "object")
+      throw new Error(
+        `the dumper can't read a '${t.kind === "ref" ? t.name : t.kind === "other" ? t.name : t.kind}' type as a node`,
+      );
     let kindType: string | undefined = undefined;
     let kinds: (string | undefined)[] = [undefined];
     for (const f of t.fields) {
@@ -237,12 +310,18 @@ export class NodeTypes {
       const k: Ref<Ty> = f.type;
       kinds = [];
       if (k.kind === "union") {
-        for (const m of k.types) kinds.push(m.kind === "literal" ? m.text : undefined);
+        for (const m of k.types)
+          kinds.push(m.kind === "literal" ? m.text : undefined);
       } else kinds.push(k.kind === "literal" ? k.text : undefined);
       break;
     }
     const fields = t.fields.filter((f) => f.name !== "kind");
-    return kinds.map((k): Shape => ({ kind: k, kindType, owner: undefined, fields: fields.clone() }));
+    return kinds.map((k): Shape => ({
+      kind: k,
+      kindType,
+      owner: undefined,
+      fields: fields.clone(),
+    }));
   }
 
   formOf(t: Ref<Ty>): Form throws Error {
@@ -257,7 +336,8 @@ export class NodeTypes {
       case "union": {
         const rest = t.types.filter((m) => !ref(m, "undefined"));
         if (rest.length < t.types.length) {
-          if (rest.length === 1) return { kind: "option", inner: rest[0]!.clone() };
+          if (rest.length === 1)
+            return { kind: "option", inner: rest[0]!.clone() };
           return { kind: "option", inner: { kind: "union", types: rest } };
         }
         return { kind: "union", members: t.types.clone() };
@@ -265,33 +345,48 @@ export class NodeTypes {
       case "ref": {
         if (t.name === "string") return { kind: "json" };
         if (t.name === "bigint") return { kind: "bigint" };
-        if (t.name === "boolean" || t.name === "f64" || /^[iu](8|16|32|64|128|size)$/.test(t.name)) return { kind: "plain" };
-        if (t.name === "Extract" || (this.has(t.name) && !this.isNode(t.name))) return { kind: "union", members: [t.clone()] };
+        if (
+          t.name === "boolean" ||
+          t.name === "f64" ||
+          /^[iu](8|16|32|64|128|size)$/.test(t.name)
+        )
+          return { kind: "plain" };
+        if (t.name === "Extract" || (this.has(t.name) && !this.isNode(t.name)))
+          return { kind: "union", members: [t.clone()] };
         if (this.isNode(t.name)) return { kind: "node", name: t.name };
         throw new Error(`the dumper has no form for '${t.name}'`);
       }
       default:
-        throw new Error(`the dumper has no form for a '${t.kind === "other" ? t.name : t.kind}' type`);
+        throw new Error(
+          `the dumper has no form for a '${t.kind === "other" ? t.name : t.kind}' type`,
+        );
     }
   }
 
   show(t: Ref<Ty>): string throws Error {
     switch (t.kind) {
       case "ref":
-        return t.args.length > 0 ? `${t.name}<${this.showAll(t.args, ", ")}>` : t.name;
+        return t.args.length > 0
+          ? `${t.name}<${this.showAll(t.args, ", ")}>`
+          : t.name;
       case "array":
-        return t.element.kind === "union" ? `(${this.show(t.element)})[]` : `${this.show(t.element)}[]`;
+        return t.element.kind === "union"
+          ? `(${this.show(t.element)})[]`
+          : `${this.show(t.element)}[]`;
       case "union":
         return this.showAll(t.types, " | ");
       case "literal":
         return t.json;
       case "object": {
         let parts: string[] = [];
-        for (const f of t.fields) parts.push(`${f.name}${f.optional ? "?" : ""}: ${this.show(f.type)}`);
+        for (const f of t.fields)
+          parts.push(`${f.name}${f.optional ? "?" : ""}: ${this.show(f.type)}`);
         return `{ ${parts.join("; ")} }`;
       }
       default:
-        throw new Error(`the dumper can't write a '${t.kind === "other" ? t.name : t.kind}' type`);
+        throw new Error(
+          `the dumper can't write a '${t.kind === "other" ? t.name : t.kind}' type`,
+        );
     }
   }
 
@@ -302,7 +397,12 @@ export class NodeTypes {
   }
 }
 
-function aliasOf(s: Ref<Stmt>, names: Mut<string[]>, types: Mut<Ty[]>, index: Mut<Map<string, usize>>): void throws Error {
+function aliasOf(
+  s: Ref<Stmt>,
+  names: Mut<string[]>,
+  types: Mut<Ty[]>,
+  index: Mut<Map<string, usize>>,
+): void throws Error {
   if (s.kind === "export") {
     aliasOf(s.body, names, types, index);
     return;
@@ -319,7 +419,9 @@ function aliasOf(s: Ref<Stmt>, names: Mut<string[]>, types: Mut<Ty[]>, index: Mu
   types.push(ty);
 }
 
-export function nodeTypes(parserSource: string): NodeTypes throws Error | CompileError {
+export function nodeTypes(
+  parserSource: string,
+): NodeTypes throws Error | CompileError {
   let names: string[] = [];
   let types: Ty[] = [];
   let index = new Map<string, usize>();
@@ -329,5 +431,8 @@ export function nodeTypes(parserSource: string): NodeTypes throws Error | Compil
 }
 
 export function parserSource(): string throws IoError {
-  return readFileSync(join(import.meta.dir, "..", "..", "src", "parser.fsh"), "utf8");
+  return readFileSync(
+    join(import.meta.dir, "..", "..", "src", "parser.fsh"),
+    "utf8",
+  );
 }

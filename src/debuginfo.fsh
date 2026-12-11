@@ -10,8 +10,6 @@ import { resolve, basename, dirname, relative } from "std:path";
 import { movedOffset, type Source } from "./diag.fsh";
 import { quoted as escapedName } from "./emit.fsh";
 
-
-
 const FN = /^ {2};fsh\.fn (\d+) \d+$/;
 const AT = /^ {2};fsh\.at (\d+) \d+$/;
 // Where a variable is declared or `-`, its parameter number or 0, its slot, its name and its type.
@@ -29,28 +27,62 @@ function quoted(text: string): string {
 // table, since a function's every expression is looked up.
 function lineStarts(text: string): usize[] {
   let starts: usize[] = [0];
-  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) starts.push((i + 1) as usize);
+  for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1))
+    starts.push((i + 1) as usize);
   starts.push((text.length + 1) as usize);
   return starts;
 }
 
 // The program's files by where their offsets start, the entry's first, each with where its lines start.
-export type Placing = { base: usize; file: string; starts: usize[]; source: Source }[];
+export type Placing = {
+  base: usize;
+  file: string;
+  starts: usize[];
+  source: Source;
+}[];
 
-export function placing(src: string, file: string, sources: Ref<Source[]>): Placing {
-  let regions: Placing = [{ base: 0, file, starts: lineStarts(src), source: { base: 0, src: "", file } }];
-  for (const s of sources) regions.push({ base: s.base, file: s.file, starts: lineStarts(s.src), source: s.moves !== undefined ? { base: s.base, src: "", file: s.file, moves: [...s.moves!] } : { base: s.base, src: "", file: s.file } });
+export function placing(
+  src: string,
+  file: string,
+  sources: Ref<Source[]>,
+): Placing {
+  let regions: Placing = [
+    {
+      base: 0,
+      file,
+      starts: lineStarts(src),
+      source: { base: 0, src: "", file },
+    },
+  ];
+  for (const s of sources)
+    regions.push({
+      base: s.base,
+      file: s.file,
+      starts: lineStarts(s.src),
+      source:
+        s.moves !== undefined
+          ? { base: s.base, src: "", file: s.file, moves: [...s.moves!] }
+          : { base: s.base, src: "", file: s.file },
+    });
   return regions;
 }
 
 // `file`, and 1-based `line` and `col`, of an offset into the program, and the length of its line.
-export function placed(regions: Ref<Placing>, offset: usize): { file: string; line: usize; col: usize; width: usize } {
+export function placed(
+  regions: Ref<Placing>,
+  offset: usize,
+): { file: string; line: usize; col: usize; width: usize } {
   const after = regions.findIndex((r) => r.base > offset);
   const region = after < 0 ? regions.at(-1)! : regions.at(after - 1)!;
   const at = movedOffset(region.source, offset - region.base);
   const next = region.starts.findIndex((start) => start > at);
   const width = region.starts.at(next)! - region.starts.at(next - 1)! - 1;
-  return { file: region.file, line: next as usize, col: at - region.starts.at(next - 1)! + 1, width };
+  return {
+    file: region.file,
+    line: next as usize,
+    col: at - region.starts.at(next - 1)! + 1,
+    width,
+  };
 }
 
 // `dir` relative to the working directory, "." for the directory itself.
@@ -60,7 +92,13 @@ function fromHere(dir: string): string {
 }
 
 // `ir` with the line tables its marks call for, and the marks gone. `optimized` for a release build.
-export function withDebugInfo(ir: string, src: string, file: string, sources: Source[], optimized: boolean): string {
+export function withDebugInfo(
+  ir: string,
+  src: string,
+  file: string,
+  sources: Source[],
+  optimized: boolean,
+): string {
   const regions = placing(src, file, sources);
   const place = (offset: usize): { file: string; line: usize; col: usize } => {
     const after = regions.findIndex((r) => r.base > offset);
@@ -70,11 +108,16 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
     // Code the compiler made, such as the test harness, can sit past its region's text: line 0
     // is DWARF's "no source line".
     if (next < 0) return { file: region.file, line: 0, col: 0 };
-    return { file: region.file, line: next as usize, col: at - region.starts.at(next - 1)! + 1 };
+    return {
+      file: region.file,
+      line: next as usize,
+      col: at - region.starts.at(next - 1)! + 1,
+    };
   };
   // Directories are written relative to where fishc runs, as `-fdebug-prefix-map=$PWD=.` would,
   // so the same project built from another place gives the same binary.
-  const fileText = (path: string): string => `!DIFile(filename: ${quoted(basename(path))}, directory: ${quoted(fromHere(dirname(path)))})`;
+  const fileText = (path: string): string =>
+    `!DIFile(filename: ${quoted(basename(path))}, directory: ${quoted(fromHere(dirname(path)))})`;
   // The unit, its module flags, the one signature every subprogram has, and the entry's file.
   let meta: string[] = [
     `distinct !DICompileUnit(language: DW_LANG_C, file: !4, producer: "fishc", isOptimized: ${optimized}, runtimeVersion: 0, emissionKind: FullDebug)`,
@@ -105,7 +148,11 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
   let locations = new Map<string, string>();
   const at = (line: usize, col: usize, scope: string): string => {
     const key = `${scope}:${line}:${col}`;
-    if (!locations.has(key)) locations.set(key, node(`!DILocation(line: ${line}, column: ${col}, scope: ${scope})`));
+    if (!locations.has(key))
+      locations.set(
+        key,
+        node(`!DILocation(line: ${line}, column: ${col}, scope: ${scope})`),
+      );
     return locations.get(key)!;
   };
   for (const line of ir.split("\n")) {
@@ -120,9 +167,14 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
       } else {
         const start = place(Number(marked[1])! as usize);
         // Codegen escapes a quote in a symbol, so the first `"(` ends its name.
-        const name = header.slice(header.indexOf('@"fsh.') + 6, header.indexOf('"('));
+        const name = header.slice(
+          header.indexOf('@"fsh.') + 6,
+          header.indexOf('"('),
+        );
         const scope = fileNode(start.file);
-        subprogram = node(`distinct !DISubprogram(name: "${name}", scope: ${scope}, file: ${scope}, line: ${start.line}, type: ${signature}, scopeLine: ${start.line}, spFlags: DISPFlagDefinition${optimized ? " | DISPFlagOptimized" : ""}, unit: ${unit})`);
+        subprogram = node(
+          `distinct !DISubprogram(name: "${name}", scope: ${scope}, file: ${scope}, line: ${start.line}, type: ${signature}, scopeLine: ${start.line}, spFlags: DISPFlagDefinition${optimized ? " | DISPFlagOptimized" : ""}, unit: ${unit})`,
+        );
         home = start.file;
         fnLine = start.line;
         here = at(start.line, start.col, subprogram);
@@ -139,10 +191,15 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
       const v = VAR.exec(line)!;
       // A variable declared in another file, as a default value's can be, gets its function's line.
       const where = v[1]! === "-" ? undefined : place(Number(v[1]!)! as usize);
-      const declaredAt = where !== undefined && where.file === home ? where.line : fnLine;
+      const declaredAt =
+        where !== undefined && where.file === home ? where.line : fnLine;
       const arg = v[2]! === "0" ? "" : `arg: ${v[2]!}, `;
-      const variable = node(`!DILocalVariable(name: "${v[4]!}", ${arg}scope: ${subprogram}, file: ${fileNode(home)}, line: ${declaredAt}, type: ${v[5]!})`);
-      result.push(`  call void @llvm.dbg.declare(metadata ptr ${v[3]!}, metadata ${variable}, metadata !DIExpression()), !dbg ${here}`);
+      const variable = node(
+        `!DILocalVariable(name: "${v[4]!}", ${arg}scope: ${subprogram}, file: ${fileNode(home)}, line: ${declaredAt}, type: ${v[5]!})`,
+      );
+      result.push(
+        `  call void @llvm.dbg.declare(metadata ptr ${v[3]!}, metadata ${variable}, metadata !DIExpression()), !dbg ${here}`,
+      );
       declared = true;
     } else {
       const moved = AT.exec(line);
@@ -156,6 +213,7 @@ export function withDebugInfo(ir: string, src: string, file: string, sources: So
     }
   }
   const numbered = meta.map((text, n) => `!${n} = ${text}\n`).join("");
-  if (declared) result.push("declare void @llvm.dbg.declare(metadata, metadata, metadata)");
+  if (declared)
+    result.push("declare void @llvm.dbg.declare(metadata, metadata, metadata)");
   return `${result.join("\n")}\n!llvm.dbg.cu = !{${unit}}\n!llvm.module.flags = ${flags}\n${numbered}`;
 }

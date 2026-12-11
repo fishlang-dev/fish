@@ -1,13 +1,51 @@
 import type { Tables } from "./compilation.fsh";
 import assert from "std:assert";
-import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Local, type Body } from "./arenas.fsh";
-import { catalogued, CompileError, copyFixes, copyNotes, noted, withFixes, type BorrowEvent, type Fix, type Note } from "./diag.fsh";
+import {
+  bodyOf,
+  type Arenas,
+  type InstanceId,
+  type LocalId,
+  type Instance,
+  type Local,
+  type Body,
+} from "./arenas.fsh";
+import {
+  catalogued,
+  CompileError,
+  copyFixes,
+  copyNotes,
+  noted,
+  withFixes,
+  type BorrowEvent,
+  type Fix,
+  type Note,
+} from "./diag.fsh";
 import { ENGLISH, message } from "./messages.fsh";
 import { STD_BASE } from "./std.fsh";
-import type { Declarator, Expr, ObjectProp, Param, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
+import type {
+  Declarator,
+  Expr,
+  ObjectProp,
+  Param,
+  Pattern,
+  Span,
+  Stmt,
+  TypeNode,
+} from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { EMBEDDED, readsFrom, redundantBang, type ClassType, type Field, type ObjectType, type RefType, type Type, type Typing, type UnionType } from "./typing.fsh";
+import {
+  EMBEDDED,
+  readsFrom,
+  redundantBang,
+  type ClassType,
+  type Field,
+  type ObjectType,
+  type RefType,
+  type Type,
+  type Typing,
+  type UnionType,
+} from "./typing.fsh";
 import { nextId, holdsNode } from "./nodes.fsh";
 import { PlaceFaults, Places } from "./places.fsh";
 import type { Id } from "./ids.fsh";
@@ -23,9 +61,24 @@ import { indexText, MAP_CHANGES, restSuffix } from "./context.fsh";
 // is a local's id, or `this`, followed by a field path, like `3.inner.x`.
 // A variable declared without a value is moved from the start, `unassigned`.
 type MoveCall = { target: InstanceId; param: usize };
-type MoveFix = { start: usize; end: usize; name: string; shorthand?: boolean; needsParens?: boolean; cloneable: boolean; call?: MoveCall };
+type MoveFix = {
+  start: usize;
+  end: usize;
+  name: string;
+  shorthand?: boolean;
+  needsParens?: boolean;
+  cloneable: boolean;
+  call?: MoveCall;
+};
 
-type Move = { start: usize; end: usize; note: string; passes: Map<usize, usize>; unassigned?: boolean; fix?: MoveFix };
+type Move = {
+  start: usize;
+  end: usize;
+  note: string;
+  passes: Map<usize, usize>;
+  unassigned?: boolean;
+  fix?: MoveFix;
+};
 
 /** @throws {CompileError} */
 type MoveStep = () => void;
@@ -33,7 +86,17 @@ type MoveStep = () => void;
 // A place lent to references: shared or mutable, where it was lent, and who holds it, the
 // reference variables or, for an argument or receiver, the call it was lent to.
 // A `for...of` loop lends its array for as long as it runs, as a call lends for its duration.
-type Loan = { place: string; mutable: boolean; start: usize; end: usize; holders: Set<LocalId>; call?: string; callAt?: usize; loop?: boolean; guard?: boolean };
+type Loan = {
+  place: string;
+  mutable: boolean;
+  start: usize;
+  end: usize;
+  holders: Set<LocalId>;
+  call?: string;
+  callAt?: usize;
+  loop?: boolean;
+  guard?: boolean;
+};
 
 // The places moved, and the loans made, on the way here, or null where control can't reach.
 // Loans are keyed by where they were made.
@@ -71,18 +134,42 @@ type Spot = { start: usize; end: usize; shown: string };
 type Part = { place: string; at: Spot; mutable: boolean };
 // A place a closure captures, where it first uses it, the variable, if not `this`, whether it
 // changes it, and whether it holds it rather than borrowing it.
-type Capture = { place: string; at: Spot; from?: LocalId; mutable: boolean; held: boolean };
+type Capture = {
+  place: string;
+  at: Spot;
+  from?: LocalId;
+  mutable: boolean;
+  held: boolean;
+};
 
 // What keeps the references a target is given: `this`, or a variable holding references.
 type Keeper = { self: boolean; owner?: LocalId };
 
 // The array methods that change their array.
-const ARRAY_CHANGES = new Set(["push", "pop", "sort", "shift", "unshift", "splice", "reverse", "fill", "copyWithin", "reserve", "shrinkToFit"]);
+const ARRAY_CHANGES = new Set([
+  "push",
+  "pop",
+  "sort",
+  "shift",
+  "unshift",
+  "splice",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "reserve",
+  "shrinkToFit",
+]);
 // The array methods whose result, when it holds references, borrows what the array's elements
 // point at, as an element read does.
 // The first argument a copying array method puts in its result, past every argument when none.
 function given(method: string): usize {
-  return method === "concat" ? 0 : method === "with" ? 1 : method === "toSpliced" ? 2 : 1 << 30;
+  return method === "concat"
+    ? 0
+    : method === "with"
+      ? 1
+      : method === "toSpliced"
+        ? 2
+        : 1 << 30;
 }
 
 // What a literal's elements, comparison operand, or switch discriminant are lent to while later
@@ -97,7 +184,13 @@ function releaseCallFrom(s: Ref<State>, callAt: usize): State {
   let out = join(s, null);
   if (out === null) return null;
   let ended: f64[] = [];
-  for (const [at, loan] of out.loans) if (loan.call !== undefined && loan.callAt === callAt && loan.holders.size === 0) ended.push(at);
+  for (const [at, loan] of out.loans)
+    if (
+      loan.call !== undefined &&
+      loan.callAt === callAt &&
+      loan.holders.size === 0
+    )
+      ended.push(at);
   for (const at of ended) out.loans.delete(at);
   return out;
 }
@@ -120,7 +213,25 @@ function readFrom(e: Ref<Expr>): Ref<Expr> {
 
 // The array methods that store their arguments in the array.
 const ARRAY_KEEPS = new Set(["push", "unshift", "fill", "splice"]);
-const ARRAY_GIVES = new Set(["at", "find", "findLast", "shift", "filter", "slice", "concat", "toReversed", "toSorted", "toSpliced", "with", "splice", "flat", "clone", "map", "reduce", "reduceRight"]);
+const ARRAY_GIVES = new Set([
+  "at",
+  "find",
+  "findLast",
+  "shift",
+  "filter",
+  "slice",
+  "concat",
+  "toReversed",
+  "toSorted",
+  "toSpliced",
+  "with",
+  "splice",
+  "flat",
+  "clone",
+  "map",
+  "reduce",
+  "reduceRight",
+]);
 // The array methods whose result may be what their callback gives back: a borrow of an element, or
 // anything the callback captures.
 const ARRAY_CALLBACKS = new Set(["map", "reduce", "reduceRight"]);
@@ -141,10 +252,21 @@ const MATCH_TEMP = "match ";
 // A way out of a try that passes through its finally, and what the times it was taken had in
 // common.
 // A jump names its target by id and span.
-type Exit = { kind: "raise" | "return" | "jump"; target?: Site; which?: "break" | "continue"; acc: State };
+type Exit = {
+  kind: "raise" | "return" | "jump";
+  target?: Site;
+  which?: "break" | "continue";
+  acc: State;
+};
 // A catch gathers the states raises reach it in; a finally, spanning its try, the ways out
 // through it.
-type Frame = { kind: "catch" | "finally"; acc: State; start: usize; end: usize; exits: Exit[] };
+type Frame = {
+  kind: "catch" | "finally";
+  acc: State;
+  start: usize;
+  end: usize;
+  exits: Exit[];
+};
 type Site = { id: usize; start: usize; end: usize };
 
 // What the checker logs is declared beside the error that carries a failed check's log out.
@@ -156,12 +278,31 @@ function sharedParam(p: Ref<Param>): boolean {
 }
 
 /** @throws {CompileError} */
-export function checkMoves<T extends Tables, B extends Body, I extends Instance>(tables: Mut<T>, f: Ref<B>, instance: Ref<I>, origins: Origin[]): { captures: Set<LocalId>; consumes: Set<usize>; keeps: boolean; preempts: Set<usize> } {
+export function checkMoves<
+  T extends Tables,
+  B extends Body,
+  I extends Instance,
+>(
+  tables: Mut<T>,
+  f: Ref<B>,
+  instance: Ref<I>,
+  origins: Origin[],
+): {
+  captures: Set<LocalId>;
+  consumes: Set<usize>;
+  keeps: boolean;
+  preempts: Set<usize>;
+} {
   let cx = new MoveCx<T, B, I>(tables, f, instance);
   let checker = new MoveChecker<T, B, I>(cx, origins);
   checker.run(cx);
   if (checker.placeFaults.first !== undefined) throw checker.placeFaults.first;
-  return { captures: checker.movedOut, consumes: checker.consumed, keeps: checker.keepsInThis, preempts: checker.preempts };
+  return {
+    captures: checker.movedOut,
+    consumes: checker.consumed,
+    keeps: checker.keepsInThis,
+    preempts: checker.preempts,
+  };
 }
 
 // Generic over its tables, body and instance, since a parameter of an object type stands for
@@ -186,7 +327,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   origins: Origin[];
   // A place put into a `Ref<T> | null` is lent to the reference the Option holds.
   coercions: Map<usize, Type>;
-  state: State = { moves: new Map<string, Move>(), loans: new Map<f64, Loan>() };
+  state: State = {
+    moves: new Map<string, Move>(),
+    loans: new Map<f64, Loan>(),
+  };
   // The states `break` leaves to each statement, and `continue` takes back to each loop.
   exits = new Map<usize, State>();
   placeFaults = new PlaceFaults();
@@ -214,7 +358,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // What `this` keeps stays held to the end of the body, and after it.
   kept: LocalId;
   // The enclosing call argument currently being evaluated, for borrow-preferring diagnostics.
-  callArg: { target: InstanceId; param: usize; argId: usize } | undefined = undefined;
+  callArg: { target: InstanceId; param: usize; argId: usize } | undefined =
+    undefined;
   // The captures of this closure that a closure made in it moves into itself, and the places
   // whose values are moved out, by node id.
   movedOut = new Set<LocalId>();
@@ -240,20 +385,37 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const to = instance.coercions.getById(at)!;
       const ref = cx.tables.typing.optionRef(to);
       const from = instance.types.getById(at);
-      const fromRef = from !== undefined && typeof from !== "string" && cx.tables.typing.kindOf(from) === "ref";
+      const fromRef =
+        from !== undefined &&
+        typeof from !== "string" &&
+        cx.tables.typing.kindOf(from) === "ref";
       let given: Type = to;
-      if (ref !== undefined && from !== undefined && from !== "null" && cx.tables.typing.optionRef(from) === undefined && !fromRef) given = ref;
+      if (
+        ref !== undefined &&
+        from !== undefined &&
+        from !== "null" &&
+        cx.tables.typing.optionRef(from) === undefined &&
+        !fromRef
+      )
+        given = ref;
       coercions.set(at, given);
     }
     const f = cx.f;
     let last = lastUses(cx.tables, f.body, instance);
-    const kept = cx.tables.arenas.addLocal({ name: "this", type: "void", mutable: false, param: false, id: SYNTHETIC * 3 }).localId;
+    const kept = cx.tables.arenas.addLocal({
+      name: "this",
+      type: "void",
+      mutable: false,
+      param: false,
+      id: SYNTHETIC * 3,
+    }).localId;
     last.set(kept, FOREVER);
     this.origins = origins;
     this.coercions = coercions;
     this.last = last;
     this.kept = kept;
-    for (const l of instance.locals.values()) this.byId.set(cx.tables.arenas.localOf(l).id, l);
+    for (const l of instance.locals.values())
+      this.byId.set(cx.tables.arenas.localOf(l).id, l);
   }
 
   /** @throws {CompileError} */
@@ -266,8 +428,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (id === undefined) continue;
       const type = cx.tables.arenas.localOf(id).type;
       if (!cx.tables.typing.holdsRef(type) || this.state === null) continue;
-      const mutable = this.isRef(cx, type) && cx.tables.typing.rec(type).mutable;
-      this.state.loans.set(-1 - (i as f64), { place: `param ${i}`, mutable, start: p.start, end: p.end, holders: new Set([id]) });
+      const mutable =
+        this.isRef(cx, type) && cx.tables.typing.rec(type).mutable;
+      this.state.loans.set(-1 - (i as f64), {
+        place: `param ${i}`,
+        mutable,
+        start: p.start,
+        end: p.end,
+        holders: new Set([id]),
+      });
     }
     this.statements(cx, f.body);
     this.mutParams(cx);
@@ -279,62 +448,144 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const f = cx.f;
     for (const p of f.params) {
       const written: Ref<TypeNode | undefined> = p.type;
-      if (written === undefined || written.kind !== "ref" || written.name !== "Mut" || p.start >= STD_BASE || p.pattern.kind !== "ident") continue;
+      if (
+        written === undefined ||
+        written.kind !== "ref" ||
+        written.name !== "Mut" ||
+        p.start >= STD_BASE ||
+        p.pattern.kind !== "ident"
+      )
+        continue;
       const id = this.localAt(cx, p);
       cx.tables.session.ownership.params.set(written.start, written.end);
-      if (id === undefined || cx.tables.session.ownership.changed.has(id)) cx.tables.session.ownership.needed.add(written.start);
+      if (id === undefined || cx.tables.session.ownership.changed.has(id))
+        cx.tables.session.ownership.needed.add(written.start);
     }
   }
 
   // The variable at the root of a place.
   rootLocal(cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>): LocalId | undefined {
     // What `pop` took out of an array of references is rooted where the array is.
-    if (e.kind === "nonNull" && e.expr.kind === "call" && e.expr.callee.kind === "member" && this.popsRef(cx, e.expr)) return this.rootLocal(cx, e.expr.callee.object);
-    if (e.kind === "call" && e.callee.kind === "member" && this.popsRef(cx, e)) return this.rootLocal(cx, e.callee.object);
-    if (projection(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) return this.rootLocal(cx, e.expr);
-    if (e.kind === "member" || e.kind === "index") return this.rootLocal(cx, e.object);
+    if (
+      e.kind === "nonNull" &&
+      e.expr.kind === "call" &&
+      e.expr.callee.kind === "member" &&
+      this.popsRef(cx, e.expr)
+    )
+      return this.rootLocal(cx, e.expr.callee.object);
+    if (e.kind === "call" && e.callee.kind === "member" && this.popsRef(cx, e))
+      return this.rootLocal(cx, e.callee.object);
+    if (
+      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    )
+      return this.rootLocal(cx, e.expr);
+    if (e.kind === "member" || e.kind === "index")
+      return this.rootLocal(cx, e.object);
     // An assignment read as a value is rooted where the owned place it stored into is, as `key` names it.
-    if (e.kind === "assign" && e.op === "=" && !this.repointed(cx, e.target)) return this.rootLocal(cx, e.target);
+    if (e.kind === "assign" && e.op === "=" && !this.repointed(cx, e.target))
+      return this.rootLocal(cx, e.target);
     return cx.instance.locals.getById(e.id);
   }
 
   // Whether `this` is at the root of a place.
   rootIsThis(cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>): boolean {
-    if (projection(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) return this.rootIsThis(cx, e.expr);
-    if (e.kind === "member" || e.kind === "index") return this.rootIsThis(cx, e.object);
-    if (e.kind === "assign" && e.op === "=" && !this.repointed(cx, e.target)) return this.rootIsThis(cx, e.target);
+    if (
+      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    )
+      return this.rootIsThis(cx, e.expr);
+    if (e.kind === "member" || e.kind === "index")
+      return this.rootIsThis(cx, e.object);
+    if (e.kind === "assign" && e.op === "=" && !this.repointed(cx, e.target))
+      return this.rootIsThis(cx, e.target);
     return e.kind === "this" || e.kind === "super";
   }
 
   // The place at the root of a place, and where it is named.
-  rootPlace(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>): { place: string | undefined; at: Spot } {
-    if (projection(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) return this.rootPlace(cx, e.expr);
-    if (e.kind === "member" || e.kind === "index") return this.rootPlace(cx, e.object);
+  rootPlace(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Named>,
+  ): { place: string | undefined; at: Spot } {
+    if (
+      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    )
+      return this.rootPlace(cx, e.expr);
+    if (e.kind === "member" || e.kind === "index")
+      return this.rootPlace(cx, e.object);
     return { place: this.key(cx, e), at: this.spot(cx, e) };
   }
 
   // Whether a value, through its projections, is one JS gives anew at each use.
   copiedOut(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
-    if (projection(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) return this.copiedOut(cx, e.expr);
+    if (
+      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    )
+      return this.copiedOut(cx, e.expr);
     return cx.instance.copiesOut.has(e);
   }
 
   // `fromCall` of the place a value a call gave is read from, through its fields, elements and
   // projections; and `hold` and `lentInto` of it.
-  fromCallProjected(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
-    if (unwraps(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) return this.fromCallProjected(cx, e.expr);
-    if ((e.kind === "member" && !cx.instance.calls.has(e)) || e.kind === "index") return this.fromCallProjected(cx, e.object);
-    if (e.kind === "nonNull" || e.kind === "as") return this.fromCallProjected(cx, e.expr);
+  fromCallProjected(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    if (
+      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    )
+      return this.fromCallProjected(cx, e.expr);
+    if (
+      (e.kind === "member" && !cx.instance.calls.has(e)) ||
+      e.kind === "index"
+    )
+      return this.fromCallProjected(cx, e.object);
+    if (e.kind === "nonNull" || e.kind === "as")
+      return this.fromCallProjected(cx, e.expr);
     return this.fromCall(cx, e);
   }
 
   /** @throws {CompileError} */
-  holdProjected(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, e: Ref<Expr>): void {
-    if (unwraps(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) {
+  holdProjected(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+  ): void {
+    if (
+      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    ) {
       this.holdProjected(cx, holder, e.expr);
       return;
     }
-    if ((e.kind === "member" && !cx.instance.calls.has(e)) || e.kind === "index") {
+    if (
+      (e.kind === "member" && !cx.instance.calls.has(e)) ||
+      e.kind === "index"
+    ) {
       this.holdProjected(cx, holder, e.object);
       return;
     }
@@ -345,12 +596,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.hold(cx, holder, e);
   }
 
-  lentProjected(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, out: Mut<Part[]>): void {
-    if (unwraps(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) {
+  lentProjected(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    out: Mut<Part[]>,
+  ): void {
+    if (
+      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    ) {
       this.lentProjected(cx, e.expr, out);
       return;
     }
-    if ((e.kind === "member" && !cx.instance.calls.has(e)) || e.kind === "index") {
+    if (
+      (e.kind === "member" && !cx.instance.calls.has(e)) ||
+      e.kind === "index"
+    ) {
       this.lentProjected(cx, e.object, out);
       return;
     }
@@ -377,7 +642,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
   // The record of a type that isn't a primitive.
   record(cx: Ref<MoveCx<T, B, I>>, t: Type | undefined) {
-    return t === undefined || typeof t === "string" ? undefined : cx.tables.typing.rec(t);
+    return t === undefined || typeof t === "string"
+      ? undefined
+      : cx.tables.typing.rec(t);
   }
 
   // The reference variables declared anywhere inside a statement.
@@ -389,16 +656,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // The variables declared anywhere inside a statement, or only the reference ones, added to
   // `out`. A catch's parameter counts unless only references do.
-  declaredIn(cx: Ref<MoveCx<T, B, I>>, s: Ref<Stmt>, out: Mut<LocalId[]>, refs: boolean): void {
+  declaredIn(
+    cx: Ref<MoveCx<T, B, I>>,
+    s: Ref<Stmt>,
+    out: Mut<LocalId[]>,
+    refs: boolean,
+  ): void {
     switch (s.kind) {
       case "let": {
         const id = this.localAt(cx, s)!;
-        if (!refs || cx.tables.typing.holdsRef(cx.tables.arenas.localOf(id).type)) out.push(id);
+        if (
+          !refs ||
+          cx.tables.typing.holdsRef(cx.tables.arenas.localOf(id).type)
+        )
+          out.push(id);
         return;
       }
       case "if":
         for (const x of s.then) this.declaredIn(cx, x, out, refs);
-        if (s.else !== undefined) for (const x of s.else) this.declaredIn(cx, x, out, refs);
+        if (s.else !== undefined)
+          for (const x of s.else) this.declaredIn(cx, x, out, refs);
         return;
       case "block":
       case "comptime":
@@ -413,7 +690,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         return;
       case "forOf": {
         const each = cx.instance.locals.getById(s.left.id)!;
-        if (!refs || cx.tables.typing.holdsRef(cx.tables.arenas.localOf(each).type)) out.push(each);
+        if (
+          !refs ||
+          cx.tables.typing.holdsRef(cx.tables.arenas.localOf(each).type)
+        )
+          out.push(each);
         for (const x of s.body) this.declaredIn(cx, x, out, refs);
         return;
       }
@@ -421,14 +702,22 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.declaredIn(cx, s.body, out, refs);
         return;
       case "switch":
-        for (const c of s.cases) for (const x of c.body) this.declaredIn(cx, x, out, refs);
+        for (const c of s.cases)
+          for (const x of c.body) this.declaredIn(cx, x, out, refs);
         return;
       case "try": {
         for (const x of s.block) this.declaredIn(cx, x, out, refs);
         const caught = s.param !== undefined ? this.localAt(cx, s) : undefined;
-        if (caught !== undefined && (!refs || cx.tables.typing.holdsRef(cx.tables.arenas.localOf(caught).type))) out.push(caught);
-        if (s.handler !== undefined) for (const x of s.handler) this.declaredIn(cx, x, out, refs);
-        if (s.finalizer !== undefined) for (const x of s.finalizer) this.declaredIn(cx, x, out, refs);
+        if (
+          caught !== undefined &&
+          (!refs ||
+            cx.tables.typing.holdsRef(cx.tables.arenas.localOf(caught).type))
+        )
+          out.push(caught);
+        if (s.handler !== undefined)
+          for (const x of s.handler) this.declaredIn(cx, x, out, refs);
+        if (s.finalizer !== undefined)
+          for (const x of s.finalizer) this.declaredIn(cx, x, out, refs);
         return;
       }
       default:
@@ -438,12 +727,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // A reference declared in a list of statements lets go of what it holds as the list ends.
   /** @throws {CompileError} */
-  statements(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, list: Ref<Stmt[]>): void {
+  statements(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    list: Ref<Stmt[]>,
+  ): void {
     for (const s of list) this.statement(cx, s);
     for (const s of list) {
       if (s.kind !== "let") continue;
       const id = this.localAt(cx, s)!;
-      if (cx.tables.typing.holdsRef(cx.tables.arenas.localOf(id).type)) this.release(cx, id);
+      if (cx.tables.typing.holdsRef(cx.tables.arenas.localOf(id).type))
+        this.release(cx, id);
     }
     this.ended(cx, list);
   }
@@ -461,18 +755,30 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // The names a `matches` test binds, each new as a match arm's are, and each borrowing one
   // holding a loan of the place tested.
   /** @throws {CompileError} */
-  testBound(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Extract<Expr, { kind: "matchesPattern" }>>): LocalId[] {
+  testBound(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Extract<Expr, { kind: "matchesPattern" }>>,
+  ): LocalId[] {
     const place = this.key(cx, e.expr);
     let bound: LocalId[] = [];
     for (const b of bindings(e.pattern)) {
       const local = cx.instance.locals.getById(b.id);
       if (local !== undefined) bound.push(local);
     }
-    for (const local of bound) this.revive(cx, String(cx.tables.arenas.localOf(local).id));
+    for (const local of bound)
+      this.revive(cx, String(cx.tables.arenas.localOf(local).id));
     for (const holder of bound) {
       if (!this.isRef(cx, cx.tables.arenas.localOf(holder).type)) continue;
       const key = -(cx.tables.arenas.localOf(holder).id as f64) - 1_000_000;
-      if (place !== undefined && this.state !== null) this.state.loans.set(key, { place, mutable: false, start: e.expr.start, end: e.expr.end, holders: new Set([holder]) });
+      if (place !== undefined && this.state !== null)
+        this.state.loans.set(key, {
+          place,
+          mutable: false,
+          start: e.expr.start,
+          end: e.expr.end,
+          holders: new Set([holder]),
+        });
       this.inherit(cx, holder, e.expr);
     }
     return bound;
@@ -482,26 +788,67 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // variable from outside, and used after. A variable that is itself a reference only copies a
   // pointer to what it borrows, whose own loans are checked where that ends.
   /** @throws {CompileError} */
-  dropped(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, gone: Ref<LocalId[]>, end: usize): void {
+  dropped(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    gone: Ref<LocalId[]>,
+    end: usize,
+  ): void {
     if (this.state === null || gone.length === 0) return;
     let byName = new Map<string, LocalId>();
     for (const l of gone) byName.set(String(cx.tables.arenas.localOf(l).id), l);
     // The first such loan, found before its message is built.
-    let found: { place: string; start: usize; end: usize; root: LocalId; outside: LocalId[] } | undefined = undefined;
+    let found:
+      | {
+          place: string;
+          start: usize;
+          end: usize;
+          root: LocalId;
+          outside: LocalId[];
+        }
+      | undefined = undefined;
     for (const loan of this.state.loans.values()) {
       const root = byName.get(loan.place.split(".")[0]!);
-      if (root === undefined || this.isRef(cx, cx.tables.arenas.localOf(root).type) || this.throughSharedRef(loan.place)) continue;
+      if (
+        root === undefined ||
+        this.isRef(cx, cx.tables.arenas.localOf(root).type) ||
+        this.throughSharedRef(loan.place)
+      )
+        continue;
       let outside: LocalId[] = [];
-      for (const h of loan.holders) if (!gone.includes(h) && (this.last.get(h) ?? -1) > (end as f64)) outside.push(h);
+      for (const h of loan.holders)
+        if (!gone.includes(h) && (this.last.get(h) ?? -1) > (end as f64))
+          outside.push(h);
       if (outside.length === 0) continue;
-      found = { place: loan.place, start: loan.start, end: loan.end, root, outside };
+      found = {
+        place: loan.place,
+        start: loan.start,
+        end: loan.end,
+        root,
+        outside,
+      };
       break;
     }
     if (found === undefined) return;
     const lent = this.pathOf(cx, found.place);
     const holders = this.named(cx, found.outside).join(" and ");
-    let out = catalogued("E0204", found.outside.length > 1 ? "moves.outlivesBlockPlural" : "moves.outlivesBlock", [lent, holders], found.start, found.end);
-    out.notes.push(noted("moves.droppedAtBlockEnd", [cx.tables.arenas.localOf(found.root).name, holders], end, end));
+    let out = catalogued(
+      "E0204",
+      found.outside.length > 1
+        ? "moves.outlivesBlockPlural"
+        : "moves.outlivesBlock",
+      [lent, holders],
+      found.start,
+      found.end,
+    );
+    out.notes.push(
+      noted(
+        "moves.droppedAtBlockEnd",
+        [cx.tables.arenas.localOf(found.root).name, holders],
+        end,
+        end,
+      ),
+    );
     throw out;
   }
 
@@ -538,11 +885,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const name = d.target.kind === "ident" ? d.target.name : "";
         const local = this.localAt(cx, s)!;
         const place = String(cx.tables.arenas.localOf(local).id);
-        const holds = cx.tables.typing.holdsRef(cx.tables.arenas.localOf(local).type);
+        const holds = cx.tables.typing.holdsRef(
+          cx.tables.arenas.localOf(local).type,
+        );
         // A declaration run again by a loop makes a fresh variable, which holds nothing yet.
         this.release(cx, local);
         if (d.init === undefined) {
-          if (this.state !== null) this.state.moves.set(place, { start: d.start, end: d.end, note: consumer("moves.declaredWithoutValue", [name]), passes: copyPasses(this.passes), unassigned: true });
+          if (this.state !== null)
+            this.state.moves.set(place, {
+              start: d.start,
+              end: d.end,
+              note: consumer("moves.declaredWithoutValue", [name]),
+              passes: copyPasses(this.passes),
+              unassigned: true,
+            });
           return;
         }
         this.expr(cx, d.init, consumer("moves.movedOwner", [PLACE, name]));
@@ -554,7 +910,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.expr(cx, s.cond);
         const before = join(this.state, null);
         // A `matches` test's names borrow from the place it tests while the consequent runs.
-        const bound: LocalId[] = s.cond.kind === "matchesPattern" ? this.testBound(cx, s.cond) : [];
+        const bound: LocalId[] =
+          s.cond.kind === "matchesPattern" ? this.testBound(cx, s.cond) : [];
         this.statements(cx, s.then);
         this.dropped(cx, bound, s.end);
         for (const holder of bound) this.release(cx, holder);
@@ -576,20 +933,46 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         // per distinct state, and each way out then carries on from where it ends; the code
         // after the try carries on from the normal way out.
         const finalized = s.finalizer !== undefined;
-        if (finalized) this.frames.push({ kind: "finally", acc: null, start: s.start, end: s.end, exits: [] });
+        if (finalized)
+          this.frames.push({
+            kind: "finally",
+            acc: null,
+            start: s.start,
+            end: s.end,
+            exits: [],
+          });
         if (s.handler !== undefined) {
-          this.frames.push({ kind: "catch", acc: null, start: s.start, end: s.end, exits: [] });
+          this.frames.push({
+            kind: "catch",
+            acc: null,
+            start: s.start,
+            end: s.end,
+            exits: [],
+          });
           this.statements(cx, s.block);
           const handler = this.frames.pop()!;
           const after = join(this.state, null);
           this.state = handler.acc;
           // A raise left the block wherever it was, its variables gone by the catch.
           const gone1 = this.scopedList(cx, s.block);
-          this.dropped(cx, gone1, s.block.length > 0 ? s.block[s.block.length - 1]!.end : s.start);
-          const caught = s.param !== undefined ? this.localAt(cx, s) : undefined;
-          if (caught !== undefined) this.revive(cx, String(cx.tables.arenas.localOf(caught).id));
+          this.dropped(
+            cx,
+            gone1,
+            s.block.length > 0 ? s.block[s.block.length - 1]!.end : s.start,
+          );
+          const caught =
+            s.param !== undefined ? this.localAt(cx, s) : undefined;
+          if (caught !== undefined)
+            this.revive(cx, String(cx.tables.arenas.localOf(caught).id));
           this.statements(cx, s.handler);
-          if (caught !== undefined) this.dropped(cx, [caught], s.handler.length > 0 ? s.handler[s.handler.length - 1]!.end : s.start);
+          if (caught !== undefined)
+            this.dropped(
+              cx,
+              [caught],
+              s.handler.length > 0
+                ? s.handler[s.handler.length - 1]!.end
+                : s.start,
+            );
           this.state = join(after, this.state);
         } else this.statements(cx, s.block);
         if (!finalized) return;
@@ -620,15 +1003,24 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "forOf": {
         // Like JavaScript closing a generator when its loop ends, the loop takes one it owns.
         const taken = cx.instance.types.get(s.right);
-        if (taken !== undefined && !this.isRef(cx, taken) && (cx.tables.typing.yieldsOf(taken) ?? cx.tables.typing.yieldsOf(taken, true)) !== undefined) {
+        if (
+          taken !== undefined &&
+          !this.isRef(cx, taken) &&
+          (cx.tables.typing.yieldsOf(taken) ??
+            cx.tables.typing.yieldsOf(taken, true)) !== undefined
+        ) {
           this.expr(cx, s.right, consumer("moves.movedForOf", [PLACE]));
           // What the generator borrows stays lent until the loop ends.
           const holder = this.loopHolder(cx, s);
-          if (this.key(cx, s.right) !== undefined) this.inherit(cx, holder, s.right);
+          if (this.key(cx, s.right) !== undefined)
+            this.inherit(cx, holder, s.right);
           else this.hold(cx, holder, s.right);
           // A reference it yields borrows what the generator does, as long as the loop's holder.
           const eachLocal = cx.instance.locals.getById(s.left.id)!;
-          if (cx.tables.typing.holdsRef(cx.tables.arenas.localOf(eachLocal).type)) this.inheritFrom(cx, eachLocal, holder);
+          if (
+            cx.tables.typing.holdsRef(cx.tables.arenas.localOf(eachLocal).type)
+          )
+            this.inheritFrom(cx, eachLocal, holder);
           // Each pass gives the variable a new value, which it owns.
           const each = String(cx.tables.arenas.localOf(eachLocal).id);
           this.loop(cx, s, each);
@@ -638,35 +1030,76 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.expr(cx, s.right);
         const place = this.key(cx, s.right);
         const each = cx.instance.locals.getById(s.left.id)!;
-        const eachRef = cx.tables.typing.holdsRef(cx.tables.arenas.localOf(each).type);
+        const eachRef = cx.tables.typing.holdsRef(
+          cx.tables.arenas.localOf(each).type,
+        );
         // A string's loop holds a reference of its own, so its variable stays free to change.
-        const text = (this.coercions.get(s.right.id) ?? cx.instance.types.get(s.right)) === "string";
+        const text =
+          (this.coercions.get(s.right.id) ?? cx.instance.types.get(s.right)) ===
+          "string";
         // An `Iterable<T>` parameter's loop gives owned values, through the `[Symbol.iterator]()`
         // call it makes of a class, or at the definition, where nothing says what it stands for.
-        const owning = text || s.await || (cx.instance.iterators !== undefined && cx.instance.iterators.has(s)) || (taken !== undefined && cx.tables.typing.iterableElement(taken) !== undefined && cx.tables.typing.lower(taken) === taken);
+        const owning =
+          text ||
+          s.await ||
+          (cx.instance.iterators !== undefined &&
+            cx.instance.iterators.has(s)) ||
+          (taken !== undefined &&
+            cx.tables.typing.iterableElement(taken) !== undefined &&
+            cx.tables.typing.lower(taken) === taken);
         if (place !== undefined && this.state !== null && !text) {
           const at2 = this.spot(cx, s.right);
           const mutable = s.mutable === true;
           this.free(cx, place, at2, mutable ? "lend mutably" : "lend");
-          if (this.state !== null) this.state.loans.set(s.right.start as f64, { place, mutable, start: s.right.start, end: s.right.end, holders: new Set(), call: "the loop", loop: true });
+          if (this.state !== null)
+            this.state.loans.set(s.right.start as f64, {
+              place,
+              mutable,
+              start: s.right.start,
+              end: s.right.end,
+              holders: new Set(),
+              call: "the loop",
+              loop: true,
+            });
           if (cx.tables.session.borrows !== undefined) {
             const text = `'${this.pathOf(cx, place)}' is lent to the 'for...of' loop`;
-            this.log(cx, { kind: "lend", start: s.right.start, end: s.right.end, text });
+            this.log(cx, {
+              kind: "lend",
+              start: s.right.start,
+              end: s.right.end,
+              text,
+            });
           }
-          if (eachRef && this.state !== null) this.state.loans.set(-(s.start as f64) - 1, { place: `${place}.[]`, mutable, start: s.right.start, end: s.right.end, holders: new Set([each]) });
+          if (eachRef && this.state !== null)
+            this.state.loans.set(-(s.start as f64) - 1, {
+              place: `${place}.[]`,
+              mutable,
+              start: s.right.start,
+              end: s.right.end,
+              holders: new Set([each]),
+            });
           // An array reached through a reference keeps what that reference borrows lent until
           // the loop ends, and an element that is a reference holds it too.
           // One holder per loop, so passes over it reach the same state and the check settles.
           const holder = this.loopHolder(cx, s);
           this.inherit(cx, holder, s.right);
           if (eachRef) this.inherit(cx, each, s.right);
-        } else if (this.state !== null && !text && this.fromCallProjected(cx, s.right)) {
+        } else if (
+          this.state !== null &&
+          !text &&
+          this.fromCallProjected(cx, s.right)
+        ) {
           // Over a reference a call gave, or a field or element of one, the loop keeps what that
           // reference borrows lent until it ends.
           const holder = this.loopHolder(cx, s);
           this.holdProjected(cx, holder, s.right);
           if (eachRef) this.holdProjected(cx, each, s.right);
-        } else if (this.state !== null && !text && place === undefined && cx.tables.typing.holdsRef(cx.instance.types.get(s.right) ?? "void")) {
+        } else if (
+          this.state !== null &&
+          !text &&
+          place === undefined &&
+          cx.tables.typing.holdsRef(cx.instance.types.get(s.right) ?? "void")
+        ) {
           // Over a temporary holding references, the loop and its variable hold what it did.
           const holder = this.loopHolder(cx, s);
           this.hold(cx, holder, s.right);
@@ -674,11 +1107,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         }
         // Each pass may end the loop, like a condition that may be false. Each pass gives a
         // string's variable a new string, and a Channel's the value it received, which it owns.
-        const revived = owning ? String(cx.tables.arenas.localOf(each).id) : undefined;
+        const revived = owning
+          ? String(cx.tables.arenas.localOf(each).id)
+          : undefined;
         this.loop(cx, s, revived);
         // Only the loop's own loan ends with it: a receiver's loan sits at the same offset, and
         // stays for whatever the body kept once the loop and its variable let go of it.
-        if (this.state !== null && this.state.loans.get(s.right.start as f64)?.loop === true) this.state.loans.delete(s.right.start as f64);
+        if (
+          this.state !== null &&
+          this.state.loans.get(s.right.start as f64)?.loop === true
+        )
+          this.state.loans.delete(s.right.start as f64);
         const done = this.loopHolders.get(s.id);
         if (done !== undefined) this.release(cx, done);
         this.release(cx, each);
@@ -687,7 +1126,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "labeled": {
         this.exits.set(s.id, null);
         this.statement(cx, s.body);
-        this.state = join(this.state, (this.exits.get(s.id) ?? null));
+        this.state = join(this.state, this.exits.get(s.id) ?? null);
         const gone3 = this.scoped(cx, s.body);
         this.dropped(cx, gone3, s.end);
         for (const local of this.inside(cx, s.body)) this.release(cx, local);
@@ -697,9 +1136,21 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.expr(cx, s.discriminant);
         const discOwn = cx.instance.types.get(s.discriminant);
         const discCoerced = this.coercions.get(s.discriminant.id);
-        const forceDisc = (discOwn !== undefined && cx.tables.typing.holdsMoveOnly(this.deref(cx, discOwn))) || (discCoerced !== undefined && cx.tables.typing.holdsMoveOnly(this.deref(cx, discCoerced)));
+        const forceDisc =
+          (discOwn !== undefined &&
+            cx.tables.typing.holdsMoveOnly(this.deref(cx, discOwn))) ||
+          (discCoerced !== undefined &&
+            cx.tables.typing.holdsMoveOnly(this.deref(cx, discCoerced)));
         let loanIdx: { n: usize } = { n: 0 };
-        this.lendReadPlaces(cx, s.discriminant, forceDisc, SWITCHING, s.id, s.start, loanIdx);
+        this.lendReadPlaces(
+          cx,
+          s.discriminant,
+          forceDisc,
+          SWITCHING,
+          s.id,
+          s.start,
+          loanIdx,
+        );
         this.exits.set(s.id, null);
         let caseEntries: State[] = [];
         for (const c of s.cases) {
@@ -715,13 +1166,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         let falling: State = null;
         let caseIdx: usize = 0;
         for (const c of s.cases) {
-          if (c.test !== undefined) this.state = join(caseEntries[caseIdx]!, falling);
+          if (c.test !== undefined)
+            this.state = join(caseEntries[caseIdx]!, falling);
           else this.state = join(afterTests, falling);
           caseIdx++;
           this.statements(cx, c.body);
           falling = join(this.state, null);
         }
-        this.state = join(join(falling, (this.exits.get(s.id) ?? null)), s.cases.some((c) => c.test === undefined) ? null : afterTests);
+        this.state = join(
+          join(falling, this.exits.get(s.id) ?? null),
+          s.cases.some((c) => c.test === undefined) ? null : afterTests,
+        );
         const gone4 = this.scoped(cx, s);
         this.dropped(cx, gone4, s.end);
         for (const local of this.inside(cx, s)) this.release(cx, local);
@@ -730,7 +1185,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "break":
       case "continue": {
         const target = cx.instance.jumps.get(s)!;
-        this.jumping(cx, { id: target.id, start: target.start, end: target.end }, s.kind);
+        this.jumping(
+          cx,
+          { id: target.id, start: target.start, end: target.end },
+          s.kind,
+        );
         this.state = null;
         return;
       }
@@ -746,11 +1205,22 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const arm = cx.instance.jumps.get(s)!;
           const [consume, discarded] = this.arms.get(arm.id)!;
           if (s.value !== undefined) {
-            const given = this.moveOnlyConsume(cx, s.value, s.value, consume, "this match", discarded);
+            const given = this.moveOnlyConsume(
+              cx,
+              s.value,
+              s.value,
+              consume,
+              "this match",
+              discarded,
+            );
             this.expr(cx, s.value, given, discarded);
             this.rejectMatchTempReturn(cx, s.value, arm.id);
           }
-          this.jumping(cx, { id: arm.id, start: arm.start, end: arm.end }, "break");
+          this.jumping(
+            cx,
+            { id: arm.id, start: arm.start, end: arm.end },
+            "break",
+          );
           this.state = null;
           return;
         }
@@ -771,11 +1241,23 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Checks a loop until a pass changes nothing: its condition, a `for...of` loop's variable
   // given its new value (`revived`, when it owns that value), the body and a `for` loop's update.
   /** @throws {CompileError} */
-  loop(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Stmt>, revived?: string): void {
+  loop(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Stmt>,
+    revived?: string,
+  ): void {
     const bodyFirst = s.kind === "doWhile";
     const entry = join(this.state, null);
     let back: State = null;
-    const shown = s.kind === "forOf" ? "for...of" : s.kind === "doWhile" ? "do...while" : s.kind === "while" ? "while" : "for";
+    const shown =
+      s.kind === "forOf"
+        ? "for...of"
+        : s.kind === "doWhile"
+          ? "do...while"
+          : s.kind === "while"
+            ? "while"
+            : "for";
     this.loopHeads.set(s.id, { start: s.start, end: s.end, shown });
     for (let pass: usize = 0; ; pass++) {
       this.passes.set(s.id, pass);
@@ -786,19 +1268,35 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       let leaving: State = null;
       if (!bodyFirst) leaving = this.loopTest(cx, s);
       if (revived !== undefined) this.revive(cx, revived);
-      if (s.kind === "while" || s.kind === "doWhile" || s.kind === "for" || s.kind === "forOf") this.statements(cx, s.body);
-      this.state = join(this.state, (this.nexts.get(s.id) ?? null));
+      if (
+        s.kind === "while" ||
+        s.kind === "doWhile" ||
+        s.kind === "for" ||
+        s.kind === "forOf"
+      )
+        this.statements(cx, s.body);
+      this.state = join(this.state, this.nexts.get(s.id) ?? null);
       // However a pass ended, `continue` included, its body's variables are gone, and a holder
       // used anywhere in the loop is used again on the next pass.
-      const gone5 = s.kind === "for" ? this.scopedList(cx, s.body) : this.scoped(cx, s);
+      const gone5 =
+        s.kind === "for" ? this.scopedList(cx, s.body) : this.scoped(cx, s);
       this.dropped(cx, gone5, s.end - 1);
       // References declared in the body are gone by the time the loop comes round or ends,
       // however it left the body; a `for` loop's initializer outlives every pass.
-      for (const local of s.kind === "for" ? this.insideList(cx, s.body) : this.inside(cx, s)) this.release(cx, local);
+      for (const local of s.kind === "for"
+        ? this.insideList(cx, s.body)
+        : this.inside(cx, s))
+        this.release(cx, local);
       if (bodyFirst) leaving = this.loopTest(cx, s);
-      else if (s.kind === "for" && s.update !== undefined && s.update.kind === "sequence") for (const part of s.update.exprs) this.expr(cx, part, undefined, true);
-      else if (s.kind === "for" && s.update !== undefined) this.expr(cx, s.update, undefined, true);
-      leaving = join(leaving, (this.exits.get(s.id) ?? null));
+      else if (
+        s.kind === "for" &&
+        s.update !== undefined &&
+        s.update.kind === "sequence"
+      )
+        for (const part of s.update.exprs) this.expr(cx, part, undefined, true);
+      else if (s.kind === "for" && s.update !== undefined)
+        this.expr(cx, s.update, undefined, true);
+      leaving = join(leaving, this.exits.get(s.id) ?? null);
       const after = join(this.state, null);
       const quiet = this.preemptible(cx, s.end - 1);
       this.state = leaving;
@@ -824,8 +1322,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Whether a task may stop at a loop's back-edge, at `at`, to let others run: in a written async
   // function, not a generator, with nothing lent that is used after.
   preemptible(cx: Ref<MoveCx<T, B, I>>, at: usize): boolean {
-    if (this.state === null || cx.f.async !== true || cx.f.generator === true || cx.f.start >= STD_BASE) return false;
-    for (const loan of this.state.loans.values()) if (this.live(cx, loan, at)) return false;
+    if (
+      this.state === null ||
+      cx.f.async !== true ||
+      cx.f.generator === true ||
+      cx.f.start >= STD_BASE
+    )
+      return false;
+    for (const loan of this.state.loans.values())
+      if (this.live(cx, loan, at)) return false;
     return true;
   }
 
@@ -835,8 +1340,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   loopTest(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Stmt>): State {
     if (s.kind === "forOf") return join(this.state, null);
-    if (s.kind === "for") return s.test !== undefined ? this.condition(cx, s.test) : null;
-    if (s.kind === "while" || s.kind === "doWhile") return this.condition(cx, s.cond);
+    if (s.kind === "for")
+      return s.test !== undefined ? this.condition(cx, s.test) : null;
+    if (s.kind === "while" || s.kind === "doWhile")
+      return this.condition(cx, s.cond);
     return null;
   }
 
@@ -850,7 +1357,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // it reach the same state and the check settles.
   loopHolder(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Stmt>): LocalId {
     let holder = this.loopHolders.get(s.id);
-    if (holder === undefined) holder = cx.tables.arenas.addLocal({ name: "for...of", type: "void", mutable: false, param: false, id: SYNTHETIC + s.start }).localId;
+    if (holder === undefined)
+      holder = cx.tables.arenas.addLocal({
+        name: "for...of",
+        type: "void",
+        mutable: false,
+        param: false,
+        id: SYNTHETIC + s.start,
+      }).localId;
     this.loopHolders.set(s.id, holder);
     this.last.set(holder, s.end as f64);
     return holder;
@@ -860,16 +1374,30 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // value that is only read, like a receiver or an operand, is borrowed. A statement's value
   // is discarded.
   /** @throws {CompileError} */
-  expr(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, consume?: Consumer, discarded = false): void {
+  expr(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    consume?: Consumer,
+    discarded = false,
+  ): void {
     this.exprIn(cx, e, consume, discarded);
-    if (this.bases.has(e.id) && !this.afterBase.has(e.id)) this.afterBase.set(e.id, join(this.state, null));
+    if (this.bases.has(e.id) && !this.afterBase.has(e.id))
+      this.afterBase.set(e.id, join(this.state, null));
   }
 
   // Ends a chain whose base is node `base`: the links after the base may not have run, so what
   // the base left, or for a base read as a place, which changes nothing, the state from before
   // the chain, is joined in. The chain that began watching the base stops.
-  chainEnd(this: Mut<this>, base: usize, before: Ref<State>, owns: boolean): void {
-    const left = this.afterBase.has(base) ? join(this.afterBase.get(base)!, null) : join(before, null);
+  chainEnd(
+    this: Mut<this>,
+    base: usize,
+    before: Ref<State>,
+    owns: boolean,
+  ): void {
+    const left = this.afterBase.has(base)
+      ? join(this.afterBase.get(base)!, null)
+      : join(before, null);
     this.state = join(left, this.state);
     if (!owns) return;
     this.bases.delete(base);
@@ -878,16 +1406,25 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // A `match` expression, apart from `exprIn` so the stack each nested expression takes stays small.
   /** @throws {CompileError} */
-  matchIn(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, consume: Consumer | undefined, discarded: boolean): void {
+  matchIn(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    consume: Consumer | undefined,
+    discarded: boolean,
+  ): void {
     if (e.kind !== "match") return;
     this.expr(cx, e.subject);
     const place = this.key(cx, e.subject);
     const subjectType = cx.instance.types.get(e.subject);
-    const freshSubject = place === undefined && (subjectType === undefined || !this.isRef(cx, subjectType));
+    const freshSubject =
+      place === undefined &&
+      (subjectType === undefined || !this.isRef(cx, subjectType));
     const subjectPlace = `${MATCH_TEMP}${e.id}`;
     let entry = join(this.state, null);
     let after: State = null;
-    if (freshSubject) this.matchTemps.push({ place: subjectPlace, start: e.start, end: e.end });
+    if (freshSubject)
+      this.matchTemps.push({ place: subjectPlace, start: e.start, end: e.end });
     try {
       for (const arm of e.arms) {
         this.state = join(entry, null);
@@ -902,26 +1439,52 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           }
         }
         // Each time an arm is entered, its bindings are new, as a loop's `let` is.
-        for (const local of bound) this.revive(cx, String(cx.tables.arenas.localOf(local).id));
+        for (const local of bound)
+          this.revive(cx, String(cx.tables.arenas.localOf(local).id));
         let borrowing: LocalId[] = [];
-        for (const l of bound) if (this.isRef(cx, cx.tables.arenas.localOf(l).type)) borrowing.push(l);
+        for (const l of bound)
+          if (this.isRef(cx, cx.tables.arenas.localOf(l).type))
+            borrowing.push(l);
         for (const holderId of borrowing) {
-          const key = -(cx.tables.arenas.localOf(holderId).id as f64) - 1_000_000;
-          if (place !== undefined && this.state !== null) this.state.loans.set(key, { place, mutable: false, start: e.subject.start, end: e.subject.end, holders: new Set([holderId]) });
+          const key =
+            -(cx.tables.arenas.localOf(holderId).id as f64) - 1_000_000;
+          if (place !== undefined && this.state !== null)
+            this.state.loans.set(key, {
+              place,
+              mutable: false,
+              start: e.subject.start,
+              end: e.subject.end,
+              holders: new Set([holderId]),
+            });
           // Through a reference, the binding holds what that reference borrows, a reference a
           // call gave included.
           this.inherit(cx, holderId, e.subject);
-          if (place === undefined && this.fromCallProjected(cx, e.subject)) this.holdProjected(cx, holderId, e.subject);
+          if (place === undefined && this.fromCallProjected(cx, e.subject))
+            this.holdProjected(cx, holderId, e.subject);
           const localType = cx.tables.arenas.localOf(holderId).type;
           const patType = boundPatType.get(holderId);
           const borrowsSubject = patType === undefined || patType !== localType;
           if (freshSubject && borrowsSubject && this.state !== null) {
-            this.state.loans.set(key - 0.5, { place: subjectPlace, mutable: false, start: e.subject.start, end: e.subject.end, holders: new Set([holderId]) });
+            this.state.loans.set(key - 0.5, {
+              place: subjectPlace,
+              mutable: false,
+              start: e.subject.start,
+              end: e.subject.end,
+              holders: new Set([holderId]),
+            });
           }
         }
         if (arm.guard !== undefined) {
           const at = -(arm.guard.start as f64) - 1;
-          if (place !== undefined && this.state !== null) this.state.loans.set(at, { place, mutable: false, start: arm.guard.start, end: arm.guard.end, holders: new Set(), guard: true });
+          if (place !== undefined && this.state !== null)
+            this.state.loans.set(at, {
+              place,
+              mutable: false,
+              start: arm.guard.start,
+              end: arm.guard.end,
+              holders: new Set(),
+              guard: true,
+            });
           this.guarding.add(arm.guard.start);
           this.expr(cx, arm.guard);
           this.guarding.delete(arm.guard.start);
@@ -936,13 +1499,21 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.arms.set(arm.body.id, [consume, discarded]);
           this.exits.set(arm.body.id, null);
           this.statement(cx, arm.body);
-          this.state = join(this.state, (this.exits.get(arm.body.id) ?? null));
+          this.state = join(this.state, this.exits.get(arm.body.id) ?? null);
           const gone9 = [...this.scoped(cx, arm.body), ...bound];
           this.dropped(cx, gone9, arm.body.end);
         } else {
-          const given = this.moveOnlyConsume(cx, e, arm.body, consume, "this match", discarded);
+          const given = this.moveOnlyConsume(
+            cx,
+            e,
+            arm.body,
+            consume,
+            "this match",
+            discarded,
+          );
           this.expr(cx, arm.body, given, discarded);
-          if (freshSubject && !discarded) this.rejectMatchTempValue(cx, arm.body, subjectPlace, e.end);
+          if (freshSubject && !discarded)
+            this.rejectMatchTempValue(cx, arm.body, subjectPlace, e.end);
           this.dropped(cx, bound, arm.body.end);
         }
         for (const holder of borrowing) this.release(cx, holder);
@@ -956,13 +1527,25 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   /** @throws {CompileError} */
-  exprIn(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, consume?: Consumer, discarded = false): void {
+  exprIn(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    consume?: Consumer,
+    discarded = false,
+  ): void {
     // A value lent to a reference stays where it is.
     const lentAs = this.coercions.get(e.id);
-    if (lentAs !== undefined && this.isRef(cx, lentAs) && !this.isRef(cx, cx.instance.types.get(e)!)) consume = undefined;
+    if (
+      lentAs !== undefined &&
+      this.isRef(cx, lentAs) &&
+      !this.isRef(cx, cx.instance.types.get(e)!)
+    )
+      consume = undefined;
     if (consume !== undefined) {
       this.handing(cx, e);
-      if (lentAs !== undefined || readsFrom(e).id !== e.id) this.keptWhole(cx, e, lentAs);
+      if (lentAs !== undefined || readsFrom(e).id !== e.id)
+        this.keptWhole(cx, e, lentAs);
     }
     switch (e.kind) {
       case "int":
@@ -970,7 +1553,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "string":
         return;
       case "ident":
-        if ((cx.instance.envs !== undefined && cx.instance.envs.has(e))) {
+        if (cx.instance.envs !== undefined && cx.instance.envs.has(e)) {
           this.made(cx, e);
           return;
         }
@@ -988,24 +1571,58 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.use(cx, e, consume);
           return;
         }
-        if (consume !== undefined && this.state !== null && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) {
+        if (
+          consume !== undefined &&
+          this.state !== null &&
+          !cx.tables.typing.isCopy(cx.instance.types.get(e)!)
+        ) {
           const info = this.moveFixFor(cx, e, cx.instance.types.get(e)!);
-          throw withFixes(catalogued("E0202", this.hinted(cx, cx.instance.types.get(e)!, "moves.thisBorrowed"), [], e.start, e.end), this.fixesForMove(cx, info));
+          throw withFixes(
+            catalogued(
+              "E0202",
+              this.hinted(cx, cx.instance.types.get(e)!, "moves.thisBorrowed"),
+              [],
+              e.start,
+              e.end,
+            ),
+            this.fixesForMove(cx, info),
+          );
         }
         return;
       case "member":
         if (!cx.instance.types.has(e.object)) return;
         // A field read through `?.` may be no field at all, so there is nothing a move leaves empty.
-        if (consume !== undefined && optionalBase(e) !== undefined && cx.tables.typing.holdsMoveOnly(cx.instance.types.get(e)!) && !(cx.instance.calls.has(e) || cx.instance.copiesOut.has(e) || cx.tables.computed.has(e))) {
-          throw catalogued("E0801", "moves.optionalChain", [this.text(cx, e)], e.start, e.end);
+        if (
+          consume !== undefined &&
+          optionalBase(e) !== undefined &&
+          cx.tables.typing.holdsMoveOnly(cx.instance.types.get(e)!) &&
+          !(
+            cx.instance.calls.has(e) ||
+            cx.instance.copiesOut.has(e) ||
+            cx.tables.computed.has(e)
+          )
+        ) {
+          throw catalogued(
+            "E0801",
+            "moves.optionalChain",
+            [this.text(cx, e)],
+            e.start,
+            e.end,
+          );
         }
         if (this.key(cx, e) !== undefined) {
           this.assignedUnder(cx, e.object);
           // A tuple's length looks at its optional elements and its rest, so none may have moved.
           const held = cx.instance.types.get(e.object)!;
           const low = cx.tables.typing.lower(this.deref(cx, held));
-          const tuple = typeof low === "string" ? undefined : cx.tables.typing.rec(low);
-          if (e.name === "length" && tuple?.kind === "object" && tuple.tuple === true && (tuple.required !== undefined || tuple.rest !== undefined)) {
+          const tuple =
+            typeof low === "string" ? undefined : cx.tables.typing.rec(low);
+          if (
+            e.name === "length" &&
+            tuple?.kind === "object" &&
+            tuple.tuple === true &&
+            (tuple.required !== undefined || tuple.rest !== undefined)
+          ) {
             const at8 = this.spot(cx, e.object);
             const place = this.key(cx, e.object)!;
             this.usable(cx, at8, place);
@@ -1017,7 +1634,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         // any other field is copied out of one.
         if (consume !== undefined) {
           const read = cx.instance.types.get(e)!;
-          if (cx.tables.typing.holdsMoveOnly(read)) this.outOfTemporary(cx, e, e, read);
+          if (cx.tables.typing.holdsMoveOnly(read))
+            this.outOfTemporary(cx, e, e, read);
         }
         this.expr(cx, e.object);
         return;
@@ -1035,8 +1653,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const part: Ref<Part> = lends[i]!;
           for (let k: usize = 0; k < i; k++) {
             const other: Ref<Part> = lends[k]!;
-            if (!overlaps(part.place, other.place) || !(part.mutable || other.mutable)) continue;
-            throw catalogued("E0203", part.mutable && other.mutable ? "moves.borrowedMutablyTwice" : "moves.borrowedMutablyAndShared", [part.at.shown], part.at.start, part.at.end);
+            if (
+              !overlaps(part.place, other.place) ||
+              !(part.mutable || other.mutable)
+            )
+              continue;
+            throw catalogued(
+              "E0203",
+              part.mutable && other.mutable
+                ? "moves.borrowedMutablyTwice"
+                : "moves.borrowedMutablyAndShared",
+              [part.at.shown],
+              part.at.start,
+              part.at.end,
+            );
           }
         }
         for (const p of e.props) {
@@ -1051,18 +1681,35 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           // A shorthand holds its variable as narrowed there.
           else if (p.kind === "shorthand") {
             const literal = cx.instance.types.get(e)!;
-            const type = typeof literal !== "string" ? cx.tables.typing.field(literal, p.name)!.type : literal;
+            const type =
+              typeof literal !== "string"
+                ? cx.tables.typing.field(literal, p.name)!.type
+                : literal;
             this.use(cx, p, into, type);
             let parts: Part[] = [];
             this.shorthandLent(cx, p, e, parts);
-            for (let i: usize = 0; i < parts.length; i++) this.lend(cx, parts[i]!.place, parts[i]!.mutable, parts[i]!.at, undefined, NEW_OBJECT, e.id, parts[i]!.at.start, partKey(parts[i]!.at.start, i));
+            for (let i: usize = 0; i < parts.length; i++)
+              this.lend(
+                cx,
+                parts[i]!.place,
+                parts[i]!.mutable,
+                parts[i]!.at,
+                undefined,
+                NEW_OBJECT,
+                e.id,
+                parts[i]!.at.start,
+                partKey(parts[i]!.at.start, i),
+              );
           }
         }
         this.callEnded(cx, e);
         return;
       }
       case "new": {
-        const name = e.callee.kind === "ident" ? `'new ${e.callee.name}'` : "the constructor";
+        const name =
+          e.callee.kind === "ident"
+            ? `'new ${e.callee.name}'`
+            : "the constructor";
         if (e.args !== undefined) this.handOver(cx, e.args, name, e);
         this.callEnded(cx, e);
         return;
@@ -1074,10 +1721,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const owns = base !== undefined && !this.bases.has(base);
         if (owns) this.bases.add(base!);
         const before = base !== undefined ? join(this.state, null) : null;
-        const shared = lentAs !== undefined && this.isRef(cx, lentAs) && !cx.tables.typing.rec(lentAs).mutable;
-        const cloned = consume !== undefined || shared ? this.cloneSite(cx, e, false) : undefined;
+        const shared =
+          lentAs !== undefined &&
+          this.isRef(cx, lentAs) &&
+          !cx.tables.typing.rec(lentAs).mutable;
+        const cloned =
+          consume !== undefined || shared
+            ? this.cloneSite(cx, e, false)
+            : undefined;
         this.call(cx, e);
-        if (cloned !== undefined && consume !== undefined && this.state !== null) this.state.moves.set(`${SHADOW}${e.start}${SHADOW}${cloned}`, { start: e.start, end: e.end, note: "", passes: copyPasses(this.passes) });
+        if (
+          cloned !== undefined &&
+          consume !== undefined &&
+          this.state !== null
+        )
+          this.state.moves.set(`${SHADOW}${e.start}${SHADOW}${cloned}`, {
+            start: e.start,
+            end: e.end,
+            note: "",
+            passes: copyPasses(this.passes),
+          });
         if (base !== undefined) this.chainEnd(base!, before, owns);
         return;
       }
@@ -1099,7 +1762,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         return;
       // A quote's splices move into the value it makes; other tags became calls.
       case "tagged":
-        if (e.template.kind === "template") for (const x of e.template.exprs) this.expr(cx, x, consumer("moves.movedQuote", [PLACE]));
+        if (e.template.kind === "template")
+          for (const x of e.template.exprs)
+            this.expr(cx, x, consumer("moves.movedQuote", [PLACE]));
         return;
       case "index": {
         const base = optionalBase(e);
@@ -1107,10 +1772,25 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const owns = base !== undefined && !this.bases.has(base);
         if (owns) this.bases.add(base!);
         const before = base !== undefined ? join(this.state, null) : null;
-        if (consume !== undefined && this.element(cx, e) && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) throw this.elementMove(cx, e, cx.instance.types.get(e)!);
+        if (
+          consume !== undefined &&
+          this.element(cx, e) &&
+          !cx.tables.typing.isCopy(cx.instance.types.get(e)!)
+        )
+          throw this.elementMove(cx, e, cx.instance.types.get(e)!);
         // An element read through '?.' is moved out only as a plain index moves one: by a clone.
-        if (consume !== undefined && base !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) {
-          throw catalogued("E0801", "moves.optionalChainElement", [this.text(cx, e)], e.start, e.end);
+        if (
+          consume !== undefined &&
+          base !== undefined &&
+          !cx.tables.typing.isCopy(cx.instance.types.get(e)!)
+        ) {
+          throw catalogued(
+            "E0801",
+            "moves.optionalChainElement",
+            [this.text(cx, e)],
+            e.start,
+            e.end,
+          );
         }
         if (this.key(cx, e) === undefined) this.expr(cx, e.object);
         else {
@@ -1138,17 +1818,41 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "conditional": {
         this.expr(cx, e.cond);
         if (!cx.instance.types.has(e.then)) {
-          const elseGiven = this.moveOnlyConsume(cx, e, e.else, consume, "this conditional");
+          const elseGiven = this.moveOnlyConsume(
+            cx,
+            e,
+            e.else,
+            consume,
+            "this conditional",
+          );
           this.expr(cx, e.else, elseGiven, discarded);
           return;
         }
         if (!cx.instance.types.has(e.else)) {
-          const thenGiven = this.moveOnlyConsume(cx, e, e.then, consume, "this conditional");
+          const thenGiven = this.moveOnlyConsume(
+            cx,
+            e,
+            e.then,
+            consume,
+            "this conditional",
+          );
           this.expr(cx, e.then, thenGiven, discarded);
           return;
         }
-        const thenGiven = this.moveOnlyConsume(cx, e, e.then, consume, "this conditional");
-        const elseGiven = this.moveOnlyConsume(cx, e, e.else, consume, "this conditional");
+        const thenGiven = this.moveOnlyConsume(
+          cx,
+          e,
+          e.then,
+          consume,
+          "this conditional",
+        );
+        const elseGiven = this.moveOnlyConsume(
+          cx,
+          e,
+          e.else,
+          consume,
+          "this conditional",
+        );
         const before = join(this.state, null);
         this.expr(cx, e.then, thenGiven, discarded);
         const then = join(this.state, null);
@@ -1159,14 +1863,28 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       case "binary": {
         // `a ?? b` hands over whichever it gives; a Rust or disposable value, which is never copied, always.
-        const leftGiven = e.op === "??" ? this.moveOnlyConsume(cx, e, e.left, consume, "'??'") : undefined;
-        const rightGiven = e.op === "??" ? this.moveOnlyConsume(cx, e, e.right, consume, "'??'") : undefined;
+        const leftGiven =
+          e.op === "??"
+            ? this.moveOnlyConsume(cx, e, e.left, consume, "'??'")
+            : undefined;
+        const rightGiven =
+          e.op === "??"
+            ? this.moveOnlyConsume(cx, e, e.right, consume, "'??'")
+            : undefined;
         if (e.op === "??") this.outOfBorrow(cx, e.left, e, leftGiven);
         this.expr(cx, e.left, leftGiven);
         const comparing = e.op === "===" || e.op === "!==";
         if (comparing) {
           let loanIdx: { n: usize } = { n: 0 };
-          this.lendReadPlaces(cx, e.left, false, COMPARING, e.id, e.start, loanIdx);
+          this.lendReadPlaces(
+            cx,
+            e.left,
+            false,
+            COMPARING,
+            e.id,
+            e.start,
+            loanIdx,
+          );
         }
         // The right side of `&&`, `||` and `??` may not run.
         const short = e.op === "&&" || e.op === "||" || e.op === "??";
@@ -1192,7 +1910,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           return;
         }
         // An `as` takes what its operand makes, handed on or not.
-        if (consume === undefined && this.coercions.has(e.expr.id) && this.key(cx, e.expr) === undefined && !projectsAway(cx.instance, e.expr)) this.keptWhole(cx, e.expr, this.coercions.get(e.expr.id)!);
+        if (
+          consume === undefined &&
+          this.coercions.has(e.expr.id) &&
+          this.key(cx, e.expr) === undefined &&
+          !projectsAway(cx.instance, e.expr)
+        )
+          this.keptWhole(cx, e.expr, this.coercions.get(e.expr.id)!);
         this.expr(cx, e.expr, consume, discarded);
         return;
       case "satisfies":
@@ -1209,7 +1933,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         return;
       // A yielded value is handed to whoever called `next()`.
       case "yield":
-        if (e.value !== undefined) this.expr(cx, e.value, consumer("moves.movedYield", [PLACE]));
+        if (e.value !== undefined)
+          this.expr(cx, e.value, consumer("moves.movedYield", [PLACE]));
         if (e.value !== undefined) this.yielded(cx, e.value);
         this.suspended(cx, e, "yield");
         this.stillBorrowed(cx, e);
@@ -1220,12 +1945,21 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "pipe": {
         const local = this.localAt(cx, e)!;
         const place = String(cx.tables.arenas.localOf(local).id);
-        const holds = cx.tables.typing.holdsRef(cx.tables.arenas.localOf(local).type);
+        const holds = cx.tables.typing.holdsRef(
+          cx.tables.arenas.localOf(local).type,
+        );
         this.release(cx, local);
         this.expr(cx, e.value, consumer("moves.movedPipe", [PLACE]));
         this.revive(cx, place);
         if (holds) this.rehold(cx, local, e.value);
-        const given = this.moveOnlyConsume(cx, e, e.body, consume, "this pipe", discarded);
+        const given = this.moveOnlyConsume(
+          cx,
+          e,
+          e.body,
+          consume,
+          "this pipe",
+          discarded,
+        );
         this.expr(cx, e.body, given, discarded);
         this.release(cx, local);
         return;
@@ -1256,36 +1990,64 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.state = null;
         return;
       default:
-        assert(false, `the move checker has no case for '${e.kind}' expressions`);
+        assert(
+          false,
+          `the move checker has no case for '${e.kind}' expressions`,
+        );
     }
   }
 
   private isUnknownType(cx: Ref<MoveCx<T, B, I>>, u: Type): boolean {
     const r = cx.tables.typing.recOf(u);
-    return r !== undefined && (r.kind === "unknown" || (r.kind === "union" && r.unknown === true));
+    return (
+      r !== undefined &&
+      (r.kind === "unknown" || (r.kind === "union" && r.unknown === true))
+    );
   }
 
   // Finds the move-only (or opaque `unknown`) type behind widening/pass-through wrappers on a
   // branch/operand (e.g. a disposable class boxed into a `Dyn` or `unknown` by `as` or coercion).
   // Does not unwrap union-narrowing or structural-projection `as` casts that leave a copyable result.
-  private unwrappedMoveOnly(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): Type | undefined {
+  private unwrappedMoveOnly(
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): Type | undefined {
     const t = cx.instance.types.get(e);
     if (t !== undefined) {
       const deref = this.deref(cx, t);
       if (cx.tables.typing.holdsMoveOnly(deref)) return deref;
     }
-    if (e.kind === "satisfies" || e.kind === "unsafe") return this.unwrappedMoveOnly(cx, e.expr);
+    if (e.kind === "satisfies" || e.kind === "unsafe")
+      return this.unwrappedMoveOnly(cx, e.expr);
     if (e.kind === "as") {
-      if (narrowsUnion(cx.tables.typing, cx.instance, this.coercions, e)) return undefined;
-      if (t !== undefined && cx.tables.typing.holdsPart(t, (u) => cx.tables.typing.kindOf(u) === "dyn" || this.isUnknownType(cx, u))) {
+      if (narrowsUnion(cx.tables.typing, cx.instance, this.coercions, e))
+        return undefined;
+      if (
+        t !== undefined &&
+        cx.tables.typing.holdsPart(
+          t,
+          (u) =>
+            cx.tables.typing.kindOf(u) === "dyn" || this.isUnknownType(cx, u),
+        )
+      ) {
         return this.unwrappedMoveOnly(cx, e.expr);
       }
       return undefined;
     }
-    if (e.kind === "nonNull" && redundantBang(e)) return this.unwrappedMoveOnly(cx, e.expr);
+    if (e.kind === "nonNull" && redundantBang(e))
+      return this.unwrappedMoveOnly(cx, e.expr);
     if (t !== undefined) {
       const deref = this.deref(cx, t);
-      if (cx.tables.typing.holdsPart(deref, (u) => cx.tables.typing.kindOf(u) === "dyn" || this.isUnknownType(cx, u), false, true)) return deref;
+      if (
+        cx.tables.typing.holdsPart(
+          deref,
+          (u) =>
+            cx.tables.typing.kindOf(u) === "dyn" || this.isUnknownType(cx, u),
+          false,
+          true,
+        )
+      )
+        return deref;
     }
     return undefined;
   }
@@ -1293,37 +2055,78 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Synthesizes a move reason for expression forms (`conditional`, `match`, `pipe`, `??`) whose
   // codegen always evaluates drop-requiring results via `owned()`, so move-only, `Dyn`, and
   // `unknown` branches move cleanly without over-consuming copyable branches in mixed unions.
-  moveOnlyConsume(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, branch: Ref<Expr>, consume: string | undefined, what: string, discarded: boolean = false): string | undefined {
+  moveOnlyConsume(
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    branch: Ref<Expr>,
+    consume: string | undefined,
+    what: string,
+    discarded: boolean = false,
+  ): string | undefined {
     if (consume !== undefined) return consume;
-    if (discarded || !cx.instance.types.has(e) || cx.instance.types.get(e) === "void") return undefined;
+    if (
+      discarded ||
+      !cx.instance.types.has(e) ||
+      cx.instance.types.get(e) === "void"
+    )
+      return undefined;
     const t = this.unwrappedMoveOnly(cx, branch);
     if (t === undefined) return undefined;
-    if (cx.tables.typing.holdsPart(t, (u) => rustClassOf(cx.tables.typing, u) !== undefined)) return consumer("moves.movedRust", [PLACE, what]);
-    if (cx.tables.typing.holdsMoveOnly(t)) return consumer("moves.movedDisposable", [PLACE, what]);
-    if (cx.tables.typing.holdsPart(t, (u) => cx.tables.typing.kindOf(u) === "dyn", false, true)) return consumer("moves.movedDyn", [PLACE, what]);
+    if (
+      cx.tables.typing.holdsPart(
+        t,
+        (u) => rustClassOf(cx.tables.typing, u) !== undefined,
+      )
+    )
+      return consumer("moves.movedRust", [PLACE, what]);
+    if (cx.tables.typing.holdsMoveOnly(t))
+      return consumer("moves.movedDisposable", [PLACE, what]);
+    if (
+      cx.tables.typing.holdsPart(
+        t,
+        (u) => cx.tables.typing.kindOf(u) === "dyn",
+        false,
+        true,
+      )
+    )
+      return consumer("moves.movedDyn", [PLACE, what]);
     return consumer("moves.movedUnknown", [PLACE, what]);
   }
 
   // A value that may keep references given to it holds them: a holder variable, or `this`, which
   // may be given only what points into this function's parameters, since it outlives the call.
   /** @throws {CompileError} */
-  keep(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, target: Ref<Expr>, values: Ref<Expr[]>, holdingOnly: boolean): void {
+  keep(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    target: Ref<Expr>,
+    values: Ref<Expr[]>,
+    holdingOnly: boolean,
+  ): void {
     let any = false;
     for (const v of values) if (!holdingOnly || this.holding(cx, v)) any = true;
     if (!any) return;
     const k = this.keeper(cx, target);
-    for (const v of values) if (!holdingOnly || this.holding(cx, v)) this.keepValue(cx, k, v);
+    for (const v of values)
+      if (!holdingOnly || this.holding(cx, v)) this.keepValue(cx, k, v);
   }
 
   /** @throws {CompileError} */
-  keepOne(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, target: Ref<Expr>, v: Ref<Expr>): void {
+  keepOne(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    target: Ref<Expr>,
+    v: Ref<Expr>,
+  ): void {
     const k = this.keeper(cx, target);
     this.keepValue(cx, k, v);
   }
 
   // Whether a value given on holds references, as given.
   holding(cx: Ref<MoveCx<T, B, I>>, v: Ref<Expr>): boolean {
-    return cx.tables.typing.holdsRef(this.coercions.get(v.id) ?? cx.instance.types.get(v)!);
+    return cx.tables.typing.holdsRef(
+      this.coercions.get(v.id) ?? cx.instance.types.get(v)!,
+    );
   }
 
   // What keeps the references a target is given: `this`, through its holder, or the variable it
@@ -1333,52 +2136,102 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // Keeping references in what a reference points to would need its owner to hold them.
     const through = this.refThrough(cx, target);
     if (through !== undefined) {
-      throw catalogued("E0801", "moves.keepThroughReference", [through], target.start, target.end);
+      throw catalogued(
+        "E0801",
+        "moves.keepThroughReference",
+        [through],
+        target.start,
+        target.end,
+      );
     }
     // What a closure captures outlives the call that keeps it, like what a reference points to.
     const capture = this.rootLocal(cx, target);
-    if (capture !== undefined && (cx.instance.captures !== undefined && cx.instance.captures.has(capture))) {
-      throw catalogued("E0801", "moves.keepInCapture", [cx.tables.arenas.localOf(capture).name], target.start, target.end);
+    if (
+      capture !== undefined &&
+      cx.instance.captures !== undefined &&
+      cx.instance.captures.has(capture)
+    ) {
+      throw catalogued(
+        "E0801",
+        "moves.keepInCapture",
+        [cx.tables.arenas.localOf(capture).name],
+        target.start,
+        target.end,
+      );
     }
     if (this.rootIsThis(cx, target)) return { self: true };
     const owner = capture;
     if (owner === undefined) return { self: false };
     const type = cx.tables.arenas.localOf(owner).type;
-    return cx.tables.typing.holdsRef(type) && !this.isRef(cx, type) ? { self: false, owner } : { self: false };
+    return cx.tables.typing.holdsRef(type) && !this.isRef(cx, type)
+      ? { self: false, owner }
+      : { self: false };
   }
-
 
   // How the target itself, or the object it reads a field or element of at any depth, reads,
   // when it is a reference or an optional reference.
   refThrough(cx: Ref<MoveCx<T, B, I>>, p: Ref<Expr>): string | undefined {
     const t = cx.instance.types.get(p);
-    if (t !== undefined && (this.isRef(cx, t) || cx.tables.typing.optionRef(t) !== undefined)) return this.text(cx, p);
-    if (p.kind === "member" || p.kind === "index") return this.refThrough(cx, p.object);
-    if (p.kind === "nonNull" || p.kind === "as" || p.kind === "satisfies" || p.kind === "unsafe") return this.refThrough(cx, p.expr);
+    if (
+      t !== undefined &&
+      (this.isRef(cx, t) || cx.tables.typing.optionRef(t) !== undefined)
+    )
+      return this.text(cx, p);
+    if (p.kind === "member" || p.kind === "index")
+      return this.refThrough(cx, p.object);
+    if (
+      p.kind === "nonNull" ||
+      p.kind === "as" ||
+      p.kind === "satisfies" ||
+      p.kind === "unsafe"
+    )
+      return this.refThrough(cx, p.expr);
     if (p.kind === "conditional") {
-      const thenRef = cx.instance.types.has(p.then) ? this.refThrough(cx, p.then) : undefined;
-      return thenRef ?? (cx.instance.types.has(p.else) ? this.refThrough(cx, p.else) : undefined);
+      const thenRef = cx.instance.types.has(p.then)
+        ? this.refThrough(cx, p.then)
+        : undefined;
+      return (
+        thenRef ??
+        (cx.instance.types.has(p.else)
+          ? this.refThrough(cx, p.else)
+          : undefined)
+      );
     }
-    if (p.kind === "binary" && p.op === "??") return this.refThrough(cx, p.left) ?? this.refThrough(cx, p.right);
-    if (p.kind === "assign") return this.refThrough(cx, p.target) ?? this.refThrough(cx, p.value);
+    if (p.kind === "binary" && p.op === "??")
+      return this.refThrough(cx, p.left) ?? this.refThrough(cx, p.right);
+    if (p.kind === "assign")
+      return this.refThrough(cx, p.target) ?? this.refThrough(cx, p.value);
     return undefined;
   }
 
   /** @throws {CompileError} */
-  keepValue(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, k: Ref<Keeper>, v: Ref<Expr>): void {
+  keepValue(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    k: Ref<Keeper>,
+    v: Ref<Expr>,
+  ): void {
     if (k.self) {
       this.keepsInThis = true;
       this.stored(cx, v);
-      if (cx.f.self !== undefined && cx.tables.typing.holdsRef(cx.f.self.type)) this.hold(cx, this.kept, v);
+      if (cx.f.self !== undefined && cx.tables.typing.holdsRef(cx.f.self.type))
+        this.hold(cx, this.kept, v);
     } else if (k.owner !== undefined) this.hold(cx, k.owner, v);
   }
 
   // What a shorthand property lends: its variable, when the field takes a reference to it, or
   // a mutable reference it passes on, as a written `name: name` would.
-  shorthandLent(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, p: Ref<Extract<ObjectProp, { kind: "shorthand" }>>, literal: Ref<Expr>, out: Mut<Part[]>): void {
+  shorthandLent(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    p: Ref<Extract<ObjectProp, { kind: "shorthand" }>>,
+    literal: Ref<Expr>,
+    out: Mut<Part[]>,
+  ): void {
     const local = this.localAt(cx, p);
     const of = cx.instance.types.get(literal);
-    if (local === undefined || of === undefined || typeof of === "string") return;
+    if (local === undefined || of === undefined || typeof of === "string")
+      return;
     const field = cx.tables.typing.field(of, p.name);
     if (field === undefined) return;
     const ref = this.refMutability(cx, field.type);
@@ -1390,44 +2243,118 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // What one element of a literal borrows is lent until the literal is built.
   /** @throws {CompileError} */
-  lendElement(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, x: Ref<Expr>, name: string, literal: Ref<Expr>): void {
+  lendElement(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    x: Ref<Expr>,
+    name: string,
+    literal: Ref<Expr>,
+  ): void {
     // A value that holds no reference once read borrows nothing afterwards.
     const read = this.coercionOf(cx, x) ?? cx.instance.types.get(x) ?? "void";
     if (!cx.tables.typing.holdsRef(read)) return;
     const parts = this.lent(cx, x);
-    for (let i: usize = 0; i < parts.length; i++) this.lend(cx, parts[i]!.place, parts[i]!.mutable, parts[i]!.at, undefined, name, literal.id, parts[i]!.at.start, partKey(parts[i]!.at.start, i));
+    for (let i: usize = 0; i < parts.length; i++)
+      this.lend(
+        cx,
+        parts[i]!.place,
+        parts[i]!.mutable,
+        parts[i]!.at,
+        undefined,
+        name,
+        literal.id,
+        parts[i]!.at.start,
+        partKey(parts[i]!.at.start, i),
+      );
   }
 
   // Arguments are handed over, or lent for the call, in order.
   /** @throws {CompileError} */
-  handOver(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, args: Ref<Expr[]>, name: string, call: Ref<Expr>): void {
+  handOver(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    args: Ref<Expr[]>,
+    name: string,
+    call: Ref<Expr>,
+  ): void {
     let spreadSeen = false;
     for (let i: usize = 0; i < args.length; i++) {
       if (args[i]!.kind === "spread") spreadSeen = true;
-      this.handOverOne(cx, args[i]!, name, call, i === 0, spreadSeen ? undefined : i);
+      this.handOverOne(
+        cx,
+        args[i]!,
+        name,
+        call,
+        i === 0,
+        spreadSeen ? undefined : i,
+      );
     }
   }
 
   /** @throws {CompileError} */
-  handOverOne(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, a: Ref<Expr>, name: string, call: Ref<Expr>, first: boolean, index?: usize): void {
+  handOverOne(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    a: Ref<Expr>,
+    name: string,
+    call: Ref<Expr>,
+    first: boolean,
+    index?: usize,
+  ): void {
     // What crosses into JS is copied there, so it is only read here; a callback is kept by JS,
     // so it is handed over.
     if (cx.tables.jsCrossings.has(call)) {
-      const keptByJs = cx.tables.typing.keptByJs(this.coercions.get(a.id) ?? "void") || cx.tables.typing.keptByJs(cx.instance.types.get(a)!);
-      this.expr(cx, a, keptByJs ? consumer("moves.movedJsKeeps", [PLACE]) : undefined);
+      const keptByJs =
+        cx.tables.typing.keptByJs(this.coercions.get(a.id) ?? "void") ||
+        cx.tables.typing.keptByJs(cx.instance.types.get(a)!);
+      this.expr(
+        cx,
+        a,
+        keptByJs ? consumer("moves.movedJsKeeps", [PLACE]) : undefined,
+      );
       return;
     }
     const helper = call.kind === "call" && call.shown !== undefined && first;
-    const target = call.kind === "call" && index !== undefined ? cx.instance.calls.get(call) : undefined;
-    const prev = this.callArg !== undefined ? { target: this.callArg!.target, param: this.callArg!.param, argId: this.callArg!.argId } : undefined;
-    this.callArg = target !== undefined && index !== undefined ? { target, param: index!, argId: a.id } : undefined;
+    const target =
+      call.kind === "call" && index !== undefined
+        ? cx.instance.calls.get(call)
+        : undefined;
+    const prev =
+      this.callArg !== undefined
+        ? {
+            target: this.callArg!.target,
+            param: this.callArg!.param,
+            argId: this.callArg!.argId,
+          }
+        : undefined;
+    this.callArg =
+      target !== undefined && index !== undefined
+        ? { target, param: index!, argId: a.id }
+        : undefined;
     try {
-      this.expr(cx, a, (helper ? consumer("moves.movedGenerator", [PLACE, name]) : consumer("moves.movedPassed", [PLACE, name])));
+      this.expr(
+        cx,
+        a,
+        helper
+          ? consumer("moves.movedGenerator", [PLACE, name])
+          : consumer("moves.movedPassed", [PLACE, name]),
+      );
     } finally {
       this.callArg = prev;
     }
     const parts = this.lent(cx, a);
-    for (let i: usize = 0; i < parts.length; i++) this.lend(cx, parts[i]!.place, parts[i]!.mutable, parts[i]!.at, undefined, name, call.id, parts[i]!.at.start, partKey(parts[i]!.at.start, i));
+    for (let i: usize = 0; i < parts.length; i++)
+      this.lend(
+        cx,
+        parts[i]!.place,
+        parts[i]!.mutable,
+        parts[i]!.at,
+        undefined,
+        name,
+        call.id,
+        parts[i]!.at.start,
+        partKey(parts[i]!.at.start, i),
+      );
   }
 
   // The places an expression lends a reference to, and how: a place borrowed, a reference
@@ -1438,14 +2365,31 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return out;
   }
 
-  lentInto(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, given: Ref<Expr>, out: Mut<Part[]>): void {
+  lentInto(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    given: Ref<Expr>,
+    out: Mut<Part[]>,
+  ): void {
     const lentAs = this.coercionOf(cx, given);
     this.lentFrom(cx, given, lentAs, out);
   }
 
   // `lentInto` of a value taken out of its wrappers, which `lentAs` was met as.
-  lentFrom(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, lentAs: Type | undefined, out: Mut<Part[]>): void {
-    if (unwraps(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) {
+  lentFrom(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    lentAs: Type | undefined,
+    out: Mut<Part[]>,
+  ): void {
+    if (
+      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    ) {
       this.lentFrom(cx, e.expr, lentAs, out);
       return;
     }
@@ -1474,31 +2418,59 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return;
     }
     if (e.kind === "array") {
-      for (const x of e.elements) if (x !== undefined) this.lentInto(cx, x.kind === "spread" ? x.value : x, out);
+      for (const x of e.elements)
+        if (x !== undefined)
+          this.lentInto(cx, x.kind === "spread" ? x.value : x, out);
       return;
     }
     // A closure made for a call lends what it captures for the call.
-    if (e.kind === "arrow" || (cx.instance.envs !== undefined && cx.instance.envs.has(e))) {
-      for (const c of this.captured(cx, e)) if (!c.held || this.reborrows(cx, c.from!)) out.push({ place: c.place, at: copySpot(c.at), mutable: c.mutable || c.held });
+    if (
+      e.kind === "arrow" ||
+      (cx.instance.envs !== undefined && cx.instance.envs.has(e))
+    ) {
+      for (const c of this.captured(cx, e))
+        if (!c.held || this.reborrows(cx, c.from!))
+          out.push({
+            place: c.place,
+            at: copySpot(c.at),
+            mutable: c.mutable || c.held,
+          });
       return;
     }
     // A field, element or unwrapped Option of a returned reference reaches into what that
     // reference borrows, so it lends what the reference does.
-    if (projectsAway(cx.instance, e) && this.key(cx, e) === undefined && this.fromCallProjected(cx, e)) {
+    if (
+      projectsAway(cx.instance, e) &&
+      this.key(cx, e) === undefined &&
+      this.fromCallProjected(cx, e)
+    ) {
       this.lentProjected(cx, e, out);
       return;
     }
     // An array made with elements put in, or anything read out of it, lends what they do.
     const made = readFrom(e);
-    if (made.kind === "call" && made.callee.kind === "member" && this.pops(cx, made)) {
+    if (
+      made.kind === "call" &&
+      made.callee.kind === "member" &&
+      this.pops(cx, made)
+    ) {
       this.lentInto(cx, made.callee.object, out);
       if (ARRAY_CALLBACKS.has(made.callee.name)) {
-        const place = this.lendsElements(cx, made.callee.object) ? this.key(cx, made.callee.object) : undefined;
-        if (place !== undefined) out.push({ place, at: this.spot(cx, made.callee.object), mutable: false });
+        const place = this.lendsElements(cx, made.callee.object)
+          ? this.key(cx, made.callee.object)
+          : undefined;
+        if (place !== undefined)
+          out.push({
+            place,
+            at: this.spot(cx, made.callee.object),
+            mutable: false,
+          });
         for (const a of made.args) this.lentInto(cx, a, out);
         return;
       }
-      for (let i = given(made.callee.name); i < made.args.length; i++) if (made.args[i]!.kind !== "spread") this.lentInto(cx, made.args[i]!, out);
+      for (let i = given(made.callee.name); i < made.args.length; i++)
+        if (made.args[i]!.kind !== "spread")
+          this.lentInto(cx, made.args[i]!, out);
       return;
     }
     // A call's returned reference lends again what it borrows from, a receiver included; a
@@ -1506,7 +2478,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const from = cx.instance.borrowsFrom.get(e);
     if (from !== undefined) {
       const result = lentAs ?? cx.instance.types.get(e)!;
-      const mutable = this.isRef(cx, result) ? cx.tables.typing.rec(result).mutable : cx.tables.typing.holdsMut(result);
+      const mutable = this.isRef(cx, result)
+        ? cx.tables.typing.rec(result).mutable
+        : cx.tables.typing.holdsMut(result);
       const direct = this.isRef(cx, result);
       for (const s of from) {
         const shared = direct && this.takenShared(cx, e, s);
@@ -1534,7 +2508,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const target = cx.instance.calls.get(e);
     if (target === undefined) return false;
     const f = bodyOf(cx.tables.arenas, cx.tables.arenas.instanceOf(target));
-    if (e.callee.kind === "member" && e.callee.object.id === s.id) return f.self !== undefined && !f.self.mutable && f.self.owned !== true;
+    if (e.callee.kind === "member" && e.callee.object.id === s.id)
+      return f.self !== undefined && !f.self.mutable && f.self.owned !== true;
     for (let i: usize = 0; i < e.args.length && i < f.params.length; i++) {
       if (e.args[i]!.id === s.id) return sharedParam(f.params[i]!);
     }
@@ -1546,11 +2521,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   repointed(cx: Ref<MoveCx<T, B, I>>, target: Ref<Expr>): boolean {
     const t = cx.instance.types.get(target);
     if (this.refMutability(cx, t) === undefined) return false;
-    return !(t !== undefined && this.isRef(cx, t) && this.coercions.has(target.id));
+    return !(
+      t !== undefined &&
+      this.isRef(cx, t) &&
+      this.coercions.has(target.id)
+    );
   }
 
   // Whether a reference, or an Option holding one, is mutable; undefined for any other type.
-  refMutability(cx: Ref<MoveCx<T, B, I>>, t: Type | undefined): boolean | undefined {
+  refMutability(
+    cx: Ref<MoveCx<T, B, I>>,
+    t: Type | undefined,
+  ): boolean | undefined {
     if (t === undefined) return undefined;
     const r = this.isRef(cx, t) ? t : cx.tables.typing.optionRef(t);
     return r === undefined ? undefined : cx.tables.typing.rec(r).mutable;
@@ -1558,11 +2540,22 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // What a call's result borrows from one of its sources: what the source lends, or, for a
   // receiver that is a place, the place itself.
-  sourceInto(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Expr>, mutable: boolean, out: Mut<Part[]>): void {
+  sourceInto(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Expr>,
+    mutable: boolean,
+    out: Mut<Part[]>,
+  ): void {
     const before = out.length;
     this.lentInto(cx, s, out);
     const place = this.key(cx, s);
-    if (out.length > before || place === undefined || this.isRef(cx, cx.instance.types.get(s)!)) return;
+    if (
+      out.length > before ||
+      place === undefined ||
+      this.isRef(cx, cx.instance.types.get(s)!)
+    )
+      return;
     out.push({ place, at: this.spot(cx, s), mutable });
   }
 
@@ -1574,7 +2567,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray`, `assert`, std:math's bit
     // operations, the explicit panics, and the copies between fixed arrays and arrays read their
     // arguments.
-    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.inspectCalls.has(e) || cx.tables.bitCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e) || cx.tables.fixedArrays.has(e) || cx.tables.fixedFroms.has(e)) {
+    if (
+      cx.tables.asserts.has(e) ||
+      cx.tables.panics.has(e) ||
+      cx.tables.printCalls.has(e) ||
+      cx.tables.formatCalls.has(e) ||
+      cx.tables.inspectCalls.has(e) ||
+      cx.tables.bitCalls.has(e) ||
+      cx.tables.jsonCalls.get(e) === "stringify" ||
+      cx.tables.kindTests.has(e) ||
+      cx.tables.fixedArrays.has(e) ||
+      cx.tables.fixedFroms.has(e)
+    ) {
       for (const a of e.args) this.expr(cx, a);
       return;
     }
@@ -1584,7 +2588,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return;
     }
     if (cx.tables.joinCalls.has(e)) {
-      if (e.callee.kind === "member") this.expr(cx, e.callee.object, consumer("moves.movedJoin", [PLACE]));
+      if (e.callee.kind === "member")
+        this.expr(cx, e.callee.object, consumer("moves.movedJoin", [PLACE]));
       return;
     }
     // `Promise.all` and `Promise.race` take each future in their list as an argument, so what
@@ -1593,13 +2598,21 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const name = `'Promise.${e.callee.kind === "member" || e.callee.kind === "ident" ? e.callee.name : ""}'`;
       const list: Ref<Expr> = e.args[0]!;
       if (list.kind === "array") {
-        for (const x of list.elements) if (x !== undefined) this.handOverOne(cx, x, name, e, false);
+        for (const x of list.elements)
+          if (x !== undefined) this.handOverOne(cx, x, name, e, false);
       } else this.handOverOne(cx, list, name, e, false);
       this.callEnded(cx, e);
       return;
     }
     // An iterator helper's call is named by the method written.
-    const name = e.shown !== undefined ? `'${e.shown}'` : e.callee.kind === "member" || e.callee.kind === "ident" ? `'${e.callee.name}'` : e.callee.kind === "super" ? "'super'" : "the function";
+    const name =
+      e.shown !== undefined
+        ? `'${e.shown}'`
+        : e.callee.kind === "member" || e.callee.kind === "ident"
+          ? `'${e.callee.name}'`
+          : e.callee.kind === "super"
+            ? "'super'"
+            : "the function";
     // What the call may keep is held once its own loans have ended.
     const keeps = this.callInside(cx, e, name);
     this.callEnded(cx, e);
@@ -1607,11 +2620,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (cx.instance.raises.has(e)) this.raising(cx);
   }
 
-
-
   // The part of a call checked while its own loans are live: whether what it lends may be kept.
   /** @throws {CompileError} */
-  callInside(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, name: string): boolean {
+  callInside(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    name: string,
+  ): boolean {
     if (e.kind !== "call") return false;
     // A nested function called by name, itself included, uses what it captures for the
     // call: lent shared while its arguments run, so they may read it, then mutably for the
@@ -1621,20 +2637,39 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let captures: CallCapture[] = [];
     const callee: Span = { start: e.callee.start, end: e.callee.end };
     if (cx.tables.selfCalls.has(e)) {
-      if (cx.instance.captures !== undefined) for (const alias of cx.instance.captures.keys()) captures.push({ alias, changes: (cx.instance.changed !== undefined && cx.instance.changed.has(alias)), key: 0 });
+      if (cx.instance.captures !== undefined)
+        for (const alias of cx.instance.captures.keys())
+          captures.push({
+            alias,
+            changes:
+              cx.instance.changed !== undefined &&
+              cx.instance.changed.has(alias),
+            key: 0,
+          });
     } else {
       const built = cx.instance.envs?.get(e);
       if (built !== undefined) {
         const inner = cx.tables.arenas.instanceOf(built.of);
         let aliases: LocalId[] = [];
         for (const alias of inner.captures!.keys()) aliases.push(alias);
-        for (let i: usize = 0; i < built.env.length; i++) captures.push({ alias: built.env[i]!, changes: (inner.changed !== undefined && inner.changed.has(aliases[i]!)), key: 0 });
+        for (let i: usize = 0; i < built.env.length; i++)
+          captures.push({
+            alias: built.env[i]!,
+            changes:
+              inner.changed !== undefined && inner.changed.has(aliases[i]!),
+            key: 0,
+          });
       }
     }
-    for (let i: usize = 0; i < captures.length; i++) captures[i]!.key = -((callee.start as f64) + ((i as f64) + 1) / 8192);
+    for (let i: usize = 0; i < captures.length; i++)
+      captures[i]!.key = -((callee.start as f64) + ((i as f64) + 1) / 8192);
     for (const c of captures) {
       const alias = cx.tables.arenas.localOf(c.alias);
-      const at: Spot = { start: callee.start, end: callee.end, shown: alias.name };
+      const at: Spot = {
+        start: callee.start,
+        end: callee.end,
+        shown: alias.name,
+      };
       const place = String(alias.id);
       const aliasName = alias.name;
       try {
@@ -1642,7 +2677,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       } catch (err) {
         // The variable isn't written at the call, so the message says the function uses it.
         if (err instanceof CompileError && !cx.tables.selfCalls.has(e)) {
-          let out = catalogued(err.code, "moves.usesCaptured", [name, aliasName, err.message], err.start, err.end);
+          let out = catalogued(
+            err.code,
+            "moves.usesCaptured",
+            [name, aliasName, err.message],
+            err.start,
+            err.end,
+          );
           out.notes = copyNotes(err.notes);
           throw withFixes(out, copyFixes(err.fixes));
         }
@@ -1651,11 +2692,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.lend(cx, place, false, at, undefined, name, e.id, at.start, c.key);
     }
     // A closure is read to call it, or taken over when it can run only once.
-    const run = e.callee.kind === "ident" ? cx.tables.typing.lower(cx.instance.types.get(e.callee) ?? "void") : undefined;
+    const run =
+      e.callee.kind === "ident"
+        ? cx.tables.typing.lower(cx.instance.types.get(e.callee) ?? "void")
+        : undefined;
     if (e.callee.kind === "ident" && cx.instance.locals.has(e.callee)) {
       const r = this.record(cx, run);
       const once = r?.kind === "closure" && r.once !== undefined;
-      this.expr(cx, e.callee, once ? consumer("moves.movedCalledOnce", [PLACE]) : undefined);
+      this.expr(
+        cx,
+        e.callee,
+        once ? consumer("moves.movedCalledOnce", [PLACE]) : undefined,
+      );
     }
     // A method's receiver is lent to it for the call, mutably when the method changes it.
     // A mutable receiver is lent shared while the arguments run, so they may read it, and
@@ -1666,49 +2714,102 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const dynOwned = dyn !== undefined && dyn.owned;
     const dynCallable = dyn?.callable !== undefined;
     let calleeLoans: CalleeLoan[] = [];
-    if (e.callee.kind !== "ident" && e.callee.kind !== "member" && e.callee.kind !== "super" && !dynCallable) {
+    if (
+      e.callee.kind !== "ident" &&
+      e.callee.kind !== "member" &&
+      e.callee.kind !== "super" &&
+      !dynCallable
+    ) {
       this.expr(cx, e.callee);
       // A closure value evaluated directly as the callee (such as an immediately-called arrow)
       // borrows what it captures across argument evaluation, upgrading mutable captures for the call.
       const calleeParts = this.lent(cx, e.callee);
       let ci: usize = 0;
       for (const p of calleeParts) {
-        const k = -((callee.start as f64) + (((captures.length + ci) as f64) + 1) / 8192);
+        const k = -(
+          (callee.start as f64) +
+          (((captures.length + ci) as f64) + 1) / 8192
+        );
         ci++;
-        this.lend(cx, p.place, false, p.at, undefined, name, e.id, p.at.start, k);
-        if (p.mutable) calleeLoans.push({ place: p.place, at: copySpot(p.at), changes: true, key: k });
+        this.lend(
+          cx,
+          p.place,
+          false,
+          p.at,
+          undefined,
+          name,
+          e.id,
+          p.at.start,
+          k,
+        );
+        if (p.mutable)
+          calleeLoans.push({
+            place: p.place,
+            at: copySpot(p.at),
+            changes: true,
+            key: k,
+          });
       }
     }
     // Through a Dyn, the receiver its interface declares; a stored callable called as a name,
     // an element or any other value is itself what is lent to the call.
     if (e.callee.kind === "member") {
-      if (fieldCall(cx.tables, cx.instance, e)) return this.callOn(cx, e, name, e.callee, captures, calleeLoans);
+      if (fieldCall(cx.tables, cx.instance, e))
+        return this.callOn(cx, e, name, e.callee, captures, calleeLoans);
       return this.callOn(cx, e, name, e.callee.object, captures, calleeLoans);
     }
-    if (dyn !== undefined && dyn.callable !== undefined) return this.callWithin(cx, e, name, e.callee, dyn.callable.id, captures);
+    if (dyn !== undefined && dyn.callable !== undefined)
+      return this.callWithin(cx, e, name, e.callee, dyn.callable.id, captures);
     return this.callOn(cx, e, name, undefined, captures, calleeLoans);
   }
 
   // A stored callable a call's callee holds, found by id, which it calls on.
   /** @throws {CompileError} */
-  callWithin(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, name: string, at: Ref<Expr>, id: usize, captures: Ref<CallCapture[]>): boolean {
+  callWithin(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    name: string,
+    at: Ref<Expr>,
+    id: usize,
+    captures: Ref<CallCapture[]>,
+  ): boolean {
     if (at.id === id) return this.callOn(cx, e, name, at, captures, []);
-    if (at.kind === "nonNull" || at.kind === "as" || at.kind === "satisfies" || at.kind === "unsafe") return this.callWithin(cx, e, name, at.expr, id, captures);
-    if (at.kind === "member" || at.kind === "index") return this.callWithin(cx, e, name, at.object, id, captures);
+    if (
+      at.kind === "nonNull" ||
+      at.kind === "as" ||
+      at.kind === "satisfies" ||
+      at.kind === "unsafe"
+    )
+      return this.callWithin(cx, e, name, at.expr, id, captures);
+    if (at.kind === "member" || at.kind === "index")
+      return this.callWithin(cx, e, name, at.object, id, captures);
     return this.callOn(cx, e, name, undefined, captures, []);
   }
 
   // The rest of a call, given what it lends as its receiver.
   /** @throws {CompileError} */
-  callOn(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, name: string, object: Ref<Expr> | undefined, captures: Ref<CallCapture[]>, calleeLoans: Ref<CalleeLoan[]>): boolean {
+  callOn(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    name: string,
+    object: Ref<Expr> | undefined,
+    captures: Ref<CallCapture[]>,
+    calleeLoans: Ref<CalleeLoan[]>,
+  ): boolean {
     if (e.kind !== "call") return false;
     const callee: Span = { start: e.callee.start, end: e.callee.end };
     const dyn = cx.tables.dynCalls.get(e);
     const dynMutable = dyn !== undefined && (dyn.mutable || dyn.owned);
     const dynOwned = dyn !== undefined && dyn.owned;
-    const place = object !== undefined ? this.key(cx, storedIn(object)) : undefined;
+    const place =
+      object !== undefined ? this.key(cx, storedIn(object)) : undefined;
     const target = cx.instance.calls.get(e);
-    const self = target !== undefined ? bodyOf(cx.tables.arenas, cx.tables.arenas.instanceOf(target)).self : undefined;
+    const self =
+      target !== undefined
+        ? bodyOf(cx.tables.arenas, cx.tables.arenas.instanceOf(target)).self
+        : undefined;
     const hasSelf = self !== undefined || dyn !== undefined;
     const selfMutable = self !== undefined ? self.mutable : dynMutable;
     const selfOwned = self !== undefined ? self.owned === true : dynOwned;
@@ -1723,40 +2824,94 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // while the arguments run, as a mutating method's object is, then changed, which nothing
     // borrowing it may see.
     const method = e.callee.kind === "member" ? e.callee.name : "";
-    const builtin = object !== undefined && target === undefined && e.callee.kind === "member" && method !== "clone";
-    const changes = builtin && (this.generator(cx, object!) || (this.array(cx, object!) && ARRAY_CHANGES.has(method)) || (this.mapped(cx, object!) && MAP_CHANGES.has(method)));
+    const builtin =
+      object !== undefined &&
+      target === undefined &&
+      e.callee.kind === "member" &&
+      method !== "clone";
+    const changes =
+      builtin &&
+      (this.generator(cx, object!) ||
+        (this.array(cx, object!) && ARRAY_CHANGES.has(method)) ||
+        (this.mapped(cx, object!) && MAP_CHANGES.has(method)));
     // Any other array, Map or Set method reads it, lent shared while its callback runs, as
     // a string is while a regex goes through it.
     // A shared value's, an Rc's or a lock's `update` and `read` hand their callback a pointer
     // into the value the receiver reaches, so the callback can't replace or drop the receiver.
-    const reads = builtin && !changes && (this.array(cx, object!) || this.mapped(cx, object!) || cx.tables.regexStringCalls.has(e) || (this.locking(cx, object!) && (method === "update" || method === "read")));
-    if (object !== undefined && place !== undefined && (hasSelf || changes || reads)) {
+    const reads =
+      builtin &&
+      !changes &&
+      (this.array(cx, object!) ||
+        this.mapped(cx, object!) ||
+        cx.tables.regexStringCalls.has(e) ||
+        (this.locking(cx, object!) &&
+          (method === "update" || method === "read")));
+    if (
+      object !== undefined &&
+      place !== undefined &&
+      (hasSelf || changes || reads)
+    ) {
       const at10 = this.spot(cx, object);
       this.lend(cx, place, false, at10, undefined, name, e.id);
     }
     // A receiver that is a reference a call gave lends again what that reference borrows
     // from, for the whole call, so its callback can't replace what the reference reaches.
     let parts: Part[] = [];
-    if (object !== undefined && place === undefined && (hasSelf || changes || reads)) parts = this.lent(cx, object);
-    for (let i: usize = 0; i < parts.length; i++) this.lend(cx, parts[i]!.place, false, parts[i]!.at, undefined, name, e.id, parts[i]!.at.start, partKey(parts[i]!.at.start, i));
+    if (
+      object !== undefined &&
+      place === undefined &&
+      (hasSelf || changes || reads)
+    )
+      parts = this.lent(cx, object);
+    for (let i: usize = 0; i < parts.length; i++)
+      this.lend(
+        cx,
+        parts[i]!.place,
+        false,
+        parts[i]!.at,
+        undefined,
+        name,
+        e.id,
+        parts[i]!.at.start,
+        partKey(parts[i]!.at.start, i),
+      );
     this.handOver(cx, e.args, name, e);
     for (const c of captures) {
       if (!c.changes || this.state === null) continue;
       this.state.loans.delete(c.key);
-      const at: Spot = { start: callee.start, end: callee.end, shown: cx.tables.arenas.localOf(c.alias).name };
+      const at: Spot = {
+        start: callee.start,
+        end: callee.end,
+        shown: cx.tables.arenas.localOf(c.alias).name,
+      };
       const place = String(cx.tables.arenas.localOf(c.alias).id);
       this.lend(cx, place, true, at, undefined, name, e.id, e.end - 1, c.key);
     }
     for (const c of calleeLoans) {
       if (!c.changes || this.state === null) continue;
       this.state.loans.delete(c.key);
-      this.lend(cx, c.place, true, c.at, undefined, name, e.id, e.end - 1, c.key);
+      this.lend(
+        cx,
+        c.place,
+        true,
+        c.at,
+        undefined,
+        name,
+        e.id,
+        e.end - 1,
+        c.key,
+      );
     }
     if (object !== undefined && changes) {
       if (this.state !== null) this.state.loans.delete(object.start as f64);
       this.change(cx, object);
     }
-    if (object !== undefined && place !== undefined && selfMutable && this.state !== null) {
+    if (
+      object !== undefined &&
+      place !== undefined &&
+      selfMutable &&
+      this.state !== null
+    ) {
       this.state.loans.delete(object.start as f64);
       const at11 = this.spot(cx, object);
       this.lend(cx, place, true, at11, undefined, name, e.id, e.end - 1);
@@ -1765,24 +2920,47 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       for (let i: usize = 0; i < parts.length; i++) {
         const key = partKey(parts[i]!.at.start, i);
         if (this.state !== null) this.state.loans.delete(key);
-        this.lend(cx, parts[i]!.place, parts[i]!.mutable, parts[i]!.at, undefined, name, e.id, e.end - 1, key);
+        this.lend(
+          cx,
+          parts[i]!.place,
+          parts[i]!.mutable,
+          parts[i]!.at,
+          undefined,
+          name,
+          e.id,
+          e.end - 1,
+          key,
+        );
       }
     }
     // A method that changes its object, or a base's constructor, may keep what is lent,
     // when the object has somewhere to keep a reference.
     // An array of references keeps the references stored in it.
-    if (object !== undefined && changes && ARRAY_KEEPS.has(method) && this.array(cx, object)) {
+    if (
+      object !== undefined &&
+      changes &&
+      ARRAY_KEEPS.has(method) &&
+      this.array(cx, object)
+    ) {
       const pushedTo = cx.instance.types.get(object);
-      return pushedTo !== undefined && cx.tables.typing.holdsRef(this.deref(cx, pushedTo));
+      return (
+        pushedTo !== undefined &&
+        cx.tables.typing.holdsRef(this.deref(cx, pushedTo))
+      );
     }
     const keeper = object ?? (e.callee.kind === "super" ? e.callee : undefined);
     if (keeper === undefined) return false;
     const keeperType = cx.instance.types.get(keeper);
-    const holder = keeperType === undefined || cx.tables.typing.holdsRef(this.deref(cx, keeperType));
+    const holder =
+      keeperType === undefined ||
+      cx.tables.typing.holdsRef(this.deref(cx, keeperType));
     if (!holder || !(selfMutable || e.callee.kind === "super")) return false;
     // A method whose body is known to store nothing holding references in `this` keeps none of
     // what it is given.
-    return target === undefined || cx.tables.arenas.instanceOf(target).keeps !== false;
+    return (
+      target === undefined ||
+      cx.tables.arenas.instanceOf(target).keeps !== false
+    );
   }
 
   // A method that changes its object, or a base's constructor, may keep what it is given, held
@@ -1791,22 +2969,35 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   keepReceiver(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     if (e.kind !== "call") return;
     if (e.callee.kind === "member") {
-      if (fieldCall(cx.tables, cx.instance, e)) this.keep(cx, e.callee, e.args, true);
+      if (fieldCall(cx.tables, cx.instance, e))
+        this.keep(cx, e.callee, e.args, true);
       else this.keep(cx, e.callee.object, e.args, true);
       return;
     }
     const callable = cx.tables.dynCalls.get(e)?.callable;
-    if (callable !== undefined) this.keepWithin(cx, e.callee, callable.id, e.args);
+    if (callable !== undefined)
+      this.keepWithin(cx, e.callee, callable.id, e.args);
     else if (e.callee.kind === "super") this.keep(cx, e.callee, e.args, true);
   }
 
   /** @throws {CompileError} */
-  keepWithin(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, at: Ref<Expr>, id: usize, args: Ref<Expr[]>): void {
+  keepWithin(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    at: Ref<Expr>,
+    id: usize,
+    args: Ref<Expr[]>,
+  ): void {
     if (at.id === id) {
       this.keep(cx, at, args, true);
       return;
     }
-    if (at.kind === "nonNull" || at.kind === "as" || at.kind === "satisfies" || at.kind === "unsafe") {
+    if (
+      at.kind === "nonNull" ||
+      at.kind === "as" ||
+      at.kind === "satisfies" ||
+      at.kind === "unsafe"
+    ) {
       this.keepWithin(cx, at.expr, id, args);
       return;
     }
@@ -1820,33 +3011,103 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // underlying places reached through an already-validated `Ref` or `Mut` so a live `Mut`'s
   // own mutable loan does not self-conflict while later operands or case tests still cannot
   // mutate or move the underlying place.
-  lendBorrowDirect(this: Mut<this>, place: string, at: Ref<Spot>, callName: string, callAt: usize, ownerStart: usize, idx: Mut<{ n: usize }>): void {
-    if (this.state === null || place === TEMPORARY || place.startsWith(MATCH_TEMP) || place.startsWith(COPY) || place.startsWith("param ")) return;
+  lendBorrowDirect(
+    this: Mut<this>,
+    place: string,
+    at: Ref<Spot>,
+    callName: string,
+    callAt: usize,
+    ownerStart: usize,
+    idx: Mut<{ n: usize }>,
+  ): void {
+    if (
+      this.state === null ||
+      place === TEMPORARY ||
+      place.startsWith(MATCH_TEMP) ||
+      place.startsWith(COPY) ||
+      place.startsWith("param ")
+    )
+      return;
     const k = partKey(ownerStart, idx.n);
     idx.n++;
-    this.state.loans.set(k, { place, mutable: false, start: at.start, end: at.end, holders: new Set<LocalId>(), call: callName, callAt });
+    this.state.loans.set(k, {
+      place,
+      mutable: false,
+      start: at.start,
+      end: at.end,
+      holders: new Set<LocalId>(),
+      call: callName,
+      callAt,
+    });
   }
 
   // Collects places reached through `pointsInto` on `e` and any enclosing member/index/wrapper
   // bases (for example `getBoxRef(r).g`, where `pointsInto` on the field is empty because the
   // field itself does not hold a reference).
-  collectProjectedPoints(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, seen: Mut<string[]>): void {
+  collectProjectedPoints(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    seen: Mut<string[]>,
+  ): void {
     for (const p of this.pointsInto(cx, e)) if (!seen.includes(p)) seen.push(p);
-    if (e.kind === "member" || e.kind === "index") this.collectProjectedPoints(cx, e.object, seen);
-    else if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe") this.collectProjectedPoints(cx, e.expr, seen);
+    if (e.kind === "member" || e.kind === "index")
+      this.collectProjectedPoints(cx, e.object, seen);
+    else if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      this.collectProjectedPoints(cx, e.expr, seen);
   }
 
   // Walks statements inside a `match` arm block to lend any places returned as the arm's value
   // without descending into nested `match` expressions or closures.
   /** @throws {CompileError} */
-  lendMatchStmt(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Stmt>, force: boolean, callName: string, callAt: usize, ownerStart: usize, idx: Mut<{ n: usize }>): void {
+  lendMatchStmt(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Stmt>,
+    force: boolean,
+    callName: string,
+    callAt: usize,
+    ownerStart: usize,
+    idx: Mut<{ n: usize }>,
+  ): void {
     switch (s.kind) {
       case "return":
-        if (s.value !== undefined && cx.instance.jumps.has(s)) this.lendReadPlaces(cx, s.value, force, callName, callAt, ownerStart, idx);
+        if (s.value !== undefined && cx.instance.jumps.has(s))
+          this.lendReadPlaces(
+            cx,
+            s.value,
+            force,
+            callName,
+            callAt,
+            ownerStart,
+            idx,
+          );
         break;
       case "if":
-        this.lendMatchReturns(cx, s.then, force, callName, callAt, ownerStart, idx);
-        if (s.else !== undefined) this.lendMatchReturns(cx, s.else, force, callName, callAt, ownerStart, idx);
+        this.lendMatchReturns(
+          cx,
+          s.then,
+          force,
+          callName,
+          callAt,
+          ownerStart,
+          idx,
+        );
+        if (s.else !== undefined)
+          this.lendMatchReturns(
+            cx,
+            s.else,
+            force,
+            callName,
+            callAt,
+            ownerStart,
+            idx,
+          );
         break;
       case "block":
       case "comptime":
@@ -1855,18 +3116,69 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "doWhile":
       case "for":
       case "forOf":
-        this.lendMatchReturns(cx, s.body, force, callName, callAt, ownerStart, idx);
+        this.lendMatchReturns(
+          cx,
+          s.body,
+          force,
+          callName,
+          callAt,
+          ownerStart,
+          idx,
+        );
         break;
       case "labeled":
-        this.lendMatchStmt(cx, s.body, force, callName, callAt, ownerStart, idx);
+        this.lendMatchStmt(
+          cx,
+          s.body,
+          force,
+          callName,
+          callAt,
+          ownerStart,
+          idx,
+        );
         break;
       case "switch":
-        for (const c of s.cases) this.lendMatchReturns(cx, c.body, force, callName, callAt, ownerStart, idx);
+        for (const c of s.cases)
+          this.lendMatchReturns(
+            cx,
+            c.body,
+            force,
+            callName,
+            callAt,
+            ownerStart,
+            idx,
+          );
         break;
       case "try":
-        this.lendMatchReturns(cx, s.block, force, callName, callAt, ownerStart, idx);
-        if (s.handler !== undefined) this.lendMatchReturns(cx, s.handler, force, callName, callAt, ownerStart, idx);
-        if (s.finalizer !== undefined) this.lendMatchReturns(cx, s.finalizer, force, callName, callAt, ownerStart, idx);
+        this.lendMatchReturns(
+          cx,
+          s.block,
+          force,
+          callName,
+          callAt,
+          ownerStart,
+          idx,
+        );
+        if (s.handler !== undefined)
+          this.lendMatchReturns(
+            cx,
+            s.handler,
+            force,
+            callName,
+            callAt,
+            ownerStart,
+            idx,
+          );
+        if (s.finalizer !== undefined)
+          this.lendMatchReturns(
+            cx,
+            s.finalizer,
+            force,
+            callName,
+            callAt,
+            ownerStart,
+            idx,
+          );
         break;
       default:
         break;
@@ -1874,43 +3186,125 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   /** @throws {CompileError} */
-  lendMatchReturns(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, list: Ref<Stmt[]>, force: boolean, callName: string, callAt: usize, ownerStart: usize, idx: Mut<{ n: usize }>): void {
-    for (const s of list) this.lendMatchStmt(cx, s, force, callName, callAt, ownerStart, idx);
+  lendMatchReturns(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    list: Ref<Stmt[]>,
+    force: boolean,
+    callName: string,
+    callAt: usize,
+    ownerStart: usize,
+    idx: Mut<{ n: usize }>,
+  ): void {
+    for (const s of list)
+      this.lendMatchStmt(cx, s, force, callName, callAt, ownerStart, idx);
   }
 
   // Lends places read by a comparison's LHS or a `switch` discriminant across later operands or
   // case tests when they hold a move-only value (or when `force` is set for a switch discriminant
   // coerced to a move-only type), including any places borrowed through held references.
   /** @throws {CompileError} */
-  lendReadPlaces(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, force: boolean, callName: string, callAt: usize, ownerStart: usize, idx: Mut<{ n: usize }>): void {
+  lendReadPlaces(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    force: boolean,
+    callName: string,
+    callAt: usize,
+    ownerStart: usize,
+    idx: Mut<{ n: usize }>,
+  ): void {
     if (this.state === null) return;
-    if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe") {
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    ) {
       this.lendReadPlaces(cx, e.expr, force, callName, callAt, ownerStart, idx);
       return;
     }
     if (e.kind === "assign" && e.op === "=") {
-      this.lendReadPlaces(cx, e.target, force, callName, callAt, ownerStart, idx);
+      this.lendReadPlaces(
+        cx,
+        e.target,
+        force,
+        callName,
+        callAt,
+        ownerStart,
+        idx,
+      );
       return;
     }
     if (e.kind === "conditional") {
-      if (cx.instance.types.has(e.then)) this.lendReadPlaces(cx, e.then, force, callName, callAt, ownerStart, idx);
-      if (cx.instance.types.has(e.else)) this.lendReadPlaces(cx, e.else, force, callName, callAt, ownerStart, idx);
+      if (cx.instance.types.has(e.then))
+        this.lendReadPlaces(
+          cx,
+          e.then,
+          force,
+          callName,
+          callAt,
+          ownerStart,
+          idx,
+        );
+      if (cx.instance.types.has(e.else))
+        this.lendReadPlaces(
+          cx,
+          e.else,
+          force,
+          callName,
+          callAt,
+          ownerStart,
+          idx,
+        );
       return;
     }
-    if (e.kind === "binary" && (e.op === "??" || e.op === "||" || e.op === "&&")) {
+    if (
+      e.kind === "binary" &&
+      (e.op === "??" || e.op === "||" || e.op === "&&")
+    ) {
       this.lendReadPlaces(cx, e.left, force, callName, callAt, ownerStart, idx);
-      this.lendReadPlaces(cx, e.right, force, callName, callAt, ownerStart, idx);
+      this.lendReadPlaces(
+        cx,
+        e.right,
+        force,
+        callName,
+        callAt,
+        ownerStart,
+        idx,
+      );
       return;
     }
     if (e.kind === "match") {
       for (const arm of e.arms) {
-        if (arm.body.kind === "block") this.lendMatchReturns(cx, arm.body.body, force, callName, callAt, ownerStart, idx);
-        else this.lendReadPlaces(cx, arm.body, force, callName, callAt, ownerStart, idx);
+        if (arm.body.kind === "block")
+          this.lendMatchReturns(
+            cx,
+            arm.body.body,
+            force,
+            callName,
+            callAt,
+            ownerStart,
+            idx,
+          );
+        else
+          this.lendReadPlaces(
+            cx,
+            arm.body,
+            force,
+            callName,
+            callAt,
+            ownerStart,
+            idx,
+          );
       }
       return;
     }
     const ownType = cx.instance.types.get(e);
-    const mustLend = force || (ownType !== undefined && cx.tables.typing.holdsMoveOnly(this.deref(cx, ownType)));
+    const mustLend =
+      force ||
+      (ownType !== undefined &&
+        cx.tables.typing.holdsMoveOnly(this.deref(cx, ownType)));
     if (!mustLend) return;
     const at = this.spot(cx, e);
     const place = this.key(cx, e);
@@ -1919,12 +3313,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       idx.n++;
       this.lend(cx, place, false, at, undefined, callName, callAt, at.start, k);
       const root = this.rootLocal(cx, e);
-      if (root !== undefined && cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type) && this.state !== null) {
+      if (
+        root !== undefined &&
+        cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type) &&
+        this.state !== null
+      ) {
         let heldPlaces: string[] = [];
         for (const loan of this.state.loans.values()) {
-          if (loan.holders.has(root) && !heldPlaces.includes(loan.place)) heldPlaces.push(loan.place);
+          if (loan.holders.has(root) && !heldPlaces.includes(loan.place))
+            heldPlaces.push(loan.place);
         }
-        for (const hp of heldPlaces) this.lendBorrowDirect(hp, at, callName, callAt, ownerStart, idx);
+        for (const hp of heldPlaces)
+          this.lendBorrowDirect(hp, at, callName, callAt, ownerStart, idx);
       }
       return;
     }
@@ -1934,20 +3334,32 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (!seen.includes(part.place)) seen.push(part.place);
       const n = parseInt(part.place.split(".")[0]!);
       const partRoot = n !== undefined ? this.byId.get(n as usize) : undefined;
-      if (partRoot !== undefined && cx.tables.typing.holdsRef(cx.tables.arenas.localOf(partRoot).type) && this.state !== null) {
+      if (
+        partRoot !== undefined &&
+        cx.tables.typing.holdsRef(cx.tables.arenas.localOf(partRoot).type) &&
+        this.state !== null
+      ) {
         for (const loan of this.state.loans.values()) {
-          if (loan.holders.has(partRoot) && !seen.includes(loan.place)) seen.push(loan.place);
+          if (loan.holders.has(partRoot) && !seen.includes(loan.place))
+            seen.push(loan.place);
         }
       }
     }
-    for (const hp of seen) this.lendBorrowDirect(hp, at, callName, callAt, ownerStart, idx);
+    for (const hp of seen)
+      this.lendBorrowDirect(hp, at, callName, callAt, ownerStart, idx);
   }
 
   // Releases temporary loans belonging to the call, comparison, or switch `callAt`.
   releaseCallAt(this: Mut<this>, callAt: usize): void {
     if (this.state === null) return;
     let ended: f64[] = [];
-    for (const [at, loan] of this.state.loans) if (loan.call !== undefined && loan.callAt === callAt && loan.holders.size === 0) ended.push(at);
+    for (const [at, loan] of this.state.loans)
+      if (
+        loan.call !== undefined &&
+        loan.callAt === callAt &&
+        loan.holders.size === 0
+      )
+        ended.push(at);
     for (const at of ended) this.state.loans.delete(at);
   }
 
@@ -1956,11 +3368,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.releaseCallAt(call.id);
   }
 
-
   // Reads or hands over a place, which must still hold its value and not be lent so as to
   // forbid it.
   /** @throws {CompileError} */
-  use(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>, consume?: Consumer, type: Type = e.kind === "shorthand" ? cx.tables.arenas.localOf(this.localAt(cx, e)!).type : (cx.instance.types.get(e) ?? "void")): void {
+  use(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Named>,
+    consume?: Consumer,
+    type: Type = e.kind === "shorthand"
+      ? cx.tables.arenas.localOf(this.localAt(cx, e)!).type
+      : (cx.instance.types.get(e) ?? "void"),
+  ): void {
     const place = this.key(cx, e)!;
     const at12 = this.spot(cx, e);
     this.usable(cx, at12, place);
@@ -1970,65 +3389,139 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.free(cx, place, at13, moving ? "move" : "read");
     if (!moving || this.state === null) return;
     const rootId = this.rootLocal(cx, e);
-    const root = rootId !== undefined ? cx.tables.arenas.localOf(rootId) : undefined;
+    const root =
+      rootId !== undefined ? cx.tables.arenas.localOf(rootId) : undefined;
     const moveInfo = this.moveFixFor(cx, e, type);
     // A `using` binding's value stays in its scope, whose end disposes it.
-    if (root !== undefined && root.using === true && place === String(root.id)) {
+    if (
+      root !== undefined &&
+      root.using === true &&
+      place === String(root.id)
+    ) {
       const held = cx.tables.typing.show(root.type);
-      throw withFixes(catalogued("E0215", "moves.usingMoved", [root.name, held], e.start, e.end), this.fixesForMove(cx, moveInfo));
+      throw withFixes(
+        catalogued(
+          "E0215",
+          "moves.usingMoved",
+          [root.name, held],
+          e.start,
+          e.end,
+        ),
+        this.fixesForMove(cx, moveInfo),
+      );
     }
-    if (root !== undefined && (this.isRef(cx, root.type) || cx.tables.typing.optionRef(root.type) !== undefined)) {
+    if (
+      root !== undefined &&
+      (this.isRef(cx, root.type) ||
+        cx.tables.typing.optionRef(root.type) !== undefined)
+    ) {
       const name = root.name;
-      throw withFixes(catalogued("E0202", this.hinted(cx, type, "moves.outOfBorrow"), [this.text(cx, e), name], e.start, e.end), this.fixesForMove(cx, moveInfo));
+      throw withFixes(
+        catalogued(
+          "E0202",
+          this.hinted(cx, type, "moves.outOfBorrow"),
+          [this.text(cx, e), name],
+          e.start,
+          e.end,
+        ),
+        this.fixesForMove(cx, moveInfo),
+      );
     }
     // Nor out of a reference a field holds, or a shared value every clone of it uses.
     const low = cx.tables.typing.lower(type);
-    const copies = e.kind !== "shorthand" && (this.copied.has(e.id) || (!this.emptying.has(e.id) && !cx.tables.typing.holdsMoveOnly(low)));
+    const copies =
+      e.kind !== "shorthand" &&
+      (this.copied.has(e.id) ||
+        (!this.emptying.has(e.id) && !cx.tables.typing.holdsMoveOnly(low)));
     this.movedThrough(cx, e, e, type, copies);
     if (place.startsWith("this") && cx.f.self?.owned !== true) {
-      throw withFixes(catalogued("E0202", this.hinted(cx, type, "moves.outOfThis"), [this.text(cx, e)], e.start, e.end), this.fixesForMove(cx, moveInfo));
+      throw withFixes(
+        catalogued(
+          "E0202",
+          this.hinted(cx, type, "moves.outOfThis"),
+          [this.text(cx, e)],
+          e.start,
+          e.end,
+        ),
+        this.fixesForMove(cx, moveInfo),
+      );
     }
     // A closure moving out what it captures holds it, and can run only once.
-    if (rootId !== undefined && cx.instance.captures !== undefined && cx.instance.captures.has(rootId)) this.movedOut.add(rootId);
+    if (
+      rootId !== undefined &&
+      cx.instance.captures !== undefined &&
+      cx.instance.captures.has(rootId)
+    )
+      this.movedOut.add(rootId);
     // Only a move recorded here empties a place: codegen copies what is read out of any other.
     if (!copies) this.consumed.add(e.id);
     const parts = consume!.replaceAll(PLACE, this.text(cx, e)).split(ARG);
     const note = consumer(this.hinted(cx, type, parts[0]!), parts.slice(1));
-    if (cx.tables.session.borrows !== undefined) cx.tables.session.borrows.push({ kind: "move", start: e.start, end: e.end, text: note === "" ? "" : moveNote(note, e.start, e.end).message });
-    if (this.state !== null) this.state.moves.set(place, { start: e.start, end: e.end, note, passes: copyPasses(this.passes), fix: moveInfo });
+    if (cx.tables.session.borrows !== undefined)
+      cx.tables.session.borrows.push({
+        kind: "move",
+        start: e.start,
+        end: e.end,
+        text: note === "" ? "" : moveNote(note, e.start, e.end).message,
+      });
+    if (this.state !== null)
+      this.state.moves.set(place, {
+        start: e.start,
+        end: e.end,
+        note,
+        passes: copyPasses(this.passes),
+        fix: moveInfo,
+      });
   }
 
   // Whether `type` can be cloned with `.clone()`.
   cloneable(cx: Ref<MoveCx<T, B, I>>, type: Type): boolean {
-    const counted = cx.tables.typing.holdsPart(type, (u) => {
-      const r = this.record(cx, u);
-      return (r?.kind === "block" && (r.which === "Semaphore" || r.which === "Permit")) || r?.kind === "future" || r?.kind === "generator";
-    }, true);
+    const counted = cx.tables.typing.holdsPart(
+      type,
+      (u) => {
+        const r = this.record(cx, u);
+        return (
+          (r?.kind === "block" &&
+            (r.which === "Semaphore" || r.which === "Permit")) ||
+          r?.kind === "future" ||
+          r?.kind === "generator"
+        );
+      },
+      true,
+    );
     return !cx.tables.typing.holdsHandle(type, true) && !counted;
   }
 
   // Provenance recorded when an expression is moved, used to build borrow-first fixes.
   moveFixFor(cx: Ref<MoveCx<T, B, I>>, e: Ref<Named>, type: Type): MoveFix {
     const isShorthand = e.kind === "shorthand";
-    const needsParens = !isShorthand && (
-      e.kind === "binary" ||
-      e.kind === "conditional" ||
-      e.kind === "as" ||
-      e.kind === "satisfies" ||
-      e.kind === "unary" ||
-      e.kind === "assign" ||
-      e.kind === "pipe" ||
-      e.kind === "assertion" ||
-      e.kind === "unsafe" ||
-      e.kind === "comptime" ||
-      e.kind === "yield" ||
-      e.kind === "sequence" ||
-      e.kind === "arrow" ||
-      e.kind === "function" ||
-      (e.kind === "new" && e.args === undefined)
-    );
-    const call: MoveCall | undefined = this.callArg !== undefined && this.callArg!.argId === e.id ? { target: this.callArg!.target, param: this.callArg!.param } : undefined;
-    let out: MoveFix = { start: e.start, end: e.end, name: this.text(cx, e), cloneable: this.cloneable(cx, type) };
+    const needsParens =
+      !isShorthand &&
+      (e.kind === "binary" ||
+        e.kind === "conditional" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unary" ||
+        e.kind === "assign" ||
+        e.kind === "pipe" ||
+        e.kind === "assertion" ||
+        e.kind === "unsafe" ||
+        e.kind === "comptime" ||
+        e.kind === "yield" ||
+        e.kind === "sequence" ||
+        e.kind === "arrow" ||
+        e.kind === "function" ||
+        (e.kind === "new" && e.args === undefined));
+    const call: MoveCall | undefined =
+      this.callArg !== undefined && this.callArg!.argId === e.id
+        ? { target: this.callArg!.target, param: this.callArg!.param }
+        : undefined;
+    let out: MoveFix = {
+      start: e.start,
+      end: e.end,
+      name: this.text(cx, e),
+      cloneable: this.cloneable(cx, type),
+    };
     if (isShorthand) out.shorthand = true;
     if (needsParens) out.needsParens = true;
     if (call !== undefined) out.call = call;
@@ -2040,31 +3533,57 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   fixesForMove(cx: Ref<MoveCx<T, B, I>>, info: Ref<MoveFix>): Fix[] {
     let out: Fix[] = [];
     if (info.call !== undefined) {
-      const body = bodyOf(cx.tables.arenas, cx.tables.arenas.instanceOf(info.call!.target));
-      const userOwned = body.start < STD_BASE && body.foreign !== true && body.rust === undefined && body.js === undefined && body.self?.constructor !== true && body.generator !== true && body.signature !== true && body.async !== true && !cx.tables.generated.has(body);
+      const body = bodyOf(
+        cx.tables.arenas,
+        cx.tables.arenas.instanceOf(info.call!.target),
+      );
+      const userOwned =
+        body.start < STD_BASE &&
+        body.foreign !== true &&
+        body.rust === undefined &&
+        body.js === undefined &&
+        body.self?.constructor !== true &&
+        body.generator !== true &&
+        body.signature !== true &&
+        body.async !== true &&
+        !cx.tables.generated.has(body);
       if (userOwned) {
         let hasThis = false;
         if (body.params.length > 0) {
           const firstPat: Ref<Pattern> = body.params[0]!.pattern;
-          if (firstPat.kind === "ident" && firstPat.name === "this") hasThis = true;
+          if (firstPat.kind === "ident" && firstPat.name === "this")
+            hasThis = true;
         }
         const idx = info.call!.param + (hasThis ? 1 : 0);
         if (idx < body.params.length) {
           const p: Ref<Param> = body.params[idx]!;
-          if (!p.rest && !p.optional && p.default === undefined && p.type !== undefined) {
+          if (
+            !p.rest &&
+            !p.optional &&
+            p.default === undefined &&
+            p.type !== undefined
+          ) {
             const pt: Ref<TypeNode> = p.type!;
-            const alreadyRef = pt.kind === "ref" && (pt.name === "Ref" || pt.name === "Mut");
+            const alreadyRef =
+              pt.kind === "ref" && (pt.name === "Ref" || pt.name === "Mut");
             if (!alreadyRef && pt.start < STD_BASE) {
-              const pName = p.pattern.kind === "ident" ? p.pattern.name : "parameter";
+              const pName =
+                p.pattern.kind === "ident" ? p.pattern.name : "parameter";
               out.push({
                 kind: "borrow",
                 message: `borrow parameter '${pName}' as 'Ref<...>'`,
-                edits: [{ start: pt.start, end: pt.start, text: "Ref<" }, { start: pt.end, end: pt.end, text: ">" }],
+                edits: [
+                  { start: pt.start, end: pt.start, text: "Ref<" },
+                  { start: pt.end, end: pt.end, text: ">" },
+                ],
               });
               out.push({
                 kind: "mut",
                 message: `borrow parameter '${pName}' mutably as 'Mut<...>'`,
-                edits: [{ start: pt.start, end: pt.start, text: "Mut<" }, { start: pt.end, end: pt.end, text: ">" }],
+                edits: [
+                  { start: pt.start, end: pt.start, text: "Mut<" },
+                  { start: pt.end, end: pt.end, text: ">" },
+                ],
               });
             }
           }
@@ -2076,13 +3595,22 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         out.push({
           kind: "clone",
           message: `clone '${info.name}' in shorthand property`,
-          edits: [{ start: info.start, end: info.end, text: `${info.name}: ${info.name}.clone()` }],
+          edits: [
+            {
+              start: info.start,
+              end: info.end,
+              text: `${info.name}: ${info.name}.clone()`,
+            },
+          ],
         });
       } else if (info.needsParens === true) {
         out.push({
           kind: "clone",
           message: `clone '${info.name}' before moving it`,
-          edits: [{ start: info.start, end: info.start, text: "(" }, { start: info.end, end: info.end, text: ").clone()" }],
+          edits: [
+            { start: info.start, end: info.start, text: "(" },
+            { start: info.end, end: info.end, text: ").clone()" },
+          ],
         });
       } else {
         out.push({
@@ -2100,27 +3628,58 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // wouldn't hand over a copy.
   hinted(cx: Ref<MoveCx<T, B, I>>, type: Type, key: string): string {
     // A Promise isn't cloned either: its future runs once.
-    const counted = cx.tables.typing.holdsPart(type, (u) => {
-      const r = this.record(cx, u);
-      return (r?.kind === "block" && (r.which === "Semaphore" || r.which === "Permit")) || r?.kind === "future";
-    }, true);
-    return (cx.tables.typing.holdsHandle(type, true) || counted) && ENGLISH[`${key}Bare`] !== undefined ? `${key}Bare` : key;
+    const counted = cx.tables.typing.holdsPart(
+      type,
+      (u) => {
+        const r = this.record(cx, u);
+        return (
+          (r?.kind === "block" &&
+            (r.which === "Semaphore" || r.which === "Permit")) ||
+          r?.kind === "future"
+        );
+      },
+      true,
+    );
+    return (cx.tables.typing.holdsHandle(type, true) || counted) &&
+      ENGLISH[`${key}Bare`] !== undefined
+      ? `${key}Bare`
+      : key;
   }
 
   // A `.clone()` of a whole variable, or the loop head `inLoop` says it is, recorded for `fishc
   // lint`; gives the variable's place, for the shadow of the move that could have been made.
-  cloneSite(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, inLoop: boolean): string | undefined {
-    if (cx.tables.session.ownership === undefined || e.start >= STD_BASE) return undefined;
-    if (e.kind !== "call" || e.args.length > 0 || e.optional || e.callee.kind !== "member" || e.callee.name !== "clone" || e.callee.optional) return undefined;
+  cloneSite(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    inLoop: boolean,
+  ): string | undefined {
+    if (cx.tables.session.ownership === undefined || e.start >= STD_BASE)
+      return undefined;
+    if (
+      e.kind !== "call" ||
+      e.args.length > 0 ||
+      e.optional ||
+      e.callee.kind !== "member" ||
+      e.callee.name !== "clone" ||
+      e.callee.optional
+    )
+      return undefined;
     const object: Ref<Expr> = e.callee.object;
     if (object.kind !== "ident") return undefined;
     const id = cx.instance.locals.get(object);
     if (id === undefined) return undefined;
     const type = cx.tables.arenas.localOf(id).type;
     const whole = String(cx.tables.arenas.localOf(id).id);
-    if (this.isRef(cx, type) || cx.tables.typing.optionRef(type) !== undefined || cx.tables.arenas.localOf(id).using === true) return undefined;
+    if (
+      this.isRef(cx, type) ||
+      cx.tables.typing.optionRef(type) !== undefined ||
+      cx.tables.arenas.localOf(id).using === true
+    )
+      return undefined;
     // A closure moving out what it captures could run only once.
-    if (cx.instance.captures !== undefined && cx.instance.captures.has(id)) return undefined;
+    if (cx.instance.captures !== undefined && cx.instance.captures.has(id))
+      return undefined;
     const place = this.key(cx, object);
     if (place !== whole) return undefined;
     const site = { end: e.end, cut: object.end, name: object.name };
@@ -2132,20 +3691,36 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Each clone whose shadow `place` overlaps, or with `inside`, lies strictly inside, is needed:
   // its variable is used after the move that would have replaced it.
-  clonesNeeded(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, place: string, inside: boolean): void {
-    if (this.state === null || cx.tables.session.ownership === undefined) return;
+  clonesNeeded(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    place: string,
+    inside: boolean,
+  ): void {
+    if (this.state === null || cx.tables.session.ownership === undefined)
+      return;
     for (const moved of this.state.moves.keys()) {
       if (!moved.startsWith(SHADOW)) continue;
       const split = moved.indexOf(SHADOW, 1);
       const shadowed = moved.slice(split + 1);
-      if (inside ? !place.startsWith(`${shadowed}.`) : !overlaps(shadowed, place)) continue;
-      cx.tables.session.ownership.needed.add((parseInt(moved.slice(1, split)) ?? 0) as usize);
+      if (
+        inside ? !place.startsWith(`${shadowed}.`) : !overlaps(shadowed, place)
+      )
+        continue;
+      cx.tables.session.ownership.needed.add(
+        (parseInt(moved.slice(1, split)) ?? 0) as usize,
+      );
     }
   }
 
   // A place can't be used once it, something it is inside, or something inside it moved.
   /** @throws {CompileError} */
-  usable(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, use: Ref<Spot>, place: string): void {
+  usable(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    use: Ref<Spot>,
+    place: string,
+  ): void {
     this.clonesNeeded(cx, place, false);
     if (this.state === null) return;
     // The first move of this place or a part of it, found before its message is built.
@@ -2160,15 +3735,34 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const note = moveNote(move.note, move.start, move.end);
     if (move.unassigned === true) {
       const root = this.pathOf(cx, moved);
-      let out = catalogued("E0205", "moves.usedBeforeAssigned", [root], use.start, use.end);
+      let out = catalogued(
+        "E0205",
+        "moves.usedBeforeAssigned",
+        [root],
+        use.start,
+        use.end,
+      );
       out.notes.push(note);
       throw out;
     }
-    const key = moved === place ? "moves.usedAfterMove" : place.startsWith(`${moved}.`) ? "moves.usedAfterPartMove" : "moves.wholeAfterPartMove";
+    const key =
+      moved === place
+        ? "moves.usedAfterMove"
+        : place.startsWith(`${moved}.`)
+          ? "moves.usedAfterPartMove"
+          : "moves.wholeAfterPartMove";
     let earlier = "";
-    for (const [loop, pass] of this.passes) if ((move.passes.get(loop) ?? pass) < pass) earlier = "Earlier";
-    const fixes: Fix[] = move.fix !== undefined ? this.fixesForMove(cx, move.fix!) : [];
-    let out = catalogued("E0201", key + earlier, moved === place ? [use.shown] : [use.shown, this.pathOf(cx, moved)], use.start, use.end);
+    for (const [loop, pass] of this.passes)
+      if ((move.passes.get(loop) ?? pass) < pass) earlier = "Earlier";
+    const fixes: Fix[] =
+      move.fix !== undefined ? this.fixesForMove(cx, move.fix!) : [];
+    let out = catalogued(
+      "E0201",
+      key + earlier,
+      moved === place ? [use.shown] : [use.shown, this.pathOf(cx, moved)],
+      use.start,
+      use.end,
+    );
     out.notes.push(note);
     throw withFixes(out, fixes);
   }
@@ -2188,7 +3782,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   /** @throws {CompileError} */
-  free(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, place: string, use: Ref<Spot>, access: Access, at: usize = use.start): void {
+  free(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    place: string,
+    use: Ref<Spot>,
+    access: Access,
+    at: usize = use.start,
+  ): void {
     if (this.state === null) return;
     // The first loan forbidding this access, found before its message is built.
     let found: Loan | undefined = undefined;
@@ -2201,48 +3802,124 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (found === undefined) return;
     const loan = found;
     const lent = this.pathOf(cx, loan.place);
-    const verb = access === "read" ? "use" : access === "lend mutably" ? "mutably lend" : access;
+    const verb =
+      access === "read"
+        ? "use"
+        : access === "lend mutably"
+          ? "mutably lend"
+          : access;
     let holders: LocalId[] = [];
-    for (const h of loan.holders) if ((this.last.get(h) ?? -1) > (at as f64)) holders.push(h);
+    for (const h of loan.holders)
+      if ((this.last.get(h) ?? -1) > (at as f64)) holders.push(h);
     const names = this.named(cx, holders);
-    const building = loan.call === NEW_OBJECT ? NEW_OBJECT : loan.call === NEW_ARRAY ? NEW_ARRAY : undefined;
+    const building =
+      loan.call === NEW_OBJECT
+        ? NEW_OBJECT
+        : loan.call === NEW_ARRAY
+          ? NEW_ARRAY
+          : undefined;
     const mutably = loan.mutable ? "Mutably" : "";
-    const holder = loan.loop === true ? (loan.mutable ? "moves.conflictLoopChanging" : "moves.conflictLoopReading")
-      : loan.guard === true ? "moves.conflictGuard"
-      : loan.call === COMPARING ? "moves.conflictComparison"
-      : loan.call === SWITCHING ? "moves.conflictSwitch"
-      : building !== undefined ? `moves.conflict${building === NEW_OBJECT ? "NewObject" : "NewArray"}${mutably}`
-      : loan.call !== undefined ? `moves.conflictCall${mutably}`
-      : `moves.conflictHolder${names.length > 1 ? "s" : ""}${mutably}`;
-    const until = loan.loop === true ? "Loop" : loan.guard === true ? "Guard" : loan.call === COMPARING ? "Comparison" : loan.call === SWITCHING ? "Switch" : building !== undefined ? "Built" : loan.call !== undefined ? "Call" : "LastUse";
+    const holder =
+      loan.loop === true
+        ? loan.mutable
+          ? "moves.conflictLoopChanging"
+          : "moves.conflictLoopReading"
+        : loan.guard === true
+          ? "moves.conflictGuard"
+          : loan.call === COMPARING
+            ? "moves.conflictComparison"
+            : loan.call === SWITCHING
+              ? "moves.conflictSwitch"
+              : building !== undefined
+                ? `moves.conflict${building === NEW_OBJECT ? "NewObject" : "NewArray"}${mutably}`
+                : loan.call !== undefined
+                  ? `moves.conflictCall${mutably}`
+                  : `moves.conflictHolder${names.length > 1 ? "s" : ""}${mutably}`;
+    const until =
+      loan.loop === true
+        ? "Loop"
+        : loan.guard === true
+          ? "Guard"
+          : loan.call === COMPARING
+            ? "Comparison"
+            : loan.call === SWITCHING
+              ? "Switch"
+              : building !== undefined
+                ? "Built"
+                : loan.call !== undefined
+                  ? "Call"
+                  : "LastUse";
     let again = false;
     for (const p of this.passes.values()) if (p > 0) again = true;
     const earlier = loan.start >= use.start && again ? "Earlier" : "";
-    let out = catalogued("E0203", holder, [verb, use.shown, lent, loan.call !== undefined ? loan.call! : names.join(" and ")], use.start, use.end);
-    out.notes.push(noted(`moves.lent${mutably}${earlier}Until${until}`, [lent], loan.start, loan.end));
+    let out = catalogued(
+      "E0203",
+      holder,
+      [
+        verb,
+        use.shown,
+        lent,
+        loan.call !== undefined ? loan.call! : names.join(" and "),
+      ],
+      use.start,
+      use.end,
+    );
+    out.notes.push(
+      noted(
+        `moves.lent${mutably}${earlier}Until${until}`,
+        [lent],
+        loan.start,
+        loan.end,
+      ),
+    );
     // The holder whose later use keeps the loan live, at the last character of that use.
     if (until === "LastUse") {
       let keeper: { id: LocalId; at: f64 } | undefined = undefined;
       for (const h of holders) {
         const p = this.last.get(h) ?? -1;
-        if (p !== FOREVER && p >= 1 && (keeper === undefined || p > keeper.at)) keeper = { id: h, at: p };
+        if (p !== FOREVER && p >= 1 && (keeper === undefined || p > keeper.at))
+          keeper = { id: h, at: p };
       }
       if (keeper !== undefined) {
         const end = keeper.at as usize;
-        out.notes.push(noted("moves.stillUsedHere", [cx.tables.arenas.localOf(keeper.id).name, lent], end - 1, end));
+        out.notes.push(
+          noted(
+            "moves.stillUsedHere",
+            [cx.tables.arenas.localOf(keeper.id).name, lent],
+            end - 1,
+            end,
+          ),
+        );
       }
     }
     // A loan made on an earlier pass names the innermost loop that brought it round again.
     if (earlier !== "") {
-      let around: { start: usize; end: usize; shown: string } | undefined = undefined;
+      let around: { start: usize; end: usize; shown: string } | undefined =
+        undefined;
       for (const [id, p] of this.passes) {
         const head = this.loopHeads.get(id);
-        if (p === 0 || head === undefined || head.start > loan.start || head.end < loan.end || head.start > use.start) continue;
-        if (around === undefined || head.start > around.start) around = { start: head.start, end: head.end, shown: head.shown };
+        if (
+          p === 0 ||
+          head === undefined ||
+          head.start > loan.start ||
+          head.end < loan.end ||
+          head.start > use.start
+        )
+          continue;
+        if (around === undefined || head.start > around.start)
+          around = { start: head.start, end: head.end, shown: head.shown };
       }
       if (around !== undefined) {
-        const keyword: usize = around.shown === "do...while" ? 2 : around.shown === "while" ? 5 : 3;
-        out.notes.push(noted("moves.lentIntoNextIteration", [around.shown, lent], around.start, around.start + keyword));
+        const keyword: usize =
+          around.shown === "do...while" ? 2 : around.shown === "while" ? 5 : 3;
+        out.notes.push(
+          noted(
+            "moves.lentIntoNextIteration",
+            [around.shown, lent],
+            around.start,
+            around.start + keyword,
+          ),
+        );
       }
     }
     throw out;
@@ -2261,51 +3938,102 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Lends a place, which must be free to lend so, to a reference variable or for a call.
   // A loan is keyed by where it starts, or by `key` for one no source offset may share.
   /** @throws {CompileError} */
-  lend(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, place: string, mutable: boolean, use: Ref<Spot>, holder?: LocalId, call?: string, callAt?: usize, at: usize = use.start, key: f64 = use.start as f64): void {
+  lend(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    place: string,
+    mutable: boolean,
+    use: Ref<Spot>,
+    holder?: LocalId,
+    call?: string,
+    callAt?: usize,
+    at: usize = use.start,
+    key: f64 = use.start as f64,
+  ): void {
     this.free(cx, place, use, mutable ? "lend mutably" : "lend", at);
     if (this.state === null) return;
     let holders = new Set<LocalId>();
     if (holder !== undefined) holders.add(holder);
     // A call's receiver and the variable given its result hold one loan between them.
     const had = this.state.loans.get(key);
-    if (had !== undefined && had.place === place) for (const h of had.holders) holders.add(h);
+    if (had !== undefined && had.place === place)
+      for (const h of had.holders) holders.add(h);
     let logged: LocalId[] = [];
-    if (cx.tables.session.borrows !== undefined) for (const h of holders) logged.push(h);
-    this.state.loans.set(key, { place, mutable, start: use.start, end: use.end, holders, call, callAt });
-    if (cx.tables.session.borrows !== undefined) this.logLoan(cx, place, mutable, use, logged, call);
+    if (cx.tables.session.borrows !== undefined)
+      for (const h of holders) logged.push(h);
+    this.state.loans.set(key, {
+      place,
+      mutable,
+      start: use.start,
+      end: use.end,
+      holders,
+      call,
+      callAt,
+    });
+    if (cx.tables.session.borrows !== undefined)
+      this.logLoan(cx, place, mutable, use, logged, call);
   }
 
   // Adds to the session's log, when it keeps one. Nothing the check does reads it back.
   log(cx: Mut<MoveCx<T, B, I>>, event: BorrowEvent): void {
-    if (cx.tables.session.borrows !== undefined) cx.tables.session.borrows.push(event);
+    if (cx.tables.session.borrows !== undefined)
+      cx.tables.session.borrows.push(event);
   }
 
   // Logs a loan: the place, whom it is lent to, and where the last of the variables holding it
   // is last used.
-  logLoan(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, place: string, mutable: boolean, use: Ref<Spot>, holders: Ref<LocalId[]>, call: string | undefined): void {
+  logLoan(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    place: string,
+    mutable: boolean,
+    use: Ref<Spot>,
+    holders: Ref<LocalId[]>,
+    call: string | undefined,
+  ): void {
     let last: f64 = -1;
     for (const h of holders) {
       // A variable given a new value gathers what it will hold under a stand-in nothing uses.
       const id = cx.tables.arenas.localOf(h).id;
-      const holder = id >= SYNTHETIC * 2 && id < SYNTHETIC * 3 ? (this.byId.get(id - SYNTHETIC * 2) ?? h) : h;
+      const holder =
+        id >= SYNTHETIC * 2 && id < SYNTHETIC * 3
+          ? (this.byId.get(id - SYNTHETIC * 2) ?? h)
+          : h;
       last = Math.max(last, this.last.get(holder) ?? -1);
     }
-    const to = holders.length > 0 ? ` to ${this.named(cx, holders).join(" and ")}`
-      : call === undefined ? ""
-      : call === NEW_OBJECT || call === NEW_ARRAY ? ` to ${call} while it is built`
-      : call === COMPARING ? " for a comparison"
-      : call === SWITCHING ? " for a 'switch'"
-      : ` to ${call} for this call`;
-    let event: BorrowEvent = { kind: "lend", start: use.start, end: use.end, text: `'${this.pathOf(cx, place)}' is lent${mutable ? " mutably" : ""}${to}` };
+    const to =
+      holders.length > 0
+        ? ` to ${this.named(cx, holders).join(" and ")}`
+        : call === undefined
+          ? ""
+          : call === NEW_OBJECT || call === NEW_ARRAY
+            ? ` to ${call} while it is built`
+            : call === COMPARING
+              ? " for a comparison"
+              : call === SWITCHING
+                ? " for a 'switch'"
+                : ` to ${call} for this call`;
+    let event: BorrowEvent = {
+      kind: "lend",
+      start: use.start,
+      end: use.end,
+      text: `'${this.pathOf(cx, place)}' is lent${mutable ? " mutably" : ""}${to}`,
+    };
     // What `this` keeps is held past the body, which reads as its end.
-    if (last > (use.start as f64)) event.until = last === FOREVER ? cx.f.end : (last as usize);
+    if (last > (use.start as f64))
+      event.until = last === FOREVER ? cx.f.end : (last as usize);
     this.log(cx, event);
   }
 
   // A reference variable given a value holds what it borrows: a place lent to it, or what
   // the reference it copies, or the reference it borrows through, holds.
   /** @throws {CompileError} */
-  hold(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, given: Ref<Expr>): void {
+  hold(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    given: Ref<Expr>,
+  ): void {
     if (this.state === null) return;
     const heldAs = this.coercionOf(cx, given);
     this.holdFrom(cx, holder, given, given, heldAs);
@@ -2313,8 +4041,21 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // `hold` of a value taken out of its wrappers, given as `outer` and met as `heldAs`.
   /** @throws {CompileError} */
-  holdFrom(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, outer: Ref<Expr>, e: Ref<Expr>, heldAs: Type | undefined): void {
-    if (unwraps(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) {
+  holdFrom(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    outer: Ref<Expr>,
+    e: Ref<Expr>,
+    heldAs: Type | undefined,
+  ): void {
+    if (
+      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    ) {
       this.holdFrom(cx, holder, outer, e.expr, heldAs);
       return;
     }
@@ -2322,8 +4063,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // which holds what the stored value does.
     if (e.kind === "assign" && e.op === "=") {
       const t = cx.instance.types.get(e.target);
-      if (!this.repointed(cx, e.target)) this.holdFrom(cx, holder, outer, e.target, heldAs);
-      if (cx.tables.typing.holdsRef(t ?? "void")) this.hold(cx, holder, e.value);
+      if (!this.repointed(cx, e.target))
+        this.holdFrom(cx, holder, outer, e.target, heldAs);
+      if (cx.tables.typing.holdsRef(t ?? "void"))
+        this.hold(cx, holder, e.value);
       return;
     }
     if (e.kind === "conditional") {
@@ -2336,10 +4079,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.hold(cx, holder, e.right);
       return;
     }
-    if (this.lentTemporary(cx, outer)) throw this.outlived(cx, e, cx.tables.arenas.localOf(holder).name);
+    if (this.lentTemporary(cx, outer))
+      throw this.outlived(cx, e, cx.tables.arenas.localOf(holder).name);
     // What `pop` takes out of an array of references borrows what the array did, not the array.
     const popped: Ref<Expr> = readFrom(e);
-    if (popped.kind === "call" && popped.callee.kind === "member" && this.pops(cx, popped)) {
+    if (
+      popped.kind === "call" &&
+      popped.callee.kind === "member" &&
+      this.pops(cx, popped)
+    ) {
       this.holdGiven(cx, holder, popped);
       return;
     }
@@ -2350,16 +4098,28 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const result = heldAs ?? cx.instance.types.get(e)!;
       // A future holding a mutable reference, or a Dyn's async method declaring `Mut<this>`,
       // lends what it borrows mutably until it is done.
-      const mutable = this.isRef(cx, result) ? cx.tables.typing.rec(result).mutable : cx.tables.typing.holdsMut(result) || cx.tables.dynCalls.get(e)?.mutable === true;
+      const mutable = this.isRef(cx, result)
+        ? cx.tables.typing.rec(result).mutable
+        : cx.tables.typing.holdsMut(result) ||
+          cx.tables.dynCalls.get(e)?.mutable === true;
       for (const s of from) {
         // What a generator yields borrows what the generator does, not the generator.
-        if (e.kind === "call" && e.callee.kind === "member" && this.generator(cx, s)) {
+        if (
+          e.kind === "call" &&
+          e.callee.kind === "member" &&
+          this.generator(cx, s)
+        ) {
           this.inherit(cx, holder, s);
           continue;
         }
-        if (this.sourceTemporary(cx, s)) throw this.outlived(cx, s, cx.tables.arenas.localOf(holder).name);
+        if (this.sourceTemporary(cx, s))
+          throw this.outlived(cx, s, cx.tables.arenas.localOf(holder).name);
         const t = this.coercionOf(cx, s) ?? cx.instance.types.get(s)!;
-        if (cx.tables.typing.holdsRef(t) && (this.isRef(cx, t) || this.key(cx, s) === undefined)) this.hold(cx, holder, s);
+        if (
+          cx.tables.typing.holdsRef(t) &&
+          (this.isRef(cx, t) || this.key(cx, s) === undefined)
+        )
+          this.hold(cx, holder, s);
         else if (this.key(cx, s) !== undefined) {
           const place = this.key(cx, s)!;
           const at = this.spot(cx, s);
@@ -2374,13 +4134,31 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const type = cx.instance.types.get(e)!;
     const to = heldAs ?? type;
     // A closure holds what it captures.
-    if (e.kind === "arrow" || (cx.instance.envs !== undefined && cx.instance.envs.has(e))) {
+    if (
+      e.kind === "arrow" ||
+      (cx.instance.envs !== undefined && cx.instance.envs.has(e))
+    ) {
       const parts = this.captured(cx, e);
       for (let i: usize = 0; i < parts.length; i++) {
         const c: Ref<Capture> = parts[i]!;
         // A copy of a mutable reference lends it again.
-        if (!c.held || this.reborrows(cx, c.from!)) this.lend(cx, c.place, c.mutable || c.held, c.at, holder, undefined, undefined, c.at.start, partKey(c.at.start, i));
-        if (c.from !== undefined && cx.tables.typing.holdsRef(cx.tables.arenas.localOf(c.from).type)) this.inheritFrom(cx, holder, c.from);
+        if (!c.held || this.reborrows(cx, c.from!))
+          this.lend(
+            cx,
+            c.place,
+            c.mutable || c.held,
+            c.at,
+            holder,
+            undefined,
+            undefined,
+            c.at.start,
+            partKey(c.at.start, i),
+          );
+        if (
+          c.from !== undefined &&
+          cx.tables.typing.holdsRef(cx.tables.arenas.localOf(c.from).type)
+        )
+          this.inheritFrom(cx, holder, c.from);
       }
       return;
     }
@@ -2390,7 +4168,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (e.kind === "object") {
         for (const p of e.props) {
           if (p.kind === "property") this.hold(cx, holder, p.value);
-          else if (p.kind === "shorthand" && this.localAt(cx, p) !== undefined) {
+          else if (
+            p.kind === "shorthand" &&
+            this.localAt(cx, p) !== undefined
+          ) {
             const localId = this.localAt(cx, p)!;
             const type = cx.tables.arenas.localOf(localId).type;
             const place = String(cx.tables.arenas.localOf(localId).id);
@@ -2398,11 +4179,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             // lends itself mutably, as `{ m: m }` does, so only one of them is used at a time.
             // Meeting a union, the literal's own type is the member it went into.
             const shape = this.isUnion(cx, to) ? cx.instance.types.get(e)! : to;
-            const field = typeof shape !== "string" ? cx.tables.typing.field(shape, p.name) : undefined;
+            const field =
+              typeof shape !== "string"
+                ? cx.tables.typing.field(shape, p.name)
+                : undefined;
             const at = this.spot(cx, p);
-            if (field !== undefined && this.isRef(cx, field.type) && !this.isRef(cx, type)) this.lend(cx, place, false, at, holder);
+            if (
+              field !== undefined &&
+              this.isRef(cx, field.type) &&
+              !this.isRef(cx, type)
+            )
+              this.lend(cx, place, false, at, holder);
             else if (cx.tables.typing.holdsRef(type)) {
-              if (this.isRef(cx, type) && cx.tables.typing.rec(type).mutable) this.lend(cx, place, true, at, holder);
+              if (this.isRef(cx, type) && cx.tables.typing.rec(type).mutable)
+                this.lend(cx, place, true, at, holder);
               this.inheritFrom(cx, holder, localId);
             }
           }
@@ -2412,7 +4202,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (x === undefined) continue;
           // An array spread in brings what it held, not itself.
           if (x.kind !== "spread") this.hold(cx, holder, x);
-          else if (!cx.tables.typing.holdsRef(cx.instance.types.get(x.value) ?? "void")) continue;
+          else if (
+            !cx.tables.typing.holdsRef(cx.instance.types.get(x.value) ?? "void")
+          )
+            continue;
           else this.holdArray(cx, holder, x.value);
         }
       } else {
@@ -2426,7 +4219,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // source borrowed too, so it can't be told apart from the original while held.
     this.lendTo(cx, holder, outer);
     this.inherit(cx, holder, e);
-    if (!this.inPlace(cx, e, to) && !(this.sameReferent(cx, e, to) && this.heldThrough(cx, holder, outer, e))) this.keptCopy(cx, holder, e);
+    if (
+      !this.inPlace(cx, e, to) &&
+      !(this.sameReferent(cx, e, to) && this.heldThrough(cx, holder, outer, e))
+    )
+      this.keptCopy(cx, holder, e);
   }
 
   // A holder of a reference to a temporary or a copy holds that. A copy of what a place's
@@ -2435,18 +4232,40 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // not be made again, or cross an `await` or `yield`, while the reference is still used. A
   // `for...of` loop over such a copy holds it only while the loop runs.
   /** @throws {CompileError} */
-  keptCopy(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, e: Ref<Expr>): void {
+  keptCopy(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+  ): void {
     const id = cx.tables.arenas.localOf(holder).id;
-    const copy = this.key(cx, e) !== undefined && this.throughUnion(cx, e) && !(id >= SYNTHETIC && id < SYNTHETIC * 2);
+    const copy =
+      this.key(cx, e) !== undefined &&
+      this.throughUnion(cx, e) &&
+      !(id >= SYNTHETIC && id < SYNTHETIC * 2);
     if (copy && this.state !== null) {
       const key = (e.start as f64) + 0.75;
       const had = this.state.loans.get(key);
       if (had !== undefined && this.live(cx, had, e.start)) {
         let name = cx.tables.arenas.localOf(holder).name;
-        for (const h of had.holders) if ((this.last.get(h) ?? -1) > (e.start as f64)) name = cx.tables.arenas.localOf(h).name;
-        throw catalogued("E0204", "moves.copyKeptAcrossRuns", [name], e.start, e.end);
+        for (const h of had.holders)
+          if ((this.last.get(h) ?? -1) > (e.start as f64))
+            name = cx.tables.arenas.localOf(h).name;
+        throw catalogued(
+          "E0204",
+          "moves.copyKeptAcrossRuns",
+          [name],
+          e.start,
+          e.end,
+        );
       }
-      this.state.loans.set(key, { place: `${COPY}${e.start}`, mutable: false, start: e.start, end: e.end, holders: new Set<LocalId>([holder]) });
+      this.state.loans.set(key, {
+        place: `${COPY}${e.start}`,
+        mutable: false,
+        start: e.start,
+        end: e.end,
+        holders: new Set<LocalId>([holder]),
+      });
     }
     this.temporary(cx, holder, e);
   }
@@ -2458,53 +4277,112 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (this.state === null) return;
     for (const loan of this.state.loans.values()) {
       if (!loan.place.startsWith(COPY) || !this.live(cx, loan, e.end)) continue;
-      throw catalogued("E0204", "moves.copyAfterSuspend", [what], loan.start, loan.end);
+      throw catalogued(
+        "E0204",
+        "moves.copyAfterSuspend",
+        [what],
+        loan.start,
+        loan.end,
+      );
     }
   }
 
   // A holder of a field or element read through a reference a call gives holds what that call's
   // reference does; whether `e` reads through one.
   /** @throws {CompileError} */
-  heldThrough(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, outer: Ref<Expr>, e: Ref<Expr>): boolean {
+  heldThrough(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    outer: Ref<Expr>,
+    e: Ref<Expr>,
+  ): boolean {
     if (e.kind === "call") {
       if (!this.isRef(cx, cx.instance.types.get(e)!)) return false;
       this.holdFrom(cx, holder, outer, e, undefined);
       return true;
     }
-    if (e.kind === "member") return !e.optional && !cx.instance.calls.has(e) && this.heldThrough(cx, holder, outer, e.object);
-    if (e.kind === "index") return !e.optional && this.heldThrough(cx, holder, outer, e.object);
-    if (e.kind === "nonNull") return this.heldThrough(cx, holder, outer, e.expr);
+    if (e.kind === "member")
+      return (
+        !e.optional &&
+        !cx.instance.calls.has(e) &&
+        this.heldThrough(cx, holder, outer, e.object)
+      );
+    if (e.kind === "index")
+      return !e.optional && this.heldThrough(cx, holder, outer, e.object);
+    if (e.kind === "nonNull")
+      return this.heldThrough(cx, holder, outer, e.expr);
     return false;
   }
 
   // Whether a field or element read through a reference a call gives is read in place.
-  readsReturned(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+  readsReturned(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
     if (e.kind === "call") return this.isRef(cx, cx.instance.types.get(e)!);
-    if (e.kind === "member") return !e.optional && !cx.instance.calls.has(e) && this.readsReturned(cx, e.object);
-    if (e.kind === "index") return !e.optional && this.readsReturned(cx, e.object);
+    if (e.kind === "member")
+      return (
+        !e.optional &&
+        !cx.instance.calls.has(e) &&
+        this.readsReturned(cx, e.object)
+      );
+    if (e.kind === "index")
+      return !e.optional && this.readsReturned(cx, e.object);
     if (e.kind === "nonNull") return this.readsReturned(cx, e.expr);
     return false;
   }
 
   // Whether a reference made from `e` refers to `e` itself, not to a copy of it as another type.
-  sameReferent(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, to: RefType): boolean {
-    if (e.kind !== "member" && e.kind !== "index" && e.kind !== "nonNull") return false;
+  sameReferent(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    to: RefType,
+  ): boolean {
+    if (e.kind !== "member" && e.kind !== "index" && e.kind !== "nonNull")
+      return false;
     if (this.throughUnion(cx, e)) return false;
     const type = cx.instance.types.get(e)!;
     const target = cx.tables.typing.rec(to).to;
-    return cx.tables.typing.lower(type) === cx.tables.typing.lower(target) || cx.tables.typing.partOfItself(type, target);
+    return (
+      cx.tables.typing.lower(type) === cx.tables.typing.lower(target) ||
+      cx.tables.typing.partOfItself(type, target)
+    );
   }
 
   // What a value lends, lent to a holder.
   /** @throws {CompileError} */
-  lendTo(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, e: Ref<Expr>): void {
+  lendTo(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+  ): void {
     const parts = this.lent(cx, e);
-    for (let i: usize = 0; i < parts.length; i++) this.lend(cx, parts[i]!.place, parts[i]!.mutable, parts[i]!.at, holder, undefined, undefined, parts[i]!.at.start, partKey(parts[i]!.at.start, i));
+    for (let i: usize = 0; i < parts.length; i++)
+      this.lend(
+        cx,
+        parts[i]!.place,
+        parts[i]!.mutable,
+        parts[i]!.at,
+        holder,
+        undefined,
+        undefined,
+        parts[i]!.at.start,
+        partKey(parts[i]!.at.start, i),
+      );
   }
 
   // What an array read from held: a place's holdings, or whatever a temporary was made from.
   /** @throws {CompileError} */
-  holdArray(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, e: Ref<Expr>): void {
+  holdArray(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+  ): void {
     if (this.key(cx, e) !== undefined) this.inherit(cx, holder, e);
     else if (this.pops(cx, e)) this.holdGiven(cx, holder, e);
     else this.hold(cx, holder, e);
@@ -2514,24 +4392,43 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   lendsElements(cx: Ref<MoveCx<T, B, I>>, array: Ref<Expr>): boolean {
     const t = cx.instance.types.get(array);
     const r = t !== undefined ? this.record(cx, this.deref(cx, t)) : undefined;
-    return r !== undefined && (r.kind === "array" || r.kind === "fixed") && !cx.tables.typing.isCopy(r.element);
+    return (
+      r !== undefined &&
+      (r.kind === "array" || r.kind === "fixed") &&
+      !cx.tables.typing.isCopy(r.element)
+    );
   }
 
   // What an array's own method gives holds what the array did, what an array joined on did, and
   // each element put in.
   /** @throws {CompileError} */
-  holdGiven(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, e: Ref<Expr>): void {
+  holdGiven(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+  ): void {
     if (e.kind !== "call" || e.callee.kind !== "member") return;
     this.holdArray(cx, holder, e.callee.object);
     if (ARRAY_CALLBACKS.has(e.callee.name)) {
       // A callback handed a borrow of each element may give it back, so the array stays lent.
       if (this.lendsElements(cx, e.callee.object)) {
         const place = this.key(cx, e.callee.object);
-        if (place === undefined) throw this.outlived(cx, e.callee.object, cx.tables.arenas.localOf(holder).name);
+        if (place === undefined)
+          throw this.outlived(
+            cx,
+            e.callee.object,
+            cx.tables.arenas.localOf(holder).name,
+          );
         const at = this.spot(cx, e.callee.object);
         this.lend(cx, place, false, at, holder);
       }
-      for (const a of e.args) if (a.kind === "arrow" || cx.tables.typing.holdsRef(cx.instance.types.get(a) ?? "void")) this.hold(cx, holder, a);
+      for (const a of e.args)
+        if (
+          a.kind === "arrow" ||
+          cx.tables.typing.holdsRef(cx.instance.types.get(a) ?? "void")
+        )
+          this.hold(cx, holder, a);
       return;
     }
     for (let i = given(e.callee.name); i < e.args.length; i++) {
@@ -2544,31 +4441,90 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Through a reference, or a value holding references, what it holds stays held.
   /** @throws {CompileError} */
-  inherit(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, e: Ref<Expr>): void {
+  inherit(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+  ): void {
     const root = this.rootLocal(cx, e);
-    if (root !== undefined && cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type)) this.inheritFrom(cx, holder, root);
+    if (
+      root !== undefined &&
+      cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type)
+    )
+      this.inheritFrom(cx, holder, root);
     else if (root === undefined) this.inheritTemporary(cx, holder, e, false);
   }
 
   // A value read out of a temporary, anything that isn't a place, holds what the temporary did.
   /** @throws {CompileError} */
-  inheritTemporary(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, holder: LocalId, e: Ref<Expr>, inside: boolean): void {
-    if ((e.kind === "member" && !cx.instance.calls.has(e)) || e.kind === "index") this.inheritTemporary(cx, holder, e.object, true);
-    else if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe") this.inheritTemporary(cx, holder, e.expr, true);
-    else if (inside && e.kind !== "ident" && e.kind !== "this" && e.kind !== "super" && cx.tables.typing.holdsRef(cx.instance.types.get(e) ?? "void")) this.hold(cx, holder, e);
+  inheritTemporary(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+    inside: boolean,
+  ): void {
+    if (
+      (e.kind === "member" && !cx.instance.calls.has(e)) ||
+      e.kind === "index"
+    )
+      this.inheritTemporary(cx, holder, e.object, true);
+    else if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      this.inheritTemporary(cx, holder, e.expr, true);
+    else if (
+      inside &&
+      e.kind !== "ident" &&
+      e.kind !== "this" &&
+      e.kind !== "super" &&
+      cx.tables.typing.holdsRef(cx.instance.types.get(e) ?? "void")
+    )
+      this.hold(cx, holder, e);
   }
 
   // Where a value read out of a temporary points: wherever the temporary did.
-  pointsTemporary(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, inside: boolean): string[] {
-    if ((e.kind === "member" && !cx.instance.calls.has(e)) || e.kind === "index") return this.pointsTemporary(cx, e.object, true);
-    if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe") return this.pointsTemporary(cx, e.expr, true);
-    return inside && e.kind !== "ident" && e.kind !== "this" && e.kind !== "super" && cx.tables.typing.holdsRef(cx.instance.types.get(e) ?? "void") ? this.pointsInto(cx, e) : [];
+  pointsTemporary(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    inside: boolean,
+  ): string[] {
+    if (
+      (e.kind === "member" && !cx.instance.calls.has(e)) ||
+      e.kind === "index"
+    )
+      return this.pointsTemporary(cx, e.object, true);
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      return this.pointsTemporary(cx, e.expr, true);
+    return inside &&
+      e.kind !== "ident" &&
+      e.kind !== "this" &&
+      e.kind !== "super" &&
+      cx.tables.typing.holdsRef(cx.instance.types.get(e) ?? "void")
+      ? this.pointsInto(cx, e)
+      : [];
   }
 
-  inheritFrom(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, holder: LocalId, root: LocalId): void {
+  inheritFrom(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    holder: LocalId,
+    root: LocalId,
+  ): void {
     if (this.state === null || root === holder) return;
     let held: f64[] = [];
-    for (const [at, loan] of this.state.loans) if (loan.holders.has(root)) held.push(at);
+    for (const [at, loan] of this.state.loans)
+      if (loan.holders.has(root)) held.push(at);
     for (const at of held) {
       let loan = copyLoan(this.state.loans.get(at)!);
       loan.holders.add(holder);
@@ -2580,11 +4536,27 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // reference it already is.
   // `x!` is lent where `x` holds it. A string literal lives for the whole program, so only a
   // body that can stop, losing the slot its pointer is kept in, can't hold one.
-  lentTemporary(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Expr>, across = false): boolean {
+  lentTemporary(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Expr>,
+    across = false,
+  ): boolean {
     const lent = this.coercionOf(cx, s);
-    if (s.kind === "string" && !across && cx.f.generator !== true && cx.f.async !== true) return false;
+    if (
+      s.kind === "string" &&
+      !across &&
+      cx.f.generator !== true &&
+      cx.f.async !== true
+    )
+      return false;
     // A JsValue read out of JS is made for the statement, though it names a variable.
-    if (lent === undefined || !this.isRef(cx, lent) || this.isRef(cx, cx.instance.types.get(s)!)) return false;
+    if (
+      lent === undefined ||
+      !this.isRef(cx, lent) ||
+      this.isRef(cx, cx.instance.types.get(s)!)
+    )
+      return false;
     if (this.key(cx, s) !== undefined) return this.copiedOut(cx, s);
     // What a reference a call gives refers to lives where that reference points.
     return !(this.readsReturned(cx, s) && !this.throughUnion(cx, s));
@@ -2592,9 +4564,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Whether a source a call's result borrows from is a value made for the statement: a lent
   // argument, or a receiver that isn't a place, which `this` borrows with no coercion recorded.
-  sourceTemporary(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Expr>, across = false): boolean {
+  sourceTemporary(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Expr>,
+    across = false,
+  ): boolean {
     if (this.lentTemporary(cx, s, across)) return true;
-    if (s.kind === "string" && !across && cx.f.generator !== true && cx.f.async !== true) return false;
+    if (
+      s.kind === "string" &&
+      !across &&
+      cx.f.generator !== true &&
+      cx.f.async !== true
+    )
+      return false;
     if (this.key(cx, s) !== undefined) return false;
     if (this.readsReturned(cx, s) && !this.throughUnion(cx, s)) return false;
     const type = this.coercionOf(cx, s) ?? cx.instance.types.get(s)!;
@@ -2605,7 +4588,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // what each future in its list does.
   /** @throws {CompileError} */
   awaited(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
-    if (cx.tables.combinedCalls.has(e) && e.kind === "call" && e.args.length > 0) {
+    if (
+      cx.tables.combinedCalls.has(e) &&
+      e.kind === "call" &&
+      e.args.length > 0
+    ) {
       const list: Ref<Expr> = e.args[0]!;
       if (list.kind === "array") {
         for (const x of list.elements) if (x !== undefined) this.awaited(cx, x);
@@ -2614,43 +4601,118 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
     const instance = cx.instance;
     const from = instance.borrowsFrom.get(e);
-    if (from !== undefined) for (const s of from) if (this.sourceTemporary(cx, s, true)) throw this.outlived(cx, s, undefined);
+    if (from !== undefined)
+      for (const s of from)
+        if (this.sourceTemporary(cx, s, true))
+          throw this.outlived(cx, s, undefined);
   }
 
   // A borrow kept past its statement can't point at a temporary, which is gone once the
   // statement ends. `holder` names the variable keeping it, or none for an awaited Promise.
-  outlived(cx: Ref<MoveCx<T, B, I>>, s: Ref<Expr>, holder: string | undefined): CompileError {
-    if (cx.instance.copiesOut.has(s) && s.kind === "ident") return holder === undefined ? catalogued("E1005", "moves.outlivedJsAwaited", [s.name], s.start, s.end) : catalogued("E1005", "moves.outlivedJs", [holder!, s.name], s.start, s.end);
-    return holder === undefined ? catalogued("E0204", "moves.outlivedTemporaryAwaited", [], s.start, s.end) : catalogued("E0204", "moves.outlivedTemporary", [holder!], s.start, s.end);
+  outlived(
+    cx: Ref<MoveCx<T, B, I>>,
+    s: Ref<Expr>,
+    holder: string | undefined,
+  ): CompileError {
+    if (cx.instance.copiesOut.has(s) && s.kind === "ident")
+      return holder === undefined
+        ? catalogued(
+            "E1005",
+            "moves.outlivedJsAwaited",
+            [s.name],
+            s.start,
+            s.end,
+          )
+        : catalogued(
+            "E1005",
+            "moves.outlivedJs",
+            [holder!, s.name],
+            s.start,
+            s.end,
+          );
+    return holder === undefined
+      ? catalogued(
+          "E0204",
+          "moves.outlivedTemporaryAwaited",
+          [],
+          s.start,
+          s.end,
+        )
+      : catalogued(
+          "E0204",
+          "moves.outlivedTemporary",
+          [holder!],
+          s.start,
+          s.end,
+        );
   }
 
   // A reference to a temporary or a copy holds that, so it is never returned.
-  temporary(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, holder: LocalId, e: Ref<Expr>): void {
+  temporary(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+  ): void {
     // Keyed beside any loan made at the same place, which it must not replace.
-    if (this.state !== null) this.state.loans.set((e.start as f64) + 0.5, { place: TEMPORARY, mutable: false, start: e.start, end: e.end, holders: new Set([holder]) });
+    if (this.state !== null)
+      this.state.loans.set((e.start as f64) + 0.5, {
+        place: TEMPORARY,
+        mutable: false,
+        start: e.start,
+        end: e.end,
+        holders: new Set([holder]),
+      });
   }
 
   // Whether a reference made from `e` points where `e` lives, rather than at a copy: a place
   // of exactly the type borrowed, reached through real fields of known layout, or a reference
   // to the same type or to one member of a union.
-  inPlace(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, to: RefType): boolean {
+  inPlace(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    to: RefType,
+  ): boolean {
     const type = cx.instance.types.get(e)!;
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     // A variable read as narrowed holds its declared union, not the member it was narrowed to.
-    const narrowedLocal = local !== undefined && cx.tables.arenas.localOf(local).type !== type;
+    const narrowedLocal =
+      local !== undefined && cx.tables.arenas.localOf(local).type !== type;
     const target = cx.tables.typing.rec(to).to;
     if (this.isRef(cx, type)) {
       const held = cx.tables.typing.rec(type).to;
       // Read at the type it was declared with, it is the reference it holds.
-      const declared = local !== undefined ? cx.tables.arenas.localOf(local).type : undefined;
-      const declaredRef = declared === undefined ? undefined : this.isRef(cx, declared) ? declared : cx.tables.typing.optionRef(declared);
-      if (narrowedLocal && declaredRef !== undefined && cx.tables.typing.lower(cx.tables.typing.rec(declaredRef).to) === cx.tables.typing.lower(target)) return true;
+      const declared =
+        local !== undefined ? cx.tables.arenas.localOf(local).type : undefined;
+      const declaredRef =
+        declared === undefined
+          ? undefined
+          : this.isRef(cx, declared)
+            ? declared
+            : cx.tables.typing.optionRef(declared);
+      if (
+        narrowedLocal &&
+        declaredRef !== undefined &&
+        cx.tables.typing.lower(cx.tables.typing.rec(declaredRef).to) ===
+          cx.tables.typing.lower(target)
+      )
+        return true;
       if (narrowedLocal && this.isUnion(cx, held)) return false;
       const from = cx.tables.typing.lower(held);
       const want = cx.tables.typing.lower(target);
-      return from === want || (this.isUnion(cx, from) && cx.tables.typing.rec(from).members.includes(want));
+      return (
+        from === want ||
+        (this.isUnion(cx, from) &&
+          cx.tables.typing.rec(from).members.includes(want))
+      );
     }
-    if (this.key(cx, e) === undefined || this.throughUnion(cx, e) || (narrowedLocal && this.isUnion(cx, type))) return false;
+    if (
+      this.key(cx, e) === undefined ||
+      this.throughUnion(cx, e) ||
+      (narrowedLocal && this.isUnion(cx, type))
+    )
+      return false;
     if (cx.tables.typing.partOfItself(type, target)) return true;
     const typeAs = cx.tables.typing.lower(type);
     const targetAs = cx.tables.typing.lower(target);
@@ -2666,7 +4728,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (x === y) return true;
     const rx = this.record(cx, x);
     const ry = this.record(cx, y);
-    if (rx?.kind !== "union" || ry?.kind !== "union" || rx.members.length !== ry.members.length) return false;
+    if (
+      rx?.kind !== "union" ||
+      ry?.kind !== "union" ||
+      rx.members.length !== ry.members.length
+    )
+      return false;
     for (const m of rx.members) {
       const opened = typing.unfold(m);
       if (!ry.members.some((n) => typing.unfold(n) === opened)) return false;
@@ -2677,30 +4744,53 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Whether a field path passes through a union, or ends where a type parameter's concrete type
   // stores the field as another type, so the field is read as a copy. At a definition, where
   // nothing is concrete, each instance decides.
-  throughUnion(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+  throughUnion(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
     if (this.unionOnPath(cx, e)) return true;
     // A `!` on a field a check narrowed is that field, read as narrowed.
     const value = this.bangOnValue(cx, e);
-    const stored = this.storedType(cx, value && e.kind === "nonNull" ? e.expr : e);
+    const stored = this.storedType(
+      cx,
+      value && e.kind === "nonNull" ? e.expr : e,
+    );
     if (stored === undefined) return false;
     const storedAs = cx.tables.typing.lower(stored);
     const readAs = cx.tables.typing.lower(cx.instance.types.get(e)!);
     if (this.sameOpened(cx, storedAs, readAs)) return false;
     // A field a check narrowed to one member is read where its union's payload holds it.
-    const field = (value && e.kind === "nonNull" ? e.expr : e).kind === "member";
+    const field =
+      (value && e.kind === "nonNull" ? e.expr : e).kind === "member";
     const read = cx.instance.types.get(e)!;
     return !field || !this.holdsMember(cx, stored, read);
   }
 
   // Whether an object a field path reads through is a union, or a `!` or `as` copies what an
   // Option or union holds out of it.
-  unionOnPath(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
-    if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe") return this.unwrapsCopy(cx, e) || this.unionOnPath(cx, e.expr);
+  unionOnPath(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      return this.unwrapsCopy(cx, e) || this.unionOnPath(cx, e.expr);
     if (e.kind !== "member") return false;
     const holder = cx.instance.types.get(e.object);
     // A field every member holds in the payload is read where the member the union holds keeps it.
     const union = holder !== undefined ? this.deref(cx, holder) : undefined;
-    if (union !== undefined && this.record(cx, union)?.kind === "union" && (!this.sharedPlace(cx, union, e.name) || !this.readAsStored(cx, e.object))) return true;
+    if (
+      union !== undefined &&
+      this.record(cx, union)?.kind === "union" &&
+      (!this.sharedPlace(cx, union, e.name) || !this.readAsStored(cx, e.object))
+    )
+      return true;
     return this.unionOnPath(cx, e.object);
   }
 
@@ -2711,9 +4801,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const members: Type[] = [...r.members];
     let found: Type | undefined = undefined;
     for (const m of members) {
-      if (typeof m === "string" || (cx.tables.typing.kindOf(m) !== "object" && cx.tables.typing.kindOf(m) !== "class")) return false;
+      if (
+        typeof m === "string" ||
+        (cx.tables.typing.kindOf(m) !== "object" &&
+          cx.tables.typing.kindOf(m) !== "class")
+      )
+        return false;
       const f = cx.tables.typing.field(m, name);
-      if (f === undefined || (found !== undefined && f.type !== found)) return false;
+      if (f === undefined || (found !== undefined && f.type !== found))
+        return false;
       found = f.type;
     }
     return found !== undefined;
@@ -2721,34 +4817,79 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Whether a place is read as the type it is stored as, rather than narrowed to some members of
   // its union, which reads a copy laid out as the narrower union.
-  readAsStored(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+  readAsStored(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
-    const stored = local !== undefined ? cx.tables.arenas.localOf(local).type : this.storedType(cx, e);
+    const stored =
+      local !== undefined
+        ? cx.tables.arenas.localOf(local).type
+        : this.storedType(cx, e);
     const read = cx.instance.types.get(e);
     if (stored === undefined || read === undefined) return false;
     // A reference narrowed to some members still points at the whole union, as codegen reads it.
-    if (!this.isUnion(cx, this.deref(cx, read)) || (local !== undefined && this.isRef(cx, stored))) return true;
-    const readAs = cx.tables.typing.lower(cx.tables.typing.unfold(this.deref(cx, read)));
-    return readAs === cx.tables.typing.lower(cx.tables.typing.unfold(this.deref(cx, stored)));
+    if (
+      !this.isUnion(cx, this.deref(cx, read)) ||
+      (local !== undefined && this.isRef(cx, stored))
+    )
+      return true;
+    const readAs = cx.tables.typing.lower(
+      cx.tables.typing.unfold(this.deref(cx, read)),
+    );
+    return (
+      readAs ===
+      cx.tables.typing.lower(cx.tables.typing.unfold(this.deref(cx, stored)))
+    );
   }
 
   // Whether a `!` that isn't redundant, or an `as` narrowing a union, copies what it gives out
   // of the place it reads. It reads in place one member of a place that isn't converted or
   // narrowed to several members, as codegen lays the member out in the union's payload.
-  unwrapsCopy(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
-    if (e.kind === "nonNull" && !this.bangOnValue(cx, e)) return this.unwrapCopies(cx, e, e.expr);
-    if (e.kind === "as" && narrowsUnion(cx.tables.typing, cx.instance, this.coercions, e)) return this.unwrapCopies(cx, e, e.expr);
+  unwrapsCopy(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    if (e.kind === "nonNull" && !this.bangOnValue(cx, e))
+      return this.unwrapCopies(cx, e, e.expr);
+    if (
+      e.kind === "as" &&
+      narrowsUnion(cx.tables.typing, cx.instance, this.coercions, e)
+    )
+      return this.unwrapCopies(cx, e, e.expr);
     return false;
   }
-  unwrapCopies(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, operand: Ref<Expr>): boolean {
+  unwrapCopies(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    operand: Ref<Expr>,
+  ): boolean {
     const given = cx.instance.types.get(e);
     if (given === undefined || this.isRef(cx, given)) return false;
     const read = cx.instance.types.get(operand);
-    const local = operand.kind === "ident" ? this.localAt(cx, operand) : undefined;
-    const stored = local !== undefined ? cx.tables.arenas.localOf(local).type : this.storedType(cx, operand);
-    if (this.coercions.get(operand.id) !== undefined || read === undefined || stored === undefined) return true;
-    const whole = cx.tables.typing.lower(cx.tables.typing.unfold(this.deref(cx, stored)));
-    if (this.isUnion(cx, this.deref(cx, read)) && cx.tables.typing.lower(this.deref(cx, read)) !== whole) return true;
+    const local =
+      operand.kind === "ident" ? this.localAt(cx, operand) : undefined;
+    const stored =
+      local !== undefined
+        ? cx.tables.arenas.localOf(local).type
+        : this.storedType(cx, operand);
+    if (
+      this.coercions.get(operand.id) !== undefined ||
+      read === undefined ||
+      stored === undefined
+    )
+      return true;
+    const whole = cx.tables.typing.lower(
+      cx.tables.typing.unfold(this.deref(cx, stored)),
+    );
+    if (
+      this.isUnion(cx, this.deref(cx, read)) &&
+      cx.tables.typing.lower(this.deref(cx, read)) !== whole
+    )
+      return true;
     const held = this.deref(cx, stored);
     return !this.holdsMember(cx, held, given);
   }
@@ -2765,7 +4906,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const opened = cx.tables.typing.lower(cx.tables.typing.unfold(m));
       if (opened === want) return true;
       const of = this.record(cx, opened);
-      if (of?.kind === "union" && of.members.some((n) => n === want)) return true;
+      if (of?.kind === "union" && of.members.some((n) => n === want))
+        return true;
     }
     return false;
   }
@@ -2776,12 +4918,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind !== "nonNull") return false;
     if (redundantBang(e)) return true;
     const given = cx.instance.types.get(e.expr);
-    return given === undefined || !cx.tables.typing.isOption(this.deref(cx, given));
+    return (
+      given === undefined || !cx.tables.typing.isOption(this.deref(cx, given))
+    );
   }
 
   // The type a place is stored as, where an instance knows it: a field read through a type
   // parameter has its concrete type's field type, as codegen lays it out.
-  storedType(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): Type | undefined {
+  storedType(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): Type | undefined {
     if (e.kind !== "member") return cx.instance.types.get(e);
     const holder = this.storedType(cx, e.object);
     if (holder === undefined) return cx.instance.types.get(e);
@@ -2791,22 +4939,40 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (typeof concrete === "string") return cx.instance.types.get(e);
     const kind = cx.tables.typing.kindOf(concrete);
     if (kind === "union" || kind === "param") return cx.instance.types.get(e);
-    return cx.tables.typing.field(concrete, e.name)?.type ?? cx.instance.types.get(e);
+    return (
+      cx.tables.typing.field(concrete, e.name)?.type ?? cx.instance.types.get(e)
+    );
   }
 
   // The type a path's value has in this instance. A field, or a tuple's element, read through a
   // type parameter has its bound's type, and what the parameter stands for may hold a wider value
   // there, or an instance of a class; so does everything read out of that in turn.
-  actual(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): Type | undefined {
+  actual(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): Type | undefined {
     const read = cx.instance.types.get(e);
-    if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe") {
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    ) {
       const given = cx.instance.types.get(e.expr);
       const inner = this.actual(cx, e.expr);
       // A conversion makes a value of the type read.
-      if (inner === undefined || read === undefined || this.coercions.has(e.expr.id)) return read;
+      if (
+        inner === undefined ||
+        read === undefined ||
+        this.coercions.has(e.expr.id)
+      )
+        return read;
       // Anything else names the type of the same value again, or the one of several it holds.
       if (inner !== given) return this.narrowedTo(cx, inner, read);
-      return given !== read && this.isParam(cx, this.deref(cx, inner)) ? inner : read;
+      return given !== read && this.isParam(cx, this.deref(cx, inner))
+        ? inner
+        : read;
     }
     if (e.kind !== "member") return read;
     const given = cx.instance.types.get(e.object);
@@ -2816,9 +4982,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // Only a type parameter, or what was read out of one, differs from what is written.
     if (holder === given && !this.isParam(cx, through)) return read;
     const held = this.deref(cx, holder);
-    const concrete = typeof held === "string" ? held : cx.tables.typing.lower(held);
+    const concrete =
+      typeof held === "string" ? held : cx.tables.typing.lower(held);
     const kind = this.record(cx, concrete)?.kind;
-    const found = kind === "object" || kind === "class" ? cx.tables.typing.field(concrete as ObjectType, e.name)?.type : undefined;
+    const found =
+      kind === "object" || kind === "class"
+        ? cx.tables.typing.field(concrete as ObjectType, e.name)?.type
+        : undefined;
     if (found === undefined || read === undefined) return read;
     // A check that saw the type the field is stored as left the one member it is read as.
     if (this.places(cx).inPayload(e)) return read;
@@ -2873,48 +5043,118 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // A value leaving the body, returned or else stored in `this`, may point only into what
   // `allowed` says outlives it.
   /** @throws {CompileError} */
-  outlives(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, allowed: Origin[], returning: boolean, yielding = false): void {
+  outlives(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    allowed: Origin[],
+    returning: boolean,
+    yielding = false,
+  ): void {
     const type = this.coercions.get(e.id) ?? cx.instance.types.get(e)!;
     if (!cx.tables.typing.holdsRef(type)) return;
     for (const place of this.pointsInto(cx, e)) {
-      if (place === TEMPORARY || place.startsWith(MATCH_TEMP) || place.startsWith(COPY)) {
-        throw catalogued("E0204", yielding ? "moves.yieldTemporary" : returning ? "moves.returnTemporary" : "moves.storeTemporary", [], e.start, e.end);
+      if (
+        place === TEMPORARY ||
+        place.startsWith(MATCH_TEMP) ||
+        place.startsWith(COPY)
+      ) {
+        throw catalogued(
+          "E0204",
+          yielding
+            ? "moves.yieldTemporary"
+            : returning
+              ? "moves.returnTemporary"
+              : "moves.storeTemporary",
+          [],
+          e.start,
+          e.end,
+        );
       }
       let param: usize | undefined = undefined;
       if (place.startsWith("param ")) {
         const n = parseInt(place.slice(6));
         if (n !== undefined) param = n as usize;
       }
-      if (param !== undefined ? allowed.includes(param) : place.startsWith("this") && allowed.includes("this")) continue;
+      if (
+        param !== undefined
+          ? allowed.includes(param)
+          : place.startsWith("this") && allowed.includes("this")
+      )
+        continue;
       let shown: string[] = [];
-      for (const o of allowed) shown.push(o === "this" ? "'this'" : `'${this.paramName(cx, o)}'`);
-      const what = param !== undefined ? this.paramName(cx, param) : place.startsWith("this") ? this.pathOf(cx, place) : undefined;
-      if (what === undefined) throw catalogued("E0209", yielding ? "moves.yieldLocal" : returning ? "moves.returnLocal" : "moves.storeLocal", [this.pathOf(cx, place)], e.start, e.end);
+      for (const o of allowed)
+        shown.push(o === "this" ? "'this'" : `'${this.paramName(cx, o)}'`);
+      const what =
+        param !== undefined
+          ? this.paramName(cx, param)
+          : place.startsWith("this")
+            ? this.pathOf(cx, place)
+            : undefined;
+      if (what === undefined)
+        throw catalogued(
+          "E0209",
+          yielding
+            ? "moves.yieldLocal"
+            : returning
+              ? "moves.returnLocal"
+              : "moves.storeLocal",
+          [this.pathOf(cx, place)],
+          e.start,
+          e.end,
+        );
       const key = `${yielding ? "moves.yieldedPointsInto" : returning ? "moves.returnedPointsInto" : "moves.storedPointsInto"}${shown.length > 0 ? "" : "Nothing"}`;
-      throw catalogued("E0209", key, [what!, shown.join(" or ")], e.start, e.end);
+      throw catalogued(
+        "E0209",
+        key,
+        [what!, shown.join(" or ")],
+        e.start,
+        e.end,
+      );
     }
   }
 
   // The places a reference value points into: places it borrows where they live, what the
   // reference variables it reads through hold, what calls' results borrow, or a temporary.
-  pointsInto(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, given: Ref<Expr>): string[] {
+  pointsInto(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    given: Ref<Expr>,
+  ): string[] {
     const pointsAs = this.coercionOf(cx, given);
     return this.pointsFrom(cx, given, pointsAs);
   }
 
   // `pointsInto` of a value taken out of its wrappers, which `pointsAs` was met as.
-  pointsFrom(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, pointsAs: Type | undefined): string[] {
-    if (unwraps(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) return this.pointsFrom(cx, e.expr, pointsAs);
+  pointsFrom(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    pointsAs: Type | undefined,
+  ): string[] {
+    if (
+      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    )
+      return this.pointsFrom(cx, e.expr, pointsAs);
     if (e.kind === "assign" && e.op === "=") {
       const t = cx.instance.types.get(e.target);
-      let out: string[] = !this.repointed(cx, e.target) ? this.pointsFrom(cx, e.target, pointsAs) : [];
-      if (cx.tables.typing.holdsRef(t ?? "void")) for (const p of this.pointsInto(cx, e.value)) out.push(p);
+      let out: string[] = !this.repointed(cx, e.target)
+        ? this.pointsFrom(cx, e.target, pointsAs)
+        : [];
+      if (cx.tables.typing.holdsRef(t ?? "void"))
+        for (const p of this.pointsInto(cx, e.value)) out.push(p);
       return out;
     }
     if (e.kind === "conditional") {
       let out: string[] = [];
-      if (cx.instance.types.has(e.then)) for (const p of this.pointsInto(cx, e.then)) out.push(p);
-      if (cx.instance.types.has(e.else)) for (const p of this.pointsInto(cx, e.else)) out.push(p);
+      if (cx.instance.types.has(e.then))
+        for (const p of this.pointsInto(cx, e.then)) out.push(p);
+      if (cx.instance.types.has(e.else))
+        for (const p of this.pointsInto(cx, e.else)) out.push(p);
       return out;
     }
     if (e.kind === "binary" && this.choosing(cx, e)) {
@@ -2923,27 +5163,53 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return out;
     }
     // A closure points at what it borrows, and wherever what it holds points.
-    if (e.kind === "arrow" || (cx.instance.envs !== undefined && cx.instance.envs.has(e))) {
+    if (
+      e.kind === "arrow" ||
+      (cx.instance.envs !== undefined && cx.instance.envs.has(e))
+    ) {
       let out: string[] = [];
       for (const c of this.captured(cx, e)) {
         if (!c.held) out.push(c.place);
-        else if (c.from !== undefined && cx.tables.typing.holdsRef(cx.tables.arenas.localOf(c.from).type)) for (const p of this.heldBy(cx, c.from)) out.push(p);
+        else if (
+          c.from !== undefined &&
+          cx.tables.typing.holdsRef(cx.tables.arenas.localOf(c.from).type)
+        )
+          for (const p of this.heldBy(cx, c.from)) out.push(p);
       }
       return out;
     }
     const popped: Ref<Expr> = readFrom(e);
-    if (popped.kind === "call" && popped.callee.kind === "member" && this.pops(cx, popped)) {
+    if (
+      popped.kind === "call" &&
+      popped.callee.kind === "member" &&
+      this.pops(cx, popped)
+    ) {
       const root = this.rootLocal(cx, popped.callee.object);
-      let out: string[] = this.key(cx, popped.callee.object) === undefined ? this.pointsInto(cx, popped.callee.object) : root !== undefined && cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type) ? this.heldBy(cx, root) : [];
+      let out: string[] =
+        this.key(cx, popped.callee.object) === undefined
+          ? this.pointsInto(cx, popped.callee.object)
+          : root !== undefined &&
+              cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type)
+            ? this.heldBy(cx, root)
+            : [];
       if (ARRAY_CALLBACKS.has(popped.callee.name)) {
         if (this.lendsElements(cx, popped.callee.object)) {
-          if (this.key(cx, popped.callee.object) === undefined) out.push(TEMPORARY);
-          else for (const q of this.within(cx, popped.callee.object)) out.push(q);
+          if (this.key(cx, popped.callee.object) === undefined)
+            out.push(TEMPORARY);
+          else
+            for (const q of this.within(cx, popped.callee.object)) out.push(q);
         }
-        for (const a of popped.args) if (a.kind === "arrow" || cx.tables.typing.holdsRef(cx.instance.types.get(a) ?? "void")) for (const q of this.pointsInto(cx, a)) out.push(q);
+        for (const a of popped.args)
+          if (
+            a.kind === "arrow" ||
+            cx.tables.typing.holdsRef(cx.instance.types.get(a) ?? "void")
+          )
+            for (const q of this.pointsInto(cx, a)) out.push(q);
         return out;
       }
-      for (let i = given(popped.callee.name); i < popped.args.length; i++) if (popped.args[i]!.kind !== "spread") for (const q of this.pointsInto(cx, popped.args[i]!)) out.push(q);
+      for (let i = given(popped.callee.name); i < popped.args.length; i++)
+        if (popped.args[i]!.kind !== "spread")
+          for (const q of this.pointsInto(cx, popped.args[i]!)) out.push(q);
       return out;
     }
     const instance = cx.instance;
@@ -2952,11 +5218,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       let out: string[] = [];
       for (const s of from) {
         const t = this.coercionOf(cx, s) ?? cx.instance.types.get(s)!;
-        if (this.isRef(cx, t) || (cx.tables.typing.holdsRef(t) && this.key(cx, s) === undefined)) for (const p of this.pointsInto(cx, s)) out.push(p);
-        else if (this.key(cx, s) !== undefined && !this.throughUnion(cx, s)) for (const p of this.within(cx, s)) out.push(p);
+        if (
+          this.isRef(cx, t) ||
+          (cx.tables.typing.holdsRef(t) && this.key(cx, s) === undefined)
+        )
+          for (const p of this.pointsInto(cx, s)) out.push(p);
+        else if (this.key(cx, s) !== undefined && !this.throughUnion(cx, s))
+          for (const p of this.within(cx, s)) out.push(p);
         else {
           // A receiver read through a reference a call gives is lent where that reference points.
-          const returned = this.throughUnion(cx, s) ? undefined : this.returnedBase(cx, s);
+          const returned = this.throughUnion(cx, s)
+            ? undefined
+            : this.returnedBase(cx, s);
           if (returned !== undefined) for (const p of returned) out.push(p);
           else out.push(TEMPORARY);
         }
@@ -2971,25 +5244,42 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (e.kind === "object") {
         let out: string[] = [];
         for (const p of e.props) {
-          if (p.kind === "property") for (const q of this.pointsInto(cx, p.value)) out.push(q);
+          if (p.kind === "property")
+            for (const q of this.pointsInto(cx, p.value)) out.push(q);
           if (p.kind !== "shorthand") continue;
           const local = cx.instance.locals.getById(p.id);
           if (local === undefined) continue;
           const type = cx.tables.arenas.localOf(local).type;
-          const field = typeof to !== "string" ? cx.tables.typing.field(to, p.name) : undefined;
-          if (field !== undefined && this.isRef(cx, field.type) && !this.isRef(cx, type)) out.push(String(cx.tables.arenas.localOf(local).id));
+          const field =
+            typeof to !== "string"
+              ? cx.tables.typing.field(to, p.name)
+              : undefined;
+          if (
+            field !== undefined &&
+            this.isRef(cx, field.type) &&
+            !this.isRef(cx, type)
+          )
+            out.push(String(cx.tables.arenas.localOf(local).id));
           else for (const q of this.heldBy(cx, local)) out.push(q);
         }
         return out;
       }
       if (e.kind === "array") {
         let out: string[] = [];
-        for (const x of e.elements) if (x !== undefined) for (const q of this.pointsInto(cx, x.kind === "spread" ? x.value : x)) out.push(q);
+        for (const x of e.elements)
+          if (x !== undefined)
+            for (const q of this.pointsInto(
+              cx,
+              x.kind === "spread" ? x.value : x,
+            ))
+              out.push(q);
         return out;
       }
       const root = this.rootLocal(cx, e);
       if (root === undefined) return this.pointsTemporary(cx, e, false);
-      return cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type) ? this.heldBy(cx, root) : [];
+      return cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type)
+        ? this.heldBy(cx, root)
+        : [];
     }
     if (!this.inPlace(cx, e, to)) {
       const returned = this.throughReturned(cx, e, to);
@@ -3001,16 +5291,32 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Where a field or element read through a reference a call gives lives: where that reference
   // points, as Rust has it. A read through a union, or one met as another type, is a copy, and a
   // field of a value a call gives owned is a temporary.
-  throughReturned(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, to: RefType): string[] | undefined {
+  throughReturned(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    to: RefType,
+  ): string[] | undefined {
     return this.sameReferent(cx, e, to) ? this.returnedBase(cx, e) : undefined;
   }
 
   // The places a reference a call gives points into, reached from a read of a field or an
   // element of what it refers to.
-  returnedBase(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): string[] | undefined {
-    if (e.kind === "call") return this.isRef(cx, cx.instance.types.get(e)!) ? this.pointsInto(cx, e) : undefined;
-    if (e.kind === "member") return e.optional || cx.instance.calls.has(e) ? undefined : this.returnedBase(cx, e.object);
-    if (e.kind === "index") return e.optional ? undefined : this.returnedBase(cx, e.object);
+  returnedBase(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): string[] | undefined {
+    if (e.kind === "call")
+      return this.isRef(cx, cx.instance.types.get(e)!)
+        ? this.pointsInto(cx, e)
+        : undefined;
+    if (e.kind === "member")
+      return e.optional || cx.instance.calls.has(e)
+        ? undefined
+        : this.returnedBase(cx, e.object);
+    if (e.kind === "index")
+      return e.optional ? undefined : this.returnedBase(cx, e.object);
     if (e.kind === "nonNull") return this.returnedBase(cx, e.expr);
     return undefined;
   }
@@ -3021,11 +5327,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let refs = new Set<string>();
     for (const l of cx.instance.locals.values()) {
       const local = cx.tables.arenas.localOf(l);
-      if (this.isRef(cx, local.type) || cx.tables.typing.optionRef(local.type) !== undefined) refs.add(String(local.id));
+      if (
+        this.isRef(cx, local.type) ||
+        cx.tables.typing.optionRef(local.type) !== undefined
+      )
+        refs.add(String(local.id));
     }
     let out: string[] = [];
     if (this.state === null) return out;
-    for (const l of this.state.loans.values()) if (l.holders.has(root) && !refs.has(l.place.split(".")[0]!)) out.push(l.place);
+    for (const l of this.state.loans.values())
+      if (l.holders.has(root) && !refs.has(l.place.split(".")[0]!))
+        out.push(l.place);
     return out;
   }
 
@@ -3041,32 +5353,53 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return through.length > 0 ? through : [TEMPORARY];
     }
     const type = cx.tables.arenas.localOf(root).type;
-    if (!(this.isRef(cx, type) || cx.tables.typing.optionRef(type) !== undefined || (this.isRef(cx, cx.instance.types.get(e)!) && cx.tables.typing.holdsRef(type)))) return [this.key(cx, e)!];
+    if (!(
+      this.isRef(cx, type) ||
+      cx.tables.typing.optionRef(type) !== undefined ||
+      (this.isRef(cx, cx.instance.types.get(e)!) &&
+        cx.tables.typing.holdsRef(type))
+    ))
+      return [this.key(cx, e)!];
     return this.heldBy(cx, root);
   }
 
   paramName(cx: Ref<MoveCx<T, B, I>>, i: usize): string {
-    return cx.f.params[i]!.pattern.kind === "ident" ? identName(cx.f.params[i]!.pattern) : `parameter ${i + 1}`;
+    return cx.f.params[i]!.pattern.kind === "ident"
+      ? identName(cx.f.params[i]!.pattern)
+      : `parameter ${i + 1}`;
   }
 
   // A holder given a new value lets go of what it held and holds what the value does, which
   // may be read from the holder itself, so the new holds are gathered first.
   /** @throws {CompileError} */
-  rehold(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, local: LocalId, e: Ref<Expr>): void {
+  rehold(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    local: LocalId,
+    e: Ref<Expr>,
+  ): void {
     if (this.state === null) return;
     const was = cx.tables.arenas.localOf(local);
     const id = was.id;
-    const gathering = cx.tables.arenas.addLocal({ name: was.name, type: was.type, mutable: was.mutable, param: was.param, id: SYNTHETIC * 2 + id }).localId;
+    const gathering = cx.tables.arenas.addLocal({
+      name: was.name,
+      type: was.type,
+      mutable: was.mutable,
+      param: was.param,
+      id: SYNTHETIC * 2 + id,
+    }).localId;
     this.hold(cx, gathering, e);
     this.release(cx, local);
     if (this.state === null) return;
     let gathered: f64[] = [];
-    for (const [at, loan] of this.state.loans) if (loan.holders.has(gathering)) gathered.push(at);
+    for (const [at, loan] of this.state.loans)
+      if (loan.holders.has(gathering)) gathered.push(at);
     for (const at of gathered) {
       let loan = copyLoan(this.state.loans.get(at)!);
       loan.holders.delete(gathering);
       // Nothing holds a loan of itself.
-      if (loan.place.split(".")[0] === String(id) && loan.holders.size === 0) this.state.loans.delete(at);
+      if (loan.place.split(".")[0] === String(id) && loan.holders.size === 0)
+        this.state.loans.delete(at);
       else {
         loan.holders.add(local);
         this.state.loans.set(at, loan);
@@ -3078,11 +5411,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   release(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, holder: LocalId): void {
     if (this.state === null) return;
     let held: f64[] = [];
-    for (const [at, loan] of this.state.loans) if (loan.holders.has(holder)) held.push(at);
+    for (const [at, loan] of this.state.loans)
+      if (loan.holders.has(holder)) held.push(at);
     for (const at of held) {
       let loan = copyLoan(this.state.loans.get(at)!);
       loan.holders.delete(holder);
-      if (loan.holders.size === 0 && loan.call === undefined) this.state.loans.delete(at);
+      if (loan.holders.size === 0 && loan.call === undefined)
+        this.state.loans.delete(at);
       else this.state.loans.set(at, loan);
     }
   }
@@ -3091,7 +5426,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   live(cx: Ref<MoveCx<T, B, I>>, loan: Ref<Loan>, at: usize): boolean {
     if (loan.guard === true) return this.guarding.has(loan.start);
     if (loan.call !== undefined) return true;
-    for (const h of loan.holders) if ((this.last.get(h) ?? -1) > (at as f64)) return true;
+    for (const h of loan.holders)
+      if ((this.last.get(h) ?? -1) > (at as f64)) return true;
     return false;
   }
 
@@ -3100,31 +5436,74 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // a `!` or a wrapper to the field it reads. A read that `copies` leaves its place whole, so it
   // is held only to what the body's own types say of the fields it is read through.
   /** @throws {CompileError} */
-  movedThrough(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>, p: Ref<Named>, type: Type, copies: boolean): void {
+  movedThrough(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Named>,
+    p: Ref<Named>,
+    type: Type,
+    copies: boolean,
+  ): void {
     if (p.kind === "shorthand") return;
     if (p.kind !== "member") {
       const from = readsFrom(p);
-      if (!copies && from.id !== p.id) this.movedThrough(cx, e, from, type, copies);
+      if (!copies && from.id !== p.id)
+        this.movedThrough(cx, e, from, type, copies);
       return;
     }
     const read = cx.instance.types.get(p.object);
     const holder = this.record(cx, read);
-    if (holder?.kind === "shared" || (holder?.kind === "ref" && this.record(cx, holder.to)?.kind === "shared")) {
-      throw catalogued("E0202", "moves.outOfShared", [this.text(cx, e), this.text(cx, p.object)], e.start, e.end);
+    if (
+      holder?.kind === "shared" ||
+      (holder?.kind === "ref" && this.record(cx, holder.to)?.kind === "shared")
+    ) {
+      throw catalogued(
+        "E0202",
+        "moves.outOfShared",
+        [this.text(cx, e), this.text(cx, p.object)],
+        e.start,
+        e.end,
+      );
     }
     if (p.id !== e.id && this.isRef(cx, cx.instance.types.get(p)!)) {
       const info = this.moveFixFor(cx, e, type);
-      throw withFixes(catalogued("E0202", this.hinted(cx, type, "moves.outOfBorrow"), [this.text(cx, e), this.text(cx, p)], e.start, e.end), this.fixesForMove(cx, info));
+      throw withFixes(
+        catalogued(
+          "E0202",
+          this.hinted(cx, type, "moves.outOfBorrow"),
+          [this.text(cx, e), this.text(cx, p)],
+          e.start,
+          e.end,
+        ),
+        this.fixesForMove(cx, info),
+      );
     }
     // Nor out of an instance with a disposer, which runs on the whole of it.
     const at = copies ? read : this.actual(cx, p.object);
     const written = at !== undefined ? this.deref(cx, at) : undefined;
-    const whole = written === undefined || copies ? written : cx.tables.typing.lower(written);
+    const whole =
+      written === undefined || copies
+        ? written
+        : cx.tables.typing.lower(written);
     if (whole !== undefined && cx.tables.typing.disposable(whole)) {
       const name = cx.tables.typing.show(whole);
       const info = this.moveFixFor(cx, e, type);
-      const [key, standing] = this.standingFor(cx, written!, at !== read, p.object);
-      throw withFixes(catalogued("E0214", `moves.outOfDisposable${key}`, [this.text(cx, e), this.text(cx, p.object), name, ...standing], e.start, e.end), this.fixesForMove(cx, info));
+      const [key, standing] = this.standingFor(
+        cx,
+        written!,
+        at !== read,
+        p.object,
+      );
+      throw withFixes(
+        catalogued(
+          "E0214",
+          `moves.outOfDisposable${key}`,
+          [this.text(cx, e), this.text(cx, p.object), name, ...standing],
+          e.start,
+          e.end,
+        ),
+        this.fixesForMove(cx, info),
+      );
     }
     this.movedThrough(cx, e, p.object, type, copies);
   }
@@ -3133,15 +5512,29 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // parameter stands for, or what a place read through one holds, and the function called, since
   // the body is fine for a type with no disposer. `below` is whether the place is read through one.
   // Gives the suffix of the refusal's key and the arguments it adds.
-  standingFor(cx: Mut<MoveCx<T, B, I>>, written: Type, below: boolean, place: Ref<Expr>): [string, string[]] {
-    if (this.isParam(cx, written)) return ["Param", [cx.tables.typing.show(written), cx.f.name]];
-    return below || this.replaced(cx, written) ? ["Place", [this.text(cx, place), cx.f.name]] : ["", []];
+  standingFor(
+    cx: Mut<MoveCx<T, B, I>>,
+    written: Type,
+    below: boolean,
+    place: Ref<Expr>,
+  ): [string, string[]] {
+    if (this.isParam(cx, written))
+      return ["Param", [cx.tables.typing.show(written), cx.f.name]];
+    return below || this.replaced(cx, written)
+      ? ["Place", [this.text(cx, place), cx.f.name]]
+      : ["", []];
   }
 
   // Whether a type is written with a type parameter an instance reads as another type: a generic
   // class keeps its name whatever its own parameters stand for.
   replaced(cx: Mut<MoveCx<T, B, I>>, t: Type): boolean {
-    if (!cx.tables.typing.holdsPart(t, (u) => cx.tables.typing.kindOf(u) === "param")) return false;
+    if (
+      !cx.tables.typing.holdsPart(
+        t,
+        (u) => cx.tables.typing.kindOf(u) === "param",
+      )
+    )
+      return false;
     const here = cx.tables.typing.lower(t);
     return cx.tables.typing.show(t) !== cx.tables.typing.show(here);
   }
@@ -3155,7 +5548,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const target = this.record(cx, to)?.kind;
     // A union's member goes to the member of the other union it is, or to one it fits.
     if (source === "union") {
-      const members: Type[] = [...cx.tables.typing.rec(from as UnionType).members];
+      const members: Type[] = [
+        ...cx.tables.typing.rec(from as UnionType).members,
+      ];
       for (const m of members) {
         const found = this.apart(cx, m, to);
         if (found !== undefined) return found;
@@ -3163,20 +5558,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return undefined;
     }
     if (target === "union") {
-      const members: Type[] = [...cx.tables.typing.rec(to as UnionType).members];
+      const members: Type[] = [
+        ...cx.tables.typing.rec(to as UnionType).members,
+      ];
       if (members.includes(from)) return undefined;
       for (const t of members) {
-        const found = cx.tables.typing.fits(from, t) ? this.apart(cx, from, t) : undefined;
+        const found = cx.tables.typing.fits(from, t)
+          ? this.apart(cx, from, t)
+          : undefined;
         if (found !== undefined) return found;
       }
       return undefined;
     }
-    if (target !== "object" || (source !== "object" && source !== "class")) return undefined;
+    if (target !== "object" || (source !== "object" && source !== "class"))
+      return undefined;
     if (cx.tables.typing.disposable(from)) return from;
     const fields: Field[] = [...cx.tables.typing.rec(to as ObjectType).fields];
     for (const f of fields) {
       const held = cx.tables.typing.field(from as ObjectType, f.name)?.type;
-      const found = held !== undefined ? this.apart(cx, held, f.type) : undefined;
+      const found =
+        held !== undefined ? this.apart(cx, held, f.type) : undefined;
       if (found !== undefined) return found;
     }
     return undefined;
@@ -3187,7 +5588,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // such a conversion where a type parameter stands for a type holding more, and `to`, when there
   // is one, is the type it is converted to after that.
   /** @throws {CompileError} */
-  keptWhole(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, to: Type | undefined): void {
+  keptWhole(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    to: Type | undefined,
+  ): void {
     const read = cx.instance.types.get(e);
     if (read === undefined) return;
     const written = this.actual(cx, e) ?? read;
@@ -3195,24 +5601,51 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // and takes what is never copied out of a value held in no variable, the rest of which is then
     // dropped without it. Anything else read out of such a value is a copy of part of it.
     const low = cx.tables.typing.lower(read);
-    const moves = !cx.tables.typing.isCopy(read) && (this.emptying.has(e.id) || (!this.copied.has(e.id) && cx.tables.typing.holdsMoveOnly(low)));
+    const moves =
+      !cx.tables.typing.isCopy(read) &&
+      (this.emptying.has(e.id) ||
+        (!this.copied.has(e.id) && cx.tables.typing.holdsMoveOnly(low)));
     if (written !== read && moves) {
       this.takenApart(cx, e, written, read);
       const from = cx.tables.typing.lower(written);
       const into = cx.tables.typing.lower(read);
       const left = this.leftBehind(cx, from, into);
       if (left !== undefined) {
-        throw catalogued("E0801", "moves.leftBehind", [this.text(cx, e), cx.tables.typing.show(from), cx.f.name, cx.tables.typing.show(read), left!], e.start, e.end);
+        throw catalogued(
+          "E0801",
+          "moves.leftBehind",
+          [
+            this.text(cx, e),
+            cx.tables.typing.show(from),
+            cx.f.name,
+            cx.tables.typing.show(read),
+            left!,
+          ],
+          e.start,
+          e.end,
+        );
       }
     }
     // A type that copies takes copies, and the value it is read from is dropped whole. So is one
     // a copy of part of it goes into.
-    if (to !== undefined && cx.tables.typing.holdsMoveOnly(to) && (moves || written === read)) this.takenApart(cx, e, written, to);
+    if (
+      to !== undefined &&
+      cx.tables.typing.holdsMoveOnly(to) &&
+      (moves || written === read)
+    )
+      this.takenApart(cx, e, written, to);
   }
 
   // This body's places, read as codegen reads them once the instance's types are lowered.
   places(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>): Places<I> {
-    return new Places(cx.tables.typing, cx.tables.arenas, cx.instance, cx.tables.boxedMembers, false, this.placeFaults);
+    return new Places(
+      cx.tables.typing,
+      cx.tables.arenas,
+      cx.instance,
+      cx.tables.boxedMembers,
+      false,
+      this.placeFaults,
+    );
   }
 
   // Records what handing `e` over does to each expression its value is read through, down to the
@@ -3226,19 +5659,34 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (this.copied.has(e.id) || this.emptying.has(e.id)) return;
     const read = cx.instance.types.get(e);
     if (read === undefined) return;
-    const wrapper = e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe";
+    const wrapper =
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe";
     // A value copied bit for bit moves nothing, unless it is read out of something that would.
     if (cx.tables.typing.isCopy(read) && !wrapper) return;
     const low = cx.tables.typing.lower(read);
     if (cx.tables.typing.holdsMoveOnly(low)) return;
-    const found = cx.tables.typing.isCopy(read) ? undefined : this.places(cx).movedOutOf(e);
+    const found = cx.tables.typing.isCopy(read)
+      ? undefined
+      : this.places(cx).movedOutOf(e);
     // Only a place this check follows has a move recorded on it.
-    const from = found !== undefined && this.key(cx, found) !== undefined ? found.id : undefined;
+    const from =
+      found !== undefined && this.key(cx, found) !== undefined
+        ? found.id
+        : undefined;
     let at: Ref<Expr> = e;
     while (true) {
       if (at.id === from) this.emptying.add(at.id);
       else this.copied.add(at.id);
-      if (at.kind !== "nonNull" && at.kind !== "as" && at.kind !== "satisfies" && at.kind !== "unsafe") return;
+      if (
+        at.kind !== "nonNull" &&
+        at.kind !== "as" &&
+        at.kind !== "satisfies" &&
+        at.kind !== "unsafe"
+      )
+        return;
       at = readsFrom(at);
     }
   }
@@ -3246,7 +5694,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // The field converting a value to a type with fewer fields leaves out, where it holds something
   // never copied, which the conversion would leave with nothing to drop it. Plain data left
   // behind is dropped where the value was. It follows the conversion as `apart` does.
-  leftBehind(cx: Mut<MoveCx<T, B, I>>, from: Type, to: Type): string | undefined {
+  leftBehind(
+    cx: Mut<MoveCx<T, B, I>>,
+    from: Type,
+    to: Type,
+  ): string | undefined {
     if (from === to) return undefined;
     const source = this.record(cx, from);
     const target = this.record(cx, to);
@@ -3266,54 +5718,106 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       return undefined;
     }
-    if (target?.kind !== "object" || (source?.kind !== "object" && source?.kind !== "class")) return undefined;
-    const fields: Field[] = source.kind === "class" ? cx.tables.typing.allFields(from as ClassType) : [...source.fields];
+    if (
+      target?.kind !== "object" ||
+      (source?.kind !== "object" && source?.kind !== "class")
+    )
+      return undefined;
+    const fields: Field[] =
+      source.kind === "class"
+        ? cx.tables.typing.allFields(from as ClassType)
+        : [...source.fields];
     for (const f of fields) {
       const kept = cx.tables.typing.field(to as ObjectType, f.name)?.type;
-      if (kept === undefined && cx.tables.typing.holdsMoveOnly(f.type)) return f.name;
-      const found = kept !== undefined ? this.leftBehind(cx, f.type, kept) : undefined;
+      if (kept === undefined && cx.tables.typing.holdsMoveOnly(f.type))
+        return f.name;
+      const found =
+        kept !== undefined ? this.leftBehind(cx, f.type, kept) : undefined;
       if (found !== undefined) return found;
     }
     return undefined;
   }
 
   /** @throws {CompileError} */
-  takenApart(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, written: Type, to: Type): void {
+  takenApart(
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    written: Type,
+    to: Type,
+  ): void {
     // In a generic body's instance, both are read as what the type parameters stand for.
     const from = cx.tables.typing.lower(written);
     const into = cx.tables.typing.lower(to);
     const whole = this.apart(cx, from, into);
     if (whole === undefined) return;
     const name = cx.tables.typing.show(whole);
-    const here = written !== cx.instance.types.get(e) || this.replaced(cx, written);
+    const here =
+      written !== cx.instance.types.get(e) || this.replaced(cx, written);
     const args = [this.text(cx, e), cx.tables.typing.show(to), name];
-    throw here ? catalogued("E0214", "moves.takenApartIn", [...args, cx.tables.typing.show(from), cx.f.name], e.start, e.end) : catalogued("E0214", "moves.takenApart", args, e.start, e.end);
+    throw here
+      ? catalogued(
+          "E0214",
+          "moves.takenApartIn",
+          [...args, cx.tables.typing.show(from), cx.f.name],
+          e.start,
+          e.end,
+        )
+      : catalogued("E0214", "moves.takenApart", args, e.start, e.end);
   }
 
   // Refuses moving `e`, a field read out of a value held in no variable, when a value along the
   // path it is read through has a disposer, which runs on the whole of it. `p` is how far along
   // the path, which `readsFrom` follows link by link, the search has come.
   /** @throws {CompileError} */
-  outOfTemporary(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>, p: Ref<Expr>, type: Type): void {
+  outOfTemporary(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Named>,
+    p: Ref<Expr>,
+    type: Type,
+  ): void {
     // A getter's, a method's or a computed member's value is made where it is read.
-    if (p.kind === "member" && (cx.instance.calls.has(p) || cx.instance.copiesOut.has(p) || cx.tables.computed.has(p))) return;
+    if (
+      p.kind === "member" &&
+      (cx.instance.calls.has(p) ||
+        cx.instance.copiesOut.has(p) ||
+        cx.tables.computed.has(p))
+    )
+      return;
     const from = readsFrom(p);
     if (from.id === p.id) return;
     const written = this.actual(cx, from);
-    const whole = written !== undefined ? cx.tables.typing.lower(written) : undefined;
+    const whole =
+      written !== undefined ? cx.tables.typing.lower(written) : undefined;
     if (whole !== undefined && cx.tables.typing.disposable(whole)) {
       const name = cx.tables.typing.show(whole);
       const below = written !== cx.instance.types.get(from);
       const info = this.moveFixFor(cx, e, type);
       const [key, standing] = this.standingFor(cx, written!, below, from);
-      throw withFixes(catalogued("E0214", `moves.outOfDisposable${key}`, [this.text(cx, e), this.text(cx, from), name, ...standing], e.start, e.end), this.fixesForMove(cx, info));
+      throw withFixes(
+        catalogued(
+          "E0214",
+          `moves.outOfDisposable${key}`,
+          [this.text(cx, e), this.text(cx, from), name, ...standing],
+          e.start,
+          e.end,
+        ),
+        this.fixesForMove(cx, info),
+      );
     }
     this.outOfTemporary(cx, e, from, type);
   }
 
   // An assignment to `target`, its written target with any redundant `!` taken off.
   /** @throws {CompileError} */
-  assignment(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, target: Ref<Expr>, consume: Consumer | undefined, discarded: boolean): void {
+  assignment(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    target: Ref<Expr>,
+    consume: Consumer | undefined,
+    discarded: boolean,
+  ): void {
     if (target.kind === "nonNull" && redundantBang(target)) {
       this.assignment(cx, e, target.expr, consume, discarded);
       return;
@@ -3323,15 +5827,36 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const short = e.op === "&&=" || e.op === "||=" || e.op === "??=";
     // A whole value written through a mutable reference changes everything it points to,
     // and can't keep references there, nor be handed on as well.
-    if (this.isRef(cx, cx.instance.types.get(target)!) && this.coercions.has(target.id)) {
+    if (
+      this.isRef(cx, cx.instance.types.get(target)!) &&
+      this.coercions.has(target.id)
+    ) {
       this.expr(cx, target);
       const before1 = short ? join(this.state, null) : undefined;
       const shown1 = this.text(cx, target);
-      this.expr(cx, e.value, consumer("moves.movedIntoPointee", [PLACE, shown1]));
+      this.expr(
+        cx,
+        e.value,
+        consumer("moves.movedIntoPointee", [PLACE, shown1]),
+      );
       this.change(cx, target, e.end);
-      if (cx.tables.typing.holdsRef(this.coercions.get(e.value.id) ?? cx.instance.types.get(e.value)!)) this.keepOne(cx, target, e.value);
-      if (consume !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) {
-        throw catalogued("E0201", "moves.assignedIntoPointee", [this.text(cx, target)], e.start, e.end);
+      if (
+        cx.tables.typing.holdsRef(
+          this.coercions.get(e.value.id) ?? cx.instance.types.get(e.value)!,
+        )
+      )
+        this.keepOne(cx, target, e.value);
+      if (
+        consume !== undefined &&
+        !cx.tables.typing.isCopy(cx.instance.types.get(e)!)
+      ) {
+        throw catalogued(
+          "E0201",
+          "moves.assignedIntoPointee",
+          [this.text(cx, target)],
+          e.start,
+          e.end,
+        );
       }
       if (before1 !== undefined) this.state = join(before1, this.state);
       return;
@@ -3342,42 +5867,103 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const before = short ? join(this.state, null) : undefined;
     // A place inside a variable is found before the value runs, so a nested function the
     // value calls can't replace the variable from under it.
-    const nested = cx.instance.envs !== undefined && holdsNode({ of: "expr", node: e.value }, (n) => n.of === "expr" && cx.instance.envs!.has(n.node));
-    const root = nested && (target.kind === "member" || target.kind === "index") ? this.rootPlace(cx, target) : undefined;
+    const nested =
+      cx.instance.envs !== undefined &&
+      holdsNode(
+        { of: "expr", node: e.value },
+        (n) => n.of === "expr" && cx.instance.envs!.has(n.node),
+      );
+    const root =
+      nested && (target.kind === "member" || target.kind === "index")
+        ? this.rootPlace(cx, target)
+        : undefined;
     const held = root !== undefined ? root.place : undefined;
     const hold = -((target.start as f64) + 0.75);
     if (held !== undefined) {
       const shown2 = this.text(cx, target);
-      this.lend(cx, held, false, root!.at, undefined, `the assignment to '${shown2}'`, e.id, root!.at.start, hold);
+      this.lend(
+        cx,
+        held,
+        false,
+        root!.at,
+        undefined,
+        `the assignment to '${shown2}'`,
+        e.id,
+        root!.at.start,
+        hold,
+      );
     }
     const shown3 = this.text(cx, target);
     this.expr(cx, e.value, consumer("moves.movedInto", [PLACE, shown3]));
-    if (held !== undefined && this.state !== null) this.state.loans.delete(hold);
+    if (held !== undefined && this.state !== null)
+      this.state.loans.delete(hold);
     // The target changes once the value is ready, after the value's reads.
     this.assign(cx, target, e.end);
-    const local = target.kind === "ident" ? this.localAt(cx, target) : undefined;
+    const local =
+      target.kind === "ident" ? this.localAt(cx, target) : undefined;
     // Pointing a reference elsewhere lets go of what it held; a value holding references
     // given another one to hold adds it.
-    if (local !== undefined && cx.instance.captures !== undefined && cx.instance.captures.has(local) && this.holding(cx, e.value)) this.keepOne(cx, target, e.value);
-    if (local !== undefined && cx.tables.typing.holdsRef(cx.tables.arenas.localOf(local).type)) this.rehold(cx, local, e.value);
+    if (
+      local !== undefined &&
+      cx.instance.captures !== undefined &&
+      cx.instance.captures.has(local) &&
+      this.holding(cx, e.value)
+    )
+      this.keepOne(cx, target, e.value);
+    if (
+      local !== undefined &&
+      cx.tables.typing.holdsRef(cx.tables.arenas.localOf(local).type)
+    )
+      this.rehold(cx, local, e.value);
     // A value given a reference to keep, through a field or a setter, holds it; `this` may
     // only be given what outlives the call.
-    if (target.kind === "member" && cx.tables.typing.holdsRef(this.coercions.get(e.value.id) ?? cx.instance.types.get(e.value)!)) this.keepOne(cx, target.object, e.value);
+    if (
+      target.kind === "member" &&
+      cx.tables.typing.holdsRef(
+        this.coercions.get(e.value.id) ?? cx.instance.types.get(e.value)!,
+      )
+    )
+      this.keepOne(cx, target.object, e.value);
     // So does an array given an element to keep, when its elements hold references.
-    if (target.kind === "index" && cx.tables.typing.holdsRef(cx.instance.types.get(target)!)) this.keepOne(cx, target.object, e.value);
+    if (
+      target.kind === "index" &&
+      cx.tables.typing.holdsRef(cx.instance.types.get(target)!)
+    )
+      this.keepOne(cx, target.object, e.value);
     // An assignment used as a value hands over what it just stored. A setter keeps what it
     // was given, with nothing left to read or hand on.
-    if (!discarded && this.state !== null && !cx.tables.typing.isCopy(cx.instance.types.get(e)!) && cx.instance.setters.has(target)) {
-      throw catalogued("E0201", "moves.setterKeeps", [this.text(cx, target)], e.start, e.end);
+    if (
+      !discarded &&
+      this.state !== null &&
+      !cx.tables.typing.isCopy(cx.instance.types.get(e)!) &&
+      cx.instance.setters.has(target)
+    ) {
+      throw catalogued(
+        "E0201",
+        "moves.setterKeeps",
+        [this.text(cx, target)],
+        e.start,
+        e.end,
+      );
     }
-    if (consume !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!) && this.key(cx, target) !== undefined) this.use(cx, target, consume);
+    if (
+      consume !== undefined &&
+      !cx.tables.typing.isCopy(cx.instance.types.get(e)!) &&
+      this.key(cx, target) !== undefined
+    )
+      this.use(cx, target, consume);
     if (before !== undefined) this.state = join(before, this.state);
     return;
   }
 
   // Changing a place needs it free of loans; a setter changes the object it is called on.
   /** @throws {CompileError} */
-  change(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, target: Ref<Expr>, at: usize = target.start): void {
+  change(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    target: Ref<Expr>,
+    at: usize = target.start,
+  ): void {
     if (cx.instance.setters.has(target) && target.kind === "member") {
       this.changePlace(cx, target.object, at);
       return;
@@ -3386,7 +5972,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   /** @throws {CompileError} */
-  changePlace(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, changed: Ref<Expr>, at: usize): void {
+  changePlace(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    changed: Ref<Expr>,
+    at: usize,
+  ): void {
     const place = this.key(cx, changed);
     if (place === undefined) return;
     const at2 = this.spot(cx, changed);
@@ -3396,7 +5987,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Assigning a place gives it a value again, along with everything inside it, but nothing
   // can be assigned inside a value that has moved, nor while it is lent.
   /** @throws {CompileError} */
-  assign(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, target: Ref<Expr>, at: usize): void {
+  assign(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    target: Ref<Expr>,
+    at: usize,
+  ): void {
     const place = this.key(cx, target);
     if (place === undefined || cx.instance.setters.has(target)) {
       if (target.kind === "member") this.expr(cx, target.object);
@@ -3408,15 +6004,33 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (this.state === null) return;
     // The first move of something this place is inside, found before its message is built.
     let found: { moved: string; move: Move } | undefined = undefined;
-    for (const [moved, move] of this.state.moves) if (found === undefined && place.startsWith(`${moved}.`)) found = { moved, move: copyMove(move) };
+    for (const [moved, move] of this.state.moves)
+      if (found === undefined && place.startsWith(`${moved}.`))
+        found = { moved, move: copyMove(move) };
     if (found !== undefined) {
       const { moved, move } = found;
       const note = moveNote(move.note, move.start, move.end);
       const path = this.pathOf(cx, moved);
-      let out = move.unassigned === true ? catalogued("E0205", "moves.setBeforeAssigned", [path, this.text(cx, target)], target.start, target.end) : catalogued("E0201", "moves.assignAfterMove", [this.text(cx, target), path], target.start, target.end);
+      let out =
+        move.unassigned === true
+          ? catalogued(
+              "E0205",
+              "moves.setBeforeAssigned",
+              [path, this.text(cx, target)],
+              target.start,
+              target.end,
+            )
+          : catalogued(
+              "E0201",
+              "moves.assignAfterMove",
+              [this.text(cx, target), path],
+              target.start,
+              target.end,
+            );
       out.notes.push(note);
       if (move.unassigned === true) throw out;
-      const fixes: Fix[] = move.fix !== undefined ? this.fixesForMove(cx, move.fix!) : [];
+      const fixes: Fix[] =
+        move.fix !== undefined ? this.fixesForMove(cx, move.fix!) : [];
       throw withFixes(out, fixes);
     }
     this.revive(cx, place);
@@ -3426,15 +6040,28 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // left the try and its catch, their variables are gone. Ways out leaving in a state one
   // already did share that one's check.
   /** @throws {CompileError} */
-  finish(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Stmt>, from: Ref<State>, ends: Mut<[State, State][]>): State {
-    for (const [start, end] of ends) if (same(start, from)) return join(end, null);
+  finish(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Stmt>,
+    from: Ref<State>,
+    ends: Mut<[State, State][]>,
+  ): State {
+    for (const [start, end] of ends)
+      if (same(start, from)) return join(end, null);
     if (s.kind !== "try") return join(from, null);
     this.state = join(from, null);
     let gone = this.scopedList(cx, s.block);
     const caught = s.param !== undefined ? this.localAt(cx, s) : undefined;
     if (caught !== undefined) gone.push(caught);
-    if (s.handler !== undefined) for (const x of s.handler) this.declaredIn(cx, x, gone, false);
-    const tail = s.handler !== undefined && s.handler.length > 0 ? s.handler[s.handler.length - 1]!.end : s.block.length > 0 ? s.block[s.block.length - 1]!.end : s.start;
+    if (s.handler !== undefined)
+      for (const x of s.handler) this.declaredIn(cx, x, gone, false);
+    const tail =
+      s.handler !== undefined && s.handler.length > 0
+        ? s.handler[s.handler.length - 1]!.end
+        : s.block.length > 0
+          ? s.block[s.block.length - 1]!.end
+          : s.start;
     this.dropped(cx, gone, tail);
     this.statements(cx, s.finalizer!);
     ends.push([join(from, null), join(this.state, null)]);
@@ -3443,7 +6070,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // A borrow of a fresh match subject, from `start` to `end`, outliving it: the catalog's `key`
   // with `args`, noting where the subject is `dropped`.
-  private matchedOutlived(key: string, args: string[], start: usize, end: usize, dropped: usize): CompileError {
+  private matchedOutlived(
+    key: string,
+    args: string[],
+    start: usize,
+    end: usize,
+    dropped: usize,
+  ): CompileError {
     let out = catalogued("E0204", key, args, start, end);
     out.notes.push(noted("moves.matchedDropped", [], dropped, dropped));
     return out;
@@ -3451,16 +6084,33 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Rejects an arm value whose reference points into a fresh match subject that drops at match end.
   /** @throws {CompileError} */
-  private rejectMatchTempValue(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, val: Ref<Expr>, subjectPlace: string, end: usize): void {
+  private rejectMatchTempValue(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    val: Ref<Expr>,
+    subjectPlace: string,
+    end: usize,
+  ): void {
     const t = this.coercions.get(val.id) ?? cx.instance.types.get(val);
     if (t === undefined || !cx.tables.typing.holdsRef(t)) return;
     if (this.pointsInto(cx, val).includes(subjectPlace)) {
-      throw this.matchedOutlived("moves.matchedReturned", [], val.start, val.end, end);
+      throw this.matchedOutlived(
+        "moves.matchedReturned",
+        [],
+        val.start,
+        val.end,
+        end,
+      );
     }
   }
 
   /** @throws {CompileError} */
-  private rejectMatchTempReturn(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, val: Ref<Expr>, _armId: usize): void {
+  private rejectMatchTempReturn(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    val: Ref<Expr>,
+    _armId: usize,
+  ): void {
     if (this.matchTemps.length === 0) return;
     const t = this.coercions.get(val.id) ?? cx.instance.types.get(val);
     if (t === undefined || !cx.tables.typing.holdsRef(t)) return;
@@ -3469,23 +6119,42 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const mtPlace = this.matchTemps[i - 1]!.place;
       const mtEnd = this.matchTemps[i - 1]!.end;
       if (places.includes(mtPlace)) {
-        throw this.matchedOutlived("moves.matchedReturned", [], val.start, val.end, mtEnd);
+        throw this.matchedOutlived(
+          "moves.matchedReturned",
+          [],
+          val.start,
+          val.end,
+          mtEnd,
+        );
       }
     }
   }
 
   // Ensures no outer holder retains a borrow of a fresh match subject once control leaves the match.
   /** @throws {CompileError} */
-  private checkMatchTemp(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, subjectPlace: string, end: usize, prune: boolean): void {
+  private checkMatchTemp(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    subjectPlace: string,
+    end: usize,
+    prune: boolean,
+  ): void {
     if (this.state === null) return;
     let deadKeys: f64[] = [];
     for (const [k, loan] of this.state.loans) {
       if (loan.place !== subjectPlace) continue;
       let outside: LocalId[] = [];
-      for (const h of loan.holders) if ((this.last.get(h) ?? -1) > (end as f64)) outside.push(h);
+      for (const h of loan.holders)
+        if ((this.last.get(h) ?? -1) > (end as f64)) outside.push(h);
       if (outside.length > 0) {
         const holders = this.named(cx, outside).join(" and ");
-        throw this.matchedOutlived(outside.length > 1 ? "moves.matchedHeldPlural" : "moves.matchedHeld", [holders], loan.start, loan.end, end);
+        throw this.matchedOutlived(
+          outside.length > 1 ? "moves.matchedHeldPlural" : "moves.matchedHeld",
+          [holders],
+          loan.start,
+          loan.end,
+          end,
+        );
       }
       if (prune) deadKeys.push(k);
     }
@@ -3507,7 +6176,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const mtStart = this.matchTemps[m - 1]!.start;
       const mtEnd = this.matchTemps[m - 1]!.end;
       const mtPlace = this.matchTemps[m - 1]!.place;
-      if (mtStart >= from && mtEnd <= to) this.checkMatchTemp(cx, mtPlace, mtEnd, false);
+      if (mtStart >= from && mtEnd <= to)
+        this.checkMatchTemp(cx, mtPlace, mtEnd, false);
     }
     let ats: f64[] = [];
     let abandoned: Loan[] = [];
@@ -3524,27 +6194,48 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const acc = join(this.frames[i]!.acc, this.state);
       this.frames[i]!.acc = acc;
     } else this.note(cx, i, { kind: "raise", acc: null });
-    if (this.state !== null) for (let k: usize = 0; k < ats.length; k++) this.state.loans.set(ats[k]!, copyLoan(abandoned[k]!));
+    if (this.state !== null)
+      for (let k: usize = 0; k < ats.length; k++)
+        this.state.loans.set(ats[k]!, copyLoan(abandoned[k]!));
   }
 
   // A `break` or `continue` reaches its target, or first the innermost finally between them.
   /** @throws {CompileError} */
-  jumping(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, target: Ref<Site>, which: "break" | "continue"): void {
+  jumping(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    target: Ref<Site>,
+    which: "break" | "continue",
+  ): void {
     for (let m = this.matchTemps.length; m > 0; m--) {
       const mtStart = this.matchTemps[m - 1]!.start;
       const mtEnd = this.matchTemps[m - 1]!.end;
       const mtPlace = this.matchTemps[m - 1]!.place;
-      if (target.start < mtStart || target.end > mtEnd) this.checkMatchTemp(cx, mtPlace, mtEnd, false);
+      if (target.start < mtStart || target.end > mtEnd)
+        this.checkMatchTemp(cx, mtPlace, mtEnd, false);
     }
     for (let i = this.frames.length; i > 0; i--) {
       const frame: Ref<Frame> = this.frames[i - 1]!;
       if (frame.kind === "catch") continue;
       if (target.start >= frame.start && target.end <= frame.end) break;
-      this.note(cx, i - 1, { kind: "jump", target: { id: target.id, start: target.start, end: target.end }, which, acc: null });
+      this.note(cx, i - 1, {
+        kind: "jump",
+        target: { id: target.id, start: target.start, end: target.end },
+        which,
+        acc: null,
+      });
       return;
     }
-    if (which === "break") this.exits.set(target.id, join(this.exits.get(target.id) ?? null, this.state));
-    else this.nexts.set(target.id, join(this.nexts.get(target.id) ?? null, this.state));
+    if (which === "break")
+      this.exits.set(
+        target.id,
+        join(this.exits.get(target.id) ?? null, this.state),
+      );
+    else
+      this.nexts.set(
+        target.id,
+        join(this.nexts.get(target.id) ?? null, this.state),
+      );
   }
 
   // A `return` passes first through the innermost finally, if any.
@@ -3562,19 +6253,32 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const acc = join(null, this.state);
     for (let k: usize = 0; k < this.frames[i]!.exits.length; k++) {
       const e: Ref<Exit> = this.frames[i]!.exits[k]!;
-      if (e.kind !== exit.kind || (e.kind === "jump" && (e.target!.id !== exit.target!.id || e.which !== exit.which))) continue;
+      if (
+        e.kind !== exit.kind ||
+        (e.kind === "jump" &&
+          (e.target!.id !== exit.target!.id || e.which !== exit.which))
+      )
+        continue;
       const joined = join(e.acc, acc);
       this.frames[i]!.exits[k]!.acc = joined;
       return;
     }
-    this.frames[i]!.exits.push({ kind: exit.kind, target: exit.target, which: exit.which, acc });
+    this.frames[i]!.exits.push({
+      kind: exit.kind,
+      target: exit.target,
+      which: exit.which,
+      acc,
+    });
   }
 
   revive(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, place: string): void {
     if (this.state === null) return;
     for (const moved of [...this.state.moves.keys()]) {
-      const shadowed = moved.startsWith(SHADOW) ? moved.slice(moved.indexOf(SHADOW, 1) + 1) : moved;
-      if (shadowed === place || shadowed.startsWith(`${place}.`)) this.state.moves.delete(moved);
+      const shadowed = moved.startsWith(SHADOW)
+        ? moved.slice(moved.indexOf(SHADOW, 1) + 1)
+        : moved;
+      if (shadowed === place || shadowed.startsWith(`${place}.`))
+        this.state.moves.delete(moved);
     }
   }
 
@@ -3592,30 +6296,68 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // The place an expression names: a variable or `this`, then fields, but not through a getter.
-  key(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Named>): string | undefined {
+  key(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Named>,
+  ): string | undefined {
     // `x!` is what `x` holds, so it is borrowed and changed as `x` is, as is `x as T`.
-    if (projection(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) return this.key(cx, e.expr);
+    if (
+      projection(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    )
+      return this.key(cx, e.expr);
     if (e.kind === "shorthand" || e.kind === "ident") {
       const local = cx.instance.locals.getById(e.id);
-      return local !== undefined ? String(cx.tables.arenas.localOf(local).id) : undefined;
+      return local !== undefined
+        ? String(cx.tables.arenas.localOf(local).id)
+        : undefined;
     }
     if (e.kind === "this" || e.kind === "super") return "this";
     // An assignment read as a value is the owned place it stored into.
-    if (e.kind === "assign" && e.op === "=" && !this.repointed(cx, e.target)) return this.key(cx, e.target);
+    if (e.kind === "assign" && e.op === "=" && !this.repointed(cx, e.target))
+      return this.key(cx, e.target);
     // Every element of an array is one place inside it: borrowing any borrows the array.
     if (e.kind === "index") {
-      const object = e.kind === "index" && this.element(cx, e) ? this.key(cx, e.object) : undefined;
-      return object === undefined ? undefined : this.placeOf(cx, e, `${object}.[]`);
+      const object =
+        e.kind === "index" && this.element(cx, e)
+          ? this.key(cx, e.object)
+          : undefined;
+      return object === undefined
+        ? undefined
+        : this.placeOf(cx, e, `${object}.[]`);
     }
-    if (e.kind !== "member" || cx.instance.calls.has(e) || cx.instance.copiesOut.has(e) || cx.tables.computed.has(e) || !cx.instance.types.has(e.object)) return undefined;
+    if (
+      e.kind !== "member" ||
+      cx.instance.calls.has(e) ||
+      cx.instance.copiesOut.has(e) ||
+      cx.tables.computed.has(e) ||
+      !cx.instance.types.has(e.object)
+    )
+      return undefined;
     const object = this.key(cx, e.object);
-    return object === undefined ? undefined : this.placeOf(cx, e, `${object}.${e.name}`);
+    return object === undefined
+      ? undefined
+      : this.placeOf(cx, e, `${object}.${e.name}`);
   }
 
   // `place`, the key of field or element `e`, noted when it holds a shared reference.
-  placeOf(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>, place: string): string {
+  placeOf(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    place: string,
+  ): string {
     const t = cx.instance.types.get(e);
-    if (t !== undefined && this.isRef(cx, t) && !cx.tables.typing.rec(t).mutable) this.sharedRefs.add(place);
+    if (
+      t !== undefined &&
+      this.isRef(cx, t) &&
+      !cx.tables.typing.rec(t).mutable
+    )
+      this.sharedRefs.add(place);
     return place;
   }
 
@@ -3631,16 +6373,39 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Whether a closure holding a copy of this variable holds a mutable reference it lends again.
   reborrows(cx: Ref<MoveCx<T, B, I>>, from: LocalId): boolean {
-    return cx.tables.typing.isCopy(cx.tables.arenas.localOf(from).type) && cx.tables.typing.holdsMut(cx.tables.arenas.localOf(from).type);
+    return (
+      cx.tables.typing.isCopy(cx.tables.arenas.localOf(from).type) &&
+      cx.tables.typing.holdsMut(cx.tables.arenas.localOf(from).type)
+    );
   }
 
   // What `x!` or `x ?? d` gives, handed over, can't come out of an Option that `x` only borrows.
   /** @throws {CompileError} */
-  outOfBorrow(cx: Ref<MoveCx<T, B, I>>, option: Ref<Expr>, e: Ref<Expr>, consume?: Consumer): void {
+  outOfBorrow(
+    cx: Ref<MoveCx<T, B, I>>,
+    option: Ref<Expr>,
+    e: Ref<Expr>,
+    consume?: Consumer,
+  ): void {
     const t = cx.instance.types.get(option);
-    if (consume !== undefined && this.state !== null && t !== undefined && this.isRef(cx, t) && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) {
+    if (
+      consume !== undefined &&
+      this.state !== null &&
+      t !== undefined &&
+      this.isRef(cx, t) &&
+      !cx.tables.typing.isCopy(cx.instance.types.get(e)!)
+    ) {
       const info = this.moveFixFor(cx, e, cx.instance.types.get(e)!);
-      throw withFixes(catalogued("E0202", this.hinted(cx, cx.instance.types.get(e)!, "expr.moveOutOfReference"), [], e.start, e.end), this.fixesForMove(cx, info));
+      throw withFixes(
+        catalogued(
+          "E0202",
+          this.hinted(cx, cx.instance.types.get(e)!, "expr.moveOutOfReference"),
+          [],
+          e.start,
+          e.end,
+        ),
+        this.fixesForMove(cx, info),
+      );
     }
   }
 
@@ -3650,32 +6415,64 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const parts = this.captured(cx, e);
     // A closure has its own checker, so what it stores through `this` is counted here.
     const closure = e.kind === "arrow" ? cx.instance.calls.get(e) : undefined;
-    if (closure !== undefined && cx.tables.arenas.instanceOf(closure).keeps === true) this.keepsInThis = true;
+    if (
+      closure !== undefined &&
+      cx.tables.arenas.instanceOf(closure).keeps === true
+    )
+      this.keepsInThis = true;
     // A copy the closure holds of a variable that a nested function it calls changes wouldn't
     // see the change, as JavaScript's closure would.
     for (const c of parts) {
-      if (!c.held || !cx.tables.typing.isCopy(cx.tables.arenas.localOf(c.from!).type)) continue;
+      if (
+        !c.held ||
+        !cx.tables.typing.isCopy(cx.tables.arenas.localOf(c.from!).type)
+      )
+        continue;
       let changed = false;
-      for (const q of parts) if (q.place === c.place && q.mutable && !q.held) changed = true;
+      for (const q of parts)
+        if (q.place === c.place && q.mutable && !q.held) changed = true;
       if (!changed) continue;
       const name = cx.tables.arenas.localOf(c.from!).name;
-      throw catalogued("E0210", "moves.closureCopy", [name], c.at.start, c.at.end);
+      throw catalogued(
+        "E0210",
+        "moves.closureCopy",
+        [name],
+        c.at.start,
+        c.at.end,
+      );
     }
     for (const c of parts) {
       this.usable(cx, c.at, c.place);
-      const copied = c.from !== undefined && cx.tables.typing.isCopy(cx.tables.arenas.localOf(c.from).type);
+      const copied =
+        c.from !== undefined &&
+        cx.tables.typing.isCopy(cx.tables.arenas.localOf(c.from).type);
       if (!c.held || copied) {
         const mutably = c.mutable || (c.held && this.reborrows(cx, c.from!));
         this.free(cx, c.place, c.at, mutably ? "lend mutably" : "read");
-      }
-      else {
+      } else {
         this.free(cx, c.place, c.at, "move");
         const name = cx.tables.arenas.localOf(c.from!).name;
         const note = consumer("moves.movedIntoClosure", [name]);
-        if (cx.tables.session.borrows !== undefined) cx.tables.session.borrows.push({ kind: "move", start: c.at.start, end: c.at.end, text: message("moves.movedIntoClosure", [name]) });
-        if (this.state !== null) this.state.moves.set(c.place, { start: c.at.start, end: c.at.end, note, passes: copyPasses(this.passes) });
+        if (cx.tables.session.borrows !== undefined)
+          cx.tables.session.borrows.push({
+            kind: "move",
+            start: c.at.start,
+            end: c.at.end,
+            text: message("moves.movedIntoClosure", [name]),
+          });
+        if (this.state !== null)
+          this.state.moves.set(c.place, {
+            start: c.at.start,
+            end: c.at.end,
+            note,
+            passes: copyPasses(this.passes),
+          });
         // A closure moving one of this closure's captures into itself moves it out of this one.
-        if ((cx.instance.captures !== undefined && cx.instance.captures.has(c.from!))) this.movedOut.add(c.from!);
+        if (
+          cx.instance.captures !== undefined &&
+          cx.instance.captures.has(c.from!)
+        )
+          this.movedOut.add(c.from!);
       }
     }
   }
@@ -3688,10 +6485,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // this body's bindings for what it uses.
     const built = e.kind === "ident" ? cx.instance.envs?.get(e) : undefined;
     if (built !== undefined) {
-      this.envCaptures(cx, built.of, built.env, { start: e.start, end: e.end }, out);
+      this.envCaptures(
+        cx,
+        built.of,
+        built.env,
+        { start: e.start, end: e.end },
+        out,
+      );
       return out;
     }
-    if (e.kind !== "arrow" || (cx.tables.nestedFunctions.has(e) && !e.async)) return out;
+    if (e.kind !== "arrow" || (cx.tables.nestedFunctions.has(e) && !e.async))
+      return out;
     const inner = cx.tables.arenas.instanceOf(cx.instance.calls.get(e)!);
     const fields = cx.tables.typing.rec(inner.closure!).fields;
     let i: usize = 0;
@@ -3701,41 +6505,84 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const held = !this.isRef(cx, fields[i]!.type);
       i++;
       if (use === undefined) continue;
-      if (from === "this") out.push({ place: "this", at: this.spot(cx, use as Named), mutable, held: false });
-      else out.push({ place: String(cx.tables.arenas.localOf(from).id), at: this.spot(cx, use as Named), from, mutable, held });
+      if (from === "this")
+        out.push({
+          place: "this",
+          at: this.spot(cx, use as Named),
+          mutable,
+          held: false,
+        });
+      else
+        out.push({
+          place: String(cx.tables.arenas.localOf(from).id),
+          at: this.spot(cx, use as Named),
+          from,
+          mutable,
+          held,
+        });
     }
     // A closure owning what it captures holds the nested functions it uses as made here, so it
     // borrows what they use.
     const made = cx.instance.made?.get(e);
-    if (made !== undefined) for (const m of made) this.envCaptures(cx, m.of, m.env, e, out);
+    if (made !== undefined)
+      for (const m of made) this.envCaptures(cx, m.of, m.env, e, out);
     return out;
   }
 
   // What a nested function's closure made at `at` captures, from the bindings in `env`.
-  envCaptures(cx: Ref<MoveCx<T, B, I>>, of: InstanceId, env: Ref<LocalId[]>, at: Ref<Span>, out: Mut<Capture[]>): void {
+  envCaptures(
+    cx: Ref<MoveCx<T, B, I>>,
+    of: InstanceId,
+    env: Ref<LocalId[]>,
+    at: Ref<Span>,
+    out: Mut<Capture[]>,
+  ): void {
     const inner = cx.tables.arenas.instanceOf(of);
     let aliases: LocalId[] = [];
     for (const alias of inner.captures!.keys()) aliases.push(alias);
     for (let i: usize = 0; i < env.length; i++) {
       const id = env[i]!;
       const name = cx.tables.arenas.localOf(id).name;
-      out.push({ place: String(cx.tables.arenas.localOf(id).id), at: { start: at.start, end: at.end, shown: name }, from: id, mutable: inner.changed!.has(aliases[i]!), held: false });
+      out.push({
+        place: String(cx.tables.arenas.localOf(id).id),
+        at: { start: at.start, end: at.end, shown: name },
+        from: id,
+        mutable: inner.changed!.has(aliases[i]!),
+        held: false,
+      });
     }
   }
 
   // `a ?? b` holding a reference gives the one either side holds.
   choosing(cx: Ref<MoveCx<T, B, I>>, e: Ref<Named>): boolean {
-    return e.kind === "binary" && e.op === "??" && cx.tables.typing.holdsRef(cx.instance.types.get(e)!);
+    return (
+      e.kind === "binary" &&
+      e.op === "??" &&
+      cx.tables.typing.holdsRef(cx.instance.types.get(e)!)
+    );
   }
 
-
   // Whether an expression is a reference a call gave, or a choice between such references.
-  fromCall(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, given: Ref<Expr>): boolean {
+  fromCall(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    given: Ref<Expr>,
+  ): boolean {
     const e = given;
-    if (unwraps(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) return this.fromCall(cx, e.expr);
+    if (
+      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    )
+      return this.fromCall(cx, e.expr);
     if (e.kind === "conditional") {
-      if (cx.instance.types.has(e.then) && this.fromCallProjected(cx, e.then)) return true;
-      return cx.instance.types.has(e.else) && this.fromCallProjected(cx, e.else);
+      if (cx.instance.types.has(e.then) && this.fromCallProjected(cx, e.then))
+        return true;
+      return (
+        cx.instance.types.has(e.else) && this.fromCallProjected(cx, e.else)
+      );
     }
     if (e.kind === "binary" && this.choosing(cx, e)) {
       if (this.fromCallProjected(cx, e.left)) return true;
@@ -3749,16 +6596,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   coercionOf(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): Type | undefined {
     const c = this.coercions.get(e.id);
     if (c !== undefined) return c;
-    if (unwraps(cx.tables.typing, cx.instance, this.coercions, e) && (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe")) return this.coercionOf(cx, e.expr);
+    if (
+      unwraps(cx.tables.typing, cx.instance, this.coercions, e) &&
+      (e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe")
+    )
+      return this.coercionOf(cx, e.expr);
     return undefined;
   }
-
-
-
-
-
-
-
 
   // The indexes into arrays along a place's path, outermost first.
   /** @throws {CompileError} */
@@ -3787,16 +6634,33 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // The first such loan, found before its message is built.
     let found: Loan | undefined = undefined;
     for (const loan of this.state.loans.values()) {
-      if (found !== undefined || loan.loop === true || loan.guard === true || !this.live(cx, loan, e.end)) continue;
+      if (
+        found !== undefined ||
+        loan.loop === true ||
+        loan.guard === true ||
+        !this.live(cx, loan, e.end)
+      )
+        continue;
       const parts = loan.place.split(".");
       const n = parseInt(parts[0]!);
       const local = n !== undefined ? this.byId.get(n as usize) : undefined;
-      if (local === undefined || this.isRef(cx, cx.tables.arenas.localOf(local).type) || parts.slice(1).includes("[]")) continue;
+      if (
+        local === undefined ||
+        this.isRef(cx, cx.tables.arenas.localOf(local).type) ||
+        parts.slice(1).includes("[]")
+      )
+        continue;
       found = copyLoan(loan);
     }
     if (found === undefined) return;
     const lent = this.pathOf(cx, found.place);
-    let out = catalogued("E0203", "moves.referenceAtYield", [lent], e.start, e.end);
+    let out = catalogued(
+      "E0203",
+      "moves.referenceAtYield",
+      [lent],
+      e.start,
+      e.end,
+    );
     out.notes.push(noted("moves.borrowedHere", [lent], found.start, found.end));
     throw out;
   }
@@ -3804,133 +6668,252 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   generator(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
     const t = cx.instance.types.get(e);
     const held = t !== undefined ? this.deref(cx, t) : undefined;
-    return held !== undefined && (cx.tables.typing.yieldsOf(held) !== undefined || cx.tables.typing.yieldsOf(held, true) !== undefined);
+    return (
+      held !== undefined &&
+      (cx.tables.typing.yieldsOf(held) !== undefined ||
+        cx.tables.typing.yieldsOf(held, true) !== undefined)
+    );
   }
 
   locking(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
     const t = cx.instance.types.get(e);
     const r = t !== undefined ? this.record(cx, this.deref(cx, t)) : undefined;
-    return r?.kind === "shared" || (r?.kind === "interior" && (r.which === "Lock" || r.which === "RwLock"));
+    return (
+      r?.kind === "shared" ||
+      (r?.kind === "interior" && (r.which === "Lock" || r.which === "RwLock"))
+    );
   }
 
   mapped(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
     const t = cx.instance.types.get(e);
-    return t !== undefined && this.record(cx, this.deref(cx, t))?.kind === "map";
+    return (
+      t !== undefined && this.record(cx, this.deref(cx, t))?.kind === "map"
+    );
   }
 
   array(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
     const t = cx.instance.types.get(e);
-    const kind = t !== undefined ? this.record(cx, this.deref(cx, t))?.kind : undefined;
+    const kind =
+      t !== undefined ? this.record(cx, this.deref(cx, t))?.kind : undefined;
     return kind === "array" || kind === "fixed";
   }
 
   // Whether a call pops a value holding references out of an array.
   popsRef(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
-    return this.pops(cx, e) && cx.tables.typing.holdsRef(cx.instance.types.get(e) ?? "void");
+    return (
+      this.pops(cx, e) &&
+      cx.tables.typing.holdsRef(cx.instance.types.get(e) ?? "void")
+    );
   }
 
   // Whether a call is an array's own `pop`.
   pops(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
-    if (e.kind !== "call" || e.callee.kind !== "member" || cx.instance.calls.get(e) !== undefined || !this.array(cx, e.callee.object)) return false;
-    return e.callee.name === "pop" || (ARRAY_GIVES.has(e.callee.name) && cx.tables.typing.holdsRef(cx.instance.types.get(e) ?? "void"));
+    if (
+      e.kind !== "call" ||
+      e.callee.kind !== "member" ||
+      cx.instance.calls.get(e) !== undefined ||
+      !this.array(cx, e.callee.object)
+    )
+      return false;
+    return (
+      e.callee.name === "pop" ||
+      (ARRAY_GIVES.has(e.callee.name) &&
+        cx.tables.typing.holdsRef(cx.instance.types.get(e) ?? "void"))
+    );
   }
 
   // Moving a value out of an array by index would leave a hole in it, as in Rust.
-  elementMove(cx: Ref<MoveCx<T, B, I>>, e: Ref<Named>, type: Type): CompileError {
+  elementMove(
+    cx: Ref<MoveCx<T, B, I>>,
+    e: Ref<Named>,
+    type: Type,
+  ): CompileError {
     const advice = cx.tables.typing.holdsHandle(type, true) ? "" : "Clone";
     const t = e.kind === "index" ? cx.instance.types.get(e.object) : undefined;
-    const inline = t !== undefined && this.record(cx, this.deref(cx, t))?.kind === "fixed";
+    const inline =
+      t !== undefined && this.record(cx, this.deref(cx, t))?.kind === "fixed";
     const info = this.moveFixFor(cx, e, type);
     const fixes = this.fixesForMove(cx, info);
-    return withFixes(catalogued("E0202", `moves.outOf${inline ? "FixedArray" : "Array"}${advice}`, [this.text(cx, e)], e.start, e.end), fixes);
+    return withFixes(
+      catalogued(
+        "E0202",
+        `moves.outOf${inline ? "FixedArray" : "Array"}${advice}`,
+        [this.text(cx, e)],
+        e.start,
+        e.end,
+      ),
+      fixes,
+    );
   }
 
   // How a place reads in a message.
   text(cx: Ref<MoveCx<T, B, I>>, e: Ref<Named>): string {
     // A tuple's element reads as it is written, `t[0]`.
     if (e.kind !== "shorthand") {
-      if (e.kind === "index" && e.index.kind === "int" && cx.tables.restStarts.has(e.object) && e.object.kind === "member") return `${this.text(cx, e.object.object)}${restSuffix(cx.tables.restStarts, e)}`;
-      if (e.kind === "member" && cx.tables.restStarts.has(e)) return `${this.text(cx, e.object)}${restSuffix(cx.tables.restStarts, e)}`;
+      if (
+        e.kind === "index" &&
+        e.index.kind === "int" &&
+        cx.tables.restStarts.has(e.object) &&
+        e.object.kind === "member"
+      )
+        return `${this.text(cx, e.object.object)}${restSuffix(cx.tables.restStarts, e)}`;
+      if (e.kind === "member" && cx.tables.restStarts.has(e))
+        return `${this.text(cx, e.object)}${restSuffix(cx.tables.restStarts, e)}`;
     }
-    if (e.kind === "member" && e.name === EMBEDDED) return this.text(cx, e.object);
-    if (e.kind === "member") return /^\d+$/.test(e.name) ? `${this.text(cx, e.object)}[${e.name}]` : `${this.text(cx, e.object)}.${e.name}`;
-    if (e.kind === "index") return `${this.text(cx, e.object)}[${indexText(e.index)}]`;
+    if (e.kind === "member" && e.name === EMBEDDED)
+      return this.text(cx, e.object);
+    if (e.kind === "member")
+      return /^\d+$/.test(e.name)
+        ? `${this.text(cx, e.object)}[${e.name}]`
+        : `${this.text(cx, e.object)}.${e.name}`;
+    if (e.kind === "index")
+      return `${this.text(cx, e.object)}[${indexText(e.index)}]`;
     if (e.kind === "nonNull") return `${this.text(cx, e.expr)}!`;
-    return e.kind === "ident" || e.kind === "shorthand" ? e.name : e.kind === "this" || e.kind === "super" ? "this" : "(...)";
+    return e.kind === "ident" || e.kind === "shorthand"
+      ? e.name
+      : e.kind === "this" || e.kind === "super"
+        ? "this"
+        : "(...)";
   }
 
   // A place's path as written, from the variable's name.
   pathOf(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, place: string): string {
     // The rest field's name is dots too, so it is split out before the path is.
-    const [id, ...fields] = place.replaceAll("....", ".\0").split(".").map((part) => (part === "\0" ? "..." : part));
+    const [id, ...fields] = place
+      .replaceAll("....", ".\0")
+      .split(".")
+      .map((part) => (part === "\0" ? "..." : part));
     let local: LocalId | undefined = undefined;
-    for (const l of cx.instance.locals.values()) if (local === undefined && String(cx.tables.arenas.localOf(l).id) === id) local = l;
-    const name = local !== undefined ? cx.tables.arenas.localOf(local).name : id;
+    for (const l of cx.instance.locals.values())
+      if (local === undefined && String(cx.tables.arenas.localOf(l).id) === id)
+        local = l;
+    const name =
+      local !== undefined ? cx.tables.arenas.localOf(local).name : id;
     // A rest tuple's array is its elements from where its fixed ones end, as `t[1...]`.
-    const lowered = local !== undefined ? cx.tables.typing.lower(cx.tables.arenas.localOf(local).type) : undefined;
+    const lowered =
+      local !== undefined
+        ? cx.tables.typing.lower(cx.tables.arenas.localOf(local).type)
+        : undefined;
     const held = this.record(cx, lowered);
-    const start = held?.kind === "object" && held.rest !== undefined ? held.fields.filter((f) => /^\d+$/.test(f.name)).length : undefined;
+    const start =
+      held?.kind === "object" && held.rest !== undefined
+        ? held.fields.filter((f) => /^\d+$/.test(f.name)).length
+        : undefined;
     // The collection a class extending Map or Set embeds reads as the object itself.
-    const named = fields.filter((part) => part !== EMBEDDED).map((part, i) => (part === "..." ? (i === 0 && start !== undefined ? `[${start}...]` : "[...]") : part === "[]" ? "[...]" : part));
-    return [name, ...named].join(".").replaceAll(".[", "[").replace(/\.(\d+)(?=\.|\[|$)/g, "[$1]");
+    const named = fields
+      .filter((part) => part !== EMBEDDED)
+      .map((part, i) =>
+        part === "..."
+          ? i === 0 && start !== undefined
+            ? `[${start}...]`
+            : "[...]"
+          : part === "[]"
+            ? "[...]"
+            : part,
+      );
+    return [name, ...named]
+      .join(".")
+      .replaceAll(".[", "[")
+      .replace(/\.(\d+)(?=\.|\[|$)/g, "[$1]");
   }
 }
-
 
 // Following a value through its wrappers to the place it reads. These take what they read
 // rather than the move checker, since a reference a method returns can't point into its
 // arguments.
 type Coercions = Map<usize, Type>;
 
-function narrowsUnion(typing: Mut<Typing>, instance: Ref<Instance>, coercions: Ref<Coercions>, e: Ref<Named>): boolean {
+function narrowsUnion(
+  typing: Mut<Typing>,
+  instance: Ref<Instance>,
+  coercions: Ref<Coercions>,
+  e: Ref<Named>,
+): boolean {
   if (e.kind !== "as") return false;
   const from = coercions.get(e.expr.id) ?? instance.types.get(e.expr);
   const to = instance.types.get(e);
   if (from === undefined || to === undefined) return false;
   const lowered = typing.lower(from);
-  if (typeof lowered === "string" || typing.kindOf(lowered) !== "union") return false;
+  if (typeof lowered === "string" || typing.kindOf(lowered) !== "union")
+    return false;
   const target = typing.lower(to);
   return lowered !== target && !typing.fits(lowered, target);
 }
 
-function transparent(typing: Mut<Typing>, instance: Ref<Instance>, coercions: Ref<Coercions>, e: Ref<Named>): boolean {
-  return (e.kind === "as" && !narrowsUnion(typing, instance, coercions, e)) || e.kind === "satisfies" || e.kind === "unsafe";
+function transparent(
+  typing: Mut<Typing>,
+  instance: Ref<Instance>,
+  coercions: Ref<Coercions>,
+  e: Ref<Named>,
+): boolean {
+  return (
+    (e.kind === "as" && !narrowsUnion(typing, instance, coercions, e)) ||
+    e.kind === "satisfies" ||
+    e.kind === "unsafe"
+  );
 }
 
 // Forms that read the place their operand names: `x!`, whatever the Option holds, and the
 // transparent ones. `unwrapped` follows fewer, since it reads a value's own type and coercion.
-function projection(typing: Mut<Typing>, instance: Ref<Instance>, coercions: Ref<Coercions>, e: Ref<Named>): boolean {
-  return e.kind === "nonNull" || e.kind === "as" || transparent(typing, instance, coercions, e);
+function projection(
+  typing: Mut<Typing>,
+  instance: Ref<Instance>,
+  coercions: Ref<Coercions>,
+  e: Ref<Named>,
+): boolean {
+  return (
+    e.kind === "nonNull" ||
+    e.kind === "as" ||
+    transparent(typing, instance, coercions, e)
+  );
 }
-
-
-
-
 
 // Whether a wrapper is taken off a value to read it: `x!` when `x` is an Option holding a
 // reference, an `as` narrowing a union to a member holding references, or a transparent form.
-function unwraps(typing: Mut<Typing>, instance: Ref<Instance>, coercions: Ref<Coercions>, e: Ref<Expr>): boolean {
-  return (e.kind === "nonNull" && typing.optionRef(instance.types.get(e.expr)) !== undefined) || (e.kind === "as" && narrowsUnion(typing, instance, coercions, e) && typing.holdsRef(instance.types.get(e)!)) || transparent(typing, instance, coercions, e);
+function unwraps(
+  typing: Mut<Typing>,
+  instance: Ref<Instance>,
+  coercions: Ref<Coercions>,
+  e: Ref<Expr>,
+): boolean {
+  return (
+    (e.kind === "nonNull" &&
+      typing.optionRef(instance.types.get(e.expr)) !== undefined) ||
+    (e.kind === "as" &&
+      narrowsUnion(typing, instance, coercions, e) &&
+      typing.holdsRef(instance.types.get(e)!)) ||
+    transparent(typing, instance, coercions, e)
+  );
 }
 
 // Whether a value a call gave is read from somewhere else: through a wrapper, a field, an element
 // or a projection.
 function projectsAway(instance: Ref<Instance>, e: Ref<Expr>): boolean {
-  return (e.kind === "member" && !instance.calls.has(e)) || e.kind === "index" || e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe";
+  return (
+    (e.kind === "member" && !instance.calls.has(e)) ||
+    e.kind === "index" ||
+    e.kind === "nonNull" ||
+    e.kind === "as" ||
+    e.kind === "satisfies" ||
+    e.kind === "unsafe"
+  );
 }
 
-
-
-
 // A function held in a field is what its call lends, not the object holding it.
-function fieldCall(tables: Mut<Tables>, instance: Ref<Instance>, e: Ref<Expr>): boolean {
+function fieldCall(
+  tables: Mut<Tables>,
+  instance: Ref<Instance>,
+  e: Ref<Expr>,
+): boolean {
   if (e.kind !== "call" || e.callee.kind !== "member") return false;
   const held = tables.typing.lower(instance.types.get(e.callee) ?? "void");
   if (typeof held === "string") return false;
   const h = tables.typing.rec(held);
-  return h.kind === "closure" || (h.kind === "dyn" && tables.typing.callableOf.has(h.of));
+  return (
+    h.kind === "closure" ||
+    (h.kind === "dyn" && tables.typing.callableOf.has(h.of))
+  );
 }
-
 
 // A loan's key for the `i`th place a value lends, apart from the others it lends at the same
 // spot, as a closure's variables are when its environment is made from a call's or a name's.
@@ -3951,8 +6934,6 @@ function copySpot(at: Ref<Spot>): Spot {
   return { start: at.start, end: at.end, shown: at.shown };
 }
 
-
-
 // Whether two places are one, or one is inside the other.
 function overlaps(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
@@ -3961,25 +6942,50 @@ function overlaps(a: string, b: string): boolean {
 // Where each reference variable is used last: a use as an argument or receiver, or in an
 // expression making one, lasts until the call ends, and a use inside a loop the variable was declared outside of lasts until the
 // loop ends, since the loop may come round to an earlier use.
-function lastUses(tables: Ref<Tables>, body: Ref<Stmt[]>, instance: Ref<Instance>): Map<LocalId, f64> {
-  let st: LastUseState = { last: new Map<LocalId, f64>(), loops: [], declared: new Map<LocalId, usize[]>() };
+function lastUses(
+  tables: Ref<Tables>,
+  body: Ref<Stmt[]>,
+  instance: Ref<Instance>,
+): Map<LocalId, f64> {
+  let st: LastUseState = {
+    last: new Map<LocalId, f64>(),
+    loops: [],
+    declared: new Map<LocalId, usize[]>(),
+  };
   for (const x of body) stmtUses(tables, instance, st, x);
   return st.last;
 }
 
 // The last use of each reference variable so far; the loops around the statement being read,
 // innermost last, each by its id and end; and the loops each variable was declared inside.
-type LastUseState = { last: Map<LocalId, f64>; loops: { id: usize; end: usize }[]; declared: Map<LocalId, usize[]> };
+type LastUseState = {
+  last: Map<LocalId, f64>;
+  loops: { id: usize; end: usize }[];
+  declared: Map<LocalId, usize[]>;
+};
 
 // An argument lent to the call, as a reference or a value holding references, is in use
 // until the call ends.
-function lentTo(tables: Ref<Tables>, instance: Ref<Instance>, a: Ref<Expr>): boolean {
+function lentTo(
+  tables: Ref<Tables>,
+  instance: Ref<Instance>,
+  a: Ref<Expr>,
+): boolean {
   const t = instance.coercions.get(a) ?? instance.types.get(a);
   return t !== undefined && tables.typing.holdsRef(t);
 }
 
-function markUsed(tables: Ref<Tables>, st: Mut<LastUseState>, id: LocalId | undefined, at: usize): void {
-  if (id === undefined || !tables.typing.holdsRef(tables.arenas.localOf(id).type)) return;
+function markUsed(
+  tables: Ref<Tables>,
+  st: Mut<LastUseState>,
+  id: LocalId | undefined,
+  at: usize,
+): void {
+  if (
+    id === undefined ||
+    !tables.typing.holdsRef(tables.arenas.localOf(id).type)
+  )
+    return;
   const inside = st.declared.get(id);
   let outer: usize = at;
   for (const l of st.loops) {
@@ -3990,7 +6996,12 @@ function markUsed(tables: Ref<Tables>, st: Mut<LastUseState>, id: LocalId | unde
   st.last.set(id, Math.max(st.last.get(id) ?? -1, at as f64, outer as f64));
 }
 
-function stmtUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseState>, s: Ref<Stmt>): void {
+function stmtUses(
+  tables: Ref<Tables>,
+  instance: Ref<Instance>,
+  st: Mut<LastUseState>,
+  s: Ref<Stmt>,
+): void {
   switch (s.kind) {
     case "expr":
       exprUses(tables, instance, st, s.expr);
@@ -4004,20 +7015,22 @@ function stmtUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
     case "if":
       exprUses(tables, instance, st, s.cond);
       for (const x of s.then) stmtUses(tables, instance, st, x);
-      if (s.else !== undefined) for (const x of s.else) stmtUses(tables, instance, st, x);
+      if (s.else !== undefined)
+        for (const x of s.else) stmtUses(tables, instance, st, x);
       return;
     case "try":
       for (const x of s.block) stmtUses(tables, instance, st, x);
-      if (s.handler !== undefined) for (const x of s.handler) stmtUses(tables, instance, st, x);
-      if (s.finalizer !== undefined) for (const x of s.finalizer) stmtUses(tables, instance, st, x);
+      if (s.handler !== undefined)
+        for (const x of s.handler) stmtUses(tables, instance, st, x);
+      if (s.finalizer !== undefined)
+        for (const x of s.finalizer) stmtUses(tables, instance, st, x);
       return;
     case "block":
     case "comptime":
-    case "unsafe":
-      {
-        for (const x of s.body) stmtUses(tables, instance, st, x);
-        return;
-      }
+    case "unsafe": {
+      for (const x of s.body) stmtUses(tables, instance, st, x);
+      return;
+    }
     case "while":
     case "doWhile":
       st.loops.push({ id: s.id, end: s.end });
@@ -4029,7 +7042,8 @@ function stmtUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
       if (s.init !== undefined) stmtUses(tables, instance, st, s.init);
       st.loops.push({ id: s.id, end: s.end });
       if (s.test !== undefined) exprUses(tables, instance, st, s.test);
-      if (s.update !== undefined && s.update.kind === "sequence") for (const part of s.update.exprs) exprUses(tables, instance, st, part);
+      if (s.update !== undefined && s.update.kind === "sequence")
+        for (const part of s.update.exprs) exprUses(tables, instance, st, part);
       else if (s.update !== undefined) exprUses(tables, instance, st, s.update);
       for (const x of s.body) stmtUses(tables, instance, st, x);
       st.loops.pop();
@@ -4058,13 +7072,25 @@ function stmtUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
       return;
   }
 }
-function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseState>, e: Ref<Expr>, call?: usize): void {
+function exprUses(
+  tables: Ref<Tables>,
+  instance: Ref<Instance>,
+  st: Mut<LastUseState>,
+  e: Ref<Expr>,
+  call?: usize,
+): void {
   switch (e.kind) {
     // A nested function used as a value uses what its closure lends from here.
     case "ident": {
       const env = instance.envs?.get(e)?.env;
-      if (env !== undefined) for (const l of env) markUsed(tables, st, l, call ?? e.end);
-      markUsed(tables, st, instance.locals.get(e), Math.max(call ?? e.end, tables.heldUntil.get(e) ?? 0));
+      if (env !== undefined)
+        for (const l of env) markUsed(tables, st, l, call ?? e.end);
+      markUsed(
+        tables,
+        st,
+        instance.locals.get(e),
+        Math.max(call ?? e.end, tables.heldUntil.get(e) ?? 0),
+      );
       return;
     }
     case "member":
@@ -4074,22 +7100,47 @@ function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
     // literal is built, so a later part can't move or change what it points to.
     case "object":
       for (const p of e.props) {
-        if (p.kind === "property" || p.kind === "spread") exprUses(tables, instance, st, p.value, lentTo(tables, instance, p.value) ? call ?? e.end : undefined);
-        else if (p.kind === "shorthand") markUsed(tables, st, instance.locals.get(p), call ?? e.end);
+        if (p.kind === "property" || p.kind === "spread")
+          exprUses(
+            tables,
+            instance,
+            st,
+            p.value,
+            lentTo(tables, instance, p.value) ? (call ?? e.end) : undefined,
+          );
+        else if (p.kind === "shorthand")
+          markUsed(tables, st, instance.locals.get(p), call ?? e.end);
       }
       return;
     case "new": {
-      if (e.args !== undefined) for (const a of e.args) exprUses(tables, instance, st, a, lentTo(tables, instance, a) ? call ?? e.end : undefined);
+      if (e.args !== undefined)
+        for (const a of e.args)
+          exprUses(
+            tables,
+            instance,
+            st,
+            a,
+            lentTo(tables, instance, a) ? (call ?? e.end) : undefined,
+          );
       return;
     }
     case "call": {
-      if (e.callee.kind === "member") exprUses(tables, instance, st, e.callee.object, call ?? e.end);
+      if (e.callee.kind === "member")
+        exprUses(tables, instance, st, e.callee.object, call ?? e.end);
       // A closure called through a variable or expression is in use until the call ends, as is
       // what a nested function called by name uses.
       else exprUses(tables, instance, st, e.callee, call ?? e.end);
       const env = instance.envs?.get(e)?.env;
-      if (env !== undefined) for (const l of env) markUsed(tables, st, l, call ?? e.end);
-      for (const a of e.args) exprUses(tables, instance, st, a, lentTo(tables, instance, a) ? call ?? e.end : undefined);
+      if (env !== undefined)
+        for (const l of env) markUsed(tables, st, l, call ?? e.end);
+      for (const a of e.args)
+        exprUses(
+          tables,
+          instance,
+          st,
+          a,
+          lentTo(tables, instance, a) ? (call ?? e.end) : undefined,
+        );
       return;
     }
     case "unary":
@@ -4100,7 +7151,8 @@ function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
       for (const x of e.exprs) exprUses(tables, instance, st, x);
       return;
     case "tagged":
-      if (e.template.kind === "template") for (const x of e.template.exprs) exprUses(tables, instance, st, x);
+      if (e.template.kind === "template")
+        for (const x of e.template.exprs) exprUses(tables, instance, st, x);
       return;
     case "index":
       exprUses(tables, instance, st, e.object, call);
@@ -4112,8 +7164,10 @@ function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
       return;
     case "conditional":
       exprUses(tables, instance, st, e.cond);
-      if (instance.types.has(e.then)) exprUses(tables, instance, st, e.then, call);
-      if (instance.types.has(e.else)) exprUses(tables, instance, st, e.else, call);
+      if (instance.types.has(e.then))
+        exprUses(tables, instance, st, e.then, call);
+      if (instance.types.has(e.else))
+        exprUses(tables, instance, st, e.else, call);
       return;
     case "match":
       exprUses(tables, instance, st, e.subject);
@@ -4125,9 +7179,14 @@ function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
       return;
     // A closure uses what it captures where it is made; whatever holds it holds that after.
     case "arrow": {
-      for (const from of tables.arenas.instanceOf(instance.calls.get(e)!).captures!.values()) if (from !== "this") markUsed(tables, st, from, call ?? e.end);
+      for (const from of tables.arenas
+        .instanceOf(instance.calls.get(e)!)
+        .captures!.values())
+        if (from !== "this") markUsed(tables, st, from, call ?? e.end);
       const held = instance.made?.get(e);
-      if (held !== undefined) for (const { env } of held) for (const l of env) markUsed(tables, st, l, call ?? e.end);
+      if (held !== undefined)
+        for (const { env } of held)
+          for (const l of env) markUsed(tables, st, l, call ?? e.end);
       return;
     }
     case "throw":
@@ -4150,7 +7209,13 @@ function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
       for (const x of e.elements) {
         if (x === undefined) continue;
         const value: Ref<Expr> = x.kind === "spread" ? x.value : x;
-        exprUses(tables, instance, st, value, lentTo(tables, instance, value) ? call ?? e.end : undefined);
+        exprUses(
+          tables,
+          instance,
+          st,
+          value,
+          lentTo(tables, instance, value) ? (call ?? e.end) : undefined,
+        );
       }
       return;
     case "yield":
@@ -4159,7 +7224,8 @@ function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
     // A pipe's topic is declared where the pipe runs, as a `let` is.
     case "pipe":
       exprUses(tables, instance, st, e.value);
-      if (instance.locals.has(e)) st.declared.set(instance.locals.get(e)!, loopIds(st.loops));
+      if (instance.locals.has(e))
+        st.declared.set(instance.locals.get(e)!, loopIds(st.loops));
       exprUses(tables, instance, st, e.body, call);
       return;
     case "int":
@@ -4173,7 +7239,10 @@ function exprUses(tables: Ref<Tables>, instance: Ref<Instance>, st: Mut<LastUseS
     case "super":
       return;
     default:
-      assert(false, `the last-use walk has no case for '${e.kind}' expressions`);
+      assert(
+        false,
+        `the last-use walk has no case for '${e.kind}' expressions`,
+      );
   }
 }
 
@@ -4184,7 +7253,10 @@ function loopIds(loops: Ref<{ id: usize; end: usize }[]>): usize[] {
 }
 
 // The local an id names, or nothing without one.
-function localRecord<A extends Lifetime>(arenas: Ref<Arenas, A>, id: LocalId | undefined): Ref<Local, A> | undefined {
+function localRecord<A extends Lifetime>(
+  arenas: Ref<Arenas, A>,
+  id: LocalId | undefined,
+): Ref<Local, A> | undefined {
   return id !== undefined ? arenas.localOf(id) : undefined;
 }
 
@@ -4214,7 +7286,8 @@ function join(a: Ref<State>, b: Ref<State>): State {
   if (a === null) return b === null ? null : copyState(b);
   if (b === null) return copyState(a);
   let joined = copyState(a);
-  for (const [k, v] of b.moves) if (!joined.moves.has(k)) joined.moves.set(k, copyMove(v));
+  for (const [k, v] of b.moves)
+    if (!joined.moves.has(k)) joined.moves.set(k, copyMove(v));
   for (const [k, v] of b.loans) {
     const mine = joined.loans.get(k);
     if (mine === undefined) {
@@ -4249,10 +7322,16 @@ function copyMove(m: Ref<Move>): Move {
   if (m.unassigned !== undefined) out.unassigned = m.unassigned;
   if (m.fix !== undefined) {
     const f: Ref<MoveFix> = m.fix!;
-    let copied: MoveFix = { start: f.start, end: f.end, name: f.name, cloneable: f.cloneable };
+    let copied: MoveFix = {
+      start: f.start,
+      end: f.end,
+      name: f.name,
+      cloneable: f.cloneable,
+    };
     if (f.shorthand !== undefined) copied.shorthand = f.shorthand;
     if (f.needsParens !== undefined) copied.needsParens = f.needsParens;
-    if (f.call !== undefined) copied.call = { target: f.call!.target, param: f.call!.param };
+    if (f.call !== undefined)
+      copied.call = { target: f.call!.target, param: f.call!.param };
     out.fix = copied;
   }
   return out;
@@ -4261,7 +7340,13 @@ function copyMove(m: Ref<Move>): Move {
 function copyLoan(l: Ref<Loan>): Loan {
   let holders = new Set<LocalId>();
   for (const h of l.holders) holders.add(h);
-  let out: Loan = { place: l.place, mutable: l.mutable, start: l.start, end: l.end, holders };
+  let out: Loan = {
+    place: l.place,
+    mutable: l.mutable,
+    start: l.start,
+    end: l.end,
+    holders,
+  };
   if (l.call !== undefined) out.call = l.call;
   if (l.callAt !== undefined) out.callAt = l.callAt;
   if (l.loop !== undefined) out.loop = l.loop;

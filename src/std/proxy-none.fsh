@@ -1,4 +1,3 @@
-
 // What a Router answers for a request no route takes, outside `fishc proxy`: nothing is forwarded.
 function __routerForwarding(): boolean {
   return false;

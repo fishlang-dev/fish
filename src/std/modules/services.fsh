@@ -19,7 +19,12 @@ export type RedisOptions = { image?: string };
 // port is the one the image listens on, published on a free port of 127.0.0.1. ready is a command
 // run inside the container until it succeeds; without one the service may still be starting when
 // the call returns. args follow the image, as the container's command.
-export type ContainerOptions = { port: i64; env?: { [name: string]: string }; ready?: string[]; args?: string[] };
+export type ContainerOptions = {
+  port: i64;
+  env?: { [name: string]: string };
+  ready?: string[];
+  args?: string[];
+};
 
 // A started service, reached at host:port or its url. Stopped by stop() or when dropped, as at the
 // end of the test that started it; a watchdog stops it too once this process is gone, so a test that
@@ -68,7 +73,9 @@ function shell(script: string, what: string): string[] throws ServiceError {
   const out = new TextDecoder().decode(run.stdout).trim();
   if (run.status !== 0) {
     const err = new TextDecoder().decode(run.stderr).trim();
-    throw new ServiceError(`${what} couldn't be started: ${out !== "" ? out : err !== "" ? err : "the shell failed"}`);
+    throw new ServiceError(
+      `${what} couldn't be started: ${out !== "" ? out : err !== "" ? err : "the shell failed"}`,
+    );
   }
   return out.split("\n");
 }
@@ -86,22 +93,43 @@ FISH_HALT`;
 }
 
 // The Service a started script describes.
-function serviceOf(lines: string[], scheme: string, path: string, user: string): Service throws ServiceError {
-  if (lines.length < 3) throw new ServiceError(`the service's start printed ${lines.length} lines, not 3`);
+function serviceOf(
+  lines: string[],
+  scheme: string,
+  path: string,
+  user: string,
+): Service throws ServiceError {
+  if (lines.length < 3)
+    throw new ServiceError(
+      `the service's start printed ${lines.length} lines, not 3`,
+    );
   const port = parseInt(lines[0]!, 10);
-  if (port === null) throw new ServiceError(`the service's port '${lines[0]!}' isn't a number`);
+  if (port === null)
+    throw new ServiceError(`the service's port '${lines[0]!}' isn't a number`);
   const halt = `kill ${lines[1]!} 2>/dev/null; ${lines.slice(2).join("\n")}`;
   const at = `127.0.0.1:${port}`;
-  return new Service(scheme === "" ? at : `${scheme}://${user}${at}${path}`, port, halt);
+  return new Service(
+    scheme === "" ? at : `${scheme}://${user}${at}${path}`,
+    port,
+    halt,
+  );
 }
 
 function dockerUp(): boolean {
-  return spawnSync("/bin/sh", ["-c", "docker info >/dev/null 2>&1"]).status === 0;
+  return (
+    spawnSync("/bin/sh", ["-c", "docker info >/dev/null 2>&1"]).status === 0
+  );
 }
 
 // A script starting image detached, publishing port on 127.0.0.1, and waiting up to a minute for
 // ready to succeed inside it.
-function containerScript(image: string, port: i64, flags: string, ready: string, args: string): string {
+function containerScript(
+  image: string,
+  port: i64,
+  flags: string,
+  ready: string,
+  args: string,
+): string {
   const fail = `{ docker rm -f "$id" >/dev/null 2>&1; exit 1; }`;
   return `command -v docker >/dev/null 2>&1 || { echo "docker isn't on PATH"; exit 1; }
 id=$(docker run -d --rm --label fish.services=${pid()} ${flags} -p 127.0.0.1::${port} ${quoted(image)} ${args} 2>&1) || { echo "docker run ${image}: $id"; exit 1; }
@@ -134,14 +162,22 @@ async function freePort(): Promise<i64> throws IoError {
   return listener.port;
 }
 
-async function started(script: string, what: string, scheme: string, path: string, user: string): Promise<Service> throws ServiceError {
+async function started(
+  script: string,
+  what: string,
+  scheme: string,
+  path: string,
+  user: string,
+): Promise<Service> throws ServiceError {
   const lines = await spawnBlocking(() => shell(script, what));
   return serviceOf(lines, scheme, path, user);
 }
 
 // A throwaway Postgres, its superuser `fish` trusted without a password, reached at url's
 // `postgres` database. The image defaults to postgres:18-alpine.
-export async function postgres(options: PostgresOptions = {}): Promise<Service> throws ServiceError | IoError {
+export async function postgres(
+  options: PostgresOptions = {},
+): Promise<Service> throws ServiceError | IoError {
   let runtime: ServiceRuntime = "docker";
   if (options.runtime !== undefined) runtime = options.runtime;
   else {
@@ -150,27 +186,68 @@ export async function postgres(options: PostgresOptions = {}): Promise<Service> 
   }
   if (runtime === "local") {
     const port = await freePort();
-    return await started(localPostgresScript(port), "Postgres", "postgres", "/postgres", "fish@");
+    return await started(
+      localPostgresScript(port),
+      "Postgres",
+      "postgres",
+      "/postgres",
+      "fish@",
+    );
   }
-  const flags = "-e POSTGRES_USER=fish -e POSTGRES_DB=postgres -e POSTGRES_HOST_AUTH_METHOD=trust";
-  const script = containerScript(options.image ?? "postgres:18-alpine", 5432, flags, "pg_isready -h 127.0.0.1 -U fish", "");
+  const flags =
+    "-e POSTGRES_USER=fish -e POSTGRES_DB=postgres -e POSTGRES_HOST_AUTH_METHOD=trust";
+  const script = containerScript(
+    options.image ?? "postgres:18-alpine",
+    5432,
+    flags,
+    "pg_isready -h 127.0.0.1 -U fish",
+    "",
+  );
   return await started(script, "Postgres", "postgres", "/postgres", "fish@");
 }
 
 // A throwaway Redis in Docker, with no password. The image defaults to redis:7-alpine.
-export async function redis(options: RedisOptions = {}): Promise<Service> throws ServiceError {
-  const script = containerScript(options.image ?? "redis:7-alpine", 6379, "", "redis-cli ping", "");
+export async function redis(
+  options: RedisOptions = {},
+): Promise<Service> throws ServiceError {
+  const script = containerScript(
+    options.image ?? "redis:7-alpine",
+    6379,
+    "",
+    "redis-cli ping",
+    "",
+  );
   return await started(script, "Redis", "redis", "", "");
 }
 
 // A throwaway container of image, its port published on 127.0.0.1; url is `127.0.0.1:<port>`.
-export async function container(image: string, options: ContainerOptions): Promise<Service> throws ServiceError | TypeError {
-  if (options.port < 1 || options.port > 65535) throw new TypeError(`port is the port the image listens on, from 1 to 65535, not ${options.port}`);
+export async function container(
+  image: string,
+  options: ContainerOptions,
+): Promise<Service> throws ServiceError | TypeError {
+  if (options.port < 1 || options.port > 65535)
+    throw new TypeError(
+      `port is the port the image listens on, from 1 to 65535, not ${options.port}`,
+    );
   if (image === "") throw new TypeError("container needs an image to run");
   let flags = "";
   const env: Ref<{ [name: string]: string } | undefined> = options.env;
-  if (env !== undefined) for (const [key, value] of Object.entries(env)) flags = flags + " -e " + quoted(key + "=" + value);
-  const ready = options.ready === undefined ? "" : options.ready.map((w) => quoted(w)).join(" ");
-  const args = options.args === undefined ? "" : options.args.map((w) => quoted(w)).join(" ");
-  return await started(containerScript(image, options.port, flags, ready, args), image, "", "", "");
+  if (env !== undefined)
+    for (const [key, value] of Object.entries(env))
+      flags = flags + " -e " + quoted(key + "=" + value);
+  const ready =
+    options.ready === undefined
+      ? ""
+      : options.ready.map((w) => quoted(w)).join(" ");
+  const args =
+    options.args === undefined
+      ? ""
+      : options.args.map((w) => quoted(w)).join(" ");
+  return await started(
+    containerScript(image, options.port, flags, ready, args),
+    image,
+    "",
+    "",
+    "",
+  );
 }

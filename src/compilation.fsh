@@ -1,15 +1,53 @@
 import type { Reads } from "./reads.fsh";
 import { spawnSync } from "std:child_process";
 import { readFileSync } from "std:fs";
-import { Arenas, type BodyId, type InstanceId, type LocalId, type DynTable } from "./arenas.fsh";
-import { copyNames, type BorrowEvent, type CompileError, type Names } from "./diag.fsh";
+import {
+  Arenas,
+  type BodyId,
+  type InstanceId,
+  type LocalId,
+  type DynTable,
+} from "./arenas.fsh";
+import {
+  copyNames,
+  type BorrowEvent,
+  type CompileError,
+  type Names,
+} from "./diag.fsh";
 import { Generated, Rewrites, NodeMap, NodeSet, type Ids } from "./nodes.fsh";
-import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Interface, JsName, ObjectProp, Param, Span, Stmt, TypeAlias, TypeNode, TypeParam } from "./parser.fsh";
+import type {
+  ClassMember,
+  ClassNode,
+  Declarator,
+  Expr,
+  Func as Declared,
+  Interface,
+  JsName,
+  ObjectProp,
+  Param,
+  Span,
+  Stmt,
+  TypeAlias,
+  TypeNode,
+  TypeParam,
+} from "./parser.fsh";
 import type { RegexTables } from "./regex.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
 import { FILE_SPAN, type Locking, type SourceFile } from "./program.fsh";
 import type { TopKeys } from "./keys.fsh";
-import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type Type, type UnionType, type ObjectType, type VariantType, type MapType, type RustClass } from "./typing.fsh";
+import {
+  TypeMap,
+  Typing,
+  type ClassType,
+  type DynType,
+  type LiteralType,
+  type Type,
+  type UnionType,
+  type ObjectType,
+  type VariantType,
+  type MapType,
+  type RustClass,
+} from "./typing.fsh";
 
 // One compilation of a program. Its front end, which keeps no state of its own, is handed the
 // counter node ids come from, the names its messages show as written, and the tables regexes are
@@ -48,15 +86,41 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 // and which are reached over HTTP.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
-  session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: SourceFile[]; rust: RustTables;
-  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: Generated; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; syntax?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile; topology?: SqlSchemaFile;
+  session: Session;
+  ids: Ids;
+  rewrites: Rewrites;
+  names: Names;
+  regex: RegexTables;
+  typing: Typing;
+  arenas: Arenas;
+  counts: Counts;
+  upcasts: Set<string>;
+  files: SourceFile[];
+  rust: RustTables;
+  enumInits: [usize, usize, string][];
+  fileNames?: Map<usize, Map<string, string>>;
+  generated: Generated;
+  looked: string[];
+  published?: Set<string>;
+  editionWarnings?: CompileError[];
+  syntax?: CompileError[];
+  reads?: Reads;
+  readsAt?: ReadsAt;
+  sql?: SqlSchemaFile;
+  css?: SqlSchemaFile;
+  topology?: SqlSchemaFile;
 };
 export type ReadsAt = { base: usize; reads?: Reads }[];
 
 // What a compilation numbers as it goes, from 0, so the same program is numbered the same way
 // whatever was compiled before it: its enums, which tells enums of one name apart, macro
 // expansions, and the constants macros give values. `checks` counts the instances checked, which a kept check repeats for few.
-export type Counts = { enums: usize; expansions: usize; constants: usize; checks: usize };
+export type Counts = {
+  enums: usize;
+  expansions: usize;
+  constants: usize;
+  checks: usize;
+};
 
 // What lasts as long as whoever compiles: a CLI run, a language server, a test. Its options, and
 // the caches that spare later compilations the work earlier ones did. The caches only building
@@ -101,15 +165,38 @@ export type Session = {
 
 // What running a build script gave: the source it returned, or the error saying why it gave none,
 // with every file loading it read or looked for either way, which a rebuild depends on.
-export type BuildScriptRun = { text?: string; error?: CompileError; looked: string[] };
+export type BuildScriptRun = {
+  text?: string;
+  error?: CompileError;
+  looked: string[];
+};
 // What a build script's own session takes from the build importing `build:`.
-export type ScriptSettings = { locked: boolean; offline?: boolean; build?: BuildInfo; comptimeSteps?: i64; comptimeDepth?: i64 };
-export type BuildScripts = (from: ScriptSettings, script: string, at: Span) => BuildScriptRun;
+export type ScriptSettings = {
+  locked: boolean;
+  offline?: boolean;
+  build?: BuildInfo;
+  comptimeSteps?: i64;
+  comptimeDepth?: i64;
+};
+export type BuildScripts = (
+  from: ScriptSettings,
+  script: string,
+  at: Span,
+) => BuildScriptRun;
 
 // The settings a build script run for `session` takes.
 export function scriptSettings(session: Ref<Session>): ScriptSettings {
-  const build = session.build === undefined ? undefined : buildFor(session.build, undefined, session.build!.release);
-  return { locked: session.locking.locked, offline: session.locking.offline, build, comptimeSteps: session.comptimeSteps, comptimeDepth: session.comptimeDepth };
+  const build =
+    session.build === undefined
+      ? undefined
+      : buildFor(session.build, undefined, session.build!.release);
+  return {
+    locked: session.locking.locked,
+    offline: session.locking.offline,
+    build,
+    comptimeSteps: session.comptimeSteps,
+    comptimeDepth: session.comptimeDepth,
+  };
 }
 
 // Where ownership may cost without buying anything, by where each site starts: `clones`, a
@@ -118,7 +205,13 @@ export function scriptSettings(session: Ref<Session>): ScriptSettings {
 // `needed`, the sites some instance of their body needs as written; `changed`, the variables a
 // body changes, or changes through.
 export type CloneSite = { end: usize; cut: usize; name: string };
-export type OwnershipLint = { clones: Map<usize, CloneSite>; loops: Map<usize, CloneSite>; params: Map<usize, usize>; needed: Set<usize>; changed: Set<LocalId> };
+export type OwnershipLint = {
+  clones: Map<usize, CloneSite>;
+  loops: Map<usize, CloneSite>;
+  params: Map<usize, usize>;
+  needed: Set<usize>;
+  changed: Set<LocalId>;
+};
 
 // A `--flag name` or `--flag name=value` given to a build.
 export type BuildFlag = { name: string; value: string | null };
@@ -128,25 +221,69 @@ export type BuildFlag = { name: string; value: string | null };
 // build's, as a profile's `overflow-checks = false` asks. `fuzzRoutes` is
 // `fishc fuzz routes`'s build, whose serve fuzzes its handler in place of listening, and `proxy`
 // `fishc proxy`'s, whose routers forward what no route takes.
-export type BuildInfo = { triple: string; release: boolean; flags: BuildFlag[]; dev?: boolean; overflowChecks?: boolean; fuzzRoutes?: boolean; proxy?: boolean };
+export type BuildInfo = {
+  triple: string;
+  release: boolean;
+  flags: BuildFlag[];
+  dev?: boolean;
+  overflowChecks?: boolean;
+  fuzzRoutes?: boolean;
+  proxy?: boolean;
+};
 
 // The build `given` describes, made a release one or not, and for `triple` when one is given.
-export function buildFor(given: Ref<BuildInfo | undefined>, triple: string | undefined, release: boolean, dev?: boolean): BuildInfo {
+export function buildFor(
+  given: Ref<BuildInfo | undefined>,
+  triple: string | undefined,
+  release: boolean,
+  dev?: boolean,
+): BuildInfo {
   let flags: BuildFlag[] = [];
-  if (given !== undefined) for (const f of given.flags) flags.push({ name: f.name, value: f.value });
+  if (given !== undefined)
+    for (const f of given.flags) flags.push({ name: f.name, value: f.value });
   const handlers = dev ?? (given !== undefined && given.dev === true);
   const checks = given !== undefined ? given.overflowChecks : undefined;
   const fuzzing = given !== undefined && given.fuzzRoutes === true;
   const proxying = given !== undefined && given.proxy === true;
-  return { triple: triple ?? (given !== undefined ? given.triple : ""), release, flags, dev: handlers, overflowChecks: checks, fuzzRoutes: fuzzing, proxy: proxying };
+  return {
+    triple: triple ?? (given !== undefined ? given.triple : ""),
+    release,
+    flags,
+    dev: handlers,
+    overflowChecks: checks,
+    fuzzRoutes: fuzzing,
+    proxy: proxying,
+  };
 }
 
 export function newSession(): Session {
-  return { locking: { locked: false }, engineHook: false, std: { kept: [], times: [], parses: 0, last: 0 } };
+  return {
+    locking: { locked: false },
+    engineHook: false,
+    std: { kept: [], times: [], parses: 0, last: 0 },
+  };
 }
 
 export function newCompilation(session: Session): Compilation {
-  return { session, ids: { last: 0 }, rewrites: new Rewrites(), names: { local: new Set(), madeUp: new Map() }, regex: { properties: new Map(), folds: new Map() }, typing: new Typing(), arenas: new Arenas(), counts: { enums: 0, expansions: 0, constants: 0, checks: 0 }, upcasts: new Set(), files: [], rust: { names: new NodeMap<Declared | ClassMember, RustName>(), classNodes: new NodeMap<ClassNode, RustClass>() }, enumInits: [], generated: new Generated(), looked: [] };
+  return {
+    session,
+    ids: { last: 0 },
+    rewrites: new Rewrites(),
+    names: { local: new Set(), madeUp: new Map() },
+    regex: { properties: new Map(), folds: new Map() },
+    typing: new Typing(),
+    arenas: new Arenas(),
+    counts: { enums: 0, expansions: 0, constants: 0, checks: 0 },
+    upcasts: new Set(),
+    files: [],
+    rust: {
+      names: new NodeMap<Declared | ClassMember, RustName>(),
+      classNodes: new NodeMap<ClassNode, RustClass>(),
+    },
+    enumInits: [],
+    generated: new Generated(),
+    looked: [],
+  };
 }
 
 // A compilation to check one round's macros with, so the check doesn't use up the compilation
@@ -166,26 +303,79 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     fileNames = copied;
   }
   return {
-    session: { locking: { locked: false }, engineHook: c.session.engineHook, std: { kept: [], times: [], parses: 0, last: 0 }, build: c.session.build === undefined ? undefined : buildFor(c.session.build, undefined, c.session.build!.release), comptimeSteps: c.session.comptimeSteps, comptimeDepth: c.session.comptimeDepth },
+    session: {
+      locking: { locked: false },
+      engineHook: c.session.engineHook,
+      std: { kept: [], times: [], parses: 0, last: 0 },
+      build:
+        c.session.build === undefined
+          ? undefined
+          : buildFor(c.session.build, undefined, c.session.build!.release),
+      comptimeSteps: c.session.comptimeSteps,
+      comptimeDepth: c.session.comptimeDepth,
+    },
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),
     names: copyNames(c.names),
     regex: { properties: new Map(), folds: new Map() },
     typing: new Typing(),
     arenas: new Arenas(),
-    counts: { enums: c.counts.enums, expansions: c.counts.expansions, constants: c.counts.constants, checks: c.counts.checks },
+    counts: {
+      enums: c.counts.enums,
+      expansions: c.counts.expansions,
+      constants: c.counts.constants,
+      checks: c.counts.checks,
+    },
     upcasts: copied,
-    files: c.files.map((f) => ({ base: f.base, file: f.file, src: f.src, std: f.std, pkg: f.pkg, unstable: f.unstable === undefined ? undefined : [...f.unstable!], edition: f.edition })),
+    files: c.files.map((f) => ({
+      base: f.base,
+      file: f.file,
+      src: f.src,
+      std: f.std,
+      pkg: f.pkg,
+      unstable: f.unstable === undefined ? undefined : [...f.unstable!],
+      edition: f.edition,
+    })),
     rust: { names: c.rust.names.copy(), classNodes: c.rust.classNodes.copy() },
-    enumInits: c.enumInits.map(([a, b, name]): [usize, usize, string] => [a, b, name]),
+    enumInits: c.enumInits.map(([a, b, name]): [usize, usize, string] => [
+      a,
+      b,
+      name,
+    ]),
     fileNames,
     generated: c.generated.copy(),
     looked: [...c.looked],
-    reads: c.reads === undefined ? undefined : { dir: c.reads!.dir, globs: [...c.reads!.globs] },
-    readsAt: c.readsAt === undefined ? undefined : c.readsAt!.map((r): { base: usize; reads?: Reads } => (r.reads === undefined ? { base: r.base } : { base: r.base, reads: { dir: r.reads!.dir, globs: [...r.reads!.globs] } })),
-    sql: c.sql === undefined ? undefined : { written: c.sql!.written, path: c.sql!.path, text: c.sql!.text },
-    css: c.css === undefined ? undefined : { written: c.css!.written, path: c.css!.path, text: c.css!.text },
-    topology: c.topology === undefined ? undefined : { written: c.topology!.written, path: c.topology!.path, text: c.topology!.text },
+    reads:
+      c.reads === undefined
+        ? undefined
+        : { dir: c.reads!.dir, globs: [...c.reads!.globs] },
+    readsAt:
+      c.readsAt === undefined
+        ? undefined
+        : c.readsAt!.map((r): { base: usize; reads?: Reads } =>
+            r.reads === undefined
+              ? { base: r.base }
+              : {
+                  base: r.base,
+                  reads: { dir: r.reads!.dir, globs: [...r.reads!.globs] },
+                },
+          ),
+    sql:
+      c.sql === undefined
+        ? undefined
+        : { written: c.sql!.written, path: c.sql!.path, text: c.sql!.text },
+    css:
+      c.css === undefined
+        ? undefined
+        : { written: c.css!.written, path: c.css!.path, text: c.css!.text },
+    topology:
+      c.topology === undefined
+        ? undefined
+        : {
+            written: c.topology!.written,
+            path: c.topology!.path,
+            text: c.topology!.text,
+          },
   };
 }
 
@@ -196,11 +386,28 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
 // something other than a local, is left out. A `versioned` mount is an API version, `path` its name.
 // A `channel` route is a typed WebSocket protocol: `body` is what the client sends, `response` what
 // the server does, and `version` its version as written.
-export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type; channel?: boolean; version?: string; versioned?: true };
+export type Route = {
+  mount: boolean;
+  method?: string;
+  path?: string;
+  router?: LocalId;
+  child?: LocalId;
+  body?: Type;
+  response?: Type;
+  channel?: boolean;
+  version?: string;
+  versioned?: true;
+};
 // A route a router declared in a body serves, in the order it is tried: its method in upper case,
 // `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
 // the call adding it and the router's name.
-export type RouteRow = { router: string; method: string; path: string; start: usize; end: usize };
+export type RouteRow = {
+  router: string;
+  method: string;
+  path: string;
+  start: usize;
+  end: usize;
+};
 // A path a std Router serves with no route of its own: `static`'s prefix and everything under it,
 // or the one path `docs`, `openapi` and `ws` answer, for GET; `path` is left out when computed.
 export type Served = { router?: LocalId; path?: string; prefix: boolean };
@@ -210,18 +417,30 @@ export type LinkField = { name: string; start: usize; end: usize };
 // its path with "\0" for each value a template computes, the method it is followed with ("" when
 // computed) and, for a form, the names its fields submit, a hidden input's apart, and whether
 // every field is in sight.
-export type Link = { path: string; method: string; complete: boolean; names: LinkField[]; hidden: LinkField[]; start: usize; end: usize };
+export type Link = {
+  path: string;
+  method: string;
+  complete: boolean;
+  names: LinkField[];
+  hidden: LinkField[];
+  start: usize;
+  end: usize;
+};
 
 // The tables one check of a program fills in, by node and by type, for the rest of that check
 // and for the passes after it: moves, comptime and codegen. `check` makes a fresh set, and every
 // instance it makes holds it, so nothing one program records reaches another.
 // The reads of the package holding the file at `offset`; the entry's package's for code the
 // program's files don't hold, such as a macro's expansion.
-export function readsFor(tables: Ref<Tables>, offset: usize): Reads | undefined {
+export function readsFor(
+  tables: Ref<Tables>,
+  offset: usize,
+): Reads | undefined {
   const all: Ref<ReadsAt | undefined> = tables.readsAt;
   if (all !== undefined) {
     const found = all!.findLast((r) => offset >= r.base);
-    if (found !== undefined && offset - found!.base < (FILE_SPAN as usize)) return found!.reads === undefined ? undefined : found!.reads!.clone();
+    if (found !== undefined && offset - found!.base < (FILE_SPAN as usize))
+      return found!.reads === undefined ? undefined : found!.reads!.clone();
   }
   const entry: Ref<Reads | undefined> = tables.reads;
   return entry === undefined ? undefined : entry!.clone();
@@ -320,7 +539,10 @@ export type Tables = {
   ofElements: NodeMap<Expr, TypeNode>;
   // The array literals `Object.keys`, `values` and `entries` calls became, with which it was and the
   // object it reads, so a generic body's next instance types the literal as the call did.
-  objectReads: NodeMap<Expr, { name: "keys" | "values" | "entries"; object: Expr }>;
+  objectReads: NodeMap<
+    Expr,
+    { name: "keys" | "values" | "entries"; object: Expr }
+  >;
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
@@ -352,7 +574,10 @@ export type Tables = {
   spreadArgs: NodeSet<Expr>;
   // The parameters of the closures declared functions named as values became: the function as
   // written, its parameters' names, and which of them take values a caller would have to clone.
-  namedParams: NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>;
+  namedParams: NodeMap<
+    Param,
+    { fn: string; names: string[]; clones: boolean[] }
+  >;
   // Their types, resolved where the function is declared.
   presetParams: NodeMap<Param, Type>;
   // The arrows the checker writes around a function given as a value or a timer's callback, which
@@ -522,7 +747,10 @@ export type Tables = {
   jsOptionalOf: NodeMap<Expr, boolean[]>;
   // The `get`, `at` and `has` calls on a JsValue.
   jsAccessors: NodeSet<Expr>;
-  dynCalls: NodeMap<Expr, { index: usize; mutable: boolean; owned: boolean; callable?: Expr }>;
+  dynCalls: NodeMap<
+    Expr,
+    { index: usize; mutable: boolean; owned: boolean; callable?: Expr }
+  >;
   // The `h.m?.()` calls of an interface's optional methods.
   optionalCalls: NodeSet<Expr>;
   // `f?.(x)` on an Option of a stored callable: the union `f` is read as.
@@ -599,10 +827,35 @@ export type Timed<T> = () => T;
 
 // Moves the notes comptime code printed into `into`, after what it holds.
 export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
-  while (tables.comptimeNotes.length > 0) into.push(tables.comptimeNotes.shift()!);
+  while (tables.comptimeNotes.length > 0)
+    into.push(tables.comptimeNotes.shift()!);
 }
 
-export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, syntax, looked, reads, readsAt, sql, css, topology, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
+export function newTables({
+  session,
+  names,
+  enumInits,
+  fileNames,
+  published,
+  editionWarnings,
+  syntax,
+  looked,
+  reads,
+  readsAt,
+  sql,
+  css,
+  topology,
+  typing,
+  arenas,
+  upcasts,
+  ids,
+  rewrites,
+  counts,
+  regex,
+  files,
+  rust,
+  generated,
+}: Compilation): Tables {
   return {
     session,
     names,
@@ -634,7 +887,10 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     numberKeys: new Map<LocalId, string>(),
     nestedFunctions: new NodeMap<Expr, string>(),
     nestedBindings: new Set<LocalId>(),
-    liftedFunctions: new NodeMap<Stmt | Expr, { name: string; symbol: string }>(),
+    liftedFunctions: new NodeMap<
+      Stmt | Expr,
+      { name: string; symbol: string }
+    >(),
     getterNames: new Set<string>(),
     destructuredParts: new NodeMap<Stmt, Expr>(),
     heldUntil: new NodeMap<Expr, usize>(),
@@ -650,7 +906,10 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     cGlobalUses: new NodeSet<Expr>(),
     substituted: new NodeSet<Expr>(),
     ofElements: new NodeMap<Expr, TypeNode>(),
-    objectReads: new NodeMap<Expr, { name: "keys" | "values" | "entries"; object: Expr }>(),
+    objectReads: new NodeMap<
+      Expr,
+      { name: "keys" | "values" | "entries"; object: Expr }
+    >(),
     dictCalls: new NodeSet<Expr>(),
     entryUpdates: new NodeSet<Expr>(),
     fills: new NodeSet<Expr>(),
@@ -663,7 +922,10 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     simdCalls: new NodeMap<Expr, string>(),
     stringBuilds: new NodeMap<Expr, "units" | "points">(),
     spreadArgs: new NodeSet<Expr>(),
-    namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
+    namedParams: new NodeMap<
+      Param,
+      { fn: string; names: string[]; clones: boolean[] }
+    >(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
     thisCalls: new NodeSet<Expr>(),
@@ -724,7 +986,10 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     computed: new NodeSet<Expr>(),
     dynMembers: new Map<string, DynTable>(),
     boxedMembers: new NodeMap<Expr, DynType>(),
-    promiseVariants: new NodeMap<Expr, { name: string; typeArgs: TypeNode[] }>(),
+    promiseVariants: new NodeMap<
+      Expr,
+      { name: string; typeArgs: TypeNode[] }
+    >(),
     jsUses: [],
     unknownJson: [],
     jsCrossings: new NodeSet<Expr>(),
@@ -743,10 +1008,16 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     jsStatics: new NodeMap<Expr, JsName>(),
     jsOptionalOf: new NodeMap<Expr, boolean[]>(),
     jsAccessors: new NodeSet<Expr>(),
-    dynCalls: new NodeMap<Expr, { index: usize; mutable: boolean; owned: boolean; callable?: Expr }>(),
+    dynCalls: new NodeMap<
+      Expr,
+      { index: usize; mutable: boolean; owned: boolean; callable?: Expr }
+    >(),
     optionalCalls: new NodeSet<Expr>(),
     optionalCallables: new NodeMap<Expr, UnionType>(),
-    presenceTests: new NodeMap<Expr, { object: Expr; name: string; when: boolean }>(),
+    presenceTests: new NodeMap<
+      Expr,
+      { object: Expr; name: string; when: boolean }
+    >(),
     genericStatics: new NodeMap<ClassNode, Map<string, BodyId>>(),
     classScopes: new NodeMap<TypeParam, Map<string, Type>>(),
     expanding: new Set<string>(),
@@ -786,17 +1057,41 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
 // and peaks, read from getrusage alone, since FISH_MEM's `ps` at each body's end would skew the times.
 // `files` is each file's share, by the offset it starts at, named in `names`; `fileInner` is to it
 // what `inner` is to the stages. `json`, from `--timings-json`, is where the times are written.
-export type Timings = { ms: Map<string, f64>; notes: Map<string, string>; inner: f64; objects: { built: string[]; cached: usize }; manual?: f64; report: boolean; memory?: Map<string, Reading>; tables?: string; stop?: string; usage?: Usage; files: Map<usize, FileCost>; names: Map<usize, string>; fileInner: f64; json?: string };
+export type Timings = {
+  ms: Map<string, f64>;
+  notes: Map<string, string>;
+  inner: f64;
+  objects: { built: string[]; cached: usize };
+  manual?: f64;
+  report: boolean;
+  memory?: Map<string, Reading>;
+  tables?: string;
+  stop?: string;
+  usage?: Usage;
+  files: Map<usize, FileCost>;
+  names: Map<usize, string>;
+  fileInner: f64;
+  json?: string;
+};
 
 // A file's share of a build in ms: the parse of its text; the checks of its bodies, their move
 // checks and comptime included and the checks they needed of other bodies left out; the emission
 // of its instances; and how many instances it was compiled to.
-export type FileCost = { parse: f64; check: f64; codegen: f64; instances: usize };
+export type FileCost = {
+  parse: f64;
+  check: f64;
+  codegen: f64;
+  instances: usize;
+};
 
 // Each stage's own CPU time in ms, fishc's and its children's, left out of the stage around it as
 // `ms` is; the most fishc and the largest of its children had been resident as it last ended, in
 // bytes; and `inner`, as Timings' own.
-export type Usage = { cpu: Map<string, f64>; peaks: Map<string, Peaks>; inner: f64 };
+export type Usage = {
+  cpu: Map<string, f64>;
+  peaks: Map<string, Peaks>;
+  inner: f64;
+};
 export type Peaks = { own: i64; children: i64 };
 
 // The process's memory as a stage ended, in bytes: resident now and the most it has been resident.
@@ -821,7 +1116,8 @@ function rusage(who: i32): u8[] | undefined {
 // The little-endian word at `at`, `bytes` long.
 function word(usage: Ref<u8[]>, at: usize, bytes: usize): i64 {
   let n: i64 = 0;
-  for (let i: usize = 0; i < bytes; i++) n = n | ((usage[at + i]! as i64) << ((8 * i) as i64));
+  for (let i: usize = 0; i < bytes; i++)
+    n = n | ((usage[at + i]! as i64) << ((8 * i) as i64));
   return n;
 }
 
@@ -846,7 +1142,10 @@ function cpuNow(): f64 {
   for (const who of [SELF, CHILDREN]) {
     const usage = rusage(who);
     if (usage === undefined) continue;
-    for (const at of [0 as usize, 16 as usize]) total += (word(usage!, at, 8) as f64) * 1000 + (word(usage!, at + 8, 4) as f64) / 1000;
+    for (const at of [0 as usize, 16 as usize])
+      total +=
+        (word(usage!, at, 8) as f64) * 1000 +
+        (word(usage!, at + 8, 4) as f64) / 1000;
   }
   return total;
 }
@@ -856,12 +1155,18 @@ function residentNow(): i64 {
   try {
     if (process.platform === "linux") {
       const fields = readFileSync("/proc/self/statm", "utf8").split(" ");
-      return fields.length > 1 && /^\d+$/.test(fields[1]!) ? Number(fields[1]!)! as i64 * 4096 : -1;
+      return fields.length > 1 && /^\d+$/.test(fields[1]!)
+        ? (Number(fields[1]!)! as i64) * 4096
+        : -1;
     }
     const pid = unsafe { getpid() };
-    const r = spawnSync("ps", ["-o", "rss=", "-p", `${pid}`], { encoding: "utf8" });
+    const r = spawnSync("ps", ["-o", "rss=", "-p", `${pid}`], {
+      encoding: "utf8",
+    });
     const kib = r.stdout.trim();
-    return r.status === 0 && /^\d+$/.test(kib) ? Number(kib)! as i64 * 1024 : -1;
+    return r.status === 0 && /^\d+$/.test(kib)
+      ? (Number(kib)! as i64) * 1024
+      : -1;
   } catch (e) {
     return -1;
   }
@@ -879,7 +1184,16 @@ export const STOP_STAGES = ["parse", "check", "codegen"];
 export const NATIVE_STAGES = ["runtime", "compile", "link"];
 
 export function newTimings(): Timings {
-  const made: Timings = { ms: new Map(), notes: new Map(), inner: 0, objects: { built: [], cached: 0 }, report: true, files: new Map(), names: new Map(), fileInner: 0 };
+  const made: Timings = {
+    ms: new Map(),
+    notes: new Map(),
+    inner: 0,
+    objects: { built: [], cached: 0 },
+    report: true,
+    files: new Map(),
+    names: new Map(),
+    fileInner: 0,
+  };
   return made;
 }
 
@@ -890,14 +1204,28 @@ function now(timings: Ref<Timings>): f64 {
 // The program's type aliases and interfaces, by name, and the lifetimes each class and alias
 // declares, which nothing changes once they are declared, so the checker reads them while
 // changing its own state.
-export type Declarations = { aliases: Map<string, TypeAlias>; interfaces: Map<string, Interface>; slots: Map<string, boolean[]> };
+export type Declarations = {
+  aliases: Map<string, TypeAlias>;
+  interfaces: Map<string, Interface>;
+  slots: Map<string, boolean[]>;
+};
 
 export function newDeclarations(): Declarations {
-  return { aliases: new Map<string, TypeAlias>(), interfaces: new Map<string, Interface>(), slots: new Map<string, boolean[]>() };
+  return {
+    aliases: new Map<string, TypeAlias>(),
+    interfaces: new Map<string, Interface>(),
+    slots: new Map<string, boolean[]>(),
+  };
 }
 
 // When a timed stage started, and the time stages inside the one around it had taken by then.
-export type Started = { timing: boolean; outer: f64; start: f64; cpuOuter: f64; cpuStart: f64 };
+export type Started = {
+  timing: boolean;
+  outer: f64;
+  start: f64;
+  cpuOuter: f64;
+  cpuStart: f64;
+};
 
 // Starts timing a stage of a compilation, when it is timed.
 export function timingStart(tables: Mut<Tables>): Started {
@@ -905,13 +1233,18 @@ export function timingStart(tables: Mut<Tables>): Started {
 }
 
 // Adds a stage's own time to stage `name`, leaving out the stages inside it.
-export function timingEnd(tables: Mut<Tables>, name: string, started: Ref<Started>) {
+export function timingEnd(
+  tables: Mut<Tables>,
+  name: string,
+  started: Ref<Started>,
+) {
   stageEnd(tables.session, name, started);
 }
 
 // `timingStart` and `timingEnd` for a stage outside a check, timed on the session itself.
 export function stageStart(session: Mut<Session>): Started {
-  if (session.timings === undefined) return { timing: false, outer: 0, start: 0, cpuOuter: 0, cpuStart: 0 };
+  if (session.timings === undefined)
+    return { timing: false, outer: 0, start: 0, cpuOuter: 0, cpuStart: 0 };
   const outer = session.timings.inner;
   session.timings.inner = 0;
   let cpuOuter: f64 = 0;
@@ -921,59 +1254,118 @@ export function stageStart(session: Mut<Session>): Started {
     session.timings.usage.inner = 0;
     cpuStart = cpuNow();
   }
-  return { timing: true, outer, start: now(session.timings), cpuOuter, cpuStart };
+  return {
+    timing: true,
+    outer,
+    start: now(session.timings),
+    cpuOuter,
+    cpuStart,
+  };
 }
 
-export function stageEnd(session: Mut<Session>, name: string, started: Ref<Started>) {
+export function stageEnd(
+  session: Mut<Session>,
+  name: string,
+  started: Ref<Started>,
+) {
   if (!started.timing || session.timings === undefined) return;
   const spent = now(session.timings) - started.start;
-  session.timings.ms.set(name, (session.timings.ms.get(name) ?? 0) + spent - session.timings.inner);
+  session.timings.ms.set(
+    name,
+    (session.timings.ms.get(name) ?? 0) + spent - session.timings.inner,
+  );
   session.timings.inner = started.outer + spent;
   if (session.timings.memory !== undefined) {
     const now = reading();
     const was = session.timings.memory.get(name);
-    const kept: Reading = was === undefined ? now : { rss: Math.max(was!.rss, now.rss), peak: now.peak };
+    const kept: Reading =
+      was === undefined
+        ? now
+        : { rss: Math.max(was!.rss, now.rss), peak: now.peak };
     session.timings.memory.set(name, kept);
   }
   if (session.timings.usage !== undefined) {
     const spent = cpuNow() - started.cpuStart;
-    session.timings.usage.cpu.set(name, (session.timings.usage.cpu.get(name) ?? 0) + spent - session.timings.usage.inner);
+    session.timings.usage.cpu.set(
+      name,
+      (session.timings.usage.cpu.get(name) ?? 0) +
+        spent -
+        session.timings.usage.inner,
+    );
     session.timings.usage.inner = started.cpuOuter + spent;
     const was = session.timings.usage.peaks.get(name);
     const own = peakOf(SELF);
-    session.timings.usage.peaks.set(name, { own: was === undefined ? own : Math.max(was!.own, own), children: peakOf(CHILDREN) });
+    session.timings.usage.peaks.set(name, {
+      own: was === undefined ? own : Math.max(was!.own, own),
+      children: peakOf(CHILDREN),
+    });
   }
 }
 
 // A part of a stage, timed apart while the stage keeps all of its own time.
 export function partStart(session: Ref<Session>): Started {
-  if (session.timings === undefined) return { timing: false, outer: 0, start: 0, cpuOuter: 0, cpuStart: 0 };
-  return { timing: true, outer: 0, start: now(session.timings), cpuOuter: 0, cpuStart: 0 };
+  if (session.timings === undefined)
+    return { timing: false, outer: 0, start: 0, cpuOuter: 0, cpuStart: 0 };
+  return {
+    timing: true,
+    outer: 0,
+    start: now(session.timings),
+    cpuOuter: 0,
+    cpuStart: 0,
+  };
 }
 
-export function partEnd(session: Mut<Session>, name: string, started: Ref<Started>) {
+export function partEnd(
+  session: Mut<Session>,
+  name: string,
+  started: Ref<Started>,
+) {
   if (!started.timing || session.timings === undefined) return;
-  session.timings.ms.set(name, (session.timings.ms.get(name) ?? 0) + now(session.timings) - started.start);
+  session.timings.ms.set(
+    name,
+    (session.timings.ms.get(name) ?? 0) + now(session.timings) - started.start,
+  );
 }
 
 // Starts timing a file's share of a stage, as `stageStart` does a stage.
 export function fileStart(session: Mut<Session>): Started {
-  if (session.timings === undefined) return { timing: false, outer: 0, start: 0, cpuOuter: 0, cpuStart: 0 };
+  if (session.timings === undefined)
+    return { timing: false, outer: 0, start: 0, cpuOuter: 0, cpuStart: 0 };
   const outer = session.timings.fileInner;
   session.timings.fileInner = 0;
-  return { timing: true, outer, start: now(session.timings), cpuOuter: 0, cpuStart: 0 };
+  return {
+    timing: true,
+    outer,
+    start: now(session.timings),
+    cpuOuter: 0,
+    cpuStart: 0,
+  };
 }
 
 // Adds the time since `started`, less the file shares timed inside it, to the `part` of the file
 // holding source offset `at`, counting an instance when `instance`.
-export function fileEnd(session: Mut<Session>, at: usize, part: "parse" | "check" | "codegen", started: Ref<Started>, instance = false) {
+export function fileEnd(
+  session: Mut<Session>,
+  at: usize,
+  part: "parse" | "check" | "codegen",
+  started: Ref<Started>,
+  instance = false,
+) {
   if (!started.timing || session.timings === undefined) return;
   const spent = now(session.timings) - started.start;
   const own = spent - session.timings.fileInner;
   session.timings.fileInner = started.outer + spent;
   const base = at - (at % (FILE_SPAN as usize));
   const was = session.timings.files.get(base);
-  let cost: FileCost = was === undefined ? { parse: 0, check: 0, codegen: 0, instances: 0 } : { parse: was!.parse, check: was!.check, codegen: was!.codegen, instances: was!.instances };
+  let cost: FileCost =
+    was === undefined
+      ? { parse: 0, check: 0, codegen: 0, instances: 0 }
+      : {
+          parse: was!.parse,
+          check: was!.check,
+          codegen: was!.codegen,
+          instances: was!.instances,
+        };
   if (part === "parse") cost.parse += own;
   else if (part === "check") cost.check += own;
   else cost.codegen += own;
@@ -983,10 +1375,21 @@ export function fileEnd(session: Mut<Session>, at: usize, part: "parse" | "check
 
 // Each file's costs, costliest first, named as the program writes them; std's prelude is in no
 // file of the program.
-export function fileCosts(timings: Ref<Timings>): ({ file: string } & FileCost)[] {
+export function fileCosts(
+  timings: Ref<Timings>,
+): ({ file: string } & FileCost)[] {
   let out: ({ file: string } & FileCost)[] = [];
-  for (const [base, c] of timings.files) out.push({ file: timings.names.get(base) ?? "<fish std>", parse: c.parse, check: c.check, codegen: c.codegen, instances: c.instances });
-  out.sort((a, b) => b.parse + b.check + b.codegen - (a.parse + a.check + a.codegen));
+  for (const [base, c] of timings.files)
+    out.push({
+      file: timings.names.get(base) ?? "<fish std>",
+      parse: c.parse,
+      check: c.check,
+      codegen: c.codegen,
+      instances: c.instances,
+    });
+  out.sort(
+    (a, b) => b.parse + b.check + b.codegen - (a.parse + a.check + a.codegen),
+  );
   return out;
 }
 
@@ -1000,13 +1403,18 @@ export function formatFiles(timings: Ref<Timings>, shown: usize): string {
     const c: Ref<{ file: string } & FileCost> = costs[i]!;
     out += `${c.file.padEnd(32)}${ms(c.parse)}${ms(c.check)}${ms(c.codegen)}${`${c.instances}`.padStart(11)}\n`;
   }
-  if (costs.length > shown) out += `${costs.length - shown} more files; --timings-json <path> lists every one\n`;
+  if (costs.length > shown)
+    out += `${costs.length - shown} more files; --timings-json <path> lists every one\n`;
   return out;
 }
 
 // Runs `run`, adding its own time to stage `name` when timing.
 /** @throws {CompileError} */
-export function timed<T>(timings: Timings | undefined, name: string, run: Timed<T>): T {
+export function timed<T>(
+  timings: Timings | undefined,
+  name: string,
+  run: Timed<T>,
+): T {
   if (timings === undefined) return run();
   const outer = timings.inner;
   timings.inner = 0;
@@ -1021,18 +1429,32 @@ export function timed<T>(timings: Timings | undefined, name: string, run: Timed<
 }
 
 // One line per stage of `stages`, in that order, a stage that never ran as 0.0, then the total.
-export function formatTimings(timings: Ref<Timings>, stages: Ref<string[]>, total: f64): string {
-  const line = (name: string, ms: f64, note?: string) => `${name.padEnd(9)}${ms.toFixed(1).padStart(9)} ms${note !== undefined ? ` (${note})` : ""}\n`;
-  return stages.map((s) => line(s, timings.ms.get(s) ?? 0, timings.notes.get(s))).join("") + line("total", total);
+export function formatTimings(
+  timings: Ref<Timings>,
+  stages: Ref<string[]>,
+  total: f64,
+): string {
+  const line = (name: string, ms: f64, note?: string) =>
+    `${name.padEnd(9)}${ms.toFixed(1).padStart(9)} ms${note !== undefined ? ` (${note})` : ""}\n`;
+  return (
+    stages
+      .map((s) => line(s, timings.ms.get(s) ?? 0, timings.notes.get(s)))
+      .join("") + line("total", total)
+  );
 }
 
 // FISH_MEM's table: for each stage that ran, in order, what the process held as it ended.
-export function formatMemory(memory: Ref<Map<string, Reading>>, stages: Ref<string[]>): string {
-  const mib = (n: i64) => (n < 0 ? "?" : `${((n as f64) / 1048576).toFixed(1)} MiB`).padStart(14);
+export function formatMemory(
+  memory: Ref<Map<string, Reading>>,
+  stages: Ref<string[]>,
+): string {
+  const mib = (n: i64) =>
+    (n < 0 ? "?" : `${((n as f64) / 1048576).toFixed(1)} MiB`).padStart(14);
   let out = `${"stage".padEnd(12)}${"resident".padStart(14)}${"peak".padStart(14)}\n`;
   for (const s of stages) {
     const r = memory.get(s);
-    if (r !== undefined) out += `${s.padEnd(12)}${mib(r!.rss)}${mib(r!.peak)}\n`;
+    if (r !== undefined)
+      out += `${s.padEnd(12)}${mib(r!.rss)}${mib(r!.peak)}\n`;
   }
   const end = reading();
   return out + `${"end".padEnd(12)}${mib(end.rss)}${mib(end.peak)}\n`;
@@ -1040,11 +1462,13 @@ export function formatMemory(memory: Ref<Map<string, Reading>>, stages: Ref<stri
 
 // FISH_USAGE's table: for each stage that ran, in order, its own CPU time and the peaks as it ended.
 export function formatUsage(usage: Ref<Usage>, stages: Ref<string[]>): string {
-  const mib = (n: i64) => (n < 0 ? "?" : `${((n as f64) / 1048576).toFixed(1)} MiB`).padStart(14);
+  const mib = (n: i64) =>
+    (n < 0 ? "?" : `${((n as f64) / 1048576).toFixed(1)} MiB`).padStart(14);
   let out = `${"stage".padEnd(12)}${"cpu".padStart(14)}${"peak".padStart(14)}${"children".padStart(14)}\n`;
   for (const s of stages) {
     const p = usage.peaks.get(s);
-    if (p !== undefined) out += `${s.padEnd(12)}${`${(usage.cpu.get(s) ?? 0).toFixed(1)} ms`.padStart(14)}${mib(p!.own)}${mib(p!.children)}\n`;
+    if (p !== undefined)
+      out += `${s.padEnd(12)}${`${(usage.cpu.get(s) ?? 0).toFixed(1)} ms`.padStart(14)}${mib(p!.own)}${mib(p!.children)}\n`;
   }
   return out;
 }
@@ -1057,10 +1481,16 @@ declare function exit(status: i32): void;
 // table: what a `--leaks` build of fishc then reports as leaked is what the stage left live.
 export function stopAfter(session: Ref<Session>, stage: string): void {
   if (session.timings === undefined || session.timings.stop !== stage) return;
-  if (session.timings.memory !== undefined) process.stderr.write(formatMemory(session.timings.memory!, [...FRONT_END, "codegen"]));
-  if (session.timings.tables !== undefined) process.stderr.write(session.timings.tables!);
+  if (session.timings.memory !== undefined)
+    process.stderr.write(
+      formatMemory(session.timings.memory!, [...FRONT_END, "codegen"]),
+    );
+  if (session.timings.tables !== undefined)
+    process.stderr.write(session.timings.tables!);
   console.error(`fishc: stopped after ${stage}, as FISH_MEM_STOP asked`);
-  unsafe { exit(0) };
+  unsafe {
+    exit(0);
+  }
 }
 
 // Which cached objects a build made and how many it reused, as the runtime stage's note. The
@@ -1074,7 +1504,9 @@ export function objectsNote(timings: Ref<Timings>): string {
   }
   if (files > 0) named.push(`${files} file unit${files === 1 ? "" : "s"}`);
   const cachedNote = `${timings.objects.cached} cached`;
-  return named.length > 0 ? `built ${named.join(", ")}; ${cachedNote}` : cachedNote;
+  return named.length > 0
+    ? `built ${named.join(", ")}; ${cachedNote}`
+    : cachedNote;
 }
 
 export type Category = "AstExpr" | "AstStmt" | "AstType";
@@ -1083,13 +1515,24 @@ export type Category = "AstExpr" | "AstStmt" | "AstType";
 export type Categories = { AstExpr: Type; AstStmt: Type; AstType: Type };
 
 // A quote's tree as parsed: an expression, a statement or a type.
-export type QuoteTree = { of: "expr"; node: Expr } | { of: "stmt"; node: Stmt } | { of: "typeNode"; node: TypeNode };
+export type QuoteTree =
+  | { of: "expr"; node: Expr }
+  | { of: "stmt"; node: Stmt }
+  | { of: "typeNode"; node: TypeNode };
 
 // `asExpressions` are the splices written as statements that are expressions, each the
 // expression of its statement, as `e;` is; `names` are those where a name goes, each taking an
 // identifier's name; `listed` are the splices written as statements in a list of statements, and
 // `lists` those of them that splice an `AstStmt[]`, its statements put in the list in its place.
-export type Quote = { tree: QuoteTree; category: Category; holes: Expr[]; asExpressions: Set<usize>; names: Set<usize>; listed: Set<usize>; lists: Set<usize> };
+export type Quote = {
+  tree: QuoteTree;
+  category: Category;
+  holes: Expr[];
+  asExpressions: Set<usize>;
+  names: Set<usize>;
+  listed: Set<usize>;
+  lists: Set<usize>;
+};
 
 // While a macro runs: the private names of the top-level declarations its quotes make, known to
 // all of them; the names each file declares or imports, which a quote written there means
@@ -1099,7 +1542,15 @@ export type Quote = { tree: QuoteTree; category: Category; holes: Expr[]; asExpr
 // with the expansion's `suffix`, noted in `made` for the compilation's made-up names. Each name
 // the decorated declaration's file declares or imports has the declaration it refers to in
 // `declarations`, for std:comptime's `declarationOf`.
-export type Hygiene = { declared: Map<string, string>; namesIn: Map<usize, Set<string>>; pins: Set<string>; members: Set<string>; suffix: string; made: Set<string>; declarations: Map<string, Stmt> };
+export type Hygiene = {
+  declared: Map<string, string>;
+  namesIn: Map<usize, Set<string>>;
+  pins: Set<string>;
+  members: Set<string>;
+  suffix: string;
+  made: Set<string>;
+  declarations: Map<string, Stmt>;
+};
 
 // The names left free in a quote, each with the spelling it was given there, for a quote it is
 // spliced into to bind.
@@ -1107,7 +1558,12 @@ export type Free = Map<string, string>;
 
 // An object or a class instance, its fields by name (a base's among them).
 // A quote's value, and a clone of one, holds `quote`, naming its entries in the quote tables.
-export type Record = { kind: "record"; type: ObjectType | ClassType; fields: Map<string, Value>; quote?: usize };
+export type Record = {
+  kind: "record";
+  type: ObjectType | ClassType;
+  fields: Map<string, Value>;
+  quote?: usize;
+};
 
 export type Items = { kind: "array"; items: Value[]; quote?: usize };
 
@@ -1120,13 +1576,18 @@ export type Interior = { kind: "interior"; value: Value };
 
 // A Map, a Set (each value undefined) or a dictionary: its entries in the order they were made,
 // by a string naming the key, as JavaScript's Map compares keys by value.
-export type Table = { kind: "map"; type: MapType; entries: Map<string, [Value, Value]> };
+export type Table = {
+  kind: "map";
+  type: MapType;
+  entries: Map<string, [Value, Value]>;
+};
 
 // A value in a union, and which member it is, as the program's tag says.
 export type Member = { kind: "member"; type: Type; value: Value };
 
 // A step from a value into one of its parts: a field by name, or an element by index.
-export type Step = { kind: "field"; name: string } | { kind: "element"; index: bigint };
+export type Step =
+  { kind: "field"; name: string } | { kind: "element"; index: bigint };
 
 // Where a value lives, as a `Mut` holds it: reading and writing go through to it. Values are
 // owned trees, so a local's place, or a temporary's, is its frame and the steps into it. A
@@ -1136,13 +1597,42 @@ export type Step = { kind: "field"; name: string } | { kind: "element"; index: b
 export type Place =
   | { kind: "place"; of: "local"; frame: usize; local: LocalId; path: Step[] }
   | { kind: "place"; of: "temp"; frame: usize; index: usize; path: Step[] }
-  | { kind: "place"; of: "accessor"; self: Place; name: string; getter: InstanceId | undefined; setter: InstanceId; at: Span }
-  | { kind: "place"; of: "char"; text: string; index: bigint; length: bigint; before: bigint; at: Span };
+  | {
+      kind: "place";
+      of: "accessor";
+      self: Place;
+      name: string;
+      getter: InstanceId | undefined;
+      setter: InstanceId;
+      at: Span;
+    }
+  | {
+      kind: "place";
+      of: "char";
+      text: string;
+      index: bigint;
+      length: bigint;
+      before: bigint;
+      at: Span;
+    };
 
 // A value while compiling: an integer as a bigint, a float as a number, a boolean, a string,
 // null for an empty Option, or an aggregate. Objects are values in Fish, moved rather than shared,
 // so a JS reference stands for one.
-export type Value = bigint | f64 | boolean | string | null | undefined | Record | Items | Variant | Interior | Table | Member | Place;
+export type Value =
+  | bigint
+  | f64
+  | boolean
+  | string
+  | null
+  | undefined
+  | Record
+  | Items
+  | Variant
+  | Interior
+  | Table
+  | Member
+  | Place;
 
 export type Kind = "Map" | "Set" | "Array" | "Promise";
 

@@ -12,7 +12,8 @@ export type Tag = { rule: string; kind: string; name: string; file: string };
 export type Chapter = { slug: string; text: string };
 
 export const KINDS = ["normative", "implementation"];
-const OPEN = "<!-- programs: written by `fishc run scripts/speclinks.fsh` from the `// spec:` lines in tests/programs -->";
+const OPEN =
+  "<!-- programs: written by `fishc run scripts/speclinks.fsh` from the `// spec:` lines in tests/programs -->";
 const CLOSE = "<!-- /programs -->";
 
 // The tags of one entry of tests/programs, a file or a directory's main.fsh, named as the golden
@@ -22,30 +23,56 @@ export function tagsOf(entry: string, src: string): Tag[] {
   let tags: Tag[] = [];
   let name = entry;
   for (const line of src.split("\n")) {
-    if (line.startsWith("// case: ")) name = `${entry} > ${line.slice(9).trim()}`;
+    if (line.startsWith("// case: "))
+      name = `${entry} > ${line.slice(9).trim()}`;
     const at = line.indexOf("// spec: ");
     if (at < 0) continue;
-    const words = line.slice(at + 9).trim().split(" ").filter((w) => w !== "");
-    tags.push({ rule: words.length > 0 ? words[0]! : "", kind: words.length > 1 ? words[1]! : "", name, file });
+    const words = line
+      .slice(at + 9)
+      .trim()
+      .split(" ")
+      .filter((w) => w !== "");
+    tags.push({
+      rule: words.length > 0 ? words[0]! : "",
+      kind: words.length > 1 ? words[1]! : "",
+      name,
+      file,
+    });
   }
   return tags;
 }
 
 // Every tag in the programs under `dir`, in the runner's order.
 export function allTags(dir: string): Tag[] throws IoError {
-  let entries = readdirSync(dir).filter((f) => f.endsWith(".fsh") || existsSync(join(dir, f, "main.fsh")));
+  let entries = readdirSync(dir).filter(
+    (f) => f.endsWith(".fsh") || existsSync(join(dir, f, "main.fsh")),
+  );
   entries.sort();
   let tags: Tag[] = [];
-  for (const e of entries) for (const t of tagsOf(e, readFileSync(join(dir, e.endsWith(".fsh") ? e : join(e, "main.fsh")), "utf8"))) tags.push(t.clone());
+  for (const e of entries)
+    for (const t of tagsOf(
+      e,
+      readFileSync(
+        join(dir, e.endsWith(".fsh") ? e : join(e, "main.fsh")),
+        "utf8",
+      ),
+    ))
+      tags.push(t.clone());
   return tags;
 }
 
 // The chapters under `dir`, every markdown file but the contents page, by name.
 export function chaptersIn(dir: string): Chapter[] throws IoError {
-  let names = readdirSync(dir).filter((f) => f.endsWith(".md") && f !== "README.md");
+  let names = readdirSync(dir).filter(
+    (f) => f.endsWith(".md") && f !== "README.md",
+  );
   names.sort();
   let out: Chapter[] = [];
-  for (const n of names) out.push({ slug: n.slice(0, -3), text: readFileSync(join(dir, n), "utf8") });
+  for (const n of names)
+    out.push({
+      slug: n.slice(0, -3),
+      text: readFileSync(join(dir, n), "utf8"),
+    });
   return out;
 }
 
@@ -73,7 +100,9 @@ export function block(rule: string, tags: Ref<Tag[]>): string[] {
   for (const kind of KINDS) {
     const mine = tags.filter((t) => t.rule === rule && t.kind === kind);
     if (mine.length === 0) continue;
-    out.push(`${kind === "normative" ? "Normative" : "Implementation-specific"}: ${mine.map((t) => link(t)).join(", ")}.`);
+    out.push(
+      `${kind === "normative" ? "Normative" : "Implementation-specific"}: ${mine.map((t) => link(t)).join(", ")}.`,
+    );
   }
   if (out.length === 1) out.push("No program checks this rule yet.");
   out.push(CLOSE);
@@ -119,16 +148,26 @@ export function problems(chapters: Ref<Chapter[]>, tags: Ref<Tag[]>): string[] {
   let out: string[] = [];
   for (const c of chapters) {
     for (const r of rulesOf(c.text)) {
-      if (!r.startsWith(`${c.slug}.`)) out.push(`docs/spec/${c.slug}.md: the rule '${r}' should start with '${c.slug}.'`);
-      if (rules.includes(r)) out.push(`docs/spec/${c.slug}.md: the rule '${r}' is named twice`);
+      if (!r.startsWith(`${c.slug}.`))
+        out.push(
+          `docs/spec/${c.slug}.md: the rule '${r}' should start with '${c.slug}.'`,
+        );
+      if (rules.includes(r))
+        out.push(`docs/spec/${c.slug}.md: the rule '${r}' is named twice`);
       rules.push(r);
     }
   }
   for (const t of tags) {
-    if (!rules.includes(t.rule)) out.push(`${t.name}: '// spec: ${t.rule}' names no rule in docs/spec`);
-    if (!KINDS.includes(t.kind)) out.push(`${t.name}: '// spec: ${t.rule}' should end with 'normative' or 'implementation', not '${t.kind}'`);
+    if (!rules.includes(t.rule))
+      out.push(`${t.name}: '// spec: ${t.rule}' names no rule in docs/spec`);
+    if (!KINDS.includes(t.kind))
+      out.push(
+        `${t.name}: '// spec: ${t.rule}' should end with 'normative' or 'implementation', not '${t.kind}'`,
+      );
   }
-  for (const r of rules) if (!tags.some((t) => t.rule === r && t.kind === "normative")) out.push(`the rule '${r}' has no normative program`);
+  for (const r of rules)
+    if (!tags.some((t) => t.rule === r && t.kind === "normative"))
+      out.push(`the rule '${r}' has no normative program`);
   return out;
 }
 
@@ -139,12 +178,17 @@ export function chapterOf(rule: string): string {
 }
 
 export type Count = { passed: i64; total: i64 };
-export type Score = { chapter: string; normative: Count; implementation: Count };
+export type Score = {
+  chapter: string;
+  normative: Count;
+  implementation: Count;
+};
 
 // The programs a `--spec` run failed, from its `fail <name>` lines.
 export function failedIn(output: string): string[] {
   let out: string[] = [];
-  for (const line of output.split("\n")) if (line.startsWith("fail ")) out.push(line.slice(5).trim());
+  for (const line of output.split("\n"))
+    if (line.startsWith("fail ")) out.push(line.slice(5).trim());
   return out;
 }
 
@@ -155,7 +199,11 @@ export function scores(tags: Ref<Tag[]>, failed: Ref<string[]>): Score[] {
     const chapter = chapterOf(t.rule);
     let at = out.findIndex((s) => s.chapter === chapter);
     if (at < 0) {
-      out.push({ chapter, normative: { passed: 0, total: 0 }, implementation: { passed: 0, total: 0 } });
+      out.push({
+        chapter,
+        normative: { passed: 0, total: 0 },
+        implementation: { passed: 0, total: 0 },
+      });
       at = (out.length as i64) - 1;
     }
     const ok = failed.includes(t.name) ? 0 : 1;

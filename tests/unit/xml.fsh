@@ -43,25 +43,50 @@ function main() {
 // Values holding every character XML treats specially, joined in pairs. CR is left out: XML reads
 // a CR in text as LF, so it can't round trip as text.
 function pieces(): string[] {
-  const parts = ["", "a", "<", ">", "&", "\"", "'", "]]>", "\n", "\t", " x ", "é😀", "&amp;"];
+  const parts = [
+    "",
+    "a",
+    "<",
+    ">",
+    "&",
+    '"',
+    "'",
+    "]]>",
+    "\n",
+    "\t",
+    " x ",
+    "é😀",
+    "&amp;",
+  ];
   let out: string[] = [];
   for (const a of parts) for (const b of parts) out.push(a + b);
   return out;
 }
 
-test("XmlBuilder's text, attributes and CDATA read back the same, whole and fed by character", () => {
-  const dir = scratch("fish-xml-");
-  const given = pieces();
-  const out = built(dir, "main", PROGRAM.replace("PIECES", JSON.stringify(given.join("\u0000")).slice(1, -1)));
-  const run = spawnSync(out, []);
-  same(text(run.stderr), "", "stderr");
-  let want: string[] = [];
-  for (const p of given) {
-    want.push(p);
-    if (p !== "") want.push(p);
-    want.push(p);
-  }
-  const shown = JSON.stringify(want);
-  same(text(run.stdout), shown + "\n" + shown + "\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "XmlBuilder's text, attributes and CDATA read back the same, whole and fed by character",
+  () => {
+    const dir = scratch("fish-xml-");
+    const given = pieces();
+    const out = built(
+      dir,
+      "main",
+      PROGRAM.replace(
+        "PIECES",
+        JSON.stringify(given.join("\u0000")).slice(1, -1),
+      ),
+    );
+    const run = spawnSync(out, []);
+    same(text(run.stderr), "", "stderr");
+    let want: string[] = [];
+    for (const p of given) {
+      want.push(p);
+      if (p !== "") want.push(p);
+      want.push(p);
+    }
+    const shown = JSON.stringify(want);
+    same(text(run.stdout), shown + "\n" + shown + "\n", "stdout");
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

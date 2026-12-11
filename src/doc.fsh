@@ -6,11 +6,23 @@ export type Doc =
   | Doc[]
   // `propagated` marks a group whose breaks are already propagated, so a group shared by several
   // parents is walked once.
-  | { kind: "group"; contents: Doc; break: boolean; id: string | undefined; expandedStates: Doc[] | undefined; propagated: boolean }
+  | {
+      kind: "group";
+      contents: Doc;
+      break: boolean;
+      id: string | undefined;
+      expandedStates: Doc[] | undefined;
+      propagated: boolean;
+    }
   | { kind: "indent"; contents: Doc }
   | { kind: "align"; n: f64; contents: Doc }
   | { kind: "line"; soft: boolean; hard: boolean; literal: boolean }
-  | { kind: "ifBreak"; breakContents: Doc; flatContents: Doc; groupId: string | undefined }
+  | {
+      kind: "ifBreak";
+      breakContents: Doc;
+      flatContents: Doc;
+      groupId: string | undefined;
+    }
   | { kind: "indentIfBreak"; contents: Doc; groupId: string; negate: boolean }
   // `printed` counts the parts already laid out, so a long fill is walked once, not copied.
   | { kind: "fill"; parts: Doc[]; printed: usize }
@@ -40,41 +52,95 @@ export function newBreakParent(): Doc {
   return { kind: "breakParent" };
 }
 export function newHardline(): Doc {
-  return [{ kind: "line", soft: false, hard: true, literal: false }, { kind: "breakParent" }];
+  return [
+    { kind: "line", soft: false, hard: true, literal: false },
+    { kind: "breakParent" },
+  ];
 }
 export function newLiteralline(): Doc {
-  return [{ kind: "line", soft: false, hard: true, literal: true }, { kind: "breakParent" }];
+  return [
+    { kind: "line", soft: false, hard: true, literal: true },
+    { kind: "breakParent" },
+  ];
 }
 export function newLineSuffixBoundary(): Doc {
   return { kind: "lineSuffixBoundary" };
 }
 
-
-export function group(contents: Doc, options: { shouldBreak?: boolean; id?: string; expandedStates?: Doc[] } = {}): Doc {
-  return { kind: "group", contents, break: options.shouldBreak === true, id: options.id, expandedStates: options.expandedStates, propagated: false };
+export function group(
+  contents: Doc,
+  options: { shouldBreak?: boolean; id?: string; expandedStates?: Doc[] } = {},
+): Doc {
+  return {
+    kind: "group",
+    contents,
+    break: options.shouldBreak === true,
+    id: options.id,
+    expandedStates: options.expandedStates,
+    propagated: false,
+  };
 }
 
 // The first state that fits is printed flat; when none does, the last is printed broken.
 // The group's contents are its first state itself, which propagating breaks reaches through it.
-export function conditionalGroup(states: Doc[], options: { shouldBreak?: boolean } = {}): Doc {
+export function conditionalGroup(
+  states: Doc[],
+  options: { shouldBreak?: boolean } = {},
+): Doc {
   const [first, kept] = share(states.shift()!);
   states.unshift(kept);
-  return group(first, { shouldBreak: options.shouldBreak, expandedStates: states });
+  return group(first, {
+    shouldBreak: options.shouldBreak,
+    expandedStates: states,
+  });
 }
 
 export const indent = (contents: Doc): Doc => ({ kind: "indent", contents });
 // An `n` of -Infinity goes back to the left margin, as Prettier's dedentToRoot does.
-export const align = (n: f64, contents: Doc): Doc => ({ kind: "align", n, contents });
-export const fill = (parts: Doc[]): Doc => ({ kind: "fill", parts, printed: 0 });
-export const lineSuffix = (contents: Doc, endsLine = false): Doc => ({ kind: "lineSuffix", contents, endsLine });
-export const label = (name: string, contents: Doc): Doc => ({ kind: "label", label: name, contents });
+export const align = (n: f64, contents: Doc): Doc => ({
+  kind: "align",
+  n,
+  contents,
+});
+export const fill = (parts: Doc[]): Doc => ({
+  kind: "fill",
+  parts,
+  printed: 0,
+});
+export const lineSuffix = (contents: Doc, endsLine = false): Doc => ({
+  kind: "lineSuffix",
+  contents,
+  endsLine,
+});
+export const label = (name: string, contents: Doc): Doc => ({
+  kind: "label",
+  label: name,
+  contents,
+});
 
-export function ifBreak(breakContents: Doc, flatContents: Doc = "", options: { groupId?: string } = {}): Doc {
-  return { kind: "ifBreak", breakContents, flatContents, groupId: options.groupId };
+export function ifBreak(
+  breakContents: Doc,
+  flatContents: Doc = "",
+  options: { groupId?: string } = {},
+): Doc {
+  return {
+    kind: "ifBreak",
+    breakContents,
+    flatContents,
+    groupId: options.groupId,
+  };
 }
 
-export function indentIfBreak(contents: Doc, options: { groupId: string; negate?: boolean }): Doc {
-  return { kind: "indentIfBreak", contents, groupId: options.groupId, negate: options.negate === true };
+export function indentIfBreak(
+  contents: Doc,
+  options: { groupId: string; negate?: boolean },
+): Doc {
+  return {
+    kind: "indentIfBreak",
+    contents,
+    groupId: options.groupId,
+    negate: options.negate === true,
+  };
 }
 
 export function join(separator: Doc, docs: Doc[]): Doc[] {
@@ -109,7 +175,8 @@ export function share(doc: Doc): [Doc, Doc] {
 
 export function sharedDoc(doc: Doc): Doc {
   if (typeof doc === "string") return doc;
-  if (typeof doc === "object" && !Array.isArray(doc) && doc.kind === "shared") return doc;
+  if (typeof doc === "object" && !Array.isArray(doc) && doc.kind === "shared")
+    return doc;
   let breaks: Breaks = { found: false };
   const laid = propagateBreaks(doc, breaks);
   const box: SharedBox = shared<SharedDoc>({ doc: laid });
@@ -118,7 +185,8 @@ export function sharedDoc(doc: Doc): Doc {
 
 // The document a shared one holds, or `doc` itself.
 export function unshared(doc: Ref<Doc>): Ref<Doc> {
-  if (typeof doc === "object" && !Array.isArray(doc) && doc.kind === "shared") return doc.box.doc;
+  if (typeof doc === "object" && !Array.isArray(doc) && doc.kind === "shared")
+    return doc.box.doc;
   return doc;
 }
 
@@ -234,7 +302,12 @@ function propagateAll(docs: Doc[], breaks: Mut<Breaks>): Doc[] {
     if (typeof d === "string") continue;
     if (Array.isArray(d)) flat = false;
     else if (d.kind === "breakParent") breakParent = true;
-    else if (d.kind !== "line" && d.kind !== "lineSuffixBoundary" && d.kind !== "trim") flat = false;
+    else if (
+      d.kind !== "line" &&
+      d.kind !== "lineSuffixBoundary" &&
+      d.kind !== "trim"
+    )
+      flat = false;
   }
   if (flat) {
     if (breakParent) breaks.found = true;
@@ -250,7 +323,17 @@ function propagateAll(docs: Doc[], breaks: Mut<Breaks>): Doc[] {
 
 // Whether `next`, laid out in `mode`, and then the commands after it up to the first line break,
 // fit in `room`.
-function fits(mode: Mode, next: Ref<Doc>[], restDocs: Ref<Ref<Doc>[]>, restModes: Ref<Mode[]>, restAts: Ref<usize[]>, room: i64, hasLineSuffix: boolean, modes: Ref<Map<string, Mode>>, mustBeFlat = false): boolean {
+function fits(
+  mode: Mode,
+  next: Ref<Doc>[],
+  restDocs: Ref<Ref<Doc>[]>,
+  restModes: Ref<Mode[]>,
+  restAts: Ref<usize[]>,
+  room: i64,
+  hasLineSuffix: boolean,
+  modes: Ref<Map<string, Mode>>,
+  mustBeFlat = false,
+): boolean {
   let left = room;
   let suffix = hasLineSuffix;
   let restAt = restDocs.length;
@@ -302,7 +385,12 @@ function fits(mode: Mode, next: Ref<Doc>[], restDocs: Ref<Ref<Doc>[]>, restModes
         cmds.push(doc.parts[i - 1]!);
         ats.push(0);
       }
-    } else if (doc.kind === "indent" || doc.kind === "align" || doc.kind === "indentIfBreak" || doc.kind === "label") {
+    } else if (
+      doc.kind === "indent" ||
+      doc.kind === "align" ||
+      doc.kind === "indentIfBreak" ||
+      doc.kind === "label"
+    ) {
       cmdModes.push(at);
       cmds.push(doc.contents);
       ats.push(0);
@@ -316,11 +404,15 @@ function fits(mode: Mode, next: Ref<Doc>[], restDocs: Ref<Ref<Doc>[]>, restModes
       if (mustBeFlat && doc.break) return false;
       const groupMode: Mode = doc.break ? "break" : at;
       cmdModes.push(groupMode);
-      if (doc.expandedStates !== undefined && groupMode === "break") cmds.push(doc.expandedStates[doc.expandedStates.length - 1]!);
+      if (doc.expandedStates !== undefined && groupMode === "break")
+        cmds.push(doc.expandedStates[doc.expandedStates.length - 1]!);
       else cmds.push(doc.contents);
       ats.push(0);
     } else if (doc.kind === "ifBreak") {
-      const groupMode = doc.groupId !== undefined && doc.groupId !== "" ? (modes.get(doc.groupId) ?? "flat") : at;
+      const groupMode =
+        doc.groupId !== undefined && doc.groupId !== ""
+          ? (modes.get(doc.groupId) ?? "flat")
+          : at;
       cmdModes.push(at);
       if (groupMode === "break") cmds.push(doc.breakContents);
       else cmds.push(doc.flatContents);
@@ -349,7 +441,12 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
   const laid = propagateBreaks(doc, breaks);
   let modes = new Map<string, Mode>();
   // The line breaks the layout adds itself, borrowed as the commands borrow the document's own.
-  const hardLine: Doc = { kind: "line", soft: false, hard: true, literal: false };
+  const hardLine: Doc = {
+    kind: "line",
+    soft: false,
+    hard: true,
+    literal: false,
+  };
   const hardlineDoc: Doc = newHardline();
   let cDocs: Ref<Doc>[] = [];
   let cModes: Mode[] = [];
@@ -380,7 +477,13 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
       if (cDocs.length > 0) pos += width(doc) as i64;
       out.push(doc);
     } else if (Array.isArray(doc)) {
-      for (let i = doc.length; i > 0; i--) { cDocs.push(doc[i - 1]!); cModes.push(mode); cIndents.push(ind); cWidths.push(indWidth); cAts.push(0); }
+      for (let i = doc.length; i > 0; i--) {
+        cDocs.push(doc[i - 1]!);
+        cModes.push(mode);
+        cIndents.push(ind);
+        cWidths.push(indWidth);
+        cAts.push(0);
+      }
     } else if (doc.kind === "indent") {
       cDocs.push(doc.contents);
       cModes.push(mode);
@@ -388,8 +491,19 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
       cWidths.push(indWidth + 2);
       cAts.push(0);
     } else if (doc.kind === "align") {
-      if (doc.n === -INFINITY) { cDocs.push(doc.contents); cModes.push(mode); cIndents.push(""); cWidths.push(0); cAts.push(0); }
-      else { cDocs.push(doc.contents); cModes.push(mode); cIndents.push(ind + " ".repeat(doc.n as usize)); cWidths.push(indWidth + (doc.n as usize)); cAts.push(0); }
+      if (doc.n === -INFINITY) {
+        cDocs.push(doc.contents);
+        cModes.push(mode);
+        cIndents.push("");
+        cWidths.push(0);
+        cAts.push(0);
+      } else {
+        cDocs.push(doc.contents);
+        cModes.push(mode);
+        cIndents.push(ind + " ".repeat(doc.n as usize));
+        cWidths.push(indWidth + (doc.n as usize));
+        cAts.push(0);
+      }
     } else if (doc.kind === "trim") {
       pos -= trimEnd(out) as i64;
     } else if (doc.kind === "group") {
@@ -405,7 +519,19 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
         remeasure = false;
         const room = roomLeft(printWidth, pos);
         const contents: Ref<Doc>[] = [doc.contents];
-        if (!doc.break && fits("flat", contents, cDocs, cModes, cAts, room, sDocs.length > 0, modes)) {
+        if (
+          !doc.break &&
+          fits(
+            "flat",
+            contents,
+            cDocs,
+            cModes,
+            cAts,
+            room,
+            sDocs.length > 0,
+            modes,
+          )
+        ) {
           chosen = "flat";
           cDocs.push(doc.contents);
           cModes.push("flat");
@@ -414,7 +540,17 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
           cAts.push(0);
         } else if (doc.expandedStates !== undefined) {
           const states: Ref<Doc[]> = doc.expandedStates;
-          const fitting = doc.break ? 0 : firstFitting(states, cDocs, cModes, cAts, room, sDocs.length > 0, modes);
+          const fitting = doc.break
+            ? 0
+            : firstFitting(
+                states,
+                cDocs,
+                cModes,
+                cAts,
+                room,
+                sDocs.length > 0,
+                modes,
+              );
           if (fitting > 0) {
             chosen = "flat";
             cDocs.push(states[fitting]!);
@@ -422,7 +558,13 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
             cIndents.push(ind);
             cWidths.push(indWidth);
             cAts.push(0);
-          } else { cDocs.push(states[states.length - 1]!); cModes.push("break"); cIndents.push(ind); cWidths.push(indWidth); cAts.push(0); }
+          } else {
+            cDocs.push(states[states.length - 1]!);
+            cModes.push("break");
+            cIndents.push(ind);
+            cWidths.push(indWidth);
+            cAts.push(0);
+          }
         } else {
           cDocs.push(doc.contents);
           cModes.push("break");
@@ -437,7 +579,17 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
       const at = from > doc.printed ? from : doc.printed;
       if (at < doc.parts.length) {
         const content: Ref<Doc>[] = [doc.parts[at]!];
-        const contentFits = fits("flat", content, [], [], [], room, sDocs.length > 0, modes, true);
+        const contentFits = fits(
+          "flat",
+          content,
+          [],
+          [],
+          [],
+          room,
+          sDocs.length > 0,
+          modes,
+          true,
+        );
         const contentMode: Mode = contentFits ? "flat" : "break";
         if (at + 1 === doc.parts.length) {
           cDocs.push(doc.parts[at]!);
@@ -457,8 +609,22 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
           cWidths.push(indWidth);
           cAts.push(0);
         } else {
-          const pair: Ref<Doc>[] = [doc.parts[at]!, doc.parts[at + 1]!, doc.parts[at + 2]!];
-          const pairFits = fits("flat", pair, [], [], [], room, sDocs.length > 0, modes, true);
+          const pair: Ref<Doc>[] = [
+            doc.parts[at]!,
+            doc.parts[at + 1]!,
+            doc.parts[at + 2]!,
+          ];
+          const pairFits = fits(
+            "flat",
+            pair,
+            [],
+            [],
+            [],
+            room,
+            sDocs.length > 0,
+            modes,
+            true,
+          );
           const whitespaceMode: Mode = pairFits ? "flat" : "break";
           const partMode: Mode = pairFits || contentFits ? "flat" : "break";
           cDocs.push(doc);
@@ -479,20 +645,36 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
         }
       }
     } else if (doc.kind === "ifBreak") {
-      const groupMode = doc.groupId !== undefined && doc.groupId !== "" ? (modes.get(doc.groupId) ?? "flat") : mode;
+      const groupMode =
+        doc.groupId !== undefined && doc.groupId !== ""
+          ? (modes.get(doc.groupId) ?? "flat")
+          : mode;
       cDocs.push(groupMode === "break" ? doc.breakContents : doc.flatContents);
       cModes.push(mode);
       cIndents.push(ind);
       cWidths.push(indWidth);
       cAts.push(0);
     } else if (doc.kind === "indentIfBreak") {
-      const groupMode = doc.groupId !== "" ? (modes.get(doc.groupId) ?? "flat") : mode;
+      const groupMode =
+        doc.groupId !== "" ? (modes.get(doc.groupId) ?? "flat") : mode;
       const indented = groupMode === "break" ? !doc.negate : doc.negate;
-      if (indented) { cDocs.push(doc.contents); cModes.push(mode); cIndents.push(ind + "  "); cWidths.push(indWidth + 2); cAts.push(0); }
-      else { cDocs.push(doc.contents); cModes.push(mode); cIndents.push(ind); cWidths.push(indWidth); cAts.push(0); }
+      if (indented) {
+        cDocs.push(doc.contents);
+        cModes.push(mode);
+        cIndents.push(ind + "  ");
+        cWidths.push(indWidth + 2);
+        cAts.push(0);
+      } else {
+        cDocs.push(doc.contents);
+        cModes.push(mode);
+        cIndents.push(ind);
+        cWidths.push(indWidth);
+        cAts.push(0);
+      }
     } else if (doc.kind === "lineSuffix") {
       // A suffix after one that ends its line starts a line of its own.
-      const afterEnding = sEndsLine.length > 0 && sEndsLine[sEndsLine.length - 1]!;
+      const afterEnding =
+        sEndsLine.length > 0 && sEndsLine[sEndsLine.length - 1]!;
       sDocs.push(doc.contents);
       sModes.push(mode);
       sIndents.push(ind);
@@ -500,7 +682,13 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
       sOwnLine.push(afterEnding && !startsWithHardLine(doc.contents));
       sEndsLine.push(doc.endsLine);
     } else if (doc.kind === "lineSuffixBoundary") {
-      if (sDocs.length > 0) { cDocs.push(hardLine); cModes.push(mode); cIndents.push(ind); cWidths.push(indWidth); cAts.push(0); }
+      if (sDocs.length > 0) {
+        cDocs.push(hardLine);
+        cModes.push(mode);
+        cIndents.push(ind);
+        cWidths.push(indWidth);
+        cAts.push(0);
+      }
     } else if (doc.kind === "line") {
       if (mode === "flat" && !doc.hard) {
         if (!doc.soft) {
@@ -525,7 +713,13 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
             cIndents.push(suffixIndent);
             cWidths.push(suffixWidth);
             cAts.push(0);
-            if (sOwnLine.pop()!) { cDocs.push(hardlineDoc); cModes.push(suffixMode); cIndents.push(suffixIndent); cWidths.push(suffixWidth); cAts.push(0); }
+            if (sOwnLine.pop()!) {
+              cDocs.push(hardlineDoc);
+              cModes.push(suffixMode);
+              cIndents.push(suffixIndent);
+              cWidths.push(suffixWidth);
+              cAts.push(0);
+            }
           }
           sEndsLine = [];
         } else if (doc.literal) {
@@ -561,7 +755,13 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
         cIndents.push(suffixIndent);
         cWidths.push(suffixWidth);
         cAts.push(0);
-        if (sOwnLine.pop()!) { cDocs.push(hardlineDoc); cModes.push(suffixMode); cIndents.push(suffixIndent); cWidths.push(suffixWidth); cAts.push(0); }
+        if (sOwnLine.pop()!) {
+          cDocs.push(hardlineDoc);
+          cModes.push(suffixMode);
+          cIndents.push(suffixIndent);
+          cWidths.push(suffixWidth);
+          cAts.push(0);
+        }
       }
       sEndsLine = [];
     }
@@ -570,10 +770,30 @@ export function print(doc: Doc, printWidth: f64 = 80): string {
 }
 
 // The first of `states` after the first that fits flat, or 0 when none does.
-function firstFitting(states: Ref<Doc[]>, restDocs: Ref<Ref<Doc>[]>, restModes: Ref<Mode[]>, restAts: Ref<usize[]>, room: i64, hasLineSuffix: boolean, modes: Ref<Map<string, Mode>>): usize {
+function firstFitting(
+  states: Ref<Doc[]>,
+  restDocs: Ref<Ref<Doc>[]>,
+  restModes: Ref<Mode[]>,
+  restAts: Ref<usize[]>,
+  room: i64,
+  hasLineSuffix: boolean,
+  modes: Ref<Map<string, Mode>>,
+): usize {
   for (let i: usize = 1; i < states.length; i++) {
     const state: Ref<Doc>[] = [states[i]!];
-    if (fits("flat", state, restDocs, restModes, restAts, room, hasLineSuffix, modes)) return i;
+    if (
+      fits(
+        "flat",
+        state,
+        restDocs,
+        restModes,
+        restAts,
+        room,
+        hasLineSuffix,
+        modes,
+      )
+    )
+      return i;
   }
   return 0;
 }

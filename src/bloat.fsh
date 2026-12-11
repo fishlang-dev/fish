@@ -6,7 +6,12 @@
 export type Sized = { name: string; bytes: i64 };
 // A generic body's instances, or a family of generated helpers such as drop glue, summed.
 export type Group = { name: string; instances: i64; bytes: i64 };
-export type Bloat = { unit: string; total: i64; functions: Sized[]; groups: Group[] };
+export type Bloat = {
+  unit: string;
+  total: i64;
+  functions: Sized[];
+  groups: Group[];
+};
 
 // Each function an LLVM module defines, from its `define` line to its closing brace, the newline
 // after each line counted. IR text is ASCII, so its length is its size in bytes.
@@ -35,7 +40,10 @@ export function irFunctions(ir: string): Sized[] {
 export function definedName(line: string): string {
   const at = line.indexOf("@");
   if (at < 0) return "";
-  const m = line.charCodeAt((at + 1) as usize) === 34 ? /^"[^"]*"/.exec(line.slice(at + 1)) : /^[\w.$-]+/.exec(line.slice(at + 1));
+  const m =
+    line.charCodeAt((at + 1) as usize) === 34
+      ? /^"[^"]*"/.exec(line.slice(at + 1))
+      : /^[\w.$-]+/.exec(line.slice(at + 1));
   return m === null ? "" : m[0]!;
 }
 
@@ -48,7 +56,8 @@ export function binaryFunctions(nm: string): Sized[] {
     const m = /^([0-9a-fA-F]+) ([A-Za-z]) (.+)$/.exec(line);
     if (m === null) continue;
     const at = parseInt(m[1]!, 16)!;
-    if (last !== undefined && last.code && at > last.at) found.push({ name: last.name, bytes: at - last.at });
+    if (last !== undefined && last.code && at > last.at)
+      found.push({ name: last.name, bytes: at - last.at });
     // Mach-O puts an underscore before every C-level name.
     const raw = m[3]!.startsWith("_") ? m[3]!.slice(1) : m[3]!;
     last = { name: spelled(raw), at, code: m[2]! === "T" || m[2]! === "t" };
@@ -58,7 +67,10 @@ export function binaryFunctions(nm: string): Sized[] {
 
 // A binary's symbol spelled as the IR spells it, so both group alike: quoted, except a helper's,
 // whose name is a lowercase hash of eight or more characters after its family, and C's.
-const spelled = (raw: string): string => (!raw.startsWith("fsh.") || /^fsh\.[a-z]+\.[0-9a-z]{8,}$/.test(raw) ? raw : `"${raw}"`);
+const spelled = (raw: string): string =>
+  !raw.startsWith("fsh.") || /^fsh\.[a-z]+\.[0-9a-z]{8,}$/.test(raw)
+    ? raw
+    : `"${raw}"`;
 
 // The generic body or helper family a function belongs to, or the function itself. An instance's
 // symbol carries its type arguments in `<...>` and a `#hash` for them; a private member's `#` follows
@@ -68,7 +80,9 @@ export function groupOf(name: string): string {
     const family = /^(fsh\.[a-z]+)\./.exec(name);
     return family === null ? name : `${family[1]!}.*`;
   }
-  return withoutArguments(name.slice(1, -1)).replace(/([^.])#[0-9a-z]+(\.[0-9]+)?/g, "$1").replace(/~[0-9a-z]+(\.[0-9]+)?/g, "");
+  return withoutArguments(name.slice(1, -1))
+    .replace(/([^.])#[0-9a-z]+(\.[0-9]+)?/g, "$1")
+    .replace(/~[0-9a-z]+(\.[0-9]+)?/g, "");
 }
 
 // A symbol with each top-level `<...>` taken out, a function type's `=>` not closing one.
@@ -78,7 +92,12 @@ function withoutArguments(name: string): string {
   for (let i = 0; i < name.length; i++) {
     const c = name.charCodeAt(i);
     if (c === 60) depth++;
-    else if (c === 62 && depth > 0 && (i === 0 || name.charCodeAt(i - 1) !== 61)) depth--;
+    else if (
+      c === 62 &&
+      depth > 0 &&
+      (i === 0 || name.charCodeAt(i - 1) !== 61)
+    )
+      depth--;
     else if (depth === 0) out += name[i]!;
   }
   return out;
@@ -88,7 +107,15 @@ function withoutArguments(name: string): string {
 // members' names differ from its own, largest first.
 export function bloat(unit: string, sized: Ref<Sized[]>): Bloat {
   let functions: Sized[] = sized.map((s) => ({ name: s.name, bytes: s.bytes }));
-  functions.sort((a, b) => (b.bytes !== a.bytes ? b.bytes - a.bytes : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  functions.sort((a, b) =>
+    b.bytes !== a.bytes
+      ? b.bytes - a.bytes
+      : a.name < b.name
+        ? -1
+        : a.name > b.name
+          ? 1
+          : 0,
+  );
   let total: i64 = 0;
   let byGroup = new Map<string, Group>();
   let renamed = new Set<string>();
@@ -97,39 +124,76 @@ export function bloat(unit: string, sized: Ref<Sized[]>): Bloat {
     const g = groupOf(f.name);
     if (g !== f.name && g !== f.name.slice(1, -1)) renamed.add(g);
     const had = byGroup.get(g);
-    if (had === undefined) byGroup.set(g, { name: g, instances: 1, bytes: f.bytes });
-    else byGroup.set(g, { name: g, instances: had.instances + 1, bytes: had.bytes + f.bytes });
+    if (had === undefined)
+      byGroup.set(g, { name: g, instances: 1, bytes: f.bytes });
+    else
+      byGroup.set(g, {
+        name: g,
+        instances: had.instances + 1,
+        bytes: had.bytes + f.bytes,
+      });
   }
   let groups: Group[] = [];
-  for (const [g, v] of byGroup) if (v.instances > 1 || renamed.has(g)) groups.push({ name: v.name, instances: v.instances, bytes: v.bytes });
-  groups.sort((a, b) => (b.bytes !== a.bytes ? b.bytes - a.bytes : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const [g, v] of byGroup)
+    if (v.instances > 1 || renamed.has(g))
+      groups.push({ name: v.name, instances: v.instances, bytes: v.bytes });
+  groups.sort((a, b) =>
+    b.bytes !== a.bytes
+      ? b.bytes - a.bytes
+      : a.name < b.name
+        ? -1
+        : a.name > b.name
+          ? 1
+          : 0,
+  );
   return { unit, total, functions, groups };
 }
 
-export const share = (bytes: i64, total: i64): string => `${(total === 0 ? 0 : ((bytes as f64) * 100) / (total as f64)).toFixed(1)}%`.padStart(7);
+export const share = (bytes: i64, total: i64): string =>
+  `${(total === 0 ? 0 : ((bytes as f64) * 100) / (total as f64)).toFixed(1)}%`.padStart(
+    7,
+  );
 
 // The two tables, `top` rows each.
 export function formatBloat(b: Ref<Bloat>, top: i64): string {
   let out = `${b.total} bytes of ${b.unit} in ${b.functions.length} functions, ${b.groups.length} generic bodies and helper families\n\nlargest functions:\n`;
-  for (const f of b.functions.slice(0, top)) out += `${`${f.bytes}`.padStart(12)}${share(f.bytes, b.total)}  ${f.name}\n`;
+  for (const f of b.functions.slice(0, top))
+    out += `${`${f.bytes}`.padStart(12)}${share(f.bytes, b.total)}  ${f.name}\n`;
   out += "\nlargest generic bodies and helper families:\n";
   out += `${"bytes".padStart(12)}${"".padStart(7)}${"instances".padStart(11)}  name\n`;
-  for (const g of b.groups.slice(0, top)) out += `${`${g.bytes}`.padStart(12)}${share(g.bytes, b.total)}${`${g.instances}`.padStart(11)}  ${g.name}\n`;
+  for (const g of b.groups.slice(0, top))
+    out += `${`${g.bytes}`.padStart(12)}${share(g.bytes, b.total)}${`${g.instances}`.padStart(11)}  ${g.name}\n`;
   return out;
 }
 
 export function bloatJson(b: Ref<Bloat>): string {
-  const fns = b.functions.map((f) => `    { "name": ${JSON.stringify(f.name)}, "bytes": ${f.bytes} }`).join(",\n");
-  const gs = b.groups.map((g) => `    { "name": ${JSON.stringify(g.name)}, "instances": ${g.instances}, "bytes": ${g.bytes} }`).join(",\n");
+  const fns = b.functions
+    .map(
+      (f) => `    { "name": ${JSON.stringify(f.name)}, "bytes": ${f.bytes} }`,
+    )
+    .join(",\n");
+  const gs = b.groups
+    .map(
+      (g) =>
+        `    { "name": ${JSON.stringify(g.name)}, "instances": ${g.instances}, "bytes": ${g.bytes} }`,
+    )
+    .join(",\n");
   return `{\n  "unit": ${JSON.stringify(b.unit)},\n  "total": ${b.total},\n  "functions": [\n${fns}\n  ],\n  "groups": [\n${gs}\n  ]\n}\n`;
 }
 
 // One row of a diff: its size, in bytes or sites, and its instances in each report.
-export type Change = { name: string; before: i64; after: i64; was: i64; now: i64 };
+export type Change = {
+  name: string;
+  before: i64;
+  after: i64;
+  was: i64;
+  now: i64;
+};
 
 // A symbol with the numbering after an instance's type-argument hash taken out, as instances whose
 // arguments are shown alike are numbered in the order they were made.
-export const unnumbered = (name: string): string => name.replace(/(#[0-9a-z]+)\.[0-9]+/g, "$1");
+export const unnumbered = (name: string): string =>
+  name.replace(/(#[0-9a-z]+)\.[0-9]+/g, "$1");
 
 const size = (n: i64): i64 => (n < 0 ? -n : n);
 const signed = (n: i64): string => (n > 0 ? `+${n}` : `${n}`);
@@ -140,16 +204,52 @@ export function changes(before: Ref<Group[]>, after: Ref<Group[]>): Change[] {
   let at = new Map<string, Change>();
   for (const g of before) {
     const had = at.get(g.name);
-    if (had === undefined) at.set(g.name, { name: g.name, before: g.bytes, after: 0, was: g.instances, now: 0 });
-    else at.set(g.name, { name: g.name, before: had.before + g.bytes, after: 0, was: had.was + g.instances, now: 0 });
+    if (had === undefined)
+      at.set(g.name, {
+        name: g.name,
+        before: g.bytes,
+        after: 0,
+        was: g.instances,
+        now: 0,
+      });
+    else
+      at.set(g.name, {
+        name: g.name,
+        before: had.before + g.bytes,
+        after: 0,
+        was: had.was + g.instances,
+        now: 0,
+      });
   }
   for (const g of after) {
     const had = at.get(g.name);
-    if (had === undefined) at.set(g.name, { name: g.name, before: 0, after: g.bytes, was: 0, now: g.instances });
-    else at.set(g.name, { name: g.name, before: had.before, after: had.after + g.bytes, was: had.was, now: had.now + g.instances });
+    if (had === undefined)
+      at.set(g.name, {
+        name: g.name,
+        before: 0,
+        after: g.bytes,
+        was: 0,
+        now: g.instances,
+      });
+    else
+      at.set(g.name, {
+        name: g.name,
+        before: had.before,
+        after: had.after + g.bytes,
+        was: had.was,
+        now: had.now + g.instances,
+      });
   }
   let out: Change[] = [];
-  for (const [, c] of at) if (c.before !== c.after || c.was !== c.now) out.push({ name: c.name, before: c.before, after: c.after, was: c.was, now: c.now });
+  for (const [, c] of at)
+    if (c.before !== c.after || c.was !== c.now)
+      out.push({
+        name: c.name,
+        before: c.before,
+        after: c.after,
+        was: c.was,
+        now: c.now,
+      });
   out.sort((a, b) => {
     const x = size(a.after - a.before);
     const y = size(b.after - b.before);
@@ -159,11 +259,18 @@ export function changes(before: Ref<Group[]>, after: Ref<Group[]>): Change[] {
 }
 
 // `top` rows of a diff under `title`, with instance counts where `counted`.
-export function formatChanges(title: string, rows: Ref<Change[]>, top: i64, counted: boolean): string {
+export function formatChanges(
+  title: string,
+  rows: Ref<Change[]>,
+  top: i64,
+  counted: boolean,
+): string {
   let out = `\n${title}, largest change first:\n${"before".padStart(12)}${"after".padStart(12)}${"change".padStart(12)}${counted ? "instances".padStart(12) : ""}  name\n`;
   if (rows.length === 0) out += "  no change\n";
-  for (const c of rows.slice(0, top)) out += `${`${c.before}`.padStart(12)}${`${c.after}`.padStart(12)}${signed(c.after - c.before).padStart(12)}${counted ? `${c.was}->${c.now}`.padStart(12) : ""}  ${c.name}\n`;
-  if ((rows.length as i64) > top) out += `${"".padStart(36)}  and ${(rows.length as i64) - top} more\n`;
+  for (const c of rows.slice(0, top))
+    out += `${`${c.before}`.padStart(12)}${`${c.after}`.padStart(12)}${signed(c.after - c.before).padStart(12)}${counted ? `${c.was}->${c.now}`.padStart(12) : ""}  ${c.name}\n`;
+  if ((rows.length as i64) > top)
+    out += `${"".padStart(36)}  and ${(rows.length as i64) - top} more\n`;
   return out;
 }
 
@@ -178,17 +285,42 @@ export function readBloat(text: string): Bloat throws Error {
   const b = parsed!;
   let sum: i64 = 0;
   for (const f of b.functions) sum += f.bytes;
-  if (sum !== b.total) throw new Error(`isn't a whole 'fishc bloat --json' report: its functions don't add up to its total of ${b.total} bytes`);
+  if (sum !== b.total)
+    throw new Error(
+      `isn't a whole 'fishc bloat --json' report: its functions don't add up to its total of ${b.total} bytes`,
+    );
   return b;
 }
 
 // `fishc bloat --diff`: two reports compared by function and by generic body.
-export function bloatDiff(before: Ref<Bloat>, after: Ref<Bloat>, top: i64): string throws Error {
-  if (before.unit !== after.unit) throw new Error(`the reports measure different things, ${before.unit} and ${after.unit}; compare two of the same kind`);
-  const fns = (b: Ref<Bloat>): Group[] => b.functions.map((f) => ({ name: unnumbered(f.name), instances: 1, bytes: f.bytes }));
+export function bloatDiff(
+  before: Ref<Bloat>,
+  after: Ref<Bloat>,
+  top: i64,
+): string throws Error {
+  if (before.unit !== after.unit)
+    throw new Error(
+      `the reports measure different things, ${before.unit} and ${after.unit}; compare two of the same kind`,
+    );
+  const fns = (b: Ref<Bloat>): Group[] =>
+    b.functions.map((f) => ({
+      name: unnumbered(f.name),
+      instances: 1,
+      bytes: f.bytes,
+    }));
   let out = `before: ${before.total} bytes of ${before.unit} in ${before.functions.length} functions\nafter:  ${after.total} bytes of ${after.unit} in ${after.functions.length} functions\n`;
   out += `change: ${signed(after.total - before.total)} bytes, ${signed((after.functions.length as i64) - (before.functions.length as i64))} functions\n`;
-  out += formatChanges("functions", changes(fns(before), fns(after)), top, false);
-  out += formatChanges("generic bodies and helper families", changes(before.groups, after.groups), top, true);
+  out += formatChanges(
+    "functions",
+    changes(fns(before), fns(after)),
+    top,
+    false,
+  );
+  out += formatChanges(
+    "generic bodies and helper families",
+    changes(before.groups, after.groups),
+    top,
+    true,
+  );
   return out;
 }

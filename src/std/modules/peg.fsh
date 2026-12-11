@@ -9,7 +9,13 @@ export class ParseError extends Error {
   line: i64;
   column: i64;
   expected: string[];
-  constructor(message: string, offset: i64, line: i64, column: i64, expected: string[]) {
+  constructor(
+    message: string,
+    offset: i64,
+    line: i64,
+    column: i64,
+    expected: string[],
+  ) {
     super(message);
     this.name = "ParseError";
     this.offset = offset;
@@ -52,13 +58,18 @@ export class PegInput {
   }
 
   // A character in `ranges`, pairs of first and last code point, or not in them when negated.
-  cls(this: Mut<this>, ranges: string, negated: boolean, shown: string): boolean {
+  cls(
+    this: Mut<this>,
+    ranges: string,
+    negated: boolean,
+    shown: string,
+  ): boolean {
     if (this.pos < (this.text.length as i64)) {
-      const c = this.text.codePointAt((this.pos) as usize) ?? 0;
+      const c = this.text.codePointAt(this.pos as usize) ?? 0;
       let inside = false;
       let i: i64 = 0;
       while (i + 1 < (ranges.length as i64)) {
-        const lo = ranges.codePointAt((i) as usize) ?? 0;
+        const lo = ranges.codePointAt(i as usize) ?? 0;
         const loWidth: i64 = lo > 0xffff ? 2 : 1;
         const hi = ranges.codePointAt((i + loWidth) as usize) ?? 0;
         const hiWidth: i64 = hi > 0xffff ? 2 : 1;
@@ -76,7 +87,7 @@ export class PegInput {
 
   any(this: Mut<this>): boolean {
     if (this.pos < (this.text.length as i64)) {
-      const c = this.text.codePointAt((this.pos) as usize) ?? 0;
+      const c = this.text.codePointAt(this.pos as usize) ?? 0;
       this.pos += c > 0xffff ? 2 : 1;
       return true;
     }
@@ -98,20 +109,52 @@ export class PegInput {
       if (i > 0) listed += i + 1 === this.expected.length ? " or " : ", ";
       listed += this.expected[i];
     }
-    const found = this.far < (this.text.length as i64) ? "'" + this.text.slice(this.far, this.far + 1) + "'" : "end of input";
-    return new ParseError("expected " + listed + " but found " + found + " at line " + String(line) + ", column " + String(column), this.far, line, column, this.expected.clone());
+    const found =
+      this.far < (this.text.length as i64)
+        ? "'" + this.text.slice(this.far, this.far + 1) + "'"
+        : "end of input";
+    return new ParseError(
+      "expected " +
+        listed +
+        " but found " +
+        found +
+        " at line " +
+        String(line) +
+        ", column " +
+        String(column),
+      this.far,
+      line,
+      column,
+      this.expected.clone(),
+    );
   }
 }
 
 // One expression of a grammar. `kind` is lit, class, any, ref, seq, choice, star, plus, opt, and,
 // not or text; `text` a literal's value or a class's ranges, `shown` how a failure names it.
-type PegExpr = { kind: string; text: string; shown: string; negated: boolean; label: string; items: PegExpr[]; at: i64 };
+type PegExpr = {
+  kind: string;
+  text: string;
+  shown: string;
+  negated: boolean;
+  label: string;
+  items: PegExpr[];
+  at: i64;
+};
 type PegRule = { name: string; body: PegExpr };
 // What a label holds: one rule's value, an optional one, a list of them, or matched text.
 type PegField = { name: string; kind: string; rule: string };
 
 function pegNode(kind: string, at: i64): PegExpr {
-  return { kind: kind, text: "", shown: "", negated: false, label: "", items: [], at: at };
+  return {
+    kind: kind,
+    text: "",
+    shown: "",
+    negated: false,
+    label: "",
+    items: [],
+    at: at,
+  };
 }
 
 class PegReader {
@@ -123,7 +166,8 @@ class PegReader {
 
   fail(this: Ref<this>, message: string): boolean {
     let line: i64 = 1;
-    for (let i: i64 = 0; i < this.pos; i++) if (this.src.charCodeAt(i as usize) === 10) line++;
+    for (let i: i64 = 0; i < this.pos; i++)
+      if (this.src.charCodeAt(i as usize) === 10) line++;
     assert(false, "in the grammar at line " + String(line) + ": " + message);
     return false;
   }
@@ -203,7 +247,9 @@ class PegReader {
       }
       this.pos++;
       this.space();
-      for (const r of rules) if (r.name === name) this.fail("the rule '" + name + "' is defined twice");
+      for (const r of rules)
+        if (r.name === name)
+          this.fail("the rule '" + name + "' is defined twice");
       rules.push({ name: name, body: this.choice(true) });
       this.space();
     }
@@ -235,7 +281,8 @@ class PegReader {
       if (c === "/" || c === ")" || this.ruleStart()) break;
       s.items.push(this.labelled(top));
     }
-    if (s.items.length === 0) this.fail("expected an expression; write \"\" to match nothing");
+    if (s.items.length === 0)
+      this.fail('expected an expression; write "" to match nothing');
     if (s.items.length === 1 && !top) return s.items[0].clone();
     return s;
   }
@@ -245,11 +292,26 @@ class PegReader {
     const n = this.name();
     if (n.length > 0 && this.peek() === ":") {
       this.pos++;
-      if (!top) this.fail("the label '" + n + "' is inside parentheses; a label names a part of a rule's alternative at its top level");
-      if (n === "start" || n === "end") this.fail("'" + n + "' can't be a label: every rule's value has its own '" + n + "' offset");
+      if (!top)
+        this.fail(
+          "the label '" +
+            n +
+            "' is inside parentheses; a label names a part of a rule's alternative at its top level",
+        );
+      if (n === "start" || n === "end")
+        this.fail(
+          "'" +
+            n +
+            "' can't be a label: every rule's value has its own '" +
+            n +
+            "' offset",
+        );
       this.space();
       let e = this.prefixed();
-      if (e.kind === "and" || e.kind === "not") this.fail("the label '" + n + "' is on a predicate, which matches no text");
+      if (e.kind === "and" || e.kind === "not")
+        this.fail(
+          "the label '" + n + "' is on a predicate, which matches no text",
+        );
       e.label = n;
       return e;
     }
@@ -259,7 +321,8 @@ class PegReader {
 
   prefixed(this: Mut<this>): PegExpr {
     const c = this.peek();
-    const kind = c === "&" ? "and" : c === "!" ? "not" : c === "$" ? "text" : "";
+    const kind =
+      c === "&" ? "and" : c === "!" ? "not" : c === "$" ? "text" : "";
     if (kind === "") return this.suffixed();
     this.pos++;
     this.space();
@@ -271,7 +334,8 @@ class PegReader {
   suffixed(this: Mut<this>): PegExpr {
     const e = this.primary();
     const c = this.peek();
-    const kind = c === "*" ? "star" : c === "+" ? "plus" : c === "?" ? "opt" : "";
+    const kind =
+      c === "*" ? "star" : c === "+" ? "plus" : c === "?" ? "opt" : "";
     if (kind === "") return e;
     this.pos++;
     let s = pegNode(kind, e.at);
@@ -291,7 +355,7 @@ class PegReader {
       this.pos++;
       return inner;
     }
-    if (c === "\"" || c === "'") {
+    if (c === '"' || c === "'") {
       this.pos++;
       let text = "";
       while (this.more() && this.peek() !== c) text += this.char();
@@ -302,7 +366,7 @@ class PegReader {
       this.pos++;
       let e = pegNode("lit", at);
       e.text = text;
-      e.shown = "\"" + text + "\"";
+      e.shown = '"' + text + '"';
       return e;
     }
     if (c === "[") {
@@ -315,7 +379,10 @@ class PegReader {
       while (this.more() && this.peek() !== "]") {
         const lo = this.char();
         let hi = lo;
-        if (this.peek() === "-" && this.src.slice(this.pos + 1, this.pos + 2) !== "]") {
+        if (
+          this.peek() === "-" &&
+          this.src.slice(this.pos + 1, this.pos + 2) !== "]"
+        ) {
           this.pos++;
           hi = this.char();
         }
@@ -359,7 +426,11 @@ function pegHas(xs: Ref<string[]>, x: string): boolean {
 }
 
 function pegCheckRefs(rules: Ref<PegRule[]>, e: Ref<PegExpr>): void {
-  if (e.kind === "ref") assert(pegFind(rules, e.text), "the grammar uses the rule '" + e.text + "', which it doesn't define");
+  if (e.kind === "ref")
+    assert(
+      pegFind(rules, e.text),
+      "the grammar uses the rule '" + e.text + "', which it doesn't define",
+    );
   for (const i of e.items) pegCheckRefs(rules, i);
 }
 
@@ -382,7 +453,11 @@ function pegNullable(e: Ref<PegExpr>, nullable: Ref<string[]>): boolean {
 }
 
 // The rules e may call before consuming any text.
-function pegLeft(e: Ref<PegExpr>, nullable: Ref<string[]>, out: Mut<string[]>): void {
+function pegLeft(
+  e: Ref<PegExpr>,
+  nullable: Ref<string[]>,
+  out: Mut<string[]>,
+): void {
   const k = e.kind;
   if (k === "ref") {
     if (!pegHas(out, e.text)) out.push(e.text);
@@ -417,8 +492,14 @@ function pegLeftRecursion(rules: Ref<PegRule[]>) {
     let i: usize = 0;
     while (i < reached.length) {
       const name = pegText(reached[i]);
-      assert(name !== r.name, "the rule '" + r.name + "' is left-recursive: it can reach itself without consuming text, which a PEG parser never finishes; write it with repetition, as 'Sum = Num (\"+\" Num)*'");
-      for (const s of rules) if (s.name === name) pegLeft(s.body, nullable, reached);
+      assert(
+        name !== r.name,
+        "the rule '" +
+          r.name +
+          "' is left-recursive: it can reach itself without consuming text, which a PEG parser never finishes; write it with repetition, as 'Sum = Num (\"+\" Num)*'",
+      );
+      for (const s of rules)
+        if (s.name === name) pegLeft(s.body, nullable, reached);
       i++;
     }
   }
@@ -427,9 +508,20 @@ function pegLeftRecursion(rules: Ref<PegRule[]>) {
 // What a labelled part holds.
 function pegFieldOf(e: Ref<PegExpr>): PegField {
   const k = e.kind;
-  if (k === "ref") return { name: pegText(e.label), kind: "one", rule: pegText(e.text) };
-  if ((k === "star" || k === "plus") && e.items[0].kind === "ref") return { name: pegText(e.label), kind: "list", rule: pegText(e.items[0].text) };
-  if (k === "opt" && e.items[0].kind === "ref") return { name: pegText(e.label), kind: "opt", rule: pegText(e.items[0].text) };
+  if (k === "ref")
+    return { name: pegText(e.label), kind: "one", rule: pegText(e.text) };
+  if ((k === "star" || k === "plus") && e.items[0].kind === "ref")
+    return {
+      name: pegText(e.label),
+      kind: "list",
+      rule: pegText(e.items[0].text),
+    };
+  if (k === "opt" && e.items[0].kind === "ref")
+    return {
+      name: pegText(e.label),
+      kind: "opt",
+      rule: pegText(e.items[0].text),
+    };
   return { name: pegText(e.label), kind: "text", rule: "" };
 }
 
@@ -441,10 +533,15 @@ function pegAlternatives(body: Ref<PegExpr>): PegExpr[] {
 
 function pegLabels(alt: Ref<PegExpr>): PegField[] {
   let out: PegField[] = [];
-  const parts: PegExpr[] = alt.kind === "seq" ? alt.items.clone() : [alt.clone()];
+  const parts: PegExpr[] =
+    alt.kind === "seq" ? alt.items.clone() : [alt.clone()];
   for (const p of parts) {
     if (p.label.length === 0) continue;
-    for (const f of out) assert(f.name !== p.label, "the label '" + p.label + "' is used twice in one alternative");
+    for (const f of out)
+      assert(
+        f.name !== p.label,
+        "the label '" + p.label + "' is used twice in one alternative",
+      );
     out.push(pegFieldOf(p));
   }
   return out;
@@ -463,8 +560,21 @@ function pegFields(rule: Ref<PegRule>): PegField[] {
         if (fields[i].name !== f.name) continue;
         found = true;
         counts[i] = counts[i] + 1;
-        const same = fields[i].rule === f.rule && (fields[i].kind === f.kind || (fields[i].kind !== "list" && f.kind !== "list" && fields[i].kind !== "text" && f.kind !== "text"));
-        assert(same, "the label '" + f.name + "' in the rule '" + rule.name + "' holds different things in different alternatives");
+        const same =
+          fields[i].rule === f.rule &&
+          (fields[i].kind === f.kind ||
+            (fields[i].kind !== "list" &&
+              f.kind !== "list" &&
+              fields[i].kind !== "text" &&
+              f.kind !== "text"));
+        assert(
+          same,
+          "the label '" +
+            f.name +
+            "' in the rule '" +
+            rule.name +
+            "' holds different things in different alternatives",
+        );
         if (f.kind === "opt") fields[i].kind = "opt";
       }
       if (!found) {
@@ -474,8 +584,10 @@ function pegFields(rule: Ref<PegRule>): PegField[] {
     }
   }
   for (let i: usize = 0; i < fields.length; i++) {
-    if (counts[i] < (alts.length as i64) && fields[i].kind === "one") fields[i].kind = "opt";
-    if (counts[i] < (alts.length as i64) && fields[i].kind === "text") fields[i].kind = "optText";
+    if (counts[i] < (alts.length as i64) && fields[i].kind === "one")
+      fields[i].kind = "opt";
+    if (counts[i] < (alts.length as i64) && fields[i].kind === "text")
+      fields[i].kind = "optText";
   }
   return fields;
 }
@@ -490,25 +602,60 @@ function pegOrNull(t: AstType): AstType {
 
 // The type a field has in the rule's value, or while its parts are matched when `building`.
 function pegFieldType(f: Ref<PegField>, building: boolean): AstType {
-  if (f.kind === "list") return { kind: "array", element: pegRef(f.rule), start: 0, end: 0 };
-  if (f.kind === "text") return building ? pegOrNull(pegRef("string")) : pegRef("string");
+  if (f.kind === "list")
+    return { kind: "array", element: pegRef(f.rule), start: 0, end: 0 };
+  if (f.kind === "text")
+    return building ? pegOrNull(pegRef("string")) : pegRef("string");
   if (f.kind === "optText") return pegOrNull(pegRef("string"));
-  if (f.kind === "one") return building ? pegOrNull(pegRef(f.rule)) : pegRef(f.rule);
+  if (f.kind === "one")
+    return building ? pegOrNull(pegRef(f.rule)) : pegRef(f.rule);
   return pegOrNull(pegRef(f.rule));
 }
 
 function pegObjectType(fields: Ref<PegField[]>, building: boolean): AstType {
   let members: AstTypeMember[] = [];
-  for (const f of fields) members.push({ kind: "property", name: pegText(f.name), optional: false, readonly: false, type: pegFieldType(f, building), start: 0, end: 0 });
+  for (const f of fields)
+    members.push({
+      kind: "property",
+      name: pegText(f.name),
+      optional: false,
+      readonly: false,
+      type: pegFieldType(f, building),
+      start: 0,
+      end: 0,
+    });
   if (!building) {
-    members.push({ kind: "property", name: "start", optional: false, readonly: false, type: pegRef("i64"), start: 0, end: 0 });
-    members.push({ kind: "property", name: "end", optional: false, readonly: false, type: pegRef("i64"), start: 0, end: 0 });
+    members.push({
+      kind: "property",
+      name: "start",
+      optional: false,
+      readonly: false,
+      type: pegRef("i64"),
+      start: 0,
+      end: 0,
+    });
+    members.push({
+      kind: "property",
+      name: "end",
+      optional: false,
+      readonly: false,
+      type: pegRef("i64"),
+      start: 0,
+      end: 0,
+    });
   }
   return { kind: "object", members: members, start: 0, end: 0 };
 }
 
 function pegAlias(name: string, t: AstType): AstStmt {
-  return { kind: "typeAlias", name: name, typeParams: [], type: t, start: 0, end: 0 };
+  return {
+    kind: "typeAlias",
+    name: name,
+    typeParams: [],
+    type: t,
+    start: 0,
+    end: 0,
+  };
 }
 
 function pegString(s: string): AstExpr {
@@ -537,23 +684,29 @@ class PegOut {
   match(this: Mut<this>, e: Ref<PegExpr>): AstExpr {
     const p = ident("p");
     const k = e.kind;
-    if (k === "lit") return quote`${p}.lit(${pegString(pegText(e.text))}, ${pegString(pegText(e.shown))})`;
-    if (k === "class") return quote`${p}.cls(${pegString(pegText(e.text))}, ${e.negated ? quote`true` : quote`false`}, ${pegString(pegText(e.shown))})`;
+    if (k === "lit")
+      return quote`${p}.lit(${pegString(pegText(e.text))}, ${pegString(pegText(e.shown))})`;
+    if (k === "class")
+      return quote`${p}.cls(${pegString(pegText(e.text))}, ${e.negated ? quote`true` : quote`false`}, ${pegString(pegText(e.shown))})`;
     if (k === "any") return quote`${p}.any()`;
-    if (k === "ref") return quote`${this.ruleFn(pegText(e.text))}(${p}) !== null`;
+    if (k === "ref")
+      return quote`${this.ruleFn(pegText(e.text))}(${p}) !== null`;
     if (k === "text") return this.match(e.items[0]);
     if (k === "opt") return quote`(${this.match(e.items[0])} || true)`;
     if (k === "choice") {
       let out = this.match(e.items[0]);
-      for (let i: usize = 1; i < e.items.length; i++) out = quote`(${out} || ${this.match(e.items[i])})`;
+      for (let i: usize = 1; i < e.items.length; i++)
+        out = quote`(${out} || ${this.match(e.items[i])})`;
       return out;
     }
     const f = ident(this.fresh());
     if (k === "seq") {
       let chain = quote`true`;
       if (e.items.length > 0) chain = this.match(e.items[0]);
-      for (let i: usize = 1; i < e.items.length; i++) chain = quote`${chain} && ${this.match(e.items[i])}`;
-      this.made.push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>): boolean {
+      for (let i: usize = 1; i < e.items.length; i++)
+        chain = quote`${chain} && ${this.match(e.items[i])}`;
+      this.made
+        .push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>): boolean {
         const s = ${p.clone()}.pos;
         if (${chain}) return true;
         ${p.clone()}.pos = s;
@@ -561,8 +714,10 @@ class PegOut {
       }`);
     } else if (k === "star" || k === "plus") {
       const inner = this.match(e.items[0]);
-      const first = k === "plus" ? quote`${p.clone()}.pos !== ${ident("s")}` : quote`true`;
-      this.made.push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>): boolean {
+      const first =
+        k === "plus" ? quote`${p.clone()}.pos !== ${ident("s")}` : quote`true`;
+      this.made
+        .push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>): boolean {
         const ${ident("s")} = ${p.clone()}.pos;
         while (true) {
           const q = ${p.clone()}.pos;
@@ -573,7 +728,8 @@ class PegOut {
     } else {
       const inner = this.match(e.items[0]);
       const result = k === "and" ? ident("r") : quote`!${ident("r")}`;
-      this.made.push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>): boolean {
+      this.made
+        .push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>): boolean {
         const s = ${p.clone()}.pos;
         ${p.clone()}.silent++;
         const ${ident("r")} = ${inner};
@@ -595,22 +751,28 @@ class PegOut {
     if (field.kind === "one" || field.kind === "opt") {
       const rule = this.ruleFn(pegText(field.rule));
       if (e.kind === "ref") {
-        this.made.push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>, ${b.clone()}: Mut<${building}>): boolean {
+        this.made
+          .push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>, ${b.clone()}: Mut<${building}>): boolean {
           const v = ${rule}(${p.clone()});
           if (v === null) return false;
           ${b.clone()}.${name} = v;
           return true;
         }`);
       } else {
-        this.made.push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>, ${b.clone()}: Mut<${building}>): boolean {
+        this.made
+          .push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>, ${b.clone()}: Mut<${building}>): boolean {
           ${b.clone()}.${name} = ${rule}(${p.clone()});
           return true;
         }`);
       }
     } else if (field.kind === "list") {
       const rule = this.ruleFn(pegText(field.rule));
-      const done = e.kind === "plus" ? quote`${b.clone()}.${name.clone()}.length > 0` : quote`true`;
-      this.made.push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>, ${b.clone()}: Mut<${building}>): boolean {
+      const done =
+        e.kind === "plus"
+          ? quote`${b.clone()}.${name.clone()}.length > 0`
+          : quote`true`;
+      this.made
+        .push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>, ${b.clone()}: Mut<${building}>): boolean {
         while (true) {
           const q = ${p.clone()}.pos;
           const v = ${rule}(${p.clone()});
@@ -622,7 +784,8 @@ class PegOut {
       }`);
     } else {
       const inner = this.match(e);
-      this.made.push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>, ${b.clone()}: Mut<${building}>): boolean {
+      this.made
+        .push(quote`function ${f.clone()}(${p.clone()}: Mut<PegInput>, ${b.clone()}: Mut<${building}>): boolean {
         const q = ${p.clone()}.pos;
         if (!(${inner})) return false;
         ${b.clone()}.${name} = ${p.clone()}.text.slice(q, ${p.clone()}.pos);
@@ -640,7 +803,8 @@ class PegOut {
     if (fields.length === 0) {
       this.made.push(pegAlias(pegText(r.name), pegRef("string")));
       const m = this.match(r.body);
-      this.made.push(quote`function ${fn}(${p.clone()}: Mut<PegInput>): ${pegOrNull(type)} {
+      this.made
+        .push(quote`function ${fn}(${p.clone()}: Mut<PegInput>): ${pegOrNull(type)} {
         const s = ${p.clone()}.pos;
         if (${m}) return ${p.clone()}.text.slice(s, ${p.clone()}.pos);
         return null;
@@ -655,15 +819,48 @@ class PegOut {
     let finished: AstObjectProp[] = [];
     for (const f of fields) {
       const name = ident(pegText(f.name));
-      init.push({ kind: "property", key: pegText(f.name), value: f.kind === "list" ? quote`[]` : quote`null`, start: 0, end: 0 });
-      const read = f.kind === "one" || f.kind === "text" ? quote`${b.clone()}.${name}!` : quote`${b.clone()}.${name}`;
-      finished.push({ kind: "property", key: pegText(f.name), value: read, start: 0, end: 0 });
+      init.push({
+        kind: "property",
+        key: pegText(f.name),
+        value: f.kind === "list" ? quote`[]` : quote`null`,
+        start: 0,
+        end: 0,
+      });
+      const read =
+        f.kind === "one" || f.kind === "text"
+          ? quote`${b.clone()}.${name}!`
+          : quote`${b.clone()}.${name}`;
+      finished.push({
+        kind: "property",
+        key: pegText(f.name),
+        value: read,
+        start: 0,
+        end: 0,
+      });
     }
-    finished.push({ kind: "property", key: "start", value: ident("s"), start: 0, end: 0 });
-    finished.push({ kind: "property", key: "end", value: ident("e"), start: 0, end: 0 });
+    finished.push({
+      kind: "property",
+      key: "start",
+      value: ident("s"),
+      start: 0,
+      end: 0,
+    });
+    finished.push({
+      kind: "property",
+      key: "end",
+      value: ident("e"),
+      start: 0,
+      end: 0,
+    });
     const finish = ident(this.fresh());
-    const finishedValue: AstExpr = { kind: "object", props: finished, start: 0, end: 0 };
-    this.made.push(quote`function ${finish.clone()}(${b.clone()}: ${building.clone()}, ${ident("s")}: i64, ${ident("e")}: i64): ${type.clone()} {
+    const finishedValue: AstExpr = {
+      kind: "object",
+      props: finished,
+      start: 0,
+      end: 0,
+    };
+    this.made
+      .push(quote`function ${finish.clone()}(${b.clone()}: ${building.clone()}, ${ident("s")}: i64, ${ident("e")}: i64): ${type.clone()} {
       return ${finishedValue};
     }`);
     let choice: AstExpr = quote`null`;
@@ -672,15 +869,25 @@ class PegOut {
     while (i > 0) {
       i--;
       const alt = alts[i].clone();
-      const parts: PegExpr[] = alt.kind === "seq" ? alt.items.clone() : [alt.clone()];
+      const parts: PegExpr[] =
+        alt.kind === "seq" ? alt.items.clone() : [alt.clone()];
       let chain = quote`true`;
       for (let j: usize = 0; j < parts.length; j++) {
-        const m = parts[j].label.length > 0 ? this.part(parts[j], building.clone()) : this.match(parts[j]);
+        const m =
+          parts[j].label.length > 0
+            ? this.part(parts[j], building.clone())
+            : this.match(parts[j]);
         chain = j === 0 ? m : quote`${chain} && ${m}`;
       }
       const altFn = ident(this.fresh());
-      const initValue: AstExpr = { kind: "object", props: init.clone(), start: 0, end: 0 };
-      this.made.push(quote`function ${altFn.clone()}(${p.clone()}: Mut<PegInput>): ${pegOrNull(type.clone())} {
+      const initValue: AstExpr = {
+        kind: "object",
+        props: init.clone(),
+        start: 0,
+        end: 0,
+      };
+      this.made
+        .push(quote`function ${altFn.clone()}(${p.clone()}: Mut<PegInput>): ${pegOrNull(type.clone())} {
         const s = ${p.clone()}.pos;
         let ${b.clone()}: ${building.clone()} = ${initValue};
         if (${chain}) return ${finish.clone()}(${b.clone()}, s, ${p.clone()}.pos);
@@ -689,7 +896,8 @@ class PegOut {
       }`);
       choice = quote`${altFn}(${p.clone()}) ?? ${choice}`;
     }
-    this.made.push(quote`function ${fn}(${p.clone()}: Mut<PegInput>): ${pegOrNull(type)} {
+    this.made
+      .push(quote`function ${fn}(${p.clone()}: Mut<PegInput>): ${pegOrNull(type)} {
       return ${choice};
     }`);
   }
@@ -702,14 +910,23 @@ class PegOut {
 // are exported too.
 export macro function grammar(input: AstStmt, text: string): Ast[] {
   let c = input;
-  assert(c.kind === "class", "'@grammar' applies to a class, which gets the grammar's 'parse'");
+  assert(
+    c.kind === "class",
+    "'@grammar' applies to a class, which gets the grammar's 'parse'",
+  );
   if (c.kind !== "class") return [c];
   const className = c.name;
   assert(className !== null, "'@grammar' needs a named class");
   if (className === null) return [c];
   let reader = new PegReader(text);
   const rules = reader.grammar();
-  for (const r of rules) assert(r.name !== className, "the rule '" + r.name + "' has the class's name; a rule's name is its type's");
+  for (const r of rules)
+    assert(
+      r.name !== className,
+      "the rule '" +
+        r.name +
+        "' has the class's name; a rule's name is its type's",
+    );
   for (const r of rules) pegCheckRefs(rules, r.body);
   pegLeftRecursion(rules);
   let out = new PegOut("__peg" + className);

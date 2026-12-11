@@ -8,12 +8,32 @@ function __transformBits(format: CompressionFormat): i64 {
 
 // The input deflated or inflated whole, as node:zlib's sync functions do it; a failure throws
 // zlib's message.
-function __transformZlib(inflating: boolean, bits: i64, input: Ref<u8[]>): u8[] throws Error {
+function __transformZlib(
+  inflating: boolean,
+  bits: i64,
+  input: Ref<u8[]>,
+): u8[] throws Error {
   const none: u8[] = [0 as u8];
   let result: i64[] = [0, 0, 0];
-  const done = unsafe { fsh_rt_zlib_run(inflating ? 1 : 0, bits, -1, 8, 0, ptrOf(none[0]), 0, input.length === 0 ? ptrOf(none[0]) : ptrOf(input[0]), input.length as i64, 9007199254740991, mutPtrOf(result[0])) };
+  const done = unsafe {
+    fsh_rt_zlib_run(
+      inflating ? 1 : 0,
+      bits,
+      -1,
+      8,
+      0,
+      ptrOf(none[0]),
+      0,
+      input.length === 0 ? ptrOf(none[0]) : ptrOf(input[0]),
+      input.length as i64,
+      9007199254740991,
+      mutPtrOf(result[0]),
+    )
+  };
   let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
-  unsafe { fsh_rt_zlib_take(done, mutPtrOf(out[0])) };
+  unsafe {
+    fsh_rt_zlib_take(done, mutPtrOf(out[0]));
+  }
   if (result[2] === 0) out = [];
   if (result[0] !== 0) throw new Error(new TextDecoder().decode(out));
   return out;
@@ -23,7 +43,10 @@ function __transformZlib(inflating: boolean, bits: i64, input: Ref<u8[]>): u8[] 
 // the writable side closes. A failure, or an abort of the writable side, errors the readable side.
 // ponytail: the input is held until the end and coded in one run, so nothing is read before the
 // writable side closes; code each chunk through a kept-open zlib stream if output is wanted as it goes.
-function __transformCoded(inflating: boolean, bits: i64): { writable: WritableStream<u8[]>; readable: ReadableStream<u8[]> } {
+function __transformCoded(
+  inflating: boolean,
+  bits: i64,
+): { writable: WritableStream<u8[]>; readable: ReadableStream<u8[]> } {
   let readable = new ReadableStream<u8[]>({});
   const fed = readable.__controller();
   const failed = fed.__copy();
@@ -113,14 +136,18 @@ class TextDecoderStream {
   #fatal: boolean;
   #ignoreBOM: boolean;
 
-  constructor(label?: __DecoderLabel, options?: { fatal?: boolean; ignoreBOM?: boolean }) {
-    const fatal = options === null ? false : options.fatal ?? false;
-    const ignoreBOM = options === null ? false : options.ignoreBOM ?? false;
+  constructor(
+    label?: __DecoderLabel,
+    options?: { fatal?: boolean; ignoreBOM?: boolean },
+  ) {
+    const fatal = options === null ? false : (options.fatal ?? false);
+    const ignoreBOM = options === null ? false : (options.ignoreBOM ?? false);
     const decoder = new TextDecoder(label ?? "utf-8", { ignoreBOM });
     this.#encoding = decoder.encoding;
     this.#fatal = fatal;
     this.#ignoreBOM = ignoreBOM;
-    const message = "The encoded data was not valid for encoding " + decoder.encoding;
+    const message =
+      "The encoded data was not valid for encoding " + decoder.encoding;
     const kept = shared({ decoder });
     const writing = kept.clone();
     let readable = new ReadableStream<string>({});

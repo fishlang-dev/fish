@@ -19,10 +19,18 @@ async function main(): Promise<void> throws IoError | AbortError {
 }
 `;
 
-test("std:ratelimit answers 429 with Retry-After once a client address spends its limit", () => {
-  const dir = scratch("fish-ratelimit-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout), "200 - 127.0.0.1\n200 - 127.0.0.1\n429 30 Too Many Requests\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:ratelimit answers 429 with Retry-After once a client address spends its limit",
+  () => {
+    const dir = scratch("fish-ratelimit-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(
+      text(ran.stdout),
+      "200 - 127.0.0.1\n200 - 127.0.0.1\n429 30 Too Many Requests\n",
+      "stdout",
+    );
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

@@ -8,13 +8,24 @@ export type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 // CLDR's operands of a decimal number: its absolute value n, integer digits i, visible fraction
 // digit count v and those digits f, the same with trailing zeros dropped (w and t), and the
 // compact exponent e, always 0 here.
-type PluralOperands = { n: f64; i: i64; v: i64; w: i64; f: i64; t: i64; e: i64 };
+type PluralOperands = {
+  n: f64;
+  i: i64;
+  v: i64;
+  w: i64;
+  f: i64;
+  t: i64;
+  e: i64;
+};
 
 // The cardinal category of n in a locale, such as "one" for 1 in "en" and "few" for 3 in "ru".
 // n is read as written: the shortest decimal for a number, or a string such as "1.50" whose
 // trailing zeros count as visible fraction digits. A locale falls back by subtags (`pt-BR` to
 // `pt`), and one CLDR doesn't name, or text that isn't a number, gives "other".
-export function pluralCategory(locale: string, n: i64 | f64 | string): PluralCategory {
+export function pluralCategory(
+  locale: string,
+  n: i64 | f64 | string,
+): PluralCategory {
   const o = operandsOf(n);
   if (o === null) return "other";
   let tag = locale.replaceAll("_", "-").toLowerCase();
@@ -29,7 +40,10 @@ export function pluralCategory(locale: string, n: i64 | f64 | string): PluralCat
 
 // The ordinal category of n in a locale, such as "two" for 22 in "en" (22nd), as pluralCategory
 // reads n and the locale.
-export function ordinalCategory(locale: string, n: i64 | f64 | string): PluralCategory {
+export function ordinalCategory(
+  locale: string,
+  n: i64 | f64 | string,
+): PluralCategory {
   const o = operandsOf(n);
   if (o === null) return "other";
   let tag = locale.replaceAll("_", "-").toLowerCase();
@@ -55,7 +69,15 @@ function operandsOf(n: i64 | f64 | string): PluralOperands | null {
   const trimmed = fraction.replace(/0+$/, "");
   const value = parseFloat(s);
   if (value === null) return null;
-  return { n: value, i: digits(whole), v: fraction.length as i64, w: trimmed.length as i64, f: digits(fraction), t: digits(trimmed), e: 0 };
+  return {
+    n: value,
+    i: digits(whole),
+    v: fraction.length as i64,
+    w: trimmed.length as i64,
+    f: digits(fraction),
+    t: digits(trimmed),
+    e: 0,
+  };
 }
 
 // "1.5e+21" or "1e-7" written out without the exponent; anything else as it is.
@@ -67,9 +89,10 @@ function positional(s: string): string {
   const mantissa = s.slice(0, at);
   const dot = mantissa.indexOf(".");
   const all = mantissa.replace(".", "");
-  const point = (dot < 0 ? mantissa.length as i64 : dot) + exponent;
-  if (point <= 0) return "0." + "0".repeat((-point) as usize) + all;
-  if (point >= (all.length as i64)) return all + "0".repeat((point - (all.length as i64)) as usize);
+  const point = (dot < 0 ? (mantissa.length as i64) : dot) + exponent;
+  if (point <= 0) return "0." + "0".repeat(-point as usize) + all;
+  if (point >= (all.length as i64))
+    return all + "0".repeat((point - (all.length as i64)) as usize);
   return all.slice(0, point) + "." + all.slice(point);
 }
 
@@ -78,7 +101,9 @@ function positional(s: string): string {
 function digits(text: string): i64 {
   if (text.length === 0) return 0;
   if (text.length <= 18) return parseInt(text) ?? 0;
-  return 100000000000000000 + (parseInt(text.slice((text.length as i64) - 17)) ?? 0);
+  return (
+    100000000000000000 + (parseInt(text.slice((text.length as i64) - 17)) ?? 0)
+  );
 }
 
 function within(x: i64, low: i64, high: i64): boolean {

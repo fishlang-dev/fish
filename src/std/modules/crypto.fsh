@@ -1,26 +1,39 @@
-
 declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
 
 // Fills the array in place and gives it back. Web Crypto fills at most 65536 bytes a call.
 export function getRandomValues(array: Mut<u8[]>): Mut<u8[]> {
   const n = array.length;
-  assert(n <= 65536, "QuotaExceededError: getRandomValues fills at most 65536 bytes a call, not " + String(n) + "; fill a larger array in pieces");
-  if (n > 0) unsafe { fsh_rt_random_fill(mutPtrOf(array[0]), n) };
+  assert(
+    n <= 65536,
+    "QuotaExceededError: getRandomValues fills at most 65536 bytes a call, not " +
+      String(n) +
+      "; fill a larger array in pieces",
+  );
+  if (n > 0)
+    unsafe {
+      fsh_rt_random_fill(mutPtrOf(array[0]), n);
+    }
   return array;
 }
 
 export function randomBytes(size: i64): Buffer {
-  assert(size >= 0, "randomBytes takes a size of 0 or more, not " + String(size));
+  assert(
+    size >= 0,
+    "randomBytes takes a size of 0 or more, not " + String(size),
+  );
   let out: u8[] = new Array(size).fill(0 as u8);
-  if (size > 0) unsafe { fsh_rt_random_fill(mutPtrOf(out[0]), size as usize) };
+  if (size > 0)
+    unsafe {
+      fsh_rt_random_fill(mutPtrOf(out[0]), size as usize);
+    }
   return out;
 }
 
 // A version 4 UUID, RFC 9562's: 122 random bits, then the version and variant in lowercase hex.
 export function randomUUID(): string {
   let b = randomBytes(16);
-  b[6] = (b[6] & 0x0F) | 0x40;
-  b[8] = (b[8] & 0x3F) | 0x80;
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
   return uuidText(b);
 }
 
@@ -39,14 +52,15 @@ export function randomUUIDv7(): string {
     if (now > last.ms) {
       last.ms = now;
       last.a = ((fresh[0] as i64) << 4) | ((fresh[1] as i64) >> 4);
-      last.b = (fresh[2] & 0x3F) as i64;
-      for (let i: usize = 3; i < 10; i++) last.b = (last.b << 8) | (fresh[i] as i64);
-    } else if (last.b < 0x3FFFFFFFFFFFFFFF) {
+      last.b = (fresh[2] & 0x3f) as i64;
+      for (let i: usize = 3; i < 10; i++)
+        last.b = (last.b << 8) | (fresh[i] as i64);
+    } else if (last.b < 0x3fffffffffffffff) {
       last.b += 1;
     } else {
       // 2^74 in one millisecond: carry into rand_a, then into the next millisecond.
       last.b = 0;
-      if (last.a < 0xFFF) last.a += 1;
+      if (last.a < 0xfff) last.a += 1;
       else {
         last.a = 0;
         last.ms += 1;
@@ -55,11 +69,13 @@ export function randomUUIDv7(): string {
     return { ms: last.ms, a: last.a, b: last.b };
   });
   let b: u8[] = new Array(16).fill(0 as u8);
-  for (let i: usize = 0; i < 6; i++) b[i] = ((t.ms >> (40 - 8 * i as i64)) & 255) as u8;
+  for (let i: usize = 0; i < 6; i++)
+    b[i] = ((t.ms >> ((40 - 8 * i) as i64)) & 255) as u8;
   b[6] = (0x70 | (t.a >> 8)) as u8;
   b[7] = (t.a & 255) as u8;
   b[8] = (0x80 | (t.b >> 56)) as u8;
-  for (let i: usize = 9; i < 16; i++) b[i] = ((t.b >> (8 * (15 - i) as i64)) & 255) as u8;
+  for (let i: usize = 9; i < 16; i++)
+    b[i] = ((t.b >> ((8 * (15 - i)) as i64)) & 255) as u8;
   return uuidText(b);
 }
 
@@ -76,13 +92,24 @@ function uuidText(b: Ref<u8[]>): string {
   return new TextDecoder().decode(out);
 }
 
-declare function fsh_rt_sha(which: i64, data: Ptr<u8>, length: i64, out: MutPtr<u8>): void;
+declare function fsh_rt_sha(
+  which: i64,
+  data: Ptr<u8>,
+  length: i64,
+  out: MutPtr<u8>,
+): void;
 
 // The hashes by Node's names; which is 1, 256, 384 or 512.
 export type HashAlgorithm = "sha1" | "sha256" | "sha384" | "sha512";
 
 function whichOf(algorithm: HashAlgorithm): i64 {
-  return algorithm === "sha1" ? 1 : algorithm === "sha256" ? 256 : algorithm === "sha384" ? 384 : 512;
+  return algorithm === "sha1"
+    ? 1
+    : algorithm === "sha256"
+      ? 256
+      : algorithm === "sha384"
+        ? 384
+        : 512;
 }
 
 function digestSize(which: i64): i64 {
@@ -97,11 +124,15 @@ function blockSize(which: i64): usize {
 function shaOf(which: i64, data: Ref<u8[]>): u8[] {
   let out: u8[] = new Array(digestSize(which)).fill(0 as u8);
   if (data.length > 0) {
-    unsafe { fsh_rt_sha(which, ptrOf(data[0]), data.length as i64, mutPtrOf(out[0])) };
+    unsafe {
+      fsh_rt_sha(which, ptrOf(data[0]), data.length as i64, mutPtrOf(out[0]));
+    }
   } else {
     // A pointer is taken to an element, so empty input is one byte of length 0.
     const none: u8[] = [0 as u8];
-    unsafe { fsh_rt_sha(which, ptrOf(none[0]), 0, mutPtrOf(out[0])) };
+    unsafe {
+      fsh_rt_sha(which, ptrOf(none[0]), 0, mutPtrOf(out[0]));
+    }
   }
   return out;
 }
@@ -128,7 +159,11 @@ export function sha512(data: string | u8[]): u8[] {
 }
 
 // RFC 2104's HMAC over any of the hashes.
-export function hmac(algorithm: HashAlgorithm, key: string | u8[], data: string | u8[]): u8[] {
+export function hmac(
+  algorithm: HashAlgorithm,
+  key: string | u8[],
+  data: string | u8[],
+): u8[] {
   const which = whichOf(algorithm);
   const k = hmacKey(which, bytesOf(key));
   let state = hmacStart(which, k);
@@ -137,25 +172,36 @@ export function hmac(algorithm: HashAlgorithm, key: string | u8[], data: string 
 }
 
 declare function fsh_rt_sha_start(which: i64, state: MutPtr<u8>): void;
-declare function fsh_rt_sha_feed(state: MutPtr<u8>, data: Ptr<u8>, length: i64): void;
+declare function fsh_rt_sha_feed(
+  state: MutPtr<u8>,
+  data: Ptr<u8>,
+  length: i64,
+): void;
 declare function fsh_rt_sha_end(state: Ptr<u8>, out: MutPtr<u8>): void;
 
 // A hash taken in pieces, its state the runtime's 208 bytes, so input is hashed as it comes and
 // never held.
 function shaStart(which: i64): u8[] {
   let state: u8[] = new Array(208).fill(0 as u8);
-  unsafe { fsh_rt_sha_start(which, mutPtrOf(state[0])) };
+  unsafe {
+    fsh_rt_sha_start(which, mutPtrOf(state[0]));
+  }
   return state;
 }
 
 function shaFeed(state: Mut<u8[]>, data: Ref<u8[]>): void {
-  if (data.length > 0) unsafe { fsh_rt_sha_feed(mutPtrOf(state[0]), ptrOf(data[0]), data.length as i64) };
+  if (data.length > 0)
+    unsafe {
+      fsh_rt_sha_feed(mutPtrOf(state[0]), ptrOf(data[0]), data.length as i64);
+    }
 }
 
 // The digest of what was fed so far, leaving the state as it was.
 function shaEnd(which: i64, state: Ref<u8[]>): u8[] {
   let out: u8[] = new Array(digestSize(which)).fill(0 as u8);
-  unsafe { fsh_rt_sha_end(ptrOf(state[0]), mutPtrOf(out[0])) };
+  unsafe {
+    fsh_rt_sha_end(ptrOf(state[0]), mutPtrOf(out[0]));
+  }
   return out;
 }
 
@@ -179,7 +225,7 @@ function hmacStart(which: i64, k: Ref<u8[]>): u8[] {
 // The outer hash, of the key xor opad and then the inner hash's digest.
 function hmacEnd(which: i64, k: Ref<u8[]>, inner: Ref<u8[]>): u8[] {
   let pad = k.clone();
-  for (let i: usize = 0; i < pad.length; i++) pad[i] = pad[i] ^ 0x5C;
+  for (let i: usize = 0; i < pad.length; i++) pad[i] = pad[i] ^ 0x5c;
   let state = shaStart(which);
   shaFeed(state, pad);
   shaFeed(state, shaEnd(which, inner));
@@ -187,13 +233,22 @@ function hmacEnd(which: i64, k: Ref<u8[]>, inner: Ref<u8[]>): u8[] {
 }
 
 // Node's one-shot crypto.hash, in the text encodings it gives; base64url is unpadded.
-export function hash(algorithm: HashAlgorithm, data: string | u8[], encoding: "hex" | "base64" | "base64url" = "hex"): string {
+export function hash(
+  algorithm: HashAlgorithm,
+  data: string | u8[],
+  encoding: "hex" | "base64" | "base64url" = "hex",
+): string {
   return encoded(shaOf(whichOf(algorithm), bytesOf(data)), encoding);
 }
 
-function encoded(digest: Ref<u8[]>, encoding: "hex" | "base64" | "base64url"): string {
+function encoded(
+  digest: Ref<u8[]>,
+  encoding: "hex" | "base64" | "base64url",
+): string {
   if (encoding === "hex") return digest.toHex();
-  return encoding === "base64" ? digest.toBase64() : digest.toBase64({ alphabet: "base64url", omitPadding: true });
+  return encoding === "base64"
+    ? digest.toBase64()
+    : digest.toBase64({ alphabet: "base64url", omitPadding: true });
 }
 
 // Node's createHash and createHmac: input taken in pieces, as update(a).update(b), each hashed as
@@ -219,7 +274,10 @@ export class Hash {
   digest(encoding: "hex" | "base64" | "base64url"): string;
   digest(encoding?: "hex" | "base64" | "base64url"): Buffer | string {
     const key: Ref<u8[] | null> = this.#key;
-    const bytes = key !== null ? hmacEnd(this.#which, key, this.#state) : shaEnd(this.#which, this.#state);
+    const bytes =
+      key !== null
+        ? hmacEnd(this.#which, key, this.#state)
+        : shaEnd(this.#which, this.#state);
     const e = encoding;
     if (e === null) return bytes;
     return encoded(bytes, e);
@@ -248,9 +306,14 @@ export function createHmac(algorithm: HashAlgorithm, key: string | u8[]): Hash {
 // time wherever they differ, so comparing a secret leaks nothing of it. Different lengths panic,
 // as Node throws a RangeError.
 export function timingSafeEqual(a: Ref<u8[]>, b: Ref<u8[]>): boolean {
-  assert(a.length === b.length, "RangeError: timingSafeEqual takes arrays of the same length, not " + String(a.length) + " and " + String(b.length));
+  assert(
+    a.length === b.length,
+    "RangeError: timingSafeEqual takes arrays of the same length, not " +
+      String(a.length) +
+      " and " +
+      String(b.length),
+  );
   let diff: u8 = 0;
   for (let i: usize = 0; i < a.length; i++) diff = diff | (a[i] ^ b[i]);
   return diff === 0;
 }
-

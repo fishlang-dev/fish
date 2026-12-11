@@ -26,10 +26,18 @@ async function main(): Promise<void> throws IoError | AbortError {
 }
 `;
 
-test("std:etag answers 304 to a request naming the body's tag", () => {
-  const dir = scratch("fish-etag-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout), "200 W/\"b-Kq5sNclPz7QV2+lfQIuc6R7oRu0\" hello world\n304 \"\"\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:etag answers 304 to a request naming the body's tag",
+  () => {
+    const dir = scratch("fish-etag-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(
+      text(ran.stdout),
+      '200 W/"b-Kq5sNclPz7QV2+lfQIuc6R7oRu0" hello world\n304 ""\n',
+      "stdout",
+    );
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

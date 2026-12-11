@@ -1,7 +1,44 @@
 import { catalogued, CompileError, type Names } from "./diag.fsh";
-import type { ClassMember, Declarator, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
-import { dup, forEachChild, nextId, nodeIdOf, reborrowNode, Rewrites, someNode, walk, type AnyNode, type Ids } from "./nodes.fsh";
-import { cloneClassMember, cloneExpr, cloneObjectProp, cloneParam, clonePattern, cloneStmt, cloneStmts, cloneTypeNode, cloneTypeParam, rebuiltClassMember, rebuiltStmt, rebuiltStmts } from "./rebuild.fsh";
+import type {
+  ClassMember,
+  Declarator,
+  Expr,
+  Modifier,
+  ObjectProp,
+  Param,
+  Pattern,
+  PropertyName,
+  Span,
+  Stmt,
+  TypeNode,
+  TypeParam,
+} from "./parser.fsh";
+import {
+  dup,
+  forEachChild,
+  nextId,
+  nodeIdOf,
+  reborrowNode,
+  Rewrites,
+  someNode,
+  walk,
+  type AnyNode,
+  type Ids,
+} from "./nodes.fsh";
+import {
+  cloneClassMember,
+  cloneExpr,
+  cloneObjectProp,
+  cloneParam,
+  clonePattern,
+  cloneStmt,
+  cloneStmts,
+  cloneTypeNode,
+  cloneTypeParam,
+  rebuiltClassMember,
+  rebuiltStmt,
+  rebuiltStmts,
+} from "./rebuild.fsh";
 
 // Local declarations: a `type`, `interface`, `enum` or `class` written in a body is a
 // declaration of the program's own, under a name only its scope can write. The uses in its scope
@@ -9,13 +46,17 @@ import { cloneClassMember, cloneExpr, cloneObjectProp, cloneParam, clonePattern,
 // of its own, given as type arguments wherever it is used, so it has an instance per instance of
 // the body. A local class or enum can't use the body's variables, which it would outlive.
 
-export type Local = Extract<Stmt, { kind: "typeAlias" | "interface" | "class" | "enum" }>;
+export type Local = Extract<
+  Stmt,
+  { kind: "typeAlias" | "interface" | "class" | "enum" }
+>;
 // The type parameters a body sees, and the variables in scope there that a local class or enum
 // would outlive.
 type Context = { typeParams: TypeParam[]; declared: Set<string> };
 
 function isLocal(s: Ref<Stmt>): boolean {
-  if (s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum") return true;
+  if (s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum")
+    return true;
   if (s.kind === "class" && s.name !== undefined) return true;
   return false;
 }
@@ -45,15 +86,20 @@ function ownTypeParamsCount(s: Ref<Stmt>): usize {
 }
 
 function appendOwnTypeParams(s: Ref<Stmt>, out: Mut<TypeParam[]>): void {
-  if (s.kind === "typeAlias") for (const p of s.typeParams) out.push(cloneTypeParam(p));
-  else if (s.kind === "interface") for (const p of s.typeParams) out.push(cloneTypeParam(p));
-  else if (s.kind === "enum") for (const p of s.typeParams) out.push(cloneTypeParam(p));
-  else if (s.kind === "class") for (const p of s.typeParams) out.push(cloneTypeParam(p));
+  if (s.kind === "typeAlias")
+    for (const p of s.typeParams) out.push(cloneTypeParam(p));
+  else if (s.kind === "interface")
+    for (const p of s.typeParams) out.push(cloneTypeParam(p));
+  else if (s.kind === "enum")
+    for (const p of s.typeParams) out.push(cloneTypeParam(p));
+  else if (s.kind === "class")
+    for (const p of s.typeParams) out.push(cloneTypeParam(p));
 }
 
 function asLocal(s: Ref<Stmt>): Local | undefined {
   const c = cloneStmt(s);
-  if (c.kind === "typeAlias" || c.kind === "interface" || c.kind === "enum") return c;
+  if (c.kind === "typeAlias" || c.kind === "interface" || c.kind === "enum")
+    return c;
   if (c.kind === "class" && c.name !== undefined) return c;
   return undefined;
 }
@@ -93,8 +139,17 @@ class Hoister {
   }
 
   /** @throws {CompileError} */
-  visitCallable(this: Mut<this>, ctx: Ref<Context> | undefined, tp: Ref<TypeParam[]>, params: Ref<Param[]>, body: Ref<Stmt[]>): void {
-    let declared = ctx !== undefined ? new Set<string>([...ctx.declared]) : new Set<string>();
+  visitCallable(
+    this: Mut<this>,
+    ctx: Ref<Context> | undefined,
+    tp: Ref<TypeParam[]>,
+    params: Ref<Param[]>,
+    body: Ref<Stmt[]>,
+  ): void {
+    let declared =
+      ctx !== undefined
+        ? new Set<string>([...ctx.declared])
+        : new Set<string>();
     for (const p of params) for (const x of namesIn(p.pattern)) declared.add(x);
     const inner: Context = {
       typeParams: shadowed(ctx, tp),
@@ -126,7 +181,10 @@ class Hoister {
       if (s.kind === "class") {
         const inner: Context = {
           typeParams: shadowed(ctx, s.typeParams),
-          declared: ctx !== undefined ? new Set<string>([...ctx.declared]) : new Set<string>(),
+          declared:
+            ctx !== undefined
+              ? new Set<string>([...ctx.declared])
+              : new Set<string>(),
         };
         eachChild({ of: "stmt", node: s }, (c) => {
           if (c.of !== "typeParam") this.visit(c, inner);
@@ -135,7 +193,10 @@ class Hoister {
       }
       const head: string[] = ctx !== undefined ? headNamesStmt(s) : [];
       if (head.length > 0 && ctx !== undefined) {
-        const here: Context = { typeParams: ctx.typeParams.map((p) => cloneTypeParam(p)), declared: new Set([...ctx.declared, ...head]) };
+        const here: Context = {
+          typeParams: ctx.typeParams.map((p) => cloneTypeParam(p)),
+          declared: new Set([...ctx.declared, ...head]),
+        };
         eachChild({ of: "stmt", node: s }, (c) => {
           this.visit(c, here);
         });
@@ -150,8 +211,12 @@ class Hoister {
       const peeked = this.rewrites.getExpr(node.node.id);
       const e: Ref<Expr> = peeked !== undefined ? peeked : node.node;
       if (e.kind === "arrow") {
-        let declared = ctx !== undefined ? new Set<string>([...ctx.declared]) : new Set<string>();
-        for (const p of e.params) for (const x of namesIn(p.pattern)) declared.add(x);
+        let declared =
+          ctx !== undefined
+            ? new Set<string>([...ctx.declared])
+            : new Set<string>();
+        for (const p of e.params)
+          for (const x of namesIn(p.pattern)) declared.add(x);
         const inner: Context = {
           typeParams: shadowed(ctx, e.typeParams),
           declared,
@@ -168,7 +233,10 @@ class Hoister {
       if (e.kind === "class") {
         const inner: Context = {
           typeParams: shadowed(ctx, e.typeParams),
-          declared: ctx !== undefined ? new Set<string>([...ctx.declared]) : new Set<string>(),
+          declared:
+            ctx !== undefined
+              ? new Set<string>([...ctx.declared])
+              : new Set<string>(),
         };
         eachChild({ of: "expr", node: e }, (c) => {
           if (c.of !== "typeParam") this.visit(c, inner);
@@ -247,7 +315,13 @@ class Hoister {
   // TypeScript scopes it to the whole block, and hoisted.
   /** @throws {CompileError} */
   list(this: Mut<this>, stmts: Ref<Stmt[]>, outer: Ref<Context>): void {
-    const ctx: Context = { typeParams: outer.typeParams.map((p) => cloneTypeParam(p)), declared: new Set([...outer.declared, ...stmts.flatMap((s) => valueNames(s))]) };
+    const ctx: Context = {
+      typeParams: outer.typeParams.map((p) => cloneTypeParam(p)),
+      declared: new Set([
+        ...outer.declared,
+        ...stmts.flatMap((s) => valueNames(s)),
+      ]),
+    };
     let localIndices: usize[] = [];
     for (let i: usize = 0; i < stmts.length; i++) {
       if (isLocal(stmts[i]!)) localIndices.push(i);
@@ -255,7 +329,9 @@ class Hoister {
     // Which outer type parameters a local uses is read with the renames made so far, since a
     // local naming an outer local class uses the parameters it was given.
     let viewed: Stmt[] = [];
-    if (localIndices.length > 0) for (const s of stmts) viewed.push(rebuiltStmt(cloneStmt(s), this.rewrites));
+    if (localIndices.length > 0)
+      for (const s of stmts)
+        viewed.push(rebuiltStmt(cloneStmt(s), this.rewrites));
     const uses = generics(viewed, localIndices, ctx.typeParams);
     let renames: Rename[] = [];
     for (let idx: usize = 0; idx < localIndices.length; idx++) {
@@ -269,16 +345,36 @@ class Hoister {
       const isClassOrEnum = local.kind === "class" || local.kind === "enum";
       if (isClassOrEnum) {
         const own = declaredWithin(local);
-        const used = [...namesUsed(local)].find((u) => ctx.declared.has(u) && !own.has(u));
+        const used = [...namesUsed(local)].find(
+          (u) => ctx.declared.has(u) && !own.has(u),
+        );
         if (used !== undefined) {
-          if (this.hasCapture) this.capturedLocals.push([asLocal(local)!, used]);
-          else throw catalogued("E0409", local.kind === "class" ? "locals.classOuterName" : "locals.enumOuterName", [name, used], local.start, local.end);
+          if (this.hasCapture)
+            this.capturedLocals.push([asLocal(local)!, used]);
+          else
+            throw catalogued(
+              "E0409",
+              local.kind === "class"
+                ? "locals.classOuterName"
+                : "locals.enumOuterName",
+              [name, used],
+              local.start,
+              local.end,
+            );
         }
         if (!this.hasCapture) {
           for (let j: usize = 0; j < pos; j++) {
             const sj: Ref<Stmt> = stmts[j]!;
             if (runsUse(sj, name)) {
-              throw catalogued("E0403", local.kind === "class" ? "locals.classBeforeDeclaration" : "locals.enumBeforeDeclaration", [name], sj.start, sj.end);
+              throw catalogued(
+                "E0403",
+                local.kind === "class"
+                  ? "locals.classBeforeDeclaration"
+                  : "locals.enumBeforeDeclaration",
+                [name],
+                sj.start,
+                sj.end,
+              );
             }
           }
         }
@@ -308,10 +404,27 @@ class Hoister {
       const replaced = this.rewrites.replaceStmt(local, clonedLocal);
       const [forHoist] = dup(replaced);
       this.hoisted.push(forHoist);
-      this.evicted.push([local.id, { id: nextId(this.ids), kind: "empty", start: local.start, end: local.end }]);
-      renames.push({ name, mangled, paramNames: params.map((p) => p.name), at: { start: local.start, end: local.start }, own, values: local.kind === "class" || local.kind === "enum" });
+      this.evicted.push([
+        local.id,
+        {
+          id: nextId(this.ids),
+          kind: "empty",
+          start: local.start,
+          end: local.end,
+        },
+      ]);
+      renames.push({
+        name,
+        mangled,
+        paramNames: params.map((p) => p.name),
+        at: { start: local.start, end: local.start },
+        own,
+        values: local.kind === "class" || local.kind === "enum",
+      });
     }
-    for (const r of renames) for (const s of stmts) rename({ of: "stmt", node: s }, r, this.rewrites, this.ids);
+    for (const r of renames)
+      for (const s of stmts)
+        rename({ of: "stmt", node: s }, r, this.rewrites, this.ids);
     for (const s of stmts) this.visit({ of: "stmt", node: s }, ctx);
   }
 }
@@ -323,7 +436,11 @@ export type Hoisted = { hoisted: Stmt[]; captured: usize[] };
 // Each name made is noted in `names`, and each node made numbered from `ids`. A local class or
 // enum using a variable around it is an error, unless `collect` asks for them to be listed.
 /** @throws {CompileError} */
-export function hoistLocals(env: Mut<HoistEnv>, program: Mut<Stmt[]>, collect: boolean = false): Hoisted {
+export function hoistLocals(
+  env: Mut<HoistEnv>,
+  program: Mut<Stmt[]>,
+  collect: boolean = false,
+): Hoisted {
   let h = new Hoister(env.ids.last, collect);
   for (const s of program) h.visit({ of: "stmt", node: s }, undefined);
   env.ids.last = h.ids.last;
@@ -335,7 +452,7 @@ export function hoistLocals(env: Mut<HoistEnv>, program: Mut<Stmt[]>, collect: b
   // declarations themselves are evicted only from where they were written, so only their
   // members are rebuilt with the evictions.
   let evictions = new Rewrites();
-  for (let ev = h.evicted; ev.length > 0; ) {
+  for (let ev = h.evicted; ev.length > 0;) {
     const [id, empty] = ev.shift()!;
     evictions.evictStmt(id, cloneStmt(empty));
     h.rewrites.evictStmt(id, empty);
@@ -346,7 +463,8 @@ export function hoistLocals(env: Mut<HoistEnv>, program: Mut<Stmt[]>, collect: b
     const s = hoisted.pop()!;
     if (s.kind === "class") {
       let kept: ClassMember[] = [];
-      for (const m of s.members) kept.push(rebuiltClassMember(cloneClassMember(m), evictions));
+      for (const m of s.members)
+        kept.push(rebuiltClassMember(cloneClassMember(m), evictions));
       h.hoisted.push({ ...s, members: kept });
     } else h.hoisted.push(s);
   }
@@ -356,7 +474,11 @@ export function hoistLocals(env: Mut<HoistEnv>, program: Mut<Stmt[]>, collect: b
 
 // The outer type parameters each local uses, itself or through a local it names, in the order
 // the body declares them.
-function generics(stmts: Ref<Stmt[]>, localIndices: Ref<usize[]>, typeParams: Ref<TypeParam[]>): Map<usize, TypeParam[]> {
+function generics(
+  stmts: Ref<Stmt[]>,
+  localIndices: Ref<usize[]>,
+  typeParams: Ref<TypeParam[]>,
+): Map<usize, TypeParam[]> {
   let used = new Map<usize, Set<string>>();
   for (let i: usize = 0; i < localIndices.length; i++) {
     const l: Ref<Stmt> = stmts[localIndices[i]!]!;
@@ -367,7 +489,7 @@ function generics(stmts: Ref<Stmt[]>, localIndices: Ref<usize[]>, typeParams: Re
     }
     used.set(l.id, set);
   }
-  for (let grew = true; grew; ) {
+  for (let grew = true; grew;) {
     grew = false;
     for (let i: usize = 0; i < localIndices.length; i++) {
       const l: Ref<Stmt> = stmts[localIndices[i]!]!;
@@ -390,7 +512,8 @@ function generics(stmts: Ref<Stmt[]>, localIndices: Ref<usize[]>, typeParams: Re
     const lSet = used.get(l.id)!;
     let list: TypeParam[] = [];
     for (let j: usize = 0; j < typeParams.length; j++) {
-      if (lSet.has(typeParams[j]!.name)) list.push(cloneTypeParam(typeParams[j]!));
+      if (lSet.has(typeParams[j]!.name))
+        list.push(cloneTypeParam(typeParams[j]!));
     }
     out.set(l.id, list);
   }
@@ -398,7 +521,10 @@ function generics(stmts: Ref<Stmt[]>, localIndices: Ref<usize[]>, typeParams: Re
 }
 
 // Type parameters seen inside a declaration that adds its own, an inner one hiding an outer.
-function shadowed(ctx: Ref<Context> | undefined, own: Ref<TypeParam[]>): TypeParam[] {
+function shadowed(
+  ctx: Ref<Context> | undefined,
+  own: Ref<TypeParam[]>,
+): TypeParam[] {
   let out: TypeParam[] = [];
   if (ctx !== undefined) {
     for (let i: usize = 0; i < ctx.typeParams.length; i++) {
@@ -421,7 +547,8 @@ function valueNames(s: Ref<Stmt>): string[] {
 }
 
 function headNamesStmt(s: Ref<Stmt>): string[] {
-  if (s.kind === "for" && s.init !== undefined && s.init.kind === "let") return valueNames(s.init);
+  if (s.kind === "for" && s.init !== undefined && s.init.kind === "let")
+    return valueNames(s.init);
   if (s.kind === "forOf" && s.left.kind === "let") return valueNames(s.left);
   if (s.kind === "forIn" && s.left.kind === "let") return valueNames(s.left);
   if (s.kind === "try" && s.param !== undefined) return namesIn(s.param);
@@ -429,7 +556,14 @@ function headNamesStmt(s: Ref<Stmt>): string[] {
 }
 
 // Renames a local declaration in the statements after it, until one declares the name again.
-type Rename = { name: string; mangled: string; paramNames: string[]; at: Span; own: usize; values: boolean };
+type Rename = {
+  name: string;
+  mangled: string;
+  paramNames: string[];
+  at: Span;
+  own: usize;
+  values: boolean;
+};
 
 // A nested block that declares the name again isn't its scope there; a type alias or interface
 // is hidden only by another type.
@@ -443,20 +577,37 @@ function declares(s: Ref<Stmt>, r: Ref<Rename>): boolean {
 
 function makeTypeArgs(r: Ref<Rename>, ids: Mut<Ids>): TypeNode[] {
   let out: TypeNode[] = [];
-  for (const name of r.paramNames) out.push({ id: nextId(ids), kind: "ref", name, args: [], start: r.at.start, end: r.at.end });
+  for (const name of r.paramNames)
+    out.push({
+      id: nextId(ids),
+      kind: "ref",
+      name,
+      args: [],
+      start: r.at.start,
+      end: r.at.end,
+    });
   return out;
 }
 
 // Every use of the name under `node`, as a type or, for a class or enum, a value, made a use of
 // the hoisted name, the outer type parameters given first among its type arguments.
 /** @throws {CompileError} */
-function rename(written: AnyNode, r: Ref<Rename>, rewrites: Mut<Rewrites>, ids: Mut<Ids>): void {
+function rename(
+  written: AnyNode,
+  r: Ref<Rename>,
+  rewrites: Mut<Rewrites>,
+  ids: Mut<Ids>,
+): void {
   if (written.of === "stmts") {
-    if (written.node.some((s) => {
-      const peeked = rewrites.getStmt(s.id);
-      return declares(peeked !== undefined ? peeked : s, r);
-    })) return;
-    for (const s of written.node) rename({ of: "stmt", node: s }, r, rewrites, ids);
+    if (
+      written.node.some((s) => {
+        const peeked = rewrites.getStmt(s.id);
+        return declares(peeked !== undefined ? peeked : s, r);
+      })
+    )
+      return;
+    for (const s of written.node)
+      rename({ of: "stmt", node: s }, r, rewrites, ids);
     return;
   }
   const { name: from, mangled: to, own } = r;
@@ -501,9 +652,21 @@ function rename(written: AnyNode, r: Ref<Rename>, rewrites: Mut<Rewrites>, ids: 
   if (written.of === "expr") {
     const peeked = rewrites.getExpr(written.node.id);
     const e: Ref<Expr> = peeked !== undefined ? peeked : written.node;
-    if (r.values && e.kind === "new" && r.paramNames.length > 0 && e.callee.kind === "ident" && e.callee.name === from) {
+    if (
+      r.values &&
+      e.kind === "new" &&
+      r.paramNames.length > 0 &&
+      e.callee.kind === "ident" &&
+      e.callee.name === from
+    ) {
       if (e.typeArgs.length === 0 && own > 0) {
-        throw catalogued("E0104", "locals.genericOverOuter", [from], e.start, e.end);
+        throw catalogued(
+          "E0104",
+          "locals.genericOverOuter",
+          [from],
+          e.start,
+          e.end,
+        );
       }
       let cloned = cloneExpr(e);
       if (cloned.kind === "new") {
@@ -514,9 +677,21 @@ function rename(written: AnyNode, r: Ref<Rename>, rewrites: Mut<Rewrites>, ids: 
         rename(c, r, rewrites, ids);
       });
       return;
-    } else if (r.values && e.kind === "instantiation" && r.paramNames.length > 0 && e.expr.kind === "ident" && e.expr.name === from) {
+    } else if (
+      r.values &&
+      e.kind === "instantiation" &&
+      r.paramNames.length > 0 &&
+      e.expr.kind === "ident" &&
+      e.expr.name === from
+    ) {
       if (e.typeArgs.length === 0 && own > 0) {
-        throw catalogued("E0104", "locals.genericOverOuter", [from], e.start, e.end);
+        throw catalogued(
+          "E0104",
+          "locals.genericOverOuter",
+          [from],
+          e.start,
+          e.end,
+        );
       }
       let cloned = cloneExpr(e);
       if (cloned.kind === "instantiation") {
@@ -528,7 +703,13 @@ function rename(written: AnyNode, r: Ref<Rename>, rewrites: Mut<Rewrites>, ids: 
       });
       return;
     } else if (r.values && e.kind === "ident" && e.name === from) {
-      const next = rewrites.replace(e, { id: e.id, kind: "ident", name: to, start: e.start, end: e.end });
+      const next = rewrites.replace(e, {
+        id: e.id,
+        kind: "ident",
+        name: to,
+        start: e.start,
+        end: e.end,
+      });
       eachChild({ of: "expr", node: next }, (c) => {
         rename(c, r, rewrites, ids);
       });
@@ -543,7 +724,13 @@ function rename(written: AnyNode, r: Ref<Rename>, rewrites: Mut<Rewrites>, ids: 
     const peeked = rewrites.getPattern(written.node.id);
     const p: Ref<Pattern> = peeked !== undefined ? peeked : written.node;
     if (r.values && p.kind === "ident" && p.name === from) {
-      const next = rewrites.replacePattern(p, { id: p.id, kind: "ident", name: to, start: p.start, end: p.end });
+      const next = rewrites.replacePattern(p, {
+        id: p.id,
+        kind: "ident",
+        name: to,
+        start: p.start,
+        end: p.end,
+      });
       eachChild({ of: "pattern", node: next }, (c) => {
         rename(c, r, rewrites, ids);
       });
@@ -572,9 +759,12 @@ function rename(written: AnyNode, r: Ref<Rename>, rewrites: Mut<Rewrites>, ids: 
 // Whether a node names a declaration, as a type, a value or an enum member's type.
 function mentions(s: Ref<Stmt>, name: string): boolean {
   return someNode({ of: "stmt", node: s }, (item) => {
-    if (item.of === "typeNode" && item.node.kind === "ref") return item.node.name === name || item.node.name.startsWith(`${name}.`);
-    if (item.of === "expr" && item.node.kind === "ident") return item.node.name === name;
-    if (item.of === "pattern" && item.node.kind === "variant") return item.node.name === name || item.node.name.startsWith(`${name}.`);
+    if (item.of === "typeNode" && item.node.kind === "ref")
+      return item.node.name === name || item.node.name.startsWith(`${name}.`);
+    if (item.of === "expr" && item.node.kind === "ident")
+      return item.node.name === name;
+    if (item.of === "pattern" && item.node.kind === "variant")
+      return item.node.name === name || item.node.name.startsWith(`${name}.`);
     return false;
   });
 }
@@ -589,21 +779,37 @@ function runsUseNode(node: AnyNode, name: string): boolean {
     const st: Ref<Stmt> = node.node;
     if (st.kind === "function" || st.kind === "class") return false;
     if (headNamesStmt(st).includes(name)) return false;
-    if (st.kind === "try" && st.param !== undefined && namesIn(st.param).includes(name)) {
+    if (
+      st.kind === "try" &&
+      st.param !== undefined &&
+      namesIn(st.param).includes(name)
+    ) {
       if (runsUseNode({ of: "stmts", node: st.block }, name)) return true;
-      if (st.finalizer !== undefined && runsUseNode({ of: "stmts", node: st.finalizer }, name)) return true;
+      if (
+        st.finalizer !== undefined &&
+        runsUseNode({ of: "stmts", node: st.finalizer }, name)
+      )
+        return true;
       return false;
     }
   } else if (node.of === "expr") {
     const e: Ref<Expr> = node.node;
-    if (e.kind === "arrow" || e.kind === "function" || e.kind === "class") return false;
+    if (e.kind === "arrow" || e.kind === "function" || e.kind === "class")
+      return false;
     if (e.kind === "ident" && e.name === name) return true;
   } else if (node.of === "classMember") {
     const m: Ref<ClassMember> = node.node;
-    if (m.kind === "method" || m.kind === "constructor" || m.kind === "get" || m.kind === "set") return false;
+    if (
+      m.kind === "method" ||
+      m.kind === "constructor" ||
+      m.kind === "get" ||
+      m.kind === "set"
+    )
+      return false;
   } else if (node.of === "objectProp") {
     const p: Ref<ObjectProp> = node.node;
-    if (p.kind === "method" || p.kind === "get" || p.kind === "set") return false;
+    if (p.kind === "method" || p.kind === "get" || p.kind === "set")
+      return false;
     if (p.kind === "shorthand" && p.name === name) return true;
   }
   let hit = false;
@@ -618,16 +824,25 @@ function runsUse(s: Ref<Stmt>, name: string): boolean {
 }
 
 function refersTo(s: Ref<Stmt>, name: string): boolean {
-  return someNode({ of: "stmt", node: s }, (item) => item.of === "typeNode" && item.node.kind === "ref" && item.node.name === name);
+  return someNode(
+    { of: "stmt", node: s },
+    (item) =>
+      item.of === "typeNode" &&
+      item.node.kind === "ref" &&
+      item.node.name === name,
+  );
 }
 
 // The value names a declaration reads.
 function namesUsed(s: Ref<Stmt>): Set<string> {
   let found = new Set<string>();
   walk({ of: "stmt", node: s }, (item) => {
-    if (item.of === "expr" && item.node.kind === "ident") found.add(item.node.name);
-    if (item.of === "pattern" && item.node.kind === "ident") found.add(item.node.name);
-    if (item.of === "objectProp" && item.node.kind === "shorthand") found.add(item.node.name);
+    if (item.of === "expr" && item.node.kind === "ident")
+      found.add(item.node.name);
+    if (item.of === "pattern" && item.node.kind === "ident")
+      found.add(item.node.name);
+    if (item.of === "objectProp" && item.node.kind === "shorthand")
+      found.add(item.node.name);
   });
   return found;
 }
@@ -640,9 +855,12 @@ function declaredWithin(st: Ref<Stmt>): Set<string> {
       for (const x of namesIn(item.node.pattern)) found.add(x);
     } else if (item.of === "stmt") {
       const s: Ref<Stmt> = item.node;
-      if (s.kind === "let") for (const d of s.declarations) for (const x of namesIn(d.target)) found.add(x);
+      if (s.kind === "let")
+        for (const d of s.declarations)
+          for (const x of namesIn(d.target)) found.add(x);
       if (s.kind === "function") found.add(s.name);
-      if (s.kind === "try" && s.param !== undefined) for (const x of namesIn(s.param)) found.add(x);
+      if (s.kind === "try" && s.param !== undefined)
+        for (const x of namesIn(s.param)) found.add(x);
     }
   });
   return found;
@@ -675,21 +893,52 @@ export const OBJECT_CLASS = "@object";
 
 // A literal found, the body it is in (none at the top level), and the variables the bodies around
 // it declare, which its methods can't use.
-type Found = Span & { id: usize; props: ObjectProp[]; owner: usize | undefined; names: Set<string> };
+type Found = Span & {
+  id: usize;
+  props: ObjectProp[];
+  owner: usize | undefined;
+  names: Set<string>;
+};
 
 export function bodyOwner(node: Ref<AnyNode>): boolean {
-  if (node.of === "stmt") return node.node.kind === "function" && node.node.body !== undefined;
+  if (node.of === "stmt")
+    return node.node.kind === "function" && node.node.body !== undefined;
   if (node.of === "func") return node.node.body !== undefined;
-  if (node.of === "expr") return node.node.kind === "arrow" || node.node.kind === "function";
-  if (node.of === "classMember") return ((node.node.kind === "method" || node.node.kind === "constructor" || node.node.kind === "get" || node.node.kind === "set") && node.node.body !== undefined) || node.node.kind === "staticBlock";
-  if (node.of === "objectProp") return node.node.kind === "method" || node.node.kind === "get" || node.node.kind === "set";
+  if (node.of === "expr")
+    return node.node.kind === "arrow" || node.node.kind === "function";
+  if (node.of === "classMember")
+    return (
+      ((node.node.kind === "method" ||
+        node.node.kind === "constructor" ||
+        node.node.kind === "get" ||
+        node.node.kind === "set") &&
+        node.node.body !== undefined) ||
+      node.node.kind === "staticBlock"
+    );
+  if (node.of === "objectProp")
+    return (
+      node.node.kind === "method" ||
+      node.node.kind === "get" ||
+      node.node.kind === "set"
+    );
   return false;
 }
 
 // A literal with a method or accessor whose other properties are named values or shorthands.
 function lowerable(props: Ref<ObjectProp[]>): boolean {
-  if (!props.some((p) => p.kind === "method" || p.kind === "get" || p.kind === "set")) return false;
-  return props.every((p) => (p.kind === "shorthand" ? p.default === undefined : p.kind === "spread" ? false : typeof p.key === "string"));
+  if (
+    !props.some(
+      (p) => p.kind === "method" || p.kind === "get" || p.kind === "set",
+    )
+  )
+    return false;
+  return props.every((p) =>
+    p.kind === "shorthand"
+      ? p.default === undefined
+      : p.kind === "spread"
+        ? false
+        : typeof p.key === "string",
+  );
 }
 
 // The variables a body declares at any depth, its parameters included; local types aren't
@@ -701,9 +950,12 @@ function declaredIn(node: AnyNode): Set<string> {
       for (const x of namesIn(n.node.pattern)) found.add(x);
     } else if (n.of === "stmt") {
       const s: Ref<Stmt> = n.node;
-      if (s.kind === "let") for (const d of s.declarations) for (const x of namesIn(d.target)) found.add(x);
+      if (s.kind === "let")
+        for (const d of s.declarations)
+          for (const x of namesIn(d.target)) found.add(x);
       if (s.kind === "function") found.add(s.name);
-      if (s.kind === "try" && s.param !== undefined) for (const x of namesIn(s.param)) found.add(x);
+      if (s.kind === "try" && s.param !== undefined)
+        for (const x of namesIn(s.param)) found.add(x);
     }
   });
   return found;
@@ -718,7 +970,8 @@ function usedIn(node: AnyNode): Set<string> {
   let found = new Set<string>();
   walk(node, (n) => {
     if (n.of === "expr" && n.node.kind === "ident") found.add(n.node.name);
-    if (n.of === "objectProp" && n.node.kind === "shorthand") found.add(n.node.name);
+    if (n.of === "objectProp" && n.node.kind === "shorthand")
+      found.add(n.node.name);
   });
   return found;
 }
@@ -732,27 +985,60 @@ export class ObjectClasses {
     this.ids = { last: lastId };
   }
 
-  visit(this: Mut<this>, node: AnyNode, owner: usize | undefined, names: Ref<Set<string>>): void {
+  visit(
+    this: Mut<this>,
+    node: AnyNode,
+    owner: usize | undefined,
+    names: Ref<Set<string>>,
+  ): void {
     if (bodyOwner(node)) {
       const id = nodeIdOf(node) as usize;
-      const inner = new Set<string>([...names, ...declaredIn(reborrowNode(node))]);
+      const inner = new Set<string>([
+        ...names,
+        ...declaredIn(reborrowNode(node)),
+      ]);
       forEachChild(node, (c) => {
         this.visit(c, id, inner);
       });
       return;
     }
-    if (node.of === "expr" && node.node.kind === "object" && lowerable(node.node.props)) this.found.push({ id: node.node.id, props: node.node.props.map((p) => cloneObjectProp(p)), owner, names: new Set<string>([...names]), start: node.node.start, end: node.node.end });
+    if (
+      node.of === "expr" &&
+      node.node.kind === "object" &&
+      lowerable(node.node.props)
+    )
+      this.found.push({
+        id: node.node.id,
+        props: node.node.props.map((p) => cloneObjectProp(p)),
+        owner,
+        names: new Set<string>([...names]),
+        start: node.node.start,
+        end: node.node.end,
+      });
     forEachChild(node, (c) => {
       this.visit(c, owner, names);
     });
   }
 
   private typeRef(this: Mut<this>, name: string, at: Ref<Span>): TypeNode {
-    return { id: nextId(this.ids), kind: "ref", name, args: [], start: at.start, end: at.end };
+    return {
+      id: nextId(this.ids),
+      kind: "ref",
+      name,
+      args: [],
+      start: at.start,
+      end: at.end,
+    };
   }
 
   private ident(this: Mut<this>, name: string, at: Ref<Span>): Expr {
-    return { id: nextId(this.ids), kind: "ident", name, start: at.start, end: at.end };
+    return {
+      id: nextId(this.ids),
+      kind: "ident",
+      name,
+      start: at.start,
+      end: at.end,
+    };
   }
 
   // The class a literal is an instance of, with the `new` that makes it put in the literal's
@@ -771,19 +1057,93 @@ export class ObjectClasses {
         const key = p.kind === "property" ? keyName(p.key) : p.name;
         const t = `@T${typeParams.length}`;
         const v = `@v${typeParams.length}`;
-        typeParams.push({ id: nextId(this.ids), name: t, constraint: undefined, default: undefined, modifiers: [], start: at.start, end: at.end });
-        members.push({ id: nextId(this.ids), kind: "field", name: key, optional: false, definite: false, type: this.typeRef(t, at), init: undefined, modifiers: [], decorators: [], start: at.start, end: at.end });
-        params.push({ id: nextId(this.ids), pattern: { id: nextId(this.ids), kind: "ident", name: v, start: at.start, end: at.end }, type: this.typeRef(t, at), optional: false, rest: false, default: undefined, modifiers: [], decorators: [], comptime: false, start: at.start, end: at.end });
-        const target: Expr = { id: nextId(this.ids), kind: "member", object: { id: nextId(this.ids), kind: "this", start: at.start, end: at.end }, name: key, optional: false, start: at.start, end: at.end };
+        typeParams.push({
+          id: nextId(this.ids),
+          name: t,
+          constraint: undefined,
+          default: undefined,
+          modifiers: [],
+          start: at.start,
+          end: at.end,
+        });
+        members.push({
+          id: nextId(this.ids),
+          kind: "field",
+          name: key,
+          optional: false,
+          definite: false,
+          type: this.typeRef(t, at),
+          init: undefined,
+          modifiers: [],
+          decorators: [],
+          start: at.start,
+          end: at.end,
+        });
+        params.push({
+          id: nextId(this.ids),
+          pattern: {
+            id: nextId(this.ids),
+            kind: "ident",
+            name: v,
+            start: at.start,
+            end: at.end,
+          },
+          type: this.typeRef(t, at),
+          optional: false,
+          rest: false,
+          default: undefined,
+          modifiers: [],
+          decorators: [],
+          comptime: false,
+          start: at.start,
+          end: at.end,
+        });
+        const target: Expr = {
+          id: nextId(this.ids),
+          kind: "member",
+          object: {
+            id: nextId(this.ids),
+            kind: "this",
+            start: at.start,
+            end: at.end,
+          },
+          name: key,
+          optional: false,
+          start: at.start,
+          end: at.end,
+        };
         const value = this.ident(v, at);
-        assigns.push({ id: nextId(this.ids), kind: "expr", expr: { id: nextId(this.ids), kind: "assign", op: "=", target, value, start: at.start, end: at.end }, start: at.start, end: at.end });
-        args.push(p.kind === "property" ? cloneExpr(p.value) : this.ident(p.name, at));
+        assigns.push({
+          id: nextId(this.ids),
+          kind: "expr",
+          expr: {
+            id: nextId(this.ids),
+            kind: "assign",
+            op: "=",
+            target,
+            value,
+            start: at.start,
+            end: at.end,
+          },
+          start: at.start,
+          end: at.end,
+        });
+        args.push(
+          p.kind === "property" ? cloneExpr(p.value) : this.ident(p.name, at),
+        );
         continue;
       }
       if (p.kind !== "method" && p.kind !== "get" && p.kind !== "set") continue;
       const own = declaredIn({ of: "objectProp", node: p });
       for (const u of usedIn({ of: "objectProp", node: p })) {
-        if (f.names.has(u) && !own.has(u)) throw catalogued("E0409", "locals.objectMethodOuterName", [u], p.start, p.end);
+        if (f.names.has(u) && !own.has(u))
+          throw catalogued(
+            "E0409",
+            "locals.objectMethodOuterName",
+            [u],
+            p.start,
+            p.end,
+          );
       }
       const key = keyName(p.key);
       let body: Stmt[] = [];
@@ -792,26 +1152,85 @@ export class ObjectClasses {
       inside.delete(p.id);
       for (const s of p.body) body.push(cloneStmt(s));
       const taken = p.params.map((q) => cloneParam(q));
-      const returnType = p.returnType !== undefined ? cloneTypeNode(p.returnType!) : undefined;
+      const returnType =
+        p.returnType !== undefined ? cloneTypeNode(p.returnType!) : undefined;
       if (p.kind === "method") {
         const modifiers: Modifier[] = p.async ? ["async"] : [];
-        members.push({ id: nextId(this.ids), kind: "method", name: key, optional: false, generator: p.generator, typeParams: p.typeParams.map((q) => cloneTypeParam(q)), params: taken, returnType, body, modifiers, decorators: [], start: at.start, end: at.end });
+        members.push({
+          id: nextId(this.ids),
+          kind: "method",
+          name: key,
+          optional: false,
+          generator: p.generator,
+          typeParams: p.typeParams.map((q) => cloneTypeParam(q)),
+          params: taken,
+          returnType,
+          body,
+          modifiers,
+          decorators: [],
+          start: at.start,
+          end: at.end,
+        });
       } else {
-        members.push({ id: nextId(this.ids), kind: p.kind, name: key, params: taken, returnType, body, modifiers: [], decorators: [], start: at.start, end: at.end });
+        members.push({
+          id: nextId(this.ids),
+          kind: p.kind,
+          name: key,
+          params: taken,
+          returnType,
+          body,
+          modifiers: [],
+          decorators: [],
+          start: at.start,
+          end: at.end,
+        });
       }
     }
     const span = { start: f.start, end: f.end };
-    members.unshift({ id: nextId(this.ids), kind: "constructor", params, body: assigns, modifiers: [], decorators: [], start: span.start, end: span.end });
+    members.unshift({
+      id: nextId(this.ids),
+      kind: "constructor",
+      params,
+      body: assigns,
+      modifiers: [],
+      decorators: [],
+      start: span.start,
+      end: span.end,
+    });
     const callee = this.ident(name, span);
-    this.rewrites.replaceAt(f.id, { id: f.id, kind: "new", callee, typeArgs: [], args, start: span.start, end: span.end });
-    return { id: nextId(this.ids), kind: "class", name, abstract: false, decorators: [], typeParams, extends: undefined, implements: [], members, start: span.start, end: span.end };
+    this.rewrites.replaceAt(f.id, {
+      id: f.id,
+      kind: "new",
+      callee,
+      typeArgs: [],
+      args,
+      start: span.start,
+      end: span.end,
+    });
+    return {
+      id: nextId(this.ids),
+      kind: "class",
+      name,
+      abstract: false,
+      decorators: [],
+      typeParams,
+      extends: undefined,
+      implements: [],
+      members,
+      start: span.start,
+      end: span.end,
+    };
   }
 
   // A body found again with the classes made for its literals put at its start; an arrow with an
   // expression body returns it.
   startWith(this: Mut<this>, node: Ref<AnyNode>, classes: Ref<Stmt[]>): void {
     let body = cloneStmts(classes);
-    if (node.of === "stmt" && node.node.kind === "function" && node.node.body !== undefined) {
+    if (
+      node.of === "stmt" &&
+      node.node.kind === "function" &&
+      node.node.body !== undefined
+    ) {
       for (const s of node.node.body!) body.push(cloneStmt(s));
       this.rewrites.replaceStmt(node.node, { ...node.node, body });
     } else if (node.of === "func" && node.node.body !== undefined) {
@@ -820,8 +1239,16 @@ export class ObjectClasses {
     } else if (node.of === "expr") {
       const e: Ref<Expr> = node.node;
       if (e.kind === "arrow") {
-        if (Array.isArray(e.body)) for (const s of e.body) body.push(cloneStmt(s));
-        else body.push({ id: nextId(this.ids), kind: "return", value: cloneExpr(e.body), start: e.body.start, end: e.body.end });
+        if (Array.isArray(e.body))
+          for (const s of e.body) body.push(cloneStmt(s));
+        else
+          body.push({
+            id: nextId(this.ids),
+            kind: "return",
+            value: cloneExpr(e.body),
+            start: e.body.start,
+            end: e.body.end,
+          });
         this.rewrites.replace(e, { ...e, body });
       } else if (e.kind === "function") {
         for (const s of e.body) body.push(cloneStmt(s));
@@ -835,7 +1262,10 @@ export class ObjectClasses {
       } else if (m.kind === "constructor" && m.body !== undefined) {
         for (const s of m.body!) body.push(cloneStmt(s));
         this.rewrites.replaceClassMember(m, { ...m, body });
-      } else if ((m.kind === "get" || m.kind === "set") && m.body !== undefined) {
+      } else if (
+        (m.kind === "get" || m.kind === "set") &&
+        m.body !== undefined
+      ) {
         for (const s of m.body!) body.push(cloneStmt(s));
         this.rewrites.replaceClassMember(m, { ...m, body });
       } else if (m.kind === "staticBlock") {
@@ -859,7 +1289,14 @@ export class ObjectClasses {
 // where hoisting finds it; the classes for literals at the top level start the program.
 /** @throws {CompileError} */
 export function lowerObjectMethods(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
-  const any = someNode({ of: "stmts", node: program }, (n) => n.of === "objectProp" && (n.node.kind === "method" || n.node.kind === "get" || n.node.kind === "set"));
+  const any = someNode(
+    { of: "stmts", node: program },
+    (n) =>
+      n.of === "objectProp" &&
+      (n.node.kind === "method" ||
+        n.node.kind === "get" ||
+        n.node.kind === "set"),
+  );
   if (!any) return program;
   let c = new ObjectClasses(ids.last);
   const none = new Set<string>();
@@ -900,23 +1337,51 @@ export function lowerObjectMethods(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
 // so hoisting and checking see a declaration. A class expression anywhere else stays refused.
 /** @throws {CompileError} */
 export function lowerClassExpressions(program: Mut<Stmt[]>): void {
-  const any = someNode({ of: "stmts", node: program }, (n) => n.of === "expr" && n.node.kind === "class");
+  const any = someNode(
+    { of: "stmts", node: program },
+    (n) => n.of === "expr" && n.node.kind === "class",
+  );
   if (!any) return;
   let rewrites = new Rewrites();
   let failed: CompileError | undefined = undefined;
   walk({ of: "stmts", node: program }, (n) => {
-    if (failed !== undefined || n.of !== "stmt" || n.node.kind !== "let" || n.node.keyword !== "const" || n.node.declarations.length !== 1) return;
+    if (
+      failed !== undefined ||
+      n.of !== "stmt" ||
+      n.node.kind !== "let" ||
+      n.node.keyword !== "const" ||
+      n.node.declarations.length !== 1
+    )
+      return;
     const s = n.node;
     const d: Ref<Declarator> = s.declarations[0]!;
-    if (d.target.kind !== "ident" || d.type !== undefined || d.init === undefined) return;
+    if (
+      d.target.kind !== "ident" ||
+      d.type !== undefined ||
+      d.init === undefined
+    )
+      return;
     const name = d.target.name;
     const e = cloneExpr(d.init!);
     if (e.kind !== "class") return;
     if (e.name !== undefined && e.name !== name) {
-      failed = catalogued("E0801", "unsupported.namedClassExpressions", [], e.start, e.end);
+      failed = catalogued(
+        "E0801",
+        "unsupported.namedClassExpressions",
+        [],
+        e.start,
+        e.end,
+      );
       return;
     }
-    rewrites.replaceStmt(s, { ...e, kind: "class", name, start: s.start, end: s.end, doc: s.doc });
+    rewrites.replaceStmt(s, {
+      ...e,
+      kind: "class",
+      name,
+      start: s.start,
+      end: s.end,
+      doc: s.doc,
+    });
   });
   if (failed !== undefined) throw failed!;
   rebuiltStmts(program, rewrites);

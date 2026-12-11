@@ -38,24 +38,75 @@ function errorName(code: i64): string {
 }
 
 function failed(code: i64, what: string): KafkaError {
-  return new KafkaError(what + ": the broker answered " + errorName(code) + " (" + String(code) + ")", code);
+  return new KafkaError(
+    what +
+      ": the broker answered " +
+      errorName(code) +
+      " (" +
+      String(code) +
+      ")",
+    code,
+  );
 }
 
 // brokers are "host:port" to start from; the rest are found through them. ssl speaks TLS to each.
-export type KafkaConfig = { clientId?: string; brokers: string[]; ssl?: boolean };
+export type KafkaConfig = {
+  clientId?: string;
+  brokers: string[];
+  ssl?: boolean;
+};
 // A message to produce: key and value as text or bytes, headers as text, and its partition when
 // it isn't chosen from the key.
-export type Message = { key?: string | u8[] | null; value: string | u8[] | null; headers?: Record<string, string>; partition?: i64; timestamp?: i64 };
+export type Message = {
+  key?: string | u8[] | null;
+  value: string | u8[] | null;
+  headers?: Record<string, string>;
+  partition?: i64;
+  timestamp?: i64;
+};
 // acks is -1 for every in-sync replica (the default), 1 for the leader alone and 0 for none.
-export type ProducerRecord = { topic: string; messages: Message[]; acks?: i64; timeout?: i64 };
+export type ProducerRecord = {
+  topic: string;
+  messages: Message[];
+  acks?: i64;
+  timeout?: i64;
+};
 export type TopicMessages = { topic: string; messages: Message[] };
-export type ProducerBatch = { topicMessages: TopicMessages[]; acks?: i64; timeout?: i64 };
+export type ProducerBatch = {
+  topicMessages: TopicMessages[];
+  acks?: i64;
+  timeout?: i64;
+};
 // Where a partition's share of a send went: its first offset, -1 with acks 0.
-export type RecordMetadata = { topicName: string; partition: i64; errorCode: i64; baseOffset: i64 };
-export type ConsumerConfig = { groupId: string; sessionTimeout?: i64; heartbeatInterval?: i64; maxWaitTimeInMs?: i64; maxBytesPerPartition?: i64 };
-export type ConsumerSubscribeTopics = { topics: string[]; fromBeginning?: boolean };
-export type KafkaMessage = { offset: i64; key: u8[] | null; value: u8[] | null; headers: Record<string, string>; timestamp: i64 };
-export type EachMessagePayload = { topic: string; partition: i64; message: KafkaMessage };
+export type RecordMetadata = {
+  topicName: string;
+  partition: i64;
+  errorCode: i64;
+  baseOffset: i64;
+};
+export type ConsumerConfig = {
+  groupId: string;
+  sessionTimeout?: i64;
+  heartbeatInterval?: i64;
+  maxWaitTimeInMs?: i64;
+  maxBytesPerPartition?: i64;
+};
+export type ConsumerSubscribeTopics = {
+  topics: string[];
+  fromBeginning?: boolean;
+};
+export type KafkaMessage = {
+  offset: i64;
+  key: u8[] | null;
+  value: u8[] | null;
+  headers: Record<string, string>;
+  timestamp: i64;
+};
+export type EachMessagePayload = {
+  topic: string;
+  partition: i64;
+  message: KafkaMessage;
+};
 
 const PRODUCE = 0;
 const FETCH = 1;
@@ -125,17 +176,19 @@ class Reader {
   }
 
   need(this: Ref<this>, n: i64): void throws KafkaError {
-    if (n < 0 || this.at + n > (this.bytes.length as i64)) throw new KafkaError("the broker sent a response this client can't read");
+    if (n < 0 || this.at + n > (this.bytes.length as i64))
+      throw new KafkaError("the broker sent a response this client can't read");
   }
 
   int(this: Mut<this>, size: i64): i64 throws KafkaError {
     this.need(size);
     let v: u64 = 0;
-    for (let i: i64 = 0; i < size; i++) v = (v << 8) | (this.bytes[(this.at + i) as usize] as u64);
+    for (let i: i64 = 0; i < size; i++)
+      v = (v << 8) | (this.bytes[(this.at + i) as usize] as u64);
     this.at += size;
     if (size === 8) return v as i64;
     const top = (1 as u64) << ((size * 8 - 1) as u64);
-    return v >= top ? (v as i64) - ((top as i64) * 2) : v as i64;
+    return v >= top ? (v as i64) - (top as i64) * 2 : (v as i64);
   }
 
   i8(this: Mut<this>): i64 throws KafkaError {
@@ -178,7 +231,10 @@ class Reader {
       this.need(1);
       const b = this.bytes[this.at as usize] as u64;
       this.at += 1;
-      if (shift > 63) throw new KafkaError("the broker sent a response this client can't read");
+      if (shift > 63)
+        throw new KafkaError(
+          "the broker sent a response this client can't read",
+        );
       v = v | ((b & 127) << shift);
       if (b < 128) break;
       shift += 7;
@@ -203,11 +259,13 @@ function crc32c(b: Ref<u8[]>, from: i64): i64 {
   let table: u64[] = [];
   for (let n: u64 = 0; n < 256; n++) {
     let c = n;
-    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? (c >> 1) ^ 0x82f63b78 : c >> 1;
+    for (let k = 0; k < 8; k++)
+      c = (c & 1) !== 0 ? (c >> 1) ^ 0x82f63b78 : c >> 1;
     table.push(c);
   }
   let crc: u64 = 0xffffffff;
-  for (let i = from; i < (b.length as i64); i++) crc = table[((crc ^ (b[i as usize] as u64)) & 255) as usize] ^ (crc >> 8);
+  for (let i = from; i < (b.length as i64); i++)
+    crc = table[((crc ^ (b[i as usize] as u64)) & 255) as usize] ^ (crc >> 8);
   return (crc ^ 0xffffffff) as i64;
 }
 
@@ -222,7 +280,11 @@ function murmur2(data: Ref<u8[]>): u64 {
   let h: u64 = (0x9747b28c as u64) ^ (length as u64);
   let i: i64 = 0;
   while (i + 4 <= length) {
-    let k = (data[i as usize] as u64) | ((data[(i + 1) as usize] as u64) << 8) | ((data[(i + 2) as usize] as u64) << 16) | ((data[(i + 3) as usize] as u64) << 24);
+    let k =
+      (data[i as usize] as u64) |
+      ((data[(i + 1) as usize] as u64) << 8) |
+      ((data[(i + 2) as usize] as u64) << 16) |
+      ((data[(i + 3) as usize] as u64) << 24);
     k = mul32(k, m);
     k = k ^ (k >> 24);
     k = mul32(k, m);
@@ -256,9 +318,11 @@ type Address = { node: i64; host: string; port: i64 };
 function address(text: string): Address throws TypeError {
   const colon = text.lastIndexOf(":");
   const port = colon < 0 ? null : parseInt(text.slice(colon + 1));
-  if (colon <= 0 || port === null || port < 1 || port > 65535) throw new TypeError("a Kafka broker is 'host:port', not '" + text + "'");
+  if (colon <= 0 || port === null || port < 1 || port > 65535)
+    throw new TypeError("a Kafka broker is 'host:port', not '" + text + "'");
   let host = text.slice(0, colon);
-  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, (host.length as i64) - 1);
+  if (host.startsWith("[") && host.endsWith("]"))
+    host = host.slice(1, (host.length as i64) - 1);
   return { node: -1, host: host, port: port };
 }
 
@@ -274,15 +338,26 @@ class Conn {
     this.stream = stream;
   }
 
-  static async open(to: Ref<Address>, ssl: boolean): Promise<Conn> throws IoError | AbortError {
+  static async open(
+    to: Ref<Address>,
+    ssl: boolean,
+  ): Promise<Conn> throws IoError | AbortError {
     const stream = await TcpStream.connect(to.host, to.port);
-    if (ssl) await __tlsClient(stream, to.host, "", new AbortController().signal);
+    if (ssl)
+      await __tlsClient(stream, to.host, "", new AbortController().signal);
     return new Conn(to.node, stream);
   }
 
   // Sends a request and gives its response after the correlation id, or nothing when the broker
   // sends none, as with acks 0.
-  async request(this: Mut<this>, key: i64, version: i64, clientId: string, body: Ref<u8[]>, reply: boolean): Promise<Reader> throws KafkaError | IoError | AbortError {
+  async request(
+    this: Mut<this>,
+    key: i64,
+    version: i64,
+    clientId: string,
+    body: Ref<u8[]>,
+    reply: boolean,
+  ): Promise<Reader> throws KafkaError | IoError | AbortError {
     const id = this.next;
     this.next += 1;
     let head: u8[] = [];
@@ -300,17 +375,24 @@ class Conn {
       if (this.buffer.length >= 4) {
         let sized = new Reader(this.buffer.slice(0, 4));
         const size = sized.i32();
-        if (size < 4) throw new KafkaError("the broker sent a response this client can't read");
+        if (size < 4)
+          throw new KafkaError(
+            "the broker sent a response this client can't read",
+          );
         if ((this.buffer.length as i64) >= 4 + size) {
           const rest = this.buffer.splice(4 + size);
           let r = new Reader(this.buffer.slice(4, 4 + size));
           this.buffer = rest;
-          if (r.i32() !== id) throw new KafkaError("the broker answered a request this client didn't send");
+          if (r.i32() !== id)
+            throw new KafkaError(
+              "the broker answered a request this client didn't send",
+            );
           return r;
         }
       }
       const got = await this.stream.read(65536);
-      if (got.length === 0) throw new IoError("the Kafka broker closed the connection");
+      if (got.length === 0)
+        throw new IoError("the Kafka broker closed the connection");
       for (const b of got) this.buffer.push(b);
     }
   }
@@ -320,7 +402,11 @@ class Conn {
 type Topic = { name: string; error: i64; leaders: i64[] };
 type Meta = { brokers: Address[]; topics: Topic[] };
 type Settings = { clientId: string; brokers: Address[]; ssl: boolean };
-type Shared = { meta: Lock<Meta>; idle: Lock<Conn[]>; turns: Lock<Map<string, i64>> };
+type Shared = {
+  meta: Lock<Meta>;
+  idle: Lock<Conn[]>;
+  turns: Lock<Map<string, i64>>;
+};
 
 // Connections to a cluster's brokers, kept idle between requests, and what metadata said of it.
 // Clones share both.
@@ -331,7 +417,11 @@ class Cluster {
   constructor(settings: Settings) {
     const meta: Meta = { brokers: [], topics: [] };
     const idle: Conn[] = [];
-    this.state = shared<Shared>({ meta: new Lock<Meta>(meta), idle: new Lock<Conn[]>(idle), turns: new Lock<Map<string, i64>>(new Map()) });
+    this.state = shared<Shared>({
+      meta: new Lock<Meta>(meta),
+      idle: new Lock<Conn[]>(idle),
+      turns: new Lock<Map<string, i64>>(new Map()),
+    });
     this.settings = settings;
   }
 
@@ -353,7 +443,10 @@ class Cluster {
   }
 
   // A new connection to a broker by node id; node -1 is the first bootstrap broker that answers.
-  private async open(this: Ref<this>, node: i64): Promise<Conn> throws KafkaError | IoError | AbortError {
+  private async open(
+    this: Ref<this>,
+    node: i64,
+  ): Promise<Conn> throws KafkaError | IoError | AbortError {
     if (node < 0) {
       let last = new IoError("no Kafka broker was given");
       for (const b of this.settings.brokers) {
@@ -367,20 +460,36 @@ class Cluster {
       throw last;
     }
     const to = this.state.meta.update((m): Address | null => {
-      for (const b of m.brokers) if (b.node === node) return { node: b.node, host: b.host, port: b.port };
+      for (const b of m.brokers)
+        if (b.node === node)
+          return { node: b.node, host: b.host, port: b.port };
       return null;
     });
-    if (to === null) throw new KafkaError("metadata names no broker " + String(node));
+    if (to === null)
+      throw new KafkaError("metadata names no broker " + String(node));
     return await Conn.open(to, this.settings.ssl);
   }
 
   // A request to a broker, its connection kept for the next one once it has answered.
-  async call(this: Ref<this>, node: i64, key: i64, version: i64, body: Ref<u8[]>, reply: boolean = true): Promise<Reader> throws KafkaError | IoError | AbortError {
+  async call(
+    this: Ref<this>,
+    node: i64,
+    key: i64,
+    version: i64,
+    body: Ref<u8[]>,
+    reply: boolean = true,
+  ): Promise<Reader> throws KafkaError | IoError | AbortError {
     const idle = this.idleOf(node);
     if (idle !== null) {
       let kept = idle;
       try {
-        const r = await kept.request(key, version, this.settings.clientId, body, reply);
+        const r = await kept.request(
+          key,
+          version,
+          this.settings.clientId,
+          body,
+          reply,
+        );
         this.state.idle.update((cs) => cs.push(kept));
         return r;
       } catch (e) {
@@ -390,13 +499,22 @@ class Cluster {
       }
     }
     let conn = await this.open(node);
-    const r = await conn.request(key, version, this.settings.clientId, body, reply);
+    const r = await conn.request(
+      key,
+      version,
+      this.settings.clientId,
+      body,
+      reply,
+    );
     this.state.idle.update((cs) => cs.push(conn));
     return r;
   }
 
   // Asks for the topics' partitions and leaders, creating a topic the broker allows to be.
-  async refresh(this: Ref<this>, topics: Ref<string[]>): Promise<void> throws KafkaError | IoError | AbortError {
+  async refresh(
+    this: Ref<this>,
+    topics: Ref<string[]>,
+  ): Promise<void> throws KafkaError | IoError | AbortError {
     let body: u8[] = [];
     put32(body, topics.length as i64);
     for (const t of topics) putString(body, t);
@@ -439,7 +557,8 @@ class Cluster {
       if (brokers.length > 0) m.brokers = brokers.clone();
       for (const t of found) {
         let kept: Topic[] = [];
-        for (const old of m.topics) if (old.name !== t.name) kept.push(old.clone());
+        for (const old of m.topics)
+          if (old.name !== t.name) kept.push(old.clone());
         kept.push(t.clone());
         m.topics = kept;
       }
@@ -456,17 +575,34 @@ class Cluster {
 
   // A topic's partitions and leaders, asked for when they aren't known or have no leader; its
   // error when it has one that waiting won't mend.
-  async partitions(this: Ref<this>, name: string): Promise<i64[]> throws KafkaError | IoError | AbortError {
+  async partitions(
+    this: Ref<this>,
+    name: string,
+  ): Promise<i64[]> throws KafkaError | IoError | AbortError {
     for (let attempt = 0; attempt < 8; attempt++) {
       const known = this.topic(name);
-      if (known !== null && known.error === 0 && known.leaders.length > 0 && !known.leaders.includes(-1)) return known.leaders;
-      if (known !== null && known.error !== 0 && !RETRIABLE.includes(known.error)) throw failed(known.error, "topic '" + name + "'");
+      if (
+        known !== null &&
+        known.error === 0 &&
+        known.leaders.length > 0 &&
+        !known.leaders.includes(-1)
+      )
+        return known.leaders;
+      if (
+        known !== null &&
+        known.error !== 0 &&
+        !RETRIABLE.includes(known.error)
+      )
+        throw failed(known.error, "topic '" + name + "'");
       if (attempt > 0) await sleep(50 * attempt);
       const names: string[] = [name.clone()];
       await this.refresh(names);
     }
     const last = this.topic(name);
-    throw failed(last === null ? 3 : last.error === 0 ? 5 : last.error, "topic '" + name + "'");
+    throw failed(
+      last === null ? 3 : last.error === 0 ? 5 : last.error,
+      "topic '" + name + "'",
+    );
   }
 
   // The partition a key-less message goes to next, taking turns.
@@ -479,7 +615,9 @@ class Cluster {
   }
 
   close(this: Ref<this>) {
-    this.state.idle.update((cs) => { while (cs.length > 0) cs.pop(); });
+    this.state.idle.update((cs) => {
+      while (cs.length > 0) cs.pop();
+    });
   }
 }
 
@@ -490,8 +628,13 @@ export class Kafka {
   constructor(config: KafkaConfig) throws TypeError {
     let brokers: Address[] = [];
     for (const b of config.brokers) brokers.push(address(b));
-    if (brokers.length === 0) throw new TypeError("a Kafka client needs at least one broker");
-    this.settings = { clientId: config.clientId ?? "fish", brokers: brokers, ssl: config.ssl === true };
+    if (brokers.length === 0)
+      throw new TypeError("a Kafka client needs at least one broker");
+    this.settings = {
+      clientId: config.clientId ?? "fish",
+      brokers: brokers,
+      ssl: config.ssl === true,
+    };
   }
 
   producer(this: Ref<this>): Producer {
@@ -504,7 +647,17 @@ export class Kafka {
 }
 
 // One partition's share of a send: its records as a batch is written, and how it went.
-type Entry = { topic: string; partition: i64; records: u8[]; count: i64; first: i64; last: i64; done: boolean; error: i64; baseOffset: i64 };
+type Entry = {
+  topic: string;
+  partition: i64;
+  records: u8[];
+  count: i64;
+  first: i64;
+  last: i64;
+  done: boolean;
+  error: i64;
+  baseOffset: i64;
+};
 
 // A v2 record batch around records already written, offsets from 0.
 function recordBatch(e: Ref<Entry>): u8[] {
@@ -559,18 +712,31 @@ export class Producer {
   }
 
   // Reaches a broker now, so a wrong address fails here rather than at the first send.
-  async connect(this: Ref<this>): Promise<void> throws KafkaError | IoError | AbortError {
+  async connect(
+    this: Ref<this>,
+  ): Promise<void> throws KafkaError | IoError | AbortError {
     const none: string[] = [];
     await this.cluster.refresh(none);
   }
 
-  async send(this: Ref<this>, record: ProducerRecord): Promise<RecordMetadata[]> throws KafkaError | IoError | AbortError {
-    return await this.sendBatch({ topicMessages: [{ topic: record.topic, messages: record.messages }], acks: record.acks, timeout: record.timeout });
+  async send(
+    this: Ref<this>,
+    record: ProducerRecord,
+  ): Promise<RecordMetadata[]> throws KafkaError | IoError | AbortError {
+    return await this.sendBatch({
+      topicMessages: [{ topic: record.topic, messages: record.messages }],
+      acks: record.acks,
+      timeout: record.timeout,
+    });
   }
 
-  async sendBatch(this: Ref<this>, batch: ProducerBatch): Promise<RecordMetadata[]> throws KafkaError | IoError | AbortError {
+  async sendBatch(
+    this: Ref<this>,
+    batch: ProducerBatch,
+  ): Promise<RecordMetadata[]> throws KafkaError | IoError | AbortError {
     const acks = batch.acks ?? -1;
-    if (acks !== -1 && acks !== 0 && acks !== 1) throw new KafkaError("acks is -1, 0 or 1, not " + String(acks));
+    if (acks !== -1 && acks !== 0 && acks !== 1)
+      throw new KafkaError("acks is -1, 0 or 1, not " + String(acks));
     const now = Date.now();
     let entries: Entry[] = [];
     for (const tm of batch.topicMessages) {
@@ -579,17 +745,47 @@ export class Producer {
       for (const m of tm.messages) {
         const key = asBytes(m.key);
         let p = m.partition ?? -1;
-        if (p < 0) p = key === null ? this.cluster.turn(tm.topic, count) : partitionForKey(key, count);
-        if (p >= count) throw new KafkaError("topic '" + tm.topic + "' has " + String(count) + " partitions, so none numbered " + String(p), 3);
+        if (p < 0)
+          p =
+            key === null
+              ? this.cluster.turn(tm.topic, count)
+              : partitionForKey(key, count);
+        if (p >= count)
+          throw new KafkaError(
+            "topic '" +
+              tm.topic +
+              "' has " +
+              String(count) +
+              " partitions, so none numbered " +
+              String(p),
+            3,
+          );
         let at = -1;
-        for (let i: usize = 0; i < entries.length; i++) if (entries[i].topic === tm.topic && entries[i].partition === p) at = i as i64;
+        for (let i: usize = 0; i < entries.length; i++)
+          if (entries[i].topic === tm.topic && entries[i].partition === p)
+            at = i as i64;
         if (at < 0) {
           const ts = m.timestamp ?? now;
-          entries.push({ topic: tm.topic, partition: p, records: [], count: 0, first: ts, last: ts, done: false, error: 0, baseOffset: -1 });
+          entries.push({
+            topic: tm.topic,
+            partition: p,
+            records: [],
+            count: 0,
+            first: ts,
+            last: ts,
+            done: false,
+            error: 0,
+            baseOffset: -1,
+          });
           at = (entries.length as i64) - 1;
         }
         const ts = m.timestamp ?? now;
-        const one = record(m, entries[at as usize].count, ts, entries[at as usize].first);
+        const one = record(
+          m,
+          entries[at as usize].count,
+          ts,
+          entries[at as usize].first,
+        );
         for (const b of one) entries[at as usize].records.push(b);
         entries[at as usize].count += 1;
         if (ts > entries[at as usize].last) entries[at as usize].last = ts;
@@ -602,27 +798,46 @@ export class Producer {
       if (attempt > 0) {
         await sleep(100 * attempt);
         let names: string[] = [];
-        for (const e of entries) if (!e.done && !names.includes(e.topic)) names.push(e.topic);
+        for (const e of entries)
+          if (!e.done && !names.includes(e.topic)) names.push(e.topic);
         await this.cluster.refresh(names);
       }
       await this.produce(entries, acks, batch.timeout ?? 30000, attempt === 5);
     }
     let out: RecordMetadata[] = [];
     for (const e of entries) {
-      if (e.error !== 0) throw failed(e.error, "producing to '" + e.topic + "' partition " + String(e.partition));
-      out.push({ topicName: e.topic, partition: e.partition, errorCode: 0, baseOffset: e.baseOffset });
+      if (e.error !== 0)
+        throw failed(
+          e.error,
+          "producing to '" + e.topic + "' partition " + String(e.partition),
+        );
+      out.push({
+        topicName: e.topic,
+        partition: e.partition,
+        errorCode: 0,
+        baseOffset: e.baseOffset,
+      });
     }
     return out;
   }
 
   // One Produce request to each leader of the entries not yet done; a retriable error leaves its
   // entry for the next round unless this is the last.
-  private async produce(this: Ref<this>, entries: Mut<Entry[]>, acks: i64, timeout: i64, last: boolean): Promise<void> throws KafkaError | IoError | AbortError {
+  private async produce(
+    this: Ref<this>,
+    entries: Mut<Entry[]>,
+    acks: i64,
+    timeout: i64,
+    last: boolean,
+  ): Promise<void> throws KafkaError | IoError | AbortError {
     let leaders: i64[] = [];
     for (let i: usize = 0; i < entries.length; i++) {
       if (entries[i].done) continue;
       const known = this.cluster.topic(entries[i].topic);
-      const leader = known === null || (known.leaders.length as i64) <= entries[i].partition ? -1 : known.leaders[entries[i].partition as usize];
+      const leader =
+        known === null || (known.leaders.length as i64) <= entries[i].partition
+          ? -1
+          : known.leaders[entries[i].partition as usize];
       if (leader < 0) {
         entries[i].error = 5;
         continue;
@@ -634,10 +849,18 @@ export class Producer {
       for (let i: usize = 0; i < entries.length; i++) {
         const known = this.cluster.topic(entries[i].topic);
         const p = entries[i].partition;
-        if (!entries[i].done && known !== null && (known.leaders.length as i64) > p && known.leaders[p as usize] === leader) picked.push(i);
+        if (
+          !entries[i].done &&
+          known !== null &&
+          (known.leaders.length as i64) > p &&
+          known.leaders[p as usize] === leader
+        )
+          picked.push(i);
       }
       let topics: string[] = [];
-      for (const i of picked) if (!topics.includes(entries[i].topic)) topics.push(entries[i].topic.clone());
+      for (const i of picked)
+        if (!topics.includes(entries[i].topic))
+          topics.push(entries[i].topic.clone());
       let body: u8[] = [];
       put16(body, -1);
       put16(body, acks);
@@ -669,10 +892,12 @@ export class Producer {
           const base = r.i64();
           r.i64();
           for (const i of picked) {
-            if (entries[i].topic !== name || entries[i].partition !== partition) continue;
+            if (entries[i].topic !== name || entries[i].partition !== partition)
+              continue;
             entries[i].error = error;
             entries[i].baseOffset = base;
-            if (error === 0 || last || !RETRIABLE.includes(error)) entries[i].done = true;
+            if (error === 0 || last || !RETRIABLE.includes(error))
+              entries[i].done = true;
           }
         }
       }
@@ -693,10 +918,14 @@ type Membership = { memberId: string; generation: i64; coordinator: i64 };
 
 // The range assignor: each topic's partitions split into runs, one per member subscribed to it in
 // member id order, the first members taking one more when they don't divide evenly.
-function rangeAssign(members: Ref<[string, string[]][]>, partitionCounts: Ref<Map<string, i64>>): Map<string, Assigned[]> {
+function rangeAssign(
+  members: Ref<[string, string[]][]>,
+  partitionCounts: Ref<Map<string, i64>>,
+): Map<string, Assigned[]> {
   let out = new Map<string, Assigned[]>();
   let topics: string[] = [];
-  for (const [_, ts] of members) for (const t of ts) if (!topics.includes(t)) topics.push(t.clone());
+  for (const [_, ts] of members)
+    for (const t of ts) if (!topics.includes(t)) topics.push(t.clone());
   topics.sort();
   for (const t of topics) {
     let ids: string[] = [];
@@ -746,23 +975,35 @@ export class Consumer {
     this.config = config;
   }
 
-  async connect(this: Ref<this>): Promise<void> throws KafkaError | IoError | AbortError {
+  async connect(
+    this: Ref<this>,
+  ): Promise<void> throws KafkaError | IoError | AbortError {
     const none: string[] = [];
     await this.cluster.refresh(none);
   }
 
   // Adds topics to read; fromBeginning starts a partition the group has no offset for at its
   // earliest message rather than at the next one produced.
-  async subscribe(this: Mut<this>, subscription: ConsumerSubscribeTopics): Promise<void> {
-    for (const t of subscription.topics) if (!this.topics.includes(t)) this.topics.push(t.clone());
+  async subscribe(
+    this: Mut<this>,
+    subscription: ConsumerSubscribeTopics,
+  ): Promise<void> {
+    for (const t of subscription.topics)
+      if (!this.topics.includes(t)) this.topics.push(t.clone());
     if (subscription.fromBeginning === true) this.fromBeginning = true;
   }
 
   // The group's messages as they come, each partition's in offset order. A partition's offsets are
   // committed before the next fetch, so a message handed out and not yet committed when the loop
   // stops comes again to the group's next reader.
-  async *messages(this: Ref<this>): AsyncGenerator<EachMessagePayload> throws KafkaError | IoError | AbortError {
-    if (this.topics.length === 0) throw new KafkaError("a consumer reads the topics it subscribed to, and none were given");
+  async *messages(
+    this: Ref<this>,
+  ): AsyncGenerator<EachMessagePayload> throws
+    KafkaError | IoError | AbortError {
+    if (this.topics.length === 0)
+      throw new KafkaError(
+        "a consumer reads the topics it subscribed to, and none were given",
+      );
     const cluster = this.cluster.clone();
     const groupId = this.config.groupId.clone();
     const heartbeat = this.config.heartbeatInterval ?? 3000;
@@ -777,7 +1018,8 @@ export class Consumer {
         const commit = await this.commit(cluster, member, positions);
         if (commit !== 0) {
           rejoin = this.rejoining(commit, member);
-          if (!rejoin) throw failed(commit, "committing group '" + groupId + "'");
+          if (!rejoin)
+            throw failed(commit, "committing group '" + groupId + "'");
           break;
         }
         if (Date.now() - beat >= heartbeat) {
@@ -791,7 +1033,8 @@ export class Consumer {
           beat = Date.now();
           if (error !== 0) {
             rejoin = this.rejoining(error, member);
-            if (!rejoin) throw failed(error, "heartbeat to group '" + groupId + "'");
+            if (!rejoin)
+              throw failed(error, "heartbeat to group '" + groupId + "'");
             break;
           }
         }
@@ -804,7 +1047,11 @@ export class Consumer {
           const next = p.message.offset + 1;
           yield p;
           for (let i: usize = 0; i < positions.length; i++) {
-            if (positions[i].topic === topic && positions[i].partition === partition) positions[i].offset = next;
+            if (
+              positions[i].topic === topic &&
+              positions[i].partition === partition
+            )
+              positions[i].offset = next;
           }
         }
       }
@@ -813,15 +1060,30 @@ export class Consumer {
 
   // Whether an error from the coordinator means joining again, forgetting the member id when the
   // group no longer knows it.
-  private rejoining(this: Ref<this>, error: i64, member: Mut<Membership>): boolean {
+  private rejoining(
+    this: Ref<this>,
+    error: i64,
+    member: Mut<Membership>,
+  ): boolean {
     if (error === 25 || error === 22) member.memberId = "";
     if (error === 15 || error === 16) member.coordinator = -1;
-    return error === 27 || error === 25 || error === 22 || error === 15 || error === 16 || error === 14;
+    return (
+      error === 27 ||
+      error === 25 ||
+      error === 22 ||
+      error === 15 ||
+      error === 16 ||
+      error === 14
+    );
   }
 
   // Joins the group, waiting out coordinator moves, and gives where each assigned partition
   // starts.
-  private async join(this: Ref<this>, cluster: Ref<Cluster>, member: Mut<Membership>): Promise<Position[]> throws KafkaError | IoError | AbortError {
+  private async join(
+    this: Ref<this>,
+    cluster: Ref<Cluster>,
+    member: Mut<Membership>,
+  ): Promise<Position[]> throws KafkaError | IoError | AbortError {
     const groupId = this.config.groupId;
     for (let attempt = 0; attempt < 20; attempt++) {
       if (attempt > 0) await sleep(attempt < 5 ? 100 * attempt : 500);
@@ -843,7 +1105,8 @@ export class Consumer {
         cluster.state.meta.update((m) => {
           let there = false;
           for (const b of m.brokers) if (b.node === node) there = true;
-          if (!there) m.brokers.push({ node: node, host: host.clone(), port: port });
+          if (!there)
+            m.brokers.push({ node: node, host: host.clone(), port: port });
         });
         member.coordinator = node;
       }
@@ -902,7 +1165,10 @@ export class Consumer {
         for (const [id, _] of members) {
           const share = plan.get(id);
           const none: Assigned[] = [];
-          shares.push([id.clone(), assignmentBytes(share === null ? none : share)]);
+          shares.push([
+            id.clone(),
+            assignmentBytes(share === null ? none : share),
+          ]);
         }
       }
       let sync: u8[] = [];
@@ -937,12 +1203,22 @@ export class Consumer {
       }
       return await this.starts(cluster, member.coordinator, assigned);
     }
-    throw new KafkaError("couldn't join group '" + groupId + "': its coordinator kept moving or rebalancing", 15);
+    throw new KafkaError(
+      "couldn't join group '" +
+        groupId +
+        "': its coordinator kept moving or rebalancing",
+      15,
+    );
   }
 
   // Where each assigned partition starts: the group's committed offset, else the earliest or
   // latest one.
-  private async starts(this: Ref<this>, cluster: Ref<Cluster>, coordinator: i64, assigned: Ref<Assigned[]>): Promise<Position[]> throws KafkaError | IoError | AbortError {
+  private async starts(
+    this: Ref<this>,
+    cluster: Ref<Cluster>,
+    coordinator: i64,
+    assigned: Ref<Assigned[]>,
+  ): Promise<Position[]> throws KafkaError | IoError | AbortError {
     let out: Position[] = [];
     if (assigned.length === 0) return out;
     let body: u8[] = [];
@@ -963,8 +1239,17 @@ export class Consumer {
         const offset = r.i64();
         r.string();
         const error = r.i16();
-        if (error !== 0) throw failed(error, "reading group '" + this.config.groupId + "'s offsets");
-        out.push({ topic: topic.clone(), partition: partition, offset: offset, committed: offset });
+        if (error !== 0)
+          throw failed(
+            error,
+            "reading group '" + this.config.groupId + "'s offsets",
+          );
+        out.push({
+          topic: topic.clone(),
+          partition: partition,
+          offset: offset,
+          committed: offset,
+        });
       }
     }
     for (let i: usize = 0; i < out.length; i++) {
@@ -976,7 +1261,12 @@ export class Consumer {
   }
 
   // A partition's earliest offset, or its next one, as fromBeginning says.
-  private async listOffset(this: Ref<this>, cluster: Ref<Cluster>, topic: string, partition: i64): Promise<i64> throws KafkaError | IoError | AbortError {
+  private async listOffset(
+    this: Ref<this>,
+    cluster: Ref<Cluster>,
+    topic: string,
+    partition: i64,
+  ): Promise<i64> throws KafkaError | IoError | AbortError {
     const leaders = await cluster.partitions(topic);
     let body: u8[] = [];
     put32(body, -1);
@@ -985,7 +1275,12 @@ export class Consumer {
     put32(body, 1);
     put32(body, partition);
     put64(body, this.fromBeginning ? -2 : -1);
-    let r = await cluster.call(leaders[partition as usize], LIST_OFFSETS, 1, body);
+    let r = await cluster.call(
+      leaders[partition as usize],
+      LIST_OFFSETS,
+      1,
+      body,
+    );
     r.i32();
     r.string();
     r.i32();
@@ -993,17 +1288,29 @@ export class Consumer {
     const error = r.i16();
     r.i64();
     const offset = r.i64();
-    if (error !== 0) throw failed(error, "listing offsets of '" + topic + "' partition " + String(partition));
+    if (error !== 0)
+      throw failed(
+        error,
+        "listing offsets of '" + topic + "' partition " + String(partition),
+      );
     return offset;
   }
 
   // Commits each partition read past its last commit; the error the coordinator gave, or 0.
-  private async commit(this: Ref<this>, cluster: Ref<Cluster>, member: Ref<Membership>, positions: Mut<Position[]>): Promise<i64> throws KafkaError | IoError | AbortError {
+  private async commit(
+    this: Ref<this>,
+    cluster: Ref<Cluster>,
+    member: Ref<Membership>,
+    positions: Mut<Position[]>,
+  ): Promise<i64> throws KafkaError | IoError | AbortError {
     let moved: usize[] = [];
-    for (let i: usize = 0; i < positions.length; i++) if (positions[i].offset !== positions[i].committed) moved.push(i);
+    for (let i: usize = 0; i < positions.length; i++)
+      if (positions[i].offset !== positions[i].committed) moved.push(i);
     if (moved.length === 0) return 0;
     let topics: string[] = [];
-    for (const i of moved) if (!topics.includes(positions[i].topic)) topics.push(positions[i].topic.clone());
+    for (const i of moved)
+      if (!topics.includes(positions[i].topic))
+        topics.push(positions[i].topic.clone());
     let body: u8[] = [];
     putString(body, this.config.groupId);
     put32(body, member.generation);
@@ -1038,7 +1345,13 @@ export class Consumer {
   }
 
   // One fetch from each leader of the partitions, giving their messages from each position on.
-  private async fetch(this: Ref<this>, cluster: Ref<Cluster>, positions: Mut<Position[]>, maxWait: i64, maxBytes: i64): Promise<EachMessagePayload[]> throws KafkaError | IoError | AbortError {
+  private async fetch(
+    this: Ref<this>,
+    cluster: Ref<Cluster>,
+    positions: Mut<Position[]>,
+    maxWait: i64,
+    maxBytes: i64,
+  ): Promise<EachMessagePayload[]> throws KafkaError | IoError | AbortError {
     let out: EachMessagePayload[] = [];
     if (positions.length === 0) {
       await sleep(maxWait);
@@ -1048,13 +1361,16 @@ export class Consumer {
     let leaderOf: i64[] = [];
     for (const p of positions) {
       const ls = await cluster.partitions(p.topic);
-      const l = (ls.length as i64) > p.partition ? ls[p.partition as usize] : -1;
+      const l =
+        (ls.length as i64) > p.partition ? ls[p.partition as usize] : -1;
       leaderOf.push(l);
       if (!leaders.includes(l)) leaders.push(l);
     }
     for (const leader of leaders) {
       let topics: string[] = [];
-      for (let i: usize = 0; i < positions.length; i++) if (leaderOf[i] === leader && !topics.includes(positions[i].topic)) topics.push(positions[i].topic.clone());
+      for (let i: usize = 0; i < positions.length; i++)
+        if (leaderOf[i] === leader && !topics.includes(positions[i].topic))
+          topics.push(positions[i].topic.clone());
       let body: u8[] = [];
       put32(body, -1);
       put32(body, maxWait);
@@ -1065,7 +1381,8 @@ export class Consumer {
       for (const t of topics) {
         putString(body, t);
         let n: i64 = 0;
-        for (let i: usize = 0; i < positions.length; i++) if (leaderOf[i] === leader && positions[i].topic === t) n += 1;
+        for (let i: usize = 0; i < positions.length; i++)
+          if (leaderOf[i] === leader && positions[i].topic === t) n += 1;
         put32(body, n);
         for (let i: usize = 0; i < positions.length; i++) {
           if (leaderOf[i] !== leader || positions[i].topic !== t) continue;
@@ -1092,7 +1409,12 @@ export class Consumer {
           }
           const records = r.bytesOrNull();
           let at: i64 = -1;
-          for (let x: usize = 0; x < positions.length; x++) if (positions[x].topic === topic && positions[x].partition === partition) at = x as i64;
+          for (let x: usize = 0; x < positions.length; x++)
+            if (
+              positions[x].topic === topic &&
+              positions[x].partition === partition
+            )
+              at = x as i64;
           if (at < 0) continue;
           if (error === 1) {
             const reset = await this.listOffset(cluster, topic, partition);
@@ -1105,9 +1427,19 @@ export class Consumer {
               await cluster.refresh(names);
               continue;
             }
-            throw failed(error, "fetching '" + topic + "' partition " + String(partition));
+            throw failed(
+              error,
+              "fetching '" + topic + "' partition " + String(partition),
+            );
           }
-          if (records !== null) readBatches(records, topic, partition, positions[at as usize].offset, out);
+          if (records !== null)
+            readBatches(
+              records,
+              topic,
+              partition,
+              positions[at as usize].offset,
+              out,
+            );
         }
       }
     }
@@ -1117,7 +1449,13 @@ export class Consumer {
 
 // The messages in a fetch's record batches from an offset on. A batch cut short at the end, as a
 // fetch's size limit leaves one, is passed over until the next fetch.
-function readBatches(bytes: u8[], topic: string, partition: i64, from: i64, out: Mut<EachMessagePayload[]>): void throws KafkaError {
+function readBatches(
+  bytes: u8[],
+  topic: string,
+  partition: i64,
+  from: i64,
+  out: Mut<EachMessagePayload[]>,
+): void throws KafkaError {
   let r = new Reader(bytes);
   while ((r.bytes.length as i64) - r.at >= 61) {
     const base = r.i64();
@@ -1126,9 +1464,16 @@ function readBatches(bytes: u8[], topic: string, partition: i64, from: i64, out:
     const end = r.at + length;
     r.i32();
     const magic = r.i8();
-    if (magic !== 2) throw new KafkaError("a record batch is in format " + String(magic) + ", and this client reads format 2", 2);
+    if (magic !== 2)
+      throw new KafkaError(
+        "a record batch is in format " +
+          String(magic) +
+          ", and this client reads format 2",
+        2,
+      );
     const crc = r.i32() & 0xffffffff;
-    if (crc32c(r.bytes.slice(r.at, end), 0) !== crc) throw new KafkaError("a record batch fails its CRC-32C check", 2);
+    if (crc32c(r.bytes.slice(r.at, end), 0) !== crc)
+      throw new KafkaError("a record batch fails its CRC-32C check", 2);
     const attributes = r.i16();
     r.i32();
     const firstTimestamp = r.i64();
@@ -1141,7 +1486,13 @@ function readBatches(bytes: u8[], topic: string, partition: i64, from: i64, out:
       r.at = end;
       continue;
     }
-    if ((attributes & 7) !== 0) throw new KafkaError("a record batch is compressed with codec " + String(attributes & 7) + ", and this client reads only uncompressed batches", 2);
+    if ((attributes & 7) !== 0)
+      throw new KafkaError(
+        "a record batch is compressed with codec " +
+          String(attributes & 7) +
+          ", and this client reads only uncompressed batches",
+        2,
+      );
     for (let i = 0; i < count; i++) {
       r.varint();
       r.i8();
@@ -1157,7 +1508,17 @@ function readBatches(bytes: u8[], topic: string, partition: i64, from: i64, out:
         headers[text(k)] = text(v);
       }
       if (offset < from) continue;
-      out.push({ topic: topic.clone(), partition: partition, message: { offset: offset, key: key, value: value, headers: headers, timestamp: firstTimestamp + tsDelta } });
+      out.push({
+        topic: topic.clone(),
+        partition: partition,
+        message: {
+          offset: offset,
+          key: key,
+          value: value,
+          headers: headers,
+          timestamp: firstTimestamp + tsDelta,
+        },
+      });
     }
     r.at = end;
   }

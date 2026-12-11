@@ -1,13 +1,29 @@
 import type { Expr, Pattern, Stmt } from "./parser.fsh";
-import { forEachChild, NodeSet, walk, walkWhile, type AnyNode } from "./nodes.fsh";
+import {
+  forEachChild,
+  NodeSet,
+  walk,
+  walkWhile,
+  type AnyNode,
+} from "./nodes.fsh";
 
 // Whether control never reaches the end of these statements. A loop whose condition is
 // always true never finishes unless a `break` leaves it, and an exhaustive switch always runs a case.
-export function alwaysReturns(stmts: Ref<Stmt[]>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): boolean {
+export function alwaysReturns(
+  stmts: Ref<Stmt[]>,
+  broken: Ref<NodeSet<Stmt>>,
+  continued: Ref<NodeSet<Stmt>>,
+  exhaustive: Ref<NodeSet<Stmt>>,
+): boolean {
   return stmts.some((s) => alwaysReturnsStmt(s, broken, continued, exhaustive));
 }
 
-function alwaysReturnsStmt(s: Ref<Stmt>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): boolean {
+function alwaysReturnsStmt(
+  s: Ref<Stmt>,
+  broken: Ref<NodeSet<Stmt>>,
+  continued: Ref<NodeSet<Stmt>>,
+  exhaustive: Ref<NodeSet<Stmt>>,
+): boolean {
   switch (s.kind) {
     case "return":
     case "throw":
@@ -17,27 +33,53 @@ function alwaysReturnsStmt(s: Ref<Stmt>, broken: Ref<NodeSet<Stmt>>, continued: 
     case "expr":
       return exhaustive.has(s);
     case "if":
-      return s.else !== undefined && alwaysReturns(s.then, broken, continued, exhaustive) && alwaysReturns(s.else, broken, continued, exhaustive);
+      return (
+        s.else !== undefined &&
+        alwaysReturns(s.then, broken, continued, exhaustive) &&
+        alwaysReturns(s.else, broken, continued, exhaustive)
+      );
     case "block":
       return alwaysReturns(s.body, broken, continued, exhaustive);
     case "unsafe":
       return alwaysReturns(s.body, broken, continued, exhaustive);
     // Either the block finishes or an error sends control to the catch, so both must leave.
     case "try":
-      return (alwaysReturns(s.block, broken, continued, exhaustive) && (s.handler === undefined || alwaysReturns(s.handler, broken, continued, exhaustive)))
-        || (s.finalizer !== undefined && alwaysReturns(s.finalizer, broken, continued, exhaustive));
+      return (
+        (alwaysReturns(s.block, broken, continued, exhaustive) &&
+          (s.handler === undefined ||
+            alwaysReturns(s.handler, broken, continued, exhaustive))) ||
+        (s.finalizer !== undefined &&
+          alwaysReturns(s.finalizer, broken, continued, exhaustive))
+      );
     case "labeled":
-      return !broken.has(s) && alwaysReturnsStmt(s.body, broken, continued, exhaustive);
+      return (
+        !broken.has(s) &&
+        alwaysReturnsStmt(s.body, broken, continued, exhaustive)
+      );
     case "while":
       return isTrue(s.cond) && !broken.has(s);
     case "for":
       return (s.test === undefined || isTrue(s.test)) && !broken.has(s);
     case "doWhile":
       // A `continue` skips the rest of the body to test the condition.
-      return !broken.has(s) && (isTrue(s.cond) || (alwaysReturns(s.body, broken, continued, exhaustive) && !continued.has(s)));
+      return (
+        !broken.has(s) &&
+        (isTrue(s.cond) ||
+          (alwaysReturns(s.body, broken, continued, exhaustive) &&
+            !continued.has(s)))
+      );
     case "switch":
       // Every case falls through to the last body, so it decides, provided some case runs.
-      return (s.cases.some((c) => c.test === undefined) || exhaustive.has(s)) && !broken.has(s) && alwaysReturns(s.cases[s.cases.length - 1]!.body, broken, continued, exhaustive);
+      return (
+        (s.cases.some((c) => c.test === undefined) || exhaustive.has(s)) &&
+        !broken.has(s) &&
+        alwaysReturns(
+          s.cases[s.cases.length - 1]!.body,
+          broken,
+          continued,
+          exhaustive,
+        )
+      );
     default:
       return false;
   }
@@ -50,10 +92,13 @@ function collectAssigned(root: AnyNode): Set<string> {
   walk(root, (item) => {
     if (item.of !== "expr") return;
     const n = item.node;
-    if (n.kind === "assign" && n.target.kind === "ident") names.add(n.target.name);
-    if (n.kind === "update" && n.operand.kind === "ident") names.add(n.operand.name);
+    if (n.kind === "assign" && n.target.kind === "ident")
+      names.add(n.target.name);
+    if (n.kind === "update" && n.operand.kind === "ident")
+      names.add(n.operand.name);
     // A destructuring assignment assigns each name its pattern holds.
-    if (n.kind === "destructure") for (const name of patternNames(n.pattern)) names.add(name);
+    if (n.kind === "destructure")
+      for (const name of patternNames(n.pattern)) names.add(name);
   });
   return names;
 }
@@ -75,11 +120,19 @@ export function closureAssigned(body: Ref<Stmt[]> | undefined): Set<string> {
       // A name the function takes as a parameter, or declares, is its own.
       if (Array.isArray(n.body)) {
         for (const name of assignedNames(n.body)) {
-          if (!n.params.some((p) => patternNames(p.pattern).includes(name)) && assignsOwn(n.body, name)) names.add(name);
+          if (
+            !n.params.some((p) => patternNames(p.pattern).includes(name)) &&
+            assignsOwn(n.body, name)
+          )
+            names.add(name);
         }
       } else {
         for (const name of collectAssigned({ of: "expr", node: n.body })) {
-          if (!n.params.some((p) => patternNames(p.pattern).includes(name)) && assignsOwnNode({ of: "expr", node: n.body }, name)) names.add(name);
+          if (
+            !n.params.some((p) => patternNames(p.pattern).includes(name)) &&
+            assignsOwnNode({ of: "expr", node: n.body }, name)
+          )
+            names.add(name);
         }
       }
       return false;
@@ -88,7 +141,11 @@ export function closureAssigned(body: Ref<Stmt[]> | undefined): Set<string> {
       const n = item.node;
       if (n.body !== undefined) {
         for (const name of assignedNames(n.body)) {
-          if (!n.params.some((p) => patternNames(p.pattern).includes(name)) && assignsOwn(n.body, name)) names.add(name);
+          if (
+            !n.params.some((p) => patternNames(p.pattern).includes(name)) &&
+            assignsOwn(n.body, name)
+          )
+            names.add(name);
         }
         return false;
       }
@@ -99,7 +156,8 @@ export function closureAssigned(body: Ref<Stmt[]> | undefined): Set<string> {
 }
 
 function declaresStmt(s: Ref<Stmt>, name: string): boolean {
-  if (s.kind === "let") return s.declarations.some((x) => patternNames(x.target).includes(name));
+  if (s.kind === "let")
+    return s.declarations.some((x) => patternNames(x.target).includes(name));
   if (s.kind === "function") return s.name === name;
   return s.kind === "class" && s.name === name;
 }
@@ -115,35 +173,105 @@ function assignsOwnNode(item: AnyNode, name: string): boolean {
   }
   if (item.of === "expr") {
     const e = item.node;
-    if ((e.kind === "assign" && e.target.kind === "ident" && e.target.name === name) || (e.kind === "update" && e.operand.kind === "ident" && e.operand.name === name)) {
+    if (
+      (e.kind === "assign" &&
+        e.target.kind === "ident" &&
+        e.target.name === name) ||
+      (e.kind === "update" &&
+        e.operand.kind === "ident" &&
+        e.operand.name === name)
+    ) {
       return true;
     }
     if (e.kind === "destructure" && patternNames(e.pattern).includes(name)) {
       return true;
     }
-    if (e.kind === "arrow" && e.params.some((p) => patternNames(p.pattern).includes(name))) return false;
-    if (e.kind === "function" && e.params.some((p) => patternNames(p.pattern).includes(name))) return false;
+    if (
+      e.kind === "arrow" &&
+      e.params.some((p) => patternNames(p.pattern).includes(name))
+    )
+      return false;
+    if (
+      e.kind === "function" &&
+      e.params.some((p) => patternNames(p.pattern).includes(name))
+    )
+      return false;
   } else if (item.of === "stmt") {
     const s = item.node;
-    if (s.kind === "function" && s.params.some((p) => patternNames(p.pattern).includes(name))) return false;
-    if (s.kind === "for" && s.init !== undefined && declaresStmt(s.init, name)) return false;
-    if (s.kind === "forOf" && s.left.kind === "let" && declaresStmt(s.left, name)) return false;
-    if (s.kind === "forOf" && (s.left.kind === "ident" || s.left.kind === "array" || s.left.kind === "object") && patternNames(s.left).includes(name)) return true;
-    if (s.kind === "forIn" && s.left.kind === "let" && declaresStmt(s.left, name)) return false;
-    if (s.kind === "try" && s.param !== undefined && patternNames(s.param).includes(name)) {
-      if (!declares(s.block, name) && s.block.some((b) => assignsOwnNode({ of: "stmt", node: b }, name))) return true;
-      if (s.finalizer !== undefined && !declares(s.finalizer, name) && s.finalizer.some((f) => assignsOwnNode({ of: "stmt", node: f }, name))) return true;
+    if (
+      s.kind === "function" &&
+      s.params.some((p) => patternNames(p.pattern).includes(name))
+    )
+      return false;
+    if (s.kind === "for" && s.init !== undefined && declaresStmt(s.init, name))
+      return false;
+    if (
+      s.kind === "forOf" &&
+      s.left.kind === "let" &&
+      declaresStmt(s.left, name)
+    )
+      return false;
+    if (
+      s.kind === "forOf" &&
+      (s.left.kind === "ident" ||
+        s.left.kind === "array" ||
+        s.left.kind === "object") &&
+      patternNames(s.left).includes(name)
+    )
+      return true;
+    if (
+      s.kind === "forIn" &&
+      s.left.kind === "let" &&
+      declaresStmt(s.left, name)
+    )
+      return false;
+    if (
+      s.kind === "try" &&
+      s.param !== undefined &&
+      patternNames(s.param).includes(name)
+    ) {
+      if (
+        !declares(s.block, name) &&
+        s.block.some((b) => assignsOwnNode({ of: "stmt", node: b }, name))
+      )
+        return true;
+      if (
+        s.finalizer !== undefined &&
+        !declares(s.finalizer, name) &&
+        s.finalizer.some((f) => assignsOwnNode({ of: "stmt", node: f }, name))
+      )
+        return true;
       return false;
     }
   } else if (item.of === "classMember") {
     const m = item.node;
-    if (m.kind === "method" && m.params.some((p) => patternNames(p.pattern).includes(name))) return false;
-    if (m.kind === "constructor" && m.params.some((p) => patternNames(p.pattern).includes(name))) return false;
-    if (m.kind === "set" && m.params.some((p) => patternNames(p.pattern).includes(name))) return false;
+    if (
+      m.kind === "method" &&
+      m.params.some((p) => patternNames(p.pattern).includes(name))
+    )
+      return false;
+    if (
+      m.kind === "constructor" &&
+      m.params.some((p) => patternNames(p.pattern).includes(name))
+    )
+      return false;
+    if (
+      m.kind === "set" &&
+      m.params.some((p) => patternNames(p.pattern).includes(name))
+    )
+      return false;
   } else if (item.of === "objectProp") {
     const p = item.node;
-    if (p.kind === "method" && p.params.some((q) => patternNames(q.pattern).includes(name))) return false;
-    if (p.kind === "set" && p.params.some((q) => patternNames(q.pattern).includes(name))) return false;
+    if (
+      p.kind === "method" &&
+      p.params.some((q) => patternNames(q.pattern).includes(name))
+    )
+      return false;
+    if (
+      p.kind === "set" &&
+      p.params.some((q) => patternNames(q.pattern).includes(name))
+    )
+      return false;
   }
   let hit = false;
   forEachChild(item, (c) => {
@@ -176,7 +304,8 @@ function collectPatternNames(p: Ref<Pattern>, names: Mut<string[]>): void {
   if (p.kind === "ident") names.push(p.name);
   else if (p.kind === "default") collectPatternNames(p.target, names);
   else if (p.kind === "array") {
-    for (const x of p.elements) if (x !== undefined) collectPatternNames(x, names);
+    for (const x of p.elements)
+      if (x !== undefined) collectPatternNames(x, names);
     if (p.rest !== undefined) collectPatternNames(p.rest, names);
   } else if (p.kind === "object") {
     for (const x of p.props) collectPatternNames(x.value, names);

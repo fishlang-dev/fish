@@ -15,16 +15,38 @@ export function domainToUnicode(domain: string): string {
 
 // Letters NFKD leaves whole that a slug spells in ASCII, as npm's slugify and @sindresorhus/slugify
 // write them.
-const SLUG_LETTERS: Map<string, string> = new Map<string, string>([["ß", "ss"], ["æ", "ae"], ["Æ", "AE"], ["ø", "o"], ["Ø", "O"], ["œ", "oe"], ["Œ", "OE"], ["đ", "d"], ["Đ", "D"], ["ð", "d"], ["Ð", "D"], ["ł", "l"], ["Ł", "L"], ["þ", "th"], ["Þ", "TH"], ["ı", "i"]]);
+const SLUG_LETTERS: Map<string, string> = new Map<string, string>([
+  ["ß", "ss"],
+  ["æ", "ae"],
+  ["Æ", "AE"],
+  ["ø", "o"],
+  ["Ø", "O"],
+  ["œ", "oe"],
+  ["Œ", "OE"],
+  ["đ", "d"],
+  ["Đ", "D"],
+  ["ð", "d"],
+  ["Ð", "D"],
+  ["ł", "l"],
+  ["Ł", "L"],
+  ["þ", "th"],
+  ["Þ", "TH"],
+  ["ı", "i"],
+]);
 
 // Text as a URL slug: diacritics stripped through NFKD, letters and digits of any script kept,
 // every other run of characters one separator, none at either end, lowercased unless told not to.
-export function slugify(text: string, options?: { separator?: string; lowercase?: boolean }): string {
+export function slugify(
+  text: string,
+  options?: { separator?: string; lowercase?: boolean },
+): string {
   const separator = options?.separator ?? "-";
   let spelled = "";
-  for (const c of text.normalize("NFKD").replace(/\p{M}+/gu, "")) spelled += SLUG_LETTERS.get(c) ?? c;
+  for (const c of text.normalize("NFKD").replace(/\p{M}+/gu, ""))
+    spelled += SLUG_LETTERS.get(c) ?? c;
   let parts: string[] = [];
-  for (const word of spelled.split(/[^\p{L}\p{N}]+/u)) if (word.length > 0) parts.push(word);
+  for (const word of spelled.split(/[^\p{L}\p{N}]+/u))
+    if (word.length > 0) parts.push(word);
   const slug = parts.join(separator);
   return options?.lowercase === false ? slug : slug.toLowerCase();
 }
@@ -60,7 +82,11 @@ export function levenshtein(a: string, b: string): i64 {
     row[0] = i as i64;
     for (let j: usize = 1; j <= y.length; j++) {
       const above = row[j];
-      row[j] = Math.min(above + 1, row[j - 1] + 1, diagonal + (x[i - 1] === y[j - 1] ? 0 : 1));
+      row[j] = Math.min(
+        above + 1,
+        row[j - 1] + 1,
+        diagonal + (x[i - 1] === y[j - 1] ? 0 : 1),
+      );
       diagonal = above;
     }
   }
@@ -114,7 +140,10 @@ export function damerauLevenshtein(a: string, b: string): i64 {
 
 // The candidate nearest the word by Levenshtein distance, the first of any tied, or null when
 // there are none.
-export function closest(word: string, candidates: Ref<string[]>): string | null {
+export function closest(
+  word: string,
+  candidates: Ref<string[]>,
+): string | null {
   let best: string | null = null;
   let bestDistance: i64 = 0;
   for (const c of candidates) {
@@ -140,8 +169,39 @@ export function splitLines(text: string): string[] {
 // and emoji, 0 for combining marks, joiners and variation selectors, 1 otherwise, as wcwidth and
 // npm's string-width count them.
 function columns(c: i64): i64 {
-  if (c === 0x200B || c === 0x200C || c === 0x200D || c === 0x2060 || c === 0xFEFF || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0x0300 && c <= 0x036F) || (c >= 0x1AB0 && c <= 0x1AFF) || (c >= 0x1DC0 && c <= 0x1DFF) || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE20 && c <= 0xFE2F) || (c >= 0xE0100 && c <= 0xE01EF)) return 0;
-  if ((c >= 0x1100 && c <= 0x115F) || (c >= 0x2E80 && c <= 0x303E) || (c >= 0x3041 && c <= 0x33FF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xA000 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFF60) || (c >= 0xFFE0 && c <= 0xFFE6) || (c >= 0x1F300 && c <= 0x1F64F) || (c >= 0x1F900 && c <= 0x1F9FF) || (c >= 0x1FA70 && c <= 0x1FAFF) || (c >= 0x20000 && c <= 0x3FFFD)) return 2;
+  if (
+    c === 0x200b ||
+    c === 0x200c ||
+    c === 0x200d ||
+    c === 0x2060 ||
+    c === 0xfeff ||
+    (c >= 0xfe00 && c <= 0xfe0f) ||
+    (c >= 0x0300 && c <= 0x036f) ||
+    (c >= 0x1ab0 && c <= 0x1aff) ||
+    (c >= 0x1dc0 && c <= 0x1dff) ||
+    (c >= 0x20d0 && c <= 0x20ff) ||
+    (c >= 0xfe20 && c <= 0xfe2f) ||
+    (c >= 0xe0100 && c <= 0xe01ef)
+  )
+    return 0;
+  if (
+    (c >= 0x1100 && c <= 0x115f) ||
+    (c >= 0x2e80 && c <= 0x303e) ||
+    (c >= 0x3041 && c <= 0x33ff) ||
+    (c >= 0x3400 && c <= 0x4dbf) ||
+    (c >= 0x4e00 && c <= 0x9fff) ||
+    (c >= 0xa000 && c <= 0xa4cf) ||
+    (c >= 0xac00 && c <= 0xd7a3) ||
+    (c >= 0xf900 && c <= 0xfaff) ||
+    (c >= 0xfe30 && c <= 0xfe4f) ||
+    (c >= 0xff00 && c <= 0xff60) ||
+    (c >= 0xffe0 && c <= 0xffe6) ||
+    (c >= 0x1f300 && c <= 0x1f64f) ||
+    (c >= 0x1f900 && c <= 0x1f9ff) ||
+    (c >= 0x1fa70 && c <= 0x1faff) ||
+    (c >= 0x20000 && c <= 0x3fffd)
+  )
+    return 2;
   return 1;
 }
 
@@ -156,7 +216,11 @@ export function displayWidth(text: string): i64 {
 // displayWidth does. Line breaks already there are kept, and so is each line's leading
 // indentation. A word wider than the width stands on a line of its own, or is cut at the width
 // when `hard` is set.
-export function wrap(text: string, width: i64, options?: { hard?: boolean }): string {
+export function wrap(
+  text: string,
+  width: i64,
+  options?: { hard?: boolean },
+): string {
   const hard = options?.hard ?? false;
   let out: string[] = [];
   for (const line of splitLines(text)) {
@@ -207,7 +271,8 @@ export function wrap(text: string, width: i64, options?: { hard?: boolean }): st
 export function dedent(text: string): string {
   let lines = splitLines(text);
   if (lines.length > 1 && lines[0].trim().length === 0) lines.shift();
-  if (lines.length > 1 && lines[lines.length - 1].trim().length === 0) lines.pop();
+  if (lines.length > 1 && lines[lines.length - 1].trim().length === 0)
+    lines.pop();
   let shared = -1;
   for (const line of lines) {
     if (line.trim().length === 0) continue;
@@ -215,7 +280,10 @@ export function dedent(text: string): string {
     if (shared < 0 || indent < shared) shared = indent;
   }
   let out: string[] = [];
-  for (const line of lines) out.push(line.trim().length === 0 ? "" : line.slice(shared < 0 ? 0 : shared));
+  for (const line of lines)
+    out.push(
+      line.trim().length === 0 ? "" : line.slice(shared < 0 ? 0 : shared),
+    );
   return out.join("\n");
 }
 
@@ -252,7 +320,11 @@ export function words(text: string): string[] {
 function isSeparator(c: string): boolean {
   const code = c.charCodeAt(0) as i64;
   if (code >= 128) return c.trim().length === 0;
-  return !((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122));
+  return !(
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122)
+  );
 }
 
 function isUpper(c: string): boolean {
@@ -270,7 +342,8 @@ function capitalized(word: string): string {
 // "fooBarBaz": the first word lowercased, each later one capitalized.
 export function toCamelCase(text: string): string {
   let out = "";
-  for (const w of words(text)) out += out.length === 0 ? w.toLowerCase() : capitalized(w);
+  for (const w of words(text))
+    out += out.length === 0 ? w.toLowerCase() : capitalized(w);
   return out;
 }
 
@@ -285,7 +358,10 @@ export function toPascalCase(text: string): string {
 // comptime doesn't run.
 function joined(text: string, separator: string, upper: boolean): string {
   let out = "";
-  for (const w of words(text)) out += (out.length === 0 ? "" : separator) + (upper ? w.toUpperCase() : w.toLowerCase());
+  for (const w of words(text))
+    out +=
+      (out.length === 0 ? "" : separator) +
+      (upper ? w.toUpperCase() : w.toLowerCase());
   return out;
 }
 

@@ -33,11 +33,18 @@ function at(dir: string, specifier: string, want: string): void {
 
 function near(dir: string, specifier: string, part: string): void {
   const got = found(dir, specifier);
-  assert(got.includes(part), `'${specifier}': expected it to contain\n${part}\n--- got\n${got}`);
+  assert(
+    got.includes(part),
+    `'${specifier}': expected it to contain\n${part}\n--- got\n${got}`,
+  );
 }
 
 // A file's export names, sorted when `sorted`, or why it has none.
-function exported(file: string, specifier: string | undefined, sorted: boolean): string[] | string {
+function exported(
+  file: string,
+  specifier: string | undefined,
+  sorted: boolean,
+): string[] | string {
   try {
     const e = exportsOf({ last: 0 }, file, specifier);
     if (typeof e === "string") return e;
@@ -63,7 +70,10 @@ function refusal(dir: string, file: string): string {
 
 test("typings, types, main and index.d.ts, in that order", () => {
   const dir = project([
-    ["node_modules/a/package.json", `{"types":"no.d.ts","typings":"lib/a.d.ts"}`],
+    [
+      "node_modules/a/package.json",
+      `{"types":"no.d.ts","typings":"lib/a.d.ts"}`,
+    ],
     ["node_modules/a/lib/a.d.ts", ""],
     ["node_modules/a2/package.json", `{"types":"gone.d.ts","main":"main.js"}`],
     ["node_modules/a2/main.d.ts", ""],
@@ -85,12 +95,21 @@ test("typings, types, main and index.d.ts, in that order", () => {
 
 test("exports as a string, conditions in their own order, and subpath patterns", () => {
   const dir = project([
-    ["node_modules/e/package.json", `{"exports":"./e.js","types":"ignored.d.ts"}`],
+    [
+      "node_modules/e/package.json",
+      `{"exports":"./e.js","types":"ignored.d.ts"}`,
+    ],
     ["node_modules/e/e.d.ts", ""],
-    ["node_modules/f/package.json", `{"exports":{"require":"./f.cjs","import":"./f.mjs","types":"./types/f.d.ts"}}`],
+    [
+      "node_modules/f/package.json",
+      `{"exports":{"require":"./f.cjs","import":"./f.mjs","types":"./types/f.d.ts"}}`,
+    ],
     ["node_modules/f/f.d.mts", ""],
     ["node_modules/f/types/f.d.ts", ""],
-    ["node_modules/g/package.json", `{"exports":{".":{"types":"./g.d.ts"},"./utils":{"import":"./utils.mjs"},"./features/*":"./dist/features/*.js","./features/x/*":"./x/*.js","./internal/*":null}}`],
+    [
+      "node_modules/g/package.json",
+      `{"exports":{".":{"types":"./g.d.ts"},"./utils":{"import":"./utils.mjs"},"./features/*":"./dist/features/*.js","./features/x/*":"./x/*.js","./internal/*":null}}`,
+    ],
     ["node_modules/g/g.d.ts", ""],
     ["node_modules/g/utils.d.mts", ""],
     ["node_modules/g/dist/features/one.d.ts", ""],
@@ -102,26 +121,42 @@ test("exports as a string, conditions in their own order, and subpath patterns",
   at(dir, "g/utils", "node_modules/g/utils.d.mts");
   at(dir, "g/features/one", "node_modules/g/dist/features/one.d.ts");
   at(dir, "g/features/x/two", "node_modules/g/x/two.d.ts");
-  near(dir, "g/internal/secret", "doesn't export './internal/secret' in its package.json 'exports'");
+  near(
+    dir,
+    "g/internal/secret",
+    "doesn't export './internal/secret' in its package.json 'exports'",
+  );
   near(dir, "g/nope", "doesn't export './nope'");
   removed(dir);
 });
 
 test("node and require conditions, typesVersions, and .d.mts and .d.cts beside .d.ts", () => {
   const dir = project([
-    ["node_modules/n/package.json", `{"exports":{"node":"./n.js","browser":"./b.js"}}`],
+    [
+      "node_modules/n/package.json",
+      `{"exports":{"node":"./n.js","browser":"./b.js"}}`,
+    ],
     ["node_modules/n/n.d.ts", ""],
     ["node_modules/n/b.d.ts", ""],
-    ["node_modules/r/package.json", `{"exports":{".":{"require":"./r.cjs"},"./sub":{"node":{"require":"./sub.cjs"}}}}`],
+    [
+      "node_modules/r/package.json",
+      `{"exports":{".":{"require":"./r.cjs"},"./sub":{"node":{"require":"./sub.cjs"}}}}`,
+    ],
     ["node_modules/r/r.d.cts", ""],
     ["node_modules/r/sub.d.cts", ""],
-    ["node_modules/v/package.json", `{"types":"./index.d.ts","typesVersions":{"<4.0":{"*":["old/*"]},">=4.2":{"*":["ts4.2/*"],"exact":["special.d.ts"]}}}`],
+    [
+      "node_modules/v/package.json",
+      `{"types":"./index.d.ts","typesVersions":{"<4.0":{"*":["old/*"]},">=4.2":{"*":["ts4.2/*"],"exact":["special.d.ts"]}}}`,
+    ],
     ["node_modules/v/index.d.ts", ""],
     ["node_modules/v/old/index.d.ts", ""],
     ["node_modules/v/ts4.2/index.d.ts", ""],
     ["node_modules/v/ts4.2/util.d.ts", ""],
     ["node_modules/v/special.d.ts", ""],
-    ["node_modules/w/package.json", `{"typesVersions":{"*":{"lib/*":["missing/*","dist/*"]}}}`],
+    [
+      "node_modules/w/package.json",
+      `{"typesVersions":{"*":{"lib/*":["missing/*","dist/*"]}}}`,
+    ],
     ["node_modules/w/index.d.ts", ""],
     ["node_modules/w/dist/x.d.ts", ""],
     ["node_modules/m/package.json", `{}`],
@@ -181,8 +216,16 @@ test("each miss says where it looked", () => {
     ["node_modules/m/package.json", `{"types":"gone.d.ts"}`],
     ["node_modules/n/package.json", "{ not json"],
   ]);
-  at(dir, "none", `missing: can't find the package 'none': no 'node_modules/none' in '${join(dir, "src")}' or any directory above it; install it with npm`);
-  at(dir, "l", "missing: 'l' has no TypeScript declarations: its package.json gives no 'types', and it has no index.d.ts, and there is no '@types/l'; Fish types a package from its declarations");
+  at(
+    dir,
+    "none",
+    `missing: can't find the package 'none': no 'node_modules/none' in '${join(dir, "src")}' or any directory above it; install it with npm`,
+  );
+  at(
+    dir,
+    "l",
+    "missing: 'l' has no TypeScript declarations: its package.json gives no 'types', and it has no index.d.ts, and there is no '@types/l'; Fish types a package from its declarations",
+  );
   near(dir, "m", "'m' names 'gone.d.ts' as its 'types', which isn't there");
   near(dir, "n", "'n' has a package.json that isn't JSON");
   removed(dir);
@@ -208,22 +251,57 @@ export default camelCase;
 test("a declaration file's exports, through its re-exports", () => {
   const dir = project([
     ["node_modules/p/index.d.ts", declarations()],
-    ["node_modules/p/more.d.ts", "export declare function fromMore(): void;\nexport default 1;\n"],
+    [
+      "node_modules/p/more.d.ts",
+      "export declare function fromMore(): void;\nexport default 1;\n",
+    ],
   ]);
   try {
     const read = exportsOf({ last: 0 }, join(dir, "node_modules/p/index.d.ts"));
-    assert(typeof read !== "string", `the exports: ${typeof read === "string" ? read : ""}`);
+    assert(
+      typeof read !== "string",
+      `the exports: ${typeof read === "string" ? read : ""}`,
+    );
     if (typeof read === "string") return;
     let keys: string[] = [];
     for (const k of read.names.keys()) keys.push(k);
     keys.sort();
-    same(JSON.stringify(keys), JSON.stringify(["Box", "Kind", "Mode", "OTHER", "Options", "VERSION", "camelCase", "default", "fromMore", "ns", "plain", "renamed", "shown"]), "the names");
+    same(
+      JSON.stringify(keys),
+      JSON.stringify([
+        "Box",
+        "Kind",
+        "Mode",
+        "OTHER",
+        "Options",
+        "VERSION",
+        "camelCase",
+        "default",
+        "fromMore",
+        "ns",
+        "plain",
+        "renamed",
+        "shown",
+      ]),
+      "the names",
+    );
     let where: string[] = [];
     for (const name of ["shown", "fromMore", "renamed", "default"]) {
       const d = read.names.get(name)!;
-      where.push(`${relative(dir, d.file)}:${d.src.slice(0, d.at.start as i64).split("\n").length}`);
+      where.push(
+        `${relative(dir, d.file)}:${d.src.slice(0, d.at.start as i64).split("\n").length}`,
+      );
     }
-    same(JSON.stringify(where), JSON.stringify(["node_modules/p/index.d.ts:8", "node_modules/p/more.d.ts:1", "node_modules/p/more.d.ts:1", "node_modules/p/index.d.ts:1"]), "where each is declared");
+    same(
+      JSON.stringify(where),
+      JSON.stringify([
+        "node_modules/p/index.d.ts:8",
+        "node_modules/p/more.d.ts:1",
+        "node_modules/p/more.d.ts:1",
+        "node_modules/p/index.d.ts:1",
+      ]),
+      "where each is declared",
+    );
   } catch (e) {
     assert(false, `reading the exports threw: ${e.message}`);
   }
@@ -232,11 +310,21 @@ test("a declaration file's exports, through its re-exports", () => {
 
 test("export = a namespace, and a types package's declare module", () => {
   const dir = project([
-    ["node_modules/q/index.d.ts", "declare function q(n: number): string;\ndeclare namespace q {\n  function chunk<T>(xs: T[], n: number): T[][];\n  const version: string;\n}\nexport = q;\n"],
-    ["node_modules/@types/r/index.d.ts", "declare module \"r\" {\n  export function run(): void;\n}\ndeclare module \"r/other\" {\n  export const x: number;\n}\n"],
+    [
+      "node_modules/q/index.d.ts",
+      "declare function q(n: number): string;\ndeclare namespace q {\n  function chunk<T>(xs: T[], n: number): T[][];\n  const version: string;\n}\nexport = q;\n",
+    ],
+    [
+      "node_modules/@types/r/index.d.ts",
+      'declare module "r" {\n  export function run(): void;\n}\ndeclare module "r/other" {\n  export const x: number;\n}\n',
+    ],
     ["node_modules/r/index.js", ""],
   ]);
-  same(shown(exported(join(dir, "node_modules/q/index.d.ts"), undefined, true)), JSON.stringify(["chunk", "default", "version"]), "q's names");
+  same(
+    shown(exported(join(dir, "node_modules/q/index.d.ts"), undefined, true)),
+    JSON.stringify(["chunk", "default", "version"]),
+    "q's names",
+  );
   const t = findTypings(join(dir, "main.fsh"), "r");
   const r = "file" in t ? shown(exported(t.file, "r", false)) : t.missing;
   same(r, JSON.stringify(["run"]), "r's names");
@@ -247,23 +335,37 @@ test("an import from a package that doesn't have the name is refused saying what
   const dir = project([
     ["node_modules/p/index.d.ts", declarations()],
     ["node_modules/p/more.d.ts", "export declare function fromMore(): void;\n"],
-    ["b.fsh", "import { nope } from \"p\";\nfunction main() {}\n"],
-    ["c.fsh", "import { x } from \"absent\";\nfunction main() {}\n"],
+    ["b.fsh", 'import { nope } from "p";\nfunction main() {}\n'],
+    ["c.fsh", 'import { x } from "absent";\nfunction main() {}\n'],
   ]);
-  same(refusal(dir, "b.fsh"), "'p' has no export 'nope'; its declarations in 'node_modules/p/index.d.ts' export 'Box', 'Kind', 'Mode', 'OTHER', 'Options', 'VERSION', 'camelCase', 'default', 'fromMore', 'ns', 'plain', 'renamed', and 1 more", "a missing name");
+  same(
+    refusal(dir, "b.fsh"),
+    "'p' has no export 'nope'; its declarations in 'node_modules/p/index.d.ts' export 'Box', 'Kind', 'Mode', 'OTHER', 'Options', 'VERSION', 'camelCase', 'default', 'fromMore', 'ns', 'plain', 'renamed', and 1 more",
+    "a missing name",
+  );
   const absent = refusal(dir, "c.fsh");
-  assert(absent.startsWith("can't find the package 'absent'"), `a missing package: ${absent}`);
+  assert(
+    absent.startsWith("can't find the package 'absent'"),
+    `a missing package: ${absent}`,
+  );
   removed(dir);
 });
 
 test("a relative entry path searches from its directory up", () => {
-  const dir = project([["node_modules/p/index.d.ts", ""], ["src/main.fsh", ""]]);
+  const dir = project([
+    ["node_modules/p/index.d.ts", ""],
+    ["src/main.fsh", ""],
+  ]);
   const cwd = process.cwd();
   try {
     process.chdir(join(dir, "src"));
     const t = findTypings("main.fsh", "p");
     process.chdir(cwd);
-    same("file" in t ? relative(dir, t.file) : t.missing, "node_modules/p/index.d.ts", "the found file");
+    same(
+      "file" in t ? relative(dir, t.file) : t.missing,
+      "node_modules/p/index.d.ts",
+      "the found file",
+    );
   } catch (e) {
     assert(false, `can't change directory: ${e.message}`);
   }
@@ -272,15 +374,27 @@ test("a relative entry path searches from its directory up", () => {
 
 test("conditions and arrays fall through to one with a declaration, and null ends the search", () => {
   const dir = project([
-    ["node_modules/a/package.json", `{"exports":{".":{"import":"./esm/index.mjs","require":"./index.js","default":"./index.js"}}}`],
+    [
+      "node_modules/a/package.json",
+      `{"exports":{".":{"import":"./esm/index.mjs","require":"./index.js","default":"./index.js"}}}`,
+    ],
     ["node_modules/a/index.d.ts", ""],
-    ["node_modules/b/package.json", `{"exports":{"types":"./missing.d.ts","default":"./b.js"}}`],
+    [
+      "node_modules/b/package.json",
+      `{"exports":{"types":"./missing.d.ts","default":"./b.js"}}`,
+    ],
     ["node_modules/b/b.d.ts", ""],
     ["node_modules/c/package.json", `{"exports":{".":["./nope.js","./c.js"]}}`],
     ["node_modules/c/c.d.ts", ""],
-    ["node_modules/d/package.json", `{"exports":{"types":null,"default":"./d.js"}}`],
+    [
+      "node_modules/d/package.json",
+      `{"exports":{"types":null,"default":"./d.js"}}`,
+    ],
     ["node_modules/d/d.d.ts", ""],
-    ["node_modules/e/package.json", `{"exports":{"./*":"./one/*.js","./*.js":"./two/*.js","./x":"dist/x.js","./y":"./../y.js","./z":"./z"}}`],
+    [
+      "node_modules/e/package.json",
+      `{"exports":{"./*":"./one/*.js","./*.js":"./two/*.js","./x":"dist/x.js","./y":"./../y.js","./z":"./z"}}`,
+    ],
     ["node_modules/e/two/f.d.ts", ""],
     ["node_modules/e/dist/x.d.ts", ""],
     ["node_modules/e/z.d.ts", ""],
@@ -291,25 +405,47 @@ test("conditions and arrays fall through to one with a declaration, and null end
   near(dir, "d", "doesn't export '.'");
   // The longer pattern wins a tie; a target must be written from './', stay inside, and name a file.
   at(dir, "e/f.js", "node_modules/e/two/f.d.ts");
-  for (const sub of ["x", "y", "z"]) near(dir, `e/${sub}`, `exports './${sub}', but none of what it maps it to has a declaration file`);
+  for (const sub of ["x", "y", "z"])
+    near(
+      dir,
+      `e/${sub}`,
+      `exports './${sub}', but none of what it maps it to has a declaration file`,
+    );
   removed(dir);
 });
 
 test("a symlinked package resolves to its real path, and its own dependencies beside it", () => {
   const dir = project([
-    ["node_modules/.pnpm/a@1/node_modules/a/index.d.ts", "export * from 'dep';\n"],
-    ["node_modules/.pnpm/a@1/node_modules/dep/index.d.ts", "export declare const fromDep: number;\n"],
+    [
+      "node_modules/.pnpm/a@1/node_modules/a/index.d.ts",
+      "export * from 'dep';\n",
+    ],
+    [
+      "node_modules/.pnpm/a@1/node_modules/dep/index.d.ts",
+      "export declare const fromDep: number;\n",
+    ],
   ]);
   try {
-    symlinkSync(join(dir, "node_modules/.pnpm/a@1/node_modules/a"), join(dir, "node_modules/a"));
+    symlinkSync(
+      join(dir, "node_modules/.pnpm/a@1/node_modules/a"),
+      join(dir, "node_modules/a"),
+    );
   } catch (e) {
     assert(false, `can't link: ${e.message}`);
   }
   const t = findTypings(join(dir, "src/main.fsh"), "a");
   assert("file" in t, `not found: ${"missing" in t ? t.missing : ""}`);
   if ("file" in t) {
-    same(relative(dir, t.file), "node_modules/.pnpm/a@1/node_modules/a/index.d.ts", "the found file");
-    same(shown(exported(t.file, "a", false)), JSON.stringify(["fromDep"]), "its names");
+    same(
+      relative(dir, t.file),
+      "node_modules/.pnpm/a@1/node_modules/a/index.d.ts",
+      "the found file",
+    );
+    same(
+      shown(exported(t.file, "a", false)),
+      JSON.stringify(["fromDep"]),
+      "its names",
+    );
   }
   removed(dir);
 });
@@ -335,50 +471,156 @@ function names(files: Ref<[string, string][]>, spec: string = "a"): string {
 }
 
 test("names imported and exported again, implicit exports, and cycles", () => {
-  same(names([
-    ["node_modules/a/index.d.ts", "import { A } from './x';\nimport * as ns from './x';\nimport D from './x';\nexport { A, ns, D };\nexport import z = require('./x');\n"],
-    ["node_modules/a/x.d.ts", "export declare const A: number;\nexport default 1;\n"],
-  ]), JSON.stringify(["A", "D", "ns", "z"]), "names exported again");
-  same(names([["node_modules/a/index.d.ts", "import { Y } from './y';\ndeclare const a: number;\nexport declare const b: Y;\n"], ["node_modules/a/y.d.ts", "export type Y = number;\n"]]), JSON.stringify(["a", "b"]), "implicit exports");
-  same(names([["node_modules/@types/r/index.d.ts", "declare module 'r' { function run(): void; const v: number; interface I {} }\n"], ["node_modules/r/index.js", ""]], "r"), JSON.stringify(["I", "run", "v"]), "a declare module");
-  same(names([
-    ["node_modules/a/index.d.ts", "export * from './a';\nexport { a as viaB } from './b';\n"],
-    ["node_modules/a/a.d.ts", "export * from './b';\nexport declare const a: number;\n"],
-    ["node_modules/a/b.d.ts", "export * from './a';\nexport declare const b: number;\n"],
-  ]), JSON.stringify(["a", "b", "viaB"]), "a cycle");
+  same(
+    names([
+      [
+        "node_modules/a/index.d.ts",
+        "import { A } from './x';\nimport * as ns from './x';\nimport D from './x';\nexport { A, ns, D };\nexport import z = require('./x');\n",
+      ],
+      [
+        "node_modules/a/x.d.ts",
+        "export declare const A: number;\nexport default 1;\n",
+      ],
+    ]),
+    JSON.stringify(["A", "D", "ns", "z"]),
+    "names exported again",
+  );
+  same(
+    names([
+      [
+        "node_modules/a/index.d.ts",
+        "import { Y } from './y';\ndeclare const a: number;\nexport declare const b: Y;\n",
+      ],
+      ["node_modules/a/y.d.ts", "export type Y = number;\n"],
+    ]),
+    JSON.stringify(["a", "b"]),
+    "implicit exports",
+  );
+  same(
+    names(
+      [
+        [
+          "node_modules/@types/r/index.d.ts",
+          "declare module 'r' { function run(): void; const v: number; interface I {} }\n",
+        ],
+        ["node_modules/r/index.js", ""],
+      ],
+      "r",
+    ),
+    JSON.stringify(["I", "run", "v"]),
+    "a declare module",
+  );
+  same(
+    names([
+      [
+        "node_modules/a/index.d.ts",
+        "export * from './a';\nexport { a as viaB } from './b';\n",
+      ],
+      [
+        "node_modules/a/a.d.ts",
+        "export * from './b';\nexport declare const a: number;\n",
+      ],
+      [
+        "node_modules/a/b.d.ts",
+        "export * from './a';\nexport declare const b: number;\n",
+      ],
+    ]),
+    JSON.stringify(["a", "b", "viaB"]),
+    "a cycle",
+  );
 });
 
 test("export = an imported module, an object's members, and a namespace's own exports", () => {
-  same(names([["node_modules/a/index.d.ts", "import X = require('./x');\nexport = X;\n"], ["node_modules/a/x.d.ts", "export declare const A: number;\n"]]), JSON.stringify(["A", "default"]), "an imported module");
-  same(names([["node_modules/a/index.d.ts", "declare const o: { p: number; m(): void };\nexport = o;\n"]]), JSON.stringify(["default", "m", "p"]), "an object's members");
-  same(names([["node_modules/a/index.d.ts", "declare namespace q { export { y }; const x: number; }\ndeclare const y: number;\nexport = q;\n"]]), JSON.stringify(["default", "y"]), "a namespace's own exports");
+  same(
+    names([
+      [
+        "node_modules/a/index.d.ts",
+        "import X = require('./x');\nexport = X;\n",
+      ],
+      ["node_modules/a/x.d.ts", "export declare const A: number;\n"],
+    ]),
+    JSON.stringify(["A", "default"]),
+    "an imported module",
+  );
+  same(
+    names([
+      [
+        "node_modules/a/index.d.ts",
+        "declare const o: { p: number; m(): void };\nexport = o;\n",
+      ],
+    ]),
+    JSON.stringify(["default", "m", "p"]),
+    "an object's members",
+  );
+  same(
+    names([
+      [
+        "node_modules/a/index.d.ts",
+        "declare namespace q { export { y }; const x: number; }\ndeclare const y: number;\nexport = q;\n",
+      ],
+    ]),
+    JSON.stringify(["default", "y"]),
+    "a namespace's own exports",
+  );
 });
 
 test("a Node built-in Fish lacks is named as one, and a re-export that can't be read is said", () => {
   const dir = project([
-    ["a.fsh", "import { Readable } from \"node:stream\";\nfunction main() {}\n"],
-    ["b.fsh", "import { x } from \"p\";\nfunction main() {}\n"],
-    ["node_modules/p/index.d.ts", "export * from 'gone';\nexport * from './missing';\n"],
+    ["a.fsh", 'import { Readable } from "node:stream";\nfunction main() {}\n'],
+    ["b.fsh", 'import { x } from "p";\nfunction main() {}\n'],
+    [
+      "node_modules/p/index.d.ts",
+      "export * from 'gone';\nexport * from './missing';\n",
+    ],
   ]);
-  same(refusal(dir, "a.fsh"), "'node:stream' is a Node module Fish's std doesn't have yet", "a Node built-in");
+  same(
+    refusal(dir, "a.fsh"),
+    "'node:stream' is a Node module Fish's std doesn't have yet",
+    "a Node built-in",
+  );
   const b = refusal(dir, "b.fsh");
-  assert(b.startsWith("'p' has no export 'x'; its declarations in 'node_modules/p/index.d.ts' export nothing; re-exporting from 'gone' failed: can't find the package 'gone'"), `a re-export that can't be read: ${b}`);
+  assert(
+    b.startsWith(
+      "'p' has no export 'x'; its declarations in 'node_modules/p/index.d.ts' export nothing; re-exporting from 'gone' failed: can't find the package 'gone'",
+    ),
+    `a re-export that can't be read: ${b}`,
+  );
   removed(dir);
 });
 
 test("a declaration file of globals isn't a module, and a cycle of re-exports stays quick", () => {
-  const globals = names([["node_modules/g/index.d.ts", "declare function $(s: string): void;\ndeclare const jq: number;\n"]], "g");
-  assert(globals.endsWith("index.d.ts' declares globals, not a module"), `globals: ${globals}`);
+  const globals = names(
+    [
+      [
+        "node_modules/g/index.d.ts",
+        "declare function $(s: string): void;\ndeclare const jq: number;\n",
+      ],
+    ],
+    "g",
+  );
+  assert(
+    globals.endsWith("index.d.ts' declares globals, not a module"),
+    `globals: ${globals}`,
+  );
   // Each file re-exports the next two, round a ring of 30.
-  let ring: [string, string][] = [["node_modules/a/index.d.ts", "export * from './f0';\n"]];
-  for (let i = 0; i < 30; i++) ring.push([`node_modules/a/f${i}.d.ts`, `export * from './f${(i + 1) % 30}';\nexport * from './f${(i + 2) % 30}';\nexport declare const v${i}: number;\n`]);
+  let ring: [string, string][] = [
+    ["node_modules/a/index.d.ts", "export * from './f0';\n"],
+  ];
+  for (let i = 0; i < 30; i++)
+    ring.push([
+      `node_modules/a/f${i}.d.ts`,
+      `export * from './f${(i + 1) % 30}';\nexport * from './f${(i + 2) % 30}';\nexport declare const v${i}: number;\n`,
+    ]);
   const dir = project(ring);
   const started = performance.now();
   const t = findTypings(join(dir, "src/main.fsh"), "a");
   const got = "file" in t ? exported(t.file, "a", true) : t.missing;
   const took = performance.now() - started;
   removed(dir);
-  assert(typeof got !== "string" && got.length === 30, `the ring's names: ${shown(got)}`);
+  assert(
+    typeof got !== "string" && got.length === 30,
+    `the ring's names: ${shown(got)}`,
+  );
   assert(took < 2000, `reading the ring took ${took} ms`);
 });
 

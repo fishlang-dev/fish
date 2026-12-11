@@ -11,7 +11,13 @@
 // compare. Deploying the service and publishing the numbers are left to whoever operates it.
 //
 // The fishc is `--fishc`, else FISHC, else `fishc` on PATH.
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "std:fs";
 import { availableParallelism, tmpdir } from "std:os";
 import { join, resolve } from "std:path";
 import { gzipSync, ZlibError } from "std:zlib";
@@ -19,7 +25,8 @@ import { environment, ran } from "../tests/harness.fsh";
 import { samples, shown, summarize, type Samples } from "./service.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
-const USAGE = "usage: fishc run scripts/soak.fsh -- [--fishc <path>] [--minutes <n>] [--port <n>] [--record]";
+const USAGE =
+  "usage: fishc run scripts/soak.fsh -- [--fishc <path>] [--minutes <n>] [--port <n>] [--record]";
 const TICK = 1000;
 // A request not answered in this long counts as not answered, and a probe as down.
 const PATIENCE = 2000;
@@ -39,7 +46,11 @@ function serviceEnv(dir: string, port: i64): { [name: string]: string } {
   return env;
 }
 
-async function firstLine(cmd: string[], cwd: string, env: { [name: string]: string }): Promise<string> {
+async function firstLine(
+  cmd: string[],
+  cwd: string,
+  env: { [name: string]: string },
+): Promise<string> {
   try {
     const r = await ran(cmd, cwd, env, null, LIMIT);
     return r.exitCode === 0 ? r.stdout.split("\n")[0].trim() : "";
@@ -60,7 +71,7 @@ async function status(url: string, init: RequestInit = {}): Promise<i64> {
 
 async function listening(base: string): Promise<boolean> {
   for (let i = 0; i < 100; i++) {
-    if (await status(base + "/healthz") === 200) return true;
+    if ((await status(base + "/healthz")) === 200) return true;
     await sleep(50);
   }
   return false;
@@ -68,11 +79,24 @@ async function listening(base: string): Promise<boolean> {
 
 // The service's resident memory in KiB, or -1 when ps can't say.
 async function rss(pid: i64): Promise<i64> {
-  return parseInt(await firstLine(["ps", "-o", "rss=", "-p", String(pid)], ROOT, environment("NO_COLOR"))) ?? -1;
+  return (
+    parseInt(
+      await firstLine(
+        ["ps", "-o", "rss=", "-p", String(pid)],
+        ROOT,
+        environment("NO_COLOR"),
+      ),
+    ) ?? -1
+  );
 }
 
 async function traffic(base: string, s: Mut<Samples>): Promise<void> {
-  for (const path of ["/api/v1/search?q=soak", "/api/v1/packages/soak", "/index/so/soak", "/api/v1/packages/soak/1.0.0/download"]) {
+  for (const path of [
+    "/api/v1/search?q=soak",
+    "/api/v1/packages/soak",
+    "/index/so/soak",
+    "/api/v1/packages/soak/1.0.0/download",
+  ]) {
     const start = performance.now();
     const got = await status(base + path);
     s.requests += 1;
@@ -90,8 +114,10 @@ async function main(): Promise<void> throws IoError | ZlibError {
   for (let i: usize = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--fishc" && i + 1 < args.length) fishc = args[++i]!;
-    else if (a === "--minutes" && i + 1 < args.length) minutes = parseFloat(args[++i]!) ?? -1.0;
-    else if (a === "--port" && i + 1 < args.length) port = parseInt(args[++i]!) ?? -1;
+    else if (a === "--minutes" && i + 1 < args.length)
+      minutes = parseFloat(args[++i]!) ?? -1.0;
+    else if (a === "--port" && i + 1 < args.length)
+      port = parseInt(args[++i]!) ?? -1;
     else if (a === "--record") record = true;
     else fail(USAGE);
   }
@@ -99,35 +125,64 @@ async function main(): Promise<void> throws IoError | ZlibError {
   if (port <= 0) fail("--port takes a port number above 0");
   const dir = mkdtempSync(join(tmpdir(), "fish-soak-"));
   const server = join(dir, "registry");
-  const made = await ran([fishc, "build", "registry/main.fsh", "--release", "-o", server], ROOT, environment("NO_COLOR"), null, LIMIT);
-  if (made.exitCode !== 0 || made.timedOut) fail(`building the registry failed:\n${made.stdout}${made.stderr}`);
+  const made = await ran(
+    [fishc, "build", "registry/main.fsh", "--release", "-o", server],
+    ROOT,
+    environment("NO_COLOR"),
+    null,
+    LIMIT,
+  );
+  if (made.exitCode !== 0 || made.timedOut)
+    fail(`building the registry failed:\n${made.stdout}${made.stderr}`);
   const env = serviceEnv(dir, port);
   const base = `http://127.0.0.1:${port}`;
   const token = await firstLine([server, "token", "soak"], dir, env.clone());
   if (token === "") fail("the registry made no publish token");
 
-  let child = Bun.spawn([server], { cwd: dir, env: env.clone(), stdout: "ignore", stderr: "inherit" });
-  if (!(await listening(base))) fail(`the registry didn't answer on port ${port}; is another program using it? Choose another with --port`);
+  let child = Bun.spawn([server], {
+    cwd: dir,
+    env: env.clone(),
+    stdout: "ignore",
+    stderr: "inherit",
+  });
+  if (!(await listening(base)))
+    fail(
+      `the registry didn't answer on port ${port}; is another program using it? Choose another with --port`,
+    );
   let auth = new Headers();
   auth.set("authorization", `Bearer ${token}`);
-  const published = await status(base + "/api/v1/packages/soak/1.0.0", { method: "PUT", headers: auth, body: gzipSync("soak") });
-  if (published !== 201) fail(`publishing the package the traffic reads was answered ${published}`);
+  const published = await status(base + "/api/v1/packages/soak/1.0.0", {
+    method: "PUT",
+    headers: auth,
+    body: gzipSync("soak"),
+  });
+  if (published !== 201)
+    fail(`publishing the package the traffic reads was answered ${published}`);
 
   let s = samples();
   const started = performance.now();
   const until = started + minutes * 60000.0;
-  console.log(`soak: running the registry for ${minutes} minute${minutes === 1.0 ? "" : "s"} on port ${port}`);
+  console.log(
+    `soak: running the registry for ${minutes} minute${minutes === 1.0 ? "" : "s"} on port ${port}`,
+  );
   while (performance.now() < until) {
     s.probes += 1;
-    if (await status(base + "/healthz") === 200) s.up += 1;
+    if ((await status(base + "/healthz")) === 200) s.up += 1;
     await traffic(base, s);
     const kb = await rss(child.pid);
     if (kb >= 0) s.rss.push(kb);
     const ended = await Promise.race([child.exited, sleep(TICK)]);
     if (ended !== null) {
       s.restarts += 1;
-      console.error(`soak: the registry exited with ${ended!}; starting it again`);
-      child = Bun.spawn([server], { cwd: dir, env: env.clone(), stdout: "ignore", stderr: "inherit" });
+      console.error(
+        `soak: the registry exited with ${ended!}; starting it again`,
+      );
+      child = Bun.spawn([server], {
+        cwd: dir,
+        env: env.clone(),
+        stdout: "ignore",
+        stderr: "inherit",
+      });
       await listening(base);
     }
   }
@@ -135,13 +190,30 @@ async function main(): Promise<void> throws IoError | ZlibError {
   await child.exited;
   rmSync(dir, { recursive: true, force: true });
 
-  const version = (await firstLine([fishc, "--version"], ROOT, environment("NO_COLOR"))).replace(/^fishc /, "");
-  const commit = await firstLine(["git", "rev-parse", "HEAD"], ROOT, environment("NO_COLOR"));
+  const version = (
+    await firstLine([fishc, "--version"], ROOT, environment("NO_COLOR"))
+  ).replace(/^fishc /, "");
+  const commit = await firstLine(
+    ["git", "rev-parse", "HEAD"],
+    ROOT,
+    environment("NO_COLOR"),
+  );
   const machine = `${process.platform}-${process.arch}, ${availableParallelism()} cores`;
-  const soak = summarize(s, { version, commit, date: new Date().toISOString(), machine, seconds: (performance.now() - started) / 1000.0 });
+  const soak = summarize(s, {
+    version,
+    commit,
+    date: new Date().toISOString(),
+    machine,
+    seconds: (performance.now() - started) / 1000.0,
+  });
   console.log(shown(soak));
   if (!record) return;
   const history = join(ROOT, "benchmarks", "service.jsonl");
-  writeFileSync(history, (existsSync(history) ? readFileSync(history, "utf8") : "") + JSON.stringify(soak) + "\n");
+  writeFileSync(
+    history,
+    (existsSync(history) ? readFileSync(history, "utf8") : "") +
+      JSON.stringify(soak) +
+      "\n",
+  );
   console.log("recorded in benchmarks/service.jsonl");
 }

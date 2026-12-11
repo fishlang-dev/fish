@@ -41,13 +41,38 @@ test("trace runtime: spawns, polls, wakes and socket waits as Trace Event JSON",
     write(file, SERVING);
     const built = fishc(root, ["build", file, "--trace-runtime", "-o", bin]);
     assert(built.code === 0, `build failed:\n${built.err}`);
-    const run = spawnSync("env", [`FISH_TRACE_RUNTIME=${trace}`, bin], { cwd: root });
+    const run = spawnSync("env", [`FISH_TRACE_RUNTIME=${trace}`, bin], {
+      cwd: root,
+    });
     const err = text(run.stderr);
-    assert(run.status === 0 && text(run.stdout) === "read 3\n", `run failed: ${err}`);
-    assert(err.startsWith("fish trace: ") && err.includes(` events written to ${trace}`), err);
+    assert(
+      run.status === 0 && text(run.stdout) === "read 3\n",
+      `run failed: ${err}`,
+    );
+    assert(
+      err.startsWith("fish trace: ") &&
+        err.includes(` events written to ${trace}`),
+      err,
+    );
     const json = read(trace);
-    assert(json.startsWith("{\"traceEvents\":[\n") && json.endsWith("\n],\"displayTimeUnit\":\"ms\"}\n"), json);
-    for (const want of ["\"cat\":\"spawn\"", "\"cat\":\"poll\"", "\"cat\":\"wake\"", "\"cat\":\"task\"", "\"name\":\"serveOne\"", "\"result\":\"ready\"", "\"cat\":\"io\"", "\"name\":\"read fd ", "\"ended\":\"ready\"", "\"args\":{\"name\":\"main\"}", "\"args\":{\"name\":\"reactor\"}"]) {
+    assert(
+      json.startsWith('{"traceEvents":[\n') &&
+        json.endsWith('\n],"displayTimeUnit":"ms"}\n'),
+      json,
+    );
+    for (const want of [
+      '"cat":"spawn"',
+      '"cat":"poll"',
+      '"cat":"wake"',
+      '"cat":"task"',
+      '"name":"serveOne"',
+      '"result":"ready"',
+      '"cat":"io"',
+      '"name":"read fd ',
+      '"ended":"ready"',
+      '"args":{"name":"main"}',
+      '"args":{"name":"reactor"}',
+    ]) {
       assert(json.includes(want), `no ${want} in the trace:\n${json}`);
     }
   } finally {
@@ -60,12 +85,38 @@ test("trace runtime: refused beside --profile, --heap-profile and --lib", () => 
   try {
     const file = join(root, "main.fsh");
     write(file, "function main() {}\n");
-    const profile = fishc(root, ["build", file, "--trace-runtime", "--profile"]);
-    assert(profile.code === 2 && profile.err.includes("'--trace-runtime' and '--profile' each instrument"), profile.err);
-    const heap = fishc(root, ["run", file, "--trace-runtime", "--heap-profile"]);
-    assert(heap.code === 2 && heap.err.includes("'--trace-runtime' and '--heap-profile' each instrument"), heap.err);
+    const profile = fishc(root, [
+      "build",
+      file,
+      "--trace-runtime",
+      "--profile",
+    ]);
+    assert(
+      profile.code === 2 &&
+        profile.err.includes(
+          "'--trace-runtime' and '--profile' each instrument",
+        ),
+      profile.err,
+    );
+    const heap = fishc(root, [
+      "run",
+      file,
+      "--trace-runtime",
+      "--heap-profile",
+    ]);
+    assert(
+      heap.code === 2 &&
+        heap.err.includes(
+          "'--trace-runtime' and '--heap-profile' each instrument",
+        ),
+      heap.err,
+    );
     const lib = fishc(root, ["build", file, "--trace-runtime", "--lib"]);
-    assert(lib.code === 2 && lib.err.includes("'--trace-runtime' can't build a library"), lib.err);
+    assert(
+      lib.code === 2 &&
+        lib.err.includes("'--trace-runtime' can't build a library"),
+      lib.err,
+    );
   } finally {
     removed(root);
   }

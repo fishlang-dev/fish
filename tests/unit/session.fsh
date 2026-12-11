@@ -27,10 +27,14 @@ async function main(): Promise<void> throws IoError | AbortError {
 }
 `;
 
-test("std:session keeps a session across requests over TCP by its signed cookie", () => {
-  const dir = scratch("fish-session-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout), "1 1\n2 1\n3 1\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:session keeps a session across requests over TCP by its signed cookie",
+  () => {
+    const dir = scratch("fish-session-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(text(ran.stdout), "1 1\n2 1\n3 1\n", "stdout");
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

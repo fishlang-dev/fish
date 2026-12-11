@@ -1,6 +1,14 @@
 // `fishc site`: a site's pages rendered through its layout by a program fishc writes under its cache,
 // which imports the layout and std:site, is built as a script and kept until a source changes.
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "std:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "std:fs";
 import { join, relative, resolve } from "std:path";
 import type { Subprocess } from "bun";
 import { sha256 } from "./scripts.fsh";
@@ -45,9 +53,15 @@ export function siteDir(root: string): string {
 // What is wrong with `root` as a site, or undefined when it has a layout and pages.
 /** @throws {IoError} */
 export function notSite(root: string): string | undefined {
-  if (!existsSync(root) || !statSync(root).isDirectory()) return `'${root}' isn't a directory`;
-  if (!existsSync(join(root, "layout.fsh"))) return `'${root}' has no layout.fsh; a site's layout.fsh exports 'layout(page: Page): Html', with Page from std:site`;
-  if (!existsSync(join(root, "pages")) || !statSync(join(root, "pages")).isDirectory()) return `'${root}' has no pages directory; a site's pages are the Markdown files under pages/`;
+  if (!existsSync(root) || !statSync(root).isDirectory())
+    return `'${root}' isn't a directory`;
+  if (!existsSync(join(root, "layout.fsh")))
+    return `'${root}' has no layout.fsh; a site's layout.fsh exports 'layout(page: Page): Html', with Page from std:site`;
+  if (
+    !existsSync(join(root, "pages")) ||
+    !statSync(join(root, "pages")).isDirectory()
+  )
+    return `'${root}' has no pages directory; a site's pages are the Markdown files under pages/`;
   return undefined;
 }
 
@@ -60,7 +74,8 @@ export function writeSiteProgram(root: string): string {
   if (!layout.startsWith(".")) layout = `./${layout}`;
   const script = join(dir, "site.fsh");
   const text = siteProgram(layout);
-  if (!existsSync(script) || readFileSync(script, "utf8") !== text) writeFileSync(script, text);
+  if (!existsSync(script) || readFileSync(script, "utf8") !== text)
+    writeFileSync(script, text);
   return script;
 }
 
@@ -93,14 +108,23 @@ function listed(dir: string, skip: string, lines: Mut<string[]>): void {
 // Runs the site's program with `args`, giving whether it exited cleanly.
 /** @throws {IoError} */
 function ran(binary: string, args: string[]): boolean {
-  const done = Bun.spawnSync([binary, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  const done = Bun.spawnSync([binary, ...args], {
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
   return done.exitCode === 0;
 }
 
 // Builds the site's program with `build`, which gives its binary or undefined when it doesn't
 // build, and writes the site in `mode`, giving the binary, or undefined when either fails.
 /** @throws {IoError} */
-export function buildSiteOnce(root: string, out: string, mode: string, build: (script: string) => string | undefined): string | undefined {
+export function buildSiteOnce(
+  root: string,
+  out: string,
+  mode: string,
+  build: (script: string) => string | undefined,
+): string | undefined {
   const binary = build(writeSiteProgram(root));
   if (binary === undefined) return undefined;
   return ran(binary!, [mode, root, out]) ? binary : undefined;
@@ -109,7 +133,12 @@ export function buildSiteOnce(root: string, out: string, mode: string, build: (s
 // `fishc site serve`: builds the site with the reload script, serves it, and rebuilds whenever a
 // file under the site changes, bumping the version the pages poll so they reload, until a signal.
 /** @throws {IoError} */
-export async function watchSite(root: string, out: string, port: string, build: (script: string) => string | undefined): Promise<never> {
+export async function watchSite(
+  root: string,
+  out: string,
+  port: string,
+  build: (script: string) => string | undefined,
+): Promise<never> {
   const s = listening();
   const version = join(siteDir(root), "version");
   let count = 0;
@@ -123,7 +152,10 @@ export async function watchSite(root: string, out: string, port: string, build: 
       if (binary !== undefined) {
         count += 1;
         writeFileSync(version, String(count));
-        if (server === undefined) server = Bun.spawn([binary!, "serve", out, port, version], { stdio: ["inherit", "inherit", "inherit"] });
+        if (server === undefined)
+          server = Bun.spawn([binary!, "serve", out, port, version], {
+            stdio: ["inherit", "inherit", "inherit"],
+          });
       } else {
         console.error("fishc site: waiting for changes");
       }

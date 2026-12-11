@@ -20,7 +20,11 @@ export class ToolError {
 // A tool as the server holds it: the arguments' JSON text in, the `tools/call` result's out.
 type __mcpRun = (args: string) => Promise<string>;
 // The tools by name, and each as `tools/list` lists it, shared by the server's methods.
-type __mcpTable = { names: RwLock<string[]>; listed: RwLock<string[]>; runs: RwLock<__mcpRun[]> };
+type __mcpTable = {
+  names: RwLock<string[]>;
+  listed: RwLock<string[]>;
+  runs: RwLock<__mcpRun[]>;
+};
 type __mcpInitialize = { protocolVersion?: string };
 type __mcpCall = { name: string; arguments?: Json };
 
@@ -32,17 +36,39 @@ export class McpServer {
   constructor(name: string, version: string) {
     // Named first: an empty array literal for a field of callables is typed 'never[]'.
     const runs: __mcpRun[] = [];
-    const table = shared<__mcpTable>({ names: new RwLock<string[]>([]), listed: new RwLock<string[]>([]), runs: new RwLock<__mcpRun[]>(runs) });
-    const info = '{"name":' + JSON.stringify(name) + ',"version":' + JSON.stringify(version) + "}";
-    let rpc = new RpcServer();
-    rpc.method("initialize", async (p: __mcpInitialize): Promise<Json | RpcError> => {
-      const asked = p.protocolVersion ?? "";
-      const chosen = __MCP_VERSIONS.includes(asked) ? asked : "2025-11-25";
-      return __mcpJson('{"protocolVersion":' + JSON.stringify(chosen) + ',"capabilities":{"tools":{"listChanged":false}},"serverInfo":' + info + "}");
+    const table = shared<__mcpTable>({
+      names: new RwLock<string[]>([]),
+      listed: new RwLock<string[]>([]),
+      runs: new RwLock<__mcpRun[]>(runs),
     });
-    rpc.method("ping", async (_p: Json): Promise<Json | RpcError> => __mcpJson("{}"));
+    const info =
+      '{"name":' +
+      JSON.stringify(name) +
+      ',"version":' +
+      JSON.stringify(version) +
+      "}";
+    let rpc = new RpcServer();
+    rpc.method(
+      "initialize",
+      async (p: __mcpInitialize): Promise<Json | RpcError> => {
+        const asked = p.protocolVersion ?? "";
+        const chosen = __MCP_VERSIONS.includes(asked) ? asked : "2025-11-25";
+        return __mcpJson(
+          '{"protocolVersion":' +
+            JSON.stringify(chosen) +
+            ',"capabilities":{"tools":{"listChanged":false}},"serverInfo":' +
+            info +
+            "}",
+        );
+      },
+    );
+    rpc.method("ping", async (_p: Json): Promise<Json | RpcError> =>
+      __mcpJson("{}"),
+    );
     const listing = table.clone();
-    rpc.method("tools/list", async (_p: Json): Promise<Json | RpcError> => __mcpJson('{"tools":[' + listing.listed.read((l) => l.join(",")) + "]}"));
+    rpc.method("tools/list", async (_p: Json): Promise<Json | RpcError> =>
+      __mcpJson('{"tools":[' + listing.listed.read((l) => l.join(",")) + "]}"),
+    );
     const calling = table.clone();
     rpc.method("tools/call", async (p: __mcpCall): Promise<Json | RpcError> => {
       const at = calling.names.read((n) => n.indexOf(p.name));
@@ -59,27 +85,60 @@ export class McpServer {
   // gives are read as A, a call whose arguments don't fit answered with a tool error saying why.
   // A string result is the tool's text; an object result is its structured content, described by
   // its outputSchema, and also its text as JSON.
-  tool<A, R>(this: Mut<this>, name: string, description: string, handler: (args: A) => Promise<R | ToolError>) {
+  tool<A, R>(
+    this: Mut<this>,
+    name: string,
+    description: string,
+    handler: (args: A) => Promise<R | ToolError>,
+  ) {
     const input = __mcpSchema<A>();
     const output = __mcpSchema<R>();
-    assert(__mcpRootType(input) === "object", "an MCP tool's arguments are an object type, as its inputSchema describes an object");
+    assert(
+      __mcpRootType(input) === "object",
+      "an MCP tool's arguments are an object type, as its inputSchema describes an object",
+    );
     const result = __mcpRootType(output);
-    assert(result === "object" || result === "string", "an MCP tool's result is an object type, which its outputSchema describes, or a string, which is its text");
+    assert(
+      result === "object" || result === "string",
+      "an MCP tool's result is an object type, which its outputSchema describes, or a string, which is its text",
+    );
     const structured = result === "object";
-    assert(!this.#table.names.read((n) => n.includes(name)), "an MCP server's tools each have a name of their own");
-    const listed = '{"name":' + JSON.stringify(name) + ',"description":' + JSON.stringify(description) + ',"inputSchema":' + input + (structured ? ',"outputSchema":' + output : "") + "}";
+    assert(
+      !this.#table.names.read((n) => n.includes(name)),
+      "an MCP server's tools each have a name of their own",
+    );
+    const listed =
+      '{"name":' +
+      JSON.stringify(name) +
+      ',"description":' +
+      JSON.stringify(description) +
+      ',"inputSchema":' +
+      input +
+      (structured ? ',"outputSchema":' + output : "") +
+      "}";
     const run: __mcpRun = async (args: string): Promise<string> => {
       let given: A;
       try {
         given = JSON.parse<A>(args);
       } catch (e) {
-        return __mcpToolError("the arguments don't fit the tool's inputSchema: " + e.message);
+        return __mcpToolError(
+          "the arguments don't fit the tool's inputSchema: " + e.message,
+        );
       }
       const answer = await handler(given);
       if (answer instanceof ToolError) return __mcpToolError(answer.message);
       const text = JSON.stringify(answer);
-      if (structured) return '{"content":[{"type":"text","text":' + JSON.stringify(text) + '}],"structuredContent":' + text + ',"isError":false}';
-      return '{"content":[{"type":"text","text":' + text + '}],"isError":false}';
+      if (structured)
+        return (
+          '{"content":[{"type":"text","text":' +
+          JSON.stringify(text) +
+          '}],"structuredContent":' +
+          text +
+          ',"isError":false}'
+        );
+      return (
+        '{"content":[{"type":"text","text":' + text + '}],"isError":false}'
+      );
     };
     this.#table.names.update((n) => {
       n.push(name);
@@ -111,14 +170,25 @@ export class McpServer {
     const rpc = this.#rpc.clone();
     return async (req: Request): Promise<Response> => {
       const origin = req.headers.get("origin");
-      if (origin !== null && !__mcpOriginAllowed(origin, origins)) return new Response("this server doesn't take requests from that origin\n", { status: 403 });
+      if (origin !== null && !__mcpOriginAllowed(origin, origins))
+        return new Response(
+          "this server doesn't take requests from that origin\n",
+          { status: 403 },
+        );
       if (req.method !== "POST") {
         let allow = new Headers();
         allow.set("allow", "POST");
-        return new Response("this MCP endpoint takes POST and opens no event stream\n", { status: 405, headers: allow });
+        return new Response(
+          "this MCP endpoint takes POST and opens no event stream\n",
+          { status: 405, headers: allow },
+        );
       }
       const version = req.headers.get("mcp-protocol-version");
-      if (version !== null && !__MCP_VERSIONS.includes(version)) return new Response("unsupported MCP-Protocol-Version: " + version + "\n", { status: 400 });
+      if (version !== null && !__MCP_VERSIONS.includes(version))
+        return new Response(
+          "unsupported MCP-Protocol-Version: " + version + "\n",
+          { status: 400 },
+        );
       const body = await req.text();
       const answer = await rpc.handle(body);
       if (answer === null) return new Response(null, { status: 202 });
@@ -157,12 +227,23 @@ function __mcpJson(text: string): Json | RpcError {
 }
 
 function __mcpToolError(message: string): string {
-  return '{"content":[{"type":"text","text":' + JSON.stringify(message) + '}],"isError":true}';
+  return (
+    '{"content":[{"type":"text","text":' +
+    JSON.stringify(message) +
+    '}],"isError":true}'
+  );
 }
 
 function __mcpOriginAllowed(origin: string, origins: Ref<string[]>): boolean {
   if (origins.includes(origin)) return true;
-  for (const local of ["http://localhost", "https://localhost", "http://127.0.0.1", "https://127.0.0.1", "http://[::1]", "https://[::1]"]) {
+  for (const local of [
+    "http://localhost",
+    "https://localhost",
+    "http://127.0.0.1",
+    "https://127.0.0.1",
+    "http://[::1]",
+    "https://[::1]",
+  ]) {
     if (origin === local || origin.startsWith(local + ":")) return true;
   }
   return false;

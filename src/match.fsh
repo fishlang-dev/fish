@@ -1,10 +1,33 @@
 import type { InstanceId } from "./ids.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
-import { nextId, type Ids, type NodeMap, type NodeSet, type Rewrites, type SiteTable } from "./nodes.fsh";
+import {
+  nextId,
+  type Ids,
+  type NodeMap,
+  type NodeSet,
+  type Rewrites,
+  type SiteTable,
+} from "./nodes.fsh";
 import type { Expr, JsName, Pattern } from "./parser.fsh";
 import { cloneExpr, clonePattern } from "./rebuild.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { isInteger, isNumeric, range, redundantBang, type Integer, type ClassType, type Field, type LiteralType, type ObjectType, type ParamType, type RecursiveType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
+import {
+  isInteger,
+  isNumeric,
+  range,
+  redundantBang,
+  type Integer,
+  type ClassType,
+  type Field,
+  type LiteralType,
+  type ObjectType,
+  type ParamType,
+  type RecursiveType,
+  type RefType,
+  type Type,
+  type VariantType,
+  type Typing,
+} from "./typing.fsh";
 
 // What `match` knows about patterns apart from checking expressions: what each pattern tests,
 // the names they bind, and which values of the matched type no arm covers.
@@ -26,7 +49,12 @@ export type PatternTest =
   // An object pattern: the members of a union it can match, each holding every field it names,
   // and for each field its name, its pattern and the field's type across those members; with
   // `...name`, that pattern and the object of the one shape's other fields it binds.
-  | { kind: "object"; shapes: Type[]; fields: [string, Pattern, Type][]; rest?: [Pattern, Type] }
+  | {
+      kind: "object";
+      shapes: Type[];
+      fields: [string, Pattern, Type][];
+      rest?: [Pattern, Type];
+    }
   // An array of exactly this many elements, each tested by its pattern.
   | { kind: "array"; element: Type; items: Pattern[] }
   // A `member`, an integer type or `string`, from `low` to `high`, both included: the integer, or
@@ -51,10 +79,19 @@ export type Shape = ObjectType | ClassType | ParamType | RecursiveType;
 
 // A pattern's information with each type it holds as an instance sees it.
 /** @throws {CompileError} */
-export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInfo {
+export function lowerPattern(
+  typing: Mut<Typing>,
+  info: PatternInfo,
+): PatternInfo {
   const type = typing.lower(info.type);
-  if (info.kind === "variant") return { ...info, type, variant: typing.lower(info.variant) as VariantType };
-  if (info.kind === "some") return { ...info, type, inner: typing.lower(info.inner) };
+  if (info.kind === "variant")
+    return {
+      ...info,
+      type,
+      variant: typing.lower(info.variant) as VariantType,
+    };
+  if (info.kind === "some")
+    return { ...info, type, inner: typing.lower(info.inner) };
   if (info.kind === "object") {
     const shapes = info.shapes.map((t) => typing.lower(t));
     // An interface's field may be an accessor in the instance that meets it.
@@ -63,21 +100,53 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
       const p = clonePattern(info.fields[i]![1]);
       const getter = (s: Type) => {
         const r = typeof s === "string" ? undefined : typing.rec(s);
-        return r?.kind === "class" && !objectFields(typing, s as ClassType).some((f) => f.name === key);
+        return (
+          r?.kind === "class" &&
+          !objectFields(typing, s as ClassType).some((f) => f.name === key)
+        );
       };
-      if (shapes.some((s) => getter(s))) throw unsupported("unsupported.objectPatternsReadingFieldGetterProvides", { start: p.start, end: p.end });
+      if (shapes.some((s) => getter(s)))
+        throw unsupported(
+          "unsupported.objectPatternsReadingFieldGetterProvides",
+          { start: p.start, end: p.end },
+        );
     }
-    const fields = info.fields.map(([k, p, t]): [string, Pattern, Type] => [k, clonePattern(p), typing.lower(t)]);
+    const fields = info.fields.map(([k, p, t]): [string, Pattern, Type] => [
+      k,
+      clonePattern(p),
+      typing.lower(t),
+    ]);
     if (info.rest === undefined) return { ...info, type, shapes, fields };
-    return { ...info, type, shapes, fields, rest: [clonePattern(info.rest[0]), typing.lower(info.rest[1])] };
+    return {
+      ...info,
+      type,
+      shapes,
+      fields,
+      rest: [clonePattern(info.rest[0]), typing.lower(info.rest[1])],
+    };
   }
-  if (info.kind === "array") return { ...info, type, element: typing.lower(info.element) };
+  if (info.kind === "array")
+    return { ...info, type, element: typing.lower(info.element) };
   if (info.kind === "literal") return { ...info, type };
   if (info.kind === "or") return { ...info, type };
   if (info.kind === "range") return { ...info, type };
-  if (info.kind === "at") return { ...info, type, target: clonePattern(info.target), pattern: clonePattern(info.pattern) };
-  if (info.kind === "typed") return { ...info, type, held: info.held.map((t) => typing.lower(t)), inner: typing.lower(info.inner), arg: clonePattern(info.arg) };
-  if (info.kind === "template") return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
+  if (info.kind === "at")
+    return {
+      ...info,
+      type,
+      target: clonePattern(info.target),
+      pattern: clonePattern(info.pattern),
+    };
+  if (info.kind === "typed")
+    return {
+      ...info,
+      type,
+      held: info.held.map((t) => typing.lower(t)),
+      inner: typing.lower(info.inner),
+      arg: clonePattern(info.arg),
+    };
+  if (info.kind === "template")
+    return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
   if (info.kind === "none") return { kind: "none", type };
   return { kind: "any", type };
 }
@@ -117,13 +186,17 @@ function widensAs(
   if (fromRaw === undefined || toRaw === undefined) return false;
   const from = typing.lower(fromRaw);
   const to = typing.lower(toRaw);
-  if (typing.kindOf(from) === "union" && from !== to && !typing.fits(from, to)) return false;
+  if (typing.kindOf(from) === "union" && from !== to && !typing.fits(from, to))
+    return false;
   return !isNumeric(to) && to !== "bigint" && typing.kindOf(to) !== "pointer";
 }
 
 function indexesType(typing: Mut<Typing>, t: Type): boolean {
   const lowered = typing.lower(t);
-  const held = typeof lowered !== "string" && typing.rec(lowered).kind === "ref" ? typing.lower(typing.rec(lowered as RefType).to) : lowered;
+  const held =
+    typeof lowered !== "string" && typing.rec(lowered).kind === "ref"
+      ? typing.lower(typing.rec(lowered as RefType).to)
+      : lowered;
   const kind = typing.kindOf(held);
   return kind === "array" || kind === "fixed";
 }
@@ -151,7 +224,11 @@ export function made(
     if (outerRaw === undefined) return false;
     const outerType = typing.lower(outerRaw);
     if (typing.kindOf(outerType) === "ref") return false;
-    if (e.kind === "satisfies" || e.kind === "unsafe" || (e.kind === "as" && widensAs(typing, types, coercions, rewrites, e))) {
+    if (
+      e.kind === "satisfies" ||
+      e.kind === "unsafe" ||
+      (e.kind === "as" && widensAs(typing, types, coercions, rewrites, e))
+    ) {
       e = cloneExpr(e.expr);
       continue;
     }
@@ -173,7 +250,13 @@ export function made(
       case "binary":
         return e.op === "+" || e.op === "??" || outerType === "bigint";
       case "member":
-        return calls.has(e) || copiesOut.has(e) || computed.has(e) || jsMembers.has(e) || jsStatics.has(e);
+        return (
+          calls.has(e) ||
+          copiesOut.has(e) ||
+          computed.has(e) ||
+          jsMembers.has(e) ||
+          jsStatics.has(e)
+        );
       case "ident":
         return copiesOut.has(e) || jsExports.has(e);
       case "index": {
@@ -183,7 +266,8 @@ export function made(
       case "nonNull": {
         if (e.narrows !== undefined || redundantBang(e)) return false;
         const innerRaw = valueTypeOf(types, coercions, rewrites, e.expr);
-        if (innerRaw === undefined || typing.lower(innerRaw) === "null") return false;
+        if (innerRaw === undefined || typing.lower(innerRaw) === "null")
+          return false;
         e = cloneExpr(e.expr);
         continue;
       }
@@ -194,7 +278,9 @@ export function made(
 }
 
 // The names a pattern binds, in order.
-export function bindings(p: Ref<Pattern>): Extract<Pattern, { kind: "ident" }>[] {
+export function bindings(
+  p: Ref<Pattern>,
+): Extract<Pattern, { kind: "ident" }>[] {
   switch (p.kind) {
     case "ident":
       return [{ ...p }];
@@ -208,7 +294,9 @@ export function bindings(p: Ref<Pattern>): Extract<Pattern, { kind: "ident" }>[]
       return found;
     }
     case "array":
-      return p.elements.flatMap((e): Extract<Pattern, { kind: "ident" }>[] => (e !== undefined ? bindings(e) : []));
+      return p.elements.flatMap((e): Extract<Pattern, { kind: "ident" }>[] =>
+        e !== undefined ? bindings(e) : [],
+      );
     case "template":
       return p.holes.flatMap((h) => bindings(h));
     case "typed":
@@ -222,7 +310,10 @@ export function bindings(p: Ref<Pattern>): Extract<Pattern, { kind: "ident" }>[]
 
 // Where each hole of a template pattern starts and ends in `s`, in UTF-16 units, or undefined
 // when `s` doesn't match. Codegen emits the same steps.
-export function templateBounds(s: string, quasis: Ref<string[]>): [i64, i64][] | undefined {
+export function templateBounds(
+  s: string,
+  quasis: Ref<string[]>,
+): [i64, i64][] | undefined {
   const first = quasis[0]!;
   if (!s.startsWith(first)) return undefined;
   const holes = quasis.length - 1;
@@ -260,10 +351,20 @@ type Case =
   | { kind: "open"; type: Type };
 
 function cases(typing: Mut<Typing>, t: Type): Case[] {
-  if (t === "boolean") return [typing.literalType(true), typing.literalType(false)].map((type): Case => ({ kind: "literal", type }));
+  if (t === "boolean")
+    return [typing.literalType(true), typing.literalType(false)].map(
+      (type): Case => ({ kind: "literal", type }),
+    );
   const r = typeof t === "string" ? undefined : typing.rec(t);
   const members: Type[] = r?.kind === "union" ? r.members : [t];
-  if (members.some((m) => m === "null") && members.length > 1) return [{ kind: "none" }, { kind: "some", inner: typing.unionType(members.filter((m) => m !== "null")) }];
+  if (members.some((m) => m === "null") && members.length > 1)
+    return [
+      { kind: "none" },
+      {
+        kind: "some",
+        inner: typing.unionType(members.filter((m) => m !== "null")),
+      },
+    ];
   let out: Case[] = [];
   for (const m of members) {
     if (m === "boolean") {
@@ -288,7 +389,13 @@ function cases(typing: Mut<Typing>, t: Type): Case[] {
       out.push({ kind: "variant", variant: m as VariantType });
       continue;
     }
-    if (r.kind === "object" || r.kind === "class" || (r.kind === "param" && (typing.kindOf(r.bound) === "object" || typing.kindOf(r.bound) === "interface"))) {
+    if (
+      r.kind === "object" ||
+      r.kind === "class" ||
+      (r.kind === "param" &&
+        (typing.kindOf(r.bound) === "object" ||
+          typing.kindOf(r.bound) === "interface"))
+    ) {
       out.push({ kind: "object", type: m as Shape });
       continue;
     }
@@ -310,21 +417,43 @@ type Row = Pattern[];
 // value of its type falls into, keeping the rows whose first pattern can match that case.
 // `recorded` is the table rather than a callback reading it: each recursion handing on a closure
 // of its own would make another instance of these functions, without end, under Fish.
-export function uncovered(typing: Mut<Typing>, ids: Mut<Ids>, rows: Row[], types: Type[], recorded: Ref<NodeMap<Pattern, PatternInfo>>): string[] | undefined {
+export function uncovered(
+  typing: Mut<Typing>,
+  ids: Mut<Ids>,
+  rows: Row[],
+  types: Type[],
+  recorded: Ref<NodeMap<Pattern, PatternInfo>>,
+): string[] | undefined {
   if (types.length === 0) return rows.length === 0 ? [] : undefined;
   const type = types[0]!;
   const rest = types.slice(1);
   let expanded: Row[] = [];
   for (const row of rows) {
     const tail = row.slice(1);
-    for (const p of alternatives(row[0]!, recorded)) expanded.push([clonePattern(p), ...tail]);
+    for (const p of alternatives(row[0]!, recorded))
+      expanded.push([clonePattern(p), ...tail]);
   }
-  const ranged = isInteger(type) && expanded.some((row) => info(recorded, row[0]!).kind === "range");
-  const all = ranged ? intervals(type as Integer, expanded, recorded) : cases(typing, type);
+  const ranged =
+    isInteger(type) &&
+    expanded.some((row) => info(recorded, row[0]!).kind === "range");
+  const all = ranged
+    ? intervals(type as Integer, expanded, recorded)
+    : cases(typing, type);
   // A member holding the union again splits into fields of the union, without end; where no row
   // takes the column apart, every value of it is covered alike, so it needs no split.
-  if (expanded.every((row) => info(recorded, row[0]!).kind === "any") && all.some((c) => c.kind === "object" && typing.kindOf(c.type) === "recursive")) {
-    const missing = uncovered(typing, ids, expanded.map((row) => row.slice(1)), rest, recorded);
+  if (
+    expanded.every((row) => info(recorded, row[0]!).kind === "any") &&
+    all.some(
+      (c) => c.kind === "object" && typing.kindOf(c.type) === "recursive",
+    )
+  ) {
+    const missing = uncovered(
+      typing,
+      ids,
+      expanded.map((row) => row.slice(1)),
+      rest,
+      recorded,
+    );
     return missing !== undefined ? ["_", ...missing] : undefined;
   }
   for (const c of all) {
@@ -336,14 +465,28 @@ export function uncovered(typing: Mut<Typing>, ids: Mut<Ids>, rows: Row[], types
       const parts = specialize(typing, ids, p, c, fields.length, recorded);
       if (parts !== undefined) kept.push([...parts, ...tail]);
     }
-    const missing = uncovered(typing, ids, kept, [...fields, ...rest], recorded);
-    if (missing !== undefined) return [render(typing, c, missing.slice(0, fields.length as i64)), ...missing.slice(fields.length as i64)];
+    const missing = uncovered(
+      typing,
+      ids,
+      kept,
+      [...fields, ...rest],
+      recorded,
+    );
+    if (missing !== undefined)
+      return [
+        render(typing, c, missing.slice(0, fields.length as i64)),
+        ...missing.slice(fields.length as i64),
+      ];
   }
   return undefined;
 }
 
 // An integer type's values cut at each end of the ranges and literals the first column tests.
-function intervals(t: Integer, rows: Ref<Row[]>, recorded: Ref<NodeMap<Pattern, PatternInfo>>): Case[] {
+function intervals(
+  t: Integer,
+  rows: Ref<Row[]>,
+  recorded: Ref<NodeMap<Pattern, PatternInfo>>,
+): Case[] {
   const [least, most] = range(t);
   let cuts: bigint[] = [least, most + 1n];
   const cut = (n: bigint) => {
@@ -363,50 +506,85 @@ function intervals(t: Integer, rows: Ref<Row[]>, recorded: Ref<NodeMap<Pattern, 
   cuts.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let out: Case[] = [];
   for (let i: usize = 0; i + 1 < cuts.length; i++) {
-    if (cuts[i]! < cuts[i + 1]!) out.push({ kind: "range", low: cuts[i]!, high: cuts[i + 1]! - 1n });
+    if (cuts[i]! < cuts[i + 1]!)
+      out.push({ kind: "range", low: cuts[i]!, high: cuts[i + 1]! - 1n });
   }
   return out;
 }
 
 // What checking recorded for `p`; the wildcards made while splitting columns were never checked,
 // and match anything.
-function info(recorded: Ref<NodeMap<Pattern, PatternInfo>>, p: Ref<Pattern>): PatternInfo {
+function info(
+  recorded: Ref<NodeMap<Pattern, PatternInfo>>,
+  p: Ref<Pattern>,
+): PatternInfo {
   const found = recorded.get(p);
   return found !== undefined ? found : { kind: "any", type: "void" };
 }
 
-function alternatives(p: Ref<Pattern>, recorded: Ref<NodeMap<Pattern, PatternInfo>>): Pattern[] {
+function alternatives(
+  p: Ref<Pattern>,
+  recorded: Ref<NodeMap<Pattern, PatternInfo>>,
+): Pattern[] {
   const found = info(recorded, p);
   if (found.kind === "at") return alternatives(found.pattern, recorded);
   if (found.kind !== "or") return [clonePattern(p)];
   let out: Pattern[] = [];
-  for (const a of found.alternatives) for (const alt of alternatives(a, recorded)) out.push(clonePattern(alt));
+  for (const a of found.alternatives)
+    for (const alt of alternatives(a, recorded)) out.push(clonePattern(alt));
   return out;
 }
 
 function fieldTypes(typing: Ref<Typing>, c: Ref<Case>): Type[] {
-  if (c.kind === "variant") return typing.rec(c.variant).fields.map((f) => f.type);
-  if (c.kind === "object") return objectFields(typing, c.type).map((f) => f.type);
+  if (c.kind === "variant")
+    return typing.rec(c.variant).fields.map((f) => f.type);
+  if (c.kind === "object")
+    return objectFields(typing, c.type).map((f) => f.type);
   if (c.kind === "some") return [c.inner];
   return [];
 }
 
 // The patterns for a case's fields when `p` can match a value of that case, or undefined.
-function specialize(typing: Ref<Typing>, ids: Mut<Ids>, p: Pattern, c: Ref<Case>, arity: usize, recorded: Ref<NodeMap<Pattern, PatternInfo>>): Pattern[] | undefined {
+function specialize(
+  typing: Ref<Typing>,
+  ids: Mut<Ids>,
+  p: Pattern,
+  c: Ref<Case>,
+  arity: usize,
+  recorded: Ref<NodeMap<Pattern, PatternInfo>>,
+): Pattern[] | undefined {
   const found = info(recorded, p);
   const start = p.start;
   const end = p.end;
-  const wild: Pattern[] = Array.from({ length: arity }, (): Pattern => ({ id: nextId(ids), kind: "wildcard", start, end }));
+  const wild: Pattern[] = Array.from({ length: arity }, (): Pattern => ({
+    id: nextId(ids),
+    kind: "wildcard",
+    start,
+    end,
+  }));
   // On an Option, a pattern for a value is a pattern for what `Some` holds.
-  if (c.kind === "some" && found.kind !== "some" && found.kind !== "none" && found.kind !== "any") return [p];
+  if (
+    c.kind === "some" &&
+    found.kind !== "some" &&
+    found.kind !== "none" &&
+    found.kind !== "any"
+  )
+    return [p];
   switch (found.kind) {
     case "any":
       return wild;
     case "literal":
-      if (c.kind === "range") return c.low === c.high && c.low === found.value ? [] : undefined;
-      return c.kind === "literal" && ((found.member !== undefined && c.type === found.member) || typing.rec(c.type).value === found.value) ? [] : undefined;
+      if (c.kind === "range")
+        return c.low === c.high && c.low === found.value ? [] : undefined;
+      return c.kind === "literal" &&
+        ((found.member !== undefined && c.type === found.member) ||
+          typing.rec(c.type).value === found.value)
+        ? []
+        : undefined;
     case "range":
-      return c.kind === "range" && found.low <= c.low && c.high <= found.high ? [] : undefined;
+      return c.kind === "range" && found.low <= c.low && c.high <= found.high
+        ? []
+        : undefined;
     case "typed":
       return typedCovers(typing, found.held, c) ? wild : undefined;
     case "none":
@@ -414,13 +592,18 @@ function specialize(typing: Ref<Typing>, ids: Mut<Ids>, p: Pattern, c: Ref<Case>
     case "some":
       return c.kind === "some" ? [found.arg] : undefined;
     case "variant":
-      return c.kind === "variant" && c.variant === found.variant ? found.args : undefined;
+      return c.kind === "variant" && c.variant === found.variant
+        ? found.args
+        : undefined;
     case "object": {
       // A field the pattern leaves out matches anything.
-      if (c.kind !== "object" || !found.shapes.some((s) => s === c.type)) return undefined;
+      if (c.kind !== "object" || !found.shapes.some((s) => s === c.type))
+        return undefined;
       return objectFields(typing, c.type).map((f): Pattern => {
         const pair = found.fields.find(([k]) => k === f.name);
-        return pair !== undefined ? pair[1] : { id: nextId(ids), kind: "wildcard", start, end };
+        return pair !== undefined
+          ? pair[1]
+          : { id: nextId(ids), kind: "wildcard", start, end };
       });
     }
     default:
@@ -429,12 +612,23 @@ function specialize(typing: Ref<Typing>, ids: Mut<Ids>, p: Pattern, c: Ref<Case>
 }
 
 // Whether a type pattern's members take in every value of a case.
-function typedCovers(typing: Ref<Typing>, held: Ref<Type[]>, c: Ref<Case>): boolean {
+function typedCovers(
+  typing: Ref<Typing>,
+  held: Ref<Type[]>,
+  c: Ref<Case>,
+): boolean {
   switch (c.kind) {
     case "literal": {
       const r = typing.rec(c.type);
-      if (held.includes(c.type) || (r.owner?.of !== undefined && held.includes(r.owner!.of!))) return true;
-      return (typeof r.value === "boolean" && held.includes("boolean")) || (typeof r.value === "string" && held.includes("string"));
+      if (
+        held.includes(c.type) ||
+        (r.owner?.of !== undefined && held.includes(r.owner!.of!))
+      )
+        return true;
+      return (
+        (typeof r.value === "boolean" && held.includes("boolean")) ||
+        (typeof r.value === "string" && held.includes("string"))
+      );
     }
     case "none":
       return held.includes("null");
@@ -455,10 +649,16 @@ function typedCovers(typing: Ref<Typing>, held: Ref<Type[]>, c: Ref<Case>): bool
 // included.
 export function objectFields(typing: Ref<Typing>, t: Shape): Field[] {
   const r = typing.rec(t);
-  if (r.kind === "recursive") return typing.kindOf(r.of) === "object" || typing.kindOf(r.of) === "class" ? objectFields(typing, r.of as Shape) : [];
+  if (r.kind === "recursive")
+    return typing.kindOf(r.of) === "object" || typing.kindOf(r.of) === "class"
+      ? objectFields(typing, r.of as Shape)
+      : [];
   if (r.kind === "param" || r.kind === "object") return typing.fieldsOf(t);
-  const baseFields: Field[] = r.base !== undefined ? objectFields(typing, r.base) : [];
-  return [...baseFields, ...r.fields].filter((f) => (f.access ?? "public") === "public");
+  const baseFields: Field[] =
+    r.base !== undefined ? objectFields(typing, r.base) : [];
+  return [...baseFields, ...r.fields].filter(
+    (f) => (f.access ?? "public") === "public",
+  );
 }
 
 function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
@@ -472,13 +672,20 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
     case "some":
       return fields[0]!;
     case "variant":
-      return fields.length > 0 ? `${typing.rec(c.variant).name}(${fields.join(", ")})` : typing.rec(c.variant).name;
+      return fields.length > 0
+        ? `${typing.rec(c.variant).name}(${fields.join(", ")})`
+        : typing.rec(c.variant).name;
     case "object": {
       // A field left out of an object pattern matches anything, so only the telling ones show.
-      const shown = objectFields(typing, c.type).flatMap((f, i): string[] => (fields[i as usize] === "_" ? [] : [`${f.name}: ${fields[i as usize]}`]));
+      const shown = objectFields(typing, c.type).flatMap((f, i): string[] =>
+        fields[i as usize] === "_" ? [] : [`${f.name}: ${fields[i as usize]}`],
+      );
       // An instance is named by its class, as a class pattern names it.
       const r = typing.rec(c.type);
-      if (r.kind === "class") return shown.length > 0 ? `${r.name}({ ${shown.join(", ")} })` : `${r.name}()`;
+      if (r.kind === "class")
+        return shown.length > 0
+          ? `${r.name}({ ${shown.join(", ")} })`
+          : `${r.name}()`;
       return shown.length > 0 ? `{ ${shown.join(", ")} }` : "_";
     }
     default:
@@ -487,7 +694,20 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
 }
 
 // The error for a value no arm covers, naming the case to add, or the catch-all.
-export function missing(typing: Mut<Typing>, example: string, type: Type, start: usize, end: usize): CompileError {
-  if (example === "_") return catalogued("E0607", "match.uncoveredType", [typing.show(type)], start, end);
+export function missing(
+  typing: Mut<Typing>,
+  example: string,
+  type: Type,
+  start: usize,
+  end: usize,
+): CompileError {
+  if (example === "_")
+    return catalogued(
+      "E0607",
+      "match.uncoveredType",
+      [typing.show(type)],
+      start,
+      end,
+    );
   return catalogued("E0607", "match.uncovered", [example], start, end);
 }

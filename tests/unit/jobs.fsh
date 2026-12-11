@@ -2,7 +2,15 @@
 // retries and dead letters, a lease running out, and four pools racing for 200 jobs, each claimed
 // once through FOR UPDATE SKIP LOCKED. tests/programs/jobs.fsh covers SQLite's SqliteQueue.
 import { spawnSync } from "std:child_process";
-import { built, freePort, pgBin, removed, same, scratch, text } from "./support.fsh";
+import {
+  built,
+  freePort,
+  pgBin,
+  removed,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 function againstPostgres(): string {
   return `import { Pool, PostgresError, PostgresQueue, RowError } from "std:postgres";
@@ -93,35 +101,54 @@ async function main(): Promise<void> throws PostgresError | RowError | IoError |
 `;
 }
 
-test("a real Postgres: claimed in order, retried, dead-lettered, and each job claimed once by racing pools", () => {
-  const bin = pgBin();
-  if (bin === "") skip("no initdb found, in /opt/homebrew/opt/postgresql@17/bin or on PATH");
-  const tmp = scratch("fish-jobs-");
-  const binary = built(tmp, "pg", againstPostgres());
-  const port = freePort();
-  const script = `tmp=$1 bin=$2 port=$3
+test(
+  "a real Postgres: claimed in order, retried, dead-lettered, and each job claimed once by racing pools",
+  () => {
+    const bin = pgBin();
+    if (bin === "")
+      skip(
+        "no initdb found, in /opt/homebrew/opt/postgresql@17/bin or on PATH",
+      );
+    const tmp = scratch("fish-jobs-");
+    const binary = built(tmp, "pg", againstPostgres());
+    const port = freePort();
+    const script = `tmp=$1 bin=$2 port=$3
 dir="$tmp/cluster"
 "$bin/initdb" -D "$dir" -U fish --auth=trust -E UTF8 --no-locale > "$tmp/initdb.log" 2>&1 || { echo "initdb failed: $(cat "$tmp/initdb.log")"; exit 1; }
 LC_ALL=\${LC_ALL:-C} "$bin/pg_ctl" -D "$dir" -o "-p $port -k $tmp -c listen_addresses=127.0.0.1" -l "$tmp/postgres.log" -w start > /dev/null 2>&1 || { echo "pg_ctl start failed: $(cat "$tmp/postgres.log")"; exit 1; }
 trap '"$bin/pg_ctl" -D "$dir" -m immediate stop > /dev/null 2>&1' EXIT
 "$4" "postgres://fish@127.0.0.1:$port/postgres" 2>&1`;
-  const run = spawnSync("sh", ["-c", script, "sh", tmp, bin, `${port}`, binary]);
-  removed(tmp);
-  same(text(run.stdout), [
-    "claimed mail a 1 5",
-    "claimed b",
-    "none due true",
-    "completed true",
-    "attempt 1 of 2",
-    "attempt 2 of 2",
-    "dead resize 2 disk full",
-    "retried true",
-    "reclaimed 1 2 stale complete false",
-    "failed true",
-    "backoff waits true",
-    "lapsed true [ 'its lease ran out on its last attempt' ]",
-    "raced 200 distinct 200",
-    "left 0",
-    "",
-  ].join("\n"), "the program's output");
-}, { timeout: 120_000 });
+    const run = spawnSync("sh", [
+      "-c",
+      script,
+      "sh",
+      tmp,
+      bin,
+      `${port}`,
+      binary,
+    ]);
+    removed(tmp);
+    same(
+      text(run.stdout),
+      [
+        "claimed mail a 1 5",
+        "claimed b",
+        "none due true",
+        "completed true",
+        "attempt 1 of 2",
+        "attempt 2 of 2",
+        "dead resize 2 disk full",
+        "retried true",
+        "reclaimed 1 2 stale complete false",
+        "failed true",
+        "backoff waits true",
+        "lapsed true [ 'its lease ran out on its last attempt' ]",
+        "raced 200 distinct 200",
+        "left 0",
+        "",
+      ].join("\n"),
+      "the program's output",
+    );
+  },
+  { timeout: 120_000 },
+);

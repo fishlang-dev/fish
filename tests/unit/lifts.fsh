@@ -46,20 +46,36 @@ function refusals(): Refusals {
       const site = `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`;
       if (n.node.kind === "new") {
         const callee: Ref<Expr> = n.node.callee;
-        const first: Ref<Expr> | undefined = n.node.args !== undefined ? n.node.args[0] : undefined;
-        if (callee.kind === "ident" && callee.name === "CompileError" && first !== undefined && first.kind === "string" && first.value === "E0801") wrong.push(`${site}: raised in place`);
+        const first: Ref<Expr> | undefined =
+          n.node.args !== undefined ? n.node.args[0] : undefined;
+        if (
+          callee.kind === "ident" &&
+          callee.name === "CompileError" &&
+          first !== undefined &&
+          first.kind === "string" &&
+          first.value === "E0801"
+        )
+          wrong.push(`${site}: raised in place`);
         return;
       }
       if (n.node.kind !== "call") return;
       const called: Ref<Expr> = n.node.callee;
       const code: Ref<Expr> | undefined = n.node.args[0];
-      if (called.kind !== "ident" || called.name !== "catalogued" || code === undefined || code.kind !== "string" || code.value !== "E0801") return;
+      if (
+        called.kind !== "ident" ||
+        called.name !== "catalogued" ||
+        code === undefined ||
+        code.kind !== "string" ||
+        code.value !== "E0801"
+      )
+        return;
       const given = keysIn(n.node.args[1]);
       if (given === undefined) wrong.push(`${site}: a key made elsewhere`);
       else for (const k of given!) keys.add(k);
     });
   }
-  for (const k of Object.keys(ENGLISH)) if (k.startsWith("unsupported.")) keys.add(k);
+  for (const k of Object.keys(ENGLISH))
+    if (k.startsWith("unsupported.")) keys.add(k);
   return { keys, wrong };
 }
 
@@ -67,7 +83,8 @@ test("every not-supported-yet refusal names what lifts it and what to write toda
   const found = refusals();
   assert(found.keys.size > 350, `only ${found.keys.size} refusals`);
   let wrong = [...found.wrong];
-  for (const k of found.keys) if (liftHelp(k) === undefined) wrong.push(`${k}: no lift`);
+  for (const k of found.keys)
+    if (liftHelp(k) === undefined) wrong.push(`${k}: no lift`);
   same(wrong.join("\n"), "", "refusals with no lift");
 });
 
@@ -75,8 +92,10 @@ test("each lift names keys the catalog has, once each, with a feature and a lowe
   let seen = new Set<string>();
   let wrong: string[] = [];
   for (const l of LIFTS) {
-    if (l.feature !== undefined && l.feature!.trim() === "") wrong.push(`an empty feature over ${l.keys[0]!}`);
-    if (!/^[a-z]/.test(l.today)) wrong.push(`${l.feature ?? "a rule"}: today doesn't start lowercase`);
+    if (l.feature !== undefined && l.feature!.trim() === "")
+      wrong.push(`an empty feature over ${l.keys[0]!}`);
+    if (!/^[a-z]/.test(l.today))
+      wrong.push(`${l.feature ?? "a rule"}: today doesn't start lowercase`);
     if (l.keys.length === 0) wrong.push(`${l.feature ?? "a rule"}: no keys`);
     for (const k of l.keys) {
       if (ENGLISH[k] === undefined) wrong.push(`${k}: not in the catalog`);
@@ -88,14 +107,29 @@ test("each lift names keys the catalog has, once each, with a feature and a lowe
 });
 
 test("the help line names the feature, or says none is planned, then what to write", () => {
-  same(liftHelp("unsupported.intersectionTypes") ?? "", "help: 'Intersection types' lifts this; until then, write the combined type out as one object type, or intersect only object types and interfaces", "a planned feature");
-  assert((liftHelp("resolve.constTypeParam") ?? "").startsWith("help: no planned feature lifts this"), "a rule of Fish's own");
+  same(
+    liftHelp("unsupported.intersectionTypes") ?? "",
+    "help: 'Intersection types' lifts this; until then, write the combined type out as one object type, or intersect only object types and interfaces",
+    "a planned feature",
+  );
+  assert(
+    (liftHelp("resolve.constTypeParam") ?? "").startsWith(
+      "help: no planned feature lifts this",
+    ),
+    "a rule of Fish's own",
+  );
   assert(liftHelp("expr.noSuchKey") === undefined, "an unknown key");
 });
 
 test("explain E0801 lists each feature with what to write today", () => {
   const text = explain("E0801") ?? "";
-  assert(text.includes("What lifts each form, and what to write until then:"), "the list's head");
+  assert(
+    text.includes("What lifts each form, and what to write until then:"),
+    "the list's head",
+  );
   assert(text.includes("- Intersection types ("), "a feature in the list");
-  assert(!(explain("E0802") ?? "").includes("What lifts each form"), "only E0801 lists them");
+  assert(
+    !(explain("E0802") ?? "").includes("What lifts each form"),
+    "only E0801 lists them",
+  );
 });

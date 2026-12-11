@@ -11,6 +11,7 @@ function main(): void throws IoError {
   const dir = join(root, "docs", "reference");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "README.md"), indexText());
-  for (const p of PAGES) writeFileSync(join(dir, `${p.slug}.md`), pageText(p, root));
+  for (const p of PAGES)
+    writeFileSync(join(dir, `${p.slug}.md`), pageText(p, root));
   console.log(`wrote ${PAGES.length + 1} pages to docs/reference`);
 }

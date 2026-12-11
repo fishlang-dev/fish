@@ -27,10 +27,20 @@ function parseHex(text: string): i64 {
 }
 
 // A database file's text, fetched into dir, after checking its first line names the version.
-function fetched(dir: string, version: string, path: string): string throws Error | IoError {
+function fetched(
+  dir: string,
+  version: string,
+  path: string,
+): string throws Error | IoError {
   const file = join(dir, path.replaceAll("/", "-"));
-  const got = spawnSync("curl", ["-fsSL", "-o", file, `https://www.unicode.org/Public/${version}/ucd/${path}`]);
-  if (got.status !== 0) throw new Error(`curl couldn't fetch ${path} for Unicode ${version}`);
+  const got = spawnSync("curl", [
+    "-fsSL",
+    "-o",
+    file,
+    `https://www.unicode.org/Public/${version}/ucd/${path}`,
+  ]);
+  if (got.status !== 0)
+    throw new Error(`curl couldn't fetch ${path} for Unicode ${version}`);
   return readFileSync(file, "utf8");
 }
 
@@ -59,7 +69,13 @@ function property(text: string, name: string): Set<i64> {
 }
 
 // Each code point's value of a property with values, as "XXXX..YYYY ; InCB; Linker" gives it.
-function valued(text: string, name: string, values: Ref<Record<string, i64>>, into: Mut<i64[]>, shift: i64): void {
+function valued(
+  text: string,
+  name: string,
+  values: Ref<Record<string, i64>>,
+  into: Mut<i64[]>,
+  shift: i64,
+): void {
   for (const r of rows(text)) {
     if (r.length < 3 || r[1]! !== name) continue;
     const v = values[r[2]!];
@@ -67,7 +83,8 @@ function valued(text: string, name: string, values: Ref<Record<string, i64>>, in
     const ends = r[0]!.split("..");
     const first = parseHex(ends[0]!);
     const last = ends.length > 1 ? parseHex(ends[1]!) : first;
-    for (let cp = first; cp <= last; cp++) into[cp as usize] = into[cp as usize]! | (v << shift);
+    for (let cp = first; cp <= last; cp++)
+      into[cp as usize] = into[cp as usize]! | (v << shift);
   }
 }
 
@@ -76,16 +93,34 @@ function valued(text: string, name: string, values: Ref<Record<string, i64>>, in
 // Indic_Conjunct_Break in bits 5 and 6, as the runtime reads them.
 function breaks(gcb: string, emoji: string, core: string): i64[][] {
   let value: i64[] = new Array(0x110000).fill(0);
-  const names: Record<string, i64> = { CR: 1, LF: 2, Control: 3, Extend: 4, ZWJ: 5, Regional_Indicator: 6, Prepend: 7, SpacingMark: 8, L: 9, V: 10, T: 11, LV: 12, LVT: 13 };
-  for (const [name, v] of Object.entries(names)) for (const cp of property(gcb, name)) value[cp as usize] = value[cp as usize]! | v;
-  for (const cp of property(emoji, "Extended_Pictographic")) value[cp as usize] = value[cp as usize]! | 16;
+  const names: Record<string, i64> = {
+    CR: 1,
+    LF: 2,
+    Control: 3,
+    Extend: 4,
+    ZWJ: 5,
+    Regional_Indicator: 6,
+    Prepend: 7,
+    SpacingMark: 8,
+    L: 9,
+    V: 10,
+    T: 11,
+    LV: 12,
+    LVT: 13,
+  };
+  for (const [name, v] of Object.entries(names))
+    for (const cp of property(gcb, name))
+      value[cp as usize] = value[cp as usize]! | v;
+  for (const cp of property(emoji, "Extended_Pictographic"))
+    value[cp as usize] = value[cp as usize]! | 16;
   valued(core, "InCB", { Consonant: 1, Extend: 2, Linker: 3 }, value, 5);
   let out: i64[][] = [];
   for (let cp: i64 = 0; cp < 0x110000; cp++) {
     const v = value[cp as usize]!;
     if (v === 0) continue;
     const n = out.length;
-    if (n > 0 && out[n - 1]![1]! === cp - 1 && out[n - 1]![2]! === v) out[n - 1]![1] = cp;
+    if (n > 0 && out[n - 1]![1]! === cp - 1 && out[n - 1]![2]! === v)
+      out[n - 1]![1] = cp;
     else out.push([cp, cp, v]);
   }
   return out;
@@ -94,7 +129,11 @@ function breaks(gcb: string, emoji: string, core: string): i64[][] {
 type Decomposition = { compat: boolean; to: i64[] };
 
 // A code point's full decomposition, canonical only unless compat.
-function full(map: Ref<Map<i64, Decomposition>>, cp: i64, compat: boolean): i64[] {
+function full(
+  map: Ref<Map<i64, Decomposition>>,
+  cp: i64,
+  compat: boolean,
+): i64[] {
   const d = map.get(cp);
   if (d === undefined || (d.compat && !compat)) return [cp];
   let out: i64[] = [];
@@ -103,7 +142,10 @@ function full(map: Ref<Map<i64, Decomposition>>, cp: i64, compat: boolean): i64[
 }
 
 function table(name: string, width: i64, rows: Ref<i64[][]>): string {
-  const body = rows.map((r) => `{${r.map((v) => `0x${hex(v)}`).join(",")}}`).join(",").replace(/(.{100}[^,]*,)/g, "$1\n");
+  const body = rows
+    .map((r) => `{${r.map((v) => `0x${hex(v)}`).join(",")}}`)
+    .join(",")
+    .replace(/(.{100}[^,]*,)/g, "$1\n");
   return `static const uint32_t ${name}[][${width}] = {\n${body}\n};\n`;
 }
 
@@ -115,11 +157,17 @@ function main(): void throws Error | IoError {
   const gcb = fetched(dir, version, "auxiliary/GraphemeBreakProperty.txt");
   const emoji = fetched(dir, version, "emoji/emoji-data.txt");
   const core = fetched(dir, version, "DerivedCoreProperties.txt");
-  const headed: [string, string][] = [["DerivedNormalizationProps", derived], ["GraphemeBreakProperty", gcb], ["DerivedCoreProperties", core]];
+  const headed: [string, string][] = [
+    ["DerivedNormalizationProps", derived],
+    ["GraphemeBreakProperty", gcb],
+    ["DerivedCoreProperties", core],
+  ];
   for (const [name, text] of headed) {
-    if (!text.startsWith(`# ${name}-${version}.txt`)) throw new Error(`${name}.txt isn't version ${version}`);
+    if (!text.startsWith(`# ${name}-${version}.txt`))
+      throw new Error(`${name}.txt isn't version ${version}`);
   }
-  if (!emoji.includes(`# Version: ${CASEMAP_UNICODE}`)) throw new Error(`emoji-data.txt isn't version ${CASEMAP_UNICODE}`);
+  if (!emoji.includes(`# Version: ${CASEMAP_UNICODE}`))
+    throw new Error(`emoji-data.txt isn't version ${CASEMAP_UNICODE}`);
   rmSync(dir, { recursive: true, force: true });
 
   let ccc: i64[][] = [];
@@ -129,13 +177,16 @@ function main(): void throws Error | IoError {
     const klass = Number.parseInt(r[3]!) as i64;
     if (klass !== 0) {
       const n = ccc.length;
-      if (n > 0 && ccc[n - 1]![1]! === cp - 1 && ccc[n - 1]![2]! === klass) ccc[n - 1]![1] = cp;
+      if (n > 0 && ccc[n - 1]![1]! === cp - 1 && ccc[n - 1]![2]! === klass)
+        ccc[n - 1]![1] = cp;
       else ccc.push([cp, cp, klass]);
     }
     const field = r[5]!;
     if (field.length === 0) continue;
     const compat = field.startsWith("<");
-    const points = (compat ? field.slice(field.indexOf(">") + 1) : field).trim().split(" ");
+    const points = (compat ? field.slice(field.indexOf(">") + 1) : field)
+      .trim()
+      .split(" ");
     map.set(cp, { compat, to: points.map((p) => parseHex(p)) });
   }
   const excluded = property(derived, "Full_Composition_Exclusion");
@@ -153,7 +204,8 @@ function main(): void throws Error | IoError {
       else canonical.push(entry);
       for (const x of to) pool.push(x);
     }
-    if (!d.compat && d.to.length === 2 && !excluded.has(cp)) compose.push([d.to[0]!, d.to[1]!, cp]);
+    if (!d.compat && d.to.length === 2 && !excluded.has(cp))
+      compose.push([d.to[0]!, d.to[1]!, cp]);
   }
   compose.sort((a, b) => (a[0]! !== b[0]! ? a[0]! - b[0]! : a[1]! - b[1]!));
   const clusters = breaks(gcb, emoji, core);
@@ -164,11 +216,16 @@ function main(): void throws Error | IoError {
     table("fsh_uni_nfkd", 2, compatible),
     table("fsh_uni_compose", 3, compose),
     table("fsh_uni_breaks", 3, clusters),
-    `static const uint32_t fsh_uni_pool[] = {\n${pool.map((v) => `0x${hex(v)}`).join(",").replace(/(.{100}[^,]*,)/g, "$1\n")}\n};\n`,
+    `static const uint32_t fsh_uni_pool[] = {\n${pool
+      .map((v) => `0x${hex(v)}`)
+      .join(",")
+      .replace(/(.{100}[^,]*,)/g, "$1\n")}\n};\n`,
   ].join("\n");
   writeFileSync(
     join(import.meta.dir, "..", "src", "unicode.fsh"),
     `// Generated by scripts/unicode.fsh from the Unicode Character Database; do not edit.\n// Each table is sorted by its first column, for binary search.\nexport const UNICODE_TABLES = String.raw\`\n${c}\`;\n\n// The Unicode version the tables were made from.\nexport const UNICODE_VERSION = ${JSON.stringify(version)};\n`,
   );
-  console.log(`Unicode ${version}: ccc ${ccc.length}, nfd ${canonical.length}, nfkd ${compatible.length}, compose ${compose.length}, pool ${pool.length}, breaks ${clusters.length}`);
+  console.log(
+    `Unicode ${version}: ccc ${ccc.length}, nfd ${canonical.length}, nfkd ${compatible.length}, compose ${compose.length}, pool ${pool.length}, breaks ${clusters.length}`,
+  );
 }

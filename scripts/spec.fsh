@@ -13,13 +13,22 @@
 import { existsSync } from "std:fs";
 import { join, resolve } from "std:path";
 import { environment, ran } from "../tests/harness.fsh";
-import { allTags, chapterOf, failedIn, scores, type Count, type Score } from "./specpages.fsh";
+import {
+  allTags,
+  chapterOf,
+  failedIn,
+  scores,
+  type Count,
+  type Score,
+} from "./specpages.fsh";
 
 // A run of every spec program takes as long as the golden runner does with them.
 const LIMIT = 1800000;
 
 function shown(c: Ref<Count>): string {
-  return c.total === 0 ? "-" : `${c.passed}/${c.total} ${((c.passed * 100) as f64 / (c.total as f64)).toFixed(1)}%`;
+  return c.total === 0
+    ? "-"
+    : `${c.passed}/${c.total} ${(((c.passed * 100) as f64) / (c.total as f64)).toFixed(1)}%`;
 }
 
 async function main(): Promise<void> throws IoError {
@@ -39,39 +48,85 @@ async function main(): Promise<void> throws IoError {
     else chapter = a;
   }
   if (!existsSync(fishc)) {
-    console.error(`spec: no compiler at ${fishc}; build one with scripts/build.fsh or name one with --fishc`);
+    console.error(
+      `spec: no compiler at ${fishc}; build one with scripts/build.fsh or name one with --fishc`,
+    );
     process.exit(2);
   }
-  const tags = allTags(join(root, "tests", "programs")).filter((t) => chapter === "" || chapterOf(t.rule) === chapter);
+  const tags = allTags(join(root, "tests", "programs")).filter(
+    (t) => chapter === "" || chapterOf(t.rule) === chapter,
+  );
   if (tags.length === 0) {
-    console.error(`spec: no program is tagged with a rule${chapter === "" ? "" : ` of '${chapter}'`}`);
+    console.error(
+      `spec: no program is tagged with a rule${chapter === "" ? "" : ` of '${chapter}'`}`,
+    );
     process.exit(2);
   }
   const env = environment("NO_COLOR");
   const asked = await ran([fishc, "--version"], root, env.clone(), null, 30000);
   const version = asked.stdout.trim() === "" ? fishc : asked.stdout.trim();
-  const run = await ran([runner, "run", join(root, "tests", "run.fsh"), "--", "--fishc", fishc, "--spec", "--no-retry", "--no-cache"], root, env, null, LIMIT);
+  const run = await ran(
+    [
+      runner,
+      "run",
+      join(root, "tests", "run.fsh"),
+      "--",
+      "--fishc",
+      fishc,
+      "--spec",
+      "--no-retry",
+      "--no-cache",
+    ],
+    root,
+    env,
+    null,
+    LIMIT,
+  );
   if (run.timedOut || !/\d+ pass/.test(run.stdout)) {
-    console.error(`spec: tests/run.fsh didn't finish:\n${run.stdout}${run.stderr}`);
+    console.error(
+      `spec: tests/run.fsh didn't finish:\n${run.stdout}${run.stderr}`,
+    );
     process.exit(2);
   }
   const failed = failedIn(run.stdout);
   const scored = scores(tags, failed);
   const missed = tags.filter((t) => failed.includes(t.name));
   if (json) {
-    console.log(JSON.stringify({ compiler: version, chapters: scored, failed: missed.map((t) => ({ rule: t.rule, kind: t.kind, program: t.name })) }));
+    console.log(
+      JSON.stringify({
+        compiler: version,
+        chapters: scored,
+        failed: missed.map((t) => ({
+          rule: t.rule,
+          kind: t.kind,
+          program: t.name,
+        })),
+      }),
+    );
     return;
   }
-  if (verbose) for (const t of missed) console.log(`${t.kind} ${t.rule}: ${t.name} failed`);
+  if (verbose)
+    for (const t of missed)
+      console.log(`${t.kind} ${t.rule}: ${t.name} failed`);
   console.log(`${version} against the specification in docs/spec`);
-  console.log(`  ${"chapter".padEnd(16)}${"normative".padEnd(20)}implementation-specific`);
-  let all: Score = { chapter: "all", normative: { passed: 0, total: 0 }, implementation: { passed: 0, total: 0 } };
+  console.log(
+    `  ${"chapter".padEnd(16)}${"normative".padEnd(20)}implementation-specific`,
+  );
+  let all: Score = {
+    chapter: "all",
+    normative: { passed: 0, total: 0 },
+    implementation: { passed: 0, total: 0 },
+  };
   for (const s of scored) {
-    console.log(`  ${s.chapter.padEnd(16)}${shown(s.normative).padEnd(20)}${shown(s.implementation)}`);
+    console.log(
+      `  ${s.chapter.padEnd(16)}${shown(s.normative).padEnd(20)}${shown(s.implementation)}`,
+    );
     all.normative.passed += s.normative.passed;
     all.normative.total += s.normative.total;
     all.implementation.passed += s.implementation.passed;
     all.implementation.total += s.implementation.total;
   }
-  console.log(`  ${"all".padEnd(16)}${shown(all.normative).padEnd(20)}${shown(all.implementation)}`);
+  console.log(
+    `  ${"all".padEnd(16)}${shown(all.normative).padEnd(20)}${shown(all.implementation)}`,
+  );
 }

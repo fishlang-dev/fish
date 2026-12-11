@@ -14,7 +14,11 @@ export async function heapProfile(req: Request): Promise<Response> {
   if (refused !== null) return refused;
   let length: i64[] = [0];
   const profile = unsafe { fsh_rt_pprof_heap(mutPtrOf(length[0])) };
-  if (length[0] < 0) return new Response("heap profiles come from a build made with 'fishc build --heap-profile'\n", { status: 501 });
+  if (length[0] < 0)
+    return new Response(
+      "heap profiles come from a build made with 'fishc build --heap-profile'\n",
+      { status: 501 },
+    );
   return served(profile, length[0], "heap");
 }
 
@@ -28,9 +32,16 @@ export async function cpuProfile(req: Request): Promise<Response> {
     const text = given[1];
     seconds = /^[0-9]{1,4}$/.test(text) ? parseInt(text)! : 0;
   }
-  if (seconds < 1 || seconds > 3600) return new Response("seconds is a whole number from 1 to 3600\n", { status: 400 });
+  if (seconds < 1 || seconds > 3600)
+    return new Response("seconds is a whole number from 1 to 3600\n", {
+      status: 400,
+    });
   const mark = unsafe { fsh_rt_pprof_cpu_mark() };
-  if (unsafe { mark.isNull() }) return new Response("CPU profiles come from a build made with 'fishc build --profile'\n", { status: 501 });
+  if (unsafe { mark.isNull() })
+    return new Response(
+      "CPU profiles come from a build made with 'fishc build --profile'\n",
+      { status: 501 },
+    );
   let gone = false;
   try {
     await sleep(seconds * 1000, req.signal.clone());
@@ -48,7 +59,8 @@ export async function cpuProfile(req: Request): Promise<Response> {
 // were there, and 401 without its bearer token.
 function gate(req: Ref<Request>): Response | null {
   const token = process.env["FISH_PPROF_TOKEN"];
-  if (token === null || token.length === 0) return new Response("Not Found", { status: 404 });
+  if (token === null || token.length === 0)
+    return new Response("Not Found", { status: 404 });
   const said = req.headers.get("authorization") ?? "";
   if (!same(said, "Bearer " + token)) {
     let res = new Response("Unauthorized\n", { status: 401 });
@@ -63,17 +75,20 @@ function same(a: string, b: string): boolean {
   const x = new TextEncoder().encode(a);
   const y = new TextEncoder().encode(b);
   let diff = x.length === y.length ? 0 : 1;
-  for (let i: usize = 0; i < x.length && i < y.length; i++) diff = diff | ((x[i] ^ y[i]) as i64);
+  for (let i: usize = 0; i < x.length && i < y.length; i++)
+    diff = diff | ((x[i] ^ y[i]) as i64);
   return diff === 0;
 }
 
 function served(profile: Ptr<u8>, length: i64, name: string): Response {
   let bytes: u8[] = new Array(length === 0 ? 1 : length).fill(0 as u8);
-  unsafe { fsh_rt_pprof_take(profile, mutPtrOf(bytes[0])) };
+  unsafe {
+    fsh_rt_pprof_take(profile, mutPtrOf(bytes[0]));
+  }
   if (length === 0) bytes = [];
   let res = new Response(bytes);
   res.headers.set("content-type", "application/octet-stream");
-  res.headers.set("content-disposition", "attachment; filename=\"" + name + "\"");
+  res.headers.set("content-disposition", 'attachment; filename="' + name + '"');
   res.headers.set("cache-control", "no-store");
   return res;
 }

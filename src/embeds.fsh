@@ -8,7 +8,13 @@ import { relative, resolve, sep } from "std:path";
 import { catalogued, CompileError } from "./diag.fsh";
 import { readsOf } from "./manifest.fsh";
 import { listedFiles } from "./reads.fsh";
-import { parse, type Expr, type ObjectProp, type Span, type Stmt } from "./parser.fsh";
+import {
+  parse,
+  type Expr,
+  type ObjectProp,
+  type Span,
+  type Stmt,
+} from "./parser.fsh";
 import { nextId, respanStmt, Rewrites, walk, type Ids } from "./nodes.fsh";
 import { cloneExpr, rebuiltStmts } from "./rebuild.fsh";
 
@@ -16,10 +22,15 @@ import { cloneExpr, rebuiltStmts } from "./rebuild.fsh";
 const EMBED_LIMIT: usize = 4 * 1024 * 1024;
 
 /** @throws {CompileError} */
-export function lowerStaticEmbeds(ids: Mut<Ids>, statements: Mut<Stmt[]>, path: string): void {
+export function lowerStaticEmbeds(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  path: string,
+): void {
   let hits: Expr[] = [];
   walk({ of: "stmts", node: statements }, (x) => {
-    if (x.of === "expr" && embedOption(x.node) !== undefined) hits.push(cloneExpr(x.node));
+    if (x.of === "expr" && embedOption(x.node) !== undefined)
+      hits.push(cloneExpr(x.node));
   });
   if (hits.length === 0) return;
   let rewrites = new Rewrites();
@@ -30,26 +41,81 @@ export function lowerStaticEmbeds(ids: Mut<Ids>, statements: Mut<Stmt[]>, path: 
     if (options.kind !== "object") continue;
     const at: Span = { start: call.start, end: call.end };
     const flag = embedOption(call)!;
-    if (flag.kind !== "bool") throw catalogued("E1111", "embeds.flag", [], flag.start, flag.end);
-    const rest = options.props.filter((p) => !(p.kind === "property" && p.key === "embed")).map((p) => cloneProp(p));
+    if (flag.kind !== "bool")
+      throw catalogued("E1111", "embeds.flag", [], flag.start, flag.end);
+    const rest = options.props
+      .filter((p) => !(p.kind === "property" && p.key === "embed"))
+      .map((p) => cloneProp(p));
     let args: Expr[] = [cloneExpr(call.args[0]!)];
     let method = "static";
     if (flag.value) {
       const root: Ref<Expr> = call.args[1]!;
-      const written = root.kind === "string" ? root.value : root.kind === "template" && root.exprs.length === 0 ? root.quasis[0]! : undefined;
-      if (written === undefined) throw catalogued("E1111", "embeds.literal", [], root.start, root.end);
+      const written =
+        root.kind === "string"
+          ? root.value
+          : root.kind === "template" && root.exprs.length === 0
+            ? root.quasis[0]!
+            : undefined;
+      if (written === undefined)
+        throw catalogued("E1111", "embeds.literal", [], root.start, root.end);
       const name = `__fshEmbed${added.length}`;
-      added.push(respanStmt(parsedOne(`const ${name}: { path: string; tag: string; bytes: u8[] }[] = [${embeddedFiles(path, written!, root)}];`, ids), at));
-      args.push({ id: nextId(ids), kind: "ident", name, start: at.start, end: at.end });
+      added.push(
+        respanStmt(
+          parsedOne(
+            `const ${name}: { path: string; tag: string; bytes: u8[] }[] = [${embeddedFiles(path, written!, root)}];`,
+            ids,
+          ),
+          at,
+        ),
+      );
+      args.push({
+        id: nextId(ids),
+        kind: "ident",
+        name,
+        start: at.start,
+        end: at.end,
+      });
       method = "__staticEmbedded";
     } else args.push(cloneExpr(call.args[1]!));
-    if (rest.length > 0) args.push({ id: nextId(ids), kind: "object", props: rest, start: options.start, end: options.end });
-    const callee: Expr = { id: nextId(ids), kind: "member", object: cloneExpr(call.callee.object), name: method, optional: false, start: call.callee.start, end: call.callee.end };
-    rewrites.replaceAt(call.id, { id: nextId(ids), kind: "call", callee, typeArgs: [], args, optional: false, start: at.start, end: at.end });
+    if (rest.length > 0)
+      args.push({
+        id: nextId(ids),
+        kind: "object",
+        props: rest,
+        start: options.start,
+        end: options.end,
+      });
+    const callee: Expr = {
+      id: nextId(ids),
+      kind: "member",
+      object: cloneExpr(call.callee.object),
+      name: method,
+      optional: false,
+      start: call.callee.start,
+      end: call.callee.end,
+    };
+    rewrites.replaceAt(call.id, {
+      id: nextId(ids),
+      kind: "call",
+      callee,
+      typeArgs: [],
+      args,
+      optional: false,
+      start: at.start,
+      end: at.end,
+    });
   }
   rebuiltStmts(statements, rewrites);
   if (added.length === 0) return;
-  statements.unshift(respanStmt(parsedOne(`import { readBytes as __fshEmbedRead } from "std:comptime";`, ids), { start: hits[0]!.start, end: hits[0]!.end }));
+  statements.unshift(
+    respanStmt(
+      parsedOne(
+        `import { readBytes as __fshEmbedRead } from "std:comptime";`,
+        ids,
+      ),
+      { start: hits[0]!.start, end: hits[0]!.end },
+    ),
+  );
   while (added.length > 0) statements.push(added.shift()!);
 }
 
@@ -65,16 +131,46 @@ function embedOption(e: Ref<Expr>): Expr | undefined {
   if (e.kind !== "call" || e.optional || e.args.length !== 3) return undefined;
   const callee: Ref<Expr> = e.callee;
   const options: Ref<Expr> = e.args[2]!;
-  if (callee.kind !== "member" || callee.optional || callee.name !== "static" || options.kind !== "object") return undefined;
-  for (const p of options.props) if (p.kind === "property" && p.key === "embed") return cloneExpr(p.value);
+  if (
+    callee.kind !== "member" ||
+    callee.optional ||
+    callee.name !== "static" ||
+    options.kind !== "object"
+  )
+    return undefined;
+  for (const p of options.props)
+    if (p.kind === "property" && p.key === "embed") return cloneExpr(p.value);
   return undefined;
 }
 
 /** @throws {CompileError} */
 function cloneProp(p: Ref<ObjectProp>): ObjectProp {
-  if (p.kind === "property") return { id: p.id, kind: "property", key: typeof p.key === "string" ? p.key : cloneExpr(p.key), value: cloneExpr(p.value), start: p.start, end: p.end };
-  if (p.kind === "spread") return { id: p.id, kind: "spread", value: cloneExpr(p.value), start: p.start, end: p.end };
-  if (p.kind === "shorthand") return { id: p.id, kind: "shorthand", name: p.name, default: p.default === undefined ? undefined : cloneExpr(p.default!), start: p.start, end: p.end };
+  if (p.kind === "property")
+    return {
+      id: p.id,
+      kind: "property",
+      key: typeof p.key === "string" ? p.key : cloneExpr(p.key),
+      value: cloneExpr(p.value),
+      start: p.start,
+      end: p.end,
+    };
+  if (p.kind === "spread")
+    return {
+      id: p.id,
+      kind: "spread",
+      value: cloneExpr(p.value),
+      start: p.start,
+      end: p.end,
+    };
+  if (p.kind === "shorthand")
+    return {
+      id: p.id,
+      kind: "shorthand",
+      name: p.name,
+      default: p.default === undefined ? undefined : cloneExpr(p.default!),
+      start: p.start,
+      end: p.end,
+    };
   throw catalogued("E1111", "embeds.optionKind", [], p.start, p.end);
 }
 
@@ -84,18 +180,28 @@ function cloneProp(p: Ref<ObjectProp>): ObjectProp {
 /** @throws {CompileError} */
 function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
   const reads = readsOf(path);
-  if (reads === undefined) throw catalogued("E1111", "embeds.noReads", [written], at.start, at.end);
-  if (written === "" || written.startsWith("/")) throw catalogued("E1111", "reads.notRelative", [written], at.start, at.end);
+  if (reads === undefined)
+    throw catalogued("E1111", "embeds.noReads", [written], at.start, at.end);
+  if (written === "" || written.startsWith("/"))
+    throw catalogued("E1111", "reads.notRelative", [written], at.start, at.end);
   const full = resolve(reads!.dir, written);
   const inside = relative(reads!.dir, full);
-  if (inside.startsWith("..") || inside.startsWith(sep)) throw catalogued("E1111", "reads.outside", [written], at.start, at.end);
+  if (inside.startsWith("..") || inside.startsWith(sep))
+    throw catalogued("E1111", "reads.outside", [written], at.start, at.end);
   let directory = false;
   try {
     directory = statSync(full).isDirectory();
   } catch (_e) {
     directory = false;
   }
-  if (!directory) throw catalogued("E1111", "embeds.notDirectory", [written], at.start, at.end);
+  if (!directory)
+    throw catalogued(
+      "E1111",
+      "embeds.notDirectory",
+      [written],
+      at.start,
+      at.end,
+    );
   const dir = inside === "" ? "" : `${inside.split(sep).join("/")}/`;
   let items: string[] = [];
   let total: usize = 0;
@@ -112,10 +218,26 @@ function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
       throw catalogued("E1111", "reads.cantRead", [own], at.start, at.end);
     }
     total += bytes.length;
-    if (total > EMBED_LIMIT) throw catalogued("E1111", "embeds.tooLarge", [written, `${EMBED_LIMIT / (1024 * 1024)}`], at.start, at.end);
+    if (total > EMBED_LIMIT)
+      throw catalogued(
+        "E1111",
+        "embeds.tooLarge",
+        [written, `${EMBED_LIMIT / (1024 * 1024)}`],
+        at.start,
+        at.end,
+      );
     const tag = `W/"${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}"`;
-    items.push(`{ path: ${JSON.stringify(below)}, tag: ${JSON.stringify(tag)}, bytes: __fshEmbedRead(${JSON.stringify(own)}) }`);
+    items.push(
+      `{ path: ${JSON.stringify(below)}, tag: ${JSON.stringify(tag)}, bytes: __fshEmbedRead(${JSON.stringify(own)}) }`,
+    );
   }
-  if (items.length === 0) throw catalogued("E1111", "embeds.noFiles", [dir === "" ? written : dir.slice(0, -1)], at.start, at.end);
+  if (items.length === 0)
+    throw catalogued(
+      "E1111",
+      "embeds.noFiles",
+      [dir === "" ? written : dir.slice(0, -1)],
+      at.start,
+      at.end,
+    );
   return items.join(", ");
 }

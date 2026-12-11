@@ -1,4 +1,3 @@
-
 export async function* lines(): AsyncGenerator<string> {
   while (true) {
     const line = await readLine();

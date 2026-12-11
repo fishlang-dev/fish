@@ -81,7 +81,9 @@ type __WeakWatch = { table: u64; hook: Dyn<__WeakHook> };
 // The watchers of each watched key by its identity. An Rc stays on one thread, so a key's
 // watchers are added and run there; the lock only guards the map, and is never held while a hook
 // runs, as a value a hook drops can let another watched key go.
-const __weakWatchers = lazy(() => new Lock<Map<u64, __WeakWatch[]>>(new Map<u64, __WeakWatch[]>()));
+const __weakWatchers = lazy(
+  () => new Lock<Map<u64, __WeakWatch[]>>(new Map<u64, __WeakWatch[]>()),
+);
 
 // Run by the runtime as a watched key's last strong Rc goes, before its value is dropped.
 function __weakGone(key: u64): void {
@@ -95,7 +97,10 @@ function __weakGone(key: u64): void {
 }
 
 function __weakWatch<V>(key: u64, table: Ref<Rc<__WeakTable<V>>>): void {
-  const watch: __WeakWatch = { table: __rcIdentity(table), hook: new __WeakTableHook<V>(table.downgrade()) };
+  const watch: __WeakWatch = {
+    table: __rcIdentity(table),
+    hook: new __WeakTableHook<V>(table.downgrade()),
+  };
   __weakWatchers.update((m) => {
     const found = m.get(key);
     let all: __WeakWatch[] = [];
@@ -103,7 +108,9 @@ function __weakWatch<V>(key: u64, table: Ref<Rc<__WeakTable<V>>>): void {
     all.push(watch);
     m.set(key, all);
   });
-  unsafe { fsh_rt_rc_watch(key, __weakGone) };
+  unsafe {
+    fsh_rt_rc_watch(key, __weakGone);
+  }
 }
 
 function __weakUnwatch(key: u64, table: u64): void {
@@ -128,7 +135,9 @@ function __weakTable<V>(): Rc<__WeakTable<V>> {
 // A value put under a key: a new key starts being watched, and a value replaced is dropped after
 // the table's update.
 function __weakPut<V>(table: Ref<Rc<__WeakTable<V>>>, id: u64, value: V): void {
-  const replaced = table.update((t): __WeakEntry<V> | undefined => t.put(id, value));
+  const replaced = table.update((t): __WeakEntry<V> | undefined =>
+    t.put(id, value),
+  );
   if (replaced === undefined) __weakWatch(id, table);
 }
 

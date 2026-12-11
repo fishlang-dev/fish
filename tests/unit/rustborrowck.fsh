@@ -4,10 +4,18 @@
 import { join } from "std:path";
 import { read, root, same } from "./support.fsh";
 
-type Case = { name: string; rust: string; rustc: string; fish: string; divergence: string };
+type Case = {
+  name: string;
+  rust: string;
+  rustc: string;
+  fish: string;
+  divergence: string;
+};
 
 function directive(line: string, key: string): string {
-  return line.startsWith(`// ${key}: `) ? line.slice((key.length as i64) + 5).trim() : "";
+  return line.startsWith(`// ${key}: `)
+    ? line.slice((key.length as i64) + 5).trim()
+    : "";
 }
 
 // Each case of the program file: rustc's verdict from its `// rust:` line, Fish's from whether it
@@ -52,29 +60,64 @@ function problems(cases: Ref<Case[]>, ledger: Ref<string[]>): string[] {
   let out: string[] = [];
   let diverging = 0;
   for (const c of cases) {
-    if (!c.rust.startsWith("tests/ui/") || (c.rustc !== "accepts" && c.rustc !== "rejects")) out.push(`${c.name}: no '// rust: tests/ui/<path> accepts|rejects' line`);
+    if (
+      !c.rust.startsWith("tests/ui/") ||
+      (c.rustc !== "accepts" && c.rustc !== "rejects")
+    )
+      out.push(`${c.name}: no '// rust: tests/ui/<path> accepts|rejects' line`);
     if (c.divergence !== "") diverging++;
-    if (c.rustc === c.fish && c.divergence !== "") out.push(`${c.name}: gives rustc's verdict, so it names no divergence`);
-    if (c.rustc !== "" && c.rustc !== c.fish && c.divergence === "") out.push(`${c.name}: rustc ${c.rustc} it and Fish doesn't, with no '// divergence:' naming why`);
-    if (c.divergence !== "" && !ledger.includes(c.divergence)) out.push(`${c.name}: the divergence '${c.divergence}' is not in the ledger`);
+    if (c.rustc === c.fish && c.divergence !== "")
+      out.push(`${c.name}: gives rustc's verdict, so it names no divergence`);
+    if (c.rustc !== "" && c.rustc !== c.fish && c.divergence === "")
+      out.push(
+        `${c.name}: rustc ${c.rustc} it and Fish doesn't, with no '// divergence:' naming why`,
+      );
+    if (c.divergence !== "" && !ledger.includes(c.divergence))
+      out.push(
+        `${c.name}: the divergence '${c.divergence}' is not in the ledger`,
+      );
   }
-  for (const id of ledger) if (!cases.some((c) => c.divergence === id)) out.push(`the ledger's '${id}' is named by no case`);
-  if (diverging * 10 > (cases.length as i64)) out.push(`${diverging} of ${cases.length} cases diverge from rustc, more than one in ten`);
+  for (const id of ledger)
+    if (!cases.some((c) => c.divergence === id))
+      out.push(`the ledger's '${id}' is named by no case`);
+  if (diverging * 10 > (cases.length as i64))
+    out.push(
+      `${diverging} of ${cases.length} cases diverge from rustc, more than one in ten`,
+    );
   return out;
 }
 
 test("every translated case gives rustc's verdict or names a ledger entry, and few diverge", () => {
-  const cases = casesOf(read(join(root(), "tests", "programs", "rustborrowck.fsh")));
+  const cases = casesOf(
+    read(join(root(), "tests", "programs", "rustborrowck.fsh")),
+  );
   const ledger = ledgerOf(read(join(root(), "docs", "spec", "memory.md")));
   assert(cases.length >= 40, `only ${cases.length} translated cases`);
-  same(problems(cases, ledger).join("\n"), "", "what is wrong between the translations and the ledger");
+  same(
+    problems(cases, ledger).join("\n"),
+    "",
+    "what is wrong between the translations and the ledger",
+  );
 });
 
 test("a case differing from rustc without a ledger entry, an unused entry and too many divergences are problems", () => {
-  const src = "// case: a\n// rust: tests/ui/borrowck/a.rs rejects\n// error: x\n// case: b\n// rust: tests/ui/borrowck/b.rs rejects\n// expect: 1\n// case: c\n// rust: tests/ui/nll/c.rs accepts\n// divergence: odd\n// expect: 1\n// case: d\n// expect: 1\n";
+  const src =
+    "// case: a\n// rust: tests/ui/borrowck/a.rs rejects\n// error: x\n// case: b\n// rust: tests/ui/borrowck/b.rs rejects\n// expect: 1\n// case: c\n// rust: tests/ui/nll/c.rs accepts\n// divergence: odd\n// expect: 1\n// case: d\n// expect: 1\n";
   const cases = casesOf(src);
-  same(cases.map((c) => `${c.name} ${c.rustc} ${c.fish} ${c.divergence}`).join("|"), "a rejects rejects |b rejects accepts |c accepts accepts odd|d  accepts ", "the cases");
-  const ledger = ledgerOf("### memory.x\n\n- `not-here`: no.\n\n## Divergences from rustc\n\nWhy.\n\n- `odd`: one.\n- `unused`: two.\n");
+  same(
+    cases
+      .map((c) => `${c.name} ${c.rustc} ${c.fish} ${c.divergence}`)
+      .join("|"),
+    "a rejects rejects |b rejects accepts |c accepts accepts odd|d  accepts ",
+    "the cases",
+  );
+  const ledger = ledgerOf(
+    "### memory.x\n\n- `not-here`: no.\n\n## Divergences from rustc\n\nWhy.\n\n- `odd`: one.\n- `unused`: two.\n",
+  );
   same(ledger.join("|"), "odd|unused", "the ledger");
-  same(problems(cases, ledger).join("\n"), "b: rustc rejects it and Fish doesn't, with no '// divergence:' naming why\nc: gives rustc's verdict, so it names no divergence\nd: no '// rust: tests/ui/<path> accepts|rejects' line\nthe ledger's 'unused' is named by no case\n1 of 4 cases diverge from rustc, more than one in ten", "the problems");
+  same(
+    problems(cases, ledger).join("\n"),
+    "b: rustc rejects it and Fish doesn't, with no '// divergence:' naming why\nc: gives rustc's verdict, so it names no divergence\nd: no '// rust: tests/ui/<path> accepts|rejects' line\nthe ledger's 'unused' is named by no case\n1 of 4 cases diverge from rustc, more than one in ten",
+    "the problems",
+  );
 });

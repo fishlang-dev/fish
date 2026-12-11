@@ -6,8 +6,13 @@
 export function reportsOf(stderr: string, abort: boolean): string[] {
   let out: string[] = [];
   for (const line of stderr.split("\n")) {
-    const fault = line.startsWith("fish: ownership: ") || /^==\d+==(ERROR|WARNING): \w+Sanitizer/.test(line) || line.startsWith("WARNING: ThreadSanitizer") || / runtime error: /.test(line);
-    if (fault || (!abort && line.startsWith("fish: leaked "))) out.push(line.trim());
+    const fault =
+      line.startsWith("fish: ownership: ") ||
+      /^==\d+==(ERROR|WARNING): \w+Sanitizer/.test(line) ||
+      line.startsWith("WARNING: ThreadSanitizer") ||
+      / runtime error: /.test(line);
+    if (fault || (!abort && line.startsWith("fish: leaked ")))
+      out.push(line.trim());
   }
   return out;
 }

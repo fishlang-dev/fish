@@ -16,7 +16,12 @@ function numberTypes(file: string): i64 {
   }
   let count = new Atomic(0);
   walk({ of: "stmts", node: program }, (n) => {
-    if (n.of === "typeNode" && n.node.kind === "ref" && n.node.name === "number") count.add(1);
+    if (
+      n.of === "typeNode" &&
+      n.node.kind === "ref" &&
+      n.node.name === "number"
+    )
+      count.add(1);
   });
   return count.load();
 }

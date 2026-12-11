@@ -23,7 +23,8 @@ function withText(written: string, path: string): SqlSchemaFile {
 // where one would go at the top, with no text, so a build's cache is keyed by its absence.
 export function topologyFileOf(entry: string): SqlSchemaFile | undefined {
   const named = process.env.FISH_TOPOLOGY;
-  if (named !== undefined && named !== "") return withText(named!, resolve(named!));
+  if (named !== undefined && named !== "")
+    return withText(named!, resolve(named!));
   let from = dirname(resolve(entry));
   try {
     from = realpathSync(from);
@@ -42,7 +43,8 @@ export function topologyFileOf(entry: string): SqlSchemaFile | undefined {
   for (let dir = from; ; dir = dirname(dir)) {
     const path = join(dir, TOPOLOGY);
     if (existsSync(path)) return withText(TOPOLOGY, path);
-    if (dir === top || dirname(dir) === dir) return { written: "", path: join(top, TOPOLOGY) };
+    if (dir === top || dirname(dir) === dir)
+      return { written: "", path: join(top, TOPOLOGY) };
   }
 }
 
@@ -51,9 +53,21 @@ export function topologyFileOf(entry: string): SqlSchemaFile | undefined {
 // that can't be read is an error at `start`..`end`, the client needing it; any other is an error
 // in the file.
 /** @throws {CompileError} */
-export function servicePlaces(file: Ref<SqlSchemaFile>, start: usize, end: usize): Map<string, string> {
-  if (file.text === undefined && file.written === "") return new Map<string, string>();
-  if (file.text === undefined) throw catalogued("E0516", "topology.unreadable", [file.written], start, end);
+export function servicePlaces(
+  file: Ref<SqlSchemaFile>,
+  start: usize,
+  end: usize,
+): Map<string, string> {
+  if (file.text === undefined && file.written === "")
+    return new Map<string, string>();
+  if (file.text === undefined)
+    throw catalogued(
+      "E0516",
+      "topology.unreadable",
+      [file.written],
+      start,
+      end,
+    );
   const text = file.text!;
   try {
     return placesIn(text);
@@ -61,7 +75,9 @@ export function servicePlaces(file: Ref<SqlSchemaFile>, start: usize, end: usize
     // Shown against the topology file, as a manifest's errors are against it.
     if (e.sources.length === 0) {
       const shown = relative(resolve(), file.path);
-      e.sources = [{ base: 0, src: text, file: shown !== "" ? shown : file.path }];
+      e.sources = [
+        { base: 0, src: text, file: shown !== "" ? shown : file.path },
+      ];
     }
     throw e;
   }
@@ -71,23 +87,72 @@ export function servicePlaces(file: Ref<SqlSchemaFile>, start: usize, end: usize
 export function placesIn(text: string): Map<string, string> {
   let places = new Map<string, string>();
   for (const [name, found] of parseToml(text)) {
-    if (Array.isArray(found)) throw catalogued("E0516", "topology.table", [name], found[0]!.start, found[0]!.end);
+    if (Array.isArray(found))
+      throw catalogued(
+        "E0516",
+        "topology.table",
+        [name],
+        found[0]!.start,
+        found[0]!.end,
+      );
     if (name === "" && found.keys.size === 0) continue;
     const service = name.startsWith("services.") ? name.slice(9) : "";
-    if (service === "" || service.includes(".")) throw catalogued("E0516", "topology.table", [name], found.start, found.end);
+    if (service === "" || service.includes("."))
+      throw catalogued(
+        "E0516",
+        "topology.table",
+        [name],
+        found.start,
+        found.end,
+      );
     let url: string | undefined = undefined;
     let linked = false;
     for (const { key, value } of found.keys.values()) {
       if (key.value === "url") {
-        if (typeof value.value !== "string" || value.value === "") throw catalogued("E0516", "topology.urlForm", [], value.start, value.end);
+        if (typeof value.value !== "string" || value.value === "")
+          throw catalogued(
+            "E0516",
+            "topology.urlForm",
+            [],
+            value.start,
+            value.end,
+          );
         url = `${value.value}`;
       } else if (key.value === "linked") {
-        if (typeof value.value !== "boolean") throw catalogued("E0516", "topology.linkedForm", [], value.start, value.end);
+        if (typeof value.value !== "boolean")
+          throw catalogued(
+            "E0516",
+            "topology.linkedForm",
+            [],
+            value.start,
+            value.end,
+          );
         linked = value.value === true;
-      } else throw catalogued("E0516", "topology.key", [key.value], key.start, key.end);
+      } else
+        throw catalogued(
+          "E0516",
+          "topology.key",
+          [key.value],
+          key.start,
+          key.end,
+        );
     }
-    if (url !== undefined && linked) throw catalogued("E0516", "topology.both", [service], found.start, found.end);
-    if (url === undefined && !linked) throw catalogued("E0516", "topology.neither", [service], found.start, found.end);
+    if (url !== undefined && linked)
+      throw catalogued(
+        "E0516",
+        "topology.both",
+        [service],
+        found.start,
+        found.end,
+      );
+    if (url === undefined && !linked)
+      throw catalogued(
+        "E0516",
+        "topology.neither",
+        [service],
+        found.start,
+        found.end,
+      );
     places.set(service, url ?? "");
   }
   return places;

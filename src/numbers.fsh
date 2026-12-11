@@ -3,9 +3,28 @@ import { Lowering } from "./arithmetic.fsh";
 import { CompileError, copyNotes } from "./diag.fsh";
 import type { BinaryOp, Expr, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
-import { literalText, integerInfo, range, isFloat, isInteger, type Integer, type Numeric, type LiteralType, isNumeric, type BrandType, refinementWants, type Type } from "./typing.fsh";
+import {
+  literalText,
+  integerInfo,
+  range,
+  isFloat,
+  isInteger,
+  type Integer,
+  type Numeric,
+  type LiteralType,
+  isNumeric,
+  type BrandType,
+  refinementWants,
+  type Type,
+} from "./typing.fsh";
 import { integerMethod, integerNamed, MATH_FLOAT } from "./context.fsh";
-import { type CodegenHost, type Recording, MATH_INTRINSICS, floatArithmetic, floatConstant } from "./emit.fsh";
+import {
+  type CodegenHost,
+  type Recording,
+  MATH_INTRINSICS,
+  floatArithmetic,
+  floatConstant,
+} from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { BARE_METAL } from "./mcu.fsh";
 
@@ -24,12 +43,25 @@ export class Numbers<H extends CodegenHost> {
 
   /** @throws {CompileError} */
   raise(this: Mut<this>) {
-    if (this.host.fault === undefined && this.host.placeFaults.first !== undefined) {
-      this.host.fault = new CompileError(this.host.placeFaults.first!.code, this.host.placeFaults.first!.message, this.host.placeFaults.first!.start, this.host.placeFaults.first!.end);
+    if (
+      this.host.fault === undefined &&
+      this.host.placeFaults.first !== undefined
+    ) {
+      this.host.fault = new CompileError(
+        this.host.placeFaults.first!.code,
+        this.host.placeFaults.first!.message,
+        this.host.placeFaults.first!.start,
+        this.host.placeFaults.first!.end,
+      );
     }
     this.host.placeFaults.first = undefined;
     if (this.host.fault === undefined) return;
-    let e = new CompileError(this.host.fault!.code, this.host.fault!.message, this.host.fault!.start, this.host.fault!.end);
+    let e = new CompileError(
+      this.host.fault!.code,
+      this.host.fault!.message,
+      this.host.fault!.start,
+      this.host.fault!.end,
+    );
     e.notes = copyNotes(this.host.fault!.notes);
     this.host.fault = undefined;
     throw e;
@@ -39,22 +71,57 @@ export class Numbers<H extends CodegenHost> {
   // equal by value: as f64 when either is a float, as JavaScript's numbers are, else as i128.
   // A u128 beside a signed type compares as i128 bits, equal only when the signed one is not
   // negative, so u128::MAX never equals -1.
-  mixedNumbers(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string | undefined {
-    const number = (cg: Mut<H>, t: Type): [Numeric, string | undefined] | undefined => {
+  mixedNumbers(
+    this: Mut<this>,
+    a: string,
+    aType: Type,
+    b: string,
+    bType: Type,
+  ): string | undefined {
+    const number = (
+      cg: Mut<H>,
+      t: Type,
+    ): [Numeric, string | undefined] | undefined => {
       const r = cg.recOf(t);
-      const base = r?.kind === "literal" ? cg.tables.typing.baseOf(t as LiteralType) : t;
+      const base =
+        r?.kind === "literal" ? cg.tables.typing.baseOf(t as LiteralType) : t;
       if (!isNumeric(base)) return undefined;
-      return [base, r !== undefined && r.kind === "literal" ? literalText(r.value) : undefined];
+      return [
+        base,
+        r !== undefined && r.kind === "literal"
+          ? literalText(r.value)
+          : undefined,
+      ];
     };
     const [x, y] = [number(this.host, aType), number(this.host, bType)];
     if (x === undefined || y === undefined || x[0] === y[0]) return undefined;
-    const common: Numeric = isFloat(x[0]) || isFloat(y[0]) ? "f64" : x[0] === "u128" && y[0] === "u128" ? "u128" : "i128";
-    const side = (cg: Mut<H>, [type, constant]: [Numeric, string | undefined], v: string) => (constant !== undefined ? (isFloat(common) && !constant.includes(".") ? `${constant}.0` : constant) : new Numbers(cg).cast(v, type, common));
+    const common: Numeric =
+      isFloat(x[0]) || isFloat(y[0])
+        ? "f64"
+        : x[0] === "u128" && y[0] === "u128"
+          ? "u128"
+          : "i128";
+    const side = (
+      cg: Mut<H>,
+      [type, constant]: [Numeric, string | undefined],
+      v: string,
+    ) =>
+      constant !== undefined
+        ? isFloat(common) && !constant.includes(".")
+          ? `${constant}.0`
+          : constant
+        : new Numbers(cg).cast(v, type, common);
     const [l, r] = [side(this.host, x, a), side(this.host, y, b)];
     const result = this.host.temp();
-    this.host.emit(`${result} = ${isFloat(common) ? "fcmp oeq" : "icmp eq"} ${this.host.llvm(common)} ${l}, ${r}`);
+    this.host.emit(
+      `${result} = ${isFloat(common) ? "fcmp oeq" : "icmp eq"} ${this.host.llvm(common)} ${l}, ${r}`,
+    );
     const signed = (t: Numeric) => isInteger(t) && integerInfo(t).signed;
-    if (!((x[0] === "u128" && signed(y[0])) || (y[0] === "u128" && signed(x[0])))) return result;
+    if (!(
+      (x[0] === "u128" && signed(y[0])) ||
+      (y[0] === "u128" && signed(x[0]))
+    ))
+      return result;
     const [positive, both] = [this.host.temp(), this.host.temp()];
     this.host.emit(`${positive} = icmp sge i128 ${x[0] === "u128" ? r : l}, 0`);
     this.host.emit(`${both} = and i1 ${result}, ${positive}`);
@@ -64,42 +131,74 @@ export class Numbers<H extends CodegenHost> {
   // Rust's `as`: integers truncate or extend by the source's signedness, floats round toward
   // zero into integers, saturating with NaN as 0, and widen or narrow between themselves.
   cast(this: Mut<this>, v: string, from: Type, to: Numeric): string {
-    if (from === to || this.host.llvm(from) === this.host.llvm(to) && isInteger(from) && isInteger(to)) return v;
+    if (
+      from === to ||
+      (this.host.llvm(from) === this.host.llvm(to) &&
+        isInteger(from) &&
+        isInteger(to))
+    )
+      return v;
     const result = this.host.temp();
     const [a, b] = [this.host.llvm(from), this.host.llvm(to)];
     if (from === "boolean") this.host.emit(`${result} = zext i1 ${v} to ${b}`);
     else if (isInteger(from) && isInteger(to)) {
       const [wide, narrow] = [integerInfo(from).bits, integerInfo(to).bits];
-      this.host.emit(`${result} = ${narrow < wide ? "trunc" : integerInfo(from).signed ? "sext" : "zext"} ${a} ${v} to ${b}`);
-    } else if (isInteger(from)) this.host.emit(`${result} = ${integerInfo(from).signed ? "sitofp" : "uitofp"} ${a} ${v} to ${b}`);
+      this.host.emit(
+        `${result} = ${narrow < wide ? "trunc" : integerInfo(from).signed ? "sext" : "zext"} ${a} ${v} to ${b}`,
+      );
+    } else if (isInteger(from))
+      this.host.emit(
+        `${result} = ${integerInfo(from).signed ? "sitofp" : "uitofp"} ${a} ${v} to ${b}`,
+      );
     else if (isInteger(to)) {
       const intrinsic = `@llvm.fpto${integerInfo(to).signed ? "s" : "u"}i.sat.${b}.${a === "double" ? "f64" : "f32"}`;
       this.host.intrinsics.add(`declare ${b} ${intrinsic}(${a})`);
       this.host.emit(`${result} = call ${b} ${intrinsic}(${a} ${v})`);
-    } else this.host.emit(`${result} = ${to === "f64" ? "fpext" : "fptrunc"} ${a} ${v} to ${b}`);
+    } else
+      this.host.emit(
+        `${result} = ${to === "f64" ? "fpext" : "fptrunc"} ${a} ${v} to ${b}`,
+      );
     return result;
   }
 
   // A binary operator on numbers: floats never overflow, and integers are checked as Rust's are.
-  numeric(this: Mut<this>, op: BinaryOp, a: string, b: string, at: Ref<Span>, type: Type): string {
+  numeric(
+    this: Mut<this>,
+    op: BinaryOp,
+    a: string,
+    b: string,
+    at: Ref<Span>,
+    type: Type,
+  ): string {
     if (type === "bigint") return this.bigOperate(op, a, b, at);
-    if (!isFloat(type)) return new Lowering(this.host).operate(op, a, b, at, type as Integer);
+    if (!isFloat(type))
+      return new Lowering(this.host).operate(op, a, b, at, type as Integer);
     const result = this.host.temp();
     // `**` is `Math.pow`; an f32 one is worked in f64 and rounded back.
     if (op === "**") {
       this.host.intrinsics.add("declare double @fsh_math_pow(double, double)");
       if (type === "f64") {
-        this.host.emit(`${result} = call double @fsh_math_pow(double ${a}, double ${b})`);
+        this.host.emit(
+          `${result} = call double @fsh_math_pow(double ${a}, double ${b})`,
+        );
         return result;
       }
-      const [x, y, wide] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      const [x, y, wide] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       this.host.emit(`${x} = fpext float ${a} to double`);
       this.host.emit(`${y} = fpext float ${b} to double`);
-      this.host.emit(`${wide} = call double @fsh_math_pow(double ${x}, double ${y})`);
+      this.host.emit(
+        `${wide} = call double @fsh_math_pow(double ${x}, double ${y})`,
+      );
       this.host.emit(`${result} = fptrunc double ${wide} to float`);
       return result;
     }
-    this.host.emit(`${result} = ${floatArithmetic(op)} ${this.host.llvm(type)} ${a}, ${b}`);
+    this.host.emit(
+      `${result} = ${floatArithmetic(op)} ${this.host.llvm(type)} ${a}, ${b}`,
+    );
     return result;
   }
 
@@ -126,20 +225,32 @@ export class Numbers<H extends CodegenHost> {
   // Whether an 'as' widens to a type that isn't a number, rather than converting a number or
   // checking a union's tag.
   // Whether an `as` picks members out of a union, checking its tag.
-  narrowsUnion(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
+  narrowsUnion(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+  ): boolean {
     if (this.widens(e) || this.host.tables.numericAs.has(e)) return false;
     const from = this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!;
     return this.host.kindOf(from) === "union";
   }
 
-  widens(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
+  widens(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+  ): boolean {
     return this.host.places().widens(e);
   }
 
   // `x as B & Range<1, 100>` and the like: x made its base, then checked, panicking when it doesn't
   // hold to the refinement.
-  refinedAs(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>, refined: Type): string {
-    const b = this.host.tables.typing.rec(refined as Exclude<Type, string> as BrandType);
+  refinedAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    refined: Type,
+  ): string {
+    const b = this.host.tables.typing.rec(
+      refined as Exclude<Type, string> as BrandType,
+    );
     const from = this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!;
     let v: string;
     if (from === "bigint") {
@@ -152,12 +263,22 @@ export class Numbers<H extends CodegenHost> {
     const holds = this.host.refinementHolds(v, b.base, b.refine!);
     const fails = this.host.temp();
     this.host.emit(`${fails} = xor i1 ${holds}, true`);
-    new Lowering(this.host).panicIf(fails, `'as ${this.host.tables.typing.show(refined)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`, { start: e.start, end: e.end });
+    new Lowering(this.host).panicIf(
+      fails,
+      `'as ${this.host.tables.typing.show(refined)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`,
+      { start: e.start, end: e.end },
+    );
     return v;
   }
 
   // A new bigint from an operator on two, made by the runtime.
-  bigOperate(this: Mut<this>, op: BinaryOp, a: string, b: string, at: Ref<Span>): string {
+  bigOperate(
+    this: Mut<this>,
+    op: BinaryOp,
+    a: string,
+    b: string,
+    at: Ref<Span>,
+  ): string {
     const result = this.host.temp();
     // Division, powers and shifts may panic, unwinding what the statement holds.
     const call = (cg: Mut<H>, line: string, panics = false) => {
@@ -165,17 +286,39 @@ export class Numbers<H extends CodegenHost> {
       else cg.emit(`${result} = call ptr ${line}`);
     };
     switch (op) {
-      case "+": call(this.host, `@fsh_rt_big_add(ptr ${a}, ptr ${b})`); break;
-      case "-": call(this.host, `@fsh_rt_big_sub(ptr ${a}, ptr ${b})`); break;
-      case "*": call(this.host, `@fsh_rt_big_mul(ptr ${a}, ptr ${b})`); break;
-      case "/": case "%": const line2 = `@fsh_rt_big_div(ptr ${a}, ptr ${b}, i32 ${op === "%" ? 1 : 0}, ptr ${this.host.panicAt(at)})`;
-      call(this.host, line2, true); break;
-      case "**": const line3 = `@fsh_rt_big_pow(ptr ${a}, ptr ${b}, ptr ${this.host.panicAt(at)})`;
-      call(this.host, line3, true); break;
-      case "<<": case ">>": const line4 = `@fsh_rt_big_shift(ptr ${a}, ptr ${b}, i32 ${op === ">>" ? 1 : 0}, ptr ${this.host.panicAt(at)})`;
-      call(this.host, line4, true); break;
-      case "&": case "|": case "^": call(this.host, `@fsh_rt_big_bitwise(ptr ${a}, ptr ${b}, i32 ${["&", "|", "^"].indexOf(op)})`); break;
-      default: assert(false, `internal error: no bigint '${op}'`);
+      case "+":
+        call(this.host, `@fsh_rt_big_add(ptr ${a}, ptr ${b})`);
+        break;
+      case "-":
+        call(this.host, `@fsh_rt_big_sub(ptr ${a}, ptr ${b})`);
+        break;
+      case "*":
+        call(this.host, `@fsh_rt_big_mul(ptr ${a}, ptr ${b})`);
+        break;
+      case "/":
+      case "%":
+        const line2 = `@fsh_rt_big_div(ptr ${a}, ptr ${b}, i32 ${op === "%" ? 1 : 0}, ptr ${this.host.panicAt(at)})`;
+        call(this.host, line2, true);
+        break;
+      case "**":
+        const line3 = `@fsh_rt_big_pow(ptr ${a}, ptr ${b}, ptr ${this.host.panicAt(at)})`;
+        call(this.host, line3, true);
+        break;
+      case "<<":
+      case ">>":
+        const line4 = `@fsh_rt_big_shift(ptr ${a}, ptr ${b}, i32 ${op === ">>" ? 1 : 0}, ptr ${this.host.panicAt(at)})`;
+        call(this.host, line4, true);
+        break;
+      case "&":
+      case "|":
+      case "^":
+        call(
+          this.host,
+          `@fsh_rt_big_bitwise(ptr ${a}, ptr ${b}, i32 ${["&", "|", "^"].indexOf(op)})`,
+        );
+        break;
+      default:
+        assert(false, `internal error: no bigint '${op}'`);
     }
     return result;
   }
@@ -187,13 +330,19 @@ export class Numbers<H extends CodegenHost> {
     const name = (e.callee as Extract<Expr, { kind: "member" }>).name;
     const type = this.host.typeAt(e) as Numeric;
     const t = this.host.llvm(type);
-    if ((name === "min" || name === "max") && this.host.tables.spreadArgs.has(e.args[0]!)) return this.spreadMath(e, name, type);
+    if (
+      (name === "min" || name === "max") &&
+      this.host.tables.spreadArgs.has(e.args[0]!)
+    )
+      return this.spreadMath(e, name, type);
     const args = e.args.map((a) => this.host.value(a, false));
     const r = (cg: Mut<H>) => cg.temp();
     const call = (cg: Mut<H>, fn: string, xs: string[], of: string = t) => {
       const result = r(cg);
       cg.intrinsics.add(`declare ${of} ${fn}(${xs.map(() => of).join(", ")})`);
-      cg.emit(`${result} = call ${of} ${fn}(${xs.map((x) => `${of} ${x}`).join(", ")})`);
+      cg.emit(
+        `${result} = call ${of} ${fn}(${xs.map((x) => `${of} ${x}`).join(", ")})`,
+      );
       return result;
     };
     const op = (cg: Mut<H>, line: string) => {
@@ -201,11 +350,14 @@ export class Numbers<H extends CodegenHost> {
       cg.emit(`${result} = ${line}`);
       return result;
     };
-    if (MATH_INTRINSICS.has(name)) return call(this.host, `@llvm.${name}.f64`, args);
-    if (name in MATH_FLOAT && name !== "round") return call(this.host, `@fsh_math_${name}`, args);
+    if (MATH_INTRINSICS.has(name))
+      return call(this.host, `@llvm.${name}.f64`, args);
+    if (name in MATH_FLOAT && name !== "round")
+      return call(this.host, `@fsh_math_${name}`, args);
     const x = args[0]!;
     const float = isFloat(type);
-    const number = (n: f64) => (float ? floatConstant(n, type as "f32" | "f64") : `${n}`);
+    const number = (n: f64) =>
+      float ? floatConstant(n, type as "f32" | "f64") : `${n}`;
     if (name === "round") {
       const down = call(this.host, "@llvm.floor.f64", [x]);
       const line2 = `fcmp oge double ${op(this.host, `fsub double ${x}, ${down}`)}, ${floatConstant(0.5, "f64")}`;
@@ -221,14 +373,28 @@ export class Numbers<H extends CodegenHost> {
       if (float) return call(this.host, `@llvm.fabs.${type}`, [x]);
       if (!signed) return x;
       const negative = op(this.host, `icmp slt ${t} ${x}, 0`);
-      const [neg, done, start] = [this.host.label(), this.host.label(), this.host.block];
+      const [neg, done, start] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.block,
+      ];
       this.host.emit(`br i1 ${negative}, label %${neg}, label %${done}`);
       this.host.startBlock(neg);
-      const negated = new Lowering(this.host).arithmetic("-", "0", x, { start: e.start, end: e.end }, type as Integer, "negate");
+      const negated = new Lowering(this.host).arithmetic(
+        "-",
+        "0",
+        x,
+        { start: e.start, end: e.end },
+        type as Integer,
+        "negate",
+      );
       const from = this.host.block;
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);
-      return op(this.host, `phi ${t} [ ${x}, %${start} ], [ ${negated}, %${from} ]`);
+      return op(
+        this.host,
+        `phi ${t} [ ${x}, %${start} ], [ ${negated}, %${from} ]`,
+      );
     }
     if (name === "sign") {
       const zero = float ? x : "0";
@@ -241,7 +407,13 @@ export class Numbers<H extends CodegenHost> {
   }
 
   // The smaller or larger of two numbers of `type`, as `Math.min` or `Math.max` picks it.
-  private picked(this: Mut<this>, name: string, type: Numeric, a: string, b: string): string {
+  private picked(
+    this: Mut<this>,
+    name: string,
+    type: Numeric,
+    a: string,
+    b: string,
+  ): string {
     const t = this.host.llvm(type);
     const float = isFloat(type);
     const signed = !float && integerInfo(type as Integer).signed;
@@ -250,7 +422,18 @@ export class Numbers<H extends CodegenHost> {
       cg.emit(`${result} = ${line}`);
       return result;
     };
-    const better = name === "min" ? (float ? "fcmp olt" : signed ? "icmp slt" : "icmp ult") : float ? "fcmp ogt" : signed ? "icmp sgt" : "icmp ugt";
+    const better =
+      name === "min"
+        ? float
+          ? "fcmp olt"
+          : signed
+            ? "icmp slt"
+            : "icmp ult"
+        : float
+          ? "fcmp ogt"
+          : signed
+            ? "icmp sgt"
+            : "icmp ugt";
     const line6 = `select i1 ${op(this.host, `${better} ${t} ${a}, ${b}`)}, ${t} ${a}, ${t} ${b}`;
     const pick = op(this.host, line6);
     if (!float) return pick;
@@ -266,7 +449,12 @@ export class Numbers<H extends CodegenHost> {
   // `Math.min(...xs)` and `Math.max(...xs)` folded over the array their numbers were gathered
   // into. Over no numbers a float one gives Infinity or -Infinity, as JavaScript does; an integer
   // has neither, so it panics, as `reduce` with no initial value does.
-  private spreadMath(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string, type: Numeric): string {
+  private spreadMath(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: string,
+    type: Numeric,
+  ): string {
     const t = this.host.llvm(type);
     const array = this.host.value(e.args[0]!, false);
     const [data, length] = [this.host.temp(), this.host.temp()];
@@ -274,10 +462,16 @@ export class Numbers<H extends CodegenHost> {
     this.host.emit(`${length} = extractvalue { ptr, i64, i64 } ${array}, 1`);
     const [best, index] = [this.host.alloca(t), this.host.alloca("i64")];
     if (isFloat(type)) {
-      this.host.emit(`store ${t} ${floatConstant(name === "min" ? 1 / 0 : -1 / 0, type as "f32" | "f64")}, ptr ${best}`);
+      this.host.emit(
+        `store ${t} ${floatConstant(name === "min" ? 1 / 0 : -1 / 0, type as "f32" | "f64")}, ptr ${best}`,
+      );
       this.host.emit(`store i64 0, ptr ${index}`);
     } else {
-      const [empty, fail, ok] = [this.host.temp(), this.host.label(), this.host.label()];
+      const [empty, fail, ok] = [
+        this.host.temp(),
+        this.host.label(),
+        this.host.label(),
+      ];
       this.host.emit(`${empty} = icmp eq i64 ${length}, 0`);
       this.host.emit(`br i1 ${empty}, label %${fail}, label %${ok}`);
       this.host.startBlock(fail);
@@ -291,7 +485,11 @@ export class Numbers<H extends CodegenHost> {
       this.host.emit(`store ${t} ${first}, ptr ${best}`);
       this.host.emit(`store i64 1, ptr ${index}`);
     }
-    const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+    const [head, body, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${head}`);
     this.host.startBlock(head);
     const [i, more] = [this.host.temp(), this.host.temp()];
@@ -299,7 +497,12 @@ export class Numbers<H extends CodegenHost> {
     this.host.emit(`${more} = icmp slt i64 ${i}, ${length}`);
     this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
     this.host.startBlock(body);
-    const [slot, x, so, next] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    const [slot, x, so, next] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
     this.host.emit(`${x} = load ${t}, ptr ${slot}`);
     this.host.emit(`${so} = load ${t}, ptr ${best}`);
@@ -322,18 +525,28 @@ export class Numbers<H extends CodegenHost> {
       cg.emit(`${v} = ${line}`);
       return v;
     };
-    const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;
-    const type = this.host.tables.typing.lower(this.host.valueType(object)) as Numeric;
+    const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>)
+      .object;
+    const type = this.host.tables.typing.lower(
+      this.host.valueType(object),
+    ) as Numeric;
     const x = this.host.value(object, false);
     const digits = e.args.length > 0 ? this.host.value(e.args[0]!, false) : "0";
     if (e.args.length > 0) {
       const op2 = op(this.host, `icmp ugt i64 ${digits}, 100`);
-      new Lowering(this.host).panicIf(op2, "toFixed() digits argument must be between 0 and 100", { start: e.args[0]!.start, end: e.args[0]!.end });
+      new Lowering(this.host).panicIf(
+        op2,
+        "toFixed() digits argument must be between 0 and 100",
+        { start: e.args[0]!.start, end: e.args[0]!.end },
+      );
     }
     const result = this.host.temp();
     if (isFloat(type)) {
-      const wide = type === "f32" ? op(this.host, `fpext float ${x} to double`) : x;
-      this.host.emit(`${result} = call ptr @fsh_rt_to_fixed(double ${wide}, i64 ${digits})`);
+      const wide =
+        type === "f32" ? op(this.host, `fpext float ${x} to double`) : x;
+      this.host.emit(
+        `${result} = call ptr @fsh_rt_to_fixed(double ${wide}, i64 ${digits})`,
+      );
     } else {
       // Widened to 128 bits, so every integer prints exactly, a 128-bit one included.
       const { signed, bits } = integerInfo(type as Integer);
@@ -344,9 +557,12 @@ export class Numbers<H extends CodegenHost> {
         const line2 = `${signed ? "sext" : "zext"} ${this.host.llvm(type)} ${x} to i128`;
         wide = op(this.host, line2);
       }
-      this.host.emit(`${result} = call ptr @fsh_rt_int_to_fixed(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${digits})`);
+      this.host.emit(
+        `${result} = call ptr @fsh_rt_int_to_fixed(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${digits})`,
+      );
     }
-    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e))
+      this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
@@ -354,15 +570,26 @@ export class Numbers<H extends CodegenHost> {
   // every number: digits out of range panic, as JavaScript throws a RangeError, but only for a
   // finite x, since NaN and the infinities print before the range is checked. No digits is 0 for
   // toPrecision, which prints String(x), and -1 for toExponential, the fewest that read back as x.
-  precisionText(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: "toPrecision" | "toExponential"): string {
-    const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;
-    const type = this.host.tables.typing.lower(this.host.valueType(object)) as Numeric;
+  precisionText(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: "toPrecision" | "toExponential",
+  ): string {
+    const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>)
+      .object;
+    const type = this.host.tables.typing.lower(
+      this.host.valueType(object),
+    ) as Numeric;
     const x = this.host.value(object, false);
     let wide = x;
     if (type !== "f64") {
       wide = this.host.temp();
-      if (type === "f32") this.host.emit(`${wide} = fpext float ${x} to double`);
-      else this.host.emit(`${wide} = ${integerInfo(type as Integer).signed ? "sitofp" : "uitofp"} ${this.host.llvm(type)} ${x} to double`);
+      if (type === "f32")
+        this.host.emit(`${wide} = fpext float ${x} to double`);
+      else
+        this.host.emit(
+          `${wide} = ${integerInfo(type as Integer).signed ? "sitofp" : "uitofp"} ${this.host.llvm(type)} ${x} to double`,
+        );
     }
     const precision = name === "toPrecision";
     let digits = precision ? "0" : "-1";
@@ -372,30 +599,47 @@ export class Numbers<H extends CodegenHost> {
       const [below, above] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${below} = icmp slt i64 ${digits}, ${low}`);
       this.host.emit(`${above} = icmp sgt i64 ${digits}, 100`);
-      const [outside, size, finite, bad] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+      const [outside, size, finite, bad] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       this.host.emit(`${outside} = or i1 ${below}, ${above}`);
       this.host.intrinsics.add("declare double @llvm.fabs.f64(double)");
       this.host.emit(`${size} = call double @llvm.fabs.f64(double ${wide})`);
       this.host.emit(`${finite} = fcmp olt double ${size}, 0x7FF0000000000000`);
       this.host.emit(`${bad} = and i1 ${outside}, ${finite}`);
-      new Lowering(this.host).panicIf(bad, `${name}() argument must be between ${low} and 100`, { start: e.args[0]!.start, end: e.args[0]!.end });
+      new Lowering(this.host).panicIf(
+        bad,
+        `${name}() argument must be between ${low} and 100`,
+        { start: e.args[0]!.start, end: e.args[0]!.end },
+      );
     }
     const result = this.host.temp();
-    this.host.emit(`${result} = call ptr @fsh_rt_to_${precision ? "precision" : "exponential"}(double ${wide}, i64 ${digits})`);
-    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
+    this.host.emit(
+      `${result} = call ptr @fsh_rt_to_${precision ? "precision" : "exponential"}(double ${wide}, i64 ${digits})`,
+    );
+    if (!this.host.typed(e))
+      this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
   // `x.toString(radix?)`: String(x) with no radix, else the runtime's digits, an integer's
   // widened to 128 bits; a radix outside 2 to 36 panics, as JavaScript throws a RangeError.
   numberText(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
-    const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;
-    const type = this.host.tables.typing.lower(this.host.valueType(object)) as Numeric;
+    const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>)
+      .object;
+    const type = this.host.tables.typing.lower(
+      this.host.valueType(object),
+    ) as Numeric;
     const x = this.host.value(object, false);
     if (e.args.length === 0) {
       const v = this.host.written(x, type);
-      const made = this.host.pending.at(-1)?.v === v ? this.host.pending.pop() : undefined;
-      if (made !== undefined && !this.host.typed(e)) this.host.pending.push(made);
+      const made =
+        this.host.pending.at(-1)?.v === v ? this.host.pending.pop() : undefined;
+      if (made !== undefined && !this.host.typed(e))
+        this.host.pending.push(made);
       return v;
     }
     const radix = this.host.value(e.args[0]!, false);
@@ -403,7 +647,11 @@ export class Numbers<H extends CodegenHost> {
     this.host.emit(`${shifted} = sub i64 ${radix}, 2`);
     const outside = this.host.temp();
     this.host.emit(`${outside} = icmp ugt i64 ${shifted}, 34`);
-    new Lowering(this.host).panicIf(outside, "toString() radix argument must be between 2 and 36", { start: e.args[0]!.start, end: e.args[0]!.end });
+    new Lowering(this.host).panicIf(
+      outside,
+      "toString() radix argument must be between 2 and 36",
+      { start: e.args[0]!.start, end: e.args[0]!.end },
+    );
     const result = this.host.temp();
     if (isFloat(type)) {
       let wide = x;
@@ -411,17 +659,24 @@ export class Numbers<H extends CodegenHost> {
         wide = this.host.temp();
         this.host.emit(`${wide} = fpext float ${x} to double`);
       }
-      this.host.emit(`${result} = call ptr @fsh_rt_float_radix(double ${wide}, i32 ${type === "f32" ? 1 : 0}, i64 ${radix})`);
+      this.host.emit(
+        `${result} = call ptr @fsh_rt_float_radix(double ${wide}, i32 ${type === "f32" ? 1 : 0}, i64 ${radix})`,
+      );
     } else {
       const { signed, bits } = integerInfo(type as Integer);
       let wide = x;
       if (bits < 128) {
         wide = this.host.temp();
-        this.host.emit(`${wide} = ${signed ? "sext" : "zext"} i${bits} ${x} to i128`);
+        this.host.emit(
+          `${wide} = ${signed ? "sext" : "zext"} i${bits} ${x} to i128`,
+        );
       }
-      this.host.emit(`${result} = call ptr @fsh_rt_int_radix(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${radix})`);
+      this.host.emit(
+        `${result} = call ptr @fsh_rt_int_radix(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${radix})`,
+      );
     }
-    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e))
+      this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
@@ -429,32 +684,63 @@ export class Numbers<H extends CodegenHost> {
   // overflowing pairs the wrapped value with whether it did, the intrinsic's own `{ iN, i1 }`.
   // A SIMD vector is held as its fixed array is, an LLVM array; its operators move it into an
   // LLVM vector lane by lane, which the optimizer folds away, and back.
-  private simdShape(type: Type): { lane: string; size: usize; vector: string; array: string; float: boolean; signed: boolean; mask: boolean } {
+  private simdShape(type: Type): {
+    lane: string;
+    size: usize;
+    vector: string;
+    array: string;
+    float: boolean;
+    signed: boolean;
+    mask: boolean;
+  } {
     const lanes = this.host.tables.typing.simd(type)!;
     const lane = this.host.llvm(lanes.element);
-    const signed = isInteger(lanes.element) && integerInfo(lanes.element).signed;
-    return { lane, size: lanes.size, vector: `<${lanes.size} x ${lane}>`, array: this.host.llvm(type), float: isFloat(lanes.element), signed, mask: lanes.element === "boolean" };
+    const signed =
+      isInteger(lanes.element) && integerInfo(lanes.element).signed;
+    return {
+      lane,
+      size: lanes.size,
+      vector: `<${lanes.size} x ${lane}>`,
+      array: this.host.llvm(type),
+      float: isFloat(lanes.element),
+      signed,
+      mask: lanes.element === "boolean",
+    };
   }
 
-  private toVector(this: Mut<this>, array: string, s: Ref<{ lane: string; size: usize; vector: string; array: string }>): string {
+  private toVector(
+    this: Mut<this>,
+    array: string,
+    s: Ref<{ lane: string; size: usize; vector: string; array: string }>,
+  ): string {
     let v = "undef";
     for (let k: usize = 0; k < s.size; k++) {
       const part = this.host.temp();
       this.host.emit(`${part} = extractvalue ${s.array} ${array}, ${k}`);
       const next = this.host.temp();
-      this.host.emit(`${next} = insertelement ${s.vector} ${v}, ${s.lane} ${part}, i64 ${k}`);
+      this.host.emit(
+        `${next} = insertelement ${s.vector} ${v}, ${s.lane} ${part}, i64 ${k}`,
+      );
       v = next;
     }
     return v;
   }
 
-  private fromVector(this: Mut<this>, vector: string, s: Ref<{ lane: string; size: usize; vector: string; array: string }>): string {
+  private fromVector(
+    this: Mut<this>,
+    vector: string,
+    s: Ref<{ lane: string; size: usize; vector: string; array: string }>,
+  ): string {
     let a = "undef";
     for (let k: usize = 0; k < s.size; k++) {
       const part = this.host.temp();
-      this.host.emit(`${part} = extractelement ${s.vector} ${vector}, i64 ${k}`);
+      this.host.emit(
+        `${part} = extractelement ${s.vector} ${vector}, i64 ${k}`,
+      );
       const next = this.host.temp();
-      this.host.emit(`${next} = insertvalue ${s.array} ${a}, ${s.lane} ${part}, ${k}`);
+      this.host.emit(
+        `${next} = insertvalue ${s.array} ${a}, ${s.lane} ${part}, ${k}`,
+      );
       a = next;
     }
     return a;
@@ -466,7 +752,8 @@ export class Numbers<H extends CodegenHost> {
     const v = this.toVector(operand, s);
     const r = this.host.temp();
     if (op === "-" && s.float) this.host.emit(`${r} = fneg ${s.vector} ${v}`);
-    else if (op === "-") this.host.emit(`${r} = sub ${s.vector} zeroinitializer, ${v}`);
+    else if (op === "-")
+      this.host.emit(`${r} = sub ${s.vector} zeroinitializer, ${v}`);
     else {
       const ones = this.simdSplat(s, s.mask ? "true" : "-1");
       this.host.emit(`${r} = xor ${s.vector} ${v}, ${ones}`);
@@ -474,41 +761,75 @@ export class Numbers<H extends CodegenHost> {
     return this.fromVector(r, s);
   }
 
-  private simdSplat(s: Ref<{ lane: string; size: usize }>, value: string): string {
+  private simdSplat(
+    s: Ref<{ lane: string; size: usize }>,
+    value: string,
+  ): string {
     return `<${Array.from({ length: s.size }, () => `${s.lane} ${value}`).join(", ")}>`;
   }
 
   // A binary operator on two vectors of one type: lane-wise arithmetic, integer lanes wrapping, or
   // `===` and `!==` over every lane.
-  simdBinary(this: Mut<this>, op: string, left: string, right: string, type: Type): string {
+  simdBinary(
+    this: Mut<this>,
+    op: string,
+    left: string,
+    right: string,
+    type: Type,
+  ): string {
     const s = this.simdShape(type);
     const a = this.toVector(left, s);
     const b = this.toVector(right, s);
     const r = this.host.temp();
     if (op === "===" || op === "!==") {
       const lanes = this.host.temp();
-      this.host.emit(`${lanes} = ${s.float ? "fcmp oeq" : "icmp eq"} ${s.vector} ${a}, ${b}`);
-      this.host.intrinsics.add(`declare i1 @llvm.vector.reduce.and.v${s.size}i1(<${s.size} x i1>)`);
-      this.host.emit(`${r} = call i1 @llvm.vector.reduce.and.v${s.size}i1(<${s.size} x i1> ${lanes})`);
+      this.host.emit(
+        `${lanes} = ${s.float ? "fcmp oeq" : "icmp eq"} ${s.vector} ${a}, ${b}`,
+      );
+      this.host.intrinsics.add(
+        `declare i1 @llvm.vector.reduce.and.v${s.size}i1(<${s.size} x i1>)`,
+      );
+      this.host.emit(
+        `${r} = call i1 @llvm.vector.reduce.and.v${s.size}i1(<${s.size} x i1> ${lanes})`,
+      );
       if (op === "===") return r;
       const not = this.host.temp();
       this.host.emit(`${not} = xor i1 ${r}, true`);
       return not;
     }
-    const float = new Map<string, string>([["+", "fadd"], ["-", "fsub"], ["*", "fmul"], ["/", "fdiv"], ["%", "frem"]]);
-    const integer = new Map<string, string>([["+", "add"], ["-", "sub"], ["*", "mul"], ["&", "and"], ["|", "or"], ["^", "xor"]]);
+    const float = new Map<string, string>([
+      ["+", "fadd"],
+      ["-", "fsub"],
+      ["*", "fmul"],
+      ["/", "fdiv"],
+      ["%", "frem"],
+    ]);
+    const integer = new Map<string, string>([
+      ["+", "add"],
+      ["-", "sub"],
+      ["*", "mul"],
+      ["&", "and"],
+      ["|", "or"],
+      ["^", "xor"],
+    ]);
     const instruction = (s.float ? float : integer).get(op)!;
     this.host.emit(`${r} = ${instruction} ${s.vector} ${a}, ${b}`);
     return this.fromVector(r, s);
   }
 
   // The intrinsic suffix of an LLVM vector type, as `v4f32`.
-  private vectorSuffix(s: Ref<{ lane: string; size: usize; float: boolean }>): string {
+  private vectorSuffix(
+    s: Ref<{ lane: string; size: usize; float: boolean }>,
+  ): string {
     return `v${s.size}${s.lane === "float" ? "f32" : s.lane === "double" ? "f64" : s.lane}`;
   }
 
   // A SIMD constructor or method the checker recorded, by its operation.
-  simdCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, op: string): string {
+  simdCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    op: string,
+  ): string {
     const type = this.host.typeAt(e)!;
     if (op === "make" || op === "splat") {
       const s = this.simdShape(type);
@@ -517,14 +838,18 @@ export class Numbers<H extends CodegenHost> {
       let made = "undef";
       for (let k: usize = 0; k < s.size; k++) {
         const next = this.host.temp();
-        this.host.emit(`${next} = insertvalue ${s.array} ${made}, ${s.lane} ${lanes[op === "make" ? k : 0]!}, ${k}`);
+        this.host.emit(
+          `${next} = insertvalue ${s.array} ${made}, ${s.lane} ${lanes[op === "make" ? k : 0]!}, ${k}`,
+        );
         made = next;
       }
       return made;
     }
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member") return "";
-    const vectorType = this.host.tables.typing.lower(this.host.valueType(callee.object));
+    const vectorType = this.host.tables.typing.lower(
+      this.host.valueType(callee.object),
+    );
     const s = this.simdShape(vectorType);
     const receiver = this.host.value(callee.object, false);
     // A fixed array of the same lanes is laid out alike.
@@ -539,11 +864,24 @@ export class Numbers<H extends CodegenHost> {
       return r;
     }
     if (op === "sum" || op === "min" || op === "max") {
-      const which = op === "sum" ? (s.float ? "fadd" : "add") : s.float ? (op === "min" ? "fmin" : "fmax") : `${s.signed ? "s" : "u"}${op}`;
+      const which =
+        op === "sum"
+          ? s.float
+            ? "fadd"
+            : "add"
+          : s.float
+            ? op === "min"
+              ? "fmin"
+              : "fmax"
+            : `${s.signed ? "s" : "u"}${op}`;
       const name = `llvm.vector.reduce.${which}.${suffix}`;
       if (op === "sum" && s.float) {
-        this.host.intrinsics.add(`declare ${s.lane} @${name}(${s.lane}, ${s.vector})`);
-        this.host.emit(`${r} = call ${s.lane} @${name}(${s.lane} -0.0, ${s.vector} ${v})`);
+        this.host.intrinsics.add(
+          `declare ${s.lane} @${name}(${s.lane}, ${s.vector})`,
+        );
+        this.host.emit(
+          `${r} = call ${s.lane} @${name}(${s.lane} -0.0, ${s.vector} ${v})`,
+        );
       } else {
         this.host.intrinsics.add(`declare ${s.lane} @${name}(${s.vector})`);
         this.host.emit(`${r} = call ${s.lane} @${name}(${s.vector} ${v})`);
@@ -556,28 +894,58 @@ export class Numbers<H extends CodegenHost> {
       const second = this.host.value(e.args[1]!, false);
       const a = this.toVector(first, chosen);
       const b = this.toVector(second, chosen);
-      this.host.emit(`${r} = select ${s.vector} ${v}, ${chosen.vector} ${a}, ${chosen.vector} ${b}`);
+      this.host.emit(
+        `${r} = select ${s.vector} ${v}, ${chosen.vector} ${a}, ${chosen.vector} ${b}`,
+      );
       return this.fromVector(r, chosen);
     }
     const given = this.host.value(e.args[0]!, false);
     const other = this.toVector(given, s);
-    const floats = new Map<string, string>([["lt", "olt"], ["le", "ole"], ["gt", "ogt"], ["ge", "oge"], ["eq", "oeq"], ["ne", "une"]]);
-    const ints = new Map<string, string>([["lt", "lt"], ["le", "le"], ["gt", "gt"], ["ge", "ge"]]);
-    const cond = s.float ? `fcmp ${floats.get(op)!}` : op === "eq" || op === "ne" ? `icmp ${op}` : `icmp ${s.signed ? "s" : "u"}${ints.get(op)!}`;
+    const floats = new Map<string, string>([
+      ["lt", "olt"],
+      ["le", "ole"],
+      ["gt", "ogt"],
+      ["ge", "oge"],
+      ["eq", "oeq"],
+      ["ne", "une"],
+    ]);
+    const ints = new Map<string, string>([
+      ["lt", "lt"],
+      ["le", "le"],
+      ["gt", "gt"],
+      ["ge", "ge"],
+    ]);
+    const cond = s.float
+      ? `fcmp ${floats.get(op)!}`
+      : op === "eq" || op === "ne"
+        ? `icmp ${op}`
+        : `icmp ${s.signed ? "s" : "u"}${ints.get(op)!}`;
     this.host.emit(`${r} = ${cond} ${s.vector} ${v}, ${other}`);
     const mask = this.simdShape(type);
     return this.fromVector(r, mask);
   }
 
-  integerMethodCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+  integerMethodCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): string {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member") return "";
-    const type = this.host.tables.typing.lower(this.host.valueType(callee.object)) as Integer;
+    const type = this.host.tables.typing.lower(
+      this.host.valueType(callee.object),
+    ) as Integer;
     const method = integerMethod(callee.name)!;
     const [family, operation] = method;
     const a = this.host.value(callee.object, false);
     const chosen = e.args.length > 0 ? this.host.value(e.args[0]!, false) : "";
-    const [v, over] = new Lowering(this.host).method(family, operation, a, chosen, { start: e.start, end: e.end }, type);
+    const [v, over] = new Lowering(this.host).method(
+      family,
+      operation,
+      a,
+      chosen,
+      { start: e.start, end: e.end },
+      type,
+    );
     const t = this.host.llvm(type);
     const result = this.host.temp();
     if (family === "checked") {
@@ -597,8 +965,14 @@ export class Numbers<H extends CodegenHost> {
   // std:math's bit operations, each LLVM's intrinsic on x's own width: a zero input counts the
   // whole width, a rotation's amount is taken modulo the width by the funnel shift, and an 8-bit
   // byte swap is x itself.
-  bitCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string): string {
-    const type = this.host.tables.typing.lower(this.host.valueType(e.args[0]!)) as Integer;
+  bitCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: string,
+  ): string {
+    const type = this.host.tables.typing.lower(
+      this.host.valueType(e.args[0]!),
+    ) as Integer;
     const { bits } = integerInfo(type);
     const ty = `i${bits}`;
     const x = this.host.value(e.args[0]!, false);
@@ -608,11 +982,17 @@ export class Numbers<H extends CodegenHost> {
       let amount = n;
       if (bits !== 32) {
         amount = this.host.temp();
-        this.host.emit(`${amount} = ${bits < 32 ? "trunc" : "zext"} i32 ${n} to ${ty}`);
+        this.host.emit(
+          `${amount} = ${bits < 32 ? "trunc" : "zext"} i32 ${n} to ${ty}`,
+        );
       }
       const fn = name === "rotateLeft" ? "fshl" : "fshr";
-      this.host.intrinsics.add(`declare ${ty} @llvm.${fn}.${ty}(${ty}, ${ty}, ${ty})`);
-      this.host.emit(`${result} = call ${ty} @llvm.${fn}.${ty}(${ty} ${x}, ${ty} ${x}, ${ty} ${amount})`);
+      this.host.intrinsics.add(
+        `declare ${ty} @llvm.${fn}.${ty}(${ty}, ${ty}, ${ty})`,
+      );
+      this.host.emit(
+        `${result} = call ${ty} @llvm.${fn}.${ty}(${ty} ${x}, ${ty} ${x}, ${ty} ${amount})`,
+      );
       return result;
     }
     if (name === "swapBytes") {
@@ -628,21 +1008,32 @@ export class Numbers<H extends CodegenHost> {
     } else {
       const fn = name === "leadingZeros" ? "ctlz" : "cttz";
       this.host.intrinsics.add(`declare ${ty} @llvm.${fn}.${ty}(${ty}, i1)`);
-      this.host.emit(`${count} = call ${ty} @llvm.${fn}.${ty}(${ty} ${x}, i1 false)`);
+      this.host.emit(
+        `${count} = call ${ty} @llvm.${fn}.${ty}(${ty} ${x}, i1 false)`,
+      );
     }
     if (bits === 32) return count;
-    this.host.emit(`${result} = ${bits < 32 ? "zext" : "trunc"} ${ty} ${count} to i32`);
+    this.host.emit(
+      `${result} = ${bits < 32 ? "zext" : "trunc"} ${ty} ${count} to i32`,
+    );
     return result;
   }
 
   // `u8.from(x)` and `u8.saturate(x)`: x fits when converting it there and back gives x again
   // and, between signednesses, neither side is negative; a value that doesn't fit is null, or the
   // bound on its side.
-  integerConversion(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+  integerConversion(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): string {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member") return "";
-    const from = this.host.tables.typing.lower(this.host.valueType(e.args[0]!)) as Integer;
-    const to = integerNamed(callee.object.kind === "ident" ? callee.object.name : "")!;
+    const from = this.host.tables.typing.lower(
+      this.host.valueType(e.args[0]!),
+    ) as Integer;
+    const to = integerNamed(
+      callee.object.kind === "ident" ? callee.object.name : "",
+    )!;
     const v = this.host.value(e.args[0]!, false);
     const r = this.cast(v, from, to);
     const back = this.cast(r, to, from);
@@ -651,15 +1042,24 @@ export class Numbers<H extends CodegenHost> {
     const [x, y] = [integerInfo(from).signed, integerInfo(to).signed];
     if (x !== y) {
       const [sign, both] = [this.host.temp(), this.host.temp()];
-      this.host.emit(x ? `${sign} = icmp sge ${this.host.llvm(from)} ${v}, 0` : `${sign} = icmp sge ${this.host.llvm(to)} ${r}, 0`);
+      this.host.emit(
+        x
+          ? `${sign} = icmp sge ${this.host.llvm(from)} ${v}, 0`
+          : `${sign} = icmp sge ${this.host.llvm(to)} ${r}, 0`,
+      );
       this.host.emit(`${both} = and i1 ${fits}, ${sign}`);
       fits = both;
     }
     const result = this.host.temp();
     if (callee.name === "from") {
       const option = this.host.tables.typing.unionType([to, "null"]);
-      const [some, none] = [this.host.convert(r, to, option), this.host.convert("zeroinitializer", "null", option)];
-      this.host.emit(`${result} = select i1 ${fits}, ${this.host.llvm(option)} ${some}, ${this.host.llvm(option)} ${none}`);
+      const [some, none] = [
+        this.host.convert(r, to, option),
+        this.host.convert("zeroinitializer", "null", option),
+      ];
+      this.host.emit(
+        `${result} = select i1 ${fits}, ${this.host.llvm(option)} ${some}, ${this.host.llvm(option)} ${none}`,
+      );
       return result;
     }
     // Only a negative x can fall below the range.
@@ -670,8 +1070,12 @@ export class Numbers<H extends CodegenHost> {
       this.host.emit(`${low} = icmp slt ${this.host.llvm(from)} ${v}, 0`);
     }
     const bound = this.host.temp();
-    this.host.emit(`${bound} = select i1 ${low}, ${this.host.llvm(to)} ${min}, ${this.host.llvm(to)} ${y ? max : -1n}`);
-    this.host.emit(`${result} = select i1 ${fits}, ${this.host.llvm(to)} ${r}, ${this.host.llvm(to)} ${bound}`);
+    this.host.emit(
+      `${bound} = select i1 ${low}, ${this.host.llvm(to)} ${min}, ${this.host.llvm(to)} ${y ? max : -1n}`,
+    );
+    this.host.emit(
+      `${result} = select i1 ${fits}, ${this.host.llvm(to)} ${r}, ${this.host.llvm(to)} ${bound}`,
+    );
     return result;
   }
 
@@ -679,9 +1083,13 @@ export class Numbers<H extends CodegenHost> {
   // `assertion failed: `, its condition as written and, as power-assert shows them, the values its
   // parts had. Each part's value is kept as it runs and laid out only on failure, as is the message,
   // as Rust's is.
-  assertCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): undefined {
+  assertCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): undefined {
     const text = this.host.tables.asserts.get(e)!;
-    const kept: Kept[] = e.args.length > 1 ? [] : this.recorded(e.args[0]!, text);
+    const kept: Kept[] =
+      e.args.length > 1 ? [] : this.recorded(e.args[0]!, text);
     const holds = this.host.value(e.args[0]!, false);
     this.host.recording = new Map<usize, Recording>();
     const [fail, ok] = [this.host.label(), this.host.label()];
@@ -714,7 +1122,11 @@ export class Numbers<H extends CodegenHost> {
   // A call's or an element's value with parts isn't shown, since what made it may have
   // dropped it by then; keeping it would need the condition's temporaries held to the panic.
   recorded(this: Mut<this>, cond: Ref<Expr>, text: string): Kept[] {
-    if (text.includes("\n") || BARE_METAL.includes(this.host.tables.session.build?.triple ?? "")) return [];
+    if (
+      text.includes("\n") ||
+      BARE_METAL.includes(this.host.tables.session.build?.triple ?? "")
+    )
+      return [];
     let parts: Parts = { shown: [], dirty: false, suspends: false };
     shownParts(cond, false, text, cond.start as i64, parts);
     if (parts.suspends) return [];
@@ -726,14 +1138,32 @@ export class Numbers<H extends CodegenHost> {
       const t = this.host.tables.typing.lower(type);
       const rec = this.host.recOf(t);
       const scalar = t === "boolean" || isNumeric(t) || rec?.kind === "literal";
-      const whole = t === "string" || rec?.kind === "array" || rec?.kind === "object" || (rec?.kind === "class" && rec.rust === undefined);
-      if (!scalar && !(whole && p.place && !parts.dirty && this.host.callById(p.id) === undefined)) continue;
+      const whole =
+        t === "string" ||
+        rec?.kind === "array" ||
+        rec?.kind === "object" ||
+        (rec?.kind === "class" && rec.rust === undefined);
+      if (
+        !scalar &&
+        !(
+          whole &&
+          p.place &&
+          !parts.dirty &&
+          this.host.callById(p.id) === undefined
+        )
+      )
+        continue;
       taken.add(p.at);
       const slot = this.host.alloca(this.host.llvm(type));
       const ran = this.host.alloca("i1");
       this.host.emit(`store i1 false, ptr ${ran}`);
       this.host.recording.set(p.id, { slot, ran, type });
-      chosen.push({ at: columnOf(text, p.at - (cond.start as i64)), slot, ran, type });
+      chosen.push({
+        at: columnOf(text, p.at - (cond.start as i64)),
+        slot,
+        ran,
+        type,
+      });
     }
     return chosen;
   }
@@ -750,9 +1180,13 @@ export class Numbers<H extends CodegenHost> {
       const ran = kept[i]!.ran;
       const type = kept[i]!.type;
       const [column, tree] = [this.host.temp(), this.host.temp()];
-      this.host.emit(`${column} = getelementptr [${n} x i64], ptr ${columns}, i32 0, i32 ${i}`);
+      this.host.emit(
+        `${column} = getelementptr [${n} x i64], ptr ${columns}, i32 0, i32 ${i}`,
+      );
       this.host.emit(`store i64 ${(PREFIX.length as i64) + at}, ptr ${column}`);
-      this.host.emit(`${tree} = getelementptr [${n} x ptr], ptr ${trees}, i32 0, i32 ${i}`);
+      this.host.emit(
+        `${tree} = getelementptr [${n} x ptr], ptr ${trees}, i32 0, i32 ${i}`,
+      );
       this.host.emit(`store ptr null, ptr ${tree}`);
       const flag = this.host.temp();
       this.host.emit(`${flag} = load i1, ptr ${ran}`);
@@ -773,7 +1207,11 @@ export class Numbers<H extends CodegenHost> {
 
   // `panic`, `todo` or `unreachable`: a panic at the call, saying `said` and then the message,
   // which is made only now. Nothing runs after it, so it stands for any value.
-  explicitPanic(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, said: string): string {
+  explicitPanic(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    said: string,
+  ): string {
     if (e.args.length > 0) {
       const mark = this.host.pending.length;
       let message = this.transfers().owned(e.args[0]!);
@@ -797,18 +1235,33 @@ export class Numbers<H extends CodegenHost> {
     return "undef";
   }
 
-
   // A number parsed by the runtime, or null where JavaScript would give NaN.
-  parseCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: "parseInt" | "parseFloat" | "Number"): string {
+  parseCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: "parseInt" | "parseFloat" | "Number",
+  ): string {
     const number: Type = name === "parseInt" ? "i64" : "f64";
     const s = this.transfers().operand(e.args[0]!, e.args, 1);
     const radix = e.args.length > 1 ? this.host.value(e.args[1]!, false) : "0";
-    const [out, ok, read, found] = [this.host.alloca(this.host.llvm(number)), this.host.temp(), this.host.temp(), this.host.temp()];
-    const args = name === "parseInt" ? `ptr ${s}, i64 ${radix}, ptr ${out}` : `ptr ${s}, ptr ${out}`;
-    this.host.emit(`${ok} = call i32 @fsh_rt_parse_${name === "Number" ? "number" : name === "parseInt" ? "int" : "float"}(${args})`);
+    const [out, ok, read, found] = [
+      this.host.alloca(this.host.llvm(number)),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    const args =
+      name === "parseInt"
+        ? `ptr ${s}, i64 ${radix}, ptr ${out}`
+        : `ptr ${s}, ptr ${out}`;
+    this.host.emit(
+      `${ok} = call i32 @fsh_rt_parse_${name === "Number" ? "number" : name === "parseInt" ? "int" : "float"}(${args})`,
+    );
     this.host.emit(`${read} = load ${this.host.llvm(number)}, ptr ${out}`);
     this.host.emit(`${found} = icmp ne i32 ${ok}, 0`);
-    const type = this.host.typeAt(e) ?? this.host.tables.typing.unionType([number, "null"]);
+    const type =
+      this.host.typeAt(e) ??
+      this.host.tables.typing.unionType([number, "null"]);
     const result = this.host.temp();
     const line = `${result} = select i1 ${found}, ${this.host.llvm(type)} ${this.host.convert(read, number, type)}, ${this.host.llvm(type)} ${this.host.convert("zeroinitializer", "null", type)}`;
     this.host.emit(line);
@@ -817,8 +1270,15 @@ export class Numbers<H extends CodegenHost> {
 
   // A branch on `e`, a condition the program wrote. Marked in a `-g` build, so coverage counts
   // which way it went.
-  branchOn(this: Mut<this>, e: Ref<Expr>, cond: string, yes: string, no: string): void {
-    if (this.host.debuggingOn) this.host.body.push(`  ;fsh.br ${e.start} ${e.end}`);
+  branchOn(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    cond: string,
+    yes: string,
+    no: string,
+  ): void {
+    if (this.host.debuggingOn)
+      this.host.body.push(`  ;fsh.br ${e.start} ${e.end}`);
     this.host.emit(`br i1 ${cond}, label %${yes}, label %${no}`);
   }
 }
@@ -841,7 +1301,13 @@ type Parts = { shown: Shown[]; dirty: boolean; suspends: boolean };
 // The parts of a condition, placed as power-assert places them: a name where it starts, a field
 // under its name, a call under what it calls, an operator under itself. `read` says the parent only
 // reads the value, as a comparison or a field read does, and never takes it.
-function shownParts(e: Ref<Expr>, read: boolean, text: Ref<string>, base: i64, parts: Mut<Parts>): void {
+function shownParts(
+  e: Ref<Expr>,
+  read: boolean,
+  text: Ref<string>,
+  base: i64,
+  parts: Mut<Parts>,
+): void {
   switch (e.kind) {
     case "int":
     case "float":
@@ -857,7 +1323,11 @@ function shownParts(e: Ref<Expr>, read: boolean, text: Ref<string>, base: i64, p
       parts.shown.push({ id: e.id, at: e.start as i64, place: read });
       return;
     case "member":
-      parts.shown.push({ id: e.id, at: (e.end - e.name.length) as i64, place: read && !e.optional && placeLike(e.object) });
+      parts.shown.push({
+        id: e.id,
+        at: (e.end - e.name.length) as i64,
+        place: read && !e.optional && placeLike(e.object),
+      });
       shownParts(e.object, true, text, base, parts);
       return;
     case "index":
@@ -868,16 +1338,25 @@ function shownParts(e: Ref<Expr>, read: boolean, text: Ref<string>, base: i64, p
     case "call": {
       const callee: Ref<Expr> = e.callee;
       if (callee.kind === "member") {
-        parts.shown.push({ id: e.id, at: (callee.end - callee.name.length) as i64, place: false });
+        parts.shown.push({
+          id: e.id,
+          at: (callee.end - callee.name.length) as i64,
+          place: false,
+        });
         shownParts(callee.object, false, text, base, parts);
-      } else if (callee.kind === "ident") parts.shown.push({ id: e.id, at: callee.start as i64, place: false });
+      } else if (callee.kind === "ident")
+        parts.shown.push({ id: e.id, at: callee.start as i64, place: false });
       else shownParts(callee, false, text, base, parts);
       for (const a of e.args) shownParts(a, false, text, base, parts);
       return;
     }
     case "binary": {
       const found = text.indexOf(e.op, (e.left.end as i64) - base);
-      parts.shown.push({ id: e.id, at: found >= 0 ? base + found : (e.left.end as i64), place: false });
+      parts.shown.push({
+        id: e.id,
+        at: found >= 0 ? base + found : (e.left.end as i64),
+        place: false,
+      });
       shownParts(e.left, e.op !== "??", text, base, parts);
       shownParts(e.right, e.op !== "??", text, base, parts);
       return;

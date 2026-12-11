@@ -17,13 +17,53 @@ export function targeted(role: Role): boolean {
   return role !== "frontend";
 }
 
-const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "__mocks__", "e2e", "spec"]);
+const TEST_FOLDERS = new Set([
+  "test",
+  "tests",
+  "__tests__",
+  "__mocks__",
+  "e2e",
+  "spec",
+]);
 const SCRIPT_FOLDERS = new Set(["scripts", "script", "bin", "tools"]);
-const FRONTEND_FOLDERS = new Set(["client", "frontend", "browser", "components", "ui", "www", "public"]);
+const FRONTEND_FOLDERS = new Set([
+  "client",
+  "frontend",
+  "browser",
+  "components",
+  "ui",
+  "www",
+  "public",
+]);
 const BACKEND_FOLDERS = new Set(["server", "backend", "api"]);
 // A dependency on one of these makes a package a server's, or else a browser's.
-const SERVER_PACKAGES = ["express", "hono", "fastify", "koa", "@nestjs/core", "polka", "restify", "@hono/node-server", "@trpc/server", "elysia"];
-const BROWSER_PACKAGES = ["react", "react-dom", "preact", "vue", "svelte", "solid-js", "@angular/core", "lit", "next", "nuxt", "@sveltejs/kit", "astro", "@remix-run/react"];
+const SERVER_PACKAGES = [
+  "express",
+  "hono",
+  "fastify",
+  "koa",
+  "@nestjs/core",
+  "polka",
+  "restify",
+  "@hono/node-server",
+  "@trpc/server",
+  "elysia",
+];
+const BROWSER_PACKAGES = [
+  "react",
+  "react-dom",
+  "preact",
+  "vue",
+  "svelte",
+  "solid-js",
+  "@angular/core",
+  "lit",
+  "next",
+  "nuxt",
+  "@sveltejs/kit",
+  "astro",
+  "@remix-run/react",
+];
 
 // What a directory's package and tsconfig.json decide; `browser` names the browser framework its
 // package depends on, or is empty.
@@ -43,24 +83,40 @@ export function roleOf(r: Mut<Roles>, file: string): Placed {
   const parts = file.split(/[\/\\]/);
   const name = parts[parts.length - 1]!;
   const folders = parts.slice(0, (parts.length - 1) as i64);
-  if (/\.(test|spec)\.(ts|tsx|mts)$/.test(name)) return { role: "tests", rule: `the name '${name}'` };
-  for (const f of folders) if (TEST_FOLDERS.has(f)) return { role: "tests", rule: `the folder '${f}/'` };
-  for (const f of folders) if (SCRIPT_FOLDERS.has(f)) return { role: "scripts", rule: `the folder '${f}/'` };
-  if (/\.config\.(ts|mts)$/.test(name)) return { role: "scripts", rule: `the name '${name}', a tool's configuration` };
+  if (/\.(test|spec)\.(ts|tsx|mts)$/.test(name))
+    return { role: "tests", rule: `the name '${name}'` };
+  for (const f of folders)
+    if (TEST_FOLDERS.has(f))
+      return { role: "tests", rule: `the folder '${f}/'` };
+  for (const f of folders)
+    if (SCRIPT_FOLDERS.has(f))
+      return { role: "scripts", rule: `the folder '${f}/'` };
+  if (/\.config\.(ts|mts)$/.test(name))
+    return {
+      role: "scripts",
+      rule: `the name '${name}', a tool's configuration`,
+    };
   for (let i = folders.length; i > 0; i--) {
     const f = folders[i - 1]!;
-    if (FRONTEND_FOLDERS.has(f)) return { role: "frontend", rule: `the folder '${f}/'` };
-    if (BACKEND_FOLDERS.has(f)) return { role: "backend", rule: `the folder '${f}/'` };
+    if (FRONTEND_FOLDERS.has(f))
+      return { role: "frontend", rule: `the folder '${f}/'` };
+    if (BACKEND_FOLDERS.has(f))
+      return { role: "backend", rule: `the folder '${f}/'` };
   }
   const at = dirname(join(r.dir, file));
   const c = contextOf(r, at);
-  if (c.role !== "frontend" && c.browser !== "" && name.endsWith(".tsx")) return { role: "frontend", rule: `a .tsx file in a package depending on '${c.browser}'` };
+  if (c.role !== "frontend" && c.browser !== "" && name.endsWith(".tsx"))
+    return {
+      role: "frontend",
+      rule: `a .tsx file in a package depending on '${c.browser}'`,
+    };
   return { role: c.role, rule: c.rule };
 }
 
 function contextOf(r: Mut<Roles>, at: string): Context {
   const had = r.contexts.get(at);
-  if (had !== undefined) return { role: had.role, rule: had.rule, browser: had.browser };
+  if (had !== undefined)
+    return { role: had.role, rule: had.rule, browser: had.browser };
   const c = decide(r.dir, at);
   r.contexts.set(at, { role: c.role, rule: c.rule, browser: c.browser });
   return c;
@@ -82,8 +138,18 @@ function decide(root: string, at: string): Context {
   const server = SERVER_PACKAGES.find((p) => names.includes(p));
   const browser = BROWSER_PACKAGES.find((p) => names.includes(p));
   const b = browser !== undefined ? browser : "";
-  if (server !== undefined) return { role: "backend", rule: `${where} depends on '${server}'`, browser: b };
-  if (browser !== undefined) return { role: "frontend", rule: `${where} depends on '${browser}'`, browser: b };
+  if (server !== undefined)
+    return {
+      role: "backend",
+      rule: `${where} depends on '${server}'`,
+      browser: b,
+    };
+  if (browser !== undefined)
+    return {
+      role: "frontend",
+      rule: `${where} depends on '${browser}'`,
+      browser: b,
+    };
   const config = findTsConfig(at);
   if (config !== undefined) {
     let lib: string[] | undefined = undefined;
@@ -93,7 +159,13 @@ function decide(root: string, at: string): Context {
     if (lib !== undefined) {
       const dom = lib.some((l) => l.toLowerCase().startsWith("dom"));
       const file = shown(root, config);
-      return dom ? { role: "frontend", rule: `${file} gives lib 'dom'`, browser: "" } : { role: "backend", rule: `${file} gives a lib without 'dom'`, browser: "" };
+      return dom
+        ? { role: "frontend", rule: `${file} gives lib 'dom'`, browser: "" }
+        : {
+            role: "backend",
+            rule: `${file} gives a lib without 'dom'`,
+            browser: "",
+          };
     }
   }
   return { role: "backend", rule: "no rule placed it elsewhere", browser: "" };

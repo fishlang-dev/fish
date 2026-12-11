@@ -1,10 +1,21 @@
-
 declare function fsh_rt_zlib_open(bits: i64, level: i64): Ptr<u8>;
-declare function fsh_rt_zlib_push(stream: Ptr<u8>, data: Ptr<u8>, length: i64, finish: i64, result: MutPtr<i64>): Ptr<u8>;
+declare function fsh_rt_zlib_push(
+  stream: Ptr<u8>,
+  data: Ptr<u8>,
+  length: i64,
+  finish: i64,
+  result: MutPtr<i64>,
+): Ptr<u8>;
 declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 declare function fsh_rt_zlib_close(stream: Ptr<u8>): void;
 declare function fsh_rt_brotli_open(quality: i64): Ptr<u8>;
-declare function fsh_rt_brotli_push(stream: Ptr<u8>, data: Ptr<u8>, length: i64, finish: i64, result: MutPtr<i64>): Ptr<u8>;
+declare function fsh_rt_brotli_push(
+  stream: Ptr<u8>,
+  data: Ptr<u8>,
+  length: i64,
+  finish: i64,
+  result: MutPtr<i64>,
+): Ptr<u8>;
 declare function fsh_rt_brotli_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 declare function fsh_rt_brotli_close(stream: Ptr<u8>): void;
 
@@ -27,7 +38,8 @@ export function negotiate(accept: string): string {
       if (field.startsWith("q=")) q = parseFloat(field.slice(2)) ?? 0.0;
     }
     if (name === "*") any = q;
-    for (let i: usize = 0; i < offered.length; i++) if (offered[i] === name) named[i] = q;
+    for (let i: usize = 0; i < offered.length; i++)
+      if (offered[i] === name) named[i] = q;
   }
   let best = "";
   let top: f64 = 0.0;
@@ -66,10 +78,12 @@ function packedType(type: string): boolean {
 
 // Whether a response may be coded at all, whatever the request accepts.
 function codable(res: Ref<Response>): boolean {
-  if (res.status < 200 || res.status === 204 || res.status === 304) return false;
+  if (res.status < 200 || res.status === 204 || res.status === 304)
+    return false;
   if (res.headers.has("content-encoding")) return false;
   const cache = res.headers.get("cache-control");
-  if (cache !== null && cache.toLowerCase().includes("no-transform")) return false;
+  if (cache !== null && cache.toLowerCase().includes("no-transform"))
+    return false;
   const type = res.headers.get("content-type");
   return type === null || !packedType(type);
 }
@@ -93,7 +107,10 @@ class Coder {
   // responses want.
   constructor(coding: string) {
     this.#brotli = coding === "br";
-    this.#state = coding === "br" ? unsafe { fsh_rt_brotli_open(4) } : unsafe { fsh_rt_zlib_open(coding === "gzip" ? 31 : 15, -1) };
+    this.#state =
+      coding === "br"
+        ? unsafe { fsh_rt_brotli_open(4) }
+        : unsafe { fsh_rt_zlib_open(coding === "gzip" ? 31 : 15, -1) };
   }
 
   // The coded bytes of the next chunk, flushed so they can be sent at once, or with finish of
@@ -109,13 +126,33 @@ class Coder {
     let result: i64[] = [0, 0, 0];
     const last = finish ? 1 : 0;
     const done = this.#brotli
-      ? unsafe { fsh_rt_brotli_push(this.#state, ptrOf(input[0]), length, last, mutPtrOf(result[0])) }
-      : unsafe { fsh_rt_zlib_push(this.#state, ptrOf(input[0]), length, last, mutPtrOf(result[0])) };
+      ? unsafe {
+          fsh_rt_brotli_push(
+            this.#state,
+            ptrOf(input[0]),
+            length,
+            last,
+            mutPtrOf(result[0]),
+          )
+        }
+      : unsafe {
+          fsh_rt_zlib_push(
+            this.#state,
+            ptrOf(input[0]),
+            length,
+            last,
+            mutPtrOf(result[0]),
+          )
+        };
     let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
     if (this.#brotli) {
-      unsafe { fsh_rt_brotli_take(done, mutPtrOf(out[0])) };
+      unsafe {
+        fsh_rt_brotli_take(done, mutPtrOf(out[0]));
+      }
     } else {
-      unsafe { fsh_rt_zlib_take(done, mutPtrOf(out[0])) };
+      unsafe {
+        fsh_rt_zlib_take(done, mutPtrOf(out[0]));
+      }
     }
     if (result[2] === 0) out = [];
     assert(result[0] === 0, "compressing a response body failed");
@@ -125,9 +162,13 @@ class Coder {
   // Frees the stream or encoder; nothing may be pushed after.
   close(this: Ref<this>): void {
     if (this.#brotli) {
-      unsafe { fsh_rt_brotli_close(this.#state) };
+      unsafe {
+        fsh_rt_brotli_close(this.#state);
+      }
     } else {
-      unsafe { fsh_rt_zlib_close(this.#state) };
+      unsafe {
+        fsh_rt_zlib_close(this.#state);
+      }
     }
   }
 }
@@ -136,7 +177,10 @@ class Coder {
 // reaches the client an event at a time.
 // ponytail: the coder is closed when the body ends; a body dropped part way, as when the client
 // goes, leaks it, since a generator held in a Dyn can't own a value with a drop yet.
-async function* coded(coding: string, source: ReadableStream<u8[]>): AsyncGenerator<u8[]> {
+async function* coded(
+  coding: string,
+  source: ReadableStream<u8[]>,
+): AsyncGenerator<u8[]> {
   const coder = new Coder(coding);
   let chunks = source;
   for await (const chunk of chunks) {
@@ -153,10 +197,18 @@ async function* coded(coding: string, source: ReadableStream<u8[]>): AsyncGenera
 // prefers. A response already coded, marked no-transform, of a type that comes compressed, with
 // no body, or with a whole body under the threshold is sent as it is. Every response it could
 // code says Vary: Accept-Encoding, so a cache keeps each coding apart.
-export function compress(options: CompressOptions = {}): (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response> {
+export function compress(
+  options: CompressOptions = {},
+): (
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+) => Promise<Response> {
   const threshold = options.threshold ?? 1024;
   return async (req, next) => {
-    const coding = req.method === "HEAD" ? "" : negotiate(req.headers.get("accept-encoding") ?? "");
+    const coding =
+      req.method === "HEAD"
+        ? ""
+        : negotiate(req.headers.get("accept-encoding") ?? "");
     let res = await next(req);
     if (!codable(res)) return res;
     const vary = res.headers.get("vary");

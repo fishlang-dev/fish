@@ -9,13 +9,29 @@ import { join } from "std:path";
 // running a cell is the repl's, in main.fsh.
 
 // What Jupyter's connection file says: where to listen and the key messages are signed with.
-export type Connection = { ip: string; transport: string; key: string; signature_scheme: string; shell_port: i64; iopub_port: i64; stdin_port: i64; control_port: i64; hb_port: i64 };
+export type Connection = {
+  ip: string;
+  transport: string;
+  key: string;
+  signature_scheme: string;
+  shell_port: i64;
+  iopub_port: i64;
+  stdin_port: i64;
+  control_port: i64;
+  hb_port: i64;
+};
 
 /** @throws {Error | IoError} */
 export function readConnection(path: string): Connection {
   const c = connectionOf(path);
-  if (c.transport !== "tcp") throw new Error(`fishc jupyter: the connection file asks for transport '${c.transport}'; only 'tcp' is supported`);
-  if (c.key !== "" && c.signature_scheme !== "hmac-sha256") throw new Error(`fishc jupyter: the connection file asks for signature scheme '${c.signature_scheme}'; only 'hmac-sha256' is supported`);
+  if (c.transport !== "tcp")
+    throw new Error(
+      `fishc jupyter: the connection file asks for transport '${c.transport}'; only 'tcp' is supported`,
+    );
+  if (c.key !== "" && c.signature_scheme !== "hmac-sha256")
+    throw new Error(
+      `fishc jupyter: the connection file asks for signature scheme '${c.signature_scheme}'; only 'hmac-sha256' is supported`,
+    );
   return c;
 }
 
@@ -24,12 +40,20 @@ function connectionOf(path: string): Connection {
   try {
     return JSON.parse<Connection>(readFileSync(path, "utf8"));
   } catch (e) {
-    throw new Error(`fishc jupyter: can't read the connection file '${path}': ${(e as { message: string }).message}`);
+    throw new Error(
+      `fishc jupyter: can't read the connection file '${path}': ${(e as { message: string }).message}`,
+    );
   }
 }
 
 // A message's parts as Jupyter's JSON text, and its type from the header.
-export type Message = { header: string; parent: string; metadata: string; content: string; type: string };
+export type Message = {
+  header: string;
+  parent: string;
+  metadata: string;
+  content: string;
+  type: string;
+};
 
 const DELIMITER = "<IDS|MSG>";
 
@@ -59,19 +83,38 @@ export function received(key: string, frames: Ref<u8[][]>): Message | null {
   const at = text.indexOf(DELIMITER);
   if (at < 0 || (text.length as i64) < at + 6) return null;
   const parts = text.slice(at + 2, at + 6);
-  if (!same(new TextEncoder().encode(signature(key, parts)), frames[(at + 1) as usize])) return null;
+  if (
+    !same(
+      new TextEncoder().encode(signature(key, parts)),
+      frames[(at + 1) as usize],
+    )
+  )
+    return null;
   let type = "";
   try {
     type = JSON.parse<{ msg_type: string }>(parts[0]).msg_type;
   } catch (_e) {
     return null;
   }
-  return { header: parts[0], parent: parts[1], metadata: parts[2], content: parts[3], type };
+  return {
+    header: parts[0],
+    parent: parts[1],
+    metadata: parts[2],
+    content: parts[3],
+    type,
+  };
 }
 
 // A message's frames: the topic an iopub message is published under, the delimiter, the signature,
 // a new header, the request it answers as parent, no metadata, and the content.
-export function sent(key: string, session: string, type: string, parent: string, content: string, topic: string): u8[][] {
+export function sent(
+  key: string,
+  session: string,
+  type: string,
+  parent: string,
+  content: string,
+  topic: string,
+): u8[][] {
   const header = `{"msg_id":${JSON.stringify(randomUUID())},"session":${JSON.stringify(session)},"username":"fishc","date":${JSON.stringify(new Date().toISOString())},"msg_type":${JSON.stringify(type)},"version":"5.3"}`;
   const parts = [header, parent, "{}", content];
   let out: u8[][] = [];
@@ -91,7 +134,8 @@ export function framed(frames: Ref<u8[][]>): u8[] {
     const more: u8 = i + 1 < frames.length ? 1 : 0;
     if (f.length > 255) {
       out.push(more | 2);
-      for (let k: i64 = 7; k >= 0; k--) out.push(((f.length as u64) >> ((k * 8) as u64)) as u8);
+      for (let k: i64 = 7; k >= 0; k--)
+        out.push(((f.length as u64) >> ((k * 8) as u64)) as u8);
     } else {
       out.push(more);
       out.push(f.length as u8);
@@ -139,16 +183,23 @@ export class Wire {
   }
 
   // Greets the peer and says what kind of socket this end is.
-  async open(this: Mut<this>, socketType: string): Promise<void> throws IoError | AbortError {
+  async open(
+    this: Mut<this>,
+    socketType: string,
+  ): Promise<void> throws IoError | AbortError {
     await this.stream.write(greeting());
     await this.take(64);
     await this.stream.write(ready(socketType));
   }
 
-  async take(this: Mut<this>, n: usize): Promise<u8[]> throws IoError | AbortError {
+  async take(
+    this: Mut<this>,
+    n: usize,
+  ): Promise<u8[]> throws IoError | AbortError {
     while (this.buffer.length < n) {
       const got = await this.stream.read(65536);
-      if (got.length === 0) throw new IoError("the Jupyter client closed the connection");
+      if (got.length === 0)
+        throw new IoError("the Jupyter client closed the connection");
       for (const b of got) this.buffer.push(b);
     }
     const rest = this.buffer.splice(n as i64);
@@ -189,7 +240,11 @@ export class Kernel {
   requests: Channel<Request>;
   iopub: Channel<Published>;
 
-  constructor(key: string, requests: Channel<Request>, iopub: Channel<Published>) {
+  constructor(
+    key: string,
+    requests: Channel<Request>,
+    iopub: Channel<Published>,
+  ) {
     this.key = key;
     this.session = randomUUID();
     this.requests = requests;
@@ -215,21 +270,49 @@ export class Kernel {
   }
 
   // Publishes a message on iopub, as an answer to `parent`.
-  async publish(this: Ref<this>, parent: Ref<Message>, type: string, content: string): Promise<void> {
-    const frames = sent(this.key, this.session, type, parent.header, content, `kernel.${type}`);
+  async publish(
+    this: Ref<this>,
+    parent: Ref<Message>,
+    type: string,
+    content: string,
+  ): Promise<void> {
+    const frames = sent(
+      this.key,
+      this.session,
+      type,
+      parent.header,
+      content,
+      `kernel.${type}`,
+    );
     await this.iopub.send({ peer: null, bytes: framed(frames) });
   }
 
   // Answers a request on the connection it came from.
-  async reply(this: Ref<this>, request: Ref<Request>, type: string, content: string): Promise<void> {
-    const frames = sent(this.key, this.session, type, request.message.header, content, "");
+  async reply(
+    this: Ref<this>,
+    request: Ref<Request>,
+    type: string,
+    content: string,
+  ): Promise<void> {
+    const frames = sent(
+      this.key,
+      this.session,
+      type,
+      request.message.header,
+      content,
+      "",
+    );
     await request.back.send(framed(frames));
   }
 }
 
 // Each ROUTER connection's requests, handed on one at a time; the next is read once this one's
 // reply is written.
-async function routed(listener: TcpListener, key: string, requests: Channel<Request>): Promise<void> {
+async function routed(
+  listener: TcpListener,
+  key: string,
+  requests: Channel<Request>,
+): Promise<void> {
   while (true) {
     try {
       const stream = await listener.accept();
@@ -240,7 +323,11 @@ async function routed(listener: TcpListener, key: string, requests: Channel<Requ
   }
 }
 
-async function routing(wire: Wire, key: string, requests: Channel<Request>): Promise<void> {
+async function routing(
+  wire: Wire,
+  key: string,
+  requests: Channel<Request>,
+): Promise<void> {
   let w = wire;
   try {
     await w.open("ROUTER");
@@ -278,7 +365,10 @@ async function drained(wire: Wire, socketType: string): Promise<void> {
 }
 
 // Each subscriber, greeted, handed to the task publishing.
-async function subscribed(listener: TcpListener, iopub: Channel<Published>): Promise<void> {
+async function subscribed(
+  listener: TcpListener,
+  iopub: Channel<Published>,
+): Promise<void> {
   while (true) {
     try {
       const stream = await listener.accept();
@@ -350,7 +440,11 @@ export type Execute = { code: string; silent: boolean; storeHistory: boolean };
 
 /** @throws {JsonError} */
 export function executeOf(content: string): Execute {
-  const c = JSON.parse<{ code: string; silent?: boolean; store_history?: boolean }>(content);
+  const c = JSON.parse<{
+    code: string;
+    silent?: boolean;
+    store_history?: boolean;
+  }>(content);
   const silent = c.silent ?? false;
   return { code: c.code, silent, storeHistory: c.store_history ?? !silent };
 }
@@ -364,14 +458,31 @@ export function kernelInfo(version: string): string {
 // doesn't answer here, which the protocol lets it leave unanswered. `complete` is the repl's test for
 // whether a cell's brackets, strings and comments are all closed.
 /** @throws {JsonError} */
-export function answered(type: string, content: string, version: string, complete: boolean): { type: string; content: string } | undefined {
-  if (type === "kernel_info_request") return { type: "kernel_info_reply", content: kernelInfo(version) };
-  if (type === "is_complete_request") return { type: "is_complete_reply", content: complete ? `{"status":"complete"}` : `{"status":"incomplete","indent":""}` };
-  if (type === "comm_info_request") return { type: "comm_info_reply", content: `{"status":"ok","comms":{}}` };
-  if (type === "history_request") return { type: "history_reply", content: `{"status":"ok","history":[]}` };
+export function answered(
+  type: string,
+  content: string,
+  version: string,
+  complete: boolean,
+): { type: string; content: string } | undefined {
+  if (type === "kernel_info_request")
+    return { type: "kernel_info_reply", content: kernelInfo(version) };
+  if (type === "is_complete_request")
+    return {
+      type: "is_complete_reply",
+      content: complete
+        ? `{"status":"complete"}`
+        : `{"status":"incomplete","indent":""}`,
+    };
+  if (type === "comm_info_request")
+    return { type: "comm_info_reply", content: `{"status":"ok","comms":{}}` };
+  if (type === "history_request")
+    return { type: "history_reply", content: `{"status":"ok","history":[]}` };
   if (type === "shutdown_request") {
     const restart = JSON.parse<{ restart?: boolean }>(content).restart ?? false;
-    return { type: "shutdown_reply", content: `{"status":"ok","restart":${restart}}` };
+    return {
+      type: "shutdown_reply",
+      content: `{"status":"ok","restart":${restart}}`,
+    };
   }
   return undefined;
 }
@@ -383,7 +494,10 @@ export type Cursor = { code: string; at: usize };
 /** @throws {JsonError} */
 export function cursorOf(content: string): Cursor {
   const c = JSON.parse<{ code: string; cursor_pos: i64 }>(content);
-  return { code: c.code, at: unitsAt(c.code, c.cursor_pos < 0 ? 0 : c.cursor_pos as usize) };
+  return {
+    code: c.code,
+    at: unitsAt(c.code, c.cursor_pos < 0 ? 0 : (c.cursor_pos as usize)),
+  };
 }
 
 // The UTF-16 offset of the code point `points` into `text`, clamped to its end.
@@ -412,13 +526,19 @@ export function pointsAt(text: string, units: usize): usize {
 
 // `complete_reply`'s content: `matches` replace the code from `start` to the cursor, both UTF-16
 // offsets into `code`.
-export function completion(code: string, matches: Ref<string[]>, start: usize, end: usize): string {
+export function completion(
+  code: string,
+  matches: Ref<string[]>,
+  start: usize,
+  end: usize,
+): string {
   return `{"status":"ok","matches":${JSON.stringify(matches)},"cursor_start":${pointsAt(code, start)},"cursor_end":${pointsAt(code, end)},"metadata":{}}`;
 }
 
 // `inspect_reply`'s content: what is at the cursor, as hovering names it, or nothing found.
 export function inspection(shown: string | undefined): string {
-  if (shown === undefined) return `{"status":"ok","found":false,"data":{},"metadata":{}}`;
+  if (shown === undefined)
+    return `{"status":"ok","found":false,"data":{},"metadata":{}}`;
   return `{"status":"ok","found":true,"data":{"text/plain":${JSON.stringify(shown)},"text/markdown":${JSON.stringify("```typescript\n" + shown + "\n```")}},"metadata":{}}`;
 }
 
@@ -434,7 +554,8 @@ export function displayed(plain: string, rich: string): string {
   if (kind === "html") data += `,"text/html":${JSON.stringify(body)}`;
   else if (kind === "image") {
     const mime = imageType(body.trim());
-    if (mime !== undefined) data += `,${JSON.stringify(mime)}:${JSON.stringify(body.trim())}`;
+    if (mime !== undefined)
+      data += `,${JSON.stringify(mime)}:${JSON.stringify(body.trim())}`;
   } else if (kind === "table") {
     const html = tableOf(body);
     if (html !== undefined) data += `,"text/html":${JSON.stringify(html)}`;
@@ -446,7 +567,8 @@ export function displayed(plain: string, rich: string): string {
 export function imageType(base64: string): string | undefined {
   if (base64.startsWith("iVBORw0KGgo")) return "image/png";
   if (base64.startsWith("/9j/")) return "image/jpeg";
-  if (base64.startsWith("R0lGODdh") || base64.startsWith("R0lGODlh")) return "image/gif";
+  if (base64.startsWith("R0lGODdh") || base64.startsWith("R0lGODlh"))
+    return "image/gif";
   return undefined;
 }
 
@@ -454,7 +576,8 @@ export function imageType(base64: string): string | undefined {
 export function tableOf(lines: string): string | undefined {
   let rows: string[][] = [];
   try {
-    for (const line of lines.split("\n")) if (line !== "") rows.push(JSON.parse<string[]>(line));
+    for (const line of lines.split("\n"))
+      if (line !== "") rows.push(JSON.parse<string[]>(line));
   } catch (_e) {
     return undefined;
   }
@@ -471,7 +594,11 @@ export function tableOf(lines: string): string | undefined {
 }
 
 function escaped(text: string): string {
-  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
 // What `execute_reply` says, and what `error` publishes, for a cell that failed: the error's first
@@ -489,16 +616,33 @@ export function kernelSpec(fishc: string): string {
 
 // Where Jupyter looks for a user's kernelspecs: JUPYTER_DATA_DIR, else the platform's data
 // directory, as `jupyter --data-dir` prints it.
-export function dataDir(jupyterDataDir: string, xdgDataHome: string, platform: string, home: string): string {
+export function dataDir(
+  jupyterDataDir: string,
+  xdgDataHome: string,
+  platform: string,
+  home: string,
+): string {
   if (jupyterDataDir !== "") return jupyterDataDir;
   if (platform === "darwin") return join(home, "Library", "Jupyter");
-  return join(xdgDataHome !== "" ? xdgDataHome : join(home, ".local", "share"), "jupyter");
+  return join(
+    xdgDataHome !== "" ? xdgDataHome : join(home, ".local", "share"),
+    "jupyter",
+  );
 }
 
 // Writes the kernelspec for the user and gives where it went.
 /** @throws {IoError} */
 export function install(fishc: string): string {
-  const dir = join(dataDir(process.env.JUPYTER_DATA_DIR ?? "", process.env.XDG_DATA_HOME ?? "", process.platform, homedir()), "kernels", "fish");
+  const dir = join(
+    dataDir(
+      process.env.JUPYTER_DATA_DIR ?? "",
+      process.env.XDG_DATA_HOME ?? "",
+      process.platform,
+      homedir(),
+    ),
+    "kernels",
+    "fish",
+  );
   mkdirSync(dir, { recursive: true });
   const file = join(dir, "kernel.json");
   writeFileSync(file, kernelSpec(fishc));

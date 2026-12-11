@@ -2,21 +2,76 @@ import { separatePrivateNames } from "./classes.fsh";
 import { type Tables } from "./compilation.fsh";
 import { catalogued, CompileError, named } from "./diag.fsh";
 import { stdFor } from "./std.fsh";
-import type { Declarator, Expr, Func as Declared, Param, Pattern, PatternProp, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
-import { nextId, NodeMap, NodeSet, Rewrites, walk, walkWhile, type Ids, holdsNode } from "./nodes.fsh";
-import { cloneExpr, cloneParam, cloneStmt, cloneStmts, cloneTypeNode, cloneTypeParam, rebuiltStmts } from "./rebuild.fsh";
+import type {
+  Declarator,
+  Expr,
+  Func as Declared,
+  Param,
+  Pattern,
+  PatternProp,
+  PropertyName,
+  Span,
+  Stmt,
+  TypeNode,
+  TypeParam,
+} from "./parser.fsh";
+import {
+  nextId,
+  NodeMap,
+  NodeSet,
+  Rewrites,
+  walk,
+  walkWhile,
+  type Ids,
+  holdsNode,
+} from "./nodes.fsh";
+import {
+  cloneExpr,
+  cloneParam,
+  cloneStmt,
+  cloneStmts,
+  cloneTypeNode,
+  cloneTypeParam,
+  rebuiltStmts,
+} from "./rebuild.fsh";
 import { closureAssigned, patternNames } from "./flow.fsh";
 import { type Facts } from "./narrow.fsh";
 import { type RegistryHost } from "./registry.fsh";
 import { lowerDefaults } from "./defaults.fsh";
 import { lowerThisParams } from "./thisparams.fsh";
-import { TypeMap, type InterfaceType, type ObjectType, type FutureType, type GeneratorType, type ClosureType, type FunctionType, type Integer, type Type } from "./typing.fsh";
+import {
+  TypeMap,
+  type InterfaceType,
+  type ObjectType,
+  type FutureType,
+  type GeneratorType,
+  type ClosureType,
+  type FunctionType,
+  type Integer,
+  type Type,
+} from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { hoistLocals, lowerClassExpressions, lowerObjectMethods } from "./locals.fsh";
+import {
+  hoistLocals,
+  lowerClassExpressions,
+  lowerObjectMethods,
+} from "./locals.fsh";
 import { localKeys, lowerKeys, topKeys } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
-import { lowerRouterClients, routeTables, writtenNames } from "./routeclient.fsh";
-import { type BodyId, type InstanceId, type LocalId, type Body, type Instance, type Local, type Raise } from "./arenas.fsh";
+import {
+  lowerRouterClients,
+  routeTables,
+  writtenNames,
+} from "./routeclient.fsh";
+import {
+  type BodyId,
+  type InstanceId,
+  type LocalId,
+  type Body,
+  type Instance,
+  type Local,
+  type Raise,
+} from "./arenas.fsh";
 import { ContextState, ExpressionsState, type Context } from "./context.fsh";
 
 // What the body checker and its parts share: the hosts they are views over, a body's state while
@@ -69,15 +124,28 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // check (`use` in `src/moves.fsh`), `closure` here and `changesLocal` in `src/values.fsh` keep
   // the binding where it is.
   /** @throws {CompileError} */
-  usingDeclared(s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>): void;
+  usingDeclared(
+    s: Ref<Extract<Stmt, { kind: "let" }>>,
+    d: Ref<Declarator>,
+  ): void;
   // A `using` binding just declared holds an instance of a class with a disposer, which runs
   // where the binding's scope ends, and is marked as never leaving that scope.
   /** @throws {CompileError} */
-  usingBound(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, name: string, value: Ref<Expr>): void;
+  usingBound(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "let" }>>,
+    name: string,
+    value: Ref<Expr>,
+  ): void;
   // `let x: T` declares a variable that holds nothing until assigned; the moves check refuses
   // every use before that, as TypeScript's definite assignment does.
   /** @throws {CompileError} */
-  unassigned(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>, name: string): undefined;
+  unassigned(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    d: Ref<Declarator>,
+    name: string,
+  ): undefined;
   partIdent(this: Mut<this>, name: string, at: Ref<Span>): Expr;
   // `let a = 1, b = a` is a declaration per name, in order, each seeing those before it. A
   // `for` head's go in a block around the loop, which scopes them as the head does.
@@ -88,18 +156,33 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // the statements after it, and so does what an assignment sets. Gives the type each binding
   // the list writes has at its end.
   /** @throws {CompileError} */
-  statements(this: Mut<this>, owner: usize, field: string, given: Ref<Stmt[]>, top: boolean): Facts;
+  statements(
+    this: Mut<this>,
+    owner: usize,
+    field: string,
+    given: Ref<Stmt[]>,
+    top: boolean,
+  ): Facts;
   // A declaration's type: as written, or as a later use demanded, or as the target its
   // destructured part goes to.
   /** @throws {CompileError} */
-  declaredType(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>): Type | undefined;
+  declaredType(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    d: Ref<Declarator>,
+  ): Type | undefined;
   // `const { a, b: c = 1, ...rest } = v` and `const [x, , y = 0] = v`: the value goes to a
   // variable named for the pattern, and each name becomes a declaration of its part after it,
   // in the list being checked, so the names own the parts as Rust's `let` does. A nested
   // pattern is a declaration of its own, destructured in turn. A default is taken when its
   // part is null.
   /** @throws {CompileError} */
-  destructured(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): undefined;
+  destructured(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "let" }>>,
+    d: Ref<Declarator>,
+    pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>,
+  ): undefined;
   // `for (const [k, v] of pairs)` and `for (const { x, y } of points)`: the element goes to a
   // variable named for the pattern, and each name becomes a `const` of its part at the top of
   // the body. A part of a borrowed element is borrowed, or copied when it copies.
@@ -108,40 +191,80 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // as their union, or lent when they share one type that doesn't. A union of references to
   // different types can't be held, so those are refused.
   /** @throws {CompileError} */
-  tupleLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, tuple: ObjectType): Stmt;
+  tupleLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    tuple: ObjectType,
+  ): Stmt;
   /** @throws {CompileError} */
-  loopPattern(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): Stmt;
+  loopPattern(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    d: Ref<Declarator>,
+    pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>,
+  ): Stmt;
   // A name a loop's pattern binds: its part of the element, borrowed when the element is.
   /** @throws {CompileError} */
-  loopPart(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>): undefined;
+  loopPart(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "let" }>>,
+    d: Ref<Declarator>,
+  ): undefined;
   // What holds after branches for the bindings they write: each one's types at the ends of the
   // branches that reach their end, joined. A binding a branch leaves alone has there what the
   // branch's condition proved, or what held before.
-  joined(this: Mut<this>, after: Facts | undefined, entry: Ref<Facts[]>, branches: Ref<[boolean, Facts, Facts][]>): Facts | undefined;
+  joined(
+    this: Mut<this>,
+    after: Facts | undefined,
+    entry: Ref<Facts[]>,
+    branches: Ref<[boolean, Facts, Facts][]>,
+  ): Facts | undefined;
   // A variable given a whole value holds one of its declared members the value can be.
-  settles(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Facts | undefined;
+  settles(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "assign" }>>,
+  ): Facts | undefined;
   // Facts proven before a statement that carry past it, less any it gave another member.
   current(proven: Facts, mark: usize): Facts;
   fallingFacts(proven: Facts, mark: usize, ends: Ref<Facts>): Facts;
   /** @throws {CompileError} */
   statement(this: Mut<this>, written: Ref<Stmt>): Facts | undefined;
   /** @throws {CompileError} */
-  ifStatement(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): Facts | undefined;
+  ifStatement(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "if" }>>,
+  ): Facts | undefined;
   /** @throws {CompileError} */
   statementOf(this: Mut<this>, s: Ref<Stmt>): Facts | undefined;
   // `for await`: an async generator gives each value it yields, as a generator's loop does, and
   // a Channel each value it receives until it is closed and drained.
   /** @throws {CompileError} */
-  awaitLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, name: string, mutable: boolean, through: Type, object: Type): void;
+  awaitLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    name: string,
+    mutable: boolean,
+    through: Type,
+    object: Type,
+  ): void;
   /** @throws {CompileError} */
-  fieldAssignment(this: Mut<this>, s: Ref<Stmt>): Extract<Expr, { kind: "member" }> | undefined;
+  fieldAssignment(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+  ): Extract<Expr, { kind: "member" }> | undefined;
   /** @throws {CompileError} */
   // A loop, switch, label or match arm the statements checked until `leaveTarget` are inside.
   enterTarget(this: Mut<this>, target: Target): void;
   leaveTarget(this: Mut<this>): Target;
   // A list in a scope of its own, with what `proven` says holding while it is checked.
   /** @throws {CompileError} */
-  scopedAssuming(this: Mut<this>, proven: Ref<Facts>, owner: usize, field: string, stmts: Ref<Stmt[]>): Facts;
+  scopedAssuming(
+    this: Mut<this>,
+    proven: Ref<Facts>,
+    owner: usize,
+    field: string,
+    stmts: Ref<Stmt[]>,
+  ): Facts;
   /** @throws {CompileError} */
   jumpTarget(s: Ref<Jump>): Stmt;
   // Whether control never reaches the end of these statements, leaving by `return`, `break`
@@ -151,26 +274,58 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   ruledOut(): boolean;
   leaves(stmts: Ref<Stmt[]>): boolean;
   /** @throws {CompileError} */
-  scoped(this: Mut<this>, owner: usize, field: string, stmts: Ref<Stmt[]>): Facts;
+  scoped(
+    this: Mut<this>,
+    owner: usize,
+    field: string,
+    stmts: Ref<Stmt[]>,
+  ): Facts;
   /** @throws {CompileError} */
-  declare(this: Mut<this>, name: string, type: Type, mutable: boolean, param: boolean, node: Stmt | Param | Expr, constAt: usize | undefined, at: usize | undefined): void;
+  declare(
+    this: Mut<this>,
+    name: string,
+    type: Type,
+    mutable: boolean,
+    param: boolean,
+    node: Stmt | Param | Expr,
+    constAt: usize | undefined,
+    at: usize | undefined,
+  ): void;
   // A generic function written in a body, or a generic arrow a const holds, is a generic
   // function of its own, instantiated per call, taking what it uses of the body around it.
   /** @throws {CompileError} */
-  lift(this: Mut<this>, s: Ref<Stmt>, name: string, fn: Func, overloaded: boolean): undefined;
+  lift(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    name: string,
+    fn: Func,
+    overloaded: boolean,
+  ): undefined;
   /** @throws {CompileError} */
   liftGroup(this: Mut<this>, s: Ref<Stmt>): undefined;
   /** @throws {CompileError} */
   liftSignature(this: Mut<this>, s: Ref<Stmt>, fn: Func): undefined;
   /** @throws {CompileError} */
-  thrownAt(this: Mut<this>, at: Expr | Stmt, span: { start: usize; end: usize }, thrownValue: Ref<Expr>): void;
+  thrownAt(
+    this: Mut<this>,
+    at: Expr | Stmt,
+    span: { start: usize; end: usize },
+    thrownValue: Ref<Expr>,
+  ): void;
   // Records what `at` raises and what that becomes. A build that keeps nothing for a later reader
   // stores it by id: nothing there reads the node but the error that points at a closure's first
   // raise, which `raisedAt` keeps.
   raised(this: Mut<this>, at: Expr | Stmt, raise: Raise): void;
   // `site` raises the error, written at `span`; `throwing` when it is a `throw`.
   /** @throws {CompileError} */
-  raiseAt(this: Mut<this>, at: Expr | Stmt, span: { start: usize; end: usize }, type: Type, what: string, throwing: boolean): void;
+  raiseAt(
+    this: Mut<this>,
+    at: Expr | Stmt,
+    span: { start: usize; end: usize },
+    type: Type,
+    what: string,
+    throwing: boolean,
+  ): void;
   // What a loop over a collection gives for one of its members: the member when it copies, else a
   // reference to it.
   lentElement(this: Mut<this>, t: Type): Type;
@@ -277,7 +432,12 @@ export class BodyState {
   // A field initializer runs before the constructor's body, out of reach of its parameters.
   hidden: boolean;
 
-  constructor(instanceId: InstanceId, outer: Mut<BodyState> | undefined, outerSt: Mut<ContextState> | undefined, outerExprs: Mut<ExpressionsState> | undefined) {
+  constructor(
+    instanceId: InstanceId,
+    outer: Mut<BodyState> | undefined,
+    outerSt: Mut<ContextState> | undefined,
+    outerExprs: Mut<ExpressionsState> | undefined,
+  ) {
     this.instanceId = instanceId;
     this.outer = outer;
     this.outerSt = outerSt;
@@ -338,7 +498,15 @@ export type Jump = Extract<Stmt, { kind: "break" | "continue" }>;
 // whether the match gives a value and what they gave.
 // `stmt` and `loop` are stand-ins carrying the statement's id and span, which is all a jump
 // records of where it goes.
-export type Target = { stmt: Stmt; kind: "loop" | "switch" | "label" | "arm"; label?: string; loop?: Stmt; facts?: usize; wanted?: boolean; gives?: [Expr, Type][] };
+export type Target = {
+  stmt: Stmt;
+  kind: "loop" | "switch" | "label" | "arm";
+  label?: string;
+  loop?: Stmt;
+  facts?: usize;
+  wanted?: boolean;
+  gives?: [Expr, Type][];
+};
 
 // The statements a destructuring assignment becomes: every part read, then every target written.
 // Where the assignment ends, which each part's read is in use until.
@@ -348,7 +516,15 @@ export type Destructured = { reads: Stmt[]; writes: Stmt[]; until: usize };
 // it is declared, and how many targets and `finally` blocks were open there, which say what a
 // jump leaves and whether it does so from a place nothing can be awaited. `clears`: its class
 // has a disposer too, which an awaited async one stands in for.
-export type Awaited = { name: string; local: LocalId; clears: boolean; targets: usize; finalizing: usize; start: usize; end: usize };
+export type Awaited = {
+  name: string;
+  local: LocalId;
+  clears: boolean;
+  targets: usize;
+  finalizing: usize;
+  start: usize;
+  end: usize;
+};
 
 // The variable saying whether an `await using` binding's disposer has been started, under a name
 // no source can write.
@@ -362,7 +538,13 @@ export const thrownName = (name: string): string => `error past ${name}`;
 // which only the checker writes: after the binding's scope, in the scope's handler, and before
 // each way out of it.
 export function endsAwaited(s: Ref<Stmt>): boolean {
-  return s.kind === "if" && s.cond.kind === "unary" && s.cond.op === "!" && s.cond.operand.kind === "ident" && s.cond.operand.name.startsWith(startedName(""));
+  return (
+    s.kind === "if" &&
+    s.cond.kind === "unary" &&
+    s.cond.op === "!" &&
+    s.cond.operand.kind === "ident" &&
+    s.cond.operand.name.startsWith(startedName(""))
+  );
 }
 
 // A statement's stand-in as a jump's target: its id and span.
@@ -372,12 +554,22 @@ export function standIn(s: Ref<Stmt>): Stmt {
 
 // The names a statement of a list declares.
 export function declaredNames(s: Ref<Stmt>): string[] {
-  return s.kind === "let" ? s.declarations.flatMap((d) => patternNames(d.target)) : s.kind === "function" ? [s.name] : [];
+  return s.kind === "let"
+    ? s.declarations.flatMap((d) => patternNames(d.target))
+    : s.kind === "function"
+      ? [s.name]
+      : [];
 }
 
 // Whether an expression reads a place: a variable, `this`, or a field or element of one.
 export function readsPlace(e: Ref<Expr>): boolean {
-  return e.kind === "ident" || e.kind === "this" || ((e.kind === "member" || e.kind === "index") && !e.optional && readsPlace(e.object));
+  return (
+    e.kind === "ident" ||
+    e.kind === "this" ||
+    ((e.kind === "member" || e.kind === "index") &&
+      !e.optional &&
+      readsPlace(e.object))
+  );
 }
 
 // A path's root: what its fields and elements are read from.
@@ -431,7 +623,14 @@ export function unlabeled(r: Ref<Rewrites>, s: Ref<Stmt>): Stmt {
 // A `for` loop's initializer, when it is a declaration of several names.
 export function severalInit(s: Ref<Stmt>): Stmt | undefined {
   // A `using` stays in its head, where it is refused.
-  if (s.kind === "for" && s.init !== undefined && s.init.kind === "let" && !isUsing(s.init.keyword) && s.init.declarations.length > 1) return cloneStmt(s.init);
+  if (
+    s.kind === "for" &&
+    s.init !== undefined &&
+    s.init.kind === "let" &&
+    !isUsing(s.init.keyword) &&
+    s.init.declarations.length > 1
+  )
+    return cloneStmt(s.init);
   return undefined;
 }
 
@@ -443,41 +642,80 @@ export function withoutInit(s: Ref<Stmt>): Stmt {
 
 // Whether a declaration's keyword is `using` or `await using`, whose binding keeps its value to
 // the end of its scope.
-export const isUsing = (keyword: string): boolean => keyword === "using" || keyword === "await using";
+export const isUsing = (keyword: string): boolean =>
+  keyword === "using" || keyword === "await using";
 
 // A loop's head ends with each pass and never with a block the program wrote, so a `using`
 // there has no scope to be disposed at the end of.
-export function usingInHead(s: Ref<Extract<Stmt, { kind: "let" }>>): CompileError {
-  return catalogued("E0411", "bodies.usingInForHead", [s.keyword], s.start, s.start + s.keyword.length);
+export function usingInHead(
+  s: Ref<Extract<Stmt, { kind: "let" }>>,
+): CompileError {
+  return catalogued(
+    "E0411",
+    "bodies.usingInForHead",
+    [s.keyword],
+    s.start,
+    s.start + s.keyword.length,
+  );
 }
 
 // A pattern of names, holes and renames only, which a loop takes apart part by part.
-export function namesOnly(p: Ref<Extract<Pattern, { kind: "array" | "object" }>>): boolean {
+export function namesOnly(
+  p: Ref<Extract<Pattern, { kind: "array" | "object" }>>,
+): boolean {
   if (p.rest !== undefined) return false;
-  if (p.kind === "array") return p.elements.every((x) => x === undefined || x.kind === "ident");
+  if (p.kind === "array")
+    return p.elements.every((x) => x === undefined || x.kind === "ident");
   return p.props.every((q) => q.value.kind === "ident");
 }
 
 // A loop's `let`, which is what its left side is once a loop's pattern is lowered.
 /** @throws {CompileError} */
-export function loopLet(left: Ref<Stmt | Pattern>): Ref<Extract<Stmt, { kind: "let" }>> {
+export function loopLet(
+  left: Ref<Stmt | Pattern>,
+): Ref<Extract<Stmt, { kind: "let" }>> {
   if (left.kind === "let") return left;
   throw unsupported("unsupported.loopsWhoseLeftSideIsntDeclaration", left);
 }
 
 // Array and object nodes from their parts, typed where they are made.
 // An array literal or pattern with no elements yet, which are pushed into it.
-export function arrayExprOf(id: usize, at: Ref<Span>): Extract<Expr, { kind: "array" }> {
+export function arrayExprOf(
+  id: usize,
+  at: Ref<Span>,
+): Extract<Expr, { kind: "array" }> {
   return { id, kind: "array", elements: [], start: at.start, end: at.end };
 }
 
-export function arrayPatternOf(id: usize, at: Ref<Span>): Extract<Pattern, { kind: "array" }> {
-  return { id, kind: "array", elements: [], rest: undefined, start: at.start, end: at.end };
+export function arrayPatternOf(
+  id: usize,
+  at: Ref<Span>,
+): Extract<Pattern, { kind: "array" }> {
+  return {
+    id,
+    kind: "array",
+    elements: [],
+    rest: undefined,
+    start: at.start,
+    end: at.end,
+  };
 }
 
 // A declaration of one name.
-export function letOf(id: usize, keyword: "let" | "const" | "var" | "using" | "await using", declarator: Declarator, at: Ref<Span>): Stmt {
-  let made: Extract<Stmt, { kind: "let" }> = { id, kind: "let", keyword, declarations: [], start: at.start, end: at.end };
+export function letOf(
+  id: usize,
+  keyword: "let" | "const" | "var" | "using" | "await using",
+  declarator: Declarator,
+  at: Ref<Span>,
+): Stmt {
+  let made: Extract<Stmt, { kind: "let" }> = {
+    id,
+    kind: "let",
+    keyword,
+    declarations: [],
+    start: at.start,
+    end: at.end,
+  };
   made.declarations.push(declarator);
   return made;
 }
@@ -487,7 +725,12 @@ export function keyText(key: Ref<PropertyName>): string {
   return typeof key === "string" ? key : "";
 }
 
-export function objectPattern(id: usize, props: PatternProp[], rest: Pattern | undefined, at: Ref<Span>): Pattern {
+export function objectPattern(
+  id: usize,
+  props: PatternProp[],
+  rest: Pattern | undefined,
+  at: Ref<Span>,
+): Pattern {
   return { id, kind: "object", props, rest, start: at.start, end: at.end };
 }
 
@@ -509,12 +752,16 @@ export function keyId(key: string): LocalId {
 // The names a function's body uses that its parameters and its body's own top-level declarations
 // don't give. A name declared only in an inner block may still mean an outer variable elsewhere,
 // so it stays a use.
-export function freeNames(params: Ref<Param[]>, body: Ref<Stmt[]>): Set<string> {
+export function freeNames(
+  params: Ref<Param[]>,
+  body: Ref<Stmt[]>,
+): Set<string> {
   let own = new Set<string>();
   for (const p of params) for (const n of patternNames(p.pattern)) own.add(n);
   for (const s of body) {
     if (s.kind === "let") {
-      for (const d of s.declarations) for (const n of patternNames(d.target)) own.add(n);
+      for (const d of s.declarations)
+        for (const n of patternNames(d.target)) own.add(n);
     } else if (s.kind === "function") own.add(s.name);
   }
   let free = new Set<string>();
@@ -530,7 +777,8 @@ export function identifiers(body: Ref<Stmt[]> | undefined): Set<string> {
     if (n.of === "expr" && n.node.kind === "ident") found.add(n.node.name);
     if (n.of === "pattern" && n.node.kind === "ident") found.add(n.node.name);
     // A shorthand property `{ x }` reads `x` too.
-    if (n.of === "objectProp" && n.node.kind === "shorthand") found.add(n.node.name);
+    if (n.of === "objectProp" && n.node.kind === "shorthand")
+      found.add(n.node.name);
   });
   return found;
 }
@@ -541,12 +789,18 @@ export function patternText(p: Ref<Pattern>): string {
   if (p.kind === "default") return patternText(p.target);
   let parts: string[] = [];
   if (p.kind === "object") {
-    for (const q of p.props) parts.push(q.value.kind === "ident" && q.value.name === q.key ? q.value.name : `${typeof q.key === "string" ? q.key : "[]"}: ${patternText(q.value)}`);
+    for (const q of p.props)
+      parts.push(
+        q.value.kind === "ident" && q.value.name === q.key
+          ? q.value.name
+          : `${typeof q.key === "string" ? q.key : "[]"}: ${patternText(q.value)}`,
+      );
     if (p.rest !== undefined) parts.push(`...${patternText(p.rest)}`);
     return `{ ${parts.join(", ")} }`;
   }
   if (p.kind === "array") {
-    for (const e of p.elements) parts.push(e !== undefined ? patternText(e) : "");
+    for (const e of p.elements)
+      parts.push(e !== undefined ? patternText(e) : "");
     if (p.rest !== undefined) parts.push(`...${patternText(p.rest)}`);
     return `[${parts.join(", ")}]`;
   }
@@ -556,15 +810,18 @@ export function patternText(p: Ref<Pattern>): string {
 // Whether an expression reads a value where it lives rather than making one.
 export function borrowed(instance: Ref<Instance>, e: Ref<Expr>): boolean {
   if (e.kind === "ident" || e.kind === "this") return true;
-  if (e.kind === "member") return !instance.calls.has(e) && borrowed(instance, e.object);
-  if (e.kind === "index" || e.kind === "nonNull") return borrowed(instance, e.kind === "index" ? e.object : e.expr);
+  if (e.kind === "member")
+    return !instance.calls.has(e) && borrowed(instance, e.object);
+  if (e.kind === "index" || e.kind === "nonNull")
+    return borrowed(instance, e.kind === "index" ? e.object : e.expr);
   return false;
 }
 
 // The name of the function a statement declares, its own or an `export default`'s.
 export function functionNamed(s: Ref<Stmt>): string | undefined {
   if (s.kind === "function") return s.name;
-  if (s.kind === "exportDefault" && s.declaration !== undefined) return functionNamed(s.declaration!);
+  if (s.kind === "exportDefault" && s.declaration !== undefined)
+    return functionNamed(s.declaration!);
   return undefined;
 }
 
@@ -574,13 +831,18 @@ export function functionCopy(s: Ref<Stmt>): Declared | undefined {
     const copy = cloneStmt(s);
     return copy.kind === "function" ? copy : undefined;
   }
-  if (s.kind === "exportDefault" && s.declaration !== undefined) return functionCopy(s.declaration!);
+  if (s.kind === "exportDefault" && s.declaration !== undefined)
+    return functionCopy(s.declaration!);
   return undefined;
 }
 
 // A program setting timers runs on the async runtime, as Node's does, so a sync `main` runs as
 // an async one, its timers firing once it returns.
-export function timersRunAsync(ids: Mut<Ids>, written: Mut<Stmt[]>, timerMains: Mut<Tables["timerMains"]>) {
+export function timersRunAsync(
+  ids: Mut<Ids>,
+  written: Mut<Stmt[]>,
+  timerMains: Mut<Tables["timerMains"]>,
+) {
   let main: Declared | undefined = undefined;
   let declared = new Set<string>();
   for (const s of written) {
@@ -590,69 +852,119 @@ export function timersRunAsync(ids: Mut<Ids>, written: Mut<Stmt[]>, timerMains: 
     if (main === undefined && name === "main") main = functionCopy(s);
   }
   if (main === undefined || main.async) return;
-  const timers = holdsNode({ of: "stmts", node: written }, (n) => n.of === "expr" && n.node.kind === "call" && n.node.callee.kind === "ident" && TIMER_GLOBALS.has(n.node.callee.name) && !declared.has(n.node.callee.name));
+  const timers = holdsNode(
+    { of: "stmts", node: written },
+    (n) =>
+      n.of === "expr" &&
+      n.node.kind === "call" &&
+      n.node.callee.kind === "ident" &&
+      TIMER_GLOBALS.has(n.node.callee.name) &&
+      !declared.has(n.node.callee.name),
+  );
   if (!timers) return;
   let returnType: TypeNode | undefined = undefined;
   if (main.returnType !== undefined) {
     const returns = cloneTypeNode(main.returnType!);
     const start = returns.start;
     const end = returns.end;
-    returnType = { id: nextId(ids), kind: "ref", name: "Promise", args: [returns], start, end };
+    returnType = {
+      id: nextId(ids),
+      kind: "ref",
+      name: "Promise",
+      args: [returns],
+      start,
+      end,
+    };
   }
   let rewrites = new Rewrites();
-  timerMains.add(rewrites.replaceFunc(main, { ...main, async: true, returnType }));
+  timerMains.add(
+    rewrites.replaceFunc(main, { ...main, async: true, returnType }),
+  );
   rebuiltStmts(written, rewrites);
 }
 
 // A span's batch is sent by a timer std sets, so what begins one counts as setting a timer: the
 // std:trace module's code calls it.
-export const TIMER_GLOBALS = new Set(["setTimeout", "setInterval", "__traceBegin"]);
+export const TIMER_GLOBALS = new Set([
+  "setTimeout",
+  "setInterval",
+  "__traceBegin",
+]);
 
 // Every name the body of a function declares anywhere, as a variable, a function, a class or a
 // parameter, and the type parameters it is generic over.
-export function declaredIn(f: Ref<{ params: Param[]; body?: Stmt[]; typeParams?: TypeParam[] }>): Set<string> {
+export function declaredIn(
+  f: Ref<{ params: Param[]; body?: Stmt[]; typeParams?: TypeParam[] }>,
+): Set<string> {
   let names = new Set<string>();
-  for (const p of f.params) for (const x of patternNames(p.pattern)) names.add(x);
-  if (f.typeParams !== undefined) for (const p of f.typeParams) names.add(p.name);
-  if (f.body !== undefined) holdsNode({ of: "stmts", node: f.body }, (n) => {
-    if (n.of === "stmt") {
-      const s = n.node;
-      if (s.kind === "let") for (const d of s.declarations) for (const x of patternNames(d.target)) names.add(x);
-      if (s.kind === "function") names.add(s.name);
-      if (s.kind === "class" && s.name !== undefined) names.add(s.name);
-      if (s.kind === "function") {
-        for (const p of s.params) for (const x of patternNames(p.pattern)) names.add(x);
-        for (const p of s.typeParams) names.add(p.name);
+  for (const p of f.params)
+    for (const x of patternNames(p.pattern)) names.add(x);
+  if (f.typeParams !== undefined)
+    for (const p of f.typeParams) names.add(p.name);
+  if (f.body !== undefined)
+    holdsNode({ of: "stmts", node: f.body }, (n) => {
+      if (n.of === "stmt") {
+        const s = n.node;
+        if (s.kind === "let")
+          for (const d of s.declarations)
+            for (const x of patternNames(d.target)) names.add(x);
+        if (s.kind === "function") names.add(s.name);
+        if (s.kind === "class" && s.name !== undefined) names.add(s.name);
+        if (s.kind === "function") {
+          for (const p of s.params)
+            for (const x of patternNames(p.pattern)) names.add(x);
+          for (const p of s.typeParams) names.add(p.name);
+        }
+      } else if (n.of === "expr") {
+        const e = n.node;
+        if (e.kind === "function" && e.name !== undefined) names.add(e.name);
+        if (e.kind === "class" && e.name !== undefined) names.add(e.name);
+        if (e.kind === "arrow" || e.kind === "function") {
+          for (const p of e.params)
+            for (const x of patternNames(p.pattern)) names.add(x);
+          for (const p of e.typeParams) names.add(p.name);
+        }
       }
-    } else if (n.of === "expr") {
-      const e = n.node;
-      if (e.kind === "function" && e.name !== undefined) names.add(e.name);
-      if (e.kind === "class" && e.name !== undefined) names.add(e.name);
-      if (e.kind === "arrow" || e.kind === "function") {
-        for (const p of e.params) for (const x of patternNames(p.pattern)) names.add(x);
-        for (const p of e.typeParams) names.add(p.name);
-      }
-    }
-    return false;
-  });
+      return false;
+    });
   return names;
 }
 
 // The arrow `lazy(() => ...)` is given, when `init` is that call of std's `lazy`, which no
 // top-level function of the program's own named `lazy` hides.
-export function lazyInit(program: Ref<Stmt[]>, init: Ref<Expr>): Extract<Expr, { kind: "arrow" }> | undefined {
-  if (init.kind !== "call" || init.callee.kind !== "ident" || init.callee.name !== "lazy" || init.args.length !== 1 || init.typeArgs.length > 0) return undefined;
+export function lazyInit(
+  program: Ref<Stmt[]>,
+  init: Ref<Expr>,
+): Extract<Expr, { kind: "arrow" }> | undefined {
+  if (
+    init.kind !== "call" ||
+    init.callee.kind !== "ident" ||
+    init.callee.name !== "lazy" ||
+    init.args.length !== 1 ||
+    init.typeArgs.length > 0
+  )
+    return undefined;
   const arrow: Ref<Expr> = init.args[0]!;
   if (arrow.kind !== "arrow") return undefined;
   for (const s of program) {
     if (s.kind === "function" && s.name === "lazy") return undefined;
-    if (s.kind === "export" && s.body.kind === "function" && s.body.name === "lazy") return undefined;
+    if (
+      s.kind === "export" &&
+      s.body.kind === "function" &&
+      s.body.name === "lazy"
+    )
+      return undefined;
   }
   return cloneExpr(arrow) as Extract<Expr, { kind: "arrow" }>;
 }
 
 // An arrow held by a const, as the function declaration it amounts to.
-export function arrowFunction(ids: Mut<Ids>, name: string, arrow: Extract<Expr, { kind: "arrow" }>, at: Ref<Span>): Func {
+export function arrowFunction(
+  ids: Mut<Ids>,
+  name: string,
+  arrow: Extract<Expr, { kind: "arrow" }>,
+  at: Ref<Span>,
+): Func {
   let body: Stmt[] = [];
   if (Array.isArray(arrow.body)) body = arrow.body;
   else {
@@ -660,7 +972,21 @@ export function arrowFunction(ids: Mut<Ids>, name: string, arrow: Extract<Expr, 
     const end = arrow.body.end;
     body = [{ id: nextId(ids), kind: "return", value: arrow.body, start, end }];
   }
-  const f: Func = { id: nextId(ids), kind: "function", name, async: arrow.async, generator: false, macro: false, typeParams: arrow.typeParams, params: arrow.params, returnType: arrow.returnType, throws: arrow.throws, body, start: at.start, end: at.end };
+  const f: Func = {
+    id: nextId(ids),
+    kind: "function",
+    name,
+    async: arrow.async,
+    generator: false,
+    macro: false,
+    typeParams: arrow.typeParams,
+    params: arrow.params,
+    returnType: arrow.returnType,
+    throws: arrow.throws,
+    body,
+    start: at.start,
+    end: at.end,
+  };
   return f;
 }
 
@@ -668,7 +994,10 @@ export function arrowFunction(ids: Mut<Ids>, name: string, arrow: Extract<Expr, 
 // and are typed as arrows are. A named one calling itself needs a const to hold it: its uses of
 // its name become the const's, and it calls itself as a nested function does.
 /** @throws {CompileError} */
-export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[]>) {
+export function lowerFunctionExpressions(
+  tables: Mut<Tables>,
+  program: Mut<Stmt[]>,
+) {
   let rewrites = new Rewrites();
   let failure: CompileError | undefined = undefined;
   let held = new Map<usize, string>();
@@ -677,39 +1006,89 @@ export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[
   for (const s of program) if (s.kind === "let") top.add(s.id);
   walk({ of: "stmts", node: program }, (n) => {
     if (failure !== undefined) return;
-    if (n.of === "stmt" && n.node.kind === "let" && n.node.keyword === "const") {
+    if (
+      n.of === "stmt" &&
+      n.node.kind === "let" &&
+      n.node.keyword === "const"
+    ) {
       for (const d of n.node.declarations) {
         if (d.target.kind !== "ident" || d.init === undefined) continue;
         if (d.init.kind === "function") held.set(d.init.id, d.target.name);
         // A const's arrow calling itself is a nested function of that name, as one declared is.
-        else if (d.init.kind === "arrow" && !d.init.async && !top.has(n.node.id) && callsItself(d.init, d.target.name)) tables.nestedFunctions.set(cloneExpr(d.init), d.target.name);
+        else if (
+          d.init.kind === "arrow" &&
+          !d.init.async &&
+          !top.has(n.node.id) &&
+          callsItself(d.init, d.target.name)
+        )
+          tables.nestedFunctions.set(cloneExpr(d.init), d.target.name);
       }
       return;
     }
     if (n.of !== "expr" || n.node.kind !== "function") return;
     try {
       const e = n.node;
-      if (e.generator) throw unsupported("unsupported.generatorFunctionExpressions", e);
-      if (e.params.length > 0 && e.params[0]!.pattern.kind === "ident" && (e.params[0]!.pattern as Extract<Pattern, { kind: "ident" }>).name === "this") throw unsupported("unsupported.thisParameters", e.params[0]!);
+      if (e.generator)
+        throw unsupported("unsupported.generatorFunctionExpressions", e);
+      if (
+        e.params.length > 0 &&
+        e.params[0]!.pattern.kind === "ident" &&
+        (e.params[0]!.pattern as Extract<Pattern, { kind: "ident" }>).name ===
+          "this"
+      )
+        throw unsupported("unsupported.thisParameters", e.params[0]!);
       const own = ownThis(e.body);
       // TypeScript's noImplicitThis refuses it too; as an arrow it would read the `this` around it.
-      if (own !== undefined) throw catalogued("E0708", "bodies.functionExpressionThis", [], own.start, own.end);
+      if (own !== undefined)
+        throw catalogued(
+          "E0708",
+          "bodies.functionExpressionThis",
+          [],
+          own.start,
+          own.end,
+        );
       const name = e.name;
       const holder = held.get(e.id);
-      const recursive = name !== undefined && freeNames(e.params, e.body).has(name);
-      if (recursive && holder === undefined) throw unsupported("unsupported.namedFunctionExpressionsCallingThemselvesAnywhere", e);
+      const recursive =
+        name !== undefined && freeNames(e.params, e.body).has(name);
+      if (recursive && holder === undefined)
+        throw unsupported(
+          "unsupported.namedFunctionExpressionsCallingThemselvesAnywhere",
+          e,
+        );
       if (recursive) {
         const declared = declaredIn(e);
-        if (declared.has(name!) || declared.has(holder!)) throw unsupported("unsupported.namedFunctionExpressionsWhoseBodyDeclares", e);
+        if (declared.has(name!) || declared.has(holder!))
+          throw unsupported(
+            "unsupported.namedFunctionExpressionsWhoseBodyDeclares",
+            e,
+          );
         walk({ of: "stmts", node: e.body }, (m) => {
-          if (m.of === "expr" && m.node.kind === "ident" && m.node.name === name) rewrites.replace(m.node, { ...m.node, name: holder! });
+          if (
+            m.of === "expr" &&
+            m.node.kind === "ident" &&
+            m.node.name === name
+          )
+            rewrites.replace(m.node, { ...m.node, name: holder! });
         });
       }
       let params: Param[] = [];
       for (const p of e.params) params.push(cloneParam(p));
       let typeParams: TypeParam[] = [];
       for (const p of e.typeParams) typeParams.push(cloneTypeParam(p));
-      const arrow: Expr = { id: 0, kind: "arrow", move: false, async: e.async, typeParams, params, returnType: e.returnType === undefined ? undefined : cloneTypeNode(e.returnType), body: cloneStmts(e.body), start: e.start, end: e.end };
+      const arrow: Expr = {
+        id: 0,
+        kind: "arrow",
+        move: false,
+        async: e.async,
+        typeParams,
+        params,
+        returnType:
+          e.returnType === undefined ? undefined : cloneTypeNode(e.returnType),
+        body: cloneStmts(e.body),
+        start: e.start,
+        end: e.end,
+      };
       const made = rewrites.replace(e, arrow);
       if (recursive) tables.nestedFunctions.set(cloneExpr(made), holder!);
     } catch (err) {
@@ -723,10 +1102,12 @@ export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[
 // Whether an arrow's body names `name`, which its parameters don't take.
 function callsItself(arrow: Ref<Expr>, name: string): boolean {
   if (arrow.kind !== "arrow") return false;
-  for (const p of arrow.params) if (patternNames(p.pattern).includes(name)) return false;
+  for (const p of arrow.params)
+    if (patternNames(p.pattern).includes(name)) return false;
   let named = false;
   walk({ of: "expr", node: arrow }, (n) => {
-    if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name) named = true;
+    if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name)
+      named = true;
   });
   return named;
 }
@@ -741,9 +1122,23 @@ export function ownThis(body: Ref<Stmt[]>): Span | undefined {
       found.push({ start: n.node.start, end: n.node.end });
       return false;
     }
-    if (n.of === "expr" && (n.node.kind === "function" || n.node.kind === "class")) return false;
-    if (n.of === "stmt" && (n.node.kind === "function" || n.node.kind === "class")) return false;
-    if (n.of === "objectProp" && (n.node.kind === "method" || n.node.kind === "get" || n.node.kind === "set")) return false;
+    if (
+      n.of === "expr" &&
+      (n.node.kind === "function" || n.node.kind === "class")
+    )
+      return false;
+    if (
+      n.of === "stmt" &&
+      (n.node.kind === "function" || n.node.kind === "class")
+    )
+      return false;
+    if (
+      n.of === "objectProp" &&
+      (n.node.kind === "method" ||
+        n.node.kind === "get" ||
+        n.node.kind === "set")
+    )
+      return false;
     return true;
   });
   return found.pop();
@@ -754,21 +1149,49 @@ export function ownThis(body: Ref<Stmt[]>): Span | undefined {
 // run part by part where the update is; one used as a value is refused while checking. The same
 // walk turns each `<T>x` into the `x as T` it means, under its id, so nothing after meets the
 // older form.
-export function lowerSequenceStatements(tables: Mut<Tables>, program: Mut<Stmt[]>) {
+export function lowerSequenceStatements(
+  tables: Mut<Tables>,
+  program: Mut<Stmt[]>,
+) {
   let rewrites = new Rewrites();
   walk({ of: "stmts", node: program }, (n) => {
     if (n.of === "expr" && n.node.kind === "assertion") {
       const e = n.node;
-      rewrites.replace(e, { id: e.id, kind: "as", expr: cloneExpr(e.expr), type: cloneTypeNode(e.type), start: e.start, end: e.end });
+      rewrites.replace(e, {
+        id: e.id,
+        kind: "as",
+        expr: cloneExpr(e.expr),
+        type: cloneTypeNode(e.type),
+        start: e.start,
+        end: e.end,
+      });
       return;
     }
-    if (n.of !== "stmt" || n.node.kind !== "expr" || n.node.expr.kind !== "sequence") return;
+    if (
+      n.of !== "stmt" ||
+      n.node.kind !== "expr" ||
+      n.node.expr.kind !== "sequence"
+    )
+      return;
     const s = n.node;
     let parts: Expr[] = [];
     sequenceParts(s.expr, parts);
     let body: Stmt[] = [];
-    for (const part of parts) body.push({ id: nextId(tables.ids), kind: "expr", expr: cloneExpr(part), start: part.start, end: part.end });
-    rewrites.replaceStmt(s, { id: 0, kind: "block", body, start: s.start, end: s.end });
+    for (const part of parts)
+      body.push({
+        id: nextId(tables.ids),
+        kind: "expr",
+        expr: cloneExpr(part),
+        start: part.start,
+        end: part.end,
+      });
+    rewrites.replaceStmt(s, {
+      id: 0,
+      kind: "block",
+      body,
+      start: s.start,
+      end: s.end,
+    });
   });
   rebuiltStmts(program, rewrites);
 }
@@ -781,7 +1204,11 @@ export function sequenceParts(e: Ref<Expr>, out: Mut<Expr[]>): void {
 
 // The program as checking reads it: the written statements lowered, after std's.
 /** @throws {CompileError} */
-export function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): Stmt[] {
+export function lowered(
+  tables: Mut<Tables>,
+  given: Stmt[],
+  library: boolean,
+): Stmt[] {
   let written = given;
   lowerClassExpressions(written);
   // A macro applies only to a top-level declaration; the top-level ones are expanded already.
@@ -791,30 +1218,71 @@ export function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): S
     if (misplaced.length > 0) return;
     if (n.of === "stmt") {
       const s = n.node;
-      if ((s.kind === "function" || s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum")) {
+      if (
+        s.kind === "function" ||
+        s.kind === "typeAlias" ||
+        s.kind === "interface" ||
+        s.kind === "enum"
+      ) {
         const at = firstSpan(s.decorators);
-        if (at !== undefined) misplaced.push({ start: at.start, end: at.end, key: "bodies.macroTopLevel" });
+        if (at !== undefined)
+          misplaced.push({
+            start: at.start,
+            end: at.end,
+            key: "bodies.macroTopLevel",
+          });
       }
     } else if (n.of === "classMember") {
       const m = n.node;
       // A member's decorator a top-level class's expansion didn't reach is on a class no macro runs on.
-      if (m.kind !== "index" && m.kind !== "staticBlock" && m.decorators.length > 0) misplaced.push({ start: m.decorators[0]!.start, end: m.decorators[0]!.end, key: "bodies.macroMemberTopLevel" });
+      if (
+        m.kind !== "index" &&
+        m.kind !== "staticBlock" &&
+        m.decorators.length > 0
+      )
+        misplaced.push({
+          start: m.decorators[0]!.start,
+          end: m.decorators[0]!.end,
+          key: "bodies.macroMemberTopLevel",
+        });
     }
   });
-  if (misplaced.length > 0) throw catalogued("E1103", misplaced[0]!.key, [], misplaced[0]!.start, misplaced[0]!.end);
+  if (misplaced.length > 0)
+    throw catalogued(
+      "E1103",
+      misplaced[0]!.key,
+      [],
+      misplaced[0]!.start,
+      misplaced[0]!.end,
+    );
   written = lowerOverloads(tables.ids, written);
   localKeys(written);
   tables.routeTable = routeTables(written);
   const shown = writtenNames(written, tables.files, tables.fileNames);
-  written = lowerRouterClients(tables.ids, written, tables.topology === undefined ? undefined : tables.topology!.clone(), shown);
+  written = lowerRouterClients(
+    tables.ids,
+    written,
+    tables.topology === undefined ? undefined : tables.topology!.clone(),
+    shown,
+  );
   written = lowerObjectMethods(tables.ids, written);
   const hoisted = hoistLocals(tables, written).hoisted;
   written = [...written, ...hoisted];
   lowerKeys(written);
   tables.topKeys = topKeys(written);
   holdsNode({ of: "stmts", node: written }, (n) => {
-    if (n.of === "classMember" && n.node.kind === "get" && typeof n.node.name === "string") tables.getterNames.add(n.node.name);
-    if (n.of === "objectProp" && n.node.kind === "get" && typeof n.node.key === "string") tables.getterNames.add(n.node.key);
+    if (
+      n.of === "classMember" &&
+      n.node.kind === "get" &&
+      typeof n.node.name === "string"
+    )
+      tables.getterNames.add(n.node.name);
+    if (
+      n.of === "objectProp" &&
+      n.node.kind === "get" &&
+      typeof n.node.key === "string"
+    )
+      tables.getterNames.add(n.node.key);
     return false;
   });
   lowerFunctionExpressions(tables, written);
@@ -837,7 +1305,9 @@ export const SUPER = "super()";
 // compiled Dyn's table holds, an instance that isn't compiled. Only a value of an abstract
 // class's own type, which escaped where no rule saw it, could reach one.
 // Where the first of a declaration's decorators is written, if it has one.
-export function firstSpan(xs: Ref<Expr[] | undefined>): { start: usize; end: usize } | undefined {
+export function firstSpan(
+  xs: Ref<Expr[] | undefined>,
+): { start: usize; end: usize } | undefined {
   if (xs === undefined || xs.length === 0) return undefined;
   return { start: xs[0]!.start, end: xs[0]!.end };
 }
@@ -849,5 +1319,8 @@ export function quietPlace(x: Ref<Expr>): boolean {
   if (x.kind === "member") return !x.optional && quietPlace(x.object);
   if (x.kind !== "index" || x.optional) return false;
   const i: Ref<Expr> = x.index;
-  return (i.kind === "ident" || i.kind === "int" || i.kind === "string") && quietPlace(x.object);
+  return (
+    (i.kind === "ident" || i.kind === "int" || i.kind === "string") &&
+    quietPlace(x.object)
+  );
 }

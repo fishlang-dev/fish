@@ -20,27 +20,39 @@ function scriptNames(dir: string): string[] {
   }
 }
 
-test("every script checks, a module without main through a script importing it", () => {
-  const dir = join(root(), "scripts");
-  const names = scriptNames(dir);
-  let sources = new Map<string, string>();
-  for (const n of names) sources.set(n, read(join(dir, n)));
-  let entries: string[] = ["src/astgen.fsh"];
-  let orphans: string[] = [];
-  for (const n of names) {
-    if (hasMain(sources.get(n) ?? "")) {
-      entries.push(`scripts/${n}`);
-      continue;
+test(
+  "every script checks, a module without main through a script importing it",
+  () => {
+    const dir = join(root(), "scripts");
+    const names = scriptNames(dir);
+    let sources = new Map<string, string>();
+    for (const n of names) sources.set(n, read(join(dir, n)));
+    let entries: string[] = ["src/astgen.fsh"];
+    let orphans: string[] = [];
+    for (const n of names) {
+      if (hasMain(sources.get(n) ?? "")) {
+        entries.push(`scripts/${n}`);
+        continue;
+      }
+      let imported = false;
+      for (const [other, source] of sources)
+        if (other !== n && source.includes(`"./${n}"`)) imported = true;
+      if (!imported) orphans.push(`scripts/${n}`);
     }
-    let imported = false;
-    for (const [other, source] of sources) if (other !== n && source.includes(`"./${n}"`)) imported = true;
-    if (!imported) orphans.push(`scripts/${n}`);
-  }
-  assert(orphans.length === 0, `these scripts have no main() and no other script imports them, so nothing checks them: ${orphans.join(", ")}`);
-  let failed: string[] = [];
-  for (const file of entries) {
-    const got = fishc(root(), ["check", file]);
-    if (got.code !== 0) failed.push(`${file} (exit ${got.code}):\n${got.out}${got.err}`);
-  }
-  assert(failed.length === 0, `'fishc check' fails on ${failed.length} script(s):\n${failed.join("\n")}`);
-}, { timeout: 1_200_000 });
+    assert(
+      orphans.length === 0,
+      `these scripts have no main() and no other script imports them, so nothing checks them: ${orphans.join(", ")}`,
+    );
+    let failed: string[] = [];
+    for (const file of entries) {
+      const got = fishc(root(), ["check", file]);
+      if (got.code !== 0)
+        failed.push(`${file} (exit ${got.code}):\n${got.out}${got.err}`);
+    }
+    assert(
+      failed.length === 0,
+      `'fishc check' fails on ${failed.length} script(s):\n${failed.join("\n")}`,
+    );
+  },
+  { timeout: 1_200_000 },
+);

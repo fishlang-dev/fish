@@ -15,7 +15,11 @@ td,th{text-align:left;padding:.25rem 1rem .25rem 0;vertical-align:top}`;
 const SCHEMAS = "#/components/schemas/";
 
 function escaped(s: string): string {
-  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
 function text(v: Ref<Json> | undefined): string {
@@ -31,7 +35,9 @@ export function typeOf(schema: Ref<Json>): string {
   if (!(schema instanceof Map)) return schema === true ? "unknown" : "never";
   const ref = text(member(schema, "$ref"));
   if (ref !== "") {
-    const name = ref.startsWith(SCHEMAS) ? ref.slice(SCHEMAS.length as i64) : ref;
+    const name = ref.startsWith(SCHEMAS)
+      ? ref.slice(SCHEMAS.length as i64)
+      : ref;
     return `<a href="#${schemaId(name)}">${escaped(name)}</a>`;
   }
   const anyOf = member(schema, "anyOf");
@@ -68,11 +74,15 @@ export function typeOf(schema: Ref<Json>): string {
 function objectOf(schema: Ref<Json>): string {
   let required: string[] = [];
   const listed = member(schema, "required");
-  if (listed !== undefined && Array.isArray(listed)) for (const r of listed) if (typeof r === "string") required.push(`${r}`);
+  if (listed !== undefined && Array.isArray(listed))
+    for (const r of listed) if (typeof r === "string") required.push(`${r}`);
   let fields: string[] = [];
   const properties = member(schema, "properties");
   if (properties !== undefined && properties instanceof Map) {
-    for (const [name, s] of properties) fields.push(`${escaped(name)}${required.includes(name) ? "" : "?"}: ${typeOf(s)}`);
+    for (const [name, s] of properties)
+      fields.push(
+        `${escaped(name)}${required.includes(name) ? "" : "?"}: ${typeOf(s)}`,
+      );
   }
   const rest = member(schema, "additionalProperties");
   if (rest !== undefined && rest! !== false) {
@@ -91,13 +101,15 @@ function operationOf(method: string, path: string, op: Ref<Json>): string {
     for (const p of params) {
       const schema = member(p, "schema");
       const flag = member(p, "required");
-      const required = flag !== undefined && flag! === true ? "required" : "optional";
+      const required =
+        flag !== undefined && flag! === true ? "required" : "optional";
       out += `<tr><td><code>${escaped(text(member(p, "name")))}</code></td><td>${escaped(text(member(p, "in")))}</td><td><code>${schema === undefined ? "unknown" : typeOf(schema)}</code></td><td>${required}</td></tr>\n`;
     }
     out += "</table>\n";
   }
   const body = dig(op, "requestBody content application/json schema");
-  if (body !== undefined) out += `<h3>Request body</h3>\n<p><code>application/json</code></p>\n<pre>${typeOf(body)}</pre>\n`;
+  if (body !== undefined)
+    out += `<h3>Request body</h3>\n<p><code>application/json</code></p>\n<pre>${typeOf(body)}</pre>\n`;
   const responses = member(op, "responses");
   if (responses !== undefined && responses instanceof Map) {
     out += "<h3>Responses</h3>\n<table>\n";
@@ -124,7 +136,11 @@ export function docsPage(document: string): string {
   try {
     doc = JSON.parse(document);
   } catch (e) {
-    return page("API", "", `<p>The OpenAPI document doesn't read: ${escaped(e.message)}</p>\n`);
+    return page(
+      "API",
+      "",
+      `<p>The OpenAPI document doesn't read: ${escaped(e.message)}</p>\n`,
+    );
   }
   const title = text(dig(doc, "info title"));
   const version = text(dig(doc, "info version"));
@@ -140,13 +156,17 @@ export function docsPage(document: string): string {
   const schemas = dig(doc, "components schemas");
   if (schemas !== undefined && schemas instanceof Map) {
     body += "<h2>Schemas</h2>\n";
-    for (const [name, s] of schemas) body += `<section id="${schemaId(name)}">\n<h3><code>${escaped(name)}</code></h3>\n<pre>${typeOf(s)}</pre>\n</section>\n`;
+    for (const [name, s] of schemas)
+      body += `<section id="${schemaId(name)}">\n<h3><code>${escaped(name)}</code></h3>\n<pre>${typeOf(s)}</pre>\n</section>\n`;
   }
   return page(title === "" ? "API" : title, version, body);
 }
 
 function page(title: string, version: string, body: string): string {
-  const heading = version === "" ? escaped(title) : `${escaped(title)} <small>${escaped(version)}</small>`;
+  const heading =
+    version === ""
+      ? escaped(title)
+      : `${escaped(title)} <small>${escaped(version)}</small>`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>

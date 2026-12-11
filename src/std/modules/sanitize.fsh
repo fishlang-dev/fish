@@ -8,13 +8,20 @@
 // `allow` maps each tag kept to the attributes it keeps; `"*"` lists attributes every kept tag
 // keeps, and a name ending in `*`, as `data-*`, keeps every attribute it begins. URL attributes
 // keep only relative URLs and those whose scheme `allowedSchemes` lists.
-export type SanitizeOptions = { allow?: Record<string, string[]>; allowedSchemes?: string[] };
+export type SanitizeOptions = {
+  allow?: Record<string, string[]>;
+  allowedSchemes?: string[];
+};
 
-export function sanitizeHtml(html: string, options: SanitizeOptions = {}): string {
+export function sanitizeHtml(
+  html: string,
+  options: SanitizeOptions = {},
+): string {
   let tags = new Map<string, string[]>();
   let everywhere: string[] = [];
   if (options.allow === undefined) {
-    for (const tag of DEFAULT_TAGS.split(" ")) tags.set(tag, tag === "a" ? ["href", "name", "target"] : []);
+    for (const tag of DEFAULT_TAGS.split(" "))
+      tags.set(tag, tag === "a" ? ["href", "name", "target"] : []);
   } else {
     for (const [tag, attrs] of Object.entries(options.allow)) {
       const names = attrs.map((a) => a.toLowerCase());
@@ -22,25 +29,66 @@ export function sanitizeHtml(html: string, options: SanitizeOptions = {}): strin
       else tags.set(tag.toLowerCase(), names);
     }
   }
-  let s = new Sanitizer(tags, everywhere, options.allowedSchemes ?? ["http", "https", "ftp", "mailto", "tel"]);
+  let s = new Sanitizer(
+    tags,
+    everywhere,
+    options.allowedSchemes ?? ["http", "https", "ftp", "mailto", "tel"],
+  );
   s.run(html);
   return s.out;
 }
 
 // sanitize-html's default allowedTags; of its default allowedAttributes only `a`'s apply, as `img`
 // is not a default tag.
-const DEFAULT_TAGS = "address article aside footer header h1 h2 h3 h4 h5 h6 hgroup main nav section blockquote dd div dl dt figcaption figure hr li ol p pre ul a abbr b bdi bdo br cite code data dfn em i kbd mark q rb rp rt rtc ruby s samp small span strong sub sup time u var wbr caption col colgroup table tbody td tfoot th thead tr";
+const DEFAULT_TAGS =
+  "address article aside footer header h1 h2 h3 h4 h5 h6 hgroup main nav section blockquote dd div dl dt figcaption figure hr li ol p pre ul a abbr b bdi bdo br cite code data dfn em i kbd mark q rb rp rt rtc ruby s samp small span strong sub sup time u var wbr caption col colgroup table tbody td tfoot th thead tr";
 
-const VOID = new Set<string>(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+const VOID = new Set<string>([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
 
 // Elements whose content the tokenizer reads as text up to their end tag. Their text is decoded
 // as textarea's and title's is, so sanitizing the output again changes nothing.
-const RAW_TEXT = new Set<string>(["script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext", "textarea", "title"]);
+const RAW_TEXT = new Set<string>([
+  "script",
+  "style",
+  "xmp",
+  "iframe",
+  "noembed",
+  "noframes",
+  "noscript",
+  "plaintext",
+  "textarea",
+  "title",
+]);
 
 // sanitize-html's nonTextTags: when the tag is not kept, neither is its text.
 const NON_TEXT = new Set<string>(["script", "style", "textarea", "option"]);
 
-const URL_ATTRIBUTES = new Set<string>(["href", "src", "cite", "action", "formaction", "poster", "background", "data", "xlink:href"]);
+const URL_ATTRIBUTES = new Set<string>([
+  "href",
+  "src",
+  "cite",
+  "action",
+  "formaction",
+  "poster",
+  "background",
+  "data",
+  "xlink:href",
+]);
 
 type Attribute = { name: string; value: string };
 
@@ -52,7 +100,11 @@ class Sanitizer {
   private open: string[] = [];
   private skipping: boolean = false;
 
-  constructor(tags: Map<string, string[]>, everywhere: string[], schemes: string[]) {
+  constructor(
+    tags: Map<string, string[]>,
+    everywhere: string[],
+    schemes: string[],
+  ) {
     this.tags = tags;
     this.everywhere = everywhere;
     this.schemes = schemes.map((s) => s.toLowerCase());
@@ -136,12 +188,21 @@ class Sanitizer {
     return j;
   }
 
-  private attributes(this: Ref<this>, tag: string, attrs: Ref<Attribute[]>): string {
+  private attributes(
+    this: Ref<this>,
+    tag: string,
+    attrs: Ref<Attribute[]>,
+  ): string {
     let out = "";
     const listed = this.tags.get(tag);
     for (const a of attrs) {
-      if (!safeName(a.name) || a.name.startsWith("on") || a.name === "srcdoc") continue;
-      if (!(listed !== null && allows(listed, a.name)) && !allows(this.everywhere, a.name)) continue;
+      if (!safeName(a.name) || a.name.startsWith("on") || a.name === "srcdoc")
+        continue;
+      if (
+        !(listed !== null && allows(listed, a.name)) &&
+        !allows(this.everywhere, a.name)
+      )
+        continue;
       const value = decodeText(a.value);
       if (URL_ATTRIBUTES.has(a.name) && !this.urlAllowed(value)) continue;
       if (a.name === "srcset" && !this.srcsetAllowed(value)) continue;
@@ -172,7 +233,13 @@ function isSpace(c: string): boolean {
 function nameEnd(html: string, from: i64): i64 {
   const n = len(html);
   let j = from;
-  while (j < n && !isSpace(html.charAt(j)) && html.charAt(j) !== "/" && html.charAt(j) !== ">") j += 1;
+  while (
+    j < n &&
+    !isSpace(html.charAt(j)) &&
+    html.charAt(j) !== "/" &&
+    html.charAt(j) !== ">"
+  )
+    j += 1;
   return j;
 }
 
@@ -187,7 +254,14 @@ function readAttributes(html: string, from: i64, attrs: Mut<Attribute[]>): i64 {
     if (html.charAt(j) === ">") return j + 1;
     const start = j;
     j += 1;
-    while (j < n && !isSpace(html.charAt(j)) && html.charAt(j) !== "/" && html.charAt(j) !== ">" && html.charAt(j) !== "=") j += 1;
+    while (
+      j < n &&
+      !isSpace(html.charAt(j)) &&
+      html.charAt(j) !== "/" &&
+      html.charAt(j) !== ">" &&
+      html.charAt(j) !== "="
+    )
+      j += 1;
     const name = html.slice(start, j).toLowerCase();
     let k = j;
     while (k < n && isSpace(html.charAt(k))) k += 1;
@@ -196,14 +270,15 @@ function readAttributes(html: string, from: i64, attrs: Mut<Attribute[]>): i64 {
       k += 1;
       while (k < n && isSpace(html.charAt(k))) k += 1;
       const q = html.charAt(k);
-      if (q === "\"" || q === "'") {
+      if (q === '"' || q === "'") {
         const close = html.indexOf(q, k + 1);
         if (close < 0) return n + 1;
         value = html.slice(k + 1, close);
         j = close + 1;
       } else {
         const begin = k;
-        while (k < n && !isSpace(html.charAt(k)) && html.charAt(k) !== ">") k += 1;
+        while (k < n && !isSpace(html.charAt(k)) && html.charAt(k) !== ">")
+          k += 1;
         value = html.slice(begin, k);
         j = k;
       }
@@ -221,7 +296,11 @@ function rawTextEnd(html: string, from: i64, name: string): i64 {
     const found = html.indexOf("</", at);
     if (found < 0) return n;
     const after = html.charAt(found + 2 + width);
-    if (html.slice(found + 2, found + 2 + width).toLowerCase() === name && (after === "" || isSpace(after) || after === "/" || after === ">")) return found;
+    if (
+      html.slice(found + 2, found + 2 + width).toLowerCase() === name &&
+      (after === "" || isSpace(after) || after === "/" || after === ">")
+    )
+      return found;
     at = found + 2;
   }
 }
@@ -256,7 +335,8 @@ function safeName(name: string): boolean {
   const n = len(name);
   for (let i: i64 = 0; i < n; i++) {
     const c = name.charAt(i);
-    if (!isAsciiAlnum(c) && c !== "-" && c !== "_" && c !== ":" && c !== ".") return false;
+    if (!isAsciiAlnum(c) && c !== "-" && c !== "_" && c !== ":" && c !== ".")
+      return false;
   }
   return true;
 }

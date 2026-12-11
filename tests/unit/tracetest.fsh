@@ -2,10 +2,20 @@
 import { replaysOf, testFile } from "../../src/tracetest.fsh";
 
 function same(got: string, want: string): void {
-  assert(got === want, `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  assert(
+    got === want,
+    `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`,
+  );
 }
 
-function span(id: string, parent: string, name: string, kind: string, start: string, attributes: string): string {
+function span(
+  id: string,
+  parent: string,
+  name: string,
+  kind: string,
+  start: string,
+  attributes: string,
+): string {
   return `{"traceId":"0af7651916cd43dd8448eb211c80319c","spanId":"${id}",${parent === "" ? "" : `"parentSpanId":"${parent}",`}"name":"${name}","kind":${kind},"startTimeUnixNano":"${start}","endTimeUnixNano":"9","attributes":[${attributes}]}`;
 }
 
@@ -19,11 +29,52 @@ function trace(spans: string[]): string {
 
 // Spans out of order, as a collector receives them: children end, and are sent, first.
 const recorded = trace([
-  span("03", "02", "SELECT", "3", "300", [str("db.system", "sqlite"), str("db.query.text", "select * from users where id = ?")].join(",")),
+  span(
+    "03",
+    "02",
+    "SELECT",
+    "3",
+    "300",
+    [
+      str("db.system", "sqlite"),
+      str("db.query.text", "select * from users where id = ?"),
+    ].join(","),
+  ),
   span("02", "01", "lookup", "1", "200", ""),
-  span("04", "01", "INSERT", "3", "400", str("db.query.text", "insert into audit values (?)")),
-  span("01", "ffffffffffffffff", "GET", "2", "100", [str("http.request.method", "GET"), str("url.path", "/users/7"), str("url.query", "full=1"), `{"key":"http.response.status_code","value":{"intValue":"200"}}`, `{"key":"http.request.header.accept","value":{"arrayValue":{"values":[{"stringValue":"application/json"}]}}}`].join(",")),
-  span("11", "", "POST /items", '"SPAN_KIND_SERVER"', "1000", [str("url.full", "http://api.test/items"), `{"key":"http.status_code","value":{"intValue":201}}`, str("http.request.body", '{"n":1}')].join(",")),
+  span(
+    "04",
+    "01",
+    "INSERT",
+    "3",
+    "400",
+    str("db.query.text", "insert into audit values (?)"),
+  ),
+  span(
+    "01",
+    "ffffffffffffffff",
+    "GET",
+    "2",
+    "100",
+    [
+      str("http.request.method", "GET"),
+      str("url.path", "/users/7"),
+      str("url.query", "full=1"),
+      `{"key":"http.response.status_code","value":{"intValue":"200"}}`,
+      `{"key":"http.request.header.accept","value":{"arrayValue":{"values":[{"stringValue":"application/json"}]}}}`,
+    ].join(","),
+  ),
+  span(
+    "11",
+    "",
+    "POST /items",
+    '"SPAN_KIND_SERVER"',
+    "1000",
+    [
+      str("url.full", "http://api.test/items"),
+      `{"key":"http.status_code","value":{"intValue":201}}`,
+      str("http.request.body", '{"n":1}'),
+    ].join(","),
+  ),
   span("21", "", "GET", "2", "2000", ""),
   span("31", "04", "GET", "2", "450", str("url.path", "/downstream")),
 ]);
@@ -38,7 +89,10 @@ test("each server span without a parent in the file is a request, in the order t
   same(first.status, "200");
   same(JSON.stringify(first.headers), '[["accept","application/json"]]');
   same(first.tree, "GET\n  lookup\n    SELECT\n  INSERT\n    GET\n");
-  same(JSON.stringify(first.queries), '["select * from users where id = ?","insert into audit values (?)"]');
+  same(
+    JSON.stringify(first.queries),
+    '["select * from users where id = ?","insert into audit values (?)"]',
+  );
   const second = found.replays[1];
   same(second.method, "POST");
   same(second.path, "/items");
@@ -62,16 +116,38 @@ test("the test file replays each request and asserts its status, spans and queri
   const text = testFile(found.replays, "../src/main.fsh", "app");
   assert(text.includes('import { app } from "../src/main.fsh";'), text);
   assert(text.includes('test("GET /users/7?full=1", async () => {'), text);
-  assert(text.includes('const res = await client.fetch("/users/7?full=1", { method: "GET", headers: [["accept", "application/json"]] });'), text);
+  assert(
+    text.includes(
+      'const res = await client.fetch("/users/7?full=1", { method: "GET", headers: [["accept", "application/json"]] });',
+    ),
+    text,
+  );
   assert(text.includes("expect(res.status).toBe(200);"), text);
-  assert(text.includes('expect(spanTree(spans)).toBe("GET\\n  lookup\\n    SELECT\\n  INSERT\\n    GET\\n");'), text);
-  assert(text.includes('expect(dbQueries(spans)).toEqual(["select * from users where id = ?", "insert into audit values (?)"]);'), text);
+  assert(
+    text.includes(
+      'expect(spanTree(spans)).toBe("GET\\n  lookup\\n    SELECT\\n  INSERT\\n    GET\\n");',
+    ),
+    text,
+  );
+  assert(
+    text.includes(
+      'expect(dbQueries(spans)).toEqual(["select * from users where id = ?", "insert into audit values (?)"]);',
+    ),
+    text,
+  );
   assert(text.includes('body: "{\\"n\\":1}"'), text);
   assert(text.includes("expect(dbQueries(spans)).toHaveLength(0);"), text);
 });
 
 test("two requests to one target get names of their own", () => {
-  const twice = trace([span("01", "", "GET", "2", "1", str("url.path", "/")), span("02", "", "GET", "2", "2", str("url.path", "/"))]);
+  const twice = trace([
+    span("01", "", "GET", "2", "1", str("url.path", "/")),
+    span("02", "", "GET", "2", "2", str("url.path", "/")),
+  ]);
   const text = testFile(replaysOf(twice).replays, "./main.fsh", "app");
-  assert(text.includes('test("GET /", async') && text.includes('test("GET / (2)", async'), text);
+  assert(
+    text.includes('test("GET /", async') &&
+      text.includes('test("GET / (2)", async'),
+    text,
+  );
 });

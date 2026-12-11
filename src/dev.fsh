@@ -1,14 +1,40 @@
 import { renameSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import type { Subprocess } from "bun";
-import { changed, changes, contentsOf, exited, listening, SETTLE_MS, settled, shown, signalled, snapshot, stopped, watchedFiles, type Signals } from "./watch.fsh";
+import {
+  changed,
+  changes,
+  contentsOf,
+  exited,
+  listening,
+  SETTLE_MS,
+  settled,
+  shown,
+  signalled,
+  snapshot,
+  stopped,
+  watchedFiles,
+  type Signals,
+} from "./watch.fsh";
 
 // One build of the handlers: whether it built, the files it read or looked for, the shapes of the
 // state it keeps, one per line, and its routes as "GET /path", for the dashboard.
-export type Handlers = { built: boolean; loaded: string[]; shapes: string; routes: string[] };
+export type Handlers = {
+  built: boolean;
+  loaded: string[];
+  shapes: string;
+  routes: string[];
+};
 // What `fishc dev` runs: the entry, its scratch directory, which holds the host, the handlers and
 // the control file, and the two builds. `handlers` builds the library at the path it is given.
-export type Developing = { entry: string; dir: string; manifest?: string; host: () => boolean; handlers: (out: string) => Handlers; done: () => void };
+export type Developing = {
+  entry: string;
+  dir: string;
+  manifest?: string;
+  host: () => boolean;
+  handlers: (out: string) => Handlers;
+  done: () => void;
+};
 
 const SHAPE = "; fsh.devstate ";
 
@@ -18,7 +44,9 @@ export function stateShapes(ir: string): string {
   let at = ir.indexOf(SHAPE);
   while (at >= 0) {
     const end = ir.indexOf("\n", at);
-    shapes.add(ir.slice(at + (SHAPE.length as i64), end < 0 ? (ir.length as i64) : end));
+    shapes.add(
+      ir.slice(at + (SHAPE.length as i64), end < 0 ? (ir.length as i64) : end),
+    );
     at = ir.indexOf(SHAPE, at + 1);
   }
   let sorted = [...shapes];
@@ -85,7 +113,9 @@ typedef struct fishdev_host {
 // called serve last. A load is never closed, so the code behind state it kept stays.
 // ponytail: one lock and one condition for everything, and the control file polled every 100 ms;
 // enough for one developer's requests.
-export const HOST_C = HOST_TABLE + String.raw`
+export const HOST_C =
+  HOST_TABLE +
+  String.raw`
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -569,7 +599,9 @@ void fishdev_host_free(char *text) {
 // The handlers' C half: what std's dev section and codegen call, passed on to the host this load
 // was attached to. The n-th state kept under a key in one load is the n-th kept under it in the
 // first, so two StateRouters of one type each get their own back.
-export const HANDLERS_C = HOST_TABLE + String.raw`
+export const HANDLERS_C =
+  HOST_TABLE +
+  String.raw`
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -643,8 +675,12 @@ function publish(control: string, path: string): void {
 // writing them for the dashboard, which keeps them off the terminal.
 function hostEnv(): { [name: string]: string } {
   let env: { [name: string]: string } = {};
-  for (const [k, v] of Object.entries(process.env) as [string, string][]) env[k] = v;
-  if ((process.env.OTEL_TRACES_EXPORTER ?? "") === "" && (process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? "") === "") {
+  for (const [k, v] of Object.entries(process.env) as [string, string][])
+    env[k] = v;
+  if (
+    (process.env.OTEL_TRACES_EXPORTER ?? "") === "" &&
+    (process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? "") === ""
+  ) {
     env.OTEL_TRACES_EXPORTER = "console";
     env.FISHC_DEV_SPANS = "quiet";
   }
@@ -653,7 +689,12 @@ function hostEnv(): { [name: string]: string } {
 
 // A server already sent SIGTERM is killed, as is every server on a second signal, so none outlives
 // fishc dev.
-async function quit(d: Ref<Developing>, s: Ref<Signals>, child: Ref<Subprocess | undefined>, stopping: boolean): Promise<void> {
+async function quit(
+  d: Ref<Developing>,
+  s: Ref<Signals>,
+  child: Ref<Subprocess | undefined>,
+  stopping: boolean,
+): Promise<void> {
   const code: i64 = s.interrupt.aborted ? 130 : 143;
   if (child !== undefined) {
     if (stopping) child.kill("SIGKILL");
@@ -701,38 +742,59 @@ export async function develop(d: Developing): Promise<never> {
       const before = snapshot(files);
       const out = join(d.dir, `handlers-${n}.${suffix}`);
       const made = d.handlers(out);
-      if (made.built) writeFileSync(`${out}.routes`, JSON.stringify(made.routes));
+      if (made.built)
+        writeFileSync(`${out}.routes`, JSON.stringify(made.routes));
       let wanted: string[] = made.built ? [] : [...files];
       for (const f of made.loaded) wanted.push(f);
       wanted.push(d.entry);
       files = watchedFiles(wanted, d.manifest);
       let next = new Map<string, string | undefined>();
-      for (const f of files) next.set(f, before.has(f) ? before.get(f) : contentsOf(f));
+      for (const f of files)
+        next.set(f, before.has(f) ? before.get(f) : contentsOf(f));
       contents = next;
-      if (!made.built) note(child !== undefined ? "the server keeps the handlers that built last; waiting for changes" : "waiting for changes");
+      if (!made.built)
+        note(
+          child !== undefined
+            ? "the server keeps the handlers that built last; waiting for changes"
+            : "waiting for changes",
+        );
       else if (child !== undefined && made.shapes === shapes) {
         publish(control, out);
         note(`reloading: ${because} changed`);
       } else {
         let interrupted = false;
         if (child !== undefined) {
-          note("the state's type changed, so the server restarts; its connections and state are dropped");
+          note(
+            "the state's type changed, so the server restarts; its connections and state are dropped",
+          );
           const stopping = new AbortController();
           const ending = stopping.signal;
-          const ended = await Promise.race([stopped(child), signalled(s, 1, ending)]);
+          const ended = await Promise.race([
+            stopped(child),
+            signalled(s, 1, ending),
+          ]);
           stopping.abort();
           interrupted = ended.kind === "signal";
         }
         if (interrupted) await quit(d, s, child, true);
         publish(control, out);
-        child = Bun.spawn([join(d.dir, "host")], { stdio: ["inherit", "inherit", "inherit"], env: hostEnv() });
+        child = Bun.spawn([join(d.dir, "host")], {
+          stdio: ["inherit", "inherit", "inherit"],
+          env: hostEnv(),
+        });
         shapes = made.shapes;
       }
     }
-    if (due === undefined && changed(contents) !== undefined) due = Date.now() + SETTLE_MS;
+    if (due === undefined && changed(contents) !== undefined)
+      due = Date.now() + SETTLE_MS;
     const round = new AbortController();
     const ending = round.signal;
-    const event = await Promise.race([changes(files, s, round), settled(due, s, ending), exited(child, s, ending), signalled(s, 1, ending)]);
+    const event = await Promise.race([
+      changes(files, s, round),
+      settled(due, s, ending),
+      exited(child, s, ending),
+      signalled(s, 1, ending),
+    ]);
     round.abort();
     if (event.kind === "signal") await quit(d, s, child, false);
     if (event.kind === "change") due = Date.now() + SETTLE_MS;

@@ -5,7 +5,16 @@ import { unsupported } from "./unsupported.fsh";
 import { JS_TYPEOF, literalValue, TYPEOF, typeofTest } from "./narrow.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
 import { TypeMap, TypeSet, isNumeric } from "./typing.fsh";
-import type { ClassType, ClosureType, Field, FunctionRecord, LiteralType, Type, Typing, UnionType } from "./typing.fsh";
+import type {
+  ClassType,
+  ClosureType,
+  Field,
+  FunctionRecord,
+  LiteralType,
+  Type,
+  Typing,
+  UnionType,
+} from "./typing.fsh";
 import { NodeMap, type SiteTable } from "./nodes.fsh";
 import { cloneExpr, cloneOneOf2 } from "./rebuild.fsh";
 
@@ -34,9 +43,22 @@ export interface Union<B extends UnionContext> {
   /** @throws {CompileError} */
   adapt(this: Mut<this>, e: Ref<Expr>, to: Type): boolean;
   /** @throws {CompileError} */
-  coerce(this: Mut<this>, e: Ref<Expr>, type: Type, to: Type, message: string): void;
+  coerce(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type,
+    to: Type,
+    message: string,
+  ): void;
   /** @throws {CompileError} */
-  coerceAs(this: Mut<this>, e: Ref<Expr>, type: Type, to: Type, key: string, args: string[]): void;
+  coerceAs(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type,
+    to: Type,
+    key: string,
+    args: string[],
+  ): void;
 }
 
 // The shape a fresh object literal takes when its literal-valued properties fit the literal
@@ -44,9 +66,18 @@ export interface Union<B extends UnionContext> {
 // field's literal type, and the literal gets the shape. Undefined when it doesn't fit that way.
 export type LiteralShape = { type: Type; writes: ShapeWrite[] };
 // A coercion, a type, or a coercion made only when the node's type isn't already the one given.
-type ShapeWrite = { table: "coercion" | "type" | "untyped"; node: Expr; type: Type };
+type ShapeWrite = {
+  table: "coercion" | "type" | "untyped";
+  node: Expr;
+  type: Type;
+};
 
-export function literalShape(typing: Mut<Typing>, e: Ref<Expr>, meets: Type, types: Ref<SiteTable<Type>>): LiteralShape | undefined {
+export function literalShape(
+  typing: Mut<Typing>,
+  e: Ref<Expr>,
+  meets: Type,
+  types: Ref<SiteTable<Type>>,
+): LiteralShape | undefined {
   const to = typing.unfold(meets);
   if (typeof to === "string") return undefined;
   const r = typing.rec(to);
@@ -60,13 +91,19 @@ export function literalShape(typing: Mut<Typing>, e: Ref<Expr>, meets: Type, typ
     return undefined;
   }
   // An array literal takes the shape of the array it meets, each element shaped as its element.
-  if (e.kind === "array" && r.kind === "array" && e.elements.every((x) => x !== undefined && x.kind !== "spread")) {
+  if (
+    e.kind === "array" &&
+    r.kind === "array" &&
+    e.elements.every((x) => x !== undefined && x.kind !== "spread")
+  ) {
     let writes: ShapeWrite[] = [];
     const element = r.element;
     for (const x of e.elements) {
       if (x === undefined) continue;
       const have = types.get(x)!;
-      const shape = typing.fits(have, element) ? undefined : literalShape(typing, x, element, types);
+      const shape = typing.fits(have, element)
+        ? undefined
+        : literalShape(typing, x, element, types);
       if (shape === undefined && !typing.fits(have, element)) return undefined;
       if (shape !== undefined) writes = writes.concat(shape.writes);
       writes.push({ table: "untyped", node: cloneExpr(x), type: element });
@@ -93,36 +130,66 @@ export function literalShape(typing: Mut<Typing>, e: Ref<Expr>, meets: Type, typ
     if (wanted === undefined) return undefined;
     const want = wanted.type;
     const have = typing.field(own, name)!.type;
-    const value: Ref<Expr> | undefined = p.kind === "property" ? p.value : undefined;
+    const value: Ref<Expr> | undefined =
+      p.kind === "property" ? p.value : undefined;
     // A literal's value takes the literal type wanted, alone or in a union of them.
     const w = typeof want === "string" ? undefined : typing.rec(want);
-    const choices: Type[] = w !== undefined && w.kind === "union" ? w.members : [want];
+    const choices: Type[] =
+      w !== undefined && w.kind === "union" ? w.members : [want];
     let literal: LiteralType | undefined = undefined;
     if (value !== undefined) {
       const v = literalValue(value);
       for (const c of choices) {
         const cr = typeof c === "string" ? undefined : typing.rec(c);
-        if (cr !== undefined && cr.kind === "literal" && cr.owner === undefined && v === cr.value) {
+        if (
+          cr !== undefined &&
+          cr.kind === "literal" &&
+          cr.owner === undefined &&
+          v === cr.value
+        ) {
           literal = c as LiteralType;
           break;
         }
       }
     }
-    const nested = value !== undefined && literal === undefined && !typing.fits(have, want) ? literalShape(typing, value, want, types) : undefined;
-    if (literal === undefined && nested === undefined && !typing.fits(have, want)) return undefined;
-    fields.push({ name, type: literal !== undefined ? literal : nested !== undefined ? nested.type : have });
-    if (literal !== undefined && value !== undefined) writes.push({ table: "coercion", node: cloneExpr(value), type: literal });
+    const nested =
+      value !== undefined && literal === undefined && !typing.fits(have, want)
+        ? literalShape(typing, value, want, types)
+        : undefined;
+    if (
+      literal === undefined &&
+      nested === undefined &&
+      !typing.fits(have, want)
+    )
+      return undefined;
+    fields.push({
+      name,
+      type:
+        literal !== undefined
+          ? literal
+          : nested !== undefined
+            ? nested.type
+            : have,
+    });
+    if (literal !== undefined && value !== undefined)
+      writes.push({ table: "coercion", node: cloneExpr(value), type: literal });
     if (nested !== undefined) writes = writes.concat(nested.writes);
   }
   // A spread's fields keep their types.
   for (const f of typing.fieldsOf(own)) {
     if (fields.some((g) => g.name === f.name)) continue;
     const wanted = typing.field(to, f.name);
-    if (wanted === undefined || !typing.fits(f.type, wanted.type)) return undefined;
+    if (wanted === undefined || !typing.fits(f.type, wanted.type))
+      return undefined;
     fields.push({ name: f.name, type: f.type });
   }
   // An optional field left out is filled in empty when the value meets the type.
-  if (r.fields.some((f) => f.optional === undefined && !fields.some((g) => g.name === f.name))) return undefined;
+  if (
+    r.fields.some(
+      (f) => f.optional === undefined && !fields.some((g) => g.name === f.name),
+    )
+  )
+    return undefined;
   const type = typing.objectType(fields);
   writes.push({ table: "type", node: cloneExpr(e), type });
   return { type, writes };
@@ -130,13 +197,24 @@ export function literalShape(typing: Mut<Typing>, e: Ref<Expr>, meets: Type, typ
 
 // Whether a spread after the `at`-th member of an object literal gives the field `name`, which
 // then holds the spread's value rather than the one written there.
-function spreadOver(typing: Mut<Typing>, e: Ref<Expr>, at: usize, name: string, types: Ref<SiteTable<Type>>): boolean {
+function spreadOver(
+  typing: Mut<Typing>,
+  e: Ref<Expr>,
+  at: usize,
+  name: string,
+  types: Ref<SiteTable<Type>>,
+): boolean {
   if (e.kind !== "object") return false;
   for (let i = at + 1; i < e.props.length; i++) {
     const p: Ref<ObjectProp> = e.props[i]!;
     if (p.kind !== "spread") continue;
     const t = types.get(p.value);
-    if (t === undefined || typeof t === "string" || typing.field(t, name) !== undefined) return true;
+    if (
+      t === undefined ||
+      typeof t === "string" ||
+      typing.field(t, name) !== undefined
+    )
+      return true;
   }
   return false;
 }
@@ -145,11 +223,19 @@ function spreadOver(typing: Mut<Typing>, e: Ref<Expr>, at: usize, name: string, 
 // literals, taking its literal type where `want` takes only that and `have` doesn't fit, as
 // TypeScript infers a type argument from a literal meeting its bound. `literalShape` gives the
 // literal the same type when it meets the result.
-export function literalRetyped(typing: Mut<Typing>, e: Ref<Expr>, have: Type, want: Type, types: Ref<SiteTable<Type>>): Type {
+export function literalRetyped(
+  typing: Mut<Typing>,
+  e: Ref<Expr>,
+  have: Type,
+  want: Type,
+  types: Ref<SiteTable<Type>>,
+): Type {
   const v = literalValue(e);
   if (v !== undefined) {
     const literal = typing.literalType(v);
-    return !typing.fits(have, want) && typing.fits(literal, want) ? literal : have;
+    return !typing.fits(have, want) && typing.fits(literal, want)
+      ? literal
+      : have;
   }
   if (typeof have === "string" || typeof want === "string") return have;
   const h = typing.rec(have);
@@ -161,10 +247,19 @@ export function literalRetyped(typing: Mut<Typing>, e: Ref<Expr>, have: Type, wa
       let value: Expr | undefined = undefined;
       for (let i: usize = 0; i < e.props.length; i++) {
         const p: Ref<ObjectProp> = e.props[i]!;
-        if (p.kind === "property" && typeof p.key === "string" && p.key === f.name && !spreadOver(typing, e, i, f.name, types)) value = cloneExpr(p.value);
+        if (
+          p.kind === "property" &&
+          typeof p.key === "string" &&
+          p.key === f.name &&
+          !spreadOver(typing, e, i, f.name, types)
+        )
+          value = cloneExpr(p.value);
       }
       const wanted = typing.field(want, f.name);
-      const t = value !== undefined && wanted !== undefined ? literalRetyped(typing, value, f.type, wanted.type, types) : f.type;
+      const t =
+        value !== undefined && wanted !== undefined
+          ? literalRetyped(typing, value, f.type, wanted.type, types)
+          : f.type;
       if (t !== f.type) changed = true;
       fields.push({ ...f, type: t });
     }
@@ -178,36 +273,78 @@ export function literalRetyped(typing: Mut<Typing>, e: Ref<Expr>, have: Type, wa
       if (one !== undefined && one !== t) return have;
       one = t;
     }
-    return one !== undefined && one !== h.element ? typing.arrayType(one) : have;
+    return one !== undefined && one !== h.element
+      ? typing.arrayType(one)
+      : have;
   }
   return have;
 }
 
 // Records a literal's shape: its coercions, and the types it and its parts take.
-export function applyShape(shape: Ref<LiteralShape>, coercions: Mut<SiteTable<Type>>, types: Mut<SiteTable<Type>>): void {
+export function applyShape(
+  shape: Ref<LiteralShape>,
+  coercions: Mut<SiteTable<Type>>,
+  types: Mut<SiteTable<Type>>,
+): void {
   for (const w of shape.writes) {
     if (w.table === "type") types.set(w.node, w.type);
-    else if (w.table === "coercion" || types.get(w.node) !== w.type) coercions.set(w.node, w.type);
+    else if (w.table === "coercion" || types.get(w.node) !== w.type)
+      coercions.set(w.node, w.type);
   }
 }
 
 // A field write must reach one member: through a union, which may hold any of several, the
 // field could sit anywhere, so the union has to be narrowed to one member first.
 /** @throws {CompileError} */
-export function intoMember(typing: Mut<Typing>, target: Ref<Expr>, types: Ref<SiteTable<Type>>, action = "assign to") {
+export function intoMember(
+  typing: Mut<Typing>,
+  target: Ref<Expr>,
+  types: Ref<SiteTable<Type>>,
+  action = "assign to",
+) {
   intoMemberAt(typing, target, target, types, action);
 }
 
 /** @throws {CompileError} */
-function intoMemberAt(typing: Mut<Typing>, e: Ref<Expr>, target: Ref<Expr>, types: Ref<SiteTable<Type>>, action: string): void {
+function intoMemberAt(
+  typing: Mut<Typing>,
+  e: Ref<Expr>,
+  target: Ref<Expr>,
+  types: Ref<SiteTable<Type>>,
+  action: string,
+): void {
   if (e.kind === "member") {
     const found = types.get(e.object);
-    const f = found === undefined || typeof found === "string" ? undefined : typing.rec(found);
+    const f =
+      found === undefined || typeof found === "string"
+        ? undefined
+        : typing.rec(found);
     const object = f !== undefined && f.kind === "ref" ? f.to : found;
-    const o = object === undefined || typeof object === "string" ? undefined : typing.rec(object);
+    const o =
+      object === undefined || typeof object === "string"
+        ? undefined
+        : typing.rec(object);
     // A union of string literals is a string, which the string rules reject writing to.
-    if (o !== undefined && o.kind === "union" && !o.members.every((m) => textLiteral(typing, m))) {
-      throw action === "assign to" ? catalogued("E0109", "expr.assignThroughUnion", [e.name, typing.show(object!)], target.start, target.end) : catalogued("E0109", "unions.throughUnion", [action, e.name, typing.show(object!)], target.start, target.end);
+    if (
+      o !== undefined &&
+      o.kind === "union" &&
+      !o.members.every((m) => textLiteral(typing, m))
+    ) {
+      throw action === "assign to"
+        ? catalogued(
+            "E0109",
+            "expr.assignThroughUnion",
+            [e.name, typing.show(object!)],
+            target.start,
+            target.end,
+          )
+        : catalogued(
+            "E0109",
+            "unions.throughUnion",
+            [action, e.name, typing.show(object!)],
+            target.start,
+            target.end,
+          );
     }
     intoMemberAt(typing, e.object, target, types, action);
   }
@@ -225,7 +362,12 @@ function textLiteral(typing: Ref<Typing>, m: Type): boolean {
 // A field every member of a union has, read without narrowing first: its type is the union
 // of the members' field types. This is how a discriminant like `x.kind` is read. A member that
 // holds the union again is read through the type its block holds.
-export function unionField(typing: Mut<Typing>, union: UnionType, name: string, at: Ref<Span>): Type | undefined {
+export function unionField(
+  typing: Mut<Typing>,
+  union: UnionType,
+  name: string,
+  at: Ref<Span>,
+): Type | undefined {
   const r = typing.rec(union);
   let found: Type[] = [];
   for (const m of r.members) {
@@ -238,7 +380,8 @@ export function unionField(typing: Mut<Typing>, union: UnionType, name: string, 
       continue;
     }
     const f = typing.field(held, name);
-    if (f === undefined || (f.access ?? "public") !== "public") return undefined;
+    if (f === undefined || (f.access ?? "public") !== "public")
+      return undefined;
     found.push(f.type);
   }
   return typing.unionType(found);
@@ -247,35 +390,69 @@ export function unionField(typing: Mut<Typing>, union: UnionType, name: string, 
 // `x instanceof C` checks whether x holds an instance of C or of a class extending it; each
 // keeps its own type when narrowed, its base's fields reached through the base it embeds.
 /** @throws {CompileError} */
-export function instanceofCheck<B extends UnionContext, H extends Union<B>>(e: Ref<Extract<Expr, { kind: "binary" }>>, host: Mut<H>): Type {
+export function instanceofCheck<B extends UnionContext, H extends Union<B>>(
+  e: Ref<Extract<Expr, { kind: "binary" }>>,
+  host: Mut<H>,
+): Type {
   const left = host.read(e.left);
-  const l = typeof left === "string" ? undefined : host.ctx.tables().typing.rec(left);
+  const l =
+    typeof left === "string" ? undefined : host.ctx.tables().typing.rec(left);
   const held = l !== undefined && l.kind === "ref" ? l.to : left;
-  const h = typeof held === "string" ? undefined : host.ctx.tables().typing.rec(held);
+  const h =
+    typeof held === "string" ? undefined : host.ctx.tables().typing.rec(held);
   if (h !== undefined && h.kind === "dyn") {
-    throw catalogued("E0109", "unions.instanceofDyn", [host.ctx.tables().typing.show(held)], e.start, e.end);
+    throw catalogued(
+      "E0109",
+      "unions.instanceofDyn",
+      [host.ctx.tables().typing.show(held)],
+      e.start,
+      e.end,
+    );
   }
-  const c = e.right.kind === "ident" ? host.classNamed(e.right.name) : undefined;
+  const c =
+    e.right.kind === "ident" ? host.classNamed(e.right.name) : undefined;
   // `Map`, `Set` and `Array` aren't classes in Fish; testing for one picks a union's member.
   // Nor is `Promise`: it picks a union's stored Promise.
-  if (c === undefined && e.right.kind === "ident" && (e.right.name === "Map" || e.right.name === "Set" || e.right.name === "Array" || e.right.name === "Promise")) {
+  if (
+    c === undefined &&
+    e.right.kind === "ident" &&
+    (e.right.name === "Map" ||
+      e.right.name === "Set" ||
+      e.right.name === "Array" ||
+      e.right.name === "Promise")
+  ) {
     if (h === undefined || h.kind === "literal" || h.kind === "pattern") {
-      throw catalogued("E0109", "unions.instanceofNever", [host.ctx.tables().typing.show(held), e.right.name], e.start, e.end);
+      throw catalogued(
+        "E0109",
+        "unions.instanceofNever",
+        [host.ctx.tables().typing.show(held), e.right.name],
+        e.start,
+        e.end,
+      );
     }
-    const kind: Kind = e.right.name === "Map" ? "Map" : e.right.name === "Set" ? "Set" : e.right.name === "Promise" ? "Promise" : "Array";
+    const kind: Kind =
+      e.right.name === "Map"
+        ? "Map"
+        : e.right.name === "Set"
+          ? "Set"
+          : e.right.name === "Promise"
+            ? "Promise"
+            : "Array";
     host.ctx.tables().kindTests.set(cloneExpr(e), kind);
     return "boolean";
   }
   // A generic class written without its type arguments is the instance of it the value may be.
   const name = e.right.kind === "ident" ? e.right.name : undefined;
-  const members: Type[] = h !== undefined && h.kind === "union" ? h.members : [held];
+  const members: Type[] =
+    h !== undefined && h.kind === "union" ? h.members : [held];
   // A member may be one through its base, as `Words extends List<string>` is a `List`.
   let instances = new TypeSet<Type>();
   if (c === undefined && name !== undefined) {
     for (const m of members) {
       if (typeof m === "string") continue;
       const r = host.ctx.tables().typing.rec(m);
-      let x: ClassType | undefined = r.kind === "class" ? (m as ClassType) : undefined;
+      let x: ClassType | undefined =
+        r.kind === "class" ? (m as ClassType) : undefined;
       while (x !== undefined) {
         const xr = host.ctx.tables().typing.rec(x);
         if (xr.generic !== undefined && xr.generic.name === name) {
@@ -287,9 +464,23 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(e: R
     }
   }
   const found = [...instances];
-  if (found.length > 1) throw catalogued("E0109", "unions.instanceofGeneric", [name!], e.right.start, e.right.end);
+  if (found.length > 1)
+    throw catalogued(
+      "E0109",
+      "unions.instanceofGeneric",
+      [name!],
+      e.right.start,
+      e.right.end,
+    );
   const tested = c !== undefined ? c : found.length > 0 ? found[0] : undefined;
-  if (tested === undefined) throw catalogued("E0109", "unions.instanceofRight", [], e.right.start, e.right.end);
+  if (tested === undefined)
+    throw catalogued(
+      "E0109",
+      "unions.instanceofRight",
+      [],
+      e.right.start,
+      e.right.end,
+    );
   host.ctx.types().set(e.right, tested);
   return "boolean";
 }
@@ -298,9 +489,18 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(e: R
 // instance by its fields and its class's methods and accessors, known while compiling as for
 // `instanceof`. Each member's answer is recorded for narrowing and codegen.
 /** @throws {CompileError} */
-export function keyCheck<B extends UnionContext, H extends Union<B>>(e: Ref<Extract<Expr, { kind: "binary" }>>, host: Mut<H>): Type {
+export function keyCheck<B extends UnionContext, H extends Union<B>>(
+  e: Ref<Extract<Expr, { kind: "binary" }>>,
+  host: Mut<H>,
+): Type {
   if (e.left.kind !== "string") {
-    throw catalogued("E0801", "unions.inLiteralKey", [], e.left.start, e.left.end);
+    throw catalogued(
+      "E0801",
+      "unions.inLiteralKey",
+      [],
+      e.left.start,
+      e.left.end,
+    );
   }
   host.read(e.left);
   const key = e.left.value;
@@ -315,7 +515,14 @@ export function keyCheck<B extends UnionContext, H extends Union<B>>(e: Ref<Extr
 
 // Whether a value of `t` has key `key`, recorded in `verdicts` for it and for it lowered.
 /** @throws {CompileError} */
-function keyVerdict<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e: Ref<Extract<Expr, { kind: "binary" }>>, key: string, t: Type, verdicts: Mut<TypeMap<Type, Verdict>>, visiting: Mut<TypeSet<Type>>): Verdict {
+function keyVerdict<B extends UnionContext, H extends Union<B>>(
+  host: Mut<H>,
+  e: Ref<Extract<Expr, { kind: "binary" }>>,
+  key: string,
+  t: Type,
+  verdicts: Mut<TypeMap<Type, Verdict>>,
+  visiting: Mut<TypeSet<Type>>,
+): Verdict {
   const r = typeof t === "string" ? undefined : host.ctx.tables().typing.rec(t);
   const known = verdicts.get(t);
   if (known !== undefined) return known;
@@ -328,23 +535,56 @@ function keyVerdict<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e:
     // differs in from one instance to the next, so it isn't recorded; the definition's check
     // has none, so either answer may hold.
     visiting.delete(t);
-    return r.concrete === undefined ? "both" : keyVerdict<B, H>(host, e, key, r.concrete, verdicts, visiting);
+    return r.concrete === undefined
+      ? "both"
+      : keyVerdict<B, H>(host, e, key, r.concrete, verdicts, visiting);
   }
   if (r !== undefined && (r.kind === "union" || r.kind === "recursive")) {
     let parts = new Set<string>();
-    for (const m of r.kind === "union" ? r.members : [r.of]) parts.add(keyVerdict<B, H>(host, e, key, m, verdicts, visiting));
-    found = parts.size === 1 ? (parts.has("yes") ? "yes" : parts.has("no") ? "no" : "both") : "both";
+    for (const m of r.kind === "union" ? r.members : [r.of])
+      parts.add(keyVerdict<B, H>(host, e, key, m, verdicts, visiting));
+    found =
+      parts.size === 1
+        ? parts.has("yes")
+          ? "yes"
+          : parts.has("no")
+            ? "no"
+            : "both"
+        : "both";
   } else if (r !== undefined && (r.kind === "object" || r.kind === "class")) {
     // A string key never names a `#` member. A class's declared field is always its own
     // property in JavaScript, even an optional one left unset.
-    const field = key.startsWith("#") ? undefined : host.ctx.tables().typing.field(t as Exclude<Type, string>, key);
-    const method = !key.startsWith("#") && r.kind === "class" && !host.ctx.tables().ownKeyTests.has(e) && host.declares(t as ClassType, key);
-    found = field !== undefined && field.optional !== undefined && r.kind === "object" ? "both" : field !== undefined || method ? "yes" : "no";
+    const field = key.startsWith("#")
+      ? undefined
+      : host.ctx.tables().typing.field(t as Exclude<Type, string>, key);
+    const method =
+      !key.startsWith("#") &&
+      r.kind === "class" &&
+      !host.ctx.tables().ownKeyTests.has(e) &&
+      host.declares(t as ClassType, key);
+    found =
+      field !== undefined && field.optional !== undefined && r.kind === "object"
+        ? "both"
+        : field !== undefined || method
+          ? "yes"
+          : "no";
   } else if (r !== undefined && r.kind === "dyn") {
-    throw catalogued("E0109", "unions.inDyn", [host.ctx.tables().typing.show(t)], e.start, e.end);
+    throw catalogued(
+      "E0109",
+      "unions.inDyn",
+      [host.ctx.tables().typing.show(t)],
+      e.start,
+      e.end,
+    );
   } else {
     const shown = host.ctx.tables().typing.show(t);
-    throw catalogued("E0109", /^[aeiou]/.test(shown) ? "unions.inNoKeysAn" : "unions.inNoKeys", [shown], e.right.start, e.right.end);
+    throw catalogued(
+      "E0109",
+      /^[aeiou]/.test(shown) ? "unions.inNoKeysAn" : "unions.inNoKeys",
+      [shown],
+      e.right.start,
+      e.right.end,
+    );
   }
   visiting.delete(t);
   verdicts.set(t, found);
@@ -354,8 +594,13 @@ function keyVerdict<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e:
     verdicts.set(lowered, found);
     // A generic alias's instance lowers to the union made for its arguments, whose members are
     // other records than the instance's, and codegen tests each of them.
-    const l = typeof lowered === "string" ? undefined : host.ctx.tables().typing.rec(lowered);
-    if (l !== undefined && l.kind === "union") for (const m of l.members) keyVerdict<B, H>(host, e, key, m, verdicts, visiting);
+    const l =
+      typeof lowered === "string"
+        ? undefined
+        : host.ctx.tables().typing.rec(lowered);
+    if (l !== undefined && l.kind === "union")
+      for (const m of l.members)
+        keyVerdict<B, H>(host, e, key, m, verdicts, visiting);
   }
   return found;
 }
@@ -364,13 +609,22 @@ function keyVerdict<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e:
 // the union it flattens into, so a literal meeting `T | 0` with T = `i32 | string` is an i32 as
 // it is meeting `i32 | string | 0`. `open` reads a member that holds the union again as the
 // members it holds.
-export function numberMembers(typing: Mut<Typing>, t: Type, open = false): Type[] {
+export function numberMembers(
+  typing: Mut<Typing>,
+  t: Type,
+  open = false,
+): Type[] {
   if (typeof t === "string") return [];
   const r = typing.rec(t);
   if (r.kind !== "union") return [];
   const flat = holdsArgument(typing, t as UnionType) ? typing.lower(t) : t;
   const f = typeof flat === "string" ? undefined : typing.rec(flat);
-  const all = f !== undefined && f.kind === "union" ? (open ? opened(typing, flat) : f.members) : [flat];
+  const all =
+    f !== undefined && f.kind === "union"
+      ? open
+        ? opened(typing, flat)
+        : f.members
+      : [flat];
   return all.filter((m) => isNumeric(m));
 }
 
@@ -384,13 +638,38 @@ export function holdsArgument(typing: Ref<Typing>, t: UnionType): boolean {
 
 // A `?:` whose sides have different types makes the union of both, as in TypeScript.
 /** @throws {CompileError} */
-export function bothSides<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e: Ref<Extract<Expr, { kind: "conditional" }>>, then: Type, otherwise: Type): Type {
-  const kinds = [then, otherwise].map((t) => (typeof t === "string" ? t : host.ctx.tables().typing.kindOf(t)));
+export function bothSides<B extends UnionContext, H extends Union<B>>(
+  host: Mut<H>,
+  e: Ref<Extract<Expr, { kind: "conditional" }>>,
+  then: Type,
+  otherwise: Type,
+): Type {
+  const kinds = [then, otherwise].map((t) =>
+    typeof t === "string" ? t : host.ctx.tables().typing.kindOf(t),
+  );
   // `c ? undefined : () => ...` holds the function as a stored callable of its own signature, or nothing.
-  if (kinds.includes("closure") && kinds.includes("null")) return optionalClosure<B, H>(host, e, then, otherwise);
-  if (kinds.includes("closure")) throw unsupported("unsupported.unionsHoldingFunctions", { start: e.start, end: e.end });
-  if (kinds.includes("void") || kinds.includes("interface") || kinds.includes("param")) {
-    throw catalogued("E0101", "unions.conditionalSides", [host.ctx.tables().typing.show(then), host.ctx.tables().typing.show(otherwise)], e.start, e.end);
+  if (kinds.includes("closure") && kinds.includes("null"))
+    return optionalClosure<B, H>(host, e, then, otherwise);
+  if (kinds.includes("closure"))
+    throw unsupported("unsupported.unionsHoldingFunctions", {
+      start: e.start,
+      end: e.end,
+    });
+  if (
+    kinds.includes("void") ||
+    kinds.includes("interface") ||
+    kinds.includes("param")
+  ) {
+    throw catalogued(
+      "E0101",
+      "unions.conditionalSides",
+      [
+        host.ctx.tables().typing.show(then),
+        host.ctx.tables().typing.show(otherwise),
+      ],
+      e.start,
+      e.end,
+    );
   }
   const union = host.ctx.tables().typing.unionType([then, otherwise]);
   host.coerceAs(e.then, then, union, "expr.typeNotAssignable", []);
@@ -399,13 +678,43 @@ export function bothSides<B extends UnionContext, H extends Union<B>>(host: Mut<
 }
 
 /** @throws {CompileError} */
-function optionalClosure<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e: Ref<Extract<Expr, { kind: "conditional" }>>, then: Type, otherwise: Type): Type {
+function optionalClosure<B extends UnionContext, H extends Union<B>>(
+  host: Mut<H>,
+  e: Ref<Extract<Expr, { kind: "conditional" }>>,
+  then: Type,
+  otherwise: Type,
+): Type {
   const typing = host.ctx.tables().typing;
   const closure = then === "null" ? otherwise : then;
   const fn = typing.rec(closure as ClosureType);
-  if (fn.generic !== undefined || typing.promiseElement(fn.returns) !== undefined) throw unsupported("unsupported.unionsHoldingFunctions", { start: e.start, end: e.end });
+  if (
+    fn.generic !== undefined ||
+    typing.promiseElement(fn.returns) !== undefined
+  )
+    throw unsupported("unsupported.unionsHoldingFunctions", {
+      start: e.start,
+      end: e.end,
+    });
   const names = fn.params.map((_, i) => `p${i}`);
-  const signature: FunctionRecord = fn.throws !== undefined ? { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, throws: fn.throws, fields: [] } : { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, fields: [] };
+  const signature: FunctionRecord =
+    fn.throws !== undefined
+      ? {
+          kind: "function",
+          name: fn.name,
+          names,
+          params: fn.params.slice(),
+          returns: fn.returns,
+          throws: fn.throws,
+          fields: [],
+        }
+      : {
+          kind: "function",
+          name: fn.name,
+          names,
+          params: fn.params.slice(),
+          returns: fn.returns,
+          fields: [],
+        };
   const own = host.ctx.tables().typing.callableFrom(signature);
   const union = host.ctx.tables().typing.unionType([own, "null"]);
   host.coerceAs(e.then, then, union, "expr.typeNotAssignable", []);
@@ -416,16 +725,37 @@ function optionalClosure<B extends UnionContext, H extends Union<B>>(host: Mut<H
 // A value goes into the one union member it is or fits; a literal expression may also be a
 // literal member with its value. A union goes into a wider one member by member.
 /** @throws {CompileError} */
-export function intoUnion<B extends UnionContext, H extends Union<B>>(e: Ref<Expr>, given: Type, to: UnionType, message: string, host: Mut<H>) {
+export function intoUnion<B extends UnionContext, H extends Union<B>>(
+  e: Ref<Expr>,
+  given: Type,
+  to: UnionType,
+  message: string,
+  host: Mut<H>,
+) {
   let type = given;
   // A literal goes into the one number type a union holds.
   const numbers = numberMembers(host.ctx.tables().typing, to);
-  if (!host.ctx.tables().typing.rec(to).members.includes(type) && numbers.length === 1 && host.adapt(e, numbers[0]!)) type = numbers[0]!;
+  if (
+    !host.ctx.tables().typing.rec(to).members.includes(type) &&
+    numbers.length === 1 &&
+    host.adapt(e, numbers[0]!)
+  )
+    type = numbers[0]!;
   // In an instance, a type parameter no member takes goes in as the members its type argument has.
   let sources: Type[] = [];
-  for (const m of unionMembers(host.ctx.tables().typing, type)) for (const s of sourceParts(host.ctx.tables().typing, m, to)) sources.push(s);
-  if (sources.some((s) => kindOf(host.ctx.tables().typing, s) === "generator")) throw unsupported("unsupported.unionsHoldingGenerators", { start: e.start, end: e.end });
-  if (sources.some((s) => kindOf(host.ctx.tables().typing, s) === "future")) throw unsupported("unsupported.unionsHoldingPromises", { start: e.start, end: e.end });
+  for (const m of unionMembers(host.ctx.tables().typing, type))
+    for (const s of sourceParts(host.ctx.tables().typing, m, to))
+      sources.push(s);
+  if (sources.some((s) => kindOf(host.ctx.tables().typing, s) === "generator"))
+    throw unsupported("unsupported.unionsHoldingGenerators", {
+      start: e.start,
+      end: e.end,
+    });
+  if (sources.some((s) => kindOf(host.ctx.tables().typing, s) === "future"))
+    throw unsupported("unsupported.unionsHoldingPromises", {
+      start: e.start,
+      end: e.end,
+    });
   const targets = host.ctx.tables().typing.rec(to).members;
   for (const source of sources) {
     // A throw expression never gives a value, so it goes nowhere in particular.
@@ -433,11 +763,26 @@ export function intoUnion<B extends UnionContext, H extends Union<B>>(e: Ref<Exp
     const value = literalValue(e);
     // A plain literal expression never becomes an enum's member.
     const literal = targets.find((m) => {
-      const r = typeof m === "string" ? undefined : host.ctx.tables().typing.rec(m);
-      return r !== undefined && r.kind === "literal" && r.owner === undefined && r.value === value;
+      const r =
+        typeof m === "string" ? undefined : host.ctx.tables().typing.rec(m);
+      return (
+        r !== undefined &&
+        r.kind === "literal" &&
+        r.owner === undefined &&
+        r.value === value
+      );
     });
-    const r = literal === undefined || typeof literal === "string" ? undefined : host.ctx.tables().typing.rec(literal);
-    if (literal !== undefined && r !== undefined && r.kind === "literal" && sources.length === 1 && host.ctx.tables().typing.baseOf(literal as LiteralType) === type) {
+    const r =
+      literal === undefined || typeof literal === "string"
+        ? undefined
+        : host.ctx.tables().typing.rec(literal);
+    if (
+      literal !== undefined &&
+      r !== undefined &&
+      r.kind === "literal" &&
+      sources.length === 1 &&
+      host.ctx.tables().typing.baseOf(literal as LiteralType) === type
+    ) {
       host.ctx.types().set(e, literal);
       break;
     }
@@ -451,7 +796,12 @@ export function intoUnion<B extends UnionContext, H extends Union<B>>(e: Ref<Exp
       for (let i: usize = 0; i < targets.length; i++) {
         const checking = host.ctx.checking();
         const tb = host.ctx.tables();
-        const shape = literalShape(tb.typing, e, targets[i]!, tb.arenas.instanceOf(checking).types);
+        const shape = literalShape(
+          tb.typing,
+          e,
+          targets[i]!,
+          tb.arenas.instanceOf(checking).types,
+        );
         if (shape === undefined) continue;
         count++;
         if (shaped === undefined) {
@@ -466,9 +816,22 @@ export function intoUnion<B extends UnionContext, H extends Union<B>>(e: Ref<Exp
         into = [targets[at]!];
       }
     }
-    if (into.length === 0) throw new CompileError("E0101", message, e.start, e.end);
+    if (into.length === 0)
+      throw new CompileError("E0101", message, e.start, e.end);
     if (into.length > 1) {
-      throw catalogued("E0109", "unions.fitsSeveral", [host.ctx.tables().typing.show(source), host.ctx.tables().typing.show(to), into.map((m) => `'${host.ctx.tables().typing.show(m)}'`).join(" and ")], e.start, e.end);
+      throw catalogued(
+        "E0109",
+        "unions.fitsSeveral",
+        [
+          host.ctx.tables().typing.show(source),
+          host.ctx.tables().typing.show(to),
+          into
+            .map((m) => `'${host.ctx.tables().typing.show(m)}'`)
+            .join(" and "),
+        ],
+        e.start,
+        e.end,
+      );
     }
     if (sources.length === 1) host.excess(e, into[0]!);
   }
@@ -488,25 +851,56 @@ function unionMembers(typing: Ref<Typing>, t: Type): Type[] {
 // members of what it stands for.
 function sourceParts(typing: Mut<Typing>, s: Type, to: UnionType): Type[] {
   const r = typeof s === "string" ? undefined : typing.rec(s);
-  if (r === undefined || r.kind !== "param" || r.concrete === undefined || typing.membersFor(s, to).length > 0) return unionMembers(typing, s);
+  if (
+    r === undefined ||
+    r.kind !== "param" ||
+    r.concrete === undefined ||
+    typing.membersFor(s, to).length > 0
+  )
+    return unionMembers(typing, s);
   let out: Type[] = [];
-  for (const m of unionMembers(typing, r.concrete)) for (const p of sourceParts(typing, m, to)) out.push(p);
+  for (const m of unionMembers(typing, r.concrete))
+    for (const p of sourceParts(typing, m, to)) out.push(p);
   return out;
 }
 
 // `typeof x === "number"` checks which kind of value x holds, which for a union is its tag.
 /** @throws {CompileError} */
-export function typeofComparison<B extends UnionContext, H extends Union<B>>(e: Ref<Expr>, host: Mut<H>): Type | undefined {
+export function typeofComparison<B extends UnionContext, H extends Union<B>>(
+  e: Ref<Expr>,
+  host: Mut<H>,
+): Type | undefined {
   const test = typeofTest(e);
   if (test === undefined) return undefined;
   const tested = host.read(test.operand);
-  const t = typeof tested === "string" ? undefined : host.ctx.tables().typing.rec(tested);
+  const t =
+    typeof tested === "string"
+      ? undefined
+      : host.ctx.tables().typing.rec(tested);
   const held = t !== undefined && t.kind === "ref" ? t.to : tested;
-  const h = typeof held === "string" ? undefined : host.ctx.tables().typing.rec(held);
-  if (h !== undefined && h.kind === "union" && h.members.some((m) => host.ctx.tables().typing.isPlainJs(m))) throw catalogued("E1005", "unions.typeofJsValue", [], test.operand.start, test.operand.end);
+  const h =
+    typeof held === "string" ? undefined : host.ctx.tables().typing.rec(held);
+  if (
+    h !== undefined &&
+    h.kind === "union" &&
+    h.members.some((m) => host.ctx.tables().typing.isPlainJs(m))
+  )
+    throw catalogued(
+      "E1005",
+      "unions.typeofJsValue",
+      [],
+      test.operand.start,
+      test.operand.end,
+    );
   const names = host.ctx.tables().typing.isPlainJs(held) ? JS_TYPEOF : TYPEOF;
   if (test.name.kind !== "string" || !names.has(test.name.value)) {
-    throw catalogued("E0109", "unions.typeofNames", [[...names].map((n) => `"${n}"`).join(", ")], test.name.start, test.name.end);
+    throw catalogued(
+      "E0109",
+      "unions.typeofNames",
+      [[...names].map((n) => `"${n}"`).join(", ")],
+      test.name.start,
+      test.name.end,
+    );
   }
   return "boolean";
 }
@@ -514,16 +908,25 @@ export function typeofComparison<B extends UnionContext, H extends Union<B>>(e: 
 // `x === v` with x a union compares the member x holds with v, so it needs a member v might
 // equal.
 /** @throws {CompileError} */
-export function unionComparison<B extends UnionContext, H extends Union<B>>(e: Ref<Extract<Expr, { kind: "binary" }>>, host: Mut<H>): Type | undefined {
+export function unionComparison<B extends UnionContext, H extends Union<B>>(
+  e: Ref<Extract<Expr, { kind: "binary" }>>,
+  host: Mut<H>,
+): Type | undefined {
   let left = host.read(e.left);
   let right = host.read(e.right);
   // An `unknown` equals a value of the type it holds, compared as that type.
-  if (host.ctx.tables().typing.isUnknown(left) || host.ctx.tables().typing.isUnknown(right)) return "boolean";
+  if (
+    host.ctx.tables().typing.isUnknown(left) ||
+    host.ctx.tables().typing.isUnknown(right)
+  )
+    return "boolean";
   // A literal compared with a union holding one number type takes that type.
   const leftNumbers = numberMembers(host.ctx.tables().typing, left, true);
-  if (leftNumbers.length === 1 && host.adapt(e.right, leftNumbers[0]!)) right = leftNumbers[0]!;
+  if (leftNumbers.length === 1 && host.adapt(e.right, leftNumbers[0]!))
+    right = leftNumbers[0]!;
   const rightNumbers = numberMembers(host.ctx.tables().typing, right, true);
-  if (rightNumbers.length === 1 && host.adapt(e.left, rightNumbers[0]!)) left = rightNumbers[0]!;
+  if (rightNumbers.length === 1 && host.adapt(e.left, rightNumbers[0]!))
+    left = rightNumbers[0]!;
   // In an instance, a union holding a type parameter is the union its type argument flattens into.
   // So is a type parameter the type it stands for.
   const flatLeft = flat(host.ctx.tables().typing, left);
@@ -531,18 +934,48 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(e: R
   const instanced = flatLeft !== left || flatRight !== right;
   left = flatLeft;
   right = flatRight;
-  if (!isUnion(host.ctx.tables().typing, left) && !isUnion(host.ctx.tables().typing, right)) {
+  if (
+    !isUnion(host.ctx.tables().typing, left) &&
+    !isUnion(host.ctx.tables().typing, right)
+  ) {
     if (!instanced) return undefined;
     // What's left is a plain value, which a literal on the other side becomes to be compared.
-    if (host.ctx.tables().typing.lower(left) === "string" && host.ctx.tables().typing.lower(right) !== "string" && host.ctx.tables().typing.widenLet(right) === "string") host.ctx.coercions().set(e.right, "string");
-    if (host.ctx.tables().typing.lower(right) === "string" && host.ctx.tables().typing.lower(left) !== "string" && host.ctx.tables().typing.widenLet(left) === "string") host.ctx.coercions().set(e.left, "string");
+    if (
+      host.ctx.tables().typing.lower(left) === "string" &&
+      host.ctx.tables().typing.lower(right) !== "string" &&
+      host.ctx.tables().typing.widenLet(right) === "string"
+    )
+      host.ctx.coercions().set(e.right, "string");
+    if (
+      host.ctx.tables().typing.lower(right) === "string" &&
+      host.ctx.tables().typing.lower(left) !== "string" &&
+      host.ctx.tables().typing.widenLet(left) === "string"
+    )
+      host.ctx.coercions().set(e.left, "string");
     if (isNumeric(left)) host.adapt(e.right, left);
     if (isNumeric(right)) host.adapt(e.left, right);
   }
-  if (objectsMeet(host.ctx.tables().typing, left, right)) throw unsupported("unsupported.comparisonsObjects", { start: e.start, end: e.end });
+  if (objectsMeet(host.ctx.tables().typing, left, right))
+    throw unsupported("unsupported.comparisonsObjects", {
+      start: e.start,
+      end: e.end,
+    });
   // A type parameter's argument may miss a value its bound has, which the definition compared.
-  if (!comparable(host.ctx.tables().typing, left, right) && !paramRead<B, H>(host, e.left) && !paramRead<B, H>(host, e.right)) {
-    throw catalogued("E0112", "expr.noOverlap", [host.ctx.tables().typing.show(left), host.ctx.tables().typing.show(right)], e.start, e.end);
+  if (
+    !comparable(host.ctx.tables().typing, left, right) &&
+    !paramRead<B, H>(host, e.left) &&
+    !paramRead<B, H>(host, e.right)
+  ) {
+    throw catalogued(
+      "E0112",
+      "expr.noOverlap",
+      [
+        host.ctx.tables().typing.show(left),
+        host.ctx.tables().typing.show(right),
+      ],
+      e.start,
+      e.end,
+    );
   }
   return "boolean";
 }
@@ -560,7 +993,8 @@ function isUnion(typing: Mut<Typing>, t: Type): boolean {
 function flat(typing: Mut<Typing>, t: Type): Type {
   const u = unionOf(typing, t);
   const r = typeof t === "string" ? undefined : typing.rec(t);
-  if (r !== undefined && r.kind === "param" && r.concrete !== undefined) return typing.lower(r.concrete);
+  if (r !== undefined && r.kind === "param" && r.concrete !== undefined)
+    return typing.lower(r.concrete);
   return u !== undefined && holdsArgument(typing, u) ? typing.lower(t) : t;
 }
 
@@ -570,7 +1004,10 @@ function isParam(typing: Ref<Typing>, t: Type): boolean {
 
 // Whether a side, as read, is a type parameter.
 /** @throws {CompileError} */
-function paramRead<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e: Ref<Expr>): boolean {
+function paramRead<B extends UnionContext, H extends Union<B>>(
+  host: Mut<H>,
+  e: Ref<Expr>,
+): boolean {
   const t = host.read(e);
   return isParam(host.ctx.tables().typing, t);
 }
@@ -579,7 +1016,10 @@ function paramRead<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e: 
 // hold one is rejected, whether or not they are unions. Any two object members may meet,
 // since a wider object fits an unrelated narrower type.
 export function objectsMeet(typing: Ref<Typing>, a: Type, b: Type): boolean {
-  return unionMembers(typing, a).some((t) => isObject(typing, t)) && unionMembers(typing, b).some((t) => isObject(typing, t));
+  return (
+    unionMembers(typing, a).some((t) => isObject(typing, t)) &&
+    unionMembers(typing, b).some((t) => isObject(typing, t))
+  );
 }
 
 function isObject(typing: Ref<Typing>, t: Type): boolean {
@@ -609,7 +1049,8 @@ function opened(typing: Mut<Typing>, t: Type): Type[] {
 export function comparable(typing: Mut<Typing>, a: Type, b: Type): boolean {
   const xs = opened(typing, a);
   const ys = opened(typing, b);
-  for (const x of xs) for (const y of ys) if (memberComparable(typing, x, y)) return true;
+  for (const x of xs)
+    for (const y of ys) if (memberComparable(typing, x, y)) return true;
   return false;
 }
 
@@ -626,12 +1067,18 @@ function memberComparable(typing: Mut<Typing>, x: Type, y: Type): boolean {
   return base === baseOf(typing, uy) && typeof base === "string";
 }
 
-function literalOf(typing: Ref<Typing>, t: Type): { value: string | bigint | boolean } | undefined {
+function literalOf(
+  typing: Ref<Typing>,
+  t: Type,
+): { value: string | bigint | boolean } | undefined {
   const r = typeof t === "string" ? undefined : typing.rec(t);
-  return r !== undefined && r.kind === "literal" ? { value: r.value } : undefined;
+  return r !== undefined && r.kind === "literal"
+    ? { value: r.value }
+    : undefined;
 }
 
 function baseOf(typing: Ref<Typing>, t: Type): Type {
-  if (literalOf(typing, t) !== undefined) return typing.baseOf(t as LiteralType);
+  if (literalOf(typing, t) !== undefined)
+    return typing.baseOf(t as LiteralType);
   return typeof t !== "string" && typing.kindOf(t) === "pattern" ? "string" : t;
 }

@@ -1,4 +1,3 @@
-
 // Request IDs, and the ids and environment reads tracing, fetch and error reports share: every
 // program that serves gets these, traced or not.
 declare function fsh_rt_trace_ids(out: MutPtr<i64>, count: i64): void;
@@ -26,14 +25,22 @@ function __logUsable(id: string): boolean {
 // Makes id the current task's request ID, giving the number it is kept under.
 function __logBegin(id: string): i64 {
   const n = __logNext.add(1) + 1;
-  __logIds.update((m) => { m.set(n, id); });
-  unsafe { fsh_rt_log_set(n) };
+  __logIds.update((m) => {
+    m.set(n, id);
+  });
+  unsafe {
+    fsh_rt_log_set(n);
+  }
   return n;
 }
 
 function __logEnd(n: i64): void {
-  __logIds.update((m) => { m.delete(n); });
-  unsafe { fsh_rt_log_set(0) };
+  __logIds.update((m) => {
+    m.delete(n);
+  });
+  unsafe {
+    fsh_rt_log_set(0);
+  }
 }
 
 // The request ID of the request the current task serves, or "" outside one.
@@ -48,7 +55,9 @@ function __logRequest(): string {
 
 function __traceFresh(): i64[] {
   let fresh: i64[] = [0, 0, 0];
-  unsafe { fsh_rt_trace_ids(mutPtrOf(fresh[0]), 3) };
+  unsafe {
+    fsh_rt_trace_ids(mutPtrOf(fresh[0]), 3);
+  }
   return fresh;
 }
 
@@ -62,6 +71,8 @@ function __traceEnv(name: string): string {
 function __traceHex(words: Ref<i64[]>): string {
   const digits = new TextEncoder().encode("0123456789abcdef");
   let out: u8[] = [];
-  for (const w of words) for (let shift: i64 = 60; shift >= 0; shift -= 4) out.push(digits[((w >> shift) & 15) as usize]);
+  for (const w of words)
+    for (let shift: i64 = 60; shift >= 0; shift -= 4)
+      out.push(digits[((w >> shift) & 15) as usize]);
   return new TextDecoder().decode(out);
 }

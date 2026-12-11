@@ -27,20 +27,60 @@ function thrown(run: () => Target throws Error): string {
 }
 
 test("wasm32-wasip1 compiles over the sysroot and links wasi-libc's emulations and the builtins", () => {
-  const t = resolveTarget("wasm32-wasip1", "/w/sysroot", undefined, has, (_p) => true);
+  const t = resolveTarget(
+    "wasm32-wasip1",
+    "/w/sysroot",
+    undefined,
+    has,
+    (_p) => true,
+  );
   same(t.triple, "wasm32-wasip1", "triple");
-  same(t.compile.slice(0, 4).join(" "), "-target wasm32-wasip1 --sysroot /w/sysroot", "compile");
+  same(
+    t.compile.slice(0, 4).join(" "),
+    "-target wasm32-wasip1 --sysroot /w/sysroot",
+    "compile",
+  );
   assert(t.compile.includes("-D_WASI_EMULATED_SIGNAL"), "emulated signals");
   assert(t.link.includes("-lwasi-emulated-mman"), "emulated mmap");
-  same(t.link[t.link.length - 2]!, "/w/sysroot/lib/wasm32-wasip1/libclang_rt.builtins-wasm32.a", "builtins");
+  same(
+    t.link[t.link.length - 2]!,
+    "/w/sysroot/lib/wasm32-wasip1/libclang_rt.builtins-wasm32.a",
+    "builtins",
+  );
   same(threading(t).join(" "), "", "no threads");
-  same(resolveTarget("browser", "/w/sysroot", undefined, has, (_p) => true).compile[1]!, "wasm32-wasip1", "browser is the same module");
+  same(
+    resolveTarget("browser", "/w/sysroot", undefined, has, (_p) => true)
+      .compile[1]!,
+    "wasm32-wasip1",
+    "browser is the same module",
+  );
 });
 
 test("wasm32-wasip1 says what to install when its parts are missing", () => {
-  assert(thrown(() => resolveTarget("wasm32-wasip1", undefined, undefined, has, (_p) => false)).includes("brew install wasi-libc wasi-runtimes"), "no sysroot");
-  assert(thrown(() => resolveTarget("wasm32-wasip1", "/w", undefined, none, (_p) => true)).includes("links with wasm-ld"), "no wasm-ld");
-  assert(thrown(() => resolveTarget("wasm32-wasip1", "/w", undefined, has, (p) => !p.endsWith(".a"))).includes("compiler-rt's builtins"), "no builtins");
+  assert(
+    thrown(() =>
+      resolveTarget("wasm32-wasip1", undefined, undefined, has, (_p) => false),
+    ).includes("brew install wasi-libc wasi-runtimes"),
+    "no sysroot",
+  );
+  assert(
+    thrown(() =>
+      resolveTarget("wasm32-wasip1", "/w", undefined, none, (_p) => true),
+    ).includes("links with wasm-ld"),
+    "no wasm-ld",
+  );
+  assert(
+    thrown(() =>
+      resolveTarget(
+        "wasm32-wasip1",
+        "/w",
+        undefined,
+        has,
+        (p) => !p.endsWith(".a"),
+      ),
+    ).includes("compiler-rt's builtins"),
+    "no builtins",
+  );
 });
 
 test("a browser build names its module and loader alike", () => {
@@ -48,7 +88,10 @@ test("a browser build names its module and loader alike", () => {
   same(files.module, "dist/app.wasm", "module");
   same(files.loader, "dist/app.js", "loader");
   same(browserFiles("app").loader, "app.js", "no extension");
-  assert(loader("app.wasm").includes('const MODULE = "app.wasm";'), "the loader names its module");
+  assert(
+    loader("app.wasm").includes('const MODULE = "app.wasm";'),
+    "the loader names its module",
+  );
 });
 
 function write(path: string, contents: string): void {
@@ -60,7 +103,13 @@ function write(path: string, contents: string): void {
 }
 
 function refused(dir: string, flag: string, said: string): void {
-  const run = fishc(dir, ["build", "main.fsh", "--target", "wasm32-wasip1", flag]);
+  const run = fishc(dir, [
+    "build",
+    "main.fsh",
+    "--target",
+    "wasm32-wasip1",
+    flag,
+  ]);
   assert(run.code !== 0 && run.err.includes(said), `${flag}: ${run.err}`);
 }
 
@@ -77,7 +126,10 @@ test("a wasm build refuses what a module can't be", () => {
 // Whether a wasm32-wasip1 build and wasmtime are both here.
 function ready(): boolean {
   if (which("wasmtime") === null) return false;
-  return thrown(() => resolveTarget("wasm32-wasip1", process.env.FISH_SYSROOT)) === "";
+  return (
+    thrown(() => resolveTarget("wasm32-wasip1", process.env.FISH_SYSROOT)) ===
+    ""
+  );
 }
 
 const PROGRAM = `import { readFileSync } from "node:fs";
@@ -118,7 +170,9 @@ function name(bytes: Ref<u8[]>, at: Mut<usize[]>): string {
   const length = leb(bytes, at);
   const start = at[0]!;
   at[0] = start + length;
-  return new TextDecoder().decode(bytes.slice(start as i64, (start + length) as i64));
+  return new TextDecoder().decode(
+    bytes.slice(start as i64, (start + length) as i64),
+  );
 }
 
 // A module's imports as `module.field`, read from its import section.
@@ -165,7 +219,9 @@ function importsOf(bytes: Ref<u8[]>): string[] {
 
 test("a program built for wasm32-wasip1 runs under wasmtime", () => {
   if (!ready()) {
-    skip("running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime");
+    skip(
+      "running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime",
+    );
   }
   const dir = scratch("fish-wasm-");
   write(join(dir, "main.fsh"), PROGRAM);
@@ -173,9 +229,18 @@ test("a program built for wasm32-wasip1 runs under wasmtime", () => {
   const built = fishc(dir, ["build", "main.fsh", "--target", "wasm32-wasip1"]);
   same(built.err, "", "the build's stderr");
   assert(existsSync(join(dir, "main.wasm")), "main.wasm was written");
-  const run = spawnSync("wasmtime", ["run", "--dir", ".", "main.wasm"], { cwd: dir });
-  same(text(run.stdout), "wasm runs fish 4 40 2 1.4142135623730951\ntrue read through WASI\n", "the program's output");
-  assert(text(run.stderr).includes("index out of bounds"), `stderr: ${text(run.stderr)}`);
+  const run = spawnSync("wasmtime", ["run", "--dir", ".", "main.wasm"], {
+    cwd: dir,
+  });
+  same(
+    text(run.stdout),
+    "wasm runs fish 4 40 2 1.4142135623730951\ntrue read through WASI\n",
+    "the program's output",
+  );
+  assert(
+    text(run.stderr).includes("index out of bounds"),
+    `stderr: ${text(run.stderr)}`,
+  );
   assert(run.status === 101, `exit code ${run.status ?? -1}`);
   removed(dir);
 });
@@ -202,14 +267,26 @@ function main(): void throws ZlibError {
 
 test("a wasm32-wasip1 build reads union fields as wasm32 lays them out and links its own zlib", () => {
   if (!ready()) {
-    skip("running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime");
+    skip(
+      "running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime",
+    );
   }
   const dir = scratch("fish-wasm-");
   write(join(dir, "main.fsh"), UNION_AND_ZLIB);
-  const built = fishc(dir, ["build", "main.fsh", "--target", "wasm32-wasip1", "--release"]);
+  const built = fishc(dir, [
+    "build",
+    "main.fsh",
+    "--target",
+    "wasm32-wasip1",
+    "--release",
+  ]);
   same(built.err, "", "the build's stderr");
   const run = spawnSync("wasmtime", ["run", "main.wasm"], { cwd: dir });
-  same(text(run.stdout), "l@0-11 f@29-39 f@50-60\ntrue 500\n", "the program's output");
+  same(
+    text(run.stdout),
+    "l@0-11 f@29-39 f@50-60\ntrue 500\n",
+    "the program's output",
+  );
   removed(dir);
 });
 
@@ -230,12 +307,29 @@ test("the browser loader serves every WASI call a built module imports", () => {
     assert(false, `the browser build's files: ${e.message}`);
   }
   const imports = importsOf(bytes);
-  for (const call of ["wasi_snapshot_preview1.fd_write", "wasi_snapshot_preview1.proc_exit", "wasi_snapshot_preview1.clock_time_get"]) assert(imports.includes(call), `the module imports ${call}: ${imports.join(", ")}`);
+  for (const call of [
+    "wasi_snapshot_preview1.fd_write",
+    "wasi_snapshot_preview1.proc_exit",
+    "wasi_snapshot_preview1.clock_time_get",
+  ])
+    assert(
+      imports.includes(call),
+      `the module imports ${call}: ${imports.join(", ")}`,
+    );
   for (const name of imports) {
-    assert(name.startsWith("wasi_snapshot_preview1."), `an import from outside WASI: ${name}`);
+    assert(
+      name.startsWith("wasi_snapshot_preview1."),
+      `an import from outside WASI: ${name}`,
+    );
     const call = name.slice(23);
-    assert(WASI_CALLS.includes(call) && script.includes(`"${call}"`), `the loader serves ${call}`);
+    assert(
+      WASI_CALLS.includes(call) && script.includes(`"${call}"`),
+      `the loader serves ${call}`,
+    );
   }
-  assert(script.includes("export async function run("), "the loader exports run");
+  assert(
+    script.includes("export async function run("),
+    "the loader exports run",
+  );
   removed(dir);
 });

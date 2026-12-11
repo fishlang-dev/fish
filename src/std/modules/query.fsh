@@ -4,13 +4,28 @@ export type QueryValue = null | boolean | i64 | f64 | string | u8[];
 // Whose SQL a query compiles to: `$1` parameters for Postgres, `?` for SQLite.
 export type Dialect = "postgres" | "sqlite";
 
-export type ComparisonOperator = "=" | "<>" | "!=" | "<" | "<=" | ">" | ">=" | "like" | "not like" | "is" | "is not";
+export type ComparisonOperator =
+  | "="
+  | "<>"
+  | "!="
+  | "<"
+  | "<="
+  | ">"
+  | ">="
+  | "like"
+  | "not like"
+  | "is"
+  | "is not";
 export type OrderDirection = "asc" | "desc";
 
 // A column of the tables a query reads, by name or as `table.column`.
-export type ColumnRef<S> = { [T in keyof S]: `${T}.${keyof S[T]}` }[keyof S] | { [T in keyof S]: keyof S[T] }[keyof S];
+export type ColumnRef<S> =
+  | { [T in keyof S]: `${T}.${keyof S[T]}` }[keyof S]
+  | { [T in keyof S]: keyof S[T] }[keyof S];
 // The type of the column a reference names.
-export type ColumnValue<S, R> = R extends `${infer T}.${infer C}` ? S[T][C] : { [T in keyof S]: R extends keyof S[T] ? S[T][R] : never }[keyof S];
+export type ColumnValue<S, R> = R extends `${infer T}.${infer C}`
+  ? S[T][C]
+  : { [T in keyof S]: R extends keyof S[T] ? S[T][R] : never }[keyof S];
 type ColumnName<R> = R extends `${infer T}.${infer C}` ? C : R;
 // The row selecting `C` gives: each column under its own name.
 export type Selection<S, C> = { [P in C as ColumnName<P>]: ColumnValue<S, P> };
@@ -30,7 +45,10 @@ export class CompiledQuery<O> {
 // A query written as SQL, its text checked while compiling against the tables the CREATE TABLE
 // statements in the file fish.toml's [sql] schema names, and its rows against O. Each value goes
 // in as a parameter, numbered as both Postgres and SQLite read it, and never as text.
-export function sql<O = {}>(comptime strings: TemplateStringsArray, ...values: QueryValue[]): CompiledQuery<O> {
+export function sql<O = {}>(
+  comptime strings: TemplateStringsArray,
+  ...values: QueryValue[]
+): CompiledQuery<O> {
   return new CompiledQuery<O>(comptime numbered(strings), values);
 }
 
@@ -47,10 +65,34 @@ type Order = { column: string; direction: string };
 
 // What a query has been given so far, rendered once it is compiled. An insert's column names and
 // each row's values are `names` and `rows`; an update's are `names` and `assigned`.
-type Parts = { dialect: Dialect; table: string; columns: string[]; joins: Join[]; conditions: Condition[]; orders: Order[]; limit: i64 | null; offset: i64 | null; names: string[]; rows: QueryValue[][]; assigned: QueryValue[] };
+type Parts = {
+  dialect: Dialect;
+  table: string;
+  columns: string[];
+  joins: Join[];
+  conditions: Condition[];
+  orders: Order[];
+  limit: i64 | null;
+  offset: i64 | null;
+  names: string[];
+  rows: QueryValue[][];
+  assigned: QueryValue[];
+};
 
 function parts(dialect: Dialect, table: string): Parts {
-  return { dialect: dialect, table: table, columns: [], joins: [], conditions: [], orders: [], limit: null, offset: null, names: [], rows: [], assigned: [] };
+  return {
+    dialect: dialect,
+    table: table,
+    columns: [],
+    joins: [],
+    conditions: [],
+    orders: [],
+    limit: null,
+    offset: null,
+    names: [],
+    rows: [],
+    assigned: [],
+  };
 }
 
 // SQL text with its parameters, numbered as the dialect numbers them.
@@ -66,13 +108,17 @@ class Writer {
   }
   value(this: Mut<this>, v: QueryValue): void {
     this.parameters.push(v);
-    this.sql += this.dialect === "postgres" ? "$" + String(this.parameters.length) : "?";
+    this.sql +=
+      this.dialect === "postgres" ? "$" + String(this.parameters.length) : "?";
   }
 }
 
 // An identifier double-quoted, a `table.column` reference part by part.
 function quoted(name: string): string {
-  return name.split(".").map((p) => "\"" + p.replaceAll("\"", "\"\"") + "\"").join(".");
+  return name
+    .split(".")
+    .map((p) => '"' + p.replaceAll('"', '""') + '"')
+    .join(".");
 }
 
 function conditions(w: Mut<Writer>, parts: Ref<Parts>): void {
@@ -87,11 +133,40 @@ function conditions(w: Mut<Writer>, parts: Ref<Parts>): void {
 
 function selectSql(parts: Ref<Parts>): Writer {
   let w = new Writer(parts.dialect);
-  w.text("select " + (parts.columns.length === 0 ? "*" : parts.columns.map((c) => c === "*" ? c : c.endsWith(".*") ? quoted(c.slice(0, (c.length as i64) - 2)) + ".*" : quoted(c)).join(", ")));
+  w.text(
+    "select " +
+      (parts.columns.length === 0
+        ? "*"
+        : parts.columns
+            .map((c) =>
+              c === "*"
+                ? c
+                : c.endsWith(".*")
+                  ? quoted(c.slice(0, (c.length as i64) - 2)) + ".*"
+                  : quoted(c),
+            )
+            .join(", ")),
+  );
   w.text(" from " + quoted(parts.table));
-  for (const j of parts.joins) w.text(" " + j.kind + " join " + quoted(j.table) + " on " + quoted(j.left) + " = " + quoted(j.right));
+  for (const j of parts.joins)
+    w.text(
+      " " +
+        j.kind +
+        " join " +
+        quoted(j.table) +
+        " on " +
+        quoted(j.left) +
+        " = " +
+        quoted(j.right),
+    );
   conditions(w, parts);
-  for (let i: usize = 0; i < parts.orders.length; i++) w.text((i === 0 ? " order by " : ", ") + quoted(parts.orders[i]!.column) + " " + parts.orders[i]!.direction);
+  for (let i: usize = 0; i < parts.orders.length; i++)
+    w.text(
+      (i === 0 ? " order by " : ", ") +
+        quoted(parts.orders[i]!.column) +
+        " " +
+        parts.orders[i]!.direction,
+    );
   if (parts.limit !== null) {
     w.text(" limit ");
     w.value(parts.limit);
@@ -110,7 +185,10 @@ export class SelectQueryBuilder<DB, S, TB, O> {
   }
 
   // Adds columns to the rows the query gives, each under its own name.
-  select<C extends ColumnRef<S>>(this: Ref<this>, columns: C[]): SelectQueryBuilder<DB, S, TB, O & Selection<S, C>> {
+  select<C extends ColumnRef<S>>(
+    this: Ref<this>,
+    columns: C[],
+  ): SelectQueryBuilder<DB, S, TB, O & Selection<S, C>> {
     let parts = this.parts.clone();
     for (const c of columns) parts.columns.push(c);
     return new SelectQueryBuilder<DB, S, TB, O & Selection<S, C>>(parts);
@@ -123,28 +201,49 @@ export class SelectQueryBuilder<DB, S, TB, O> {
     return new SelectQueryBuilder<DB, S, TB, O & S[TB]>(parts);
   }
 
-  innerJoin<J extends keyof DB>(this: Ref<this>, table: J, left: ColumnRef<S & Record<J, DB[J]>>, right: ColumnRef<S & Record<J, DB[J]>>): SelectQueryBuilder<DB, S & Record<J, DB[J]>, TB, O> {
+  innerJoin<J extends keyof DB>(
+    this: Ref<this>,
+    table: J,
+    left: ColumnRef<S & Record<J, DB[J]>>,
+    right: ColumnRef<S & Record<J, DB[J]>>,
+  ): SelectQueryBuilder<DB, S & Record<J, DB[J]>, TB, O> {
     let parts = this.parts.clone();
     parts.joins.push({ kind: "inner", table: table, left: left, right: right });
     return new SelectQueryBuilder<DB, S & Record<J, DB[J]>, TB, O>(parts);
   }
 
   // A left join's columns are null where no row of `table` matched.
-  leftJoin<J extends keyof DB>(this: Ref<this>, table: J, left: ColumnRef<S & Record<J, DB[J]>>, right: ColumnRef<S & Record<J, DB[J]>>): SelectQueryBuilder<DB, S & Record<J, Nullable<DB[J]>>, TB, O> {
+  leftJoin<J extends keyof DB>(
+    this: Ref<this>,
+    table: J,
+    left: ColumnRef<S & Record<J, DB[J]>>,
+    right: ColumnRef<S & Record<J, DB[J]>>,
+  ): SelectQueryBuilder<DB, S & Record<J, Nullable<DB[J]>>, TB, O> {
     let parts = this.parts.clone();
     parts.joins.push({ kind: "left", table: table, left: left, right: right });
-    return new SelectQueryBuilder<DB, S & Record<J, Nullable<DB[J]>>, TB, O>(parts);
+    return new SelectQueryBuilder<DB, S & Record<J, Nullable<DB[J]>>, TB, O>(
+      parts,
+    );
   }
 
   // Keeps the rows where the column compares so with the value; several are all required.
-  where<R extends ColumnRef<S>>(this: Ref<this>, column: R, op: ComparisonOperator, value: ColumnValue<S, R>): SelectQueryBuilder<DB, S, TB, O> {
+  where<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+    op: ComparisonOperator,
+    value: ColumnValue<S, R>,
+  ): SelectQueryBuilder<DB, S, TB, O> {
     let parts = this.parts.clone();
     const v: QueryValue = value;
     parts.conditions.push({ column: column, op: op, value: v });
     return new SelectQueryBuilder<DB, S, TB, O>(parts);
   }
 
-  orderBy(this: Ref<this>, column: ColumnRef<S>, direction: OrderDirection = "asc"): SelectQueryBuilder<DB, S, TB, O> {
+  orderBy(
+    this: Ref<this>,
+    column: ColumnRef<S>,
+    direction: OrderDirection = "asc",
+  ): SelectQueryBuilder<DB, S, TB, O> {
     let parts = this.parts.clone();
     parts.orders.push({ column: column, direction: direction });
     return new SelectQueryBuilder<DB, S, TB, O>(parts);
@@ -176,7 +275,10 @@ export class InsertQueryBuilder<DB, T extends keyof DB> {
 
   // Adds a row to insert; a field the row leaves out is the column's default. Every row names the
   // same columns as the first.
-  values(this: Ref<this>, row: Partial<DB[T]>): InsertQueryBuilder<DB, T> throws TypeError {
+  values(
+    this: Ref<this>,
+    row: Partial<DB[T]>,
+  ): InsertQueryBuilder<DB, T> throws TypeError {
     let parts = this.parts.clone();
     let names: string[] = [];
     let values: QueryValue[] = [];
@@ -187,18 +289,25 @@ export class InsertQueryBuilder<DB, T extends keyof DB> {
       values.push(value);
     }
     if (parts.rows.length === 0) parts.names = names;
-    else if (names.join(",") !== parts.names.join(",")) throw new TypeError("each row inserted names the same columns as the first: " + parts.names.join(", "));
+    else if (names.join(",") !== parts.names.join(","))
+      throw new TypeError(
+        "each row inserted names the same columns as the first: " +
+          parts.names.join(", "),
+      );
     parts.rows.push(values);
     return new InsertQueryBuilder<DB, T>(parts);
   }
 
   compile(this: Ref<this>): CompiledQuery<{}> throws TypeError {
-    if (this.parts.rows.length === 0) throw new TypeError("an insert needs a row; add one with values()");
+    if (this.parts.rows.length === 0)
+      throw new TypeError("an insert needs a row; add one with values()");
     let w = new Writer(this.parts.dialect);
     w.text("insert into " + quoted(this.parts.table));
     if (this.parts.names.length === 0) w.text(" default values");
     else {
-      w.text(" (" + this.parts.names.map((n) => quoted(n)).join(", ") + ") values ");
+      w.text(
+        " (" + this.parts.names.map((n) => quoted(n)).join(", ") + ") values ",
+      );
       let first = true;
       for (const row of this.parts.rows) {
         w.text(first ? "(" : ", (");
@@ -235,7 +344,11 @@ export class UpdateQueryBuilder<DB, T extends keyof DB> {
   }
 
   // One column to change, which may be set to null.
-  setColumn<C extends keyof DB[T]>(this: Ref<this>, column: C, value: DB[T][C]): UpdateQueryBuilder<DB, T> {
+  setColumn<C extends keyof DB[T]>(
+    this: Ref<this>,
+    column: C,
+    value: DB[T][C],
+  ): UpdateQueryBuilder<DB, T> {
     let parts = this.parts.clone();
     parts.names.push(column);
     const v: QueryValue = value;
@@ -243,7 +356,12 @@ export class UpdateQueryBuilder<DB, T extends keyof DB> {
     return new UpdateQueryBuilder<DB, T>(parts);
   }
 
-  where<C extends keyof DB[T]>(this: Ref<this>, column: C, op: ComparisonOperator, value: DB[T][C]): UpdateQueryBuilder<DB, T> {
+  where<C extends keyof DB[T]>(
+    this: Ref<this>,
+    column: C,
+    op: ComparisonOperator,
+    value: DB[T][C],
+  ): UpdateQueryBuilder<DB, T> {
     let parts = this.parts.clone();
     const v: QueryValue = value;
     parts.conditions.push({ column: column, op: op, value: v });
@@ -251,7 +369,10 @@ export class UpdateQueryBuilder<DB, T extends keyof DB> {
   }
 
   compile(this: Ref<this>): CompiledQuery<{}> throws TypeError {
-    if (this.parts.names.length === 0) throw new TypeError("an update needs a column to set; add one with set()");
+    if (this.parts.names.length === 0)
+      throw new TypeError(
+        "an update needs a column to set; add one with set()",
+      );
     let w = new Writer(this.parts.dialect);
     w.text("update " + quoted(this.parts.table) + " set ");
     // A null value is an element like any other, so the values are read by looping, not by index.
@@ -273,7 +394,12 @@ export class DeleteQueryBuilder<DB, T extends keyof DB> {
     this.parts = parts;
   }
 
-  where<C extends keyof DB[T]>(this: Ref<this>, column: C, op: ComparisonOperator, value: DB[T][C]): DeleteQueryBuilder<DB, T> {
+  where<C extends keyof DB[T]>(
+    this: Ref<this>,
+    column: C,
+    op: ComparisonOperator,
+    value: DB[T][C],
+  ): DeleteQueryBuilder<DB, T> {
     let parts = this.parts.clone();
     const v: QueryValue = value;
     parts.conditions.push({ column: column, op: op, value: v });
@@ -295,19 +421,33 @@ export class Kysely<DB> {
     this.dialect = options.dialect;
   }
 
-  selectFrom<T extends keyof DB>(this: Ref<this>, table: T): SelectQueryBuilder<DB, Record<T, DB[T]>, T, {}> {
-    return new SelectQueryBuilder<DB, Record<T, DB[T]>, T, {}>(parts(this.dialect, table));
+  selectFrom<T extends keyof DB>(
+    this: Ref<this>,
+    table: T,
+  ): SelectQueryBuilder<DB, Record<T, DB[T]>, T, {}> {
+    return new SelectQueryBuilder<DB, Record<T, DB[T]>, T, {}>(
+      parts(this.dialect, table),
+    );
   }
 
-  insertInto<T extends keyof DB>(this: Ref<this>, table: T): InsertQueryBuilder<DB, T> {
+  insertInto<T extends keyof DB>(
+    this: Ref<this>,
+    table: T,
+  ): InsertQueryBuilder<DB, T> {
     return new InsertQueryBuilder<DB, T>(parts(this.dialect, table));
   }
 
-  updateTable<T extends keyof DB>(this: Ref<this>, table: T): UpdateQueryBuilder<DB, T> {
+  updateTable<T extends keyof DB>(
+    this: Ref<this>,
+    table: T,
+  ): UpdateQueryBuilder<DB, T> {
     return new UpdateQueryBuilder<DB, T>(parts(this.dialect, table));
   }
 
-  deleteFrom<T extends keyof DB>(this: Ref<this>, table: T): DeleteQueryBuilder<DB, T> {
+  deleteFrom<T extends keyof DB>(
+    this: Ref<this>,
+    table: T,
+  ): DeleteQueryBuilder<DB, T> {
     return new DeleteQueryBuilder<DB, T>(parts(this.dialect, table));
   }
 }

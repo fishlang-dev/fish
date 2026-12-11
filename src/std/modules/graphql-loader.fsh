@@ -34,10 +34,19 @@ class GqlLoadStep<K> {
 // A loader made once and handed to the objects whose resolvers load through it; clones share it.
 // Outside a request each load is a batch of its own, with nothing cached.
 export class DataLoader<K, V> {
-  private state: shared<{ batcher: Dyn<BatchLoad<K, V>>; held: Lock<Map<i64, GqlLoads<K, V>>> }>;
+  private state: shared<{
+    batcher: Dyn<BatchLoad<K, V>>;
+    held: Lock<Map<i64, GqlLoads<K, V>>>;
+  }>;
 
   constructor(batcher: Dyn<BatchLoad<K, V>>) {
-    this.state = shared<{ batcher: Dyn<BatchLoad<K, V>>; held: Lock<Map<i64, GqlLoads<K, V>>> }>({ batcher, held: new Lock<Map<i64, GqlLoads<K, V>>>(new Map<i64, GqlLoads<K, V>>()) });
+    this.state = shared<{
+      batcher: Dyn<BatchLoad<K, V>>;
+      held: Lock<Map<i64, GqlLoads<K, V>>>;
+    }>({
+      batcher,
+      held: new Lock<Map<i64, GqlLoads<K, V>>>(new Map<i64, GqlLoads<K, V>>()),
+    });
   }
 
   async load(key: K): Promise<V> throws Error {
@@ -61,7 +70,9 @@ export class DataLoader<K, V> {
         for (const k of gone) m.delete(k);
       }
       let s = m.get(req) ?? new GqlLoads<K, V>();
-      for (const k of keys) if (!s.done.has(k.clone()) && !s.failed.has(k.clone())) s.pending.add(k.clone());
+      for (const k of keys)
+        if (!s.done.has(k.clone()) && !s.failed.has(k.clone()))
+          s.pending.add(k.clone());
       m.set(req, s);
     });
     // Every resolver of the level reaches its own loads before the first batch goes.
@@ -158,7 +169,12 @@ export class DataLoader<K, V> {
     const n = keys.length;
     let vals = await this.state.batcher.batch(keys);
     if (vals.length === n) return vals;
-    const message = "DataLoader's batch gave " + String(vals.length) + " values for " + String(n) + " keys";
+    const message =
+      "DataLoader's batch gave " +
+      String(vals.length) +
+      " values for " +
+      String(n) +
+      " keys";
     vals = [];
     for (let i: usize = 0; i < n; i++) vals.push(new Error(message));
     return vals;
@@ -179,14 +195,33 @@ function gqlLoaded<V>(got: (V | Error)[]): V[] throws Error {
 
 // Runs a request's execution, or a subscription event's when one is given, under an id of its
 // own, which its loads are kept under.
-async function gqlLoading(state: shared<GqlState>, root: shared<GqlHeld>, rootType: string, op: GqlOperation, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>, event: GqlOut | null): Promise<Json> {
+async function gqlLoading(
+  state: shared<GqlState>,
+  root: shared<GqlHeld>,
+  rootType: string,
+  op: GqlOperation,
+  doc: GqlDocument,
+  types: GqlTypes,
+  vars: Map<string, Json>,
+  event: GqlOut | null,
+): Promise<Json> {
   const id = gqlRequests.add(1) + 1;
   gqlLive.update((s) => {
     s.add(id);
   });
   const out = await gqlRequest.run(id, async () => {
-    if (event === null) return await gqlExecute(state, root, rootType, op, doc, types, vars);
-    return await gqlExecuteEvent(state, root, rootType, op, doc, types, vars, event);
+    if (event === null)
+      return await gqlExecute(state, root, rootType, op, doc, types, vars);
+    return await gqlExecuteEvent(
+      state,
+      root,
+      rootType,
+      op,
+      doc,
+      types,
+      vars,
+      event,
+    );
   });
   gqlLive.update((s) => {
     s.delete(id);

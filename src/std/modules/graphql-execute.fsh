@@ -40,7 +40,13 @@ class GqlWork {
   sets: i64[];
   node: usize;
   path: Json[];
-  constructor(obj: shared<GqlHeld>, type: string, sets: i64[], node: usize, path: Json[]) {
+  constructor(
+    obj: shared<GqlHeld>,
+    type: string,
+    sets: i64[],
+    node: usize,
+    path: Json[],
+  ) {
     this.obj = obj;
     this.type = type;
     this.sets = sets;
@@ -71,7 +77,10 @@ class GqlTask {
   }
 }
 
-async function gqlResolveOn(held: shared<GqlHeld>, f: GqlField): Promise<GqlOut> {
+async function gqlResolveOn(
+  held: shared<GqlHeld>,
+  f: GqlField,
+): Promise<GqlOut> {
   const out = await held.obj.__gqlResolve(f);
   return out;
 }
@@ -86,7 +95,12 @@ class GqlRun {
   queue: GqlWork[] = [];
   errors: Json[] = [];
 
-  constructor(state: shared<GqlState>, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>) {
+  constructor(
+    state: shared<GqlState>,
+    doc: GqlDocument,
+    types: GqlTypes,
+    vars: Map<string, Json>,
+  ) {
     this.state = state;
     this.doc = doc;
     this.types = types;
@@ -112,9 +126,11 @@ class GqlRun {
     let order: i64[] = [];
     for (const s of sets) this.flatten(type, s, visited, order);
     for (let k: usize = 0; k + 1 < order.length; k += 2) {
-      const sel: Ref<GqlSelection> = this.doc.sets[order[k] as usize][order[k + 1] as usize];
+      const sel: Ref<GqlSelection> =
+        this.doc.sets[order[k] as usize][order[k + 1] as usize];
       let found: i64 = -1;
-      for (let j: usize = 0; j < out.length; j++) if (out[j].key === sel.key) found = j as i64;
+      for (let j: usize = 0; j < out.length; j++)
+        if (out[j].key === sel.key) found = j as i64;
       if (found < 0) {
         let c = new GqlCollected();
         c.key = sel.key.clone();
@@ -129,7 +145,13 @@ class GqlRun {
 
   // Appends the fields of set `index` in order, as set and item index pairs, walking into the
   // fragments that apply.
-  flatten(this: Ref<this>, type: string, index: i64, visited: Mut<string[]>, order: Mut<i64[]>) {
+  flatten(
+    this: Ref<this>,
+    type: string,
+    index: i64,
+    visited: Mut<string[]>,
+    order: Mut<i64[]>,
+  ) {
     // Each entry is a set and the next item of it to look at.
     let stack: i64[] = [index, 0];
     while (stack.length > 0) {
@@ -145,14 +167,16 @@ class GqlRun {
         order.push(set);
         order.push(item);
       } else if (s.kind === "inline") {
-        if (s.on.length > 0 && !this.types.possible(s.on).includes(type)) continue;
+        if (s.on.length > 0 && !this.types.possible(s.on).includes(type))
+          continue;
         stack.push(s.set);
         stack.push(0);
       } else {
         if (visited.includes(s.name)) continue;
         visited.push(s.name.clone());
         for (const f of this.doc.fragments) {
-          if (f.name !== s.name || !this.types.possible(f.on).includes(type)) continue;
+          if (f.name !== s.name || !this.types.possible(f.on).includes(type))
+            continue;
           stack.push(f.set);
           stack.push(0);
         }
@@ -162,8 +186,15 @@ class GqlRun {
 
   // Starts resolving a field of an object of type `type`, or resolves it at once when no resolver
   // of the object's runs.
-  start(this: Ref<this>, held: Ref<shared<GqlHeld>>, type: string, t: Mut<GqlTask>, running: Mut<Promise<GqlOut>[]>) {
-    const sel: Ref<GqlSelection> = this.doc.sets[t.c.refs[0] as usize][t.c.refs[1] as usize];
+  start(
+    this: Ref<this>,
+    held: Ref<shared<GqlHeld>>,
+    type: string,
+    t: Mut<GqlTask>,
+    running: Mut<Promise<GqlOut>[]>,
+  ) {
+    const sel: Ref<GqlSelection> =
+      this.doc.sets[t.c.refs[0] as usize][t.c.refs[1] as usize];
     if (sel.name === "__typename") {
       t.typename = true;
       return;
@@ -176,7 +207,11 @@ class GqlRun {
     try {
       const args = gqlCoerceArgs(sel, def, this.vars, this.types);
       const f = new GqlField(sel.name.clone(), args);
-      if (type === this.types.root && (sel.name === "__schema" || sel.name === "__type")) t.out = gqlMetaRoot(this.state.clone(), this.types, f);
+      if (
+        type === this.types.root &&
+        (sel.name === "__schema" || sel.name === "__type")
+      )
+        t.out = gqlMetaRoot(this.state.clone(), this.types, f);
       else {
         t.running = running.length as i64;
         running.push(gqlResolveOn(held.clone(), f));
@@ -188,7 +223,8 @@ class GqlRun {
 
   // Puts what a field's resolver gave into its object's node, its objects queued.
   finish(this: Mut<this>, w: Ref<GqlWork>, t: Ref<GqlTask>, out: GqlOut) {
-    const sel: Ref<GqlSelection> = this.doc.sets[t.c.refs[0] as usize][t.c.refs[1] as usize];
+    const sel: Ref<GqlSelection> =
+      this.doc.sets[t.c.refs[0] as usize][t.c.refs[1] as usize];
     if (t.skip) return;
     let here = w.path.clone();
     here.push(t.c.key.clone());
@@ -204,7 +240,8 @@ class GqlRun {
     const where = w.type + "." + sel.name;
     let sub: i64[] = [];
     for (let k: usize = 0; k + 1 < t.c.refs.length; k += 2) {
-      const s: Ref<GqlSelection> = this.doc.sets[t.c.refs[k] as usize][t.c.refs[k + 1] as usize];
+      const s: Ref<GqlSelection> =
+        this.doc.sets[t.c.refs[k] as usize][t.c.refs[k + 1] as usize];
       if (s.set >= 0) sub.push(s.set);
     }
     const done = this.complete(out, fieldType, where, sel.start, here, sub);
@@ -213,7 +250,11 @@ class GqlRun {
   }
 
   // Resolves the fields of a level, every resolver running together, then completes them in order.
-  async level(this: Mut<this>, works: Ref<GqlWork[]>, tasks: GqlTask[]): Promise<void> {
+  async level(
+    this: Mut<this>,
+    works: Ref<GqlWork[]>,
+    tasks: GqlTask[],
+  ): Promise<void> {
     let ts = tasks;
     let running: Promise<GqlOut>[] = [];
     for (let i: usize = 0; i < ts.length; i++) {
@@ -245,7 +286,15 @@ class GqlRun {
   }
 
   // The spec's CompleteValue for what a resolver gave, the objects in it queued.
-  complete(this: Mut<this>, out: GqlOut, type: string, where: string, start: i64, path: Ref<Json[]>, sub: Ref<i64[]>): GqlSlot {
+  complete(
+    this: Mut<this>,
+    out: GqlOut,
+    type: string,
+    where: string,
+    start: i64,
+    path: Ref<Json[]>,
+    sub: Ref<i64[]>,
+  ): GqlSlot {
     let slot = new GqlSlot();
     slot.nonNull = gqlNonNull(type);
     if (out.failed) {
@@ -255,8 +304,10 @@ class GqlRun {
     }
     const named = gqlNamed(type);
     const kind = this.types.kindOf(named);
-    if (kind === "SCALAR" || kind === "ENUM") return this.leaf(out.leaf, type, where, start, path);
-    if (!out.list && out.objs.length === 0) return this.leaf(null, type, where, start, path);
+    if (kind === "SCALAR" || kind === "ENUM")
+      return this.leaf(out.leaf, type, where, start, path);
+    if (!out.list && out.objs.length === 0)
+      return this.leaf(null, type, where, start, path);
     let objs = out.objs;
     objs.reverse();
     if (!out.list) {
@@ -275,36 +326,75 @@ class GqlRun {
   }
 
   // An object of an interface or a union is resolved as the object type it is.
-  enqueue(this: Mut<this>, obj: Dyn<GqlObject>, named: string, type: string, sub: Ref<i64[]>, path: Ref<Json[]>, start: i64): GqlSlot {
+  enqueue(
+    this: Mut<this>,
+    obj: Dyn<GqlObject>,
+    named: string,
+    type: string,
+    sub: Ref<i64[]>,
+    path: Ref<Json[]>,
+    start: i64,
+  ): GqlSlot {
     let slot = new GqlSlot();
     slot.nonNull = gqlNonNull(type);
     const concrete = obj.__gqlTypename();
     if (!this.types.possible(named).includes(concrete)) {
-      this.error("Runtime Object type \"" + concrete + "\" is not a possible type for \"" + named + "\".", start, path);
+      this.error(
+        'Runtime Object type "' +
+          concrete +
+          '" is not a possible type for "' +
+          named +
+          '".',
+        start,
+        path,
+      );
       slot.kind = GQL_FAILED;
       return slot;
     }
     slot.kind = GQL_NODE;
     slot.node = this.nodes.length;
     this.nodes.push(new GqlNode());
-    this.queue.push(new GqlWork(shared(new GqlHeld(obj)), concrete, sub.clone(), slot.node, path.clone()));
+    this.queue.push(
+      new GqlWork(
+        shared(new GqlHeld(obj)),
+        concrete,
+        sub.clone(),
+        slot.node,
+        path.clone(),
+      ),
+    );
     return slot;
   }
 
   // A leaf's JSON as its type serializes it, or the error it raises.
-  leaf(this: Mut<this>, v: Json, type: string, where: string, start: i64, path: Ref<Json[]>): GqlSlot {
+  leaf(
+    this: Mut<this>,
+    v: Json,
+    type: string,
+    where: string,
+    start: i64,
+    path: Ref<Json[]>,
+  ): GqlSlot {
     let slot = new GqlSlot();
     slot.nonNull = gqlNonNull(type);
     if (v === null) {
       if (slot.nonNull) {
-        this.error("Cannot return null for non-nullable field " + where + ".", start, path);
+        this.error(
+          "Cannot return null for non-nullable field " + where + ".",
+          start,
+          path,
+        );
         slot.kind = GQL_FAILED;
       }
       return slot;
     }
     if (gqlIsList(type)) {
       if (!Array.isArray(v)) {
-        this.error("Expected Iterable, but did not find one for field \"" + where + "\".", start, path);
+        this.error(
+          'Expected Iterable, but did not find one for field "' + where + '".',
+          start,
+          path,
+        );
         slot.kind = GQL_FAILED;
         return slot;
       }
@@ -320,7 +410,10 @@ class GqlRun {
       return slot;
     }
     const named = gqlNamed(type);
-    const s = this.types.kindOf(named) === "ENUM" ? gqlEnumValue(v, named, this.types) : gqlSerialize(v, named);
+    const s =
+      this.types.kindOf(named) === "ENUM"
+        ? gqlEnumValue(v, named, this.types)
+        : gqlSerialize(v, named);
     if (!s.ok) {
       this.error(s.message, start, path);
       slot.kind = GQL_FAILED;
@@ -341,10 +434,21 @@ class GqlRun {
 }
 
 // An enum's value, one of its names.
-function gqlEnumValue(v: Ref<Json>, named: string, types: Ref<GqlTypes>): GqlCoerced {
+function gqlEnumValue(
+  v: Ref<Json>,
+  named: string,
+  types: Ref<GqlTypes>,
+): GqlCoerced {
   const at = types.at(named);
-  if (typeof v === "string" && at >= 0 && types.types[at as usize].values.includes(v.clone())) return gqlGood(v.clone());
-  return gqlBad("Enum \"" + named + "\" cannot represent value: " + JSON.stringify(v));
+  if (
+    typeof v === "string" &&
+    at >= 0 &&
+    types.types[at as usize].values.includes(v.clone())
+  )
+    return gqlGood(v.clone());
+  return gqlBad(
+    'Enum "' + named + '" cannot represent value: ' + JSON.stringify(v),
+  );
 }
 
 // A leaf value as its scalar type serializes it.
@@ -353,7 +457,10 @@ function gqlSerialize(v: Ref<Json>, named: string): GqlCoerced {
   if (named === "Int") {
     if (typeof v === "boolean") return gqlGood(v ? 1 : 0);
     if (typeof v === "number" && Number.isInteger(v)) {
-      if (v > GQL_INT_MAX || v < GQL_INT_MIN) return gqlBad("Int cannot represent non 32-bit signed integer value: " + shown);
+      if (v > GQL_INT_MAX || v < GQL_INT_MIN)
+        return gqlBad(
+          "Int cannot represent non 32-bit signed integer value: " + shown,
+        );
       return gqlGood(v);
     }
     return gqlBad("Int cannot represent non-integer value: " + shown);
@@ -419,7 +526,15 @@ function gqlEmit(nodes: Ref<GqlNode[]>, slot: Ref<GqlSlot>): GqlEmitted {
 
 // Runs a validated operation against its root object, mutation root fields one at a time, each
 // with everything below it, before the next.
-async function gqlExecute(state: shared<GqlState>, root: shared<GqlHeld>, rootType: string, op: GqlOperation, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>): Promise<Json> {
+async function gqlExecute(
+  state: shared<GqlState>,
+  root: shared<GqlHeld>,
+  rootType: string,
+  op: GqlOperation,
+  doc: GqlDocument,
+  types: GqlTypes,
+  vars: Map<string, Json>,
+): Promise<Json> {
   let run = new GqlRun(state, doc, types, vars);
   const works: GqlWork[] = [new GqlWork(root, rootType, [op.set], 0, [])];
   let tasks = run.tasksOf(works);
@@ -440,7 +555,16 @@ async function gqlExecute(state: shared<GqlState>, root: shared<GqlHeld>, rootTy
 
 // Runs a subscription's operation for one event: its one root field's value is the event, completed
 // and resolved below as a query's field would be.
-async function gqlExecuteEvent(state: shared<GqlState>, root: shared<GqlHeld>, rootType: string, op: GqlOperation, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>, event: GqlOut): Promise<Json> {
+async function gqlExecuteEvent(
+  state: shared<GqlState>,
+  root: shared<GqlHeld>,
+  rootType: string,
+  op: GqlOperation,
+  doc: GqlDocument,
+  types: GqlTypes,
+  vars: Map<string, Json>,
+  event: GqlOut,
+): Promise<Json> {
   let run = new GqlRun(state, doc, types, vars);
   const works: GqlWork[] = [new GqlWork(root, rootType, [op.set], 0, [])];
   const tasks = run.tasksOf(works);

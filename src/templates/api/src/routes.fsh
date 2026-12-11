@@ -36,7 +36,12 @@ export function routes(state: App): StateRouter<App> {
   });
   app.post("/sessions", async (_req, state, body: Credentials) => {
     try {
-      const token = await login(state.db, state.secret, body.email, body.password);
+      const token = await login(
+        state.db,
+        state.secret,
+        body.email,
+        body.password,
+      );
       return Response.json({ token });
     } catch (e) {
       if (e instanceof ApiError) throw e;
@@ -47,7 +52,10 @@ export function routes(state: App): StateRouter<App> {
   app.get("/me", async (req, state) => {
     try {
       const id = userOf(req, state.secret);
-      const user = await state.db.queryOne<{ id: i64; email: string }>("SELECT id, email FROM users WHERE id = ?", [id]);
+      const user = await state.db.queryOne<{ id: i64; email: string }>(
+        "SELECT id, email FROM users WHERE id = ?",
+        [id],
+      );
       if (user === null) throw new ApiError(404, "no such user");
       return Response.json(user);
     } catch (e) {

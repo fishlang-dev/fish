@@ -2,14 +2,31 @@ import { spawnSync } from "std:child_process";
 import type { Tables } from "./compilation.fsh";
 import { bodyOf, type Body } from "./arenas.fsh";
 import { createHash } from "std:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "std:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "std:fs";
 import { join, resolve } from "std:path";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
 import type { Type, RustClass } from "./typing.fsh";
 import type { RustDependency } from "./manifest.fsh";
 import type { RustCrate } from "./modules.fsh";
-import { crossed, dropSymbol, rustClassOf, rustSymbol, trusted, type Crossing, type RustName } from "./rust.fsh";
+import {
+  crossed,
+  dropSymbol,
+  rustClassOf,
+  rustSymbol,
+  trusted,
+  type Crossing,
+  type RustName,
+} from "./rust.fsh";
 import { cacheDir } from "./target.fsh";
 
 // Rust functions reach Fish through a shim crate fishc generates: one `extern "C"` function per
@@ -26,20 +43,33 @@ const LIBRARY = "fsh_rust_shim";
 
 // The shim the instances' Rust functions need, built by cargo; none when the program has none.
 /** @throws {Error | IoError | JsonError} */
-export function rustShim(crates: Ref<RustCrate[]>, checked: Ref<Checked>): Shim | undefined {
+export function rustShim(
+  crates: Ref<RustCrate[]>,
+  checked: Ref<Checked>,
+): Shim | undefined {
   const tables: Ref<Tables> = checked.tables;
   // One shim function per Rust function, however many declarations name it.
   // The first declaration of each, as code generation declares it; the checker makes the rest agree.
   let seen = new Map<string, InstanceId>();
   for (const id of checked.instances) {
-    const rust: Ref<RustName | undefined> = bodyOf(tables.arenas, tables.arenas.instanceOf(id)).rust;
-    if (rust !== undefined && !seen.has(trusted(rust).symbol)) seen.set(rust.symbol, id);
+    const rust: Ref<RustName | undefined> = bodyOf(
+      tables.arenas,
+      tables.arenas.instanceOf(id),
+    ).rust;
+    if (rust !== undefined && !seen.has(trusted(rust).symbol))
+      seen.set(rust.symbol, id);
   }
   const called = [...seen.values()];
   if (called.length === 0) return undefined;
   const cargo = Bun.which("cargo");
-  if (cargo === null) throw new Error("this program calls Rust, which needs cargo to build, and cargo isn't on PATH; install Rust with rustup, from https://rustup.rs");
-  const files: [string, string][] = [["Cargo.toml", manifest(crates)], ["src/lib.rs", source(tables, called)]];
+  if (cargo === null)
+    throw new Error(
+      "this program calls Rust, which needs cargo to build, and cargo isn't on PATH; install Rust with rustup, from https://rustup.rs",
+    );
+  const files: [string, string][] = [
+    ["Cargo.toml", manifest(crates)],
+    ["src/lib.rs", source(tables, called)],
+  ];
   let h = createHash("sha256");
   for (const [name, text] of files) h.update(`${name}\0${text}\0`);
   const dir = join(cacheDir(), "rust", h.digest("hex").slice(0, 16));
@@ -72,8 +102,16 @@ export function rustShim(crates: Ref<RustCrate[]>, checked: Ref<Checked>): Shim 
     writeFileSync(temp, JSON.stringify(built.links));
     renameSync(temp, record);
   }
-  const links = built.links !== undefined ? built.links : existsSync(record) ? JSON.parse<string[]>(readFileSync(record, "utf8")) : undefined;
-  if (links === undefined) throw new Error(`cargo didn't say which system libraries the Rust shim in ${dir} needs; build again`);
+  const links =
+    built.links !== undefined
+      ? built.links
+      : existsSync(record)
+        ? JSON.parse<string[]>(readFileSync(record, "utf8"))
+        : undefined;
+  if (links === undefined)
+    throw new Error(
+      `cargo didn't say which system libraries the Rust shim in ${dir} needs; build again`,
+    );
   return { lib: built.lib, links };
 }
 
@@ -81,44 +119,92 @@ export function rustShim(crates: Ref<RustCrate[]>, checked: Ref<Checked>): Shim 
 // compiling it again to learn its system libraries, replaces the library while this one looks,
 // and cargo's lock makes the next run wait for that build and name the library it left.
 /** @throws {Error | IoError | JsonError} */
-function settledBuild(cargo: string, dir: string, offline: boolean): { lib: string; links?: string[] } {
+function settledBuild(
+  cargo: string,
+  dir: string,
+  offline: boolean,
+): { lib: string; links?: string[] } {
   for (let tries = 0; tries < 3; tries++) {
     const built = cargoBuild(cargo, dir, offline);
     if (existsSync(built.lib)) return built;
   }
-  throw new Error(`cargo built the Rust shim in ${dir} but didn't give its static library`);
+  throw new Error(
+    `cargo built the Rust shim in ${dir} but didn't give its static library`,
+  );
 }
 
 // Runs cargo on the shim, its own lock keeping two builds from writing `target/` at once. Gives the
 // static library cargo says it made, and the system libraries rustc names when it compiles.
 // `offline` keeps cargo to the crates it has already downloaded.
 /** @throws {Error | IoError | JsonError} */
-function cargoBuild(cargo: string, dir: string, offline: boolean): { lib: string; links?: string[] } {
-  let args = ["rustc", "--release", "--lib", "--message-format=json-render-diagnostics", "--manifest-path", join(dir, "Cargo.toml"), "--target-dir", join(dir, "target")];
+function cargoBuild(
+  cargo: string,
+  dir: string,
+  offline: boolean,
+): { lib: string; links?: string[] } {
+  let args = [
+    "rustc",
+    "--release",
+    "--lib",
+    "--message-format=json-render-diagnostics",
+    "--manifest-path",
+    join(dir, "Cargo.toml"),
+    "--target-dir",
+    join(dir, "target"),
+  ];
   if (offline) args.push("--offline");
-  const run = spawnSync(cargo, [...args, "--", "--print", "native-static-libs"]);
+  const run = spawnSync(cargo, [
+    ...args,
+    "--",
+    "--print",
+    "native-static-libs",
+  ]);
   const stderr = new TextDecoder().decode(run.stderr);
   if (run.status !== 0) {
-    const hint = offline ? "\n--offline keeps cargo to the crates it has already downloaded; build once without --offline to fetch the rest" : "";
-    throw new Error(`cargo failed building the Rust shim in ${dir}:\n${stderr}${hint}`);
+    const hint = offline
+      ? "\n--offline keeps cargo to the crates it has already downloaded; build once without --offline to fetch the rest"
+      : "";
+    throw new Error(
+      `cargo failed building the Rust shim in ${dir}:\n${stderr}${hint}`,
+    );
   }
   let lib: string | undefined = undefined;
   for (const line of new TextDecoder().decode(run.stdout).split("\n")) {
     if (!line.startsWith("{")) continue;
     const m = JSON.parse<CargoMessage>(line);
     const target = m.target;
-    if (lib !== undefined || m.reason !== "compiler-artifact" || target === undefined || target.name !== LIBRARY || m.filenames === undefined) continue;
+    if (
+      lib !== undefined ||
+      m.reason !== "compiler-artifact" ||
+      target === undefined ||
+      target.name !== LIBRARY ||
+      m.filenames === undefined
+    )
+      continue;
     lib = m.filenames.find((f) => f.endsWith(".a"));
   }
-  if (lib === undefined) throw new Error(`cargo built the Rust shim in ${dir} but didn't give its static library`);
+  if (lib === undefined)
+    throw new Error(
+      `cargo built the Rust shim in ${dir} but didn't give its static library`,
+    );
   const found = /native-static-libs:(.*)/.exec(stderr);
   const links = found === null ? undefined : found[1];
   if (links === undefined) return { lib };
-  return { lib, links: links.trim().split(/\s+/).filter((l) => l !== "") };
+  return {
+    lib,
+    links: links
+      .trim()
+      .split(/\s+/)
+      .filter((l) => l !== ""),
+  };
 }
 
 // The fields of a line of cargo's JSON messages the build reads.
-type CargoMessage = { reason?: string; target?: { name?: string }; filenames?: string[] };
+type CargoMessage = {
+  reason?: string;
+  target?: { name?: string };
+  filenames?: string[];
+};
 
 // The shim's Cargo.toml: a static library depending on each crate as the package lists it, with
 // paths taken from the package. A renamed crate keeps its alias as the key, so the shim's calls
@@ -128,30 +214,54 @@ export function manifest(crates: Ref<RustCrate[]>): string {
   for (const c of crates) {
     const d: Ref<RustDependency> = c.dependency;
     let fields: string[] = [];
-    if (d.package !== undefined) fields.push(`package = ${JSON.stringify(d.package)}`);
-    if (d.version !== undefined) fields.push(`version = ${JSON.stringify(d.version)}`);
-    if (d.path !== undefined) fields.push(`path = ${JSON.stringify(resolve(c.dir, d.path))}`);
+    if (d.package !== undefined)
+      fields.push(`package = ${JSON.stringify(d.package)}`);
+    if (d.version !== undefined)
+      fields.push(`version = ${JSON.stringify(d.version)}`);
+    if (d.path !== undefined)
+      fields.push(`path = ${JSON.stringify(resolve(c.dir, d.path))}`);
     if (d.git !== undefined) fields.push(`git = ${JSON.stringify(d.git)}`);
     if (d.rev !== undefined) fields.push(`rev = ${JSON.stringify(d.rev)}`);
     if (d.tag !== undefined) fields.push(`tag = ${JSON.stringify(d.tag)}`);
-    if (d.branch !== undefined) fields.push(`branch = ${JSON.stringify(d.branch)}`);
-    if (d.features !== undefined) fields.push(`features = [${d.features.map((f) => JSON.stringify(f)).join(", ")}]`);
-    if (d.defaultFeatures !== undefined) fields.push(`default-features = ${d.defaultFeatures}`);
+    if (d.branch !== undefined)
+      fields.push(`branch = ${JSON.stringify(d.branch)}`);
+    if (d.features !== undefined)
+      fields.push(
+        `features = [${d.features.map((f) => JSON.stringify(f)).join(", ")}]`,
+      );
+    if (d.defaultFeatures !== undefined)
+      fields.push(`default-features = ${d.defaultFeatures}`);
     lines.set(d.name, `${JSON.stringify(d.name)} = { ${fields.join(", ")} }`);
   }
   let dependencies = [...lines.values()];
   dependencies.sort();
   return [
-    "[package]", `name = "${LIBRARY}"`, `version = "0.0.0"`, `edition = "2021"`, "publish = false", "",
-    "[lib]", `path = "src/lib.rs"`, `crate-type = ["staticlib"]`, "",
-    "[dependencies]", ...dependencies, "",
-    "[profile.release]", `panic = "unwind"`, "",
+    "[package]",
+    `name = "${LIBRARY}"`,
+    `version = "0.0.0"`,
+    `edition = "2021"`,
+    "publish = false",
+    "",
+    "[lib]",
+    `path = "src/lib.rs"`,
+    `crate-type = ["staticlib"]`,
+    "",
+    "[dependencies]",
+    ...dependencies,
+    "",
+    "[profile.release]",
+    `panic = "unwind"`,
+    "",
     // A workspace of its own, so a cache directory inside another one isn't taken for its member.
-    "[workspace]", "",
+    "[workspace]",
+    "",
   ].join("\n");
 }
 
-const RUST_TYPES = new Map<string, string>([["boolean", "bool"], ["void", "()"]]);
+const RUST_TYPES = new Map<string, string>([
+  ["boolean", "bool"],
+  ["void", "()"],
+]);
 
 // The Rust type of a number or a boolean crossing as itself, the only crossing that has one.
 function plainType(c: Ref<Crossing>): string {
@@ -162,18 +272,25 @@ function plainType(c: Ref<Crossing>): string {
 
 // A Rust type's path in the shim, from the crate's root.
 function typePath(c: Ref<RustClass>): string {
-  trusted({ crate: c.crate, path: c.path, symbol: rustSymbol(c.crate, c.path) });
+  trusted({
+    crate: c.crate,
+    path: c.path,
+    symbol: rustSymbol(c.crate, c.path),
+  });
   return `::${c.crate.replace(/-/g, "_")}::${c.path}`;
 }
 
 // The C parameters of the shim a crossing value takes, as Rust declares them.
 function rustParams(c: Ref<Crossing>, name: string): string[] {
   if (c.kind === "plain") return [`${name}: ${plainType(c)}`];
-  if (c.kind === "handle" || c.kind === "lent") return [`${name}: *mut ${typePath(c.of)}`];
+  if (c.kind === "handle" || c.kind === "lent")
+    return [`${name}: *mut ${typePath(c.of)}`];
   if (c.kind === "string") return [`${name}: *const FishStr`];
   if (c.kind === "array") return [`${name}: *const u8`, `${name}_n: i64`];
   const of: Ref<Crossing> = c.of;
-  return of.kind === "plain" || of.kind === "array" ? [`${name}_some: bool`, ...rustParams(of, name)] : rustParams(of, name);
+  return of.kind === "plain" || of.kind === "array"
+    ? [`${name}_some: bool`, ...rustParams(of, name)]
+    : rustParams(of, name);
 }
 
 // The statement making what a parameter is held as during the call, if it needs holding.
@@ -183,12 +300,14 @@ function holder(c: Ref<Crossing>, name: string): string | undefined {
       return `let mut ${name}_h = text_of(${name});`;
     case "array": {
       const element: Ref<Crossing> = c.element;
-      if (c.lent && element.kind === "plain") return `let mut ${name}_h = Lent { slice: ${elementsOf(element, name)}, vec: std::cell::OnceCell::new() };`;
+      if (c.lent && element.kind === "plain")
+        return `let mut ${name}_h = Lent { slice: ${elementsOf(element, name)}, vec: std::cell::OnceCell::new() };`;
       return `let mut ${name}_h = ${elementsOf(element, name)}${element.kind === "plain" ? ".to_vec()" : ""};`;
     }
     case "option": {
       const of: Ref<Crossing> = c.of;
-      if (of.kind === "string") return `let mut ${name}_h = if ${name}.is_null() { None } else { Some(text_of(${name})) };`;
+      if (of.kind === "string")
+        return `let mut ${name}_h = if ${name}.is_null() { None } else { Some(text_of(${name})) };`;
       if (of.kind === "array") {
         const element: Ref<Crossing> = of.element;
         return `let mut ${name}_h = if ${name}_some { Some(${elementsOf(element, name)}${element.kind === "plain" ? ".to_vec()" : ""}) } else { None };`;
@@ -202,8 +321,10 @@ function holder(c: Ref<Crossing>, name: string): string | undefined {
 
 // The elements of the array parameter `name`, as Rust values.
 function elementsOf(e: Ref<Crossing>, name: string): string {
-  if (e.kind === "string") return `slice::<*const FishStr>(${name}, ${name}_n).iter().map(|&s| from_fish(s)).collect::<Vec<String>>()`;
-  if (e.kind === "handle") return `slice::<*mut ${typePath(e.of)}>(${name}, ${name}_n).iter().map(|&p| *Box::from_raw(p)).collect::<Vec<_>>()`;
+  if (e.kind === "string")
+    return `slice::<*const FishStr>(${name}, ${name}_n).iter().map(|&s| from_fish(s)).collect::<Vec<String>>()`;
+  if (e.kind === "handle")
+    return `slice::<*mut ${typePath(e.of)}>(${name}, ${name}_n).iter().map(|&p| *Box::from_raw(p)).collect::<Vec<_>>()`;
   return `slice::<${plainType(e)}>(${name}, ${name}_n)`;
 }
 
@@ -211,18 +332,24 @@ function elementsOf(e: Ref<Crossing>, name: string): string {
 function argument(c: Ref<Crossing>, name: string): string {
   if (c.kind === "plain") return name;
   if (c.kind === "handle") return `*Box::from_raw(${name})`;
-  if (c.kind === "lent") return `${c.mutable ? "lend_mut" : "lend"}(${name}, &scope)`;
+  if (c.kind === "lent")
+    return `${c.mutable ? "lend_mut" : "lend"}(${name}, &scope)`;
   if (c.kind === "option") {
     const of: Ref<Crossing> = c.of;
-    if (of.kind === "plain") return `if ${name}_some { Some(${name}) } else { None }`;
-    if (of.kind === "handle") return `if ${name}.is_null() { None } else { Some(*Box::from_raw(${name})) }`;
+    if (of.kind === "plain")
+      return `if ${name}_some { Some(${name}) } else { None }`;
+    if (of.kind === "handle")
+      return `if ${name}.is_null() { None } else { Some(*Box::from_raw(${name})) }`;
   }
   return `Take::take(&mut ${name}_h)`;
 }
 
 // The shim's Rust return type, and its out-parameter, for what a function gives.
 /** @throws {Error} */
-function rustGives(c: Ref<Crossing | undefined>): { returns: string; out?: string } {
+function rustGives(c: Ref<Crossing | undefined>): {
+  returns: string;
+  out?: string;
+} {
   if (c === undefined) return { returns: "" };
   switch (c.kind) {
     case "plain":
@@ -235,10 +362,13 @@ function rustGives(c: Ref<Crossing | undefined>): { returns: string; out?: strin
       return { returns: "", out: "out: *mut FishArray" };
     case "option": {
       const of: Ref<Crossing> = c.of;
-      if (of.kind === "plain") return { returns: " -> bool", out: `out: *mut ${plainType(of)}` };
-      if (of.kind === "array") return { returns: " -> bool", out: "out: *mut FishArray" };
+      if (of.kind === "plain")
+        return { returns: " -> bool", out: `out: *mut ${plainType(of)}` };
+      if (of.kind === "array")
+        return { returns: " -> bool", out: "out: *mut FishArray" };
       if (of.kind === "string") return { returns: " -> *mut FishStr" };
-      if (of.kind === "handle") return { returns: ` -> *mut ${typePath(of.of)}` };
+      if (of.kind === "handle")
+        return { returns: ` -> *mut ${typePath(of.of)}` };
       throw new Error("internal error: an Option of a borrow given by Rust");
     }
   }
@@ -260,9 +390,12 @@ function given(c: Ref<Crossing | undefined>, r: string): string {
       return givenArray(c.element, r);
     case "option": {
       const of: Ref<Crossing> = c.of;
-      if (of.kind === "plain") return `match ${r} { Some(v) => { *out = v; true } None => false }`;
-      if (of.kind === "array") return `match ${r} { Some(v) => { ${givenArray(of.element, "v")}; true } None => false }`;
-      if (of.kind === "string") return `match ${r} { Some(s) => GiveStr::give(s), None => std::ptr::null_mut() }`;
+      if (of.kind === "plain")
+        return `match ${r} { Some(v) => { *out = v; true } None => false }`;
+      if (of.kind === "array")
+        return `match ${r} { Some(v) => { ${givenArray(of.element, "v")}; true } None => false }`;
+      if (of.kind === "string")
+        return `match ${r} { Some(s) => GiveStr::give(s), None => std::ptr::null_mut() }`;
       return `match ${r} { Some(v) => handle(v), None => std::ptr::null_mut() }`;
     }
   }
@@ -273,7 +406,12 @@ function given(c: Ref<Crossing | undefined>, r: string): string {
 // declaration, which fixes how the array is laid out, so a Rust sequence of anything else is
 // cargo's type error.
 function givenArray(e: Ref<Crossing>, v: string): string {
-  const each = e.kind === "string" ? "|s| GiveStr::give(s) as *mut u8" : e.kind === "handle" ? `|v: ${typePath(e.of)}| handle(v) as *mut u8` : `|v: ${plainType(e)}| v`;
+  const each =
+    e.kind === "string"
+      ? "|s| GiveStr::give(s) as *mut u8"
+      : e.kind === "handle"
+        ? `|v: ${typePath(e.of)}| handle(v) as *mut u8`
+        : `|v: ${plainType(e)}| v`;
   return `give_array(${v}, out, ${each})`;
 }
 
@@ -288,34 +426,63 @@ function classesIn(c: Ref<Crossing>): RustClass[] {
 // The shim function calling the Rust function instance `i` declares, noting the Rust types it
 // names in `types`.
 /** @throws {Error} */
-function wrapper(tables: Ref<Tables>, id: InstanceId, types: Mut<Map<string, RustClass>>): string {
+function wrapper(
+  tables: Ref<Tables>,
+  id: InstanceId,
+  types: Mut<Map<string, RustClass>>,
+): string {
   const i = tables.arenas.instanceOf(id);
   const b = bodyOf(tables.arenas, i);
   const rust: Ref<RustName | undefined> = b.rust;
-  if (rust === undefined) throw new Error("internal error: a Rust shim for a function that isn't Rust");
+  if (rust === undefined)
+    throw new Error(
+      "internal error: a Rust shim for a function that isn't Rust",
+    );
   const { crate, path, symbol } = trusted(rust);
   const bowner = b.owner;
-  const owner = bowner !== undefined ? rustClassOf(tables.typing, bowner) : undefined;
+  const owner =
+    bowner !== undefined ? rustClassOf(tables.typing, bowner) : undefined;
   const bself: Ref<Body["self"]> = b.self;
-  const self = owner !== undefined && bself !== undefined && !bself.constructor ? bself : undefined;
-  const constructor = owner !== undefined && bself !== undefined && bself.constructor;
+  const self =
+    owner !== undefined && bself !== undefined && !bself.constructor
+      ? bself
+      : undefined;
+  const constructor =
+    owner !== undefined && bself !== undefined && bself.constructor;
   if (owner !== undefined) types.set(typePath(owner), { ...owner });
   const signature: Ref<Type[] | undefined> = i.signature;
   let crossings: Crossing[] = [];
-  if (signature !== undefined) for (const t of signature) crossings.push(crossed(tables.typing, t));
-  const gives = constructor && bowner !== undefined ? crossed(tables.typing, bowner, true) : i.returns === "void" ? undefined : crossed(tables.typing, i.returns, true);
-  for (const c of crossings) for (const k of classesIn(c)) types.set(typePath(k), { ...k });
-  if (gives !== undefined) for (const k of classesIn(gives)) types.set(typePath(k), { ...k });
+  if (signature !== undefined)
+    for (const t of signature) crossings.push(crossed(tables.typing, t));
+  const gives =
+    constructor && bowner !== undefined
+      ? crossed(tables.typing, bowner, true)
+      : i.returns === "void"
+        ? undefined
+        : crossed(tables.typing, i.returns, true);
+  for (const c of crossings)
+    for (const k of classesIn(c)) types.set(typePath(k), { ...k });
+  if (gives !== undefined)
+    for (const k of classesIn(gives)) types.set(typePath(k), { ...k });
   const { returns, out } = rustGives(gives);
   // A `Result`'s `Err` goes to its own slot, as Fish's text for an `Error`, or as the Rust value.
   const throws = i.throws;
-  const error = throws !== undefined ? rustClassOf(tables.typing, throws) : undefined;
+  const error =
+    throws !== undefined ? rustClassOf(tables.typing, throws) : undefined;
   if (error !== undefined) types.set(typePath(error), { ...error });
   let params: string[] = [];
-  if (self !== undefined && owner !== undefined) params.push(`this: *mut ${typePath(owner)}`);
+  if (self !== undefined && owner !== undefined)
+    params.push(`this: *mut ${typePath(owner)}`);
   let holders: string[] = [];
   let args: string[] = [];
-  if (self !== undefined) args.push(self.owned === true ? "*Box::from_raw(this)" : self.mutable ? "lend_mut(this, &scope)" : "lend(this, &scope)");
+  if (self !== undefined)
+    args.push(
+      self.owned === true
+        ? "*Box::from_raw(this)"
+        : self.mutable
+          ? "lend_mut(this, &scope)"
+          : "lend(this, &scope)",
+    );
   for (let k: usize = 0; k < crossings.length; k++) {
     const c: Ref<Crossing> = crossings[k]!;
     for (const p of rustParams(c, `a${k}`)) params.push(p);
@@ -327,8 +494,14 @@ function wrapper(tables: Ref<Tables>, id: InstanceId, types: Mut<Map<string, Rus
   if (throws !== undefined) params.push(`err: *mut *mut u8`);
   params.push("panicked: *mut *mut c_char");
   const call = `::${crate.replace(/-/g, "_")}::${path}(${args.join(", ")})`;
-  const failed = error !== undefined ? `handle::<${typePath(error)}>(e) as *mut u8` : "GiveStr::give(e.to_string()) as *mut u8";
-  const fallible = throws !== undefined ? `match ${call} {\n            Ok(v) => ${given(gives, "v")},\n            Err(e) => {\n                *err = ${failed};\n                std::mem::zeroed()\n            }\n        }` : given(gives, call);
+  const failed =
+    error !== undefined
+      ? `handle::<${typePath(error)}>(e) as *mut u8`
+      : "GiveStr::give(e.to_string()) as *mut u8";
+  const fallible =
+    throws !== undefined
+      ? `match ${call} {\n            Ok(v) => ${given(gives, "v")},\n            Err(e) => {\n                *err = ${failed};\n                std::mem::zeroed()\n            }\n        }`
+      : given(gives, call);
   // Every reference made from a pointer Fish gave lives only as long as \`scope\`, the call.
   holders.unshift("let scope = ();");
   holders.push(fallible);

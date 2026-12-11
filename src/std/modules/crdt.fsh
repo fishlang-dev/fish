@@ -37,8 +37,14 @@ export class GCounter {
 
   // Panics on a negative amount: a GCounter only grows.
   increment(this: Mut<this>, by: i64 = 1): void {
-    assert(by >= 0, `a GCounter only grows, so it can't be incremented by ${by}; use a PNCounter`);
-    this.#counts.set(this.replica.clone(), (this.#counts.get(this.replica) ?? 0) + by);
+    assert(
+      by >= 0,
+      `a GCounter only grows, so it can't be incremented by ${by}; use a PNCounter`,
+    );
+    this.#counts.set(
+      this.replica.clone(),
+      (this.#counts.get(this.replica) ?? 0) + by,
+    );
   }
 
   // Takes each replica's larger count, so merging twice, or merging an older state, changes nothing.
@@ -50,7 +56,8 @@ export class GCounter {
 
   state(): CounterState {
     let counts: ReplicaCount[] = [];
-    for (const [r, n] of this.#counts) counts.push({ replica: r.clone(), count: n });
+    for (const [r, n] of this.#counts)
+      counts.push({ replica: r.clone(), count: n });
     return { counts };
   }
 }
@@ -106,7 +113,11 @@ function later(a: Ref<Stamp>, b: Ref<Stamp>): boolean {
 
 export type LWWEntry<V> = { key: string; stamp: Stamp; value: V };
 export type LWWRemoval = { key: string; stamp: Stamp };
-export type LWWMapState<V> = { clock: i64; entries: LWWEntry<V>[]; removed: LWWRemoval[] };
+export type LWWMapState<V> = {
+  clock: i64;
+  entries: LWWEntry<V>[];
+  removed: LWWRemoval[];
+};
 
 // A map from strings whose every key holds the last write to it, set or delete, by Lamport clock.
 // A deleted key keeps its stamp, so an older set merged in later doesn't bring it back.
@@ -127,7 +138,8 @@ export class LWWMap<V> {
       m.#values.set(e.key.clone(), e.value.clone());
       m.#stamps.set(e.key.clone(), e.stamp.clone());
     }
-    for (const r of state.removed) m.#stamps.set(r.key.clone(), r.stamp.clone());
+    for (const r of state.removed)
+      m.#stamps.set(r.key.clone(), r.stamp.clone());
     return m;
   }
 
@@ -180,7 +192,8 @@ export class LWWMap<V> {
     let removed: LWWRemoval[] = [];
     for (const [k, stamp] of this.#stamps) {
       const value = this.#values.get(k);
-      if (value !== undefined) entries.push({ key: k.clone(), stamp: stamp.clone(), value });
+      if (value !== undefined)
+        entries.push({ key: k.clone(), stamp: stamp.clone(), value });
       else removed.push({ key: k.clone(), stamp: stamp.clone() });
     }
     return { clock: this.#clock, entries, removed };
@@ -194,7 +207,12 @@ export class LWWMap<V> {
 
 // One code point of a Text: its id, the id of the character it was typed after (clock 0 for the
 // start), and whether it has been deleted. Deleted characters stay, as places to insert after.
-export type TextItem = { id: Stamp; after: Stamp; char: string; deleted: boolean };
+export type TextItem = {
+  id: Stamp;
+  after: Stamp;
+  char: string;
+  deleted: boolean;
+};
 export type TextState = { clock: i64; items: TextItem[] };
 
 function key(id: Ref<Stamp>): string {
@@ -240,7 +258,10 @@ export class Text {
   // Inserts text before the code point at index; index may be the length, to append.
   insert(this: Mut<this>, index: usize, text: string): void throws CrdtError {
     const length = this.length;
-    if (index > length) throw new CrdtError(`can't insert at ${index} in text of length ${length}`);
+    if (index > length)
+      throw new CrdtError(
+        `can't insert at ${index} in text of length ${length}`,
+      );
     let after: Stamp = { clock: 0, replica: "" };
     if (index > 0) after = this.#items[this.#visible(index - 1)].id.clone();
     for (const ch of text) {
@@ -252,9 +273,16 @@ export class Text {
   }
 
   // Deletes count code points from index on.
-  delete(this: Mut<this>, index: usize, count: usize = 1): void throws CrdtError {
+  delete(
+    this: Mut<this>,
+    index: usize,
+    count: usize = 1,
+  ): void throws CrdtError {
     const length = this.length;
-    if (index + count > length) throw new CrdtError(`can't delete ${count} at ${index} in text of length ${length}`);
+    if (index + count > length)
+      throw new CrdtError(
+        `can't delete ${count} at ${index} in text of length ${length}`,
+      );
     for (let i: usize = 0; i < count; i++) {
       const at = this.#visible(index);
       this.#items[at].deleted = true;
@@ -301,7 +329,8 @@ export class Text {
   // once with a later id, and their own followers, whose clocks are later still.
   #integrate(this: Mut<this>, item: TextItem): void {
     let at: usize = item.after.clock === 0 ? 0 : this.#find(item.after) + 1;
-    while (at < this.#items.length && later(this.#items[at].id, item.id)) at += 1;
+    while (at < this.#items.length && later(this.#items[at].id, item.id))
+      at += 1;
     this.#ids.add(key(item.id));
     this.#items.splice(at as i64, 0, item);
   }

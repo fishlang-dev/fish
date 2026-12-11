@@ -1,6 +1,29 @@
-declare function fsh_rt_wasm_load(data: Ptr<u8>, length: i64, pages: i64, error: MutPtr<u8>, size: i64): i64;
-declare function fsh_rt_wasm_exports(plugin: i64, out: MutPtr<u8>, size: i64): i64;
-declare function fsh_rt_wasm_call(plugin: i64, name: Ptr<u8>, kinds: Ptr<i64>, ints: Ptr<i64>, floats: Ptr<f64>, count: i64, outInts: MutPtr<i64>, outFloats: MutPtr<f64>, results: i64, fuel: i64, error: MutPtr<u8>, size: i64): i64;
+declare function fsh_rt_wasm_load(
+  data: Ptr<u8>,
+  length: i64,
+  pages: i64,
+  error: MutPtr<u8>,
+  size: i64,
+): i64;
+declare function fsh_rt_wasm_exports(
+  plugin: i64,
+  out: MutPtr<u8>,
+  size: i64,
+): i64;
+declare function fsh_rt_wasm_call(
+  plugin: i64,
+  name: Ptr<u8>,
+  kinds: Ptr<i64>,
+  ints: Ptr<i64>,
+  floats: Ptr<f64>,
+  count: i64,
+  outInts: MutPtr<i64>,
+  outFloats: MutPtr<f64>,
+  results: i64,
+  fuel: i64,
+  error: MutPtr<u8>,
+  size: i64,
+): i64;
 declare function fsh_rt_wasm_unload(plugin: i64): void;
 
 // What loading or calling a plugin throws: bytes that aren't a module, a module that can't be
@@ -16,7 +39,11 @@ export class WasmError extends Error {
 export type WasmType = "i32" | "i64" | "f32" | "f64";
 
 // An exported function's name and signature.
-export type WasmFunction = { name: string; params: WasmType[]; results: WasmType[] };
+export type WasmFunction = {
+  name: string;
+  params: WasmType[];
+  results: WasmType[];
+};
 
 // maxMemoryPages caps the plugin's linear memory in 64 KiB pages, 1 to 65536, where the module's
 // own maximum is the cap by default; memory.grow past it gives -1, and a module needing more to
@@ -87,15 +114,30 @@ export class Plugin {
   #functions: WasmFunction[] = [];
 
   // Loads and instantiates the core module `wasm`, running its start function.
-  static load(wasm: Ref<u8[]>, options: PluginOptions = {}): Plugin throws WasmError {
+  static load(
+    wasm: Ref<u8[]>,
+    options: PluginOptions = {},
+  ): Plugin throws WasmError {
     const pages = options.maxMemoryPages ?? 0;
-    if (options.maxMemoryPages !== undefined && (pages < 1 || pages > 65536)) throw new WasmError(`maxMemoryPages is 1 to 65536, not ${pages}`);
+    if (options.maxMemoryPages !== undefined && (pages < 1 || pages > 65536))
+      throw new WasmError(`maxMemoryPages is 1 to 65536, not ${pages}`);
     const fuel = options.fuel ?? -1;
-    if (options.fuel !== undefined && (fuel < 1 || fuel > 2147483647)) throw new WasmError(`fuel is 1 to 2147483647, not ${fuel}`);
-    if (wasm.length === 0) throw new WasmError("the plugin is empty, not a WebAssembly module");
+    if (options.fuel !== undefined && (fuel < 1 || fuel > 2147483647))
+      throw new WasmError(`fuel is 1 to 2147483647, not ${fuel}`);
+    if (wasm.length === 0)
+      throw new WasmError("the plugin is empty, not a WebAssembly module");
     let error: u8[] = new Array(256).fill(0 as u8);
-    const handle = unsafe { fsh_rt_wasm_load(ptrOf(wasm[0]), wasm.length as i64, pages, mutPtrOf(error[0]), 256) };
-    if (handle === 0) throw new WasmError(unsafe { fromCString(ptrOf(error[0])) });
+    const handle = unsafe {
+      fsh_rt_wasm_load(
+        ptrOf(wasm[0]),
+        wasm.length as i64,
+        pages,
+        mutPtrOf(error[0]),
+        256,
+      )
+    };
+    if (handle === 0)
+      throw new WasmError(unsafe { fromCString(ptrOf(error[0])) });
     let made = new Plugin();
     made.#handle = handle;
     made.#fuel = fuel;
@@ -110,23 +152,37 @@ export class Plugin {
 
   // Calls the export `name` with `args`, which must match its parameters in number and type, and
   // gives its results.
-  call(this: Mut<this>, name: string, args: Ref<WasmValue[]>): WasmValue[] throws WasmError {
+  call(
+    this: Mut<this>,
+    name: string,
+    args: Ref<WasmValue[]>,
+  ): WasmValue[] throws WasmError {
     let found = -1;
-    for (let i: usize = 0; i < this.#functions.length; i++) if (this.#functions[i].name === name) found = i as i64;
-    if (found < 0) throw new WasmError(`the plugin exports no function '${name}' taking and giving only i32, i64, f32 and f64`);
+    for (let i: usize = 0; i < this.#functions.length; i++)
+      if (this.#functions[i].name === name) found = i as i64;
+    if (found < 0)
+      throw new WasmError(
+        `the plugin exports no function '${name}' taking and giving only i32, i64, f32 and f64`,
+      );
     const f = this.#functions[found as usize].clone();
     let given: string[] = [];
     for (const a of args) given.push(a.type);
-    if (given.join(", ") !== f.params.join(", ")) throw new WasmError(`'${name}' takes (${f.params.join(", ")}), not (${given.join(", ")})`);
+    if (given.join(", ") !== f.params.join(", "))
+      throw new WasmError(
+        `'${name}' takes (${f.params.join(", ")}), not (${given.join(", ")})`,
+      );
     // Each argument's kind for the runtime, 0 to 3 in WasmType's order, and its value.
     let kinds: i64[] = [0];
     let ints: i64[] = [0];
     let floats: f64[] = [0];
     for (let i: usize = 0; i < args.length; i++) {
       const a = args[i].clone();
-      const kind: i64 = a.type === "i32" ? 0 : a.type === "i64" ? 1 : a.type === "f32" ? 2 : 3;
-      const int: i64 = kind === 0 ? a.asI32() as i64 : kind === 1 ? a.asI64() : 0;
-      const float: f64 = kind === 2 ? a.asF32() as f64 : kind === 3 ? a.asF64() : 0;
+      const kind: i64 =
+        a.type === "i32" ? 0 : a.type === "i64" ? 1 : a.type === "f32" ? 2 : 3;
+      const int: i64 =
+        kind === 0 ? (a.asI32() as i64) : kind === 1 ? a.asI64() : 0;
+      const float: f64 =
+        kind === 2 ? (a.asF32() as f64) : kind === 3 ? a.asF64() : 0;
       if (i === 0) {
         kinds[0] = kind;
         ints[0] = int;
@@ -141,15 +197,37 @@ export class Plugin {
     let outInts: i64[] = new Array(n === 0 ? 1 : n).fill(0);
     let outFloats: f64[] = new Array(n === 0 ? 1 : n).fill(0 as f64);
     let error: u8[] = new Array(256).fill(0 as u8);
-    const status = unsafe { fsh_rt_wasm_call(this.#handle, cString(name), ptrOf(kinds[0]), ptrOf(ints[0]), ptrOf(floats[0]), args.length as i64, mutPtrOf(outInts[0]), mutPtrOf(outFloats[0]), n as i64, this.#fuel, mutPtrOf(error[0]), 256) };
-    if (status !== 0) throw new WasmError(`'${name}' trapped: ${unsafe { fromCString(ptrOf(error[0])) }}`);
+    const status = unsafe {
+      fsh_rt_wasm_call(
+        this.#handle,
+        cString(name),
+        ptrOf(kinds[0]),
+        ptrOf(ints[0]),
+        ptrOf(floats[0]),
+        args.length as i64,
+        mutPtrOf(outInts[0]),
+        mutPtrOf(outFloats[0]),
+        n as i64,
+        this.#fuel,
+        mutPtrOf(error[0]),
+        256,
+      )
+    };
+    if (status !== 0)
+      throw new WasmError(
+        `'${name}' trapped: ${unsafe { fromCString(ptrOf(error[0])) }}`,
+      );
     let results: WasmValue[] = [];
-    for (let i: usize = 0; i < n; i++) results.push(new WasmValue(f.results[i], outInts[i], outFloats[i]));
+    for (let i: usize = 0; i < n; i++)
+      results.push(new WasmValue(f.results[i], outInts[i], outFloats[i]));
     return results;
   }
 
   [Symbol.dispose](this: Mut<this>): void {
-    if (this.#handle !== 0) unsafe { fsh_rt_wasm_unload(this.#handle) };
+    if (this.#handle !== 0)
+      unsafe {
+        fsh_rt_wasm_unload(this.#handle);
+      }
     this.#handle = 0;
   }
 }
@@ -195,7 +273,12 @@ function exportsOf(handle: i64): WasmFunction[] {
       if (t === null) numeric = false;
       else results.push(t);
     }
-    if (numeric) found.push({ name: new TextDecoder().decode(fields[i]), params: params, results: results });
+    if (numeric)
+      found.push({
+        name: new TextDecoder().decode(fields[i]),
+        params: params,
+        results: results,
+      });
   }
   return found;
 }

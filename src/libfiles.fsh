@@ -3,8 +3,14 @@
 // the folder can be moved whole. `libs` is what a static library needs linked after it; a shared
 // one already carries that.
 
-export function pkgConfig(name: string, version: string, kind: "static" | "shared", libs: Ref<string[]>): string {
-  const needs = kind === "static" && libs.length > 0 ? ` ${libs.join(" ")}` : "";
+export function pkgConfig(
+  name: string,
+  version: string,
+  kind: "static" | "shared",
+  libs: Ref<string[]>,
+): string {
+  const needs =
+    kind === "static" && libs.length > 0 ? ` ${libs.join(" ")}` : "";
   return [
     "prefix=${pcfiledir}",
     "libdir=${prefix}",
@@ -20,7 +26,12 @@ export function pkgConfig(name: string, version: string, kind: "static" | "share
 }
 
 // `file` is the library's file name, as written beside this file.
-export function cmakeConfig(name: string, kind: "static" | "shared", file: string, libs: Ref<string[]>): string {
+export function cmakeConfig(
+  name: string,
+  kind: "static" | "shared",
+  file: string,
+  libs: Ref<string[]>,
+): string {
   const target = `${name}::${name}`;
   let lines = [
     `# The Fish library ${name}, built by fishc: find_package(${name} CONFIG PATHS <this folder>), then link ${target}.`,
@@ -30,7 +41,8 @@ export function cmakeConfig(name: string, kind: "static" | "shared", file: strin
     `    IMPORTED_LOCATION "\${CMAKE_CURRENT_LIST_DIR}/${file}"`,
     `    INTERFACE_INCLUDE_DIRECTORIES "\${CMAKE_CURRENT_LIST_DIR}"`,
   ];
-  if (kind === "static" && libs.length > 0) lines.push(`    INTERFACE_LINK_LIBRARIES "${libs.join(";")}"`);
+  if (kind === "static" && libs.length > 0)
+    lines.push(`    INTERFACE_LINK_LIBRARIES "${libs.join(";")}"`);
   for (const l of ["  )", "endif()", ""]) lines.push(l);
   return lines.join("\n");
 }

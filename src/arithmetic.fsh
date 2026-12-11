@@ -34,8 +34,17 @@ function arithmeticOf(op: "+" | "-" | "*"): [string, string, string] {
 // LLVM leaves x / 0 and, for signed types, MIN / -1 undefined, so both panic in every build,
 // as in Rust.
 function divisionOf(op: "/" | "%"): [string, string, string] {
-  if (op === "/") return ["div", "attempt to divide by zero", "attempt to divide with overflow"];
-  return ["rem", "attempt to calculate the remainder with a divisor of zero", "attempt to calculate the remainder with overflow"];
+  if (op === "/")
+    return [
+      "div",
+      "attempt to divide by zero",
+      "attempt to divide with overflow",
+    ];
+  return [
+    "rem",
+    "attempt to calculate the remainder with a divisor of zero",
+    "attempt to calculate the remainder with overflow",
+  ];
 }
 
 // The direction named in the overflow panic. A shift by a negative amount or by the width or
@@ -59,17 +68,35 @@ export class Lowering<H extends Builder> {
     this.host = host;
   }
 
-  operate(this: Mut<this>, op: BinaryOp, a: string, b: string, at: Ref<Span>, type: Integer): string {
-    if (op === "<<" || op === ">>" || op === ">>>") return this.shift(op, a, b, at, type);
+  operate(
+    this: Mut<this>,
+    op: BinaryOp,
+    a: string,
+    b: string,
+    at: Ref<Span>,
+    type: Integer,
+  ): string {
+    if (op === "<<" || op === ">>" || op === ">>>")
+      return this.shift(op, a, b, at, type);
     if (op === "**") return this.power(a, b, type, at, undefined);
     const bitwise = bitwiseOf(op);
-    if (bitwise === undefined) return this.arithmetic(op as ArithmeticOp, a, b, at, type);
+    if (bitwise === undefined)
+      return this.arithmetic(op as ArithmeticOp, a, b, at, type);
     const result = this.host.temp();
-    this.host.emit(`${result} = ${bitwise} i${integerInfo(type).bits} ${a}, ${b}`);
+    this.host.emit(
+      `${result} = ${bitwise} i${integerInfo(type).bits} ${a}, ${b}`,
+    );
     return result;
   }
 
-  shift(this: Mut<this>, op: Shift, a: string, b: string, at: Ref<Span>, type: Integer): string {
+  shift(
+    this: Mut<this>,
+    op: Shift,
+    a: string,
+    b: string,
+    at: Ref<Span>,
+    type: Integer,
+  ): string {
     const { bits, signed } = integerInfo(type);
     const ty = `i${bits}`;
     let amount = b;
@@ -79,20 +106,35 @@ export class Lowering<H extends Builder> {
     } else {
       const overflow = this.host.temp();
       this.host.emit(`${overflow} = icmp ugt ${ty} ${b}, ${bits - 1}`);
-      this.panicIf(overflow, `attempt to shift ${shiftDirection(op)} with overflow`, at);
+      this.panicIf(
+        overflow,
+        `attempt to shift ${shiftDirection(op)} with overflow`,
+        at,
+      );
     }
     const result = this.host.temp();
-    const instruction = op === "<<" ? "shl" : op === ">>" && signed ? "ashr" : "lshr";
+    const instruction =
+      op === "<<" ? "shl" : op === ">>" && signed ? "ashr" : "lshr";
     this.host.emit(`${result} = ${instruction} ${ty} ${a}, ${amount}`);
     return result;
   }
 
-  arithmetic(this: Mut<this>, op: ArithmeticOp, a: string, b: string, at: Ref<Span>, type: Integer, verb?: string): string {
+  arithmetic(
+    this: Mut<this>,
+    op: ArithmeticOp,
+    a: string,
+    b: string,
+    at: Ref<Span>,
+    type: Integer,
+    verb?: string,
+  ): string {
     if (op === "/" || op === "%") return this.division(op, a, b, at, type);
     const [wrapping, checked, opVerb] = arithmeticOf(op);
     if (this.host.overflowWraps) {
       const result = this.host.temp();
-      this.host.emit(`${result} = ${wrapping} i${integerInfo(type).bits} ${a}, ${b}`);
+      this.host.emit(
+        `${result} = ${wrapping} i${integerInfo(type).bits} ${a}, ${b}`,
+      );
       return result;
     }
     const [result, overflow] = this.overflowing(checked, a, b, type);
@@ -105,13 +147,30 @@ export class Lowering<H extends Builder> {
   // product's overflow is or-ed into that `i1` slot. The base squares only while bits of the
   // exponent remain, so a power that fits never overflows on the way, as Rust's `checked_pow`
   // relies on.
-  power(this: Mut<this>, a: string, b: string, type: Integer, at: Ref<Span>, flag: string | undefined): string {
+  power(
+    this: Mut<this>,
+    a: string,
+    b: string,
+    type: Integer,
+    at: Ref<Span>,
+    flag: string | undefined,
+  ): string {
     const ty = `i${integerInfo(type).bits}`;
-    const [result, base, exponent] = [this.host.alloca(ty), this.host.alloca(ty), this.host.alloca("i32")];
+    const [result, base, exponent] = [
+      this.host.alloca(ty),
+      this.host.alloca(ty),
+      this.host.alloca("i32"),
+    ];
     this.host.emit(`store ${ty} 1, ptr ${result}`);
     this.host.emit(`store ${ty} ${a}, ptr ${base}`);
     this.host.emit(`store i32 ${b}, ptr ${exponent}`);
-    const [loop, odd, next, square, done] = [this.host.label(), this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    const [loop, odd, next, square, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${loop}`);
     this.host.startBlock(loop);
     const e = this.loaded("i32", exponent);
@@ -154,7 +213,14 @@ export class Lowering<H extends Builder> {
   }
 
   // One product inside a power: checked as `*` is, or wrapping with its overflow kept in `flag`.
-  times(this: Mut<this>, x: string, y: string, type: Integer, at: Ref<Span>, flag: string | undefined): string {
+  times(
+    this: Mut<this>,
+    x: string,
+    y: string,
+    type: Integer,
+    at: Ref<Span>,
+    flag: string | undefined,
+  ): string {
     if (flag === undefined) return this.arithmetic("*", x, y, at, type);
     const [product, over] = this.overflowing("mul", x, y, type);
     const was = this.host.temp();
@@ -165,7 +231,14 @@ export class Lowering<H extends Builder> {
     return product;
   }
 
-  division(this: Mut<this>, op: "/" | "%", a: string, b: string, at: Ref<Span>, type: Integer): string {
+  division(
+    this: Mut<this>,
+    op: "/" | "%",
+    a: string,
+    b: string,
+    at: Ref<Span>,
+    type: Integer,
+  ): string {
     const { bits, signed } = integerInfo(type);
     const ty = `i${bits}`;
     const [instruction, byZero, overflow] = divisionOf(op);
@@ -173,14 +246,20 @@ export class Lowering<H extends Builder> {
     this.host.emit(`${zero} = icmp eq ${ty} ${b}, 0`);
     this.panicIf(zero, byZero, at);
     if (signed) {
-      const [min, minusOne, both] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      const [min, minusOne, both] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       this.host.emit(`${min} = icmp eq ${ty} ${a}, ${range(type)[0]}`);
       this.host.emit(`${minusOne} = icmp eq ${ty} ${b}, -1`);
       this.host.emit(`${both} = and i1 ${min}, ${minusOne}`);
       this.panicIf(both, overflow, at);
     }
     const result = this.host.temp();
-    this.host.emit(`${result} = ${signed ? "s" : "u"}${instruction} ${ty} ${a}, ${b}`);
+    this.host.emit(
+      `${result} = ${signed ? "s" : "u"}${instruction} ${ty} ${a}, ${b}`,
+    );
     return result;
   }
 
@@ -188,7 +267,15 @@ export class Lowering<H extends Builder> {
   // overflowing methods whether the operation overflowed, which is when checked gives null. Only
   // wrapping and saturating division by zero panics, as Rust's do. `b` is a `u32` for shifts and
   // powers.
-  method(this: Mut<this>, family: string, operation: string, a: string, b: string, at: Ref<Span>, type: Integer): [string, string?] {
+  method(
+    this: Mut<this>,
+    family: string,
+    operation: string,
+    a: string,
+    b: string,
+    at: Ref<Span>,
+    type: Integer,
+  ): [string, string?] {
     const { bits, signed } = integerInfo(type);
     const ty = `i${bits}`;
     const [min, max] = range(type);
@@ -197,7 +284,8 @@ export class Lowering<H extends Builder> {
       case "Sub":
       case "Mul": {
         const name = operation.toLowerCase();
-        if (family === "saturating" && name !== "mul") return [this.saturated(name, a, b, type)];
+        if (family === "saturating" && name !== "mul")
+          return [this.saturated(name, a, b, type)];
         const [v, over] = this.overflowing(name, a, b, type);
         if (family !== "saturating") return [v, over];
         // An overflowing product is past MIN when exactly one operand is negative.
@@ -205,19 +293,26 @@ export class Lowering<H extends Builder> {
         if (signed) {
           const mixed = this.computed(`xor ${ty} ${a}, ${b}`);
           const negative = this.computed(`icmp slt ${ty} ${mixed}, 0`);
-          bound = this.computed(`select i1 ${negative}, ${ty} ${min}, ${ty} ${max}`);
+          bound = this.computed(
+            `select i1 ${negative}, ${ty} ${min}, ${ty} ${max}`,
+          );
         }
         return [this.computed(`select i1 ${over}, ${ty} ${bound}, ${ty} ${v}`)];
       }
       case "Neg": {
-        if (family === "saturating") return [this.saturated("sub", "0", a, type)];
+        if (family === "saturating")
+          return [this.saturated("sub", "0", a, type)];
         const negated = this.computed(`sub ${ty} 0, ${a}`);
-        const over = signed ? this.computed(`icmp eq ${ty} ${a}, ${min}`) : this.computed(`icmp ne ${ty} ${a}, 0`);
+        const over = signed
+          ? this.computed(`icmp eq ${ty} ${a}, ${min}`)
+          : this.computed(`icmp ne ${ty} ${a}, 0`);
         return [negated, over];
       }
       case "Div":
       case "Rem": {
-        const [instruction, byZero] = divisionOf(operation === "Div" ? "/" : "%");
+        const [instruction, byZero] = divisionOf(
+          operation === "Div" ? "/" : "%",
+        );
         const zero = this.computed(`icmp eq ${ty} ${b}, 0`);
         if (family !== "checked") this.panicIf(zero, byZero, at);
         let overflow = "false";
@@ -226,19 +321,33 @@ export class Lowering<H extends Builder> {
           const minusOne = this.computed(`icmp eq ${ty} ${b}, -1`);
           overflow = this.computed(`and i1 ${lowest}, ${minusOne}`);
         }
-        const bad = family === "checked" ? this.computed(`or i1 ${zero}, ${overflow}`) : overflow;
+        const bad =
+          family === "checked"
+            ? this.computed(`or i1 ${zero}, ${overflow}`)
+            : overflow;
         // Dividing by 1 instead keeps LLVM's undefined cases out: MIN / 1 is wrapping's MIN, and
         // MIN % 1 its 0.
         const divisor = this.computed(`select i1 ${bad}, ${ty} 1, ${ty} ${b}`);
-        const v = this.computed(`${signed ? "s" : "u"}${instruction} ${ty} ${a}, ${divisor}`);
-        if (family === "saturating") return [this.computed(`select i1 ${overflow}, ${ty} ${max}, ${ty} ${v}`)];
+        const v = this.computed(
+          `${signed ? "s" : "u"}${instruction} ${ty} ${a}, ${divisor}`,
+        );
+        if (family === "saturating")
+          return [
+            this.computed(`select i1 ${overflow}, ${ty} ${max}, ${ty} ${v}`),
+          ];
         return [v, bad];
       }
       case "Shl":
       case "Shr": {
         const masked = this.computed(`and i32 ${b}, ${bits - 1}`);
-        const amount = bits === 32 ? masked : this.computed(`${bits < 32 ? "trunc" : "zext"} i32 ${masked} to ${ty}`);
-        const instruction = operation === "Shl" ? "shl" : signed ? "ashr" : "lshr";
+        const amount =
+          bits === 32
+            ? masked
+            : this.computed(
+                `${bits < 32 ? "trunc" : "zext"} i32 ${masked} to ${ty}`,
+              );
+        const instruction =
+          operation === "Shl" ? "shl" : signed ? "ashr" : "lshr";
         const shifted = this.computed(`${instruction} ${ty} ${a}, ${amount}`);
         const past = this.computed(`icmp uge i32 ${b}, ${bits}`);
         return [shifted, past];
@@ -267,7 +376,13 @@ export class Lowering<H extends Builder> {
     return v;
   }
 
-  saturated(this: Mut<this>, name: string, x: string, y: string, type: Integer): string {
+  saturated(
+    this: Mut<this>,
+    name: string,
+    x: string,
+    y: string,
+    type: Integer,
+  ): string {
     const { bits, signed } = integerInfo(type);
     const ty = `i${bits}`;
     const intrinsic = `@llvm.${signed ? "s" : "u"}${name}.sat.${ty}`;
@@ -276,13 +391,27 @@ export class Lowering<H extends Builder> {
   }
 
   // The wrapped result of `add`, `sub` or `mul` and whether it overflowed.
-  overflowing(this: Mut<this>, name: string, a: string, b: string, type: Integer): [string, string] {
+  overflowing(
+    this: Mut<this>,
+    name: string,
+    a: string,
+    b: string,
+    type: Integer,
+  ): [string, string] {
     const { bits, signed } = integerInfo(type);
     const ty = `i${bits}`;
     const intrinsic = `@llvm.${signed ? "s" : "u"}${name}.with.overflow.${ty}`;
-    this.host.intrinsics.add(`declare { ${ty}, i1 } ${intrinsic}(${ty}, ${ty})`);
-    const [pair, v, over] = [this.host.temp(), this.host.temp(), this.host.temp()];
-    this.host.emit(`${pair} = call { ${ty}, i1 } ${intrinsic}(${ty} ${a}, ${ty} ${b})`);
+    this.host.intrinsics.add(
+      `declare { ${ty}, i1 } ${intrinsic}(${ty}, ${ty})`,
+    );
+    const [pair, v, over] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(
+      `${pair} = call { ${ty}, i1 } ${intrinsic}(${ty} ${a}, ${ty} ${b})`,
+    );
     this.host.emit(`${v} = extractvalue { ${ty}, i1 } ${pair}, 0`);
     this.host.emit(`${over} = extractvalue { ${ty}, i1 } ${pair}, 1`);
     return [v, over];
@@ -294,7 +423,9 @@ export class Lowering<H extends Builder> {
     this.host.emit(`br i1 ${condition}, label %${fail}, label %${ok}`);
     this.host.startBlock(fail);
     const panicPlace = this.host.where(at);
-    const message = this.host.cString(`panicked at ${panicPlace}:\n${reason}\n`);
+    const message = this.host.cString(
+      `panicked at ${panicPlace}:\n${reason}\n`,
+    );
     this.host.mayPanic(`call void @fsh_rt_panic(ptr ${message})`);
     this.host.emit("unreachable");
     this.host.startBlock(ok);

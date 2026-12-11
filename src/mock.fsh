@@ -415,7 +415,8 @@ function mockDir(): string {
 export function mockServer(): string {
   mkdirSync(mockDir(), { recursive: true });
   const path = join(mockDir(), "server.fsh");
-  if (!existsSync(path) || readFileSync(path, "utf8") !== SERVER) writeFileSync(path, SERVER);
+  if (!existsSync(path) || readFileSync(path, "utf8") !== SERVER)
+    writeFileSync(path, SERVER);
   return path;
 }
 
@@ -436,7 +437,9 @@ export function unservable(text: string): string | undefined {
   try {
     const doc = JSON.parse(text);
     if (!(doc instanceof Map)) return "it isn't a JSON object";
-    for (const [k, v] of doc) if (k === "paths") return v instanceof Map ? undefined : "its 'paths' isn't an object";
+    for (const [k, v] of doc)
+      if (k === "paths")
+        return v instanceof Map ? undefined : "its 'paths' isn't an object";
     return "it has no 'paths'";
   } catch (e) {
     return `it isn't JSON: ${e.message}`;

@@ -9,11 +9,25 @@
 // the fixpoint out, which an hour and a half shorter run is only for trying the script.
 //   fishc run scripts/promote.fsh -- <version> [--tarball <path>] [--no-fixpoint]
 import { spawnSync } from "std:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "std:fs";
 import { tmpdir } from "std:os";
 import { join, resolve } from "std:path";
 import { createHash } from "std:crypto";
-import { hostKey, pinned, stage0Digest, tarballName, unpacked, written, type Pinned } from "./stage0.fsh";
+import {
+  hostKey,
+  pinned,
+  stage0Digest,
+  tarballName,
+  unpacked,
+  written,
+  type Pinned,
+} from "./stage0.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
 const RELEASES = "https://github.com/fishlang-dev/fish/releases/download";
@@ -24,7 +38,8 @@ function fail(message: string): never {
 }
 
 function option(args: Ref<string[]>, flag: string): string | undefined {
-  for (let i: usize = 0; i + 1 < args.length; i++) if (args[i]! === flag) return args[i + 1]!.clone();
+  for (let i: usize = 0; i + 1 < args.length; i++)
+    if (args[i]! === flag) return args[i + 1]!.clone();
   return undefined;
 }
 
@@ -36,7 +51,10 @@ function output(command: string, args: string[]): string {
 }
 
 // Runs `cmd` in `cwd` with its output shown as it goes; whether it succeeded.
-async function shown(cmd: string[], cwd: string): Promise<boolean> throws IoError {
+async function shown(
+  cmd: string[],
+  cwd: string,
+): Promise<boolean> throws IoError {
   const child = Bun.spawn(cmd, { cwd, stdout: "inherit", stderr: "inherit" });
   const code = await child.exited;
   return code === 0;
@@ -44,11 +62,19 @@ async function shown(cmd: string[], cwd: string): Promise<boolean> throws IoErro
 
 async function main(): Promise<void> throws IoError | Error {
   const args = process.argv.slice(2);
-  const version = args.length > 0 && !args[0]!.startsWith("--") ? args[0]! : fail("usage: fishc run scripts/promote.fsh -- <version> [--tarball <path>] [--no-fixpoint]");
+  const version =
+    args.length > 0 && !args[0]!.startsWith("--")
+      ? args[0]!
+      : fail(
+          "usage: fishc run scripts/promote.fsh -- <version> [--tarball <path>] [--no-fixpoint]",
+        );
   const tag = `v${version}`;
   const runner = process.env.FISHC ?? "";
   const fishc = runner !== "" ? runner : join(ROOT, "build", "fishc");
-  if (!existsSync(fishc)) fail(`no fishc at ${fishc} to run the build with; run scripts/build.fsh first, or set FISHC`);
+  if (!existsSync(fishc))
+    fail(
+      `no fishc at ${fishc} to run the build with; run scripts/build.fsh first, or set FISHC`,
+    );
   const commit = output("git", ["rev-parse", `${tag}^{commit}`]);
   let p: Pinned = pinned(ROOT);
   if (p.commit === commit) fail(`stage 0 is ${tag} already`);
@@ -56,14 +82,40 @@ async function main(): Promise<void> throws IoError | Error {
   const tree = unpacked(commit, ROOT);
   const candidate = join(tree, "candidate");
   console.log(`building ${tag} at ${tree} with the stage 0 pinned now`);
-  const built = await shown([fishc, "run", "scripts/build.fsh", "--", "--source", tree, "-o", candidate], ROOT);
+  const built = await shown(
+    [
+      fishc,
+      "run",
+      "scripts/build.fsh",
+      "--",
+      "--source",
+      tree,
+      "-o",
+      candidate,
+    ],
+    ROOT,
+  );
   if (!built) fail(`stage 0 couldn't build ${tag}`);
   const digest = stage0Digest(candidate);
 
-  if (args.includes("--no-fixpoint")) console.log("the fixpoint was left out, as --no-fixpoint asked");
+  if (args.includes("--no-fixpoint"))
+    console.log("the fixpoint was left out, as --no-fixpoint asked");
   else {
-    const reached = await shown([candidate, "run", join(tree, "scripts", "fixpoint.fsh"), "--", "--from", candidate], tree);
-    if (!reached) fail(`${tag} doesn't reach the bootstrap fixpoint, so it can't be stage 0`);
+    const reached = await shown(
+      [
+        candidate,
+        "run",
+        join(tree, "scripts", "fixpoint.fsh"),
+        "--",
+        "--from",
+        candidate,
+      ],
+      tree,
+    );
+    if (!reached)
+      fail(
+        `${tag} doesn't reach the bootstrap fixpoint, so it can't be stage 0`,
+      );
   }
 
   const name = tarballName(tag, hostKey());
@@ -79,11 +131,25 @@ async function main(): Promise<void> throws IoError | Error {
   output("tar", ["-xzf", file, "-C", scratch, "--strip-components=1"]);
   const shipped = stage0Digest(join(scratch, "bin", "fishc"));
   rmSync(scratch, { recursive: true, force: true });
-  if (shipped !== digest) fail(`the fishc in ${name} has digest ${shipped}, but ${tag} built at its fixed path gives ${digest}; the release can't be rebuilt from source, so it can't be stage 0`);
+  if (shipped !== digest)
+    fail(
+      `the fishc in ${name} has digest ${shipped}, but ${tag} built at its fixed path gives ${digest}; the release can't be rebuilt from source, so it can't be stage 0`,
+    );
 
-  let next: Pinned = { commit, digests: new Map<string, string>([[hostKey(), digest]]), release: tag, releases: p.releases ?? RELEASES, tarballs: new Map<string, string>([[hostKey(), sum]]) };
+  let next: Pinned = {
+    commit,
+    digests: new Map<string, string>([[hostKey(), digest]]),
+    release: tag,
+    releases: p.releases ?? RELEASES,
+    tarballs: new Map<string, string>([[hostKey(), sum]]),
+  };
   writeFileSync(join(ROOT, "stage0.toml"), written(next));
-  console.log(`stage0.toml pins ${tag} for ${hostKey()}: digest ${digest}, tarball ${sum}`);
-  if (p.digests.size > 1) console.log("it names this target alone; the release workflow joins each target's with scripts/pins.sh");
+  console.log(
+    `stage0.toml pins ${tag} for ${hostKey()}: digest ${digest}, tarball ${sum}`,
+  );
+  if (p.digests.size > 1)
+    console.log(
+      "it names this target alone; the release workflow joins each target's with scripts/pins.sh",
+    );
   console.log("commit stage0.toml once the release is published");
 }

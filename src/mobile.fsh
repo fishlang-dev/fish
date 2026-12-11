@@ -30,23 +30,131 @@ const TYPES: [string, string, string, string, string, string][] = [
 
 // The ranges JavaScript's numbers hold each integer type in exactly, as the addon checks them.
 const RANGES: [string, string, string][] = [
-  ["i8", "-128", "127"], ["i16", "-32768", "32767"], ["i32", "-2147483648", "2147483647"], ["u8", "0", "255"], ["u16", "0", "65535"], ["u32", "0", "4294967295"],
-  ["i64", "-9007199254740991", "9007199254740991"], ["isize", "-9007199254740991", "9007199254740991"], ["u64", "0", "9007199254740991"], ["usize", "0", "9007199254740991"],
+  ["i8", "-128", "127"],
+  ["i16", "-32768", "32767"],
+  ["i32", "-2147483648", "2147483647"],
+  ["u8", "0", "255"],
+  ["u16", "0", "65535"],
+  ["u32", "0", "4294967295"],
+  ["i64", "-9007199254740991", "9007199254740991"],
+  ["isize", "-9007199254740991", "9007199254740991"],
+  ["u64", "0", "9007199254740991"],
+  ["usize", "0", "9007199254740991"],
 ];
 
-const SWIFT_KEYWORDS = new Set(["associatedtype", "class", "deinit", "enum", "extension", "fileprivate", "func", "import", "init", "inout", "internal", "let", "open", "operator", "private", "protocol", "public", "rethrows", "static", "struct", "subscript", "typealias", "var", "break", "case", "continue", "default", "defer", "do", "else", "fallthrough", "for", "guard", "if", "in", "repeat", "return", "switch", "where", "while", "as", "Any", "catch", "false", "is", "nil", "super", "self", "Self", "throw", "throws", "true", "try"]);
-const KOTLIN_KEYWORDS = new Set(["as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null", "object", "package", "return", "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var", "when", "while"]);
+const SWIFT_KEYWORDS = new Set([
+  "associatedtype",
+  "class",
+  "deinit",
+  "enum",
+  "extension",
+  "fileprivate",
+  "func",
+  "import",
+  "init",
+  "inout",
+  "internal",
+  "let",
+  "open",
+  "operator",
+  "private",
+  "protocol",
+  "public",
+  "rethrows",
+  "static",
+  "struct",
+  "subscript",
+  "typealias",
+  "var",
+  "break",
+  "case",
+  "continue",
+  "default",
+  "defer",
+  "do",
+  "else",
+  "fallthrough",
+  "for",
+  "guard",
+  "if",
+  "in",
+  "repeat",
+  "return",
+  "switch",
+  "where",
+  "while",
+  "as",
+  "Any",
+  "catch",
+  "false",
+  "is",
+  "nil",
+  "super",
+  "self",
+  "Self",
+  "throw",
+  "throws",
+  "true",
+  "try",
+]);
+const KOTLIN_KEYWORDS = new Set([
+  "as",
+  "break",
+  "class",
+  "continue",
+  "do",
+  "else",
+  "false",
+  "for",
+  "fun",
+  "if",
+  "in",
+  "interface",
+  "is",
+  "null",
+  "object",
+  "package",
+  "return",
+  "super",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typealias",
+  "typeof",
+  "val",
+  "var",
+  "when",
+  "while",
+]);
 
 type Param = { name: string; type: string };
 type Export = { name: string; params: Param[]; returns: string };
 
 // What the build writes: the entry and C glue the library is built from, then each platform's files.
-export type Mobile = { name: string; fish: string; glue: string; header: string; modulemap: string; swift: string; jni: string; kotlin: string; module: string; spec: string };
+export type Mobile = {
+  name: string;
+  fish: string;
+  glue: string;
+  header: string;
+  modulemap: string;
+  swift: string;
+  jni: string;
+  kotlin: string;
+  module: string;
+  spec: string;
+};
 
 /** @throws {CompileError} */
 function typeOf(t: Ref<TypeNode>): string {
-  if (t.kind === "ref" && t.args.length === 0 && TYPES.some((r) => r[0] === t.name)) return t.name;
-  if (t.kind === "ref") throw catalogued("E1003", "mobile.cantPass", [t.name], t.start, t.end);
+  if (
+    t.kind === "ref" &&
+    t.args.length === 0 &&
+    TYPES.some((r) => r[0] === t.name)
+  )
+    return t.name;
+  if (t.kind === "ref")
+    throw catalogued("E1003", "mobile.cantPass", [t.name], t.start, t.end);
   throw catalogued("E1003", "mobile.cantPassType", [], t.start, t.end);
 }
 
@@ -57,15 +165,27 @@ function exportsOf(program: Ref<Stmt[]>): Export[] {
     if (s.kind !== "export" || s.body.kind !== "function") continue;
     const f: Ref<Func> = s.body;
     if (f.body === undefined) continue;
-    if (f.typeParams.length > 0) throw catalogued("E1003", "mobile.generic", [], f.start, f.end);
-    if (f.async || f.generator) throw catalogued("E1003", "mobile.synchronous", [], f.start, f.end);
-    if (f.throws !== undefined) throw catalogued("E1003", "mobile.throws", [f.name], f.start, f.end);
-    if (f.returnType === undefined) throw catalogued("E1003", "mobile.returnType", [f.name], f.start, f.end);
+    if (f.typeParams.length > 0)
+      throw catalogued("E1003", "mobile.generic", [], f.start, f.end);
+    if (f.async || f.generator)
+      throw catalogued("E1003", "mobile.synchronous", [], f.start, f.end);
+    if (f.throws !== undefined)
+      throw catalogued("E1003", "mobile.throws", [f.name], f.start, f.end);
+    if (f.returnType === undefined)
+      throw catalogued("E1003", "mobile.returnType", [f.name], f.start, f.end);
     let params: Param[] = [];
     for (const p of f.params) {
-      if (p.pattern.kind !== "ident" || p.type === undefined || p.rest || p.optional || p.default !== undefined) throw catalogued("E1003", "mobile.paramForm", [], p.start, p.end);
+      if (
+        p.pattern.kind !== "ident" ||
+        p.type === undefined ||
+        p.rest ||
+        p.optional ||
+        p.default !== undefined
+      )
+        throw catalogued("E1003", "mobile.paramForm", [], p.start, p.end);
       const t = typeOf(p.type!);
-      if (t === "void") throw catalogued("E1003", "mobile.voidParam", [], p.start, p.end);
+      if (t === "void")
+        throw catalogued("E1003", "mobile.voidParam", [], p.start, p.end);
       params.push({ name: p.pattern.name, type: t });
     }
     found.push({ name: f.name, params, returns: typeOf(f.returnType!) });
@@ -81,7 +201,8 @@ function row(t: string): [string, string, string, string, string, string] {
 // The file's name as a type: `my_lib` is `MyLib`, and one starting with a digit is `Fish...`.
 export function typeName(name: string): string {
   let out = "";
-  for (const part of name.split(/[^A-Za-z0-9]+/)) if (part !== "") out += part[0]!.toUpperCase() + part.slice(1);
+  for (const part of name.split(/[^A-Za-z0-9]+/))
+    if (part !== "") out += part[0]!.toUpperCase() + part.slice(1);
   return out === "" || /^[0-9]/.test(out) ? `Fish${out}` : out;
 }
 
@@ -91,11 +212,13 @@ export function jniName(name: string): string {
   for (const c of name) {
     if (/^[A-Za-z0-9]$/.test(c)) out += c;
     else if (c === "_") out += "_1";
-    else for (let i = 0; i < c.length; i++) {
-      const code = c.charCodeAt(i) as i64;
-      out += "_0";
-      for (let shift: i64 = 12; shift >= 0; shift -= 4) out += "0123456789abcdef".charAt((code >> shift) & 15);
-    }
+    else
+      for (let i = 0; i < c.length; i++) {
+        const code = c.charCodeAt(i) as i64;
+        out += "_0";
+        for (let shift: i64 = 12; shift >= 0; shift -= 4)
+          out += "0123456789abcdef".charAt((code >> shift) & 15);
+      }
   }
   return out;
 }
@@ -134,8 +257,20 @@ function entryOf(e: Ref<Export>): string {
     }
   }
   const call = `${e.name}(${args.join(", ")})`;
-  const returns = e.returns === "string" ? "void" : e.returns === "boolean" ? "i32" : e.returns;
-  const body = e.returns === "void" ? `  ${call};` : e.returns === "string" ? `  const r = ${call};\n  fishmobile_return(r);` : e.returns === "boolean" ? `  return ${call} ? 1 : 0;` : `  return ${call};`;
+  const returns =
+    e.returns === "string"
+      ? "void"
+      : e.returns === "boolean"
+        ? "i32"
+        : e.returns;
+  const body =
+    e.returns === "void"
+      ? `  ${call};`
+      : e.returns === "string"
+        ? `  const r = ${call};\n  fishmobile_return(r);`
+        : e.returns === "boolean"
+          ? `  return ${call} ? 1 : 0;`
+          : `  return ${call};`;
   return `export function fishmobile_${e.name}(${params.join(", ")}): ${returns} {\n${body}\n}\n`;
 }
 
@@ -152,7 +287,28 @@ function prototype(e: Ref<Export>): string {
 
 function headerOf(name: string, exports: Ref<Export[]>): string {
   const guard = `${typeName(name).toUpperCase()}_FISHMOBILE_H`;
-  return [`#ifndef ${guard}`, `#define ${guard}`, "", "#include <stdint.h>", "", "#ifdef __cplusplus", 'extern "C" {', "#endif", "", ...exports.map((e) => prototype(e)), "", "// The bytes of the last string a call on this thread returned, valid until its next such call.", "const uint8_t *fishmobile_result(int64_t *size);", "", "#ifdef __cplusplus", "}", "#endif", "", "#endif", ""].join("\n");
+  return [
+    `#ifndef ${guard}`,
+    `#define ${guard}`,
+    "",
+    "#include <stdint.h>",
+    "",
+    "#ifdef __cplusplus",
+    'extern "C" {',
+    "#endif",
+    "",
+    ...exports.map((e) => prototype(e)),
+    "",
+    "// The bytes of the last string a call on this thread returned, valid until its next such call.",
+    "const uint8_t *fishmobile_result(int64_t *size);",
+    "",
+    "#ifdef __cplusplus",
+    "}",
+    "#endif",
+    "",
+    "#endif",
+    "",
+  ].join("\n");
 }
 
 const GLUE = String.raw`#include <stdint.h>
@@ -188,14 +344,18 @@ function swiftOf(name: string, exports: Ref<Export[]>): string {
   const type = typeName(name);
   let funcs: string[] = [];
   for (const e of exports) {
-    const params = e.params.map((p) => `${swiftName(p.name)}: ${row(p.type)[2]}`).join(", ");
+    const params = e.params
+      .map((p) => `${swiftName(p.name)}: ${row(p.type)[2]}`)
+      .join(", ");
     let args: string[] = [];
     let strings: Param[] = [];
     for (const p of e.params) {
       const n = swiftName(p.name);
       if (p.type === "string") {
         strings.push(p.clone());
-        args.push(`${p.name}_buffer.baseAddress, Int64(${p.name}_buffer.count)`);
+        args.push(
+          `${p.name}_buffer.baseAddress, Int64(${p.name}_buffer.count)`,
+        );
       } else if (p.type === "boolean") args.push(`${n} ? 1 : 0`);
       else if (p.type === "isize") args.push(`Int64(${n})`);
       else if (p.type === "usize") args.push(`UInt64(${n})`);
@@ -216,12 +376,20 @@ function swiftOf(name: string, exports: Ref<Export[]>): string {
     for (const p of strings) {
       const s = p.name;
       const inner = body.map((l) => `  ${l}`);
-      body = [`${e.returns === "void" ? "" : "return "}Array(${swiftName(s)}.utf8).withUnsafeBufferPointer { ${s}_buffer in`, ...inner, "}"];
+      body = [
+        `${e.returns === "void" ? "" : "return "}Array(${swiftName(s)}.utf8).withUnsafeBufferPointer { ${s}_buffer in`,
+        ...inner,
+        "}",
+      ];
     }
     const result = e.returns === "void" ? "" : ` -> ${row(e.returns)[2]}`;
-    funcs.push(`  public static func ${swiftName(e.name)}(${params})${result} {\n${body.map((l) => `    ${l}`).join("\n")}\n  }`);
+    funcs.push(
+      `  public static func ${swiftName(e.name)}(${params})${result} {\n${body.map((l) => `    ${l}`).join("\n")}\n  }`,
+    );
   }
-  const text = exports.some((e) => e.returns === "string") ? `\n\nprivate func fishmobile_text() -> String {\n  var size: Int64 = 0\n  let at = fishmobile_result(&size)\n  return String(decoding: UnsafeBufferPointer(start: at, count: Int(size)), as: UTF8.self)\n}` : "";
+  const text = exports.some((e) => e.returns === "string")
+    ? `\n\nprivate func fishmobile_text() -> String {\n  var size: Int64 = 0\n  let at = fishmobile_result(&size)\n  return String(decoding: UnsafeBufferPointer(start: at, count: Int(size)), as: UTF8.self)\n}`
+    : "";
   return `// Calls ${name}'s Fish exports, built into ${type}.xcframework.\nimport ${type}Native\n\npublic enum ${type} {\n${funcs.join("\n\n")}\n}${text}\n`;
 }
 
@@ -253,11 +421,22 @@ function kotlinOf(name: string, exports: Ref<Export[]>): string {
     }
     const call = `${kotlinName(nativeName(e))}(${args.join(", ")})`;
     const r = row(e.returns);
-    const value = e.returns === "string" ? `String(${call}, Charsets.UTF_8)` : r[3] !== r[4] ? `${call}.to${r[3]}()` : call;
-    const params = e.params.map((p) => `${kotlinName(p.name)}: ${row(p.type)[3]}`).join(", ");
-    wrappers.push(`    fun ${kotlinName(e.name)}(${params}): ${r[3]} = ${value}`);
+    const value =
+      e.returns === "string"
+        ? `String(${call}, Charsets.UTF_8)`
+        : r[3] !== r[4]
+          ? `${call}.to${r[3]}()`
+          : call;
+    const params = e.params
+      .map((p) => `${kotlinName(p.name)}: ${row(p.type)[3]}`)
+      .join(", ");
+    wrappers.push(
+      `    fun ${kotlinName(e.name)}(${params}): ${r[3]} = ${value}`,
+    );
     const raw = e.params.map((p, i) => `p${i}: ${row(p.type)[4]}`).join(", ");
-    externals.push(`    @JvmStatic private external fun ${kotlinName(nativeName(e))}(${raw}): ${r[4]}`);
+    externals.push(
+      `    @JvmStatic private external fun ${kotlinName(nativeName(e))}(${raw}): ${r[4]}`,
+    );
   }
   return `// Calls ${name}'s Fish exports in lib${name}.so.\npackage ${kotlinPackage(name)}\n\nobject ${type} {\n    init {\n        System.loadLibrary("${name}")\n    }\n\n${wrappers.join("\n")}\n\n${externals.join("\n")}\n}\n`;
 }
@@ -275,8 +454,12 @@ function jniOf(name: string, exports: Ref<Export[]>, header: string): string {
       params.push(`${row(t)[5]} p${i}`);
       if (t === "string") {
         before.push(`  jsize p${i}_size = (*env)->GetArrayLength(env, p${i});`);
-        before.push(`  jbyte *p${i}_at = (*env)->GetByteArrayElements(env, p${i}, NULL);`);
-        after.push(`  (*env)->ReleaseByteArrayElements(env, p${i}, p${i}_at, JNI_ABORT);`);
+        before.push(
+          `  jbyte *p${i}_at = (*env)->GetByteArrayElements(env, p${i}, NULL);`,
+        );
+        after.push(
+          `  (*env)->ReleaseByteArrayElements(env, p${i}, p${i}_at, JNI_ABORT);`,
+        );
         args.push(`(const uint8_t *)p${i}_at, (int64_t)p${i}_size`);
       } else if (t === "boolean") args.push(`p${i} ? 1 : 0`);
       else args.push(`(${row(t)[1]})p${i}`);
@@ -287,11 +470,16 @@ function jniOf(name: string, exports: Ref<Export[]>, header: string): string {
     else body.push(`  ${row(e.returns)[1]} r = ${call};`);
     for (const l of after) body.push(l);
     if (e.returns === "string") body.push("  return fishmobile_bytes(env);");
-    else if (e.returns === "boolean") body.push("  return r != 0 ? JNI_TRUE : JNI_FALSE;");
-    else if (e.returns !== "void") body.push(`  return (${row(e.returns)[5]})r;`);
-    funcs.push(`JNIEXPORT ${row(e.returns)[5]} JNICALL ${prefix}${jniName(nativeName(e))}(JNIEnv *env, jclass cls${params.map((p) => `, ${p}`).join("")}) {\n${body.join("\n")}\n}\n`);
+    else if (e.returns === "boolean")
+      body.push("  return r != 0 ? JNI_TRUE : JNI_FALSE;");
+    else if (e.returns !== "void")
+      body.push(`  return (${row(e.returns)[5]})r;`);
+    funcs.push(
+      `JNIEXPORT ${row(e.returns)[5]} JNICALL ${prefix}${jniName(nativeName(e))}(JNIEnv *env, jclass cls${params.map((p) => `, ${p}`).join("")}) {\n${body.join("\n")}\n}\n`,
+    );
   }
-  const bytes = "static jbyteArray fishmobile_bytes(JNIEnv *env) {\n  int64_t size = 0;\n  const uint8_t *at = fishmobile_result(&size);\n  jbyteArray out = (*env)->NewByteArray(env, (jsize)size);\n  if (out != NULL && size > 0) (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, (const jbyte *)at);\n  return out;\n}\n";
+  const bytes =
+    "static jbyteArray fishmobile_bytes(JNIEnv *env) {\n  int64_t size = 0;\n  const uint8_t *at = fishmobile_result(&size);\n  jbyteArray out = (*env)->NewByteArray(env, (jsize)size);\n  if (out != NULL && size > 0) (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, (const jbyte *)at);\n  return out;\n}\n";
   return `${GLUE}\n#include <jni.h>\n\n${header}\n${bytes}\n${funcs.join("\n")}`;
 }
 
@@ -302,7 +490,9 @@ function moduleOf(name: string, exports: Ref<Export[]>): string {
   let entries: string[] = [];
   let methods: string[] = [];
   for (const e of exports) {
-    entries.push(`    methodMap_["${e.name}"] = MethodMetadata{${e.params.length}, call_${e.name}};`);
+    entries.push(
+      `    methodMap_["${e.name}"] = MethodMetadata{${e.params.length}, call_${e.name}};`,
+    );
     let lines: string[] = [];
     let args: string[] = [];
     for (let i = 0; i < e.params.length; i++) {
@@ -315,7 +505,9 @@ function moduleOf(name: string, exports: Ref<Export[]>): string {
         lines.push(`    bool a${i} = fishBoolean(rt, args, count, ${i});`);
         args.push(`a${i} ? 1 : 0`);
       } else if (range !== undefined) {
-        lines.push(`    double a${i} = fishInteger(rt, args, count, ${i}, ${range[1]}.0, ${range[2]}.0, "${range[1]} to ${range[2]}");`);
+        lines.push(
+          `    double a${i} = fishInteger(rt, args, count, ${i}, ${range[1]}.0, ${range[2]}.0, "${range[1]} to ${range[2]}");`,
+        );
         args.push(`(${row(t)[1]})a${i}`);
       } else {
         lines.push(`    double a${i} = fishNumber(rt, args, count, ${i});`);
@@ -323,12 +515,17 @@ function moduleOf(name: string, exports: Ref<Export[]>): string {
       }
     }
     const call = `fishmobile_${e.name}(${args.join(", ")})`;
-    if (e.returns === "void" || e.returns === "string") lines.push(`    ${call};`);
-    if (e.returns === "void") lines.push("    return facebook::jsi::Value::undefined();");
+    if (e.returns === "void" || e.returns === "string")
+      lines.push(`    ${call};`);
+    if (e.returns === "void")
+      lines.push("    return facebook::jsi::Value::undefined();");
     else if (e.returns === "string") lines.push("    return fishResult(rt);");
-    else if (e.returns === "boolean") lines.push(`    return facebook::jsi::Value(${call} != 0);`);
+    else if (e.returns === "boolean")
+      lines.push(`    return facebook::jsi::Value(${call} != 0);`);
     else lines.push(`    return facebook::jsi::Value((double)${call});`);
-    methods.push(`  static facebook::jsi::Value call_${e.name}(facebook::jsi::Runtime &rt, facebook::react::TurboModule &, const facebook::jsi::Value *args, size_t count) {\n${lines.join("\n")}\n  }`);
+    methods.push(
+      `  static facebook::jsi::Value call_${e.name}(facebook::jsi::Runtime &rt, facebook::react::TurboModule &, const facebook::jsi::Value *args, size_t count) {\n${lines.join("\n")}\n  }`,
+    );
   }
   const helpers = String.raw`  static const facebook::jsi::Value &fishArg(facebook::jsi::Runtime &rt, const facebook::jsi::Value *args, size_t count, size_t i) {
     if (i >= count) throw facebook::jsi::JSError(rt, "argument " + std::to_string(i + 1) + " is missing");
@@ -400,7 +597,12 @@ function tsType(t: string): string {
 }
 
 function specOf(name: string, exports: Ref<Export[]>): string {
-  const methods = exports.map((e) => `  ${e.name}(${e.params.map((p) => `${p.name}: ${tsType(p.type)}`).join(", ")}): ${tsType(e.returns)};`).join("\n");
+  const methods = exports
+    .map(
+      (e) =>
+        `  ${e.name}(${e.params.map((p) => `${p.name}: ${tsType(p.type)}`).join(", ")}): ${tsType(e.returns)};`,
+    )
+    .join("\n");
   return `import type { TurboModule } from "react-native";\nimport { TurboModuleRegistry } from "react-native";\n\nexport interface Spec extends TurboModule {\n${methods}\n}\n\nexport default TurboModuleRegistry.getEnforcing<Spec>("Native${typeName(name)}");\n`;
 }
 

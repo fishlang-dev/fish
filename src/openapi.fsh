@@ -12,7 +12,8 @@ import {
   isFloat,
   jsonAttributes,
   literalText,
-  tupleElements, tupleTail,
+  tupleElements,
+  tupleTail,
   type ClassType,
   type Field,
   type Type,
@@ -23,11 +24,22 @@ import { loadManifest } from "./workspace.fsh";
 
 // A route the document leaves out, and why: the end of the key of the warning saying so, and its
 // arguments.
-export type LeftOut = { start: usize; end: usize; reason: string; args: string[] };
+export type LeftOut = {
+  start: usize;
+  end: usize;
+  reason: string;
+  args: string[];
+};
 
 // The warning that a route is left out of a generated client, or else of the OpenAPI document.
 export function leftOutWarning(l: Ref<LeftOut>, client: boolean): CompileError {
-  return catalogued("W0003", `openapi.leftOut${client ? "Client" : "Document"}${l.reason}`, [...l.args], l.start, l.end);
+  return catalogued(
+    "W0003",
+    `openapi.leftOut${client ? "Client" : "Document"}${l.reason}`,
+    [...l.args],
+    l.start,
+    l.end,
+  );
 }
 
 // The operations an OpenAPI path has, and those a route for every method stands for.
@@ -70,7 +82,8 @@ export function classFields(typing: Ref<Typing>, c: ClassType): Field[] {
     if (a !== undefined) {
       if (a.skip === true) continue;
       if (a.key !== undefined) field.name = a.key;
-      if (a.fallback !== undefined && field.optional === undefined) field.optional = "added";
+      if (a.fallback !== undefined && field.optional === undefined)
+        field.optional = "added";
     }
     out.push(field);
   }
@@ -228,8 +241,14 @@ function shapeOf(
         );
       // JSON Schema has no items after the rest's, so they are among what the rest may hold.
       const tail = tupleTail(typing.rec(t).fields);
-      const least = (required !== undefined ? required : items.length) + tail.length;
-      const after = rest !== undefined && tail.length > 0 ? `{"anyOf":[${[rest, ...tail].map((u) => schemaOf(typing, u, components)).join(",")}]}` : rest !== undefined ? schemaOf(typing, rest, components) : "false";
+      const least =
+        (required !== undefined ? required : items.length) + tail.length;
+      const after =
+        rest !== undefined && tail.length > 0
+          ? `{"anyOf":[${[rest, ...tail].map((u) => schemaOf(typing, u, components)).join(",")}]}`
+          : rest !== undefined
+            ? schemaOf(typing, rest, components)
+            : "false";
       return `{"type":"array","prefixItems":[${items.join(",")}],"minItems":${least},"items":${after}}`;
     }
     case "variant": {
@@ -332,7 +351,10 @@ export type Operation = {
 // router's under its prefix, the first route for a method and path standing for it as the first is
 // the one that runs; and the routes left out. With `channels`, the typed WebSocket channels instead,
 // which OpenAPI has no operation for.
-export function operationsOf(tables: Ref<Tables>, channels = false): {
+export function operationsOf(
+  tables: Ref<Tables>,
+  channels = false,
+): {
   operations: Operation[];
   left: LeftOut[];
 } {
@@ -340,7 +362,8 @@ export function operationsOf(tables: Ref<Tables>, channels = false): {
   let mounts: Route[] = [];
   for (const [node, route] of [...tables.routes]) {
     if (route.mount) mounts.push({ ...route });
-    else if ((route.channel === true) === channels) routes.push({ start: node.start, end: node.end, route: { ...route } });
+    else if ((route.channel === true) === channels)
+      routes.push({ start: node.start, end: node.end, route: { ...route } });
   }
   routes.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   let operations: Operation[] = [];
@@ -449,10 +472,16 @@ export function openapiOf(
 
 // A standalone JSON Schema 2020-12 document for `t`, titled `title`, as compact JSON: the types
 // `schemaOf` keeps by name go under `$defs`, in name order.
-export function jsonSchemaOf(typing: Ref<Typing>, t: Type, title?: string): string {
+export function jsonSchemaOf(
+  typing: Ref<Typing>,
+  t: Type,
+  title?: string,
+): string {
   let components = new Map<string, string>();
   const root = inDefs(schemaOf(typing, t, components));
-  let top = [member("$schema", `"https://json-schema.org/draft/2020-12/schema"`)];
+  let top = [
+    member("$schema", `"https://json-schema.org/draft/2020-12/schema"`),
+  ];
   if (title !== undefined) top.push(member("title", JSON.stringify(title)));
   if (root !== "{}") top.push(root.slice(1, -1));
   if (components.size > 0) {
@@ -470,17 +499,32 @@ export function jsonSchemaOf(typing: Ref<Typing>, t: Type, title?: string): stri
 // type's do, since MCP's inputSchema and outputSchema roots must say so.
 export function toolSchemaOf(typing: Ref<Typing>, t: Type): string {
   const doc = jsonSchemaOf(typing, t);
-  const schema = member("$schema", `"https://json-schema.org/draft/2020-12/schema"`);
+  const schema = member(
+    "$schema",
+    `"https://json-schema.org/draft/2020-12/schema"`,
+  );
   const prefix = `{${schema},"$ref":"#/$defs/`;
   if (!doc.startsWith(prefix)) return doc;
-  const name = doc.slice(prefix.length as i64, doc.indexOf(`"`, prefix.length as i64));
+  const name = doc.slice(
+    prefix.length as i64,
+    doc.indexOf(`"`, prefix.length as i64),
+  );
   // ponytail: a property spelled as the definition's name could match first; parse the document if one does.
-  if (doc.indexOf(`${member(name, "")}{"type":"object"`, doc.indexOf(`"$defs":`)) < 0) return doc;
+  if (
+    doc.indexOf(
+      `${member(name, "")}{"type":"object"`,
+      doc.indexOf(`"$defs":`),
+    ) < 0
+  )
+    return doc;
   return `{${schema},"type":"object"${doc.slice((schema.length + 1) as i64)}`;
 }
 
 // `schema`'s references pointed at `$defs` rather than an OpenAPI document's components. An
 // unescaped `{"$ref":"` only begins a reference: inside a JSON string its quotes are escaped.
 function inDefs(schema: string): string {
-  return schema.replaceAll(`{"$ref":"#/components/schemas/`, `{"$ref":"#/$defs/`);
+  return schema.replaceAll(
+    `{"$ref":"#/components/schemas/`,
+    `{"$ref":"#/$defs/`,
+  );
 }

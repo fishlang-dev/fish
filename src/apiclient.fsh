@@ -14,12 +14,90 @@ const SCHEMAS = "#/components/schemas/";
 const VERBS = ["get", "post", "put", "patch", "delete"];
 // Names the client's own code reads, or std's HTTP library declares, which a schema's type would
 // take from it; such a schema's type is named with `Schema` after.
-const TAKEN = new Set<string>(["Client", "ClientError", "Promise", "Map", "Json", "JSON", "String", "Error", "Response", "Request", "Headers", "File", "FormData", "Session", "URL", "Date", "Array", "Set", "Record", "Router", "fetch"]);
-const KEYWORDS = new Set<string>(["break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "let", "static", "await", "async", "type", "match", "comptime", "body", "query"]);
+const TAKEN = new Set<string>([
+  "Client",
+  "ClientError",
+  "Promise",
+  "Map",
+  "Json",
+  "JSON",
+  "String",
+  "Error",
+  "Response",
+  "Request",
+  "Headers",
+  "File",
+  "FormData",
+  "Session",
+  "URL",
+  "Date",
+  "Array",
+  "Set",
+  "Record",
+  "Router",
+  "fetch",
+]);
+const KEYWORDS = new Set<string>([
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "null",
+  "return",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+  "let",
+  "static",
+  "await",
+  "async",
+  "type",
+  "match",
+  "comptime",
+  "body",
+  "query",
+]);
 
 type Field = { name: string; type: string; optional: boolean };
 // One operation's method as written: its name, parameters, and the lines of its body.
-type Operation = { name: string; method: string; path: string; params: Field[]; query: Field[]; body: string | undefined; answer: string | undefined; gives: "json" | "void" | "response" };
+type Operation = {
+  name: string;
+  method: string;
+  path: string;
+  params: Field[];
+  query: Field[];
+  body: string | undefined;
+  answer: string | undefined;
+  gives: "json" | "void" | "response";
+};
 
 function text(v: Ref<Json> | undefined): string {
   return v !== undefined && typeof v === "string" ? `${v}` : "";
@@ -37,7 +115,9 @@ function key(name: string): string {
 // The value at a JSON pointer's `/`-separated path, its `~1` and `~0` escapes read.
 function pointer(v: Ref<Json>, path: string): Ref<Json> | undefined {
   const slash = path.indexOf("/");
-  const part = (slash < 0 ? path : path.slice(0, slash)).replaceAll("~1", "/").replaceAll("~0", "~");
+  const part = (slash < 0 ? path : path.slice(0, slash))
+    .replaceAll("~1", "/")
+    .replaceAll("~0", "~");
   const next = member(v, part);
   if (next === undefined || slash < 0) return next;
   return pointer(next, path.slice(slash + 1));
@@ -86,14 +166,22 @@ class Types {
     if (depth > 64) return "Json";
     const ref = text(member(schema, "$ref"));
     if (ref !== "") {
-      const named = ref.startsWith(SCHEMAS) ? this.names.get(ref.slice(SCHEMAS.length as i64).replaceAll("~1", "/").replaceAll("~0", "~")) : undefined;
+      const named = ref.startsWith(SCHEMAS)
+        ? this.names.get(
+            ref
+              .slice(SCHEMAS.length as i64)
+              .replaceAll("~1", "/")
+              .replaceAll("~0", "~"),
+          )
+        : undefined;
       if (named !== undefined) return named!;
       const target = resolved(this.doc, schema);
       return target === undefined ? "Json" : this.of(target!, depth + 1);
     }
     let t = this.shape(schema, depth);
     const nullable = member(schema, "nullable");
-    if (nullable !== undefined && nullable! === true && t !== "Json") t = joined([t, "null"]);
+    if (nullable !== undefined && nullable! === true && t !== "Json")
+      t = joined([t, "null"]);
     return t;
   }
 
@@ -102,7 +190,8 @@ class Types {
     if (all !== undefined && Array.isArray(all)) {
       if (all.length === 1) return this.of(all[0]!, depth + 1);
       let fields: Field[] = [];
-      for (const m of all) if (!this.gather(m, fields, depth + 1)) return "Json";
+      for (const m of all)
+        if (!this.gather(m, fields, depth + 1)) return "Json";
       return this.objectText(fields);
     }
     for (const word of ["anyOf", "oneOf"]) {
@@ -127,11 +216,21 @@ class Types {
       for (const t of type) parts.push(this.typed(schema, text(t), depth));
       return joined(parts);
     }
-    if (type === undefined && (member(schema, "properties") !== undefined || member(schema, "additionalProperties") !== undefined)) return this.typed(schema, "object", depth);
+    if (
+      type === undefined &&
+      (member(schema, "properties") !== undefined ||
+        member(schema, "additionalProperties") !== undefined)
+    )
+      return this.typed(schema, "object", depth);
     return this.typed(schema, text(member(schema, "type")), depth);
   }
 
-  typed(this: Ref<this>, schema: Ref<Json>, type: string, depth: usize): string {
+  typed(
+    this: Ref<this>,
+    schema: Ref<Json>,
+    type: string,
+    depth: usize,
+  ): string {
     if (type === "string" || type === "boolean" || type === "null") return type;
     if (type === "integer") return "i64";
     if (type === "number") return "f64";
@@ -155,9 +254,15 @@ class Types {
 
   // Adds the properties of the object `schema` describes, through `$ref`s and `allOf`, to `fields`;
   // false when it doesn't describe an object.
-  gather(this: Ref<this>, schema: Ref<Json>, fields: Mut<Field[]>, depth: usize): boolean {
+  gather(
+    this: Ref<this>,
+    schema: Ref<Json>,
+    fields: Mut<Field[]>,
+    depth: usize,
+  ): boolean {
     const target = resolved(this.doc, schema);
-    if (target === undefined || !(target! instanceof Map) || depth > 64) return false;
+    if (target === undefined || !(target! instanceof Map) || depth > 64)
+      return false;
     const all = member(target!, "allOf");
     if (all !== undefined && Array.isArray(all)) {
       for (const m of all) if (!this.gather(m, fields, depth + 1)) return false;
@@ -168,10 +273,15 @@ class Types {
     if (properties === undefined && type !== "object") return false;
     let required: string[] = [];
     const listed = member(target!, "required");
-    if (listed !== undefined && Array.isArray(listed)) for (const r of listed) if (typeof r === "string") required.push(`${r}`);
+    if (listed !== undefined && Array.isArray(listed))
+      for (const r of listed) if (typeof r === "string") required.push(`${r}`);
     if (properties !== undefined && properties instanceof Map) {
       for (const [name, s] of properties) {
-        const field: Field = { name, type: this.of(s, depth + 1), optional: !required.includes(name) };
+        const field: Field = {
+          name,
+          type: this.of(s, depth + 1),
+          optional: !required.includes(name),
+        };
         const at = fields.findIndex((f) => f.name === name);
         if (at >= 0) fields[at as usize] = field;
         else fields.push(field);
@@ -183,7 +293,8 @@ class Types {
   objectText(this: Ref<this>, fields: Ref<Field[]>): string {
     if (fields.length === 0) return "Map<string, Json>";
     let parts: string[] = [];
-    for (const f of fields) parts.push(`${key(f.name)}${f.optional ? "?" : ""}: ${f.type}`);
+    for (const f of fields)
+      parts.push(`${key(f.name)}${f.optional ? "?" : ""}: ${f.type}`);
     return `{ ${parts.join("; ")} }`;
   }
 }
@@ -205,7 +316,10 @@ function hasContent(content: Ref<Json> | undefined): boolean {
 
 // What an operation answers with: the first 2xx response, else `default`, read as JSON of its
 // schema's type, nothing when it has no content, or its own response for other content.
-function answerOf(types: Ref<Types>, op: Ref<Json>): { answer: string | undefined; gives: "json" | "void" | "response" } {
+function answerOf(
+  types: Ref<Types>,
+  op: Ref<Json>,
+): { answer: string | undefined; gives: "json" | "void" | "response" } {
   const responses = member(op, "responses");
   let chosen: Ref<Json> | undefined = undefined;
   if (responses !== undefined && responses instanceof Map) {
@@ -218,19 +332,29 @@ function answerOf(types: Ref<Types>, op: Ref<Json>): { answer: string | undefine
     }
     if (chosen === undefined) chosen = member(responses, "default");
   }
-  const response = chosen === undefined ? undefined : resolved(types.doc, chosen!);
-  const content = response === undefined ? undefined : member(response!, "content");
+  const response =
+    chosen === undefined ? undefined : resolved(types.doc, chosen!);
+  const content =
+    response === undefined ? undefined : member(response!, "content");
   if (!hasContent(content)) return { answer: undefined, gives: "void" };
   const json = jsonContent(content);
   if (json === undefined) return { answer: undefined, gives: "response" };
   const schema = member(json!, "schema");
-  return { answer: schema === undefined ? "Json" : types.of(schema!, 0), gives: "json" };
+  return {
+    answer: schema === undefined ? "Json" : types.of(schema!, 0),
+    gives: "json",
+  };
 }
 
 // The parameters an operation takes, its path's first, each overridden by the operation's own of
 // the same name and place.
-function parametersOf(types: Ref<Types>, item: Ref<Json>, op: Ref<Json>): { path: Field[]; query: Field[] } {
-  let seen: { name: string; place: string; type: string; required: boolean }[] = [];
+function parametersOf(
+  types: Ref<Types>,
+  item: Ref<Json>,
+  op: Ref<Json>,
+): { path: Field[]; query: Field[] } {
+  let seen: { name: string; place: string; type: string; required: boolean }[] =
+    [];
   for (const list of [member(item, "parameters"), member(op, "parameters")]) {
     if (list === undefined || !Array.isArray(list)) continue;
     for (const p of list) {
@@ -240,7 +364,12 @@ function parametersOf(types: Ref<Types>, item: Ref<Json>, op: Ref<Json>): { path
       const place = text(member(param!, "in"));
       const schema = member(param!, "schema");
       const flag = member(param!, "required");
-      const entry = { name, place, type: schema === undefined ? "string" : types.of(schema!, 0), required: place === "path" || (flag !== undefined && flag! === true) };
+      const entry = {
+        name,
+        place,
+        type: schema === undefined ? "string" : types.of(schema!, 0),
+        required: place === "path" || (flag !== undefined && flag! === true),
+      };
       const at = seen.findIndex((s) => s.name === name && s.place === place);
       if (at >= 0) seen[at as usize] = entry;
       else seen.push(entry);
@@ -249,8 +378,10 @@ function parametersOf(types: Ref<Types>, item: Ref<Json>, op: Ref<Json>): { path
   let path: Field[] = [];
   let query: Field[] = [];
   for (const s of seen) {
-    if (s.place === "path") path.push({ name: s.name, type: s.type, optional: false });
-    else if (s.place === "query") query.push({ name: s.name, type: s.type, optional: !s.required });
+    if (s.place === "path")
+      path.push({ name: s.name, type: s.type, optional: false });
+    else if (s.place === "query")
+      query.push({ name: s.name, type: s.type, optional: !s.required });
   }
   return { path, query };
 }
@@ -273,9 +404,14 @@ function pathText(path: string, params: Ref<Field[]>): string {
     literal = s.slice(close + 1);
     const name = s.slice(open + 1, close);
     const p = params.find((f) => f.name === name);
-    parts.push(p !== undefined && p.type === "string" ? `fsh_segment(${safe(name)})` : `fsh_segment(\`\${${safe(name)}}\`)`);
+    parts.push(
+      p !== undefined && p.type === "string"
+        ? `fsh_segment(${safe(name)})`
+        : `fsh_segment(\`\${${safe(name)}}\`)`,
+    );
   }
-  if (literal !== "" || parts.length === 0) parts.push(JSON.stringify(literal === "" ? "/" : literal));
+  if (literal !== "" || parts.length === 0)
+    parts.push(JSON.stringify(literal === "" ? "/" : literal));
   return parts.join(" + ");
 }
 
@@ -287,7 +423,11 @@ function methodText(o: Ref<Operation>): string {
     const name = String(m[1]);
     if (!ordered.some((f) => f.name === name)) {
       const declared = o.params.find((f) => f.name === name);
-      ordered.push(declared !== undefined ? { name, type: declared.type, optional: false } : { name, type: "string", optional: false });
+      ordered.push(
+        declared !== undefined
+          ? { name, type: declared.type, optional: false }
+          : { name, type: "string", optional: false },
+      );
     }
   }
   for (const p of ordered) params.push(`${safe(p.name)}: ${p.type}`);
@@ -296,14 +436,21 @@ function methodText(o: Ref<Operation>): string {
   let target = pathText(o.path, ordered);
   if (o.query.length > 0) {
     let fields: string[] = [];
-    for (const q of o.query) fields.push(`${key(q.name)}${q.optional ? "?" : ""}: ${q.type}`);
-    params.push(`query: { ${fields.join("; ")} }${o.query.every((q) => q.optional) ? " = {}" : ""}`);
+    for (const q of o.query)
+      fields.push(`${key(q.name)}${q.optional ? "?" : ""}: ${q.type}`);
+    params.push(
+      `query: { ${fields.join("; ")} }${o.query.every((q) => q.optional) ? " = {}" : ""}`,
+    );
     lines += `    let fsh_query = "";\n`;
     for (const q of o.query) {
       const read = `query${key(q.name) === q.name ? `.${q.name}` : `[${JSON.stringify(q.name)}]`}${q.optional ? "!" : ""}`;
       const name = `"&" + fsh_segment(${JSON.stringify(q.name)}) + "="`;
-      const add = q.type.endsWith("[]") ? `for (const fsh_v of ${read}) fsh_query += ${name} + fsh_segment(\`\${fsh_v}\`);` : `fsh_query += ${name} + fsh_segment(\`\${${read}}\`);`;
-      lines += q.optional ? `    if (${read.slice(0, -1)} !== undefined) ${add}\n` : `    ${add}\n`;
+      const add = q.type.endsWith("[]")
+        ? `for (const fsh_v of ${read}) fsh_query += ${name} + fsh_segment(\`\${fsh_v}\`);`
+        : `fsh_query += ${name} + fsh_segment(\`\${${read}}\`);`;
+      lines += q.optional
+        ? `    if (${read.slice(0, -1)} !== undefined) ${add}\n`
+        : `    ${add}\n`;
     }
     target = `${target} + (fsh_query === "" ? "" : "?" + fsh_query.slice(1))`;
   }
@@ -316,11 +463,26 @@ function methodText(o: Ref<Operation>): string {
 
 // The Fish source of the client the document `doc` describes, or why it can't be made, said of the
 // file.
-export function clientSource(doc: Json): { source: string } | { problem: string } {
-  if (!(doc instanceof Map)) return { problem: "isn't an OpenAPI document: it isn't a JSON object" };
-  if (text(member(doc, "swagger")) !== "") return { problem: "is a Swagger 2.0 document; Fish reads OpenAPI 3.0 and 3.1, which converters such as swagger2openapi write" };
+export function clientSource(
+  doc: Json,
+): { source: string } | { problem: string } {
+  if (!(doc instanceof Map))
+    return { problem: "isn't an OpenAPI document: it isn't a JSON object" };
+  if (text(member(doc, "swagger")) !== "")
+    return {
+      problem:
+        "is a Swagger 2.0 document; Fish reads OpenAPI 3.0 and 3.1, which converters such as swagger2openapi write",
+    };
   const paths = member(doc, "paths");
-  if (text(member(doc, "openapi")) === "" || paths === undefined || !(paths instanceof Map)) return { problem: "isn't an OpenAPI document: it needs an 'openapi' version and a 'paths' object" };
+  if (
+    text(member(doc, "openapi")) === "" ||
+    paths === undefined ||
+    !(paths instanceof Map)
+  )
+    return {
+      problem:
+        "isn't an OpenAPI document: it needs an 'openapi' version and a 'paths' object",
+    };
   let types = new Types(doc.clone());
   const schemas = dig(doc, "components schemas");
   let declared: string[] = [];
@@ -333,7 +495,10 @@ export function clientSource(doc: Json): { source: string } | { problem: string 
       used.add(id);
       types.names.set(name, id);
     }
-    for (const [name, s] of schemas) declared.push(`export type ${types.names.get(name)!} = ${types.of(s, 0)};\n`);
+    for (const [name, s] of schemas)
+      declared.push(
+        `export type ${types.names.get(name)!} = ${types.of(s, 0)};\n`,
+      );
   }
   let out = declared.join("");
   out += `export default class Client {\n  base: string;\n  constructor(base: string) {\n    this.base = base;\n  }\n`;
@@ -344,14 +509,17 @@ export function clientSource(doc: Json): { source: string } | { problem: string 
       const op = member(item, method);
       if (op === undefined || !(op instanceof Map)) continue;
       const request = member(op, "requestBody");
-      const requested = request === undefined ? undefined : resolved(doc, request!);
-      const content = requested === undefined ? undefined : member(requested!, "content");
+      const requested =
+        request === undefined ? undefined : resolved(doc, request!);
+      const content =
+        requested === undefined ? undefined : member(requested!, "content");
       // ponytail: an operation whose body isn't JSON, such as a file upload, is left out; send it with fetch.
       const json = jsonContent(content);
       if (hasContent(content) && json === undefined) continue;
       const schema = json === undefined ? undefined : member(json!, "schema");
       const id = text(member(op, "operationId"));
-      const base = id !== "" ? ident(id) : methodName(method, path.replace(/[{}]/g, ""));
+      const base =
+        id !== "" ? ident(id) : methodName(method, path.replace(/[{}]/g, ""));
       let name = base;
       let k = 2;
       while (names.has(name) || name === "constructor" || name === "base") {
@@ -361,7 +529,21 @@ export function clientSource(doc: Json): { source: string } | { problem: string 
       names.add(name);
       const params = parametersOf(types, item, op);
       const answered = answerOf(types, op);
-      out += methodText({ name, method, path, params: params.path, query: params.query, body: json === undefined ? undefined : schema === undefined ? "Json" : types.of(schema!, 0), answer: answered.answer, gives: answered.gives });
+      out += methodText({
+        name,
+        method,
+        path,
+        params: params.path,
+        query: params.query,
+        body:
+          json === undefined
+            ? undefined
+            : schema === undefined
+              ? "Json"
+              : types.of(schema!, 0),
+        answer: answered.answer,
+        gives: answered.gives,
+      });
     }
   }
   return { source: `${out}}\n` };
@@ -377,8 +559,10 @@ export function clientStatements(ids: Mut<Ids>, source: string): Stmt[] {
     if (n.of === "expr" && n.node.kind === "ident") {
       const e = n.node;
       if (e.kind !== "ident") return;
-      if (e.name === "fsh_send") rewrites.replace(e, { ...e, name: "router client send" });
-      else if (e.name === "fsh_segment") rewrites.replace(e, { ...e, name: "router client segment" });
+      if (e.name === "fsh_send")
+        rewrites.replace(e, { ...e, name: "router client send" });
+      else if (e.name === "fsh_segment")
+        rewrites.replace(e, { ...e, name: "router client segment" });
     }
   });
   rebuiltStmts(out, rewrites);

@@ -14,7 +14,10 @@ declare function fsh_rt_context_live(id: i64): i32;
 export class AsyncLocalStorage<T> {
   private held: Lock<{ stores: Map<i64, T>; swept: i64 }>;
   constructor() {
-    this.held = new Lock<{ stores: Map<i64, T>; swept: i64 }>({ stores: new Map<i64, T>(), swept: 0 });
+    this.held = new Lock<{ stores: Map<i64, T>; swept: i64 }>({
+      stores: new Map<i64, T>(),
+      swept: 0,
+    });
   }
   run<R = void>(store: T, fn: () => R): R {
     const saved = unsafe { fsh_rt_context_get() };
@@ -44,7 +47,10 @@ export class AsyncLocalStorage<T> {
     this.ended(saved, id);
   }
   private ended(saved: i64, id: i64): void {
-    assert(unsafe { fsh_rt_context_get() } === id, "AsyncLocalStorage runs awaited together in one task, as by Promise.all, would see each other's stores; spawn each one as a task of its own");
+    assert(
+      unsafe { fsh_rt_context_get() } === id,
+      "AsyncLocalStorage runs awaited together in one task, as by Promise.all, would see each other's stores; spawn each one as a task of its own",
+    );
     this.leave(saved, id);
   }
   private enter(store: T): i64 {
@@ -55,7 +61,9 @@ export class AsyncLocalStorage<T> {
     return id;
   }
   private leave(saved: i64, id: i64): void {
-    unsafe { fsh_rt_context_leave(saved) };
+    unsafe {
+      fsh_rt_context_leave(saved);
+    }
     const live = unsafe { fsh_rt_context_live(id) } !== 0;
     this.held.update((s) => {
       if (!live) s.stores.delete(id);
@@ -63,7 +71,8 @@ export class AsyncLocalStorage<T> {
       // the last look, so the looking stays in proportion to the runs.
       if ((s.stores.size as i64) <= s.swept * 2 + 8) return;
       let dead: i64[] = [];
-      for (const k of s.stores.keys()) if (unsafe { fsh_rt_context_live(k) } === 0) dead.push(k);
+      for (const k of s.stores.keys())
+        if (unsafe { fsh_rt_context_live(k) } === 0) dead.push(k);
       for (const k of dead) s.stores.delete(k);
       s.swept = s.stores.size as i64;
     });

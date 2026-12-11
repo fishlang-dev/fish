@@ -7,7 +7,12 @@
 // so every program ends; overflow, division by zero and indexing out of bounds make some of them
 // panic, which both sides must agree on.
 
-const BIG = ["9223372036854775807", "(-9223372036854775807)", "4611686018427387904", "3037000500"];
+const BIG = [
+  "9223372036854775807",
+  "(-9223372036854775807)",
+  "4611686018427387904",
+  "3037000500",
+];
 const OPS = ["+", "-", "*", "/", "%", "+", "-"];
 const COMPARE = ["<", "<=", ">", ">=", "===", "!=="];
 
@@ -48,8 +53,10 @@ export class Writer {
 
   int(this: Mut<this>, depth: i64): string {
     const k = depth <= 0 ? this.roll(4) : this.roll(11);
-    if (k === 1 && this.names.length > 0) return this.names[this.roll(this.names.length as i64) as usize]!;
-    if (k === 2 && this.roll(6) === 0) return BIG[this.roll(BIG.length as i64) as usize]!;
+    if (k === 1 && this.names.length > 0)
+      return this.names[this.roll(this.names.length as i64) as usize]!;
+    if (k === 2 && this.roll(6) === 0)
+      return BIG[this.roll(BIG.length as i64) as usize]!;
     if (k === 3 && this.inRun) return `xs[${this.index(depth)}]`;
     if (k >= 4 && k <= 6) {
       const a = this.int(depth - 1);
@@ -99,7 +106,8 @@ export class Writer {
   statement(this: Mut<this>, indent: string, loops: i64): string {
     const k = this.roll(this.inRun ? 10 : 6);
     let targets: string[] = [];
-    for (let i = 0; i < this.names.length; i++) if (this.assignable[i]!) targets.push(this.names[i]!);
+    for (let i = 0; i < this.names.length; i++)
+      if (this.assignable[i]!) targets.push(this.names[i]!);
     if (k === 1 && targets.length > 0) {
       const v = targets[this.roll(targets.length as i64) as usize]!;
       const op = ["=", "+=", "-=", "=", "+=", "*="][this.roll(6) as usize]!;
@@ -109,7 +117,8 @@ export class Writer {
       const c = this.bool(2);
       const n = 1 + this.roll(3);
       const then = this.block(indent + "  ", n, loops);
-      if (this.roll(2) === 0) return `${indent}if (${c}) {\n${then}${indent}}\n`;
+      if (this.roll(2) === 0)
+        return `${indent}if (${c}) {\n${then}${indent}}\n`;
       const m = 1 + this.roll(3);
       const otherwise = this.block(indent + "  ", m, loops);
       return `${indent}if (${c}) {\n${then}${indent}} else {\n${otherwise}${indent}}\n`;
@@ -172,7 +181,10 @@ export function program(seed: i64, comptime: boolean): string {
   const helpers = g.roll(4);
   for (let i = 0; i < helpers; i++) out += g.helper();
   out += g.run();
-  return out + `function main() { console.log(${comptime ? "comptime " : ""}run()); }\n`;
+  return (
+    out +
+    `function main() { console.log(${comptime ? "comptime " : ""}run()); }\n`
+  );
 }
 
 // How one side ended: `ok` with what it printed, `panic` with the reason, `limit` when the
@@ -188,7 +200,11 @@ function lineAfter(text: string, marker: string): string {
 }
 
 // A native run: exit 101 and the line after `panicked at <file>:<line>:<col>:` is a panic.
-export function nativeEnding(code: i64, stdout: string, stderr: string): Ending {
+export function nativeEnding(
+  code: i64,
+  stdout: string,
+  stderr: string,
+): Ending {
   if (code === 0) return { kind: "ok", text: stdout };
   if (code === 101 && stderr.includes("panicked at ")) {
     const at = stderr.indexOf("panicked at ");
@@ -201,7 +217,11 @@ export function nativeEnding(code: i64, stdout: string, stderr: string): Ending 
 export function comptimeFailure(stderr: string): Ending {
   const reason = lineAfter(stderr, "this comptime code panicked: ");
   if (reason !== "") return { kind: "panic", text: reason };
-  if (stderr.includes("this comptime code took more than") || stderr.includes("this comptime code nests calls more than")) return { kind: "limit", text: "" };
+  if (
+    stderr.includes("this comptime code took more than") ||
+    stderr.includes("this comptime code nests calls more than")
+  )
+    return { kind: "limit", text: "" };
   return { kind: "broken", text: stderr.trim() };
 }
 

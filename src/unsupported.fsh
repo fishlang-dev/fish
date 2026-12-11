@@ -4,7 +4,45 @@ import type { Expr, Span, Stmt, TypeNode } from "./parser.fsh";
 // The forms that parse but have no meaning yet, and the errors that reject them.
 
 // The message rejecting each expression form, by its key.
-export const EXPRESSION_FORMS: Record<Exclude<Expr["kind"], "int" | "bigint" | "satisfies" | "matches" | "matchesPattern" | "bool" | "string" | "ident" | "member" | "call" | "unary" | "binary" | "assign" | "update" | "conditional" | "object" | "this" | "new" | "arrow" | "float" | "as" | "null" | "nonNull" | "throw" | "template" | "array" | "match" | "pipe" | "yield" | "unsafe" | "regex" | "destructure" | "assertion">, string> = {
+export const EXPRESSION_FORMS: Record<
+  Exclude<
+    Expr["kind"],
+    | "int"
+    | "bigint"
+    | "satisfies"
+    | "matches"
+    | "matchesPattern"
+    | "bool"
+    | "string"
+    | "ident"
+    | "member"
+    | "call"
+    | "unary"
+    | "binary"
+    | "assign"
+    | "update"
+    | "conditional"
+    | "object"
+    | "this"
+    | "new"
+    | "arrow"
+    | "float"
+    | "as"
+    | "null"
+    | "nonNull"
+    | "throw"
+    | "template"
+    | "array"
+    | "match"
+    | "pipe"
+    | "yield"
+    | "unsafe"
+    | "regex"
+    | "destructure"
+    | "assertion"
+  >,
+  string
+> = {
   super: "unsupported.superExpressions",
   spread: "unsupported.spreadElements",
   function: "unsupported.functionExpressions",
@@ -30,7 +68,15 @@ export function typeForm(kind: string): string | undefined {
 }
 
 // The members of `import.meta` fixed while compiling, each file's own.
-export const IMPORT_META_MEMBERS = ["path", "file", "dir", "url", "main", "dirname", "filename"];
+export const IMPORT_META_MEMBERS = [
+  "path",
+  "file",
+  "dir",
+  "url",
+  "main",
+  "dirname",
+  "filename",
+];
 
 // Declarations that parse but have no meaning yet, wherever they appear.
 export function unsupportedDeclaration(s: Ref<Stmt>): CompileError | undefined {
@@ -40,7 +86,12 @@ export function unsupportedDeclaration(s: Ref<Stmt>): CompileError | undefined {
     case "interface":
       return unsupported("unsupported.localInterfaces", s);
     case "class":
-      return unsupported(s.decorators.length > 0 ? "unsupported.decorators" : "unsupported.localClasses", s);
+      return unsupported(
+        s.decorators.length > 0
+          ? "unsupported.decorators"
+          : "unsupported.localClasses",
+        s,
+      );
     case "enum":
       return unsupported("unsupported.localEnums", s);
     case "namespace":
@@ -63,6 +114,10 @@ export function unsupportedDeclaration(s: Ref<Stmt>): CompileError | undefined {
 
 // The E0801 refusal of a form with no meaning yet: the catalog's `key`, `<what> are not supported
 // yet` as a whole message, with `args`.
-export function unsupported<S extends Span>(key: string, at: Ref<S>, args: string[] = []): CompileError {
+export function unsupported<S extends Span>(
+  key: string,
+  at: Ref<S>,
+  args: string[] = [],
+): CompileError {
   return catalogued("E0801", key, args, at.start, at.end);
 }
