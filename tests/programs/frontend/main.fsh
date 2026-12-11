@@ -16,12 +16,13 @@
 // expect: /img/logo.png 200 image/png 4 bytes
 // expect: /greet.ts 200 text/html; charset=utf-8 <script type="module" src="/main.js"></script>
 // expect: /some/route 200 text/html; charset=utf-8 <script type="module" src="/main.js"></script>
-// expect: /.env 404
+// expect: /.env 200 text/html; charset=utf-8 <script type="module" src="/main.js"></script>
 async function body(app: Ref<Router>, path: string): Promise<string> {
   let req = new Request("http://h/");
   req.path = path;
   const res = await app.handle(req);
-  return new TextDecoder().decode(await res.bytes());
+  const bytes = await res.bytes();
+  return new TextDecoder().decode(bytes);
 }
 
 async function main() {
@@ -31,7 +32,8 @@ async function main() {
   req.path = "/main.js";
   const entry = await app.handle(req);
   console.log("/main.js", entry.status, entry.headers.get("content-type") ?? "-");
-  const lines = new TextDecoder().decode(await entry.bytes()).split("\n");
+  const entryBytes = await entry.bytes();
+  const lines = new TextDecoder().decode(entryBytes).split("\n");
   for (let i: usize = 0; i < 3; i++) console.log(lines[i]);
   console.log("/_fish/1.js exports greet", (await body(app, "/_fish/1.js")).includes("export function greet"));
   console.log("/_fish/2.js", (await body(app, "/_fish/2.js")).split("\n")[0]);

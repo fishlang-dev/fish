@@ -1517,7 +1517,7 @@ export class Library<C extends Context> {
   /** @throws {CompileError} */
   constAssertion(this: Mut<this>, given: Ref<Expr>): Type {
     const now = this.ctx.tables().rewrites.rewritten(given);
-    return now !== undefined
+    return now !== undefined && !this.ctx.view().tupleLiterals.has(now)
       ? this.constAssertionNow(now)
       : this.constAssertionNow(given);
   }
@@ -1571,7 +1571,9 @@ export class Library<C extends Context> {
   /** @throws {CompileError} */
   private constType(this: Mut<this>, given: Ref<Expr>): Type {
     const now = this.ctx.tables().rewrites.rewritten(given);
-    return now !== undefined
+    // A tuple literal checked before was rewritten into the object it is laid out as; a body
+    // checked again types it as the array written.
+    return now !== undefined && !this.ctx.view().tupleLiterals.has(now)
       ? this.ctx.constKeyed(now)
       : this.ctx.constKeyed(given);
   }

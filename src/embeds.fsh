@@ -68,13 +68,7 @@ export function lowerStaticEmbeds(
           at,
         ),
       );
-      args.push({
-        id: nextId(ids),
-        kind: "ident",
-        name,
-        start: at.start,
-        end: at.end,
-      });
+      args.push(cloned(ids, name, at));
       method = "__staticEmbedded";
     } else args.push(cloneExpr(call.args[1]!));
     if (rest.length > 0)
@@ -240,4 +234,33 @@ function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
       at.end,
     );
   return items.join(", ");
+}
+
+// `name.clone()`: a top-level const is only ever read, so the route is handed a copy of it.
+export function cloned(ids: Mut<Ids>, name: string, at: Ref<Span>): Expr {
+  const object: Expr = {
+    id: nextId(ids),
+    kind: "ident",
+    name,
+    start: at.start,
+    end: at.end,
+  };
+  return {
+    id: nextId(ids),
+    kind: "call",
+    callee: {
+      id: nextId(ids),
+      kind: "member",
+      object,
+      name: "clone",
+      optional: false,
+      start: at.start,
+      end: at.end,
+    },
+    typeArgs: [],
+    args: [],
+    optional: false,
+    start: at.start,
+    end: at.end,
+  };
 }
