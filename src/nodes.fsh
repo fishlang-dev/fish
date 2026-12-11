@@ -107,16 +107,16 @@ import {
   withIdTypeParam,
   type Replacements,
 } from "./rebuild.fsh";
-import { collectIdsNode, forEachChild, nodeIdOf, walkWhile, type AnyNode, type NodeTypes } from "./walk.fsh";
+import { collectIdsNode, forEachChild, nodeIdOf, visitAt, type AnyNode, type NodeTypes } from "./walk.fsh";
 
 export { nextId, type Id, type Ids } from "./ids.fsh";
-export { forEachChild, nodeIdOf, walkWhile, type AnyNode } from "./walk.fsh";
+export { forEachChild, nodeIdOf, type AnyNode } from "./walk.fsh";
 
 export type NodeOf<K extends keyof NodeTypes> = NodeTypes[K];
 // The node types a walk can start from: nodes, or arrays of them.
 export type RootKind = Exclude<keyof NodeTypes, "stmts">;
 
-// A copy of the tagged reference `root` holds, so it can be handed on more than once.
+// Reborrows `root` so `visitAt` can be called repeatedly in a loop.
 export function reborrowNode(root: Ref<AnyNode>): AnyNode {
   if (root.of === "typeNode") return { of: "typeNode", node: root.node };
   if (root.of === "expr") return { of: "expr", node: root.node };
@@ -140,6 +140,26 @@ export function reborrowNode(root: Ref<AnyNode>): AnyNode {
   if (root.of === "jsName") return { of: "jsName", node: root.node };
   if (root.of === "func") return { of: "func", node: root.node };
   return { of: "stmts", node: root.node };
+}
+
+// Calls `each` on `root` and every node under it, each node before those it holds; `each`
+// returning false skips those. Lists of statements are walked through, not given.
+export function walkWhile(root: AnyNode, each: (n: AnyNode) => boolean): void {
+  let steps: usize[] = [];
+  while (true) {
+    const r = visitAt(reborrowNode(root), steps, 0, (n) => each(n));
+    if (r === 0) {
+      if (steps.length === 0) return;
+      const last = steps.pop()!;
+      steps.push(last + 1);
+    } else {
+      if (steps.length === 0) return;
+      steps.pop();
+      if (steps.length === 0) return;
+      const prev = steps.pop()!;
+      steps.push(prev + 1);
+    }
+  }
 }
 
 // Calls `each` on `root` and every node under it, each node before those it holds. Lists of
