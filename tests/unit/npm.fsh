@@ -8,7 +8,7 @@ import { fishc, removed, same, scratch } from "./support.fsh";
 // What stops a program that type-checks with a package's declarations: a form that can't run
 // yet, or a package with no JS to bundle, as these fixtures have only declarations.
 function typeChecked(out: string): boolean {
-  return /(reading this package's const isn't supported yet|this call gives a package's function a value with no JS form yet|has no JS Fish could bundle|turning a Fish value into a JS value isn't supported yet)/.test(
+  return /(reading this package's const isn't supported yet|this call gives a package's function a value with no JS form yet|has no JS Fish could bundle|a Fish value becomes a JS value only where a call or a write gives it to JS)/.test(
     out,
   );
 }
@@ -334,7 +334,9 @@ test("a Fish value made a JsValue stops the program, and an import not called bu
     ]),
   );
   assert(
-    made.startsWith("turning a Fish value into a JS value isn't supported yet"),
+    made.startsWith(
+      "a Fish value becomes a JS value only where a call or a write gives it to JS",
+    ),
     `a Fish value as a JsValue: ${made}`,
   );
   same(

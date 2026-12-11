@@ -5026,6 +5026,7 @@ function lintPaths(
         found = unsuppressedHits(
           src,
           needless(path, findManifest(dirname(path)), src, wanted),
+          wanted,
         );
         // A guided hit, as C1's, has no edit and stays reported.
         const fixable = found.filter((h) => h.edits !== undefined).length;
@@ -5100,6 +5101,7 @@ function lintPaths(
             importsOf(path, settled),
             ts,
           ).filter((h) => wanted === undefined || wanted.includes(h.rule)),
+          wanted,
         );
       }
       found.sort((a, b) =>
@@ -5199,9 +5201,14 @@ function configOf(path: string, src: string): TsOptions | undefined {
 }
 
 // The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
-// each rule id a suppression gives that turned nothing off. A warning's name is the build's to judge.
+// each rule id a suppression gives that turned nothing off. A warning's name is the build's to judge,
+// and a rule's that `ran`, when given, leaves out isn't this run's.
 /** @throws {CompileError} */
-function unsuppressedHits(src: string, found: Hit[]): Hit[] {
+function unsuppressedHits(
+  src: string,
+  found: Hit[],
+  ran: Ref<string[] | undefined>,
+): Hit[] {
   let sups = commentSuppressions(src, 0);
   if (!src.includes("allow") && sups.length === 0) return found;
   let allows = allowsOf(parseWithComments(src, { last: 0 }).program, "allow");
@@ -5210,7 +5217,7 @@ function unsuppressedHits(src: string, found: Hit[]): Hit[] {
     found,
     (h) => h.rule,
     sups,
-    (n) => RULES.includes(n),
+    (n) => RULES.includes(n) && (ran === undefined || ran!.includes(n)),
   );
   let out = kept;
   for (const w of unused)
@@ -9403,7 +9410,7 @@ function dbDiff(
 // command is `upgrade`, which moves the global fishc whatever a package pins.
 /** @throws {IoError} */
 function pinnedFishc(): { version: string; binary: string } | undefined {
-  if (Bun.argv[2] === "upgrade") return undefined;
+  if (Bun.argv.length > 2 && Bun.argv[2] === "upgrade") return undefined;
   const manifest = findManifest(process.cwd());
   if (manifest === undefined) return undefined;
   const src = readFileSync(manifest!, "utf8");

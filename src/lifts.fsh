@@ -180,11 +180,18 @@ export const LIFTS: Lift[] = [
     feature: "Method values on any receiver",
     today:
       "put the object in a const first, as in 'const o = ...', then take the method from 'o'",
-    keys: [
-      "expr.methodValuePlace",
-      "expr.bindPlace",
-      "unsupported.bindArguments",
-    ],
+    keys: ["expr.methodValuePlace", "expr.bindPlace"],
+  },
+  {
+    feature: "References given by match",
+    today:
+      "give a copy with '.clone()' or a field of it, or match on a value just made to move its parts out",
+    keys: ["expr.matchReference", "expr.matchReferenceHandle"],
+  },
+  {
+    feature: "Arguments bound with .bind",
+    today: "write an arrow, as in '(x) => f.call(o, 1, x)'",
+    keys: ["unsupported.bindArguments"],
   },
   {
     feature: "Functions held in fields, arrays, maps and unions",

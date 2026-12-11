@@ -641,6 +641,7 @@ function withSyntax(
   if (all.length === 1) return all.shift()!;
   let out = compileErrors(all);
   out.names = copyNames(e!.names);
+  out.borrows = e!.borrows.map((b) => ({ ...b }));
   return out;
 }
 

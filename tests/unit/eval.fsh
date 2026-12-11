@@ -2,6 +2,7 @@
 // JSON, YAML or TOML, with imports, types and asserts as in any program.
 import { join } from "std:path";
 import { written, type Data } from "../../src/eval.fsh";
+import type { Span } from "../../src/parser.fsh";
 import { fishc, removed, same, scratch, write } from "./support.fsh";
 
 const LIB = `import assert from "node:assert";
@@ -178,7 +179,7 @@ test("a config without a default value, or a value TOML can't hold, is refused",
 });
 
 test("strings YAML would read as something else are quoted, and TOML floats keep a point", () => {
-  const at = { start: 0, end: 0 };
+  const at: Span = { start: 0, end: 0 };
   const d: Data = {
     kind: "table",
     entries: [
@@ -187,6 +188,14 @@ test("strings YAML would read as something else are quoted, and TOML floats keep
       { key: "a b", value: { kind: "list", items: [] } },
     ],
   };
-  same(written(d, "yaml", at), `"on": "yes"\nratio: 2\n"a b": []\n`, "yaml");
-  same(written(d, "toml", at), `on = "yes"\nratio = 2.0\n"a b" = []\n`, "toml");
+  try {
+    same(written(d, "yaml", at), `"on": "yes"\nratio: 2\n"a b": []\n`, "yaml");
+    same(
+      written(d, "toml", at),
+      `on = "yes"\nratio = 2.0\n"a b" = []\n`,
+      "toml",
+    );
+  } catch (e) {
+    assert(false, e.message);
+  }
 });

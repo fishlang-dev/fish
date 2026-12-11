@@ -413,17 +413,19 @@ function reachImport(
     if (name === "*" || name === "default")
       for (const c of BUN_ALL) hit(hits, m, c, start, end, "Import", specifier);
     else hit(hits, m, bunMember(name), start, end, "Import", specifier);
-  } else if (path.startsWith("std:"))
+  } else if (path.startsWith("std:")) {
+    // A use of one of its functions is named by the function, as written where it is used.
+    const whole = name === "*" || name === "default";
     hit(
       hits,
       m,
       BY_MODULE.get(path.slice("std:".length as i64)),
       start,
       end,
-      "Import",
-      specifier,
+      whole ? "Import" : "Name",
+      whole ? specifier : name,
     );
-  else {
+  } else {
     const t = r.index.get(path);
     if (t === undefined) return;
     if (name === "*" || name === "default") whole(loaded, t, queue);
