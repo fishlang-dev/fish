@@ -184,7 +184,7 @@ test(
       `capabilities = ["fs"]`,
       "",
       "lib.fsh",
-      `${READS}export async function get(): Promise<string> { return await (await fetch("http://x")).text(); }\n`,
+      `${READS}export async function get(): Promise<string> throws AbortError | IoError { const r = await fetch("http://x"); return await r.text(); }\n`,
     );
     passes(check(app), "a fetch in a function nothing calls");
     removed(root);
