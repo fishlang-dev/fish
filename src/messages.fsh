@@ -4830,9 +4830,9 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.genericMethodsPackageTypes":
     "generic methods of a package's types are not supported yet",
   "unsupported.bindArguments":
-    "arguments bound after the 'this' with '.bind' are not supported yet; write an arrow, as in '(x) => f.call(o, 1, x)'",
+    "arguments bound after the 'this' with '.bind' are not supported yet",
   "unsupported.bindingGenericFunctions":
-    "generic functions bound with '.bind' are not supported yet; write an arrow calling it with '.call'",
+    "generic functions bound with '.bind' are not supported yet",
   "unsupported.genericMethodsUsedValues":
     "generic methods used as values are not supported yet",
   "unsupported.genericNestedFunctions":
