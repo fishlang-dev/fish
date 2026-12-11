@@ -661,7 +661,8 @@ export function expectedErrorsIn(text: string): ExpectedError[] {
     const at = m.index! as i64;
     if (!comments.includes(at as usize)) continue;
     const lineEnd = text.indexOf("\n", at);
-    if (lineEnd < 0) continue;
+    // A comment ending the text has no line after it to expect an error on.
+    if (lineEnd < 0 || (lineEnd as usize) + 1 >= text.length) continue;
     const nextEnd = text.indexOf("\n", lineEnd + 1);
     const end: usize = nextEnd < 0 ? text.length : (nextEnd as usize);
     const words = m[1]!.split(/[\s,]+/).filter((n) => n !== "");
