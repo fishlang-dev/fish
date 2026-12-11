@@ -18,7 +18,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // reads; "rc" holds objects reference-counted, as `src/refcounted.fsh` lowers them.
 // `rustDependencies` is the `[rust-dependencies]` table, when the manifest has one.
 // `capabilities` is what the package says it uses of what a dependency must be granted, and
-// `capabilitiesStated` says it gives that list: without one, what it uses is computed from its code.
+// `capabilitiesStated` says it gives that list: a dependency without one is refused once it uses any.
 // `reads`: the globs `[comptime] reads` lists, the package's files comptime may read.
 // `include` and `exclude`: globs choosing which of its tracked files `fishc publish` packs.
 // `sqlSchema`: the file of CREATE TABLE statements `[sql] schema` names, relative to the package,

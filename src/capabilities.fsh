@@ -1,6 +1,6 @@
 // What a program and its dependencies reach beyond computing, found in the code the program can
-// reach, the check that each dependency stays within what the program grants it (and what its own
-// fish.toml states, when it states any), and `fishc capabilities`' report of them.
+// reach, the check that each dependency stays within what the program grants it and what its own
+// fish.toml states, and `fishc capabilities`' report of them.
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Package } from "./dependencies.fsh";
 import { CAPABILITIES, type Capability } from "./manifest.fsh";
@@ -354,6 +354,14 @@ function refusal(kind: string, pkg: string, c: Capability, wanted: Ref<Capabilit
   return catalogued("E0910", `capabilities.${kind}${u.how}${u.through !== undefined ? "Through" : ""}`, args, u.start, u.end);
 }
 
+// The refusal of a package whose fish.toml states no capabilities list using `c` at `u`, with the
+// list to write, `wanted`, naming everything it uses.
+function unlisted(pkg: string, c: Capability, wanted: Ref<Capability[]>, u: Ref<Use>): CompileError {
+  let args = [pkg, c, described(u), quoted(wanted)];
+  if (u.through !== undefined) args.push(u.through!);
+  return catalogued("E0910", u.through !== undefined ? "capabilities.unlistedThrough" : "capabilities.unlisted", args, u.start, u.end);
+}
+
 // The site of `u` in module `m`, as `file:line, by <what>`.
 function siteOf(m: Ref<Module>, u: Ref<Use>): string {
   const line = m.src.slice(0, (u.start - m.base) as i64).split("\n").length;
@@ -388,7 +396,8 @@ function ownUses(loaded: Ref<Loaded>, reached: Ref<Uses[]>): Map<string, Uses> {
 }
 
 // Refuses a dependency reaching a capability that the program's fish.toml doesn't grant it, or that
-// its own fish.toml doesn't state when it states a list. The program's own package may use anything.
+// its own fish.toml doesn't state, a package stating no list stating nothing. The program's own
+// package may use anything.
 /** @throws {CompileError} */
 export function checkCapabilities(loaded: Ref<Loaded>): void {
   const packages: Ref<Package[] | undefined> = loaded.fish;
@@ -397,8 +406,13 @@ export function checkCapabilities(loaded: Ref<Loaded>): void {
   const own = ownUses(loaded, reachedUses(loaded));
   for (let i: usize = 1; i < packages.length; i++) {
     const p: Ref<Package> = packages[i]!;
-    if (p.manifest.capabilitiesStated !== true) continue;
-    for (const [c, u] of effective(p.dir, packages, own)) {
+    const uses = effective(p.dir, packages, own);
+    if (p.manifest.capabilitiesStated !== true) {
+      let wanted: Capability[] = [];
+      for (const [c, _] of uses) wanted.push(c);
+      for (const [c, u] of uses) throw unlisted(p.manifest.name, c, wanted, u);
+    }
+    for (const [c, u] of uses) {
       if (p.manifest.capabilities.includes(c)) continue;
       const wanted: Capability[] = [...p.manifest.capabilities, c];
       throw refusal("undeclared", p.manifest.name, c, wanted, u);
