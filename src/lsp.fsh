@@ -709,7 +709,8 @@ export function complete(session: Session, path: string, text: string, offset: u
   const object = typeEnding(last[0]!.index, from, objectEnd);
   if (object !== undefined) {
     const members = membersOf(last[0]!.kept.checked, object!, objectEnd);
-    return items(last[0]!.kept.checked, members);
+    // A class's name alone checks as its constructor, a function value with no members of its own.
+    if (members.length > 0 || !bare) return items(last[0]!.kept.checked, members);
   }
   if (bare) return items(last[0]!.kept.checked, staticsOf(last[0]!.kept.checked, last[0]!.kept.loaded.modules, name, objectEnd));
   return none;
