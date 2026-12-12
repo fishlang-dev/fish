@@ -8,7 +8,18 @@ import type { Stmt } from "./parser.fsh";
 export type Fold = { start: usize; end: usize; imports: boolean };
 export type Extent = { start: usize; end: usize };
 
-const FOLDED = new Set(["function", "arrow", "class", "interface", "enum", "namespace", "method", "constructor", "get", "set"]);
+const FOLDED = new Set([
+  "function",
+  "arrow",
+  "class",
+  "interface",
+  "enum",
+  "namespace",
+  "method",
+  "constructor",
+  "get",
+  "set",
+]);
 
 // Each function, class, interface, enum, namespace and `match` arm in `program`, and each run of
 // consecutive imports at its top, however many lines each covers.
@@ -42,18 +53,28 @@ function folding(n: AnyNode, out: Mut<Fold[]>): void {
 
 function folded(n: Ref<AnyNode>): boolean {
   switch (n.of) {
-    case "stmt": return FOLDED.has(n.node.kind);
-    case "expr": return FOLDED.has(n.node.kind);
-    case "classMember": return FOLDED.has(n.node.kind);
-    case "objectProp": return FOLDED.has(n.node.kind);
-    case "matchArm": return true;
-    default: return false;
+    case "stmt":
+      return FOLDED.has(n.node.kind);
+    case "expr":
+      return FOLDED.has(n.node.kind);
+    case "classMember":
+      return FOLDED.has(n.node.kind);
+    case "objectProp":
+      return FOLDED.has(n.node.kind);
+    case "matchArm":
+      return true;
+    default:
+      return false;
   }
 }
 
 // The spans in `program`, a document `length` long, holding `offset`, innermost first, each given
 // once: a node's, or a statement list's from its first statement to its last.
-export function selection(program: Ref<Stmt[]>, offset: usize, length: usize): Extent[] {
+export function selection(
+  program: Ref<Stmt[]>,
+  offset: usize,
+  length: usize,
+): Extent[] {
   let chain: Extent[] = [];
   holding({ of: "stmts", node: program }, offset, 0, length, chain);
   return chain;
@@ -61,15 +82,33 @@ export function selection(program: Ref<Stmt[]>, offset: usize, length: usize): E
 
 // Whether `n` holds `offset` inside its parent's span, `low` to `high`; the spans holding it, `n`'s
 // last, are added to `chain` when it does. A node the parser made up, outside its parent, holds none.
-function holding(n: AnyNode, offset: usize, low: usize, high: usize, chain: Mut<Extent[]>): boolean {
+function holding(
+  n: AnyNode,
+  offset: usize,
+  low: usize,
+  high: usize,
+  chain: Mut<Extent[]>,
+): boolean {
   const [start, end] = extent(n);
-  if (end <= start || offset < start || offset > end || start < low || end > high) return false;
+  if (
+    end <= start ||
+    offset < start ||
+    offset > end ||
+    start < low ||
+    end > high
+  )
+    return false;
   let found = false;
   forEachChild(n, (c) => {
     if (!found) found = holding(c, offset, start, end, chain);
   });
   const last = chain.length - 1;
-  if (chain.length === 0 || chain[last]!.start !== start || chain[last]!.end !== end) chain.push({ start, end });
+  if (
+    chain.length === 0 ||
+    chain[last]!.start !== start ||
+    chain[last]!.end !== end
+  )
+    chain.push({ start, end });
   return true;
 }
 

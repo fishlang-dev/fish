@@ -12,6 +12,7 @@ function main() {
 }
 // error: 10:9: error[E0201]: 'p.x' can't be used here because 'p' was moved
 // error: 9:13: note: 'p' moved here: passing it to 'sum' hands it over, as if 'sum' kept it; pass 'p.clone()' to keep a copy
+// spec: memory.ownership normative
 // case: move_after_let
 class Box {
   n: i64 = 1
@@ -24,6 +25,7 @@ function main() {
 }
 // error: 'a.n' can't be used here because 'a' was moved
 // error: note: 'a' moved here: 'b' owns it now; use 'a.clone()' to keep a copy
+// spec: memory.ownership normative
 // case: move_and_assign_skipped
 // The value of '&&=' may not run, so what it would assign may not be there.
 class B {

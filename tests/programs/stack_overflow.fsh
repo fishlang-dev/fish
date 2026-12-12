@@ -11,6 +11,7 @@ function main() {
   console.log(down(0));
 }
 
+// spec: errors.panic implementation
 // case: stack_overflow_async
 // panic: thread 'worker' has overflowed its stack
 function down(n: i64): i64 {

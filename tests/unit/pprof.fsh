@@ -1,8 +1,8 @@
 // std:pprof: a --heap-profile or --profile build serving its profiles in pprof's format, to a
 // request bearing FISH_PPROF_TOKEN.
-import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {
@@ -59,11 +59,22 @@ test("pprof: a --heap-profile build serves a heap profile fishc heap diff reads"
   try {
     const file = join(root, "main.fsh");
     const bin = join(root, "main");
-    write(file, server("/debug/pprof/heap", "heapProfile", "/debug/pprof/heap"));
+    write(
+      file,
+      server("/debug/pprof/heap", "heapProfile", "/debug/pprof/heap"),
+    );
     const built = fishc(root, ["build", file, "--heap-profile", "-o", bin]);
     assert(built.code === 0, `build failed:\n${built.err}`);
-    const run = spawnSync("env", ["FISH_PPROF_TOKEN=t0k", `FISH_HEAP_PROFILE=${join(root, "exit")}`, bin], { cwd: root });
-    assert(run.status === 0 && text(run.stdout).trim() === "200 application/octet-stream 200 true", `run failed: ${text(run.stdout)}${text(run.stderr)}`);
+    const run = spawnSync(
+      "env",
+      ["FISH_PPROF_TOKEN=t0k", `FISH_HEAP_PROFILE=${join(root, "exit")}`, bin],
+      { cwd: root },
+    );
+    assert(
+      run.status === 0 &&
+        text(run.stdout).trim() === "200 application/octet-stream 200 true",
+      `run failed: ${text(run.stdout)}${text(run.stderr)}`,
+    );
     const got = join(root, "got.pb");
     const diff = fishc(root, ["heap", "diff", got, got]);
     assert(diff.code === 0, `diff failed:\n${diff.err}`);
@@ -77,18 +88,42 @@ test("pprof: a --profile build serves the CPU samples of the seconds asked for",
   try {
     const file = join(root, "main.fsh");
     const bin = join(root, "main");
-    write(file, server("/debug/pprof/profile", "cpuProfile", "/debug/pprof/profile?seconds=1"));
+    write(
+      file,
+      server(
+        "/debug/pprof/profile",
+        "cpuProfile",
+        "/debug/pprof/profile?seconds=1",
+      ),
+    );
     const built = fishc(root, ["build", file, "--profile", "-o", bin]);
     assert(built.code === 0, `build failed:\n${built.err}`);
-    const run = spawnSync("env", ["FISH_PPROF_TOKEN=t0k", `FISH_PROFILE=${join(root, "exit.folded")}`, bin], { cwd: root });
-    assert(run.status === 0 && text(run.stdout).trim() === "200 application/octet-stream 200 true", `run failed: ${text(run.stdout)}${text(run.stderr)}`);
+    const run = spawnSync(
+      "env",
+      [
+        "FISH_PPROF_TOKEN=t0k",
+        `FISH_PROFILE=${join(root, "exit.folded")}`,
+        bin,
+      ],
+      { cwd: root },
+    );
+    assert(
+      run.status === 0 &&
+        text(run.stdout).trim() === "200 application/octet-stream 200 true",
+      `run failed: ${text(run.stdout)}${text(run.stderr)}`,
+    );
     let strings = "";
     try {
       strings = readFileSync(join(root, "got.pb"), "utf8");
     } catch (e) {
       assert(false, `no profile: ${e.message}`);
     }
-    assert(strings.includes("samples") && strings.includes("nanoseconds") && strings.includes("burn"), `not a CPU profile naming burn: ${strings.length} characters`);
+    assert(
+      strings.includes("samples") &&
+        strings.includes("nanoseconds") &&
+        strings.includes("burn"),
+      `not a CPU profile naming burn: ${strings.length} characters`,
+    );
   } finally {
     removed(root);
   }

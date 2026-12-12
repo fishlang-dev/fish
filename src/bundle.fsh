@@ -1,38 +1,650 @@
-import { catalogued, CompileError } from "./diag.fsh";
-import type { Package } from "./modules.fsh";
+import { createHash } from "std:crypto";
+import { readFileSync, realpathSync } from "std:fs";
+import { basename, dirname, join, relative } from "std:path";
+import { catalogued, CompileError, locate } from "./diag.fsh";
+import { eraseTypes } from "./erase.fsh";
+import { scanJs, type JsScan } from "./jsimports.fsh";
+import { moduleKind, resolveJs } from "./noderesolve.fsh";
+import type { Span } from "./parser.fsh";
 
-// The JS a program's packages run as: one ESM module made by Bun's bundler, exporting the
-// namespace of the program's n-th package specifier as `p<n>`. Each specifier is imported from a
-// file that exists only in memory, in the directory its import resolves from, so node_modules is
-// searched from there as Node would.
+// A package the program imports, as loading the program records it.
+type Package = { specifier: string; dir: string; at: Span };
 
-type Request = { specifier: string; dir: string; index: usize }[];
-// The bundled JS, or a refusal with its code: a missing package, or one needing a module Fish's
-// JS lacks. Only one half is printed, so each field is optional, as a native build checks the
-// fields it parses.
-type Result = { js?: string; index?: usize; message?: string; code?: string };
-type BundleInput = { request: Request; shims: [string, string][] };
+// The JS a program's packages run as, bundled while compiling with Node's resolution: a JSON
+// object of every module's source by its id, and each module's links from the specifiers it
+// imports to the ids they resolve to, which the engine's module loader reads. ES modules are
+// kept as written; CommonJS files run as functions of a registry module, `fish:cjs`, with a
+// synchronous `require`; and the entry, `fish:packages`, exports the namespace of the program's
+// n-th package specifier as `p<n>`. A module's id is its path from the program's directory.
 
-// Bundles the packages at `used`, the indexes of those the program's code reaches, with Bun's
-// bundler, run as a `bun` process found on PATH.
-/** @throws {CompileError | Error | IoError | JsonError} */
+// A module of the bundle: its source as it runs, how it runs, what it imports, the names ES
+// modules import from it, whether a CommonJS file requires it, and the program's package whose
+// import first reached it.
+type Unit = {
+  id: string;
+  file: string;
+  source: string;
+  kind: "esm" | "cjs" | "json";
+  scan: JsScan;
+  links: [string, string][];
+  requested: string[];
+  required: boolean;
+  owner: usize;
+};
+// `browser` marks a frontend's bundle, resolved under the browser's conditions, and blames its
+// refusals at `at`.
+type Bundler = {
+  base: string;
+  units: Unit[];
+  queue: usize[];
+  shims: string[];
+  browser: boolean;
+  at: Span;
+};
+
+// An npm package the bundle kept: its name and version from its package.json, a SHA-256 over the
+// files of it the bundle kept, whether the program imports it itself, and the kept packages it
+// imports, each as `name@version`.
+export type NpmPart = {
+  name: string;
+  version: string;
+  sha256: string;
+  direct: boolean;
+  dependsOn: string[];
+};
+
+// The IR comment line a kept package is carried through a build as, and kept in its output cache.
+export const NPM_MARK = "; fsh.npm ";
+
+// The kept packages the IR's marks name, each once.
+export function npmPartsIn(lines: Ref<string[]>): NpmPart[] {
+  let parts: NpmPart[] = [];
+  for (const line of lines) {
+    if (!line.startsWith(NPM_MARK)) continue;
+    try {
+      const part = JSON.parse<NpmPart>(line.slice(NPM_MARK.length as i64));
+      if (
+        !parts.some((p) => p.name === part.name && p.version === part.version)
+      )
+        parts.push(part);
+    } catch (_e) {}
+  }
+  return parts;
+}
+
+// Bundles the packages at `used`, the indexes of those the program's code reaches.
+/** @throws {CompileError} */
 export function bundle(packages: Ref<Package[]>, used: Ref<usize[]>): string {
-  let request: Request = [];
+  return bundleKept(packages, used).json;
+}
+
+// `bundle`, with the npm packages it kept.
+/** @throws {CompileError} */
+export function bundleKept(
+  packages: Ref<Package[]>,
+  used: Ref<usize[]>,
+): { json: string; npm: NpmPart[] } {
+  let b: Bundler = {
+    base: realDir(packages[used[0]!]!.dir),
+    units: [],
+    queue: [],
+    shims: [],
+    browser: false,
+    at: { start: 0, end: 0 },
+  };
+  let entries: [usize, usize][] = [];
   for (const index of used) {
     const p: Ref<Package> = packages[index]!;
-    request.push({ specifier: p.specifier, dir: p.dir, index });
+    const r = resolveJs(
+      join(p.dir, "__fish_packages__.js"),
+      p.specifier,
+      false,
+    );
+    if (r.kind === "builtin")
+      throw nodeModule(packages, index, r.name, undefined);
+    if (r.kind === "missing") throw noJs(packages, index, r.why);
+    if (r.kind === "file") entries.push([index, unitOf(b, r.file, index)]);
   }
-  const bun = Bun.which("bun");
-  const first: Ref<Package> = packages[used[0]!]!;
-  if (bun === null) throw catalogued("E0901", "bundle.needsBun", [], first.at.start, first.at.end);
-  const input: BundleInput = { request, shims: SHIMS.slice() };
-  const run = Bun.spawnSync([bun, "-e", BUNDLER], { stdin: new TextEncoder().encode(JSON.stringify(input)) });
-  if (run.exitCode !== 0) throw new Error(`bundling the program's packages failed:\n${new TextDecoder().decode(run.stderr)}`);
-  const result = JSON.parse<Result>(new TextDecoder().decode(run.stdout));
-  if (result.js !== undefined) return result.js;
-  const at: Ref<Package> = packages[result.index ?? 0]!;
-  if (result.message === undefined) throw catalogued(result.code !== undefined ? result.code : "E0901", "bundle.noResult", [], at.at.start, at.at.end);
-  throw new CompileError(result.code !== undefined ? result.code : "E0901", result.message!, at.at.start, at.at.end);
+  while (b.queue.length > 0) {
+    const u = b.queue.shift()!;
+    read(b, u, packages);
+    link(b, u, packages);
+  }
+  let direct: usize[] = [];
+  for (const [_index, u] of entries) direct.push(u);
+  return { json: written(b, entries), npm: keptPackages(b, direct) };
+}
+
+// The directory of the npm package below node_modules a file belongs to.
+function npmRoot(file: string): string | undefined {
+  const m = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(file);
+  return m === null ? undefined : m[1]!;
+}
+
+type Kept = { key: string; part: NpmPart; files: string[] };
+
+// The `name@version` of the package at `root`, read once.
+function keyAt(
+  keys: Mut<Map<string, { name: string; version: string }>>,
+  root: string,
+): { name: string; version: string } {
+  const known = keys.get(root);
+  if (known !== undefined) return known!.clone();
+  const meta = metaOf(root);
+  keys.set(root, meta.clone());
+  return meta;
+}
+
+// The npm packages the bundle's units belong to, by name and version, sorted by name. Two copies of
+// one version, installed at two places, are one part whose hash covers both.
+function keptPackages(b: Ref<Bundler>, direct: Ref<usize[]>): NpmPart[] {
+  let kept: Kept[] = [];
+  let keys = new Map<string, { name: string; version: string }>();
+  for (let u: usize = 0; u < b.units.length; u++) {
+    const root = npmRoot(b.units[u]!.file);
+    if (root === undefined) continue;
+    const meta = keyAt(keys, root!);
+    const key = `${meta.name}@${meta.version}`;
+    let at = kept.findIndex((k) => k.key === key);
+    if (at < 0) {
+      kept.push({
+        key,
+        part: {
+          name: meta.name,
+          version: meta.version,
+          sha256: "",
+          direct: false,
+          dependsOn: [],
+        },
+        files: [],
+      });
+      at = (kept.length - 1) as i64;
+    }
+    let k: Mut<Kept> = kept[at as usize]!;
+    k.files.push(b.units[u]!.file);
+    if (direct.includes(u)) k.part.direct = true;
+    for (const [_from, to] of b.units[u]!.links) {
+      for (const t of b.units) {
+        if (t.id !== to) continue;
+        const other = npmRoot(t.file);
+        if (other === undefined || other === root) continue;
+        const dep = keyAt(keys, other!);
+        const named = `${dep.name}@${dep.version}`;
+        if (named !== key && !k.part.dependsOn.includes(named))
+          k.part.dependsOn.push(named);
+      }
+    }
+  }
+  let parts: NpmPart[] = [];
+  for (const k of kept) {
+    let files: [string, string][] = [];
+    for (const f of k.files) files.push([relative(npmRoot(f)!, f), f]);
+    files.sort((a, c) => (a[0] < c[0] ? -1 : a[0] > c[0] ? 1 : 0));
+    let hash = createHash("sha256");
+    for (const [rel, f] of files) {
+      let text = "";
+      try {
+        text = readFileSync(f, "utf8");
+      } catch (_e) {}
+      hash.update(`${rel}\0${text}\0`);
+    }
+    let part = k.part.clone();
+    part.sha256 = hash.digest("hex");
+    part.dependsOn.sort();
+    parts.push(part);
+  }
+  parts.sort((a, c) =>
+    a.name < c.name ? -1 : a.name > c.name ? 1 : a.version < c.version ? -1 : 1,
+  );
+  return parts;
+}
+
+// The name and version of the package at `root`, from its package.json, else its directory's name.
+function metaOf(root: string): { name: string; version: string } {
+  let meta: { name?: string; version?: string } = {};
+  try {
+    meta = JSON.parse<{ name?: string; version?: string }>(
+      readFileSync(join(root, "package.json"), "utf8"),
+    );
+  } catch (_e) {}
+  return {
+    name: meta.name ?? packageOf(`${root}/`) ?? basename(root),
+    version: meta.version ?? "0.0.0",
+  };
+}
+
+// A directory by its real path, as the files resolved in it are given.
+function realDir(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch (_e) {
+    return dir;
+  }
+}
+
+// The unit for a file, added to be read when it is new.
+function unitOf(b: Mut<Bundler>, file: string, owner: usize): usize {
+  for (let i: usize = 0; i < b.units.length; i++)
+    if (b.units[i]!.file === file) return i;
+  b.units.push({
+    id: relative(b.base, file),
+    file,
+    source: "",
+    kind: "cjs",
+    scan: { imports: [], esm: false, exported: [], reexported: [] },
+    links: [],
+    requested: [],
+    required: false,
+    owner,
+  });
+  b.queue.push(b.units.length - 1);
+  return b.units.length - 1;
+}
+
+// A unit's source, its types erased when it is TypeScript, and what it imports.
+/** @throws {CompileError} */
+function read(b: Mut<Bundler>, u: usize, packages: Ref<Package[]>): void {
+  const file = b.units[u]!.file;
+  const id = b.units[u]!.id;
+  let source = "";
+  try {
+    source = readFileSync(file, "utf8");
+  } catch (e) {
+    throw noJs(packages, b.units[u]!.owner, `can't read '${id}': ${e.message}`);
+  }
+  if (/\.[mc]?ts$/.test(file)) {
+    try {
+      source = eraseTypes(source);
+    } catch (e) {
+      if (!(e instanceof CompileError)) throw e;
+      const at = locate(source, e.start);
+      throw noJs(
+        packages,
+        b.units[u]!.owner,
+        `${id}:${at.line}:${at.col}: ${e.message}`,
+      );
+    }
+  }
+  let unit: Mut<Unit> = b.units[u]!;
+  const known = moduleKind(file);
+  if (known === "json") {
+    unit.kind = "json";
+  } else {
+    unit.scan = scanJs(source);
+    unit.kind = known !== undefined ? known! : unit.scan.esm ? "esm" : "cjs";
+  }
+  unit.source = source;
+}
+
+// What a unit's imports resolve to, each new module added. An ES module's `require` is Node's
+// ReferenceError when it runs, and a CommonJS file has no static imports, so each kind of file
+// links only its own kind of import. A static import that leads nowhere is refused; a `require`
+// or `import()` that does fails when it runs, as in Node.
+/** @throws {CompileError} */
+function link(b: Mut<Bundler>, u: usize, packages: Ref<Package[]>): void {
+  const file = b.units[u]!.file;
+  const owner = b.units[u]!.owner;
+  const esm = b.units[u]!.kind === "esm";
+  const imports = b.units[u]!.scan.imports.slice();
+  for (const imp of imports) {
+    if (
+      b.units[u]!.kind === "json" ||
+      (esm && imp.kind === "require") ||
+      (!esm && imp.kind === "import")
+    )
+      continue;
+    const r = resolveJs(file, imp.specifier, imp.kind === "require", b.browser);
+    if (r.kind === "builtin") {
+      if (b.browser) {
+        if (imp.kind !== "dynamic")
+          throw catalogued(
+            "E1123",
+            "frontend.builtin",
+            [b.units[u]!.id, imp.specifier],
+            b.at.start,
+            b.at.end,
+          );
+      } else if (SHIMS.some(([name, _source]) => name === r.name)) {
+        if (!b.shims.includes(r.name)) b.shims.push(r.name);
+        b.units[u]!.links.push([imp.specifier, `node:${r.name}`]);
+      } else if (imp.kind !== "dynamic") {
+        throw nodeModule(packages, owner, r.name, packageOf(file));
+      }
+    } else if (r.kind === "missing") {
+      if (imp.kind === "import")
+        throw noJs(
+          packages,
+          owner,
+          `'${imp.specifier}', imported by '${b.units[u]!.id}', can't be found: ${r.why}`,
+        );
+    } else {
+      const t = unitOf(b, r.file, owner);
+      const to = b.units[t]!.id;
+      b.units[u]!.links.push([imp.specifier, to]);
+      for (const name of imp.names)
+        if (!b.units[t]!.requested.includes(name))
+          b.units[t]!.requested.push(name);
+      if (imp.kind === "require") b.units[t]!.required = true;
+    }
+  }
+}
+
+// The package a file inside node_modules belongs to, as node_modules names it.
+function packageOf(file: string): string | undefined {
+  const m = /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(file);
+  return m === null ? undefined : m[1]!;
+}
+
+function noJs(
+  packages: Ref<Package[]>,
+  index: usize,
+  why: string,
+): CompileError {
+  const p: Ref<Package> = packages[index]!;
+  return catalogued(
+    "E0901",
+    "bundle.noJs",
+    [p.specifier, why],
+    p.at.start,
+    p.at.end,
+  );
+}
+
+// A built-in module the bundle would need, said of the program's import that reaches it, through
+// the package that uses it when that is another.
+function nodeModule(
+  packages: Ref<Package[]>,
+  index: usize,
+  name: string,
+  user: string | undefined,
+): CompileError {
+  const p: Ref<Package> = packages[index]!;
+  const through =
+    user === undefined ||
+    p.specifier === user ||
+    p.specifier.startsWith(`${user}/`)
+      ? ""
+      : ` through '${user}'`;
+  const runtime =
+    name === "bun" || name.startsWith("bun:") ? "Bun's own" : "Node's";
+  return catalogued(
+    "E1005",
+    "bundle.nodeModule",
+    [p.specifier, runtime, name, through],
+    p.at.start,
+    p.at.end,
+  );
+}
+
+// The names ES modules may import from a CommonJS unit: those it exports as cjs-module-lexer
+// finds them, those of the modules it re-exports, and those its importers ask for.
+function facadeNames(
+  b: Ref<Bundler>,
+  u: usize,
+  seen: Mut<usize[]>,
+  out: Mut<string[]>,
+): void {
+  if (seen.includes(u)) return;
+  seen.push(u);
+  const unit: Ref<Unit> = b.units[u]!;
+  for (const name of unit.scan.exported)
+    if (!out.includes(name)) out.push(name);
+  for (const name of unit.requested) if (!out.includes(name)) out.push(name);
+  for (const spec of unit.scan.reexported) {
+    for (const [from, to] of unit.links) {
+      if (from !== spec) continue;
+      for (let t: usize = 0; t < b.units.length; t++)
+        if (b.units[t]!.id === to && b.units[t]!.kind === "cjs")
+          facadeNames(b, t, seen, out);
+    }
+  }
+}
+
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+// The ES module an ES module importing a CommonJS or JSON unit reads: `default` is its
+// `module.exports`, as in Node, and each name is read from that once it has run.
+function facade(b: Ref<Bundler>, u: usize, registryAt: string): string {
+  let names: string[] = [];
+  let seen: usize[] = [];
+  facadeNames(b, u, seen, names);
+  let out = `import { load } from ${JSON.stringify(registryAt)};\nconst m = load(${JSON.stringify(b.units[u]!.id)});\nexport default m;\n`;
+  let n: usize = 0;
+  for (const name of names) {
+    if (name === "default" || name === "*" || !IDENTIFIER.test(name)) continue;
+    out += `const n${n} = m?.[${JSON.stringify(name)}];\nexport { n${n} as ${name} };\n`;
+    n++;
+  }
+  return out;
+}
+
+// The registry CommonJS files run in. Everything in it is a hoisted function or `var`, so a cycle
+// of imports reaching it before it has run still finds `load`.
+function registry(b: Ref<Bundler>, urls: Ref<string[]>): string {
+  let out = "";
+  let builtins = "";
+  for (let i: usize = 0; i < b.shims.length; i++) {
+    const id = JSON.stringify(`node:${b.shims[i]!}`);
+    out += `import * as s${i} from ${id};\n`;
+    builtins += `    case ${id}: return s${i}.default;\n`;
+  }
+  let esm = "";
+  let factories = "";
+  let links = "";
+  let e: usize = 0;
+  for (let u: usize = 0; u < b.units.length; u++) {
+    const unit: Ref<Unit> = b.units[u]!;
+    const id = JSON.stringify(unit.id);
+    if (unit.kind === "esm") {
+      if (!unit.required) continue;
+      out += `import * as e${e} from ${urls.length > 0 ? JSON.stringify(urls[u]!) : id};\n`;
+      esm += `    case ${id}: return e${e};\n`;
+      e++;
+      continue;
+    }
+    if (unit.kind === "json")
+      factories += `    case ${id}: return function (exports, require, module) { module.exports = ${unit.source.trim()}; };\n`;
+    else
+      factories += `    case ${id}: return new Function("exports", "require", "module", "__filename", "__dirname", ${JSON.stringify(unit.source)});\n`;
+    links += `    case ${id}: return { ${unit.links.map(([from, to]) => `${JSON.stringify(from)}: ${JSON.stringify(to)}`).join(", ")} };\n`;
+  }
+  return (
+    out +
+    REGISTRY.replace("/*builtins*/", builtins)
+      .replace("/*esm*/", esm)
+      .replace("/*factories*/", factories)
+      .replace("/*links*/", links)
+  );
+}
+
+const REGISTRY = String.raw`
+function builtin(id) {
+  switch (id) {
+/*builtins*/  }
+}
+function esm(id) {
+  switch (id) {
+/*esm*/  }
+}
+function factory(id) {
+  switch (id) {
+/*factories*/  }
+}
+function linksOf(id) {
+  switch (id) {
+/*links*/  }
+  return {};
+}
+var cache;
+export function load(id) {
+  if (id.startsWith("node:")) return builtin(id);
+  const namespace = esm(id);
+  if (namespace !== undefined) return namespace;
+  if (cache === undefined) cache = new Map();
+  const kept = cache.get(id);
+  if (kept !== undefined) return kept.exports;
+  const module = { exports: {}, id, loaded: false };
+  cache.set(id, module);
+  const slash = id.lastIndexOf("/");
+  factory(id).call(module.exports, module.exports, requireFrom(id), module, id, slash < 0 ? "." : id.slice(0, slash));
+  module.loaded = true;
+  return module.exports;
+}
+function requireFrom(id) {
+  const links = linksOf(id);
+  return function require(specifier) {
+    if (!Object.hasOwn(links, specifier)) {
+      const e = new Error("Cannot find module '" + specifier + "'");
+      e.code = "MODULE_NOT_FOUND";
+      throw e;
+    }
+    return load(links[specifier]);
+  };
+}
+// A CommonJS package as the program imports it: its properties, and as its default export its
+// exports, or what a compiled ES module marked with __esModule exports as its default.
+export function namespace(mod) {
+  const ns = Object.create(null);
+  if (mod !== null && (typeof mod === "object" || typeof mod === "function")) {
+    for (const key of Object.getOwnPropertyNames(mod)) if (key !== "default") Object.defineProperty(ns, key, { get: () => mod[key], enumerable: true });
+  }
+  Object.defineProperty(ns, "default", { value: mod !== null && typeof mod === "object" && mod.__esModule ? mod.default : mod, enumerable: true });
+  return ns;
+}
+`;
+
+function member(id: string, source: string): string {
+  return `${JSON.stringify(id)}:${JSON.stringify(source)}`;
+}
+
+// The bundle as the engine reads it: every module's source by id, and each one's links.
+function written(b: Ref<Bundler>, entries: Ref<[usize, usize][]>): string {
+  let modules: string[] = [];
+  let links: string[] = [];
+  let entry = `import "fish:globals";\nimport { load, namespace } from "fish:cjs";\n`;
+  for (const [index, u] of entries) {
+    const unit: Ref<Unit> = b.units[u]!;
+    if (unit.kind === "esm")
+      entry += `export * as p${index} from ${JSON.stringify(unit.id)};\n`;
+    else
+      entry += `export const p${index} = namespace(load(${JSON.stringify(unit.id)}));\n`;
+  }
+  modules.push(member("fish:packages", entry));
+  modules.push(member("fish:globals", GLOBALS));
+  modules.push(member("fish:cjs", registry(b, [])));
+  for (const [name, source] of SHIMS)
+    if (b.shims.includes(name)) modules.push(member(`node:${name}`, source));
+  for (let u: usize = 0; u < b.units.length; u++) {
+    const unit: Ref<Unit> = b.units[u]!;
+    modules.push(
+      member(
+        unit.id,
+        unit.kind === "esm" ? unit.source : facade(b, u, "fish:cjs"),
+      ),
+    );
+    if (unit.links.length > 0)
+      links.push(
+        `${JSON.stringify(unit.id)}:{${unit.links.map(([from, to]) => `${JSON.stringify(from)}:${JSON.stringify(to)}`).join(",")}}`,
+      );
+  }
+  return `{"modules":{${modules.join(",")}},"links":{${links.join(",")}}}`;
+}
+
+// A frontend's browser code bundled as native ES modules: each a file to serve by its path below
+// the route, the entry as `<name>.js` and every other module as `_fish/<n>.js`, with each import's
+// specifier rewritten to the module it resolves to, by a URL relative to the importer. CommonJS
+// runs through the registry at `_fish/cjs.js`, and `_fish/globals.js`, imported first, gives the
+// `process.env.NODE_ENV` browser bundlers define. `read` is every file the bundle read.
+/** @throws {CompileError} */
+export function browserBundle(
+  entry: string,
+  written: string,
+  at: Span,
+): { files: [string, string][]; read: string[] } {
+  const real = realDir(entry);
+  let b: Bundler = {
+    base: dirname(real),
+    units: [],
+    queue: [],
+    shims: [],
+    browser: true,
+    at: at.clone(),
+  };
+  const packages: Package[] = [{ specifier: written, dir: b.base, at }];
+  unitOf(b, real, 0);
+  while (b.queue.length > 0) {
+    const u = b.queue.shift()!;
+    read(b, u, packages);
+    link(b, u, packages);
+  }
+  let urls: string[] = [];
+  for (let u: usize = 0; u < b.units.length; u++)
+    urls.push(
+      u === 0
+        ? `${basename(real).replace(/\.[^.]*$/, "")}.js`
+        : `_fish/${u}.js`,
+    );
+  let files: [string, string][] = [];
+  let sources: string[] = [];
+  let commonJs = false;
+  for (let u: usize = 0; u < b.units.length; u++) {
+    const unit: Ref<Unit> = b.units[u]!;
+    sources.push(unit.file);
+    let source = "";
+    if (unit.kind === "esm") source = withUrls(b, u, urls);
+    else {
+      commonJs = true;
+      source = facade(b, u, relativeUrl(urls[u]!, "_fish/cjs.js"));
+    }
+    if (u === 0)
+      source = `import ${JSON.stringify(relativeUrl(urls[0]!, "_fish/globals.js"))};\n${source}`;
+    files.push([urls[u]!, source]);
+  }
+  if (commonJs)
+    files.push([
+      "_fish/cjs.js",
+      registry(
+        b,
+        urls.map((url) => relativeUrl("_fish/cjs.js", url)),
+      ),
+    ]);
+  files.push([
+    "_fish/globals.js",
+    `globalThis.process ??= { env: { NODE_ENV: "production" } };\n`,
+  ]);
+  return { files, read: sources };
+}
+
+// The URL a module served at `from` imports the one at `to` by, both paths below the route.
+function relativeUrl(from: string, to: string): string {
+  const inFish = from.startsWith("_fish/");
+  if (!inFish) return `./${to}`;
+  return to.startsWith("_fish/") ? `./${to.slice(6)}` : `../${to}`;
+}
+
+// An ES module's source with each specifier that leads to a module of the bundle replaced by that
+// module's URL. The scan gives each specifier's byte range, in source order.
+function withUrls(b: Ref<Bundler>, u: usize, urls: Ref<string[]>): string {
+  const unit: Ref<Unit> = b.units[u]!;
+  const bytes = new TextEncoder().encode(unit.source);
+  const decoder = new TextDecoder();
+  let out = "";
+  let from: usize = 0;
+  for (const imp of unit.scan.imports) {
+    if (imp.kind === "require" || imp.start < from) continue;
+    let to: string | undefined = undefined;
+    for (const [specifier, id] of unit.links) {
+      if (specifier !== imp.specifier) continue;
+      for (let t: usize = 0; t < b.units.length; t++)
+        if (b.units[t]!.id === id) to = urls[t]!;
+    }
+    if (to === undefined) continue;
+    out +=
+      decoder.decode(bytes.slice(from as i64, imp.start as i64)) +
+      JSON.stringify(relativeUrl(urls[u]!, to!));
+    from = imp.end;
+  }
+  return out + decoder.decode(bytes.slice(from as i64, bytes.length as i64));
 }
 
 // The Node modules Fish's std has, as bundled JS sees them: `path` as Node's POSIX path written
@@ -297,91 +909,11 @@ export const writeFile = (path, data) => __fish.writeFile(path, data);
 export default { readFile, writeFile };
 `;
 
-// Each shim by the name a package imports it under, and the globals every bundle imports first.
-const SHIMS: [string, string][] = [["globals", GLOBALS], ["path", PATH], ["path/posix", PATH], ["os", OS], ["process", PROCESS], ["fs/promises", FS_PROMISES]];
-
-// The bundling itself, run by `bun -e`: reads { request, shims } on stdin and writes the Result.
-const BUNDLER = String.raw`
-import { join, resolve } from "node:path";
-const input = JSON.parse(await Bun.stdin.text());
-const request = input.request;
-const shims = input.shims;
-// The package a file of the bundle belongs to, as node_modules names it.
-const packageOf = (file) => /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(file)?.[1];
-const virtual = (r) => join(r.dir, "__fish_package_" + r.index + "__.js");
-const shim = (name) => join(request[0].dir, "__fish_shim_" + name.replace("/", "_") + "__.js");
-async function main() {
-  const files = {};
-  const entry = join(request[0].dir, "__fish_packages__.js");
-  for (const r of request) files[virtual(r)] = "export * as ns from " + JSON.stringify(r.specifier) + ";\n";
-  // The globals come first, as a module's imports run in order.
-  for (const [name, source] of shims) files[shim(name)] = source;
-  files[entry] = "import " + JSON.stringify(shim("globals")) + ";\n" + request.map((r) => "export { ns as p" + r.index + " } from " + JSON.stringify(virtual(r)) + ";").join("\n") + "\n";
-  // Bun's own helpers make require from node:module; a package's require of anything that
-  // isn't bundled fails when it runs, as a require of a missing module does.
-  const requires = join(request[0].dir, "__fish_require__.js");
-  files[requires] = "export function createRequire() { return (name) => { throw new Error(\"Cannot find module '\" + name + \"'\"); }; }\n";
-  // The import a file of the bundle is reached through: a package's own name names it, and any
-  // other file is the first package's, as nothing better is known.
-  const owner = (file) => {
-    const name = packageOf(file);
-    return request.find((r) => file === virtual(r) || (name !== undefined && (r.specifier === name || r.specifier.startsWith(name + "/")))) ?? request[0];
-  };
-  const unbuilt = (log, otherwise) => {
-    const r = owner(log?.position?.file ?? "");
-    const said = (log?.message ?? otherwise).replace(/\s*Maybe you need to "bun install"\?$/, "");
-    const bun = /cannot import Bun builtin: "([^"]+)"/.exec(said)?.[1];
-    if (bun) return { index: r.index, code: "E1005", message: "'" + r.specifier + "' needs Bun's own '" + bun + "' module, which a package's JS can't use in Fish yet" };
-    return { index: r.index, code: "E0901", message: "'" + r.specifier + "' has no JS Fish could bundle: " + said };
-  };
-  let built;
-  try {
-    built = await Bun.build({
-      entrypoints: [entry],
-      files,
-      target: "node",
-      format: "esm",
-      metafile: true,
-      // Bun's bundler otherwise inlines the compiler's own NODE_ENV.
-      define: { "process.env.NODE_ENV": "process.env.NODE_ENV" },
-      // Bun's bundler takes a plugin's filter as a regex, and one matching every path hides the
-      // bundle's in-memory files.
-      plugins: [{
-        name: "fish require",
-        setup(build) {
-          // Bun's own helpers are imported by a module with no path.
-          build.onResolve({ filter: /^(node:)?module$/ }, (args) => (args.importer.startsWith("/") ? undefined : { path: requires }));
-          build.onResolve({ filter: /^(node:)?(path|path\/posix|os|process|fs\/promises)$/ }, (args) => ({ path: shim(args.path.replace(/^node:/, "")) }));
-        },
-      }],
-    });
-  } catch (e) {
-    return unbuilt(e?.errors?.[0], String(e));
-  }
-  if (!built.success) return unbuilt(built.logs.find((l) => l.level === "error"), "the bundler couldn't build it");
-  // What the bundler left outside the bundle that Node has is one of Node's own modules; any
-  // other, like an optional require of a package that isn't installed, fails when it runs.
-  const inputs = built.metafile?.inputs ?? {};
-  const builtIns = Object.entries(inputs).flatMap(([file, input]) => input.imports
-    .filter((i) => i.external && process.getBuiltinModule(i.path) !== undefined).map((i) => ({ importer: resolve(file), name: i.path.replace(/^node:/, "") })));
-  if (builtIns.length > 0) return builtInUsed(builtIns[0], inputs);
-  return { js: await built.outputs[0].text() };
-}
-// A Node built-in the bundle would need, said of the program's import that reaches it, through
-// the package that uses it when that is another.
-function builtInUsed(used, inputs) {
-  const graph = new Map(Object.entries(inputs).map(([file, input]) => [resolve(file), input.imports.filter((i) => !i.external).map((i) => resolve(i.path))]));
-  const reaches = (from, seen = new Set()) => {
-    if (from === used.importer) return true;
-    if (seen.has(from)) return false;
-    seen.add(from);
-    return (graph.get(from) ?? []).some((next) => reaches(next, seen));
-  };
-  const r = request.find((q) => reaches(virtual(q))) ?? request[0];
-  const user = packageOf(used.importer);
-  const through = user === undefined || r.specifier === user || r.specifier.startsWith(user + "/") ? "" : " through '" + user + "'";
-  const runtime = used.name === "bun" || used.name.startsWith("bun:") ? "Bun's own" : "Node's";
-  return { index: r.index, code: "E1005", message: "'" + r.specifier + "' needs " + runtime + " '" + used.name + "' module" + through + ", which a package's JS can't use in Fish yet" };
-}
-console.log(JSON.stringify(await main()));
-`;
+// Each shim by the name a package imports it under, `node:` taken off.
+const SHIMS: [string, string][] = [
+  ["path", PATH],
+  ["path/posix", PATH],
+  ["os", OS],
+  ["process", PROCESS],
+  ["fs/promises", FS_PROMISES],
+];

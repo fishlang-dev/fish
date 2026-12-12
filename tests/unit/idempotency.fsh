@@ -1,5 +1,5 @@
 // std:idempotency behind serve: a retried POST over TCP gets the stored response.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { idempotency } from "std:idempotency";
@@ -24,10 +24,14 @@ async function main(): Promise<void> throws IoError | AbortError {
 }
 `;
 
-test("std:idempotency replays a retried POST's stored response over TCP", () => {
-  const dir = scratch("fish-idempotency-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout), "201 - charge 1\n201 true charge 1\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:idempotency replays a retried POST's stored response over TCP",
+  () => {
+    const dir = scratch("fish-idempotency-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(text(ran.stdout), "201 - charge 1\n201 true charge 1\n", "stdout");
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

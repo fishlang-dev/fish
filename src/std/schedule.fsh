@@ -1,17 +1,28 @@
-
 // 'timezone' is the clock the expression reads: UTC unless it is "local", the host's.
 type ScheduleOptions = { timezone?: "utc" | "local"; signal?: AbortSignal };
 
 // What a cron expression selects, each field indexed by value: minutes, hours, days of the month,
 // months from 1 and weekdays from Sunday. The flags are whether the day-of-month and weekday
 // fields began with '*'.
-type __Cron = { minutes: boolean[]; hours: boolean[]; days: boolean[]; months: boolean[]; weekdays: boolean[]; dayStar: boolean; weekdayStar: boolean };
+type __Cron = {
+  minutes: boolean[];
+  hours: boolean[];
+  days: boolean[];
+  months: boolean[];
+  weekdays: boolean[];
+  dayStar: boolean;
+  weekdayStar: boolean;
+};
 
 // Runs 'job' at each minute a five-field cron expression selects until the signal, or with none
 // the first SIGINT or SIGTERM, stops it. Each run is awaited before the next time is found, so
 // runs never overlap and a time a long run covers is skipped. A run takes the signal, and one in
 // progress when it stops is awaited.
-async function schedule(expression: string, job: (signal: AbortSignal) => Promise<void>, given?: ScheduleOptions): Promise<void> throws TypeError {
+async function schedule(
+  expression: string,
+  job: (signal: AbortSignal) => Promise<void>,
+  given?: ScheduleOptions,
+): Promise<void> throws TypeError {
   let options: ScheduleOptions = {};
   if (given !== null) options = given;
   const cron = __cronParse(expression);
@@ -67,7 +78,8 @@ function __cronWall(cron: Ref<__Cron>, after: i64): i64 {
   // Ends: parsing refused a day of the month no chosen month has.
   while (true) {
     const c = __dateCivil(t);
-    if (!cron.months[(c[1] + 1) as usize] || !__cronDay(cron, c[2], c[3])) t = (t / 86400000 + 1) * 86400000;
+    if (!cron.months[(c[1] + 1) as usize] || !__cronDay(cron, c[2], c[3]))
+      t = (t / 86400000 + 1) * 86400000;
     else if (!cron.hours[c[4] as usize]) t = (t / 3600000 + 1) * 3600000;
     else if (!cron.minutes[c[5] as usize]) t += 60000;
     else return t;
@@ -78,17 +90,41 @@ function __cronWall(cron: Ref<__Cron>, after: i64): i64 {
 function __cronDay(cron: Ref<__Cron>, day: i64, weekday: i64): boolean {
   const byDay = cron.days[day as usize];
   const byWeekday = cron.weekdays[weekday as usize];
-  return cron.dayStar || cron.weekdayStar ? byDay && byWeekday : byDay || byWeekday;
+  return cron.dayStar || cron.weekdayStar
+    ? byDay && byWeekday
+    : byDay || byWeekday;
 }
 
 function __cronParse(expression: string): __Cron throws TypeError {
-  const fields = expression.replaceAll("\t", " ").split(" ").filter((f) => f.length > 0);
-  if (fields.length !== 5) throw new TypeError("a cron expression has five fields, minute hour day-of-month month weekday, as in \"*/5 * * * *\", so \"" + expression + "\" isn't one");
+  const fields = expression
+    .replaceAll("\t", " ")
+    .split(" ")
+    .filter((f) => f.length > 0);
+  if (fields.length !== 5)
+    throw new TypeError(
+      'a cron expression has five fields, minute hour day-of-month month weekday, as in "*/5 * * * *", so "' +
+        expression +
+        "\" isn't one",
+    );
   const minutes = __cronField(expression, fields[0], "minute", 0, 59, []);
   const hours = __cronField(expression, fields[1], "hour", 0, 23, []);
   const days = __cronField(expression, fields[2], "day-of-month", 1, 31, []);
-  const months = __cronField(expression, fields[3], "month", 1, 12, "JAN,FEB,MAR,APR,MAY,JUN,JUL,AUG,SEP,OCT,NOV,DEC".split(","));
-  let weekdays = __cronField(expression, fields[4], "weekday", 0, 7, "SUN,MON,TUE,WED,THU,FRI,SAT".split(","));
+  const months = __cronField(
+    expression,
+    fields[3],
+    "month",
+    1,
+    12,
+    "JAN,FEB,MAR,APR,MAY,JUN,JUL,AUG,SEP,OCT,NOV,DEC".split(","),
+  );
+  let weekdays = __cronField(
+    expression,
+    fields[4],
+    "weekday",
+    0,
+    7,
+    "SUN,MON,TUE,WED,THU,FRI,SAT".split(","),
+  );
   if (weekdays[7]) weekdays[0] = true;
   const dayStar = fields[2].startsWith("*");
   const weekdayStar = fields[4].startsWith("*");
@@ -97,15 +133,29 @@ function __cronParse(expression: string): __Cron throws TypeError {
     while (!days[first as usize]) first++;
     const lengths = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     let comes = false;
-    for (let m: i64 = 1; m <= 12; m++) if (months[m as usize] && lengths[m as usize] >= first) comes = true;
-    if (!comes) throw new TypeError("the cron expression \"" + expression + "\" never runs: no month it chooses has day " + String(first));
+    for (let m: i64 = 1; m <= 12; m++)
+      if (months[m as usize] && lengths[m as usize] >= first) comes = true;
+    if (!comes)
+      throw new TypeError(
+        'the cron expression "' +
+          expression +
+          '" never runs: no month it chooses has day ' +
+          String(first),
+      );
   }
   return { minutes, hours, days, months, weekdays, dayStar, weekdayStar };
 }
 
 // One field's values: a comma-separated list of '*', a value or a range 'a-b', each optionally
 // followed by '/step'; 'a/step' runs from a to the field's end. Months and weekdays may be named.
-function __cronField(expression: Ref<string>, field: string, what: string, min: i64, max: i64, names: Ref<string[]>): boolean[] throws TypeError {
+function __cronField(
+  expression: Ref<string>,
+  field: string,
+  what: string,
+  min: i64,
+  max: i64,
+  names: Ref<string[]>,
+): boolean[] throws TypeError {
   let out: boolean[] = new Array(max + 1).fill(false);
   for (const part of field.split(",")) {
     const slash = part.indexOf("/");
@@ -116,9 +166,27 @@ function __cronField(expression: Ref<string>, field: string, what: string, min: 
     if (range !== "*") {
       const dash = range.indexOf("-");
       lo = __cronValue(dash < 0 ? range : range.slice(0, dash), names, min);
-      hi = dash >= 0 ? __cronValue(range.slice(dash + 1), names, min) : slash >= 0 ? max : lo;
+      hi =
+        dash >= 0
+          ? __cronValue(range.slice(dash + 1), names, min)
+          : slash >= 0
+            ? max
+            : lo;
     }
-    if (lo < min || hi > max || lo > hi || step < 1) throw new TypeError("in the cron expression \"" + expression + "\", the " + what + " field takes values from " + String(min) + " to " + String(max) + ", so \"" + part + "\" isn't one");
+    if (lo < min || hi > max || lo > hi || step < 1)
+      throw new TypeError(
+        'in the cron expression "' +
+          expression +
+          '", the ' +
+          what +
+          " field takes values from " +
+          String(min) +
+          " to " +
+          String(max) +
+          ', so "' +
+          part +
+          "\" isn't one",
+      );
     for (let v = lo; v <= hi; v += step) out[v as usize] = true;
   }
   return out;

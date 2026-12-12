@@ -1,4 +1,3 @@
-
 // The HTML spec's forgiving-base64 decode: whitespace is dropped, then up to two '=' that end a
 // whole chunk, and what is left must be a whole number of bytes in the standard alphabet.
 function atob(data: string): string throws TypeError {
@@ -9,11 +8,13 @@ function atob(data: string): string throws TypeError {
     if (!__arrayBase64Space(c as i64)) chars.push(c);
   }
   let n = chars.length;
-  if (n % 4 === 0 && n > 0 && chars[n - 1] === 61) n -= chars[n - 2] === 61 ? 2 : 1;
-  const bad = "atob takes base64 in A-Z, a-z, 0-9, '+' and '/', with '=' only as padding; decode base64url with u8.fromBase64(s, { alphabet: \"base64url\" })";
+  if (n % 4 === 0 && n > 0 && chars[n - 1] === 61)
+    n -= chars[n - 2] === 61 ? 2 : 1;
+  const bad =
+    "atob takes base64 in A-Z, a-z, 0-9, '+' and '/', with '=' only as padding; decode base64url with u8.fromBase64(s, { alphabet: \"base64url\" })";
   if (n % 4 === 1) throw new TypeError(bad);
   let bytes: u8[] = [];
-  bytes.reserve((n / 4 * 3) as i64);
+  bytes.reserve(((n / 4) * 3) as i64);
   let v: i64 = 0;
   let count: i64 = 0;
   for (let i: usize = 0; i < n; i++) {
@@ -34,7 +35,7 @@ function atob(data: string): string throws TypeError {
   for (const b of bytes) {
     if (b < 0x80) out.push(b);
     else {
-      out.push(0xC0 | (b >> 6));
+      out.push(0xc0 | (b >> 6));
       out.push(0x80 | (b & 63));
     }
   }

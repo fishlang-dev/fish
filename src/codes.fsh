@@ -1,3 +1,5 @@
+import { liftsExplained } from "./lifts.fsh";
+
 // Every diagnostic's code, as 'fishc explain' looks it up. A code names a kind of error, not one
 // place that raises it, and keeps its meaning once given: new kinds take new numbers. Numbered
 // by area:
@@ -18,7 +20,10 @@
 // of a built-in's argument rules, since a built-in's message says what it takes.
 // A code's one-line title, and for the common ones a longer explanation with a program that
 // fails with the code and one that compiles.
-export type Explained = { title: string; long?: { text: string; example: string; fixed: string } };
+export type Explained = {
+  title: string;
+  long?: { text: string; example: string; fixed: string };
+};
 
 export const CODES: Record<string, Explained> = {
   E0001: {
@@ -37,11 +42,20 @@ To fix it, look at the caret and just before it for what is missing or extra.`,
 }`,
     },
   },
-  E0002: { title: "malformed token: an unterminated literal or comment, a bad escape, or an unexpected character" },
+  E0002: {
+    title:
+      "malformed token: an unterminated literal or comment, a bad escape, or an unexpected character",
+  },
   E0003: { title: "invalid assignment or destructuring target" },
   E0004: { title: "a form written where it isn't allowed" },
   E0005: { title: "malformed edition directive" },
-  E0006: { title: "a file in the TS-compat edition, which Fish doesn't compile" },
+  E0006: {
+    title: "a file in the TS-compat edition, which Fish doesn't compile",
+  },
+  E0007: {
+    title:
+      "a form only Fish has, which 'fishc check --portable' refuses since Bun can't run it",
+  },
 
   E0101: {
     title: "mismatched types",
@@ -102,7 +116,8 @@ To fix it, write the type, as in 'const xs: string[] = []' or 'function f(n: i64
   E0106: { title: "wrong number of type arguments" },
   E0107: { title: "a type argument that doesn't satisfy its constraint" },
   E0108: {
-    title: "an Option used without checking it, or checked when it is never empty",
+    title:
+      "an Option used without checking it, or checked when it is never empty",
     long: {
       text: `A value whose type includes 'null', an Option, is used as if it were there: an operator applied to it, or a method called on it. Or the opposite: '!', '?.' or '??' on a value that can never be null.
 
@@ -154,7 +169,10 @@ function main() {
   E0112: { title: "a comparison between types that can't be equal" },
   E0113: { title: "a type or instance that would never end" },
   E0114: { title: "invalid type-level expression" },
-  E0115: { title: "an interface or generic function type where a concrete type is needed" },
+  E0115: {
+    title:
+      "an interface or generic function type where a concrete type is needed",
+  },
   E0116: { title: "a built-in type given the wrong type arguments" },
   E0117: { title: "a tuple's length or element index doesn't match" },
   E0118: { title: "a 'void' used as a value" },
@@ -350,7 +368,9 @@ function main() {
   },
   E0208: { title: "cannot assign to a read-only property" },
   E0209: { title: "invalid lifetime" },
-  E0210: { title: "a closure that captures a value in a way its use can't allow" },
+  E0210: {
+    title: "a closure that captures a value in a way its use can't allow",
+  },
   E0211: { title: "not possible through a Dyn" },
   E0212: { title: "a change that would only reach a temporary copy" },
   E0213: { title: "a value that can't be cloned" },
@@ -487,10 +507,14 @@ async function main() {
 }`,
     },
   },
-  E0304: { title: "a shared value or lock used in a way other tasks could see half done" },
+  E0304: {
+    title:
+      "a shared value or lock used in a way other tasks could see half done",
+  },
   E0305: { title: "invalid use of a Promise, a task or the Promise API" },
   E0306: {
-    title: "a task that can throw, spawned where its group can't pass the error on",
+    title:
+      "a task that can throw, spawned where its group can't pass the error on",
     long: {
       text: `A task spawned with 'group.spawn' can throw, but it is spawned somewhere other than the body of the closure given to 'taskGroup': inside a nested closure, or through a group handed to another function. A task's error surfaces where the group is awaited, as part of what the group's closure throws, and only that closure's own body, spawning into its own group, can say so.
 
@@ -569,7 +593,9 @@ To fix it, rename one of them, or remove the one you don't need.`,
     },
   },
   E0403: { title: "a name used before its declaration" },
-  E0404: { title: "something at the top level that only belongs in a function" },
+  E0404: {
+    title: "something at the top level that only belongs in a function",
+  },
   E0405: { title: "invalid or missing main()" },
   E0406: { title: "a declaration that needs its value where it is declared" },
   E0407: { title: "a name that is reserved" },
@@ -607,7 +633,8 @@ function main() {
   },
 
   E0412: {
-    title: "a way out of an 'await using' scope where its disposer can't be awaited",
+    title:
+      "a way out of an 'await using' scope where its disposer can't be awaited",
     long: {
       text: `An 'await using' declaration awaits its value's 'async [Symbol.asyncDispose]()' method on each ordinary way out of its scope: the scope's end, a 'return', a 'break' or 'continue' that leaves it, and an error thrown through it. Fish writes that 'await' where the way out is, so the way out has to be a place an 'await' can stand.
 
@@ -691,7 +718,10 @@ To fix it, check the spelling (the message suggests a near match when there is o
 }`,
     },
   },
-  E0503: { title: "a value called that isn't a function, or a function used without calling it" },
+  E0503: {
+    title:
+      "a value called that isn't a function, or a function used without calling it",
+  },
   E0504: { title: "invalid arguments to a built-in function" },
   E0505: { title: "'?.' on something that is always there" },
   E0506: { title: "a callback that doesn't fit what it is given to" },
@@ -720,9 +750,13 @@ async function main(): Promise<void> {
     },
   },
   E0512: { title: "a router client of something that isn't a router in sight" },
-  E0513: { title: "a route that never runs, or whose requests only the order of routes decides" },
+  E0513: {
+    title:
+      "a route that never runs, or whose requests only the order of routes decides",
+  },
   E0514: {
-    title: "request data reaching the text of an SQL query, a shell command or raw HTML",
+    title:
+      "request data reaching the text of an SQL query, a shell command or raw HTML",
     long: {
       text: `A value read from a request, its URL, headers, parameters or body, reaches a place that reads text as code: the SQL text of std:sqlite's and std:postgres's queries, the command 'execSync' gives a shell, or the markup 'Html.raw' takes as it is. Whoever sends the request then decides what the query, the command or the page does. Data is followed through variables, concatenation, templates, arrays, objects, the functions it is passed to and the closures that capture it. A value whose type can hold no text, such as a number parsed from the request, or one chosen from literals, holds none of it.
 
@@ -745,6 +779,33 @@ function main() {
     },
   },
   E0515: { title: "an API version whose response changed with no converter" },
+  E0516: { title: "an invalid topology file" },
+  E0517: {
+    title: "a JSX link or form that no route serves",
+    long: {
+      text: `An '<a>' whose href, or a '<form>' whose action, is written from the site's root, as a string or a template, is checked against the routes the program adds to std's Router once every body is checked. The path, its query and fragment left out, must reach a route for the method the link is followed with: GET for a link, the form's method for a form, GET when it names none. A value a template computes stands for any segment. A path 'static', 'docs', 'openapi' or 'ws' serves counts as a route. A form posting to a handler that says its body's type submits only that type's fields, a hidden input aside, and, when every field is written in the form, each field the type requires. Nothing is checked while a route's router, path or prefix is only known when the program runs.
+
+TypeScript checks no such thing: a link to a route that was renamed is found by clicking it.
+
+To fix it, link to a path a route serves, with the method it answers, and name the form's fields as the handler's body type does. A path written as a variable is not checked.`,
+      example: `function link(): Html {
+  return <a href="/user/1">me</a>;
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/:id", async (req) => new Response("user " + req.param("id")));
+  console.log(link().toString());
+}`,
+      fixed: `function link(): Html {
+  return <a href="/users/1">me</a>;
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/:id", async (req) => new Response("user " + req.param("id")));
+  console.log(link().toString());
+}`,
+    },
+  },
 
   E0601: {
     title: "a path that ends without giving a value",
@@ -803,7 +864,10 @@ function main() {
   E0604: { title: "a jump with nowhere to go" },
   E0605: { title: "a return that doesn't fit where it is" },
   E0606: { title: "invalid use of a generator or 'yield'" },
-  E0607: { title: "a match that doesn't cover every case, or a pattern that can't match" },
+  E0607: {
+    title:
+      "a match that doesn't cover every case, or a pattern that can't match",
+  },
   E0608: { title: "a switch with more than one default" },
   E0609: {
     title: "a '@noPanic' function may panic",
@@ -855,7 +919,8 @@ function main() {
   E0708: { title: "'this' or 'super' where there is none" },
   E0709: { title: "a private or protected member used from outside" },
   E0710: {
-    title: "a '[Symbol.dispose]' or '[Symbol.asyncDispose]' method that can't be a disposer, or one called by hand",
+    title:
+      "a '[Symbol.dispose]' or '[Symbol.asyncDispose]' method that can't be a disposer, or one called by hand",
     long: {
       text: `A class's '[Symbol.dispose]' method is its disposer: Fish runs it exactly once, when an instance is dropped, before the instance's fields are. That is at the end of the scope that owns it, when it is overwritten, when what holds it is dropped, and when a panic unwinds past it.
 
@@ -894,7 +959,7 @@ function main() {
 
 In TypeScript, the form is valid.
 
-To fix it, rewrite it with what the message suggests. Running 'fishc survey' over a TypeScript project lists the forms it uses that Fish doesn't support yet.`,
+To fix it, rewrite it with what the message suggests. The help line under the error names the feature that will lift the form and what to write until then, as the list below does for every form. Running 'fishc survey' over a TypeScript project lists the forms it uses that Fish doesn't support yet.`,
       example: `function main() {
   const last = (1, 2);
   console.log(last);
@@ -935,10 +1000,21 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E0907: { title: "an import that clashes with another name in its file" },
   E0908: { title: "a Node built-in Fish doesn't have, or uses differently" },
   E0909: { title: "a source file larger than the compiler takes" },
-  E0910: { title: "a dependency using a capability it doesn't state or isn't granted" },
-  E0911: { title: "an import of data Fish can't embed: JSON that isn't valid, text that isn't UTF-8, a name from an embedded file, an OpenAPI document it can't read, or another type" },
-  E0912: { title: "a use of another package's unstable API whose feature isn't enabled" },
-  E0913: { title: "an import of 'build:' with no build script, or a build script that failed" },
+  E0910: {
+    title: "a dependency using a capability it doesn't state or isn't granted",
+  },
+  E0911: {
+    title:
+      "an import of data Fish can't embed: JSON that isn't valid, text that isn't UTF-8, a name from an embedded file, an OpenAPI document it can't read, or another type",
+  },
+  E0912: {
+    title:
+      "a use of another package's unstable API whose feature isn't enabled",
+  },
+  E0913: {
+    title:
+      "an import of 'build:' with no build script, or a build script that failed",
+  },
 
   E1001: { title: "an operation that needs 'unsafe'" },
   E1002: { title: "invalid C function declaration" },
@@ -956,10 +1032,43 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1106: { title: "invalid test" },
   E1107: { title: "invalid tagged template" },
   E1108: { title: "invalid @durable function" },
-  E1109: { title: "a sql template that doesn't fit the schema fish.toml names" },
+  E1109: {
+    title: "a sql template that doesn't fit the schema fish.toml names",
+  },
   E1110: { title: "a JSX class the stylesheet fish.toml names doesn't define" },
   E1111: { title: "a zod schema with no Fish type" },
-  E1120: { title: "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages" },
+  E1112: {
+    title:
+      "a directory Router.static can't embed: one not named in place, outside the package, not listed under [comptime] reads, or too large",
+  },
+  E1120: {
+    title:
+      "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages",
+  },
+  E1121: {
+    title:
+      "a type assertion that doesn't hold: 'expectType' given a type other than 'true'",
+  },
+  E1122: {
+    title:
+      "a '// fish-expect-error' comment whose error doesn't happen, or that names no error code",
+  },
+  E1123: {
+    title:
+      "a frontend router.frontend can't bundle or serve: an entry that can't be read, one of Node's own modules imported, or too large",
+  },
+  E1124: {
+    title:
+      "a 'fishc eval' file whose default export isn't a value a configuration format can write",
+  },
+  E1125: {
+    title:
+      "an invalid @memo function: one that isn't a plain top-level function with typed parameters, or that does I/O, reads the clock or randomness, or uses state other code shares",
+  },
+  E1126: {
+    title:
+      "an invalid @states union: one that isn't a type alias of a union of classes its file declares",
+  },
 
   W0001: {
     title: "unused binding",
@@ -1131,7 +1240,10 @@ class Node {
     },
   },
   // Raised by 'fishc db check' from a plan, never while compiling, so it has no example to build.
-  W0019: { title: "a query that reads a whole table: a filter no index serves, or no filter" },
+  W0019: {
+    title:
+      "a query that reads a whole table: a filter no index serves, or no filter",
+  },
   W0011: {
     title: "a parameter typed like Rust's '&T'",
     long: {
@@ -1426,10 +1538,16 @@ export function explain(code: string): string | undefined {
   const found = CODES[name];
   if (found === undefined) return undefined;
   const head = `${name}: ${found.title}`;
-  if (found.long === undefined) return `${head}\n\nThis code has no longer explanation yet; its message says what went wrong and what to change.`;
-  const indent = (text: string) => text.split("\n").map((line) => `    ${line}`).join("\n");
+  if (found.long === undefined)
+    return `${head}\n\nThis code has no longer explanation yet; its message says what went wrong and what to change.`;
+  const indent = (text: string) =>
+    text
+      .split("\n")
+      .map((line) => `    ${line}`)
+      .join("\n");
   const fails = name.startsWith("W") ? "warns" : "fails";
-  return `${head}\n\n${found.long.text}\n\nFor example, this ${fails}:\n\n${indent(found.long.example)}\n\nand this compiles:\n\n${indent(found.long.fixed)}`;
+  const lifts = name === "E0801" ? `\n\n${liftsExplained()}` : "";
+  return `${head}\n\n${found.long.text}\n\nFor example, this ${fails}:\n\n${indent(found.long.example)}\n\nand this compiles:\n\n${indent(found.long.fixed)}${lifts}`;
 }
 
 // The explanation of `code` without its examples, in markdown, as an editor's hover shows it, or

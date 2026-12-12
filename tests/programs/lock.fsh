@@ -7,6 +7,7 @@ async function main() {
     v += 1;
   });
 }
+// spec: memory.lock-await normative
 // case: lock_async_callback
 // error: 'update' lends what it holds only while its callback runs, so the callback can't give a Promise that uses it: the Promise would run after the lock is released; copy what the work needs out in 'update' and await outside it
 async function main() {
@@ -186,6 +187,7 @@ function main() {
   const popped = items.update((xs) => xs.pop());
   console.log(popped! - 1);
 }
+// spec: memory.interior normative
 // case: lock_update_replaces_receiver
 // error: lock_update_replaces_receiver.fsh:4:21: error[E0203]: cannot mutably lend 'r' while 'r' is lent to 'update' for this call
 function main() {

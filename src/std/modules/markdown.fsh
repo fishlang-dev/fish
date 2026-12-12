@@ -5,7 +5,10 @@
 
 export type MarkdownOptions = { html?: boolean };
 
-export function markdownToHtml(text: string, options: MarkdownOptions = {}): string {
+export function markdownToHtml(
+  text: string,
+  options: MarkdownOptions = {},
+): string {
   let md = new Markdown(options.html === true);
   md.parse(text);
   return md.render();
@@ -13,7 +16,14 @@ export function markdownToHtml(text: string, options: MarkdownOptions = {}): str
 
 type LinkRef = { dest: string; title: string };
 
-type ListMarker = { ordered: boolean; bullet: string; start: i64; delimiter: string; padding: i64; markerOffset: i64 };
+type ListMarker = {
+  ordered: boolean;
+  bullet: string;
+  start: i64;
+  delimiter: string;
+  padding: i64;
+  markerOffset: i64;
+};
 
 // A block or inline node, linked to its neighbours by index into the arena; 0 is none.
 class MdNode {
@@ -61,7 +71,14 @@ class Delim {
   canOpen: boolean;
   canClose: boolean;
 
-  constructor(ch: string, count: i64, node: usize, prev: usize, canOpen: boolean, canClose: boolean) {
+  constructor(
+    ch: string,
+    count: i64,
+    node: usize,
+    prev: usize,
+    canOpen: boolean,
+    canClose: boolean,
+  ) {
     this.ch = ch;
     this.count = count;
     this.orig = count;
@@ -82,7 +99,13 @@ class Bracket {
   active: boolean = true;
   bracketAfter: boolean = false;
 
-  constructor(node: usize, prev: usize, prevDelim: usize, index: i64, image: boolean) {
+  constructor(
+    node: usize,
+    prev: usize,
+    prevDelim: usize,
+    index: i64,
+    image: boolean,
+  ) {
     this.node = node;
     this.prev = prev;
     this.prevDelim = prevDelim;
@@ -128,7 +151,9 @@ class Markdown {
   }
 
   parse(this: Mut<this>, text: string): void {
-    let src = text.includes("\r") ? text.replaceAll("\r\n", "\n").replaceAll("\r", "\n") : text;
+    let src = text.includes("\r")
+      ? text.replaceAll("\r\n", "\n").replaceAll("\r", "\n")
+      : text;
     if (src.includes("\u0000")) src = src.replaceAll("\u0000", "�");
     const lines = src.split("\n");
     let count = lines.length as i64;
@@ -138,7 +163,11 @@ class Markdown {
     const total = this.nodes.length;
     for (let i: usize = 2; i < total; i++) {
       const kind = this.nodes[i]!.kind;
-      if ((kind === "paragraph" || kind === "heading") && this.nodes[i]!.parent !== 0) this.inlines(i);
+      if (
+        (kind === "paragraph" || kind === "heading") &&
+        this.nodes[i]!.parent !== 0
+      )
+        this.inlines(i);
     }
   }
 
@@ -212,10 +241,15 @@ class Markdown {
     }
     this.allClosed = container === this.oldtip;
     this.lastMatched = container;
-    let matchedLeaf = this.kindOf(container) !== "paragraph" && acceptsLines(this.kindOf(container));
+    let matchedLeaf =
+      this.kindOf(container) !== "paragraph" &&
+      acceptsLines(this.kindOf(container));
     while (!matchedLeaf) {
       this.findNextNonspace();
-      if (!this.indented && !maybeSpecial(this.line.charAt(this.nextNonspace))) {
+      if (
+        !this.indented &&
+        !maybeSpecial(this.line.charAt(this.nextNonspace))
+      ) {
         this.advanceNextNonspace();
         break;
       }
@@ -227,7 +261,11 @@ class Markdown {
       container = this.tip;
       if (r === 2) matchedLeaf = true;
     }
-    if (!this.allClosed && !this.blank && this.kindOf(this.tip) === "paragraph") {
+    if (
+      !this.allClosed &&
+      !this.blank &&
+      this.kindOf(this.tip) === "paragraph"
+    ) {
       this.addLine();
       return;
     }
@@ -236,7 +274,13 @@ class Markdown {
     if (acceptsLines(t)) {
       this.addLine();
       const ht = this.nodes[container]!.htmlType;
-      if (t === "html_block" && ht >= 1 && ht <= 5 && htmlBlockCloses(ht, this.line.slice(this.offset))) this.finalize(container, this.lineNumber);
+      if (
+        t === "html_block" &&
+        ht >= 1 &&
+        ht <= 5 &&
+        htmlBlockCloses(ht, this.line.slice(this.offset))
+      )
+        this.finalize(container, this.lineNumber);
     } else if (this.offset < len(this.line) && !this.blank) {
       this.addChild("paragraph");
       this.advanceNextNonspace();
@@ -306,7 +350,8 @@ class Markdown {
   }
 
   private addChild(this: Mut<this>, kind: string): usize {
-    while (!canContain(this.kindOf(this.tip), kind)) this.finalize(this.tip, this.lineNumber - 1);
+    while (!canContain(this.kindOf(this.tip), kind))
+      this.finalize(this.tip, this.lineNumber - 1);
     const n = this.node(kind);
     this.nodes[n]!.startLine = this.lineNumber;
     this.append(this.tip, n);
@@ -328,10 +373,12 @@ class Markdown {
   private continues(this: Mut<this>, c: usize): i64 {
     const kind = this.kindOf(c);
     if (kind === "block_quote") {
-      if (this.indented || this.line.charAt(this.nextNonspace) !== ">") return 1;
+      if (this.indented || this.line.charAt(this.nextNonspace) !== ">")
+        return 1;
       this.advanceNextNonspace();
       this.advanceOffset(1, false);
-      if (isSpaceOrTab(this.line.charAt(this.offset))) this.advanceOffset(1, true);
+      if (isSpaceOrTab(this.line.charAt(this.offset)))
+        this.advanceOffset(1, true);
       return 0;
     }
     if (kind === "item") {
@@ -357,7 +404,10 @@ class Markdown {
 
   private codeContinues(this: Mut<this>, c: usize): i64 {
     if (this.nodes[c]!.fenced) {
-      const run = closingFence(this.line.slice(this.nextNonspace), this.nodes[c]!.fenceChar);
+      const run = closingFence(
+        this.line.slice(this.nextNonspace),
+        this.nodes[c]!.fenceChar,
+      );
       if (this.indent <= 3 && run >= this.nodes[c]!.fenceLength) {
         this.finalize(c, this.lineNumber);
         return 2;
@@ -389,7 +439,8 @@ class Markdown {
       if (first === ">") {
         this.advanceNextNonspace();
         this.advanceOffset(1, false);
-        if (isSpaceOrTab(this.line.charAt(this.offset))) this.advanceOffset(1, true);
+        if (isSpaceOrTab(this.line.charAt(this.offset)))
+          this.advanceOffset(1, true);
         this.closeUnmatched();
         this.addChild("block_quote");
         return 1;
@@ -413,9 +464,15 @@ class Markdown {
         }
       }
       if (first === "<" && this.html) {
-        const lazy = !this.allClosed && !this.blank && this.kindOf(this.tip) === "paragraph";
+        const lazy =
+          !this.allClosed &&
+          !this.blank &&
+          this.kindOf(this.tip) === "paragraph";
         for (let t: i64 = 1; t <= 7; t++) {
-          if (htmlBlockOpens(t, rest) && (t < 7 || (this.kindOf(container) !== "paragraph" && !lazy))) {
+          if (
+            htmlBlockOpens(t, rest) &&
+            (t < 7 || (this.kindOf(container) !== "paragraph" && !lazy))
+          ) {
             this.closeUnmatched();
             const n = this.addChild("html_block");
             this.nodes[n]!.htmlType = t;
@@ -423,7 +480,11 @@ class Markdown {
           }
         }
       }
-      if ((first === "=" || first === "-") && this.kindOf(container) === "paragraph" && isSetextLine(rest)) {
+      if (
+        (first === "=" || first === "-") &&
+        this.kindOf(container) === "paragraph" &&
+        isSetextLine(rest)
+      ) {
         if (this.setextHeading(container, first)) return 2;
       }
       if (isThematicBreak(rest)) {
@@ -438,7 +499,12 @@ class Markdown {
       if (m !== null) {
         this.closeUnmatched();
         const tip = this.tip;
-        if (this.kindOf(tip) !== "list" || this.nodes[tip]!.ordered !== m.ordered || this.nodes[tip]!.bullet !== m.bullet || this.nodes[tip]!.delimiter !== m.delimiter) {
+        if (
+          this.kindOf(tip) !== "list" ||
+          this.nodes[tip]!.ordered !== m.ordered ||
+          this.nodes[tip]!.bullet !== m.bullet ||
+          this.nodes[tip]!.delimiter !== m.delimiter
+        ) {
           const list = this.addChild("list");
           this.setList(list, m);
         }
@@ -501,7 +567,14 @@ class Markdown {
     if (this.indent >= 4) return null;
     const rest = this.line.slice(this.nextNonspace);
     const first = rest.charAt(0);
-    let m: ListMarker = { ordered: false, bullet: "", start: 0, delimiter: "", padding: 0, markerOffset: this.indent };
+    let m: ListMarker = {
+      ordered: false,
+      bullet: "",
+      start: 0,
+      delimiter: "",
+      padding: 0,
+      markerOffset: this.indent,
+    };
     let markerLength: i64 = 1;
     if (first === "*" || first === "+" || first === "-") {
       m.bullet = first;
@@ -519,14 +592,22 @@ class Markdown {
     }
     const after = rest.charAt(markerLength);
     if (after !== "" && !isSpaceOrTab(after)) return null;
-    if (this.kindOf(container) === "paragraph" && isBlank(rest.slice(markerLength))) return null;
+    if (
+      this.kindOf(container) === "paragraph" &&
+      isBlank(rest.slice(markerLength))
+    )
+      return null;
     this.advanceNextNonspace();
     this.advanceOffset(markerLength, true);
     const spacesStartCol = this.column;
     const spacesStartOffset = this.offset;
     while (true) {
       this.advanceOffset(1, true);
-      if (!(this.column - spacesStartCol < 5 && isSpaceOrTab(this.line.charAt(this.offset)))) break;
+      if (!(
+        this.column - spacesStartCol < 5 &&
+        isSpaceOrTab(this.line.charAt(this.offset))
+      ))
+        break;
     }
     const blankItem = this.line.charAt(this.offset) === "";
     const spaces = this.column - spacesStartCol;
@@ -534,7 +615,8 @@ class Markdown {
       m.padding = markerLength + 1;
       this.column = spacesStartCol;
       this.offset = spacesStartOffset;
-      if (isSpaceOrTab(this.line.charAt(this.offset))) this.advanceOffset(1, true);
+      if (isSpaceOrTab(this.line.charAt(this.offset)))
+        this.advanceOffset(1, true);
     } else {
       m.padding = markerLength + spaces;
     }
@@ -552,12 +634,15 @@ class Markdown {
     } else if (kind === "code_block") {
       this.finalizeCode(block);
     } else if (kind === "html_block") {
-      this.nodes[block]!.literal = withoutTrailingBlankLines(this.nodes[block]!.content);
+      this.nodes[block]!.literal = withoutTrailingBlankLines(
+        this.nodes[block]!.content,
+      );
     } else if (kind === "list") {
       this.finalizeList(block);
     } else if (kind === "item") {
       const last = this.nodes[block]!.last;
-      this.nodes[block]!.endLine = last !== 0 ? this.nodes[last]!.endLine : this.nodes[block]!.startLine;
+      this.nodes[block]!.endLine =
+        last !== 0 ? this.nodes[last]!.endLine : this.nodes[block]!.startLine;
     }
     this.tip = above;
   }
@@ -573,7 +658,8 @@ class Markdown {
     let lines = content.split("\n");
     while (lines.length > 0 && isBlank(lines[lines.length - 1]!)) lines.pop();
     this.nodes[block]!.literal = lines.join("\n") + "\n";
-    this.nodes[block]!.endLine = this.nodes[block]!.startLine + (lines.length as i64) - 1;
+    this.nodes[block]!.endLine =
+      this.nodes[block]!.startLine + (lines.length as i64) - 1;
   }
 
   // A list is loose when a blank line separates two of its items or two blocks in an item.
@@ -600,7 +686,9 @@ class Markdown {
 
   private endsWithBlankLine(n: usize): boolean {
     const next = this.nodes[n]!.next;
-    return next !== 0 && this.nodes[n]!.endLine !== this.nodes[next]!.startLine - 1;
+    return (
+      next !== 0 && this.nodes[n]!.endLine !== this.nodes[next]!.startLine - 1
+    );
   }
 
   // Link reference definitions at the start of a paragraph, recorded and removed from it.
@@ -640,7 +728,8 @@ class Markdown {
     else if (c === "!") this.bang(block);
     else if (c === "]") this.closeBracket(block);
     else if (c === "<") {
-      if (!this.autolink(block) && !this.htmlTag(block)) this.literalChar(block);
+      if (!this.autolink(block) && !this.htmlTag(block))
+        this.literalChar(block);
     } else if (c === "&") {
       if (!this.entity(block)) this.literalChar(block);
     } else {
@@ -656,7 +745,8 @@ class Markdown {
   private plain(this: Mut<this>, block: usize): void {
     const start = this.pos;
     const n = len(this.subject);
-    while (this.pos < n && !SPECIAL.includes(this.subject.charAt(this.pos))) this.pos += 1;
+    while (this.pos < n && !SPECIAL.includes(this.subject.charAt(this.pos)))
+      this.pos += 1;
     this.text(block, this.subject.slice(start, this.pos));
   }
 
@@ -665,7 +755,11 @@ class Markdown {
     this.pos += 1;
     const last = this.nodes[block]!.last;
     let hard = false;
-    if (last !== 0 && this.kindOf(last) === "text" && this.nodes[last]!.literal.endsWith(" ")) {
+    if (
+      last !== 0 &&
+      this.kindOf(last) === "text" &&
+      this.nodes[last]!.literal.endsWith(" ")
+    ) {
       const lit = this.nodes[last]!.literal;
       hard = lit.endsWith("  ");
       this.nodes[last]!.literal = withoutFinalSpaces(lit);
@@ -707,7 +801,13 @@ class Markdown {
       while (i < n && s.charAt(i) === "`") i += 1;
       if (i - runStart === ticks) {
         let contents = s.slice(open, runStart).replaceAll("\n", " ");
-        if (contents.length > 0 && contents.startsWith(" ") && contents.endsWith(" ") && !isAllSpaces(contents)) contents = contents.slice(1, -1);
+        if (
+          contents.length > 0 &&
+          contents.startsWith(" ") &&
+          contents.endsWith(" ") &&
+          !isAllSpaces(contents)
+        )
+          contents = contents.slice(1, -1);
         const code = this.node("code");
         this.nodes[code]!.literal = contents;
         this.append(block, code);
@@ -726,7 +826,8 @@ class Markdown {
     let end = start;
     while (s.charAt(end) === ch) end += 1;
     const before = start === 0 ? 10 : codePointBefore(s, start);
-    const after = end >= len(s) ? 10 : (s.codePointAt(end as usize) ?? 10) as i64;
+    const after =
+      end >= len(s) ? 10 : ((s.codePointAt(end as usize) ?? 10) as i64);
     const afterSpace = isUnicodeSpace(after);
     const afterPunct = isPunctuation(after);
     const beforeSpace = isUnicodeSpace(before);
@@ -738,7 +839,9 @@ class Markdown {
     this.pos = end;
     const node = this.text(block, s.slice(start, end));
     if (canOpen || canClose) {
-      this.delims.push(new Delim(ch, end - start, node, this.delimTop, canOpen, canClose));
+      this.delims.push(
+        new Delim(ch, end - start, node, this.delimTop, canOpen, canClose),
+      );
       const d = this.delims.length - 1;
       if (this.delimTop !== 0) this.delims[this.delimTop]!.next = d;
       this.delimTop = d;
@@ -758,7 +861,8 @@ class Markdown {
     let openersBottom: usize[] = [];
     for (let i: i64 = 0; i < 12; i++) openersBottom.push(bottom);
     let closer = this.delimTop;
-    while (closer !== 0 && this.delims[closer]!.prev !== bottom) closer = this.delims[closer]!.prev;
+    while (closer !== 0 && this.delims[closer]!.prev !== bottom)
+      closer = this.delims[closer]!.prev;
     while (closer !== 0) {
       if (!this.delims[closer]!.canClose) {
         closer = this.delims[closer]!.next;
@@ -767,13 +871,26 @@ class Markdown {
       const ch = this.delims[closer]!.ch;
       const closerOrig = this.delims[closer]!.orig;
       const closerOpens = this.delims[closer]!.canOpen;
-      const slot = ((ch === "_" ? 0 : 6) + (closerOpens ? 3 : 0) + closerOrig % 3) as usize;
+      const slot = ((ch === "_" ? 0 : 6) +
+        (closerOpens ? 3 : 0) +
+        (closerOrig % 3)) as usize;
       let opener = this.delims[closer]!.prev;
       let found = false;
-      while (opener !== 0 && opener !== bottom && opener !== openersBottom[slot]!) {
+      while (
+        opener !== 0 &&
+        opener !== bottom &&
+        opener !== openersBottom[slot]!
+      ) {
         const o = this.delims[opener]!.orig;
-        const odd = (closerOpens || this.delims[opener]!.canClose) && closerOrig % 3 !== 0 && (o + closerOrig) % 3 === 0;
-        if (this.delims[opener]!.ch === ch && this.delims[opener]!.canOpen && !odd) {
+        const odd =
+          (closerOpens || this.delims[opener]!.canClose) &&
+          closerOrig % 3 !== 0 &&
+          (o + closerOrig) % 3 === 0;
+        if (
+          this.delims[opener]!.ch === ch &&
+          this.delims[opener]!.canOpen &&
+          !odd
+        ) {
           found = true;
           break;
         }
@@ -788,13 +905,17 @@ class Markdown {
         if (!closerOpens) this.removeDelim(oldCloser);
       }
     }
-    while (this.delimTop !== 0 && this.delimTop !== bottom) this.removeDelim(this.delimTop);
+    while (this.delimTop !== 0 && this.delimTop !== bottom)
+      this.removeDelim(this.delimTop);
   }
 
   // Wraps what lies between a matched opener and closer in emph or strong, giving the closer to
   // carry on from.
   private emphasis(this: Mut<this>, opener: usize, closer: usize): usize {
-    const use: i64 = this.delims[closer]!.count >= 2 && this.delims[opener]!.count >= 2 ? 2 : 1;
+    const use: i64 =
+      this.delims[closer]!.count >= 2 && this.delims[opener]!.count >= 2
+        ? 2
+        : 1;
     const openerNode = this.delims[opener]!.node;
     const closerNode = this.delims[closer]!.node;
     this.delims[opener]!.count -= use;
@@ -842,8 +963,11 @@ class Markdown {
     const index = this.pos;
     this.pos += 1;
     const node = this.text(block, image ? "![" : "[");
-    if (this.bracketTop !== 0) this.brackets[this.bracketTop]!.bracketAfter = true;
-    this.brackets.push(new Bracket(node, this.bracketTop, this.delimTop, index, image));
+    if (this.bracketTop !== 0)
+      this.brackets[this.bracketTop]!.bracketAfter = true;
+    this.brackets.push(
+      new Bracket(node, this.bracketTop, this.delimTop, index, image),
+    );
     this.bracketTop = this.brackets.length - 1;
   }
 
@@ -867,7 +991,8 @@ class Markdown {
       const n = this.linkLabel();
       let label = "";
       if (n > 2) label = this.subject.slice(beforeLabel, beforeLabel + n);
-      else if (!this.brackets[opener]!.bracketAfter) label = this.subject.slice(this.brackets[opener]!.index, startpos);
+      else if (!this.brackets[opener]!.bracketAfter)
+        label = this.subject.slice(this.brackets[opener]!.index, startpos);
       if (n === 0) this.pos = startpos;
       if (label !== "") {
         const ref = this.refs.get(normalizeLabel(label));
@@ -916,7 +1041,8 @@ class Markdown {
     if (dest !== null) {
       this.spnl();
       let title = "";
-      if (isWhitespaceChar(this.subject.charAt(this.pos - 1))) title = this.linkTitle() ?? "";
+      if (isWhitespaceChar(this.subject.charAt(this.pos - 1)))
+        title = this.linkTitle() ?? "";
       this.spnl();
       if (this.subject.charAt(this.pos) === ")") {
         this.pos += 1;
@@ -986,7 +1112,7 @@ class Markdown {
     const s = this.subject;
     const open = s.charAt(this.pos);
     const close = open === "(" ? ")" : open;
-    if (open !== "\"" && open !== "'" && open !== "(") return null;
+    if (open !== '"' && open !== "'" && open !== "(") return null;
     const n = len(s);
     let i = this.pos + 1;
     while (i < n) {
@@ -1051,7 +1177,8 @@ class Markdown {
     }
     const label = normalizeLabel(raw);
     if (label === "") return 0;
-    if (!this.refs.has(label)) this.refs.set(label, { dest: dest!, title: title! });
+    if (!this.refs.has(label))
+      this.refs.set(label, { dest: dest!, title: title! });
     return this.pos;
   }
 
@@ -1163,7 +1290,9 @@ class Markdown {
   private inTightList(n: usize): boolean {
     const parent = this.nodes[n]!.parent;
     const grand = parent === 0 ? 0 : this.nodes[parent]!.parent;
-    return grand !== 0 && this.kindOf(grand) === "list" && this.nodes[grand]!.tight;
+    return (
+      grand !== 0 && this.kindOf(grand) === "list" && this.nodes[grand]!.tight
+    );
   }
 
   private enter(this: Mut<this>, n: usize): void {
@@ -1187,13 +1316,17 @@ class Markdown {
       this.lit(this.nodes[n]!.literal);
     } else if (kind === "link") {
       const dest = this.nodes[n]!.dest;
-      let attrs = this.html || !unsafeUrl(dest) ? ` href="${escapeMarkup(dest)}"` : "";
-      if (this.nodes[n]!.title !== "") attrs += ` title="${escapeMarkup(this.nodes[n]!.title)}"`;
+      let attrs =
+        this.html || !unsafeUrl(dest) ? ` href="${escapeMarkup(dest)}"` : "";
+      if (this.nodes[n]!.title !== "")
+        attrs += ` title="${escapeMarkup(this.nodes[n]!.title)}"`;
       this.tag("a" + attrs);
     } else if (kind === "image") {
       if (this.disableTags === 0) {
         const dest = this.nodes[n]!.dest;
-        this.lit(`<img src="${this.html || !unsafeUrl(dest) ? escapeMarkup(dest) : ""}" alt="`);
+        this.lit(
+          `<img src="${this.html || !unsafeUrl(dest) ? escapeMarkup(dest) : ""}" alt="`,
+        );
       }
       this.disableTags += 1;
     } else if (kind === "paragraph") {
@@ -1208,7 +1341,9 @@ class Markdown {
       const word = firstWord(this.nodes[n]!.info);
       this.cr();
       this.tag("pre");
-      this.tag(word === "" ? "code" : `code class="language-${escapeMarkup(word)}"`);
+      this.tag(
+        word === "" ? "code" : `code class="language-${escapeMarkup(word)}"`,
+      );
       this.lit(escapeMarkup(this.nodes[n]!.literal));
       this.tag("/code");
       this.tag("/pre");
@@ -1224,7 +1359,13 @@ class Markdown {
     } else if (kind === "list") {
       const start = this.nodes[n]!.start;
       this.cr();
-      this.tag(this.nodes[n]!.ordered ? (start !== 1 ? `ol start="${start}"` : "ol") : "ul");
+      this.tag(
+        this.nodes[n]!.ordered
+          ? start !== 1
+            ? `ol start="${start}"`
+            : "ol"
+          : "ul",
+      );
       this.cr();
     } else if (kind === "item") {
       this.tag("li");
@@ -1248,7 +1389,7 @@ class Markdown {
       if (this.disableTags === 0) {
         const title = this.nodes[n]!.title;
         if (title !== "") this.lit(`" title="${escapeMarkup(title)}`);
-        this.lit("\" />");
+        this.lit('" />');
       }
     } else if (kind === "paragraph") {
       if (!this.inTightList(n)) {
@@ -1276,22 +1417,27 @@ class Markdown {
 // The characters that may start an inline other than text.
 const SPECIAL = "\n`[]\\!<&*_";
 
-const EMAIL_AUTOLINK = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+const EMAIL_AUTOLINK =
+  /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 const URI_AUTOLINK = /^[A-Za-z][A-Za-z0-9.+-]{1,31}:[^<>\x00-\x20]*$/;
 
 // CommonMark's raw HTML: an open or closing tag, a comment, a processing instruction, a
 // declaration or a CDATA section.
-const HTML_TAG = /^(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[ \t\n]*=[ \t\n]*(?:[^"'=<>`\x00-\x20]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|<!-->|<!--->|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<![A-Za-z][^>]*>|<!\[CDATA\[[\s\S]*?\]\]>)/;
+const HTML_TAG =
+  /^(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[ \t\n]*=[ \t\n]*(?:[^"'=<>`\x00-\x20]+|'[^']*'|"[^"]*"))?)*[ \t\n]*\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t\n]*>|<!-->|<!--->|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<![A-Za-z][^>]*>|<!\[CDATA\[[\s\S]*?\]\]>)/;
 
-const HTML_BLOCK_6 = /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
-const HTML_BLOCK_7 = /^(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[ \t]*=[ \t]*(?:[^"'=<>`\x00-\x20]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$/;
+const HTML_BLOCK_6 =
+  /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
+const HTML_BLOCK_7 =
+  /^(?:<[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[a-zA-Z_:][a-zA-Z0-9:._-]*(?:[ \t]*=[ \t]*(?:[^"'=<>`\x00-\x20]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$/;
 
 function acceptsLines(kind: string): boolean {
   return kind === "paragraph" || kind === "code_block" || kind === "html_block";
 }
 
 function canContain(parent: string, child: string): boolean {
-  if (parent === "document" || parent === "block_quote" || parent === "item") return child !== "item";
+  if (parent === "document" || parent === "block_quote" || parent === "item")
+    return child !== "item";
   if (parent === "list") return child === "item";
   return false;
 }
@@ -1305,12 +1451,20 @@ function isSpaceOrTab(c: string): boolean {
 }
 
 function isWhitespaceChar(c: string): boolean {
-  return c === " " || c === "\t" || c === "\n" || c === "\u000B" || c === "\u000C" || c === "\r";
+  return (
+    c === " " ||
+    c === "\t" ||
+    c === "\n" ||
+    c === "\u000B" ||
+    c === "\u000C" ||
+    c === "\r"
+  );
 }
 
 function isBlank(s: string): boolean {
   const n = len(s);
-  for (let i: i64 = 0; i < n; i++) if (!isWhitespaceChar(s.charAt(i))) return false;
+  for (let i: i64 = 0; i < n; i++)
+    if (!isWhitespaceChar(s.charAt(i))) return false;
   return true;
 }
 
@@ -1407,8 +1561,9 @@ function htmlBlockOpens(t: i64, s: string): boolean {
   if (t === 1) {
     for (const name of ["script", "pre", "textarea", "style"]) {
       if (lower.startsWith("<" + name)) {
-        const after = lower.charAt(name.length as i64 + 1);
-        if (after === "" || after === ">" || isWhitespaceChar(after)) return true;
+        const after = lower.charAt((name.length as i64) + 1);
+        if (after === "" || after === ">" || isWhitespaceChar(after))
+          return true;
       }
     }
     return false;
@@ -1424,7 +1579,12 @@ function htmlBlockOpens(t: i64, s: string): boolean {
 function htmlBlockCloses(t: i64, s: string): boolean {
   if (t === 1) {
     const lower = s.toLowerCase();
-    return lower.includes("</script>") || lower.includes("</pre>") || lower.includes("</textarea>") || lower.includes("</style>");
+    return (
+      lower.includes("</script>") ||
+      lower.includes("</pre>") ||
+      lower.includes("</textarea>") ||
+      lower.includes("</style>")
+    );
   }
   if (t === 2) return s.includes("-->");
   if (t === 3) return s.includes("?>");
@@ -1437,7 +1597,19 @@ function isEscapable(c: string): boolean {
 }
 
 function isUnicodeSpace(cp: i64): boolean {
-  return cp === 9 || cp === 10 || cp === 12 || cp === 13 || cp === 32 || cp === 0xA0 || cp === 0x1680 || (cp >= 0x2000 && cp <= 0x200A) || cp === 0x202F || cp === 0x205F || cp === 0x3000;
+  return (
+    cp === 9 ||
+    cp === 10 ||
+    cp === 12 ||
+    cp === 13 ||
+    cp === 32 ||
+    cp === 0xa0 ||
+    cp === 0x1680 ||
+    (cp >= 0x2000 && cp <= 0x200a) ||
+    cp === 0x202f ||
+    cp === 0x205f ||
+    cp === 0x3000
+  );
 }
 
 // CommonMark 0.31's Unicode punctuation: General_Category P or S.
@@ -1448,9 +1620,10 @@ function isPunctuation(cp: i64): boolean {
 
 function codePointBefore(s: string, i: i64): i64 {
   const c = charCode(s, i - 1);
-  if (c >= 0xDC00 && c <= 0xDFFF && i >= 2) {
+  if (c >= 0xdc00 && c <= 0xdfff && i >= 2) {
     const h = charCode(s, i - 2);
-    if (h >= 0xD800 && h <= 0xDBFF) return (h - 0xD800) * 0x400 + (c - 0xDC00) + 0x10000;
+    if (h >= 0xd800 && h <= 0xdbff)
+      return (h - 0xd800) * 0x400 + (c - 0xdc00) + 0x10000;
   }
   return c;
 }
@@ -1485,10 +1658,16 @@ function normalizeLabel(raw: string): string {
 
 function unsafeUrl(url: string): boolean {
   const scheme = urlScheme(url);
-  if (scheme === "javascript" || scheme === "vbscript" || scheme === "file") return true;
+  if (scheme === "javascript" || scheme === "vbscript" || scheme === "file")
+    return true;
   if (scheme !== "data") return false;
   const lower = url.toLowerCase();
-  return !(lower.startsWith("data:image/png") || lower.startsWith("data:image/gif") || lower.startsWith("data:image/jpeg") || lower.startsWith("data:image/webp"));
+  return !(
+    lower.startsWith("data:image/png") ||
+    lower.startsWith("data:image/gif") ||
+    lower.startsWith("data:image/jpeg") ||
+    lower.startsWith("data:image/webp")
+  );
 }
 
 function percent(b: i64): string {
@@ -1503,27 +1682,35 @@ function encodeUrl(s: string): string {
   let i: i64 = 0;
   while (i < n) {
     const c = charCode(s, i);
-    if (c === 0x25 && i + 2 < n && isHex(s.charAt(i + 1)) && isHex(s.charAt(i + 2))) {
+    if (
+      c === 0x25 &&
+      i + 2 < n &&
+      isHex(s.charAt(i + 1)) &&
+      isHex(s.charAt(i + 2))
+    ) {
       out += s.slice(i, i + 3);
       i += 3;
       continue;
     }
     if (c < 0x80) {
       const ch = s.charAt(i);
-      out += isAsciiAlnum(ch) || ";/?:@&=+$,-_.!~*'()#".includes(ch) ? ch : percent(c);
+      out +=
+        isAsciiAlnum(ch) || ";/?:@&=+$,-_.!~*'()#".includes(ch)
+          ? ch
+          : percent(c);
       i += 1;
       continue;
     }
     let cp = c;
     let width: i64 = 1;
-    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n) {
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < n) {
       const lo = charCode(s, i + 1);
-      if (lo >= 0xDC00 && lo <= 0xDFFF) {
-        cp = (c - 0xD800) * 0x400 + (lo - 0xDC00) + 0x10000;
+      if (lo >= 0xdc00 && lo <= 0xdfff) {
+        cp = (c - 0xd800) * 0x400 + (lo - 0xdc00) + 0x10000;
         width = 2;
       }
     }
-    if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD;
+    if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
     out += utf8Percent(cp);
     i += width;
   }
@@ -1531,8 +1718,17 @@ function encodeUrl(s: string): string {
 }
 
 function utf8Percent(cp: i64): string {
-  if (cp < 0x800) return percent(0xC0 | (cp >> 6)) + percent(0x80 | (cp & 63));
-  if (cp < 0x10000) return percent(0xE0 | (cp >> 12)) + percent(0x80 | ((cp >> 6) & 63)) + percent(0x80 | (cp & 63));
-  return percent(0xF0 | (cp >> 18)) + percent(0x80 | ((cp >> 12) & 63)) + percent(0x80 | ((cp >> 6) & 63)) + percent(0x80 | (cp & 63));
+  if (cp < 0x800) return percent(0xc0 | (cp >> 6)) + percent(0x80 | (cp & 63));
+  if (cp < 0x10000)
+    return (
+      percent(0xe0 | (cp >> 12)) +
+      percent(0x80 | ((cp >> 6) & 63)) +
+      percent(0x80 | (cp & 63))
+    );
+  return (
+    percent(0xf0 | (cp >> 18)) +
+    percent(0x80 | ((cp >> 12) & 63)) +
+    percent(0x80 | ((cp >> 6) & 63)) +
+    percent(0x80 | (cp & 63))
+  );
 }
-

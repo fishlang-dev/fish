@@ -6,23 +6,36 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 // How a run of fishc on a program ended: its exit status, or the signal that ended it.
-export type Ending = { status: i64 | null; signal: string | null; stderr: string };
+export type Ending = {
+  status: i64 | null;
+  signal: string | null;
+  stderr: string;
+};
 
 // What a failure inside fishc says and where it happened, with each of `names` (the program's file
 // names) blanked; "" when the run succeeded or stopped at a compile error, which is fishc working.
 export function failureOf(ending: Ref<Ending>, names: Ref<string[]>): string {
   let stderr = ending.stderr;
-  for (const name of names) if (name !== "") stderr = stderr.replaceAll(name, "<program>");
+  for (const name of names)
+    if (name !== "") stderr = stderr.replaceAll(name, "<program>");
   const lines = stderr.split("\n");
   const at = lines.findIndex((l) => l.startsWith("panicked at "));
-  if (at >= 0) return `${lines[at as usize]!}\n${at + 1 < (lines.length as i64) ? lines[(at + 1) as usize]! : ""}`.trimEnd();
+  if (at >= 0)
+    return `${lines[at as usize]!}\n${at + 1 < (lines.length as i64) ? lines[(at + 1) as usize]! : ""}`.trimEnd();
   if (ending.signal !== null) return `killed by ${ending.signal!}`;
-  if (ending.status === 0 || stderr.includes("error[") || stderr.includes("error: could not compile")) return "";
-  const first = lines.find((l) => l.trim() !== "") ?? `exit ${ending.status ?? -1}`;
+  if (
+    ending.status === 0 ||
+    stderr.includes("error[") ||
+    stderr.includes("error: could not compile")
+  )
+    return "";
+  const first =
+    lines.find((l) => l.trim() !== "") ?? `exit ${ending.status ?? -1}`;
   // clang's complaint names the IR file and its line, which change as the program shrinks.
   if (first === "clang failed:") {
     const said = lines.find((l) => l.includes("error: "));
-    if (said !== undefined) return `${first}\n${said!.slice(said!.indexOf("error: "))}`;
+    if (said !== undefined)
+      return `${first}\n${said!.slice(said!.indexOf("error: "))}`;
   }
   return first;
 }
@@ -43,7 +56,9 @@ export function closing(lines: Ref<string[]>, at: i64): i64 {
 
 // `items` without those from `from` up to `to`.
 function without(items: Ref<string[]>, from: i64, to: i64): string[] {
-  return items.slice(0, from).concat(items.slice(Math.min(to, items.length as i64)));
+  return items
+    .slice(0, from)
+    .concat(items.slice(Math.min(to, items.length as i64)));
 }
 
 function joined(lines: Ref<string[]>): string {
@@ -113,13 +128,23 @@ export function reduce(text: string, fails: (text: string) => boolean): string {
 }
 
 // `fishc <command> <file>` run in `dir`.
-function ranOn(command: string, file: string, dir: string, out: string): Ending {
-  const args = command === "build" ? ["build", file, "-o", out] : ["check", file];
+function ranOn(
+  command: string,
+  file: string,
+  dir: string,
+  out: string,
+): Ending {
+  const args =
+    command === "build" ? ["build", file, "-o", out] : ["check", file];
   // No time limit, so a candidate fishc loops on stalls the run; the best program so
   // far is already written, and a limit can come once child_process's timeout is in stage 0.
   const done = spawnSync(process.execPath, args, { cwd: dir });
   if (done.error !== null) return { status: 0, signal: null, stderr: "" };
-  return { status: done.status, signal: done.signal, stderr: new TextDecoder().decode(done.stderr) };
+  return {
+    status: done.status,
+    signal: done.signal,
+    stderr: new TextDecoder().decode(done.stderr),
+  };
 }
 
 function written(path: string, header: string, text: string): void {
@@ -169,7 +194,9 @@ export function reduceProgram(file: string, out: string | undefined): i64 {
   }
   if (failure === "") {
     cleared(scratch);
-    console.error(`fishc reduce: '${file}' doesn't make fishc fail inside itself: it checks and builds, or stops at a compile error`);
+    console.error(
+      `fishc reduce: '${file}' doesn't make fishc fail inside itself: it checks and builds, or stops at a compile error`,
+    );
     return 1;
   }
   const header = `// Reduced by fishc reduce from ${basename(file)}: 'fishc ${command}' fails inside fishc with\n${failure
@@ -182,7 +209,8 @@ export function reduceProgram(file: string, out: string | undefined): i64 {
   const reduced = reduce(text, (tried) => {
     runs++;
     written(candidate, "", tried);
-    if (failureOf(ranOn(command, candidate, dir, binary), names) !== failure) return false;
+    if (failureOf(ranOn(command, candidate, dir, binary), names) !== failure)
+      return false;
     const size = tried.split("\n").length;
     if (size < best) {
       best = size;
@@ -193,6 +221,8 @@ export function reduceProgram(file: string, out: string | undefined): i64 {
   written(target, header, reduced);
   cleared(candidate);
   cleared(scratch);
-  console.error(`fishc reduce: wrote ${target}: ${reduced.split("\n").length - 1} of ${text.split("\n").length} lines, after ${runs} runs`);
+  console.error(
+    `fishc reduce: wrote ${target}: ${reduced.split("\n").length - 1} of ${text.split("\n").length} lines, after ${runs} runs`,
+  );
   return 0;
 }

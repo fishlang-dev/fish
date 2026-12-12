@@ -5,7 +5,13 @@ export type TimeoutOptions = { status?: i64; body?: string };
 // A Router middleware giving the rest of the chain ms milliseconds: past them the request's signal
 // aborts, the chain's future is dropped, and the client gets the timeout response. The handler's
 // own awaits stop there; a task it spawned stops only if it watches req.signal.
-export function timeout(ms: i64, options: TimeoutOptions = {}): (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response> {
+export function timeout(
+  ms: i64,
+  options: TimeoutOptions = {},
+): (
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+) => Promise<Response> {
   const limit = ms < 1 ? 1 : ms;
   const status = options.status ?? 503;
   const body = options.body ?? "Service Unavailable";

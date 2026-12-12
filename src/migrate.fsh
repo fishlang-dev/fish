@@ -2,11 +2,28 @@ import { existsSync } from "node:fs";
 import { dirname, resolve as resolvePath } from "node:path";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { isToken, type Comment, type Token } from "./lexer.fsh";
-import type { Edition } from "./manifest.fsh";
-import { forEachChild, nodeIdOf, reborrowNode, type AnyNode, type Ids } from "./nodes.fsh";
-import { parseWithComments, type Expr, type Specifier, type Stmt, type TypeNode } from "./parser.fsh";
+import { CURRENT_EDITION, editionNamed, type Edition } from "./manifest.fsh";
+import {
+  forEachChild,
+  nodeIdOf,
+  reborrowNode,
+  type AnyNode,
+  type Ids,
+} from "./nodes.fsh";
+import {
+  parseWithComments,
+  type Expr,
+  type Specifier,
+  type Stmt,
+  type TypeNode,
+} from "./parser.fsh";
 import { message } from "./messages.fsh";
-import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
+import {
+  allowsOf,
+  commentSuppressions,
+  RULES,
+  suppressed,
+} from "./suppress.fsh";
 
 // Migrating TypeScript into Fish: the edition a file is in, and the rules that find what a
 // TS-compat file has to change before it compiles as native Fish.
@@ -14,27 +31,33 @@ import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh
 // The edition a file's directive names, and where the directive is, or undefined without one. The
 // directive is the file's first line, or its second after a shebang.
 /** @throws {CompileError} */
-export function directive(src: string): { edition: Edition; start: usize; end: usize } | undefined {
+export function directive(
+  src: string,
+): { edition: Edition; start: usize; end: usize } | undefined {
   const shebang = src.startsWith("#!");
   const start: usize = shebang ? ((src.indexOf("\n") + 1) as usize) : 0;
   if (shebang && start === 0) return undefined;
   const newline = src.indexOf("\n", start as i64);
-  const line = src.slice(start as i64, newline < 0 ? (src.length as i64) : newline).replace(/\r$/, "");
+  const line = src
+    .slice(start as i64, newline < 0 ? (src.length as i64) : newline)
+    .replace(/\r$/, "");
   if (!/^\/\/\s*@fish-edition(?=\s|$)/.test(line)) return undefined;
   const end = start + line.length;
-  let edition: Edition | undefined = undefined;
-  if (line === "// @fish-edition native") edition = "native";
-  else if (line === "// @fish-edition ts-compat") edition = "ts-compat";
-  else if (line === "// @fish-edition rc") edition = "rc";
-  if (edition === undefined) throw catalogued("E0005", "migrate.directive", [], start, end);
+  const edition = line.startsWith("// @fish-edition ")
+    ? editionNamed(line.slice(17))
+    : undefined;
+  if (edition === undefined)
+    throw catalogued("E0005", "migrate.directive", [], start, end);
   return { edition, start, end };
 }
 
-// The edition a file is in: its directive's, or else its package's, or native.
+// The edition a file is in: its directive's, or else its package's, or the current one.
 /** @throws {CompileError} */
 export function editionOf(src: string, packaged: Edition | undefined): Edition {
   const declared = directive(src);
-  return declared !== undefined ? declared.edition : packaged ?? "native";
+  return declared !== undefined
+    ? declared.edition
+    : (packaged ?? CURRENT_EDITION);
 }
 
 // Refuses a file in the TS-compat edition, by its directive or else its package's, at the
@@ -44,7 +67,14 @@ export function refuseCompat(src: string, packaged: Edition | undefined) {
   const declared = directive(src);
   const edition = declared !== undefined ? declared.edition : packaged;
   if (edition !== "ts-compat") return;
-  if (declared !== undefined) throw catalogued("E0006", "migrate.compat", [], declared.start, declared.end);
+  if (declared !== undefined)
+    throw catalogued(
+      "E0006",
+      "migrate.compat",
+      [],
+      declared.start,
+      declared.end,
+    );
   const newline = src.indexOf("\n");
   const first: usize = newline < 0 ? src.length : (newline as usize);
   throw catalogued("E0006", "migrate.compat", [], 0, first > 1 ? first : 1);
@@ -55,15 +85,31 @@ export function refuseCompat(src: string, packaged: Edition | undefined) {
 export type Action = "auto" | "guided" | "reject";
 export type Edit = { start: usize; end: usize; text: string };
 // A hit's message is the catalog's `key` with `args`; a reject rule's hit has none, and says its rule's.
-export type Hit = { rule: string; action: Action; start: usize; end: usize; edits?: Edit[]; message?: string; key?: string; args?: string[] };
+export type Hit = {
+  rule: string;
+  action: Action;
+  start: usize;
+  end: usize;
+  edits?: Edit[];
+  message?: string;
+  key?: string;
+  args?: string[];
+};
 
 // The comment the lint leaves after each ownership type it inserts, for a person to confirm.
 export const MARKER = "/* fish: review */";
 
 const OWN_MEMBERS = new Set(["field", "method", "get", "set"]);
-const MERGING = new Set(["function", "class", "interface", "namespace", "enum"]);
+const MERGING = new Set([
+  "function",
+  "class",
+  "interface",
+  "namespace",
+  "enum",
+]);
 
-const byStart = (a: Ref<Hit>, b: Ref<Hit>): i64 => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+const byStart = (a: Ref<Hit>, b: Ref<Hit>): i64 =>
+  a.start < b.start ? -1 : a.start > b.start ? 1 : 0;
 
 // Applies the auto rules' edits to `src` in rounds: each round takes the hits whose edits overlap
 // none taken before them, and the next round finds what is left, up to five rounds. `fsh` says
@@ -72,7 +118,12 @@ const byStart = (a: Ref<Hit>, b: Ref<Hit>): i64 => (a.start < b.start ? -1 : a.s
 // hits were fixed. Throws a CompileError when `src` doesn't parse, or when the fixes give text
 // that doesn't, which would be the lint's mistake.
 /** @throws {CompileError} */
-export function fix(src: string, fsh?: Imported, rules?: string[], ts?: TsOptions): { text: string; fixed: usize } {
+export function fix(
+  src: string,
+  fsh?: Imported,
+  rules?: string[],
+  ts?: TsOptions,
+): { text: string; fixed: usize } {
   let text = src;
   let fixed: usize = 0;
   let edited = false;
@@ -82,15 +133,27 @@ export function fix(src: string, fsh?: Imported, rules?: string[], ts?: TsOption
     let ids: Ids = { last: 0 };
     const parsed = parseWithComments(text, ids);
     const f = fileOf(parsed.program, text, parsed.tokens);
-    for (const m of tsImports(f)) if (!answers.has(m)) answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
-    let fixable = hitsIn(f, parsed, text, answers, ts).filter((h) => h.edits !== undefined && h.edits.length > 0 && (rules === undefined || rules.includes(h.rule)));
+    for (const m of tsImports(f))
+      if (!answers.has(m))
+        answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
+    let fixable = hitsIn(f, parsed, text, answers, ts).filter(
+      (h) =>
+        h.edits !== undefined &&
+        h.edits.length > 0 &&
+        (rules === undefined || rules.includes(h.rule)),
+    );
     fixable.sort(byStart);
     let taken: Edit[] = [];
     let count: usize = 0;
     for (const h of fixable) {
       const edits: Ref<Edit[] | undefined> = h.edits;
-      if (edits === undefined || edits.some((e) => taken.some((t) => overlaps(e, t)))) continue;
-      for (const e of edits) taken.push({ start: e.start, end: e.end, text: e.text });
+      if (
+        edits === undefined ||
+        edits.some((e) => taken.some((t) => overlaps(e, t)))
+      )
+        continue;
+      for (const e of edits)
+        taken.push({ start: e.start, end: e.end, text: e.text });
       count++;
     }
     edited = count > 0;
@@ -103,8 +166,19 @@ export function fix(src: string, fsh?: Imported, rules?: string[], ts?: TsOption
       ordered.push({ start: e.start, end: e.end, text: e.text, i });
       i++;
     }
-    ordered.sort((a, b) => (a.start !== b.start ? (a.start > b.start ? -1 : 1) : a.i > b.i ? -1 : a.i < b.i ? 1 : 0));
-    for (const e of ordered) text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
+    ordered.sort((a, b) =>
+      a.start !== b.start
+        ? a.start > b.start
+          ? -1
+          : 1
+        : a.i > b.i
+          ? -1
+          : a.i < b.i
+            ? 1
+            : 0,
+    );
+    for (const e of ordered)
+      text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
     fixed += count;
   }
   let ids: Ids = { last: 0 };
@@ -114,38 +188,71 @@ export function fix(src: string, fsh?: Imported, rules?: string[], ts?: TsOption
 
 // Two edits over the same text, or one inside the other's, can't both apply in one round; nor
 // can two inserted at one place by different hits.
-const overlaps = (a: Ref<Edit>, b: Ref<Edit>) => (a.start === b.start && (a.start === a.end || b.start === b.end)) || (a.start < b.end && b.start < a.end);
+const overlaps = (a: Ref<Edit>, b: Ref<Edit>) =>
+  (a.start === b.start && (a.start === a.end || b.start === b.end)) ||
+  (a.start < b.end && b.start < a.end);
 
 export type Parsed = { program: Stmt[]; comments: Comment[]; tokens: Token[] };
 // What the tsconfig.json over a TS-compat file decides: whether `noUncheckedIndexedAccess` is on,
 // whether a parameter may have no type (`noImplicitAny` off), the relative specifier each import
 // through `paths` or `baseUrl` resolves to, and the config's path, which the hits name.
-export type TsOptions = { indexed: boolean; implicitAny: boolean; aliases: Map<string, string>; config: string };
+export type TsOptions = {
+  indexed: boolean;
+  implicitAny: boolean;
+  aliases: Map<string, string>;
+  config: string;
+};
 // What a relative `.ts` import's target is to become: renamed to `.fsh` when that file is there or
 // will be, ambiguous when both the `.ts` and the `.fsh` file are there, or nothing to change.
-export type Imported = (specifier: string) => "rename" | "ambiguous" | undefined;
+export type Imported = (
+  specifier: string,
+) => "rename" | "ambiguous" | undefined;
 
 // Every migration rule's hits in a parsed file, in no particular order: the reject rules, the auto
 // rules with their edits, and the review markers among its comments. An edit that would delete a
 // comment is dropped, its hit reported but not fixed. `fsh` is as for `fix`, renaming by default.
-export function migrations(parsed: Ref<Parsed>, src: string, fsh?: Imported, ts?: TsOptions): Hit[] {
+export function migrations(
+  parsed: Ref<Parsed>,
+  src: string,
+  fsh?: Imported,
+  ts?: TsOptions,
+): Hit[] {
   const f = fileOf(parsed.program, src, parsed.tokens);
   let answers = new Map<string, string>();
-  for (const m of tsImports(f)) if (!answers.has(m)) answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
+  for (const m of tsImports(f))
+    if (!answers.has(m))
+      answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
   return hitsIn(f, parsed, src, answers, ts);
 }
 
 // The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
 // each rule id a suppression gives that turned nothing off. A warning's name is the build's to judge.
 /** @throws {CompileError} */
-export function unsuppressedHits(src: string, found: Hit[]): Hit[] {
+export function unsuppressedHits(
+  src: string,
+  found: Hit[],
+  ran: Ref<string[] | undefined>,
+): Hit[] {
   let sups = commentSuppressions(src, 0);
   if (!src.includes("allow") && sups.length === 0) return found;
   let allows = allowsOf(parseWithComments(src, { last: 0 }).program, "allow");
   while (allows.length > 0) sups.push(allows.pop()!);
-  const { kept, unused } = suppressed(found, (h) => h.rule, sups, (n) => RULES.includes(n));
+  const { kept, unused } = suppressed(
+    found,
+    (h) => h.rule,
+    sups,
+    (n) => RULES.includes(n) && (ran === undefined || ran!.includes(n)),
+  );
   let out = kept;
-  for (const w of unused) out.push({ rule: "W0009", action: "guided", start: w.start, end: w.end, key: w.key, args: [...w.args] });
+  for (const w of unused)
+    out.push({
+      rule: "W0009",
+      action: "guided",
+      start: w.start,
+      end: w.end,
+      key: w.key,
+      args: [...w.args],
+    });
   return out;
 }
 
@@ -163,7 +270,8 @@ export function importsOf(path: string, settled: Ref<Set<string>>): Imported {
   };
 }
 
-const answerOf = (a: "rename" | "ambiguous" | undefined): string => (a === undefined ? "keep" : a);
+const answerOf = (a: "rename" | "ambiguous" | undefined): string =>
+  a === undefined ? "keep" : a;
 
 // The relative `.ts` imports and re-exports A10 looks at, by their specifiers.
 function tsImports(f: Ref<File>): string[] {
@@ -171,13 +279,28 @@ function tsImports(f: Ref<File>): string[] {
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
     const module = x.module;
-    if ((x.kind === "import" || x.kind === "exportAll" || x.kind === "exportNamed") && module !== undefined && /^\.\.?\/.*\.ts$/.test(module) && !module.endsWith(".d.ts") && !x.attributes) found.push(module);
+    if (
+      (x.kind === "import" ||
+        x.kind === "exportAll" ||
+        x.kind === "exportNamed") &&
+      module !== undefined &&
+      /^\.\.?\/.*\.ts$/.test(module) &&
+      !module.endsWith(".d.ts") &&
+      !x.attributes
+    )
+      found.push(module);
   }
   return found;
 }
 
 // The hits of `migrations`, with what each relative `.ts` import is to become in `answers`.
-function hitsIn(f: Ref<File>, parsed: Ref<Parsed>, src: string, answers: Ref<Map<string, string>>, ts: Ref<TsOptions | undefined>): Hit[] {
+function hitsIn(
+  f: Ref<File>,
+  parsed: Ref<Parsed>,
+  src: string,
+  answers: Ref<Map<string, string>>,
+  ts: Ref<TsOptions | undefined>,
+): Hit[] {
   const dictionary = new Dictionaries(f);
   let hits = rejectsIn(f, dictionary);
   append(hits, autoFixes(f, answers));
@@ -186,7 +309,13 @@ function hitsIn(f: Ref<File>, parsed: Ref<Parsed>, src: string, answers: Ref<Map
   append(hits, markers(src, parsed.comments));
   for (let i: usize = 0; i < hits.length; i++) {
     const edits: Ref<Edit[] | undefined> = hits[i]!.edits;
-    if (edits === undefined || !edits.some((e) => parsed.comments.some((c) => c.start >= e.start && c.end <= e.end))) continue;
+    if (
+      edits === undefined ||
+      !edits.some((e) =>
+        parsed.comments.some((c) => c.start >= e.start && c.end <= e.end),
+      )
+    )
+      continue;
     const said = hits[i]!.message ?? "";
     hits[i]!.edits = undefined;
     hits[i]!.key = "migrate.commentInTheWay";
@@ -212,9 +341,12 @@ export function surveyHits(program: Ref<Stmt[]>): Hit[] {
   append(hits, guided(f));
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
-    if (x.kind === "let" && x.keyword === "var" && !ambient.has(n)) hits.push({ rule: "A1", action: "auto", start: x.start, end: x.end });
-    if (x.kind === "binary" && (x.op === "==" || x.op === "!=")) hits.push({ rule: "A3", action: "auto", start: x.start, end: x.end });
-    if (jsonCast(f, n)) hits.push({ rule: "A8", action: "auto", start: x.start, end: x.end });
+    if (x.kind === "let" && x.keyword === "var" && !ambient.has(n))
+      hits.push({ rule: "A1", action: "auto", start: x.start, end: x.end });
+    if (x.kind === "binary" && (x.op === "==" || x.op === "!="))
+      hits.push({ rule: "A3", action: "auto", start: x.start, end: x.end });
+    if (jsonCast(f, n))
+      hits.push({ rule: "A8", action: "auto", start: x.start, end: x.end });
   }
   return hits;
 }
@@ -241,26 +373,71 @@ export function rejects(program: Ref<Stmt[]>): Hit[] {
 // empty. Fields naming other nodes give their places in `File.items`, which lists the tree in
 // order, each before the nodes it holds; a field a node doesn't have is undefined, or empty.
 type Item = {
-  of: string; kind: string; id: usize; start: usize; end: usize;
+  of: string;
+  kind: string;
+  id: usize;
+  start: usize;
+  end: usize;
   // What holds the item, under which field, and the span of the statement list it sits in, if any.
-  parent: usize | undefined; key: string; listed: boolean; listStart: usize; listEnd: usize;
+  parent: usize | undefined;
+  key: string;
+  listed: boolean;
+  listStart: usize;
+  listEnd: usize;
   // Where the items the item holds end.
   last: usize;
   // A name written as a name, a computed name's expression, and an object literal member's key.
-  name: string | undefined; nameExpr: usize | undefined; propKey: string | undefined;
-  op: string; keyword: string; module: string | undefined;
+  name: string | undefined;
+  nameExpr: usize | undefined;
+  propKey: string | undefined;
+  op: string;
+  keyword: string;
+  module: string | undefined;
   // The names an import binds, or an `export { ... }` lists.
   names: string[];
-  generator: boolean; async: boolean; optional: boolean; rest: boolean; quoted: boolean; global: boolean;
-  readonly: boolean; macro: boolean; attributes: boolean; hasDefault: boolean; isStatic: boolean;
-  modifiers: boolean; promised: boolean; hasBody: boolean; exprs: usize;
-  callee: usize | undefined; object: usize | undefined; operand: usize | undefined; left: usize | undefined;
-  right: usize | undefined; target: usize | undefined; value: usize | undefined; init: usize | undefined;
-  type: usize | undefined; expr: usize | undefined; index: usize | undefined; pattern: usize | undefined;
-  param: usize | undefined; returnType: usize | undefined; extends: usize | undefined;
-  declaration: usize | undefined; body: usize | undefined;
-  args: usize[]; params: usize[]; typeParams: usize[]; members: usize[]; props: usize[]; types: usize[];
-  elements: usize[]; declarations: usize[]; decorators: usize[]; implements: usize[]; typeArgs: usize[];
+  generator: boolean;
+  async: boolean;
+  optional: boolean;
+  rest: boolean;
+  quoted: boolean;
+  global: boolean;
+  readonly: boolean;
+  macro: boolean;
+  attributes: boolean;
+  hasDefault: boolean;
+  isStatic: boolean;
+  modifiers: boolean;
+  promised: boolean;
+  hasBody: boolean;
+  exprs: usize;
+  callee: usize | undefined;
+  object: usize | undefined;
+  operand: usize | undefined;
+  left: usize | undefined;
+  right: usize | undefined;
+  target: usize | undefined;
+  value: usize | undefined;
+  init: usize | undefined;
+  type: usize | undefined;
+  expr: usize | undefined;
+  index: usize | undefined;
+  pattern: usize | undefined;
+  param: usize | undefined;
+  returnType: usize | undefined;
+  extends: usize | undefined;
+  declaration: usize | undefined;
+  body: usize | undefined;
+  args: usize[];
+  params: usize[];
+  typeParams: usize[];
+  members: usize[];
+  props: usize[];
+  types: usize[];
+  elements: usize[];
+  declarations: usize[];
+  decorators: usize[];
+  implements: usize[];
+  typeArgs: usize[];
   // A function's body: its statements, or the expression an arrow function gives.
   bodyItems: usize[];
   kids: usize[];
@@ -271,34 +448,117 @@ type Item = {
 // order. `order` is every node, `top` the file's statements, `lists` every statement list a node
 // holds, the file's first, and `bound` how many times the file binds each name.
 type File = {
-  src: string; tokens: Token[]; items: Item[]; order: usize[]; top: usize[]; lists: usize[][];
-  bound: Map<string, usize>; idents: Map<string, usize[]>; lets: Map<string, usize[]>; calls: Map<string, usize[]>;
+  src: string;
+  tokens: Token[];
+  items: Item[];
+  order: usize[];
+  top: usize[];
+  lists: usize[][];
+  bound: Map<string, usize>;
+  idents: Map<string, usize[]>;
+  lets: Map<string, usize[]>;
+  calls: Map<string, usize[]>;
 };
 type Span = { start: usize; end: usize };
-type Link = { parent: usize; key: string; listed: boolean; listStart: usize; listEnd: usize };
+type Link = {
+  parent: usize;
+  key: string;
+  listed: boolean;
+  listStart: usize;
+  listEnd: usize;
+};
 
-function blank(of: string, kind: string, id: usize, start: usize, end: usize): Item {
+function blank(
+  of: string,
+  kind: string,
+  id: usize,
+  start: usize,
+  end: usize,
+): Item {
   return {
-    of, kind, id, start, end, parent: undefined, key: "", listed: false, listStart: 0, listEnd: 0, last: 0,
-    name: undefined, nameExpr: undefined, propKey: undefined, op: "", keyword: "", module: undefined, names: [],
-    generator: false, async: false, optional: false, rest: false, quoted: false, global: false, readonly: false,
-    macro: false, attributes: false, hasDefault: false, isStatic: false, modifiers: false, promised: false, hasBody: false, exprs: 0,
-    callee: undefined, object: undefined, operand: undefined, left: undefined, right: undefined, target: undefined,
-    value: undefined, init: undefined, type: undefined, expr: undefined, index: undefined, pattern: undefined,
-    param: undefined, returnType: undefined, extends: undefined, declaration: undefined, body: undefined,
-    args: [], params: [], typeParams: [], members: [], props: [], types: [], elements: [], declarations: [],
-    decorators: [], implements: [], typeArgs: [], bodyItems: [], kids: [],
+    of,
+    kind,
+    id,
+    start,
+    end,
+    parent: undefined,
+    key: "",
+    listed: false,
+    listStart: 0,
+    listEnd: 0,
+    last: 0,
+    name: undefined,
+    nameExpr: undefined,
+    propKey: undefined,
+    op: "",
+    keyword: "",
+    module: undefined,
+    names: [],
+    generator: false,
+    async: false,
+    optional: false,
+    rest: false,
+    quoted: false,
+    global: false,
+    readonly: false,
+    macro: false,
+    attributes: false,
+    hasDefault: false,
+    isStatic: false,
+    modifiers: false,
+    promised: false,
+    hasBody: false,
+    exprs: 0,
+    callee: undefined,
+    object: undefined,
+    operand: undefined,
+    left: undefined,
+    right: undefined,
+    target: undefined,
+    value: undefined,
+    init: undefined,
+    type: undefined,
+    expr: undefined,
+    index: undefined,
+    pattern: undefined,
+    param: undefined,
+    returnType: undefined,
+    extends: undefined,
+    declaration: undefined,
+    body: undefined,
+    args: [],
+    params: [],
+    typeParams: [],
+    members: [],
+    props: [],
+    types: [],
+    elements: [],
+    declarations: [],
+    decorators: [],
+    implements: [],
+    typeArgs: [],
+    bodyItems: [],
+    kids: [],
   };
 }
 
-const isPromise = (t: Ref<TypeNode | undefined>): boolean => t !== undefined && t.kind === "ref" && t.name === "Promise";
-const idOf = (t: Ref<TypeNode | undefined>): usize | undefined => (t === undefined ? undefined : t.id);
-const exprId = (e: Ref<Expr | undefined>): usize | undefined => (e === undefined ? undefined : e.id);
-const stmtIds = (body: Ref<Stmt[] | undefined>): usize[] => (body === undefined ? [] : body.map((s) => s.id));
+const isPromise = (t: Ref<TypeNode | undefined>): boolean =>
+  t !== undefined && t.kind === "ref" && t.name === "Promise";
+const idOf = (t: Ref<TypeNode | undefined>): usize | undefined =>
+  t === undefined ? undefined : t.id;
+const exprId = (e: Ref<Expr | undefined>): usize | undefined =>
+  e === undefined ? undefined : e.id;
+const stmtIds = (body: Ref<Stmt[] | undefined>): usize[] =>
+  body === undefined ? [] : body.map((s) => s.id);
 
 // What reading a file's tree has gathered so far: its items, each node id's place among them,
 // what holds each node not yet read, and the statement lists each node holds.
-type Reading = { items: Item[]; index: Map<usize, usize>; links: Map<usize, Link>; held: { holder: usize; ids: usize[] }[] };
+type Reading = {
+  items: Item[];
+  index: Map<usize, usize>;
+  links: Map<usize, Link>;
+  held: { holder: usize; ids: usize[] }[];
+};
 
 // Reads `n` and the nodes under it into `r`, each before those it holds. It recurses as deep as the
 // tree, which is no deeper than the parser's own recursion that built it.
@@ -327,7 +587,13 @@ function read(n: AnyNode, r: Mut<Reading>): void {
       for (const s of list) {
         ids.push(s.id);
         it.kids.push(s.id);
-        r.links.set(s.id, { parent: i, key: "", listed: true, listStart: list[0]!.start, listEnd: list[list.length - 1]!.end });
+        r.links.set(s.id, {
+          parent: i,
+          key: "",
+          listed: true,
+          listStart: list[0]!.start,
+          listEnd: list[list.length - 1]!.end,
+        });
       }
       lists.push(ids);
       return;
@@ -335,17 +601,29 @@ function read(n: AnyNode, r: Mut<Reading>): void {
     const id = nodeIdOf(c);
     if (id < 0) return;
     it.kids.push(id as usize);
-    r.links.set(id as usize, { parent: i, key: keyOf(keys, id as usize), listed: false, listStart: 0, listEnd: 0 });
+    r.links.set(id as usize, {
+      parent: i,
+      key: keyOf(keys, id as usize),
+      listed: false,
+      listStart: 0,
+      listEnd: 0,
+    });
   });
   // Only a node's own statement lists can merge declarations; a `case`'s belong to no node.
-  if (it.kind !== "") while (lists.length > 0) r.held.push({ holder: i, ids: lists.shift()! });
+  if (it.kind !== "")
+    while (lists.length > 0) r.held.push({ holder: i, ids: lists.shift()! });
   r.items.push(it);
   forEachChild(n, (c) => read(c, r));
 }
 
 // The file's tree, read once.
 function fileOf(program: Ref<Stmt[]>, src: string, tokens: Ref<Token[]>): File {
-  let r: Reading = { items: [], index: new Map<usize, usize>(), links: new Map<usize, Link>(), held: [] };
+  let r: Reading = {
+    items: [],
+    index: new Map<usize, usize>(),
+    links: new Map<usize, Link>(),
+    held: [],
+  };
   read({ of: "stmts", node: program }, r);
   let items = r.items;
   const index = r.index;
@@ -355,7 +633,8 @@ function fileOf(program: Ref<Stmt[]>, src: string, tokens: Ref<Token[]>): File {
     const at = i - 1;
     if (items[at]!.last < at + 1) items[at]!.last = at + 1;
     const p = items[at]!.parent;
-    if (p !== undefined && items[p]!.last < items[at]!.last) items[p]!.last = items[at]!.last;
+    if (p !== undefined && items[p]!.last < items[at]!.last)
+      items[p]!.last = items[at]!.last;
   }
   let top: usize[] = [];
   for (const s of program) {
@@ -389,7 +668,18 @@ function fileOf(program: Ref<Stmt[]>, src: string, tokens: Ref<Token[]>): File {
     }
     lists.push(list);
   }
-  let f: File = { src, tokens: tokens.slice(), items, order, top, lists, bound: new Map<string, usize>(), idents: new Map<string, usize[]>(), lets: new Map<string, usize[]>(), calls: new Map<string, usize[]>() };
+  let f: File = {
+    src,
+    tokens: tokens.slice(),
+    items,
+    order,
+    top,
+    lists,
+    bound: new Map<string, usize>(),
+    idents: new Map<string, usize[]>(),
+    lets: new Map<string, usize[]>(),
+    calls: new Map<string, usize[]>(),
+  };
   f.bound = bindings(f);
   byName(f);
   return f;
@@ -401,7 +691,17 @@ function keysIn(it: Ref<Item>): Map<usize, string> {
   for (const id of it.implements) keys.set(id, "implements");
   for (const id of it.elements) keys.set(id, "elements");
   for (const id of it.args) keys.set(id, "args");
-  const single: [usize | undefined, string][] = [[it.index, "index"], [it.right, "right"], [it.left, "left"], [it.operand, "operand"], [it.object, "object"], [it.init, "init"], [it.value, "value"], [it.target, "target"], [it.callee, "callee"]];
+  const single: [usize | undefined, string][] = [
+    [it.index, "index"],
+    [it.right, "right"],
+    [it.left, "left"],
+    [it.operand, "operand"],
+    [it.object, "object"],
+    [it.init, "init"],
+    [it.value, "value"],
+    [it.target, "target"],
+    [it.callee, "callee"],
+  ];
   for (const [id, key] of single) if (id !== undefined) keys.set(id, key);
   return keys;
 }
@@ -411,7 +711,10 @@ function keyOf(keys: Ref<Map<usize, string>>, id: usize): string {
   return key === undefined ? "" : key;
 }
 
-const placeOf = (index: Ref<Map<usize, usize>>, id: usize | undefined): usize | undefined => (id === undefined ? undefined : index.get(id));
+const placeOf = (
+  index: Ref<Map<usize, usize>>,
+  id: usize | undefined,
+): usize | undefined => (id === undefined ? undefined : index.get(id));
 
 function placesOf(index: Ref<Map<usize, usize>>, ids: Ref<usize[]>): usize[] {
   let out: usize[] = [];
@@ -611,9 +914,24 @@ function itemOf(n: AnyNode): Item {
     it.init = exprId(n.node.init);
     return it;
   }
-  if (n.of === "typeAlias") return aliasItem("typeAlias", n.node.id, n.node.start, n.node.end, n.node.name, n.node.typeParams.map((p) => p.id), n.node.type.id);
+  if (n.of === "typeAlias")
+    return aliasItem(
+      "typeAlias",
+      n.node.id,
+      n.node.start,
+      n.node.end,
+      n.node.name,
+      n.node.typeParams.map((p) => p.id),
+      n.node.type.id,
+    );
   if (n.of === "interface") {
-    let it = blank("interface", "interface", n.node.id, n.node.start, n.node.end);
+    let it = blank(
+      "interface",
+      "interface",
+      n.node.id,
+      n.node.start,
+      n.node.end,
+    );
     it.name = n.node.name;
     it.typeParams = n.node.typeParams.map((p) => p.id);
     it.members = n.node.members.map((m) => m.id);
@@ -634,14 +952,29 @@ function itemOf(n: AnyNode): Item {
     it.promised = !fn.generator && (fn.async || isPromise(fn.returnType));
     return it;
   }
-  if (n.of === "tupleElement" || n.of === "matchArm" || n.of === "patternProp" || n.of === "specifier" || n.of === "switchCase" || n.of === "classNode") {
+  if (
+    n.of === "tupleElement" ||
+    n.of === "matchArm" ||
+    n.of === "patternProp" ||
+    n.of === "specifier" ||
+    n.of === "switchCase" ||
+    n.of === "classNode"
+  ) {
     const id = nodeIdOf(n);
     return blank(n.of, "", id < 0 ? 0 : (id as usize), 0, 0);
   }
   return blank(n.of, "", 0, 0, 0);
 }
 
-function aliasItem(of: string, id: usize, start: usize, end: usize, name: string, typeParams: usize[], type: usize): Item {
+function aliasItem(
+  of: string,
+  id: usize,
+  start: usize,
+  end: usize,
+  name: string,
+  typeParams: usize[],
+  type: usize,
+): Item {
   let it = blank(of, "typeAlias", id, start, end);
   it.name = name;
   it.typeParams = typeParams;
@@ -682,7 +1015,11 @@ function exprItem(e: Ref<Expr>): Item {
   let it = blank("expr", e.kind, e.id, e.start, e.end);
   if (e.kind === "template") {
     it.exprs = e.exprs.length;
-  } else if (e.kind === "ident" || e.kind === "privateName" || e.kind === "meta") {
+  } else if (
+    e.kind === "ident" ||
+    e.kind === "privateName" ||
+    e.kind === "meta"
+  ) {
     it.name = e.name;
   } else if (e.kind === "spread" || e.kind === "throw" || e.kind === "pipe") {
     it.value = e.value.id;
@@ -709,7 +1046,7 @@ function exprItem(e: Ref<Expr>): Item {
     it.returnType = idOf(e.returnType);
     it.hasBody = true;
     const body: Ref<Stmt[] | Expr> = e.body;
-  if (Array.isArray(body)) it.bodyItems = stmtIds(body);
+    if (Array.isArray(body)) it.bodyItems = stmtIds(body);
     else it.bodyItems = [body.id];
     it.promised = e.async || isPromise(e.returnType);
   } else if (e.kind === "member") {
@@ -728,8 +1065,13 @@ function exprItem(e: Ref<Expr>): Item {
   } else if (e.kind === "new") {
     it.callee = e.callee.id;
     it.typeArgs = e.typeArgs.map((t) => t.id);
-  if (e.args !== undefined) it.args = e.args.map((a) => a.id);
-  } else if (e.kind === "instantiation" || e.kind === "nonNull" || e.kind === "comptime" || e.kind === "unsafe") {
+    if (e.args !== undefined) it.args = e.args.map((a) => a.id);
+  } else if (
+    e.kind === "instantiation" ||
+    e.kind === "nonNull" ||
+    e.kind === "comptime" ||
+    e.kind === "unsafe"
+  ) {
     it.expr = e.expr.id;
   } else if (e.kind === "import") {
     it.args = e.args.map((a) => a.id);
@@ -754,7 +1096,11 @@ function exprItem(e: Ref<Expr>): Item {
   } else if (e.kind === "destructure") {
     it.pattern = e.pattern.id;
     it.value = e.value.id;
-  } else if (e.kind === "as" || e.kind === "satisfies" || e.kind === "assertion") {
+  } else if (
+    e.kind === "as" ||
+    e.kind === "satisfies" ||
+    e.kind === "assertion"
+  ) {
     it.expr = e.expr.id;
     it.type = e.type.id;
   }
@@ -773,7 +1119,7 @@ function stmtItem(s: Ref<Stmt>): Item {
   } else if (s.kind === "throw" || s.kind === "exportAssign") {
     it.value = s.value.id;
   } else if (s.kind === "try") {
-  if (s.param !== undefined) it.param = s.param.id;
+    if (s.param !== undefined) it.param = s.param.id;
   } else if (s.kind === "forIn" || s.kind === "forOf") {
     it.left = s.left.id;
     it.right = s.right.id;
@@ -784,21 +1130,27 @@ function stmtItem(s: Ref<Stmt>): Item {
     it.name = s.name;
     it.quoted = s.quoted;
     it.global = s.global;
-  } else if (s.kind === "declare" || s.kind === "export" || s.kind === "labeled") {
+  } else if (
+    s.kind === "declare" ||
+    s.kind === "export" ||
+    s.kind === "labeled"
+  ) {
     it.body = s.body.id;
   } else if (s.kind === "import") {
     it.module = s.module;
     it.attributes = s.attributes !== undefined;
     const d = s.default;
-  if (d !== undefined) it.names.push(d);
+    if (d !== undefined) it.names.push(d);
     const ns = s.namespace;
-  if (ns !== undefined) it.names.push(ns);
+    if (ns !== undefined) it.names.push(ns);
     const named: Ref<Specifier[] | undefined> = s.named;
-  if (named !== undefined) for (const sp of named) it.names.push(sp.alias !== undefined ? sp.alias : sp.name);
+    if (named !== undefined)
+      for (const sp of named)
+        it.names.push(sp.alias !== undefined ? sp.alias : sp.name);
   } else if (s.kind === "importEquals" || s.kind === "exportAsNamespace") {
     it.name = s.name;
   } else if (s.kind === "exportDefault") {
-  if (s.declaration !== undefined) it.declaration = s.declaration.id;
+    if (s.declaration !== undefined) it.declaration = s.declaration.id;
     it.value = exprId(s.value);
   } else if (s.kind === "exportNamed") {
     it.module = s.module;
@@ -835,44 +1187,72 @@ function stmtItem(s: Ref<Stmt>): Item {
   return it;
 }
 
-const kindAt = (f: Ref<File>, i: usize | undefined): string => (i === undefined ? "" : f.items[i]!.kind);
-const nameAt = (f: Ref<File>, i: usize | undefined): string | undefined => (i === undefined ? undefined : f.items[i]!.name);
+const kindAt = (f: Ref<File>, i: usize | undefined): string =>
+  i === undefined ? "" : f.items[i]!.kind;
+const nameAt = (f: Ref<File>, i: usize | undefined): string | undefined =>
+  i === undefined ? undefined : f.items[i]!.name;
 // Whether the item at `i` is the identifier `name`.
-const named = (f: Ref<File>, i: usize | undefined, name: string): boolean => i !== undefined && f.items[i]!.kind === "ident" && f.items[i]!.name === name;
-const isFunction = (kind: string) => kind === "function" || kind === "arrow" || kind === "method" || kind === "get" || kind === "set" || kind === "constructor";
-const spanOf = (f: Ref<File>, i: usize): Span => ({ start: f.items[i]!.start, end: f.items[i]!.end });
+const named = (f: Ref<File>, i: usize | undefined, name: string): boolean =>
+  i !== undefined && f.items[i]!.kind === "ident" && f.items[i]!.name === name;
+const isFunction = (kind: string) =>
+  kind === "function" ||
+  kind === "arrow" ||
+  kind === "method" ||
+  kind === "get" ||
+  kind === "set" ||
+  kind === "constructor";
+const spanOf = (f: Ref<File>, i: usize): Span => ({
+  start: f.items[i]!.start,
+  end: f.items[i]!.end,
+});
 
 // The nodes under the item at `i`, itself included, in the tree's order.
 function nodesUnder(f: Ref<File>, i: usize): usize[] {
   let found: usize[] = [];
-  for (let j = i; j < f.items[i]!.last; j++) if (f.items[j]!.kind !== "") found.push(j);
+  for (let j = i; j < f.items[i]!.last; j++)
+    if (f.items[j]!.kind !== "") found.push(j);
   return found;
 }
 
 // The nodes of a function's body.
 function bodyNodes(f: Ref<File>, n: usize): usize[] {
   let found: usize[] = [];
-  for (const b of f.items[n]!.bodyItems) for (const x of nodesUnder(f, b)) found.push(x);
+  for (const b of f.items[n]!.bodyItems)
+    for (const x of nodesUnder(f, b)) found.push(x);
   return found;
 }
 
 // Whether a node under the item at `i` is an identifier named one of `names`.
-function bindsAny(f: Ref<File>, i: usize | undefined, names: Ref<Set<string>>): boolean {
+function bindsAny(
+  f: Ref<File>,
+  i: usize | undefined,
+  names: Ref<Set<string>>,
+): boolean {
   if (i === undefined) return false;
   for (let j = i; j < f.items[i]!.last; j++) {
     const name = f.items[j]!.name;
-    if (f.items[j]!.kind === "ident" && name !== undefined && names.has(name)) return true;
+    if (f.items[j]!.kind === "ident" && name !== undefined && names.has(name))
+      return true;
   }
   return false;
 }
 
 // The identifiers and shorthand properties under the item at `i`, by name.
-function identNames(f: Ref<File>, i: usize | undefined, shorthand: boolean): string[] {
+function identNames(
+  f: Ref<File>,
+  i: usize | undefined,
+  shorthand: boolean,
+): string[] {
   let found: string[] = [];
   if (i === undefined) return found;
   for (let j = i; j < f.items[i]!.last; j++) {
     const name = f.items[j]!.name;
-    if (name !== undefined && (f.items[j]!.kind === "ident" || (shorthand && f.items[j]!.kind === "shorthand"))) found.push(name);
+    if (
+      name !== undefined &&
+      (f.items[j]!.kind === "ident" ||
+        (shorthand && f.items[j]!.kind === "shorthand"))
+    )
+      found.push(name);
   }
   return found;
 }
@@ -885,16 +1265,33 @@ function disposals(f: Ref<File>): Map<usize, boolean> {
   if (f.bound.has("Symbol")) return found;
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
-    if (x.kind === "member" && (x.name === "dispose" || x.name === "asyncDispose") && named(f, x.object, "Symbol") && !found.has(n)) found.set(n, false);
-    const key = x.of === "classMember" && x.kind === "method" ? x.nameExpr : undefined;
-    if (key !== undefined && f.items[key]!.kind === "member" && (f.items[key]!.name === "dispose" || (f.items[key]!.name === "asyncDispose" && x.async)) && named(f, f.items[key]!.object, "Symbol")) found.set(key, true);
+    if (
+      x.kind === "member" &&
+      (x.name === "dispose" || x.name === "asyncDispose") &&
+      named(f, x.object, "Symbol") &&
+      !found.has(n)
+    )
+      found.set(n, false);
+    const key =
+      x.of === "classMember" && x.kind === "method" ? x.nameExpr : undefined;
+    if (
+      key !== undefined &&
+      f.items[key]!.kind === "member" &&
+      (f.items[key]!.name === "dispose" ||
+        (f.items[key]!.name === "asyncDispose" && x.async)) &&
+      named(f, f.items[key]!.object, "Symbol")
+    )
+      found.set(key, true);
   }
   return found;
 }
 
 // The reject rules' hits, in no particular order. `dictionary` says which expressions are
 // dictionaries, whose keys a `delete` may remove; without one, none is.
-function rejectsIn(f: Ref<File>, dictionary: Ref<Dictionaries> | undefined): Hit[] {
+function rejectsIn(
+  f: Ref<File>,
+  dictionary: Ref<Dictionaries> | undefined,
+): Hit[] {
   // A class with its own member named `prototype` reads it as a field, not the JS prototype.
   let ownPrototype = new Set<string>();
   // `Symbol.iterator` or `Symbol.asyncIterator` as a method's key, or read as `x[Symbol.iterator]`,
@@ -903,9 +1300,29 @@ function rejectsIn(f: Ref<File>, dictionary: Ref<Dictionaries> | undefined): Hit
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
     const name = x.name;
-    if (x.kind === "class" && name !== undefined && x.members.some((m) => OWN_MEMBERS.has(f.items[m]!.kind) && f.items[m]!.name === "prototype")) ownPrototype.add(name);
-    const key = x.kind === "method" ? x.nameExpr : x.kind === "index" ? x.index : undefined;
-    if (key !== undefined && f.items[key]!.kind === "member" && (f.items[key]!.name === "iterator" || f.items[key]!.name === "asyncIterator") && named(f, f.items[key]!.object, "Symbol")) iterating.add(f.items[key]!.object!);
+    if (
+      x.kind === "class" &&
+      name !== undefined &&
+      x.members.some(
+        (m) =>
+          OWN_MEMBERS.has(f.items[m]!.kind) && f.items[m]!.name === "prototype",
+      )
+    )
+      ownPrototype.add(name);
+    const key =
+      x.kind === "method"
+        ? x.nameExpr
+        : x.kind === "index"
+          ? x.index
+          : undefined;
+    if (
+      key !== undefined &&
+      f.items[key]!.kind === "member" &&
+      (f.items[key]!.name === "iterator" ||
+        f.items[key]!.name === "asyncIterator") &&
+      named(f, f.items[key]!.object, "Symbol")
+    )
+      iterating.add(f.items[key]!.object!);
   }
   // `Symbol.dispose` and `Symbol.asyncDispose` are a disposer's key, or a guided rewrite's to report.
   for (const key of disposals(f).keys()) iterating.add(f.items[key]!.object!);
@@ -913,26 +1330,78 @@ function rejectsIn(f: Ref<File>, dictionary: Ref<Dictionaries> | undefined): Hit
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
     const callee = x.callee;
-    if (x.kind === "call" && callee !== undefined && (named(f, callee, "eval") || named(f, callee, "Function"))) hits.push({ rule: "R1", action: "reject", start: f.items[callee]!.start, end: f.items[callee]!.end });
-    if (x.kind === "new" && callee !== undefined && named(f, callee, "Function")) hits.push({ rule: "R1", action: "reject", start: x.start, end: f.items[callee]!.end });
+    if (
+      x.kind === "call" &&
+      callee !== undefined &&
+      (named(f, callee, "eval") || named(f, callee, "Function"))
+    )
+      hits.push({
+        rule: "R1",
+        action: "reject",
+        start: f.items[callee]!.start,
+        end: f.items[callee]!.end,
+      });
+    if (
+      x.kind === "new" &&
+      callee !== undefined &&
+      named(f, callee, "Function")
+    )
+      hits.push({
+        rule: "R1",
+        action: "reject",
+        start: x.start,
+        end: f.items[callee]!.end,
+      });
     if (x.kind === "member" && x.name === "prototype") {
       const object = x.object;
-      const own = object !== undefined && f.items[object]!.kind === "ident" && ownPrototype.has(nameAt(f, object)!);
-      if (!own) hits.push({ rule: "R2", action: "reject", start: x.start, end: x.end });
+      const own =
+        object !== undefined &&
+        f.items[object]!.kind === "ident" &&
+        ownPrototype.has(nameAt(f, object)!);
+      if (!own)
+        hits.push({ rule: "R2", action: "reject", start: x.start, end: x.end });
     }
-    if (x.kind === "call" && callee !== undefined && f.items[callee]!.kind === "member" && named(f, f.items[callee]!.object, "Object")) {
+    if (
+      x.kind === "call" &&
+      callee !== undefined &&
+      f.items[callee]!.kind === "member" &&
+      named(f, f.items[callee]!.object, "Object")
+    ) {
       const method = nameAt(f, callee);
-      if (method !== undefined && (method === "defineProperty" || method === "defineProperties" || method === "setPrototypeOf")) hits.push({ rule: "R2", action: "reject", start: f.items[callee]!.end - method.length, end: f.items[callee]!.end });
+      if (
+        method !== undefined &&
+        (method === "defineProperty" ||
+          method === "defineProperties" ||
+          method === "setPrototypeOf")
+      )
+        hits.push({
+          rule: "R2",
+          action: "reject",
+          start: f.items[callee]!.end - method.length,
+          end: f.items[callee]!.end,
+        });
     }
     if (x.kind === "unary" && x.op === "delete") {
       const operand = x.operand;
-      const keyed = operand !== undefined && (f.items[operand]!.kind === "index" || f.items[operand]!.kind === "member") && dictionary !== undefined && dictionary.has(f, f.items[operand]!.object);
-      if (!keyed) hits.push({ rule: "R3", action: "reject", start: x.start, end: x.end });
+      const keyed =
+        operand !== undefined &&
+        (f.items[operand]!.kind === "index" ||
+          f.items[operand]!.kind === "member") &&
+        dictionary !== undefined &&
+        dictionary.has(f, f.items[operand]!.object);
+      if (!keyed)
+        hits.push({ rule: "R3", action: "reject", start: x.start, end: x.end });
     }
-    const use = x.kind === "ident" || x.kind === "shorthand" || x.kind === "ref" ? x.name : undefined;
-    if (use === "arguments" && x.kind !== "ref" && !f.bound.has("arguments")) hits.push({ rule: "R5", action: "reject", start: x.start, end: x.end });
-    if (use === "Symbol" && !f.bound.has("Symbol") && !iterating.has(n)) hits.push({ rule: "R6", action: "reject", start: x.start, end: x.end });
-    if (x.kind === "namespace" && (x.quoted || x.global)) hits.push({ rule: "R7", action: "reject", start: x.start, end: x.end });
+    const use =
+      x.kind === "ident" || x.kind === "shorthand" || x.kind === "ref"
+        ? x.name
+        : undefined;
+    if (use === "arguments" && x.kind !== "ref" && !f.bound.has("arguments"))
+      hits.push({ rule: "R5", action: "reject", start: x.start, end: x.end });
+    if (use === "Symbol" && !f.bound.has("Symbol") && !iterating.has(n))
+      hits.push({ rule: "R6", action: "reject", start: x.start, end: x.end });
+    if (x.kind === "namespace" && (x.quoted || x.global))
+      hits.push({ rule: "R7", action: "reject", start: x.start, end: x.end });
   }
   for (const list of f.lists) merged(f, list, hits);
   return hits;
@@ -947,10 +1416,22 @@ function byName(f: Mut<File>) {
     const name = x.name;
     if (x.kind === "ident" && name !== undefined) addTo(identPairs, name, n);
     const callee = x.callee;
-    if (x.kind === "call" && callee !== undefined && f.items[callee]!.kind === "ident") addTo(callPairs, nameAt(f, callee)!, n);
-    if (x.kind === "let") for (const d of x.declarations) for (const target of identNames(f, f.items[d]!.target, false)) addTo(letPairs, target, n);
+    if (
+      x.kind === "call" &&
+      callee !== undefined &&
+      f.items[callee]!.kind === "ident"
+    )
+      addTo(callPairs, nameAt(f, callee)!, n);
+    if (x.kind === "let")
+      for (const d of x.declarations)
+        for (const target of identNames(f, f.items[d]!.target, false))
+          addTo(letPairs, target, n);
     // A function or class declared by name is a declaration of that name too.
-    if (((x.kind === "function" && x.macro) || x.kind === "class") && name !== undefined) addTo(letPairs, name, n);
+    if (
+      ((x.kind === "function" && x.macro) || x.kind === "class") &&
+      name !== undefined
+    )
+      addTo(letPairs, name, n);
   }
   let idents = grouped(identPairs);
   let lets = grouped(letPairs);
@@ -976,7 +1457,13 @@ function addTo(pairs: Mut<Pairs>, name: string, n: usize) {
 function grouped(pairs: Ref<Pairs>): Map<string, usize[]> {
   let order: usize[] = [];
   for (let i: usize = 0; i < pairs.names.length; i++) order.push(i);
-  order.sort((a, b) => (pairs.names[a]! < pairs.names[b]! ? -1 : pairs.names[a]! > pairs.names[b]! ? 1 : (a as i64) - (b as i64)));
+  order.sort((a, b) =>
+    pairs.names[a]! < pairs.names[b]!
+      ? -1
+      : pairs.names[a]! > pairs.names[b]!
+        ? 1
+        : (a as i64) - (b as i64),
+  );
   let out = new Map<string, usize[]>();
   let i: usize = 0;
   while (i < order.length) {
@@ -996,7 +1483,13 @@ function sortLists(f: Ref<File>, map: Mut<Map<string, usize[]>>) {
   for (const name of names) {
     let list = map.get(name);
     if (list === undefined) continue;
-    list.sort((a, b) => (f.items[a]!.start < f.items[b]!.start ? -1 : f.items[a]!.start > f.items[b]!.start ? 1 : 0));
+    list.sort((a, b) =>
+      f.items[a]!.start < f.items[b]!.start
+        ? -1
+        : f.items[a]!.start > f.items[b]!.start
+          ? 1
+          : 0,
+    );
     map.set(name, list);
   }
 }
@@ -1007,12 +1500,19 @@ function bindings(f: Ref<File>): Map<string, usize> {
   let names = new Map<string, usize>();
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
-    if (x.kind === "let") for (const d of x.declarations) for (const name of identNames(f, f.items[d]!.target, true)) count(names, name);
+    if (x.kind === "let")
+      for (const d of x.declarations)
+        for (const name of identNames(f, f.items[d]!.target, true))
+          count(names, name);
     const name = x.name;
-    if ((MERGING.has(x.kind) || x.kind === "typeAlias") && name !== undefined) count(names, name);
-    for (const p of x.params) for (const bound of identNames(f, f.items[p]!.pattern, true)) count(names, bound);
+    if ((MERGING.has(x.kind) || x.kind === "typeAlias") && name !== undefined)
+      count(names, name);
+    for (const p of x.params)
+      for (const bound of identNames(f, f.items[p]!.pattern, true))
+        count(names, bound);
     for (const p of x.typeParams) count(names, nameAt(f, p)!);
-    if (x.kind === "try") for (const bound of identNames(f, x.param, true)) count(names, bound);
+    if (x.kind === "try")
+      for (const bound of identNames(f, x.param, true)) count(names, bound);
     if (x.kind === "import") for (const bound of x.names) count(names, bound);
   }
   return names;
@@ -1032,14 +1532,33 @@ function merged(f: Ref<File>, list: Ref<usize[]>, hits: Mut<Hit[]>) {
     let d: usize = s;
     const body = x.body;
     const declaration = x.declaration;
-    if ((x.kind === "export" || x.kind === "declare") && body !== undefined && kindAt(f, body) !== "") d = body;
-    else if (x.kind === "exportDefault" && declaration !== undefined && kindAt(f, declaration) !== "") d = declaration;
+    if (
+      (x.kind === "export" || x.kind === "declare") &&
+      body !== undefined &&
+      kindAt(f, body) !== ""
+    )
+      d = body;
+    else if (
+      x.kind === "exportDefault" &&
+      declaration !== undefined &&
+      kindAt(f, declaration) !== ""
+    )
+      d = declaration;
     const dx: Ref<Item> = f.items[d]!;
     const name = dx.name;
-    if (x.kind === "" || dx.kind === "" || !MERGING.has(dx.kind) || name === undefined || dx.quoted || dx.global) continue;
+    if (
+      x.kind === "" ||
+      dx.kind === "" ||
+      !MERGING.has(dx.kind) ||
+      name === undefined ||
+      dx.quoted ||
+      dx.global
+    )
+      continue;
     const had = seen.get(name);
     let before: string[] = had === undefined ? [] : had;
-    if (before.some((kind) => merges(kind, dx.kind))) hits.push({ rule: "R7", action: "reject", start: x.start, end: x.end });
+    if (before.some((kind) => merges(kind, dx.kind)))
+      hits.push({ rule: "R7", action: "reject", start: x.start, end: x.end });
     before.push(dx.kind);
     seen.set(name, before);
   }
@@ -1054,18 +1573,66 @@ function merges(a: string, b: string): boolean {
   return (value(a) && open(b)) || (open(a) && value(b));
 }
 
-const PRIMITIVES = new Set(["number", "string", "boolean", "bigint", "symbol", "any", "unknown", "never", "void", "null", "undefined", "object", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "isize", "usize"]);
-const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set", "delete", "clear", "add"]);
+const PRIMITIVES = new Set([
+  "number",
+  "string",
+  "boolean",
+  "bigint",
+  "symbol",
+  "any",
+  "unknown",
+  "never",
+  "void",
+  "null",
+  "undefined",
+  "object",
+  "i8",
+  "i16",
+  "i32",
+  "i64",
+  "u8",
+  "u16",
+  "u32",
+  "u64",
+  "f32",
+  "f64",
+  "isize",
+  "usize",
+]);
+const MUTATORS = new Set([
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "splice",
+  "sort",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "set",
+  "delete",
+  "clear",
+  "add",
+]);
 const LOOPS = new Set(["for", "forIn", "forOf", "while", "doWhile"]);
-const nullish = (f: Ref<File>, t: usize) => f.items[t]!.kind === "ref" && (f.items[t]!.name === "null" || f.items[t]!.name === "undefined");
-const typeName = (f: Ref<File>, t: usize | undefined, name: string) => t !== undefined && f.items[t]!.kind === "ref" && f.items[t]!.name === name;
+const nullish = (f: Ref<File>, t: usize) =>
+  f.items[t]!.kind === "ref" &&
+  (f.items[t]!.name === "null" || f.items[t]!.name === "undefined");
+const typeName = (f: Ref<File>, t: usize | undefined, name: string) =>
+  t !== undefined && f.items[t]!.kind === "ref" && f.items[t]!.name === name;
 
 function jsonCast(f: Ref<File>, n: usize): boolean {
   const x: Ref<Item> = f.items[n]!;
   const call = x.expr;
-  if (x.kind !== "as" || call === undefined || f.items[call]!.kind !== "call") return false;
+  if (x.kind !== "as" || call === undefined || f.items[call]!.kind !== "call")
+    return false;
   const callee = f.items[call]!.callee;
-  return callee !== undefined && f.items[callee]!.kind === "member" && named(f, f.items[callee]!.object, "JSON") && f.items[callee]!.name === "parse";
+  return (
+    callee !== undefined &&
+    f.items[callee]!.kind === "member" &&
+    named(f, f.items[callee]!.object, "JSON") &&
+    f.items[callee]!.name === "parse"
+  );
 }
 
 // The index of the first token starting at or after `at`.
@@ -1092,14 +1659,18 @@ function previous(f: Ref<File>, at: usize): usize | undefined {
   return i >= 0 ? (i as usize) : undefined;
 }
 
-
 // A type's span, taken on past the `)` tokens its own tokens leave open: a parenthesized type's
 // span stops short of its closing parenthesis.
 function closed(f: Ref<File>, start: usize, end: usize): Span {
   let open: i64 = 0;
   let stop = end;
   let i = tokenAt(f, start);
-  for (; i < f.tokens.length && f.tokens[i]!.start < end; i++) open += isToken(f.tokens[i]!, "(") ? 1 : isToken(f.tokens[i]!, ")") ? -1 : 0;
+  for (; i < f.tokens.length && f.tokens[i]!.start < end; i++)
+    open += isToken(f.tokens[i]!, "(")
+      ? 1
+      : isToken(f.tokens[i]!, ")")
+        ? -1
+        : 0;
   while (open > 0 && i < f.tokens.length && isToken(f.tokens[i]!, ")")) {
     stop = f.tokens[i]!.end;
     i++;
@@ -1110,27 +1681,65 @@ function closed(f: Ref<File>, start: usize, end: usize): Span {
 
 // The span of the type written after the `:` that follows `from`, or undefined when no `:` does;
 // `colon` is that token's index.
-function annotation(f: Ref<File>, from: usize, type: usize): { colon: usize; type: Span } | undefined {
+function annotation(
+  f: Ref<File>,
+  from: usize,
+  type: usize,
+): { colon: usize; type: Span } | undefined {
   const before = previous(f, f.items[type]!.start);
   if (before === undefined || f.tokens[before]!.start < from) return undefined;
   // A parenthesized type's own span starts inside its parentheses, so its first token is the one
   // after the `:`.
   let i = tokenAt(f, from);
-  while (i < f.tokens.length && f.tokens[i]!.start < f.items[type]!.start && !isToken(f.tokens[i]!, ":")) i++;
+  while (
+    i < f.tokens.length &&
+    f.tokens[i]!.start < f.items[type]!.start &&
+    !isToken(f.tokens[i]!, ":")
+  )
+    i++;
   if (i + 1 >= f.tokens.length || !isToken(f.tokens[i]!, ":")) return undefined;
-  return { colon: i, type: closed(f, f.tokens[i + 1]!.start, f.items[type]!.end) };
+  return {
+    colon: i,
+    type: closed(f, f.tokens[i + 1]!.start, f.items[type]!.end),
+  };
 }
 
-const text = (f: Ref<File>, s: Ref<Span>) => f.src.slice(s.start as i64, s.end as i64);
+const text = (f: Ref<File>, s: Ref<Span>) =>
+  f.src.slice(s.start as i64, s.end as i64);
 
-function autoHit(rule: string, start: usize, end: usize, key: string, args: string[], edits: Edit[] | undefined): Hit {
+function autoHit(
+  rule: string,
+  start: usize,
+  end: usize,
+  key: string,
+  args: string[],
+  edits: Edit[] | undefined,
+): Hit {
   return saying(rule, "auto", start, end, key, args, edits);
 }
 
 // A hit whose message is the catalog's `key` with `args`.
-function saying(rule: string, action: Action, start: usize, end: usize, key: string, args: string[], edits?: Edit[]): Hit {
-  if (edits === undefined) return { rule, action, start, end, message: message(key, args), key, args };
-  return { rule, action, start, end, message: message(key, args), key, args, edits };
+function saying(
+  rule: string,
+  action: Action,
+  start: usize,
+  end: usize,
+  key: string,
+  args: string[],
+  edits?: Edit[],
+): Hit {
+  if (edits === undefined)
+    return { rule, action, start, end, message: message(key, args), key, args };
+  return {
+    rule,
+    action,
+    start,
+    end,
+    message: message(key, args),
+    key,
+    args,
+    edits,
+  };
 }
 
 // The auto rules' hits, each with its edits when the fix is certain from the source alone.
@@ -1143,26 +1752,88 @@ function autoFixes(f: Ref<File>, answers: Ref<Map<string, string>>): Hit[] {
   const changes = changed(f);
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
-    if (x.kind === "let" && x.keyword === "var" && !ambient.has(n)) hits.push(varHit(f, n, assigned));
+    if (x.kind === "let" && x.keyword === "var" && !ambient.has(n))
+      hits.push(varHit(f, n, assigned));
     const left = x.left;
     const right = x.right;
-    if (x.kind === "binary" && (x.op === "==" || x.op === "!=") && left !== undefined && right !== undefined) {
+    if (
+      x.kind === "binary" &&
+      (x.op === "==" || x.op === "!=") &&
+      left !== undefined &&
+      right !== undefined
+    ) {
       const l = evident(f, left, literals);
       const r = evident(f, right, literals);
       let i = tokenAt(f, f.items[left]!.end);
-      while (i < f.tokens.length && !isToken(f.tokens[i]!, x.op) && f.tokens[i]!.start < f.items[right]!.start) i++;
-      if (l !== undefined && l === r && i < f.tokens.length && isToken(f.tokens[i]!, x.op)) {
+      while (
+        i < f.tokens.length &&
+        !isToken(f.tokens[i]!, x.op) &&
+        f.tokens[i]!.start < f.items[right]!.start
+      )
+        i++;
+      if (
+        l !== undefined &&
+        l === r &&
+        i < f.tokens.length &&
+        isToken(f.tokens[i]!, x.op)
+      ) {
         const at = f.tokens[i]!.end;
-        hits.push(autoHit("A3", x.start, x.end, l === "boolean" ? "migrate.strictBooleans" : l === "string" ? "migrate.strictStrings" : "migrate.strictNumbers", [x.op], [{ start: at, end: at, text: "=" }]));
-      } else hits.push(saying("A3", "guided", x.start, x.end, "migrate.looseEquality", [x.op]));
+        hits.push(
+          autoHit(
+            "A3",
+            x.start,
+            x.end,
+            l === "boolean"
+              ? "migrate.strictBooleans"
+              : l === "string"
+                ? "migrate.strictStrings"
+                : "migrate.strictNumbers",
+            [x.op],
+            [{ start: at, end: at, text: "=" }],
+          ),
+        );
+      } else
+        hits.push(
+          saying("A3", "guided", x.start, x.end, "migrate.looseEquality", [
+            x.op,
+          ]),
+        );
     }
-    if (jsonCast(f, n)) hits.push(autoHit("A8", x.start, x.end, "migrate.jsonParseAs", [], jsonEdits(f, n)));
+    if (jsonCast(f, n))
+      hits.push(
+        autoHit(
+          "A8",
+          x.start,
+          x.end,
+          "migrate.jsonParseAs",
+          [],
+          jsonEdits(f, n),
+        ),
+      );
     if (x.kind === "function" && !x.macro && x.hasBody) {
       const edits = arrowEdits(f, n);
-      if (edits !== undefined) hits.push(autoHit("A9", x.start, edits[0]!.end, "migrate.arrowFunction", [], edits));
+      if (edits !== undefined)
+        hits.push(
+          autoHit(
+            "A9",
+            x.start,
+            edits[0]!.end,
+            "migrate.arrowFunction",
+            [],
+            edits,
+          ),
+        );
     }
     const module = x.module;
-    if ((x.kind === "import" || x.kind === "exportAll" || x.kind === "exportNamed") && module !== undefined && /^\.\.?\/.*\.ts$/.test(module) && !module.endsWith(".d.ts") && !x.attributes) {
+    if (
+      (x.kind === "import" ||
+        x.kind === "exportAll" ||
+        x.kind === "exportNamed") &&
+      module !== undefined &&
+      /^\.\.?\/.*\.ts$/.test(module) &&
+      !module.endsWith(".d.ts") &&
+      !x.attributes
+    ) {
       const hit = importHit(f, n, module, answers.get(module));
       if (hit !== undefined) hits.push(hit);
     }
@@ -1171,15 +1842,23 @@ function autoFixes(f: Ref<File>, answers: Ref<Map<string, string>>): Hit[] {
       if (hit !== undefined) hits.push(hit);
     }
     let optionals: { start: usize; type: usize | undefined }[] = [];
-    for (const p of x.params) if (f.items[p]!.optional) optionals.push({ start: f.items[p]!.start, type: f.items[p]!.type });
-    if ((x.kind === "property" || x.kind === "field") && x.optional) optionals.push({ start: x.start, type: x.type });
+    for (const p of x.params)
+      if (f.items[p]!.optional)
+        optionals.push({ start: f.items[p]!.start, type: f.items[p]!.type });
+    if ((x.kind === "property" || x.kind === "field") && x.optional)
+      optionals.push({ start: x.start, type: x.type });
     for (const p of optionals) {
       const hit = optionalHit(f, p.start, p.type);
       if (hit !== undefined) hits.push(hit);
     }
-    if (isFunction(x.kind) && x.kind !== "constructor" && x.hasBody) append(hits, ownership(f, n, objects, changes.params.get(n)));
+    if (isFunction(x.kind) && x.kind !== "constructor" && x.hasBody)
+      append(hits, ownership(f, n, objects, changes.params.get(n)));
     // A class's method has modifiers; an object literal's doesn't, and its `this` is the object.
-    if (x.kind === "method" && changes.methods.has(n) && !x.params.some((p) => named(f, f.items[p]!.pattern, "this"))) {
+    if (
+      x.kind === "method" &&
+      changes.methods.has(n) &&
+      !x.params.some((p) => named(f, f.items[p]!.pattern, "this"))
+    ) {
       const hit = receiver(f, n);
       if (hit !== undefined) hits.push(hit);
     }
@@ -1197,43 +1876,95 @@ function jsonEdits(f: Ref<File>, n: usize): Edit[] | undefined {
   if (as === undefined || !isToken(f.tokens[as]!, "as")) return undefined;
   const type = next(f, f.tokens[as]!.end);
   if (type === undefined) return undefined;
-  const span = closed(f, f.tokens[type]!.start, f.items[f.items[n]!.type!]!.end);
-  if (f.items[call]!.typeArgs.length !== 0 || text(f, span) === "const") return undefined;
+  const span = closed(
+    f,
+    f.tokens[type]!.start,
+    f.items[f.items[n]!.type!]!.end,
+  );
+  if (f.items[call]!.typeArgs.length !== 0 || text(f, span) === "const")
+    return undefined;
   const at = f.items[callee]!.end;
-  return [{ start: at, end: at, text: `<${text(f, span)}>` }, { start: f.items[call]!.end, end: span.end, text: "" }];
+  return [
+    { start: at, end: at, text: `<${text(f, span)}>` },
+    { start: f.items[call]!.end, end: span.end, text: "" },
+  ];
 }
 
 // A10: a relative `.ts` import names the file's `.fsh` name instead.
-function importHit(f: Ref<File>, n: usize, module: string, target: string | undefined): Hit | undefined {
+function importHit(
+  f: Ref<File>,
+  n: usize,
+  module: string,
+  target: string | undefined,
+): Hit | undefined {
   const specifier = previous(f, f.items[n]!.end);
   let literal = specifier;
-  if (specifier === undefined || f.tokens[specifier]!.kind !== "string") literal = previous(f, specifier === undefined ? 0 : f.tokens[specifier]!.start);
+  if (specifier === undefined || f.tokens[specifier]!.kind !== "string")
+    literal = previous(
+      f,
+      specifier === undefined ? 0 : f.tokens[specifier]!.start,
+    );
   const fshName = `${module.slice(0, -3)}.fsh`;
-  if (target === undefined || target === "keep" || literal === undefined) return undefined;
+  if (target === undefined || target === "keep" || literal === undefined)
+    return undefined;
   const t: Ref<Token> = f.tokens[literal]!;
-  if (t.kind !== "string" || t.start < f.items[n]!.start || f.src.slice((t.start + 1) as i64, (t.end - 1) as i64) !== module) return undefined;
-  if (target === "rename") return autoHit("A10", t.start, t.end, "migrate.importRenamed", [module, fshName], [{ start: t.end - 4, end: t.end - 1, text: ".fsh" }]);
-  return saying("A10", "guided", t.start, t.end, "migrate.importAmbiguous", [module, fshName]);
+  if (
+    t.kind !== "string" ||
+    t.start < f.items[n]!.start ||
+    f.src.slice((t.start + 1) as i64, (t.end - 1) as i64) !== module
+  )
+    return undefined;
+  if (target === "rename")
+    return autoHit(
+      "A10",
+      t.start,
+      t.end,
+      "migrate.importRenamed",
+      [module, fshName],
+      [{ start: t.end - 4, end: t.end - 1, text: ".fsh" }],
+    );
+  return saying("A10", "guided", t.start, t.end, "migrate.importAmbiguous", [
+    module,
+    fshName,
+  ]);
 }
 
 // A2 on an optional parameter or property: the `?` goes, and the type becomes an Option unless it
 // is one already.
-function optionalHit(f: Ref<File>, start: usize, type: usize | undefined): Hit | undefined {
+function optionalHit(
+  f: Ref<File>,
+  start: usize,
+  type: usize | undefined,
+): Hit | undefined {
   if (type === undefined || kindAt(f, type) === "") return undefined;
   const written = annotation(f, start, type);
   if (written === undefined) return undefined;
   const question = previous(f, f.tokens[written.colon]!.start);
-  if (question === undefined || !isToken(f.tokens[question]!, "?")) return undefined;
+  if (question === undefined || !isToken(f.tokens[question]!, "?"))
+    return undefined;
   const t: Ref<Item> = f.items[type]!;
-  const wrapped = (t.kind === "union" && t.types.some((m) => nullish(f, m))) || (t.kind === "ref" && t.name === "Option");
+  const wrapped =
+    (t.kind === "union" && t.types.some((m) => nullish(f, m))) ||
+    (t.kind === "ref" && t.name === "Option");
   const shown = text(f, written.type);
   const q: Ref<Token> = f.tokens[question]!;
   let edits: Edit[] = [{ start: q.start, end: q.end, text: "" }];
   if (!wrapped) {
-    edits.push({ start: written.type.start, end: written.type.start, text: "Option<" });
+    edits.push({
+      start: written.type.start,
+      end: written.type.start,
+      text: "Option<",
+    });
     edits.push({ start: written.type.end, end: written.type.end, text: ">" });
   }
-  return autoHit("A2", q.start, written.type.end, wrapped ? "migrate.optionalWrapped" : "migrate.optionalBecomesOption", wrapped ? [] : [shown], edits);
+  return autoHit(
+    "A2",
+    q.start,
+    written.type.end,
+    wrapped ? "migrate.optionalWrapped" : "migrate.optionalBecomesOption",
+    wrapped ? [] : [shown],
+    edits,
+  );
 }
 
 // A1: a `var` becomes `const` when nothing assigns it again, else `let`, but only where `var`'s
@@ -1241,14 +1972,27 @@ function optionalHit(f: Ref<File>, start: usize, type: usize | undefined): Hit |
 function varHit(f: Ref<File>, n: usize, assigned: Ref<Set<string>>): Hit {
   const x: Ref<Item> = f.items[n]!;
   let names: string[] = [];
-  for (const d of x.declarations) for (const name of identNames(f, f.items[d]!.target, false)) names.push(name);
+  for (const d of x.declarations)
+    for (const name of identNames(f, f.items[d]!.target, false))
+      names.push(name);
   const why = varScoping(f, n, new Set([...names]));
   const start = x.start;
   const end = x.start + 3;
-  if (why !== undefined) return saying("A1", "guided", start, end, `migrate.varScoped${why}`, []);
-  const reassigned = x.declarations.some((d) => f.items[d]!.init === undefined) || names.some((name) => assigned.has(name));
+  if (why !== undefined)
+    return saying("A1", "guided", start, end, `migrate.varScoped${why}`, []);
+  const reassigned =
+    x.declarations.some((d) => f.items[d]!.init === undefined) ||
+    names.some((name) => assigned.has(name));
   const keyword = reassigned ? "let" : "const";
-  return saying("A1", "auto", start, end, reassigned ? "migrate.varBecomesLet" : "migrate.varBecomesConst", [], [{ start, end, text: keyword }]);
+  return saying(
+    "A1",
+    "auto",
+    start,
+    end,
+    reassigned ? "migrate.varBecomesLet" : "migrate.varBecomesConst",
+    [],
+    [{ start, end, text: keyword }],
+  );
 }
 
 // The nodes holding `n`, innermost first.
@@ -1268,7 +2012,8 @@ function functionOf(f: Ref<File>, n: usize): usize | undefined {
   return undefined;
 }
 
-const within = (x: Ref<Span>, s: Ref<Span>) => x.start >= s.start && x.end <= s.end;
+const within = (x: Ref<Span>, s: Ref<Span>) =>
+  x.start >= s.start && x.end <= s.end;
 
 // The functions between a node and the function `fn`, innermost first.
 function between(f: Ref<File>, x: usize, fn: usize | undefined): usize[] {
@@ -1284,47 +2029,91 @@ function between(f: Ref<File>, x: usize, fn: usize | undefined): usize[] {
 // undefined when it can: declared again in its function, used outside its block or before its
 // declaration, or in a loop, where a `let` is a new variable each turn, with a value that carries
 // over or a closure capturing it.
-function varScoping(f: Ref<File>, n: usize, names: Ref<Set<string>>): string | undefined {
+function varScoping(
+  f: Ref<File>,
+  n: usize,
+  names: Ref<Set<string>>,
+): string | undefined {
   const x: Ref<Item> = f.items[n]!;
   const chain = ancestors(f, n);
   const fn = functionOf(f, n);
-  const scope: Span = fn !== undefined ? spanOf(f, fn) : { start: 0, end: f.src.length };
+  const scope: Span =
+    fn !== undefined ? spanOf(f, fn) : { start: 0, end: f.src.length };
   // A `let` in a loop's head belongs to the loop; one in a list of statements, to that list, which
   // a `try` or a loop's body is without a node of its own.
   const holder = x.parent;
   let region: Span = { start: scope.start, end: scope.end };
   if (x.listed) region = { start: x.listStart, end: x.listEnd };
-  else if (holder !== undefined && kindAt(f, holder) !== "") region = spanOf(f, holder);
+  else if (holder !== undefined && kindAt(f, holder) !== "")
+    region = spanOf(f, holder);
   // A declared function's own name belongs to the scope holding it, not to its body.
   let declaredAgain = false;
   for (const name of names) {
-    if (inside(f, f.lets.get(name), scope).some((y) => y !== n && y !== fn && functionOf(f, y) === fn)) declaredAgain = true;
+    if (
+      inside(f, f.lets.get(name), scope).some(
+        (y) => y !== n && y !== fn && functionOf(f, y) === fn,
+      )
+    )
+      declaredAgain = true;
   }
   const params: usize[] = fn !== undefined ? [...f.items[fn]!.params] : [];
-  if (declaredAgain || params.some((p) => bindsAny(f, f.items[p]!.pattern, names))) return "DeclaredAgain";
+  if (
+    declaredAgain ||
+    params.some((p) => bindsAny(f, f.items[p]!.pattern, names))
+  )
+    return "DeclaredAgain";
   const targets: usize[] = x.declarations.map((d) => f.items[d]!.target!);
   let uses: usize[] = [];
-  for (const name of names) for (const u of inside(f, f.idents.get(name), scope)) if (!targets.some((t) => within(spanOf(f, u), spanOf(f, t)))) uses.push(u);
+  for (const name of names)
+    for (const u of inside(f, f.idents.get(name), scope))
+      if (!targets.some((t) => within(spanOf(f, u), spanOf(f, t))))
+        uses.push(u);
   if (uses.some((u) => !within(spanOf(f, u), region))) return "UsedOutside";
   if (uses.some((u) => f.items[u]!.start < x.start)) return "UsedBefore";
   // A function declared in the scope runs wherever it is called, even before the declaration.
   for (const use of uses) {
     for (const g of between(f, use, fn)) {
       const gname = f.items[g]!.name;
-      if (f.items[g]!.kind === "function" && f.items[g]!.macro && gname !== undefined && inside(f, f.calls.get(gname), scope).some((c) => f.items[c]!.start < x.start)) return "CalledBefore";
+      if (
+        f.items[g]!.kind === "function" &&
+        f.items[g]!.macro &&
+        gname !== undefined &&
+        inside(f, f.calls.get(gname), scope).some(
+          (c) => f.items[c]!.start < x.start,
+        )
+      )
+        return "CalledBefore";
     }
   }
-  const stop: i64 = fn !== undefined ? chain.indexOf(fn) : (chain.length as i64);
+  const stop: i64 =
+    fn !== undefined ? chain.indexOf(fn) : (chain.length as i64);
   const loops = chain.slice(0, stop).filter((l) => LOOPS.has(f.items[l]!.kind));
   if (loops.length === 0) return undefined;
-  if (x.declarations.some((d) => f.items[d]!.init === undefined || bindsAny(f, f.items[d]!.init, names))) return "CarriedAcrossTurns";
-  if (uses.some((u) => between(f, u, fn).some((g) => loops.some((l) => within(spanOf(f, g), spanOf(f, l)))))) return "CapturedInLoop";
+  if (
+    x.declarations.some(
+      (d) =>
+        f.items[d]!.init === undefined || bindsAny(f, f.items[d]!.init, names),
+    )
+  )
+    return "CarriedAcrossTurns";
+  if (
+    uses.some((u) =>
+      between(f, u, fn).some((g) =>
+        loops.some((l) => within(spanOf(f, g), spanOf(f, l))),
+      ),
+    )
+  )
+    return "CapturedInLoop";
   return undefined;
 }
 
 // The nodes of `list`, sorted by where they start, that lie within `span`, found by binary search
 // so a check per declaration stays cheap in a large file.
-function inside(f: Ref<File>, list: Ref<usize[] | undefined>, span: Ref<Span>): usize[] {
+function inside(
+  f: Ref<File>,
+  list: Ref<usize[] | undefined>,
+  span: Ref<Span>,
+): usize[] {
   let found: usize[] = [];
   if (list === undefined) return found;
   let lo: usize = 0;
@@ -1334,7 +2123,8 @@ function inside(f: Ref<File>, list: Ref<usize[] | undefined>, span: Ref<Span>): 
     if (f.items[list[mid]!]!.start < span.start) lo = mid + 1;
     else hi = mid;
   }
-  for (let i = lo; i < list.length && f.items[list[i]!]!.start < span.end; i++) if (f.items[list[i]!]!.end <= span.end) found.push(list[i]!);
+  for (let i = lo; i < list.length && f.items[list[i]!]!.start < span.end; i++)
+    if (f.items[list[i]!]!.end <= span.end) found.push(list[i]!);
   return found;
 }
 
@@ -1343,7 +2133,8 @@ function inside(f: Ref<File>, list: Ref<usize[] | undefined>, span: Ref<Span>): 
 // its parentheses.
 function optionHit(f: Ref<File>, n: usize): Hit | undefined {
   const types: Ref<usize[]> = f.items[n]!.types;
-  if (!types.some((t) => nullish(f, t)) || types.every((t) => nullish(f, t))) return undefined;
+  if (!types.some((t) => nullish(f, t)) || types.every((t) => nullish(f, t)))
+    return undefined;
   const whole = closed(f, f.items[n]!.start, f.items[n]!.end);
   const lead = next(f, whole.start);
   if (lead === undefined) return undefined;
@@ -1352,28 +2143,52 @@ function optionHit(f: Ref<File>, n: usize): Hit | undefined {
     const i = at as usize;
     // Between a member and the `|` before it there can only be its own opening parentheses.
     let pipe = previous(f, f.items[t]!.start);
-    while (pipe !== undefined && isToken(f.tokens[pipe]!, "(")) pipe = previous(f, f.tokens[pipe]!.start);
+    while (pipe !== undefined && isToken(f.tokens[pipe]!, "("))
+      pipe = previous(f, f.tokens[pipe]!.start);
     let start = whole.start;
-    const after = i > 0 ? (pipe === undefined ? undefined : next(f, f.tokens[pipe]!.end)) : isToken(f.tokens[lead]!, "|") ? next(f, f.tokens[lead]!.end) : lead;
+    const after =
+      i > 0
+        ? pipe === undefined
+          ? undefined
+          : next(f, f.tokens[pipe]!.end)
+        : isToken(f.tokens[lead]!, "|")
+          ? next(f, f.tokens[lead]!.end)
+          : lead;
     if (after === undefined) return undefined;
     if (i > 0 || isToken(f.tokens[lead]!, "|")) start = f.tokens[after]!.start;
-    spans.push({ start, end: i === types.length - 1 ? whole.end : closed(f, start, f.items[t]!.end).end });
+    spans.push({
+      start,
+      end:
+        i === types.length - 1
+          ? whole.end
+          : closed(f, start, f.items[t]!.end).end,
+    });
   }
   let kept: Span[] = [];
-  for (const [i, s] of spans.entries()) if (!nullish(f, types[i as usize]!)) kept.push({ start: s.start, end: s.end });
+  for (const [i, s] of spans.entries())
+    if (!nullish(f, types[i as usize]!))
+      kept.push({ start: s.start, end: s.end });
   const first = kept[0]!.start;
   const last = kept[kept.length - 1]!.end;
   let edits: Edit[] = [{ start: whole.start, end: first, text: "Option<" }];
   // A nullish member between two kept ones goes with the space and `|` before it.
   for (const [at, t] of types.entries()) {
     const i = at as usize;
-    if (nullish(f, t) && spans[i]!.start > first && spans[i]!.end < last) edits.push({ start: spans[i - 1]!.end, end: spans[i]!.end, text: "" });
+    if (nullish(f, t) && spans[i]!.start > first && spans[i]!.end < last)
+      edits.push({ start: spans[i - 1]!.end, end: spans[i]!.end, text: "" });
   }
   edits.push({ start: last, end: whole.end, text: ">" });
   const option = `Option<${kept.map((s) => text(f, s)).join(" | ")}>`;
-  return saying("A2", "auto", whole.start, whole.end, "migrate.becomesOption", [text(f, whole), option], edits);
+  return saying(
+    "A2",
+    "auto",
+    whole.start,
+    whole.end,
+    "migrate.becomesOption",
+    [text(f, whole), option],
+    edits,
+  );
 }
-
 
 // The names something assigns after their declaration: by `=` and its compound forms, `++` and
 // `--`, a destructuring assignment, or a loop head that isn't a declaration.
@@ -1384,8 +2199,10 @@ function assignedNames(f: Ref<File>): Set<string> {
     let targets: usize[] = [];
     if (x.kind === "assign" && x.target !== undefined) targets.push(x.target);
     if (x.kind === "update" && x.operand !== undefined) targets.push(x.operand);
-    if (x.kind === "destructure" && x.pattern !== undefined) for (const y of nodesUnder(f, x.pattern)) targets.push(y);
-    if ((x.kind === "forOf" || x.kind === "forIn") && x.left !== undefined) targets.push(x.left);
+    if (x.kind === "destructure" && x.pattern !== undefined)
+      for (const y of nodesUnder(f, x.pattern)) targets.push(y);
+    if ((x.kind === "forOf" || x.kind === "forIn") && x.left !== undefined)
+      targets.push(x.left);
     for (const t of targets) {
       const name = f.items[t]!.name;
       if (f.items[t]!.kind === "ident" && name !== undefined) names.add(name);
@@ -1396,16 +2213,28 @@ function assignedNames(f: Ref<File>): Set<string> {
 
 // The kind of literal each name is declared with, for a name the file binds once, without a
 // type written, as a `const` or as a variable nothing assigns again.
-function literalKinds(f: Ref<File>, assigned: Ref<Set<string>>): Map<string, string> {
+function literalKinds(
+  f: Ref<File>,
+  assigned: Ref<Set<string>>,
+): Map<string, string> {
   let kinds = new Map<string, string>();
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
     if (x.kind !== "let") continue;
     for (const d of x.declarations) {
       const target = f.items[d]!.target!;
-      const name = f.items[target]!.kind === "ident" ? f.items[target]!.name : undefined;
+      const name =
+        f.items[target]!.kind === "ident" ? f.items[target]!.name : undefined;
       const init = f.items[d]!.init;
-      if (name === undefined || name === "" || f.items[d]!.type !== undefined || init === undefined || f.bound.get(name) !== 1 || (x.keyword !== "const" && assigned.has(name))) continue;
+      if (
+        name === undefined ||
+        name === "" ||
+        f.items[d]!.type !== undefined ||
+        init === undefined ||
+        f.bound.get(name) !== 1 ||
+        (x.keyword !== "const" && assigned.has(name))
+      )
+        continue;
       const kind = literalKind(f, init);
       if (kind !== undefined) kinds.set(name, kind);
     }
@@ -1416,15 +2245,27 @@ function literalKinds(f: Ref<File>, assigned: Ref<Set<string>>): Map<string, str
 function literalKind(f: Ref<File>, e: usize): string | undefined {
   const x: Ref<Item> = f.items[e]!;
   const operand = kindAt(f, x.operand);
-  if (x.kind === "int" || x.kind === "float" || (x.kind === "unary" && x.op === "-" && (operand === "int" || operand === "float"))) return "number";
-  if (x.kind === "string" || (x.kind === "template" && x.exprs === 0)) return "string";
+  if (
+    x.kind === "int" ||
+    x.kind === "float" ||
+    (x.kind === "unary" &&
+      x.op === "-" &&
+      (operand === "int" || operand === "float"))
+  )
+    return "number";
+  if (x.kind === "string" || (x.kind === "template" && x.exprs === 0))
+    return "string";
   if (x.kind === "bool") return "boolean";
   return undefined;
 }
 
 // The type of an operand when the source shows it: a literal, `typeof x`, `.length`, or a name
 // declared with a literal.
-function evident(f: Ref<File>, e: usize, literals: Ref<Map<string, string>>): string | undefined {
+function evident(
+  f: Ref<File>,
+  e: usize,
+  literals: Ref<Map<string, string>>,
+): string | undefined {
   const x: Ref<Item> = f.items[e]!;
   if (x.kind === "unary" && x.op === "typeof") return "string";
   if (x.kind === "member" && x.name === "length") return "number";
@@ -1440,7 +2281,13 @@ function arrowSlot(f: Ref<File>, n: usize): boolean {
   if (holder === undefined) return false;
   const kind = f.items[holder]!.kind;
   const key = f.items[n]!.key;
-  return ((kind === "call" || kind === "new") && key === "args") || (key === "init" && f.items[holder]!.of === "declarator") || ((kind === "assign" || kind === "return" || kind === "property") && key === "value") || (kind === "array" && key === "elements");
+  return (
+    ((kind === "call" || kind === "new") && key === "args") ||
+    (key === "init" && f.items[holder]!.of === "declarator") ||
+    ((kind === "assign" || kind === "return" || kind === "property") &&
+      key === "value") ||
+    (kind === "array" && key === "elements")
+  );
 }
 
 // A9: a function expression's edits into an arrow function: `function` and an unused name dropped,
@@ -1457,39 +2304,90 @@ function arrowEdits(f: Ref<File>, n: usize): Edit[] | undefined {
   for (const y of inner) {
     const k = f.items[y]!.kind;
     const name = f.items[y]!.name;
-    if (k === "this" || k === "super" || (k === "meta" && name === "new.target") || (k === "ident" && (name === "arguments" || name === "this" || (own !== undefined && name === own)))) return undefined;
+    if (
+      k === "this" ||
+      k === "super" ||
+      (k === "meta" && name === "new.target") ||
+      (k === "ident" &&
+        (name === "arguments" ||
+          name === "this" ||
+          (own !== undefined && name === own)))
+    )
+      return undefined;
   }
   const holder = x.parent!;
   const h: Ref<Item> = f.items[holder]!;
-  const bound = x.key === "init" ? h.target : h.kind === "assign" ? h.target : undefined;
+  const bound =
+    x.key === "init" ? h.target : h.kind === "assign" ? h.target : undefined;
   // A function held by an object's property and constructed through it, as `new o.f()`, too.
   const key = h.propKey;
-  if (h.kind === "property" && key !== undefined && f.order.some((y) => f.items[y]!.kind === "new" && kindAt(f, f.items[y]!.callee) === "member" && nameAt(f, f.items[y]!.callee) === key)) return undefined;
+  if (
+    h.kind === "property" &&
+    key !== undefined &&
+    f.order.some(
+      (y) =>
+        f.items[y]!.kind === "new" &&
+        kindAt(f, f.items[y]!.callee) === "member" &&
+        nameAt(f, f.items[y]!.callee) === key,
+    )
+  )
+    return undefined;
   const boundName = kindAt(f, bound) === "ident" ? nameAt(f, bound) : undefined;
-  if (boundName !== undefined && f.order.some((y) => (f.items[y]!.kind === "new" && named(f, f.items[y]!.callee, boundName)) || (f.items[y]!.kind === "member" && f.items[y]!.name === "prototype" && named(f, f.items[y]!.object, boundName)))) return undefined;
+  if (
+    boundName !== undefined &&
+    f.order.some(
+      (y) =>
+        (f.items[y]!.kind === "new" &&
+          named(f, f.items[y]!.callee, boundName)) ||
+        (f.items[y]!.kind === "member" &&
+          f.items[y]!.name === "prototype" &&
+          named(f, f.items[y]!.object, boundName)),
+    )
+  )
+    return undefined;
   let i = tokenAt(f, x.start);
   while (i < f.tokens.length && !isToken(f.tokens[i]!, "function")) i++;
   const last = own !== undefined ? i + 1 : i;
   // The body's `{` is the one matching the `}` that ends the function.
   let j = (tokenAt(f, x.end) as i64) - 1;
   for (let depth: i64 = 0; j >= 0; j--) {
-    depth += isToken(f.tokens[j as usize]!, "}") ? 1 : isToken(f.tokens[j as usize]!, "{") ? -1 : 0;
+    depth += isToken(f.tokens[j as usize]!, "}")
+      ? 1
+      : isToken(f.tokens[j as usize]!, "{")
+        ? -1
+        : 0;
     if (depth === 0) break;
   }
-  if (i >= f.tokens.length || last >= f.tokens.length || j < 0 || !isToken(f.tokens[j as usize]!, "{")) return undefined;
+  if (
+    i >= f.tokens.length ||
+    last >= f.tokens.length ||
+    j < 0 ||
+    !isToken(f.tokens[j as usize]!, "{")
+  )
+    return undefined;
   const keyword: Ref<Token> = f.tokens[i]!;
   const brace: Ref<Token> = f.tokens[j as usize]!;
   let cut = f.tokens[last]!.end;
   // After `return`, a line break left where `function` was would end the statement there, so the
   // deletion runs on through it; a comment in the way stops the fix.
   const returned = h.kind === "return";
-  while (f.src.charAt(cut as i64) === " " || f.src.charAt(cut as i64) === "\t" || (returned && /\s/.test(f.src.charAt(cut as i64)))) cut++;
+  while (
+    f.src.charAt(cut as i64) === " " ||
+    f.src.charAt(cut as i64) === "\t" ||
+    (returned && /\s/.test(f.src.charAt(cut as i64)))
+  )
+    cut++;
   if (returned) {
     const after = i + (own !== undefined ? 2 : 1);
-    if (after >= f.tokens.length || cut !== f.tokens[after]!.start) return undefined;
+    if (after >= f.tokens.length || cut !== f.tokens[after]!.start)
+      return undefined;
   }
-  const spaced = brace.start > 0 && /\s/.test(f.src.charAt((brace.start - 1) as i64));
-  return [{ start: keyword.start, end: cut, text: "" }, { start: brace.start, end: brace.start, text: spaced ? "=> " : " => " }];
+  const spaced =
+    brace.start > 0 && /\s/.test(f.src.charAt((brace.start - 1) as i64));
+  return [
+    { start: keyword.start, end: cut, text: "" },
+    { start: brace.start, end: brace.start, text: spaced ? "=> " : " => " },
+  ];
 }
 
 // The type names declared in the file as object types: classes and interfaces, and aliases of
@@ -1505,19 +2403,37 @@ function objectTypes(f: Ref<File>): Map<string, boolean> {
     if (x.kind === "class" || x.kind === "interface") types.set(name, true);
     if (x.kind === "enum") types.set(name, false);
     const type = x.type;
-    if (x.kind === "typeAlias") types.set(name, type !== undefined && kindAt(f, type) !== "" && kindAt(f, type) !== "ref" && objectLike(f, type, none, generic));
+    if (x.kind === "typeAlias")
+      types.set(
+        name,
+        type !== undefined &&
+          kindAt(f, type) !== "" &&
+          kindAt(f, type) !== "ref" &&
+          objectLike(f, type, none, generic),
+      );
   }
   return types;
 }
 
 // Whether a parameter's type is an object, which a function borrows rather than copies: an
 // object type, an array or tuple, or a name that isn't a primitive, an enum or a type parameter.
-function objectLike(f: Ref<File>, t: usize, declared: Ref<Map<string, boolean>>, generic: Ref<Set<string>>): boolean {
+function objectLike(
+  f: Ref<File>,
+  t: usize,
+  declared: Ref<Map<string, boolean>>,
+  generic: Ref<Set<string>>,
+): boolean {
   const x: Ref<Item> = f.items[t]!;
-  if (x.kind === "object" || x.kind === "array" || x.kind === "tuple") return true;
+  if (x.kind === "object" || x.kind === "array" || x.kind === "tuple")
+    return true;
   if (x.kind !== "ref") return false;
   const name = x.name!;
-  if (PRIMITIVES.has(name) || generic.has(name) || ["Ref", "Mut", "Option", "Atomic"].includes(name)) return false;
+  if (
+    PRIMITIVES.has(name) ||
+    generic.has(name) ||
+    ["Ref", "Mut", "Option", "Atomic"].includes(name)
+  )
+    return false;
   const known = declared.get(name);
   return known === undefined ? true : known;
 }
@@ -1533,39 +2449,70 @@ type Changed = { params: Map<usize, Set<usize>>; methods: Set<usize> };
 // changes: from the syntax, then through calls to the file's own functions and methods, until
 // nothing more is found. A parameter or receiver already written `Mut` counts as changed.
 function changed(f: Ref<File>): Changed {
-  const functions = f.order.filter((n) => isFunction(f.items[n]!.kind) && f.items[n]!.hasBody);
+  const functions = f.order.filter(
+    (n) => isFunction(f.items[n]!.kind) && f.items[n]!.hasBody,
+  );
   let byName = new Map<string, usize>();
   for (const n of functions) {
     const x: Ref<Item> = f.items[n]!;
     const name = x.name;
     const holder = x.parent;
-    if (x.kind === "function" && x.macro && name !== undefined) byName.set(name, n);
+    if (x.kind === "function" && x.macro && name !== undefined)
+      byName.set(name, n);
     else if (x.key === "init" && holder !== undefined) {
       const target = f.items[holder]!.target;
       if (kindAt(f, target) === "ident") byName.set(nameAt(f, target)!, n);
     }
   }
-  let c: Changed = { params: new Map<usize, Set<usize>>(), methods: new Set<usize>() };
+  let c: Changed = {
+    params: new Map<usize, Set<usize>>(),
+    methods: new Set<usize>(),
+  };
   for (const n of functions) {
     let written = new Set<usize>();
-    for (const [i, p] of f.items[n]!.params.entries()) if (typeName(f, f.items[p]!.type, "Mut")) written.add(i as usize);
+    for (const [i, p] of f.items[n]!.params.entries())
+      if (typeName(f, f.items[p]!.type, "Mut")) written.add(i as usize);
     c.params.set(n, written);
-    if (f.items[n]!.kind === "method" && f.items[n]!.params.some((p) => named(f, f.items[p]!.pattern, "this") && typeName(f, f.items[p]!.type, "Mut"))) c.methods.add(n);
+    if (
+      f.items[n]!.kind === "method" &&
+      f.items[n]!.params.some(
+        (p) =>
+          named(f, f.items[p]!.pattern, "this") &&
+          typeName(f, f.items[p]!.type, "Mut"),
+      )
+    )
+      c.methods.add(n);
   }
   let bodies = new Map<usize, usize[]>();
   for (const n of functions) bodies.set(n, bodyNodes(f, n));
   let receivers = new Map<usize, usize[]>();
-  for (const n of functions) if (f.items[n]!.kind === "method" && f.items[n]!.modifiers && !f.items[n]!.isStatic) receivers.set(n, ownScope(f, n));
-  for (let more = true; more; ) {
+  for (const n of functions)
+    if (
+      f.items[n]!.kind === "method" &&
+      f.items[n]!.modifiers &&
+      !f.items[n]!.isStatic
+    )
+      receivers.set(n, ownScope(f, n));
+  for (let more = true; more;) {
     more = false;
     for (const [n, body] of bodies) {
       for (const [at, p] of f.items[n]!.params.entries()) {
         const i = at as usize;
         const pattern = f.items[p]!.pattern!;
         const had = c.params.get(n);
-        if (f.items[pattern]!.kind !== "ident" || had === undefined || had.has(i)) continue;
-        const root: Root = { name: f.items[pattern]!.name, aliases: new Set<string>() };
-        if (body.some((x) => changes(f, x, root, c, byName, undefined, false))) {
+        if (
+          f.items[pattern]!.kind !== "ident" ||
+          had === undefined ||
+          had.has(i)
+        )
+          continue;
+        const root: Root = {
+          name: f.items[pattern]!.name,
+          aliases: new Set<string>(),
+        };
+        if (
+          body.some((x) => changes(f, x, root, c, byName, undefined, false))
+        ) {
           let set = had;
           set.add(i);
           c.params.set(n, set);
@@ -1580,7 +2527,11 @@ function changed(f: Ref<File>): Changed {
         if (f.items[x]!.kind !== "let") continue;
         for (const d of f.items[x]!.declarations) {
           const target = f.items[d]!.target;
-          if (kindAt(f, target) === "ident" && kindAt(f, f.items[d]!.init) === "this") aliases.add(nameAt(f, target)!);
+          if (
+            kindAt(f, target) === "ident" &&
+            kindAt(f, f.items[d]!.init) === "this"
+          )
+            aliases.add(nameAt(f, target)!);
         }
       }
       const root: Root = { name: undefined, aliases };
@@ -1616,49 +2567,91 @@ function rootAt(f: Ref<File>, r: usize | undefined, root: Ref<Root>): boolean {
   if (name !== undefined) return named(f, r, name);
   const k = f.items[r]!.kind;
   const rname = f.items[r]!.name;
-  return k === "this" || (k === "ident" && rname !== undefined && root.aliases.has(rname));
+  return (
+    k === "this" ||
+    (k === "ident" && rname !== undefined && root.aliases.has(rname))
+  );
 }
 
 // Whether `e` is a field or element of a place rooted at `root`.
 function rooted(f: Ref<File>, e: usize | undefined, root: Ref<Root>): boolean {
   let at = e;
-  while (at !== undefined && (f.items[at]!.kind === "member" || f.items[at]!.kind === "index")) at = f.items[at]!.object;
+  while (
+    at !== undefined &&
+    (f.items[at]!.kind === "member" || f.items[at]!.kind === "index")
+  )
+    at = f.items[at]!.object;
   return at !== e && rootAt(f, at, root);
 }
 
-const reaches = (f: Ref<File>, e: usize | undefined, root: Ref<Root>) => rootAt(f, e, root) || rooted(f, e, root);
+const reaches = (f: Ref<File>, e: usize | undefined, root: Ref<Root>) =>
+  rootAt(f, e, root) || rooted(f, e, root);
 
 // Whether `x` changes a place rooted at `root`: assigning, incrementing or deleting a field or
 // element of it, destructuring into one, `Object.assign` onto it, calling a method known to change
 // it, or passing it to one of the file's functions that changes that parameter. A method counts
 // as changing when one of that name does, in `cls` when `ownClass` asks for the receiver's.
-function changes(f: Ref<File>, x: usize, root: Ref<Root>, c: Ref<Changed>, byName: Ref<Map<string, usize>>, cls: usize | undefined, ownClass: boolean): boolean {
+function changes(
+  f: Ref<File>,
+  x: usize,
+  root: Ref<Root>,
+  c: Ref<Changed>,
+  byName: Ref<Map<string, usize>>,
+  cls: usize | undefined,
+  ownClass: boolean,
+): boolean {
   const it: Ref<Item> = f.items[x]!;
   if (it.kind === "assign") return rooted(f, it.target, root);
-  if (it.kind === "update" || (it.kind === "unary" && it.op === "delete")) return rooted(f, it.operand, root);
+  if (it.kind === "update" || (it.kind === "unary" && it.op === "delete"))
+    return rooted(f, it.operand, root);
   if (it.kind === "destructure") {
     const pattern = it.pattern;
-    return pattern !== undefined && nodesUnder(f, pattern).some((m) => (f.items[m]!.kind === "member" || f.items[m]!.kind === "index") && rooted(f, m, root));
+    return (
+      pattern !== undefined &&
+      nodesUnder(f, pattern).some(
+        (m) =>
+          (f.items[m]!.kind === "member" || f.items[m]!.kind === "index") &&
+          rooted(f, m, root),
+      )
+    );
   }
   const callee = it.callee;
   if (it.kind !== "call" || callee === undefined) return false;
   const ce: Ref<Item> = f.items[callee]!;
-  if (ce.kind === "member" && named(f, ce.object, "Object") && ce.name === "assign") return reaches(f, it.args[0], root);
+  if (
+    ce.kind === "member" &&
+    named(f, ce.object, "Object") &&
+    ce.name === "assign"
+  )
+    return reaches(f, it.args[0], root);
   const method = ce.name;
   if (ce.kind === "member" && method !== undefined) {
-    const mutating = [...c.methods].some((m) => f.items[m]!.name === method && (!ownClass || cls === undefined || f.items[m]!.parent === cls));
-    if ((MUTATORS.has(method) || mutating) && reaches(f, ce.object, root)) return true;
+    const mutating = [...c.methods].some(
+      (m) =>
+        f.items[m]!.name === method &&
+        (!ownClass || cls === undefined || f.items[m]!.parent === cls),
+    );
+    if ((MUTATORS.has(method) || mutating) && reaches(f, ce.object, root))
+      return true;
   }
   const target = ce.kind === "ident" ? byName.get(ce.name!) : undefined;
   if (target === undefined) return false;
   const written = c.params.get(target);
-  return it.args.some((a, i) => reaches(f, a, root) && written !== undefined && written.has(i as usize));
+  return it.args.some(
+    (a, i) =>
+      reaches(f, a, root) && written !== undefined && written.has(i as usize),
+  );
 }
 
 // A5 and A6: each object parameter used only through its fields and as an argument, borrowed as
 // `Mut<T>` when the file finds it changed and `Ref<T>` otherwise, marked for review. A parameter
 // used any other way, as a value stored or returned, is the function's to own, and keeps its type.
-function ownership(f: Ref<File>, n: usize, declared: Ref<Map<string, boolean>>, changedParams: Set<usize> | undefined): Hit[] {
+function ownership(
+  f: Ref<File>,
+  n: usize,
+  declared: Ref<Map<string, boolean>>,
+  changedParams: Set<usize> | undefined,
+): Hit[] {
   let hits: Hit[] = [];
   let generic = new Set<string>();
   for (const p of f.items[n]!.typeParams) generic.add(nameAt(f, p)!);
@@ -1669,16 +2662,36 @@ function ownership(f: Ref<File>, n: usize, declared: Ref<Map<string, boolean>>, 
     const pattern = pi.pattern!;
     const type = pi.type;
     // A default would be a temporary the borrow outlives.
-    if (f.items[pattern]!.kind !== "ident" || f.items[pattern]!.name === "this" || pi.rest || pi.optional || pi.hasDefault || type === undefined || kindAt(f, type) === "" || !objectLike(f, type, declared, generic)) continue;
+    if (
+      f.items[pattern]!.kind !== "ident" ||
+      f.items[pattern]!.name === "this" ||
+      pi.rest ||
+      pi.optional ||
+      pi.hasDefault ||
+      type === undefined ||
+      kindAt(f, type) === "" ||
+      !objectLike(f, type, declared, generic)
+    )
+      continue;
     const name = f.items[pattern]!.name!;
-    const uses = body.filter((x) => f.items[x]!.kind === "ident" && f.items[x]!.name === name);
-    if (uses.length === 0 || body.some((x) => f.items[x]!.kind === "shorthand" && f.items[x]!.name === name)) continue;
+    const uses = body.filter(
+      (x) => f.items[x]!.kind === "ident" && f.items[x]!.name === name,
+    );
+    if (
+      uses.length === 0 ||
+      body.some(
+        (x) => f.items[x]!.kind === "shorthand" && f.items[x]!.name === name,
+      )
+    )
+      continue;
     let through = new Set<usize>();
     for (const x of body) {
       const k = f.items[x]!.kind;
       const object = f.items[x]!.object;
-      if ((k === "member" || k === "index") && object !== undefined) through.add(object);
-      if (k === "call" || k === "new") for (const a of f.items[x]!.args) through.add(a);
+      if ((k === "member" || k === "index") && object !== undefined)
+        through.add(object);
+      if (k === "call" || k === "new")
+        for (const a of f.items[x]!.args) through.add(a);
     }
     if (!uses.every((u) => through.has(u))) continue;
     const written = annotation(f, f.items[pattern]!.end, type);
@@ -1687,7 +2700,28 @@ function ownership(f: Ref<File>, n: usize, declared: Ref<Map<string, boolean>>, 
     const rule = mut ? "A6" : "A5";
     const wrapper = mut ? "Mut" : "Ref";
     const shown = text(f, written.type);
-    hits.push(saying(rule, "auto", written.type.start, written.type.end, mut ? "migrate.borrowedMut" : "migrate.borrowedRef", [name, shown], [{ start: written.type.start, end: written.type.start, text: `${wrapper}<` }, { start: written.type.end, end: written.type.end, text: `> ${MARKER}` }]));
+    hits.push(
+      saying(
+        rule,
+        "auto",
+        written.type.start,
+        written.type.end,
+        mut ? "migrate.borrowedMut" : "migrate.borrowedRef",
+        [name, shown],
+        [
+          {
+            start: written.type.start,
+            end: written.type.start,
+            text: `${wrapper}<`,
+          },
+          {
+            start: written.type.end,
+            end: written.type.end,
+            text: `> ${MARKER}`,
+          },
+        ],
+      ),
+    );
   }
   return hits;
 }
@@ -1698,9 +2732,11 @@ function receiver(f: Ref<File>, n: usize): Hit | undefined {
   const x: Ref<Item> = f.items[n]!;
   let from = x.start;
   const nameExpr = x.nameExpr;
-  if (x.typeParams.length > 0) from = f.items[x.typeParams[x.typeParams.length - 1]!]!.end;
+  if (x.typeParams.length > 0)
+    from = f.items[x.typeParams[x.typeParams.length - 1]!]!.end;
   else if (nameExpr !== undefined) from = f.items[nameExpr]!.end;
-  else if (x.decorators.length > 0) from = f.items[x.decorators[x.decorators.length - 1]!]!.end;
+  else if (x.decorators.length > 0)
+    from = f.items[x.decorators[x.decorators.length - 1]!]!.end;
   let i = tokenAt(f, from);
   while (i < f.tokens.length && !isToken(f.tokens[i]!, "(")) i++;
   if (i >= f.tokens.length) return undefined;
@@ -1710,11 +2746,28 @@ function receiver(f: Ref<File>, n: usize): Hit | undefined {
   const returnType = x.returnType;
   let edits: Edit[] = [{ start: at, end: at, text: added }];
   let returned = false;
-  if (returnType !== undefined && kindAt(f, returnType) === "ref" && nameAt(f, returnType) === "this" && f.items[returnType]!.args.length === 0) {
+  if (
+    returnType !== undefined &&
+    kindAt(f, returnType) === "ref" &&
+    nameAt(f, returnType) === "this" &&
+    f.items[returnType]!.args.length === 0
+  ) {
     returned = true;
-    edits.push({ start: f.items[returnType]!.start, end: f.items[returnType]!.end, text: "Mut<this>" });
+    edits.push({
+      start: f.items[returnType]!.start,
+      end: f.items[returnType]!.end,
+      text: "Mut<this>",
+    });
   }
-  return saying("A7", "auto", x.start, open, returned ? "migrate.mutThisReturned" : "migrate.mutThis", [], edits);
+  return saying(
+    "A7",
+    "auto",
+    x.start,
+    open,
+    returned ? "migrate.mutThisReturned" : "migrate.mutThis",
+    [],
+    edits,
+  );
 }
 
 // A4: a top-level `let` holding an integer, bound nowhere else and not exported, that is updated
@@ -1730,43 +2783,93 @@ function counters(f: Ref<File>): Hit[] {
     const x: Ref<Item> = f.items[n]!;
     const expr = x.expr;
     if (x.kind === "expr" && expr !== undefined) statements.add(expr);
-    if (x.kind === "exportNamed" && x.module === undefined) for (const name of x.names) exported.add(name);
-    if (x.kind === "exportDefault" && kindAt(f, x.value) === "ident") exported.add(nameAt(f, x.value)!);
-    if (x.kind === "update" && kindAt(f, x.operand) === "ident") updated.add(nameAt(f, x.operand)!);
-    if (x.kind === "assign" && kindAt(f, x.target) === "ident") updated.add(nameAt(f, x.target)!);
+    if (x.kind === "exportNamed" && x.module === undefined)
+      for (const name of x.names) exported.add(name);
+    if (x.kind === "exportDefault" && kindAt(f, x.value) === "ident")
+      exported.add(nameAt(f, x.value)!);
+    if (x.kind === "update" && kindAt(f, x.operand) === "ident")
+      updated.add(nameAt(f, x.operand)!);
+    if (x.kind === "assign" && kindAt(f, x.target) === "ident")
+      updated.add(nameAt(f, x.target)!);
     const name = x.name;
-    if ((x.kind === "ident" || x.kind === "shorthand") && name !== undefined) addTo(usePairs, name, n);
+    if ((x.kind === "ident" || x.kind === "shorthand") && name !== undefined)
+      addTo(usePairs, name, n);
   }
   const uses = grouped(usePairs);
   for (const s of f.top) {
     const x: Ref<Item> = f.items[s]!;
-    if (x.kind !== "let" || x.keyword !== "let" || x.declarations.length !== 1) continue;
+    if (x.kind !== "let" || x.keyword !== "let" || x.declarations.length !== 1)
+      continue;
     const d: Ref<Item> = f.items[x.declarations[0]!]!;
     const target = d.target!;
     const init = d.init;
-    if (f.items[target]!.kind !== "ident" || init === undefined || !isInteger(f, init)) continue;
+    if (
+      f.items[target]!.kind !== "ident" ||
+      init === undefined ||
+      !isInteger(f, init)
+    )
+      continue;
     const name = f.items[target]!.name!;
-    if (f.bound.get(name) !== 1 || exported.has(name) || !updated.has(name)) continue;
+    if (f.bound.get(name) !== 1 || exported.has(name) || !updated.has(name))
+      continue;
     const found = uses.get(name);
-    let edits = counterEdits(f, name, target, found === undefined ? [] : found, statements);
+    let edits = counterEdits(
+      f,
+      name,
+      target,
+      found === undefined ? [] : found,
+      statements,
+    );
     if (edits === undefined) continue;
     const shown = text(f, spanOf(f, init));
     const type = d.type;
-    const written = type === undefined ? undefined : annotation(f, f.items[target]!.end, type);
+    const written =
+      type === undefined
+        ? undefined
+        : annotation(f, f.items[target]!.end, type);
     if (type !== undefined && written === undefined) continue;
     edits.push({ start: x.start, end: x.start + 3, text: "const" });
-    if (written !== undefined) edits.push({ start: f.tokens[written.colon]!.start, end: written.type.end, text: "" });
-    edits.push({ start: f.items[init]!.start, end: f.items[init]!.end, text: `new Atomic(${shown})` });
-    hits.push(saying("A4", "auto", x.start, f.items[init]!.end, "migrate.counterAtomic", [name, shown], edits));
+    if (written !== undefined)
+      edits.push({
+        start: f.tokens[written.colon]!.start,
+        end: written.type.end,
+        text: "",
+      });
+    edits.push({
+      start: f.items[init]!.start,
+      end: f.items[init]!.end,
+      text: `new Atomic(${shown})`,
+    });
+    hits.push(
+      saying(
+        "A4",
+        "auto",
+        x.start,
+        f.items[init]!.end,
+        "migrate.counterAtomic",
+        [name, shown],
+        edits,
+      ),
+    );
   }
   return hits;
 }
 
-const isInteger = (f: Ref<File>, e: usize) => f.items[e]!.kind === "int" || (f.items[e]!.kind === "unary" && f.items[e]!.op === "-" && kindAt(f, f.items[e]!.operand) === "int");
+const isInteger = (f: Ref<File>, e: usize) =>
+  f.items[e]!.kind === "int" ||
+  (f.items[e]!.kind === "unary" &&
+    f.items[e]!.op === "-" &&
+    kindAt(f, f.items[e]!.operand) === "int");
 
 // The edits turning each use of a counter into an Atomic's, or undefined when one is used any
 // other way.
-function counterEdits(f: Ref<File>, name: string, declaration: usize, uses: Ref<usize[]>, statements: Ref<Set<usize>>): Edit[] | undefined {
+function counterEdits(
+  f: Ref<File>,
+  name: string,
+  declaration: usize,
+  uses: Ref<usize[]>,
+  statements: Ref<Set<usize>>,
+): Edit[] | undefined {
   let edits: Edit[] = [];
   for (const use of uses) {
     if (use === declaration) continue;
@@ -1774,18 +2877,41 @@ function counterEdits(f: Ref<File>, name: string, declaration: usize, uses: Ref<
     const holder = f.items[use]!.parent;
     const key = f.items[use]!.key;
     if (holder === undefined) {
-      edits.push({ start: f.items[use]!.start, end: f.items[use]!.end, text: `${name}.load()` });
+      edits.push({
+        start: f.items[use]!.start,
+        end: f.items[use]!.end,
+        text: `${name}.load()`,
+      });
       continue;
     }
     const h: Ref<Item> = f.items[holder]!;
     if (h.kind === "update" && key === "operand") {
       if (!statements.has(holder)) return undefined;
-      edits.push({ start: h.start, end: h.end, text: `${name}.${h.op === "++" ? "add" : "sub"}(1)` });
+      edits.push({
+        start: h.start,
+        end: h.end,
+        text: `${name}.${h.op === "++" ? "add" : "sub"}(1)`,
+      });
     } else if (h.kind === "assign" && key === "target") {
       const value = h.value;
-      if (!statements.has(holder) || (h.op !== "+=" && h.op !== "-=") || value === undefined || !isInteger(f, value)) return undefined;
-      edits.push({ start: h.start, end: h.end, text: `${name}.${h.op === "+=" ? "add" : "sub"}(${text(f, spanOf(f, value))})` });
-    } else edits.push({ start: f.items[use]!.start, end: f.items[use]!.end, text: `${name}.load()` });
+      if (
+        !statements.has(holder) ||
+        (h.op !== "+=" && h.op !== "-=") ||
+        value === undefined ||
+        !isInteger(f, value)
+      )
+        return undefined;
+      edits.push({
+        start: h.start,
+        end: h.end,
+        text: `${name}.${h.op === "+=" ? "add" : "sub"}(${text(f, spanOf(f, value))})`,
+      });
+    } else
+      edits.push({
+        start: f.items[use]!.start,
+        end: f.items[use]!.end,
+        text: `${name}.load()`,
+      });
   }
   return edits;
 }
@@ -1796,28 +2922,41 @@ function markers(src: string, comments: Ref<Comment[]>): Hit[] {
   for (const c of comments) {
     if (c.text !== MARKER) continue;
     const before = src.slice(0, c.start as i64);
-    const rule = before.lastIndexOf("Mut<") > before.lastIndexOf("Ref<") ? "A6" : "A5";
+    const rule =
+      before.lastIndexOf("Mut<") > before.lastIndexOf("Ref<") ? "A6" : "A5";
     hits.push(saying(rule, "guided", c.start, c.end, "migrate.marker", []));
   }
   return hits;
 }
 
 // A guided rule's hit, saying what the rule suggests.
-const guide = (rule: string, start: usize, end: usize): Hit => saying(rule, "guided", start, end, `migrate.guide${rule}`, []);
+const guide = (rule: string, start: usize, end: usize): Hit =>
+  saying(rule, "guided", start, end, `migrate.guide${rule}`, []);
 
 // A call that parses a number: `parseInt`, `parseFloat` or `Number`, bare or on `Number`.
 function parsing(f: Ref<File>, e: usize | undefined): boolean {
   if (e === undefined || f.items[e]!.kind !== "call") return false;
   const callee = f.items[e]!.callee;
-  if (named(f, callee, "parseInt") || named(f, callee, "parseFloat") || named(f, callee, "Number")) return true;
+  if (
+    named(f, callee, "parseInt") ||
+    named(f, callee, "parseFloat") ||
+    named(f, callee, "Number")
+  )
+    return true;
   const name = nameAt(f, callee);
-  return callee !== undefined && f.items[callee]!.kind === "member" && named(f, f.items[callee]!.object, "Number") && (name === "parseInt" || name === "parseFloat");
+  return (
+    callee !== undefined &&
+    f.items[callee]!.kind === "member" &&
+    named(f, f.items[callee]!.object, "Number") &&
+    (name === "parseInt" || name === "parseFloat")
+  );
 }
 
 // Where a call's rule points: a method's own name rather than the start of a long chain.
 function callAt(f: Ref<File>, n: usize): usize {
   const callee = f.items[n]!.callee;
-  if (callee === undefined || f.items[callee]!.kind !== "member") return f.items[n]!.start;
+  if (callee === undefined || f.items[callee]!.kind !== "member")
+    return f.items[n]!.start;
   const name = f.items[callee]!.name;
   return f.items[callee]!.end - (name === undefined ? 9 : name.length);
 }
@@ -1825,17 +2964,18 @@ function callAt(f: Ref<File>, n: usize): usize {
 // The guided rules' hits: each a decision left to a person, with what to do, never an edit.
 function guided(f: Ref<File>): Hit[] {
   let hits: Hit[] = [];
-  for (const [key, disposer] of disposals(f)) if (!disposer) hits.push(guide("G12", f.items[key]!.start, f.items[key]!.end));
+  for (const [key, disposer] of disposals(f))
+    if (!disposer)
+      hits.push(guide("G12", f.items[key]!.start, f.items[key]!.end));
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
     const stack = x.kind === "ident" || x.kind === "ref" ? x.name : undefined;
-    if (stack !== undefined && (stack === "DisposableStack" || stack === "AsyncDisposableStack") && !f.bound.has(stack)) hits.push(guide("G12", x.start, x.end));
-  }
-  for (const s of f.top) {
-    const body = f.items[s]!.body;
-    const top = (f.items[s]!.kind === "export" || f.items[s]!.kind === "declare") && body !== undefined && kindAt(f, body) !== "" ? body : s;
-    const expr = f.items[top]!.expr;
-    if (f.items[top]!.kind === "expr" && !(kindAt(f, expr) === "string") && !callsMain(f, expr)) hits.push(guide("G7", f.items[top]!.start, f.items[top]!.end));
+    if (
+      stack !== undefined &&
+      (stack === "DisposableStack" || stack === "AsyncDisposableStack") &&
+      !f.bound.has(stack)
+    )
+      hits.push(guide("G12", x.start, x.end));
   }
   const scopes = scopesOf(f);
   const dictionary = new Dictionaries(f);
@@ -1845,42 +2985,89 @@ function guided(f: Ref<File>): Hit[] {
     const base = f.items[n]!.kind === "class" ? baseName(f, n) : undefined;
     if (base !== undefined) extended.add(base);
     const name = f.items[n]!.name;
-    if (f.items[n]!.kind === "ref" && f.items[n]!.key !== "implements" && name !== undefined) typed.add(name);
+    if (
+      f.items[n]!.kind === "ref" &&
+      f.items[n]!.key !== "implements" &&
+      name !== undefined
+    )
+      typed.add(name);
   }
   append(hits, dropped(f, scopes));
   append(hits, counts(f, scopes));
   append(hits, aliases(f));
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
-    if (x.kind === "ref" && x.name === "any") hits.push(guide("G1", x.start, x.end));
+    if (x.kind === "ref" && x.name === "any")
+      hits.push(guide("G1", x.start, x.end));
     const base = x.kind === "class" ? baseName(f, n) : undefined;
-    if (base !== undefined && typed.has(base)) hits.push(guide("G4", x.start, x.end));
-    if (x.kind === "binary" && x.op === "instanceof" && kindAt(f, x.right) === "ident" && extended.has(nameAt(f, x.right)!)) hits.push(guide("G5", x.start, x.end));
+    if (base !== undefined && typed.has(base))
+      hits.push(guide("G4", x.start, x.end));
+    if (
+      x.kind === "binary" &&
+      x.op === "instanceof" &&
+      kindAt(f, x.right) === "ident" &&
+      extended.has(nameAt(f, x.right)!)
+    )
+      hits.push(guide("G5", x.start, x.end));
     const index = x.index;
     if (x.kind === "index" && index !== undefined) {
       const k = f.items[index]!.kind;
-      if ((k === "string" || k === "template" || (k === "ident" && stringy(f, scopes, index))) && !dictionary.has(f, x.object) && kindAt(f, x.object) !== "meta") hits.push(guide("G6", x.start, x.end));
+      if (
+        (k === "string" ||
+          k === "template" ||
+          (k === "ident" && stringy(f, scopes, index))) &&
+        !dictionary.has(f, x.object) &&
+        kindAt(f, x.object) !== "meta"
+      )
+        hits.push(guide("G6", x.start, x.end));
     }
-    if (x.kind === "binary" && x.op === "in" && kindAt(f, x.left) !== "" && kindAt(f, x.left) !== "string" && kindAt(f, x.left) !== "privateName" && !dictionary.has(f, x.right)) hits.push(guide("G6", x.start, x.end));
+    if (
+      x.kind === "binary" &&
+      x.op === "in" &&
+      kindAt(f, x.left) !== "" &&
+      kindAt(f, x.left) !== "string" &&
+      kindAt(f, x.left) !== "privateName" &&
+      !dictionary.has(f, x.right)
+    )
+      hits.push(guide("G6", x.start, x.end));
     // A call signature in an interface is a `call` too, without arguments.
     const callee = x.callee;
     if (x.kind !== "call" || x.of !== "expr" || callee === undefined) continue;
     const ce: Ref<Item> = f.items[callee]!;
     const first = x.args.length > 0 ? x.args[0] : undefined;
-    const isNaN = named(f, callee, "isNaN") || (ce.kind === "member" && named(f, ce.object, "Number") && ce.name === "isNaN");
-    if (isNaN && (parsing(f, first) || (kindAt(f, first) === "ident" && parsing(f, initOf(f, scopes, first!))))) hits.push(guide("G8", callAt(f, n), x.end));
+    const isNaN =
+      named(f, callee, "isNaN") ||
+      (ce.kind === "member" &&
+        named(f, ce.object, "Number") &&
+        ce.name === "isNaN");
+    if (
+      isNaN &&
+      (parsing(f, first) ||
+        (kindAt(f, first) === "ident" && parsing(f, initOf(f, scopes, first!))))
+    )
+      hits.push(guide("G8", callAt(f, n), x.end));
     if (ce.kind !== "member") continue;
-    if (ce.name === "call" || ce.name === "apply" || ce.name === "bind") hits.push(guide("G9", callAt(f, n), x.end));
     const fk = kindAt(f, first);
-    if (ce.name === "forEach" && (fk === "arrow" || fk === "function") && f.items[first!]!.async) hits.push(guide("G10", callAt(f, n), x.end));
+    if (
+      ce.name === "forEach" &&
+      (fk === "arrow" || fk === "function") &&
+      f.items[first!]!.async
+    )
+      hits.push(guide("G10", callAt(f, n), x.end));
   }
   return hits;
 }
 
 // What a name used given to `isNaN` holds, read from the declarator it resolves to.
-function initOf(f: Ref<File>, scopes: Ref<Scopes>, use: usize): usize | undefined {
+function initOf(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  use: usize,
+): usize | undefined {
   const b = resolve(f, scopes, use);
-  return b !== undefined && b.kind === "let" ? f.items[b.declarator]!.init : undefined;
+  return b !== undefined && b.kind === "let"
+    ? f.items[b.declarator]!.init
+    : undefined;
 }
 
 // Whether a name used as an index holds a string, as the binding it resolves to says.
@@ -1892,28 +3079,33 @@ function stringy(f: Ref<File>, scopes: Ref<Scopes>, use: usize): boolean {
   const holder = f.items[b.let]!.parent;
   const d: Ref<Item> = f.items[b.declarator]!;
   const init = d.init;
-  return (holder !== undefined && f.items[holder]!.kind === "forIn" && f.items[b.let]!.key === "left") || typeName(f, d.type, "string") || (init !== undefined && (literalKind(f, init) === "string" || f.items[init]!.kind === "template"));
-}
-
-// `main()` at the top level, or `main().catch(...)`, which a Fish program's `main` replaces.
-function callsMain(f: Ref<File>, e: usize | undefined): boolean {
-  if (e === undefined || f.items[e]!.kind !== "call") return false;
-  const callee = f.items[e]!.callee;
-  if (named(f, callee, "main")) return true;
-  const name = nameAt(f, callee);
-  return callee !== undefined && f.items[callee]!.kind === "member" && (name === "catch" || name === "then") && callsMain(f, f.items[callee]!.object);
+  return (
+    (holder !== undefined &&
+      f.items[holder]!.kind === "forIn" &&
+      f.items[b.let]!.key === "left") ||
+    typeName(f, d.type, "string") ||
+    (init !== undefined &&
+      (literalKind(f, init) === "string" || f.items[init]!.kind === "template"))
+  );
 }
 
 // The class extended, by name, seeing through type arguments as in `extends Base<string>`.
 function baseName(f: Ref<File>, n: usize): string | undefined {
   let base = f.items[n]!.extends;
-  if (base !== undefined && f.items[base]!.kind === "instantiation") base = f.items[base]!.expr;
+  if (base !== undefined && f.items[base]!.kind === "instantiation")
+    base = f.items[base]!.expr;
   return kindAt(f, base) === "ident" ? nameAt(f, base) : undefined;
 }
 
 // What a name is bound to: a variable's declarator in its `let`, a parameter of a function, or a
 // declared function.
-type Binding = { kind: "let" | "param" | "function"; declarator: usize; let: usize; param: usize; fn: usize };
+type Binding = {
+  kind: "let" | "param" | "function";
+  declarator: usize;
+  let: usize;
+  param: usize;
+  fn: usize;
+};
 // Each scope's bindings, by the item holding the scope and the name: a statement list's under what
 // holds it, a loop head's under its loop, the file's under `root`, and a function's parameters
 // under the function.
@@ -1921,7 +3113,12 @@ type Scopes = { held: Map<string, Binding>; root: Map<string, Binding> };
 
 const scopeKey = (scope: usize, name: string) => `${scope} ${name}`;
 
-function bind(scopes: Mut<Scopes>, scope: usize | undefined, name: string, b: Binding) {
+function bind(
+  scopes: Mut<Scopes>,
+  scope: usize | undefined,
+  name: string,
+  b: Binding,
+) {
   if (scope === undefined) {
     if (!scopes.root.has(name)) scopes.root.set(name, b);
     return;
@@ -1931,19 +3128,51 @@ function bind(scopes: Mut<Scopes>, scope: usize | undefined, name: string, b: Bi
 }
 
 function scopesOf(f: Ref<File>): Scopes {
-  let scopes: Scopes = { held: new Map<string, Binding>(), root: new Map<string, Binding>() };
+  let scopes: Scopes = {
+    held: new Map<string, Binding>(),
+    root: new Map<string, Binding>(),
+  };
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
-    if (x.kind === "let") for (const d of x.declarations) for (const name of identNames(f, f.items[d]!.target, false)) bind(scopes, x.parent, name, { kind: "let", declarator: d, let: n, param: 0, fn: 0 });
+    if (x.kind === "let")
+      for (const d of x.declarations)
+        for (const name of identNames(f, f.items[d]!.target, false))
+          bind(scopes, x.parent, name, {
+            kind: "let",
+            declarator: d,
+            let: n,
+            param: 0,
+            fn: 0,
+          });
     const name = x.name;
-    if (x.kind === "function" && x.macro && name !== undefined) bind(scopes, x.parent, name, { kind: "function", declarator: 0, let: 0, param: 0, fn: n });
-    if (isFunction(x.kind) && x.hasBody) for (const p of x.params) for (const bound of identNames(f, f.items[p]!.pattern, false)) bind(scopes, n, bound, { kind: "param", declarator: 0, let: 0, param: p, fn: n });
+    if (x.kind === "function" && x.macro && name !== undefined)
+      bind(scopes, x.parent, name, {
+        kind: "function",
+        declarator: 0,
+        let: 0,
+        param: 0,
+        fn: n,
+      });
+    if (isFunction(x.kind) && x.hasBody)
+      for (const p of x.params)
+        for (const bound of identNames(f, f.items[p]!.pattern, false))
+          bind(scopes, n, bound, {
+            kind: "param",
+            declarator: 0,
+            let: 0,
+            param: p,
+            fn: n,
+          });
   }
   return scopes;
 }
 
 // The binding a name's use resolves to: the innermost scope holding it that binds the name.
-function resolve(f: Ref<File>, scopes: Ref<Scopes>, use: usize): Binding | undefined {
+function resolve(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  use: usize,
+): Binding | undefined {
   const name = f.items[use]!.name;
   if (name === undefined) return undefined;
   let at = f.items[use]!.parent;
@@ -1969,14 +3198,24 @@ class Dictionaries {
     this.fields = new Map<usize, Set<string>>();
     for (const n of f.order) {
       const x: Ref<Item> = f.items[n]!;
-      if (x.kind === "typeAlias" && x.typeParams.length === 0 && this.dict(f, x.type)) this.aliases.add(x.name!);
+      if (
+        x.kind === "typeAlias" &&
+        x.typeParams.length === 0 &&
+        this.dict(f, x.type)
+      )
+        this.aliases.add(x.name!);
     }
     for (const n of f.order) {
       if (f.items[n]!.kind !== "class") continue;
       let names = new Set<string>();
       for (const m of f.items[n]!.members) {
         const name = f.items[m]!.name;
-        if (f.items[m]!.kind === "field" && name !== undefined && this.dict(f, f.items[m]!.type)) names.add(name);
+        if (
+          f.items[m]!.kind === "field" &&
+          name !== undefined &&
+          this.dict(f, f.items[m]!.type)
+        )
+          names.add(name);
       }
       this.fields.set(n, names);
     }
@@ -1986,12 +3225,27 @@ class Dictionaries {
   dict(f: Ref<File>, t: usize | undefined): boolean {
     if (t === undefined || f.items[t]!.kind === "") return false;
     const x: Ref<Item> = f.items[t]!;
-    const index = x.kind === "object" && x.members.length > 0 ? x.members[0] : undefined;
-    if (index !== undefined && f.items[index]!.kind === "index" && x.members.length === 1) {
+    const index =
+      x.kind === "object" && x.members.length > 0 ? x.members[0] : undefined;
+    if (
+      index !== undefined &&
+      f.items[index]!.kind === "index" &&
+      x.members.length === 1
+    ) {
       const params: Ref<usize[]> = f.items[index]!.params;
-      return !f.items[index]!.readonly && params.length > 0 && typeName(f, f.items[params[0]!]!.type, "string");
+      return (
+        !f.items[index]!.readonly &&
+        params.length > 0 &&
+        typeName(f, f.items[params[0]!]!.type, "string")
+      );
     }
-    return x.kind === "ref" && ((x.name === "Record" && x.args.length === 2 && typeName(f, x.args[0], "string")) || this.aliases.has(x.name!));
+    return (
+      x.kind === "ref" &&
+      ((x.name === "Record" &&
+        x.args.length === 2 &&
+        typeName(f, x.args[0], "string")) ||
+        this.aliases.has(x.name!))
+    );
   }
 
   has(f: Ref<File>, o: usize | undefined): boolean {
@@ -2015,29 +3269,88 @@ class Dictionaries {
 }
 
 // The hits tsconfig.json decides, for a TS-compat file under one: A11, A12 and G13.
-function configured(f: Ref<File>, dictionary: Ref<Dictionaries>, ts: Ref<TsOptions>): Hit[] {
+function configured(
+  f: Ref<File>,
+  dictionary: Ref<Dictionaries>,
+  ts: Ref<TsOptions>,
+): Hit[] {
   let hits: Hit[] = [];
   const config = ts.config;
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
-    if (!ts.indexed && x.kind === "index" && dictionary.has(f, x.object) && kindAt(f, x.object) !== "member" && unhandled(f, n)) {
+    if (
+      !ts.indexed &&
+      x.kind === "index" &&
+      dictionary.has(f, x.object) &&
+      kindAt(f, x.object) !== "member" &&
+      unhandled(f, n)
+    ) {
       const read = text(f, spanOf(f, n));
-      hits.push(autoHit("A11", x.start, x.end, "migrate.tsconfigIndexed", [read, config], [{ start: x.end, end: x.end, text: "!" }]));
+      hits.push(
+        autoHit(
+          "A11",
+          x.start,
+          x.end,
+          "migrate.tsconfigIndexed",
+          [read, config],
+          [{ start: x.end, end: x.end, text: "!" }],
+        ),
+      );
     }
     const module = x.module;
-    if ((x.kind === "import" || x.kind === "exportAll" || x.kind === "exportNamed") && module !== undefined && !x.attributes) {
+    if (
+      (x.kind === "import" ||
+        x.kind === "exportAll" ||
+        x.kind === "exportNamed") &&
+      module !== undefined &&
+      !x.attributes
+    ) {
       const to = ts.aliases.get(module);
       // The specifier is the last token, or the one before a closing ';'.
       const last = to === undefined ? undefined : previous(f, x.end);
-      const literal = last === undefined || f.tokens[last]!.kind === "string" ? last : previous(f, f.tokens[last]!.start);
-      const t: Ref<Token> | undefined = literal === undefined ? undefined : f.tokens[literal];
-      if (to !== undefined && t !== undefined && t.kind === "string" && t.start >= x.start && f.src.slice((t.start + 1) as i64, (t.end - 1) as i64) === module) hits.push(autoHit("A12", t.start, t.end, "migrate.tsconfigPath", [module, to, config], [{ start: t.start + 1, end: t.end - 1, text: to }]));
+      const literal =
+        last === undefined || f.tokens[last]!.kind === "string"
+          ? last
+          : previous(f, f.tokens[last]!.start);
+      const t: Ref<Token> | undefined =
+        literal === undefined ? undefined : f.tokens[literal];
+      if (
+        to !== undefined &&
+        t !== undefined &&
+        t.kind === "string" &&
+        t.start >= x.start &&
+        f.src.slice((t.start + 1) as i64, (t.end - 1) as i64) === module
+      )
+        hits.push(
+          autoHit(
+            "A12",
+            t.start,
+            t.end,
+            "migrate.tsconfigPath",
+            [module, to, config],
+            [{ start: t.start + 1, end: t.end - 1, text: to }],
+          ),
+        );
     }
     if (ts.implicitAny && untypedParams(f, n)) {
       for (const p of x.params) {
         const pi: Ref<Item> = f.items[p]!;
-        if (pi.type !== undefined || pi.hasDefault || named(f, pi.pattern, "this")) continue;
-        hits.push(saying("G13", "guided", pi.start, pi.end, "migrate.tsconfigImplicitAny", [config]));
+        if (
+          pi.type !== undefined ||
+          pi.hasDefault ||
+          named(f, pi.pattern, "this")
+        )
+          continue;
+        hits.push(
+          saying(
+            "G13",
+            "guided",
+            pi.start,
+            pi.end,
+            "migrate.tsconfigImplicitAny",
+            [config],
+          ),
+        );
       }
     }
   }
@@ -2051,13 +3364,43 @@ function unhandled(f: Ref<File>, n: usize): boolean {
   if (holder === undefined) return true;
   const h: Ref<Item> = f.items[holder]!;
   const key = f.items[n]!.key;
-  if (h.of === "pattern" || h.kind === "nonNull" || h.kind === "update" || (h.kind === "assign" && key === "target")) return false;
-  if (h.kind === "unary" && (h.op === "delete" || h.op === "typeof" || h.op === "!" || h.op === "void")) return false;
-  if (h.kind === "binary" && ["??", "===", "!==", "==", "!=", "||", "&&"].includes(h.op)) return false;
-  if ((h.kind === "member" || h.kind === "index" || h.kind === "call") && h.optional && (key === "object" || key === "callee")) return false;
+  if (
+    h.of === "pattern" ||
+    h.kind === "nonNull" ||
+    h.kind === "update" ||
+    (h.kind === "assign" && key === "target")
+  )
+    return false;
+  if (
+    h.kind === "unary" &&
+    (h.op === "delete" || h.op === "typeof" || h.op === "!" || h.op === "void")
+  )
+    return false;
+  if (
+    h.kind === "binary" &&
+    ["??", "===", "!==", "==", "!=", "||", "&&"].includes(h.op)
+  )
+    return false;
+  if (
+    (h.kind === "member" || h.kind === "index" || h.kind === "call") &&
+    h.optional &&
+    (key === "object" || key === "callee")
+  )
+    return false;
   // A condition is the first thing its statement or expression holds.
-  if ((h.kind === "if" || h.kind === "while" || h.kind === "doWhile" || h.kind === "for") && h.of === "stmt") return false;
-  return !(h.kind === "conditional" && h.of === "expr" && h.start === f.items[n]!.start);
+  if (
+    (h.kind === "if" ||
+      h.kind === "while" ||
+      h.kind === "doWhile" ||
+      h.kind === "for") &&
+    h.of === "stmt"
+  )
+    return false;
+  return !(
+    h.kind === "conditional" &&
+    h.of === "expr" &&
+    h.start === f.items[n]!.start
+  );
 }
 
 // Whether a function's untyped parameters have implicit 'any': a function declaration, a class's
@@ -2070,8 +3413,18 @@ function untypedParams(f: Ref<File>, n: usize): boolean {
   const holder = x.parent;
   if (holder === undefined) return false;
   const h: Ref<Item> = f.items[holder]!;
-  if ((x.kind === "method" || x.kind === "get" || x.kind === "constructor") && h.kind === "class") return true;
-  return (x.kind === "arrow" || x.kind === "function") && x.of === "expr" && x.key === "init" && h.of === "declarator" && h.type === undefined;
+  if (
+    (x.kind === "method" || x.kind === "get" || x.kind === "constructor") &&
+    h.kind === "class"
+  )
+    return true;
+  return (
+    (x.kind === "arrow" || x.kind === "function") &&
+    x.of === "expr" &&
+    x.key === "init" &&
+    h.of === "declarator" &&
+    h.type === undefined
+  );
 }
 
 // The innermost class holding `n`.
@@ -2098,7 +3451,12 @@ function dropped(f: Ref<File>, scopes: Ref<Scopes>): Hit[] {
     let members: usize[] | undefined = undefined;
     const type = x.type;
     if (x.kind === "class" || x.kind === "interface") members = [...x.members];
-    else if (x.kind === "typeAlias" && type !== undefined && f.items[type]!.kind === "object") members = [...f.items[type]!.members];
+    else if (
+      x.kind === "typeAlias" &&
+      type !== undefined &&
+      f.items[type]!.kind === "object"
+    )
+      members = [...f.items[type]!.members];
     else if (x.kind === "object" && x.of !== "typeNode") members = [...x.props];
     if (members === undefined) continue;
     const name = x.name;
@@ -2106,9 +3464,24 @@ function dropped(f: Ref<File>, scopes: Ref<Scopes>): Hit[] {
     let names = new Set<string>();
     for (const m of members) {
       const mi: Ref<Item> = f.items[m]!;
-      const mname = mi.name !== undefined ? mi.name : mi.nameExpr !== undefined ? undefined : mi.propKey;
-      const value = mi.kind === "property" && mi.value !== undefined && kindAt(f, mi.value) !== "" ? mi.value : m;
-      if (mname !== undefined && (mi.kind === "method" || mi.kind === "property") && f.items[value]!.promised) names.add(mname);
+      const mname =
+        mi.name !== undefined
+          ? mi.name
+          : mi.nameExpr !== undefined
+            ? undefined
+            : mi.propKey;
+      const value =
+        mi.kind === "property" &&
+        mi.value !== undefined &&
+        kindAt(f, mi.value) !== ""
+          ? mi.value
+          : m;
+      if (
+        mname !== undefined &&
+        (mi.kind === "method" || mi.kind === "property") &&
+        f.items[value]!.promised
+      )
+        names.add(mname);
     }
     owners.set(n, names);
   }
@@ -2116,36 +3489,69 @@ function dropped(f: Ref<File>, scopes: Ref<Scopes>): Hit[] {
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
     const call = x.expr;
-    if (x.kind !== "expr" || call === undefined || f.items[call]!.kind !== "call") continue;
+    if (
+      x.kind !== "expr" ||
+      call === undefined ||
+      f.items[call]!.kind !== "call"
+    )
+      continue;
     const callee = f.items[call]!.callee;
-    if (callee !== undefined && gives(f, scopes, owners, types, callee, call)) hits.push(guide("G2", f.items[call]!.start, f.items[call]!.end));
+    if (callee !== undefined && gives(f, scopes, owners, types, callee, call))
+      hits.push(guide("G2", f.items[call]!.start, f.items[call]!.end));
   }
   return hits;
 }
 
 // The type or object literal a binding holds, as far as its annotation or initializer says.
-function ownerOf(f: Ref<File>, types: Ref<Map<string, usize>>, b: Binding | undefined): usize | undefined {
+function ownerOf(
+  f: Ref<File>,
+  types: Ref<Map<string, usize>>,
+  b: Binding | undefined,
+): usize | undefined {
   if (b === undefined) return undefined;
-  let type = b.kind === "param" ? f.items[b.param]!.type : b.kind === "let" ? f.items[b.declarator]!.type : undefined;
+  let type =
+    b.kind === "param"
+      ? f.items[b.param]!.type
+      : b.kind === "let"
+        ? f.items[b.declarator]!.type
+        : undefined;
   // A borrow of the type is the type for this.
-  if (type !== undefined && f.items[type]!.kind === "ref" && (f.items[type]!.name === "Ref" || f.items[type]!.name === "Mut")) type = f.items[type]!.args.length > 0 ? f.items[type]!.args[0] : undefined;
-  if (type !== undefined && f.items[type]!.kind === "ref") return types.get(f.items[type]!.name!);
+  if (
+    type !== undefined &&
+    f.items[type]!.kind === "ref" &&
+    (f.items[type]!.name === "Ref" || f.items[type]!.name === "Mut")
+  )
+    type = f.items[type]!.args.length > 0 ? f.items[type]!.args[0] : undefined;
+  if (type !== undefined && f.items[type]!.kind === "ref")
+    return types.get(f.items[type]!.name!);
   const init = b.kind === "let" ? f.items[b.declarator]!.init : undefined;
   if (init === undefined) return undefined;
   const callee = f.items[init]!.callee;
-  if (f.items[init]!.kind === "new" && kindAt(f, callee) === "ident") return types.get(nameAt(f, callee)!);
+  if (f.items[init]!.kind === "new" && kindAt(f, callee) === "ident")
+    return types.get(nameAt(f, callee)!);
   return f.items[init]!.kind === "object" ? init : undefined;
 }
 
 // Whether calling `callee` gives a promise the file declares.
-function gives(f: Ref<File>, scopes: Ref<Scopes>, owners: Ref<Map<usize, Set<string>>>, types: Ref<Map<string, usize>>, callee: usize, call: usize): boolean {
+function gives(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  owners: Ref<Map<usize, Set<string>>>,
+  types: Ref<Map<string, usize>>,
+  callee: usize,
+  call: usize,
+): boolean {
   const ce: Ref<Item> = f.items[callee]!;
   if (ce.kind === "ident") {
     const b = resolve(f, scopes, callee);
     if (b === undefined) return false;
     if (b.kind === "function") return f.items[b.fn]!.promised;
     const init = b.kind === "let" ? f.items[b.declarator]!.init : undefined;
-    return init !== undefined && (f.items[init]!.kind === "arrow" || f.items[init]!.kind === "function") && f.items[init]!.promised;
+    return (
+      init !== undefined &&
+      (f.items[init]!.kind === "arrow" || f.items[init]!.kind === "function") &&
+      f.items[init]!.promised
+    );
   }
   if (ce.kind !== "member") return false;
   const object = ce.object!;
@@ -2157,7 +3563,8 @@ function gives(f: Ref<File>, scopes: Ref<Scopes>, owners: Ref<Map<usize, Set<str
         break;
       }
     }
-  } else if (f.items[object]!.kind === "ident") owner = ownerOf(f, types, resolve(f, scopes, object));
+  } else if (f.items[object]!.kind === "ident")
+    owner = ownerOf(f, types, resolve(f, scopes, object));
   if (owner === undefined) return false;
   const names = owners.get(owner);
   return names !== undefined && names.has(ce.name!);
@@ -2177,8 +3584,14 @@ function counts(f: Ref<File>, scopes: Ref<Scopes>): Hit[] {
       if (holder === undefined) continue;
       const h: Ref<Item> = f.items[holder]!;
       const key = f.items[use]!.key;
-      const other = key === "left" ? h.right : key === "right" ? h.left : undefined;
-      const counting = (h.kind === "index" && key === "index") || (h.kind === "binary" && COMPARES.has(h.op) && kindAt(f, other) === "member" && nameAt(f, other) === "length");
+      const other =
+        key === "left" ? h.right : key === "right" ? h.left : undefined;
+      const counting =
+        (h.kind === "index" && key === "index") ||
+        (h.kind === "binary" &&
+          COMPARES.has(h.op) &&
+          kindAt(f, other) === "member" &&
+          nameAt(f, other) === "length");
       if (!counting) continue;
       const b = resolve(f, scopes, use);
       if (b === undefined) continue;
@@ -2186,10 +3599,24 @@ function counts(f: Ref<File>, scopes: Ref<Scopes>): Hit[] {
       if (b.kind === "let") {
         const d: Ref<Item> = f.items[b.declarator]!;
         const init = d.init;
-        const numeric = typeName(f, d.type, "number") || (d.type === undefined && init !== undefined && literalKind(f, init) === "number");
+        const numeric =
+          typeName(f, d.type, "number") ||
+          (d.type === undefined &&
+            init !== undefined &&
+            literalKind(f, init) === "number");
         if (numeric) target = d.target;
-      } else if (b.kind === "param" && f.items[b.fn]!.hasBody && typeName(f, f.items[b.param]!.type, "number")) target = f.items[b.param]!.pattern;
-      if (target === undefined || f.items[target]!.kind !== "ident" || seen.has(target)) continue;
+      } else if (
+        b.kind === "param" &&
+        f.items[b.fn]!.hasBody &&
+        typeName(f, f.items[b.param]!.type, "number")
+      )
+        target = f.items[b.param]!.pattern;
+      if (
+        target === undefined ||
+        f.items[target]!.kind !== "ident" ||
+        seen.has(target)
+      )
+        continue;
       seen.add(target);
       hits.push(guide("G3", f.items[target]!.start, f.items[target]!.end));
     }
@@ -2203,28 +3630,57 @@ const BEYOND: usize = 9007199254740991;
 
 // G11's state while it looks through a file: whether each name is declared only with a value
 // that isn't a primitive, and each name's changes, in source order, worked out once per name.
-type AliasCache = { known: Map<string, boolean>; changes: Map<string, usize[]> };
+type AliasCache = {
+  known: Map<string, boolean>;
+  changes: Map<string, usize[]>;
+};
 
 // G11: a plain local alias, `const b = a` or `b = a`, of a value that isn't a primitive, after
 // which one name changes it while the other is still used. `a` counts when the file declares it
 // only with an object, an array, a `new` or a call; uses are those in the alias's scope.
 function aliases(f: Ref<File>): Hit[] {
   let hits: Hit[] = [];
-  let cache: AliasCache = { known: new Map<string, boolean>(), changes: new Map<string, usize[]>() };
+  let cache: AliasCache = {
+    known: new Map<string, boolean>(),
+    changes: new Map<string, usize[]>(),
+  };
   for (const n of f.order) {
     const x: Ref<Item> = f.items[n]!;
     if (x.kind === "let") {
       for (const d of x.declarations) {
         const target = f.items[d]!.target!;
         const init = f.items[d]!.init;
-        if (f.items[target]!.kind === "ident" && init !== undefined && f.items[init]!.kind === "ident") {
-          const hit = aliasHit(f, cache, nameAt(f, target)!, nameAt(f, init)!, { start: f.items[target]!.start, end: f.items[init]!.end }, n);
+        if (
+          f.items[target]!.kind === "ident" &&
+          init !== undefined &&
+          f.items[init]!.kind === "ident"
+        ) {
+          const hit = aliasHit(
+            f,
+            cache,
+            nameAt(f, target)!,
+            nameAt(f, init)!,
+            { start: f.items[target]!.start, end: f.items[init]!.end },
+            n,
+          );
           if (hit !== undefined) hits.push(hit);
         }
       }
     }
-    if (x.kind === "assign" && x.op === "=" && kindAt(f, x.target) === "ident" && kindAt(f, x.value) === "ident") {
-      const hit = aliasHit(f, cache, nameAt(f, x.target)!, nameAt(f, x.value)!, { start: x.start, end: x.end }, n);
+    if (
+      x.kind === "assign" &&
+      x.op === "=" &&
+      kindAt(f, x.target) === "ident" &&
+      kindAt(f, x.value) === "ident"
+    ) {
+      const hit = aliasHit(
+        f,
+        cache,
+        nameAt(f, x.target)!,
+        nameAt(f, x.value)!,
+        { start: x.start, end: x.end },
+        n,
+      );
       if (hit !== undefined) hits.push(hit);
     }
   }
@@ -2242,15 +3698,24 @@ function valued(f: Ref<File>, cache: Mut<AliasCache>, name: string): boolean {
         inits.push(undefined);
         continue;
       }
-      for (const d of f.items[n]!.declarations) if (named(f, f.items[d]!.target, name)) inits.push(f.items[d]!.init);
+      for (const d of f.items[n]!.declarations)
+        if (named(f, f.items[d]!.target, name)) inits.push(f.items[d]!.init);
     }
   }
-  const value = inits.length > 0 && inits.every((init) => init !== undefined && VALUES.has(f.items[init]!.kind));
+  const value =
+    inits.length > 0 &&
+    inits.every(
+      (init) => init !== undefined && VALUES.has(f.items[init]!.kind),
+    );
   cache.known.set(name, value);
   return value;
 }
 
-function changesOf(f: Ref<File>, cache: Mut<AliasCache>, name: string): usize[] {
+function changesOf(
+  f: Ref<File>,
+  cache: Mut<AliasCache>,
+  name: string,
+): usize[] {
   const had = cache.changes.get(name);
   if (had !== undefined) return had;
   let found: usize[] = [];
@@ -2261,14 +3726,25 @@ function changesOf(f: Ref<File>, cache: Mut<AliasCache>, name: string): usize[] 
       if (m !== undefined) found.push(m);
     }
   }
-  found.sort((a, b) => (f.items[a]!.start < f.items[b]!.start ? -1 : f.items[a]!.start > f.items[b]!.start ? 1 : 0));
+  found.sort((a, b) =>
+    f.items[a]!.start < f.items[b]!.start
+      ? -1
+      : f.items[a]!.start > f.items[b]!.start
+        ? 1
+        : 0,
+  );
   cache.changes.set(name, found.slice());
   return found;
 }
 
 // The first node of `list`, sorted by start, starting at or after `from` and inside `scope`,
 // found by binary search and a walk that stops at the first.
-function firstIn(f: Ref<File>, list: Ref<usize[]>, from: usize, scope: Ref<Span>): usize | undefined {
+function firstIn(
+  f: Ref<File>,
+  list: Ref<usize[]>,
+  from: usize,
+  scope: Ref<Span>,
+): usize | undefined {
   let lo: usize = 0;
   let hi = list.length;
   while (lo < hi) {
@@ -2276,24 +3752,52 @@ function firstIn(f: Ref<File>, list: Ref<usize[]>, from: usize, scope: Ref<Span>
     if (f.items[list[mid]!]!.start < from) lo = mid + 1;
     else hi = mid;
   }
-  for (let i = lo; i < list.length && f.items[list[i]!]!.start < scope.end; i++) if (f.items[list[i]!]!.end <= scope.end) return list[i]!;
+  for (let i = lo; i < list.length && f.items[list[i]!]!.start < scope.end; i++)
+    if (f.items[list[i]!]!.end <= scope.end) return list[i]!;
   return undefined;
 }
 
-function aliasHit(f: Ref<File>, cache: Mut<AliasCache>, alias: string, value: string, at: Span, node: usize): Hit | undefined {
+function aliasHit(
+  f: Ref<File>,
+  cache: Mut<AliasCache>,
+  alias: string,
+  value: string,
+  at: Span,
+  node: usize,
+): Hit | undefined {
   if (alias === value || !valued(f, cache, value)) return undefined;
   const fn = functionOf(f, node);
-  const scope: Span = fn !== undefined ? spanOf(f, fn) : { start: 0, end: f.src.length > 0 ? f.src.length : BEYOND };
-  if (changedThenUsed(f, cache, alias, value, at, scope) || changedThenUsed(f, cache, value, alias, at, scope)) return saying("G11", "guided", at.start, at.end, "migrate.guideG11Names", [alias, value]);
+  const scope: Span =
+    fn !== undefined
+      ? spanOf(f, fn)
+      : { start: 0, end: f.src.length > 0 ? f.src.length : BEYOND };
+  if (
+    changedThenUsed(f, cache, alias, value, at, scope) ||
+    changedThenUsed(f, cache, value, alias, at, scope)
+  )
+    return saying("G11", "guided", at.start, at.end, "migrate.guideG11Names", [
+      alias,
+      value,
+    ]);
   return undefined;
 }
 
 // Whether `changing` is changed after `at` and `other` used after that change, within `scope`.
-function changedThenUsed(f: Ref<File>, cache: Mut<AliasCache>, changing: string, other: string, at: Ref<Span>, scope: Ref<Span>): boolean {
+function changedThenUsed(
+  f: Ref<File>,
+  cache: Mut<AliasCache>,
+  changing: string,
+  other: string,
+  at: Ref<Span>,
+  scope: Ref<Span>,
+): boolean {
   const change = firstIn(f, changesOf(f, cache, changing), at.end, scope);
   if (change === undefined) return false;
   const uses = f.idents.get(other);
-  return uses !== undefined && firstIn(f, uses, f.items[change]!.end, scope) !== undefined;
+  return (
+    uses !== undefined &&
+    firstIn(f, uses, f.items[change]!.end, scope) !== undefined
+  );
 }
 
 // The node changing what the name at `use` holds, if it does: an assignment, update or `delete`
@@ -2301,7 +3805,11 @@ function changedThenUsed(f: Ref<File>, cache: Mut<AliasCache>, changing: string,
 function mutation(f: Ref<File>, use: usize): usize | undefined {
   let top = use;
   let holder = f.items[use]!.parent;
-  while (holder !== undefined && (f.items[holder]!.kind === "member" || f.items[holder]!.kind === "index") && f.items[top]!.key === "object") {
+  while (
+    holder !== undefined &&
+    (f.items[holder]!.kind === "member" || f.items[holder]!.kind === "index") &&
+    f.items[top]!.key === "object"
+  ) {
     top = holder;
     holder = f.items[top]!.parent;
   }
@@ -2310,11 +3818,32 @@ function mutation(f: Ref<File>, use: usize): usize | undefined {
   const key = f.items[top]!.key;
   if (top !== use) {
     if (h.kind === "assign" && key === "target") return holder;
-    if ((h.kind === "update" || (h.kind === "unary" && h.op === "delete")) && key === "operand") return holder;
+    if (
+      (h.kind === "update" || (h.kind === "unary" && h.op === "delete")) &&
+      key === "operand"
+    )
+      return holder;
     const name = f.items[top]!.name;
-    if (f.items[top]!.kind === "member" && name !== undefined && MUTATORS.has(name) && h.kind === "call" && key === "callee") return holder;
+    if (
+      f.items[top]!.kind === "member" &&
+      name !== undefined &&
+      MUTATORS.has(name) &&
+      h.kind === "call" &&
+      key === "callee"
+    )
+      return holder;
   }
   const callee = h.callee;
-  if (h.kind === "call" && key === "args" && h.args.length > 0 && h.args[0] === use && callee !== undefined && f.items[callee]!.kind === "member" && named(f, f.items[callee]!.object, "Object") && f.items[callee]!.name === "assign") return holder;
+  if (
+    h.kind === "call" &&
+    key === "args" &&
+    h.args.length > 0 &&
+    h.args[0] === use &&
+    callee !== undefined &&
+    f.items[callee]!.kind === "member" &&
+    named(f, f.items[callee]!.object, "Object") &&
+    f.items[callee]!.name === "assign"
+  )
+    return holder;
   return undefined;
 }

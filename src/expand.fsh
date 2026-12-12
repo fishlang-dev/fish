@@ -3,7 +3,11 @@
 import { sourced } from "./analysis.fsh";
 import { stripBenches } from "./benches.fsh";
 import { check } from "./check.fsh";
-import { newCompilation, type Compilation, type Session } from "./compilation.fsh";
+import {
+  newCompilation,
+  type Compilation,
+  type Session,
+} from "./compilation.fsh";
 import { CompileError, copyNames } from "./diag.fsh";
 import { stripFuzz } from "./fuzz.fsh";
 import { lexer, type Token } from "./lexer.fsh";
@@ -11,30 +15,50 @@ import { expandMacros } from "./macros.fsh";
 import { sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { load } from "./modules.fsh";
 import { nodeIdOf, respanExpr, Rewrites, walk } from "./nodes.fsh";
-import { parseExpression, type ClassMember, type Expr, type Stmt } from "./parser.fsh";
+import {
+  parseExpression,
+  type ClassMember,
+  type Expr,
+  type Stmt,
+} from "./parser.fsh";
 import { format, printOnce } from "./printer.fsh";
-import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts } from "./rebuild.fsh";
+import {
+  cloneClassMember,
+  cloneExpr,
+  cloneStmt,
+  rebuiltStmts,
+} from "./rebuild.fsh";
 import { stripTests } from "./tests.fsh";
+import { topologyFileOf } from "./topology.fsh";
 
 // The entry file `file`, whose text is `src`, expanded as a build expands it before checking, its
 // test, fuzz and bench blocks left out as a build leaves them. Comments aren't kept.
 /** @throws {CompileError | Error | IoError} */
-export function expandFile(session: Session, file: string, src: string): string {
+export function expandFile(
+  session: Session,
+  file: string,
+  src: string,
+): string {
   let compilation = newCompilation(session);
   compilation.sql = sqlSchemaOf(file);
   compilation.css = stylesheetOf(file);
+  compilation.topology = topologyFileOf(file);
   let loaded = load(compilation, file, src);
   try {
     stripTests(loaded);
     stripFuzz(loaded);
     stripBenches(loaded);
-    expandMacros(compilation, loaded, false, (round, macros) => check(round, macros, false, true));
+    expandMacros(compilation, loaded, false, (round, macros) =>
+      check(round, macros, false, true),
+    );
   } catch (e) {
-    if (e instanceof CompileError) throw sourced(e, copyNames(compilation.names), loaded.sources);
+    if (e instanceof CompileError)
+      throw sourced(e, copyNames(compilation.names), loaded.sources);
     throw e;
   }
   let at: usize = 0;
-  for (let i: usize = 0; i < loaded.modules.length; i++) if (loaded.modules[i]!.base === 0) at = i;
+  for (let i: usize = 0; i < loaded.modules.length; i++)
+    if (loaded.modules[i]!.base === 0) at = i;
   let taken = loaded.modules.splice(at as i64, 1);
   let entry = taken.shift()!;
   const text = respanned(entry.statements, entry.src);
@@ -42,11 +66,16 @@ export function expandFile(session: Session, file: string, src: string): string 
   let printed = printOnce(entry.statements, text, [], compilation.ids);
   // A name a macro made carries its expansion's suffix, `name@m3`, which no program can write;
   // `name$m3` can be, and is unlikely to be written already.
-  for (const n of compilation.names.local) if (n.includes("@m")) printed = printed.split(n).join(n.replace("@m", "$m"));
+  for (const n of compilation.names.local)
+    if (n.includes("@m"))
+      printed = printed.split(n).join(n.replace("@m", "$m"));
   try {
     return format(printed);
   } catch (e) {
-    if (e instanceof CompileError) throw new Error(`internal error: the expanded source doesn't parse: ${e.message}`);
+    if (e instanceof CompileError)
+      throw new Error(
+        `internal error: the expanded source doesn't parse: ${e.message}`,
+      );
     throw e;
   }
 }
@@ -61,10 +90,17 @@ export function respanned(statements: Mut<Stmt[]>, src: string): string {
     if (n.of !== "expr") return;
     const e = n.node;
     const text = literalText(e);
-    if (text === undefined || writtenAs(src.slice(e.start as i64, e.end as i64), e)) return;
+    if (
+      text === undefined ||
+      writtenAs(src.slice(e.start as i64, e.end as i64), e)
+    )
+      return;
     const start = (src.length + 1 + extra.length) as usize;
     extra += `${text}\n`;
-    rewrites.replaceAt(nodeIdOf(n) as usize, respanExpr(cloneExpr(e), { start, end: start + (text.length as usize) }));
+    rewrites.replaceAt(
+      nodeIdOf(n) as usize,
+      respanExpr(cloneExpr(e), { start, end: start + (text.length as usize) }),
+    );
   });
   rebuiltStmts(statements, rewrites);
   return `${src}\n${extra}`;
@@ -72,10 +108,14 @@ export function respanned(statements: Mut<Stmt[]>, src: string): string {
 
 function literalText(e: Ref<Expr>): string | undefined {
   switch (e.kind) {
-    case "string": return JSON.stringify(e.value);
-    case "int": return `${e.value}`;
-    case "float": return `${e.value}`;
-    case "bigint": return `${e.value}n`;
+    case "string":
+      return JSON.stringify(e.value);
+    case "int":
+      return `${e.value}`;
+    case "float":
+      return `${e.value}`;
+    case "bigint":
+      return `${e.value}n`;
   }
   return undefined;
 }
@@ -94,7 +134,11 @@ function writtenAs(text: string, e: Ref<Expr>): boolean {
 
 // A class's fields with the `json <attribute> <field> <argument>` marks among what it derives put
 // back as the `@json` decorators they came from. The text is the compiler's own, so it parses.
-function withJsonDecorators(compilation: Mut<Compilation>, members: Ref<ClassMember[]>, derives: Ref<string[]>): ClassMember[] {
+function withJsonDecorators(
+  compilation: Mut<Compilation>,
+  members: Ref<ClassMember[]>,
+  derives: Ref<string[]>,
+): ClassMember[] {
   let out: ClassMember[] = [];
   for (const m of members) {
     if (m.kind !== "field") {
@@ -106,7 +150,12 @@ function withJsonDecorators(compilation: Mut<Compilation>, members: Ref<ClassMem
       const parts = mark.split(" ");
       if (parts[0] !== "json" || parts[2] !== m.name) continue;
       const argument = parts.slice(3).join(" ");
-      const text = parts[1] === "skip" ? "json.skip" : parts[1] === "rename" ? `json.rename(${JSON.stringify(argument)})` : `json.default(${argument})`;
+      const text =
+        parts[1] === "skip"
+          ? "json.skip"
+          : parts[1] === "rename"
+            ? `json.rename(${JSON.stringify(argument)})`
+            : `json.default(${argument})`;
       let made: Expr | undefined = undefined;
       try {
         made = parseExpression(text, compilation.ids);
@@ -129,20 +178,21 @@ function marked(compilation: Mut<Compilation>, statements: Mut<Stmt[]>) {
   walk({ of: "stmts", node: statements }, (n) => {
     if (n.of !== "stmt") return;
     const d = n.node;
-    if ((d.kind !== "class" && d.kind !== "enum") || d.derives === undefined) return;
+    if ((d.kind !== "class" && d.kind !== "enum") || d.derives === undefined)
+      return;
     let marks: Expr[] = [];
     if (d.derives!.includes("Json")) marks.push(cloneExpr(json));
     if (d.derives!.includes("Copy")) marks.push(cloneExpr(copies));
     if (d.derives!.includes("C")) marks.push(cloneExpr(c));
     if (marks.length === 0) return;
-    if (d.decorators !== undefined) for (const x of d.decorators!) marks.push(cloneExpr(x));
+    if (d.decorators !== undefined)
+      for (const x of d.decorators!) marks.push(cloneExpr(x));
     let copy = cloneStmt(d);
     if (copy.kind === "class") {
       copy.decorators = marks;
       const members = withJsonDecorators(compilation, copy.members, d.derives!);
       copy.members = members;
-    }
-    else if (copy.kind === "enum") copy.decorators = marks;
+    } else if (copy.kind === "enum") copy.decorators = marks;
     rewrites.replaceStmt(d, copy);
   });
   rebuiltStmts(statements, rewrites);

@@ -25,7 +25,9 @@ export class WorkerChannel<Send, Receive> {
     await stream.write(line);
   }
 
-  async receive(this: Mut<this>): Promise<Receive | null> throws IoError | JsonError {
+  async receive(
+    this: Mut<this>,
+  ): Promise<Receive | null> throws IoError | JsonError {
     while (true) {
       const at = this.#pending.indexOf(10);
       if (at >= 0) {
@@ -63,7 +65,9 @@ export class Worker<Send, Receive> {
     await this.#channel.send(message);
   }
 
-  async receive(this: Mut<this>): Promise<Receive | null> throws IoError | JsonError {
+  async receive(
+    this: Mut<this>,
+  ): Promise<Receive | null> throws IoError | JsonError {
     return await this.#channel.receive();
   }
 
@@ -81,12 +85,18 @@ export class Worker<Send, Receive> {
   }
 }
 
-async function abortOnExit(exited: Promise<i64>, ended: AbortController): Promise<void> {
+async function abortOnExit(
+  exited: Promise<i64>,
+  ended: AbortController,
+): Promise<void> {
   await exited;
   ended.abort();
 }
 
-async function accepted(listener: Ref<UnixListener>, signal: AbortSignal): Promise<UnixStream | null> {
+async function accepted(
+  listener: Ref<UnixListener>,
+  signal: AbortSignal,
+): Promise<UnixStream | null> {
   try {
     return await listener.accept(signal);
   } catch (_e) {
@@ -97,19 +107,34 @@ async function accepted(listener: Ref<UnixListener>, signal: AbortSignal): Promi
 // What a `spawnWorker(path)` call is lowered to: `number` tells the child which module's worker to
 // run, and `_entry` is that module's `worker`, passed so its type is checked against Send and
 // Receive.
-export async function spawnWorker<Send, Receive>(number: i64, _entry: (parent: WorkerChannel<Receive, Send>) => Promise<void>): Promise<Worker<Send, Receive>> throws IoError {
+export async function spawnWorker<Send, Receive>(
+  number: i64,
+  _entry: (parent: WorkerChannel<Receive, Send>) => Promise<void>,
+): Promise<Worker<Send, Receive>> throws IoError {
   const dir = mkdtempSync(tmpdir() + "/fish-worker-");
   const path = dir + "/socket";
   const listener: UnixListener = await UnixListener.bind(path);
-  const vars: { [name: string]: string } = { ...process.env, FISH_WORKER: String(number), FISH_WORKER_SOCKET: path };
-  const child = spawnProcess([execPath()], { env: vars, stdout: "inherit", stderr: "inherit" });
+  const vars: { [name: string]: string } = {
+    ...process.env,
+    FISH_WORKER: String(number),
+    FISH_WORKER_SOCKET: path,
+  };
+  const child = spawnProcess([execPath()], {
+    env: vars,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
   // A child that ends before it connects, as one killed at once does, isn't waited for.
   const ended = new AbortController();
   spawn(abortOnExit(child.exited, ended.clone()));
   const stream = await accepted(listener, ended.signal);
   rmSync(dir, { recursive: true, force: true });
-  if (stream === null) throw new IoError("the worker exited before it connected");
-  return new Worker<Send, Receive>(new WorkerChannel<Send, Receive>(stream), child);
+  if (stream === null)
+    throw new IoError("the worker exited before it connected");
+  return new Worker<Send, Receive>(
+    new WorkerChannel<Send, Receive>(stream),
+    child,
+  );
 }
 
 // The worker number this process was started to run, or -1 in a process no spawnWorker started.
@@ -122,7 +147,9 @@ export function __workerNumber(): i64 {
 // Runs the worker this process was started for, then ends the process, so the program's `main`
 // never goes on past it. The variables naming it are taken out of the environment first, so a
 // program the worker starts isn't mistaken for a worker too.
-export async function __runWorker<Send, Receive>(entry: (parent: WorkerChannel<Send, Receive>) => Promise<void>): Promise<void> {
+export async function __runWorker<Send, Receive>(
+  entry: (parent: WorkerChannel<Send, Receive>) => Promise<void>,
+): Promise<void> {
   const path = env("FISH_WORKER_SOCKET") ?? "";
   delete process.env.FISH_WORKER;
   delete process.env.FISH_WORKER_SOCKET;
@@ -140,6 +167,8 @@ export async function __runWorker<Send, Receive>(entry: (parent: WorkerChannel<S
 // the one that spawned it would be, rather than run its `main` and spawn again.
 export function __noWorker(): void {
   if (__workerNumber() < 0) return;
-  console.error("this program has no worker numbered " + (env("FISH_WORKER") ?? ""));
+  console.error(
+    "this program has no worker numbered " + (env("FISH_WORKER") ?? ""),
+  );
   exit(1);
 }

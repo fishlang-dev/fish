@@ -1,5 +1,5 @@
 // std:webhook behind serve: a signed body sent over TCP verifies, and the route still reads it.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { createHmac } from "crypto";
@@ -26,10 +26,18 @@ async function main(): Promise<void> throws IoError | AbortError {
 }
 `;
 
-test("std:webhook verifies a body sent over TCP and leaves it for the route", () => {
-  const dir = scratch("fish-webhook-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout), "200 {\"ok\":true}\n401 Invalid signature\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:webhook verifies a body sent over TCP and leaves it for the route",
+  () => {
+    const dir = scratch("fish-webhook-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(
+      text(ran.stdout),
+      '200 {"ok":true}\n401 Invalid signature\n',
+      "stdout",
+    );
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

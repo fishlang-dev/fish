@@ -976,3 +976,58 @@ async function main(): Promise<void> {
   await flushTraces();
   console.log("nothing to send");
 }
+// case: trace_memory_testclient
+// expect: 200 0
+// expect: GET
+// expect:   lookup
+// expect:     CREATE
+// expect:     SELECT
+// expect: ["create table t (n integer)","select n from t where n = ?"]
+// expect: kind 2, url.path /item/1, status 200
+// expect: 0 left
+// The memory exporter keeps a test client's spans for takeSpans: the request's server span, the
+// handler's own spans and its queries under them.
+import { span, configureTracing, takeSpans, spanTree, dbQueries } from "std:trace";
+import { testClient } from "std:testclient";
+import { Database, SqliteError, RowError } from "std:sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  configureTracing({ exporter: "memory" });
+  let app = new Router();
+  app.get("/item/:id", async (req) => {
+    using s = span("lookup");
+    const db = await Database.open(":memory:");
+    await db.run("create table t (n integer)");
+    const rows = await db.query<{ n: i64 }>("select n from t where n = ?", [Number(req.params.id)]);
+    return new Response(String(rows.length));
+  });
+  const client = testClient(app);
+  const res = await client.get("/item/1");
+  console.log(res.status, await res.text());
+  const spans = takeSpans();
+  console.log(spanTree(spans).trimEnd());
+  console.log(JSON.stringify(dbQueries(spans)));
+  const root = spans[0].clone();
+  console.log("kind " + String(root.kind) + ", url.path " + (root.attributes.get("url.path") ?? "") + ", status " + (root.attributes.get("http.response.status_code") ?? ""));
+  console.log(String(takeSpans().length) + " left");
+}
+// case: trace_left_out_untraced
+// A program that serves but imports none of std:trace, std:log and std:metrics carries no tracing
+// code: serve's span and request-log hooks are stubs.
+// mode: llvm
+// ir-not: @"fsh.__traceFinish
+// ir-not: @"fsh.__logWrite
+// ir: @"fsh.__logBegin
+async function main(): Promise<void> throws IoError | AbortError {
+  await serve({ port: 0 }, async (_req) => new Response("ok"));
+}
+// case: trace_kept_with_log
+// Importing std:log brings tracing back, so serve's requests are traced and logged.
+// mode: llvm
+// ir: @"fsh.__traceFinish
+// ir: @"fsh.__logWrite
+import { info } from "std:log";
+async function main(): Promise<void> throws IoError | AbortError {
+  info("starting");
+  await serve({ port: 0 }, async (_req) => new Response("ok"));
+}

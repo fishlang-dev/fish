@@ -1,9 +1,9 @@
 // case: json_stringify
 // expect: 1 -2.5 true "a\"b\\c\n\u0001é😀"
 // expect: 0.30000000000000004 1e+21 null 1.5
-// expect: {"x":1,"y":2} [{"x":1,"y":2},{"x":1,"y":2}] []
-// expect: {"kids":[{"kids":[],"v":2},{"kids":[],"v":3}],"v":1}
-// expect: {"kind":"circle","r":2.5} {"h":2,"kind":"rect","w":1}
+// expect: {"y":2,"x":1} [{"y":2,"x":1},{"y":2,"x":1}] []
+// expect: {"v":1,"kids":[{"v":2,"kids":[]},{"v":3,"kids":[]}]}
+// expect: {"kind":"circle","r":2.5} {"kind":"rect","w":1,"h":2}
 // expect: [1,"a",false] "red"
 // expect: null "x" {"a":null,"b":"x"}
 // expect: {"id":7,"name":"ann","tags":["x","y"],"age":null}
@@ -208,8 +208,8 @@ function main() {
   }
 }
 // case: json_parse_composites
-// expect: {"kids":[{"kids":[],"v":2},{"kids":[{"kids":[],"v":4}],"v":3}],"v":1}
-// expect: [{"h":2,"kind":"rect","w":1},{"kind":"circle","r":2.5}]
+// expect: {"v":1,"kids":[{"v":2,"kids":[]},{"v":3,"kids":[{"v":4,"kids":[]}]}]}
+// expect: [{"kind":"rect","w":1,"h":2},{"kind":"circle","r":2.5}]
 // expect: {"id":7,"name":"ann","tags":["x"],"age":null} true
 // expect: ["Stop",{"Say":"hi"},{"Move":[1,2]}]
 // expect: {"Add":[{"Num":1},{"Add":[{"Num":2},{"Num":3}]}]}
@@ -863,11 +863,14 @@ function main() {
 // expect: {"a":10,"b":[20,"x",[null]],"c":{"d":true},"e":null}
 // expect: ""
 function main() throws JsonError {
-  const v = JSON.parse("{\"a\":1,\"b\":[2,\"x\",[null]],\"c\":{\"d\":true},\"e\":null}", (k, v): Json => {
-    console.log(`${JSON.stringify(k)} ${JSON.stringify(v)}`);
-    if (typeof v === "number") return v * 10;
-    return v;
-  });
+  const v = JSON.parse(
+    '{"a":1,"b":[2,"x",[null]],"c":{"d":true},"e":null}',
+    (k, v): Json => {
+      console.log(`${JSON.stringify(k)} ${JSON.stringify(v)}`);
+      if (typeof v === "number") return v * 10;
+      return v;
+    },
+  );
   console.log(JSON.stringify(v));
   console.log(JSON.stringify(JSON.parse("7", (k, _v) => k)));
 }
@@ -879,11 +882,13 @@ function doubled(_key: string, value: Json): Json {
   return typeof value === "number" ? value * 2 : value;
 }
 function main() throws JsonError {
-  const p = JSON.parse<Pair>("{\"x\":1,\"y\":10}", doubled);
-  const xs = JSON.parse<i64[]>("[1,2]", (_k, v) => typeof v === "number" ? v * 2 : v);
+  const p = JSON.parse<Pair>('{"x":1,"y":10}', doubled);
+  const xs = JSON.parse<i64[]>("[1,2]", (_k, v) =>
+    typeof v === "number" ? v * 2 : v,
+  );
   console.log(p.x, p.y, JSON.stringify(xs));
   try {
-    JSON.parse<Pair>("{\"x\":1,\"y\":2}", (k, v) => k === "y" ? "two" : v);
+    JSON.parse<Pair>('{"x":1,"y":2}', (k, v) => (k === "y" ? "two" : v));
   } catch (_e) {
     console.log("caught JsonError");
   }
@@ -1075,6 +1080,38 @@ function main(): void throws JsonError {
     console.log(JSON.stringify(e.message));
   }
 }
+// case: json_keys_in_declared_order
+// expect: {"name":"ann","id":7,"zip":null}
+// expect: {"z":1,"a":{"y":2,"b":3}}
+// expect: {"name":"ann","id":7} {"name":"ann","nick":"a","id":7}
+// expect: {"name":"ann","id":7} [{"name":"bo","id":8,"zip":"x"}]
+// expect: {"zeta":true,"alpha":"x"}
+// expect: {
+// expect:   "z": 1,
+// expect:   "a": {
+// expect:     "y": 2,
+// expect:     "b": 3
+// expect:   }
+// expect: }
+// Keys are written in the order the type declares them, whatever order a literal gives them in.
+type User = { name: string; id: i64; zip: string | null };
+type Nested = { z: i64; a: { y: i64; b: i64 } };
+type Maybe = { name: string; nick?: string; id: i64 };
+function text<T>(x: T): string { return JSON.stringify(x); }
+function main() {
+  const u: User = { id: 7, zip: null, name: "ann" };
+  console.log(JSON.stringify(u));
+  const n: Nested = { a: { b: 3, y: 2 }, z: 1 };
+  console.log(text(n.clone()));
+  const m1: Maybe = { id: 7, name: "ann" };
+  const m2: Maybe = { id: 7, nick: "a", name: "ann" };
+  console.log(JSON.stringify(m1), JSON.stringify(m2));
+  const o: Omit<User, "zip"> = { id: 7, name: "ann" };
+  const list: User[] = [{ zip: "x", id: 8, name: "bo" }];
+  console.log(JSON.stringify(o), JSON.stringify(list));
+  console.log(JSON.stringify({ zeta: true, alpha: "x" }));
+  console.log(JSON.stringify(n, null, 2));
+}
 // case: json_parse_fixed
 // expect: 1 2.5 -3
 // expect: 7 a b
@@ -1085,7 +1122,7 @@ type Shot = { id: i64; tags: FixedArray<string, 2> };
 function main() throws JsonError {
   const v = JSON.parse<FixedArray<f64, 3>>("[1, 2.5, -3]");
   console.log(v[0], v[1], v[2]);
-  const s = JSON.parse<Shot>("{\"tags\": [\"a\", \"b\"], \"id\": 7}");
+  const s = JSON.parse<Shot>('{"tags": ["a", "b"], "id": 7}');
   console.log(s.id, s.tags[0], s.tags[1]);
   const grid = JSON.parse<FixedArray<i64, 2>[]>("[[1, 2], [3, 4]]");
   console.log(grid[1][0], grid[0][1] + grid[1][1]);
@@ -1120,10 +1157,10 @@ function tryN(s: string) {
 function main() {
   tryV("[1, 2]");
   tryV("[1, 2, 3, 4]");
-  tryV("[1, \"x\", 3]");
+  tryV('[1, "x", 3]');
   tryV("{}");
-  tryN("{\"tags\": [\"a\", \"c\", \"d\"]}");
-  tryN("{\"tags\": [\"a\", 1]}");
+  tryN('{"tags": ["a", "c", "d"]}');
+  tryN('{"tags": ["a", 1]}');
   try {
     const e = JSON.parse<FixedArray<i64, 0>>("[]");
     console.log("ok", e.length);
@@ -1133,7 +1170,7 @@ function main() {
 }
 
 // case: json_raw
-// expect: {"big":1e1000,"exact":12345678901234567890,"label":"x"}
+// expect: {"label":"x","big":1e1000,"exact":12345678901234567890}
 // expect: [1e1000,2]
 // expect: "\u00e9"
 // expect: true false
@@ -1153,11 +1190,15 @@ function tryRaw(text: string) {
   }
 }
 function main() throws JsonError {
-  const row: Row = { label: "x", big: JSON.rawJSON("1e1000"), exact: JSON.rawJSON("12345678901234567890") };
+  const row: Row = {
+    label: "x",
+    big: JSON.rawJSON("1e1000"),
+    exact: JSON.rawJSON("12345678901234567890"),
+  };
   console.log(JSON.stringify(row));
   const many: (RawJSON | i64)[] = [JSON.rawJSON("1e1000"), 2];
   console.log(JSON.stringify(many));
-  console.log(JSON.stringify(JSON.rawJSON("\"\\u00e9\"")));
+  console.log(JSON.stringify(JSON.rawJSON('"\\u00e9"')));
   const r = JSON.rawJSON("null");
   console.log(JSON.isRawJSON(r), JSON.isRawJSON(5));
   const first: RawJSON | i64 = JSON.rawJSON("1e1000");
@@ -1173,17 +1214,22 @@ function main() throws JsonError {
 
 // case: json_raw_own_class
 // expect: {"rawJSON":"1"} 1
-class RawJSON { constructor(public rawJSON: string) {} }
+class RawJSON {
+  constructor(public rawJSON: string) {}
+}
 function main() throws JsonError {
   const own = new RawJSON("1");
-  console.log(JSON.stringify({ rawJSON: own.rawJSON }), JSON.stringify(JSON.rawJSON("1")));
+  console.log(
+    JSON.stringify({ rawJSON: own.rawJSON }),
+    JSON.stringify(JSON.rawJSON("1")),
+  );
 }
 
 // case: json_raw_parse_refused
 // error: a 'RawJSON' can't be read from JSON
 function main() {
   try {
-    const r = JSON.parse<RawJSON>("{\"rawJSON\":\"1\"}");
+    const r = JSON.parse<RawJSON>('{"rawJSON":"1"}');
     console.log(r.rawJSON);
   } catch (e) {
     console.log(e.message);

@@ -1,5 +1,5 @@
-import assert from "node:assert";
-import { type InstanceId, type LocalId, type JumpTarget } from "./arenas.fsh";
+import assert from "std:assert";
+import { type InstanceId, type LocalId } from "./arenas.fsh";
 import { dropSymbol, rustClassOf } from "./rust.fsh";
 import { CompileError } from "./diag.fsh";
 import type { Expr, MatchArm, Pattern, Stmt, SwitchCase } from "./parser.fsh";
@@ -7,8 +7,41 @@ import { cloneExpr } from "./rebuild.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { bindings, made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
-import { GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type RegexType, type UnionType, type Type } from "./typing.fsh";
-import { CLOSING, THROWING, type CodegenHost, Hooks, debugType, keyAt, literalTexts, quoted, stmtKey } from "./emit.fsh";
+import {
+  GIVEN_ERROR,
+  GIVEN_RETURN,
+  GIVEN_SENT,
+  GIVEN_SENT_HAS,
+  isLock,
+  integerInfo,
+  type Integer,
+  type FixedType,
+  type ArrayType,
+  type MapType,
+  type FutureType,
+  type HandleType,
+  type GeneratorType,
+  type BlockType,
+  type DynType,
+  type ClassType,
+  type ObjectType,
+  type RegexType,
+  type UnionType,
+  type Type,
+} from "./typing.fsh";
+import {
+  CLOSING,
+  THROWING,
+  type CodegenHost,
+  Hooks,
+  debugType,
+  keyAt,
+  lazyState,
+  literalTexts,
+  quoted,
+  stmtKey,
+} from "./emit.fsh";
+import { madeConst } from "./startup.fsh";
 import { Transfers } from "./transfers.fsh";
 import { captured, counting, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
@@ -42,7 +75,9 @@ export class Statements<H extends CodegenHost> {
 
   // Part `i` of a loop's state: an alloca, or in a generator, the frame's field for it.
   loopSlot(this: Mut<this>, s: Ref<Stmt>, i: usize, type: string): string {
-    return this.host.resuming !== undefined ? `%loop${this.host.cur().frame!.loops.get(s)! + i}` : this.host.alloca(type);
+    return this.host.resuming !== undefined
+      ? `%loop${this.host.cur().frame!.loops.get(s)! + i}`
+      : this.host.alloca(type);
   }
 
   // Where a loop comes round in an async function, the task may stop for others to run, as at
@@ -50,7 +85,12 @@ export class Statements<H extends CodegenHost> {
   // nothing lent would be held over the stop.
   preempt(this: Mut<this>, s: Ref<Stmt>): void {
     const preempts = this.host.cur().preempts;
-    if (this.host.resuming === undefined || preempts === undefined || !preempts.has(s.id)) return;
+    if (
+      this.host.resuming === undefined ||
+      preempts === undefined ||
+      !preempts.has(s.id)
+    )
+      return;
     const [asked, stop] = [this.host.temp(), this.host.temp()];
     const [stopping, going] = [this.host.label(), this.host.label()];
     this.host.emit(`${asked} = call i32 @fsh_rt_preempt()`);
@@ -70,7 +110,11 @@ export class Statements<H extends CodegenHost> {
 
   // `for...of` over a fixed array: each element where it lives, as an array's loop gives them;
   // a temporary is held in a slot of the loop's own.
-  fixedLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, type: FixedType) {
+  fixedLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    type: FixedType,
+  ) {
     const local = this.host.resolved(s.left as Stmt);
     this.host.scopes.push({ transient: false, held: [] });
     // Where the array lives is kept in the loop's slot, and read again each pass, as a
@@ -82,16 +126,15 @@ export class Statements<H extends CodegenHost> {
     if (kept !== undefined) {
       lent = this.host.isRef(kept);
     } else {
-      const get2 = this.host.cur().types.get(s.right)!;
+      const get2 = this.host.typeAt(s.right)!;
       lent = this.host.isRef(get2) || this.host.lendable(s.right, false);
     }
     const held = this.loopSlot(s, 0, lent ? "ptr" : this.host.llvm(type));
     if (lent) {
-      const get3 = this.host.cur().types.get(s.right)!;
+      const get3 = this.host.typeAt(s.right)!;
       const line = `store ptr ${this.host.isRef(get3) ? this.host.evaluate(s.right) : this.host.address(s.right)}, ptr ${held}`;
       this.host.emit(line);
-    }
-    else {
+    } else {
       this.transfers().own(held, type);
       const line2 = `store ${this.host.llvm(type)} ${this.transfers().owned(s.right)}, ptr ${held}`;
       this.host.emit(line2);
@@ -99,15 +142,26 @@ export class Statements<H extends CodegenHost> {
     this.transfers().settle();
     const counter = this.loopSlot(s, 1, "i64");
     this.host.emit(`store i64 0, ptr ${counter}`);
-    const [test, loop, next, end] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    const [test, loop, next, end] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${test}`);
     this.host.startBlock(test);
     const [i, more] = [this.host.temp(), this.host.temp()];
     this.host.emit(`${i} = load i64, ptr ${counter}`);
-    this.host.emit(`${more} = icmp ult i64 ${i}, ${this.host.tables.typing.rec(type).size}`);
+    this.host.emit(
+      `${more} = icmp ult i64 ${i}, ${this.host.tables.typing.rec(type).size}`,
+    );
     this.host.emit(`br i1 ${more}, label %${loop}, label %${end}`);
     this.host.startBlock(loop);
-    this.host.exits.set(stmtKey(s), { exit: end, next, depth: this.host.scopes.length });
+    this.host.exits.set(stmtKey(s), {
+      exit: end,
+      next,
+      depth: this.host.scopes.length,
+    });
     this.host.scopes.push({ transient: false, held: [] });
     this.reserve(local);
     const slot2 = this.slot(local);
@@ -119,16 +173,22 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(`${base} = load ptr, ptr ${held}`);
     }
     const at = this.host.temp();
-    this.host.emit(`${at} = getelementptr ${this.host.llvm(type)}, ptr ${base}, i64 0, i64 ${i}`);
+    this.host.emit(
+      `${at} = getelementptr ${this.host.llvm(type)}, ptr ${base}, i64 0, i64 ${i}`,
+    );
     const part2 = this.host.loc(local).type;
     // An element that is a reference is what the loop's reference holds; any other is lent where it lives.
-    if (this.host.isRef(part2) && !this.host.isRef(this.host.tables.typing.rec(type).element)) {
+    if (
+      this.host.isRef(part2) &&
+      !this.host.isRef(this.host.tables.typing.rec(type).element)
+    ) {
       const line3 = `store ptr ${at}, ptr ${this.slot(local)}`;
       this.host.emit(line3);
-    }
-    else {
+    } else {
       const v = this.host.temp();
-      this.host.emit(`${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`);
+      this.host.emit(
+        `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`,
+      );
       const part3 = this.host.loc(local).type;
       const line4 = `store ${this.host.llvm(part3)} ${this.copied(v, this.host.tables.typing.rec(type).element)}, ptr ${this.slot(local)}`;
       this.host.emit(line4);
@@ -150,10 +210,16 @@ export class Statements<H extends CodegenHost> {
 
   // `for...of` over a string: each code point as a new string, until the runtime gives none. The
   // loop holds a reference to the string, so changing the variable it came from changes nothing.
-  stringLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>) {
+  stringLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+  ) {
     const local = this.host.resolved(s.left as Stmt);
     this.host.scopes.push({ transient: false, held: [] });
-    const [held, offset] = [this.loopSlot(s, 0, "ptr"), this.loopSlot(s, 1, "i64")];
+    const [held, offset] = [
+      this.loopSlot(s, 0, "ptr"),
+      this.loopSlot(s, 1, "i64"),
+    ];
     let text: string;
     if (this.host.fresh(s.right)) {
       text = this.transfers().owned(s.right);
@@ -165,16 +231,31 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(`store ptr ${text}, ptr ${held}`);
     this.transfers().settle();
     this.host.emit(`store i64 0, ptr ${offset}`);
-    const [test, loop, next, end] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    const [test, loop, next, end] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${test}`);
     this.host.startBlock(test);
-    const [string, point, done] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    const [string, point, done] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     this.host.emit(`${string} = load ptr, ptr ${held}`);
-    this.host.emit(`${point} = call ptr @fsh_rt_str_next(ptr ${string}, ptr ${offset})`);
+    this.host.emit(
+      `${point} = call ptr @fsh_rt_str_next(ptr ${string}, ptr ${offset})`,
+    );
     this.host.emit(`${done} = icmp eq ptr ${point}, null`);
     this.host.emit(`br i1 ${done}, label %${end}, label %${loop}`);
     this.host.startBlock(loop);
-    this.host.exits.set(stmtKey(s), { exit: end, next, depth: this.host.scopes.length });
+    this.host.exits.set(stmtKey(s), {
+      exit: end,
+      next,
+      depth: this.host.scopes.length,
+    });
     this.host.scopes.push({ transient: false, held: [] });
     this.reserve(local);
     const slot2 = this.slot(local);
@@ -195,7 +276,12 @@ export class Statements<H extends CodegenHost> {
   // `for...of` over a generator: each `next()` gives the variable its value, until it finishes.
   // The loop owns a generator it was given, and drops it once the loop ends however it ends; one
   // it borrows through a `Mut` stays with its owner.
-  generatorLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, iterated: Type, right: Ref<Expr>) {
+  generatorLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    iterated: Type,
+    right: Ref<Expr>,
+  ) {
     const local = this.host.resolved(s.left as Stmt);
     const generator = this.host.referent(iterated) as GeneratorType;
     this.host.scopes.push({ transient: false, held: [] });
@@ -203,14 +289,17 @@ export class Statements<H extends CodegenHost> {
     if (this.host.isRef(iterated)) {
       const line = `store ptr ${this.host.value(right, false)}, ptr ${held}`;
       this.host.emit(line);
-    }
-    else {
+    } else {
       this.transfers().own(held, generator);
       const line2 = `store ${this.host.llvm(generator)} ${this.transfers().owned(right)}, ptr ${held}`;
       this.host.emit(line2);
     }
     this.transfers().settle();
-    const [test, loop, end] = [this.host.label(), this.host.label(), this.host.label()];
+    const [test, loop, end] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${test}`);
     this.host.startBlock(test);
     let at = held;
@@ -220,8 +309,14 @@ export class Statements<H extends CodegenHost> {
     }
     const result = this.resume(generator, at, right);
     const returns = this.host.tables.typing.rec(generator).returns;
-    const [finished, more] = this.nextShapes(this.host.tables.typing.rec(generator).yields, returns);
-    const nextResult2 = this.host.tables.typing.nextResult(this.host.tables.typing.rec(generator).yields, returns) as UnionType;
+    const [finished, more] = this.nextShapes(
+      this.host.tables.typing.rec(generator).yields,
+      returns,
+    );
+    const nextResult2 = this.host.tables.typing.nextResult(
+      this.host.tables.typing.rec(generator).yields,
+      returns,
+    ) as UnionType;
     const done: Type[] = [finished];
     // What the generator returned is dropped on a block of its own: a `break` leaves for `end`
     // holding no finished result.
@@ -231,8 +326,13 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(line3);
     if (dropsReturned) {
       this.host.startBlock(ended);
-      const [shapedDone, gave] = [this.host.convert(result, nextResult2, finished), this.host.temp()];
-      this.host.emit(`${gave} = extractvalue ${this.host.llvm(finished)} ${shapedDone}, 1`);
+      const [shapedDone, gave] = [
+        this.host.convert(result, nextResult2, finished),
+        this.host.temp(),
+      ];
+      this.host.emit(
+        `${gave} = extractvalue ${this.host.llvm(finished)} ${shapedDone}, 1`,
+      );
       this.dispose(gave, returns!);
       this.host.emit(`br label %${end}`);
     }
@@ -241,14 +341,24 @@ export class Statements<H extends CodegenHost> {
     const g = this.host.tables.typing.rec(generator);
     const closes = g.async !== true && g.returns === undefined;
     const broken = closes ? this.host.label() : end;
-    this.host.exits.set(stmtKey(s), { exit: broken, next: test, depth: this.host.scopes.length });
+    this.host.exits.set(stmtKey(s), {
+      exit: broken,
+      next: test,
+      depth: this.host.scopes.length,
+    });
     this.host.scopes.push({ transient: false, held: [] });
     this.reserve(local);
     const slot2 = this.slot(local);
     const part = this.host.loc(local).type;
     this.transfers().own(slot2, part);
-    const nextResult3 = this.host.tables.typing.nextResult(this.host.tables.typing.rec(generator).yields, returns);
-    const [shaped, v] = [this.host.convert(result, nextResult3, more), this.host.temp()];
+    const nextResult3 = this.host.tables.typing.nextResult(
+      this.host.tables.typing.rec(generator).yields,
+      returns,
+    );
+    const [shaped, v] = [
+      this.host.convert(result, nextResult3, more),
+      this.host.temp(),
+    ];
     this.host.emit(`${v} = extractvalue ${this.host.llvm(more)} ${shaped}, 1`);
     const part2 = this.host.loc(local).type;
     const line4 = `store ${this.host.llvm(part2)} ${v}, ptr ${this.slot(local)}`;
@@ -271,13 +381,22 @@ export class Statements<H extends CodegenHost> {
   // `next()` or a Channel's `receive()`, until the generator finishes or the channel is closed
   // and drained. The loop owns a generator it was given, as a generator's loop does, and a count
   // on its channel.
-  awaitLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, iterated: Type) {
+  awaitLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    iterated: Type,
+  ) {
     const local = this.host.resolved(s.left as Stmt);
     const base = this.host.cur().frame!.loops.get(s)!;
     const [held, at] = [`%loop${base}`, `%loop${base + 2}`];
-    const kept = this.host.tables.typing.rec(this.host.resuming!.type).frame[base]!.type;
-    const awaited = this.host.tables.typing.rec(this.host.resuming!.type).frame[base + 2]!.type as FutureType | DynType;
-    const boxed = this.host.tables.typing.kindOf(awaited) === "dyn" ? awaited : undefined;
+    const kept = this.host.tables.typing.rec(this.host.resuming!.type).frame[
+      base
+    ]!.type;
+    const awaited = this.host.tables.typing.rec(this.host.resuming!.type).frame[
+      base + 2
+    ]!.type as FutureType | DynType;
+    const boxed =
+      this.host.tables.typing.kindOf(awaited) === "dyn" ? awaited : undefined;
     const future = awaited as FutureType;
     const keptRec = this.host.recOf(kept);
     const channel = keptRec?.kind === "block" ? (kept as BlockType) : undefined;
@@ -295,15 +414,21 @@ export class Statements<H extends CodegenHost> {
     } else if (this.host.isRef(kept)) {
       const line3 = `store ptr ${this.host.value(s.right, false)}, ptr ${held}`;
       this.host.emit(line3);
-    }
-    else {
+    } else {
       this.transfers().own(held, kept);
       const line4 = `store ${this.host.llvm(kept)} ${this.transfers().owned(s.right)}, ptr ${held}`;
       this.host.emit(line4);
     }
     this.transfers().settle();
-    this.host.scopes[this.host.scopes.length - 1]!.held.push({ slot: at, type: awaited });
-    const [test, loop, end] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.scopes[this.host.scopes.length - 1]!.held.push({
+      slot: at,
+      type: awaited,
+    });
+    const [test, loop, end] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${test}`);
     this.host.startBlock(test);
     let source = held;
@@ -313,7 +438,11 @@ export class Statements<H extends CodegenHost> {
     }
     if (boxed !== undefined) {
       // A boxed generator's `next()` is its vtable's first slot after drop, copy and clone.
-      const [dyn, data, table] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      const [dyn, data, table] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       this.host.emit(`${dyn} = load ${DYN}, ptr ${source}`);
       this.host.emit(`${data} = extractvalue ${DYN} ${dyn}, 0`);
       this.host.emit(`${table} = extractvalue ${DYN} ${dyn}, 1`);
@@ -328,11 +457,17 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(`store ${this.host.llvm(future)} ${frame}, ptr ${at}`);
     }
     const result = this.futures().suspend(awaited, at, base + 2, s.right)!;
-    const gives = (boxed !== undefined ? this.host.tables.typing.promiseElement(this.host.tables.typing.rec(boxed as DynType).of)! : this.host.tables.typing.rec(future).gives) as UnionType;
+    const gives = (
+      boxed !== undefined
+        ? this.host.tables.typing.promiseElement(
+            this.host.tables.typing.rec(boxed as DynType).of,
+          )!
+        : this.host.tables.typing.rec(future).gives
+    ) as UnionType;
     let v: string;
     if (channel !== undefined) {
       const absent2: Type[] = ["null"];
-    const line7 = `br i1 ${new Conversions(this.host).holds(result, gives, absent2)}, label %${end}, label %${loop}`;
+      const line7 = `br i1 ${new Conversions(this.host).holds(result, gives, absent2)}, label %${end}, label %${loop}`;
       this.host.emit(line7);
       this.host.startBlock(loop);
       const part = this.host.loc(local).type;
@@ -347,7 +482,11 @@ export class Statements<H extends CodegenHost> {
       const line9 = `${v} = extractvalue ${this.host.llvm(more)} ${this.host.convert(result, gives, more)}, 1`;
       this.host.emit(line9);
     }
-    this.host.exits.set(stmtKey(s), { exit: end, next: test, depth: this.host.scopes.length });
+    this.host.exits.set(stmtKey(s), {
+      exit: end,
+      next: test,
+      depth: this.host.scopes.length,
+    });
     this.host.scopes.push({ transient: false, held: [] });
     this.reserve(local);
     const slot2 = this.slot(local);
@@ -366,58 +505,109 @@ export class Statements<H extends CodegenHost> {
   }
 
   // The two shapes `next()` gives: finished, and holding a value.
-  nextShapes(this: Mut<this>, yields: Type, returns?: Type): [ObjectType, ObjectType] {
-    const nextResult2 = this.host.tables.typing.nextResult(yields, returns) as UnionType;
-    const members = this.host.tables.typing.rec(nextResult2).members.map((m) => m as ObjectType);
+  nextShapes(
+    this: Mut<this>,
+    yields: Type,
+    returns?: Type,
+  ): [ObjectType, ObjectType] {
+    const nextResult2 = this.host.tables.typing.nextResult(
+      yields,
+      returns,
+    ) as UnionType;
+    const members = this.host.tables.typing
+      .rec(nextResult2)
+      .members.map((m) => m as ObjectType);
     const trueType = this.host.tables.typing.literalType(true);
-    const finished = members.find((m) => this.host.tables.typing.rec(m).fields.some((f) => f.name === "done" && f.type === trueType))!;
+    const finished = members.find((m) =>
+      this.host.tables.typing
+        .rec(m)
+        .fields.some((f) => f.name === "done" && f.type === trueType),
+    )!;
     return [finished, members.find((m) => m !== finished)!];
   }
 
   // What `next()` gives: `v`, or that the generator has finished, with `returned` when it gives
   // one. `done` is a literal, which takes no room: the union's tag tells the two apart.
-  answer(this: Mut<this>, v: string | undefined, yields: Type, returns?: Type, returned?: string): string {
+  answer(
+    this: Mut<this>,
+    v: string | undefined,
+    yields: Type,
+    returns?: Type,
+    returned?: string,
+  ): string {
     const [finished, more] = this.nextShapes(yields, returns);
     const nextResult2 = this.host.tables.typing.nextResult(yields, returns);
     if (v === undefined) {
-      if (returned === undefined) return this.host.convert("zeroinitializer", finished, nextResult2);
+      if (returned === undefined)
+        return this.host.convert("zeroinitializer", finished, nextResult2);
       const gave = this.host.temp();
-      this.host.emit(`${gave} = insertvalue ${this.host.llvm(finished)} zeroinitializer, ${this.host.llvm(returns!)} ${returned}, 1`);
+      this.host.emit(
+        `${gave} = insertvalue ${this.host.llvm(finished)} zeroinitializer, ${this.host.llvm(returns!)} ${returned}, 1`,
+      );
       return this.host.convert(gave, finished, nextResult2);
     }
     const made = this.host.temp();
-    this.host.emit(`${made} = insertvalue ${this.host.llvm(more)} zeroinitializer, ${this.host.llvm(yields)} ${v}, 1`);
+    this.host.emit(
+      `${made} = insertvalue ${this.host.llvm(more)} zeroinitializer, ${this.host.llvm(yields)} ${v}, 1`,
+    );
     return this.host.convert(made, more, nextResult2);
   }
 
   // Runs a generator to its next `yield`, through a pointer to it. An error it throws is
   // raised at `raising`.
   // `sent` is the value `next(x)` gives it, for one taking values.
-  resume(this: Mut<this>, generator: GeneratorType, at: string, raising: Ref<Expr>, sent?: string): string {
+  resume(
+    this: Mut<this>,
+    generator: GeneratorType,
+    at: string,
+    raising: Ref<Expr>,
+    sent?: string,
+  ): string {
     const target = this.host.generatorOf.get(generator)!;
     const result = this.host.temp();
     const g = this.host.tables.typing.rec(generator);
-    const given = g.sends !== undefined ? `, ${this.host.llvm(g.sends)} ${sent ?? "zeroinitializer"}, i1 ${sent !== undefined}` : "";
+    const given =
+      g.sends !== undefined
+        ? `, ${this.host.llvm(g.sends)} ${sent ?? "zeroinitializer"}, i1 ${sent !== undefined}`
+        : "";
     const line = `call ${this.host.resultType(target)} ${this.host.symbol(target)}(ptr ${at}${given})`;
     this.transfers().unwinding(line, result);
     if (g.throws !== undefined) {
       const resultType2 = this.host.resultType(target);
-      const nextResult2 = this.host.tables.typing.nextResult(g.yields, g.returns);
-      return this.transfers().unpacked(resultType2, result, nextResult2, raising, new Hooks<H>(undefined, undefined), true)!;
+      const nextResult2 = this.host.tables.typing.nextResult(
+        g.yields,
+        g.returns,
+      );
+      return this.transfers().unpacked(
+        resultType2,
+        result,
+        nextResult2,
+        raising,
+        new Hooks<H>(undefined, undefined),
+        true,
+      )!;
     }
     return result;
   }
 
   // `yield v`: the value goes back to `next()`'s caller, and the next call goes on from here.
   // As a statement, it drops what `next(x)` sent; as a value, it gives it.
-  yielded(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>, used = false): string {
+  yielded(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "yield" }>>,
+    used = false,
+  ): string {
     const v = this.transfers().owned(e.value!);
     this.transfers().settle();
-    const resumedBy = this.host.tables.typing.rec(this.host.resuming!.type as GeneratorType);
+    const resumedBy = this.host.tables.typing.rec(
+      this.host.resuming!.type as GeneratorType,
+    );
     const result = this.answer(v, resumedBy.yields, resumedBy.returns);
     const at = this.host.label();
     this.host.resumeAt(at);
-    this.host.emit(`store i32 ${this.host.resuming!.resumes.length}, ptr %state`);
+    this.host.emit(
+      `store i32 ${this.host.resuming!.resumes.length}, ptr %state`,
+    );
     const line = `ret ${this.host.resultType(this.host.current)} ${this.futures().yieldedAs(result)}`;
     this.host.emit(line);
     this.host.startBlock(at);
@@ -463,7 +653,8 @@ export class Statements<H extends CodegenHost> {
     this.host.startBlock(quit);
     const g = this.host.cur().generator!;
     const returns = this.host.tables.typing.rec(g).returns;
-    const v = returns === undefined ? undefined : this.taken("%given.return", returns);
+    const v =
+      returns === undefined ? undefined : this.taken("%given.return", returns);
     this.futures().leave(v);
     this.host.startBlock(go);
   }
@@ -486,33 +677,62 @@ export class Statements<H extends CodegenHost> {
   taken(this: Mut<this>, field: string, type: Type): string {
     const v = this.host.temp();
     this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${field}`);
-    this.host.emit(`store ${this.host.llvm(type)} zeroinitializer, ptr ${field}`);
+    this.host.emit(
+      `store ${this.host.llvm(type)} zeroinitializer, ptr ${field}`,
+    );
     return v;
   }
 
   // The address of the frame field of `generator` named `name`.
-  givenField(this: Mut<this>, generator: GeneratorType, at: string, name: string): string {
-    const i = this.host.tables.typing.rec(generator).frame.findIndex((f) => f.name === name);
+  givenField(
+    this: Mut<this>,
+    generator: GeneratorType,
+    at: string,
+    name: string,
+  ): string {
+    const i = this.host.tables.typing
+      .rec(generator)
+      .frame.findIndex((f) => f.name === name);
     const field = this.host.temp();
-    this.host.emit(`${field} = getelementptr ${this.host.llvm(generator)}, ptr ${at}, i32 0, i32 ${i}`);
+    this.host.emit(
+      `${field} = getelementptr ${this.host.llvm(generator)}, ptr ${at}, i32 0, i32 ${i}`,
+    );
     return field;
   }
 
   // `g.return()`, or `g.return(v)` on one returning a value: a generator suspended at a `yield`,
   // or not started, resumes there to leave; one finished stays so. Either way it gives
   // `{ done: true }`, with `v` for one returning a value.
-  closeGenerator(this: Mut<this>, generator: GeneratorType, at: string, raising: Ref<Expr>, given?: string): string {
+  closeGenerator(
+    this: Mut<this>,
+    generator: GeneratorType,
+    at: string,
+    raising: Ref<Expr>,
+    given?: string,
+  ): string {
     const g = this.host.tables.typing.rec(generator);
-    const [state, was, live] = [this.host.temp(), this.host.temp(), this.host.temp()];
-    this.host.emit(`${state} = getelementptr ${this.host.llvm(generator)}, ptr ${at}, i32 0, i32 0`);
+    const [state, was, live] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(
+      `${state} = getelementptr ${this.host.llvm(generator)}, ptr ${at}, i32 0, i32 0`,
+    );
     this.host.emit(`${was} = load i32, ptr ${state}`);
     this.host.emit(`${live} = icmp sge i32 ${was}, 0`);
-    const [resume, skip, join] = [this.host.label(), this.host.label(), this.host.label()];
+    const [resume, skip, join] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br i1 ${live}, label %${resume}, label %${skip}`);
     this.host.startBlock(resume);
     if (given !== undefined) {
       const field = this.givenField(generator, at, GIVEN_RETURN);
-      this.host.emit(`store ${this.host.llvm(g.returns!)} ${given}, ptr ${field}`);
+      this.host.emit(
+        `store ${this.host.llvm(g.returns!)} ${given}, ptr ${field}`,
+      );
     }
     const closing = this.host.temp();
     this.host.emit(`${closing} = or i32 ${was}, ${CLOSING}`);
@@ -527,7 +747,9 @@ export class Statements<H extends CodegenHost> {
     this.host.startBlock(join);
     const result = this.host.temp();
     const type = this.host.tables.typing.nextResult(g.yields, g.returns);
-    this.host.emit(`${result} = phi ${this.host.llvm(type)} [ ${ran}, %${ranEnd} ], [ ${finished}, %${skipEnd} ]`);
+    this.host.emit(
+      `${result} = phi ${this.host.llvm(type)} [ ${ran}, %${ranEnd} ], [ ${finished}, %${skipEnd} ]`,
+    );
     return result;
   }
 
@@ -539,7 +761,14 @@ export class Statements<H extends CodegenHost> {
     const t = this.host.llvm(generator);
     const slot = this.host.alloca(t);
     this.host.emit(`store ${t} %v, ptr ${slot}`);
-    const [state, was, suspended, closing, result, left] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    const [state, was, suspended, closing, result, left] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     const [close, after] = [this.host.label(), this.host.label()];
     this.host.emit(`${state} = getelementptr ${t}, ptr ${slot}, i32 0, i32 0`);
     this.host.emit(`${was} = load i32, ptr ${state}`);
@@ -549,14 +778,28 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(`${closing} = or i32 ${was}, ${CLOSING}`);
     this.host.emit(`store i32 ${closing}, ptr ${state}`);
     const target = this.host.generatorOf.get(generator)!;
-    const given = g.sends !== undefined ? `, ${this.host.llvm(g.sends)} zeroinitializer, i1 false` : "";
-    const [resultType, symbol] = [this.host.resultType(target), this.host.symbol(target)];
-    this.host.emit(`${result} = call ${resultType} ${symbol}(ptr ${slot}${given})`);
+    const given =
+      g.sends !== undefined
+        ? `, ${this.host.llvm(g.sends)} zeroinitializer, i1 false`
+        : "";
+    const [resultType, symbol] = [
+      this.host.resultType(target),
+      this.host.symbol(target),
+    ];
+    this.host.emit(
+      `${result} = call ${resultType} ${symbol}(ptr ${slot}${given})`,
+    );
     const next = this.host.tables.typing.nextResult(g.yields, g.returns);
     if (g.throws === undefined) this.host.dispose(result, next);
     else {
       // A `finally` that throws leaves the error where the answer would be.
-      const [failed, gave, bit, answer, error] = [this.host.label(), this.host.label(), this.host.temp(), this.host.temp(), this.host.temp()];
+      const [failed, gave, bit, answer, error] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       this.host.emit(`${bit} = extractvalue ${resultType} ${result}, 0`);
       this.host.emit(`br i1 ${bit}, label %${failed}, label %${gave}`);
       this.host.startBlock(gave);
@@ -575,10 +818,22 @@ export class Statements<H extends CodegenHost> {
 
   // `g.throw(e)`: a generator suspended at a `yield` resumes there with `e` raised, and gives
   // what it does next; one not started or finished is finished, and `e` comes straight back out.
-  throwGenerator(this: Mut<this>, generator: GeneratorType, at: string, raising: Ref<Expr>, error: string): string {
+  throwGenerator(
+    this: Mut<this>,
+    generator: GeneratorType,
+    at: string,
+    raising: Ref<Expr>,
+    error: string,
+  ): string {
     const g = this.host.tables.typing.rec(generator);
-    const [state, was, suspended] = [this.host.temp(), this.host.temp(), this.host.temp()];
-    this.host.emit(`${state} = getelementptr ${this.host.llvm(generator)}, ptr ${at}, i32 0, i32 0`);
+    const [state, was, suspended] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(
+      `${state} = getelementptr ${this.host.llvm(generator)}, ptr ${at}, i32 0, i32 0`,
+    );
     this.host.emit(`${was} = load i32, ptr ${state}`);
     this.host.emit(`${suspended} = icmp sgt i32 ${was}, 0`);
     const [resume, fail] = [this.host.label(), this.host.label()];
@@ -598,7 +853,10 @@ export class Statements<H extends CodegenHost> {
   // Drops a value `next(x)` sent that nothing takes.
   dropSent(this: Mut<this>) {
     const generator = this.host.cur().generator;
-    const sends = generator === undefined ? undefined : this.host.tables.typing.rec(generator).sends;
+    const sends =
+      generator === undefined
+        ? undefined
+        : this.host.tables.typing.rec(generator).sends;
     if (sends === undefined) return;
     // An async generator's is taken out of its frame even when it needs no drop, so a later
     // resume finds none.
@@ -630,16 +888,26 @@ export class Statements<H extends CodegenHost> {
   // An async generator's `next(x)`, or `next()`, leaves what it sends in the frame at `at` for
   // the resume reaching its `yield`. One a cancelled `next` left there, the generator having gone
   // on from an `await` rather than a `yield`, drops first.
-  sendInto(this: Mut<this>, generator: GeneratorType, at: string, sent?: string) {
+  sendInto(
+    this: Mut<this>,
+    generator: GeneratorType,
+    at: string,
+    sent?: string,
+  ) {
     const sends = this.host.tables.typing.rec(generator).sends!;
-    const [value, has] = [this.givenField(generator, at, GIVEN_SENT), this.givenField(generator, at, GIVEN_SENT_HAS)];
+    const [value, has] = [
+      this.givenField(generator, at, GIVEN_SENT),
+      this.givenField(generator, at, GIVEN_SENT_HAS),
+    ];
     if (this.host.needsDrop(sends)) {
       const [was, old] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${was} = load i1, ptr ${has}`);
       this.host.emit(`${old} = load ${this.host.llvm(sends)}, ptr ${value}`);
       this.droppedIf(was, old, sends);
     }
-    this.host.emit(`store ${this.host.llvm(sends)} ${sent ?? "zeroinitializer"}, ptr ${value}`);
+    this.host.emit(
+      `store ${this.host.llvm(sends)} ${sent ?? "zeroinitializer"}, ptr ${value}`,
+    );
     this.host.emit(`store i1 ${sent !== undefined}, ptr ${has}`);
   }
 
@@ -660,7 +928,8 @@ export class Statements<H extends CodegenHost> {
   // and its type.
   declareVariable(this: Mut<this>, local: LocalId, arg: usize) {
     if (!this.host.debuggingOn) return;
-    const name = this.host.loc(local).name === "%" ? "topic" : this.host.loc(local).name;
+    const name =
+      this.host.loc(local).name === "%" ? "topic" : this.host.loc(local).name;
     const type = this.host.loc(local).type;
     const shown = debugType(this.host.tables.typing, type, 0);
     const mark = `  ;fsh.var ${this.host.site === undefined ? "-" : `${this.host.site!.start}`} ${arg} ${this.slot(local)} "${quoted(name)}" ${shown}`;
@@ -669,7 +938,7 @@ export class Statements<H extends CodegenHost> {
 
   slot(this: Mut<this>, local: LocalId): string {
     const at = this.host.captured.get(local);
-    if ((at !== undefined && at !== "")) return at;
+    if (at !== undefined && at !== "") return at;
     let n = this.host.numbered.get(local);
     if (n === undefined) {
       n = this.host.numbered.size;
@@ -720,7 +989,10 @@ export class Statements<H extends CodegenHost> {
         }
         return;
       case "if": {
-        if (s.cond.kind === "matchesPattern" && bindings(s.cond.pattern).length > 0) {
+        if (
+          s.cond.kind === "matchesPattern" &&
+          bindings(s.cond.pattern).length > 0
+        ) {
           this.ifMatches(s);
           return;
         }
@@ -733,7 +1005,11 @@ export class Statements<H extends CodegenHost> {
         this.host.startBlock(then);
         this.transfers().scoped(s.then);
         this.host.emit(`br label %${end}`);
-        if (s.else !== undefined && (otherwise !== undefined && otherwise !== "")) {
+        if (
+          s.else !== undefined &&
+          otherwise !== undefined &&
+          otherwise !== ""
+        ) {
           this.host.startBlock(otherwise);
           this.transfers().scoped(s.else);
           this.host.emit(`br label %${end}`);
@@ -753,7 +1029,11 @@ export class Statements<H extends CodegenHost> {
         this.transfers().settle();
         this.numbers().branchOn(s.cond, cond, loop, end);
         this.host.startBlock(loop);
-        this.host.exits.set(stmtKey(s), { exit: end, next: test, depth: this.host.scopes.length });
+        this.host.exits.set(stmtKey(s), {
+          exit: end,
+          next: test,
+          depth: this.host.scopes.length,
+        });
         this.transfers().scoped(s.body);
         this.host.emit(`br label %${test}`);
         this.host.startBlock(end);
@@ -765,16 +1045,27 @@ export class Statements<H extends CodegenHost> {
         if (s.init !== undefined) this.host.statement(s.init);
         if (s.test !== undefined) this.host.reserveC(s.test);
         if (s.update !== undefined) this.host.reserveC(s.update);
-        const [test, loop, next, end] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+        const [test, loop, next, end] = [
+          this.host.label(),
+          this.host.label(),
+          this.host.label(),
+          this.host.label(),
+        ];
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
         this.preempt(s);
-        const cond = s.test !== undefined ? this.host.value(s.test, false) : undefined;
+        const cond =
+          s.test !== undefined ? this.host.value(s.test, false) : undefined;
         this.transfers().settle();
-        if (s.test !== undefined && cond !== undefined && cond !== "") this.numbers().branchOn(s.test, cond, loop, end);
+        if (s.test !== undefined && cond !== undefined && cond !== "")
+          this.numbers().branchOn(s.test, cond, loop, end);
         else this.host.emit(`br label %${loop}`);
         this.host.startBlock(loop);
-        this.host.exits.set(stmtKey(s), { exit: end, next, depth: this.host.scopes.length });
+        this.host.exits.set(stmtKey(s), {
+          exit: end,
+          next,
+          depth: this.host.scopes.length,
+        });
         this.proveIndexes(s);
         this.transfers().scoped(s.body);
         this.host.emit(`br label %${next}`);
@@ -797,11 +1088,11 @@ export class Statements<H extends CodegenHost> {
       case "forOf": {
         const via = this.host.cur().iterators?.get(s);
         if (via !== undefined) {
-          const get2 = this.host.cur().types.get(via)!;
+          const get2 = this.host.typeAt(via)!;
           this.generatorLoop(s, get2, via);
           return;
         }
-        const iterated = this.host.cur().types.get(s.right)!;
+        const iterated = this.host.typeAt(s.right)!;
         if (s.await) {
           this.awaitLoop(s, iterated);
           return;
@@ -811,11 +1102,14 @@ export class Statements<H extends CodegenHost> {
           this.generatorLoop(s, iterated, s.right);
           return;
         }
-        if (this.host.tables.typing.lower(this.host.valueType(s.right)) === "string") {
+        if (
+          this.host.tables.typing.lower(this.host.valueType(s.right)) ===
+          "string"
+        ) {
           this.stringLoop(s);
           return;
         }
-        const get4 = this.host.cur().types.get(s.right)!;
+        const get4 = this.host.typeAt(s.right)!;
         const inline = this.host.referent(get4);
         const ir = this.host.recOf(inline);
         if (ir?.kind === "fixed") {
@@ -831,10 +1125,17 @@ export class Statements<H extends CodegenHost> {
         this.host.scopes.push({ transient: false, held: [] });
         // The array, and the position reached, live in slots: a generator's loop may stop at a
         // `yield` and go on in a later call.
-        const [held, counter] = [this.loopSlot(s, 0, ARRAY), this.loopSlot(s, 1, "i64")];
+        const [held, counter] = [
+          this.loopSlot(s, 0, ARRAY),
+          this.loopSlot(s, 1, "i64"),
+        ];
         // In a generator, the frame says whether the loop owns its array.
         const kept = this.frameKept(s);
-        if (kept !== undefined ? this.host.kindOf(kept) === "array" : this.host.fresh(s.right)) {
+        if (
+          kept !== undefined
+            ? this.host.kindOf(kept) === "array"
+            : this.host.fresh(s.right)
+        ) {
           this.transfers().own(held, type);
           const line = `store ${ARRAY} ${this.transfers().owned(s.right)}, ptr ${held}`;
           this.host.emit(line);
@@ -844,18 +1145,33 @@ export class Statements<H extends CodegenHost> {
         }
         this.transfers().settle();
         this.host.emit(`store i64 0, ptr ${counter}`);
-        const [test, loop, next, end] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+        const [test, loop, next, end] = [
+          this.host.label(),
+          this.host.label(),
+          this.host.label(),
+          this.host.label(),
+        ];
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
         this.preempt(s);
-        const [i, more, array, length, data] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+        const [i, more, array, length, data] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
         this.host.emit(`${i} = load i64, ptr ${counter}`);
         this.host.emit(`${array} = load ${ARRAY}, ptr ${held}`);
         this.host.emit(`${length} = extractvalue ${ARRAY} ${array}, 1`);
         this.host.emit(`${more} = icmp ult i64 ${i}, ${length}`);
         this.host.emit(`br i1 ${more}, label %${loop}, label %${end}`);
         this.host.startBlock(loop);
-        this.host.exits.set(stmtKey(s), { exit: end, next, depth: this.host.scopes.length });
+        this.host.exits.set(stmtKey(s), {
+          exit: end,
+          next,
+          depth: this.host.scopes.length,
+        });
         this.host.scopes.push({ transient: false, held: [] });
         this.reserve(local);
         const slot2 = this.slot(local);
@@ -863,16 +1179,22 @@ export class Statements<H extends CodegenHost> {
         this.transfers().own(slot2, part2);
         const at = this.host.temp();
         this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
-        this.host.emit(`${at} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${i}`);
+        this.host.emit(
+          `${at} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${i}`,
+        );
         // A reference element is itself the loop's value; any other reference borrows the slot.
         const part6 = this.host.loc(local).type;
-        if (this.host.isRef(part6) && !this.host.isRef(this.host.tables.typing.rec(type).element)) {
+        if (
+          this.host.isRef(part6) &&
+          !this.host.isRef(this.host.tables.typing.rec(type).element)
+        ) {
           const line3 = `store ptr ${at}, ptr ${this.slot(local)}`;
           this.host.emit(line3);
-        }
-        else {
+        } else {
           const v = this.host.temp();
-          this.host.emit(`${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`);
+          this.host.emit(
+            `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`,
+          );
           const part7 = this.host.loc(local).type;
           const line4 = `store ${this.host.llvm(part7)} ${this.copied(v, this.host.tables.typing.rec(type).element)}, ptr ${this.slot(local)}`;
           this.host.emit(line4);
@@ -894,10 +1216,18 @@ export class Statements<H extends CodegenHost> {
       }
       case "doWhile": {
         this.host.reserveC(s.cond);
-        const [loop, test, end] = [this.host.label(), this.host.label(), this.host.label()];
+        const [loop, test, end] = [
+          this.host.label(),
+          this.host.label(),
+          this.host.label(),
+        ];
         this.host.emit(`br label %${loop}`);
         this.host.startBlock(loop);
-        this.host.exits.set(stmtKey(s), { exit: end, next: test, depth: this.host.scopes.length });
+        this.host.exits.set(stmtKey(s), {
+          exit: end,
+          next: test,
+          depth: this.host.scopes.length,
+        });
         this.transfers().scoped(s.body);
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
@@ -911,7 +1241,8 @@ export class Statements<H extends CodegenHost> {
       case "switch": {
         const tested = this.host.value(s.discriminant, false);
         let written = false;
-        for (const c of s.cases) if (c.test !== undefined && this.host.writes(c.test)) written = true;
+        for (const c of s.cases)
+          if (c.test !== undefined && this.host.writes(c.test)) written = true;
         const subject = this.transfers().kept(s.discriminant, tested, written);
         // A subject the switch made is released on the way into the body that runs, and stays
         // pending through the tests, so an error raised in one drops it too.
@@ -921,12 +1252,16 @@ export class Statements<H extends CodegenHost> {
         const type = this.host.llvm(subjectType);
         const bodies = s.cases.map(() => this.host.label());
         const end = this.host.label();
-        this.host.exits.set(stmtKey(s), { exit: end, depth: this.host.scopes.length });
+        this.host.exits.set(stmtKey(s), {
+          exit: end,
+          depth: this.host.scopes.length,
+        });
         // The cases share one scope.
         this.host.scopes.push({ transient: false, held: [] });
         // The tests run in order; when none matches, control goes to `default`, wherever it sits.
         // Many string literals are told apart by their hash instead, each tested once.
-        const dispatch = subjectType === "string" ? this.caseDispatch(s.cases) : undefined;
+        const dispatch =
+          subjectType === "string" ? this.caseDispatch(s.cases) : undefined;
         if (dispatch !== undefined) {
           const rest = this.host.label();
           const candidates = dispatch.keys.map(() => this.host.label());
@@ -937,9 +1272,18 @@ export class Statements<H extends CodegenHost> {
             const test: Ref<Expr> = s.cases[at]!.test!;
             const candidate = this.host.value(test, false);
             const candidateType = this.host.valueType(test);
-            const equal = new Conversions(this.host).equals(subject, subjectType, candidate, candidateType);
+            const equal = new Conversions(this.host).equals(
+              subject,
+              subjectType,
+              candidate,
+              candidateType,
+            );
             this.transfers().settle(this.host.floor + held.length);
-            const into = this.dynamic().enterCase(held.length > 0, entries, bodies[at]!);
+            const into = this.dynamic().enterCase(
+              held.length > 0,
+              entries,
+              bodies[at]!,
+            );
             this.host.emit(`br i1 ${equal}, label %${into}, label %${rest}`);
           }
           this.host.startBlock(rest);
@@ -954,8 +1298,19 @@ export class Statements<H extends CodegenHost> {
           // Anything but two values of one primitive type, such as a union or an enum member,
           // compares by value.
           const testType = this.host.valueType(c.test);
-          const primitive = typeof subjectType === "string" && testType === subjectType && subjectType !== "string" && subjectType !== "bigint";
-          const equal = primitive ? this.transfers().compare(type, subject, test) : new Conversions(this.host).equals(subject, subjectType, test, testType);
+          const primitive =
+            typeof subjectType === "string" &&
+            testType === subjectType &&
+            subjectType !== "string" &&
+            subjectType !== "bigint";
+          const equal = primitive
+            ? this.transfers().compare(type, subject, test)
+            : new Conversions(this.host).equals(
+                subject,
+                subjectType,
+                test,
+                testType,
+              );
           this.transfers().settle(this.host.floor + held.length);
           const next = this.host.label();
           const line7 = `br i1 ${equal}, label %${this.dynamic().enterCase(held.length > 0, entries, bodies[i]!)}, label %${next}`;
@@ -979,8 +1334,10 @@ export class Statements<H extends CodegenHost> {
           const i = iAt2;
           iAt2++;
           this.host.startBlock(bodies[i]!);
-          c.body.forEach(((s) => this.host.statement(s)));
-          this.host.emit(`br label %${i + 1 < bodies.length ? bodies[i + 1]! : end}`);
+          c.body.forEach((s) => this.host.statement(s));
+          this.host.emit(
+            `br label %${i + 1 < bodies.length ? bodies[i + 1]! : end}`,
+          );
         }
         this.host.startBlock(end);
         this.transfers().drop(this.host.scopes.length - 1);
@@ -989,7 +1346,10 @@ export class Statements<H extends CodegenHost> {
       }
       case "labeled": {
         const end = this.host.label();
-        this.host.exits.set(stmtKey(s), { exit: end, depth: this.host.scopes.length });
+        this.host.exits.set(stmtKey(s), {
+          exit: end,
+          depth: this.host.scopes.length,
+        });
         this.host.statement(s.body);
         this.host.emit(`br label %${end}`);
         this.host.startBlock(end);
@@ -997,16 +1357,18 @@ export class Statements<H extends CodegenHost> {
       }
       case "break":
       case "continue": {
-        const target = this.host.exits.getById(this.host.cur().jumps.get(s)!.id)!;
-        this.futures().jump(s.kind === "break" ? target.exit : target.next!, target.depth);
+        const target = this.host.exits.getById(this.host.jumpAt(s)!)!;
+        this.futures().jump(
+          s.kind === "break" ? target.exit : target.next!,
+          target.depth,
+        );
         const label2 = this.host.label();
         this.host.startBlock(label2);
         return;
       }
       case "return":
-        if (this.host.cur().jumps.has(s)) {
-          const get3 = this.host.cur().jumps.get(s)!;
-          this.given(s, get3);
+        if (this.host.jumpAt(s) !== undefined) {
+          this.given(s, this.host.jumpAt(s)!);
         } else if (s.value !== undefined && this.givesNothing()) {
           // An arrow's expression body may be a call returning nothing.
           this.host.effect(s.value);
@@ -1017,8 +1379,14 @@ export class Statements<H extends CodegenHost> {
           let v: string | undefined;
           if (s.value !== undefined) {
             v = this.transfers().owned(s.value);
-            if (this.host.cur().future !== undefined || this.host.cur().generator !== undefined) {
-              const [from, to] = [this.host.valueType(s.value), this.futures().gives()];
+            if (
+              this.host.cur().future !== undefined ||
+              this.host.cur().generator !== undefined
+            ) {
+              const [from, to] = [
+                this.host.valueType(s.value),
+                this.futures().gives(),
+              ];
               v = this.host.convert(v, from, to);
             }
           } else {
@@ -1045,17 +1413,33 @@ export class Statements<H extends CodegenHost> {
         if (finishes) this.futures().enter();
         const after = this.host.label();
         const done = (cg: Mut<H>) => {
-          if (finishes) new Futures(cg).exit("normal", { how: "branch", to: after, depth: 0, slot: "", type: "void" });
+          if (finishes)
+            new Futures(cg).exit("normal", {
+              how: "branch",
+              to: after,
+              depth: 0,
+              slot: "",
+              type: "void",
+            });
           else cg.emit(`br label %${after}`);
         };
         if (s.handler === undefined) {
           this.transfers().scoped(s.block);
           done(this.host);
         } else {
-          const local = s.param !== undefined ? this.host.resolved(s) : undefined;
+          const local =
+            s.param !== undefined ? this.host.resolved(s) : undefined;
           const type = this.host.cur().caught.get(s)!;
-          const [label, slot] = [this.host.label(), this.host.alloca(this.host.llvm(type))];
-          const handler = { label, slot, depth: this.host.scopes.length, floor: this.host.floor };
+          const [label, slot] = [
+            this.host.label(),
+            this.host.alloca(this.host.llvm(type)),
+          ];
+          const handler = {
+            label,
+            slot,
+            depth: this.host.scopes.length,
+            floor: this.host.floor,
+          };
           this.host.handlers.push(handler);
           this.transfers().scoped(s.block);
           this.host.handlers.pop();
@@ -1063,7 +1447,9 @@ export class Statements<H extends CodegenHost> {
           this.host.startBlock(label);
           this.host.scopes.push({ transient: false, held: [] });
           const caught = this.host.temp();
-          this.host.emit(`${caught} = load ${this.host.llvm(type)}, ptr ${slot}`);
+          this.host.emit(
+            `${caught} = load ${this.host.llvm(type)}, ptr ${slot}`,
+          );
           // The catch's variable owns the error; with none, the error is dropped here.
           if (local !== undefined) {
             this.reserve(local);
@@ -1073,7 +1459,7 @@ export class Statements<H extends CodegenHost> {
             const line5 = `store ${this.host.llvm(type)} ${caught}, ptr ${this.slot(local)}`;
             this.host.emit(line5);
           } else this.dispose(caught, type);
-          s.handler.forEach(((s) => this.host.statement(s)));
+          s.handler.forEach((s) => this.host.statement(s));
           this.transfers().drop(this.host.scopes.length - 1);
           this.host.scopes.pop();
           done(this.host);
@@ -1083,12 +1469,15 @@ export class Statements<H extends CodegenHost> {
           this.host.startBlock(region.label);
           // What a way out keeps while the finally runs is dropped if the finally leaves its own way.
           this.host.scopes.push({ transient: false, held: [] });
-          for (const { slot, type } of region.slots.values()) this.transfers().own(slot, type);
+          for (const { slot, type } of region.slots.values())
+            this.transfers().own(slot, type);
           this.transfers().scoped(s.finalizer!);
           const chosen = this.host.temp();
           this.host.emit(`${chosen} = load i32, ptr ${region.chosen}`);
           const targets = region.exits.map(() => this.host.label());
-          this.host.emit(`switch i32 ${chosen}, label %${targets[0]!} [ ${targets.map((t, i) => `i32 ${i}, label %${t}`).join(" ")} ]`);
+          this.host.emit(
+            `switch i32 ${chosen}, label %${targets[0]!} [ ${targets.map((t, i) => `i32 ${i}, label %${t}`).join(" ")} ]`,
+          );
           let iAt3: usize = 0;
           for (const e of region.exits) {
             const i = iAt3;
@@ -1102,6 +1491,10 @@ export class Statements<H extends CodegenHost> {
         return;
       }
       case "let": {
+        if (madeConst(s) !== undefined) {
+          this.makeConst(s);
+          return;
+        }
         const local = this.host.resolved(s);
         this.reserve(local);
         const slot4 = this.slot(local);
@@ -1111,8 +1504,14 @@ export class Statements<H extends CodegenHost> {
         const init: Ref<Expr | undefined> = s.declarations[0]!.init;
         const part8 = this.host.loc(local).type;
         this.host.boxed = undefined;
-        const given = init !== undefined ? this.transfers().owned(init) : "zeroinitializer";
-        if (s.keyword === "const" && this.host.boxed !== undefined && this.host.boxed!.dyn === given) this.host.knownTables.set(local, this.host.boxed!.vtable);
+        const given =
+          init !== undefined ? this.transfers().owned(init) : "zeroinitializer";
+        if (
+          s.keyword === "const" &&
+          this.host.boxed !== undefined &&
+          this.host.boxed!.dyn === given
+        )
+          this.host.knownTables.set(local, this.host.boxed!.vtable);
         const line6 = `store ${this.host.llvm(part8)} ${given}, ptr ${this.slot(local)}`;
         this.host.emit(line6);
         this.transfers().settle();
@@ -1121,19 +1520,65 @@ export class Statements<H extends CodegenHost> {
     }
   }
 
+  // A top-level const's making at start-up: its value stored in its global, when comptime refused
+  // to compute it; its first read, when one made on its first read may do more than compute;
+  // nothing, when comptime computed it.
+  makeConst(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>) {
+    const name = madeConst(s);
+    let c: InstanceId | undefined = undefined;
+    for (const made of this.host.startUpConsts)
+      if (this.host.bodyAt(made).name === name) c = made;
+    if (c === undefined) {
+      let forced: InstanceId | undefined = undefined;
+      for (const read of this.host.runtimeConsts)
+        if (
+          this.host.bodyAt(read).name === name &&
+          !this.host.pureInitializer(read)
+        )
+          forced = read;
+      if (forced !== undefined) this.host.lazyRead(forced!);
+      return;
+    }
+    const local = this.host.resolved(s);
+    const given = this.host.loc(local).type;
+    const gives = this.host.inst(c!).returns;
+    const init: Ref<Expr> = s.declarations[0]!.init!;
+    let kept = "";
+    // Another const's value, read where it lives, is copied out.
+    if (this.host.isRef(given)) {
+      const at = this.host.value(init, false);
+      const loaded = this.host.temp();
+      const shape = this.host.llvm(gives);
+      this.host.emit(`${loaded} = load ${shape}, ptr ${at}`);
+      kept = this.copied(loaded, gives);
+    } else {
+      const v = this.transfers().owned(init);
+      kept = given === gives ? v : this.host.convert(v, given, gives);
+    }
+    const global = this.host.constantGlobal(c!);
+    const shape = this.host.llvm(gives);
+    this.host.emit(`store ${shape} ${kept}, ptr ${global}`);
+    this.host.emit(
+      `store atomic i32 2, ptr ${lazyState(global)} release, align 4`,
+    );
+    this.transfers().settle();
+  }
+
   // Notes the indexes a counting loop's condition proves in bounds. Its counter can't be negative:
   // a usize, or an i64 counted up from a literal 0 or more, which reaches the length long before it
   // could overflow.
   proveIndexes(this: Mut<this>, s: Ref<Stmt>): void {
-    const loop = counting(s, this.host.cur().locals);
+    const loop = counting(s, this.host.tree());
     if (loop === undefined) return;
     const type = this.host.loc(loop.i).type;
-    const natural = type === "usize" || (type === "i64" && loop.from !== undefined && loop.from! >= 0n);
+    const natural =
+      type === "usize" ||
+      (type === "i64" && loop.from !== undefined && loop.from! >= 0n);
     const array = this.host.loc(loop.xs).type;
     const held = this.host.referent(array);
     if (!natural || this.host.recOf(held)?.kind !== "array") return;
     if (captured(this.host.bodyAt(this.host.current).body, loop.name)) return;
-    const found = proven(s, this.host.cur().locals, loop);
+    const found = proven(s, this.host.tree(), loop);
     for (const id of found) this.host.proven.add(id);
   }
 
@@ -1161,12 +1606,23 @@ export class Statements<H extends CodegenHost> {
   }
 
   // Branches on a string's hash: to each key's label, and to `otherwise` for any other hash.
-  hashSwitch(this: Mut<this>, subject: string, d: Ref<Dispatch>, labels: Ref<string[]>, otherwise: string): void {
+  hashSwitch(
+    this: Mut<this>,
+    subject: string,
+    d: Ref<Dispatch>,
+    labels: Ref<string[]>,
+    otherwise: string,
+  ): void {
     const h = this.host.temp();
-    this.host.emit(`${h} = call i32 @fsh_rt_str_hash(ptr ${subject}, i32 ${d.seed})`);
+    this.host.emit(
+      `${h} = call i32 @fsh_rt_str_hash(ptr ${subject}, i32 ${d.seed})`,
+    );
     let cases: string[] = [];
-    for (let k: usize = 0; k < d.keys.length; k++) cases.push(`i32 ${i32Text(d.keys[k]!.hash)}, label %${labels[k]!}`);
-    this.host.emit(`switch i32 ${h}, label %${otherwise} [ ${cases.join(" ")} ]`);
+    for (let k: usize = 0; k < d.keys.length; k++)
+      cases.push(`i32 ${i32Text(d.keys[k]!.hash)}, label %${labels[k]!}`);
+    this.host.emit(
+      `switch i32 ${h}, label %${otherwise} [ ${cases.join(" ")} ]`,
+    );
   }
 
   // A match: the subject is read once, then each arm's pattern is tested in order; a match binds
@@ -1174,35 +1630,62 @@ export class Statements<H extends CodegenHost> {
   // The checker made sure some arm matches. As a value, each arm gives one of its own. A value
   // the match made is its own, in a slot its bindings move parts out of, dropped with what is
   // left once the match ends; a place is read where it lives, and bindings point into it.
-  lowerMatch(this: Mut<this>, e: Ref<Extract<Expr, { kind: "match" }>>, wanted: boolean): string | undefined {
+  lowerMatch(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "match" }>>,
+    wanted: boolean,
+  ): string | undefined {
     const type = this.host.valueType(e.subject);
     this.host.scopes.push({ transient: true, held: [] });
     let subject: string;
     let at: string | undefined;
     const owning = this.host.fresh(e.subject);
     // A match whose arms pause keeps what lives across the pause in the frame.
-    const kept = this.host.resuming !== undefined ? this.host.cur().frame!.matches.get(e) : undefined;
+    const kept =
+      this.host.resuming !== undefined
+        ? this.host.cur().frame!.matches.get(e)
+        : undefined;
     if (owning) {
       subject = this.host.value(e.subject, true);
-      at = kept !== undefined ? `%match${kept}` : this.host.alloca(this.host.llvm(type));
+      at =
+        kept !== undefined
+          ? `%match${kept}`
+          : this.host.alloca(this.host.llvm(type));
       this.transfers().own(at, type);
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
       if (kept !== undefined) this.transfers().settle();
     } else {
       subject = this.host.value(e.subject, false);
-      at = this.host.lendable(e.subject, false) && !this.host.cur().coercions.has(e.subject) && this.host.stored(e.subject) === type ? this.host.address(e.subject) : undefined;
+      at =
+        this.host.lendable(e.subject, false) &&
+        !this.host.coerced(e.subject) &&
+        this.host.stored(e.subject) === type
+          ? this.host.address(e.subject)
+          : undefined;
     }
-    const result = wanted ? this.host.cur().types.get(e) : undefined;
-    const keptSlot = kept !== undefined && result !== undefined && result !== "void" && result !== "never" ? `%match${kept + 1}` : undefined;
-    const slot = (result !== undefined ? (keptSlot ?? this.host.alloca(this.host.llvm(result))) : undefined);
+    const result = wanted ? this.host.typeAt(e) : undefined;
+    const keptSlot =
+      kept !== undefined &&
+      result !== undefined &&
+      result !== "void" &&
+      result !== "never"
+        ? `%match${kept + 1}`
+        : undefined;
+    const slot =
+      result !== undefined
+        ? (keptSlot ?? this.host.alloca(this.host.llvm(result)))
+        : undefined;
     const end = this.host.label();
     // Many arms of string literals before any other are entered by the subject's hash, at the
     // first arm testing its string; any other hash goes to the first arm that isn't one.
     const dispatch = type === "string" ? this.armDispatch(e.arms) : undefined;
     let entered: string[] = [];
     if (dispatch !== undefined) {
-      for (let k: usize = 0; k < e.arms.length; k++) entered.push(this.host.label());
-      const other = e.arms.findIndex((a) => literalTexts(a.pattern) === undefined);
+      for (let k: usize = 0; k < e.arms.length; k++)
+        entered.push(this.host.label());
+      const other = e.arms.findIndex(
+        (a) => literalTexts(a.pattern) === undefined,
+      );
       let targets: string[] = [];
       for (const k of dispatch.keys) targets.push(entered[k.at]!);
       this.hashSwitch(subject, dispatch, targets, entered[other as usize]!);
@@ -1210,7 +1693,8 @@ export class Statements<H extends CodegenHost> {
     }
     for (let armAt: usize = 0; armAt < e.arms.length; armAt++) {
       const arm: Ref<MatchArm> = e.arms[armAt]!;
-      const next = armAt + 1 < entered.length ? entered[armAt + 1]! : this.host.label();
+      const next =
+        armAt + 1 < entered.length ? entered[armAt + 1]! : this.host.label();
       this.tested(arm.pattern, subject, next);
       this.host.scopes.push({ transient: true, held: [] });
       // A guarded arm copies what it binds, since a failing guard moves on to arms that may bind
@@ -1230,8 +1714,16 @@ export class Statements<H extends CodegenHost> {
       const mark = this.host.pending.length;
       if (arm.body.kind === "block") {
         const given = this.host.label();
-        this.host.exits.set(stmtKey(arm.body), { exit: given, depth: this.host.scopes.length });
-        this.host.arms.set(stmtKey(arm.body), result !== undefined && (slot !== undefined && slot !== "") ? { slot, type: result } : undefined);
+        this.host.exits.set(stmtKey(arm.body), {
+          exit: given,
+          depth: this.host.scopes.length,
+        });
+        this.host.arms.set(
+          stmtKey(arm.body),
+          result !== undefined && slot !== undefined && slot !== ""
+            ? { slot, type: result }
+            : undefined,
+        );
         const outer = this.host.floor;
         this.host.floor = mark;
         this.host.statement(arm.body);
@@ -1239,11 +1731,10 @@ export class Statements<H extends CodegenHost> {
         this.host.emit(`br label %${given}`);
         this.host.startBlock(given);
       } else {
-        if (result !== undefined && (slot !== undefined && slot !== "")) {
+        if (result !== undefined && slot !== undefined && slot !== "") {
           const line = `store ${this.host.llvm(result)} ${this.host.needsDrop(result) ? this.transfers().owned(arm.body) : this.host.value(arm.body, false)}, ptr ${slot}`;
           this.host.emit(line);
-        }
-        else this.host.effect(arm.body);
+        } else this.host.effect(arm.body);
         this.transfers().settle(mark);
       }
       this.transfers().drop(this.host.scopes.length - 1);
@@ -1255,17 +1746,24 @@ export class Statements<H extends CodegenHost> {
     this.host.startBlock(end);
     this.transfers().drop(this.host.scopes.length - 1);
     this.host.scopes.pop();
-    if (result === undefined || (slot === undefined || slot === "")) return undefined;
+    if (result === undefined || slot === undefined || slot === "")
+      return undefined;
     const v = this.host.temp();
     this.host.emit(`${v} = load ${this.host.llvm(result)}, ptr ${slot}`);
     // Taken out, so a drop of the frame doesn't drop it again.
-    if (slot === keptSlot) this.host.emit(`store ${this.host.llvm(result)} zeroinitializer, ptr ${slot}`);
+    if (slot === keptSlot)
+      this.host.emit(
+        `store ${this.host.llvm(result)} zeroinitializer, ptr ${slot}`,
+      );
     return v;
   }
 
   // `x matches P` as a value: whether the pattern matches. A value just made is owned while it
   // is tested, and dropped after.
-  lowerMatches(this: Mut<this>, e: Ref<Extract<Expr, { kind: "matchesPattern" }>>): string {
+  lowerMatches(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "matchesPattern" }>>,
+  ): string {
     this.host.scopes.push({ transient: true, held: [] });
     const type = this.host.valueType(e.expr);
     let subject: string;
@@ -1275,7 +1773,11 @@ export class Statements<H extends CodegenHost> {
       this.transfers().own(at, type);
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
     } else subject = this.host.value(e.expr, false);
-    const [slot, done, result] = [this.host.alloca("i1"), this.host.label(), this.host.temp()];
+    const [slot, done, result] = [
+      this.host.alloca("i1"),
+      this.host.label(),
+      this.host.temp(),
+    ];
     this.host.emit(`store i1 false, ptr ${slot}`);
     this.tested(e.pattern, subject, done);
     this.host.emit(`store i1 true, ptr ${slot}`);
@@ -1287,7 +1789,6 @@ export class Statements<H extends CodegenHost> {
     return result;
   }
 
-
   // `if (x matches P) A else B` with names in P: the place is tested where it lives, and the
   // names point into it while A runs, as a match arm's do.
   ifMatches(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): void {
@@ -1295,7 +1796,12 @@ export class Statements<H extends CodegenHost> {
     if (e.kind !== "matchesPattern") return;
     const subject = this.host.value(e.expr, false);
     const type = this.host.valueType(e.expr);
-    const at = this.host.lendable(e.expr, false) && !this.host.cur().coercions.has(e.expr) && this.host.stored(e.expr) === type ? this.host.address(e.expr) : undefined;
+    const at =
+      this.host.lendable(e.expr, false) &&
+      !this.host.coerced(e.expr) &&
+      this.host.stored(e.expr) === type
+        ? this.host.address(e.expr)
+        : undefined;
     const [then, end] = [this.host.label(), this.host.label()];
     const otherwise = s.else !== undefined ? this.host.label() : end;
     this.tested(e.pattern, subject, otherwise);
@@ -1315,10 +1821,13 @@ export class Statements<H extends CodegenHost> {
     this.host.startBlock(end);
   }
 
-
   // A pipe over a value: the value lives in the topic's slot while the right side runs, and is
   // dropped after it unless the right side moved it out.
-  lowerPipe(this: Mut<this>, e: Ref<Extract<Expr, { kind: "pipe" }>>, wanted: boolean): string | undefined {
+  lowerPipe(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "pipe" }>>,
+    wanted: boolean,
+  ): string | undefined {
     const local = this.host.localAt(e)!;
     this.host.scopes.push({ transient: true, held: [] });
     this.reserve(local);
@@ -1329,9 +1838,12 @@ export class Statements<H extends CodegenHost> {
     const line = `store ${this.host.llvm(part2)} ${this.transfers().owned(e.value)}, ptr ${this.slot(local)}`;
     this.host.emit(line);
     const mark = this.host.pending.length;
-    const type = this.host.cur().types.get(e);
+    const type = this.host.typeAt(e);
     let v: string | undefined = undefined;
-    if (wanted && type !== undefined) v = this.host.needsDrop(type) ? this.transfers().owned(e.body) : this.host.value(e.body, false);
+    if (wanted && type !== undefined)
+      v = this.host.needsDrop(type)
+        ? this.transfers().owned(e.body)
+        : this.host.value(e.body, false);
     else this.host.effect(e.body);
     this.transfers().settle(mark);
     this.transfers().drop(this.host.scopes.length - 1);
@@ -1341,15 +1853,18 @@ export class Statements<H extends CodegenHost> {
 
   // A `return` in a match arm's block: its value goes where the match keeps what it gives, and
   // control leaves the arm, dropping what the scopes inside it own.
-  given(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "return" }>>, arm: Ref<JumpTarget>) {
-    const into = this.host.arms.getById(arm.id);
+  given(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "return" }>>,
+    arm: usize,
+  ) {
+    const into = this.host.arms.getById(arm);
     if (s.value !== undefined && into !== undefined) {
       const line = `store ${this.host.llvm(into.type)} ${this.host.needsDrop(into.type) ? this.transfers().owned(s.value) : this.host.value(s.value, false)}, ptr ${into.slot}`;
       this.host.emit(line);
-    }
-    else if (s.value !== undefined) this.host.effect(s.value);
+    } else if (s.value !== undefined) this.host.effect(s.value);
     this.transfers().settle();
-    const target = this.host.exits.getById(arm.id)!;
+    const target = this.host.exits.getById(arm)!;
     this.futures().jump(target.exit, target.depth);
   }
 
@@ -1362,27 +1877,47 @@ export class Statements<H extends CodegenHost> {
       cg.emit(`br i1 ${condition}, label %${ok}, label %${no}`);
       cg.startBlock(ok);
     };
-    const matched = typeof info.type === "string" ? undefined : this.host.tables.typing.rec(info.type as Exclude<Type, string>);
-    const union = matched?.kind === "union" ? (info.type as UnionType) : undefined;
+    const matched =
+      typeof info.type === "string"
+        ? undefined
+        : this.host.tables.typing.rec(info.type as Exclude<Type, string>);
+    const union =
+      matched?.kind === "union" ? (info.type as UnionType) : undefined;
     switch (info.kind) {
       case "any":
         return;
       case "literal":
         let chosen = "false";
         if (info.member !== undefined) {
-          chosen = new Conversions(this.host).equals(v, info.type, "zeroinitializer", info.member);
+          chosen = new Conversions(this.host).equals(
+            v,
+            info.type,
+            "zeroinitializer",
+            info.member,
+          );
         } else {
-          assert(p.kind === "literal", "internal error: a literal test without its literal");
+          assert(
+            p.kind === "literal",
+            "internal error: a literal test without its literal",
+          );
           if (p.kind === "literal") {
             const operand = this.host.value(p.value, false);
-            chosen = new Conversions(this.host).equals(v, info.type, operand, this.host.valueType(p.value));
+            chosen = new Conversions(this.host).equals(
+              v,
+              info.type,
+              operand,
+              this.host.valueType(p.value),
+            );
           }
         }
         pass(this.host, chosen);
         return;
       case "none":
         const absent: Type[] = ["null"];
-        const chosen2 = union !== undefined ? new Conversions(this.host).holds(v, union, absent) : "true";
+        const chosen2 =
+          union !== undefined
+            ? new Conversions(this.host).holds(v, union, absent)
+            : "true";
         pass(this.host, chosen2);
         return;
       case "some": {
@@ -1396,27 +1931,39 @@ export class Statements<H extends CodegenHost> {
       }
       case "variant": {
         if (union !== undefined) {
-          const holds2 = new Conversions(this.host).holds(v, union, [info.variant]);
+          const holds2 = new Conversions(this.host).holds(v, union, [
+            info.variant,
+          ]);
           pass(this.host, holds2);
         }
-        const payload = union !== undefined ? this.host.convert(v, info.type, info.variant) : v;
+        const payload =
+          union !== undefined
+            ? this.host.convert(v, info.type, info.variant)
+            : v;
         let iAt: usize = 0;
         for (const arg of info.args) {
           const i = iAt;
           iAt++;
           const field = this.host.temp();
-          this.host.emit(`${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${i}`);
+          this.host.emit(
+            `${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${i}`,
+          );
           this.tested(arg, field, no);
         }
         return;
       }
       case "object": {
         if (union !== undefined) {
-          const holds3 = new Conversions(this.host).holds(v, union, info.shapes);
+          const holds3 = new Conversions(this.host).holds(
+            v,
+            union,
+            info.shapes,
+          );
           pass(this.host, holds3);
         }
         const holder = this.shapeOf(info);
-        const held = union !== undefined ? this.host.convert(v, info.type, holder) : v;
+        const held =
+          union !== undefined ? this.host.convert(v, info.type, holder) : v;
         for (const [key, sub, type] of info.fields) {
           const fieldOf2 = this.fieldOf(held, holder, key, type);
           this.tested(sub, fieldOf2, no);
@@ -1429,15 +1976,25 @@ export class Statements<H extends CodegenHost> {
           const holds4 = new Conversions(this.host).holds(v, union, member);
           pass(this.host, holds4);
         }
-        const x = union !== undefined ? this.host.convert(v, info.type, info.member) : v;
+        const x =
+          union !== undefined
+            ? this.host.convert(v, info.type, info.member)
+            : v;
         let width = "i64";
         let signed = true;
         let point = x;
         if (info.member === "string") {
           // One character: a code point, in as many UTF-16 units as it takes.
-          const [units, wide, want, one] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+          const [units, wide, want, one] = [
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+          ];
           point = this.host.temp();
-          this.host.emit(`${point} = call i64 @fsh_rt_str_code_point_at(ptr ${x}, i64 0)`);
+          this.host.emit(
+            `${point} = call i64 @fsh_rt_str_code_point_at(ptr ${x}, i64 0)`,
+          );
           this.host.emit(`${units} = call i64 @fsh_rt_str_units(ptr ${x})`);
           this.host.emit(`${wide} = icmp sgt i64 ${point}, 65535`);
           this.host.emit(`${want} = select i1 ${wide}, i64 2, i64 1`);
@@ -1447,9 +2004,17 @@ export class Statements<H extends CodegenHost> {
           width = this.host.llvm(info.member);
           signed = integerInfo(info.member as Integer).signed;
         }
-        const [above, below, within] = [this.host.temp(), this.host.temp(), this.host.temp()];
-        this.host.emit(`${above} = icmp ${signed ? "sge" : "uge"} ${width} ${point}, ${info.low}`);
-        this.host.emit(`${below} = icmp ${signed ? "sle" : "ule"} ${width} ${point}, ${info.high}`);
+        const [above, below, within] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
+        this.host.emit(
+          `${above} = icmp ${signed ? "sge" : "uge"} ${width} ${point}, ${info.low}`,
+        );
+        this.host.emit(
+          `${below} = icmp ${signed ? "sle" : "ule"} ${width} ${point}, ${info.high}`,
+        );
         this.host.emit(`${within} = and i1 ${above}, ${below}`);
         pass(this.host, within);
         return;
@@ -1469,7 +2034,8 @@ export class Statements<H extends CodegenHost> {
           const holds5 = new Conversions(this.host).holds(v, union, strings);
           pass(this.host, holds5);
         }
-        const text = union !== undefined ? this.host.convert(v, info.type, "string") : v;
+        const text =
+          union !== undefined ? this.host.convert(v, info.type, "string") : v;
         this.templateScan(text, info.quasis, no);
         return;
       }
@@ -1477,7 +2043,11 @@ export class Statements<H extends CodegenHost> {
         this.regexTested(p, v, no);
         return;
       case "array": {
-        const [length, data, same] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        const [length, data, same] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
         this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
         this.host.emit(`${same} = icmp eq i64 ${length}, ${info.items.length}`);
         pass(this.host, same);
@@ -1497,7 +2067,10 @@ export class Statements<H extends CodegenHost> {
         for (const alt of info.alternatives) {
           const i = iAt3;
           iAt3++;
-          const next = (i as usize) < info.alternatives.length - 1 ? this.host.label() : no;
+          const next =
+            (i as usize) < info.alternatives.length - 1
+              ? this.host.label()
+              : no;
           this.tested(alt, v, next);
           this.host.emit(`br label %${yes}`);
           if (next !== no) this.host.startBlock(next);
@@ -1511,7 +2084,14 @@ export class Statements<H extends CodegenHost> {
   // Binds the names a pattern gives, in the arm's scope: a pointer into where the value lives,
   // for a borrowing binding; otherwise the value, moved out of a temporary the match owns, or a
   // copy. A part with no place of its own to point at is pointed at in a copy of its bits.
-  bindAll(this: Mut<this>, p: Ref<Pattern>, v: string, at: string | undefined, move: boolean, again = false): void {
+  bindAll(
+    this: Mut<this>,
+    p: Ref<Pattern>,
+    v: string,
+    at: string | undefined,
+    move: boolean,
+    again = false,
+  ): void {
     const info = this.host.cur().patterns.get(p)!;
     if (info.kind === "any" && p.kind === "ident") {
       const local = this.host.resolved(keyAt(p.id, p.start, p.end));
@@ -1522,11 +2102,19 @@ export class Statements<H extends CodegenHost> {
       const part2 = this.host.loc(local).type;
       if (this.host.isRef(part2) && this.host.loc(local).type !== info.type) {
         let pointer = at;
-        if ((pointer === undefined || pointer === "")) {
+        if (pointer === undefined || pointer === "") {
           // Across a pause in a coroutine, the copy lives in its frame.
-          const copy = this.host.resuming !== undefined ? this.host.cur().frame!.copies.get(local) : undefined;
-          pointer = copy !== undefined ? `%copy${copy}` : this.host.alloca(this.host.llvm(info.type));
-          this.host.emit(`store ${this.host.llvm(info.type)} ${v}, ptr ${pointer}`);
+          const copy =
+            this.host.resuming !== undefined
+              ? this.host.cur().frame!.copies.get(local)
+              : undefined;
+          pointer =
+            copy !== undefined
+              ? `%copy${copy}`
+              : this.host.alloca(this.host.llvm(info.type));
+          this.host.emit(
+            `store ${this.host.llvm(info.type)} ${v}, ptr ${pointer}`,
+          );
         }
         const line = `store ptr ${pointer}, ptr ${this.slot(local)}`;
         this.host.emit(line);
@@ -1535,8 +2123,12 @@ export class Statements<H extends CodegenHost> {
       const slot2 = this.slot(local);
       const part = this.host.loc(local).type;
       if (!again) this.transfers().own(slot2, part);
-      const taken = move && (at !== undefined && at !== "") && this.host.needsDrop(info.type);
-      if (taken) this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at!}`);
+      const taken =
+        move && at !== undefined && at !== "" && this.host.needsDrop(info.type);
+      if (taken)
+        this.host.emit(
+          `store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at!}`,
+        );
       const part3 = this.host.loc(local).type;
       const line2 = `store ${this.host.llvm(part3)} ${taken ? v : this.copied(v, info.type)}, ptr ${this.slot(local)}`;
       this.host.emit(line2);
@@ -1561,15 +2153,25 @@ export class Statements<H extends CodegenHost> {
     }
     if (info.kind === "variant") {
       const inUnion = info.type !== info.variant;
-      const payload = inUnion ? this.host.convert(v, info.type, info.variant) : v;
-      const payloadAt = (at !== undefined && at !== "") && inUnion ? this.partAt(this.host.llvm(info.type), at, 1) : at;
+      const payload = inUnion
+        ? this.host.convert(v, info.type, info.variant)
+        : v;
+      const payloadAt =
+        at !== undefined && at !== "" && inUnion
+          ? this.partAt(this.host.llvm(info.type), at, 1)
+          : at;
       let iAt: usize = 0;
       for (const arg of info.args) {
         const i = iAt;
         iAt++;
         const field = this.host.temp();
-        this.host.emit(`${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${i}`);
-        const chosen = payloadAt !== undefined ? this.partAt(this.host.llvm(info.variant), payloadAt, i as usize) : undefined;
+        this.host.emit(
+          `${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${i}`,
+        );
+        const chosen =
+          payloadAt !== undefined
+            ? this.partAt(this.host.llvm(info.variant), payloadAt, i as usize)
+            : undefined;
         this.bindAll(arg, field, chosen, move, again);
       }
       return;
@@ -1580,18 +2182,47 @@ export class Statements<H extends CodegenHost> {
       const union = info.type !== holder;
       const held = union ? this.host.convert(v, info.type, holder) : v;
       const shape = this.host.recOf(holder);
-      const single = shape?.kind === "object" || (shape?.kind === "class" && !this.host.tables.typing.disposable(holder)) ? (holder as ObjectType | ClassType) : undefined;
-      const holderAt = (at !== undefined && at !== "") && single !== undefined ? (union ? this.partAt(this.host.llvm(info.type), at, 1) : at) : undefined;
+      const single =
+        shape?.kind === "object" ||
+        (shape?.kind === "class" && !this.host.tables.typing.disposable(holder))
+          ? (holder as ObjectType | ClassType)
+          : undefined;
+      const holderAt =
+        at !== undefined && at !== "" && single !== undefined
+          ? union
+            ? this.partAt(this.host.llvm(info.type), at, 1)
+            : at
+          : undefined;
       for (const [key, sub, type] of info.fields) {
         let fieldAt: string | undefined = undefined;
-        if ((holderAt !== undefined && holderAt !== "") && single !== undefined) {
+        if (holderAt !== undefined && holderAt !== "" && single !== undefined) {
           fieldAt = this.host.temp();
-          this.host.emit(`${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing.fieldPath(single, key).map((i) => `i32 ${i}`).join(", ")}`);
+          this.host.emit(
+            `${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing
+              .fieldPath(single, key)
+              .map((i) => `i32 ${i}`)
+              .join(", ")}`,
+          );
         }
         const fieldOf2 = this.fieldOf(held, holder, key, type);
-        this.bindAll(sub, fieldOf2, fieldAt, move && fieldAt !== undefined, again);
+        this.bindAll(
+          sub,
+          fieldOf2,
+          fieldAt,
+          move && fieldAt !== undefined,
+          again,
+        );
       }
-      if (info.rest !== undefined) this.bindRest(info.rest[0], info.rest[1], held, holder, single !== undefined ? holderAt : undefined, move, again);
+      if (info.rest !== undefined)
+        this.bindRest(
+          info.rest[0],
+          info.rest[1],
+          held,
+          holder,
+          single !== undefined ? holderAt : undefined,
+          move,
+          again,
+        );
       return;
     }
     if (info.kind === "at") {
@@ -1608,13 +2239,31 @@ export class Statements<H extends CodegenHost> {
       // One member keeps its place as the union's payload; several are moved into a slot of
       // their own, as a multi-member Option's are.
       if (info.held.length === 1) {
-        const innerAt = (at !== undefined && at !== "") ? this.partAt(this.host.llvm(info.type), at, 1) : undefined;
-        this.bindAll(info.arg, converted, innerAt, move && innerAt !== undefined, again);
-      } else if (move && (at !== undefined && at !== "") && this.host.needsDrop(info.inner)) {
+        const innerAt =
+          at !== undefined && at !== ""
+            ? this.partAt(this.host.llvm(info.type), at, 1)
+            : undefined;
+        this.bindAll(
+          info.arg,
+          converted,
+          innerAt,
+          move && innerAt !== undefined,
+          again,
+        );
+      } else if (
+        move &&
+        at !== undefined &&
+        at !== "" &&
+        this.host.needsDrop(info.inner)
+      ) {
         const innerAt = this.host.alloca(this.host.llvm(info.inner));
         this.transfers().own(innerAt, info.inner);
-        this.host.emit(`store ${this.host.llvm(info.inner)} ${converted}, ptr ${innerAt}`);
-        this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`);
+        this.host.emit(
+          `store ${this.host.llvm(info.inner)} ${converted}, ptr ${innerAt}`,
+        );
+        this.host.emit(
+          `store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`,
+        );
         this.bindAll(info.arg, converted, innerAt, true, again);
       } else {
         this.bindAll(info.arg, converted, undefined, false, again);
@@ -1622,14 +2271,17 @@ export class Statements<H extends CodegenHost> {
       return;
     }
     if (info.kind === "template") {
-      const text = info.type !== "string" ? this.host.convert(v, info.type, "string") : v;
+      const text =
+        info.type !== "string" ? this.host.convert(v, info.type, "string") : v;
       const bounds = this.templateScan(text, info.quasis, undefined);
       for (let k: usize = 0; k < info.holes.length; k++) {
         const hole: Ref<Pattern> = info.holes[k]!;
         if (hole.kind !== "ident") continue;
         // The text is a string of its own, which the binding takes.
         const [part, slot] = [this.host.temp(), this.host.alloca("ptr")];
-        this.host.emit(`${part} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${bounds[k]![0]}, i64 ${bounds[k]![1]}, i32 1)`);
+        this.host.emit(
+          `${part} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${bounds[k]![0]}, i64 ${bounds[k]![1]}, i32 1)`,
+        );
         this.host.emit(`store ptr ${part}, ptr ${slot}`);
         this.bindAll(hole, part, slot, true, again);
       }
@@ -1646,7 +2298,11 @@ export class Statements<H extends CodegenHost> {
       for (const item of info.items) {
         const i = iAt2;
         iAt2++;
-        const { v: element, at: elementAt } = this.loadElement(data, info.element, i as usize);
+        const { v: element, at: elementAt } = this.loadElement(
+          data,
+          info.element,
+          i as usize,
+        );
         this.bindAll(item, element, elementAt, move, again);
       }
       return;
@@ -1654,16 +2310,36 @@ export class Statements<H extends CodegenHost> {
     if (info.kind === "some") {
       // Only an Option of one member keeps that member in place as its payload; a multi-member
       // Option moved out of an owned subject transfers ownership into an arm-scoped slot.
-      const alone = this.host.tables.typing.rec(info.type as UnionType).members.length === 2;
+      const alone =
+        this.host.tables.typing.rec(info.type as UnionType).members.length ===
+        2;
       const convert2 = this.host.convert(v, info.type, info.inner);
       if (alone) {
-        const innerAt = (at !== undefined && at !== "") ? this.partAt(this.host.llvm(info.type), at, 1) : undefined;
-        this.bindAll(info.arg, convert2, innerAt, move && innerAt !== undefined, again);
-      } else if (move && (at !== undefined && at !== "") && this.host.needsDrop(info.inner)) {
+        const innerAt =
+          at !== undefined && at !== ""
+            ? this.partAt(this.host.llvm(info.type), at, 1)
+            : undefined;
+        this.bindAll(
+          info.arg,
+          convert2,
+          innerAt,
+          move && innerAt !== undefined,
+          again,
+        );
+      } else if (
+        move &&
+        at !== undefined &&
+        at !== "" &&
+        this.host.needsDrop(info.inner)
+      ) {
         const innerAt = this.host.alloca(this.host.llvm(info.inner));
         this.transfers().own(innerAt, info.inner);
-        this.host.emit(`store ${this.host.llvm(info.inner)} ${convert2}, ptr ${innerAt}`);
-        this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`);
+        this.host.emit(
+          `store ${this.host.llvm(info.inner)} ${convert2}, ptr ${innerAt}`,
+        );
+        this.host.emit(
+          `store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`,
+        );
         this.bindAll(info.arg, convert2, innerAt, true, again);
       } else {
         this.bindAll(info.arg, convert2, undefined, false, again);
@@ -1674,14 +2350,25 @@ export class Statements<H extends CodegenHost> {
   // Binds an object pattern's `...rest` to an object of the fields it names. A moving match takes
   // them out of the subject, where `holderAt` is its one shape's place; otherwise the object is a
   // copy, which a borrowing binding points at.
-  bindRest(this: Mut<this>, named: Ref<Pattern>, restType: Type, held: string, holder: Type, holderAt: string | undefined, move: boolean, again: boolean): void {
+  bindRest(
+    this: Mut<this>,
+    named: Ref<Pattern>,
+    restType: Type,
+    held: string,
+    holder: Type,
+    holderAt: string | undefined,
+    move: boolean,
+    again: boolean,
+  ): void {
     const shape = this.host.tables.typing.rec(restType as ObjectType);
     const t = this.host.llvm(restType);
     let value = "zeroinitializer";
     for (const f of shape.fields) {
       const part = this.fieldOf(held, holder, f.name, f.type);
       const next = this.host.temp();
-      this.host.emit(`${next} = insertvalue ${t} ${value}, ${this.host.llvm(f.type)} ${part}, ${this.host.tables.typing.fieldPath(restType as ObjectType, f.name).join(", ")}`);
+      this.host.emit(
+        `${next} = insertvalue ${t} ${value}, ${this.host.llvm(f.type)} ${part}, ${this.host.tables.typing.fieldPath(restType as ObjectType, f.name).join(", ")}`,
+      );
       value = next;
     }
     const taking = move && holderAt !== undefined && holderAt !== "";
@@ -1693,8 +2380,15 @@ export class Statements<H extends CodegenHost> {
     for (const f of shape.fields) {
       if (!this.host.needsDrop(f.type)) continue;
       const fieldAt = this.host.temp();
-      this.host.emit(`${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt!}, i32 0, ${this.host.tables.typing.fieldPath(single, f.name).map((i) => `i32 ${i}`).join(", ")}`);
-      this.host.emit(`store ${this.host.llvm(f.type)} zeroinitializer, ptr ${fieldAt}`);
+      this.host.emit(
+        `${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt!}, i32 0, ${this.host.tables.typing
+          .fieldPath(single, f.name)
+          .map((i) => `i32 ${i}`)
+          .join(", ")}`,
+      );
+      this.host.emit(
+        `store ${this.host.llvm(f.type)} zeroinitializer, ptr ${fieldAt}`,
+      );
     }
     const restAt = this.host.alloca(t);
     this.host.emit(`store ${t} ${value}, ptr ${restAt}`);
@@ -1709,7 +2403,11 @@ export class Statements<H extends CodegenHost> {
     let text = v;
     if (info.type !== "string") {
       const strings: Type[] = ["string"];
-      const held = new Conversions(this.host).holds(v, info.type as UnionType, strings);
+      const held = new Conversions(this.host).holds(
+        v,
+        info.type as UnionType,
+        strings,
+      );
       this.branch(held, no);
       text = this.host.convert(v, info.type, "string");
     }
@@ -1721,18 +2419,27 @@ export class Statements<H extends CodegenHost> {
 
   // Binds a regex pattern's named groups. The regex is run again, its match known, for the
   // groups' starts and ends; each group's text is a string of its own, which the binding takes.
-  regexBound(this: Mut<this>, p: Ref<Pattern>, v: string, again: boolean): void {
+  regexBound(
+    this: Mut<this>,
+    p: Ref<Pattern>,
+    v: string,
+    again: boolean,
+  ): void {
     const info = this.host.cur().patterns.get(p)!;
     if (info.kind !== "regex" || p.kind !== "regex") return;
-    const text = info.type !== "string" ? this.host.convert(v, info.type, "string") : v;
+    const text =
+      info.type !== "string" ? this.host.convert(v, info.type, "string") : v;
     const slots = this.regexSlots(info.regex);
     const re = this.host.value(p.value, false);
     this.regexFound(re, text, slots);
-    const captures = this.host.tables.typing.rec(info.regex).captures.map((c) => c.name);
+    const captures = this.host.tables.typing
+      .rec(info.regex)
+      .captures.map((c) => c.name);
     for (const hole of info.holes) {
       if (hole.kind !== "ident") continue;
       let indexes: usize[] = [];
-      for (let k: usize = 0; k < captures.length; k++) if (captures[k] === hole.name) indexes.push(k + 1);
+      for (let k: usize = 0; k < captures.length; k++)
+        if (captures[k] === hole.name) indexes.push(k + 1);
       const type = this.host.cur().patterns.get(hole)!.type;
       const part = this.groupPart(text, slots, indexes, type);
       const slot = this.host.alloca(this.host.llvm(type));
@@ -1752,7 +2459,13 @@ export class Statements<H extends CodegenHost> {
   // part, `string | null` from whichever of its `indexes` took part. Mirrors how a match's
   // `groups` is built in `constants.fsh`, which this module can't import without disturbing the
   // order stage 0 checks the back end's modules in.
-  groupPart(this: Mut<this>, text: string, slots: string, indexes: Ref<usize[]>, type: Type): string {
+  groupPart(
+    this: Mut<this>,
+    text: string,
+    slots: string,
+    indexes: Ref<usize[]>,
+    type: Type,
+  ): string {
     const at = (cg: Mut<H>, k: usize) => {
       const [p, v] = [cg.temp(), cg.temp()];
       cg.emit(`${p} = getelementptr i64, ptr ${slots}, i64 ${k}`);
@@ -1761,7 +2474,9 @@ export class Statements<H extends CodegenHost> {
     };
     const piece = (cg: Mut<H>, i: usize, start: string) => {
       const [end, v] = [at(cg, i * 2 + 1), cg.temp()];
-      cg.emit(`${v} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${start}, i64 ${end}, i32 1)`);
+      cg.emit(
+        `${v} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${start}, i64 ${end}, i32 1)`,
+      );
       return v;
     };
     if (type === "string") {
@@ -1771,7 +2486,12 @@ export class Statements<H extends CodegenHost> {
     let result = this.host.convert("zeroinitializer", "null", type);
     for (const i of indexes) {
       const start = at(this.host, i * 2);
-      const [took, yes, next, from] = [this.host.temp(), this.host.label(), this.host.label(), this.host.block];
+      const [took, yes, next, from] = [
+        this.host.temp(),
+        this.host.label(),
+        this.host.label(),
+        this.host.block,
+      ];
       this.host.emit(`${took} = icmp sge i64 ${start}, 0`);
       this.host.emit(`br i1 ${took}, label %${yes}, label %${next}`);
       this.host.startBlock(yes);
@@ -1781,7 +2501,9 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(`br label %${next}`);
       this.host.startBlock(next);
       const merged = this.host.temp();
-      this.host.emit(`${merged} = phi ${this.host.llvm(type)} [ ${result}, %${from} ], [ ${some}, %${filled} ]`);
+      this.host.emit(
+        `${merged} = phi ${this.host.llvm(type)} [ ${result}, %${from} ], [ ${some}, %${filled} ]`,
+      );
       result = merged;
     }
     return result;
@@ -1789,20 +2511,29 @@ export class Statements<H extends CodegenHost> {
 
   // Where the runtime writes each group's start and end when a regex runs.
   regexSlots(this: Mut<this>, regex: RegexType): string {
-    return this.host.alloca(`[${(this.host.tables.typing.rec(regex).captures.length + 1) * 2} x i64]`);
+    return this.host.alloca(
+      `[${(this.host.tables.typing.rec(regex).captures.length + 1) * 2} x i64]`,
+    );
   }
 
   // Runs the regex `re` on `text`, writing the groups to `slots`: whether it found a match.
   regexFound(this: Mut<this>, re: string, text: string, slots: string): string {
     const [found, yes] = [this.host.temp(), this.host.temp()];
-    this.host.emit(`${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${text}, ptr ${slots})`);
+    this.host.emit(
+      `${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${text}, ptr ${slots})`,
+    );
     this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
     return yes;
   }
 
   // Where each hole of a template pattern starts and ends in `text`, as `templateBounds` finds
   // them; with `no`, each test that fails goes there.
-  templateScan(this: Mut<this>, text: string, quasis: Ref<string[]>, no: string | undefined): [string, string][] {
+  templateScan(
+    this: Mut<this>,
+    text: string,
+    quasis: Ref<string[]>,
+    no: string | undefined,
+  ): [string, string][] {
     const check = (cg: Mut<H>, condition: string) => {
       if (no === undefined) return;
       const ok = cg.label();
@@ -1845,9 +2576,15 @@ export class Statements<H extends CodegenHost> {
         }
         out.push([at, end]);
       } else {
-        const [found, seen, past] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        const [found, seen, past] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
         const piece = this.host.text(next);
-        this.host.emit(`${found} = call i64 @fsh_rt_str_index_of(ptr ${text}, ptr ${piece}, i64 ${at})`);
+        this.host.emit(
+          `${found} = call i64 @fsh_rt_str_index_of(ptr ${text}, ptr ${piece}, i64 ${at})`,
+        );
         this.host.emit(`${seen} = icmp sge i64 ${found}, 0`);
         check(this.host, seen);
         this.host.emit(`${past} = add i64 ${found}, ${next.length}`);
@@ -1858,14 +2595,31 @@ export class Statements<H extends CodegenHost> {
     return out;
   }
   // What an object pattern meets once its member is known: its one shape, or the union of them.
-  shapeOf(this: Mut<this>, info: Ref<Extract<PatternInfo, { kind: "object" }>>): Type {
-    return info.shapes.length === 1 ? info.shapes[0]! : this.host.tables.typing.unionType([...info.shapes]);
+  shapeOf(
+    this: Mut<this>,
+    info: Ref<Extract<PatternInfo, { kind: "object" }>>,
+  ): Type {
+    return info.shapes.length === 1
+      ? info.shapes[0]!
+      : this.host.tables.typing.unionType([...info.shapes]);
   }
 
   // A field of a value, read as `type`: from an object or instance, or a union's members.
-  fieldOf(this: Mut<this>, v: string, holder: Type, key: string, type: Type): string {
+  fieldOf(
+    this: Mut<this>,
+    v: string,
+    holder: Type,
+    key: string,
+    type: Type,
+  ): string {
     const held = this.host.tables.typing.rec(holder as Exclude<Type, string>);
-    if (held.kind === "union") return new Conversions(this.host).unionField(v, holder as Exclude<Type, string> as UnionType, key, type);
+    if (held.kind === "union")
+      return new Conversions(this.host).unionField(
+        v,
+        holder as Exclude<Type, string> as UnionType,
+        key,
+        type,
+      );
     if (held.kind === "recursive") {
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.host.llvm(held.of)}, ptr ${v}`);
@@ -1873,14 +2627,27 @@ export class Statements<H extends CodegenHost> {
     }
     const shape = holder as ObjectType | ClassType;
     const read = this.host.temp();
-    this.host.emit(`${read} = extractvalue ${this.host.llvm(shape)} ${v}, ${this.host.tables.typing.fieldPath(shape, key).join(", ")}`);
-    return this.host.convert(read, this.host.tables.typing.field(shape, key)!.type, type);
+    this.host.emit(
+      `${read} = extractvalue ${this.host.llvm(shape)} ${v}, ${this.host.tables.typing.fieldPath(shape, key).join(", ")}`,
+    );
+    return this.host.convert(
+      read,
+      this.host.tables.typing.field(shape, key)!.type,
+      type,
+    );
   }
 
   // An array's element `i`, and where it lives.
-  loadElement(this: Mut<this>, data: string, element: Type, i: usize): { v: string; at: string } {
+  loadElement(
+    this: Mut<this>,
+    data: string,
+    element: Type,
+    i: usize,
+  ): { v: string; at: string } {
     const [at, v] = [this.host.temp(), this.host.temp()];
-    this.host.emit(`${at} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`);
+    this.host.emit(
+      `${at} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`,
+    );
     this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
     return { v, at };
   }
@@ -1888,7 +2655,9 @@ export class Statements<H extends CodegenHost> {
   // A pointer to part `i` of an aggregate in memory.
   partAt(this: Mut<this>, type: string, at: string, i: usize): string {
     const part = this.host.temp();
-    this.host.emit(`${part} = getelementptr ${type}, ptr ${at}, i32 0, i32 ${i}`);
+    this.host.emit(
+      `${part} = getelementptr ${type}, ptr ${at}, i32 0, i32 ${i}`,
+    );
     return part;
   }
 
@@ -1897,7 +2666,8 @@ export class Statements<H extends CodegenHost> {
   frameKept(this: Mut<this>, s: Ref<Stmt>): Type | undefined {
     if (this.host.resuming === undefined) return undefined;
     const at = this.host.cur().frame!.loops.get(s)!;
-    return this.host.tables.typing.rec(this.host.resuming!.type).frame[at]!.type;
+    return this.host.tables.typing.rec(this.host.resuming!.type).frame[at]!
+      .type;
   }
 
   // Whether this function, or the future it makes, gives nothing back.
@@ -1928,19 +2698,25 @@ export class Statements<H extends CodegenHost> {
     const result = this.transfers().call(e);
     // An assertion of `x is T` narrows what follows, so x is checked to be a T, as a type
     // predicate's answer "true" is.
-    if (this.host.cur().predicates?.has(e) === true) this.host.predicateCheck(e, "true");
+    if (this.host.cur().predicates?.has(e) === true)
+      this.host.predicateCheck(e, "true");
     // A call whose value goes unused has no type of its own recorded.
     const called = this.host.callOf(e);
-    const type = this.host.cur().types.get(e) ?? (called !== undefined ? this.host.inst(called).returns : undefined);
+    const type =
+      this.host.typeAt(e) ??
+      (called !== undefined ? this.host.inst(called).returns : undefined);
     if (result !== undefined && type !== undefined) this.dispose(result, type);
   }
 
   // What awaiting a value of `t` gives: a future's value or a task handle's, or what a boxed
   // future's Promise holds.
   awaitedGives(t: Type): Type {
-    const r = this.host.tables.typing.rec(t as FutureType | HandleType | DynType);
+    const r = this.host.tables.typing.rec(
+      t as FutureType | HandleType | DynType,
+    );
     if (r.kind === "future" || r.kind === "handle") return r.gives;
-    if (r.kind === "dyn") return this.host.tables.typing.promiseElement(r.of) ?? "void";
+    if (r.kind === "dyn")
+      return this.host.tables.typing.promiseElement(r.of) ?? "void";
     return "void";
   }
 
@@ -1950,7 +2726,11 @@ export class Statements<H extends CodegenHost> {
     if (r?.kind === "interior" && !isLock(r)) return this.copied(v, r.of);
     if (r?.kind === "pattern") return this.copied(v, "string");
     if (!this.host.needsDrop(type)) return v;
-    if (this.host.moveOnly(type)) assert(false, `internal error: a '${this.host.tables.typing.show(type)}' holds a Rust handle or an instance with a disposer, which is moved, never copied`);
+    if (this.host.moveOnly(type))
+      assert(
+        false,
+        `internal error: a '${this.host.tables.typing.show(type)}' holds a Rust handle or an instance with a disposer, which is moved, never copied`,
+      );
     if (type === "string") {
       this.host.emit(`call void @fsh_rt_str_retain(ptr ${v})`);
       return v;
@@ -1999,7 +2779,10 @@ export class Statements<H extends CodegenHost> {
     if (rust !== undefined) {
       // Rust's drop runs in the shim, which hands back a panic in it for the runtime to raise.
       const dropped = rust.name;
-      const [name, caught] = [`@"${dropSymbol(rust)}"`, this.host.alloca("ptr")];
+      const [name, caught] = [
+        `@"${dropSymbol(rust)}"`,
+        this.host.alloca("ptr"),
+      ];
       this.host.rustDrops.add(name);
       this.host.emit(`store ptr null, ptr ${caught}`);
       this.host.emit(`call void ${name}(ptr ${v}, ptr ${caught})`);
@@ -2053,9 +2836,18 @@ export class Statements<H extends CodegenHost> {
     const live = this.host.liveAt(type);
     if (live === undefined) return "%v";
     const t = this.host.llvm(type);
-    const [slot, marker, set, run, done, left] = [this.host.alloca(t), this.host.temp(), this.host.temp(), this.host.label(), this.host.label(), this.host.temp()];
+    const [slot, marker, set, run, done, left] = [
+      this.host.alloca(t),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+      this.host.temp(),
+    ];
     this.host.emit(`store ${t} %v, ptr ${slot}`);
-    this.host.emit(`${marker} = getelementptr ${t}, ptr ${slot}, i32 0, ${live.map((i) => `i32 ${i}`).join(", ")}`);
+    this.host.emit(
+      `${marker} = getelementptr ${t}, ptr ${slot}, i32 0, ${live.map((i) => `i32 ${i}`).join(", ")}`,
+    );
     this.host.emit(`${set} = load i1, ptr ${marker}`);
     this.host.emit(`br i1 ${set}, label %${run}, label %${done}`);
     this.host.startBlock(run);

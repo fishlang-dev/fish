@@ -1,4 +1,3 @@
-
 // An arena: a value moved in with alloc stays where it is until the arena drops, when every value
 // is dropped, so alloc lends it back for as long as the arena is borrowed. A chunk is filled to the
 // room reserved for it and never grows, which keeps a value in place while later ones are added.
@@ -8,12 +7,20 @@ class Arena<T> {
   private count: Cell<usize> = new Cell<usize>(0);
   // The chunk alloc fills. Those after it are empty, kept by reset for alloc to fill again.
   private filling: usize = 0;
-  get length(): usize { return this.count.get(); }
+  get length(): usize {
+    return this.count.get();
+  }
   alloc(this: Cell<this>, value: T): Mut<T> {
-    if (this.chunks.length > 0 && this.chunks[this.filling].length === this.chunks[this.filling].capacity) this.filling += 1;
+    if (
+      this.chunks.length > 0 &&
+      this.chunks[this.filling].length === this.chunks[this.filling].capacity
+    )
+      this.filling += 1;
     if (this.filling === this.chunks.length) {
       let chunk: T[] = [];
-      chunk.reserve(this.chunks.length < 9 ? 8 << (this.chunks.length as i64) : 4096);
+      chunk.reserve(
+        this.chunks.length < 9 ? 8 << (this.chunks.length as i64) : 4096,
+      );
       this.chunks.push(chunk);
     }
     this.count.set(this.count.get() + 1);
@@ -37,7 +44,8 @@ class Arena<T> {
   // value's own disposer reads is still there.
   [Symbol.dispose](this: Mut<this>) {
     while (this.chunks.length > 0) {
-      while (this.chunks[this.chunks.length - 1].length > 0) this.chunks[this.chunks.length - 1].pop();
+      while (this.chunks[this.chunks.length - 1].length > 0)
+        this.chunks[this.chunks.length - 1].pop();
       this.chunks.pop();
     }
   }

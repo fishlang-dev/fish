@@ -6,13 +6,17 @@
 // declares a fixed arena, which then backs allocation and the growing of arrays. Anything else the
 // program needs from the runtime fails the link, and the build names what it was.
 
-export const BARE_METAL = ["thumbv7em-none-eabihf", "riscv32imc-unknown-none-elf"];
+export const BARE_METAL = [
+  "thumbv7em-none-eabihf",
+  "riscv32imc-unknown-none-elf",
+];
 
 // Where each target's code and data go: QEMU's mps2-an386 runs code from SSRAM1 at 0 and keeps
 // data in SSRAM2 at 0x20000000; an ESP32-C3 runs code from internal SRAM at 0x40380000 and keeps
 // data in a part of that SRAM, seen at 0x3FCA0000, the code's part doesn't overlap.
 function memoryOf(triple: string): string {
-  if (triple.startsWith("thumb")) return "  CODE (rx) : ORIGIN = 0x00000000, LENGTH = 4M\n  DATA (rwx) : ORIGIN = 0x20000000, LENGTH = 4M";
+  if (triple.startsWith("thumb"))
+    return "  CODE (rx) : ORIGIN = 0x00000000, LENGTH = 4M\n  DATA (rwx) : ORIGIN = 0x20000000, LENGTH = 4M";
   return "  CODE (rx) : ORIGIN = 0x40380000, LENGTH = 128K\n  DATA (rwx) : ORIGIN = 0x3FCA0000, LENGTH = 256K";
 }
 
@@ -255,22 +259,52 @@ void fsh_mcu_start_c(void) {
 
 // The board file, with the arena when one is declared.
 export function boardSource(arena: usize | undefined): string {
-  return arena === undefined ? BOARD : `#define FSH_ARENA_BYTES ${arena}\n${BOARD}`;
+  return arena === undefined
+    ? BOARD
+    : `#define FSH_ARENA_BYTES ${arena}\n${BOARD}`;
 }
 
 // What the arena gives a program, so a link missing them without one says to declare it.
-const HEAP = ["fsh_rt_alloc", "fsh_rt_free", "fsh_rt_array_alloc", "fsh_rt_array_zeroed", "fsh_rt_array_reserve", "fsh_rt_array_grow", "fsh_rt_bytes_copy", "malloc", "free", "calloc", "realloc"];
+const HEAP = [
+  "fsh_rt_alloc",
+  "fsh_rt_free",
+  "fsh_rt_array_alloc",
+  "fsh_rt_array_zeroed",
+  "fsh_rt_array_reserve",
+  "fsh_rt_array_grow",
+  "fsh_rt_bytes_copy",
+  "malloc",
+  "free",
+  "calloc",
+  "realloc",
+];
 
 function needs(name: string, arena: boolean): string {
-  if (HEAP.includes(name) && !arena) return "the heap; declare a fixed arena with --arena <bytes>";
-  if (name.startsWith("fsh_rt_str_") || name.startsWith("fsh_rt_format_") || name === "printf" || name === "dprintf" || name === "fflush") return "strings or printing, which need the runtime; write to a peripheral's registers instead";
-  if (name.startsWith("fsh_rt_array_")) return "an array operation the arena doesn't give; use push, indexing and length";
+  if (HEAP.includes(name) && !arena)
+    return "the heap; declare a fixed arena with --arena <bytes>";
+  if (
+    name.startsWith("fsh_rt_str_") ||
+    name.startsWith("fsh_rt_format_") ||
+    name === "printf" ||
+    name === "dprintf" ||
+    name === "fflush"
+  )
+    return "strings or printing, which need the runtime; write to a peripheral's registers instead";
+  if (name.startsWith("fsh_rt_array_"))
+    return "an array operation the arena doesn't give; use push, indexing and length";
   return "the runtime, which a microcontroller build doesn't have";
 }
 
 // The error for a link that found `missing` undefined.
-export function bareMetalRefusal(triple: string, missing: string[], arena: boolean): string {
+export function bareMetalRefusal(
+  triple: string,
+  missing: string[],
+  arena: boolean,
+): string {
   let names: string[] = [];
   for (const m of missing) if (!names.includes(m)) names.push(m);
-  return [`fishc build: a ${triple} build has no runtime, and this program needs:`, ...names.map((n) => `  ${n}: ${needs(n, arena)}`)].join("\n");
+  return [
+    `fishc build: a ${triple} build has no runtime, and this program needs:`,
+    ...names.map((n) => `  ${n}: ${needs(n, arena)}`),
+  ].join("\n");
 }

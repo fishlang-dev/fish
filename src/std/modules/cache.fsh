@@ -6,7 +6,12 @@ type CacheEntry<V> = { value: V; expires: i64 };
 // A key being loaded by getOrSetAsync: done closes when that load ends, either way; gen tells a
 // waiter whether the load it waited on is the one still recorded, so it takes over a dropped one.
 type CacheLoad = { gen: i64; done: Channel<boolean> };
-type CacheState<K, V> = { entries: Map<K, CacheEntry<V>>; loads: Map<K, CacheLoad>; gen: i64; sweepAt: usize };
+type CacheState<K, V> = {
+  entries: Map<K, CacheEntry<V>>;
+  loads: Map<K, CacheLoad>;
+  gen: i64;
+  sweepAt: usize;
+};
 // What a getOrSetAsync caller found: the value, or the load to wait for, or neither, when it loads.
 type CacheLook<V> = { value: V | undefined; wait: CacheLoad | null };
 
@@ -26,12 +31,19 @@ class CacheLoadDone {
 // share one between tasks with shared(). getOrSet and getOrSetAsync run one load per key at a time,
 // so callers missing the same key together wait for the first's value rather than load it again.
 export class Cache<K, V> {
-  private state: Lock<CacheState<K, V>> = new Lock<CacheState<K, V>>({ entries: new Map<K, CacheEntry<V>>(), loads: new Map<K, CacheLoad>(), gen: 0, sweepAt: 1024 });
+  private state: Lock<CacheState<K, V>> = new Lock<CacheState<K, V>>({
+    entries: new Map<K, CacheEntry<V>>(),
+    loads: new Map<K, CacheLoad>(),
+    gen: 0,
+    sweepAt: 1024,
+  });
   readonly max: i64;
   readonly ttl: i64;
   constructor(options?: CacheOptions) {
-    const max = options === undefined || options.max === undefined ? 0 : options.max;
-    const ttl = options === undefined || options.ttl === undefined ? 0 : options.ttl;
+    const max =
+      options === undefined || options.max === undefined ? 0 : options.max;
+    const ttl =
+      options === undefined || options.ttl === undefined ? 0 : options.ttl;
     this.max = max < 0 ? 0 : max;
     this.ttl = ttl < 0 ? 0 : ttl;
   }
@@ -53,10 +65,15 @@ export class Cache<K, V> {
 
   // Stores the value as the most recently used, living ttl milliseconds, the cache's by default.
   set(key: K, value: V, options?: { ttl?: i64 }): void {
-    const ttl = options === undefined || options.ttl === undefined ? this.ttl : options.ttl;
+    const ttl =
+      options === undefined || options.ttl === undefined
+        ? this.ttl
+        : options.ttl;
     const max = this.max;
     const now = Date.now();
-    this.state.update((s) => { Cache.store(s, key, value, ttl, max, now); });
+    this.state.update((s) => {
+      Cache.store(s, key, value, ttl, max, now);
+    });
   }
 
   delete(key: K): boolean {
@@ -64,7 +81,9 @@ export class Cache<K, V> {
   }
 
   clear(): void {
-    this.state.update((s) => { s.entries.clear(); });
+    this.state.update((s) => {
+      s.entries.clear();
+    });
   }
 
   // Entries held, expired ones not yet dropped included.
@@ -99,7 +118,11 @@ export class Cache<K, V> {
         const had = Cache.read(s, key.clone(), now);
         if (had !== undefined) return { value: had, wait: null };
         const load = s.loads.get(key.clone());
-        if (load !== undefined) return { value: undefined, wait: { gen: load.gen, done: load.done.clone() } };
+        if (load !== undefined)
+          return {
+            value: undefined,
+            wait: { gen: load.gen, done: load.done.clone() },
+          };
         s.gen += 1;
         s.loads.set(key.clone(), { gen: s.gen, done: new Channel<boolean>(1) });
         return { value: undefined, wait: null };
@@ -115,7 +138,9 @@ export class Cache<K, V> {
         if (load !== undefined && load.gen === gen) s.loads.delete(key.clone());
       });
     }
-    const done = this.state.update((s) => s.loads.get(key.clone())!.done.clone());
+    const done = this.state.update((s) =>
+      s.loads.get(key.clone())!.done.clone(),
+    );
     using _closed = new CacheLoadDone(done);
     const value = await pending;
     const ttl = this.ttl;
@@ -129,7 +154,11 @@ export class Cache<K, V> {
     return value;
   }
 
-  private static read<K, V>(s: Mut<CacheState<K, V>>, key: K, now: i64): V | undefined {
+  private static read<K, V>(
+    s: Mut<CacheState<K, V>>,
+    key: K,
+    now: i64,
+  ): V | undefined {
     const e = s.entries.get(key.clone());
     if (e === undefined) return undefined;
     if (e.expires !== 0 && e.expires <= now) {
@@ -144,7 +173,14 @@ export class Cache<K, V> {
     return value;
   }
 
-  private static store<K, V>(s: Mut<CacheState<K, V>>, key: K, value: V, ttl: i64, max: i64, now: i64): void {
+  private static store<K, V>(
+    s: Mut<CacheState<K, V>>,
+    key: K,
+    value: V,
+    ttl: i64,
+    max: i64,
+    now: i64,
+  ): void {
     s.entries.delete(key.clone());
     s.entries.set(key, { value, expires: ttl > 0 ? now + ttl : 0 });
     if (s.entries.size >= s.sweepAt) {

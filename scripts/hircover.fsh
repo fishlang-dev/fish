@@ -3,9 +3,9 @@
 // program that doesn't check is passed over: it has no instances to lower.
 //
 //   fishc run scripts/hircover.fsh -- [<entry>...]
-import { mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, readdirSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { programsOf } from "../tests/harness.fsh";
 import { buildFor, newCompilation, newSession } from "../src/compilation.fsh";
 import { checkedSource } from "../src/queries.fsh";
@@ -16,7 +16,10 @@ import type { InstanceId } from "../src/arenas.fsh";
 function main(): void {
   const dir = join(import.meta.dir, "..", "tests", "programs");
   const given = process.argv.slice(2);
-  let entries = given.length > 0 ? given : readdirSync(dir).filter((e) => !e.startsWith("."));
+  let entries =
+    given.length > 0
+      ? given
+      : readdirSync(dir).filter((e) => !e.startsWith("."));
   entries.sort();
   const tmp = mkdtempSync(join(tmpdir(), "hircover-"));
   let programs: usize = 0;
@@ -29,7 +32,11 @@ function main(): void {
       if (p.problem !== "") continue;
       programs++;
       let compilation = newCompilation(newSession());
-      compilation.session.build = buildFor(compilation.session.build, undefined, false);
+      compilation.session.build = buildFor(
+        compilation.session.build,
+        undefined,
+        false,
+      );
       let looked: string[] = [];
       try {
         const made = checkedSource(compilation, p.file, p.src, false, looked);
@@ -49,7 +56,9 @@ function main(): void {
             if (n.setter !== undefined) facts.push("setter");
             if (n.coercion !== undefined) facts.push("coercion");
             if (n.jump !== undefined) facts.push("jump");
-            console.log(`${p.name}: ${arenas.instanceOf(i as InstanceId)!.symbol}: node ${n.id} off the tree: ${facts.join(", ")}`);
+            console.log(
+              `${p.name}: ${arenas.instanceOf(i as InstanceId)!.symbol}: node ${n.id} off the tree: ${facts.join(", ")}`,
+            );
             detached++;
           }
         }
@@ -58,5 +67,7 @@ function main(): void {
       }
     }
   }
-  console.log(`${programs} programs, ${checked} checked, ${instances} instances, ${nodes} nodes, ${detached} facts off the tree`);
+  console.log(
+    `${programs} programs, ${checked} checked, ${instances} instances, ${nodes} nodes, ${detached} facts off the tree`,
+  );
 }

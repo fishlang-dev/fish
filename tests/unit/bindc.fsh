@@ -1,8 +1,8 @@
 // `fishc bind c`: a C header's declarations read through clang as Fish, and a program built on
 // what it wrote calling C.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
+import { spawnSync } from "std:child_process";
 import { bindHeader } from "../../src/bindc.fsh";
 import { built, fishc, removed, same, scratch } from "./support.fsh";
 
@@ -72,12 +72,16 @@ test("a header's functions, structs, enums and integer defines become Fish, and 
     put(join(dir, "h.h"), HEADER);
     const ran = fishc(dir, ["bind", "c", "h.h"]);
     same(ran.out, WANT, "the bindings");
-    same(ran.err, [
-      "skipped twice: it is static or inline, so the library has no symbol for it",
-      "skipped union number: C unions can't cross yet",
-      "skipped getter: its type 'int (*(void))(int)' isn't a plain function",
-      "",
-    ].join("\n"), "what was left out");
+    same(
+      ran.err,
+      [
+        "skipped twice: it is static or inline, so the library has no symbol for it",
+        "skipped union number: C unions can't cross yet",
+        "skipped getter: its type 'int (*(void))(int)' isn't a plain function",
+        "",
+      ].join("\n"),
+      "what was left out",
+    );
   } finally {
     removed(dir);
   }
@@ -86,12 +90,23 @@ test("a header's functions, structs, enums and integer defines become Fish, and 
 test("a program built on a header's bindings calls C through them", () => {
   const dir = scratch("fish-bindc-");
   try {
-    put(join(dir, "h.h"), "typedef struct { int quot; int rem; } div_t;\ndiv_t div(int n, int d);\nlong labs(long n);\n#define TEN 10\n");
+    put(
+      join(dir, "h.h"),
+      "typedef struct { int quot; int rem; } div_t;\ndiv_t div(int n, int d);\nlong labs(long n);\n#define TEN 10\n",
+    );
     const bound = fishc(dir, ["bind", "c", "h.h", "-o", "c.fsh"]);
     same(bound.err, "", "binding");
-    const program = built(dir, "main", `import { div, labs, TEN } from "./c.fsh";\n\nfunction main() {\n  const d = unsafe { div(17, 5) };\n  console.log(d.quot, d.rem, unsafe { labs(-TEN) });\n}\n`);
+    const program = built(
+      dir,
+      "main",
+      `import { div, labs, TEN } from "./c.fsh";\n\nfunction main() {\n  const d = unsafe { div(17, 5) };\n  console.log(d.quot, d.rem, unsafe { labs(-TEN) });\n}\n`,
+    );
     const run = spawnSync(program, [], {});
-    same(new TextDecoder().decode(run.stdout), "3 2 10\n", "what the program printed");
+    same(
+      new TextDecoder().decode(run.stdout),
+      "3 2 10\n",
+      "what the program printed",
+    );
   } finally {
     removed(dir);
   }

@@ -10,9 +10,18 @@ import { cloneExpr } from "./rebuild.fsh";
 // call or an assignment, that pausing first would put after it. A pause the state machine already
 // stops at, one making up a whole statement, initializer or `=` assignment's value, or a return's
 // await, stays where it is.
-type Found = { pauses: Expr[]; effects: boolean; awaits: boolean; yields: boolean };
+type Found = {
+  pauses: Expr[];
+  effects: boolean;
+  awaits: boolean;
+  yields: boolean;
+};
 
-export function pausesBefore(s: Ref<Stmt>, awaits: boolean, yields: boolean): Expr[] {
+export function pausesBefore(
+  s: Ref<Stmt>,
+  awaits: boolean,
+  yields: boolean,
+): Expr[] {
   let found: Found = { pauses: [], effects: false, awaits, yields };
   if (s.kind === "expr") statementExpr(found, s.expr);
   else if (s.kind === "let") {
@@ -32,7 +41,12 @@ export function pausesBefore(s: Ref<Stmt>, awaits: boolean, yields: boolean): Ex
 
 // An expression statement: `x = await e` stops where it is, as a bare `await e` does.
 function statementExpr(found: Mut<Found>, e: Ref<Expr>): void {
-  if (e.kind === "assign" && e.op === "=" && pause(found, e.value) && rooted(e.target)) {
+  if (
+    e.kind === "assign" &&
+    e.op === "=" &&
+    pause(found, e.value) &&
+    rooted(e.target)
+  ) {
     root(found, e.target, false);
     root(found, e.value, true);
   } else {
@@ -131,12 +145,15 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       return;
     case "call":
       visit(found, { of: "expr", node: e.callee }, undefined);
-      if (!chained(e)) for (const a of e.args) visit(found, { of: "expr", node: a }, undefined);
+      if (!chained(e))
+        for (const a of e.args)
+          visit(found, { of: "expr", node: a }, undefined);
       found.effects = true;
       return;
     case "assign":
       visit(found, { of: "expr", node: e.target }, undefined);
-      if (e.op !== "&&=" && e.op !== "||=" && e.op !== "??=") visit(found, { of: "expr", node: e.value }, undefined);
+      if (e.op !== "&&=" && e.op !== "||=" && e.op !== "??=")
+        visit(found, { of: "expr", node: e.value }, undefined);
       found.effects = true;
       return;
     case "new":

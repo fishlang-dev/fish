@@ -1,9 +1,15 @@
 // `fishc build --target wasm32-wasip2`: the WIT, entry and C glue generated for a file's component
 // exports and imports, in process, and a component built by the native fishc, composed with a
 // provider of its import and run by wasmtime when wasm-tools, wasmtime and a WASI sysroot are here.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { componentOf, importSource, witName, type Component } from "../../src/component.fsh";
+import { mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
+import { spawnSync, which } from "std:child_process";
+import {
+  componentOf,
+  importSource,
+  witName,
+  type Component,
+} from "../../src/component.fsh";
 import { parse, type Stmt } from "../../src/parser.fsh";
 import { resolveTarget } from "../../src/target.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
@@ -57,11 +63,16 @@ test("Fish names are spelled as WIT spells them", () => {
   same(witName("HTTPServer") ?? "", "httpserver", "capitals together");
   same(witName("my_app") ?? "", "my-app", "underscores");
   same(witName("v2Api") ?? "", "v2-api", "a digit inside a word");
-  assert(witName("a_2b") === undefined, "a word starting with a digit has no WIT spelling");
+  assert(
+    witName("a_2b") === undefined,
+    "a word starting with a digit has no WIT spelling",
+  );
 });
 
 test("a component's WIT names its package, interfaces and world", () => {
-  same(made(CALC).wit, `package fish:calc;
+  same(
+    made(CALC).wit,
+    `package fish:calc;
 
 interface host {
   scale: func(n: s32) -> s32;
@@ -78,36 +89,82 @@ world calc-app {
   import host;
   export calc;
 }
-`, "the WIT");
+`,
+    "the WIT",
+  );
   same(made(CALC).world, "calc-app", "the world");
 });
 
 test("the entry calls each exported function on a class made for the call", () => {
   const fish = made(CALC).fish;
   assert(fish.startsWith('import { CalcImpl } from "./calc.fsh";'), fish);
-  assert(fish.includes("export function fishwit_export_0_0(at: u32): u32 {\n  const a = at as usize;"), fish);
+  assert(
+    fish.includes(
+      "export function fishwit_export_0_0(at: u32): u32 {\n  const a = at as usize;",
+    ),
+    fish,
+  );
   assert(fish.includes("const r = new CalcImpl().add(p0, p1);"), fish);
   assert(fish.includes("const r = new CalcImpl().greet(p0);"), fish);
-  assert(fish.includes("export function fishwit_export_0_2(at: u32): u32 {"), fish);
+  assert(
+    fish.includes("export function fishwit_export_0_2(at: u32): u32 {"),
+    fish,
+  );
   assert(fish.includes("return new TextDecoder().decode(bytes);"), fish);
 });
 
 test("the glue exports each function under its component name and imports the host's", () => {
   const glue = made(CALC).glue;
-  assert(glue.includes('__attribute__((export_name("fish:calc/calc#add"))) int32_t fishwit_x_0_0(int32_t a0, int32_t a1)'), glue);
-  assert(glue.includes('__attribute__((export_name("fish:calc/calc#greet"))) int32_t fishwit_x_0_1(int32_t a0, int32_t a1)'), glue);
-  assert(glue.includes('__attribute__((export_name("cabi_post_fish:calc/calc#greet")))'), glue);
-  assert(glue.includes('__attribute__((export_name("fish:calc/calc#is-even"))) int32_t fishwit_x_0_2(int32_t a0)'), glue);
-  assert(glue.includes('__attribute__((import_module("fish:calc/host"), import_name("scale"))) int32_t fishwit_raw_Host_scale(int32_t);'), glue);
-  assert(glue.includes('__attribute__((import_module("fish:calc/host"), import_name("echo"))) void fishwit_raw_Host_echo(int32_t, int32_t, int32_t);'), glue);
-  assert(glue.includes("uint32_t fishwit_import_Host_echo(uint32_t at) {"), glue);
+  assert(
+    glue.includes(
+      '__attribute__((export_name("fish:calc/calc#add"))) int32_t fishwit_x_0_0(int32_t a0, int32_t a1)',
+    ),
+    glue,
+  );
+  assert(
+    glue.includes(
+      '__attribute__((export_name("fish:calc/calc#greet"))) int32_t fishwit_x_0_1(int32_t a0, int32_t a1)',
+    ),
+    glue,
+  );
+  assert(
+    glue.includes(
+      '__attribute__((export_name("cabi_post_fish:calc/calc#greet")))',
+    ),
+    glue,
+  );
+  assert(
+    glue.includes(
+      '__attribute__((export_name("fish:calc/calc#is-even"))) int32_t fishwit_x_0_2(int32_t a0)',
+    ),
+    glue,
+  );
+  assert(
+    glue.includes(
+      '__attribute__((import_module("fish:calc/host"), import_name("scale"))) int32_t fishwit_raw_Host_scale(int32_t);',
+    ),
+    glue,
+  );
+  assert(
+    glue.includes(
+      '__attribute__((import_module("fish:calc/host"), import_name("echo"))) void fishwit_raw_Host_echo(int32_t, int32_t, int32_t);',
+    ),
+    glue,
+  );
+  assert(
+    glue.includes("uint32_t fishwit_import_Host_echo(uint32_t at) {"),
+    glue,
+  );
   assert(glue.includes('__attribute__((export_name("cabi_realloc")))'), glue);
 });
 
 test("an imported interface becomes a class of static methods over the imports", () => {
   let program: Stmt[] = [];
   try {
-    program = parse("type P = { x: i32 };\n@component.import declare interface Host { scale(n: i32): i32; ping(): void; echo(s: string): string; moved(p: P): P throws string }", { last: 0 });
+    program = parse(
+      "type P = { x: i32 };\n@component.import declare interface Host { scale(n: i32): i32; ping(): void; echo(s: string): string; moved(p: P): P throws string }",
+      { last: 0 },
+    );
   } catch (e) {
     assert(false, e.message);
   }
@@ -120,9 +177,24 @@ test("an imported interface becomes a class of static methods over the imports",
   } catch (e) {
     assert(false, e.message);
   }
-  assert(source.includes("declare function fishwit_import_Host_scale(at: u32): u32;"), source);
-  assert(source.includes("declare function fishwit_alloc(size: u32, align: u32): u32;"), source);
-  assert(source.includes("class Host {\n  static scale(a0: i32): i32 {\n    const m = unsafe { fishwit_mark() };"), source);
+  assert(
+    source.includes(
+      "declare function fishwit_import_Host_scale(at: u32): u32;",
+    ),
+    source,
+  );
+  assert(
+    source.includes(
+      "declare function fishwit_alloc(size: u32, align: u32): u32;",
+    ),
+    source,
+  );
+  assert(
+    source.includes(
+      "class Host {\n  static scale(a0: i32): i32 {\n    const m = unsafe { fishwit_mark() };",
+    ),
+    source,
+  );
   assert(source.includes("  static ping(): void {"), source);
   assert(source.includes("  static moved(a0: P): P throws string {"), source);
   assert(source.includes("      throw e;"), source);
@@ -152,7 +224,9 @@ export interface Calc {
 `;
 
 test("records, lists, options, enums, variants and results are written as WIT, and another package's import nested", () => {
-  same(made(TYPES).wit, `package fish:calc;
+  same(
+    made(TYPES).wit,
+    `package fish:calc;
 
 interface calc {
   record point {
@@ -181,21 +255,48 @@ package wasi:demo@0.1.0 {
     log: func(lines: list<string>);
   }
 }
-`, "the WIT");
+`,
+    "the WIT",
+  );
 });
 
 test("the canonical ABI's layout and flat values decide the glue's signatures and memory", () => {
   const c = made(TYPES);
   // moved's parameters are a 12-byte record and a list, 20 bytes and five flat values; its option
   // of a record is four, so it comes back through memory.
-  assert(c.glue.includes('__attribute__((export_name("fish:calc/calc#moved"))) int32_t fishwit_x_0_0(int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4)'), c.glue);
+  assert(
+    c.glue.includes(
+      '__attribute__((export_name("fish:calc/calc#moved"))) int32_t fishwit_x_0_0(int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4)',
+    ),
+    c.glue,
+  );
   assert(c.glue.includes("  uint8_t *at = malloc(20);"), c.glue);
-  assert(c.glue.includes('__attribute__((export_name("cabi_post_fish:calc/calc#moved")))'), c.glue);
+  assert(
+    c.glue.includes(
+      '__attribute__((export_name("cabi_post_fish:calc/calc#moved")))',
+    ),
+    c.glue,
+  );
   // result<shape, string>: shape's f64 aligns its case to 8, and the result's to 8 again.
-  assert(c.fish.includes("  const out = unsafe { fishwit_alloc(24, 8) } as usize;\n  try {"), c.fish);
+  assert(
+    c.fish.includes(
+      "  const out = unsafe { fishwit_alloc(24, 8) } as usize;\n  try {",
+    ),
+    c.fish,
+  );
   assert(c.fish.includes("  } catch (e) {"), c.fish);
-  assert(c.fish.includes('import { CalcImpl, Point, Role, Shape } from "./calc.fsh";'), c.fish);
-  assert(c.glue.includes('__attribute__((import_module("wasi:demo/logger@0.1.0"), import_name("log"))) void fishwit_raw_Logger_log(int32_t, int32_t);'), c.glue);
+  assert(
+    c.fish.includes(
+      'import { CalcImpl, Point, Role, Shape } from "./calc.fsh";',
+    ),
+    c.fish,
+  );
+  assert(
+    c.glue.includes(
+      '__attribute__((import_module("wasi:demo/logger@0.1.0"), import_name("log"))) void fishwit_raw_Logger_log(int32_t, int32_t);',
+    ),
+    c.glue,
+  );
 });
 
 test("a variant's cases join their flat values, and more than 16 parameters go through memory", () => {
@@ -220,26 +321,82 @@ export interface Calc {
 }
 `;
   const c = made(src);
-  assert(c.glue.includes("int32_t fishwit_x_0_0(int32_t a0, int64_t a1)"), c.glue);
-  assert(c.glue.includes("*(float *)(at + 8) = fishwit_f32((uint32_t)s[1]);"), c.glue);
+  assert(
+    c.glue.includes("int32_t fishwit_x_0_0(int32_t a0, int64_t a1)"),
+    c.glue,
+  );
+  assert(
+    c.glue.includes("*(float *)(at + 8) = fishwit_f32((uint32_t)s[1]);"),
+    c.glue,
+  );
   assert(c.glue.includes("int32_t fishwit_x_0_1(int32_t a0)"), c.glue);
   assert(c.glue.includes("free((void *)(uintptr_t)(uint32_t)a0);"), c.glue);
   assert(c.glue.includes("int32_t fishwit_raw_Host_wide(int32_t);"), c.glue);
 });
 
 test("a component refuses what it can't pass or name", () => {
-  const head = "interface Calc { add(a: i32): i32 }\n@component.export class CalcImpl implements Calc { add(a: i32): i32 { return a; } }\n";
-  assert(refusal("function f(): void {}\n").includes("this file has none"), "no exports");
-  assert(refusal(`${head}function main() {}\n`).includes("nothing runs main"), "main");
-  assert(refusal(head, "calc").includes("as is the world"), "an interface named as the world is");
-  assert(refusal("interface Calc { add(a: Map<string, i32>): i32 }\n@component.export class C implements Calc { add(a: Map<string, i32>): i32 { return 0; } }\n").includes("can't pass 'Map'"), "a map");
-  assert(refusal("interface Calc { add(a: isize): i32 }\n@component.export class C implements Calc { add(a: isize): i32 { return 0; } }\n").includes("can't pass 'isize'"), "isize");
-  assert(refusal("type P = { x: i32 };\ninterface Calc { add(a: P): i32 }\n@component.export class C implements Calc { add(a: P): i32 { return 0; } }\n").includes("'P' crosses the component's boundary"), "a type the entry can't import");
-  assert(refusal("export type P = { x: i32; next: P | undefined };\nexport interface Calc { add(a: P): i32 }\n@component.export class C implements Calc { add(a: P): i32 { return 0; } }\n").includes("'P' holds itself"), "a type holding itself");
-  assert(refusal("export type P = { x?: i32 };\nexport interface Calc { add(a: P): i32 }\n@component.export class C implements Calc { add(a: P): i32 { return 0; } }\n").includes("an optional one is written"), "an optional field");
-  assert(refusal("interface Calc { add: (a: i32) => i32 }\n@component.export class C implements Calc { add = (a: i32): i32 => a; }\n").includes("members are methods"), "a function-typed field");
-  assert(refusal("interface Calc { add(a: i32): i32 }\n@component.export class C implements Calc { constructor(n: i32) {} add(a: i32): i32 { return a; } }\n").includes("constructor takes no parameters"), "a constructor with parameters");
-  assert(refusal("interface Calc { add(a: i32): i32 }\n@component.export class C { add(a: i32): i32 { return a; } }\n").includes("implements none this file declares"), "no interface");
+  const head =
+    "interface Calc { add(a: i32): i32 }\n@component.export class CalcImpl implements Calc { add(a: i32): i32 { return a; } }\n";
+  assert(
+    refusal("function f(): void {}\n").includes("this file has none"),
+    "no exports",
+  );
+  assert(
+    refusal(`${head}function main() {}\n`).includes("nothing runs main"),
+    "main",
+  );
+  assert(
+    refusal(head, "calc").includes("as is the world"),
+    "an interface named as the world is",
+  );
+  assert(
+    refusal(
+      "interface Calc { add(a: Map<string, i32>): i32 }\n@component.export class C implements Calc { add(a: Map<string, i32>): i32 { return 0; } }\n",
+    ).includes("can't pass 'Map'"),
+    "a map",
+  );
+  assert(
+    refusal(
+      "interface Calc { add(a: isize): i32 }\n@component.export class C implements Calc { add(a: isize): i32 { return 0; } }\n",
+    ).includes("can't pass 'isize'"),
+    "isize",
+  );
+  assert(
+    refusal(
+      "type P = { x: i32 };\ninterface Calc { add(a: P): i32 }\n@component.export class C implements Calc { add(a: P): i32 { return 0; } }\n",
+    ).includes("'P' crosses the component's boundary"),
+    "a type the entry can't import",
+  );
+  assert(
+    refusal(
+      "export type P = { x: i32; next: P | undefined };\nexport interface Calc { add(a: P): i32 }\n@component.export class C implements Calc { add(a: P): i32 { return 0; } }\n",
+    ).includes("'P' holds itself"),
+    "a type holding itself",
+  );
+  assert(
+    refusal(
+      "export type P = { x?: i32 };\nexport interface Calc { add(a: P): i32 }\n@component.export class C implements Calc { add(a: P): i32 { return 0; } }\n",
+    ).includes("an optional one is written"),
+    "an optional field",
+  );
+  assert(
+    refusal(
+      "interface Calc { add: (a: i32) => i32 }\n@component.export class C implements Calc { add = (a: i32): i32 => a; }\n",
+    ).includes("members are methods"),
+    "a function-typed field",
+  );
+  assert(
+    refusal(
+      "interface Calc { add(a: i32): i32 }\n@component.export class C implements Calc { constructor(n: i32) {} add(a: i32): i32 { return a; } }\n",
+    ).includes("constructor takes no parameters"),
+    "a constructor with parameters",
+  );
+  assert(
+    refusal(
+      "interface Calc { add(a: i32): i32 }\n@component.export class C { add(a: i32): i32 { return a; } }\n",
+    ).includes("implements none this file declares"),
+    "no interface",
+  );
 });
 
 const PROVIDER = `interface Host {
@@ -259,7 +416,7 @@ const PROVIDER = `interface Host {
 
 // Whether a wasm32-wasip2 build, and wasmtime to run one, are both here.
 function ready(): boolean {
-  if (Bun.which("wasmtime") === null) return false;
+  if (which("wasmtime") === null) return false;
   try {
     const _t = resolveTarget("wasm32-wasip2", process.env.FISH_SYSROOT);
     return true;
@@ -269,41 +426,74 @@ function ready(): boolean {
 }
 
 function invoked(dir: string, call: string): string {
-  try {
-    const run = Bun.spawnSync(["wasmtime", "run", "--invoke", call, "composed.wasm"], { cwd: dir });
-    return `${run.exitCode ?? -1} ${new TextDecoder().decode(run.stdout).trim()}`;
-  } catch (e) {
-    assert(false, `can't run wasmtime: ${e.message}`);
-    return "";
-  }
+  const run = spawnSync(
+    "wasmtime",
+    ["run", "--invoke", call, "composed.wasm"],
+    { cwd: dir },
+  );
+  assert(run.error === null, `can't run wasmtime: ${run.error?.message ?? ""}`);
+  return `${run.status ?? -1} ${new TextDecoder().decode(run.stdout).trim()}`;
 }
 
-test("a component built from Fish runs composed with a Fish provider of its import", () => {
-  if (!ready()) return;
-  const dir = scratch("fish-component-");
-  try {
-    // Both are in the package calc, so the one's host is the interface the other exports.
-    writeFileSync(join(dir, "fish.toml"), '[package]\nname = "calc"\nversion = "0.1.0"\n');
-    writeFileSync(join(dir, "app.fsh"), CALC);
-    writeFileSync(join(dir, "provider.fsh"), PROVIDER);
-    const built = fishc(dir, ["build", "app.fsh", "--target", "wasm32-wasip2"]);
-    same(`${built.code} ${built.err}`, "0 ", "the app build");
-    same(readFileSync(join(dir, "app.wit"), "utf8"), made(CALC, "app").wit, "the WIT beside it");
-    const provided = fishc(dir, ["build", "provider.fsh", "--target", "wasm32-wasip2"]);
-    same(`${provided.code} ${provided.err}`, "0 ", "the provider build");
-    same(fishc(dir, ["wit", "app.fsh"]).out, made(CALC, "app").wit, "fishc wit");
-    const composed = Bun.spawnSync(["wasm-tools", "compose", "app.wasm", "-d", "provider.wasm", "-o", "composed.wasm"], { cwd: dir });
-    same(`${composed.exitCode ?? -1}`, "0", new TextDecoder().decode(composed.stderr));
-    same(invoked(dir, "add(2, 3)"), "0 50", "add");
-    same(invoked(dir, 'greet("héllo")'), '0 "hello, héllo!"', "greet");
-    same(invoked(dir, 'greet("")'), '0 "hello, !"', "an empty string");
-    same(invoked(dir, "is-even(4)"), "0 true", "is-even");
-  } catch (e) {
-    assert(false, e.message);
-  } finally {
-    removed(dir);
-  }
-}, { timeout: 300_000 });
+test(
+  "a component built from Fish runs composed with a Fish provider of its import",
+  () => {
+    if (!ready()) return;
+    const dir = scratch("fish-component-");
+    try {
+      // Both are in the package calc, so the one's host is the interface the other exports.
+      writeFileSync(
+        join(dir, "fish.toml"),
+        '[package]\nname = "calc"\nversion = "0.1.0"\n',
+      );
+      writeFileSync(join(dir, "app.fsh"), CALC);
+      writeFileSync(join(dir, "provider.fsh"), PROVIDER);
+      const built = fishc(dir, [
+        "build",
+        "app.fsh",
+        "--target",
+        "wasm32-wasip2",
+      ]);
+      same(`${built.code} ${built.err}`, "0 ", "the app build");
+      same(
+        readFileSync(join(dir, "app.wit"), "utf8"),
+        made(CALC, "app").wit,
+        "the WIT beside it",
+      );
+      const provided = fishc(dir, [
+        "build",
+        "provider.fsh",
+        "--target",
+        "wasm32-wasip2",
+      ]);
+      same(`${provided.code} ${provided.err}`, "0 ", "the provider build");
+      same(
+        fishc(dir, ["wit", "app.fsh"]).out,
+        made(CALC, "app").wit,
+        "fishc wit",
+      );
+      const composed = spawnSync(
+        "wasm-tools",
+        ["compose", "app.wasm", "-d", "provider.wasm", "-o", "composed.wasm"],
+        { cwd: dir },
+      );
+      same(
+        `${composed.status ?? -1}`,
+        "0",
+        new TextDecoder().decode(composed.stderr),
+      );
+      same(invoked(dir, "add(2, 3)"), "0 50", "add");
+      same(invoked(dir, 'greet("héllo")'), '0 "hello, héllo!"', "greet");
+      same(invoked(dir, 'greet("")'), '0 "hello, !"', "an empty string");
+      same(invoked(dir, "is-even(4)"), "0 true", "is-even");
+    } catch (e) {
+      assert(false, e.message);
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 300_000 },
+);
 
 const SHAPES = `export type Point = { x: i32; y: f64; label: string };
 export type Role = "admin" | "user" | "guest";
@@ -407,37 +597,103 @@ export interface Host {
 }
 `;
 
-test("records, lists, options, results, enums and variants cross a composition, an import from another package included", () => {
-  if (!ready()) return;
-  const dir = scratch("fish-component-");
-  try {
-    mkdirSync(join(dir, "other"));
-    writeFileSync(join(dir, "fish.toml"), '[package]\nname = "calc"\nversion = "0.1.0"\n');
-    writeFileSync(join(dir, "other", "fish.toml"), '[package]\nname = "other"\nversion = "0.1.0"\n');
-    writeFileSync(join(dir, "app.fsh"), SHAPES);
-    writeFileSync(join(dir, "other", "provider.fsh"), OTHER);
-    const built = fishc(dir, ["build", "app.fsh", "--target", "wasm32-wasip2"]);
-    same(`${built.code} ${built.err}`, "0 ", "the app build");
-    const provided = fishc(join(dir, "other"), ["build", "provider.fsh", "--target", "wasm32-wasip2"]);
-    same(`${provided.code} ${provided.err}`, "0 ", "the provider build");
-    const composed = Bun.spawnSync(["wasm-tools", "compose", "app.wasm", "-d", "other/provider.wasm", "-o", "composed.wasm"], { cwd: dir });
-    same(`${composed.exitCode ?? -1}`, "0", new TextDecoder().decode(composed.stderr));
-    same(invoked(dir, 'move({x: 1, y: 2.5, label: "a"}, 3)'), '0 {x: 4, y: 5, label: "a!"}', "a record");
-    same(invoked(dir, 'names([{x: 1, y: 0.0, label: "p"}, {x: 2, y: 0.0, label: "q"}])'), '0 ["p", "q"]', "lists");
-    same(invoked(dir, 'find(["a", "b"], "b")'), "0 some(1)", "an option");
-    same(invoked(dir, 'find([], "z")'), "0 none", "an empty option");
-    same(invoked(dir, "divide(7, 2)"), "0 ok(3)", "a result");
-    same(invoked(dir, "divide(1, 0)"), '0 err("division by zero")', "a thrown error");
-    same(invoked(dir, "check(-1)"), "0 err(guest)", "an enum thrown");
-    same(invoked(dir, "area(circle(2.0))"), "0 12", "a variant");
-    same(invoked(dir, "area(empty)"), "0 0", "a variant's bare case");
-    same(invoked(dir, "next(admin)"), '0 named("boss")', "a variant given back");
-    same(invoked(dir, 'many(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,"abc")'), "0 139", "parameters through memory");
-    same(invoked(dir, 'scaled({x: 1, y: 1.0, label: "s"})'), '0 {x: 3, y: 3, label: "[s]:t0,t1:no 1"}', "imports from another package");
-    same(invoked(dir, "opts([1.5, none, 2.0])"), "0 3.5", "options of f32 in a list");
-  } catch (e) {
-    assert(false, e.message);
-  } finally {
-    removed(dir);
-  }
-}, { timeout: 300_000 });
+test(
+  "records, lists, options, results, enums and variants cross a composition, an import from another package included",
+  () => {
+    if (!ready()) return;
+    const dir = scratch("fish-component-");
+    try {
+      mkdirSync(join(dir, "other"));
+      writeFileSync(
+        join(dir, "fish.toml"),
+        '[package]\nname = "calc"\nversion = "0.1.0"\n',
+      );
+      writeFileSync(
+        join(dir, "other", "fish.toml"),
+        '[package]\nname = "other"\nversion = "0.1.0"\n',
+      );
+      writeFileSync(join(dir, "app.fsh"), SHAPES);
+      writeFileSync(join(dir, "other", "provider.fsh"), OTHER);
+      const built = fishc(dir, [
+        "build",
+        "app.fsh",
+        "--target",
+        "wasm32-wasip2",
+      ]);
+      same(`${built.code} ${built.err}`, "0 ", "the app build");
+      const provided = fishc(join(dir, "other"), [
+        "build",
+        "provider.fsh",
+        "--target",
+        "wasm32-wasip2",
+      ]);
+      same(`${provided.code} ${provided.err}`, "0 ", "the provider build");
+      const composed = spawnSync(
+        "wasm-tools",
+        [
+          "compose",
+          "app.wasm",
+          "-d",
+          "other/provider.wasm",
+          "-o",
+          "composed.wasm",
+        ],
+        { cwd: dir },
+      );
+      same(
+        `${composed.status ?? -1}`,
+        "0",
+        new TextDecoder().decode(composed.stderr),
+      );
+      same(
+        invoked(dir, 'move({x: 1, y: 2.5, label: "a"}, 3)'),
+        '0 {x: 4, y: 5, label: "a!"}',
+        "a record",
+      );
+      same(
+        invoked(
+          dir,
+          'names([{x: 1, y: 0.0, label: "p"}, {x: 2, y: 0.0, label: "q"}])',
+        ),
+        '0 ["p", "q"]',
+        "lists",
+      );
+      same(invoked(dir, 'find(["a", "b"], "b")'), "0 some(1)", "an option");
+      same(invoked(dir, 'find([], "z")'), "0 none", "an empty option");
+      same(invoked(dir, "divide(7, 2)"), "0 ok(3)", "a result");
+      same(
+        invoked(dir, "divide(1, 0)"),
+        '0 err("division by zero")',
+        "a thrown error",
+      );
+      same(invoked(dir, "check(-1)"), "0 err(guest)", "an enum thrown");
+      same(invoked(dir, "area(circle(2.0))"), "0 12", "a variant");
+      same(invoked(dir, "area(empty)"), "0 0", "a variant's bare case");
+      same(
+        invoked(dir, "next(admin)"),
+        '0 named("boss")',
+        "a variant given back",
+      );
+      same(
+        invoked(dir, 'many(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,"abc")'),
+        "0 139",
+        "parameters through memory",
+      );
+      same(
+        invoked(dir, 'scaled({x: 1, y: 1.0, label: "s"})'),
+        '0 {x: 3, y: 3, label: "[s]:t0,t1:no 1"}',
+        "imports from another package",
+      );
+      same(
+        invoked(dir, "opts([1.5, none, 2.0])"),
+        "0 3.5",
+        "options of f32 in a list",
+      );
+    } catch (e) {
+      assert(false, e.message);
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 300_000 },
+);

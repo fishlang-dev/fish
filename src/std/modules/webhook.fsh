@@ -3,7 +3,8 @@ import { createHmac, randomUUID, timingSafeEqual } from "crypto";
 // How a provider signs its webhooks: github's X-Hub-Signature-256, stripe's Stripe-Signature,
 // slack's X-Slack-Signature, shopify's X-Shopify-Hmac-Sha256, and standard for Standard Webhooks
 // (Svix and those built on it), whose secret is whsec_ and base64.
-export type WebhookProvider = "github" | "stripe" | "slack" | "shopify" | "standard";
+export type WebhookProvider =
+  "github" | "stripe" | "slack" | "shopify" | "standard";
 
 // With no provider, an HMAC of the body alone: header holds it (x-signature by default) after
 // prefix, in encoding. toleranceSec is how far a signed timestamp may be from now, 300 by default.
@@ -18,7 +19,12 @@ export type WebhookOptions = {
 };
 
 // The text of an HMAC over parts, one after another.
-function signed(algorithm: "sha1" | "sha256", key: string | u8[], parts: Ref<(string | u8[])[]>, encoding: "hex" | "base64"): string {
+function signed(
+  algorithm: "sha1" | "sha256",
+  key: string | u8[],
+  parts: Ref<(string | u8[])[]>,
+  encoding: "hex" | "base64",
+): string {
   let h = createHmac(algorithm, key);
   for (const p of parts) h.update(p.clone());
   return h.digest(encoding);
@@ -42,31 +48,77 @@ function fresh(ts: string, now: i64, toleranceSec: i64): boolean {
 
 // Whether a webhook's headers and raw body carry a valid signature for options' secret, at now in
 // milliseconds.
-export function verifyWebhook(options: WebhookOptions, headers: Ref<Headers>, body: Ref<u8[]>, now: i64 = Date.now()): boolean {
+export function verifyWebhook(
+  options: WebhookOptions,
+  headers: Ref<Headers>,
+  body: Ref<u8[]>,
+  now: i64 = Date.now(),
+): boolean {
   const secret = options.secret;
   const tolerance = options.toleranceSec ?? 300;
   const provider = options.provider;
-  if (provider === "github") return prefixed(headers.get("x-hub-signature-256"), "sha256=", signed("sha256", secret, [body.clone()], "hex"));
-  if (provider === "shopify") return prefixed(headers.get("x-shopify-hmac-sha256"), "", signed("sha256", secret, [body.clone()], "base64"));
-  if (provider === "stripe") return stripe(secret, headers.get("stripe-signature") ?? "", body, now, tolerance);
+  if (provider === "github")
+    return prefixed(
+      headers.get("x-hub-signature-256"),
+      "sha256=",
+      signed("sha256", secret, [body.clone()], "hex"),
+    );
+  if (provider === "shopify")
+    return prefixed(
+      headers.get("x-shopify-hmac-sha256"),
+      "",
+      signed("sha256", secret, [body.clone()], "base64"),
+    );
+  if (provider === "stripe")
+    return stripe(
+      secret,
+      headers.get("stripe-signature") ?? "",
+      body,
+      now,
+      tolerance,
+    );
   if (provider === "slack") {
     const ts = headers.get("x-slack-request-timestamp") ?? "";
     if (!fresh(ts, now, tolerance)) return false;
-    return prefixed(headers.get("x-slack-signature"), "v0=", signed("sha256", secret, ["v0:" + ts + ":", body.clone()], "hex"));
+    return prefixed(
+      headers.get("x-slack-signature"),
+      "v0=",
+      signed("sha256", secret, ["v0:" + ts + ":", body.clone()], "hex"),
+    );
   }
-  if (provider === "standard") return standard(secret, headers, body, now, tolerance);
-  const expected = signed(options.algorithm ?? "sha256", secret, [body.clone()], options.encoding ?? "hex");
-  return prefixed(headers.get(options.header ?? "x-signature"), options.prefix ?? "", expected);
+  if (provider === "standard")
+    return standard(secret, headers, body, now, tolerance);
+  const expected = signed(
+    options.algorithm ?? "sha256",
+    secret,
+    [body.clone()],
+    options.encoding ?? "hex",
+  );
+  return prefixed(
+    headers.get(options.header ?? "x-signature"),
+    options.prefix ?? "",
+    expected,
+  );
 }
 
-function prefixed(given: string | null, prefix: string, expected: string): boolean {
+function prefixed(
+  given: string | null,
+  prefix: string,
+  expected: string,
+): boolean {
   if (given === null || !given.startsWith(prefix)) return false;
   return same(given.slice(prefix.length as i64), expected);
 }
 
 // Stripe-Signature is t=<seconds>,v1=<hex>[,v1=<hex>...], over "<t>.<body>"; any v1 may match, as
 // one is sent per active secret while a secret is rolled.
-function stripe(secret: string, header: string, body: Ref<u8[]>, now: i64, tolerance: i64): boolean {
+function stripe(
+  secret: string,
+  header: string,
+  body: Ref<u8[]>,
+  now: i64,
+  tolerance: i64,
+): boolean {
   let t = "";
   let sigs: string[] = [];
   for (const item of header.split(",")) {
@@ -86,7 +138,13 @@ function stripe(secret: string, header: string, body: Ref<u8[]>, now: i64, toler
 
 // Standard Webhooks: webhook-signature is space-separated v1,<base64> over "<id>.<timestamp>.<body>",
 // keyed by the secret's bytes after whsec_.
-function standard(secret: string, headers: Ref<Headers>, body: Ref<u8[]>, now: i64, tolerance: i64): boolean {
+function standard(
+  secret: string,
+  headers: Ref<Headers>,
+  body: Ref<u8[]>,
+  now: i64,
+  tolerance: i64,
+): boolean {
   const id = headers.get("webhook-id") ?? "";
   const ts = headers.get("webhook-timestamp") ?? "";
   if (id === "" || !fresh(ts, now, tolerance)) return false;
@@ -97,7 +155,12 @@ function standard(secret: string, headers: Ref<Headers>, body: Ref<u8[]>, now: i
   } catch (e) {
     return false;
   }
-  const expected = signed("sha256", key, [id + "." + ts + ".", body.clone()], "base64");
+  const expected = signed(
+    "sha256",
+    key,
+    [id + "." + ts + ".", body.clone()],
+    "base64",
+  );
   let ok = false;
   for (const item of (headers.get("webhook-signature") ?? "").split(" ")) {
     if (item.startsWith("v1,")) ok = same(item.slice(3), expected) || ok;
@@ -107,7 +170,12 @@ function standard(secret: string, headers: Ref<Headers>, body: Ref<u8[]>, now: i
 
 // A Router middleware answering 401 to a webhook whose signature doesn't verify, without running
 // the route. The body is read to check it and left in place for the route to read.
-export function webhook(options: WebhookOptions): (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response> {
+export function webhook(
+  options: WebhookOptions,
+): (
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+) => Promise<Response> {
   return async (req, next) => {
     let r = req;
     const body = await r.bytes();
@@ -124,21 +192,47 @@ export type WebhookEndpoint = { url: string; secret: string };
 // retryDelaysMs is how long to wait before each retry, Standard Webhooks' schedule by default (5s,
 // 5m, 30m, 2h, 5h, 10h, 10h); disableAfter is how many messages in a row may fail every attempt
 // before their endpoint is disabled, 5 by default; timeoutMs bounds each attempt, 15000 by default.
-export type WebhookSenderOptions = { retryDelaysMs?: i64[]; disableAfter?: i64; timeoutMs?: i64 };
+export type WebhookSenderOptions = {
+  retryDelaysMs?: i64[];
+  disableAfter?: i64;
+  timeoutMs?: i64;
+};
 
 // One delivery attempt: when it started in milliseconds since the epoch, the response's status, 0
 // when there was none, and the error that stopped it, "" for none.
-export type WebhookAttempt = { at: i64; status: i64; error: string; durationMs: f64 };
+export type WebhookAttempt = {
+  at: i64;
+  status: i64;
+  error: string;
+  durationMs: f64;
+};
 
 // A message and what became of it: pending while attempts remain, delivered on a 2xx, failed once
 // every attempt failed, skipped when its endpoint was disabled.
-export type WebhookMessage = { id: string; endpoint: string; eventType: string; state: string; attempts: WebhookAttempt[] };
+export type WebhookMessage = {
+  id: string;
+  endpoint: string;
+  eventType: string;
+  state: string;
+  attempts: WebhookAttempt[];
+};
 
 // An endpoint's state: whether it is disabled, and how many messages in a row failed.
-export type WebhookEndpointState = { url: string; disabled: boolean; failures: i64 };
+export type WebhookEndpointState = {
+  url: string;
+  disabled: boolean;
+  failures: i64;
+};
 
 type Endpoint = { url: string; key: u8[]; disabled: boolean; failures: i64 };
-type Sending = { endpoints: Lock<Map<string, Endpoint>>; messages: Lock<Map<string, WebhookMessage>>; pending: Atomic<i64>; delays: i64[]; disableAfter: i64; timeoutMs: i64 };
+type Sending = {
+  endpoints: Lock<Map<string, Endpoint>>;
+  messages: Lock<Map<string, WebhookMessage>>;
+  pending: Atomic<i64>;
+  delays: i64[];
+  disableAfter: i64;
+  timeoutMs: i64;
+};
 
 // Outbound webhooks: each message is signed as Standard Webhooks signs them and delivered by a task
 // of its own, retried on a non-2xx or a failure, with every attempt recorded. Clones share it.
@@ -152,7 +246,9 @@ export class WebhookSender {
       endpoints: new Lock(new Map<string, Endpoint>()),
       messages: new Lock(new Map<string, WebhookMessage>()),
       pending: new Atomic(0),
-      delays: options.retryDelaysMs ?? [5000, 300000, 1800000, 7200000, 18000000, 36000000, 36000000],
+      delays: options.retryDelaysMs ?? [
+        5000, 300000, 1800000, 7200000, 18000000, 36000000, 36000000,
+      ],
       disableAfter: options.disableAfter ?? 5,
       timeoutMs: options.timeoutMs ?? 15000,
     });
@@ -166,7 +262,9 @@ export class WebhookSender {
 
   // Adds the endpoint under name, or replaces it, enabled. A secret that isn't base64 throws.
   addEndpoint(name: string, endpoint: WebhookEndpoint): void throws TypeError {
-    const encoded = endpoint.secret.startsWith("whsec_") ? endpoint.secret.slice(6) : endpoint.secret;
+    const encoded = endpoint.secret.startsWith("whsec_")
+      ? endpoint.secret.slice(6)
+      : endpoint.secret;
     const key = u8.fromBase64(encoded);
     this.#state.endpoints.update((m) => {
       m.set(name, { url: endpoint.url, key, disabled: false, failures: 0 });
@@ -176,7 +274,9 @@ export class WebhookSender {
   endpoint(name: string): WebhookEndpointState | null {
     return this.#state.endpoints.update((m): WebhookEndpointState | null => {
       const e = m.get(name);
-      return e === undefined ? null : { url: e.url.clone(), disabled: e.disabled, failures: e.failures };
+      return e === undefined
+        ? null
+        : { url: e.url.clone(), disabled: e.disabled, failures: e.failures };
     });
   }
 
@@ -184,19 +284,36 @@ export class WebhookSender {
   enable(name: string): void {
     this.#state.endpoints.update((m) => {
       const e = m.get(name);
-      if (e !== undefined) m.set(name, { url: e.url.clone(), key: e.key.clone(), disabled: false, failures: 0 });
+      if (e !== undefined)
+        m.set(name, {
+          url: e.url.clone(),
+          key: e.key.clone(),
+          disabled: false,
+          failures: 0,
+        });
     });
   }
 
   // Queues payload, a JSON text, for the endpoint named, giving the message's id. A message for a
   // disabled endpoint is recorded as skipped and not sent; an endpoint never added throws.
-  async send(name: string, eventType: string, payload: string): Promise<string> throws TypeError {
+  async send(
+    name: string,
+    eventType: string,
+    payload: string,
+  ): Promise<string> throws TypeError {
     const found = this.endpoint(name);
-    if (found === null) throw new TypeError("no webhook endpoint named " + JSON.stringify(name));
+    if (found === null)
+      throw new TypeError("no webhook endpoint named " + JSON.stringify(name));
     const id = "msg_" + randomUUID().replaceAll("-", "");
     const state = found.disabled ? "skipped" : "pending";
     this.#state.messages.update((m) => {
-      m.set(id.clone(), { id: id.clone(), endpoint: name.clone(), eventType: eventType.clone(), state: state.clone(), attempts: [] });
+      m.set(id.clone(), {
+        id: id.clone(),
+        endpoint: name.clone(),
+        eventType: eventType.clone(),
+        state: state.clone(),
+        attempts: [],
+      });
     });
     if (state === "pending") {
       this.#state.pending.add(1);
@@ -219,7 +336,12 @@ export class WebhookSender {
   }
 }
 
-async function deliver(state: shared<Sending>, id: string, name: string, payload: string): Promise<void> {
+async function deliver(
+  state: shared<Sending>,
+  id: string,
+  name: string,
+  payload: string,
+): Promise<void> {
   let delivered = false;
   for (let n: i64 = 0; n <= (state.delays.length as i64) && !delivered; n++) {
     if (n > 0) await sleep(state.delays[(n - 1) as usize]);
@@ -257,7 +379,12 @@ async function deliver(state: shared<Sending>, id: string, name: string, payload
   state.pending.sub(1);
 }
 
-async function attemptOnce(target: Endpoint, id: string, payload: string, timeoutMs: i64): Promise<WebhookAttempt> {
+async function attemptOnce(
+  target: Endpoint,
+  id: string,
+  payload: string,
+  timeoutMs: i64,
+): Promise<WebhookAttempt> {
   const at = Date.now();
   const began = performance.now();
   const timestamp = String(at / 1000);
@@ -266,12 +393,30 @@ async function attemptOnce(target: Endpoint, id: string, payload: string, timeou
   headers.set("webhook-id", id.clone());
   headers.set("webhook-timestamp", timestamp.clone());
   const signedParts: (string | u8[])[] = [id + "." + timestamp + "." + payload];
-  headers.set("webhook-signature", "v1," + signed("sha256", target.key.clone(), signedParts, "base64"));
+  headers.set(
+    "webhook-signature",
+    "v1," + signed("sha256", target.key.clone(), signedParts, "base64"),
+  );
   try {
-    const res = await fetch(target.url, { method: "POST", headers, body: payload, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(target.url, {
+      method: "POST",
+      headers,
+      body: payload,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     await res.text();
-    return { at, status: res.status, error: "", durationMs: performance.now() - began };
+    return {
+      at,
+      status: res.status,
+      error: "",
+      durationMs: performance.now() - began,
+    };
   } catch (e) {
-    return { at, status: 0, error: e.message.clone(), durationMs: performance.now() - began };
+    return {
+      at,
+      status: 0,
+      error: e.message.clone(),
+      durationMs: performance.now() - began,
+    };
   }
 }

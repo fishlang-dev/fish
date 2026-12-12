@@ -40,7 +40,10 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 // Whether an entry at level from module (none, for the functions above) would be written, so a
 // costly message is made only when it will be.
 export function enabled(level: LogLevel, module: string = ""): boolean {
-  return __logOn(level === "debug" ? 0 : level === "info" ? 1 : level === "warn" ? 2 : 3, module);
+  return __logOn(
+    level === "debug" ? 0 : level === "info" ? 1 : level === "warn" ? 2 : 3,
+    module,
+  );
 }
 
 // A module's logger, whose entries carry "module" and are filtered by FISH_LOG's directive for it.
@@ -53,25 +56,29 @@ export class Logger {
 
   debug(message: string, fields?: LogFields): void {
     if (!__logOn(0, this.module)) return;
-    if (fields !== null) __logWrite(0, this.module, message, JSON.stringify(fields));
+    if (fields !== null)
+      __logWrite(0, this.module, message, JSON.stringify(fields));
     else __logWrite(0, this.module, message, "");
   }
 
   info(message: string, fields?: LogFields): void {
     if (!__logOn(1, this.module)) return;
-    if (fields !== null) __logWrite(1, this.module, message, JSON.stringify(fields));
+    if (fields !== null)
+      __logWrite(1, this.module, message, JSON.stringify(fields));
     else __logWrite(1, this.module, message, "");
   }
 
   warn(message: string, fields?: LogFields): void {
     if (!__logOn(2, this.module)) return;
-    if (fields !== null) __logWrite(2, this.module, message, JSON.stringify(fields));
+    if (fields !== null)
+      __logWrite(2, this.module, message, JSON.stringify(fields));
     else __logWrite(2, this.module, message, "");
   }
 
   error(message: string, fields?: LogFields): void {
     if (!__logOn(3, this.module)) return;
-    if (fields !== null) __logWrite(3, this.module, message, JSON.stringify(fields));
+    if (fields !== null)
+      __logWrite(3, this.module, message, JSON.stringify(fields));
     else __logWrite(3, this.module, message, "");
   }
 }

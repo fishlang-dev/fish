@@ -1,5 +1,5 @@
-import { readFileSync, realpathSync } from "node:fs";
-import { relative } from "node:path";
+import { readFileSync, realpathSync } from "std:fs";
+import { relative } from "std:path";
 import { locate } from "./diag.fsh";
 import { fishFiles } from "./fmt.fsh";
 import { resolveSpecifier } from "./modules.fsh";
@@ -10,19 +10,41 @@ import { testOf } from "./tests.fsh";
 // file the manifest names, or one a command runs on its own: a program with a top-level `main`, or
 // a file of tests. Whatever might be used is left out, so what is listed can go.
 
-export type UnusedExport = { file: string; name: string; line: usize; col: usize };
+export type UnusedExport = {
+  file: string;
+  name: string;
+  line: usize;
+  col: usize;
+};
 // Paths are relative to the package's directory; `unread` lists the files that couldn't be read or
 // parsed, whose imports aren't known, so what they import may be listed wrongly.
-export type Unused = { files: string[]; exports: UnusedExport[]; dependencies: string[]; unread: string[] };
+export type Unused = {
+  files: string[];
+  exports: UnusedExport[];
+  dependencies: string[];
+  unread: string[];
+};
 
 // An import of another file of the package: the names it takes, or `all` when it takes the module
 // whole, through a namespace import, `export *` or `require`.
 type Edge = { file: string; names: string[]; all: boolean };
 type Exported = { name: string; at: usize };
-type Read = { path: string; src: string; read: boolean; entry: boolean; edges: Edge[]; exports: Exported[]; packages: string[] };
+type Read = {
+  path: string;
+  src: string;
+  read: boolean;
+  entry: boolean;
+  edges: Edge[];
+  exports: Exported[];
+  packages: string[];
+};
 
 /** @throws {IoError} */
-export function unused(dir: string, entries: Ref<string[]>, dependencies: Ref<string[]>): Unused {
+export function unused(
+  dir: string,
+  entries: Ref<string[]>,
+  dependencies: Ref<string[]>,
+): Unused {
   const root = realpathSync(dir);
   let problems: string[] = [];
   let files: Read[] = [];
@@ -39,7 +61,8 @@ export function unused(dir: string, entries: Ref<string[]>, dependencies: Ref<st
     if (real !== undefined) named.add(real);
   }
   let pending: usize[] = [];
-  for (let i: usize = 0; i < files.length; i++) if (files[i]!.entry || named.has(files[i]!.path)) pending.push(i);
+  for (let i: usize = 0; i < files.length; i++)
+    if (files[i]!.entry || named.has(files[i]!.path)) pending.push(i);
   let reached = new Set<usize>();
   let used = new Map<string, Set<string>>();
   let whole = new Set<string>();
@@ -78,7 +101,9 @@ export function unused(dir: string, entries: Ref<string[]>, dependencies: Ref<st
       out.exports.push({ file: shown, name: x.name, line, col });
     }
   }
-  for (const d of dependencies) if (!packages.some((p) => p === d || p.startsWith(`${d}/`))) out.dependencies.push(d);
+  for (const d of dependencies)
+    if (!packages.some((p) => p === d || p.startsWith(`${d}/`)))
+      out.dependencies.push(d);
   return out;
 }
 
@@ -91,7 +116,15 @@ function realOf(path: string): string | undefined {
 }
 
 function readFile(path: string): Read {
-  let f: Read = { path, src: "", read: false, entry: false, edges: [], exports: [], packages: [] };
+  let f: Read = {
+    path,
+    src: "",
+    read: false,
+    entry: false,
+    edges: [],
+    exports: [],
+    packages: [],
+  };
   let statements: Stmt[] = [];
   try {
     f.src = readFileSync(path, "utf8");
@@ -122,8 +155,18 @@ function take(f: Mut<Read>, s: Ref<Stmt>) {
       f.exports.push({ name: "default", at: s.start });
       break;
     case "exportNamed":
-      for (const sp of s.specifiers) f.exports.push({ name: sp.alias !== undefined ? sp.alias : sp.name, at: sp.start });
-      if (s.module !== undefined) edge(f, s.module, s.specifiers.map((sp) => sp.name), false);
+      for (const sp of s.specifiers)
+        f.exports.push({
+          name: sp.alias !== undefined ? sp.alias : sp.name,
+          at: sp.start,
+        });
+      if (s.module !== undefined)
+        edge(
+          f,
+          s.module,
+          s.specifiers.map((sp) => sp.name),
+          false,
+        );
       break;
     case "exportAll":
       if (s.alias !== undefined) f.exports.push({ name: s.alias, at: s.start });
@@ -171,7 +214,8 @@ function declared(body: Ref<Stmt>): string[] {
     }
     case "let": {
       let names: string[] = [];
-      for (const d of body.declarations) if (d.target.kind === "ident") names.push(d.target.name);
+      for (const d of body.declarations)
+        if (d.target.kind === "ident") names.push(d.target.name);
       return names;
     }
     case "declare":
@@ -191,17 +235,44 @@ function edge(f: Mut<Read>, specifier: string, names: string[], all: boolean) {
   const from = f.path;
   let looked: string[] = [];
   try {
-    const file = realpathSync(resolveSpecifier(from, specifier, { start: 0, end: 0 }, looked));
+    const file = realpathSync(
+      resolveSpecifier(from, specifier, { start: 0, end: 0 }, looked),
+    );
     f.edges.push({ file, names, all });
   } catch (_e) {}
 }
 
 export function formatUnused(u: Ref<Unused>): string {
   let sections: string[] = [];
-  if (u.files.length > 0) sections.push([`files no entry point reaches (${u.files.length})`, ...u.files.map((f) => `  ${f}`)].join("\n"));
-  if (u.exports.length > 0) sections.push([`exports nothing imports (${u.exports.length})`, ...u.exports.map((x) => `  ${x.file}:${x.line}:${x.col}  ${x.name}`)].join("\n"));
-  if (u.dependencies.length > 0) sections.push([`dependencies nothing imports (${u.dependencies.length})`, ...u.dependencies.map((d) => `  ${d}`)].join("\n"));
-  if (u.unread.length > 0) sections.push([`files that couldn't be read, so what they import isn't known (${u.unread.length})`, ...u.unread.map((f) => `  ${f}`)].join("\n"));
-  if (sections.length === 0) return "nothing unused: every file, export and dependency is reached from an entry point";
+  if (u.files.length > 0)
+    sections.push(
+      [
+        `files no entry point reaches (${u.files.length})`,
+        ...u.files.map((f) => `  ${f}`),
+      ].join("\n"),
+    );
+  if (u.exports.length > 0)
+    sections.push(
+      [
+        `exports nothing imports (${u.exports.length})`,
+        ...u.exports.map((x) => `  ${x.file}:${x.line}:${x.col}  ${x.name}`),
+      ].join("\n"),
+    );
+  if (u.dependencies.length > 0)
+    sections.push(
+      [
+        `dependencies nothing imports (${u.dependencies.length})`,
+        ...u.dependencies.map((d) => `  ${d}`),
+      ].join("\n"),
+    );
+  if (u.unread.length > 0)
+    sections.push(
+      [
+        `files that couldn't be read, so what they import isn't known (${u.unread.length})`,
+        ...u.unread.map((f) => `  ${f}`),
+      ].join("\n"),
+    );
+  if (sections.length === 0)
+    return "nothing unused: every file, export and dependency is reached from an entry point";
   return sections.join("\n\n");
 }

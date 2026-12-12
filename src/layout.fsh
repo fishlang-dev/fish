@@ -1,12 +1,28 @@
 import type { Builder } from "./arithmetic.fsh";
-import assert from "node:assert";
+import assert from "std:assert";
 import { category, ofKind, typeofTest } from "./narrow.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { byteSize, placedParts, sizeOf, words } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
-import { idOf, integerInfo, isInteger, isLock, isNumeric, literalText, TypeMap, type ArrayType, type ClassType, type Field, type LiteralType, type ObjectType, type Type, type UnionType, type Typing } from "./typing.fsh";
+import {
+  idOf,
+  integerInfo,
+  isInteger,
+  isLock,
+  isNumeric,
+  literalText,
+  TypeMap,
+  type ArrayType,
+  type ClassType,
+  type Field,
+  type LiteralType,
+  type ObjectType,
+  type Type,
+  type UnionType,
+  type Typing,
+} from "./typing.fsh";
 
 // How each type is laid out in LLVM IR, and how a value moves between two types that hold it
 // differently.
@@ -15,7 +31,8 @@ function primitive(t: string): string {
   if (t === "i8" || t === "u8") return "i8";
   if (t === "i16" || t === "u16") return "i16";
   if (t === "i32" || t === "u32") return "i32";
-  if (t === "i64" || t === "u64" || t === "isize" || t === "usize") return "i64";
+  if (t === "i64" || t === "u64" || t === "isize" || t === "usize")
+    return "i64";
   if (t === "i128" || t === "u128") return "i128";
   if (t === "f32") return "float";
   if (t === "f64") return "double";
@@ -32,7 +49,8 @@ function settled(typing: Ref<Typing>, t: Type): Type {
   const r = typing.rec(t);
   if (r.kind === "brand") return r.base;
   if (r.kind === "pattern") return "string";
-  if (r.kind === "param" && r.concrete !== undefined && r.within !== true) return settled(typing, r.concrete);
+  if (r.kind === "param" && r.concrete !== undefined && r.within !== true)
+    return settled(typing, r.concrete);
   return t;
 }
 
@@ -42,16 +60,36 @@ type Shape = { text: string; inner: Type[] };
 function shapeOf(typing: Ref<Typing>, t: Type): Shape {
   if (typeof t === "string") return { text: t, inner: [] };
   const r = typing.rec(t);
-  if (r.kind === "class") return r.generic !== undefined ? { text: `class ${r.generic.name}<>`, inner: [...r.generic.args] } : { text: `class ${r.name}`, inner: [] };
-  if (r.kind === "object") return { text: `{${r.fields.map((f) => f.name).join(",")}}${r.tuple === true ? "t" : ""}`, inner: r.fields.map((f) => f.type) };
+  if (r.kind === "class")
+    return r.generic !== undefined
+      ? { text: `class ${r.generic.name}<>`, inner: [...r.generic.args] }
+      : { text: `class ${r.name}`, inner: [] };
+  if (r.kind === "object")
+    return {
+      text: `{${r.fields.map((f) => f.name).join(",")}}${r.tuple === true ? "t" : ""}`,
+      inner: r.fields.map((f) => f.type),
+    };
   if (r.kind === "union") return { text: "|", inner: [...r.members] };
   if (r.kind === "array") return { text: "[]", inner: [r.element] };
   if (r.kind === "fixed") return { text: `[${r.size}]`, inner: [r.element] };
-  if (r.kind === "literal") return { text: typeof r.value === "string" ? JSON.stringify(r.value) : typeof r.value === "boolean" ? `${r.value}` : `${literalText(r.value)}n`, inner: [] };
+  if (r.kind === "literal")
+    return {
+      text:
+        typeof r.value === "string"
+          ? JSON.stringify(r.value)
+          : typeof r.value === "boolean"
+            ? `${r.value}`
+            : `${literalText(r.value)}n`,
+      inner: [],
+    };
   if (r.kind === "interior") return { text: `${r.which}<>`, inner: [r.of] };
   // Any other type is laid out as what it holds, as `layoutOf` reads it, so it is colored by that.
-  const held: Ref<Field[]> = r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
-  return { text: `${r.kind}(${held.map((f) => f.name).join(",")})`, inner: held.map((f) => f.type) };
+  const held: Ref<Field[]> =
+    r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
+  return {
+    text: `${r.kind}(${held.map((f) => f.name).join(",")})`,
+    inner: held.map((f) => f.type),
+  };
 }
 
 // The color of every type `roots` reach, from only what each holds, so a type is colored the same
@@ -65,7 +103,13 @@ function shapeOf(typing: Ref<Typing>, t: Type): Shape {
 // `known` holds the colors of types already colored, and `signatures` the color of each cycle's
 // type by what it holds, which a type made later and holding the same is colored as; the
 // signatures this coloring finds are added to `found`.
-function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Type, [i64, i64]>>, signatures: Ref<Map<string, [i64, i64]>>, found: Mut<Map<string, [i64, i64]>>): TypeMap<Type, [i64, i64]> {
+function colored(
+  typing: Ref<Typing>,
+  roots: Ref<Type[]>,
+  known: Ref<TypeMap<Type, [i64, i64]>>,
+  signatures: Ref<Map<string, [i64, i64]>>,
+  found: Mut<Map<string, [i64, i64]>>,
+): TypeMap<Type, [i64, i64]> {
   let index = new TypeMap<Type, usize>();
   let types: Type[] = [];
   let shapes: Shape[] = [];
@@ -86,7 +130,8 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
     // A brand is laid out as its base and held as one, so it is colored as its base, and a
     // pattern as a string.
     shape.inner = shape.inner.map((c) => unbranded(typing, c));
-    for (const c of shape.inner) if (typeof c !== "string" && !index.has(c)) queue.push(c);
+    for (const c of shape.inner)
+      if (typeof c !== "string" && !index.has(c)) queue.push(c);
     shapes.push(shape);
   }
   // Each type's shape hashed once, and each inner type as its index, or as a primitive's place
@@ -99,7 +144,12 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
     shapeA.push(hashed(x.text, 131, PRIME_A));
     shapeB.push(hashed(x.text, 137, PRIME_B));
     let edges: i64[] = [];
-    for (const c of x.inner) edges.push(typeof c === "string" ? -1 - (primitiveAt(primitives, c) as i64) : (index.get(c)! as i64));
+    for (const c of x.inner)
+      edges.push(
+        typeof c === "string"
+          ? -1 - (primitiveAt(primitives, c) as i64)
+          : (index.get(c)! as i64),
+      );
     inner.push(edges);
   }
   // A primitive's hash in each lane, worked out once.
@@ -127,17 +177,37 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
   let reaches: boolean[] = [];
   for (let i: usize = 0; i < types.length; i++) reaches.push(false);
   for (const group of groups) {
-    const cyclic = group.length > 1 || inner[group[0]!]!.includes(group[0]! as i64);
+    const cyclic =
+      group.length > 1 || inner[group[0]!]!.includes(group[0]! as i64);
     let r = cyclic;
-    for (const i of group) for (const c of inner[i]!) if (c >= 0 && reaches[c as usize]!) r = true;
+    for (const i of group)
+      for (const c of inner[i]!) if (c >= 0 && reaches[c as usize]!) r = true;
     for (const i of group) reaches[i] = r && !kept[i]!;
   }
   // Types reaching no cycle are colored exactly first, from what they hold.
   for (const group of groups) {
     const i = group[0]!;
     if (group.length > 1 || reaches[i]! || kept[i]!) continue;
-    const [x, y] = combined(shapeA[i]!, shapeB[i]!, inner[i]!, colorA, colorB, primitiveA, primitiveB, undefined, 1);
-    const key = signatureOf(shapeA[i]!, shapeB[i]!, inner[i]!, colorA, colorB, primitiveA, primitiveB);
+    const [x, y] = combined(
+      shapeA[i]!,
+      shapeB[i]!,
+      inner[i]!,
+      colorA,
+      colorB,
+      primitiveA,
+      primitiveB,
+      undefined,
+      1,
+    );
+    const key = signatureOf(
+      shapeA[i]!,
+      shapeB[i]!,
+      inner[i]!,
+      colorA,
+      colorB,
+      primitiveA,
+      primitiveB,
+    );
     const same = signatures.get(key);
     colorA[i] = same !== undefined ? same![0] : x;
     colorB[i] = same !== undefined ? same![1] : y;
@@ -167,7 +237,13 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
         continue;
       }
       let key = `${cls[i]!}`;
-      for (const c of inner[i]!) key += c < 0 ? `,p${-1 - c}` : reaches[c as usize]! ? `,c${cls[c as usize]!}` : `,x${colorA[c as usize]!}.${colorB[c as usize]!}`;
+      for (const c of inner[i]!)
+        key +=
+          c < 0
+            ? `,p${-1 - c}`
+            : reaches[c as usize]!
+              ? `,c${cls[c as usize]!}`
+              : `,x${colorA[c as usize]!}.${colorB[c as usize]!}`;
       if (!ids.has(key)) ids.set(key, ids.size as i64);
       next.push(ids.get(key)!);
     }
@@ -177,11 +253,17 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
   }
   // Each class is colored through one of its types, the first met, which every edge then leads to.
   let first = new Map<i64, usize>();
-  for (let i: usize = 0; i < types.length; i++) if (reaches[i]! && !first.has(cls[i]!)) first.set(cls[i]!, i);
+  for (let i: usize = 0; i < types.length; i++)
+    if (reaches[i]! && !first.has(cls[i]!)) first.set(cls[i]!, i);
   let merged: i64[][] = [];
   for (let i: usize = 0; i < types.length; i++) {
     let edges: i64[] = [];
-    for (const c of inner[i]!) edges.push(c >= 0 && reaches[c as usize]! ? (first.get(cls[c as usize]!)! as i64) : c);
+    for (const c of inner[i]!)
+      edges.push(
+        c >= 0 && reaches[c as usize]!
+          ? (first.get(cls[c as usize]!)! as i64)
+          : c,
+      );
     merged.push(edges);
   }
   for (const group of cyclesOf(merged)) {
@@ -190,19 +272,34 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
     if (group.length === 1 && first.get(cls[lead]!) !== lead) continue;
     let member = new Set<i64>();
     for (const i of group) member.add(i as i64);
-    const cyclic = group.length > 1 || merged[group[0]!]!.includes(group[0]! as i64);
+    const cyclic =
+      group.length > 1 || merged[group[0]!]!.includes(group[0]! as i64);
     // Refinement stops a round after it splits the cycle's members no further, which its own
     // structure decides, whatever else the program holds.
     let classes: usize = 0;
     let settled = false;
     // ponytail: at most ROUNDS rounds, so two members of one cycle differing only deeper than that
     // would share a color, which `typeDefinitions` refuses; raise it if that ever happens.
-    const rounds = cyclic ? (group.length + 1 < ROUNDS ? group.length + 1 : ROUNDS) : 1;
+    const rounds = cyclic
+      ? group.length + 1 < ROUNDS
+        ? group.length + 1
+        : ROUNDS
+      : 1;
     for (let round: usize = 0; round < rounds && !settled; round++) {
       let nextA: i64[] = [];
       let nextB: i64[] = [];
       for (const i of group) {
-        const [x, y] = combined(shapeA[i]!, shapeB[i]!, merged[i]!, colorA, colorB, primitiveA, primitiveB, cyclic ? member : undefined, cyclic ? 5 : 1);
+        const [x, y] = combined(
+          shapeA[i]!,
+          shapeB[i]!,
+          merged[i]!,
+          colorA,
+          colorB,
+          primitiveA,
+          primitiveB,
+          cyclic ? member : undefined,
+          cyclic ? 5 : 1,
+        );
         nextA.push(x);
         nextB.push(y);
       }
@@ -212,7 +309,8 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
       }
       if (cyclic) {
         let seen = new Set<string>();
-        for (let k: usize = 0; k < group.length; k++) seen.add(`${nextA[k]!}.${nextB[k]!}`);
+        for (let k: usize = 0; k < group.length; k++)
+          seen.add(`${nextA[k]!}.${nextB[k]!}`);
         if (seen.size === classes) settled = true;
         classes = seen.size;
       }
@@ -224,7 +322,19 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
     colorA[i] = colorA[lead]!;
     colorB[i] = colorB[lead]!;
     // A type made later holding what this one holds is this one, colored the same.
-    if (lead === i) found.set(signatureOf(shapeA[i]!, shapeB[i]!, merged[i]!, colorA, colorB, primitiveA, primitiveB), [colorA[i]!, colorB[i]!]);
+    if (lead === i)
+      found.set(
+        signatureOf(
+          shapeA[i]!,
+          shapeB[i]!,
+          merged[i]!,
+          colorA,
+          colorB,
+          primitiveA,
+          primitiveB,
+        ),
+        [colorA[i]!, colorB[i]!],
+      );
   }
   let out = new TypeMap<Type, [i64, i64]>();
   for (let i: usize = 0; i < types.length; i++) {
@@ -246,7 +356,17 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
 
 // A type's color from its shape's hashes and its inner types' colors, in each lane; `member`
 // marks the inner types of the same cycle, told from those outside it, and `end` closes the hash.
-function combined(shapeA: i64, shapeB: i64, edges: Ref<i64[]>, colorA: Ref<i64[]>, colorB: Ref<i64[]>, primitiveA: Ref<i64[]>, primitiveB: Ref<i64[]>, member: Ref<Set<i64>> | undefined, end: i64): [i64, i64] {
+function combined(
+  shapeA: i64,
+  shapeB: i64,
+  edges: Ref<i64[]>,
+  colorA: Ref<i64[]>,
+  colorB: Ref<i64[]>,
+  primitiveA: Ref<i64[]>,
+  primitiveB: Ref<i64[]>,
+  member: Ref<Set<i64>> | undefined,
+  end: i64,
+): [i64, i64] {
   let x = shapeA;
   let y = shapeB;
   for (const c of edges) {
@@ -256,13 +376,28 @@ function combined(shapeA: i64, shapeB: i64, edges: Ref<i64[]>, colorA: Ref<i64[]
     x = (mixed(x, PRIME_A) * 131 + ca + mark) % PRIME_A;
     y = (mixed(y, PRIME_B) * 137 + cb + mark) % PRIME_B;
   }
-  return [mixed((x * 131 + end) % PRIME_A, PRIME_A), mixed((y * 137 + end) % PRIME_B, PRIME_B)];
+  return [
+    mixed((x * 131 + end) % PRIME_A, PRIME_A),
+    mixed((y * 137 + end) % PRIME_B, PRIME_B),
+  ];
 }
 
 // What a type holds, by its shape and its inner types' colors, as a key.
-function signatureOf(shapeA: i64, shapeB: i64, edges: Ref<i64[]>, colorA: Ref<i64[]>, colorB: Ref<i64[]>, primitiveA: Ref<i64[]>, primitiveB: Ref<i64[]>): string {
+function signatureOf(
+  shapeA: i64,
+  shapeB: i64,
+  edges: Ref<i64[]>,
+  colorA: Ref<i64[]>,
+  colorB: Ref<i64[]>,
+  primitiveA: Ref<i64[]>,
+  primitiveB: Ref<i64[]>,
+): string {
   let key = `${shapeA}.${shapeB}`;
-  for (const c of edges) key += c < 0 ? `,${primitiveA[(-1 - c) as usize]!}` : `,${colorA[c as usize]!}.${colorB[c as usize]!}`;
+  for (const c of edges)
+    key +=
+      c < 0
+        ? `,${primitiveA[(-1 - c) as usize]!}`
+        : `,${colorA[c as usize]!}.${colorB[c as usize]!}`;
   return key;
 }
 
@@ -318,7 +453,8 @@ function cyclesOf(edges: Ref<i64[][]>): usize[][] {
           stack.push(w);
           onStack[w] = true;
           frames.push([w, 0]);
-        } else if (onStack[w]! && (order[w]! as usize) < low[v]!) low[v] = order[w]! as usize;
+        } else if (onStack[w]! && (order[w]! as usize) < low[v]!)
+          low[v] = order[w]! as usize;
         continue;
       }
       frames.pop();
@@ -378,34 +514,53 @@ function base36(n: i64): string {
 // A text's polynomial hash modulo `prime`, by its UTF-16 units.
 function hashed(text: string, base: i64, prime: i64): i64 {
   let h: i64 = 0;
-  for (let i: usize = 0; i < text.length; i++) h = (h * base + (text.charCodeAt(i) as i64) + 1) % prime;
+  for (let i: usize = 0; i < text.length; i++)
+    h = (h * base + (text.charCodeAt(i) as i64) + 1) % prime;
   return h;
 }
 
 // The name of the named struct a value of `t` is held as, for a class, object or union, from the
 // colors of the types it reaches; undefined for a type written out where it is used. A class is
 // named by its name and type arguments, an object or union by its color.
-function nameFrom(typing: Ref<Typing>, t: Type, colors: Ref<TypeMap<Type, [i64, i64]>>): string | undefined {
+function nameFrom(
+  typing: Ref<Typing>,
+  t: Type,
+  colors: Ref<TypeMap<Type, [i64, i64]>>,
+): string | undefined {
   if (!nameable(typing, t)) return undefined;
   const r = typing.rec(t as Exclude<Type, string>);
   const color = colorText(colors, t);
-  if (r.kind !== "class") return `%"<${r.kind === "union" ? "u" : "o"}.${color}>"`;
+  if (r.kind !== "class")
+    return `%"<${r.kind === "union" ? "u" : "o"}.${color}>"`;
   // A type argument is shown by its name when it has one a reader knows, else by its color.
   const shown = (a: Type): string => {
     if (typeof a === "string") return a;
     const x = typing.rec(a);
-    return x.kind === "class" && x.generic === undefined ? x.name : `#${colorText(colors, a)}`;
+    return x.kind === "class" && x.generic === undefined
+      ? x.name
+      : `#${colorText(colors, a)}`;
   };
-  const text = r.generic !== undefined ? `${r.generic.name}<${r.generic.args.map((a) => shown(a)).join(",")}>` : r.name;
+  const text =
+    r.generic !== undefined
+      ? `${r.generic.name}<${r.generic.args.map((a) => shown(a)).join(",")}>`
+      : r.name;
   // A class name holding a quote or a backslash would need escaping in the IR, so it takes its color.
-  return /^[\w$.<>,:|\[\]{}=+#-]+$/.test(text) ? `%"<${text}>"` : `%"<c.${color}>"`;
+  return /^[\w$.<>,:|\[\]{}=+#-]+$/.test(text)
+    ? `%"<${text}>"`
+    : `%"<c.${color}>"`;
 }
 
 // Whether a value of `t` is held as a named struct: a class with a field, an object with one, or a union.
 function nameable(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return false;
   const r = typing.rec(t);
-  return (r.kind === "class" && (r.base !== undefined || r.fields.length > 0) && rustClassOf(typing, t) === undefined) || (r.kind === "object" && r.fields.length > 0) || r.kind === "union";
+  return (
+    (r.kind === "class" &&
+      (r.base !== undefined || r.fields.length > 0) &&
+      rustClassOf(typing, t) === undefined) ||
+    (r.kind === "object" && r.fields.length > 0) ||
+    r.kind === "union"
+  );
 }
 
 // A color as a name writes it.
@@ -420,15 +575,31 @@ export function typeName(typing: Ref<Typing>, t: Type): string | undefined {
   // Coloring walks everything `t` reaches, which a type with no name needn't pay for.
   if (!nameable(typing, t)) return undefined;
   let found = new Map<string, [i64, i64]>();
-  const colors = colored(typing, [t], typing.structColors, typing.structSignatures, found);
+  const colors = colored(
+    typing,
+    [t],
+    typing.structColors,
+    typing.structSignatures,
+    found,
+  );
   return nameFrom(typing, t, colors);
 }
 
 // Every type's named struct, and the colors the names come from, made once for codegen to read.
-export function structNames(typing: Ref<Typing>): { names: TypeMap<Type, string>; colors: TypeMap<Type, [i64, i64]>; signatures: Map<string, [i64, i64]> } {
+export function structNames(typing: Ref<Typing>): {
+  names: TypeMap<Type, string>;
+  colors: TypeMap<Type, [i64, i64]>;
+  signatures: Map<string, [i64, i64]>;
+} {
   const ids = typing.typeIds();
   let signatures = new Map<string, [i64, i64]>();
-  const colors = colored(typing, ids, new TypeMap<Type, [i64, i64]>(), new Map<string, [i64, i64]>(), signatures);
+  const colors = colored(
+    typing,
+    ids,
+    new TypeMap<Type, [i64, i64]>(),
+    new Map<string, [i64, i64]>(),
+    signatures,
+  );
   let names = new TypeMap<Type, string>();
   for (const t of ids) {
     const n = nameFrom(typing, t, colors);
@@ -472,7 +643,7 @@ export function scalarUses(text: string): i64 {
   let at: i64 = 0;
   while (text.startsWith('%"<', at)) {
     const end = text.indexOf("\n", at);
-    const line = text.slice(at, end < 0 ? text.length as i64 : end);
+    const line = text.slice(at, end < 0 ? (text.length as i64) : end);
     const split = line.indexOf(" = type ");
     if (split > 0) defined.set(line.slice(0, split), line.slice(split + 8));
     if (end < 0) return 0;
@@ -492,7 +663,11 @@ export function scalarUses(text: string): i64 {
 }
 
 // The scalars of a named struct type, from its definition, counted once per name.
-function scalarsOf(name: string, defined: Ref<Map<string, string>>, counted: Mut<Map<string, i64>>): i64 {
+function scalarsOf(
+  name: string,
+  defined: Ref<Map<string, string>>,
+  counted: Mut<Map<string, i64>>,
+): i64 {
   const known = counted.get(name);
   if (known !== undefined) return known;
   // A type that holds itself, through no pointer, can't be; a guess stops the loop all the same.
@@ -504,12 +679,20 @@ function scalarsOf(name: string, defined: Ref<Map<string, string>>, counted: Mut
 }
 
 // The scalars of the type written at `at` in `text`, and where it ends.
-function scalarsAt(text: string, at: usize, defined: Ref<Map<string, string>>, counted: Mut<Map<string, i64>>): { n: i64; end: usize } {
+function scalarsAt(
+  text: string,
+  at: usize,
+  defined: Ref<Map<string, string>>,
+  counted: Mut<Map<string, i64>>,
+): { n: i64; end: usize } {
   let i = at;
   while (i < text.length && text[i]! === " ") i++;
   if (text.startsWith('%"<', i as i64)) {
     const close = text.indexOf('"', (i + 3) as i64);
-    return { n: scalarsOf(text.slice(i as i64, close + 1), defined, counted), end: (close + 1) as usize };
+    return {
+      n: scalarsOf(text.slice(i as i64, close + 1), defined, counted),
+      end: (close + 1) as usize,
+    };
   }
   if (text[i]! === "{" || text[i]! === "<") {
     const closing = text[i]! === "{" ? "}" : ">";
@@ -532,13 +715,29 @@ function scalarsAt(text: string, at: usize, defined: Ref<Map<string, string>>, c
     while (end < text.length && text[end]! !== "]") end++;
     return { n: count * element.n, end: end + 1 };
   }
-  while (i < text.length && text[i]! !== "," && text[i]! !== "}" && text[i]! !== "]" && text[i]! !== ">" && text[i]! !== " ") i++;
+  while (
+    i < text.length &&
+    text[i]! !== "," &&
+    text[i]! !== "}" &&
+    text[i]! !== "]" &&
+    text[i]! !== ">" &&
+    text[i]! !== " "
+  )
+    i++;
   return { n: 1, end: i };
 }
 
 // Whether a code unit is one an unquoted IR name holds: a letter, a digit, `_`, `.`, `$` or `-`.
 function nameUnit(c: u16): boolean {
-  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 46 || c === 36 || c === 45;
+  return (
+    (c >= 48 && c <= 57) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    c === 95 ||
+    c === 46 ||
+    c === 36 ||
+    c === 45
+  );
 }
 
 // Every `@` name IR text uses, quoted names with their quotes, leaving out what string constants'
@@ -571,25 +770,36 @@ export function atNamesIn(text: string): string[] {
 
 // The name after the `@` at `sign`, quotes and all, if one is there.
 export function nameAt(text: string, sign: i64): string | undefined {
-  if (sign + 1 < (text.length as i64) && text.charCodeAt((sign + 1) as usize) === 34) {
+  if (
+    sign + 1 < (text.length as i64) &&
+    text.charCodeAt((sign + 1) as usize) === 34
+  ) {
     const close = text.indexOf('"', sign + 2);
     return close < 0 ? undefined : text.slice(sign + 1, close + 1);
   }
   let end = sign + 1;
-  while (end < (text.length as i64) && nameUnit(text.charCodeAt(end as usize))) end++;
+  while (end < (text.length as i64) && nameUnit(text.charCodeAt(end as usize)))
+    end++;
   return end > sign + 1 ? text.slice(sign + 1, end) : undefined;
 }
 
 // The first name after an `@` in `text`, as `/@("[^"]*"|[\w.$-]+)/` finds it.
 export function firstNameIn(text: string): string | undefined {
-  for (let sign = text.indexOf("@"); sign >= 0; sign = text.indexOf("@", sign + 1)) {
+  for (
+    let sign = text.indexOf("@");
+    sign >= 0;
+    sign = text.indexOf("@", sign + 1)
+  ) {
     const name = nameAt(text, sign);
     if (name !== undefined) return name;
   }
   return undefined;
 }
 
-export function typeDefinitions(typing: Ref<Typing>, texts: Ref<string[]>): string[] {
+export function typeDefinitions(
+  typing: Ref<Typing>,
+  texts: Ref<string[]>,
+): string[] {
   const used = (s: string): string[] => typeNamesIn(s);
   // The first type given each name, and every later one, which must be laid out as the first is.
   let byName = new Map<string, Type>();
@@ -617,7 +827,10 @@ export function typeDefinitions(typing: Ref<Typing>, texts: Ref<string[]>): stri
     if (!defs.has(m)) continue;
     const first = byName.get(m)!;
     const body = layoutOf(typing, first);
-    assert(layoutOf(typing, t) === body, `internal error: types laid out differently share the name ${m}: '${typing.show(first)}' as ${body} and '${typing.show(t)}' as ${layoutOf(typing, t)}`);
+    assert(
+      layoutOf(typing, t) === body,
+      `internal error: types laid out differently share the name ${m}: '${typing.show(first)}' as ${body} and '${typing.show(t)}' as ${layoutOf(typing, t)}`,
+    );
   }
   return [...defs.keys()].toSorted().map((n) => defs.get(n)!);
 }
@@ -643,16 +856,35 @@ export function layoutOf(typing: Ref<Typing>, t: Type): string {
   if (r.kind === "brand") return llvmOf(typing, r.base);
   if (r.kind === "pattern") return primitive("string");
   // A Rust type's handle is the pointer to its boxed value, the one field its class has.
-  if (r.kind === "ref" || r.kind === "pointer" || r.kind === "handle" || r.kind === "shared" || r.kind === "block" || r.kind === "map" || r.kind === "regex" || r.kind === "recursive" || rustClassOf(typing, t) !== undefined) return "ptr";
+  if (
+    r.kind === "ref" ||
+    r.kind === "pointer" ||
+    r.kind === "handle" ||
+    r.kind === "shared" ||
+    r.kind === "block" ||
+    r.kind === "map" ||
+    r.kind === "regex" ||
+    r.kind === "recursive" ||
+    rustClassOf(typing, t) !== undefined
+  )
+    return "ptr";
   if (r.kind === "array") return ARRAY;
   if (r.kind === "fixed") return `[${r.size} x ${llvmOf(typing, r.element)}]`;
   if (r.kind === "dyn") return DYN;
-  if (r.kind === "union") return `{ i32, [${words(typing, t as UnionType)} x i64] }`;
+  if (r.kind === "union")
+    return `{ i32, [${words(typing, t as UnionType)} x i64] }`;
   // Atomic instructions need whole bytes, so an atomic boolean is a byte.
-  if (r.kind === "interior") return isLock(r) ? `{ i32, ${llvmOf(typing, r.of)} }` : r.which === "Atomic" && settled(typing, r.of) === "boolean" ? "i8" : llvmOf(typing, r.of);
+  if (r.kind === "interior")
+    return isLock(r)
+      ? `{ i32, ${llvmOf(typing, r.of)} }`
+      : r.which === "Atomic" && settled(typing, r.of) === "boolean"
+        ? "i8"
+        : llvmOf(typing, r.of);
   let parts: string[] = [];
-  if (r.kind === "class" && r.base !== undefined) parts.push(llvmOf(typing, r.base));
-  const held: Ref<Field[]> = r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
+  if (r.kind === "class" && r.base !== undefined)
+    parts.push(llvmOf(typing, r.base));
+  const held: Ref<Field[]> =
+    r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
   for (const f of held) parts.push(llvmOf(typing, f.type));
   return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
 }
@@ -679,7 +911,12 @@ export interface Slots extends Builder {
   text(this: Mut<this>, value: string): string;
   deep(this: Mut<this>, a: string, b: string, type: Type): string;
   inspect(this: Mut<this>, v: string, type: Type): string;
-  operandOf(this: Mut<this>, x: Ref<Expr>, test: Ref<Expr>, guarded: boolean): string;
+  operandOf(
+    this: Mut<this>,
+    x: Ref<Expr>,
+    test: Ref<Expr>,
+    guarded: boolean,
+  ): string;
   valueType(this: Mut<this>, e: Ref<Expr>): Type;
 }
 
@@ -703,7 +940,13 @@ function deeper(path: string, i: usize): string {
 
 // Pushes the scalar parts of a `t` laid out at byte `at` onto `out`, giving false when one of them
 // spans two words or isn't a scalar this splits.
-function leavesInto(typing: Ref<Typing>, t: Type, at: usize, path: string, out: Mut<Leaf[]>): boolean {
+function leavesInto(
+  typing: Ref<Typing>,
+  t: Type,
+  at: usize,
+  path: string,
+  out: Mut<Leaf[]>,
+): boolean {
   const ll = llvmOf(typing, t);
   if (SCALARS.includes(ll)) {
     if ((at % 8) + scalarBytes(ll) > 8) return false;
@@ -730,19 +973,38 @@ function leavesInto(typing: Ref<Typing>, t: Type, at: usize, path: string, out: 
     if (at % 8 !== 0) return false;
     out.push({ path: deeper(path, 0), ll: "i32", at });
     const n = words(typing, t as UnionType);
-    for (let k: usize = 0; k < n; k++) out.push({ path: `${deeper(path, 1)}, ${k}`, ll: "i64", at: at + 8 + 8 * k });
+    for (let k: usize = 0; k < n; k++)
+      out.push({
+        path: `${deeper(path, 1)}, ${k}`,
+        ll: "i64",
+        at: at + 8 + 8 * k,
+      });
     return true;
   }
   if (r.kind === "fixed") {
     const [bytes, align] = sizeOf(typing, r.element);
-    const stride = (Math.ceil((bytes as f64) / (align as f64)) as usize) * align;
-    for (let i: usize = 0; i < r.size; i++) if (!leavesInto(typing, r.element, at + i * stride, deeper(path, i), out)) return false;
+    const stride =
+      (Math.ceil((bytes as f64) / (align as f64)) as usize) * align;
+    for (let i: usize = 0; i < r.size; i++)
+      if (!leavesInto(typing, r.element, at + i * stride, deeper(path, i), out))
+        return false;
     return true;
   }
-  if (r.kind === "interior" && !isLock(r)) return leavesInto(typing, r.of, at, path, out);
+  if (r.kind === "interior" && !isLock(r))
+    return leavesInto(typing, r.of, at, path, out);
   if (!ll.startsWith("%") && !ll.startsWith("{")) return false;
   const parts = placedParts(typing, t);
-  for (let i: usize = 0; i < parts.length; i++) if (!leavesInto(typing, parts[i]!.type, at + parts[i]!.offset, deeper(path, i), out)) return false;
+  for (let i: usize = 0; i < parts.length; i++)
+    if (
+      !leavesInto(
+        typing,
+        parts[i]!.type,
+        at + parts[i]!.offset,
+        deeper(path, i),
+        out,
+      )
+    )
+      return false;
   return true;
 }
 
@@ -758,7 +1020,11 @@ export function leavesOf(typing: Ref<Typing>, t: Type): Leaf[] {
 const SPLIT_LIMIT: usize = 2;
 
 // Whether values of a type compare part by part rather than as one word.
-export const compound = (typing: Ref<Typing>, t: Type): boolean => typeof t !== "string" && ["object", "class", "array", "fixed", "recursive", "variant"].includes(typing.kindOf(t));
+export const compound = (typing: Ref<Typing>, t: Type): boolean =>
+  typeof t !== "string" &&
+  ["object", "class", "array", "fixed", "recursive", "variant"].includes(
+    typing.kindOf(t),
+  );
 
 // Which members of a union a test asks for: those of a kind (`instanceof Map`), of a `typeof`
 // category, having the key a narrowing test named, holding a value, or giving a type.
@@ -772,7 +1038,12 @@ export type Wanted =
 // A branch per member of a union, each giving its result to the `phi` where the branches join:
 // `incoming` holds each value with the block it comes from, the switch's own block first, for
 // a tag no case takes.
-export type Branch = { incoming: string[]; cases: string[]; end: string; members: Type[] };
+export type Branch = {
+  incoming: string[];
+  cases: string[];
+  end: string;
+  members: Type[];
+};
 
 // The operand a kind test looks at.
 function testedOf(e: Ref<Expr>): Ref<Expr> {
@@ -781,7 +1052,8 @@ function testedOf(e: Ref<Expr>): Ref<Expr> {
   return e;
 }
 
-export const textOf = (e: Ref<Expr>): string => (e.kind === "string" ? e.value : "");
+export const textOf = (e: Ref<Expr>): string =>
+  e.kind === "string" ? e.value : "";
 
 // A literal type's value as text, or undefined for any other type.
 function literalOf(typing: Ref<Typing>, t: Type): string | undefined {
@@ -818,7 +1090,9 @@ export class Conversions<H extends Slots> {
   }
 
   isUnion(t: Type): boolean {
-    return typeof t !== "string" && this.host.tables.typing.kindOf(t) === "union";
+    return (
+      typeof t !== "string" && this.host.tables.typing.kindOf(t) === "union"
+    );
   }
 
   // What a reference points to or a recursive type's block holds, or undefined.
@@ -848,10 +1122,13 @@ export class Conversions<H extends Slots> {
 
   wants(this: Mut<this>, w: Ref<Wanted>, m: Type): boolean {
     if (w.by === "kind") return ofKind(this.host.tables.typing, m, w.kind);
-    if (w.by === "category") return category(this.host.tables.typing, m) === w.name;
+    if (w.by === "category")
+      return category(this.host.tables.typing, m) === w.name;
     if (w.by === "key") return this.verdict(w.test, m) === "yes";
     if (w.by === "present") return m !== "null";
-    return w.unknown ? this.host.tables.typing.unknownGives(m, w.type) : this.host.tables.typing.fits(m, w.type);
+    return w.unknown
+      ? this.host.tables.typing.unknownGives(m, w.type)
+      : this.host.tables.typing.fits(m, w.type);
   }
 
   // Lowers `typeof x === "name"`, `x instanceof Map` and `Array.isArray(x)`, or `x === v` with
@@ -875,9 +1152,11 @@ export class Conversions<H extends Slots> {
       const type = this.host.valueType(e.left);
       const c = this.host.valueType(e.right);
       const v = this.host.operandOf(e.left, e, guarded);
-      if (!this.isUnion(type)) return String(this.host.tables.typing.isSubclass(type, c));
+      if (!this.isUnion(type))
+        return String(this.host.tables.typing.isSubclass(type, c));
       let sub: Type[] = [];
-      for (const m of this.membersOf(type)) if (this.host.tables.typing.isSubclass(m, c)) sub.push(m);
+      for (const m of this.membersOf(type))
+        if (this.host.tables.typing.isSubclass(m, c)) sub.push(m);
       return this.holds(v, type as UnionType, sub);
     }
     if (e.op !== "===" && e.op !== "!==") return undefined;
@@ -894,7 +1173,9 @@ export class Conversions<H extends Slots> {
         const found = this.host.temp();
         if (through) this.host.emit(`${box} = load ptr, ptr ${v}`);
         const text = this.host.text(name);
-        this.host.emit(`${found} = call i32 @fsh_rt_js_typeof(ptr ${box}, ptr ${text})`);
+        this.host.emit(
+          `${found} = call i32 @fsh_rt_js_typeof(ptr ${box}, ptr ${text})`,
+        );
         result = this.host.temp();
         this.host.emit(`${result} = icmp ne i32 ${found}, 0`);
       } else result = this.holdsWhere(v, type, { by: "category", name });
@@ -915,7 +1196,13 @@ export class Conversions<H extends Slots> {
   // Whether `v` has `key`, by the member it holds; a member whose `key` is optional has it when
   // the field holds a value, as Fish can't tell one left out from one set empty. `test` is the
   // narrowing test whose verdicts on each member the checker recorded.
-  hasKey(this: Mut<this>, v: string, type: Type, test: usize, key: string): string {
+  hasKey(
+    this: Mut<this>,
+    v: string,
+    type: Type,
+    test: usize,
+    key: string,
+  ): string {
     const inner = this.heldIn(type);
     if (inner !== undefined) {
       const loaded = this.host.temp();
@@ -924,7 +1211,8 @@ export class Conversions<H extends Slots> {
     }
     if (this.isUnion(type)) {
       let both = false;
-      for (const m of this.membersOf(type)) if (this.verdict(test, m) === "both") both = true;
+      for (const m of this.membersOf(type))
+        if (this.verdict(test, m) === "both") both = true;
       if (!both) return this.holdsWhere(v, type, { by: "key", test });
       let b = this.branch(v, type as UnionType, "boolean");
       for (let i: usize = 0; i < b.members.length; i++) {
@@ -947,7 +1235,13 @@ export class Conversions<H extends Slots> {
   // Whether two values are equal, as JavaScript's `===` would find them. A union is compared
   // by the member it holds, so only that member's payload is read; literals compare by value,
   // so two enum members that share a value are equal.
-  equals(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string {
+  equals(
+    this: Mut<this>,
+    a: string,
+    aType: Type,
+    b: string,
+    bType: Type,
+  ): string {
     // A member that holds itself is compared as what its block holds, unless both sides are it.
     const aBlock = this.blockOf(aType);
     if (aBlock !== undefined && aType !== bType) {
@@ -955,15 +1249,20 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${loaded} = load ${this.ll(aBlock)}, ptr ${a}`);
       return this.equals(loaded, aBlock, b, bType);
     }
-    if (this.blockOf(bType) !== undefined && aType !== bType) return this.equals(b, bType, a, aType);
+    if (this.blockOf(bType) !== undefined && aType !== bType)
+      return this.equals(b, bType, a, aType);
     const bBase = baseOf(this.host.tables.typing, bType);
     if (this.isUnion(aType)) {
       // An unknown holds JavaScript's numbers, which are equal across the kinds Fish has.
-      const unknown = this.host.tables.typing.rec(aType as UnionType).unknown === true;
+      const unknown =
+        this.host.tables.typing.rec(aType as UnionType).unknown === true;
       const other = literalOf(this.host.tables.typing, bType) ?? b;
       // Two values of one union are equal when they hold the same member, equal as that member.
-      if (!unknown && aType === bType && this.apart(aType as UnionType)) return this.sameMember(a, b, aType as UnionType);
-      const byTag = unknown ? undefined : this.tagsEqual(aType as UnionType, bType);
+      if (!unknown && aType === bType && this.apart(aType as UnionType))
+        return this.sameMember(a, b, aType as UnionType);
+      const byTag = unknown
+        ? undefined
+        : this.tagsEqual(aType as UnionType, bType);
       if (byTag !== undefined) {
         if (byTag.length === 0) return "false";
         const tag = this.host.temp();
@@ -985,8 +1284,11 @@ export class Conversions<H extends Slots> {
       for (let i: usize = 0; i < u.members.length; i++) {
         const m = u.members[i]!;
         const part = this.arm(u, i, a, aType as UnionType);
-        const numbers = unknown && isNumeric(m) && isNumeric(bBase) && m !== bBase;
-        const made = numbers ? this.sameNumber(part, m, other, bBase) : this.equals(part, m, b, bType);
+        const numbers =
+          unknown && isNumeric(m) && isNumeric(bBase) && m !== bBase;
+        const made = numbers
+          ? this.sameNumber(part, m, other, bBase)
+          : this.equals(part, m, b, bType);
         this.armDone(u, "boolean", made);
       }
       return this.joined(u, "boolean");
@@ -1002,9 +1304,11 @@ export class Conversions<H extends Slots> {
     if (this.refTo(bType) !== undefined) return this.equals(b, bType, a, aType);
     const aLiteral = literalOf(this.host.tables.typing, aType);
     const bLiteral = literalOf(this.host.tables.typing, bType);
-    if (aLiteral !== undefined && bLiteral !== undefined) return String(this.sameLiteral(aType, bType));
+    if (aLiteral !== undefined && bLiteral !== undefined)
+      return String(this.sameLiteral(aType, bType));
     const aBase = baseOf(this.host.tables.typing, aType);
-    if (aBase === bBase && compound(this.host.tables.typing, aType)) return this.host.deep(a, b, aType);
+    if (aBase === bBase && compound(this.host.tables.typing, aType))
+      return this.host.deep(a, b, aType);
     if (aBase !== bBase || typeof aBase !== "string") return "false";
     if (aBase === "null") return "true";
     if (aBase === "bigint") {
@@ -1016,22 +1320,35 @@ export class Conversions<H extends Slots> {
       const order = this.host.temp();
       const left = this.convert(a, aType, "string");
       const right = this.convert(b, bType, "string");
-      this.host.emit(`${order} = call i32 @fsh_rt_str_compare(ptr ${left}, ptr ${right})`);
+      this.host.emit(
+        `${order} = call i32 @fsh_rt_str_compare(ptr ${left}, ptr ${right})`,
+      );
       const same = this.host.temp();
       this.host.emit(`${same} = icmp eq i32 ${order}, 0`);
       return same;
     }
     const float = aBase === "f32" || aBase === "f64";
-    if (float && this.host.sameValue) return this.sameFloat(aLiteral ?? a, bLiteral ?? b, aBase);
+    if (float && this.host.sameValue)
+      return this.sameFloat(aLiteral ?? a, bLiteral ?? b, aBase);
     const result = this.host.temp();
-    this.host.emit(`${result} = ${float ? "fcmp oeq" : "icmp eq"} ${this.ll(aBase)} ${aLiteral ?? a}, ${bLiteral ?? b}`);
+    this.host.emit(
+      `${result} = ${float ? "fcmp oeq" : "icmp eq"} ${this.ll(aBase)} ${aLiteral ?? a}, ${bLiteral ?? b}`,
+    );
     return result;
   }
 
   // SameValue on two floats: both NaN, or the same bits, so -0 and 0 differ.
   sameFloat(this: Mut<this>, a: string, b: string, type: Type): string {
     const [ll, bits] = [this.ll(type), type === "f32" ? "i32" : "i64"];
-    const [na, nb, both, x, y, same, result] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    const [na, nb, both, x, y, same, result] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     this.host.emit(`${na} = fcmp uno ${ll} ${a}, ${a}`);
     this.host.emit(`${nb} = fcmp uno ${ll} ${b}, ${b}`);
     this.host.emit(`${both} = and i1 ${na}, ${nb}`);
@@ -1050,7 +1367,11 @@ export class Conversions<H extends Slots> {
     for (const m of members) {
       const text = literalOf(this.host.tables.typing, m);
       if (text === undefined) continue;
-      if (seen.includes(text) || members.includes(baseOf(this.host.tables.typing, m))) return false;
+      if (
+        seen.includes(text) ||
+        members.includes(baseOf(this.host.tables.typing, m))
+      )
+        return false;
       seen.push(text);
     }
     return true;
@@ -1059,11 +1380,19 @@ export class Conversions<H extends Slots> {
   // Whether two values of `union` hold the same member and are equal as it. The payloads are read
   // only once the tags agree, as a member's payload words mean nothing as another member's.
   sameMember(this: Mut<this>, a: string, b: string, union: UnionType): string {
-    const [ta, tb, same] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    const [ta, tb, same] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     this.host.emit(`${ta} = extractvalue ${this.ll(union)} ${a}, 0`);
     this.host.emit(`${tb} = extractvalue ${this.ll(union)} ${b}, 0`);
     this.host.emit(`${same} = icmp eq i32 ${ta}, ${tb}`);
-    const [parts, differ, end] = [this.host.label(), this.host.label(), this.host.label()];
+    const [parts, differ, end] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br i1 ${same}, label %${parts}, label %${differ}`);
     this.host.startBlock(parts);
     let u = this.branch(a, union, "boolean");
@@ -1086,7 +1415,9 @@ export class Conversions<H extends Slots> {
     this.host.emit(`br label %${end}`);
     this.host.startBlock(end);
     const out = this.host.temp();
-    this.host.emit(`${out} = phi i1 [ ${found}, %${foundIn} ], [ false, %${differ} ]`);
+    this.host.emit(
+      `${out} = phi i1 [ ${found}, %${foundIn} ], [ false, %${differ} ]`,
+    );
     return out;
   }
 
@@ -1094,7 +1425,8 @@ export class Conversions<H extends Slots> {
   // the members equal to it, so the tag alone decides. Undefined otherwise.
   tagsEqual(u: UnionType, b: Type): usize[] | undefined {
     const empty = b === "null";
-    if (!empty && literalOf(this.host.tables.typing, b) === undefined) return undefined;
+    if (!empty && literalOf(this.host.tables.typing, b) === undefined)
+      return undefined;
     let out: usize[] = [];
     const members = this.membersOf(u);
     for (let i: usize = 0; i < members.length; i++) {
@@ -1104,8 +1436,22 @@ export class Conversions<H extends Slots> {
         continue;
       }
       // Compared with null, a value of any of these kinds is never equal.
-      if (empty && (typeof m === "string" || ["object", "class", "array", "literal", "fixed", "map", "dyn"].includes(this.kindOf(m)))) continue;
-      if (empty || literalOf(this.host.tables.typing, m) === undefined) return undefined;
+      if (
+        empty &&
+        (typeof m === "string" ||
+          [
+            "object",
+            "class",
+            "array",
+            "literal",
+            "fixed",
+            "map",
+            "dyn",
+          ].includes(this.kindOf(m)))
+      )
+        continue;
+      if (empty || literalOf(this.host.tables.typing, m) === undefined)
+        return undefined;
       if (this.sameLiteral(m, b)) out.push(i);
     }
     return out;
@@ -1119,7 +1465,13 @@ export class Conversions<H extends Slots> {
   }
 
   // A field every member of the union has, read from whichever member it holds.
-  unionField(this: Mut<this>, v: string, union: UnionType, name: string, to: Type): string {
+  unionField(
+    this: Mut<this>,
+    v: string,
+    union: UnionType,
+    name: string,
+    to: Type,
+  ): string {
     let b = this.branch(v, union, to);
     for (let i: usize = 0; i < b.members.length; i++) {
       const member = b.members[i]!;
@@ -1127,7 +1479,14 @@ export class Conversions<H extends Slots> {
         this.host.startBlock(b.cases[i]!);
         const read = this.fieldInPayload(v, union, member, name);
         if (read !== undefined) {
-          const made = this.convert(read, this.host.tables.typing.field(member as ObjectType | ClassType, name)!.type, to);
+          const made = this.convert(
+            read,
+            this.host.tables.typing.field(
+              member as ObjectType | ClassType,
+              name,
+            )!.type,
+            to,
+          );
           this.armDone(b, to, made);
           continue;
         }
@@ -1145,10 +1504,17 @@ export class Conversions<H extends Slots> {
 
   // A field of the object or instance a union holds, read from the payload words it sits in
   // without the rest of the member, or undefined when its parts can't be read word by word.
-  fieldInPayload(this: Mut<this>, v: string, union: UnionType, member: Type, name: string): string | undefined {
+  fieldInPayload(
+    this: Mut<this>,
+    v: string,
+    union: UnionType,
+    member: Type,
+    name: string,
+  ): string | undefined {
     const holder = member as ObjectType | ClassType;
     const type = this.host.tables.typing.field(holder, name)!.type;
-    if (this.kindOf(type) === "literal" || this.ll(type) === "{}") return "zeroinitializer";
+    if (this.kindOf(type) === "literal" || this.ll(type) === "{}")
+      return "zeroinitializer";
     let at: usize = 0;
     let within: Type = member;
     for (const i of this.host.tables.typing.fieldPath(holder, name)) {
@@ -1158,17 +1524,25 @@ export class Conversions<H extends Slots> {
     }
     const leaves = this.leaves(type);
     if (!this.split(leaves)) return undefined;
-    for (const leaf of leaves) if (((leaf.at + at) % 8) + scalarBytes(leaf.ll) > 8) return undefined;
+    for (const leaf of leaves)
+      if (((leaf.at + at) % 8) + scalarBytes(leaf.ll) > 8) return undefined;
     return this.readWords(v, union, type, leaves, at);
   }
 
-  memberField(this: Mut<this>, part: string, member: Type, name: string, to: Type): string {
+  memberField(
+    this: Mut<this>,
+    part: string,
+    member: Type,
+    name: string,
+    to: Type,
+  ): string {
     // A member holding the union again keeps its value in a block.
     const of = this.blockOf(member);
     if (of !== undefined) {
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(of)}, ptr ${part}`);
-      if (this.isUnion(of)) return this.unionField(loaded, of as UnionType, name, to);
+      if (this.isUnion(of))
+        return this.unionField(loaded, of as UnionType, name, to);
       part = loaded;
       member = of;
     }
@@ -1176,7 +1550,9 @@ export class Conversions<H extends Slots> {
     const holder = member as ObjectType | ClassType;
     const value = this.host.temp();
     const path = this.host.tables.typing.fieldPath(holder, name).join(", ");
-    this.host.emit(`${value} = extractvalue ${this.ll(member)} ${part}, ${path}`);
+    this.host.emit(
+      `${value} = extractvalue ${this.ll(member)} ${part}, ${path}`,
+    );
     const type = this.host.tables.typing.field(holder, name)!.type;
     return this.convert(value, type, to);
   }
@@ -1189,14 +1565,28 @@ export class Conversions<H extends Slots> {
     this.host.emit(`${tag} = extractvalue ${this.ll(union)} ${v}, 0`);
     const members = this.membersOf(union);
     let cases: string[] = [];
-    for (let i: usize = 0; i < members.length; i++) cases.push(this.host.label());
+    for (let i: usize = 0; i < members.length; i++)
+      cases.push(this.host.label());
     const end = this.host.label();
-    this.host.emit(`switch i32 ${tag}, label %${end} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`);
-    return { incoming: [`[ undef, %${this.host.block} ]`], cases, end, members };
+    this.host.emit(
+      `switch i32 ${tag}, label %${end} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`,
+    );
+    return {
+      incoming: [`[ undef, %${this.host.block} ]`],
+      cases,
+      end,
+      members,
+    };
   }
 
   // Enters the branch for member `i`, giving that member's payload.
-  arm(this: Mut<this>, b: Ref<Branch>, i: usize, v: string, union: UnionType): string {
+  arm(
+    this: Mut<this>,
+    b: Ref<Branch>,
+    i: usize,
+    v: string,
+    union: UnionType,
+  ): string {
     this.host.startBlock(b.cases[i]!);
     return this.payload(v, union, b.members[i]!);
   }
@@ -1218,7 +1608,8 @@ export class Conversions<H extends Slots> {
   fromUnknown(this: Mut<this>, v: string, from: UnionType, to: Type): string {
     const members = this.membersOf(from);
     let held: Type[] = [];
-    for (const m of members) if (this.host.tables.typing.unknownGives(m, to)) held.push(m);
+    for (const m of members)
+      if (this.host.tables.typing.unknownGives(m, to)) held.push(m);
     if (held.length === 1 && held[0] === to) return this.payload(v, from, to);
     const result = this.host.alloca(this.ll(to));
     const tag = this.host.temp();
@@ -1226,12 +1617,16 @@ export class Conversions<H extends Slots> {
     let cases: string[] = [];
     for (let i: usize = 0; i < held.length; i++) cases.push(this.host.label());
     const end = this.host.label();
-    this.host.emit(`switch i32 ${tag}, label %${end} [ ${held.map((m, i) => `i32 ${members.indexOf(m)}, label %${cases[i as usize]}`).join(" ")} ]`);
+    this.host.emit(
+      `switch i32 ${tag}, label %${end} [ ${held.map((m, i) => `i32 ${members.indexOf(m)}, label %${cases[i as usize]}`).join(" ")} ]`,
+    );
     for (let i: usize = 0; i < held.length; i++) {
       const member = held[i]!;
       this.host.startBlock(cases[i]!);
       const part = this.payload(v, from, member);
-      const kept = this.isUnion(to) && this.host.tables.typing.membersFor(member, to as UnionType).length > 0;
+      const kept =
+        this.isUnion(to) &&
+        this.host.tables.typing.membersFor(member, to as UnionType).length > 0;
       const number = isNumeric(member) && member !== "f64" && !kept;
       let made: string;
       if (number) {
@@ -1250,7 +1645,13 @@ export class Conversions<H extends Slots> {
   // Two numbers of different kinds, equal by value: integers exactly, as i128, and through f64
   // only when one is a float, as codegen's mixed comparisons do.
   // ponytail: a u128 beside a signed type compares as i128, wrong past i128's range.
-  sameNumber(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string {
+  sameNumber(
+    this: Mut<this>,
+    a: string,
+    aType: Type,
+    b: string,
+    bType: Type,
+  ): string {
     const result = this.host.temp();
     if (isInteger(aType) && isInteger(bType)) {
       const left = this.wide(a, aType);
@@ -1268,17 +1669,22 @@ export class Conversions<H extends Slots> {
     if (from === "i128" || from === "u128") return v;
     const result = this.host.temp();
     const signed = isInteger(from) && integerInfo(from).signed;
-    this.host.emit(`${result} = ${signed ? "sext" : "zext"} ${this.ll(from)} ${v} to i128`);
+    this.host.emit(
+      `${result} = ${signed ? "sext" : "zext"} ${this.ll(from)} ${v} to i128`,
+    );
     return result;
   }
 
   asDouble(this: Mut<this>, v: string, from: Type): string {
     if (from === "f64") return v;
     const result = this.host.temp();
-    if (from === "f32") this.host.emit(`${result} = fpext float ${v} to double`);
+    if (from === "f32")
+      this.host.emit(`${result} = fpext float ${v} to double`);
     else {
       const signed = isInteger(from) && integerInfo(from).signed;
-      this.host.emit(`${result} = ${signed ? "sitofp" : "uitofp"} ${this.ll(from)} ${v} to double`);
+      this.host.emit(
+        `${result} = ${signed ? "sitofp" : "uitofp"} ${this.ll(from)} ${v} to double`,
+      );
     }
     return result;
   }
@@ -1299,7 +1705,12 @@ export class Conversions<H extends Slots> {
 
   // Whether `v` holds a member `wanted` says yes to, looking into the block of a member that
   // holds itself, whose own members may answer differently.
-  holdsWhere(this: Mut<this>, v: string, type: Type, wanted: Ref<Wanted>): string {
+  holdsWhere(
+    this: Mut<this>,
+    v: string,
+    type: Type,
+    wanted: Ref<Wanted>,
+  ): string {
     const block = this.blockOf(type);
     if (block !== undefined) {
       const loaded = this.host.temp();
@@ -1342,7 +1753,12 @@ export class Conversions<H extends Slots> {
   }
 
   // Whether a union holds one of these members.
-  holds(this: Mut<this>, v: string, union: UnionType, members: Ref<Type[]>): string {
+  holds(
+    this: Mut<this>,
+    v: string,
+    union: UnionType,
+    members: Ref<Type[]>,
+  ): string {
     const tag = this.host.temp();
     this.host.emit(`${tag} = extractvalue ${this.ll(union)} ${v}, 0`);
     let result = "false";
@@ -1378,10 +1794,21 @@ export class Conversions<H extends Slots> {
   absent(member: Type, to: Type): boolean {
     if (typeof member !== "string") {
       const lit = this.host.tables.typing.rec(member);
-      if (lit.kind === "literal") return (typeof lit.value === "string" && to !== "string") || (typeof lit.value === "boolean" && to !== "boolean");
+      if (lit.kind === "literal")
+        return (
+          (typeof lit.value === "string" && to !== "string") ||
+          (typeof lit.value === "boolean" && to !== "boolean")
+        );
       return false;
     }
-    return member !== to && (member === "null" || member === "never" || typeof to !== "string" || (member === "string") !== (to === "string") || (member === "boolean") !== (to === "boolean"));
+    return (
+      member !== to &&
+      (member === "null" ||
+        member === "never" ||
+        typeof to !== "string" ||
+        (member === "string") !== (to === "string") ||
+        (member === "boolean") !== (to === "boolean"))
+    );
   }
 
   // `v`, a value of `from`, as a value of `to`: copied down to fewer fields, built into a class,
@@ -1406,7 +1833,9 @@ export class Conversions<H extends Slots> {
     const toBlock = this.blockOf(to);
     if (toBlock !== undefined && !this.within(to, from)) {
       const block = this.host.temp();
-      this.host.emit(`${block} = call ptr @fsh_rt_alloc(i64 ${byteSize(this.host.tables.typing, toBlock)})`);
+      this.host.emit(
+        `${block} = call ptr @fsh_rt_alloc(i64 ${byteSize(this.host.tables.typing, toBlock)})`,
+      );
       const inner = this.convert(v, from, toBlock);
       this.host.emit(`store ${this.ll(toBlock)} ${inner}, ptr ${block}`);
       return block;
@@ -1421,7 +1850,8 @@ export class Conversions<H extends Slots> {
     if (fk === "dyn" && tk === "dyn") return v;
     // A string literal's type takes no space; as a string, it is its static block.
     const literal = literalOf(this.host.tables.typing, from);
-    if (to === "string" && literal !== undefined) return this.host.text(literal);
+    if (to === "string" && literal !== undefined)
+      return this.host.text(literal);
     // Code holding a `never` value never runs.
     if (from === "never") return "undef";
     // A JS value is the same box whichever declared shape it meets.
@@ -1429,15 +1859,24 @@ export class Conversions<H extends Slots> {
     // An empty array literal holds no element to convert, and an array of JS values holds the
     // same boxes whichever shape each is declared to have.
     if (fk === "array" && tk === "array") {
-      const fromElement = this.host.tables.typing.rec(from as ArrayType).element;
+      const fromElement = this.host.tables.typing.rec(
+        from as ArrayType,
+      ).element;
       const toElement = this.host.tables.typing.rec(to as ArrayType).element;
-      if (fromElement === "never" || (this.isJsValue(fromElement) && this.isJsValue(toElement))) return v;
+      if (
+        fromElement === "never" ||
+        (this.isJsValue(fromElement) && this.isJsValue(toElement))
+      )
+        return v;
     }
     // A reference read where its value is wanted loads it; a mutable one lent as shared is the
     // same pointer.
     // A reference going into a `Ref<T> | null` is its pointer, as the payload.
     const fromTo = this.refTo(from);
-    if (fromTo !== undefined && this.host.tables.typing.optionRef(to) === undefined) {
+    if (
+      fromTo !== undefined &&
+      this.host.tables.typing.optionRef(to) === undefined
+    ) {
       const toTo = this.refTo(to);
       if (toTo !== undefined) return this.lend(v, fromTo, toTo);
       const loaded = this.host.temp();
@@ -1447,9 +1886,15 @@ export class Conversions<H extends Slots> {
     // A literal's value is known, so leaving one makes a constant, and entering one keeps nothing.
     if (literal !== undefined && tk !== "union") return literal;
     if (tk === "literal") return "zeroinitializer";
-    if (fk === "union" && this.host.tables.typing.rec(from as UnionType).unknown === true) return this.fromUnknown(v, from as UnionType, to);
+    if (
+      fk === "union" &&
+      this.host.tables.typing.rec(from as UnionType).unknown === true
+    )
+      return this.fromUnknown(v, from as UnionType, to);
     if (tk === "union") {
-      return fk === "union" ? this.retag(v, from as UnionType, to as UnionType) : this.inject(v, from, to as UnionType);
+      return fk === "union"
+        ? this.retag(v, from as UnionType, to as UnionType)
+        : this.inject(v, from, to as UnionType);
     }
     if (fk === "union") {
       if (this.within(to, from)) return this.payload(v, from as UnionType, to);
@@ -1471,7 +1916,15 @@ export class Conversions<H extends Slots> {
     }
     if (typeof from === "string" || typeof to === "string") return v;
     if (fk === "closure" || tk === "closure") return v;
-    assert(fk !== "interface" && tk !== "interface" && fk !== "param" && tk !== "param" && fk !== "function" && tk !== "function", "internal error: an interface or a type parameter reached codegen");
+    assert(
+      fk !== "interface" &&
+        tk !== "interface" &&
+        fk !== "param" &&
+        tk !== "param" &&
+        fk !== "function" &&
+        tk !== "function",
+      "internal error: an interface or a type parameter reached codegen",
+    );
     // A class built from a literal starts with its embedded base, built the same way.
     const target = to as ObjectType | ClassType;
     const embeds = this.baseClass(to);
@@ -1494,7 +1947,9 @@ export class Conversions<H extends Slots> {
       }
       const givenType = given.type;
       const part = this.host.temp();
-      const path = this.host.tables.typing.fieldPath(from as ObjectType | ClassType, name).join(", ");
+      const path = this.host.tables.typing
+        .fieldPath(from as ObjectType | ClassType, name)
+        .join(", ");
       this.host.emit(`${part} = extractvalue ${this.ll(from)} ${v}, ${path}`);
       const made = this.convert(part, givenType, type);
       result = this.inserted(result, to, made, type, at);
@@ -1518,9 +1973,18 @@ export class Conversions<H extends Slots> {
   }
 
   // `result` with `part`, a value of `type`, put in at field `i`.
-  inserted(this: Mut<this>, result: string, to: Type, part: string, type: Type, i: usize): string {
+  inserted(
+    this: Mut<this>,
+    result: string,
+    to: Type,
+    part: string,
+    type: Type,
+    i: usize,
+  ): string {
     const next = this.host.temp();
-    this.host.emit(`${next} = insertvalue ${this.ll(to)} ${result}, ${this.ll(type)} ${part}, ${i}`);
+    this.host.emit(
+      `${next} = insertvalue ${this.ll(to)} ${result}, ${this.ll(type)} ${part}, ${i}`,
+    );
     return next;
   }
 
@@ -1538,7 +2002,9 @@ export class Conversions<H extends Slots> {
     // An unknown narrowed to a number may hold another kind of number, converted on its way out.
     if (this.isUnion(from) && this.lendsPayload(from as UnionType, to)) {
       const at = this.host.temp();
-      this.host.emit(`${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`);
+      this.host.emit(
+        `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
+      );
       return at;
     }
     const loaded = this.host.temp();
@@ -1555,14 +2021,19 @@ export class Conversions<H extends Slots> {
     const members = this.membersOf(from);
     let holds = false;
     for (const m of members) {
-      if (m === to || (this.kindOf(m) === "object" && this.alike(m, to, new Map<string, boolean>()))) {
+      if (
+        m === to ||
+        (this.kindOf(m) === "object" &&
+          this.alike(m, to, new Map<string, boolean>()))
+      ) {
         holds = true;
         break;
       }
     }
     if (!holds) return false;
     if (this.host.tables.typing.rec(from).unknown !== true) return true;
-    for (const m of members) if (m !== to && this.host.tables.typing.unknownGives(m, to)) return false;
+    for (const m of members)
+      if (m !== to && this.host.tables.typing.unknownGives(m, to)) return false;
     return true;
   }
 
@@ -1579,18 +2050,31 @@ export class Conversions<H extends Slots> {
     if (known !== undefined) return known;
     seen.set(pair, true);
     let same = false;
-    if (ak === "recursive") same = this.alike(this.blockOf(a)!, this.blockOf(b)!, seen);
-    else if (ak === "array") same = this.alike(this.host.tables.typing.rec(a as ArrayType).element, this.host.tables.typing.rec(b as ArrayType).element, seen);
+    if (ak === "recursive")
+      same = this.alike(this.blockOf(a)!, this.blockOf(b)!, seen);
+    else if (ak === "array")
+      same = this.alike(
+        this.host.tables.typing.rec(a as ArrayType).element,
+        this.host.tables.typing.rec(b as ArrayType).element,
+        seen,
+      );
     else if (ak === "union") {
       const xs = this.membersOf(a);
       const ys = this.membersOf(b);
       same = xs.length === ys.length;
-      for (let i: usize = 0; same && i < xs.length; i++) same = this.alike(xs[i]!, ys[i]!, seen);
-    } else if (ak === "object" && this.host.tables.typing.rec(a as ObjectType).tuple === this.host.tables.typing.rec(b as ObjectType).tuple) {
+      for (let i: usize = 0; same && i < xs.length; i++)
+        same = this.alike(xs[i]!, ys[i]!, seen);
+    } else if (
+      ak === "object" &&
+      this.host.tables.typing.rec(a as ObjectType).tuple ===
+        this.host.tables.typing.rec(b as ObjectType).tuple
+    ) {
       const xs = this.fieldsOf(a as ObjectType);
       const ys = this.fieldsOf(b as ObjectType);
       same = xs.length === ys.length;
-      for (let i: usize = 0; same && i < xs.length; i++) same = xs[i]![0] === ys[i]![0] && this.alike(xs[i]![1], ys[i]![1], seen);
+      for (let i: usize = 0; same && i < xs.length; i++)
+        same =
+          xs[i]![0] === ys[i]![0] && this.alike(xs[i]![1], ys[i]![1], seen);
     }
     seen.set(pair, same);
     return same;
@@ -1599,13 +2083,17 @@ export class Conversions<H extends Slots> {
   // Sets the tag of the member `from` goes into, and stores its value as the payload.
   inject(this: Mut<this>, v: string, from: Type, to: UnionType): string {
     const found = this.host.tables.typing.membersFor(from, to);
-    assert(found.length > 0, `internal error: '${this.host.tables.typing.show(from)}' has no member in '${this.host.tables.typing.show(to)}' to go into`);
+    assert(
+      found.length > 0,
+      `internal error: '${this.host.tables.typing.show(from)}' has no member in '${this.host.tables.typing.show(to)}' to go into`,
+    );
     const member = found[0]!;
     const tag = this.membersOf(to).indexOf(member);
     const value = this.convert(v, from, member);
     // A member with no payload is a constant: its tag, then zero words.
     let result = `{ i32 ${tag}, [${words(this.host.tables.typing, to)} x i64] zeroinitializer }`;
-    if (this.kindOf(member) === "literal" || this.ll(member) === "{}") return result;
+    if (this.kindOf(member) === "literal" || this.ll(member) === "{}")
+      return result;
     const leaves = this.leaves(member);
     if (this.split(leaves)) {
       // Each payload word is the parts that sit in it, shifted to their offsets and joined.
@@ -1618,12 +2106,16 @@ export class Conversions<H extends Slots> {
           let part = value.clone();
           if (leaf.path !== "") {
             part = this.host.temp();
-            this.host.emit(`${part} = extractvalue ${this.ll(member)} ${value}, ${leaf.path}`);
+            this.host.emit(
+              `${part} = extractvalue ${this.ll(member)} ${value}, ${leaf.path}`,
+            );
           }
           let bits = this.toWord(part, leaf.ll);
           if (leaf.at % 8 !== 0) {
             const shifted = this.host.temp();
-            this.host.emit(`${shifted} = shl i64 ${bits}, ${(leaf.at % 8) * 8}`);
+            this.host.emit(
+              `${shifted} = shl i64 ${bits}, ${(leaf.at % 8) * 8}`,
+            );
             bits = shifted;
           }
           if (joined === "") joined = bits;
@@ -1634,7 +2126,9 @@ export class Conversions<H extends Slots> {
           }
         }
         const next = this.host.temp();
-        this.host.emit(`${next} = insertvalue ${this.ll(to)} ${result}, i64 ${joined}, 1, ${word}`);
+        this.host.emit(
+          `${next} = insertvalue ${this.ll(to)} ${result}, i64 ${joined}, 1, ${word}`,
+        );
         result = next;
       }
       return result;
@@ -1642,7 +2136,9 @@ export class Conversions<H extends Slots> {
     const slot = this.host.alloca(this.ll(to));
     this.host.emit(`store i32 ${tag}, ptr ${slot}`);
     const at = this.host.temp();
-    this.host.emit(`${at} = getelementptr ${this.ll(to)}, ptr ${slot}, i32 0, i32 1`);
+    this.host.emit(
+      `${at} = getelementptr ${this.ll(to)}, ptr ${slot}, i32 0, i32 1`,
+    );
     // The payload is i64 words, aligned to 8 however wide a member is.
     this.host.emit(`store ${this.ll(member)} ${value}, ptr ${at}, align 8`);
     const loaded = this.host.temp();
@@ -1652,13 +2148,16 @@ export class Conversions<H extends Slots> {
 
   // The payload of a union known to hold a member of type `to`, or a union of some members.
   payload(this: Mut<this>, v: string, from: UnionType, to: Type): string {
-    if (this.kindOf(to) === "literal" || this.ll(to) === "{}") return "zeroinitializer";
+    if (this.kindOf(to) === "literal" || this.ll(to) === "{}")
+      return "zeroinitializer";
     const leaves = this.leaves(to);
     if (this.split(leaves)) return this.readWords(v, from, to, leaves, 0);
     const slot = this.host.alloca(this.ll(from));
     this.host.emit(`store ${this.ll(from)} ${v}, ptr ${slot}`);
     const at = this.host.temp();
-    this.host.emit(`${at} = getelementptr ${this.ll(from)}, ptr ${slot}, i32 0, i32 1`);
+    this.host.emit(
+      `${at} = getelementptr ${this.ll(from)}, ptr ${slot}, i32 0, i32 1`,
+    );
     const result = this.host.temp();
     this.host.emit(`${result} = load ${this.ll(to)}, ptr ${at}, align 8`);
     return result;
@@ -1666,12 +2165,21 @@ export class Conversions<H extends Slots> {
 
   // A `to` whose parts `leaves` sit `at` bytes into the payload of `v`, each read from the word
   // it sits in, as the payload's memory would give it.
-  readWords(this: Mut<this>, v: string, from: UnionType, to: Type, leaves: Ref<Leaf[]>, at: usize): string {
+  readWords(
+    this: Mut<this>,
+    v: string,
+    from: UnionType,
+    to: Type,
+    leaves: Ref<Leaf[]>,
+    at: usize,
+  ): string {
     let result = "undef";
     for (const leaf of leaves) {
       const offset = leaf.at + at;
       let bits = this.host.temp();
-      this.host.emit(`${bits} = extractvalue ${this.ll(from)} ${v}, 1, ${offset / 8}`);
+      this.host.emit(
+        `${bits} = extractvalue ${this.ll(from)} ${v}, 1, ${offset / 8}`,
+      );
       if (offset % 8 !== 0) {
         const shifted = this.host.temp();
         this.host.emit(`${shifted} = lshr i64 ${bits}, ${(offset % 8) * 8}`);
@@ -1680,7 +2188,9 @@ export class Conversions<H extends Slots> {
       const part = this.fromWord(bits, leaf.ll);
       if (leaf.path === "") return part;
       const next = this.host.temp();
-      this.host.emit(`${next} = insertvalue ${this.ll(to)} ${result}, ${leaf.ll} ${part}, ${leaf.path}`);
+      this.host.emit(
+        `${next} = insertvalue ${this.ll(to)} ${result}, ${leaf.ll} ${part}, ${leaf.path}`,
+      );
       result = next;
     }
     return result;
@@ -1692,14 +2202,18 @@ export class Conversions<H extends Slots> {
     if (known !== undefined) return known.clone();
     // Leaves sit at offsets laid out for 64-bit pointers, which wasm32's are not, so there a value
     // always goes into and out of a union through a slot, laid out as LLVM lays it out.
-    const found = isWasm(this.host.tables.session.build?.triple ?? "") ? [UNSPLIT.clone()] : leavesOf(this.host.tables.typing, t);
+    const found = isWasm(this.host.tables.session.build?.triple ?? "")
+      ? [UNSPLIT.clone()]
+      : leavesOf(this.host.tables.typing, t);
     this.host.leaves.set(t, found.clone());
     return found;
   }
 
   // Whether parts go into and out of a union word by word: few enough of them, each a scalar.
   split(leaves: Ref<Leaf[]>): boolean {
-    return leaves.length > 0 && leaves.length <= SPLIT_LIMIT && leaves[0]!.ll !== "";
+    return (
+      leaves.length > 0 && leaves.length <= SPLIT_LIMIT && leaves[0]!.ll !== ""
+    );
   }
 
   // A scalar as the bits of a payload word, in its low bits.
@@ -1707,7 +2221,8 @@ export class Conversions<H extends Slots> {
     if (ll === "i64") return x;
     const out = this.host.temp();
     if (ll === "ptr") this.host.emit(`${out} = ptrtoint ptr ${x} to i64`);
-    else if (ll === "double") this.host.emit(`${out} = bitcast double ${x} to i64`);
+    else if (ll === "double")
+      this.host.emit(`${out} = bitcast double ${x} to i64`);
     else if (ll === "float") {
       const raw = this.host.temp();
       this.host.emit(`${raw} = bitcast float ${x} to i32`);
@@ -1721,7 +2236,8 @@ export class Conversions<H extends Slots> {
     if (ll === "i64") return w;
     const out = this.host.temp();
     if (ll === "ptr") this.host.emit(`${out} = inttoptr i64 ${w} to ptr`);
-    else if (ll === "double") this.host.emit(`${out} = bitcast i64 ${w} to double`);
+    else if (ll === "double")
+      this.host.emit(`${out} = bitcast i64 ${w} to double`);
     else if (ll === "float") {
       const raw = this.host.temp();
       this.host.emit(`${raw} = trunc i64 ${w} to i32`);
@@ -1736,7 +2252,8 @@ export class Conversions<H extends Slots> {
     const of = this.blockOf(m);
     if (of === undefined || !this.isUnion(of)) return false;
     if (this.host.tables.typing.membersFor(m, to).length > 0) return false;
-    for (const x of this.membersOf(of)) if (this.host.tables.typing.membersFor(x, to).length > 0) return true;
+    for (const x of this.membersOf(of))
+      if (this.host.tables.typing.membersFor(x, to).length > 0) return true;
     return false;
   }
 
@@ -1763,17 +2280,23 @@ export class Conversions<H extends Slots> {
     }
     if (held.length > 0 && same.every((x) => x)) {
       let kept = true;
-      for (const m of held) if (targets.indexOf(m) !== members.indexOf(m)) kept = false;
+      for (const m of held)
+        if (targets.indexOf(m) !== members.indexOf(m)) kept = false;
       let moved = tag;
       if (!kept) {
         let cases: string[] = [];
-        for (let i: usize = 0; i < held.length; i++) cases.push(this.host.label());
+        for (let i: usize = 0; i < held.length; i++)
+          cases.push(this.host.label());
         const end = this.host.label();
-        this.host.emit(`switch i32 ${tag}, label %${end} [ ${held.map((m, i) => `i32 ${members.indexOf(m)}, label %${cases[i as usize]}`).join(" ")} ]`);
+        this.host.emit(
+          `switch i32 ${tag}, label %${end} [ ${held.map((m, i) => `i32 ${members.indexOf(m)}, label %${cases[i as usize]}`).join(" ")} ]`,
+        );
         let incoming = [`[ undef, %${this.host.block} ]`];
         for (let i: usize = 0; i < held.length; i++) {
           this.host.startBlock(cases[i]!);
-          incoming.push(`[ ${targets.indexOf(held[i]!)}, %${this.host.block} ]`);
+          incoming.push(
+            `[ ${targets.indexOf(held[i]!)}, %${this.host.block} ]`,
+          );
           this.host.emit(`br label %${end}`);
         }
         this.host.startBlock(end);
@@ -1785,16 +2308,21 @@ export class Conversions<H extends Slots> {
     let cases: string[] = [];
     for (let i: usize = 0; i < held.length; i++) cases.push(this.host.label());
     const end = this.host.label();
-    this.host.emit(`switch i32 ${tag}, label %${end} [ ${held.map((m, i) => `i32 ${members.indexOf(m)}, label %${cases[i as usize]}`).join(" ")} ]`);
+    this.host.emit(
+      `switch i32 ${tag}, label %${end} [ ${held.map((m, i) => `i32 ${members.indexOf(m)}, label %${cases[i as usize]}`).join(" ")} ]`,
+    );
     let incoming = [`[ undef, %${this.host.block} ]`];
     for (let i: usize = 0; i < held.length; i++) {
       const member = held[i]!;
       this.host.startBlock(cases[i]!);
       let made = "";
-      if (same[i]!) made = this.reworded(v, from, to, `${targets.indexOf(member)}`);
+      if (same[i]!)
+        made = this.reworded(v, from, to, `${targets.indexOf(member)}`);
       else {
         const part = this.payload(v, from, member);
-        made = open[i]! ? this.convert(part, member, to) : this.inject(part, member, to);
+        made = open[i]!
+          ? this.convert(part, member, to)
+          : this.inject(part, member, to);
       }
       incoming.push(`[ ${made}, %${this.host.block} ]`);
       this.host.emit(`br label %${end}`);
@@ -1807,7 +2335,13 @@ export class Conversions<H extends Slots> {
 
   // A `to` holding the payload words of `v` under the tag `tag`: all of them when the two unions
   // have as many, else as many as the smaller has, the rest zero.
-  reworded(this: Mut<this>, v: string, from: UnionType, to: UnionType, tag: string): string {
+  reworded(
+    this: Mut<this>,
+    v: string,
+    from: UnionType,
+    to: UnionType,
+    tag: string,
+  ): string {
     const n = words(this.host.tables.typing, from);
     const m = words(this.host.tables.typing, to);
     let result = `{ i32 0, [${m} x i64] zeroinitializer }`;
@@ -1815,19 +2349,25 @@ export class Conversions<H extends Slots> {
       const all = this.host.temp();
       this.host.emit(`${all} = extractvalue ${this.ll(from)} ${v}, 1`);
       const next = this.host.temp();
-      this.host.emit(`${next} = insertvalue ${this.ll(to)} ${result}, [${n} x i64] ${all}, 1`);
+      this.host.emit(
+        `${next} = insertvalue ${this.ll(to)} ${result}, [${n} x i64] ${all}, 1`,
+      );
       result = next;
     } else {
       for (let k: usize = 0; k < (n < m ? n : m); k++) {
         const word = this.host.temp();
         this.host.emit(`${word} = extractvalue ${this.ll(from)} ${v}, 1, ${k}`);
         const next = this.host.temp();
-        this.host.emit(`${next} = insertvalue ${this.ll(to)} ${result}, i64 ${word}, 1, ${k}`);
+        this.host.emit(
+          `${next} = insertvalue ${this.ll(to)} ${result}, i64 ${word}, 1, ${k}`,
+        );
         result = next;
       }
     }
     const out = this.host.temp();
-    this.host.emit(`${out} = insertvalue ${this.ll(to)} ${result}, i32 ${tag}, 0`);
+    this.host.emit(
+      `${out} = insertvalue ${this.ll(to)} ${result}, i32 ${tag}, 0`,
+    );
     return out;
   }
 }

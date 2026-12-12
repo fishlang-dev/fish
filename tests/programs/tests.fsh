@@ -240,6 +240,60 @@ function main() {
   const xs = [1, 2];
   assert(xs.length === 3 || "%s".length === 0);
 }
+// case: assert_shows_values
+// panic: assert_shows_values.fsh:10:3:
+// stderr: assertion failed: a + b === c
+// stderr:                   | | | |   |
+// stderr:                   | | | |   4
+// stderr:                   | | | false
+// stderr:                   | | 2
+// stderr:                   | 3
+// stderr:                   1
+function check(a: i64, b: i64, c: i64) {
+  assert(a + b === c);
+}
+function main() {
+  check(1, 2, 4);
+}
+// case: assert_shows_array
+// stderr: assertion failed: xs.length === 3
+// stderr:                   |  |      |
+// stderr:                   |  |      false
+// stderr:                   |  2
+// stderr:                   [ 1, 2 ]
+// panic: assertion failed
+function main() {
+  const xs = [1, 2];
+  assert(xs.length === 3);
+}
+// case: assert_shows_field
+// stderr: assertion failed: user.name === "bob"
+// stderr:                        |    |
+// stderr:                        |    false
+// stderr:                        'alice'
+// panic: assertion failed
+class User {
+  constructor(public name: string) {}
+}
+function check(user: User) {
+  assert(user.name === "bob");
+}
+function main() {
+  check(new User("alice"));
+}
+// case: assert_shows_what_ran
+// stderr: assertion failed: n > 5 && m > 0
+// stderr:                   | |   |
+// stderr:                   | |   false
+// stderr:                   | false
+// stderr:                   3
+// panic: assertion failed
+function check(n: i64, m: i64) {
+  assert(n > 5 && m > 0);
+}
+function main() {
+  check(3, 1);
+}
 // case: assert_in_release
 // mode: release
 // panic: assert_in_release.fsh:6:3:

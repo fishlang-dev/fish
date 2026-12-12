@@ -11,7 +11,7 @@ export type Program = { name: string; label: string; file: string; src: string; 
 // notes and how the program ended.
 export type Outcome = { failed: boolean; printed: string; warnings: string[]; notes: string[]; stdout: string; stderr: string; exitCode: i64; signal: string; timedOut: boolean };
 
-const DIRECTIVES = ["expect", "error", "warning", "note", "panic", "fails", "stderr", "mode", "link", "stdin", "args", "env", "exit", "ir", "ir-not", "timeout", "os"];
+const DIRECTIVES = ["expect", "error", "warning", "note", "panic", "fails", "stderr", "mode", "link", "stdin", "args", "env", "exit", "ir", "ir-not", "timeout", "os", "spec"];
 
 // Every value a directive takes in a source, in order: the rest of each line after `// <key>: `.
 export function directive(src: string, key: string): string[] {
@@ -84,6 +84,22 @@ export function programsOf(dir: string, tmp: string, entry: string): Program[] t
     out.push({ name: `${entry} > ${names[c]!}`, label: `${names[c]!}.fsh`, file: path, src: text, problem: "" });
   }
   return out;
+}
+
+// Why a `// note:` a program states matches none of the notes a build printed, each its location
+// line and the source lines under it, or "" when one does. `<line>: <text>` wants a note pointing at
+// that line whose message contains the text; any other text is looked for anywhere the notes printed.
+export function noteProblem(stated: string, notes: Ref<string[]>): string {
+  const all = notes.join("\n");
+  const at = /^(\d+): (.*)$/.exec(stated);
+  if (at === null) return all.includes(stated) ? "" : `expected a note containing '${stated}', got:\n${all}`;
+  const line = at[1]!;
+  const text = at[2]!;
+  for (const n of notes) {
+    const head = /^\S+:(\d+):\d+: note: (.*)$/m.exec(n);
+    if (head !== null && head[1]! === line && head[2]!.includes(text)) return "";
+  }
+  return `expected a note at line ${line} containing '${text}', got:\n${all}`;
 }
 
 export function environment(extra: string): { [name: string]: string } {

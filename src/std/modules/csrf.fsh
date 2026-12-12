@@ -9,7 +9,10 @@ export type CsrfOptions = { header?: string; field?: string };
 export function csrfToken(req: Ref<Request>): string {
   const had = req.session.get("csrf");
   if (had !== null) return had;
-  const token = randomBytes(32).toBase64({ alphabet: "base64url", omitPadding: true });
+  const token = randomBytes(32).toBase64({
+    alphabet: "base64url",
+    omitPadding: true,
+  });
   req.session.set("csrf", token.clone());
   return token;
 }
@@ -18,11 +21,22 @@ export function csrfToken(req: Ref<Request>): string {
 // the session's token, as csurf does over express-session. It reads req.session, so it goes after
 // std:session's session(). A request with a bearer token is let through: a browser never attaches
 // an Authorization header on its own, so such a request is an API client's, not a forged form's.
-export function csrf(options: CsrfOptions = {}): (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response> {
+export function csrf(
+  options: CsrfOptions = {},
+): (
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+) => Promise<Response> {
   const header = options.header ?? "x-csrf-token";
   const field = options.field ?? "_csrf";
   return async (req, next) => {
-    if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS" || bearer(req.headers.get("authorization"))) return await next(req);
+    if (
+      req.method === "GET" ||
+      req.method === "HEAD" ||
+      req.method === "OPTIONS" ||
+      bearer(req.headers.get("authorization"))
+    )
+      return await next(req);
     const expected = req.session.get("csrf");
     let given = req.headers.get(header);
     if (given === null) {
@@ -34,13 +48,18 @@ export function csrf(options: CsrfOptions = {}): (req: Request, next: (req: Requ
         if (typeof value === "string") given = value;
       } catch (e) {}
     }
-    if (expected === null || given === null || !same(given, expected)) return new Response("Forbidden: invalid CSRF token", { status: 403 });
+    if (expected === null || given === null || !same(given, expected))
+      return new Response("Forbidden: invalid CSRF token", { status: 403 });
     return await next(req);
   };
 }
 
 function bearer(auth: string | null): boolean {
-  return auth !== null && auth.length > 7 && auth.slice(0, 7).toLowerCase() === "bearer ";
+  return (
+    auth !== null &&
+    auth.length > 7 &&
+    auth.slice(0, 7).toLowerCase() === "bearer "
+  );
 }
 
 // Whether two strings are equal, taking the same time wherever they differ.

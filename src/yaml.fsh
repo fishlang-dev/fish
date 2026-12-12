@@ -58,7 +58,15 @@ function colonOf(text: string): i64 {
     while (text.charAt(i) === " ") i++;
     return text.charAt(i) === ":" && spaceAt(text, i + 1) ? i : -1;
   }
-  if (first === "[" || first === "{" || first === "#" || first === "|" || first === ">" || entryOf(text)) return -1;
+  if (
+    first === "[" ||
+    first === "{" ||
+    first === "#" ||
+    first === "|" ||
+    first === ">" ||
+    entryOf(text)
+  )
+    return -1;
   for (let i: i64 = 0; i < (text.length as i64); i++) {
     const c = text.charAt(i);
     if (c === "#" && i > 0 && spaceAt(text, i - 1)) return -1;
@@ -69,10 +77,18 @@ function colonOf(text: string): i64 {
 
 // A plain scalar's value by YAML 1.2's core schema: null, a boolean, a number, else the text.
 function resolved(text: string): Json {
-  if (text === "" || text === "~" || text === "null" || text === "Null" || text === "NULL") return null;
+  if (
+    text === "" ||
+    text === "~" ||
+    text === "null" ||
+    text === "Null" ||
+    text === "NULL"
+  )
+    return null;
   if (text === "true" || text === "True" || text === "TRUE") return true;
   if (text === "false" || text === "False" || text === "FALSE") return false;
-  if (/^[-+]?([0-9]+|\.[0-9]+|[0-9]+\.[0-9]*)([eE][-+]?[0-9]+)?$/.test(text)) return Number(text);
+  if (/^[-+]?([0-9]+|\.[0-9]+|[0-9]+\.[0-9]*)([eE][-+]?[0-9]+)?$/.test(text))
+    return Number(text);
   return text;
 }
 
@@ -109,7 +125,8 @@ class FlowReader {
 
   error(this: Ref<this>, message: string): YamlError {
     let line = this.first;
-    for (let i: i64 = 0; i < this.at && i < (this.src.length as i64); i++) if (this.src.charAt(i) === "\n") line++;
+    for (let i: i64 = 0; i < this.at && i < (this.src.length as i64); i++)
+      if (this.src.charAt(i) === "\n") line++;
     return new YamlError(message, line);
   }
 
@@ -123,7 +140,8 @@ class FlowReader {
       const c = this.char();
       if (c === " " || c === "\t" || c === "\n") this.at++;
       else if (c === "#" && (this.at === 0 || spaceAt(this.src, this.at - 1))) {
-        while (this.at < (this.src.length as i64) && this.char() !== "\n") this.at++;
+        while (this.at < (this.src.length as i64) && this.char() !== "\n")
+          this.at++;
       } else return;
     }
   }
@@ -134,7 +152,8 @@ class FlowReader {
     this.space();
     const v = this.value(false);
     this.space();
-    if (this.at < (this.src.length as i64)) throw this.error(`expected the end of the value before '${this.char()}'`);
+    if (this.at < (this.src.length as i64))
+      throw this.error(`expected the end of the value before '${this.char()}'`);
     return v;
   }
 
@@ -145,7 +164,10 @@ class FlowReader {
     if (c === "[") return this.sequence();
     if (c === "{") return this.mapping();
     if (c === '"' || c === "'") return this.quoted();
-    if (c === "&" || c === "*" || c === "!") throw this.error("anchors, aliases and tags aren't read; write the value out in full");
+    if (c === "&" || c === "*" || c === "!")
+      throw this.error(
+        "anchors, aliases and tags aren't read; write the value out in full",
+      );
     return resolved(this.plain(flow));
   }
 
@@ -159,7 +181,8 @@ class FlowReader {
       out.push(this.value(true));
       this.space();
       if (this.char() === ",") this.at++;
-      else if (this.char() !== "]") throw this.error("expected ',' or ']' in this sequence");
+      else if (this.char() !== "]")
+        throw this.error("expected ',' or ']' in this sequence");
     }
     this.at++;
     return out;
@@ -173,7 +196,8 @@ class FlowReader {
       this.space();
       if (this.char() === "}") break;
       const c = this.char();
-      const name = c === '"' || c === "'" ? `${this.quoted()}` : this.plain(true);
+      const name =
+        c === '"' || c === "'" ? `${this.quoted()}` : this.plain(true);
       this.space();
       let v: Json = null;
       if (this.char() === ":") {
@@ -184,7 +208,8 @@ class FlowReader {
       out.set(name, v);
       this.space();
       if (this.char() === ",") this.at++;
-      else if (this.char() !== "}") throw this.error("expected ',' or '}' in this mapping");
+      else if (this.char() !== "}")
+        throw this.error("expected ',' or '}' in this mapping");
     }
     this.at++;
     return out;
@@ -197,7 +222,13 @@ class FlowReader {
       const c = this.char();
       if (c === "#" && spaceAt(this.src, this.at - 1)) break;
       if (flow && (c === "," || c === "]" || c === "}")) break;
-      if (flow && c === ":" && (spaceAt(this.src, this.at + 1) || ",]}".includes(this.src.charAt(this.at + 1)))) break;
+      if (
+        flow &&
+        c === ":" &&
+        (spaceAt(this.src, this.at + 1) ||
+          ",]}".includes(this.src.charAt(this.at + 1)))
+      )
+        break;
       this.at++;
     }
     return folded(this.src.slice(start, this.at).split("\n"));
@@ -210,7 +241,8 @@ class FlowReader {
     this.at++;
     let out = "";
     while (true) {
-      if (this.at >= (this.src.length as i64)) throw this.error("this quoted scalar isn't closed");
+      if (this.at >= (this.src.length as i64))
+        throw this.error("this quoted scalar isn't closed");
       const c = this.char();
       if (c === q) {
         if (q === "'" && this.src.charAt(this.at + 1) === "'") {
@@ -224,7 +256,11 @@ class FlowReader {
       if (c === "\n") {
         out = out.trimEnd();
         let breaks: usize = 0;
-        while (this.char() === "\n" || this.char() === " " || this.char() === "\t") {
+        while (
+          this.char() === "\n" ||
+          this.char() === " " ||
+          this.char() === "\t"
+        ) {
           if (this.char() === "\n") breaks++;
           this.at++;
         }
@@ -252,15 +288,40 @@ class FlowReader {
     if (simple !== undefined) return simple!;
     const digits = e === "x" ? 2 : e === "u" ? 4 : e === "U" ? 8 : 0;
     const hex = this.src.slice(this.at, this.at + digits);
-    if (digits === 0 || !/^[0-9A-Fa-f]+$/.test(hex) || hex.length !== (digits as usize)) throw this.error(`'\\${e}' isn't an escape a double-quoted scalar has`);
+    if (
+      digits === 0 ||
+      !/^[0-9A-Fa-f]+$/.test(hex) ||
+      hex.length !== (digits as usize)
+    )
+      throw this.error(`'\\${e}' isn't an escape a double-quoted scalar has`);
     this.at += digits;
     const code = parseInt(hex, 16)!;
-    if (code > 0x10ffff) throw this.error(`'\\${e}${hex}' is past the last Unicode code point`);
+    if (code > 0x10ffff)
+      throw this.error(`'\\${e}${hex}' is past the last Unicode code point`);
     return String.fromCodePoint(code as u32);
   }
 }
 
-const ESCAPES = new Map<string, string>([["0", "\0"], ["a", "\x07"], ["b", "\b"], ["t", "\t"], ["\t", "\t"], ["n", "\n"], ["v", "\v"], ["f", "\f"], ["r", "\r"], ["e", "\x1b"], [" ", " "], ['"', '"'], ["/", "/"], ["\\", "\\"], ["N", "\u0085"], ["_", " "], ["L", " "], ["P", " "]]);
+const ESCAPES = new Map<string, string>([
+  ["0", "\0"],
+  ["a", "\x07"],
+  ["b", "\b"],
+  ["t", "\t"],
+  ["\t", "\t"],
+  ["n", "\n"],
+  ["v", "\v"],
+  ["f", "\f"],
+  ["r", "\r"],
+  ["e", "\x1b"],
+  [" ", " "],
+  ['"', '"'],
+  ["/", "/"],
+  ["\\", "\\"],
+  ["N", "\u0085"],
+  ["_", " "],
+  ["L", " "],
+  ["P", " "],
+]);
 
 // Block structure, a line at a time: a node's lines are those indented past its parent's.
 class YamlReader {
@@ -272,7 +333,8 @@ class YamlReader {
   }
 
   skip(this: Mut<this>) {
-    while (this.at < this.lines.length && blank(this.lines[this.at]!)) this.at++;
+    while (this.at < this.lines.length && blank(this.lines[this.at]!))
+      this.at++;
   }
 
   // The node whose lines are indented `min` or more, or null when the next line is indented less.
@@ -284,7 +346,8 @@ class YamlReader {
     const col = indentOf(line);
     if (col < min) return null;
     const text = line.slice(col as i64);
-    if (text.startsWith("\t")) throw new YamlError("YAML indents with spaces, not tabs", this.at);
+    if (text.startsWith("\t"))
+      throw new YamlError("YAML indents with spaces, not tabs", this.at);
     if (entryOf(text)) return this.sequence(col);
     if (colonOf(text) >= 0) return this.mapping(col);
     return this.after(text, col, false);
@@ -299,15 +362,21 @@ class YamlReader {
       const line = this.lines[this.at]!;
       const c = indentOf(line);
       const text = line.slice(c as i64);
-      if (text.startsWith("\t")) throw new YamlError("YAML indents with spaces, not tabs", this.at);
-      if (c > col) throw new YamlError("this line is indented past the sequence it's in", this.at);
+      if (text.startsWith("\t"))
+        throw new YamlError("YAML indents with spaces, not tabs", this.at);
+      if (c > col)
+        throw new YamlError(
+          "this line is indented past the sequence it's in",
+          this.at,
+        );
       if (c < col || !entryOf(text)) break;
       const rest = text.slice(1);
       const body = rest.trimStart();
       // A mapping or sequence starting on the entry's own line continues on the lines below it,
       // indented to where it starts.
       if (entryOf(body) || colonOf(body) >= 0) {
-        this.lines[this.at] = `${" ".repeat(col + 1 + rest.length - body.length)}${body}`;
+        this.lines[this.at] =
+          `${" ".repeat(col + 1 + rest.length - body.length)}${body}`;
         out.push(this.node(col + 1));
       } else out.push(this.after(rest, col, false));
     }
@@ -323,18 +392,34 @@ class YamlReader {
       const line = this.lines[this.at]!;
       const c = indentOf(line);
       if (c < col) break;
-      if (c > col) throw new YamlError("this line is indented past the mapping it's in", this.at);
+      if (c > col)
+        throw new YamlError(
+          "this line is indented past the mapping it's in",
+          this.at,
+        );
       const text = line.slice(col as i64);
-      if (text.startsWith("\t")) throw new YamlError("YAML indents with spaces, not tabs", this.at);
+      if (text.startsWith("\t"))
+        throw new YamlError("YAML indents with spaces, not tabs", this.at);
       const colon = colonOf(text);
       if (colon < 0) {
-        if (entryOf(text)) throw new YamlError("a sequence entry can't stand among a mapping's keys; indent it under its key", this.at);
+        if (entryOf(text))
+          throw new YamlError(
+            "a sequence entry can't stand among a mapping's keys; indent it under its key",
+            this.at,
+          );
         throw new YamlError("expected a 'key: value' line here", this.at);
       }
       const written = text.slice(0, colon).trimEnd();
       let reader = new FlowReader(written, this.at);
-      const name = written.startsWith('"') || written.startsWith("'") ? reader.quoted() : written;
-      if (name === "<<") throw new YamlError("merge keys aren't read; write the mapping out in full", this.at);
+      const name =
+        written.startsWith('"') || written.startsWith("'")
+          ? reader.quoted()
+          : written;
+      if (name === "<<")
+        throw new YamlError(
+          "merge keys aren't read; write the mapping out in full",
+          this.at,
+        );
       out.set(name, this.after(text.slice(colon + 1), col, true));
     }
     return out;
@@ -354,10 +439,12 @@ class YamlReader {
       const line = this.lines[this.at]!;
       const c = indentOf(line);
       if (c > col) return this.node(col + 1);
-      if (keyed && c === col && entryOf(line.slice(c as i64))) return this.sequence(col);
+      if (keyed && c === col && entryOf(line.slice(c as i64)))
+        return this.sequence(col);
       return null;
     }
-    if (t.startsWith("|") || t.startsWith(">")) return this.block(t, col, first);
+    if (t.startsWith("|") || t.startsWith(">"))
+      return this.block(t, col, first);
     let text = rest;
     // Continuation lines, and empty lines between them.
     let end = this.at;
@@ -379,11 +466,13 @@ class YamlReader {
   /** @throws {YamlError} */
   block(this: Mut<this>, head: string, col: usize, first: usize): Json {
     const m = /^([|>])([-+]?)([1-9]?)([-+]?)\s*(#.*)?$/.exec(head);
-    if (m === null) throw new YamlError(`'${head}' isn't a block scalar's header`, first);
+    if (m === null)
+      throw new YamlError(`'${head}' isn't a block scalar's header`, first);
     const literal = m![1] === "|";
     const chomp = `${m![2]}${m![4]}`;
     const given = m![3];
-    let indent: usize = given !== "" ? col + ((parseInt(given) ?? 1) as usize) : 0;
+    let indent: usize =
+      given !== "" ? col + ((parseInt(given) ?? 1) as usize) : 0;
     let lines: string[] = [];
     while (this.at < this.lines.length) {
       const line = this.lines[this.at]!;
@@ -412,13 +501,19 @@ class YamlReader {
         if (i > 0) {
           const prev = lines[i - 1]!;
           if (line === "") body += "\n";
-          else if (prev !== "" && !line.startsWith(" ") && !prev.startsWith(" ")) body += " ";
+          else if (
+            prev !== "" &&
+            !line.startsWith(" ") &&
+            !prev.startsWith(" ")
+          )
+            body += " ";
           else if (prev !== "" || line.startsWith(" ")) body += "\n";
         }
         body += line;
       }
     }
-    if (chomp === "-" || lines.length === 0) return chomp === "+" ? "\n".repeat(trailing) : body;
+    if (chomp === "-" || lines.length === 0)
+      return chomp === "+" ? "\n".repeat(trailing) : body;
     return chomp === "+" ? `${body}\n${"\n".repeat(trailing)}` : `${body}\n`;
   }
 }
@@ -432,15 +527,23 @@ export function parseYaml(text: string): Json {
     r.at++;
     r.skip();
   }
-  if (r.at < r.lines.length && (r.lines[r.at]! === "---" || r.lines[r.at]!.startsWith("--- "))) {
+  if (
+    r.at < r.lines.length &&
+    (r.lines[r.at]! === "---" || r.lines[r.at]!.startsWith("--- "))
+  ) {
     const rest = r.lines[r.at]!.slice(3).trim();
-    if (rest !== "" && !rest.startsWith("#")) throw new YamlError("write the document's value on the line after '---'", r.at);
+    if (rest !== "" && !rest.startsWith("#"))
+      throw new YamlError(
+        "write the document's value on the line after '---'",
+        r.at,
+      );
     r.at++;
   }
   // The document ends at `...` or at the `---` starting another.
   for (let i = r.at; i < r.lines.length; i++) {
     const line = r.lines[i]!;
-    if (line === "---" || line.startsWith("--- ")) throw new YamlError("only one document is read; this file holds more", i);
+    if (line === "---" || line.startsWith("--- "))
+      throw new YamlError("only one document is read; this file holds more", i);
     if (line === "..." || line.startsWith("... ")) {
       r.lines = r.lines.slice(0, i as i64);
       break;
@@ -448,6 +551,10 @@ export function parseYaml(text: string): Json {
   }
   const value = r.node(0);
   r.skip();
-  if (r.at < r.lines.length) throw new YamlError("this line is indented less than the value it follows, or doesn't belong to it", r.at);
+  if (r.at < r.lines.length)
+    throw new YamlError(
+      "this line is indented less than the value it follows, or doesn't belong to it",
+      r.at,
+    );
   return value;
 }

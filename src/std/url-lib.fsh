@@ -1,6 +1,12 @@
-
 function __urlSpecial(scheme: string): boolean {
-  return scheme === "http" || scheme === "https" || scheme === "ws" || scheme === "wss" || scheme === "ftp" || scheme === "file";
+  return (
+    scheme === "http" ||
+    scheme === "https" ||
+    scheme === "ws" ||
+    scheme === "wss" ||
+    scheme === "ftp" ||
+    scheme === "file"
+  );
 }
 
 // Code points as a string.
@@ -14,14 +20,20 @@ function __urlString(points: Ref<i64[]>): string {
 // '/', '\', '?' or '#'.
 function __urlStartsWithDrive(input: Ref<i64[]>, i: i64): boolean {
   const second = __urlAt(input, i + 1);
-  if (!__urlAlpha(__urlAt(input, i)) || (second !== 58 && second !== 124)) return false;
+  if (!__urlAlpha(__urlAt(input, i)) || (second !== 58 && second !== 124))
+    return false;
   const third = __urlAt(input, i + 2);
-  return third === -1 || third === 47 || third === 92 || third === 63 || third === 35;
+  return (
+    third === -1 || third === 47 || third === 92 || third === 63 || third === 35
+  );
 }
 
 // The URL Standard's basic URL parser, without a state override: a URL record, or the message
 // of the TypeError for an input that isn't a URL.
-function __urlParse(raw: string, base: __urlRecord | null): __urlRecord | string {
+function __urlParse(
+  raw: string,
+  base: __urlRecord | null,
+): __urlRecord | string {
   const failure = "Invalid URL";
   const input = __urlInput(raw);
   const hasBase = base !== null;
@@ -83,7 +95,8 @@ function __urlParse(raw: string, base: __urlRecord | null): __urlRecord | string
         special = __urlSpecial(url.scheme);
         buffer = [];
         if (url.scheme === "file") state = FILE;
-        else if (__urlSpecial(url.scheme) && hasBase && b.scheme === url.scheme) state = SPECIAL_RELATIVE_OR_AUTHORITY;
+        else if (__urlSpecial(url.scheme) && hasBase && b.scheme === url.scheme)
+          state = SPECIAL_RELATIVE_OR_AUTHORITY;
         else if (__urlSpecial(url.scheme)) state = SPECIAL_AUTHORITY_SLASHES;
         else if (__urlAt(input, p + 1) === 47) {
           state = PATH_OR_AUTHORITY;
@@ -102,7 +115,7 @@ function __urlParse(raw: string, base: __urlRecord | null): __urlRecord | string
       if (!hasBase || (b.opaque && c !== 35)) return failure;
       if (b.opaque) {
         url.scheme = b.scheme.clone();
-      special = __urlSpecial(url.scheme);
+        special = __urlSpecial(url.scheme);
         special = __urlSpecial(url.scheme);
         url.path = b.path.clone();
         url.opaque = true;
@@ -131,7 +144,8 @@ function __urlParse(raw: string, base: __urlRecord | null): __urlRecord | string
     } else if (state === RELATIVE) {
       url.scheme = b.scheme.clone();
       special = __urlSpecial(url.scheme);
-      if (c === 47 || (__urlSpecial(url.scheme) && c === 92)) state = RELATIVE_SLASH;
+      if (c === 47 || (__urlSpecial(url.scheme) && c === 92))
+        state = RELATIVE_SLASH;
       else {
         url.username = b.username.clone();
         url.password = b.password.clone();
@@ -156,7 +170,8 @@ function __urlParse(raw: string, base: __urlRecord | null): __urlRecord | string
         }
       }
     } else if (state === RELATIVE_SLASH) {
-      if (special && (c === 47 || c === 92)) state = SPECIAL_AUTHORITY_IGNORE_SLASHES;
+      if (special && (c === 47 || c === 92))
+        state = SPECIAL_AUTHORITY_IGNORE_SLASHES;
       else if (c === 47) state = AUTHORITY;
       else {
         url.username = b.username.clone();
@@ -237,7 +252,12 @@ function __urlParse(raw: string, base: __urlRecord | null): __urlRecord | string
         if (hasBase && b.scheme === "file") {
           url.host = b.host.clone();
           url.hasHost = b.hasHost;
-          if (!__urlStartsWithDrive(input, p) && b.path.length > 0 && __urlDrive(b.path[0], true)) url.path.push(b.path[0].clone());
+          if (
+            !__urlStartsWithDrive(input, p) &&
+            b.path.length > 0 &&
+            __urlDrive(b.path[0], true)
+          )
+            url.path.push(b.path[0].clone());
         }
         state = PATH;
         p--;
@@ -246,7 +266,11 @@ function __urlParse(raw: string, base: __urlRecord | null): __urlRecord | string
       if (c === -1 || c === 47 || c === 92 || c === 63 || c === 35) {
         p--;
         // A drive letter isn't a host: it starts the path.
-        if (buffer.length === 2 && __urlAlpha(buffer[0]) && (buffer[1] === 58 || buffer[1] === 124)) {
+        if (
+          buffer.length === 2 &&
+          __urlAlpha(buffer[0]) &&
+          (buffer[1] === 58 || buffer[1] === 124)
+        ) {
           for (const d of buffer) segment.push(d as u8);
           buffer = [];
           state = PATH;
@@ -304,7 +328,8 @@ function __urlParse(raw: string, base: __urlRecord | null): __urlRecord | string
       if (c === 35) {
         url.hasFragment = true;
         state = FRAGMENT;
-      } else if (c !== -1) __urlPut(query, c, special ? "specialQuery" : "query");
+      } else if (c !== -1)
+        __urlPut(query, c, special ? "specialQuery" : "query");
     } else if (state === FRAGMENT) {
       if (c !== -1) __urlPut(fragment, c, "fragment");
     }
@@ -336,22 +361,37 @@ function __urlRequestPath(url: string): string {
 // Where an http: or https: URL points, for fetch: its record, or why it can't be fetched.
 function __urlFetchTarget(url: string): __urlRecord | string {
   const parsed = __urlParse(url, null);
-  if (typeof parsed === "string") return parsed.startsWith("Invalid URL: ") ? parsed.slice(13) : "it isn't a valid URL";
-  if (parsed.scheme !== "http" && parsed.scheme !== "https") return "only http: and https: URLs are supported";
-  if (parsed.username.length > 0 || parsed.password.length > 0) return "a URL can't hold a user name or password";
+  if (typeof parsed === "string")
+    return parsed.startsWith("Invalid URL: ")
+      ? parsed.slice(13)
+      : "it isn't a valid URL";
+  if (parsed.scheme !== "http" && parsed.scheme !== "https")
+    return "only http: and https: URLs are supported";
+  if (parsed.username.length > 0 || parsed.password.length > 0)
+    return "a URL can't hold a user name or password";
   if (parsed.port === 0) return "the port isn't a number from 1 to 65535";
   return parsed;
 }
 
 // The host, path and whether it is secure of an http: or https: URL a CookieJar reads, or null.
-function __jarUrl(url: string): { host: string; path: string; secure: boolean } | null {
+function __jarUrl(
+  url: string,
+): { host: string; path: string; secure: boolean } | null {
   const parsed = __urlFetchTarget(url);
   if (typeof parsed === "string") return null;
-  return { host: parsed.host.toLowerCase(), path: __urlPathText(parsed), secure: parsed.scheme === "https" };
+  return {
+    host: parsed.host.toLowerCase(),
+    path: __urlPathText(parsed),
+    secure: parsed.scheme === "https",
+  };
 }
 
 // A URL written out, with the query its params hold now.
-function __urlHref(url: Ref<__urlRecord>, query: string | null, fragment: boolean): string {
+function __urlHref(
+  url: Ref<__urlRecord>,
+  query: string | null,
+  fragment: boolean,
+): string {
   let out = url.scheme + ":";
   if (url.hasHost) {
     out = out + "//";
@@ -362,7 +402,8 @@ function __urlHref(url: Ref<__urlRecord>, query: string | null, fragment: boolea
     }
     out = out + url.host;
     if (url.port >= 0) out = out + ":" + String(url.port);
-  } else if (!url.opaque && url.path.length > 1 && url.path[0].length === 0) out = out + "/.";
+  } else if (!url.opaque && url.path.length > 1 && url.path[0].length === 0)
+    out = out + "/.";
   out = out + __urlPathText(url);
   if (query !== null) out = out + "?" + query;
   if (fragment && url.hasFragment) out = out + "#" + url.fragment;
@@ -373,10 +414,15 @@ function __urlOrigin(url: Ref<__urlRecord>): string {
   const s = url.scheme;
   if (s === "blob") {
     const inner = __urlParse(__urlPathText(url), null);
-    if (typeof inner === "string" || (inner.scheme !== "http" && inner.scheme !== "https")) return "null";
+    if (
+      typeof inner === "string" ||
+      (inner.scheme !== "http" && inner.scheme !== "https")
+    )
+      return "null";
     return __urlOrigin(inner);
   }
-  if (s !== "http" && s !== "https" && s !== "ws" && s !== "wss" && s !== "ftp") return "null";
+  if (s !== "http" && s !== "https" && s !== "ws" && s !== "wss" && s !== "ftp")
+    return "null";
   return s + "://" + url.host + (url.port >= 0 ? ":" + String(url.port) : "");
 }
 
@@ -432,21 +478,43 @@ class URL {
     return r;
   }
 
-  get href(): string { return __urlHref(this.url, this.query(), true); }
-  get origin(): string { return __urlOrigin(this.url); }
-  get protocol(): string { return this.url.scheme + ":"; }
-  get username(): string { return this.url.username; }
-  get password(): string { return this.url.password; }
-  get host(): string { return this.url.port >= 0 ? this.url.host + ":" + String(this.url.port) : this.url.host; }
-  get hostname(): string { return this.url.host; }
-  get port(): string { return this.url.port >= 0 ? String(this.url.port) : ""; }
-  get pathname(): string { return __urlPathText(this.url); }
+  get href(): string {
+    return __urlHref(this.url, this.query(), true);
+  }
+  get origin(): string {
+    return __urlOrigin(this.url);
+  }
+  get protocol(): string {
+    return this.url.scheme + ":";
+  }
+  get username(): string {
+    return this.url.username;
+  }
+  get password(): string {
+    return this.url.password;
+  }
+  get host(): string {
+    return this.url.port >= 0
+      ? this.url.host + ":" + String(this.url.port)
+      : this.url.host;
+  }
+  get hostname(): string {
+    return this.url.host;
+  }
+  get port(): string {
+    return this.url.port >= 0 ? String(this.url.port) : "";
+  }
+  get pathname(): string {
+    return __urlPathText(this.url);
+  }
   get search(): string {
     const q = this.query();
     if (q === null || q.length === 0) return "";
     return "?" + q;
   }
-  get hash(): string { return this.url.fragment.length > 0 ? "#" + this.url.fragment : ""; }
+  get hash(): string {
+    return this.url.fragment.length > 0 ? "#" + this.url.fragment : "";
+  }
 
   // The setters follow the URL Standard's: each parses its value as the basic parser does from
   // that part's state with a state override, and a value it refuses leaves the URL as it was.
@@ -465,12 +533,19 @@ class URL {
     let scheme: i64[] = [];
     for (const c of points) {
       if (c === 58) break;
-      if (!__urlAlpha(c) && !__urlDigit(c) && c !== 43 && c !== 45 && c !== 46) return;
+      if (!__urlAlpha(c) && !__urlDigit(c) && c !== 43 && c !== 45 && c !== 46)
+        return;
       scheme.push(__urlAlpha(c) ? c | 32 : c);
     }
     const next = __urlString(scheme);
     if (__urlSpecial(next) !== __urlSpecial(this.url.scheme)) return;
-    if (next === "file" && (this.url.username.length > 0 || this.url.password.length > 0 || this.url.port >= 0)) return;
+    if (
+      next === "file" &&
+      (this.url.username.length > 0 ||
+        this.url.password.length > 0 ||
+        this.url.port >= 0)
+    )
+      return;
     if (this.url.scheme === "file" && this.url.host.length === 0) return;
     if (this.url.port === __urlDefaultPort(next)) this.url.port = -1;
     this.url.scheme = next;
@@ -486,8 +561,12 @@ class URL {
     this.url.password = __urlEncoded(value, "userinfo");
   }
 
-  set host(value: string) { this.setHost(value, true); }
-  set hostname(value: string) { this.setHost(value, false); }
+  set host(value: string) {
+    this.setHost(value, true);
+  }
+  set hostname(value: string) {
+    this.setHost(value, false);
+  }
 
   set port(value: string) {
     if (!this.holdsCredentials()) return;
@@ -519,7 +598,13 @@ class URL {
     }
     const first = __urlAt(input, 0);
     const begun: u8[] = [];
-    __urlReadPath(input, first === 47 || (special && first === 92) ? 1 : 0, this.url, begun, special);
+    __urlReadPath(
+      input,
+      first === 47 || (special && first === 92) ? 1 : 0,
+      this.url,
+      begun,
+      special,
+    );
   }
 
   set search(value: string) {
@@ -531,7 +616,10 @@ class URL {
     }
     const set = __urlSpecial(this.url.scheme) ? "specialQuery" : "query";
     let out: u8[] = [];
-    for (const c of __urlSetterPoints(value.startsWith("?") ? value.slice(1) : value)) __urlPut(out, c, set);
+    for (const c of __urlSetterPoints(
+      value.startsWith("?") ? value.slice(1) : value,
+    ))
+      __urlPut(out, c, set);
     this.url.query = __urlText(out);
     this.url.hasQuery = true;
     this.searchParams.__urlReset(this.url.query.clone());
@@ -544,14 +632,19 @@ class URL {
       return;
     }
     let out: u8[] = [];
-    for (const c of __urlSetterPoints(value.startsWith("#") ? value.slice(1) : value)) __urlPut(out, c, "fragment");
+    for (const c of __urlSetterPoints(
+      value.startsWith("#") ? value.slice(1) : value,
+    ))
+      __urlPut(out, c, "fragment");
     this.url.fragment = __urlText(out);
     this.url.hasFragment = true;
   }
 
   // Whether the URL can have a user name, password and port: a host that isn't empty, outside file.
   private holdsCredentials(): boolean {
-    return this.url.hasHost && this.url.host.length > 0 && this.url.scheme !== "file";
+    return (
+      this.url.hasHost && this.url.host.length > 0 && this.url.scheme !== "file"
+    );
   }
 
   // The host state with a state override, then for host the port state: a host and port set,
@@ -579,7 +672,12 @@ class URL {
     if (colon && !withPort) return;
     if (end === 0 && !file) {
       if (special || colon) return;
-      if (this.url.username.length > 0 || this.url.password.length > 0 || this.url.port >= 0) return;
+      if (
+        this.url.username.length > 0 ||
+        this.url.password.length > 0 ||
+        this.url.port >= 0
+      )
+        return;
     }
     const host = __urlHostOf(points.slice(0, end), special);
     if (host.error.length > 0) return;
@@ -598,11 +696,16 @@ class URL {
       port = (port < 0 ? 0 : port) * 10 + (d - 48);
       if (port > 65535) return;
     }
-    if (port >= 0) this.url.port = port === __urlDefaultPort(this.url.scheme) ? -1 : port;
+    if (port >= 0)
+      this.url.port = port === __urlDefaultPort(this.url.scheme) ? -1 : port;
   }
 
-  toString(): string { return this.href; }
-  toJSON(): string { return this.href; }
+  toString(): string {
+    return this.href;
+  }
+  toJSON(): string {
+    return this.href;
+  }
 
   // A copy with params of its own. The standard makes a URL's href parse back to the same URL.
   clone(): URL {

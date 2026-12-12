@@ -1,11 +1,14 @@
-
 // What a BroadcastReceiver's receive throws when it fell so far behind that messages it hadn't read
 // were overwritten, as Tokio's RecvError::Lagged: 'skipped' were lost, and the next receive gives
 // the oldest message still held.
 class LaggedError extends Error {
   skipped: i64;
   constructor(skipped: i64) {
-    super("this receiver fell behind its Broadcast and missed " + String(skipped) + (skipped === 1 ? " message" : " messages"));
+    super(
+      "this receiver fell behind its Broadcast and missed " +
+        String(skipped) +
+        (skipped === 1 ? " message" : " messages"),
+    );
     this.name = "LaggedError";
     this.skipped = skipped;
   }
@@ -19,10 +22,34 @@ class LaggedError extends Error {
 // channels of receivers waiting for the next message, written out in place since a type argument
 // inside an alias isn't carried into a generic class's instances.
 class Broadcast<T> {
-  private state: shared<{ held: Lock<{ ring: T[]; next: i64; capacity: i64; closed: boolean; waiters: Channel<boolean>[] }> }>;
+  private state: shared<{
+    held: Lock<{
+      ring: T[];
+      next: i64;
+      capacity: i64;
+      closed: boolean;
+      waiters: Channel<boolean>[];
+    }>;
+  }>;
   constructor(capacity: i64) {
     assert(capacity >= 1, "a Broadcast's capacity must be at least 1");
-    this.state = shared<{ held: Lock<{ ring: T[]; next: i64; capacity: i64; closed: boolean; waiters: Channel<boolean>[] }> }>({ held: new Lock<{ ring: T[]; next: i64; capacity: i64; closed: boolean; waiters: Channel<boolean>[] }>({ ring: [], next: 0, capacity, closed: false, waiters: [] }) });
+    this.state = shared<{
+      held: Lock<{
+        ring: T[];
+        next: i64;
+        capacity: i64;
+        closed: boolean;
+        waiters: Channel<boolean>[];
+      }>;
+    }>({
+      held: new Lock<{
+        ring: T[];
+        next: i64;
+        capacity: i64;
+        closed: boolean;
+        waiters: Channel<boolean>[];
+      }>({ ring: [], next: 0, capacity, closed: false, waiters: [] }),
+    });
   }
   // Holds the message for every subscriber, overwriting the oldest once 'capacity' are held, and
   // wakes those waiting. Sending on a closed Broadcast panics, as on a closed Channel.
@@ -59,9 +86,28 @@ class Broadcast<T> {
 // One subscriber's place in a Broadcast: the number of the next message it reads. A clone reads on
 // from the same place, on its own.
 class BroadcastReceiver<T> {
-  private state: shared<{ held: Lock<{ ring: T[]; next: i64; capacity: i64; closed: boolean; waiters: Channel<boolean>[] }> }>;
+  private state: shared<{
+    held: Lock<{
+      ring: T[];
+      next: i64;
+      capacity: i64;
+      closed: boolean;
+      waiters: Channel<boolean>[];
+    }>;
+  }>;
   private seq: i64;
-  constructor(state: shared<{ held: Lock<{ ring: T[]; next: i64; capacity: i64; closed: boolean; waiters: Channel<boolean>[] }> }>, seq: i64) {
+  constructor(
+    state: shared<{
+      held: Lock<{
+        ring: T[];
+        next: i64;
+        capacity: i64;
+        closed: boolean;
+        waiters: Channel<boolean>[];
+      }>;
+    }>,
+    seq: i64,
+  ) {
     this.state = state;
     this.seq = seq;
   }
@@ -76,7 +122,8 @@ class BroadcastReceiver<T> {
       let got = this.state.held.update((s) => {
         let values: T[] = [];
         const first = s.next - (s.ring.length as i64);
-        if (seq < first) return { values, seq: first, skipped: first - seq, closed: false };
+        if (seq < first)
+          return { values, seq: first, skipped: first - seq, closed: false };
         if (seq < s.next) {
           values.push(s.ring[(seq % s.capacity) as usize].clone());
           return { values, seq: seq + 1, skipped: 0, closed: false };

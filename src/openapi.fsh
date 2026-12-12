@@ -2,7 +2,7 @@
 // says its types has its body and what it answers with described as the JSON those types read
 // and write; one that doesn't is listed with a response nothing describes. The document is built
 // as compact JSON text, its members in a fixed order, so the same program gives the same text.
-import { basename, dirname, relative, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "std:path";
 import type { LocalId } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { findManifest } from "./manifest.fsh";
@@ -12,7 +12,8 @@ import {
   isFloat,
   jsonAttributes,
   literalText,
-  tupleElements, tupleTail,
+  tupleElements,
+  tupleTail,
   type ClassType,
   type Field,
   type Type,
@@ -23,11 +24,22 @@ import { loadManifest } from "./workspace.fsh";
 
 // A route the document leaves out, and why: the end of the key of the warning saying so, and its
 // arguments.
-export type LeftOut = { start: usize; end: usize; reason: string; args: string[] };
+export type LeftOut = {
+  start: usize;
+  end: usize;
+  reason: string;
+  args: string[];
+};
 
 // The warning that a route is left out of a generated client, or else of the OpenAPI document.
 export function leftOutWarning(l: Ref<LeftOut>, client: boolean): CompileError {
-  return catalogued("W0003", `openapi.leftOut${client ? "Client" : "Document"}${l.reason}`, [...l.args], l.start, l.end);
+  return catalogued(
+    "W0003",
+    `openapi.leftOut${client ? "Client" : "Document"}${l.reason}`,
+    [...l.args],
+    l.start,
+    l.end,
+  );
 }
 
 // The operations an OpenAPI path has, and those a route for every method stands for.
@@ -70,11 +82,80 @@ export function classFields(typing: Ref<Typing>, c: ClassType): Field[] {
     if (a !== undefined) {
       if (a.skip === true) continue;
       if (a.key !== undefined) field.name = a.key;
-      if (a.fallback !== undefined && field.optional === undefined) field.optional = "added";
+      if (a.fallback !== undefined && field.optional === undefined)
+        field.optional = "added";
     }
     out.push(field);
   }
   return out;
+}
+
+// What a form gives each field of a body of type `t`, one per line: its kind (s a string, n a
+// number, b a boolean, in upper case an array of them), then the key JSON reads the field from.
+// Undefined when `t` isn't an object of such fields, so no form can give one.
+export function formShape(typing: Ref<Typing>, t: Type): string | undefined {
+  if (typeof t === "string") return undefined;
+  const r = typing.rec(t);
+  let fields: Field[] = [];
+  if (r.kind === "class") fields = classFields(typing, t as ClassType);
+  else if (r.kind === "object" && r.tuple !== true)
+    for (const f of r.fields) fields.push(copyField(f));
+  else return undefined;
+  let out = "";
+  for (const f of fields) {
+    if (f.name.startsWith("#")) continue;
+    let kind = formScalar(typing, f.type);
+    if (kind === undefined && typeof f.type !== "string") {
+      const of = typing.rec(f.type);
+      if (of.kind === "array") {
+        const element = formScalar(typing, of.element);
+        if (element !== undefined) kind = element.toUpperCase();
+      }
+    }
+    if (kind === undefined) return undefined;
+    out += `${kind}${f.name}\n`;
+  }
+  return out;
+}
+
+// The kind `formShape` gives a field of type `t` holding one value.
+function formScalar(typing: Ref<Typing>, t: Type): string | undefined {
+  if (typeof t === "string") {
+    if (t === "string") return "s";
+    if (t === "boolean") return "b";
+    if (t === "void" || t === "null" || t === "never" || t === "bigint")
+      return undefined;
+    return "n";
+  }
+  const r = typing.rec(t);
+  switch (r.kind) {
+    case "brand":
+      return formScalar(typing, r.base);
+    case "ref":
+      return formScalar(typing, r.to);
+    case "pattern":
+      return "s";
+    case "literal":
+      return typeof r.value === "string"
+        ? "s"
+        : typeof r.value === "boolean"
+          ? "b"
+          : "n";
+    case "union": {
+      let kind: string | undefined = undefined;
+      // An optional field's type holds null; a form leaving the field out gives it.
+      for (const m of r.members) {
+        if (m === "null") continue;
+        const each = formScalar(typing, m);
+        if (each === undefined || (kind !== undefined && kind !== each))
+          return undefined;
+        kind = each;
+      }
+      return kind;
+    }
+    default:
+      return undefined;
+  }
 }
 
 // An object's schema, its properties by name. A field written `name?: T` is left out while it is
@@ -228,8 +309,14 @@ function shapeOf(
         );
       // JSON Schema has no items after the rest's, so they are among what the rest may hold.
       const tail = tupleTail(typing.rec(t).fields);
-      const least = (required !== undefined ? required : items.length) + tail.length;
-      const after = rest !== undefined && tail.length > 0 ? `{"anyOf":[${[rest, ...tail].map((u) => schemaOf(typing, u, components)).join(",")}]}` : rest !== undefined ? schemaOf(typing, rest, components) : "false";
+      const least =
+        (required !== undefined ? required : items.length) + tail.length;
+      const after =
+        rest !== undefined && tail.length > 0
+          ? `{"anyOf":[${[rest, ...tail].map((u) => schemaOf(typing, u, components)).join(",")}]}`
+          : rest !== undefined
+            ? schemaOf(typing, rest, components)
+            : "false";
       return `{"type":"array","prefixItems":[${items.join(",")}],"minItems":${least},"items":${after}}`;
     }
     case "variant": {
@@ -252,7 +339,7 @@ function shapeOf(
 // and nothing for one mounted where the table can't follow.
 // ponytail: a mount is taken to hold every route of its router, though std's holds only those
 // added before it; compare the calls' order if a program adds routes after mounting.
-function prefixesOf(
+export function prefixesOf(
   router: LocalId,
   mounts: Ref<Route[]>,
   depth: usize,
@@ -269,6 +356,21 @@ function prefixesOf(
     for (const p of outer) out.push(`${p}/${m.path!}`);
   }
   return mounted ? out : [""];
+}
+
+// A route's request body: JSON, and a form too when the body's type is fields a form gives.
+function requestBody(
+  typing: Ref<Typing>,
+  body: Type,
+  components: Mut<Map<string, string>>,
+): string {
+  const schema = `{"schema":${schemaOf(typing, body, components)}}`;
+  let content = [member("application/json", schema)];
+  if (formShape(typing, body) !== undefined) {
+    content.push(member("application/x-www-form-urlencoded", schema));
+    content.push(member("multipart/form-data", schema));
+  }
+  return `{"required":true,"content":{${content.join(",")}}}`;
 }
 
 // One route's operation: its path parameters, the body it reads and what it answers with.
@@ -289,10 +391,7 @@ function operationOf(
   }
   if (route.body !== undefined)
     parts.push(
-      member(
-        "requestBody",
-        `{"required":true,"content":{"application/json":{"schema":${schemaOf(typing, route.body!, components)}}}}`,
-      ),
+      member("requestBody", requestBody(typing, route.body!, components)),
     );
   let responses: string[] = [];
   if (route.response === undefined)
@@ -315,6 +414,13 @@ function operationOf(
         `{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}}`,
       ),
     );
+  if (route.body !== undefined)
+    responses.push(
+      member(
+        "415",
+        `{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}`,
+      ),
+    );
   parts.push(member("responses", `{${responses.join(",")}}`));
   return `{${parts.join(",")}}`;
 }
@@ -332,7 +438,10 @@ export type Operation = {
 // router's under its prefix, the first route for a method and path standing for it as the first is
 // the one that runs; and the routes left out. With `channels`, the typed WebSocket channels instead,
 // which OpenAPI has no operation for.
-export function operationsOf(tables: Ref<Tables>, channels = false): {
+export function operationsOf(
+  tables: Ref<Tables>,
+  channels = false,
+): {
   operations: Operation[];
   left: LeftOut[];
 } {
@@ -340,7 +449,8 @@ export function operationsOf(tables: Ref<Tables>, channels = false): {
   let mounts: Route[] = [];
   for (const [node, route] of [...tables.routes]) {
     if (route.mount) mounts.push({ ...route });
-    else if ((route.channel === true) === channels) routes.push({ start: node.start, end: node.end, route: { ...route } });
+    else if ((route.channel === true) === channels)
+      routes.push({ start: node.start, end: node.end, route: { ...route } });
   }
   routes.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   let operations: Operation[] = [];
@@ -408,7 +518,8 @@ export function infoOf(file: string): { title: string; version: string } {
 // under serve: its package's root, then on a line of its own the entry's path from there, which
 // the test imports `app` from. Empty when the entry, `src`, exports no `app`.
 export function panicTestsPlace(file: string, src: string): string {
-  if (!/export\s+(async\s+)?(function\s+app\s*[(<]|const\s+app\b)/.test(src)) return "";
+  if (!/export\s+(async\s+)?(function\s+app\s*[(<]|const\s+app\b)/.test(src))
+    return "";
   const entry = resolve(file);
   const manifest = findManifest(dirname(entry));
   const root = manifest !== undefined ? dirname(manifest!) : dirname(entry);
@@ -460,10 +571,17 @@ export function openapiOf(
 
 // A standalone JSON Schema 2020-12 document for `t`, titled `title`, as compact JSON: the types
 // `schemaOf` keeps by name go under `$defs`, in name order.
-export function jsonSchemaOf(typing: Ref<Typing>, t: Type, title: string): string {
+export function jsonSchemaOf(
+  typing: Ref<Typing>,
+  t: Type,
+  title?: string,
+): string {
   let components = new Map<string, string>();
   const root = inDefs(schemaOf(typing, t, components));
-  let top = [member("$schema", `"https://json-schema.org/draft/2020-12/schema"`), member("title", JSON.stringify(title))];
+  let top = [
+    member("$schema", `"https://json-schema.org/draft/2020-12/schema"`),
+  ];
+  if (title !== undefined) top.push(member("title", JSON.stringify(title)));
   if (root !== "{}") top.push(root.slice(1, -1));
   if (components.size > 0) {
     let names = [...components.keys()];
@@ -475,8 +593,37 @@ export function jsonSchemaOf(typing: Ref<Typing>, t: Type, title: string): strin
   return `{${top.join(",")}}`;
 }
 
+// A tool's schema as std:mcp lists it: `jsonSchemaOf` with no title, whose root says it describes
+// an object even when it only refers to an object under `$defs`, as a class's root and a recursive
+// type's do, since MCP's inputSchema and outputSchema roots must say so.
+export function toolSchemaOf(typing: Ref<Typing>, t: Type): string {
+  const doc = jsonSchemaOf(typing, t);
+  const schema = member(
+    "$schema",
+    `"https://json-schema.org/draft/2020-12/schema"`,
+  );
+  const prefix = `{${schema},"$ref":"#/$defs/`;
+  if (!doc.startsWith(prefix)) return doc;
+  const name = doc.slice(
+    prefix.length as i64,
+    doc.indexOf(`"`, prefix.length as i64),
+  );
+  // ponytail: a property spelled as the definition's name could match first; parse the document if one does.
+  if (
+    doc.indexOf(
+      `${member(name, "")}{"type":"object"`,
+      doc.indexOf(`"$defs":`),
+    ) < 0
+  )
+    return doc;
+  return `{${schema},"type":"object"${doc.slice((schema.length + 1) as i64)}`;
+}
+
 // `schema`'s references pointed at `$defs` rather than an OpenAPI document's components. An
 // unescaped `{"$ref":"` only begins a reference: inside a JSON string its quotes are escaped.
 function inDefs(schema: string): string {
-  return schema.replaceAll(`{"$ref":"#/components/schemas/`, `{"$ref":"#/$defs/`);
+  return schema.replaceAll(
+    `{"$ref":"#/components/schemas/`,
+    `{"$ref":"#/$defs/`,
+  );
 }

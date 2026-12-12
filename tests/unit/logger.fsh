@@ -17,10 +17,18 @@ async function main(): Promise<void> throws IoError | AbortError {
 }
 `;
 
-test("std:logger prints each request served to stdout", () => {
-  const dir = scratch("fish-logger-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout).replace(/\d+ms\n/, "Tms\n"), "<-- GET /items/7\n--> GET /items/7 200 Tms\nitem\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:logger prints each request served to stdout",
+  () => {
+    const dir = scratch("fish-logger-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(
+      text(ran.stdout).replace(/\d+ms\n/, "Tms\n"),
+      "<-- GET /items/7\n--> GET /items/7 200 Tms\nitem\n",
+      "stdout",
+    );
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

@@ -77,8 +77,9 @@ function main() {
   console.log(STARTED > 0, Build.at >= STARTED);
 }
 // case: const_init_throws
-// error: can't run while compiling
-// A body that can throw stays computed while compiling: a first read would have nowhere to send its error.
+// panic: ENOENT: no such file or directory, open '/fish-const-init-missing'
+// A const whose initializer can throw is made as the program starts, where an error it lets out
+// panics: nothing calls the start-up code to take it.
 import { readFileSync } from "node:fs";
 const BYTES = readFileSync("/fish-const-init-missing");
 function main() {
@@ -119,7 +120,7 @@ function main() {
 // case: const_init_pure_lazy
 // mode: llvm
 // ir: @"fsh.lazy.STAMPED" = internal global
-// ir: call void @fsh_rt_on_start(ptr @"fsh.constants.eager")
+// ir: store atomic i32 2, ptr @"fsh.lazy.STAMPED.state" release
 // ir-not: @"fsh.lazy.HOME"
 // A const that only reads and computes stays unmade until read, so one never read is never made;
 // one calling something is made as the program starts.

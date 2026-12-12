@@ -8,6 +8,8 @@ import { UNICODE_TABLES } from "./unicode.fsh";
 // Every allocation goes through fsh_rt_alloc and fsh_rt_free. With FISH_LEAKS=1 in the
 // environment they count what is live, and a program reports at exit how many blocks it never
 // freed; a --leaks build always reports them, grouped by where each was allocated.
+// FISH_STATS=1 prints at exit the run time, allocations, peak heap, tasks spawned and worker
+// threads; unset, an allocation pays only the check leak counting already makes.
 //
 // A string is a block: a reference count, its length in bytes, a pointer to its bytes, the
 // block it shares them with when it is a slice, its UTF-16 length once known (-1 before), its
@@ -85,6 +87,10 @@ export function imageStub(why: string): string {
   return IMAGE_STUB.split("FSH_STUB_REASON").join(JSON.stringify(why + "\n"));
 }
 
+// std:wasm's glue over the vendored WebAssembly runtime, a unit of its own compiled with the
+// runtime's sources into a program only when its IR calls it.
+export const WASM_NATIVE = readText("src/runtime/wasm.c");
+
 // The SQLite half of the runtime, a unit of its own compiled into a program, with -lsqlite3
 // linked, only when its IR calls it. Std's sqlite module runs every call here on the blocking
 // pool, a statement at a time for each connection.
@@ -92,9 +98,15 @@ export const SQLITE_NATIVE = readText("src/runtime/sqlite.c");
 
 // Unicode normalization, compiled apart and linked only into a program that normalizes: its
 // tables are most of its size.
-export const UNICODE_NATIVE = "#include <stdint.h>\n#include <string.h>\n" + UNICODE_TABLES + readText("src/runtime/unicode.c");
+export const UNICODE_NATIVE =
+  "#include <stdint.h>\n#include <string.h>\n" +
+  UNICODE_TABLES +
+  readText("src/runtime/unicode.c");
 
 // The time zone half of the runtime, a unit of its own compiled into a program only when its IR
 // calls it, as std's Date does for a program naming timeZone: the system's TZif files read, and
 // the IANA table generated into tzdata.c for a zone the system lacks.
-export const ZONES_NATIVE = "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n" + readText("src/runtime/tzdata.c") + readText("src/runtime/zones.c");
+export const ZONES_NATIVE =
+  "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n" +
+  readText("src/runtime/tzdata.c") +
+  readText("src/runtime/zones.c");

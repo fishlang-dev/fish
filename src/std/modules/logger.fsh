@@ -29,7 +29,12 @@ function colored(status: i64): string {
 // A Router middleware printing `<-- GET /path` as each request comes in and
 // `--> GET /path 200 3ms` as its response goes out, through print, console.log by default, as
 // Hono's logger does.
-export function logger(print?: (line: string) => void): (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response> {
+export function logger(
+  print?: (line: string) => void,
+): (
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+) => Promise<Response> {
   return async (req, next) => {
     const route = req.method + " " + req.path;
     const incoming = "<-- " + route;
@@ -37,7 +42,13 @@ export function logger(print?: (line: string) => void): (req: Request, next: (re
     else console.log(incoming);
     const start = Date.now();
     const res = await next(req);
-    const outgoing = "--> " + route + " " + colored(res.status) + " " + elapsed(Date.now() - start);
+    const outgoing =
+      "--> " +
+      route +
+      " " +
+      colored(res.status) +
+      " " +
+      elapsed(Date.now() - start);
     if (print !== null) print(outgoing);
     else console.log(outgoing);
     return res;

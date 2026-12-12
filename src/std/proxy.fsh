@@ -1,4 +1,3 @@
-
 // Under `fishc proxy`, a request no route takes, whatever its method, is forwarded to the service
 // FISH_PROXY_FALLBACK names, and its answer given back: the routes ported so far are served here,
 // the rest by the service being replaced.
@@ -27,9 +26,14 @@ function __proxyServed(handler: ServeHandler): ServeHandler {
   }
   if (shadow === "" || __proxyFallback() === "") return handler;
   return async (req: Request) => {
-    const res = await __proxyShadow(__proxyFallback(), handler.clone(), req, (line: string) => {
-      console.error("shadow: " + line);
-    });
+    const res = await __proxyShadow(
+      __proxyFallback(),
+      handler.clone(),
+      req,
+      (line: string) => {
+        console.error("shadow: " + line);
+      },
+    );
     return res;
   };
 }

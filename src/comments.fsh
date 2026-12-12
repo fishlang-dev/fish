@@ -15,7 +15,14 @@ export type Placement = "leading" | "trailing" | "dangling";
 // innermost first, which the printer falls back on if `node` never prints it. `index` is its place
 // in `Attachment.all`.
 export type Placed = {
-  comment: Comment; placement: Placement; printed: boolean; ownLine: boolean; node: usize; ancestors: usize[]; beforeArrow: boolean; index: usize;
+  comment: Comment;
+  placement: Placement;
+  printed: boolean;
+  ownLine: boolean;
+  node: usize;
+  ancestors: usize[];
+  beforeArrow: boolean;
+  index: usize;
 };
 
 // A braced statement list the tree keeps only as an array: a function's body, an `if`'s
@@ -46,7 +53,15 @@ export function blockKey(owner: usize, field: string): string {
 // name, each the shapes it holds, and its children in source order. `stmts` marks a statement
 // list, and `block` the shape of the block standing for it.
 type Field = { name: string; items: usize[]; stmts: boolean; block: i64 };
-type Shape = { id: usize; of: string; kind: string; start: usize; end: usize; fields: Field[]; children: usize[] };
+type Shape = {
+  id: usize;
+  of: string;
+  kind: string;
+  start: usize;
+  end: usize;
+  fields: Field[];
+  children: usize[];
+};
 
 // The tree laid out as shapes, each child before the node holding it, the root last.
 class Tree {
@@ -80,52 +95,96 @@ const skipped = new Set(["js", "jsClass", "jsSource"]);
 
 // Arrays of statements that a block holds, by the field they sit in; a bare body (`if (a) b;`)
 // is its statement alone.
-const bodyFields = new Set(["body", "then", "else", "block", "handler", "finalizer"]);
+const bodyFields = new Set([
+  "body",
+  "then",
+  "else",
+  "block",
+  "handler",
+  "finalizer",
+]);
 
 // The fields of a class, an interface and an enum written before their members, after which an
 // empty member list, which the walk doesn't give, goes.
-const beforeMembers = new Set(["decorators", "typeParams", "extends", "implements"]);
+const beforeMembers = new Set([
+  "decorators",
+  "typeParams",
+  "extends",
+  "implements",
+]);
 
 export function spanOf(n: Ref<AnyNode>): [usize, usize] {
   switch (n.of) {
-    case "typeNode": return [n.node.start, n.node.end];
-    case "expr": return [n.node.start, n.node.end];
-    case "stmt": return [n.node.start, n.node.end];
-    case "tupleElement": return [n.node.start, n.node.end];
-    case "typeMember": return [n.node.start, n.node.end];
-    case "objectProp": return [n.node.start, n.node.end];
-    case "classNode": return [n.node.start, n.node.end];
-    case "classMember": return [n.node.start, n.node.end];
-    case "param": return [n.node.start, n.node.end];
-    case "pattern": return [n.node.start, n.node.end];
-    case "matchArm": return [n.node.start, n.node.end];
-    case "patternProp": return [n.node.start, n.node.end];
-    case "specifier": return [n.node.start, n.node.end];
-    case "enumMember": return [n.node.start, n.node.end];
-    case "switchCase": return [n.node.start, n.node.end];
-    case "declarator": return [n.node.start, n.node.end];
-    case "typeParam": return [n.node.start, n.node.end];
-    case "typeAlias": return [n.node.start, n.node.end];
-    case "interface": return [n.node.start, n.node.end];
-    case "func": return [n.node.start, n.node.end];
-    default: return [0, 0];
+    case "typeNode":
+      return [n.node.start, n.node.end];
+    case "expr":
+      return [n.node.start, n.node.end];
+    case "stmt":
+      return [n.node.start, n.node.end];
+    case "tupleElement":
+      return [n.node.start, n.node.end];
+    case "typeMember":
+      return [n.node.start, n.node.end];
+    case "objectProp":
+      return [n.node.start, n.node.end];
+    case "classNode":
+      return [n.node.start, n.node.end];
+    case "classMember":
+      return [n.node.start, n.node.end];
+    case "param":
+      return [n.node.start, n.node.end];
+    case "pattern":
+      return [n.node.start, n.node.end];
+    case "matchArm":
+      return [n.node.start, n.node.end];
+    case "patternProp":
+      return [n.node.start, n.node.end];
+    case "specifier":
+      return [n.node.start, n.node.end];
+    case "enumMember":
+      return [n.node.start, n.node.end];
+    case "switchCase":
+      return [n.node.start, n.node.end];
+    case "declarator":
+      return [n.node.start, n.node.end];
+    case "typeParam":
+      return [n.node.start, n.node.end];
+    case "typeAlias":
+      return [n.node.start, n.node.end];
+    case "interface":
+      return [n.node.start, n.node.end];
+    case "func":
+      return [n.node.start, n.node.end];
+    default:
+      return [0, 0];
   }
 }
 
 // A node's kind, or "" for the node types that have none.
 function kindOf(n: Ref<AnyNode>): string {
   switch (n.of) {
-    case "typeNode": return n.node.kind;
-    case "expr": return n.node.kind;
-    case "stmt": return n.node.kind;
-    case "typeMember": return n.node.kind;
-    case "objectProp": return n.node.kind;
-    case "classMember": return n.node.kind;
-    case "pattern": return n.node.kind;
-    case "typeAlias": return n.node.kind;
-    case "interface": return n.node.kind;
-    case "func": return n.node.kind;
-    default: return "";
+    case "typeNode":
+      return n.node.kind;
+    case "expr":
+      return n.node.kind;
+    case "stmt":
+      return n.node.kind;
+    case "typeMember":
+      return n.node.kind;
+    case "objectProp":
+      return n.node.kind;
+    case "classMember":
+      return n.node.kind;
+    case "pattern":
+      return n.node.kind;
+    case "typeAlias":
+      return n.node.kind;
+    case "interface":
+      return n.node.kind;
+    case "func":
+      return n.node.kind;
+    default:
+      return "";
   }
 }
 
@@ -141,19 +200,35 @@ function build(t: Mut<Tree>, ids: Mut<Ids>, n: AnyNode): usize {
     if (skipped.has(name)) return;
     if (c.of === "stmts") {
       let items: usize[] = [];
-      for (const s of c.node) items.push(build(t, ids, { of: "stmt", node: s }));
+      for (const s of c.node)
+        items.push(build(t, ids, { of: "stmt", node: s }));
       fields.push({ name, items, stmts: true, block: -1 });
       return;
     }
     const item = build(t, ids, c);
     const last = fields.length - 1;
-    if (fields.length > 0 && fields[last]!.name === name && !fields[last]!.stmts) fields[last]!.items.push(item);
+    if (
+      fields.length > 0 &&
+      fields[last]!.name === name &&
+      !fields[last]!.stmts
+    )
+      fields[last]!.items.push(item);
     else fields.push({ name, items: [item], stmts: false, block: -1 });
   });
-  if ((of === "stmt" || of === "expr") && (kind === "class" || kind === "interface" || kind === "enum") && !fields.some((f) => f.name === "members")) {
+  if (
+    (of === "stmt" || of === "expr") &&
+    (kind === "class" || kind === "interface" || kind === "enum") &&
+    !fields.some((f) => f.name === "members")
+  ) {
     let at: usize = 0;
-    for (let i: usize = 0; i < fields.length; i++) if (beforeMembers.has(fields[i]!.name)) at = i + 1;
-    fields.splice(at as i64, 0, { name: "members", items: [], stmts: false, block: -1 });
+    for (let i: usize = 0; i < fields.length; i++)
+      if (beforeMembers.has(fields[i]!.name)) at = i + 1;
+    fields.splice(at as i64, 0, {
+      name: "members",
+      items: [],
+      stmts: false,
+      block: -1,
+    });
   }
   // A node's children as Prettier's getSortedChildNodes gives them: a list the source braces is
   // replaced by its block.
@@ -162,11 +237,15 @@ function build(t: Mut<Tree>, ids: Mut<Ids>, n: AnyNode): usize {
   const owner: Owner = { id, of, kind, start, end };
   while (fields.length > 0) {
     const f = fields.shift()!;
-    const braced = f.stmts || f.name === "members" ? bracedList(t, ids, owner, f, found) : -1;
+    const braced =
+      f.stmts || f.name === "members"
+        ? bracedList(t, ids, owner, f, found)
+        : -1;
     if (braced >= 0) found.push(braced as usize);
     else {
       // An empty statement holds a comment only in a list, as in `for (;;);`.
-      for (const i of f.items) if (f.stmts || t.shapes[i]!.kind !== "empty") found.push(i);
+      for (const i of f.items)
+        if (f.stmts || t.shapes[i]!.kind !== "empty") found.push(i);
     }
     laid.push({ name: f.name, items: f.items, stmts: f.stmts, block: braced });
   }
@@ -184,29 +263,54 @@ function sorted(t: Ref<Tree>, xs: Ref<usize[]>): usize[] {
   for (let i: usize = 1; i < xs.length && inOrder; i++) {
     const a: Ref<Shape> = t.shapes[xs[i - 1]!]!;
     const b: Ref<Shape> = t.shapes[xs[i]!]!;
-    if (a.start > b.start || (a.start === b.start && a.end > b.end)) inOrder = false;
+    if (a.start > b.start || (a.start === b.start && a.end > b.end))
+      inOrder = false;
   }
   if (inOrder) return xs.slice();
   let keyed: [usize, usize, usize][] = [];
   for (const i of xs) keyed.push([t.shapes[i]!.start, t.shapes[i]!.end, i]);
-  keyed.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  keyed.sort((a, b) =>
+    a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0,
+  );
   let out: usize[] = [];
   for (const k of keyed) out.push(k[2]);
   return out;
 }
 
 // The block standing for the list `f` of `owner`, when the source braces it, or -1.
-function bracedList(t: Mut<Tree>, ids: Mut<Ids>, owner: Ref<Owner>, f: Ref<Field>, siblings: Ref<usize[]>): i64 {
+function bracedList(
+  t: Mut<Tree>,
+  ids: Mut<Ids>,
+  owner: Ref<Owner>,
+  f: Ref<Field>,
+  siblings: Ref<usize[]>,
+): i64 {
   const ownerKind = owner.kind;
-  const statements = f.stmts && bodyFields.has(f.name) && ownerKind !== "block" && ownerKind !== "$block" && owner.of !== "switchCase";
-  const members = f.name === "members" && (ownerKind === "class" || ownerKind === "interface" || ownerKind === "enum");
+  const statements =
+    f.stmts &&
+    bodyFields.has(f.name) &&
+    ownerKind !== "block" &&
+    ownerKind !== "$block" &&
+    owner.of !== "switchCase";
+  const members =
+    f.name === "members" &&
+    (ownerKind === "class" ||
+      ownerKind === "interface" ||
+      ownerKind === "enum");
   if (!statements && !members) return -1;
   const count = f.items.length;
   // A bare body, written without braces, is its statement alone.
   if (statements && count === 1) {
-    const before = ownerKind === "doWhile" ? "do" : f.name === "else" ? "else" : ")";
+    const before =
+      ownerKind === "doWhile" ? "do" : f.name === "else" ? "else" : ")";
     const isMember = owner.of === "classMember" || owner.of === "param";
-    if (follows(t.src, t.shapes[f.items[0]!]!.start, before, t.commentStarts) && ownerKind !== "function" && ownerKind !== "arrow" && !isMember) return -1;
+    if (
+      follows(t.src, t.shapes[f.items[0]!]!.start, before, t.commentStarts) &&
+      ownerKind !== "function" &&
+      ownerKind !== "arrow" &&
+      !isMember
+    )
+      return -1;
   }
   // The `{` follows whatever of the owner comes before the list.
   const limit = count > 0 ? t.shapes[f.items[0]!]!.start : owner.end;
@@ -217,7 +321,12 @@ function bracedList(t: Mut<Tree>, ids: Mut<Ids>, owner: Ref<Owner>, f: Ref<Field
   }
   const open = scanFor(t, from, "{", false);
   if (open < 0) return -1;
-  const close = scanFor(t, count > 0 ? t.shapes[f.items[count - 1]!]!.end : (open as usize) + 1, "}", true);
+  const close = scanFor(
+    t,
+    count > 0 ? t.shapes[f.items[count - 1]!]!.end : (open as usize) + 1,
+    "}",
+    true,
+  );
   if (close < 0) return -1;
   let inside: usize[] = [];
   for (const i of f.items) if (t.shapes[i]!.kind !== "empty") inside.push(i);
@@ -225,14 +334,29 @@ function bracedList(t: Mut<Tree>, ids: Mut<Ids>, owner: Ref<Owner>, f: Ref<Field
   const id = nextId(ids);
   const block: Block = { id, start: open as usize, end: (close as usize) + 1 };
   t.blocks.set(blockKey(owner.id, f.name), block);
-  t.shapes.push({ id, of: "$block", kind: "$block", start: open as usize, end: (close as usize) + 1, fields: [{ name: "body", items: f.items.slice(), stmts: f.stmts, block: -1 }], children });
+  t.shapes.push({
+    id,
+    of: "$block",
+    kind: "$block",
+    start: open as usize,
+    end: (close as usize) + 1,
+    fields: [
+      { name: "body", items: f.items.slice(), stmts: f.stmts, block: -1 },
+    ],
+    children,
+  });
   return (t.shapes.length - 1) as i64;
 }
 
 // The position of `ch` from `from` on, past whitespace, comments, string literals and, when
 // `separators`, the `;` and `,` that end members; -1 if something else comes first that
 // can't come before it.
-function scanFor(t: Ref<Tree>, from: usize, ch: string, separators: boolean): i64 {
+function scanFor(
+  t: Ref<Tree>,
+  from: usize,
+  ch: string,
+  separators: boolean,
+): i64 {
   const src = t.src;
   let i = from;
   while (i < src.length) {
@@ -250,7 +374,8 @@ function scanFor(t: Ref<Tree>, from: usize, ch: string, separators: boolean): i6
     }
     if (c === '"' || c === "'" || c === "`") {
       i++;
-      while (i < src.length && src.charAt(i as i64) !== c) i += src.charAt(i as i64) === "\\" ? 2 : 1;
+      while (i < src.length && src.charAt(i as i64) !== c)
+        i += src.charAt(i as i64) === "\\" ? 2 : 1;
     }
     i++;
   }
@@ -259,7 +384,12 @@ function scanFor(t: Ref<Tree>, from: usize, ch: string, separators: boolean): i6
 
 // Whether `word` ends just before `at`, past whitespace, opening parentheses and the comments
 // `commentStarts` gives the start of by their end.
-export function follows(src: string, at: usize, word: string, commentStarts: Ref<Map<usize, usize>>): boolean {
+export function follows(
+  src: string,
+  at: usize,
+  word: string,
+  commentStarts: Ref<Map<usize, usize>>,
+): boolean {
   let i = at;
   while (true) {
     while (i > 0 && /[\s(]/.test(src.charAt((i - 1) as i64))) i--;
@@ -267,7 +397,9 @@ export function follows(src: string, at: usize, word: string, commentStarts: Ref
     if (start === undefined) break;
     i = start;
   }
-  return i >= word.length && src.slice((i - word.length) as i64, i as i64) === word;
+  return (
+    i >= word.length && src.slice((i - word.length) as i64, i as i64) === word
+  );
 }
 
 // Prettier's hasNewline: a line break right after `at`, or right before it going `backwards`,
@@ -275,16 +407,30 @@ export function follows(src: string, at: usize, word: string, commentStarts: Ref
 export function hasNewline(src: string, at: usize, backwards = false): boolean {
   if (backwards) {
     let i = (at as i64) - 1;
-    while (i >= 0 && (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")) i--;
-    return i >= 0 && (src.charAt(i as i64) === "\n" || src.charAt(i as i64) === "\r");
+    while (
+      i >= 0 &&
+      (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")
+    )
+      i--;
+    return (
+      i >= 0 && (src.charAt(i as i64) === "\n" || src.charAt(i as i64) === "\r")
+    );
   }
   let i = at;
-  while (i < src.length && (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")) i++;
-  return i < src.length && (src.charAt(i as i64) === "\n" || src.charAt(i as i64) === "\r");
+  while (
+    i < src.length &&
+    (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")
+  )
+    i++;
+  return (
+    i < src.length &&
+    (src.charAt(i as i64) === "\n" || src.charAt(i as i64) === "\r")
+  );
 }
 
 function hasNewlineInRange(src: string, from: usize, to: usize): boolean {
-  for (let i = from; i < to; i++) if (src.charAt(i as i64) === "\n") return true;
+  for (let i = from; i < to; i++)
+    if (src.charAt(i as i64) === "\n") return true;
   return false;
 }
 
@@ -300,10 +446,21 @@ export function isNextLineEmpty(src: string, at: usize): boolean {
       const close = src.indexOf("*/", (i + 2) as i64);
       if (close !== -1) i = (close as usize) + 2;
     }
-    while (i < src.length && (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")) i++;
+    while (
+      i < src.length &&
+      (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")
+    )
+      i++;
   }
-  if (src.startsWith("//", i as i64)) while (i < src.length && src.charAt(i as i64) !== "\n" && src.charAt(i as i64) !== "\r") i++;
-  if (src.charAt(i as i64) === "\r" && src.charAt((i + 1) as i64) === "\n") i += 2;
+  if (src.startsWith("//", i as i64))
+    while (
+      i < src.length &&
+      src.charAt(i as i64) !== "\n" &&
+      src.charAt(i as i64) !== "\r"
+    )
+      i++;
+  if (src.charAt(i as i64) === "\r" && src.charAt((i + 1) as i64) === "\n")
+    i += 2;
   else if (src.charAt(i as i64) === "\n" || src.charAt(i as i64) === "\r") i++;
   else return false;
   return hasNewline(src, i);
@@ -312,11 +469,19 @@ export function isNextLineEmpty(src: string, at: usize): boolean {
 // Prettier's isPreviousLineEmpty: whether the line before the one holding `at` is blank.
 export function isPreviousLineEmpty(src: string, at: usize): boolean {
   let i = (at as i64) - 1;
-  while (i >= 0 && (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")) i--;
+  while (
+    i >= 0 &&
+    (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")
+  )
+    i--;
   if (i < 0 || src.charAt(i as i64) !== "\n") return false;
   i--;
   if (i >= 0 && src.charAt(i as i64) === "\r") i--;
-  while (i >= 0 && (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")) i--;
+  while (
+    i >= 0 &&
+    (src.charAt(i as i64) === " " || src.charAt(i as i64) === "\t")
+  )
+    i--;
   return i >= 0 && src.charAt(i as i64) === "\n";
 }
 
@@ -355,10 +520,21 @@ function onlySpaces(text: string): boolean {
 
 // The innermost shape enclosing a comment, and its nearest children before and after it; -1
 // for none. `ancestors` are the shapes enclosing it, innermost first.
-type Decorated = { enclosing: i64; preceding: i64; following: i64; ancestors: usize[] };
+type Decorated = {
+  enclosing: i64;
+  preceding: i64;
+  following: i64;
+  ancestors: usize[];
+};
 
 /** @throws {Error} */
-function decorate(t: Ref<Tree>, node: usize, comment: Ref<Comment>, enclosing: i64, ancestors: usize[]): Decorated {
+function decorate(
+  t: Ref<Tree>,
+  node: usize,
+  comment: Ref<Comment>,
+  enclosing: i64,
+  ancestors: usize[],
+): Decorated {
   const children: Ref<usize[]> = t.shapes[node]!.children;
   let preceding: i64 = -1;
   let following: i64 = -1;
@@ -380,16 +556,31 @@ function decorate(t: Ref<Tree>, node: usize, comment: Ref<Comment>, enclosing: i
       following = child as i64;
       right = middle;
     } else {
-      throw new Error(`a comment at ${comment.start} overlaps a node at ${c.start}`);
+      throw new Error(
+        `a comment at ${comment.start} overlaps a node at ${c.start}`,
+      );
     }
   }
   // In a template literal, a comment belongs with the substitution it sits in.
-  if (enclosing >= 0 && t.shapes[enclosing as usize]!.of === "expr" && t.shapes[enclosing as usize]!.kind === "template") {
+  if (
+    enclosing >= 0 &&
+    t.shapes[enclosing as usize]!.of === "expr" &&
+    t.shapes[enclosing as usize]!.kind === "template"
+  ) {
     let opens: i64[] = [];
-    for (const x of itemsOf(t, enclosing, "exprs")) opens.push(t.src.lastIndexOf("${", t.shapes[x]!.start as i64));
+    for (const x of itemsOf(t, enclosing, "exprs"))
+      opens.push(t.src.lastIndexOf("${", t.shapes[x]!.start as i64));
     const index = substitution(opens, comment.start as i64);
-    if (preceding >= 0 && substitution(opens, t.shapes[preceding as usize]!.start as i64) !== index) preceding = -1;
-    if (following >= 0 && substitution(opens, t.shapes[following as usize]!.start as i64) !== index) following = -1;
+    if (
+      preceding >= 0 &&
+      substitution(opens, t.shapes[preceding as usize]!.start as i64) !== index
+    )
+      preceding = -1;
+    if (
+      following >= 0 &&
+      substitution(opens, t.shapes[following as usize]!.start as i64) !== index
+    )
+      following = -1;
   }
   return { enclosing, preceding, following, ancestors };
 }
@@ -404,27 +595,64 @@ function substitution(opens: Ref<i64[]>, at: i64): i64 {
 // Prettier's own-line and end-of-line tests, which look past neighbouring comments that share
 // the preceding (or following) node with only spaces between. Each run is measured once from its
 // end, so a long run of comments stays linear.
-function placements(decorated: Ref<Decorated[]>, comments: Ref<Comment[]>, src: string): string[] {
+function placements(
+  decorated: Ref<Decorated[]>,
+  comments: Ref<Comment[]>,
+  src: string,
+): string[] {
   const n = decorated.length;
   let runStart: usize[] = [];
   for (let i: usize = 0; i < n; i++) {
-    const shares = i > 0 && sharesRun(decorated[i - 1]!.preceding, decorated[i]!.preceding, comments[i - 1]!, comments[i]!, src);
+    const shares =
+      i > 0 &&
+      sharesRun(
+        decorated[i - 1]!.preceding,
+        decorated[i]!.preceding,
+        comments[i - 1]!,
+        comments[i]!,
+        src,
+      );
     runStart.push(shares ? runStart[i - 1]! : comments[i]!.start);
   }
   let runEnd: usize[] = [];
   for (let i: usize = 0; i < n; i++) runEnd.push(0);
   for (let i = n; i > 0; i--) {
     const k = i - 1;
-    const shares = k + 1 < n && sharesRun(decorated[k]!.following, decorated[k + 1]!.following, comments[k]!, comments[k + 1]!, src);
+    const shares =
+      k + 1 < n &&
+      sharesRun(
+        decorated[k]!.following,
+        decorated[k + 1]!.following,
+        comments[k]!,
+        comments[k + 1]!,
+        src,
+      );
     runEnd[k] = shares ? runEnd[k + 1]! : comments[k]!.end;
   }
   let out: string[] = [];
-  for (let i: usize = 0; i < n; i++) out.push(hasNewline(src, runStart[i]!, true) ? "ownLine" : hasNewline(src, runEnd[i]!) ? "endOfLine" : "remaining");
+  for (let i: usize = 0; i < n; i++)
+    out.push(
+      hasNewline(src, runStart[i]!, true)
+        ? "ownLine"
+        : hasNewline(src, runEnd[i]!)
+          ? "endOfLine"
+          : "remaining",
+    );
   return out;
 }
 
-function sharesRun(a: i64, b: i64, first: Ref<Comment>, second: Ref<Comment>, src: string): boolean {
-  return a >= 0 && a === b && onlySpaces(src.slice(first.end as i64, second.start as i64));
+function sharesRun(
+  a: i64,
+  b: i64,
+  first: Ref<Comment>,
+  second: Ref<Comment>,
+  src: string,
+): boolean {
+  return (
+    a >= 0 &&
+    a === b &&
+    onlySpaces(src.slice(first.end as i64, second.start as i64))
+  );
 }
 
 function copyComment(c: Ref<Comment>): Comment {
@@ -449,11 +677,27 @@ class Attacher {
     this.root = root;
   }
 
-  add(this: Mut<this>, node: i64, ci: usize, comment: Ref<Comment>, placement: Placement, beforeArrow = false) {
+  add(
+    this: Mut<this>,
+    node: i64,
+    ci: usize,
+    comment: Ref<Comment>,
+    placement: Placement,
+    beforeArrow = false,
+  ) {
     const id = this.tree.shapes[node as usize]!.id;
     const ownLine = hasNewline(this.tree.src, comment.start, true);
     const at = this.all.length;
-    this.all.push({ comment: copyComment(comment), placement, printed: false, ownLine, node: id, ancestors: this.ancestorsOf[ci]!.slice(), beforeArrow, index: at });
+    this.all.push({
+      comment: copyComment(comment),
+      placement,
+      printed: false,
+      ownLine,
+      node: id,
+      ancestors: this.ancestorsOf[ci]!.slice(),
+      beforeArrow,
+      index: at,
+    });
     this.placedOf.set(ci, at);
     let list = listOf(this.byNode, id);
     list.push(at);
@@ -462,14 +706,33 @@ class Attacher {
 }
 
 // The comment being placed, and where it sits.
-type Context = { e: i64; p: i64; f: i64; ci: usize; comment: Comment; placement: string; isLast: boolean };
+type Context = {
+  e: i64;
+  p: i64;
+  f: i64;
+  ci: usize;
+  comment: Comment;
+  placement: string;
+  isLast: boolean;
+};
 
-function put(a: Mut<Attacher>, c: Ref<Context>, node: i64, placement: Placement, beforeArrow = false) {
+function put(
+  a: Mut<Attacher>,
+  c: Ref<Context>,
+  node: i64,
+  placement: Placement,
+  beforeArrow = false,
+) {
   a.add(node, c.ci, c.comment, placement, beforeArrow);
 }
 
 /** @throws {Error} */
-export function attach(program: Ref<Stmt[]>, comments: Ref<Comment[]>, src: string, ids: Mut<Ids>): Attachment {
+export function attach(
+  program: Ref<Stmt[]>,
+  comments: Ref<Comment[]>,
+  src: string,
+  ids: Mut<Ids>,
+): Attachment {
   let t = new Tree(src, comments);
   let items: usize[] = [];
   for (const s of program) items.push(build(t, ids, { of: "stmt", node: s }));
@@ -477,7 +740,15 @@ export function attach(program: Ref<Stmt[]>, comments: Ref<Comment[]>, src: stri
   for (const i of items) if (t.shapes[i]!.kind !== "empty") inside.push(i);
   const children = sorted(t, inside);
   const rootId = nextId(ids);
-  t.shapes.push({ id: rootId, of: "$block", kind: "$block", start: 0, end: src.length, fields: [{ name: "body", items, stmts: true, block: -1 }], children });
+  t.shapes.push({
+    id: rootId,
+    of: "$block",
+    kind: "$block",
+    start: 0,
+    end: src.length,
+    fields: [{ name: "body", items, stmts: true, block: -1 }],
+    children,
+  });
   const root = t.shapes.length - 1;
   let decorated: Decorated[] = [];
   let ancestorsOf: usize[][] = [];
@@ -494,8 +765,16 @@ export function attach(program: Ref<Stmt[]>, comments: Ref<Comment[]>, src: stri
   let ties: usize[] = [];
   for (let index: usize = 0; index < decorated.length; index++) {
     const d: Ref<Decorated> = decorated[index]!;
-    const c: Context = { e: d.enclosing, p: d.preceding, f: d.following, ci: index, comment: copyComment(comments[index]!), placement: placed[index]!, isLast: index === comments.length - 1 };
-    const fallback: i64 = c.e >= 0 ? c.e : root as i64;
+    const c: Context = {
+      e: d.enclosing,
+      p: d.preceding,
+      f: d.following,
+      ci: index,
+      comment: copyComment(comments[index]!),
+      placement: placed[index]!,
+      isLast: index === comments.length - 1,
+    };
+    const fallback: i64 = c.e >= 0 ? c.e : (root as i64);
     if (c.placement === "ownLine") {
       if (handleOwnLine(a, c)) continue;
       if (c.f >= 0) put(a, c, c.f, "leading");
@@ -509,7 +788,10 @@ export function attach(program: Ref<Stmt[]>, comments: Ref<Comment[]>, src: stri
     } else {
       if (handleRemaining(a, c)) continue;
       if (c.p >= 0 && c.f >= 0) {
-        if (ties.length > 0 && decorated[ties[ties.length - 1]!]!.following !== c.f) {
+        if (
+          ties.length > 0 &&
+          decorated[ties[ties.length - 1]!]!.following !== c.f
+        ) {
           breakTies(a, ties, decorated, comments);
           ties = [];
         }
@@ -525,14 +807,28 @@ export function attach(program: Ref<Stmt[]>, comments: Ref<Comment[]>, src: stri
   for (let i: usize = 1; i < decorated.length; i++) {
     const before: Ref<Decorated> = decorated[i - 1]!;
     const d: Ref<Decorated> = decorated[i]!;
-    if (d.preceding !== before.preceding || d.following < 0 || d.following !== before.following || d.preceding < 0) continue;
+    if (
+      d.preceding !== before.preceding ||
+      d.following < 0 ||
+      d.following !== before.following ||
+      d.preceding < 0
+    )
+      continue;
     const previous = a.placedOf.get(i - 1)!;
     const current = a.placedOf.get(i)!;
     const followingId = a.tree.shapes[d.following as usize]!.id;
     const precedingId = a.tree.shapes[d.preceding as usize]!.id;
-    if (a.all[previous]!.placement === "leading" && a.all[previous]!.node === followingId && a.all[current]!.placement === "trailing" && a.all[current]!.node === precedingId) {
+    if (
+      a.all[previous]!.placement === "leading" &&
+      a.all[previous]!.node === followingId &&
+      a.all[current]!.placement === "trailing" &&
+      a.all[current]!.node === precedingId
+    ) {
       const from = listOf(a.byNode, precedingId);
-      a.byNode.set(precedingId, from.filter((x) => x !== current));
+      a.byNode.set(
+        precedingId,
+        from.filter((x) => x !== current),
+      );
       a.all[current]!.node = followingId;
       a.all[current]!.placement = "leading";
       let to = listOf(a.byNode, followingId);
@@ -542,10 +838,22 @@ export function attach(program: Ref<Stmt[]>, comments: Ref<Comment[]>, src: stri
   }
   let keys: usize[] = [];
   for (const k of a.byNode.keys()) keys.push(k);
-  for (const k of keys) a.byNode.set(k, inSourceOrder(a.all, listOf(a.byNode, k)));
+  for (const k of keys)
+    a.byNode.set(k, inSourceOrder(a.all, listOf(a.byNode, k)));
   const rootShape: Ref<Shape> = a.tree.shapes[root]!;
-  const rootBlock: Block = { id: rootShape.id, start: rootShape.start, end: rootShape.end };
-  return { byNode: a.byNode, blocks: a.tree.blocks, all: a.all, root: rootBlock, commentStarts: a.tree.commentStarts, hasPipes: a.tree.hasPipes };
+  const rootBlock: Block = {
+    id: rootShape.id,
+    start: rootShape.start,
+    end: rootShape.end,
+  };
+  return {
+    byNode: a.byNode,
+    blocks: a.tree.blocks,
+    all: a.all,
+    root: rootBlock,
+    commentStarts: a.tree.commentStarts,
+    hasPipes: a.tree.hasPipes,
+  };
 }
 
 // The comments `byNode` holds for `id`, none when it holds none.
@@ -567,7 +875,12 @@ function inSourceOrder(all: Ref<Placed[]>, list: usize[]): usize[] {
 
 // Comments between the same two nodes, which the ones before the gap's last run of
 // parentheses and whitespace trail and the rest lead.
-function breakTies(a: Mut<Attacher>, ties: Ref<usize[]>, decorated: Ref<Decorated[]>, comments: Ref<Comment[]>) {
+function breakTies(
+  a: Mut<Attacher>,
+  ties: Ref<usize[]>,
+  decorated: Ref<Decorated[]>,
+  comments: Ref<Comment[]>,
+) {
   if (ties.length === 0) return;
   const first: Ref<Decorated> = decorated[ties[0]!]!;
   const preceding = first.preceding;
@@ -576,7 +889,8 @@ function breakTies(a: Mut<Attacher>, ties: Ref<usize[]>, decorated: Ref<Decorate
   let firstLeading = ties.length;
   for (; firstLeading > 0; firstLeading--) {
     const comment: Ref<Comment> = comments[ties[firstLeading - 1]!]!;
-    if (!/^[\s(]*$/.test(a.tree.src.slice(comment.end as i64, gapEnd as i64))) break;
+    if (!/^[\s(]*$/.test(a.tree.src.slice(comment.end as i64, gapEnd as i64)))
+      break;
     gapEnd = comment.start;
   }
   for (let i: usize = 0; i < ties.length; i++) {
@@ -589,14 +903,21 @@ function breakTies(a: Mut<Attacher>, ties: Ref<usize[]>, decorated: Ref<Decorate
 // Moves each comment `moves` names, by its index in `all`, to lead the node with the id beside
 // it, for a comment its first node didn't print. Done as one batch, filtering and sorting each
 // touched list once, since a file can lose thousands of comments to the same node.
-export function moveToLeading(attachment: Mut<Attachment>, moves: Ref<[usize, usize][]>) {
+export function moveToLeading(
+  attachment: Mut<Attachment>,
+  moves: Ref<[usize, usize][]>,
+) {
   let moved = new Set<usize>();
   let touched = new Set<usize>();
   for (const m of moves) {
     moved.add(m[0]);
     touched.add(attachment.all[m[0]]!.node);
   }
-  for (const n of touched) attachment.byNode.set(n, listOf(attachment.byNode, n).filter((p) => !moved.has(p)));
+  for (const n of touched)
+    attachment.byNode.set(
+      n,
+      listOf(attachment.byNode, n).filter((p) => !moved.has(p)),
+    );
   let targets = new Set<usize>();
   for (const m of moves) {
     const p = m[0];
@@ -609,7 +930,11 @@ export function moveToLeading(attachment: Mut<Attachment>, moves: Ref<[usize, us
     attachment.byNode.set(node, to);
     targets.add(node);
   }
-  for (const n of targets) attachment.byNode.set(n, inSourceOrder(attachment.all, listOf(attachment.byNode, n)));
+  for (const n of targets)
+    attachment.byNode.set(
+      n,
+      inSourceOrder(attachment.all, listOf(attachment.byNode, n)),
+    );
 }
 
 function kindAt(t: Ref<Tree>, i: i64): string {
@@ -631,7 +956,8 @@ function endAt(t: Ref<Tree>, i: i64): usize {
 function fieldAt(t: Ref<Tree>, s: i64, name: string): i64 {
   if (s < 0) return -1;
   const fields: Ref<Field[]> = t.shapes[s as usize]!.fields;
-  for (let i: usize = 0; i < fields.length; i++) if (fields[i]!.name === name) return i as i64;
+  for (let i: usize = 0; i < fields.length; i++)
+    if (fields[i]!.name === name) return i as i64;
   return -1;
 }
 
@@ -640,7 +966,9 @@ function one(t: Ref<Tree>, s: i64, name: string): i64 {
   const f = fieldAt(t, s, name);
   if (f < 0) return -1;
   const field: Ref<Field> = t.shapes[s as usize]!.fields[f as usize]!;
-  return field.stmts || field.items.length === 0 ? -1 : field.items[0]! as i64;
+  return field.stmts || field.items.length === 0
+    ? -1
+    : (field.items[0]! as i64);
 }
 
 // The nodes `s`'s field `name` holds, in order.
@@ -665,9 +993,10 @@ function bodyOf(t: Ref<Tree>, owner: i64, key: string): i64 {
   const f = fieldAt(t, owner, key);
   if (f < 0) return -1;
   const field: Ref<Field> = t.shapes[owner as usize]!.fields[f as usize]!;
-  if (!field.stmts) return field.items.length > 0 ? field.items[0]! as i64 : -1;
+  if (!field.stmts)
+    return field.items.length > 0 ? (field.items[0]! as i64) : -1;
   if (field.block >= 0) return field.block;
-  return field.items.length === 1 ? field.items[0]! as i64 : -1;
+  return field.items.length === 1 ? (field.items[0]! as i64) : -1;
 }
 
 function isBlockComment(c: Ref<Comment>): boolean {
@@ -710,9 +1039,14 @@ function handleIf(a: Mut<Attacher>, c: Ref<Context>): boolean {
     return true;
   }
   if (p >= 0 && p === consequent && f === bodyOf(a.tree, e, "else")) {
-    const elseAt = src.indexOf("else", (endAt(a.tree, p)) as i64);
+    const elseAt = src.indexOf("else", endAt(a.tree, p) as i64);
     if ((c.comment.start as i64) >= elseAt) put(a, c, f, "leading");
-    else if (!isBlockNode(a.tree, p) && (!isBlockComment(c.comment) || !hasNewlineInRange(src, c.comment.start, c.comment.end)) && !hasNewlineInRange(src, endAt(a.tree, p), c.comment.start)) {
+    else if (
+      !isBlockNode(a.tree, p) &&
+      (!isBlockComment(c.comment) ||
+        !hasNewlineInRange(src, c.comment.start, c.comment.end)) &&
+      !hasNewlineInRange(src, endAt(a.tree, p), c.comment.start)
+    ) {
       put(a, c, p, "trailing");
     } else put(a, c, e, "dangling");
     return true;
@@ -737,7 +1071,14 @@ function handleWhile(a: Mut<Attacher>, c: Ref<Context>): boolean {
 // An arm's comment after `=>` leads its body, as after an arrow's.
 function handleArmBody(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const f = c.f;
-  if (ofAt(a.tree, c.e) !== "matchArm" || f < 0 || f !== one(a.tree, c.e, "body") || (c.comment.start as i64) < a.tree.src.lastIndexOf("=>", (startAt(a.tree, f)) as i64)) return false;
+  if (
+    ofAt(a.tree, c.e) !== "matchArm" ||
+    f < 0 ||
+    f !== one(a.tree, c.e, "body") ||
+    (c.comment.start as i64) <
+      a.tree.src.lastIndexOf("=>", startAt(a.tree, f) as i64)
+  )
+    return false;
   if (isBlockNode(a.tree, f)) intoBlock(a, c, f);
   else put(a, c, f, "leading");
   return true;
@@ -746,7 +1087,14 @@ function handleArmBody(a: Mut<Attacher>, c: Ref<Context>): boolean {
 // In a `match` with no arms, a comment dangles inside its braces.
 function handleEmptyMatch(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
-  if (kindAt(a.tree, e) === "match" && itemsOf(a.tree, e, "arms").length === 0 && c.f < 0 && c.p >= 0 && c.p === one(a.tree, e, "subject") && nextCharacter(a.tree, c.comment.end) === "}") {
+  if (
+    kindAt(a.tree, e) === "match" &&
+    itemsOf(a.tree, e, "arms").length === 0 &&
+    c.f < 0 &&
+    c.p >= 0 &&
+    c.p === one(a.tree, e, "subject") &&
+    nextCharacter(a.tree, c.comment.end) === "}"
+  ) {
     put(a, c, e, "dangling");
     return true;
   }
@@ -755,7 +1103,14 @@ function handleEmptyMatch(a: Mut<Attacher>, c: Ref<Context>): boolean {
 
 function handleEmptySwitch(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
-  if (kindAt(a.tree, e) === "switch" && itemsOf(a.tree, e, "cases").length === 0 && c.f < 0 && c.p >= 0 && c.p === one(a.tree, e, "discriminant") && nextCharacter(a.tree, c.comment.end) === "}") {
+  if (
+    kindAt(a.tree, e) === "switch" &&
+    itemsOf(a.tree, e, "cases").length === 0 &&
+    c.f < 0 &&
+    c.p >= 0 &&
+    c.p === one(a.tree, e, "discriminant") &&
+    nextCharacter(a.tree, c.comment.end) === "}"
+  ) {
     put(a, c, e, "dangling");
     return true;
   }
@@ -768,7 +1123,11 @@ function handleTry(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const p = c.p;
   const f = c.f;
   if (kindAt(a.tree, e) !== "try" || f < 0) return false;
-  if (p >= 0 && (p === one(a.tree, e, "param") || p === one(a.tree, e, "paramType")) && f === bodyOf(a.tree, e, "handler")) {
+  if (
+    p >= 0 &&
+    (p === one(a.tree, e, "param") || p === one(a.tree, e, "paramType")) &&
+    f === bodyOf(a.tree, e, "handler")
+  ) {
     put(a, c, p, "trailing");
     return true;
   }
@@ -787,8 +1146,15 @@ function handleTry(a: Mut<Attacher>, c: Ref<Context>): boolean {
 function handleForBody(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const k = kindAt(a.tree, c.e);
   const f = c.f;
-  if ((k === "for" || k === "forIn" || k === "forOf") && f >= 0 && f === bodyOf(a.tree, c.e, "body")) {
-    if ((c.comment.start as i64) > a.tree.src.lastIndexOf(")", (startAt(a.tree, f)) as i64)) {
+  if (
+    (k === "for" || k === "forIn" || k === "forOf") &&
+    f >= 0 &&
+    f === bodyOf(a.tree, c.e, "body")
+  ) {
+    if (
+      (c.comment.start as i64) >
+      a.tree.src.lastIndexOf(")", startAt(a.tree, f) as i64)
+    ) {
       put(a, c, f, "leading");
       return true;
     }
@@ -841,11 +1207,16 @@ function handleMember(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const p = c.p;
   if (ofAt(a.tree, e) !== "classMember") return false;
   if (c.f < 0 && c.placement === "remaining") {
-    const target = nextCharacter(a.tree, c.comment.end) === "(" && p >= 0 ? p : e;
+    const target =
+      nextCharacter(a.tree, c.comment.end) === "(" && p >= 0 ? p : e;
     put(a, c, target, "trailing");
     return true;
   }
-  if (p >= 0 && includes(itemsOf(a.tree, e, "decorators"), p) && (!isBlockComment(c.comment) || c.placement === "ownLine")) {
+  if (
+    p >= 0 &&
+    includes(itemsOf(a.tree, e, "decorators"), p) &&
+    (!isBlockComment(c.comment) || c.placement === "ownLine")
+  ) {
     put(a, c, p, "trailing");
     return true;
   }
@@ -856,10 +1227,12 @@ function handleMember(a: Mut<Attacher>, c: Ref<Context>): boolean {
 function handleDefaultCase(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
   const f = c.f;
-  if (ofAt(a.tree, e) !== "switchCase" || one(a.tree, e, "test") >= 0 || f < 0) return false;
+  if (ofAt(a.tree, e) !== "switchCase" || one(a.tree, e, "test") >= 0 || f < 0)
+    return false;
   const body = itemsOf(a.tree, e, "body");
   if (body.length === 0 || f !== (body[0]! as i64)) return false;
-  if (kindAt(a.tree, f) === "block" && !isBlockComment(c.comment)) intoBlock(a, c, f);
+  if (kindAt(a.tree, f) === "block" && !isBlockComment(c.comment))
+    intoBlock(a, c, f);
   else put(a, c, e, "dangling");
   return true;
 }
@@ -876,11 +1249,17 @@ function handleTrailingStatement(a: Mut<Attacher>, c: Ref<Context>): boolean {
   }
   const sequence = kindAt(a.tree, p) === "sequence";
   const assign = kindAt(a.tree, p) === "assign";
-  const holder = (k === "arrow" && one(a.tree, e, "body") === p) || (one(a.tree, e, "init") === p && !(k === "for" || ofAt(a.tree, e) === "switchCase")) ||
-    (k === "return" && one(a.tree, e, "value") === p) || (k === "assign" && one(a.tree, e, "value") === p);
+  const holder =
+    (k === "arrow" && one(a.tree, e, "body") === p) ||
+    (one(a.tree, e, "init") === p &&
+      !(k === "for" || ofAt(a.tree, e) === "switchCase")) ||
+    (k === "return" && one(a.tree, e, "value") === p) ||
+    (k === "assign" && one(a.tree, e, "value") === p);
   if ((sequence || assign) && holder) {
     const exprs = itemsOf(a.tree, p, "exprs");
-    const target = sequence ? exprs[exprs.length - 1]! as i64 : one(a.tree, p, "value");
+    const target = sequence
+      ? (exprs[exprs.length - 1]! as i64)
+      : one(a.tree, p, "value");
     put(a, c, target, "trailing");
     return true;
   }
@@ -893,8 +1272,14 @@ function handleTypeAnnotation(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
   const f = c.f;
   const of = ofAt(a.tree, e);
-  if (e < 0 || f < 0 || one(a.tree, e, "type") !== f || !(of === "param" || of === "declarator" || of === "classMember")) return false;
-  const colon = a.tree.src.lastIndexOf(":", (startAt(a.tree, f)) as i64);
+  if (
+    e < 0 ||
+    f < 0 ||
+    one(a.tree, e, "type") !== f ||
+    !(of === "param" || of === "declarator" || of === "classMember")
+  )
+    return false;
+  const colon = a.tree.src.lastIndexOf(":", startAt(a.tree, f) as i64);
   if (colon === -1 || (c.comment.start as i64) < colon) return false;
   put(a, c, f, "leading");
   return true;
@@ -908,17 +1293,28 @@ function handleFunctionHead(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const f = c.f;
   const of = ofAt(a.tree, e);
   const k = kindAt(a.tree, e);
-  const head = ((of === "expr" || of === "stmt") && k === "function") || (of === "objectProp" && (k === "method" || k === "get" || k === "set")) ||
-    (of === "classMember" && (k === "method" || k === "constructor" || k === "get" || k === "set"));
+  const head =
+    ((of === "expr" || of === "stmt") && k === "function") ||
+    (of === "objectProp" && (k === "method" || k === "get" || k === "set")) ||
+    (of === "classMember" &&
+      (k === "method" || k === "constructor" || k === "get" || k === "set"));
   if (!head) return false;
   const decorators = itemsOf(a.tree, e, "decorators");
   const typeParams = itemsOf(a.tree, e, "typeParams");
-  if (p >= 0 && !includes(decorators, p) && !includes(typeParams, p)) return false;
+  if (p >= 0 && !includes(decorators, p) && !includes(typeParams, p))
+    return false;
   let from = startAt(a.tree, e);
-  for (const d of decorators) if (a.tree.shapes[d]!.end > from) from = a.tree.shapes[d]!.end;
-  for (const x of typeParams) if (a.tree.shapes[x]!.end > from) from = a.tree.shapes[x]!.end;
+  for (const d of decorators)
+    if (a.tree.shapes[d]!.end > from) from = a.tree.shapes[d]!.end;
+  for (const x of typeParams)
+    if (a.tree.shapes[x]!.end > from) from = a.tree.shapes[x]!.end;
   const open = scanFor(a.tree, from, "(", false);
-  if (open < 0 || (c.comment.end as i64) > open || (f >= 0 && (startAt(a.tree, f) as i64) < open)) return false;
+  if (
+    open < 0 ||
+    (c.comment.end as i64) > open ||
+    (f >= 0 && (startAt(a.tree, f) as i64) < open)
+  )
+    return false;
   put(a, c, e, "leading");
   return true;
 }
@@ -936,8 +1332,17 @@ function handleBeforeBody(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
   const f = c.f;
   const src = a.tree.src;
-  if (isBlockComment(c.comment) || e < 0 || f < 0 || kindAt(a.tree, f) !== "$block") return false;
-  const isFunction = kindAt(a.tree, e) === "function" || ofAt(a.tree, e) === "classMember" || hasParams(a.tree, e);
+  if (
+    isBlockComment(c.comment) ||
+    e < 0 ||
+    f < 0 ||
+    kindAt(a.tree, f) !== "$block"
+  )
+    return false;
+  const isFunction =
+    kindAt(a.tree, e) === "function" ||
+    ofAt(a.tree, e) === "classMember" ||
+    hasParams(a.tree, e);
   if (!isFunction || blockOf(a.tree, e, "body") !== f) return false;
   let i = c.comment.end;
   while (i < src.length && /\s/.test(src.charAt(i as i64))) i++;
@@ -963,7 +1368,10 @@ function hasParams(t: Ref<Tree>, n: i64): boolean {
 function isCall(t: Ref<Tree>, n: i64): boolean {
   const of = ofAt(t, n);
   const k = kindAt(t, n);
-  return (of === "expr" && (k === "call" || k === "new" || k === "import")) || (of === "typeMember" && k === "call");
+  return (
+    (of === "expr" && (k === "call" || k === "new" || k === "import")) ||
+    (of === "typeMember" && k === "call")
+  );
 }
 
 function isFunctionLike(t: Ref<Tree>, n: i64): boolean {
@@ -979,9 +1387,14 @@ function isLineLike(c: Ref<Comment>, src: string): boolean {
 }
 
 // Whether `comment` lies inside `(` and `)` with nothing but whitespace and comments around it.
-function insideEmptyParens(t: Ref<Tree>, node: i64, comment: Ref<Comment>): boolean {
+function insideEmptyParens(
+  t: Ref<Tree>,
+  node: i64,
+  comment: Ref<Comment>,
+): boolean {
   const src = t.src;
-  if (comment.start <= startAt(t, node) || comment.end >= endAt(t, node)) return false;
+  if (comment.start <= startAt(t, node) || comment.end >= endAt(t, node))
+    return false;
   let before = comment.start;
   while (true) {
     while (before > 0 && /\s/.test(src.charAt((before - 1) as i64))) before--;
@@ -996,18 +1409,30 @@ function insideEmptyParens(t: Ref<Tree>, node: i64, comment: Ref<Comment>): bool
     if (end === undefined) break;
     after = end;
   }
-  return before > 0 && src.charAt((before - 1) as i64) === "(" && src.charAt(after as i64) === ")";
+  return (
+    before > 0 &&
+    src.charAt((before - 1) as i64) === "(" &&
+    src.charAt(after as i64) === ")"
+  );
 }
 
 // A comment inside the empty `()` of a call or a function dangles on it.
 function handleEmptyParens(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
   if (e < 0) return false;
-  if (isCall(a.tree, e) && itemsOf(a.tree, e, "args").length === 0 && insideEmptyParens(a.tree, e, c.comment)) {
+  if (
+    isCall(a.tree, e) &&
+    itemsOf(a.tree, e, "args").length === 0 &&
+    insideEmptyParens(a.tree, e, c.comment)
+  ) {
     put(a, c, e, "dangling");
     return true;
   }
-  if (isFunctionLike(a.tree, e) && itemsOf(a.tree, e, "params").length === 0 && insideEmptyParens(a.tree, e, c.comment)) {
+  if (
+    isFunctionLike(a.tree, e) &&
+    itemsOf(a.tree, e, "params").length === 0 &&
+    insideEmptyParens(a.tree, e, c.comment)
+  ) {
     put(a, c, e, "dangling");
     return true;
   }
@@ -1017,8 +1442,13 @@ function handleEmptyParens(a: Mut<Attacher>, c: Ref<Context>): boolean {
 // In a conditional, a comment on its own line, or with nothing before it, leads the branch after it.
 function handleConditional(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const p = c.p;
-  const sameLine = p >= 0 && !hasNewlineInRange(a.tree.src, endAt(a.tree, p), c.comment.start);
-  if ((p < 0 || !sameLine) && kindAt(a.tree, c.e) === "conditional" && c.f >= 0) {
+  const sameLine =
+    p >= 0 && !hasNewlineInRange(a.tree.src, endAt(a.tree, p), c.comment.start);
+  if (
+    (p < 0 || !sameLine) &&
+    kindAt(a.tree, c.e) === "conditional" &&
+    c.f >= 0
+  ) {
     put(a, c, c.f, "leading");
     return true;
   }
@@ -1028,7 +1458,12 @@ function handleConditional(a: Mut<Attacher>, c: Ref<Context>): boolean {
 // A comment before a parameter list's `)` trails the last parameter.
 function handleLastParameter(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const p = c.p;
-  if (p >= 0 && isFunctionLike(a.tree, c.e) && includes(itemsOf(a.tree, c.e, "params"), p) && nextCharacter(a.tree, c.comment.end) === ")") {
+  if (
+    p >= 0 &&
+    isFunctionLike(a.tree, c.e) &&
+    includes(itemsOf(a.tree, c.e, "params"), p) &&
+    nextCharacter(a.tree, c.comment.end) === ")"
+  ) {
     put(a, c, p, "trailing");
     return true;
   }
@@ -1037,7 +1472,12 @@ function handleLastParameter(a: Mut<Attacher>, c: Ref<Context>): boolean {
 
 // `a // c` above `.b`: the comment leads the lookup, so a member chain keeps it with `.b`.
 function handleMemberProperty(a: Mut<Attacher>, c: Ref<Context>): boolean {
-  if (kindAt(a.tree, c.e) === "member" && c.p >= 0 && c.p === one(a.tree, c.e, "object") && c.f < 0) {
+  if (
+    kindAt(a.tree, c.e) === "member" &&
+    c.p >= 0 &&
+    c.p === one(a.tree, c.e, "object") &&
+    c.f < 0
+  ) {
     put(a, c, c.e, "leading");
     return true;
   }
@@ -1048,8 +1488,13 @@ function handleMemberProperty(a: Mut<Attacher>, c: Ref<Context>): boolean {
 // does, so formatting again doesn't move it inside the brackets.
 function handleBeforeIndex(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const p = c.p;
-  if (kindAt(a.tree, c.e) !== "index" || p < 0 || p !== one(a.tree, c.e, "object")) return false;
-  const open = a.tree.src.indexOf("[", (endAt(a.tree, p)) as i64);
+  if (
+    kindAt(a.tree, c.e) !== "index" ||
+    p < 0 ||
+    p !== one(a.tree, c.e, "object")
+  )
+    return false;
+  const open = a.tree.src.indexOf("[", endAt(a.tree, p) as i64);
   if (open === -1 || (c.comment.start as i64) > open) return false;
   put(a, c, p, "trailing");
   return true;
@@ -1061,11 +1506,15 @@ function handleTypeArguments(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const f = c.f;
   const k = kindAt(a.tree, e);
   let args: usize[] = [];
-  if (ofAt(a.tree, e) === "expr" && (k === "tagged" || k === "call" || k === "new" || k === "instantiation")) args = itemsOf(a.tree, e, "typeArgs");
+  if (
+    ofAt(a.tree, e) === "expr" &&
+    (k === "tagged" || k === "call" || k === "new" || k === "instantiation")
+  )
+    args = itemsOf(a.tree, e, "typeArgs");
   else if (k === "ref") args = itemsOf(a.tree, e, "args");
   else return false;
   if (f < 0 || args.length === 0 || (args[0]! as i64) !== f) return false;
-  const open = a.tree.src.lastIndexOf("<", (startAt(a.tree, f)) as i64);
+  const open = a.tree.src.lastIndexOf("<", startAt(a.tree, f) as i64);
   if (open === -1 || (c.comment.start as i64) < open) return false;
   put(a, c, f, "leading");
   return true;
@@ -1090,12 +1539,22 @@ function handleSpecifiers(a: Mut<Attacher>, c: Ref<Context>): boolean {
   }
   // The default or namespace name has no node; a comment after it trails the import.
   const k = kindAt(a.tree, e);
-  const declaration = k === "import" && (ofAt(a.tree, e) === "stmt" || ofAt(a.tree, e) === "typeNode");
-  if (declaration && p < 0 && (c.comment.start as i64) < src.indexOf("{", (startAt(a.tree, e)) as i64)) {
+  const declaration =
+    k === "import" &&
+    (ofAt(a.tree, e) === "stmt" || ofAt(a.tree, e) === "typeNode");
+  if (
+    declaration &&
+    p < 0 &&
+    (c.comment.start as i64) < src.indexOf("{", startAt(a.tree, e) as i64)
+  ) {
     put(a, c, e, "trailing");
     return true;
   }
-  if (ofAt(a.tree, p) === "specifier" && (k === "import" || k === "exportNamed") && hasNewline(src, c.comment.end)) {
+  if (
+    ofAt(a.tree, p) === "specifier" &&
+    (k === "import" || k === "exportNamed") &&
+    hasNewline(src, c.comment.end)
+  ) {
     put(a, c, p, "trailing");
     return true;
   }
@@ -1112,7 +1571,11 @@ function handleDefaultPattern(a: Mut<Attacher>, c: Ref<Context>): boolean {
 
 // A comment before a mapped type's `[` dangles inside its braces.
 function handleMapped(a: Mut<Attacher>, c: Ref<Context>): boolean {
-  if (kindAt(a.tree, c.e) === "mapped" && (c.comment.end as i64) < a.tree.src.indexOf("[", (startAt(a.tree, c.e)) as i64)) {
+  if (
+    kindAt(a.tree, c.e) === "mapped" &&
+    (c.comment.end as i64) <
+      a.tree.src.indexOf("[", startAt(a.tree, c.e) as i64)
+  ) {
     put(a, c, c.e, "dangling");
     return true;
   }
@@ -1137,7 +1600,11 @@ function handleAsExpression(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const src = a.tree.src;
   const onExpr = p >= 0 && p === one(a.tree, e, "expr");
   // After the `as` itself, a comment leads the type, so formatting again doesn't move it.
-  if (onExpr && f >= 0 && src.slice((endAt(a.tree, p)) as i64, c.comment.start as i64).includes(k)) {
+  if (
+    onExpr &&
+    f >= 0 &&
+    src.slice(endAt(a.tree, p) as i64, c.comment.start as i64).includes(k)
+  ) {
     put(a, c, f, "leading");
     return true;
   }
@@ -1151,13 +1618,20 @@ function handleAsExpression(a: Mut<Attacher>, c: Ref<Context>): boolean {
 
 // A one-line block comment just before a union leads its first member.
 function unionLead(t: Ref<Tree>, f: i64, c: Ref<Context>): boolean {
-  if (!isUnion(t, f) || !isBlockComment(c.comment) || hasNewlineInRange(t.src, c.comment.start, c.comment.end)) return false;
-  return /^[ \t]*$/.test(t.src.slice(c.comment.end as i64, (startAt(t, f)) as i64));
+  if (
+    !isUnion(t, f) ||
+    !isBlockComment(c.comment) ||
+    hasNewlineInRange(t.src, c.comment.start, c.comment.end)
+  )
+    return false;
+  return /^[ \t]*$/.test(
+    t.src.slice(c.comment.end as i64, startAt(t, f) as i64),
+  );
 }
 
 function firstOf(t: Ref<Tree>, n: i64, name: string): i64 {
   const xs = itemsOf(t, n, name);
-  return xs.length > 0 ? xs[0]! as i64 : -1;
+  return xs.length > 0 ? (xs[0]! as i64) : -1;
 }
 
 function handleBeforeUnion(a: Mut<Attacher>, c: Ref<Context>): boolean {
@@ -1169,7 +1643,12 @@ function handleBeforeUnion(a: Mut<Attacher>, c: Ref<Context>): boolean {
 
 // `/** @type {T} */ (x)`: a type cast comment leads what follows it.
 function handleTypeCast(a: Mut<Attacher>, c: Ref<Context>): boolean {
-  if (c.f >= 0 && isBlockComment(c.comment) && c.comment.text.charAt(2) === "*" && /@(?:type|satisfies)\b/.test(c.comment.text)) {
+  if (
+    c.f >= 0 &&
+    isBlockComment(c.comment) &&
+    c.comment.text.charAt(2) === "*" &&
+    /@(?:type|satisfies)\b/.test(c.comment.text)
+  ) {
     put(a, c, c.f, "leading");
     return true;
   }
@@ -1181,15 +1660,27 @@ function handleCallOpen(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
   const p = c.p;
   const args = itemsOf(a.tree, e, "args");
-  if (!isCall(a.tree, e) || p < 0 || p !== one(a.tree, e, "callee") || args.length === 0) return false;
-  const open = a.tree.src.indexOf("(", (endAt(a.tree, p)) as i64);
-  if (open === -1 || (c.comment.start as i64) <= open || c.comment.end > a.tree.shapes[args[0]!]!.start) return false;
+  if (
+    !isCall(a.tree, e) ||
+    p < 0 ||
+    p !== one(a.tree, e, "callee") ||
+    args.length === 0
+  )
+    return false;
+  const open = a.tree.src.indexOf("(", endAt(a.tree, p) as i64);
+  if (
+    open === -1 ||
+    (c.comment.start as i64) <= open ||
+    c.comment.end > a.tree.shapes[args[0]!]!.start
+  )
+    return false;
   put(a, c, args[0]! as i64, "leading");
   return true;
 }
 
 function handleObjectProperty(a: Mut<Attacher>, c: Ref<Context>): boolean {
-  if (ofAt(a.tree, c.e) !== "objectProp" || kindAt(a.tree, c.e) !== "property") return false;
+  if (ofAt(a.tree, c.e) !== "objectProp" || kindAt(a.tree, c.e) !== "property")
+    return false;
   put(a, c, c.e, "leading");
   return true;
 }
@@ -1205,9 +1696,17 @@ function handleAssignment(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const fo = ofAt(a.tree, f);
   const lead = unionLead(a.tree, f, c) ? firstOf(a.tree, f, "types") : f;
   const assignmentLike = ofAt(a.tree, e) === "declarator" || k === "assign";
-  const equals = k === "typeAlias" ? a.tree.src.indexOf("=", startAt(a.tree, e) as i64) : -1;
-  if (assignmentLike && c.placement === "endOfLine" &&
-    ((fo === "expr" && (fk === "object" || fk === "array")) || fk === "template" || fk === "tagged" || (fo === "typeNode" && fk === "object") || isBlockComment(c.comment))) {
+  const equals =
+    k === "typeAlias" ? a.tree.src.indexOf("=", startAt(a.tree, e) as i64) : -1;
+  if (
+    assignmentLike &&
+    c.placement === "endOfLine" &&
+    ((fo === "expr" && (fk === "object" || fk === "array")) ||
+      fk === "template" ||
+      fk === "tagged" ||
+      (fo === "typeNode" && fk === "object") ||
+      isBlockComment(c.comment))
+  ) {
     put(a, c, lead, "leading");
     return true;
   }
@@ -1223,7 +1722,12 @@ function handleAfterUnion(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
   const p = c.p;
   const k = kindAt(a.tree, e);
-  if (isUnion(a.tree, p) && ((ofAt(a.tree, e) === "typeNode" && k === "array" && c.f < 0) || k === "intersection" || isUnion(a.tree, e))) {
+  if (
+    isUnion(a.tree, p) &&
+    ((ofAt(a.tree, e) === "typeNode" && k === "array" && c.f < 0) ||
+      k === "intersection" ||
+      isUnion(a.tree, e))
+  ) {
     const types = itemsOf(a.tree, p, "types");
     put(a, c, types[types.length - 1]! as i64, "trailing");
     return true;
@@ -1237,7 +1741,12 @@ function handleArrowBody(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const f = c.f;
   if (kindAt(a.tree, e) !== "arrow" || f < 0 || c.p < 0) return false;
   const body = bodyOfArrow(a.tree, e);
-  if (body < 0 || (c.comment.end as i64) < a.tree.src.lastIndexOf("=>", (startAt(a.tree, body)) as i64)) return false;
+  if (
+    body < 0 ||
+    (c.comment.end as i64) <
+      a.tree.src.lastIndexOf("=>", startAt(a.tree, body) as i64)
+  )
+    return false;
   if (isBlockNode(a.tree, f)) intoBlock(a, c, f);
   else put(a, c, f, "leading");
   return true;
@@ -1249,7 +1758,7 @@ function bodyOfArrow(t: Ref<Tree>, e: i64): i64 {
   if (f < 0) return -1;
   const field: Ref<Field> = t.shapes[e as usize]!.fields[f as usize]!;
   if (field.stmts) return field.block;
-  return field.items.length > 0 ? field.items[0]! as i64 : -1;
+  return field.items.length > 0 ? (field.items[0]! as i64) : -1;
 }
 
 // A comment just before an arrow's `=>` dangles there.
@@ -1263,8 +1772,15 @@ function handleBeforeArrow(a: Mut<Attacher>, c: Ref<Context>): boolean {
   return true;
 }
 
-function handlePropertySignatureUnion(a: Mut<Attacher>, c: Ref<Context>): boolean {
-  if (ofAt(a.tree, c.e) === "typeMember" && kindAt(a.tree, c.e) === "property" && (isUnion(a.tree, c.f) || kindAt(a.tree, c.f) === "intersection")) {
+function handlePropertySignatureUnion(
+  a: Mut<Attacher>,
+  c: Ref<Context>,
+): boolean {
+  if (
+    ofAt(a.tree, c.e) === "typeMember" &&
+    kindAt(a.tree, c.e) === "property" &&
+    (isUnion(a.tree, c.f) || kindAt(a.tree, c.f) === "intersection")
+  ) {
     put(a, c, c.f, "leading");
     return true;
   }
@@ -1276,8 +1792,12 @@ function handleBeforeParams(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
   const of = ofAt(a.tree, e);
   const k = kindAt(a.tree, e);
-  const fn = ((of === "expr" || of === "stmt") && k === "function") || of === "classMember" || (of === "objectProp" && k === "method");
-  if (c.p < 0 || !fn || nextCharacter(a.tree, c.comment.end) !== "(") return false;
+  const fn =
+    ((of === "expr" || of === "stmt") && k === "function") ||
+    of === "classMember" ||
+    (of === "objectProp" && k === "method");
+  if (c.p < 0 || !fn || nextCharacter(a.tree, c.comment.end) !== "(")
+    return false;
   put(a, c, c.p, "trailing");
   return true;
 }
@@ -1289,35 +1809,111 @@ function handleSignatureEnd(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const of = ofAt(a.tree, e);
   const k = kindAt(a.tree, e);
   const bodiless = fieldAt(a.tree, e, "body") < 0;
-  const signature = (of === "typeMember" && k === "method") || (of === "stmt" && k === "function" && bodiless) || (of === "classMember" && bodiless);
+  const signature =
+    (of === "typeMember" && k === "method") ||
+    (of === "stmt" && k === "function" && bodiless) ||
+    (of === "classMember" && bodiless);
   if (c.f >= 0 || !signature) return false;
-  const returns = fieldAt(a.tree, e, "returns") >= 0 ? one(a.tree, e, "returns") : one(a.tree, e, "returnType");
-  if ((p >= 0 && p === returns) || nextCharacter(a.tree, c.comment.end) !== ";") return false;
+  const returns =
+    fieldAt(a.tree, e, "returns") >= 0
+      ? one(a.tree, e, "returns")
+      : one(a.tree, e, "returnType");
+  if ((p >= 0 && p === returns) || nextCharacter(a.tree, c.comment.end) !== ";")
+    return false;
   put(a, c, e, "trailing");
   return true;
 }
 
 // Each placement's handlers, in the order Prettier's estree printer tries them.
 function handleOwnLine(a: Mut<Attacher>, c: Ref<Context>): boolean {
-  return handleFunctionHead(a, c) || handleTypeAnnotation(a, c) || handleTypeArguments(a, c) || handleEmptyParens(a, c) || handleConditional(a, c) ||
-    handleLastParameter(a, c) || handleBeforeBody(a, c) || handleMemberProperty(a, c) || handleBeforeIndex(a, c) || handleIf(a, c) || handleWhile(a, c) ||
-    handleEmptySwitch(a, c) || handleEmptyMatch(a, c) || handleArmBody(a, c) || handleTry(a, c) || handleClass(a, c) || handleForBody(a, c) ||
-    handleUnion(a, c) || handleEmptyProgram(a, c) || handleSpecifiers(a, c) || handleDefaultPattern(a, c) || handleMember(a, c) || handleLabeled(a, c) ||
-    handleMapped(a, c) || handleMappedParts(a, c) || handleAsExpression(a, c) || handleBeforeUnion(a, c);
+  return (
+    handleFunctionHead(a, c) ||
+    handleTypeAnnotation(a, c) ||
+    handleTypeArguments(a, c) ||
+    handleEmptyParens(a, c) ||
+    handleConditional(a, c) ||
+    handleLastParameter(a, c) ||
+    handleBeforeBody(a, c) ||
+    handleMemberProperty(a, c) ||
+    handleBeforeIndex(a, c) ||
+    handleIf(a, c) ||
+    handleWhile(a, c) ||
+    handleEmptySwitch(a, c) ||
+    handleEmptyMatch(a, c) ||
+    handleArmBody(a, c) ||
+    handleTry(a, c) ||
+    handleClass(a, c) ||
+    handleForBody(a, c) ||
+    handleUnion(a, c) ||
+    handleEmptyProgram(a, c) ||
+    handleSpecifiers(a, c) ||
+    handleDefaultPattern(a, c) ||
+    handleMember(a, c) ||
+    handleLabeled(a, c) ||
+    handleMapped(a, c) ||
+    handleMappedParts(a, c) ||
+    handleAsExpression(a, c) ||
+    handleBeforeUnion(a, c)
+  );
 }
 
 function handleEndOfLine(a: Mut<Attacher>, c: Ref<Context>): boolean {
-  return handleFunctionHead(a, c) || handleTypeAnnotation(a, c) || handleTypeArguments(a, c) || handleEmptyParens(a, c) || handleTypeCast(a, c) ||
-    handleLastParameter(a, c) || handleBeforeBody(a, c) || handleConditional(a, c) || handleSpecifiers(a, c) || handleIf(a, c) || handleWhile(a, c) ||
-    handleEmptySwitch(a, c) || handleEmptyMatch(a, c) || handleArmBody(a, c) || handleTry(a, c) || handleClass(a, c) || handleForBody(a, c) ||
-    handleLabeled(a, c) || handleCallOpen(a, c) || handleObjectProperty(a, c) || handleEmptyProgram(a, c) || handleAssignment(a, c) ||
-    handleDefaultCase(a, c) || handleAfterUnion(a, c) || handleMapped(a, c) || handleMappedParts(a, c) || handleArrowBody(a, c) ||
-    handleTrailingStatement(a, c) || handlePropertySignatureUnion(a, c) || handleAsExpression(a, c);
+  return (
+    handleFunctionHead(a, c) ||
+    handleTypeAnnotation(a, c) ||
+    handleTypeArguments(a, c) ||
+    handleEmptyParens(a, c) ||
+    handleTypeCast(a, c) ||
+    handleLastParameter(a, c) ||
+    handleBeforeBody(a, c) ||
+    handleConditional(a, c) ||
+    handleSpecifiers(a, c) ||
+    handleIf(a, c) ||
+    handleWhile(a, c) ||
+    handleEmptySwitch(a, c) ||
+    handleEmptyMatch(a, c) ||
+    handleArmBody(a, c) ||
+    handleTry(a, c) ||
+    handleClass(a, c) ||
+    handleForBody(a, c) ||
+    handleLabeled(a, c) ||
+    handleCallOpen(a, c) ||
+    handleObjectProperty(a, c) ||
+    handleEmptyProgram(a, c) ||
+    handleAssignment(a, c) ||
+    handleDefaultCase(a, c) ||
+    handleAfterUnion(a, c) ||
+    handleMapped(a, c) ||
+    handleMappedParts(a, c) ||
+    handleArrowBody(a, c) ||
+    handleTrailingStatement(a, c) ||
+    handlePropertySignatureUnion(a, c) ||
+    handleAsExpression(a, c)
+  );
 }
 
 function handleRemaining(a: Mut<Attacher>, c: Ref<Context>): boolean {
-  return handleFunctionHead(a, c) || handleTypeAnnotation(a, c) || handleTypeArguments(a, c) || handleEmptyParens(a, c) || handleIf(a, c) ||
-    handleWhile(a, c) || handleEmptySwitch(a, c) || handleEmptyMatch(a, c) || handleArmBody(a, c) || handleForBody(a, c) || handleMember(a, c) ||
-    handleEmptyProgram(a, c) || handleAssignment(a, c) || handleMapped(a, c) || handleMappedParts(a, c) || handleBeforeArrow(a, c) ||
-    handleBeforeParams(a, c) || handleSignatureEnd(a, c) || handleTrailingStatement(a, c) || handleAsExpression(a, c) || handleBeforeUnion(a, c);
+  return (
+    handleFunctionHead(a, c) ||
+    handleTypeAnnotation(a, c) ||
+    handleTypeArguments(a, c) ||
+    handleEmptyParens(a, c) ||
+    handleIf(a, c) ||
+    handleWhile(a, c) ||
+    handleEmptySwitch(a, c) ||
+    handleEmptyMatch(a, c) ||
+    handleArmBody(a, c) ||
+    handleForBody(a, c) ||
+    handleMember(a, c) ||
+    handleEmptyProgram(a, c) ||
+    handleAssignment(a, c) ||
+    handleMapped(a, c) ||
+    handleMappedParts(a, c) ||
+    handleBeforeArrow(a, c) ||
+    handleBeforeParams(a, c) ||
+    handleSignatureEnd(a, c) ||
+    handleTrailingStatement(a, c) ||
+    handleAsExpression(a, c) ||
+    handleBeforeUnion(a, c)
+  );
 }

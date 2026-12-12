@@ -1,7 +1,13 @@
 // `fishc load`: a k6-style scenario run by a driver fishc writes under its cache, which imports the
 // scenario and std:load, is built as a script and kept until a source changes.
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "std:fs";
+import { join, relative } from "std:path";
 import type { CompileError } from "./diag.fsh";
 import { parse, type Func, type Stmt } from "./parser.fsh";
 import { sha256 } from "./scripts.fsh";
@@ -11,20 +17,31 @@ import { cacheDir } from "./target.fsh";
 // declares what it throws.
 export type Called = { async: boolean; params: usize; throws: boolean };
 // What a scenario exports that the driver reads: `options`, `setup` and its default function.
-export type Scenario = { options: boolean; setup: Called | undefined; iteration: Called | undefined };
+export type Scenario = {
+  options: boolean;
+  setup: Called | undefined;
+  iteration: Called | undefined;
+};
 
 function called(f: Ref<Func>): Called {
-  return { async: f.async, params: f.params.length, throws: f.throws !== undefined };
+  return {
+    async: f.async,
+    params: f.params.length,
+    throws: f.throws !== undefined,
+  };
 }
 
 // The function `s` declares, when it declares one named `name`, or any name when `name` is empty.
 function declared(s: Ref<Stmt>, name: string): Called | undefined {
-  return s.kind === "function" && (name === "" || s.name === name) ? called(s) : undefined;
+  return s.kind === "function" && (name === "" || s.name === name)
+    ? called(s)
+    : undefined;
 }
 
 function declaresOptions(s: Ref<Stmt>): boolean {
   if (s.kind !== "let") return false;
-  for (const d of s.declarations) if (d.target.kind === "ident" && d.target.name === "options") return true;
+  for (const d of s.declarations)
+    if (d.target.kind === "ident" && d.target.name === "options") return true;
   return false;
 }
 
@@ -32,9 +49,14 @@ function declaresOptions(s: Ref<Stmt>): boolean {
 // setup` and `export default function`.
 /** @throws {CompileError} */
 export function scenarioOf(src: string): Scenario {
-  let found: Scenario = { options: false, setup: undefined, iteration: undefined };
+  let found: Scenario = {
+    options: false,
+    setup: undefined,
+    iteration: undefined,
+  };
   for (const s of parse(src, { last: 0 })) {
-    if (s.kind === "exportDefault" && s.declaration !== undefined) found.iteration = declared(s.declaration!, "");
+    if (s.kind === "exportDefault" && s.declaration !== undefined)
+      found.iteration = declared(s.declaration!, "");
     if (s.kind !== "export") continue;
     if (declaresOptions(s.body)) found.options = true;
     const setup = declared(s.body, "setup");
@@ -45,10 +67,14 @@ export function scenarioOf(src: string): Scenario {
 
 // What keeps the scenario from running, or undefined when the driver can call it.
 export function unrunnable(s: Ref<Scenario>): string | undefined {
-  if (s.iteration === undefined) return "it has no default export function; a scenario exports 'default async function (): Promise<void>', which each virtual user calls once per iteration";
-  if (s.iteration!.params > 1) return "its default function takes more than one parameter; it takes none, or the value 'setup' gives";
-  if (s.iteration!.params === 1 && s.setup === undefined) return "its default function takes a parameter, but nothing gives it one; export 'setup()' to make the value it takes";
-  if (s.setup !== undefined && s.setup!.params > 0) return "its 'setup' takes parameters; it takes none";
+  if (s.iteration === undefined)
+    return "it has no default export function; a scenario exports 'default async function (): Promise<void>', which each virtual user calls once per iteration";
+  if (s.iteration!.params > 1)
+    return "its default function takes more than one parameter; it takes none, or the value 'setup' gives";
+  if (s.iteration!.params === 1 && s.setup === undefined)
+    return "its default function takes a parameter, but nothing gives it one; export 'setup()' to make the value it takes";
+  if (s.setup !== undefined && s.setup!.params > 0)
+    return "its 'setup' takes parameters; it takes none";
   return undefined;
 }
 
@@ -65,8 +91,13 @@ export function loadProgram(path: string, s: Ref<Scenario>): string {
   const imports = names.length === 0 ? "" : `, { ${names.join(", ")} }`;
   const data = s.iteration!.params === 1 ? "data" : "";
   const call = `${awaited(s.iteration!, `scenario(${data})`)};`;
-  const body = s.iteration!.throws ? `      try {\n        ${call}\n      } catch (e) {\n        countError(e.message);\n      }` : `      ${call}`;
-  const setup = s.setup === undefined ? "" : `    const ${data === "" ? "_data" : "data"} = ${awaited(s.setup!, "setup()")};\n`;
+  const body = s.iteration!.throws
+    ? `      try {\n        ${call}\n      } catch (e) {\n        countError(e.message);\n      }`
+    : `      ${call}`;
+  const setup =
+    s.setup === undefined
+      ? ""
+      : `    const ${data === "" ? "_data" : "data"} = ${awaited(s.setup!, "setup()")};\n`;
   return `import { countError, report, run } from "std:load";
 import scenario${imports} from ${JSON.stringify(path)};
 
@@ -95,6 +126,7 @@ export function writeLoadProgram(file: string, s: Ref<Scenario>): string {
   if (!path.startsWith(".")) path = `./${path}`;
   const script = join(dir, "load.fsh");
   const text = loadProgram(path, s);
-  if (!existsSync(script) || readFileSync(script, "utf8") !== text) writeFileSync(script, text);
+  if (!existsSync(script) || readFileSync(script, "utf8") !== text)
+    writeFileSync(script, text);
   return script;
 }

@@ -1,7 +1,19 @@
 import { catalogued, CompileError } from "./diag.fsh";
 import type { ClassMember, Expr, Stmt, TypeMember } from "./parser.fsh";
-import { forEachChild, reborrowNode, Rewrites, walk, type AnyNode } from "./nodes.fsh";
-import { cloneClassMember, cloneExpr, cloneOneOf2, cloneTypeMember, rebuiltStmts } from "./rebuild.fsh";
+import {
+  forEachChild,
+  reborrowNode,
+  Rewrites,
+  walk,
+  type AnyNode,
+} from "./nodes.fsh";
+import {
+  cloneClassMember,
+  cloneExpr,
+  cloneOneOf2,
+  cloneTypeMember,
+  rebuiltStmts,
+} from "./rebuild.fsh";
 import { ASYNC_DISPOSE, ASYNC_ITERATOR, DISPOSE, ITERATOR } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 
@@ -51,7 +63,8 @@ export function keyParts(key: Ref<Expr>): (string | Expr)[] {
         continue;
       case "template":
         for (let i = part.quasis.length; i > 0; i--) {
-          if (i - 1 < part.exprs.length) left.push(cloneExpr(part.exprs[i - 1]!));
+          if (i - 1 < part.exprs.length)
+            left.push(cloneExpr(part.exprs[i - 1]!));
           left.push(part.quasis[i - 1]!);
         }
         continue;
@@ -80,7 +93,12 @@ export function keyParts(key: Ref<Expr>): (string | Expr)[] {
 // A key part a leaf names, with `Symbol.iterator` and the other well-known symbols refused.
 /** @throws {CompileError} */
 export function leafOf(part: Ref<Expr>): Ref<Expr> {
-  if (part.kind === "member" && part.object.kind === "ident" && part.object.name === "Symbol") throw symbolKey(part);
+  if (
+    part.kind === "member" &&
+    part.object.kind === "ident" &&
+    part.object.name === "Symbol"
+  )
+    throw symbolKey(part);
   return part;
 }
 
@@ -89,32 +107,77 @@ export function leafOf(part: Ref<Expr>): Ref<Expr> {
 export function numberKey(e: Ref<Expr>): string | undefined {
   const isNum =
     e.kind === "as" && e.type.kind === "ref" && e.type.name === "const"
-      ? e.expr.kind === "int" || e.expr.kind === "float" || (e.expr.kind === "unary" && e.expr.op === "-" && (e.expr.operand.kind === "int" || e.expr.operand.kind === "float"))
-      : e.kind === "int" || e.kind === "float" || (e.kind === "unary" && e.op === "-" && (e.operand.kind === "int" || e.operand.kind === "float"));
+      ? e.expr.kind === "int" ||
+        e.expr.kind === "float" ||
+        (e.expr.kind === "unary" &&
+          e.expr.op === "-" &&
+          (e.expr.operand.kind === "int" || e.expr.operand.kind === "float"))
+      : e.kind === "int" ||
+        e.kind === "float" ||
+        (e.kind === "unary" &&
+          e.op === "-" &&
+          (e.operand.kind === "int" || e.operand.kind === "float"));
   return isNum ? knownKey(e, () => "") : undefined;
 }
 
 // Whether `key` is `Symbol.iterator`.
-export const isIteratorKey = (key: Ref<Expr>): boolean => key.kind === "member" && key.name === "iterator" && key.object.kind === "ident" && key.object.name === "Symbol";
+export const isIteratorKey = (key: Ref<Expr>): boolean =>
+  key.kind === "member" &&
+  key.name === "iterator" &&
+  key.object.kind === "ident" &&
+  key.object.name === "Symbol";
 
 // Whether `key` is `Symbol.asyncIterator`.
-export const isAsyncIteratorKey = (key: Ref<Expr>): boolean => key.kind === "member" && key.name === "asyncIterator" && key.object.kind === "ident" && key.object.name === "Symbol";
+export const isAsyncIteratorKey = (key: Ref<Expr>): boolean =>
+  key.kind === "member" &&
+  key.name === "asyncIterator" &&
+  key.object.kind === "ident" &&
+  key.object.name === "Symbol";
 
 // Whether `key` is `Symbol.dispose`.
-export const isDisposeKey = (key: Ref<Expr>): boolean => key.kind === "member" && key.name === "dispose" && key.object.kind === "ident" && key.object.name === "Symbol";
+export const isDisposeKey = (key: Ref<Expr>): boolean =>
+  key.kind === "member" &&
+  key.name === "dispose" &&
+  key.object.kind === "ident" &&
+  key.object.name === "Symbol";
 
 // Whether `key` is `Symbol.asyncDispose`.
-export const isAsyncDisposeKey = (key: Ref<Expr>): boolean => key.kind === "member" && key.name === "asyncDispose" && key.object.kind === "ident" && key.object.name === "Symbol";
+export const isAsyncDisposeKey = (key: Ref<Expr>): boolean =>
+  key.kind === "member" &&
+  key.name === "asyncDispose" &&
+  key.object.kind === "ident" &&
+  key.object.name === "Symbol";
 
 // A key `Symbol.iterator` and its kind, which no name stands for.
 export function symbolKey(key: Ref<Expr>): CompileError {
-  if (isAsyncDisposeKey(key)) return unsupported("unsupported.symbolAsyncDisposeMembersOtherThanClass", { start: key.start, end: key.end });
-  if (isDisposeKey(key)) return unsupported("unsupported.symbolDisposeMembersOtherThanClass", { start: key.start, end: key.end });
-  return key.kind === "member" ? unsupported("unsupported.symbolMembers", { start: key.start, end: key.end }, [key.name]) : unsupported("unsupported.computedPropertyNames", { start: key.start, end: key.end });
+  if (isAsyncDisposeKey(key))
+    return unsupported("unsupported.symbolAsyncDisposeMembersOtherThanClass", {
+      start: key.start,
+      end: key.end,
+    });
+  if (isDisposeKey(key))
+    return unsupported("unsupported.symbolDisposeMembersOtherThanClass", {
+      start: key.start,
+      end: key.end,
+    });
+  return key.kind === "member"
+    ? unsupported(
+        "unsupported.symbolMembers",
+        { start: key.start, end: key.end },
+        [key.name],
+      )
+    : unsupported("unsupported.computedPropertyNames", {
+        start: key.start,
+        end: key.end,
+      });
 }
 
 // The catalog's message `what` with `args`, saying why a computed key isn't known while compiling.
-export function unknownKey(key: Ref<Expr>, what: string, args: string[]): CompileError {
+export function unknownKey(
+  key: Ref<Expr>,
+  what: string,
+  args: string[],
+): CompileError {
   return catalogued("E0120", what, args, key.start, key.end);
 }
 
@@ -124,8 +187,12 @@ export function topKeys(program: Ref<Stmt[]>): TopKeys {
   let consts = new Map<string, Expr>();
   let enums = new Map<string, Extract<Stmt, { kind: "enum" }>>();
   for (const s of program) {
-    const d: Ref<Stmt> = s.kind === "export" ? s.body : s.kind === "declare" ? s.body : s;
-    if (d.kind === "let" && d.keyword === "const") for (const x of d.declarations) if (x.target.kind === "ident" && x.init !== undefined) consts.set(x.target.name, cloneExpr(x.init));
+    const d: Ref<Stmt> =
+      s.kind === "export" ? s.body : s.kind === "declare" ? s.body : s;
+    if (d.kind === "let" && d.keyword === "const")
+      for (const x of d.declarations)
+        if (x.target.kind === "ident" && x.init !== undefined)
+          consts.set(x.target.name, cloneExpr(x.init));
     if (d.kind === "enum") enums.set(d.name, { ...d });
   }
   return new TopKeys(consts, enums);
@@ -137,7 +204,10 @@ export class TopKeys {
   consts: Map<string, Expr>;
   enums: Map<string, Extract<Stmt, { kind: "enum" }>>;
 
-  constructor(consts: Map<string, Expr>, enums: Map<string, Extract<Stmt, { kind: "enum" }>>) {
+  constructor(
+    consts: Map<string, Expr>,
+    enums: Map<string, Extract<Stmt, { kind: "enum" }>>,
+  ) {
     this.consts = consts;
     this.enums = enums;
   }
@@ -165,25 +235,43 @@ function withTypeMemberName(m: Ref<TypeMember>, name: string): TypeMember {
 }
 
 /** @throws {CompileError} */
-function readLeaf(e: Ref<Expr>, consts: Ref<Map<string, Expr>>, enums: Ref<Map<string, Extract<Stmt, { kind: "enum" }>>>, reading: Mut<Set<string>>): string {
+function readLeaf(
+  e: Ref<Expr>,
+  consts: Ref<Map<string, Expr>>,
+  enums: Ref<Map<string, Extract<Stmt, { kind: "enum" }>>>,
+  reading: Mut<Set<string>>,
+): string {
   if (e.kind === "ident" && consts.has(e.name)) {
     if (reading.has(e.name)) throw unknownKey(e, "keys.selfDefined", [e.name]);
     // A const holding a template with values in it is a string, as the checker types it.
     const init = consts.get(e.name)!;
-    const isOpenTemplate = init.kind === "as" ? init.expr.kind === "template" && init.expr.exprs.length > 0 : init.kind === "template" && init.exprs.length > 0;
+    const isOpenTemplate =
+      init.kind === "as"
+        ? init.expr.kind === "template" && init.expr.exprs.length > 0
+        : init.kind === "template" && init.exprs.length > 0;
     if (isOpenTemplate) throw unknownKey(e, "keys.ofType", ["string"]);
     reading.add(e.name);
     try {
       return knownKey(init, (inner) => readLeaf(inner, consts, enums, reading));
     } catch (err) {
       // Pointing at the key, which is what has to change, rather than inside the const.
-      if (err instanceof CompileError && err.code === "E0120" && (err.start < e.start || err.start >= e.end)) throw unknownKey(e, "keys.noLiteral", [e.name]);
+      if (
+        err instanceof CompileError &&
+        err.code === "E0120" &&
+        (err.start < e.start || err.start >= e.end)
+      )
+        throw unknownKey(e, "keys.noLiteral", [e.name]);
       throw err;
     } finally {
       reading.delete(e.name);
     }
   }
-  if (e.kind === "member" && e.object.kind === "ident" && enums.has(e.object.name)) return enumMember(enums.get(e.object.name)!, e);
+  if (
+    e.kind === "member" &&
+    e.object.kind === "ident" &&
+    enums.has(e.object.name)
+  )
+    return enumMember(enums.get(e.object.name)!, e);
   throw unknownKey(e, "keys.topLevelOnly", []);
 }
 
@@ -211,10 +299,30 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
     if (failure !== undefined) return;
     if (n.of === "classMember") {
       const m = n.node;
-      if (m.kind === "constructor" || m.kind === "staticBlock" || m.kind === "index") return;
-      const quoted = typeof m.name === "string" && m.name === ITERATOR ? ITERATOR : typeof m.name === "string" && m.name === ASYNC_ITERATOR ? ASYNC_ITERATOR : typeof m.name === "string" && m.name === DISPOSE ? DISPOSE : typeof m.name === "string" && m.name === ASYNC_DISPOSE ? ASYNC_DISPOSE : undefined;
+      if (
+        m.kind === "constructor" ||
+        m.kind === "staticBlock" ||
+        m.kind === "index"
+      )
+        return;
+      const quoted =
+        typeof m.name === "string" && m.name === ITERATOR
+          ? ITERATOR
+          : typeof m.name === "string" && m.name === ASYNC_ITERATOR
+            ? ASYNC_ITERATOR
+            : typeof m.name === "string" && m.name === DISPOSE
+              ? DISPOSE
+              : typeof m.name === "string" && m.name === ASYNC_DISPOSE
+                ? ASYNC_DISPOSE
+                : undefined;
       if (quoted !== undefined) {
-        failure = catalogued("E0120", "keys.quotedName", [quoted], m.start, m.end);
+        failure = catalogued(
+          "E0120",
+          "keys.quotedName",
+          [quoted],
+          m.start,
+          m.end,
+        );
         return;
       }
       const key = cloneOneOf2(m.name);
@@ -235,7 +343,12 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
         rewrites.replaceClassMember(m, { ...m, name: ASYNC_DISPOSE });
         return;
       }
-      if (key.kind === "member" && key.object.kind === "ident" && key.object.name === "Symbol") return;
+      if (
+        key.kind === "member" &&
+        key.object.kind === "ident" &&
+        key.object.name === "Symbol"
+      )
+        return;
       try {
         const name = knownKey(key, (e) => leaf.read(e));
         if (FIXED_NAMES.includes(name)) {
@@ -254,10 +367,30 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
     }
     if (n.of === "typeMember") {
       const m = n.node;
-      if (m.kind === "property" || m.kind === "method" || m.kind === "get" || m.kind === "set") {
-        const quoted = typeof m.name === "string" && m.name === ITERATOR ? ITERATOR : typeof m.name === "string" && m.name === ASYNC_ITERATOR ? ASYNC_ITERATOR : typeof m.name === "string" && m.name === DISPOSE ? DISPOSE : typeof m.name === "string" && m.name === ASYNC_DISPOSE ? ASYNC_DISPOSE : undefined;
+      if (
+        m.kind === "property" ||
+        m.kind === "method" ||
+        m.kind === "get" ||
+        m.kind === "set"
+      ) {
+        const quoted =
+          typeof m.name === "string" && m.name === ITERATOR
+            ? ITERATOR
+            : typeof m.name === "string" && m.name === ASYNC_ITERATOR
+              ? ASYNC_ITERATOR
+              : typeof m.name === "string" && m.name === DISPOSE
+                ? DISPOSE
+                : typeof m.name === "string" && m.name === ASYNC_DISPOSE
+                  ? ASYNC_DISPOSE
+                  : undefined;
         if (quoted !== undefined) {
-          failure = catalogued("E0120", "keys.quotedName", [quoted], m.start, m.end);
+          failure = catalogued(
+            "E0120",
+            "keys.quotedName",
+            [quoted],
+            m.start,
+            m.end,
+          );
           return;
         }
         const key = cloneOneOf2(m.name);
@@ -267,10 +400,18 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
           return;
         }
         if (isAsyncIteratorKey(key) && m.kind === "method") {
-          rewrites.replaceTypeMember({ id: m.id }, { ...m, name: ASYNC_ITERATOR });
+          rewrites.replaceTypeMember(
+            { id: m.id },
+            { ...m, name: ASYNC_ITERATOR },
+          );
           return;
         }
-        if (key.kind === "member" && key.object.kind === "ident" && key.object.name === "Symbol") return;
+        if (
+          key.kind === "member" &&
+          key.object.kind === "ident" &&
+          key.object.name === "Symbol"
+        )
+          return;
         try {
           const name = knownKey(key, (e) => leaf.read(e));
           if (FIXED_NAMES.includes(name)) {
@@ -291,14 +432,23 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
 function memberKeyExpr(n: Ref<AnyNode>): Expr | undefined {
   if (n.of === "classMember") {
     const m = n.node;
-    if (m.kind !== "constructor" && m.kind !== "staticBlock" && m.kind !== "index") {
+    if (
+      m.kind !== "constructor" &&
+      m.kind !== "staticBlock" &&
+      m.kind !== "index"
+    ) {
       const key = cloneOneOf2(m.name);
       if (typeof key !== "string") return key;
     }
   }
   if (n.of === "typeMember") {
     const m = n.node;
-    if (m.kind === "property" || m.kind === "method" || m.kind === "get" || m.kind === "set") {
+    if (
+      m.kind === "property" ||
+      m.kind === "method" ||
+      m.kind === "get" ||
+      m.kind === "set"
+    ) {
       const key = cloneOneOf2(m.name);
       if (typeof key !== "string") return key;
     }
@@ -323,13 +473,20 @@ export function localKeys(program: Ref<Stmt[]>) {
   if (failure !== undefined) throw failure;
 }
 
-function visitLocalKeys(n: AnyNode, locals: Ref<Set<string>>): CompileError | undefined {
+function visitLocalKeys(
+  n: AnyNode,
+  locals: Ref<Set<string>>,
+): CompileError | undefined {
   let failure: CompileError | undefined = undefined;
   const key = memberKeyExpr(reborrowNode(n));
   if (key !== undefined) {
     walk({ of: "expr", node: key }, (k) => {
       if (failure !== undefined) return;
-      if (k.of === "expr" && k.node.kind === "ident" && locals.has(k.node.name)) {
+      if (
+        k.of === "expr" &&
+        k.node.kind === "ident" &&
+        locals.has(k.node.name)
+      ) {
         failure = unknownKey(k.node, "keys.outerVariable", [k.node.name]);
       }
     });
@@ -349,8 +506,12 @@ function visitLocalKeys(n: AnyNode, locals: Ref<Set<string>>): CompileError | un
 }
 
 const bodied = (n: AnyNode): boolean =>
-  (n.of === "stmt" && n.node.kind === "function") || (n.of === "expr" && (n.node.kind === "arrow" || n.node.kind === "function")) ||
-  (n.of === "classMember" && ["method", "constructor", "get", "set"].includes(n.node.kind)) || (n.of === "objectProp" && ["method", "get", "set"].includes(n.node.kind));
+  (n.of === "stmt" && n.node.kind === "function") ||
+  (n.of === "expr" &&
+    (n.node.kind === "arrow" || n.node.kind === "function")) ||
+  (n.of === "classMember" &&
+    ["method", "constructor", "get", "set"].includes(n.node.kind)) ||
+  (n.of === "objectProp" && ["method", "get", "set"].includes(n.node.kind));
 
 // Every variable, parameter and nested function a body declares, at any depth.
 function declared(n: AnyNode): string[] {
@@ -364,14 +525,38 @@ function declared(n: AnyNode): string[] {
 
 // A member of an enum whose values are written as literals, or counted on from one.
 /** @throws {CompileError} */
-function enumMember(node: Ref<Extract<Stmt, { kind: "enum" }>>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
-  if (node.typeParams.length > 0 || node.members.some((m) => m.payload !== undefined)) throw unknownKey(e, "keys.dataEnum", [node.name]);
+function enumMember(
+  node: Ref<Extract<Stmt, { kind: "enum" }>>,
+  e: Ref<Extract<Expr, { kind: "member" }>>,
+): string {
+  if (
+    node.typeParams.length > 0 ||
+    node.members.some((m) => m.payload !== undefined)
+  )
+    throw unknownKey(e, "keys.dataEnum", [node.name]);
   let next: bigint | undefined = 0n;
   for (const m of node.members) {
-    const value: bigint | string | undefined = m.init === undefined ? next : m.init.kind === "int" || m.init.kind === "string" ? m.init.value : m.init.kind === "unary" && m.init.op === "-" && m.init.operand.kind === "int" ? -m.init.operand.value : undefined;
-    if (value === undefined) throw unknownKey(e, "keys.computedMember", [node.name, m.name]);
-    if (m.name === e.name) return typeof value === "string" ? value : `${value}`;
+    const value: bigint | string | undefined =
+      m.init === undefined
+        ? next
+        : m.init.kind === "int" || m.init.kind === "string"
+          ? m.init.value
+          : m.init.kind === "unary" &&
+              m.init.op === "-" &&
+              m.init.operand.kind === "int"
+            ? -m.init.operand.value
+            : undefined;
+    if (value === undefined)
+      throw unknownKey(e, "keys.computedMember", [node.name, m.name]);
+    if (m.name === e.name)
+      return typeof value === "string" ? value : `${value}`;
     next = typeof value === "bigint" ? value + 1n : undefined;
   }
-  throw catalogued("E0502", "expr.noStaticOn", [e.name, node.name, ""], e.start, e.end);
+  throw catalogued(
+    "E0502",
+    "expr.noStaticOn",
+    [e.name, node.name, ""],
+    e.start,
+    e.end,
+  );
 }

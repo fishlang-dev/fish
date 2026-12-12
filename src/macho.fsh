@@ -2,7 +2,14 @@
 // bytes in the section its kind and contents call for, the constructor list as
 // `__mod_init_func`, a compact unwind entry for every function in frame mode, and the LSDAs of
 // those with landing pads. Every symbol starts an atom, as clang's objects do.
-import { Code, Lowering, RELOC_BRANCH26, RELOC_GOT_PAGE21, RELOC_PAGE21, RELOC_TLVP_PAGE21 } from "./arm64.fsh";
+import {
+  Code,
+  Lowering,
+  RELOC_BRANCH26,
+  RELOC_GOT_PAGE21,
+  RELOC_PAGE21,
+  RELOC_TLVP_PAGE21,
+} from "./arm64.fsh";
 import { Ir, writeWord } from "./irread.fsh";
 
 const S_TEXT: usize = 0;
@@ -14,8 +21,24 @@ const S_INIT: usize = 5;
 const S_UNWIND: usize = 6;
 const SECTIONS: usize = 7;
 
-const NAMES = ["__text", "__const", "__gcc_except_tab", "__const", "__data", "__mod_init_func", "__compact_unwind"];
-const SEGMENTS = ["__TEXT", "__TEXT", "__TEXT", "__DATA", "__DATA", "__DATA", "__LD"];
+const NAMES = [
+  "__text",
+  "__const",
+  "__gcc_except_tab",
+  "__const",
+  "__data",
+  "__mod_init_func",
+  "__compact_unwind",
+];
+const SEGMENTS = [
+  "__TEXT",
+  "__TEXT",
+  "__TEXT",
+  "__DATA",
+  "__DATA",
+  "__DATA",
+  "__LD",
+];
 const ALIGNS: i64[] = [2, 4, 2, 4, 4, 3, 3];
 const FLAGS: i64[] = [0x80000400, 0, 0, 0, 0, 0x9, 0x02000000];
 
@@ -97,7 +120,8 @@ function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
     w.bytes[S_TEXT]!.push(((word >> 16) & 255) as u8);
     w.bytes[S_TEXT]!.push(((word >> 24) & 255) as u8);
   }
-  for (let k: usize = 0; k < code.relAt.length; k++) w.relocate(S_TEXT, code.relAt[k]!, code.relSym[k]!, code.relType[k]!);
+  for (let k: usize = 0; k < code.relAt.length; k++)
+    w.relocate(S_TEXT, code.relAt[k]!, code.relSym[k]!, code.relType[k]!);
   for (let k: usize = 0; k < code.funcSym.length; k++) {
     w.symSect[code.funcSym[k]! as usize] = S_TEXT as i64;
     w.symOff[code.funcSym[k]! as usize] = code.funcStart[k]!;
@@ -114,7 +138,11 @@ function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
       }
       continue;
     }
-    const s = !g.constant ? S_DATA : g.data.relOff.length > 0 ? S_DCONST : S_CONST;
+    const s = !g.constant
+      ? S_DATA
+      : g.data.relOff.length > 0
+        ? S_DCONST
+        : S_CONST;
     const a = g.align > 16 ? 16 : g.align < 1 ? 1 : g.align;
     w.align(s, a);
     const at = w.bytes[s]!.length as i64;
@@ -138,12 +166,20 @@ function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
     let entry: u8[] = new Array(24).fill(0 as u8);
     writeWord(entry, 0, code.funcLength[k]!, 4);
     const lsda = code.funcLsda[k]!;
-    writeWord(entry, 4, (lsda >= 0 ? UNWIND_FRAME | UNWIND_HAS_LSDA : UNWIND_FRAME) | code.funcSaves[k]!, 4);
+    writeWord(
+      entry,
+      4,
+      (lsda >= 0 ? UNWIND_FRAME | UNWIND_HAS_LSDA : UNWIND_FRAME) |
+        code.funcSaves[k]!,
+      4,
+    );
     for (const b of entry) w.bytes[S_UNWIND]!.push(b);
     if (lsda < 0) continue;
     w.relocate(S_UNWIND, at + 16, personality, 0);
     const extra = base + (w.extraNames.length as i64);
-    w.extraNames.push(new TextEncoder().encode(`GCC_except_table${w.extraNames.length}`));
+    w.extraNames.push(
+      new TextEncoder().encode(`GCC_except_table${w.extraNames.length}`),
+    );
     w.mark(extra);
     w.symSect[extra as usize] = S_EXCEPT as i64;
     w.symOff[extra as usize] = lsda;
@@ -170,7 +206,8 @@ function machO(ir: Ref<Ir>, w: Mut<Writer>): u8[] {
     } else if (s < w.referenced.length && w.referenced[s]!) undefined.push(s);
   }
   let names: u8[][] = [];
-  for (let s: usize = 0; s < total; s++) names.push(s >= base ? w.extraNames[s - base]!.slice() : mangled(ir, s));
+  for (let s: usize = 0; s < total; s++)
+    names.push(s >= base ? w.extraNames[s - base]!.slice() : mangled(ir, s));
   defined.sort((a, b) => compareBytes(names[a]!, names[b]!));
   undefined.sort((a, b) => compareBytes(names[a]!, names[b]!));
   let order: usize[] = [];
@@ -186,13 +223,13 @@ function machO(ir: Ref<Ir>, w: Mut<Writer>): u8[] {
   let at: i64 = 0;
   for (let s: usize = 0; s < SECTIONS; s++) {
     const a: i64 = 1 << ALIGNS[s]!;
-    at = (at + a - 1) / a * a;
+    at = ((at + a - 1) / a) * a;
     addr.push(at);
     at += w.bytes[s]!.length as i64;
   }
   const dataStart = 32 + commands;
   const segmentSize = at;
-  let relocStart = (dataStart + segmentSize + 7) / 8 * 8;
+  let relocStart = ((dataStart + segmentSize + 7) / 8) * 8;
   let relOffsets: i64[] = [];
   for (let s: usize = 0; s < SECTIONS; s++) {
     relOffsets.push(relocStart);
@@ -279,10 +316,23 @@ function machO(ir: Ref<Ir>, w: Mut<Writer>): u8[] {
   for (let s: usize = 0; s < SECTIONS; s++) {
     for (let k: usize = 0; k < w.relAt[s]!.length; k++) {
       const type = w.relType[s]![k]!;
-      const pcrel: i64 = type === RELOC_BRANCH26 || type === RELOC_PAGE21 || type === RELOC_GOT_PAGE21 || type === RELOC_TLVP_PAGE21 ? 1 : 0;
+      const pcrel: i64 =
+        type === RELOC_BRANCH26 ||
+        type === RELOC_PAGE21 ||
+        type === RELOC_GOT_PAGE21 ||
+        type === RELOC_TLVP_PAGE21
+          ? 1
+          : 0;
       const length: i64 = type === 0 ? 3 : 2;
       u32(out, w.relAt[s]![k]!);
-      u32(out, index[w.relSym[s]![k]! as usize]! | (pcrel << 24) | (length << 25) | (1 << 27) | (type << 28));
+      u32(
+        out,
+        index[w.relSym[s]![k]! as usize]! |
+          (pcrel << 24) |
+          (length << 25) |
+          (1 << 27) |
+          (type << 28),
+      );
     }
   }
   // Symbols.
@@ -320,7 +370,8 @@ function mangled(ir: Ref<Ir>, s: usize): u8[] {
 
 function compareBytes(a: Ref<u8[]>, b: Ref<u8[]>): i64 {
   const n = a.length < b.length ? a.length : b.length;
-  for (let i: usize = 0; i < n; i++) if (a[i]! !== b[i]!) return (a[i]! as i64) - (b[i]! as i64);
+  for (let i: usize = 0; i < n; i++)
+    if (a[i]! !== b[i]!) return (a[i]! as i64) - (b[i]! as i64);
   return (a.length as i64) - (b.length as i64);
 }
 

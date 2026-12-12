@@ -7,14 +7,119 @@
 // it uses, so compact unwind's frame mode describes every function, and each function's invokes
 // make its LSDA.
 import {
-  B_ADD, B_AND, B_ASHR, B_FADD, B_FDIV, B_FMUL, B_FREM, B_FSUB, B_LSHR, B_MUL, B_OR, B_SDIV, B_SHL, B_SREM, B_SUB, B_UDIV, B_UREM, B_XOR,
-  C_BITCAST, C_FPEXT, C_FPTOSI, C_FPTOUI, C_FPTRUNC, C_SEXT, C_SITOFP, C_TRUNC, C_UITOFP, C_ZEXT,
-  F_FALSE, F_OEQ, F_OGE, F_OGT, F_OLE, F_OLT, F_ONE, F_ORD, F_TRUE, F_UEQ, F_UGE, F_UGT, F_ULE, F_ULT, F_UNE, F_UNO,
-  I_ALLOCA, I_BINARY, I_BR, I_CALL, I_CAST, I_CMPXCHG, I_CONDBR, I_EXTRACT, I_FCMP, I_FENCE, I_FNEG, I_GEP, I_ICMP, I_INSERT, I_INVOKE, I_LANDINGPAD, I_LOAD, I_PHI, I_RESUME, I_RET, I_RMW, I_SELECT, I_STORE, I_SWITCH, I_UNREACHABLE,
-  Ir, K_ARRAY, K_DOUBLE, K_FLOAT, K_INT, K_PTR, K_STRUCT, O_BLOB, O_INT, O_LABEL, O_LOCAL, O_SYM, O_ZERO,
-  P_EQ, P_NE, P_SGE, P_SGT, P_SLE, P_SLT, P_UGE, P_UGT, P_ULE, P_ULT,
-  R_ADD, R_AND, R_MAX, R_MIN, R_NAND, R_OR, R_SUB, R_UMAX, R_UMIN, R_XCHG, R_XOR,
-  refuse, T_DOUBLE, T_FLOAT, T_I1, T_I128, T_I32, T_I64, T_PTR, T_VOID, V_ALLOCA,
+  B_ADD,
+  B_AND,
+  B_ASHR,
+  B_FADD,
+  B_FDIV,
+  B_FMUL,
+  B_FREM,
+  B_FSUB,
+  B_LSHR,
+  B_MUL,
+  B_OR,
+  B_SDIV,
+  B_SHL,
+  B_SREM,
+  B_SUB,
+  B_UDIV,
+  B_UREM,
+  B_XOR,
+  C_BITCAST,
+  C_FPEXT,
+  C_FPTOSI,
+  C_FPTOUI,
+  C_FPTRUNC,
+  C_SEXT,
+  C_SITOFP,
+  C_TRUNC,
+  C_UITOFP,
+  C_ZEXT,
+  F_FALSE,
+  F_OEQ,
+  F_OGE,
+  F_OGT,
+  F_OLE,
+  F_OLT,
+  F_ONE,
+  F_ORD,
+  F_TRUE,
+  F_UEQ,
+  F_UGE,
+  F_UGT,
+  F_ULE,
+  F_ULT,
+  F_UNE,
+  F_UNO,
+  I_ALLOCA,
+  I_BINARY,
+  I_BR,
+  I_CALL,
+  I_CAST,
+  I_CMPXCHG,
+  I_CONDBR,
+  I_EXTRACT,
+  I_FCMP,
+  I_FENCE,
+  I_FNEG,
+  I_GEP,
+  I_ICMP,
+  I_INSERT,
+  I_INVOKE,
+  I_LANDINGPAD,
+  I_LOAD,
+  I_PHI,
+  I_RESUME,
+  I_RET,
+  I_RMW,
+  I_SELECT,
+  I_STORE,
+  I_SWITCH,
+  I_UNREACHABLE,
+  Ir,
+  K_ARRAY,
+  K_DOUBLE,
+  K_FLOAT,
+  K_INT,
+  K_PTR,
+  K_STRUCT,
+  O_BLOB,
+  O_INT,
+  O_LABEL,
+  O_LOCAL,
+  O_SYM,
+  O_ZERO,
+  P_EQ,
+  P_NE,
+  P_SGE,
+  P_SGT,
+  P_SLE,
+  P_SLT,
+  P_UGE,
+  P_UGT,
+  P_ULE,
+  P_ULT,
+  R_ADD,
+  R_AND,
+  R_MAX,
+  R_MIN,
+  R_NAND,
+  R_OR,
+  R_SUB,
+  R_UMAX,
+  R_UMIN,
+  R_XCHG,
+  R_XOR,
+  refuse,
+  T_DOUBLE,
+  T_FLOAT,
+  T_I1,
+  T_I128,
+  T_I32,
+  T_I64,
+  T_PTR,
+  T_VOID,
+  V_ALLOCA,
 } from "./irread.fsh";
 
 // Registers. 31 is sp as a base and as an add's operand, xzr elsewhere.
@@ -229,8 +334,21 @@ export class Lowering {
   }
 
   // add/sub with a 12-bit immediate, shifted by 12 when `shift`. sp may be either register.
-  addImm12(this: Mut<this>, rd: i64, rn: i64, imm: i64, shift: boolean, sub: boolean): void {
-    this.emit((sub ? 0xd1000000 : 0x91000000) | (shift ? 1 << 22 : 0) | (imm << 10) | (rn << 5) | rd);
+  addImm12(
+    this: Mut<this>,
+    rd: i64,
+    rn: i64,
+    imm: i64,
+    shift: boolean,
+    sub: boolean,
+  ): void {
+    this.emit(
+      (sub ? 0xd1000000 : 0x91000000) |
+        (shift ? 1 << 22 : 0) |
+        (imm << 10) |
+        (rn << 5) |
+        rd,
+    );
   }
 
   // rd = rn + imm for any imm; rn may be sp. Uses rd for a large constant, so rd mustn't be rn then.
@@ -271,9 +389,15 @@ export class Lowering {
         const h = (u >> (i * 16)) & 0xffff;
         if (h === 0xffff) continue;
         if (first) {
-          this.emit(0x92800000 | ((i as i64) << 21) | ((((~h) & 0xffff) as i64) << 5) | rd);
+          this.emit(
+            0x92800000 |
+              ((i as i64) << 21) |
+              (((~h & 0xffff) as i64) << 5) |
+              rd,
+          );
           first = false;
-        } else this.emit(0xf2800000 | ((i as i64) << 21) | ((h as i64) << 5) | rd);
+        } else
+          this.emit(0xf2800000 | ((i as i64) << 21) | ((h as i64) << 5) | rd);
       }
       if (first) this.emit(0x92800000 | rd);
       return;
@@ -285,7 +409,8 @@ export class Lowering {
       if (first) {
         this.emit(0xd2800000 | ((i as i64) << 21) | ((h as i64) << 5) | rd);
         first = false;
-      } else this.emit(0xf2800000 | ((i as i64) << 21) | ((h as i64) << 5) | rd);
+      } else
+        this.emit(0xf2800000 | ((i as i64) << 21) | ((h as i64) << 5) | rd);
     }
     if (first) this.emit(0xd2800000 | rd);
   }
@@ -351,7 +476,7 @@ export class Lowering {
   mem(this: Mut<this>, op: i64, rt: i64, rn: i64, off: i64): void {
     const log = (op >> 30) & 3;
     const size: i64 = 1 << log;
-    if (off >= 0 && (off & (size - 1)) === 0 && (off >> log) < 4096) {
+    if (off >= 0 && (off & (size - 1)) === 0 && off >> log < 4096) {
       this.emit(op | ((off >> log) << 10) | (rn << 5) | rt);
       return;
     }
@@ -438,7 +563,10 @@ export class Lowering {
   }
 
   isAlloca(o: i64): boolean {
-    return this.opKind(o) === O_LOCAL && this.ir.f.vkind[this.opValue(o) as usize]! === V_ALLOCA;
+    return (
+      this.opKind(o) === O_LOCAL &&
+      this.ir.f.vkind[this.opValue(o) as usize]! === V_ALLOCA
+    );
   }
 
   slotOf(v: i64): i64 {
@@ -482,9 +610,11 @@ export class Lowering {
       const g = this.reg[v as usize]!;
       if (g >= 0) {
         // A float's bits: fmov wd, s or xd, d.
-        if (this.regClass(v) === 2) this.emit((this.single(v) ? 0x1e260000 : 0x9e660000) | (g << 5) | rd);
+        if (this.regClass(v) === 2)
+          this.emit((this.single(v) ? 0x1e260000 : 0x9e660000) | (g << 5) | rd);
         else this.movReg(rd, g);
-      } else if (this.ir.f.vkind[v as usize]! === V_ALLOCA) this.addImm(rd, SP, this.slotOf(v));
+      } else if (this.ir.f.vkind[v as usize]! === V_ALLOCA)
+        this.addImm(rd, SP, this.slotOf(v));
       else this.mem(LDRX, rd, SP, this.slotOf(v));
     } else if (k === O_INT) this.movImm(rd, this.opValue(o));
     else if (k === O_ZERO) this.movImm(rd, 0);
@@ -517,8 +647,10 @@ export class Lowering {
       const g = this.reg[this.opValue(o) as usize]!;
       // fmov d, d (or s, s)
       if (g >= 0) {
-        if (g !== d) this.emit((single ? 0x1e204000 : 0x1e604000) | (g << 5) | d);
-      } else this.mem(single ? LDRS : LDRD, d, SP, this.slotOf(this.opValue(o)));
+        if (g !== d)
+          this.emit((single ? 0x1e204000 : 0x1e604000) | (g << 5) | d);
+      } else
+        this.mem(single ? LDRS : LDRD, d, SP, this.slotOf(this.opValue(o)));
       return;
     }
     this.value(o, X16);
@@ -531,7 +663,8 @@ export class Lowering {
     const g = this.reg[v as usize]!;
     if (g < 0) this.mem(STRX, r, SP, this.slotOf(v));
     // fmov s, w or d, x
-    else if (this.regClass(v) === 2) this.emit((this.single(v) ? 0x1e270000 : 0x9e670000) | (r << 5) | g);
+    else if (this.regClass(v) === 2)
+      this.emit((this.single(v) ? 0x1e270000 : 0x9e670000) | (r << 5) | g);
     else this.movReg(g, r);
   }
 
@@ -551,24 +684,25 @@ export class Lowering {
     if (v < 0) return;
     const g = this.reg[v as usize]!;
     if (g < 0) this.mem(single ? STRS : STRD, d, SP, this.slotOf(v));
-    else if (g !== d) this.emit((single ? 0x1e204000 : 0x1e604000) | (d << 5) | g);
+    else if (g !== d)
+      this.emit((single ? 0x1e204000 : 0x1e604000) | (d << 5) | g);
   }
 
   // A frame slot for the rest of the function.
   temp(this: Mut<this>, size: i64, align: i64): i64 {
     const a = align < 8 ? 8 : align;
-    this.top = (this.top + a - 1) / a * a;
+    this.top = ((this.top + a - 1) / a) * a;
     const at = this.top;
-    this.top += size < 8 ? 8 : (size + 7) / 8 * 8;
+    this.top += size < 8 ? 8 : ((size + 7) / 8) * 8;
     return at;
   }
 
   // A temporary for the instruction being lowered, in the scratch area every instruction reuses.
   scratch(this: Mut<this>, size: i64, align: i64): i64 {
     const a = align < 8 ? 8 : align;
-    this.scratchTop = (this.scratchTop + a - 1) / a * a;
+    this.scratchTop = ((this.scratchTop + a - 1) / a) * a;
     const at = this.scratchTop;
-    this.scratchTop += size < 8 ? 8 : (size + 7) / 8 * 8;
+    this.scratchTop += size < 8 ? 8 : ((size + 7) / 8) * 8;
     if (this.scratchTop > this.scratchEnd) this.scratchEnd = this.scratchTop;
     return at;
   }
@@ -596,9 +730,12 @@ export class Lowering {
     const first = this.ir.f.blobFirst[b as usize]!;
     let k: i64 = 0;
     while (k < size) {
-      const chunk: i64 = size - k >= 8 ? 8 : size - k >= 4 ? 4 : size - k >= 2 ? 2 : 1;
+      const chunk: i64 =
+        size - k >= 8 ? 8 : size - k >= 4 ? 4 : size - k >= 2 ? 2 : 1;
       let word: i64 = 0;
-      for (let j: i64 = chunk - 1; j >= 0; j--) word = (word << 8) | (this.ir.f.blobData[(first + k + j) as usize]! as i64);
+      for (let j: i64 = chunk - 1; j >= 0; j--)
+        word =
+          (word << 8) | (this.ir.f.blobData[(first + k + j) as usize]! as i64);
       if (word === 0) this.mem(this.storeOp(chunk), ZR, base, off + k);
       else {
         this.movImm(X9, word);
@@ -619,17 +756,26 @@ export class Lowering {
   zero(this: Mut<this>, base: i64, off: i64, size: i64): void {
     let k: i64 = 0;
     while (k < size) {
-      const chunk: i64 = size - k >= 8 ? 8 : size - k >= 4 ? 4 : size - k >= 2 ? 2 : 1;
+      const chunk: i64 =
+        size - k >= 8 ? 8 : size - k >= 4 ? 4 : size - k >= 2 ? 2 : 1;
       this.mem(this.storeOp(chunk), ZR, base, off + k);
       k += chunk;
     }
   }
 
   // Copies `size` bytes; neither base may be x9 or x17.
-  copy(this: Mut<this>, db: i64, doff: i64, sb: i64, soff: i64, size: i64): void {
+  copy(
+    this: Mut<this>,
+    db: i64,
+    doff: i64,
+    sb: i64,
+    soff: i64,
+    size: i64,
+  ): void {
     let k: i64 = 0;
     while (k < size) {
-      const chunk: i64 = size - k >= 8 ? 8 : size - k >= 4 ? 4 : size - k >= 2 ? 2 : 1;
+      const chunk: i64 =
+        size - k >= 8 ? 8 : size - k >= 4 ? 4 : size - k >= 2 ? 2 : 1;
       this.mem(this.loadOp(chunk), X9, sb, soff + k);
       this.mem(this.storeOp(chunk), X9, db, doff + k);
       k += chunk;
@@ -640,7 +786,8 @@ export class Lowering {
   put(this: Mut<this>, o: i64, base: i64, off: i64): void {
     const t = this.opType(o);
     if (this.isAgg(t)) {
-      if (this.opKind(o) === O_LOCAL) this.copy(base, off, SP, this.slotOf(this.opValue(o)), this.size(t));
+      if (this.opKind(o) === O_LOCAL)
+        this.copy(base, off, SP, this.slotOf(this.opValue(o)), this.size(t));
       else this.constantAt(o, base, off);
       return;
     }
@@ -695,7 +842,9 @@ export class Lowering {
     this.code.funcLength.push((this.here() - this.start) * 4);
     const lsda = this.siteAt.length > 0 ? this.lsdaOf() : -1;
     this.code.funcLsda.push(lsda);
-    this.code.funcSaves.push(((1 << this.xPairs) - 1) | (((1 << this.dPairs) - 1) << 8));
+    this.code.funcSaves.push(
+      ((1 << this.xPairs) - 1) | (((1 << this.dPairs) - 1) << 8),
+    );
   }
 
   // The function's code; false when a conditional branch is too far for its 19 bits.
@@ -722,7 +871,7 @@ export class Lowering {
         if (bytes > outgoing) outgoing = bytes;
       }
     }
-    this.outgoing = (outgoing + 15) / 16 * 16;
+    this.outgoing = ((outgoing + 15) / 16) * 16;
     this.top = this.outgoing;
     // Nearest sp, where the shortest offsets reach, the allocas, then the region the blocks' own
     // values share (a value made and used in one block alone), then every other value's slot and
@@ -730,12 +879,15 @@ export class Lowering {
     for (let i: usize = 0; i < n; i++) {
       if (this.ir.f.iop[i]! !== I_ALLOCA) continue;
       const t = this.ir.f.iaux2[i]!;
-      this.slot[this.ir.f.ires[i]! as usize] = this.temp(this.size(t), this.ir.talign[t as usize]!);
+      this.slot[this.ir.f.ires[i]! as usize] = this.temp(
+        this.size(t),
+        this.ir.talign[t as usize]!,
+      );
     }
     const home = this.homes();
     this.ranges(home);
     this.registers();
-    this.top = (this.top + 15) / 16 * 16;
+    this.top = ((this.top + 15) / 16) * 16;
     const region = this.top;
     let regionEnd = region;
     for (let b: usize = 0; b < this.ir.f.bfirst.length; b++) {
@@ -764,7 +916,8 @@ export class Lowering {
       for (let k = o0; k < o0 + this.ir.f.icount[i]!; k += 2) {
         if (this.ir.f.ok[k as usize]! !== O_LOCAL) continue;
         const v = this.ir.f.ov[k as usize]!;
-        if (phiBlock[v as usize]! === phiBlock[r as usize]!) read[v as usize] = true;
+        if (phiBlock[v as usize]! === phiBlock[r as usize]!)
+          read[v as usize] = true;
       }
     }
     for (let i: usize = 0; i < n; i++) {
@@ -772,7 +925,9 @@ export class Lowering {
       if (this.ir.f.iop[i]! !== I_PHI || r < 0) continue;
       const t = this.ir.f.ity[i]!;
       // A phi in a register has slot -1, so with no shadow its edges write the register.
-      this.shadow[r as usize] = read[r as usize]! ? this.temp(this.size(t), this.ir.talign[t as usize]!) : this.slot[r as usize]!;
+      this.shadow[r as usize] = read[r as usize]!
+        ? this.temp(this.size(t), this.ir.talign[t as usize]!)
+        : this.slot[r as usize]!;
     }
     // Each block's phis, which lead it.
     for (let b: usize = 0; b < this.ir.f.bfirst.length; b++) {
@@ -787,8 +942,9 @@ export class Lowering {
       }
     }
     const returns = this.ir.f.returns;
-    if (this.isAgg(returns) && !this.inRegisters(returns)) this.sret = this.temp(8, 8);
-    this.scratchTop = (this.top + 15) / 16 * 16;
+    if (this.isAgg(returns) && !this.inRegisters(returns))
+      this.sret = this.temp(8, 8);
+    this.scratchTop = ((this.top + 15) / 16) * 16;
     this.scratchBase = this.scratchTop;
     this.scratchEnd = this.scratchTop;
     this.page = -1;
@@ -798,8 +954,10 @@ export class Lowering {
     this.emit(0x910003fd);
     // The registers this function keeps values in, pushed in pairs below fp/lr where compact
     // unwind looks for them: x19 at fp-8, x20 at fp-16, the next pair below, then d8 and d9 on.
-    for (let p: i64 = 0; p < this.xPairs; p++) this.emit(0xa9bf0000 | ((19 + 2 * p) << 10) | (SP << 5) | (20 + 2 * p));
-    for (let p: i64 = 0; p < this.dPairs; p++) this.emit(0x6dbf0000 | ((8 + 2 * p) << 10) | (SP << 5) | (9 + 2 * p));
+    for (let p: i64 = 0; p < this.xPairs; p++)
+      this.emit(0xa9bf0000 | ((19 + 2 * p) << 10) | (SP << 5) | (20 + 2 * p));
+    for (let p: i64 = 0; p < this.dPairs; p++)
+      this.emit(0x6dbf0000 | ((8 + 2 * p) << 10) | (SP << 5) | (9 + 2 * p));
     const sizing = this.here();
     this.emit(0);
     this.emit(0);
@@ -807,8 +965,11 @@ export class Lowering {
     this.parameters();
     // Blocks in the order they are written.
     let order: i64[] = [];
-    for (let b: usize = 0; b < this.ir.f.bfirst.length; b++) if (this.ir.f.bfirst[b]! >= 0) order.push(b as i64);
-    order.sort((a, c) => this.ir.f.bfirst[a as usize]! - this.ir.f.bfirst[c as usize]!);
+    for (let b: usize = 0; b < this.ir.f.bfirst.length; b++)
+      if (this.ir.f.bfirst[b]! >= 0) order.push(b as i64);
+    order.sort(
+      (a, c) => this.ir.f.bfirst[a as usize]! - this.ir.f.bfirst[c as usize]!,
+    );
     for (const b of order) {
       this.current = b;
       this.bind(b);
@@ -825,24 +986,28 @@ export class Lowering {
             this.mem(LDRX, X9, SP, shadow);
             this.store(r, X9);
           }
-        } else if (shadow !== this.slotOf(r)) this.copy(SP, this.slotOf(r), SP, shadow, this.slotBytes(t));
+        } else if (shadow !== this.slotOf(r))
+          this.copy(SP, this.slotOf(r), SP, shadow, this.slotBytes(t));
       }
       for (let i = first + this.phiCount[b as usize]!; i < first + count; i++) {
         this.scratchTop = this.scratchBase;
         this.instruction(i);
       }
     }
-    const frame = (this.scratchEnd + 15) / 16 * 16;
+    const frame = ((this.scratchEnd + 15) / 16) * 16;
     if (frame >= 16777216) refuse("a frame past 16 MB");
-    this.code.words[sizing as usize] = 0xd1000000 | (1 << 22) | ((frame >> 12) << 10) | (SP << 5) | SP;
-    this.code.words[(sizing + 1) as usize] = 0xd1000000 | ((frame & 4095) << 10) | (SP << 5) | SP;
+    this.code.words[sizing as usize] =
+      0xd1000000 | (1 << 22) | ((frame >> 12) << 10) | (SP << 5) | SP;
+    this.code.words[(sizing + 1) as usize] =
+      0xd1000000 | ((frame & 4095) << 10) | (SP << 5) | SP;
     for (let k: usize = 0; k < this.fixAt.length; k++) {
       const at = this.fixAt[k]!;
       const target = this.labelAt[this.fixLabel[k]! as usize]!;
       if (target < 0) refuse("a branch to a block that isn't there");
       const delta = target - at;
       const w = this.code.words[at as usize]!;
-      if (this.fixWide[k]!) this.code.words[at as usize] = w | (delta & 0x3ffffff);
+      if (this.fixWide[k]!)
+        this.code.words[at as usize] = w | (delta & 0x3ffffff);
       else {
         if (delta >= 262144 || delta < -262144) return false;
         this.code.words[at as usize] = w | ((delta & 0x7ffff) << 5);
@@ -865,7 +1030,8 @@ export class Lowering {
         const r = this.ir.f.ires[i as usize]!;
         const phi = this.ir.f.iop[i as usize]! === I_PHI;
         // A phi's slot is written on each edge into it, from other blocks.
-        if (r >= 0) home[r as usize] = phi ? -1 : placed(home[r as usize]!, b as i64);
+        if (r >= 0)
+          home[r as usize] = phi ? -1 : placed(home[r as usize]!, b as i64);
         const o0 = this.ir.f.ifirst[i as usize]!;
         const n = this.ir.f.icount[i as usize]!;
         for (let k = o0; k < o0 + n; k++) {
@@ -900,7 +1066,12 @@ export class Lowering {
     let end = region;
     for (let i = first; i < first + count; i++) {
       const r = this.ir.f.ires[i as usize]!;
-      if (r >= 0 && home[r as usize]! === b && this.ir.f.vkind[r as usize]! !== V_ALLOCA && this.reg[r as usize]! < 0) {
+      if (
+        r >= 0 &&
+        home[r as usize]! === b &&
+        this.ir.f.vkind[r as usize]! !== V_ALLOCA &&
+        this.reg[r as usize]! < 0
+      ) {
         const key = this.slotKey(r);
         let list = free.get(key);
         if (list !== undefined && list.length > 0) {
@@ -909,7 +1080,7 @@ export class Lowering {
           free.set(key, l);
         } else {
           const a: i64 = (key & 1) === 1 ? 16 : 8;
-          this.slot[r as usize] = (top + a - 1) / a * a;
+          this.slot[r as usize] = ((top + a - 1) / a) * a;
           top = this.slot[r as usize]! + (key >> 1);
           if (top > end) end = top;
         }
@@ -922,7 +1093,13 @@ export class Lowering {
       for (let k = o0; k < o0 + this.ir.f.icount[i as usize]!; k++) {
         if (this.ir.f.ok[k as usize]! !== O_LOCAL) continue;
         const v = this.ir.f.ov[k as usize]!;
-        if (home[v as usize]! !== b || last.get(v) !== i || this.ir.f.vkind[v as usize]! === V_ALLOCA || this.reg[v as usize]! >= 0) continue;
+        if (
+          home[v as usize]! !== b ||
+          last.get(v) !== i ||
+          this.ir.f.vkind[v as usize]! === V_ALLOCA ||
+          this.reg[v as usize]! >= 0
+        )
+          continue;
         last.delete(v);
         const key = this.slotKey(v);
         release(free, key, this.slot[v as usize]!);
@@ -939,8 +1116,11 @@ export class Lowering {
     const values = this.ir.f.vty.length;
     const blocks = this.ir.f.bfirst.length;
     let order: i64[] = [];
-    for (let b: usize = 0; b < blocks; b++) if (this.ir.f.bfirst[b]! >= 0) order.push(b as i64);
-    order.sort((a, c) => this.ir.f.bfirst[a as usize]! - this.ir.f.bfirst[c as usize]!);
+    for (let b: usize = 0; b < blocks; b++)
+      if (this.ir.f.bfirst[b]! >= 0) order.push(b as i64);
+    order.sort(
+      (a, c) => this.ir.f.bfirst[a as usize]! - this.ir.f.bfirst[c as usize]!,
+    );
     // Each block's first and last place.
     let first: i64[] = new Array(blocks).fill(0 as i64);
     let last: i64[] = new Array(blocks).fill(0 as i64);
@@ -972,7 +1152,8 @@ export class Lowering {
             const pred = this.ir.f.ov[(o0 + j + 1) as usize]!;
             const edge = last[pred as usize]!;
             if (r >= 0) touch(lo, hi, r, edge);
-            if (this.ir.f.ok[(o0 + j) as usize]! === O_LOCAL) touch(lo, hi, this.ir.f.ov[(o0 + j) as usize]!, edge);
+            if (this.ir.f.ok[(o0 + j) as usize]! === O_LOCAL)
+              touch(lo, hi, this.ir.f.ov[(o0 + j) as usize]!, edge);
           }
           continue;
         }
@@ -992,7 +1173,13 @@ export class Lowering {
     // Ranges meeting a loop take in the whole loop, until no range grows.
     let crossing: i64[] = [];
     for (let v: usize = 0; v < values; v++) {
-      if (home[v]! >= 0 || hi[v]! < 0 || this.ir.f.vty[v]! < 0 || this.ir.f.vkind[v]! === V_ALLOCA) continue;
+      if (
+        home[v]! >= 0 ||
+        hi[v]! < 0 ||
+        this.ir.f.vty[v]! < 0 ||
+        this.ir.f.vkind[v]! === V_ALLOCA
+      )
+        continue;
       crossing.push(v as i64);
     }
     let grew = true;
@@ -1038,7 +1225,9 @@ export class Lowering {
       const base: i64 = cls === 1 ? 19 : 8;
       const count: i64 = cls === 1 ? 10 : 8;
       let byStart: i64[] = [];
-      for (let v: usize = 0; v < values; v++) if (this.hi[v]! >= 0 && this.regClass(v as i64) === cls) byStart.push(v as i64);
+      for (let v: usize = 0; v < values; v++)
+        if (this.hi[v]! >= 0 && this.regClass(v as i64) === cls)
+          byStart.push(v as i64);
       byStart.sort((a, c) => this.lo[a as usize]! - this.lo[c as usize]!);
       let free: i64[] = [];
       for (let r = base + count - 1; r >= base; r--) free.push(r);
@@ -1062,7 +1251,9 @@ export class Lowering {
           continue;
         }
         let worst: usize = 0;
-        for (let j: usize = 1; j < active.length; j++) if (this.hi[active[j]! as usize]! > this.hi[active[worst]! as usize]!) worst = j;
+        for (let j: usize = 1; j < active.length; j++)
+          if (this.hi[active[j]! as usize]! > this.hi[active[worst]! as usize]!)
+            worst = j;
         const w = active[worst]!;
         if (this.hi[w as usize]! <= this.hi[v as usize]!) continue;
         this.reg[v as usize] = this.reg[w as usize]!;
@@ -1080,7 +1271,14 @@ export class Lowering {
     const values = this.ir.f.vty.length;
     let shared: i64[] = [];
     for (let v: usize = 0; v < values; v++) {
-      if (home[v]! >= 0 || this.hi[v]! < 0 || this.ir.f.vty[v]! < 0 || this.ir.f.vkind[v]! === V_ALLOCA || this.reg[v]! >= 0) continue;
+      if (
+        home[v]! >= 0 ||
+        this.hi[v]! < 0 ||
+        this.ir.f.vty[v]! < 0 ||
+        this.ir.f.vkind[v]! === V_ALLOCA ||
+        this.reg[v]! >= 0
+      )
+        continue;
       shared.push(v as i64);
     }
     // A linear scan: ranges by start, each slot given back once the range in it has ended.
@@ -1093,7 +1291,10 @@ export class Lowering {
     let end = start;
     let e: usize = 0;
     for (const v of byStart) {
-      while (e < byEnd.length && this.hi[byEnd[e]! as usize]! < this.lo[v as usize]!) {
+      while (
+        e < byEnd.length &&
+        this.hi[byEnd[e]! as usize]! < this.lo[v as usize]!
+      ) {
         const done = byEnd[e]!;
         release(free, this.slotKey(done), this.slot[done as usize]!);
         e++;
@@ -1107,7 +1308,7 @@ export class Lowering {
         continue;
       }
       const a: i64 = (key & 1) === 1 ? 16 : 8;
-      this.slot[v as usize] = (top + a - 1) / a * a;
+      this.slot[v as usize] = ((top + a - 1) / a) * a;
       top = this.slot[v as usize]! + (key >> 1);
       if (top > end) end = top;
     }
@@ -1119,7 +1320,7 @@ export class Lowering {
   slotKey(v: i64): i64 {
     const t = this.ir.f.vty[v as usize]!;
     const size = this.size(t);
-    const bytes: i64 = size < 8 ? 8 : (size + 7) / 8 * 8;
+    const bytes: i64 = size < 8 ? 8 : ((size + 7) / 8) * 8;
     return bytes * 2 + (this.ir.talign[t as usize]! > 8 ? 1 : 0);
   }
 
@@ -1155,7 +1356,10 @@ export class Lowering {
     for (let k: usize = 0; k < this.siteAt.length; k++) {
       uleb(table, (this.siteAt[k]! - this.start) * 4);
       uleb(table, 4);
-      uleb(table, (this.labelAt[this.siteLabel[k]! as usize]! - this.start) * 4);
+      uleb(
+        table,
+        (this.labelAt[this.siteLabel[k]! as usize]! - this.start) * 4,
+      );
       uleb(table, 0);
     }
     this.code.lsda.push(0xff);
@@ -1197,7 +1401,8 @@ export class Lowering {
   // A leaf of type `t` from its register `at` (0-7 x, from x`at` and the next for an i128; 32-39
   // d) stored at `base + off`.
   leafFrom(this: Mut<this>, t: i64, at: i64, base: i64, off: i64): void {
-    if (at >= 32) this.mem(this.kind(t) === K_FLOAT ? STRS : STRD, at - 32, base, off);
+    if (at >= 32)
+      this.mem(this.kind(t) === K_FLOAT ? STRS : STRD, at - 32, base, off);
     else if (t === T_I128) {
       this.mem(STRX, at, base, off);
       this.mem(STRX, at + 1, base, off + 8);
@@ -1206,7 +1411,8 @@ export class Lowering {
 
   // A leaf of type `t` loaded from `base + off` into its register `at`, zero-extended.
   leafTo(this: Mut<this>, t: i64, at: i64, base: i64, off: i64): void {
-    if (at >= 32) this.mem(this.kind(t) === K_FLOAT ? LDRS : LDRD, at - 32, base, off);
+    if (at >= 32)
+      this.mem(this.kind(t) === K_FLOAT ? LDRS : LDRD, at - 32, base, off);
     else if (t === T_I128) {
       this.mem(LDRX, at, base, off);
       this.mem(LDRX, at + 1, base, off + 8);
@@ -1218,12 +1424,18 @@ export class Lowering {
   leaves(t: i64, off: i64, out: Mut<i64[]>): void {
     const k = this.kind(t);
     if (k === K_STRUCT) {
-      for (let i: i64 = 0; i < this.ir.tcount[t as usize]!; i++) this.leaves(this.ir.fieldType(t, i), off + this.ir.fieldOffset(t, i), out);
+      for (let i: i64 = 0; i < this.ir.tcount[t as usize]!; i++)
+        this.leaves(
+          this.ir.fieldType(t, i),
+          off + this.ir.fieldOffset(t, i),
+          out,
+        );
       return;
     }
     if (k === K_ARRAY) {
       const e = this.ir.telem[t as usize]!;
-      for (let i: i64 = 0; i < this.ir.tbits[t as usize]!; i++) this.leaves(e, off + i * this.size(e), out);
+      for (let i: i64 = 0; i < this.ir.tbits[t as usize]!; i++)
+        this.leaves(e, off + i * this.size(e), out);
       return;
     }
     out.push(off);
@@ -1282,7 +1494,7 @@ export class Lowering {
       if (fixed >= 0 && (k as i64) >= fixed) {
         if (this.isAgg(t)) refuse("an aggregate passed to a variadic function");
         const a: i64 = t === T_I128 ? 16 : 8;
-        stack = (stack + a - 1) / a * a;
+        stack = ((stack + a - 1) / a) * a;
         pl.add(k as i64, 0, t, 64 + stack);
         stack += a;
         continue;
@@ -1305,9 +1517,11 @@ export class Lowering {
         }
         if (block === 1) ngrn = 8;
         else nsrn = 8;
-        const a: i64 = this.ir.talign[t as usize]! < 16 ? this.ir.talign[t as usize]! : 16;
-        stack = (stack + a - 1) / a * a;
-        for (let j: usize = 0; j < ls.length; j += 2) pl.add(k as i64, ls[j]!, ls[j + 1]!, 64 + stack + ls[j]!);
+        const a: i64 =
+          this.ir.talign[t as usize]! < 16 ? this.ir.talign[t as usize]! : 16;
+        stack = ((stack + a - 1) / a) * a;
+        for (let j: usize = 0; j < ls.length; j += 2)
+          pl.add(k as i64, ls[j]!, ls[j + 1]!, 64 + stack + ls[j]!);
         stack += this.size(t);
         continue;
       }
@@ -1320,7 +1534,7 @@ export class Lowering {
             ngrn += 2;
           } else {
             ngrn = 8;
-            stack = (stack + 15) / 16 * 16;
+            stack = ((stack + 15) / 16) * 16;
             at = 64 + stack;
             stack += 16;
           }
@@ -1329,7 +1543,7 @@ export class Lowering {
           else at = ngrn++;
         } else {
           const size = this.size(lt);
-          stack = (stack + size - 1) / size * size;
+          stack = ((stack + size - 1) / size) * size;
           at = 64 + stack;
           stack += size;
         }
@@ -1347,7 +1561,10 @@ export class Lowering {
     const first = ls[1]!;
     for (let j: usize = 1; j < ls.length; j += 2) {
       const lt = ls[j]!;
-      const same = lt === first || ((lt === T_I64 || lt === T_PTR) && (first === T_I64 || first === T_PTR));
+      const same =
+        lt === first ||
+        ((lt === T_I64 || lt === T_PTR) &&
+          (first === T_I64 || first === T_PTR));
       if (!same) return 0;
     }
     if (first === T_I128) refuse("an array of i128 passed by value");
@@ -1358,7 +1575,8 @@ export class Lowering {
   // The places of call `i`'s arguments.
   arguments(i: i64): Places {
     let types: i64[] = [];
-    for (let k: i64 = 0; k < this.callArgs(i); k++) types.push(this.opType(this.operandOf(i, k + 1)));
+    for (let k: i64 = 0; k < this.callArgs(i); k++)
+      types.push(this.opType(this.operandOf(i, k + 1)));
     return this.places(types, this.ir.f.iaux2[i as usize]!);
   }
 
@@ -1389,7 +1607,9 @@ export class Lowering {
         if (aux === 1) {
           if (a[0]! === SP) this.addImm(X16, SP, a[1]!);
           // ldar
-          this.emit(0x08dffc00 | (this.log2(this.size(ty)) << 30) | (X16 << 5) | X9);
+          this.emit(
+            0x08dffc00 | (this.log2(this.size(ty)) << 30) | (X16 << 5) | X9,
+          );
           this.store(res, X9);
           return;
         }
@@ -1402,7 +1622,9 @@ export class Lowering {
           if (a[0]! === SP) this.addImm(X16, SP, a[1]!);
           this.value(o0, X9);
           // stlr
-          this.emit(0x089ffc00 | (this.log2(this.size(ty)) << 30) | (X16 << 5) | X9);
+          this.emit(
+            0x089ffc00 | (this.log2(this.size(ty)) << 30) | (X16 << 5) | X9,
+          );
           return;
         }
         this.put(o0, a[0]!, a[1]!);
@@ -1423,7 +1645,12 @@ export class Lowering {
         if (res < 0) return;
         if (this.opKind(o0) === O_ZERO) {
           if (this.reg[res as usize]! >= 0) this.store(res, ZR);
-          else this.zero(SP, this.slotOf(res), this.size(ty) < 8 ? 8 : this.size(ty));
+          else
+            this.zero(
+              SP,
+              this.slotOf(res),
+              this.size(ty) < 8 ? 8 : this.size(ty),
+            );
           return;
         }
         const at = this.aggregate(o0);
@@ -1434,7 +1661,8 @@ export class Lowering {
         if (res < 0) return;
         const s = this.slotOf(res);
         const k0 = this.opKind(o0);
-        if (k0 === O_LOCAL) this.copy(SP, s, SP, this.slotOf(this.opValue(o0)), this.size(ty));
+        if (k0 === O_LOCAL)
+          this.copy(SP, s, SP, this.slotOf(this.opValue(o0)), this.size(ty));
         else this.constantAt(o0, SP, s);
         let t = ty;
         let off: i64 = 0;
@@ -1562,7 +1790,10 @@ export class Lowering {
         scale = this.size(t);
       }
       if (kind === O_INT || kind === O_ZERO) {
-        const idx = kind === O_ZERO ? 0 : signed(this.opValue(o), this.bits(this.opType(o)));
+        const idx =
+          kind === O_ZERO
+            ? 0
+            : signed(this.opValue(o), this.bits(this.opType(o)));
         c += idx * scale;
         continue;
       }
@@ -1631,13 +1862,15 @@ export class Lowering {
         this.signExtend(X9, X9, bits);
         this.signExtend(X10, X10, bits);
         this.r3(0x9ac00c00, X11, X9, X10);
-        if (op === B_SREM) this.emit(0x9b008000 | (X10 << 16) | (X9 << 10) | (X11 << 5) | X9);
+        if (op === B_SREM)
+          this.emit(0x9b008000 | (X10 << 16) | (X9 << 10) | (X11 << 5) | X9);
         else this.movReg(X9, X11);
         break;
       case B_UDIV:
       case B_UREM:
         this.r3(0x9ac00800, X11, X9, X10);
-        if (op === B_UREM) this.emit(0x9b008000 | (X10 << 16) | (X9 << 10) | (X11 << 5) | X9);
+        if (op === B_UREM)
+          this.emit(0x9b008000 | (X10 << 16) | (X9 << 10) | (X11 << 5) | X9);
         else this.movReg(X9, X11);
         break;
       case B_SHL:
@@ -1672,14 +1905,24 @@ export class Lowering {
     if (op === B_SHL || op === B_LSHR || op === B_ASHR) {
       this.pair(o0, X0, X1);
       this.pair(o0 + 1, X2, X9);
-      this.callNamed(op === B_SHL ? "__ashlti3" : op === B_LSHR ? "__lshrti3" : "__ashrti3");
+      this.callNamed(
+        op === B_SHL ? "__ashlti3" : op === B_LSHR ? "__lshrti3" : "__ashrti3",
+      );
       this.storePair(res, X0, X1);
       return;
     }
     if (op === B_SDIV || op === B_UDIV || op === B_SREM || op === B_UREM) {
       this.pair(o0, X0, X1);
       this.pair(o0 + 1, X2, 3);
-      this.callNamed(op === B_SDIV ? "__divti3" : op === B_UDIV ? "__udivti3" : op === B_SREM ? "__modti3" : "__umodti3");
+      this.callNamed(
+        op === B_SDIV
+          ? "__divti3"
+          : op === B_UDIV
+            ? "__udivti3"
+            : op === B_SREM
+              ? "__modti3"
+              : "__umodti3",
+      );
       this.storePair(res, X0, X1);
       return;
     }
@@ -1729,7 +1972,8 @@ export class Lowering {
     const bits = this.bits(t);
     this.value(o0, X9);
     this.value(o0 + 1, X10);
-    const signedPred = pred === P_SGT || pred === P_SGE || pred === P_SLT || pred === P_SLE;
+    const signedPred =
+      pred === P_SGT || pred === P_SGE || pred === P_SLT || pred === P_SLE;
     if (signedPred && bits < 64) {
       this.signExtend(X9, X9, bits);
       this.signExtend(X10, X10, bits);
@@ -1752,7 +1996,8 @@ export class Lowering {
       return;
     }
     // a < b from the flags of a - b over both words; the others by swapping or inverting.
-    const swap = pred === P_SGT || pred === P_UGT || pred === P_SLE || pred === P_ULE;
+    const swap =
+      pred === P_SGT || pred === P_UGT || pred === P_SLE || pred === P_ULE;
     if (swap) {
       this.cmpReg(X11, X9);
       this.r3(0xfa000000, ZR, X12, X10);
@@ -1760,9 +2005,11 @@ export class Lowering {
       this.cmpReg(X9, X11);
       this.r3(0xfa000000, ZR, X10, X12);
     }
-    const signedPred = pred === P_SGT || pred === P_SGE || pred === P_SLT || pred === P_SLE;
+    const signedPred =
+      pred === P_SGT || pred === P_SGE || pred === P_SLT || pred === P_SLE;
     const less = signedPred ? LT : LO;
-    const invert = pred === P_SGE || pred === P_UGE || pred === P_SLE || pred === P_ULE;
+    const invert =
+      pred === P_SGE || pred === P_UGE || pred === P_SLE || pred === P_ULE;
     this.cset(X9, invert ? less ^ 1 : less);
     this.store(res, X9);
   }
@@ -1794,7 +2041,13 @@ export class Lowering {
     }
     if (k === C_FPTOSI || k === C_FPTOUI) {
       this.fvalue(o0, D16, this.kind(from) === K_FLOAT);
-      this.convertToInt(k === C_FPTOSI, this.kind(from) === K_FLOAT, this.bits(to) > 32, X9, D16);
+      this.convertToInt(
+        k === C_FPTOSI,
+        this.kind(from) === K_FLOAT,
+        this.bits(to) > 32,
+        X9,
+        D16,
+      );
       this.zeroExtend(X9, X9, this.bits(to));
       this.store(res, X9);
       return;
@@ -1803,14 +2056,32 @@ export class Lowering {
       const single = this.kind(to) === K_FLOAT;
       if (from === T_I128) {
         this.pair(o0, X0, X1);
-        this.callNamed(k === C_SITOFP ? (single ? "__floattisf" : "__floattidf") : (single ? "__floatuntisf" : "__floatuntidf"));
+        this.callNamed(
+          k === C_SITOFP
+            ? single
+              ? "__floattisf"
+              : "__floattidf"
+            : single
+              ? "__floatuntisf"
+              : "__floatuntidf",
+        );
         this.fstore(res, 0, single);
         return;
       }
       this.value(o0, X9);
       if (k === C_SITOFP) this.signExtend(X9, X9, this.bits(from));
       // scvtf/ucvtf from x
-      this.emit((k === C_SITOFP ? (single ? 0x9e220000 : 0x9e620000) : (single ? 0x9e230000 : 0x9e630000)) | (X9 << 5) | D16);
+      this.emit(
+        (k === C_SITOFP
+          ? single
+            ? 0x9e220000
+            : 0x9e620000
+          : single
+            ? 0x9e230000
+            : 0x9e630000) |
+          (X9 << 5) |
+          D16,
+      );
       this.fstore(res, D16, single);
       return;
     }
@@ -1850,10 +2121,24 @@ export class Lowering {
   }
 
   // A float to i128 through the compiler runtime, which saturates; a NaN gives 0 when `nanZero`.
-  wideFromFloat(this: Mut<this>, signedTo: boolean, o: i64, res: i64, nanZero: boolean): void {
+  wideFromFloat(
+    this: Mut<this>,
+    signedTo: boolean,
+    o: i64,
+    res: i64,
+    nanZero: boolean,
+  ): void {
     const single = this.kind(this.opType(o)) === K_FLOAT;
     this.fvalue(o, 0, single);
-    this.callNamed(signedTo ? (single ? "__fixsfti" : "__fixdfti") : (single ? "__fixunssfti" : "__fixunsdfti"));
+    this.callNamed(
+      signedTo
+        ? single
+          ? "__fixsfti"
+          : "__fixdfti"
+        : single
+          ? "__fixunssfti"
+          : "__fixunsdfti",
+    );
     if (nanZero) {
       this.fvalue(o, D16, single);
       this.emit((single ? 0x1e202000 : 0x1e602000) | (D16 << 16) | (D16 << 5));
@@ -1864,7 +2149,14 @@ export class Lowering {
   }
 
   // fcvtzs/fcvtzu from d (or s) into x (or w), both saturating.
-  convertToInt(this: Mut<this>, signedTo: boolean, single: boolean, wide: boolean, rd: i64, d: i64): void {
+  convertToInt(
+    this: Mut<this>,
+    signedTo: boolean,
+    single: boolean,
+    wide: boolean,
+    rd: i64,
+    d: i64,
+  ): void {
     let base: i64 = signedTo ? 0x1e780000 : 0x1e790000;
     if (single) base = base & ~0x00400000;
     if (wide) base = base | 0x80000000;
@@ -1928,7 +2220,8 @@ export class Lowering {
         }
       }
       if (found < 0) refuse("a phi with no value for an edge");
-      if (this.shadow[r as usize]! >= 0) this.toSlot(found, this.shadow[r as usize]!);
+      if (this.shadow[r as usize]! >= 0)
+        this.toSlot(found, this.shadow[r as usize]!);
       else {
         this.value(found, X9);
         this.store(r, X9);
@@ -2002,8 +2295,22 @@ export class Lowering {
       else this.value(o0, X0);
     }
     // ldp of each saved pair from where the prologue pushed it, below fp.
-    for (let p: i64 = 0; p < this.xPairs; p++) this.emit(0xa9400000 | (((-2 * (p + 1)) & 0x7f) << 15) | ((19 + 2 * p) << 10) | (FP << 5) | (20 + 2 * p));
-    for (let p: i64 = 0; p < this.dPairs; p++) this.emit(0x6d400000 | (((-2 * (this.xPairs + p + 1)) & 0x7f) << 15) | ((8 + 2 * p) << 10) | (FP << 5) | (9 + 2 * p));
+    for (let p: i64 = 0; p < this.xPairs; p++)
+      this.emit(
+        0xa9400000 |
+          (((-2 * (p + 1)) & 0x7f) << 15) |
+          ((19 + 2 * p) << 10) |
+          (FP << 5) |
+          (20 + 2 * p),
+      );
+    for (let p: i64 = 0; p < this.dPairs; p++)
+      this.emit(
+        0x6d400000 |
+          (((-2 * (this.xPairs + p + 1)) & 0x7f) << 15) |
+          ((8 + 2 * p) << 10) |
+          (FP << 5) |
+          (9 + 2 * p),
+      );
     this.emit(0x910003bf);
     this.emit(0xa8c17bfd);
     this.emit(0xd65f03c0);
@@ -2037,7 +2344,14 @@ export class Lowering {
       const k = pl.arg[j]!;
       const o = o0 + 1 + k;
       const t = this.opType(o);
-      if (this.isAgg(t)) this.copy(SP, p - 64, SP, aggAt[k as usize]! + pl.off[j]!, this.size(pl.type[j]!));
+      if (this.isAgg(t))
+        this.copy(
+          SP,
+          p - 64,
+          SP,
+          aggAt[k as usize]! + pl.off[j]!,
+          this.size(pl.type[j]!),
+        );
       else if (t === T_I128) {
         this.pair(o, X9, X10);
         this.mem(STRX, X9, SP, p - 64);
@@ -2054,22 +2368,31 @@ export class Lowering {
       const k = pl.arg[j]!;
       const o = o0 + 1 + k;
       const t = this.opType(o);
-      if (this.isAgg(t)) this.leafTo(pl.type[j]!, p, SP, aggAt[k as usize]! + pl.off[j]!);
+      if (this.isAgg(t))
+        this.leafTo(pl.type[j]!, p, SP, aggAt[k as usize]! + pl.off[j]!);
       else if (p >= 32) this.fvalue(o, p - 32, this.kind(t) === K_FLOAT);
       else if (t === T_I128) this.pair(o, p, p + 1);
       else {
         this.value(o, p);
         // A `signext` argument narrower than 32 bits goes sign-extended, as the callee may assume.
-        if (this.bits(t) < 32 && this.ir.f.signedArgs.includes(o)) this.signExtend(p, p, this.bits(t));
+        if (this.bits(t) < 32 && this.ir.f.signedArgs.includes(o))
+          this.signExtend(p, p, this.bits(t));
       }
     }
     // An aggregate result that has no registers enough comes back through memory `x8` points at.
     let sretAt: i64 = -1;
     if (this.isAgg(ty) && !this.inRegisters(ty)) {
-      sretAt = res >= 0 ? this.slotOf(res) : this.scratch(this.size(ty), this.ir.talign[ty as usize]!);
+      sretAt =
+        res >= 0
+          ? this.slotOf(res)
+          : this.scratch(this.size(ty), this.ir.talign[ty as usize]!);
       this.addImm(X8, SP, sretAt);
     }
-    if (this.opKind(o0) === O_SYM && this.opExtra(o0) === 0 && !this.ir.symTls[this.opValue(o0) as usize]!) {
+    if (
+      this.opKind(o0) === O_SYM &&
+      this.opExtra(o0) === 0 &&
+      !this.ir.symTls[this.opValue(o0) as usize]!
+    ) {
       this.bl(this.opValue(o0));
     } else {
       this.value(o0, X16);
@@ -2095,22 +2418,49 @@ export class Lowering {
   }
 
   intrinsic(this: Mut<this>, name: string, o0: i64, res: i64, ty: i64): void {
-    if (name.startsWith("llvm.sadd.with.overflow.") || name.startsWith("llvm.uadd.with.overflow.") || name.startsWith("llvm.ssub.with.overflow.") || name.startsWith("llvm.usub.with.overflow.") || name.startsWith("llvm.smul.with.overflow.") || name.startsWith("llvm.umul.with.overflow.")) {
+    if (
+      name.startsWith("llvm.sadd.with.overflow.") ||
+      name.startsWith("llvm.uadd.with.overflow.") ||
+      name.startsWith("llvm.ssub.with.overflow.") ||
+      name.startsWith("llvm.usub.with.overflow.") ||
+      name.startsWith("llvm.smul.with.overflow.") ||
+      name.startsWith("llvm.umul.with.overflow.")
+    ) {
       this.overflow(name.slice(5, 9), o0, res, ty);
       return;
     }
-    if (name.startsWith("llvm.sadd.sat.") || name.startsWith("llvm.uadd.sat.") || name.startsWith("llvm.ssub.sat.") || name.startsWith("llvm.usub.sat.")) {
+    if (
+      name.startsWith("llvm.sadd.sat.") ||
+      name.startsWith("llvm.uadd.sat.") ||
+      name.startsWith("llvm.ssub.sat.") ||
+      name.startsWith("llvm.usub.sat.")
+    ) {
       this.saturate(name, o0, res, ty);
       return;
     }
-    if (name.startsWith("llvm.memcpy.") || name.startsWith("llvm.memmove.") || name.startsWith("llvm.memset.")) {
+    if (
+      name.startsWith("llvm.memcpy.") ||
+      name.startsWith("llvm.memmove.") ||
+      name.startsWith("llvm.memset.")
+    ) {
       this.value(o0 + 1, X0);
       this.value(o0 + 2, X1);
       this.value(o0 + 3, X2);
-      this.callNamed(name.startsWith("llvm.memcpy.") ? "memcpy" : name.startsWith("llvm.memmove.") ? "memmove" : "memset");
+      this.callNamed(
+        name.startsWith("llvm.memcpy.")
+          ? "memcpy"
+          : name.startsWith("llvm.memmove.")
+            ? "memmove"
+            : "memset",
+      );
       return;
     }
-    if (name.startsWith("llvm.lifetime.") || name.startsWith("llvm.dbg.") || name === "llvm.assume") return;
+    if (
+      name.startsWith("llvm.lifetime.") ||
+      name.startsWith("llvm.dbg.") ||
+      name === "llvm.assume"
+    )
+      return;
     if (name.startsWith("llvm.expect.")) {
       this.value(o0 + 1, X9);
       this.store(res, X9);
@@ -2120,11 +2470,23 @@ export class Lowering {
       this.brk();
       return;
     }
-    if ((name.startsWith("llvm.fptosi.sat.") || name.startsWith("llvm.fptoui.sat.")) && ty === T_I128) {
-      this.wideFromFloat(name.startsWith("llvm.fptosi.sat."), o0 + 1, res, true);
+    if (
+      (name.startsWith("llvm.fptosi.sat.") ||
+        name.startsWith("llvm.fptoui.sat.")) &&
+      ty === T_I128
+    ) {
+      this.wideFromFloat(
+        name.startsWith("llvm.fptosi.sat."),
+        o0 + 1,
+        res,
+        true,
+      );
       return;
     }
-    if (name.startsWith("llvm.fptosi.sat.") || name.startsWith("llvm.fptoui.sat.")) {
+    if (
+      name.startsWith("llvm.fptosi.sat.") ||
+      name.startsWith("llvm.fptoui.sat.")
+    ) {
       const s = name.startsWith("llvm.fptosi.sat.");
       const from = this.opType(o0 + 1);
       const single = this.kind(from) === K_FLOAT;
@@ -2148,8 +2510,21 @@ export class Lowering {
       this.store(res, X9);
       return;
     }
-    const unary = ["llvm.floor.", "llvm.ceil.", "llvm.trunc.", "llvm.round.", "llvm.sqrt.", "llvm.fabs.", "llvm.rint.", "llvm.nearbyint.", "llvm.roundeven."];
-    const ops: i64[] = [0x1e654000, 0x1e64c000, 0x1e65c000, 0x1e664000, 0x1e61c000, 0x1e60c000, 0x1e674000, 0x1e67c000, 0x1e644000];
+    const unary = [
+      "llvm.floor.",
+      "llvm.ceil.",
+      "llvm.trunc.",
+      "llvm.round.",
+      "llvm.sqrt.",
+      "llvm.fabs.",
+      "llvm.rint.",
+      "llvm.nearbyint.",
+      "llvm.roundeven.",
+    ];
+    const ops: i64[] = [
+      0x1e654000, 0x1e64c000, 0x1e65c000, 0x1e664000, 0x1e61c000, 0x1e60c000,
+      0x1e674000, 0x1e67c000, 0x1e644000,
+    ];
     for (let k: usize = 0; k < unary.length; k++) {
       if (!name.startsWith(unary[k]!)) continue;
       const single = this.kind(ty) === K_FLOAT;
@@ -2158,11 +2533,22 @@ export class Lowering {
       this.fstore(res, D16, single);
       return;
     }
-    if (name.startsWith("llvm.minnum.") || name.startsWith("llvm.maxnum.") || name.startsWith("llvm.minimum.") || name.startsWith("llvm.maximum.")) {
+    if (
+      name.startsWith("llvm.minnum.") ||
+      name.startsWith("llvm.maxnum.") ||
+      name.startsWith("llvm.minimum.") ||
+      name.startsWith("llvm.maximum.")
+    ) {
       const single = this.kind(ty) === K_FLOAT;
       this.fvalue(o0 + 1, D16, single);
       this.fvalue(o0 + 2, D17, single);
-      let base: i64 = name.startsWith("llvm.minnum.") ? 0x1e607800 : name.startsWith("llvm.maxnum.") ? 0x1e606800 : name.startsWith("llvm.minimum.") ? 0x1e605800 : 0x1e604800;
+      let base: i64 = name.startsWith("llvm.minnum.")
+        ? 0x1e607800
+        : name.startsWith("llvm.maxnum.")
+          ? 0x1e606800
+          : name.startsWith("llvm.minimum.")
+            ? 0x1e605800
+            : 0x1e604800;
       if (single) base = base & ~0x00400000;
       this.r3(base, D16, D16, D17);
       this.fstore(res, D16, single);
@@ -2181,7 +2567,12 @@ export class Lowering {
       this.store(res, X9);
       return;
     }
-    if (name.startsWith("llvm.smax.") || name.startsWith("llvm.smin.") || name.startsWith("llvm.umax.") || name.startsWith("llvm.umin.")) {
+    if (
+      name.startsWith("llvm.smax.") ||
+      name.startsWith("llvm.smin.") ||
+      name.startsWith("llvm.umax.") ||
+      name.startsWith("llvm.umin.")
+    ) {
       const bits = this.bits(ty);
       this.value(o0 + 1, X9);
       this.value(o0 + 2, X10);
@@ -2192,7 +2583,7 @@ export class Lowering {
       }
       this.cmpReg(X9, X10);
       const max = name.slice(6, 9) === "max";
-      this.csel(X9, X9, X10, max ? (s ? GT : HI) : (s ? LT : LO));
+      this.csel(X9, X9, X10, max ? (s ? GT : HI) : s ? LT : LO);
       this.zeroExtend(X9, X9, bits);
       this.store(res, X9);
       return;
@@ -2208,7 +2599,13 @@ export class Lowering {
       this.store(res, X9);
       return;
     }
-    if (name.startsWith("llvm.ctlz.") || name.startsWith("llvm.cttz.") || name.startsWith("llvm.bswap.") || name.startsWith("llvm.ctpop.") || name.startsWith("llvm.bitreverse.")) {
+    if (
+      name.startsWith("llvm.ctlz.") ||
+      name.startsWith("llvm.cttz.") ||
+      name.startsWith("llvm.bswap.") ||
+      name.startsWith("llvm.ctpop.") ||
+      name.startsWith("llvm.bitreverse.")
+    ) {
       const bits = this.bits(ty);
       this.value(o0 + 1, X9);
       if (name.startsWith("llvm.ctlz.")) {
@@ -2218,7 +2615,13 @@ export class Lowering {
         // A bit past the width keeps a zero input at `bits`.
         if (bits < 64) {
           this.movImm(X10, 1);
-          this.emit(0xd3400000 | (((64 - bits) & 63) << 16) | ((63 - bits) << 10) | (X10 << 5) | X10);
+          this.emit(
+            0xd3400000 |
+              (((64 - bits) & 63) << 16) |
+              ((63 - bits) << 10) |
+              (X10 << 5) |
+              X10,
+          );
           this.r3(0xaa000000, X9, X9, X10);
         }
         this.emit(0xdac00000 | (X9 << 5) | X9);
@@ -2482,7 +2885,8 @@ export class Lowering {
       if (op === R_SUB) this.r3(0xcb000000, X10, ZR, X10);
       // ldclr clears the bits set, so and takes the complement.
       if (op === R_AND) this.r3(0xaa200000, X10, ZR, X10);
-      if ((op === R_MAX || op === R_MIN) && log < 3) refuse("a narrow signed atomic min or max");
+      if ((op === R_MAX || op === R_MIN) && log < 3)
+        refuse("a narrow signed atomic min or max");
       this.emit(base | sz | (X10 << 16) | (X16 << 5) | X9);
     }
     this.zeroExtend(X9, X9, this.bits(ty));

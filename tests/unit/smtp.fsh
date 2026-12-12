@@ -1,6 +1,6 @@
 // std:smtp with secure: true speaks TLS from the connection's start, as port 465 does, against a
 // server built on tls.listen with the test certificates.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { readFileSync } from "node:fs";
@@ -57,10 +57,18 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 }
 `;
 
-test("std:smtp's secure transport speaks TLS from the start", () => {
-  const dir = scratch("fish-smtp-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout), "server: EHLO\nserver: MAIL\nserver: RCPT\nserver: DATA\nserver: QUIT\nsent: 250 queued\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:smtp's secure transport speaks TLS from the start",
+  () => {
+    const dir = scratch("fish-smtp-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(
+      text(ran.stdout),
+      "server: EHLO\nserver: MAIL\nserver: RCPT\nserver: DATA\nserver: QUIT\nsent: 250 queued\n",
+      "stdout",
+    );
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

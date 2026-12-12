@@ -25,7 +25,8 @@ function half(bytes: Ref<u8[]>, from: usize): i64 {
 
 function base32(value: i64, count: i64): string {
   let out = "";
-  for (let i = count - 1; i >= 0; i--) out += ALPHABET.charAt((value >> (5 * i)) & 31);
+  for (let i = count - 1; i >= 0; i--)
+    out += ALPHABET.charAt((value >> (5 * i)) & 31);
   return out;
 }
 
@@ -59,13 +60,22 @@ export function ulid(): string {
 // The Unix time in milliseconds a ULID was made at. Lowercase reads as uppercase, as the spec
 // allows; anything else outside the alphabet, or a length other than 26, throws.
 export function decodeTime(id: string): i64 throws UlidError {
-  if (id.length !== 26) throw new UlidError(`a ULID is 26 characters, not ${id.length}: ${JSON.stringify(id)}`);
+  if (id.length !== 26)
+    throw new UlidError(
+      `a ULID is 26 characters, not ${id.length}: ${JSON.stringify(id)}`,
+    );
   const upper = id.toUpperCase();
   let ms = 0;
   for (let i = 0; i < 26; i++) {
     const digit = ALPHABET.indexOf(upper.charAt(i));
-    if (digit < 0) throw new UlidError(`${JSON.stringify(id.charAt(i))} isn't a ULID character, in ${JSON.stringify(id)}`);
-    if (i === 0 && digit > 7) throw new UlidError(`${JSON.stringify(id)} has a time past the largest a ULID holds, 7ZZZZZZZZZ`);
+    if (digit < 0)
+      throw new UlidError(
+        `${JSON.stringify(id.charAt(i))} isn't a ULID character, in ${JSON.stringify(id)}`,
+      );
+    if (i === 0 && digit > 7)
+      throw new UlidError(
+        `${JSON.stringify(id)} has a time past the largest a ULID holds, 7ZZZZZZZZZ`,
+      );
     if (i < 10) ms = ms * 32 + digit;
   }
   return ms;

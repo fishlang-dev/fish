@@ -1,4 +1,3 @@
-
 declare function fsh_rt_argc(): i64;
 declare function fsh_rt_arg(i: i64): Ptr<u8>;
 declare function fsh_rt_getenv(name: Ptr<u8>): Ptr<u8>;
@@ -27,7 +26,8 @@ declare function fsh_build_time(): Ptr<u8>;
 export function argv(): string[] {
   let all: string[] = [];
   const n = unsafe { fsh_rt_argc() };
-  for (let i: i64 = 0; i < n; i++) all.push(unsafe { fromCString(fsh_rt_arg(i)) });
+  for (let i: i64 = 0; i < n; i++)
+    all.push(unsafe { fromCString(fsh_rt_arg(i)) });
   return all;
 }
 
@@ -49,7 +49,12 @@ export function arch(): string {
 // What built this binary: its package's version, the git commit it was built from, a SHA-256 of
 // its compiled code, and its build time, which only SOURCE_DATE_EPOCH at build time gives, so two
 // builds of the same source stay identical. A value the build had none of is empty.
-export type BuildIdentity = { version: string; commit: string; hash: string; time: string | null };
+export type BuildIdentity = {
+  version: string;
+  commit: string;
+  hash: string;
+  time: string | null;
+};
 
 export function build(): BuildIdentity {
   const time = unsafe { fromCString(fsh_build_time()) };
@@ -68,7 +73,13 @@ export function execPath(): string {
 
 declare function fsh_rt_cwd(): Ptr<u8>;
 declare function fsh_rt_chdir(path: Ptr<u8>): i64;
-declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
+declare function fsh_rt_errno_words(
+  number: i64,
+  code: MutPtr<u8>,
+  codeSize: i64,
+  text: MutPtr<u8>,
+  textSize: i64,
+): void;
 
 export function cwd(): string {
   return unsafe { fromCString(fsh_rt_cwd()) };
@@ -82,9 +93,20 @@ export function chdir(directory: string): void throws IoError {
   if (result === 0) return;
   let code: u8[] = new Array(32).fill(0 as u8);
   let text: u8[] = new Array(200).fill(0 as u8);
-  unsafe { fsh_rt_errno_words(-result, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  unsafe {
+    fsh_rt_errno_words(-result, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200);
+  }
   const name = unsafe { fromCString(ptrOf(code[0])) };
-  let e = new IoError(name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", chdir '" + from + "' -> '" + directory + "'");
+  let e = new IoError(
+    name +
+      ": " +
+      unsafe { fromCString(ptrOf(text[0])) } +
+      ", chdir '" +
+      from +
+      "' -> '" +
+      directory +
+      "'",
+  );
   e.code = name;
   e.syscall = "chdir";
   e.path = from;
@@ -115,11 +137,15 @@ export function __envKeys(): string[] {
 // these, for every thread at once under the runtime's lock. As in Node, a name the system refuses,
 // empty or holding '=', changes nothing, and a NUL ends a name or value; delete gives true.
 export function __envSet(name: string, value: string): void {
-  unsafe { fsh_rt_setenv(cString(name), cString(value)) };
+  unsafe {
+    fsh_rt_setenv(cString(name), cString(value));
+  }
 }
 
 export function __envDelete(name: string): boolean {
-  unsafe { fsh_rt_unsetenv(cString(name)) };
+  unsafe {
+    fsh_rt_unsetenv(cString(name));
+  }
   return true;
 }
 
@@ -135,7 +161,9 @@ export function __envObject(): { [name: string]: string } {
 function signalNumberOf(signal: string | i64): i64 {
   if (typeof signal !== "string") return signal;
   for (let n: i64 = 1; n < 65; n++) {
-    const named = unsafe { fsh_rt_signal_name(n).isNull() ? "" : fromCString(fsh_rt_signal_name(n)) };
+    const named = unsafe {
+      fsh_rt_signal_name(n).isNull() ? "" : fromCString(fsh_rt_signal_name(n))
+    };
     if (named === signal) return n;
   }
   assert(false, "Unknown signal: " + signal);
@@ -177,11 +205,16 @@ export function on(signal: string | i64, listener?: (code: i64) => void): void {
       run(n);
     }
   }, 10);
-  unsafe { fsh_rt_timeout_unref(id) };
+  unsafe {
+    fsh_rt_timeout_unref(id);
+  }
 }
 
 // Node's process.once: listener runs on the next delivery only; an exit listener runs once anyway.
-export function once(signal: string | i64, listener?: (code: i64) => void): void {
+export function once(
+  signal: string | i64,
+  listener?: (code: i64) => void,
+): void {
   if (listener === undefined) return;
   const run: (code: i64) => void = listener;
   if (signal === "exit" || signal === "beforeExit") {
@@ -199,7 +232,9 @@ export function once(signal: string | i64, listener?: (code: i64) => void): void
     run(n);
   }, 10);
   state.id.store(id);
-  unsafe { fsh_rt_timeout_unref(id) };
+  unsafe {
+    fsh_rt_timeout_unref(id);
+  }
 }
 
 // Each delivery of the signals named, by name, as they arrive. Listening starts at the call, not
@@ -215,7 +250,11 @@ export function signals(...names: string[]): AsyncGenerator<string> {
   return deliveries(names, numbers, seen);
 }
 
-async function* deliveries(names: string[], numbers: i64[], seen: i64[]): AsyncGenerator<string> {
+async function* deliveries(
+  names: string[],
+  numbers: i64[],
+  seen: i64[],
+): AsyncGenerator<string> {
   while (true) {
     for (let i: usize = 0; i < numbers.length; i++) {
       const now = unsafe { fsh_rt_signal_count(numbers[i]) };
@@ -254,7 +293,7 @@ export function hrtime(time?: [i64, i64]): [i64, i64] {
   const now = unsafe { fsh_rt_hrtime() };
   if (time === undefined) return [now / 1000000000, now % 1000000000];
   let seconds = now / 1000000000 - time[0];
-  let nanoseconds = now % 1000000000 - time[1];
+  let nanoseconds = (now % 1000000000) - time[1];
   if (nanoseconds < 0) {
     seconds -= 1;
     nanoseconds += 1000000000;
@@ -269,10 +308,24 @@ export function __hrtimeBigint(): bigint {
 
 // Node's process.memoryUsage(), in bytes. heapTotal and heapUsed are malloc's, Fish's only heap,
 // and there are no external or ArrayBuffer bytes apart from it.
-export function memoryUsage(): { rss: i64; heapTotal: i64; heapUsed: i64; external: i64; arrayBuffers: i64 } {
+export function memoryUsage(): {
+  rss: i64;
+  heapTotal: i64;
+  heapUsed: i64;
+  external: i64;
+  arrayBuffers: i64;
+} {
   let out: i64[] = [0, 0, 0];
-  unsafe { fsh_rt_memory_usage(mutPtrOf(out[0])) };
-  return { rss: out[0], heapTotal: out[1], heapUsed: out[2], external: 0, arrayBuffers: 0 };
+  unsafe {
+    fsh_rt_memory_usage(mutPtrOf(out[0]));
+  }
+  return {
+    rss: out[0],
+    heapTotal: out[1],
+    heapUsed: out[2],
+    external: 0,
+    arrayBuffers: 0,
+  };
 }
 
 // Node's process.resourceUsage(): CPU times in microseconds, maxRSS in kilobytes.
@@ -295,7 +348,9 @@ export function resourceUsage(): {
   involuntaryContextSwitches: i64;
 } {
   let r: i64[] = new Array(16).fill(0);
-  unsafe { fsh_rt_resource_usage(mutPtrOf(r[0])) };
+  unsafe {
+    fsh_rt_resource_usage(mutPtrOf(r[0]));
+  }
   return {
     userCPUTime: r[0],
     systemCPUTime: r[1],
@@ -320,40 +375,86 @@ declare function fsh_rt_get_rlimit(resource: i64, out: MutPtr<i64>): i64;
 declare function fsh_rt_set_rlimit(resource: i64, soft: i64, hard: i64): i64;
 
 // setrlimit's resources, as RLIMIT_ names them without the prefix.
-export type ResourceName = "core" | "cpu" | "data" | "fsize" | "nofile" | "stack" | "as" | "nproc" | "memlock";
+export type ResourceName =
+  | "core"
+  | "cpu"
+  | "data"
+  | "fsize"
+  | "nofile"
+  | "stack"
+  | "as"
+  | "nproc"
+  | "memlock";
 
-const RESOURCE_NAMES: string[] = ["core", "cpu", "data", "fsize", "nofile", "stack", "as", "nproc", "memlock"];
+const RESOURCE_NAMES: string[] = [
+  "core",
+  "cpu",
+  "data",
+  "fsize",
+  "nofile",
+  "stack",
+  "as",
+  "nproc",
+  "memlock",
+];
 
 function rlimitError(errno: i64, syscall: string, resource: string): IoError {
   let code: u8[] = new Array(32).fill(0 as u8);
   let text: u8[] = new Array(200).fill(0 as u8);
-  unsafe { fsh_rt_errno_words(errno, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  unsafe {
+    fsh_rt_errno_words(errno, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200);
+  }
   const name = unsafe { fromCString(ptrOf(code[0])) };
-  let e = new IoError(name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", " + syscall + " '" + resource + "'");
+  let e = new IoError(
+    name +
+      ": " +
+      unsafe { fromCString(ptrOf(text[0])) } +
+      ", " +
+      syscall +
+      " '" +
+      resource +
+      "'",
+  );
   e.code = name;
   e.syscall = syscall;
   return e;
 }
 
 // A resource's soft and hard limits; unlimited is i64's largest value.
-export function getResourceLimit(resource: ResourceName): { soft: i64; hard: i64 } throws IoError {
+export function getResourceLimit(resource: ResourceName): {
+  soft: i64;
+  hard: i64;
+} throws IoError {
   let out: i64[] = [0, 0];
-  const failed = unsafe { fsh_rt_get_rlimit(RESOURCE_NAMES.indexOf(resource), mutPtrOf(out[0])) };
+  const failed = unsafe {
+    fsh_rt_get_rlimit(RESOURCE_NAMES.indexOf(resource), mutPtrOf(out[0]))
+  };
   if (failed !== 0) throw rlimitError(failed, "getrlimit", resource);
   return { soft: out[0], hard: out[1] };
 }
 
 // Sets a resource's soft limit, and its hard limit when given; only a privileged process may
 // raise a hard limit, and the soft one can't exceed it. Unlimited is i64's largest value.
-export function setResourceLimit(resource: ResourceName, soft: i64, hard?: i64): void throws IoError {
+export function setResourceLimit(
+  resource: ResourceName,
+  soft: i64,
+  hard?: i64,
+): void throws IoError {
   const limit = hard ?? getResourceLimit(resource).hard;
-  const failed = unsafe { fsh_rt_set_rlimit(RESOURCE_NAMES.indexOf(resource), soft, limit) };
+  const failed = unsafe {
+    fsh_rt_set_rlimit(RESOURCE_NAMES.indexOf(resource), soft, limit)
+  };
   if (failed !== 0) throw rlimitError(failed, "setrlimit", resource);
 }
 
 declare function fsh_rt_set_user(name: Ptr<u8>, call: MutPtr<i64>): i64;
 
-const SET_USER_CALLS: string[] = ["getpwnam_r", "initgroups", "setgid", "setuid"];
+const SET_USER_CALLS: string[] = [
+  "getpwnam_r",
+  "initgroups",
+  "setgid",
+  "setuid",
+];
 
 // Becomes user for good: its groups, its group id, then its user id, as a server started as root
 // does once it has bound its port. Call it before anything else runs: once a task besides the
@@ -363,18 +464,33 @@ const SET_USER_CALLS: string[] = ["getpwnam_r", "initgroups", "setgid", "setuid"
 // initgroups, before anything has changed.
 export function setUser(user: string): void throws IoError {
   let call: i64[] = [0];
-  const failed = user.includes("\0") ? -1 : unsafe { fsh_rt_set_user(cString(user), mutPtrOf(call[0])) };
+  const failed = user.includes("\0")
+    ? -1
+    : unsafe { fsh_rt_set_user(cString(user), mutPtrOf(call[0])) };
   if (failed === -1) {
     let e = new IoError("User identifier does not exist: " + user);
     e.code = "ERR_UNKNOWN_CREDENTIAL";
     throw e;
   }
-  if (failed === -2) panic("process.setUser must run before any other task is spawned or blocking work starts, so nothing runs under a half-changed identity");
-  if (failed === -3) panic("process.setUser('" + user + "') left a way back to root; refusing to go on with privileges meant to be dropped");
-  if (failed !== 0) throw rlimitError(failed, SET_USER_CALLS[(call[0] + 1) as usize], user);
+  if (failed === -2)
+    panic(
+      "process.setUser must run before any other task is spawned or blocking work starts, so nothing runs under a half-changed identity",
+    );
+  if (failed === -3)
+    panic(
+      "process.setUser('" +
+        user +
+        "') left a way back to root; refusing to go on with privileges meant to be dropped",
+    );
+  if (failed !== 0)
+    throw rlimitError(failed, SET_USER_CALLS[(call[0] + 1) as usize], user);
 }
 
-declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
+declare function fsh_rt_stream_write(
+  stream: i32,
+  bytes: Ptr<u8>,
+  length: i64,
+): void;
 declare function isatty(fd: i32): i32;
 
 // process.stdout and process.stderr, of which Fish has isTTY and write: the chunk as it is, with no
@@ -394,14 +510,18 @@ export class WriteStream {
   }
 
   write(chunk: string | u8[]): boolean {
-    if (typeof chunk === "string") streamWrite(this.fd, new TextEncoder().encode(chunk));
+    if (typeof chunk === "string")
+      streamWrite(this.fd, new TextEncoder().encode(chunk));
     else streamWrite(this.fd, chunk);
     return true;
   }
 }
 
 function streamWrite(fd: i32, bytes: Ref<u8[]>): void {
-  if (bytes.length > 0) unsafe { fsh_rt_stream_write(fd, ptrOf(bytes[0]), bytes.length as i64) };
+  if (bytes.length > 0)
+    unsafe {
+      fsh_rt_stream_write(fd, ptrOf(bytes[0]), bytes.length as i64);
+    }
 }
 
 export function stdout(): WriteStream {
@@ -423,11 +543,26 @@ export function stderr(): WriteStream {
 }
 
 // Node's process.kill: sends the signal, SIGTERM unless named; a failure is "kill() failed: <code>: <reason>".
-export function kill(pid: i64, signal: string | i64 = "SIGTERM"): boolean throws IoError {
+export function kill(
+  pid: i64,
+  signal: string | i64 = "SIGTERM",
+): boolean throws IoError {
   const failed = unsafe { fsh_rt_kill(pid, signalNumberOf(signal)) };
   if (failed === 0) return true;
-  const code = failed === 3 ? "ESRCH" : failed === 1 ? "EPERM" : failed === 22 ? "EINVAL" : "E" + String(failed);
-  const text = failed === 3 ? "No such process" : failed === 1 ? "Operation not permitted" : "Invalid argument";
+  const code =
+    failed === 3
+      ? "ESRCH"
+      : failed === 1
+        ? "EPERM"
+        : failed === 22
+          ? "EINVAL"
+          : "E" + String(failed);
+  const text =
+    failed === 3
+      ? "No such process"
+      : failed === 1
+        ? "Operation not permitted"
+        : "Invalid argument";
   let e = new IoError("kill() failed: " + code + ": " + text);
   e.code = code;
   e.syscall = "kill";
@@ -448,11 +583,15 @@ export function exitCode(): i64 | undefined {
 }
 
 export function __exitCodeSet(code: i64 | undefined): void {
-  unsafe { fsh_rt_exit_code_set(code === undefined ? 0 : 1, code ?? 0) };
+  unsafe {
+    fsh_rt_exit_code_set(code === undefined ? 0 : 1, code ?? 0);
+  }
 }
 
 export function exit(code: i64 = unsafe { fsh_rt_exit_code() } as i64): never {
-  unsafe { fsh_rt_exit(code) };
+  unsafe {
+    fsh_rt_exit(code);
+  }
   // The C call never returns.
   while (true) {}
 }

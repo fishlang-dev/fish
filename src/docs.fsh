@@ -22,11 +22,20 @@ export function isDoc(c: Ref<Comment>): boolean {
 
 // What a doc comment's `@deprecated` tag says of `name`: its note, the tag's text up to the next
 // tag with its lines joined, empty for a bare tag. Undefined without the tag.
-export function deprecation(name: string, doc: string | undefined): Deprecation | undefined {
+export function deprecation(
+  name: string,
+  doc: string | undefined,
+): Deprecation | undefined {
   if (doc === undefined) return undefined;
   const tag = /(?:^|\n)[ \t]*@deprecated\b([\s\S]*?)(?=\n[ \t]*@|$)/.exec(doc!);
   if (tag === null) return undefined;
-  return { name, note: tag[1]!.trim().split(/\s*\n\s*/).join(" ") };
+  return {
+    name,
+    note: tag[1]!
+      .trim()
+      .split(/\s*\n\s*/)
+      .join(" "),
+  };
 }
 
 export type Deprecation = { name: string; note: string };
@@ -34,11 +43,24 @@ export type Deprecation = { name: string; note: string };
 // What a doc comment's `@unstable` tag says of `name`: the feature a package enables to use it from
 // outside its own package, the tag's first word or, for a bare tag, the name itself, and the rest
 // of the tag as its note. Undefined without the tag.
-export function unstability(name: string, doc: string | undefined): Unstable | undefined {
+export function unstability(
+  name: string,
+  doc: string | undefined,
+): Unstable | undefined {
   if (doc === undefined) return undefined;
-  const tag = /(?:^|\n)[ \t]*@unstable\b[ \t]*([\w.-]*)([\s\S]*?)(?=\n[ \t]*@|$)/.exec(doc!);
+  const tag =
+    /(?:^|\n)[ \t]*@unstable\b[ \t]*([\w.-]*)([\s\S]*?)(?=\n[ \t]*@|$)/.exec(
+      doc!,
+    );
   if (tag === null) return undefined;
-  return { name, feature: tag[1]! === "" ? name : tag[1]!, note: tag[2]!.trim().split(/\s*\n\s*/).join(" ") };
+  return {
+    name,
+    feature: tag[1]! === "" ? name : tag[1]!,
+    note: tag[2]!
+      .trim()
+      .split(/\s*\n\s*/)
+      .join(" "),
+  };
 }
 
 export type Unstable = { name: string; feature: string; note: string };

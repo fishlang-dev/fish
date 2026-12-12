@@ -1,5 +1,15 @@
 export type ParsedUrlQuery = Record<string, string | string[]>;
-export type QueryValue = string | i64 | f64 | boolean | bigint | null | string[] | i64[] | f64[] | boolean[];
+export type QueryValue =
+  | string
+  | i64
+  | f64
+  | boolean
+  | bigint
+  | null
+  | string[]
+  | i64[]
+  | f64[]
+  | boolean[];
 export type ParsedUrlQueryInput = Record<string, QueryValue>;
 export type ParseOptions = { maxKeys?: i64 };
 
@@ -37,24 +47,43 @@ export function escape(str: string): string {
   let out = "";
   for (const b of new TextEncoder().encode(str)) {
     const c = b as i64;
-    const kept = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 33 || (c >= 39 && c <= 42) || c === 45 || c === 46 || c === 95 || c === 126;
-    out = kept ? out + String.fromCharCode(c as u16) : out + "%" + hex[(c >> 4) as usize] + hex[(c & 15) as usize];
+    const kept =
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 33 ||
+      (c >= 39 && c <= 42) ||
+      c === 45 ||
+      c === 46 ||
+      c === 95 ||
+      c === 126;
+    out = kept
+      ? out + String.fromCharCode(c as u16)
+      : out + "%" + hex[(c >> 4) as usize] + hex[(c & 15) as usize];
   }
   return out;
 }
 
 // Each piece between separators is a key, then a value after the first eq; '+' is a space. A
 // piece with neither is skipped, and still counts toward maxKeys, as Node counts it.
-export function parse(str: string, sep: string = "&", eq: string = "=", options: ParseOptions = {}): ParsedUrlQuery {
+export function parse(
+  str: string,
+  sep: string = "&",
+  eq: string = "=",
+  options: ParseOptions = {},
+): ParsedUrlQuery {
   let obj: ParsedUrlQuery = {};
   if (str.length === 0) return obj;
   const max = options.maxKeys ?? 1000;
   let left = max > 0 ? max : -1;
   for (const piece of str.split(sep.length === 0 ? "&" : sep)) {
     const at = eq.length === 0 ? piece.indexOf("=") : piece.indexOf(eq);
-    const width = eq.length === 0 ? 1 : eq.length as i64;
-    const key = unescape((at < 0 ? piece : piece.slice(0, at)).replaceAll("+", " "));
-    const value = at < 0 ? "" : unescape(piece.slice(at + width).replaceAll("+", " "));
+    const width = eq.length === 0 ? 1 : (eq.length as i64);
+    const key = unescape(
+      (at < 0 ? piece : piece.slice(0, at)).replaceAll("+", " "),
+    );
+    const value =
+      at < 0 ? "" : unescape(piece.slice(at + width).replaceAll("+", " "));
     if (key.length > 0 || value.length > 0) {
       const had = obj[key];
       if (had === null) obj[key] = value;
@@ -73,7 +102,11 @@ export function parse(str: string, sep: string = "&", eq: string = "=", options:
 
 // One pair per key, or per element of an array, an empty array giving none. A value that isn't
 // a string, finite number, bigint or boolean is written empty.
-export function stringify(obj: ParsedUrlQueryInput, sep: string = "&", eq: string = "="): string {
+export function stringify(
+  obj: ParsedUrlQueryInput,
+  sep: string = "&",
+  eq: string = "=",
+): string {
   const ks = eq.length === 0 ? "=" : eq;
   let fields: string[] = [];
   for (const [k, v] of Object.entries(obj)) {
@@ -94,7 +127,7 @@ function written(v: QueryValue): string[] {
     case xs: string[] => xs.map((x) => escape(x)),
     case xs: i64[] => xs.map((x) => String(x)),
     case xs: f64[] => xs.map((x) => numeral(x)),
-    case xs: boolean[] => xs.map((x) => x ? "true" : "false"),
+    case xs: boolean[] => xs.map((x) => (x ? "true" : "false")),
   };
 }
 
@@ -104,10 +137,19 @@ function numeral(v: f64): string {
   return Math.abs(v) < 1e21 ? String(v) : escape(String(v));
 }
 
-export function decode(str: string, sep: string = "&", eq: string = "=", options: ParseOptions = {}): ParsedUrlQuery {
+export function decode(
+  str: string,
+  sep: string = "&",
+  eq: string = "=",
+  options: ParseOptions = {},
+): ParsedUrlQuery {
   return parse(str, sep, eq, options);
 }
 
-export function encode(obj: ParsedUrlQueryInput, sep: string = "&", eq: string = "="): string {
+export function encode(
+  obj: ParsedUrlQueryInput,
+  sep: string = "&",
+  eq: string = "=",
+): string {
   return stringify(obj, sep, eq);
 }

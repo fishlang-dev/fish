@@ -21,7 +21,8 @@ import type {
 import { ident, methodName } from "./routeclient.fsh";
 import {
   literalText,
-  tupleElements, tupleTail,
+  tupleElements,
+  tupleTail,
   type ClassType,
   type Field,
   type Type,
@@ -186,7 +187,8 @@ function shapeTs(
       }
       if (rest !== undefined)
         items.push(`...${element(tsOf(typing, rest, named))}`);
-      for (const u of tupleTail(typing.rec(t).fields)) items.push(tsOf(typing, u, named));
+      for (const u of tupleTail(typing.rec(t).fields))
+        items.push(tsOf(typing, u, named));
       return `[${items.join(", ")}]`;
     }
     case "variant": {
@@ -274,7 +276,12 @@ export class Channel<Send, Receive> {
 
 // A channel's method: it opens the connection, its path's parameters filled in, at the base URL's
 // ws: or wss: twin.
-function channelText(typing: Ref<Typing>, o: Ref<Operation>, name: string, named: Mut<Map<string, string>>): string {
+function channelText(
+  typing: Ref<Typing>,
+  o: Ref<Operation>,
+  name: string,
+  named: Mut<Map<string, string>>,
+): string {
   let params: string[] = [];
   let path = o.path;
   for (const p of o.params) {

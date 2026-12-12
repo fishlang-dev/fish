@@ -15,16 +15,40 @@ namespace Intl {
 
   function english(tag: string): void {
     const t = tag.toLowerCase();
-    if (t !== "en" && t !== "en-us") panic(`Intl.NumberFormat formats English only, "en" or "en-US"; "${tag}" isn't supported`);
+    if (t !== "en" && t !== "en-us")
+      panic(
+        `Intl.NumberFormat formats English only, "en" or "en-US"; "${tag}" isn't supported`,
+      );
   }
 
   // A currency's digits after the point, ISO 4217's minor units, where they aren't two.
   function minorUnits(code: string): i64 {
     switch (code) {
-      case "BIF": case "CLP": case "DJF": case "GNF": case "ISK": case "JPY": case "KMF": case "KRW": case "PYG":
-      case "RWF": case "UGX": case "UYI": case "VND": case "VUV": case "XAF": case "XOF": case "XPF":
+      case "BIF":
+      case "CLP":
+      case "DJF":
+      case "GNF":
+      case "ISK":
+      case "JPY":
+      case "KMF":
+      case "KRW":
+      case "PYG":
+      case "RWF":
+      case "UGX":
+      case "UYI":
+      case "VND":
+      case "VUV":
+      case "XAF":
+      case "XOF":
+      case "XPF":
         return 0;
-      case "BHD": case "IQD": case "JOD": case "KWD": case "LYD": case "OMR": case "TND":
+      case "BHD":
+      case "IQD":
+      case "JOD":
+      case "KWD":
+      case "LYD":
+      case "OMR":
+      case "TND":
         return 3;
       case "CLF":
         return 4;
@@ -36,31 +60,59 @@ namespace Intl {
   // CLDR's English symbol for a currency, or its code.
   function symbolOf(code: string): string {
     switch (code) {
-      case "USD": return "$";
-      case "EUR": return "€";
-      case "GBP": return "£";
-      case "JPY": return "¥";
-      case "CNY": return "CN¥";
-      case "INR": return "₹";
-      case "CAD": return "CA$";
-      case "AUD": return "A$";
-      case "NZD": return "NZ$";
-      case "HKD": return "HK$";
-      case "MXN": return "MX$";
-      case "BRL": return "R$";
-      case "KRW": return "₩";
-      case "ILS": return "₪";
-      case "TWD": return "NT$";
-      case "VND": return "₫";
-      case "PHP": return "₱";
-      case "XAF": return "FCFA";
-      case "XCD": return "EC$";
-      default: return code;
+      case "USD":
+        return "$";
+      case "EUR":
+        return "€";
+      case "GBP":
+        return "£";
+      case "JPY":
+        return "¥";
+      case "CNY":
+        return "CN¥";
+      case "INR":
+        return "₹";
+      case "CAD":
+        return "CA$";
+      case "AUD":
+        return "A$";
+      case "NZD":
+        return "NZ$";
+      case "HKD":
+        return "HK$";
+      case "MXN":
+        return "MX$";
+      case "BRL":
+        return "R$";
+      case "KRW":
+        return "₩";
+      case "ILS":
+        return "₪";
+      case "TWD":
+        return "NT$";
+      case "VND":
+        return "₫";
+      case "PHP":
+        return "₱";
+      case "XAF":
+        return "FCFA";
+      case "XCD":
+        return "EC$";
+      default:
+        return code;
     }
   }
 
-  function digitsOption(name: string, value: i64 | undefined, least: i64, most: i64): void {
-    if (value !== undefined && (value! < least || value! > most)) panic(`Intl.NumberFormat's ${name} is ${least} to ${most}, not ${value!}`);
+  function digitsOption(
+    name: string,
+    value: i64 | undefined,
+    least: i64,
+    most: i64,
+  ): void {
+    if (value !== undefined && (value! < least || value! > most))
+      panic(
+        `Intl.NumberFormat's ${name} is ${least} to ${most}, not ${value!}`,
+      );
   }
 
   export class NumberFormat {
@@ -77,9 +129,13 @@ namespace Intl {
     constructor(locales?: string | string[], written?: NumberFormatOptions) {
       const options: NumberFormatOptions = written ?? {};
       if (typeof locales === "string") english(locales);
-      else if (locales !== undefined && locales.length > 0) english(locales[0]!);
+      else if (locales !== undefined && locales.length > 0)
+        english(locales[0]!);
       const style = options.style ?? "decimal";
-      if (style !== "decimal" && style !== "percent" && style !== "currency") panic(`Intl.NumberFormat's style is "decimal", "percent" or "currency", not "${style}"`);
+      if (style !== "decimal" && style !== "percent" && style !== "currency")
+        panic(
+          `Intl.NumberFormat's style is "decimal", "percent" or "currency", not "${style}"`,
+        );
       let minFrac: i64 = 0;
       let maxFrac: i64 = style === "percent" ? 0 : 3;
       let prefix = "";
@@ -87,25 +143,51 @@ namespace Intl {
         const given = options.currency ?? "";
         const code = given.toUpperCase();
         let letters = code.length === 3;
-        for (let i: usize = 0; i < code.length; i++) if (code[i]! < "A" || code[i]! > "Z") letters = false;
-        if (given === "") panic(`Intl.NumberFormat's currency style needs a currency, as in { style: "currency", currency: "USD" }`);
-        if (!letters) panic(`Intl.NumberFormat's currency is three letters, as "USD", not "${given}"`);
+        for (let i: usize = 0; i < code.length; i++)
+          if (code[i]! < "A" || code[i]! > "Z") letters = false;
+        if (given === "")
+          panic(
+            `Intl.NumberFormat's currency style needs a currency, as in { style: "currency", currency: "USD" }`,
+          );
+        if (!letters)
+          panic(
+            `Intl.NumberFormat's currency is three letters, as "USD", not "${given}"`,
+          );
         const display = options.currencyDisplay ?? "symbol";
-        if (display !== "symbol" && display !== "code") panic(`Intl.NumberFormat's currencyDisplay is "symbol" or "code" here, not "${display}"`);
+        if (display !== "symbol" && display !== "code")
+          panic(
+            `Intl.NumberFormat's currencyDisplay is "symbol" or "code" here, not "${display}"`,
+          );
         const symbol = display === "code" ? code.clone() : symbolOf(code);
         const last = symbol[symbol.length - 1]!;
-        prefix = (last >= "A" && last <= "Z") || (last >= "a" && last <= "z") ? symbol + " " : symbol;
+        prefix =
+          (last >= "A" && last <= "Z") || (last >= "a" && last <= "z")
+            ? symbol + " "
+            : symbol;
         minFrac = minorUnits(code);
         maxFrac = minFrac;
       }
       digitsOption("minimumIntegerDigits", options.minimumIntegerDigits, 1, 21);
-      digitsOption("minimumFractionDigits", options.minimumFractionDigits, 0, 100);
-      digitsOption("maximumFractionDigits", options.maximumFractionDigits, 0, 100);
+      digitsOption(
+        "minimumFractionDigits",
+        options.minimumFractionDigits,
+        0,
+        100,
+      );
+      digitsOption(
+        "maximumFractionDigits",
+        options.maximumFractionDigits,
+        0,
+        100,
+      );
       // ECMA-402's SetNumberFormatDigitOptions: one bound given moves the other's default past it.
       const givenMin = options.minimumFractionDigits;
       const givenMax = options.maximumFractionDigits;
       if (givenMin !== undefined && givenMax !== undefined) {
-        if (givenMin! > givenMax!) panic(`Intl.NumberFormat's minimumFractionDigits ${givenMin!} is more than its maximumFractionDigits ${givenMax!}`);
+        if (givenMin! > givenMax!)
+          panic(
+            `Intl.NumberFormat's minimumFractionDigits ${givenMin!} is more than its maximumFractionDigits ${givenMax!}`,
+          );
         minFrac = givenMin!;
         maxFrac = givenMax!;
       } else if (givenMin !== undefined) {
@@ -125,8 +207,14 @@ namespace Intl {
 
     format(n: f64): string {
       const negative = n < 0 || (n === 0 && 1 / n < 0);
-      const body = Number.isNaN(n) ? "NaN" : Number.isFinite(n) ? this.#digits(Math.abs(n)) : "∞";
-      return (negative ? "-" : "") + this.#prefix + body + (this.#percent ? "%" : "");
+      const body = Number.isNaN(n)
+        ? "NaN"
+        : Number.isFinite(n)
+          ? this.#digits(Math.abs(n))
+          : "∞";
+      return (
+        (negative ? "-" : "") + this.#prefix + body + (this.#percent ? "%" : "")
+      );
     }
 
     // x, finite and not negative, rounded and written with its grouping and digits.
@@ -137,8 +225,9 @@ namespace Intl {
       const e = text.indexOf("e");
       const mantissa = e < 0 ? text : text.slice(0, e);
       const dot = mantissa.indexOf(".");
-      let digits = dot < 0 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1);
-      let point: i64 = dot < 0 ? mantissa.length as i64 : dot;
+      let digits =
+        dot < 0 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1);
+      let point: i64 = dot < 0 ? (mantissa.length as i64) : dot;
       if (e >= 0) point += parseInt(text.slice(e + 1).replace("+", "")) ?? 0;
       if (this.#percent) point += 2;
       if (point < 1) {
@@ -147,8 +236,16 @@ namespace Intl {
       }
       const total = point + this.#maxFrac;
       let kept: i64[] = [];
-      for (let i: i64 = 0; i < total; i++) kept.push(i < (digits.length as i64) ? (digits.charCodeAt(i as usize) as i64) - 48 : 0);
-      if ((digits.length as i64) > total && digits.charCodeAt(total as usize) >= 53) {
+      for (let i: i64 = 0; i < total; i++)
+        kept.push(
+          i < (digits.length as i64)
+            ? (digits.charCodeAt(i as usize) as i64) - 48
+            : 0,
+        );
+      if (
+        (digits.length as i64) > total &&
+        digits.charCodeAt(total as usize) >= 53
+      ) {
         let i = total - 1;
         while (i >= 0 && kept[i as usize]! === 9) {
           kept[i as usize] = 0;
@@ -165,7 +262,8 @@ namespace Intl {
       for (let i = point - first; i < this.#minInt; i++) whole += "0";
       for (let i = first; i < point; i++) whole += String(kept[i as usize]!);
       let end = kept.length as i64;
-      while (end > point + this.#minFrac && kept[(end - 1) as usize]! === 0) end--;
+      while (end > point + this.#minFrac && kept[(end - 1) as usize]! === 0)
+        end--;
       let fraction = "";
       for (let i = point; i < end; i++) fraction += String(kept[i as usize]!);
       let out = "";

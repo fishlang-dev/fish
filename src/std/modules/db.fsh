@@ -33,15 +33,25 @@ export class RowError extends Error {
 export interface Database {
   dialect(): Dialect;
   // The rows sql gives, each as a JSON object of its columns by name.
-  rowsJson(sql: string, params: DbValue[]): Promise<string[] | DatabaseError | IoError>;
+  rowsJson(
+    sql: string,
+    params: DbValue[],
+  ): Promise<string[] | DatabaseError | IoError>;
   // How many rows sql inserted, updated or deleted.
-  changes(sql: string, params: DbValue[]): Promise<i64 | DatabaseError | IoError>;
+  changes(
+    sql: string,
+    params: DbValue[],
+  ): Promise<i64 | DatabaseError | IoError>;
   // Runs every statement in sql in order, stopping at the first that fails.
   script(sql: string): Promise<DatabaseError | IoError | null>;
 }
 
 // The rows sql gives, each read by column name into a T.
-export async function query<T>(db: Ref<Database>, sql: string, params: DbValue[] = []): Promise<T[]> throws DatabaseError | IoError | RowError {
+export async function query<T>(
+  db: Ref<Database>,
+  sql: string,
+  params: DbValue[] = [],
+): Promise<T[]> throws DatabaseError | IoError | RowError {
   const got = await db.rowsJson(sql, params);
   if (got instanceof DatabaseError) throw got;
   if (got instanceof IoError) throw got;
@@ -57,14 +67,22 @@ export async function query<T>(db: Ref<Database>, sql: string, params: DbValue[]
 }
 
 // The first row sql gives as a T, or null when it gives none.
-export async function queryOne<T>(db: Ref<Database>, sql: string, params: DbValue[] = []): Promise<T | null> throws DatabaseError | IoError | RowError {
+export async function queryOne<T>(
+  db: Ref<Database>,
+  sql: string,
+  params: DbValue[] = [],
+): Promise<T | null> throws DatabaseError | IoError | RowError {
   let rows = await query<T>(db, sql, params);
   let first = rows.splice(0, 1);
   return first.pop();
 }
 
 // How many rows sql inserted, updated or deleted.
-export async function execute(db: Ref<Database>, sql: string, params: DbValue[] = []): Promise<i64> throws DatabaseError | IoError {
+export async function execute(
+  db: Ref<Database>,
+  sql: string,
+  params: DbValue[] = [],
+): Promise<i64> throws DatabaseError | IoError {
   const got = await db.changes(sql, params);
   if (got instanceof DatabaseError) throw got;
   if (got instanceof IoError) throw got;
@@ -72,7 +90,10 @@ export async function execute(db: Ref<Database>, sql: string, params: DbValue[] 
 }
 
 // Runs every statement in sql in order, stopping at the first that fails.
-export async function exec(db: Ref<Database>, sql: string): Promise<void> throws DatabaseError | IoError {
+export async function exec(
+  db: Ref<Database>,
+  sql: string,
+): Promise<void> throws DatabaseError | IoError {
   const failed = await db.script(sql);
   if (failed instanceof DatabaseError) throw failed;
   if (failed instanceof IoError) throw failed;
@@ -86,7 +107,7 @@ export function __numbered(sql: Ref<string>): string {
   for (const c of sql) {
     if (quote.length > 0) {
       if (c === quote) quote = "";
-    } else if (c === "'" || c === "\"") quote = c;
+    } else if (c === "'" || c === '"') quote = c;
     else if (c === "?") {
       n += 1;
       out += "$" + String(n);
@@ -102,11 +123,20 @@ export function __numbered(sql: Ref<string>): string {
 function rowMessage(message: string, json: Ref<string>): string {
   if (message.startsWith("missing field ")) {
     const end = message.lastIndexOf(" at ");
-    return "the row has no column " + message.slice("missing field ".length as i64, end) + ", which the type reads";
+    return (
+      "the row has no column " +
+      message.slice("missing field ".length as i64, end) +
+      ", which the type reads"
+    );
   }
   const at = message.indexOf(" at $.");
   if (at < 0) return "the row can't be read: " + message;
   const column = message.slice(at + 6);
-  if (json.includes(JSON.stringify(column) + ":null")) return "column '" + column + "' is null, which its field can't hold; type it 'T | null'";
+  if (json.includes(JSON.stringify(column) + ":null"))
+    return (
+      "column '" +
+      column +
+      "' is null, which its field can't hold; type it 'T | null'"
+    );
   return "column '" + column + "': " + message.slice(0, at);
 }

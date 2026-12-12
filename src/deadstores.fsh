@@ -1,4 +1,9 @@
-import { bodyOf, type Instance, type InstanceId, type LocalId } from "./arenas.fsh";
+import {
+  bodyOf,
+  type Instance,
+  type InstanceId,
+  type LocalId,
+} from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Stmt } from "./parser.fsh";
@@ -23,17 +28,30 @@ type Store = { name: string; start: usize; end: usize; dead: boolean };
 // The variables a body's pass judges; what flows from each `break` target and `continue` target, by
 // the statement's id; what a `catch` or `finally` around the statement being read takes in, which
 // any statement of its `try` block may reach; and each store's verdict on the latest pass over it.
-type Pass = { candidates: Set<LocalId>; breaks: Map<usize, Facts>; continues: Map<usize, Facts>; caught: Facts; stores: Map<usize, Store> };
+type Pass = {
+  candidates: Set<LocalId>;
+  breaks: Map<usize, Facts>;
+  continues: Map<usize, Facts>;
+  caught: Facts;
+  stores: Map<usize, Store>;
+};
 
-export function deadStores(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): CompileError[] {
+export function deadStores(
+  tables: Ref<Tables>,
+  compiled: Ref<InstanceId[]>,
+): CompileError[] {
   let captured = new Set<LocalId>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
-    if (i.captures !== undefined) for (const from of i.captures.values()) if (from !== "this") captured.add(from);
-    if (i.envs !== undefined) for (const e of i.envs.values()) for (const l of e.env) captured.add(l);
+    if (i.captures !== undefined)
+      for (const from of i.captures.values())
+        if (from !== "this") captured.add(from);
+    if (i.envs !== undefined)
+      for (const e of i.envs.values()) for (const l of e.env) captured.add(l);
     if (i.made !== undefined) {
       const lists = [...i.made.values()];
-      for (const list of lists) for (const e of list) for (const l of e.env) captured.add(l);
+      for (const list of lists)
+        for (const e of list) for (const l of e.env) captured.add(l);
     }
   }
   // By where the store is written: a generic body's instances each store anew, and the store is
@@ -42,28 +60,60 @@ export function deadStores(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): Co
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
-    if (b.start >= STD_BASE || stdModuleAt(tables.files, b.start) !== undefined || tables.generated.has(b)) continue;
+    if (
+      b.start >= STD_BASE ||
+      stdModuleAt(tables.files, b.start) !== undefined ||
+      tables.generated.has(b)
+    )
+      continue;
     let candidates = new Set<LocalId>();
     for (const [node, lid] of i.locals) {
-      if (judged(node) && !tables.generated.hasId(node.id) && !captured.has(lid) && tables.arenas.localOf(lid).using !== true) candidates.add(lid);
+      if (
+        judged(node) &&
+        !tables.generated.hasId(node.id) &&
+        !captured.has(lid) &&
+        tables.arenas.localOf(lid).using !== true
+      )
+        candidates.add(lid);
     }
     if (candidates.size === 0) continue;
-    let p: Pass = { candidates, breaks: new Map(), continues: new Map(), caught: none(), stores: new Map() };
+    let p: Pass = {
+      candidates,
+      breaks: new Map(),
+      continues: new Map(),
+      caught: none(),
+      stores: new Map(),
+    };
     stmts(tables, i, p, b.body, none());
     for (const s of p.stores.values()) {
       const seen = found.get(s.start);
-      found.set(s.start, { name: s.name, start: s.start, end: s.end, dead: s.dead && (seen === undefined || seen.dead) });
+      found.set(s.start, {
+        name: s.name,
+        start: s.start,
+        end: s.end,
+        dead: s.dead && (seen === undefined || seen.dead),
+      });
     }
   }
   let out: CompileError[] = [];
-  for (const s of found.values()) if (s.dead) out.push(catalogued("W0016", "warnings.deadStore", [s.name], s.start, s.end));
+  for (const s of found.values())
+    if (s.dead)
+      out.push(
+        catalogued("W0016", "warnings.deadStore", [s.name], s.start, s.end),
+      );
   return out;
 }
 
 // A `let` or `var` declaring one variable by a name written in the source, which compiler-made ones
 // aren't.
 function judged(node: Ref<Expr | Stmt | Param | ObjectProp>): boolean {
-  if (!("kind" in node) || node.kind !== "let" || (node.keyword !== "let" && node.keyword !== "var") || node.declarations.length !== 1) return false;
+  if (
+    !("kind" in node) ||
+    node.kind !== "let" ||
+    (node.keyword !== "let" && node.keyword !== "var") ||
+    node.declarations.length !== 1
+  )
+    return false;
   const d: Ref<Declarator> = node.declarations[0]!;
   return d.target.kind === "ident" && /^[A-Za-z$][\w$]*$/.test(d.target.name);
 }
@@ -73,7 +123,10 @@ function none(): Facts {
 }
 
 function copy(f: Ref<Facts>): Facts {
-  return { live: new Set<LocalId>([...f.live]), over: new Set<LocalId>([...f.over]) };
+  return {
+    live: new Set<LocalId>([...f.live]),
+    over: new Set<LocalId>([...f.over]),
+  };
 }
 
 function union(a: Ref<Facts>, b: Ref<Facts>): Facts {
@@ -92,22 +145,43 @@ function same(a: Ref<Facts>, b: Ref<Facts>): boolean {
 
 // What flows into a point the pass can't follow: every variable may be read.
 function opaque(p: Ref<Pass>): Facts {
-  return { live: new Set<LocalId>([...p.candidates]), over: new Set<LocalId>() };
+  return {
+    live: new Set<LocalId>([...p.candidates]),
+    over: new Set<LocalId>(),
+  };
 }
 
-function stmts(tables: Ref<Tables>, i: Ref<Instance>, p: Mut<Pass>, list: Ref<Stmt[]>, out: Ref<Facts>): Facts {
+function stmts(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  p: Mut<Pass>,
+  list: Ref<Stmt[]>,
+  out: Ref<Facts>,
+): Facts {
   let f = copy(out);
   for (let k = list.length; k > 0; k--) f = stmt(tables, i, p, list[k - 1]!, f);
   return f;
 }
 
 // What flows into `s` from what flows out of it, and into the `catch` and `finally` around it.
-function stmt(tables: Ref<Tables>, i: Ref<Instance>, p: Mut<Pass>, s: Ref<Stmt>, out: Ref<Facts>): Facts {
+function stmt(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  p: Mut<Pass>,
+  s: Ref<Stmt>,
+  out: Ref<Facts>,
+): Facts {
   const f = stmtIn(tables, i, p, s, out);
   return union(f, p.caught);
 }
 
-function stmtIn(tables: Ref<Tables>, i: Ref<Instance>, p: Mut<Pass>, s: Ref<Stmt>, out: Ref<Facts>): Facts {
+function stmtIn(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  p: Mut<Pass>,
+  s: Ref<Stmt>,
+  out: Ref<Facts>,
+): Facts {
   switch (s.kind) {
     case "expr": {
       const e: Ref<Expr> = s.expr;
@@ -128,18 +202,28 @@ function stmtIn(tables: Ref<Tables>, i: Ref<Instance>, p: Mut<Pass>, s: Ref<Stmt
       let f = copy(out);
       if (lid !== undefined && p.candidates.has(lid)) {
         const d: Ref<Declarator> = s.declarations[0]!;
-        if (d.init !== undefined && !tables.generated.has(d.init)) judge(tables, p, lid, d.target.start, d.init.end, f, s.id);
+        if (d.init !== undefined && !tables.generated.has(d.init))
+          judge(tables, p, lid, d.target.start, d.init.end, f, s.id);
         // Before its declaration the variable isn't there to read or overwrite.
         f.live.delete(lid);
         f.over.delete(lid);
       }
-      for (const d of s.declarations) if (d.init !== undefined) f = reads(tables, i, p, { of: "expr", node: d.init }, f);
+      for (const d of s.declarations)
+        if (d.init !== undefined)
+          f = reads(tables, i, p, { of: "expr", node: d.init }, f);
       return f;
     }
     case "if": {
       const then = stmts(tables, i, p, s.then, out);
-      const otherwise = s.else !== undefined ? stmts(tables, i, p, s.else, out) : copy(out);
-      return reads(tables, i, p, { of: "expr", node: s.cond }, union(then, otherwise));
+      const otherwise =
+        s.else !== undefined ? stmts(tables, i, p, s.else, out) : copy(out);
+      return reads(
+        tables,
+        i,
+        p,
+        { of: "expr", node: s.cond },
+        union(then, otherwise),
+      );
     }
     case "block":
     case "unsafe":
@@ -153,7 +237,13 @@ function stmtIn(tables: Ref<Tables>, i: Ref<Instance>, p: Mut<Pass>, s: Ref<Stmt
       while (true) {
         p.continues.set(s.id, copy(head));
         const body = stmts(tables, i, p, s.body, head);
-        const next = reads(tables, i, p, { of: "expr", node: s.cond }, union(body, out));
+        const next = reads(
+          tables,
+          i,
+          p,
+          { of: "expr", node: s.cond },
+          union(body, out),
+        );
         if (same(next, head)) return next;
         head = next;
       }
@@ -164,7 +254,13 @@ function stmtIn(tables: Ref<Tables>, i: Ref<Instance>, p: Mut<Pass>, s: Ref<Stmt
       p.continues.set(s.id, copy(first));
       let head = stmts(tables, i, p, s.body, first);
       while (true) {
-        const cond = reads(tables, i, p, { of: "expr", node: s.cond }, union(head, out));
+        const cond = reads(
+          tables,
+          i,
+          p,
+          { of: "expr", node: s.cond },
+          union(head, out),
+        );
         p.continues.set(s.id, copy(cond));
         const next = stmts(tables, i, p, s.body, cond);
         if (same(next, head)) return next;
@@ -173,12 +269,27 @@ function stmtIn(tables: Ref<Tables>, i: Ref<Instance>, p: Mut<Pass>, s: Ref<Stmt
     }
     case "for": {
       p.breaks.set(s.id, copy(out));
-      let head = s.test !== undefined ? reads(tables, i, p, { of: "expr", node: s.test }, out) : none();
+      let head =
+        s.test !== undefined
+          ? reads(tables, i, p, { of: "expr", node: s.test }, out)
+          : none();
       while (true) {
-        const update = s.update !== undefined ? reads(tables, i, p, { of: "expr", node: s.update }, head) : copy(head);
+        const update =
+          s.update !== undefined
+            ? reads(tables, i, p, { of: "expr", node: s.update }, head)
+            : copy(head);
         p.continues.set(s.id, copy(update));
         const body = stmts(tables, i, p, s.body, update);
-        const next = s.test !== undefined ? reads(tables, i, p, { of: "expr", node: s.test }, union(body, out)) : body;
+        const next =
+          s.test !== undefined
+            ? reads(
+                tables,
+                i,
+                p,
+                { of: "expr", node: s.test },
+                union(body, out),
+              )
+            : body;
         if (same(next, head)) break;
         head = next;
       }
@@ -201,28 +312,45 @@ function stmtIn(tables: Ref<Tables>, i: Ref<Instance>, p: Mut<Pass>, s: Ref<Stmt
       // A case falls through into the next one; control reaches any case, or past them all
       // without a `default`.
       let next = copy(out);
-      let entry = s.cases.some((c) => c.test === undefined) ? none() : copy(out);
+      let entry = s.cases.some((c) => c.test === undefined)
+        ? none()
+        : copy(out);
       for (let k = s.cases.length; k > 0; k--) {
         next = stmts(tables, i, p, s.cases[k - 1]!.body, next);
         entry = union(entry, next);
       }
-      for (const c of s.cases) if (c.test !== undefined) entry = reads(tables, i, p, { of: "expr", node: c.test }, entry);
+      for (const c of s.cases)
+        if (c.test !== undefined)
+          entry = reads(tables, i, p, { of: "expr", node: c.test }, entry);
       return reads(tables, i, p, { of: "expr", node: s.discriminant }, entry);
     }
     case "return":
-      return s.value !== undefined ? reads(tables, i, p, { of: "expr", node: s.value }, p.caught) : copy(p.caught);
+      return s.value !== undefined
+        ? reads(tables, i, p, { of: "expr", node: s.value }, p.caught)
+        : copy(p.caught);
     case "throw":
       return reads(tables, i, p, { of: "expr", node: s.value }, p.caught);
     case "break":
     case "continue": {
       const to = i.jumps.get(s);
-      const f = to === undefined ? undefined : s.kind === "break" ? p.breaks.get(to.id) : p.continues.get(to.id);
+      const f =
+        to === undefined
+          ? undefined
+          : s.kind === "break"
+            ? p.breaks.get(to.id)
+            : p.continues.get(to.id);
       return f !== undefined ? copy(f) : opaque(p);
     }
     case "try": {
-      const finalizer = s.finalizer !== undefined ? stmts(tables, i, p, s.finalizer, out) : undefined;
+      const finalizer =
+        s.finalizer !== undefined
+          ? stmts(tables, i, p, s.finalizer, out)
+          : undefined;
       const after = finalizer !== undefined ? copy(finalizer) : copy(out);
-      const handler = s.handler !== undefined ? stmts(tables, i, p, s.handler, after) : undefined;
+      const handler =
+        s.handler !== undefined
+          ? stmts(tables, i, p, s.handler, after)
+          : undefined;
       const saved = copy(p.caught);
       let caught = copy(saved);
       if (handler !== undefined) caught = union(caught, handler);
@@ -247,14 +375,28 @@ function stmtIn(tables: Ref<Tables>, i: Ref<Instance>, p: Mut<Pass>, s: Ref<Stmt
 }
 
 // Records whether a store to `lid` is dead, given what flows out of it.
-function judge(tables: Ref<Tables>, p: Mut<Pass>, lid: LocalId, start: usize, end: usize, out: Ref<Facts>, id: usize): void {
+function judge(
+  tables: Ref<Tables>,
+  p: Mut<Pass>,
+  lid: LocalId,
+  start: usize,
+  end: usize,
+  out: Ref<Facts>,
+  id: usize,
+): void {
   if (tables.generated.hasId(id)) return;
   const dead = !out.live.has(lid) && out.over.has(lid);
   p.stores.set(id, { name: tables.arenas.localOf(lid).name, start, end, dead });
 }
 
 // What flows into an expression that only reads: each judged variable it names may be read there.
-function reads(tables: Ref<Tables>, i: Ref<Instance>, p: Ref<Pass>, n: AnyNode, out: Ref<Facts>): Facts {
+function reads(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  p: Ref<Pass>,
+  n: AnyNode,
+  out: Ref<Facts>,
+): Facts {
   let named: { lids: LocalId[]; opaque: boolean } = { lids: [], opaque: false };
   namedIn(tables, i, p, n, named);
   if (named.opaque) return opaque(p);
@@ -268,17 +410,34 @@ function reads(tables: Ref<Tables>, i: Ref<Instance>, p: Ref<Pass>, n: AnyNode, 
 
 // The judged variables named under `n`, outside the closures it makes; a statement under it, as in a
 // `match` arm, makes it one the pass can't follow.
-function namedIn(tables: Ref<Tables>, i: Ref<Instance>, p: Ref<Pass>, n: AnyNode, named: Mut<{ lids: LocalId[]; opaque: boolean }>): void {
+function namedIn(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  p: Ref<Pass>,
+  n: AnyNode,
+  named: Mut<{ lids: LocalId[]; opaque: boolean }>,
+): void {
   if (named.opaque) return;
   if (n.of === "stmt") {
     named.opaque = true;
     return;
   }
-  if (n.of === "expr" && (n.node.kind === "arrow" || n.node.kind === "function" || n.node.kind === "class")) return;
+  if (
+    n.of === "expr" &&
+    (n.node.kind === "arrow" ||
+      n.node.kind === "function" ||
+      n.node.kind === "class")
+  )
+    return;
   const id = nodeIdOf(n);
   if (id >= 0) {
     const lid = i.locals.getById(id as usize);
-    if (lid !== undefined && p.candidates.has(lid) && !tables.declarations.has(id as usize)) named.lids.push(lid);
+    if (
+      lid !== undefined &&
+      p.candidates.has(lid) &&
+      !tables.declarations.has(id as usize)
+    )
+      named.lids.push(lid);
   }
   forEachChild(n, (c) => namedIn(tables, i, p, c, named));
 }

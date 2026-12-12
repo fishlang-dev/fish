@@ -1,12 +1,24 @@
-
 // Hop-by-hop headers, which RFC 9110 says a proxy doesn't pass on, and those fetch sets itself or
 // undoes by decoding the body.
 function __proxyDropped(name: string): boolean {
-  return ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer", "host", "content-length", "content-encoding"].includes(name);
+  return [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "transfer-encoding",
+    "upgrade",
+    "te",
+    "trailer",
+    "host",
+    "content-length",
+    "content-encoding",
+  ].includes(name);
 }
 function __proxyHeaders(given: Ref<Headers>): Headers {
   let out = new Headers();
-  for (let i: usize = 0; i < given.names.length; i++) if (!__proxyDropped(given.names[i])) out.append(given.names[i].clone(), given.__values[i].clone());
+  for (let i: usize = 0; i < given.names.length; i++)
+    if (!__proxyDropped(given.names[i]))
+      out.append(given.names[i].clone(), given.__values[i].clone());
   return out;
 }
 // The request's path and query, as its target was written.
@@ -22,20 +34,28 @@ async function __proxyForward(base: string, req: Request): Promise<Response> {
   let headers = __proxyHeaders(req.headers);
   const host = req.headers.get("host");
   if (host !== null) headers.set("x-forwarded-host", host);
-  if (req.remoteAddr !== "") headers.append("x-forwarded-for", req.remoteAddr.clone());
-  headers.set("x-forwarded-proto", req.url.startsWith("https:") ? "https" : "http");
+  if (req.remoteAddr !== "")
+    headers.append("x-forwarded-for", req.remoteAddr.clone());
+  headers.set(
+    "x-forwarded-proto",
+    req.url.startsWith("https:") ? "https" : "http",
+  );
   const method = req.method.clone();
   let body: u8[] | null = null;
   if (method !== "GET" && method !== "HEAD") body = await req.bytes();
   try {
-    const url = (base.endsWith("/") ? base.slice(0, -1) : base) + __proxyTarget(req.url);
+    const url =
+      (base.endsWith("/") ? base.slice(0, -1) : base) + __proxyTarget(req.url);
     let init: RequestInit = { method, headers, redirect: "manual" };
     if (body !== null) init.body = body!;
     const res = await fetch(url, init);
     const kept = __proxyHeaders(res.headers);
     const status = res.status;
     const bytes = await res.bytes();
-    return new Response(bytes.length === 0 ? null : bytes, { status, headers: kept });
+    return new Response(bytes.length === 0 ? null : bytes, {
+      status,
+      headers: kept,
+    });
   } catch (e) {
     return new Response("Bad Gateway: " + e.message + "\n", { status: 502 });
   }
@@ -55,7 +75,8 @@ function __proxyCanonical(v: Ref<JsonValue>): string {
     for (const [k, _] of v) keys.push(k.clone());
     keys.sort();
     let parts: string[] = [];
-    for (const k of keys) parts.push(JSON.stringify(k) + ":" + __proxyCanonical(v.get(k)!));
+    for (const k of keys)
+      parts.push(JSON.stringify(k) + ":" + __proxyCanonical(v.get(k)!));
     return "{" + parts.join(",") + "}";
   }
   if (Array.isArray(v)) {
@@ -75,22 +96,62 @@ function __proxyComparable(body: string, type: string): string {
   }
 }
 function __proxyShort(s: string): string {
-  return s.length > 200 ? JSON.stringify(s.slice(0, 200)) + "..." : JSON.stringify(s);
+  return s.length > 200
+    ? JSON.stringify(s.slice(0, 200)) + "..."
+    : JSON.stringify(s);
 }
 // What differs between the port's answer and the service's, or "" when nothing does.
-function __proxyDifference(oursStatus: i64, oursType: string, oursBody: string, theirsStatus: i64, theirsType: string, theirsBody: string): string {
-  if (oursStatus !== theirsStatus) return "status " + String(oursStatus) + " here, " + String(theirsStatus) + " there";
+function __proxyDifference(
+  oursStatus: i64,
+  oursType: string,
+  oursBody: string,
+  theirsStatus: i64,
+  theirsType: string,
+  theirsBody: string,
+): string {
+  if (oursStatus !== theirsStatus)
+    return (
+      "status " +
+      String(oursStatus) +
+      " here, " +
+      String(theirsStatus) +
+      " there"
+    );
   const here = oursType.split(";")[0].trim().toLowerCase();
   const there = theirsType.split(";")[0].trim().toLowerCase();
-  if (here !== there) return "content-type " + JSON.stringify(here) + " here, " + JSON.stringify(there) + " there";
-  if (__proxyComparable(oursBody, here) !== __proxyComparable(theirsBody, there)) return "body " + __proxyShort(oursBody) + " here, " + __proxyShort(theirsBody) + " there";
+  if (here !== there)
+    return (
+      "content-type " +
+      JSON.stringify(here) +
+      " here, " +
+      JSON.stringify(there) +
+      " there"
+    );
+  if (
+    __proxyComparable(oursBody, here) !== __proxyComparable(theirsBody, there)
+  )
+    return (
+      "body " +
+      __proxyShort(oursBody) +
+      " here, " +
+      __proxyShort(theirsBody) +
+      " there"
+    );
   return "";
 }
-async function __proxySend(handler: ServeHandler, req: Request): Promise<Response> {
+async function __proxySend(
+  handler: ServeHandler,
+  req: Request,
+): Promise<Response> {
   const res = await handler(req);
   return res;
 }
-async function __proxyShadow(base: string, ours: ServeHandler, req: Request, report: (line: string) => void): Promise<Response> {
+async function __proxyShadow(
+  base: string,
+  ours: ServeHandler,
+  req: Request,
+  report: (line: string) => void,
+): Promise<Response> {
   const method = req.method.clone();
   if (!__proxyMirrored(method)) {
     const res = await __proxyForward(base, req);
@@ -109,10 +170,20 @@ async function __proxyShadow(base: string, ours: ServeHandler, req: Request, rep
     const mineStatus = mine.status;
     const mineType = mine.headers.get("content-type") ?? "";
     const mineBody = await mine.text();
-    line = __proxyDifference(mineStatus, mineType, mineBody, status, type, body);
+    line = __proxyDifference(
+      mineStatus,
+      mineType,
+      mineBody,
+      status,
+      type,
+      body,
+    );
   } catch (e) {
     line = "panicked here: " + e.message;
   }
   if (line !== "") report(method + " " + target + ": " + line);
-  return new Response(bytes.length === 0 ? null : bytes, { status, headers: kept });
+  return new Response(bytes.length === 0 ? null : bytes, {
+    status,
+    headers: kept,
+  });
 }

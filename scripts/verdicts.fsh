@@ -18,7 +18,9 @@ export function tscLines(baseline: string, file: string): i64[] {
     const line = raw.trimEnd();
     if (line.startsWith("====")) break;
     if (!line.startsWith(file + "(")) continue;
-    const m = /^\((\d+),\d+\): error TS\d+:/.exec(line.slice(file.length as i64));
+    const m = /^\((\d+),\d+\): error TS\d+:/.exec(
+      line.slice(file.length as i64),
+    );
     if (m !== null) out.push(parseInt(m![1]!) ?? 0);
   }
   return distinct(out);
@@ -47,7 +49,8 @@ export function fishCodes(output: string): string[] {
 // How a case's results compare: both accept it, both refuse it, fishc refuses what tsc accepts, or
 // fishc accepts what tsc refuses.
 export function verdict(tsc: i64[], fish: i64[]): string {
-  if (tsc.length === 0) return fish.length === 0 ? "both accept" : "fish refuses valid";
+  if (tsc.length === 0)
+    return fish.length === 0 ? "both accept" : "fish refuses valid";
   return fish.length === 0 ? "fish misses errors" : "both refuse";
 }
 

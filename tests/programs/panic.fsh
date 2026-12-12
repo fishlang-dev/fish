@@ -22,6 +22,7 @@ function main() {
   console.log(o!);
 }
 // panic: called `Option::unwrap()` on a `None` value
+// spec: errors.abort normative
 // case: panic_bounds_unwind
 function at(s: string, i: usize): string {
   const copy = s + "";
@@ -117,6 +118,7 @@ function main() {
 // expect: finally runs only without a panic 0
 // expect: finally runs only without a panic 1
 // panic: called `Option::unwrap()` on a `None` value
+// spec: errors.panic implementation
 // case: panic_unwind_drops_release
 type P = { name: string; n: i64 };
 
@@ -252,6 +254,7 @@ function main() {
 // stderr: panicked at panic_explicit.fsh:4:3:
 // stderr: boom 3
 // panic: boom 3
+// spec: errors.panic normative
 // case: panic_todo
 function later(n: i64): i64 {
   if (n > 0) return n;

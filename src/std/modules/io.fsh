@@ -78,7 +78,9 @@ export class BufReader<R extends Reader> {
     while ((out.length as i64) < n) {
       const more = await this.fill();
       if (!more) {
-        let e = new IoError(`the stream ended after ${out.length} of ${n} bytes`);
+        let e = new IoError(
+          `the stream ended after ${out.length} of ${n} bytes`,
+        );
         e.code = "ERR_STREAM_PREMATURE_CLOSE";
         throw e;
       }
@@ -113,9 +115,14 @@ export class BufWriter<W extends Writer> {
   }
 
   // Buffers the bytes, or a string's UTF-8, writing the buffer out first when they don't fit.
-  async write(this: Mut<this>, data: u8[] | string): Promise<void> throws IoError {
-    const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-    if ((this.buf.length as i64) + (bytes.length as i64) > this.capacity) await this.flush();
+  async write(
+    this: Mut<this>,
+    data: u8[] | string,
+  ): Promise<void> throws IoError {
+    const bytes =
+      typeof data === "string" ? new TextEncoder().encode(data) : data;
+    if ((this.buf.length as i64) + (bytes.length as i64) > this.capacity)
+      await this.flush();
     if ((bytes.length as i64) >= this.capacity) {
       const failed = await this.inner.write(bytes);
       if (failed !== null) throw failed;

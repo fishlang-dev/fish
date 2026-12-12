@@ -1,14 +1,39 @@
 // `fishc fmt`: Fish files formatted in place, checked for CI, or piped through.
 
-import { randomBytes } from "node:crypto";
-import { accessSync, closeSync, constants, type Dirent, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { randomBytes } from "std:crypto";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  type Dirent,
+  fchmodSync,
+  fstatSync,
+  ftruncateSync,
+  linkSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "std:fs";
+import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { CompileError, formatError } from "./diag.fsh";
 import { type Ids } from "./ids.fsh";
 import { type Comment } from "./lexer.fsh";
 import { MANIFEST } from "./manifest.fsh";
-import { parseWithComments, type Specifier, type Stmt } from "./parser.fsh";
-import { format } from "./printer.fsh";
+import { forEachChild, type AnyNode } from "./nodes.fsh";
+import {
+  parseWithComments,
+  type Span,
+  type Specifier,
+  type Stmt,
+} from "./parser.fsh";
+import { assertSameProgram, format, programShape } from "./printer.fsh";
 import { covers } from "./reads.fsh";
 
 const SKIPPED = new Set(["target", "node_modules"]);
@@ -46,13 +71,24 @@ function reported(problems: Mut<string[]>, code: i64): i64 {
 // packages nested below are left out; links to directories aren't followed, so a search stays
 // inside the tree and can't loop. A directory that can't be read is added to `problems` and skipped,
 // and a file or directory `skip` excludes is skipped without a word.
-export function fishFiles(dir: string, problems: Mut<string[]>, top = true, skip: Excluded = { dir: "", globs: [] }): string[] {
+export function fishFiles(
+  dir: string,
+  problems: Mut<string[]>,
+  top = true,
+  skip: Excluded = { dir: "", globs: [] },
+): string[] {
   let entries: Dirent[] = [];
   try {
-    if (!top && lstatSync(join(dir, MANIFEST), { throwIfNoEntry: false }) !== undefined) return [];
+    if (
+      !top &&
+      lstatSync(join(dir, MANIFEST), { throwIfNoEntry: false }) !== undefined
+    )
+      return [];
     entries = readdirSync(dir, { withFileTypes: true });
   } catch (e) {
-    problems.push(`fishc fmt: can't read '${shown(dir)}': ${reason(e as IoError)}`);
+    problems.push(
+      `fishc fmt: can't read '${shown(dir)}': ${reason(e as IoError)}`,
+    );
     return [];
   }
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -60,8 +96,13 @@ export function fishFiles(dir: string, problems: Mut<string[]>, top = true, skip
   for (const entry of entries) {
     const path = join(dir, entry.name);
     if (excluded(skip, path)) continue;
-    if (entry.isDirectory() && !SKIPPED.has(entry.name) && !entry.name.startsWith(".")) {
-      for (const f of fishFiles(path, problems, false, skip.clone())) found.push(f);
+    if (
+      entry.isDirectory() &&
+      !SKIPPED.has(entry.name) &&
+      !entry.name.startsWith(".")
+    ) {
+      for (const f of fishFiles(path, problems, false, skip.clone()))
+        found.push(f);
     } else if (entry.isFile() && entry.name.endsWith(".fsh")) found.push(path);
   }
   return found;
@@ -71,17 +112,29 @@ export function fishFiles(dir: string, problems: Mut<string[]>, top = true, skip
 // change, at `width` columns; with `check`, writes nothing and lists them instead, and with `diff`
 // prints the changes as a unified diff. Gives the exit code: 1 when a file isn't formatted under
 // `check` or `diff` or couldn't be formatted, else 0. A file `skip` excludes is left as it is,
-// named or found.
+// named or found. Given `lines`, only the statements those lines touch are formatted.
 /** @throws {IoError} */
-export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }, width: i64 = 80, diff: boolean = false, sort = false): i64 {
+export function formatPaths(
+  paths: string[],
+  check: boolean,
+  skip: Excluded = { dir: "", globs: [] },
+  width: i64 = 80,
+  diff: boolean = false,
+  sort = false,
+  lines?: [i64, i64],
+): i64 {
   let code = 0;
   let problems: string[] = [];
   let files: string[] = [];
   for (const path of paths) {
-    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) problems.push(`fishc fmt: can't find '${path}'`);
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined)
+      problems.push(`fishc fmt: can't find '${path}'`);
     else if (excluded(skip, path)) continue;
-    else if (statSync(path, { throwIfNoEntry: false })?.isDirectory() === true) {
-      for (const f of fishFiles(path, problems, true, skip.clone())) files.push(f);
+    else if (
+      statSync(path, { throwIfNoEntry: false })?.isDirectory() === true
+    ) {
+      for (const f of fishFiles(path, problems, true, skip.clone()))
+        files.push(f);
     } else files.push(path);
     code = reported(problems, code);
   }
@@ -93,13 +146,19 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
       real = realpathSync(file);
       bytes = readFileSync(real);
     } catch (e) {
-      code = reported([`fishc fmt: can't read '${shown(file)}': ${reason(e as IoError)}`], code);
+      code = reported(
+        [`fishc fmt: can't read '${shown(file)}': ${reason(e as IoError)}`],
+        code,
+      );
       continue;
     }
     if (seen.has(real)) continue;
     seen.add(real);
     const text = decoded(bytes, shown(file), problems);
-    const out = text === undefined ? undefined : formatted(text, shown(file), problems, width, sort);
+    const out =
+      text === undefined
+        ? undefined
+        : formatted(text, shown(file), problems, width, sort, lines);
     code = reported(problems, code);
     if (out === undefined || out === text) continue;
     if (diff) {
@@ -113,7 +172,11 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
       continue;
     }
     const error = rewrite(real, out, bytes);
-    if (error !== undefined) code = reported([`fishc fmt: can't write '${shown(file)}': ${error}`], code);
+    if (error !== undefined)
+      code = reported(
+        [`fishc fmt: can't write '${shown(file)}': ${error}`],
+        code,
+      );
   }
   return code;
 }
@@ -121,10 +184,19 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
 // Formats standard input to standard output at `width` columns; with `check`, writes nothing and gives 1 when the
 // input isn't formatted, and with `diff` also prints the changes as a unified diff.
 /** @throws {IoError} */
-export function formatStdin(check: boolean, width: i64 = 80, diff: boolean = false, sort = false): i64 {
+export function formatStdin(
+  check: boolean,
+  width: i64 = 80,
+  diff: boolean = false,
+  sort = false,
+  lines?: [i64, i64],
+): i64 {
   let problems: string[] = [];
   const text = decoded(readFileSync(0), "<stdin>", problems);
-  const out = text === undefined ? undefined : formatted(text, "<stdin>", problems, width, sort);
+  const out =
+    text === undefined
+      ? undefined
+      : formatted(text, "<stdin>", problems, width, sort, lines);
   const code = reported(problems, 0);
   if (out === undefined) return code;
   if (diff) {
@@ -183,8 +255,12 @@ function edits(a: Ref<string[]>, b: Ref<string[]>): Edit[] {
     if (d > ROUNDS) return replaced(a, b);
     trace.push(v.slice(off - d, off + d + 1));
     for (let k = -d; k <= d; k += 2) {
-      const down = k === -d || (k !== d && v[(off + k - 1) as usize]! < v[(off + k + 1) as usize]!);
-      let x = down ? v[(off + k + 1) as usize]! : v[(off + k - 1) as usize]! + 1;
+      const down =
+        k === -d ||
+        (k !== d && v[(off + k - 1) as usize]! < v[(off + k + 1) as usize]!);
+      let x = down
+        ? v[(off + k + 1) as usize]!
+        : v[(off + k - 1) as usize]! + 1;
       let y = x - k;
       while (x < n && y < m && a[x as usize]! === b[y as usize]!) {
         x++;
@@ -203,7 +279,11 @@ function edits(a: Ref<string[]>, b: Ref<string[]>): Edit[] {
   for (let d = (trace.length as i64) - 1; d > 0; d--) {
     const before = trace.pop()!;
     const k = x - y;
-    const from = k === -d || (k !== d && before[(k - 1 + d) as usize]! < before[(k + 1 + d) as usize]!) ? k + 1 : k - 1;
+    const from =
+      k === -d ||
+      (k !== d && before[(k - 1 + d) as usize]! < before[(k + 1 + d) as usize]!)
+        ? k + 1
+        : k - 1;
     const fromX = before[(from + d) as usize]!;
     while (x > fromX && x - k > fromX - from) {
       x--;
@@ -233,12 +313,20 @@ function replaced(a: Ref<string[]>, b: Ref<string[]>): Edit[] {
   let head: usize = 0;
   while (head < a.length && head < b.length && a[head]! === b[head]!) head++;
   let tail: usize = 0;
-  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail]! === b[b.length - 1 - tail]!) tail++;
+  while (
+    tail < a.length - head &&
+    tail < b.length - head &&
+    a[a.length - 1 - tail]! === b[b.length - 1 - tail]!
+  )
+    tail++;
   let out: Edit[] = [];
   for (let i: usize = 0; i < head; i++) out.push({ kind: " ", text: a[i]! });
-  for (let i = head; i < a.length - tail; i++) out.push({ kind: "-", text: a[i]! });
-  for (let i = head; i < b.length - tail; i++) out.push({ kind: "+", text: b[i]! });
-  for (let i = a.length - tail; i < a.length; i++) out.push({ kind: " ", text: a[i]! });
+  for (let i = head; i < a.length - tail; i++)
+    out.push({ kind: "-", text: a[i]! });
+  for (let i = head; i < b.length - tail; i++)
+    out.push({ kind: "+", text: b[i]! });
+  for (let i = a.length - tail; i < a.length; i++)
+    out.push({ kind: " ", text: a[i]! });
   return out;
 }
 
@@ -251,7 +339,12 @@ function range(first: usize, count: usize): string {
 // The changes from `before` to `after` as a unified diff of `name`, or of its move to `to`, with
 // three lines of context, its names prefixed as git prefixes them so `git apply` and `patch -p1`
 // take it; empty when nothing changed.
-export function unifiedDiff(before: string, after: string, name: string, to: string = name): string {
+export function unifiedDiff(
+  before: string,
+  after: string,
+  name: string,
+  to: string = name,
+): string {
   const all = edits(linesOf(before), linesOf(after));
   // Each edit's line in `before` and in `after`, counted from 1.
   let atA: usize[] = [];
@@ -299,28 +392,200 @@ export function unifiedDiff(before: string, after: string, name: string, to: str
 
 // The text of `bytes`, refused rather than read with replacement characters, which would then be
 // written back over the bytes they stand for.
-function decoded(bytes: Ref<Uint8Array>, name: string, problems: Mut<string[]>): string | undefined {
+function decoded(
+  bytes: Ref<Uint8Array>,
+  name: string,
+  problems: Mut<string[]>,
+): string | undefined {
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch (_e) {
-    problems.push(`fishc fmt: '${name}' isn't valid UTF-8, so it's left as it was`);
+    problems.push(
+      `fishc fmt: '${name}' isn't valid UTF-8, so it's left as it was`,
+    );
     return undefined;
   }
 }
 
 // `text` formatted at `width` columns, with its imports sorted when `sort` says so, which formats it
-// again because a sorted import list can need a different layout.
-function formatted(text: string, name: string, problems: Mut<string[]>, width: i64, sort: boolean): string | undefined {
+// again because a sorted import list can need a different layout. Given `lines`, only the
+// statements they touch are formatted.
+function formatted(
+  text: string,
+  name: string,
+  problems: Mut<string[]>,
+  width: i64,
+  sort: boolean,
+  lines?: [i64, i64],
+): string | undefined {
   try {
+    // A range is formatted alone: sorting would move imports outside it.
+    if (lines !== undefined)
+      return formatRange(text, lines[0], lines[1], width);
     const out = format(text, width);
     if (!sort) return out;
     const sorted = sortedImports(out);
     return sorted === out ? out : format(sorted, width);
   } catch (e) {
     if (e instanceof CompileError) problems.push(formatError(e, name, text));
-    else problems.push(`fishc fmt: '${name}' was left as it was, because of a bug in the formatter (${(e instanceof Error ? e.message : "an internal error").split(":")[0]}); please report it`);
+    else
+      problems.push(
+        `fishc fmt: '${name}' was left as it was, because of a bug in the formatter (${(e instanceof Error ? e.message : "an internal error").split(":")[0]}); please report it`,
+      );
     return undefined;
   }
+}
+
+// A statement met walking a program, with the lists of statements below it. Statements are
+// numbered in the order they are met, which formatting keeps, as it keeps the tree; empty
+// statements, which it drops from lists, aren't counted.
+type Placed = { start: usize; end: usize; order: usize; inner: Placed[][] };
+
+// Adds the lists of statements `n` holds, outermost first, to `into`, and each statement's span to
+// `spans` at its number.
+function gather(n: AnyNode, into: Mut<Placed[][]>, spans: Mut<Span[]>): void {
+  if (n.of !== "stmts") {
+    forEachChild(n, (c) => gather(c, into, spans));
+    return;
+  }
+  let list: Placed[] = [];
+  for (const s of n.node) {
+    if (s.kind === "empty") continue;
+    let entry: Placed = {
+      start: s.start,
+      end: s.end,
+      order: spans.length,
+      inner: [],
+    };
+    spans.push({ start: s.start, end: s.end });
+    gather({ of: "stmt", node: s }, entry.inner, spans);
+    list.push(entry);
+  }
+  into.push(list);
+}
+
+// The line, from 1, holding `offset`, given where each line starts.
+function lineOf(starts: Ref<usize[]>, offset: usize): i64 {
+  let low: usize = 0;
+  let high = starts.length;
+  while (high - low > 1) {
+    const mid = low + (high - low) / 2;
+    if (starts[mid]! <= offset) low = mid;
+    else high = mid;
+  }
+  return (low + 1) as i64;
+}
+
+// The numbers of the first and last statements to format: those of one list that lines `first` to
+// `last` touch. When they touch one statement without covering it, the statements below it they
+// touch are taken instead, if those lie in one list, so a selection inside a function formats just
+// what it selects.
+function chosen(
+  lists: Ref<Placed[][]>,
+  starts: Ref<usize[]>,
+  first: i64,
+  last: i64,
+): [usize, usize] | undefined {
+  let at: i64 = -1;
+  let from: usize = 0;
+  let to: usize = 0;
+  for (let l: usize = 0; l < lists.length; l++) {
+    const list: Ref<Placed[]> = lists[l]!;
+    for (let i: usize = 0; i < list.length; i++) {
+      const p: Ref<Placed> = list[i]!;
+      if (lineOf(starts, p.end - 1) < first || lineOf(starts, p.start) > last)
+        continue;
+      if (at !== -1 && at !== (l as i64)) return undefined;
+      if (at === -1) {
+        at = l as i64;
+        from = i;
+      }
+      to = i;
+    }
+  }
+  if (at === -1) return undefined;
+  const list: Ref<Placed[]> = lists[at as usize]!;
+  const one: Ref<Placed> = list[from]!;
+  if (
+    from === to &&
+    (lineOf(starts, one.start) < first || lineOf(starts, one.end - 1) > last)
+  ) {
+    const inner = chosen(one.inner, starts, first, last);
+    if (inner !== undefined) return inner;
+  }
+  return [one.order, list[to]!.order];
+}
+
+// Where the line holding `offset` starts.
+function lineStart(text: string, offset: usize): usize {
+  if (offset === 0) return 0;
+  return (text.lastIndexOf("\n", (offset - 1) as i64) + 1) as usize;
+}
+
+// Where a statement ending at `end` ends with its `;`, which its span leaves out.
+function past(text: string, end: usize): usize {
+  let at = end as i64;
+  while (text.charAt(at) === " " || text.charAt(at) === "\t") at++;
+  return text.charAt(at) === ";" ? ((at + 1) as usize) : end;
+}
+
+// `src` with the statements lines `first` to `last` (from 1) touch formatted, as formatting the
+// whole file would format them, and every other byte left as it was. Lines touching no statement
+// leave `src` as it is.
+/** @throws {CompileError | Error} */
+export function formatRange(
+  src: string,
+  first: i64,
+  last: i64,
+  width: i64 = 80,
+): string {
+  const whole = format(src, width);
+  let ids: Ids = { last: 0 };
+  const before = parseWithComments(src, ids);
+  const after = parseWithComments(whole, ids);
+  let lists: Placed[][] = [];
+  let spans: Span[] = [];
+  gather({ of: "stmts", node: before.program }, lists, spans);
+  let unused: Placed[][] = [];
+  let laid: Span[] = [];
+  gather({ of: "stmts", node: after.program }, unused, laid);
+  if (spans.length !== laid.length)
+    throw new Error(
+      "the formatter's output holds a different number of statements",
+    );
+  let starts: usize[] = [0];
+  for (let i = src.indexOf("\n"); i >= 0; i = src.indexOf("\n", i + 1))
+    starts.push((i + 1) as usize);
+  const pick = chosen(lists, starts, first, last);
+  if (pick === undefined) return src;
+  let a = spans[pick[0]]!.start;
+  let fa = laid[pick[0]]!.start;
+  const b = past(src, spans[pick[1]]!.end);
+  const fb = past(whole, laid[pick[1]]!.end);
+  // A statement starting its line is replaced from the line's start, so its indentation is the
+  // formatter's too.
+  const own = lineStart(src, a);
+  const laidOwn = lineStart(whole, fa);
+  if (
+    src.slice(own as i64, a as i64).trim() === "" &&
+    whole.slice(laidOwn as i64, fa as i64).trim() === ""
+  ) {
+    a = own;
+    fa = laidOwn;
+  }
+  let text = whole.slice(fa as i64, fb as i64);
+  if (src.includes("\r\n")) text = text.replace(/\n/g, "\r\n");
+  const out = src.slice(0, a as i64) + text + src.slice(b as i64);
+  // What was formatted must still mean what it did, with every comment kept once.
+  const again = parseWithComments(out, ids);
+  assertSameProgram(programShape(before.program), again.program);
+  let had: string[] = [];
+  for (const c of before.comments) had.push(c.text);
+  let has: string[] = [];
+  for (const c of again.comments) has.push(c.text);
+  if (had.join("\n") !== has.join("\n"))
+    throw new Error("formatting the range moved a comment across its edge");
+  return out;
 }
 
 // Writes all of `bytes` to `fd` before returning, as the process may exit straight after and a
@@ -348,14 +613,26 @@ function writeAll(fd: i64, bytes: Ref<Buffer>) {
 // to `to`, which fails rather than replace a file already there, so `to` appears whole or not at
 // all, and only then is `file` removed.
 /** @throws {IoError} */
-export function rewrite(file: string, text: string, original: Ref<Buffer>, to?: string): string | undefined {
+export function rewrite(
+  file: string,
+  text: string,
+  original: Ref<Buffer>,
+  to?: string,
+): string | undefined {
   let temporary: string | undefined = undefined;
   try {
     accessSync(file, constants.W_OK);
     const stat = statSync(file);
-    if (stat.nlink > 1 && to === undefined) return inPlace(file, Buffer.from(text), original, { dev: stat.dev, ino: stat.ino });
+    if (stat.nlink > 1 && to === undefined)
+      return inPlace(file, Buffer.from(text), original, {
+        dev: stat.dev,
+        ino: stat.ino,
+      });
     // The name is cut short so a long one still leaves room for the suffix.
-    const path = join(dirname(file), `.${basename(file).slice(0, 100)}.fmt-${randomBytes(6).toString("hex")}`);
+    const path = join(
+      dirname(file),
+      `.${basename(file).slice(0, 100)}.fmt-${randomBytes(6).toString("hex")}`,
+    );
     const fd = openSync(path, "wx", 0o600);
     temporary = path;
     try {
@@ -387,7 +664,12 @@ export function rewrite(file: string, text: string, original: Ref<Buffer>, to?: 
 // Writes `bytes` over `file` in place, never through a link swapped in since it was looked at;
 // if the write fails partway, as when the disk is full, the original bytes are put back.
 /** @throws {IoError} */
-function inPlace(file: string, bytes: Ref<Buffer>, original: Ref<Buffer>, seen: { dev: u64; ino: u64 }): string | undefined {
+function inPlace(
+  file: string,
+  bytes: Ref<Buffer>,
+  original: Ref<Buffer>,
+  seen: { dev: u64; ino: u64 },
+): string | undefined {
   const changed = "it changed while it was being formatted";
   let fd: i64 = -1;
   try {
@@ -408,7 +690,8 @@ function inPlace(file: string, bytes: Ref<Buffer>, original: Ref<Buffer>, seen: 
       try {
         ftruncateSync(fd, 0);
         const length = original.length as i64;
-        for (let at: i64 = 0; at < length; ) at += writeSync(fd, original, at, length - at, at);
+        for (let at: i64 = 0; at < length;)
+          at += writeSync(fd, original, at, length - at, at);
         return `${reason(e as IoError)}; the original was written back`;
       } catch (_e) {
         return `${reason(e as IoError)}; the original couldn't be written back`;
@@ -447,7 +730,12 @@ export function sortedImports(src: string): string {
     while (i < items.length) {
       const next: Ref<Import | undefined> = items[i];
       if (next === undefined) break;
-      const cut = cutBetween(src, run[run.length - 1]!.end, next!.start, parsed.comments);
+      const cut = cutBetween(
+        src,
+        run[run.length - 1]!.end,
+        next!.start,
+        parsed.comments,
+      );
       if (cut < 0) break;
       cuts.push(cut);
       run.push(next!.clone());
@@ -462,7 +750,10 @@ export function sortedImports(src: string): string {
       const imp: Ref<Import> = run[k]!;
       const from = k === 0 ? imp.start : cuts[k - 1]! + 1;
       const to = k === run.length - 1 ? ending : cuts[k]!;
-      moved.push({ module: imp.module, text: src.slice(from, imp.start) + imp.text + src.slice(imp.end, to) });
+      moved.push({
+        module: imp.module,
+        text: src.slice(from, imp.start) + imp.text + src.slice(imp.end, to),
+      });
     }
     moved.sort((a, b) => moduleOrder(a.module, b.module));
     let texts: string[] = [];
@@ -475,9 +766,18 @@ export function sortedImports(src: string): string {
 
 // The import `s` with the names in its braces sorted, or undefined when it isn't an import or is
 // one only for its side effects.
-function sortable(s: Ref<Stmt>, src: string, comments: Ref<Comment[]>): Import | undefined {
+function sortable(
+  s: Ref<Stmt>,
+  src: string,
+  comments: Ref<Comment[]>,
+): Import | undefined {
   if (s.kind !== "import") return undefined;
-  if (s.default === undefined && s.namespace === undefined && s.named === undefined) return undefined;
+  if (
+    s.default === undefined &&
+    s.namespace === undefined &&
+    s.named === undefined
+  )
+    return undefined;
   const start = s.start as i64;
   const end = s.end as i64;
   let text = src.slice(start, end);
@@ -486,10 +786,16 @@ function sortable(s: Ref<Stmt>, src: string, comments: Ref<Comment[]>): Import |
     const from = named[0]!.start as i64;
     const to = named[named.length - 1]!.end as i64;
     let commented = false;
-    for (const c of comments) if ((c.end as i64) > from && (c.start as i64) < to) commented = true;
+    for (const c of comments)
+      if ((c.end as i64) > from && (c.start as i64) < to) commented = true;
     if (!commented) {
       let names: Named[] = [];
-      for (const n of named) names.push({ name: n.name, alias: n.alias === undefined ? "" : n.alias!, text: src.slice(n.start as i64, n.end as i64) });
+      for (const n of named)
+        names.push({
+          name: n.name,
+          alias: n.alias === undefined ? "" : n.alias!,
+          text: src.slice(n.start as i64, n.end as i64),
+        });
       names.sort((a, b) => nameOrder(a, b));
       let parts: string[] = [];
       for (const n of names) parts.push(n.text);
@@ -502,7 +808,12 @@ function sortable(s: Ref<Stmt>, src: string, comments: Ref<Comment[]>): Import |
 // Where the run may be cut between an import ending at `end` and the next starting at `start`:
 // the end of the first's line, or -1 when they share a line, a blank line parts them, or a comment
 // straddles that place.
-function cutBetween(src: string, end: i64, start: i64, comments: Ref<Comment[]>): i64 {
+function cutBetween(
+  src: string,
+  end: i64,
+  start: i64,
+  comments: Ref<Comment[]>,
+): i64 {
   const gap = src.slice(end, start);
   const newline = gap.indexOf("\n");
   if (newline < 0 || /\n[ \t]*\n/.test(gap)) return -1;
@@ -511,7 +822,8 @@ function cutBetween(src: string, end: i64, start: i64, comments: Ref<Comment[]>)
 }
 
 function straddles(at: i64, comments: Ref<Comment[]>): boolean {
-  for (const c of comments) if ((c.start as i64) < at && at < (c.end as i64)) return true;
+  for (const c of comments)
+    if ((c.start as i64) < at && at < (c.end as i64)) return true;
   return false;
 }
 

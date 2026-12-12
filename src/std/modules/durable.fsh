@@ -29,7 +29,9 @@ export class SqliteStore {
   // The store in the database file at path, made when it isn't there; ":memory:" keeps it in memory.
   static async open(path: string): Promise<SqliteStore> throws SqliteError {
     const db = await Database.open(path);
-    await db.run("CREATE TABLE IF NOT EXISTS durable_steps (run TEXT NOT NULL, step INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (run, step))");
+    await db.run(
+      "CREATE TABLE IF NOT EXISTS durable_steps (run TEXT NOT NULL, step INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (run, step))",
+    );
     return new SqliteStore(db);
   }
 
@@ -42,10 +44,16 @@ export class SqliteStore {
     let out: string[] = [];
     try {
       const db = this.#handle();
-      const rows = await db.query<{ value: string }>("SELECT value FROM durable_steps WHERE run = ? ORDER BY step", [run.clone()]);
+      const rows = await db.query<{ value: string }>(
+        "SELECT value FROM durable_steps WHERE run = ? ORDER BY step",
+        [run.clone()],
+      );
       for (const r of rows) out.push(r.value.clone());
     } catch (e) {
-      assert(false, "the durable store can't read run '" + run + "': " + e.message);
+      assert(
+        false,
+        "the durable store can't read run '" + run + "': " + e.message,
+      );
     }
     return out;
   }
@@ -53,9 +61,18 @@ export class SqliteStore {
   async record(run: string, step: i64, value: string): Promise<void> {
     try {
       const db = this.#handle();
-      await db.run("INSERT OR REPLACE INTO durable_steps (run, step, value) VALUES (?, ?, ?)", [run.clone(), step, value]);
+      await db.run(
+        "INSERT OR REPLACE INTO durable_steps (run, step, value) VALUES (?, ?, ?)",
+        [run.clone(), step, value],
+      );
     } catch (e) {
-      assert(false, "the durable store can't record a step of run '" + run + "': " + e.message);
+      assert(
+        false,
+        "the durable store can't record a step of run '" +
+          run +
+          "': " +
+          e.message,
+      );
     }
   }
 
@@ -64,7 +81,10 @@ export class SqliteStore {
       const db = this.#handle();
       await db.run("DELETE FROM durable_steps WHERE run = ?", [run.clone()]);
     } catch (e) {
-      assert(false, "the durable store can't finish run '" + run + "': " + e.message);
+      assert(
+        false,
+        "the durable store can't finish run '" + run + "': " + e.message,
+      );
     }
   }
 
@@ -72,7 +92,9 @@ export class SqliteStore {
     let out: string[] = [];
     try {
       const db = this.#handle();
-      const rows = await db.query<{ run: string }>("SELECT DISTINCT run FROM durable_steps ORDER BY run");
+      const rows = await db.query<{ run: string }>(
+        "SELECT DISTINCT run FROM durable_steps ORDER BY run",
+      );
       for (const r of rows) out.push(r.run.clone());
     } catch (e) {
       assert(false, "the durable store can't list its runs: " + e.message);
@@ -120,7 +142,13 @@ export class Durable {
       const value = JSON.parse<T>(text);
       found.push(value);
     } catch (e) {
-      assert(false, "durable run '" + this.id + "' recorded a step its code no longer awaits there: " + e.message);
+      assert(
+        false,
+        "durable run '" +
+          this.id +
+          "' recorded a step its code no longer awaits there: " +
+          e.message,
+      );
     }
     return found.pop()!;
   }

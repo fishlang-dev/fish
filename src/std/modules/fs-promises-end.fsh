@@ -1,4 +1,3 @@
-
 declare function fsh_rt_fd_hold(fd: i64): __FileDescriptor;
 declare function fsh_rt_fd_of(held: Ref<__FileDescriptor>): i64;
 declare function fsh_rt_fd_begin(held: Ref<__FileDescriptor>): i64;
@@ -15,7 +14,10 @@ function closed(syscall: string): IoError {
 
 // A call's descriptor, held in flight until fsh_rt_fd_end, so a close from another task waits for
 // the call rather than letting the number be reused under it.
-function begin(held: Ref<__FileDescriptor>, syscall: string): i64 throws IoError {
+function begin(
+  held: Ref<__FileDescriptor>,
+  syscall: string,
+): i64 throws IoError {
   const fd = unsafe { fsh_rt_fd_begin(held) };
   if (fd < 0) throw closed(syscall);
   return fd;
@@ -33,7 +35,9 @@ async function chunkOf(held: __FileDescriptor): Promise<u8[]> throws IoError {
       const got = readInto(fd, chunk, 0, CHUNK, -1);
       return chunk.slice(0, got);
     } finally {
-      unsafe { fsh_rt_fd_end(held) };
+      unsafe {
+        fsh_rt_fd_end(held);
+      }
     }
   });
 }
@@ -80,12 +84,18 @@ export class FileHandle {
   }
 
   // What's read lands at offset; a null or -1 position reads from the file's own.
-  async read(buffer: Mut<u8[]>, offset?: i64 | null, length?: i64 | null, position?: i64 | null): Promise<{ bytesRead: i64 }> throws IoError {
+  async read(
+    buffer: Mut<u8[]>,
+    offset?: i64 | null,
+    length?: i64 | null,
+    position?: i64 | null,
+  ): Promise<{ bytesRead: i64 }> throws IoError {
     this.#open("read");
     const held = this.#held.clone();
     const size = buffer.length as i64;
     const from = offset ?? 0;
-    if (from < 0 || from > SAFE) throw outOfRange("offset", ">= 0 && <= 9007199254740991", from);
+    if (from < 0 || from > SAFE)
+      throw outOfRange("offset", ">= 0 && <= 9007199254740991", from);
     const n = length ?? size - from;
     const at = position ?? -1;
     // The read fills a copy of its own, since the buffer stays here, then lands in the buffer.
@@ -96,10 +106,13 @@ export class FileHandle {
         const got = readInto(fd, copy, from, n, at);
         return { got, copy };
       } finally {
-        unsafe { fsh_rt_fd_end(held) };
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
       }
     });
-    for (let i = from; i < from + done.got; i++) buffer[i as usize] = done.copy[i as usize];
+    for (let i = from; i < from + done.got; i++)
+      buffer[i as usize] = done.copy[i as usize];
     return { bytesRead: done.got };
   }
 
@@ -107,9 +120,15 @@ export class FileHandle {
   // string's UTF-8, the arguments read by what is given; a null position writes at the
   // file's own. The bytes are taken, as the write runs on the blocking pool; one signature, since
   // async methods can't be overloaded yet.
-  async write(data: string | u8[], second?: i64 | null, third?: i64 | "utf8" | "utf-8" | null, position?: i64 | null): Promise<{ bytesWritten: i64 }> throws IoError {
+  async write(
+    data: string | u8[],
+    second?: i64 | null,
+    third?: i64 | "utf8" | "utf-8" | null,
+    position?: i64 | null,
+  ): Promise<{ bytesWritten: i64 }> throws IoError {
     this.#open("write");
-    if (typeof data !== "string" && data.length === 0) return { bytesWritten: 0 };
+    if (typeof data !== "string" && data.length === 0)
+      return { bytesWritten: 0 };
     const held = this.#held.clone();
     const length = typeof third === "number" ? third : null;
     const wrote = await spawnBlocking(() => {
@@ -118,7 +137,9 @@ export class FileHandle {
         if (typeof data === "string") return writeSync(fd, data, second);
         return writeSync(fd, data, second, length, position);
       } finally {
-        unsafe { fsh_rt_fd_end(held) };
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
       }
     });
     return { bytesWritten: wrote };
@@ -132,7 +153,9 @@ export class FileHandle {
       try {
         return fstatSync(fd);
       } finally {
-        unsafe { fsh_rt_fd_end(held) };
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
       }
     });
   }
@@ -145,7 +168,9 @@ export class FileHandle {
       try {
         ftruncateSync(fd, len);
       } finally {
-        unsafe { fsh_rt_fd_end(held) };
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
       }
     });
   }
@@ -158,7 +183,9 @@ export class FileHandle {
       try {
         fsyncSync(fd);
       } finally {
-        unsafe { fsh_rt_fd_end(held) };
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
       }
     });
   }
@@ -171,7 +198,9 @@ export class FileHandle {
       try {
         fdatasyncSync(fd);
       } finally {
-        unsafe { fsh_rt_fd_end(held) };
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
       }
     });
   }
@@ -193,16 +222,20 @@ export class FileHandle {
   // that takes.
   async writeFile(data: string | u8[]): Promise<void> throws IoError {
     this.#open("write");
-    const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+    const bytes =
+      typeof data === "string" ? new TextEncoder().encode(data) : data;
     const held = this.#held.clone();
     await spawnBlocking(() => {
       const fd = begin(held, "write");
       try {
         const total = bytes.length as i64;
         let done: i64 = 0;
-        while (done < total) done += writeSync(fd, bytes, done, total - done, null);
+        while (done < total)
+          done += writeSync(fd, bytes, done, total - done, null);
       } finally {
-        unsafe { fsh_rt_fd_end(held) };
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
       }
     });
   }
@@ -243,7 +276,9 @@ export class FileHandle {
       try {
         fchmodSync(fd, mode);
       } finally {
-        unsafe { fsh_rt_fd_end(held) };
+        unsafe {
+          fsh_rt_fd_end(held);
+        }
       }
     });
   }
@@ -258,7 +293,11 @@ export class FileHandle {
 
 // The string flags, as "r" or "a+", or a number given to open as it is. The handle is made in
 // the same job as the descriptor, so a caller that stops waiting still has it closed.
-export async function open(path: string, flags: string | i64 = "r", mode: i64 = 0o666): Promise<FileHandle> throws IoError {
+export async function open(
+  path: string,
+  flags: string | i64 = "r",
+  mode: i64 = 0o666,
+): Promise<FileHandle> throws IoError {
   return await spawnBlocking(() => {
     const fd = openSync(path, flags, mode);
     return new FileHandle(unsafe { fsh_rt_fd_hold(fd) });
@@ -298,14 +337,19 @@ export class AsyncTempPath {
   }
 }
 
-export async function mkdtempDisposable(prefix: string): Promise<AsyncTempPath> throws IoError {
+export async function mkdtempDisposable(
+  prefix: string,
+): Promise<AsyncTempPath> throws IoError {
   const path = await mkdtemp(prefix);
   return new AsyncTempPath(path);
 }
 
 export const constants = new FsConstants();
 
-export async function access(path: string, mode: i64 = 0): Promise<void> throws IoError {
+export async function access(
+  path: string,
+  mode: i64 = 0,
+): Promise<void> throws IoError {
   await spawnBlocking(() => pathAccess(path, mode));
 }
 
@@ -316,25 +360,43 @@ function seconds(time: f64 | Date): f64 {
   return time < 0 && time - time === 0 ? (Date.now() as f64) / 1000 : time;
 }
 
-export async function utimes(path: string, atime: f64 | Date, mtime: f64 | Date): Promise<void> throws IoError {
+export async function utimes(
+  path: string,
+  atime: f64 | Date,
+  mtime: f64 | Date,
+): Promise<void> throws IoError {
   const [a, m] = [seconds(atime), seconds(mtime)];
   await spawnBlocking(() => pathUtimes(path, a, m, true));
 }
 
-export async function lutimes(path: string, atime: f64 | Date, mtime: f64 | Date): Promise<void> throws IoError {
+export async function lutimes(
+  path: string,
+  atime: f64 | Date,
+  mtime: f64 | Date,
+): Promise<void> throws IoError {
   const [a, m] = [seconds(atime), seconds(mtime)];
   await spawnBlocking(() => pathUtimes(path, a, m, false));
 }
 
-export async function chmod(path: string, mode: i64 | string): Promise<void> throws IoError {
+export async function chmod(
+  path: string,
+  mode: i64 | string,
+): Promise<void> throws IoError {
   await spawnBlocking(() => chmodSync(path, mode));
 }
 
-export async function symlink(target: string, path: string, _type: "dir" | "file" | "junction" | null = null): Promise<void> throws IoError {
+export async function symlink(
+  target: string,
+  path: string,
+  _type: "dir" | "file" | "junction" | null = null,
+): Promise<void> throws IoError {
   await spawnBlocking(() => pathLink(target, path, true));
 }
 
-export async function link(existingPath: string, newPath: string): Promise<void> throws IoError {
+export async function link(
+  existingPath: string,
+  newPath: string,
+): Promise<void> throws IoError {
   await spawnBlocking(() => pathLink(existingPath, newPath, false));
 }
 
@@ -346,37 +408,65 @@ export async function realpath(path: string): Promise<string> throws IoError {
   return await spawnBlocking(() => pathRealNative(path));
 }
 
-export type FileChangeInfo = { eventType: "rename" | "change"; filename: string | null };
+export type FileChangeInfo = {
+  eventType: "rename" | "change";
+  filename: string | null;
+};
 
 declare function fsh_rt_watch_open(path: Ptr<u8>, recursive: i64): i64;
 declare function fsh_rt_watch_hold(handle: i64): void;
-declare function fsh_rt_watch_wait(handle: i64, out: MutPtr<u8>, size: i64): i64;
+declare function fsh_rt_watch_wait(
+  handle: i64,
+  out: MutPtr<u8>,
+  size: i64,
+): i64;
 declare function fsh_rt_watch_close(handle: i64): void;
 
 // Changes under a path as they happen. The watcher starts here, so a
 // missing path throws at the call. Where an iterator throws an AbortError once
 // the signal aborts, this one ends: a generator that throws has a type no parameter can name, so
 // it couldn't be handed to a function that races its next() against a timer.
-export function watch(path: string, options: { recursive?: boolean; signal?: AbortSignal } = {}): AsyncGenerator<FileChangeInfo> throws IoError {
-  if (path.includes("\0")) throw invalid("The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received \"" + path.replaceAll("\0", "\\u0000") + "\"");
-  const handle = unsafe { fsh_rt_watch_open(cString(path), options.recursive === true ? 1 : 0) };
+export function watch(
+  path: string,
+  options: { recursive?: boolean; signal?: AbortSignal } = {},
+): AsyncGenerator<FileChangeInfo> throws IoError {
+  if (path.includes("\0"))
+    throw invalid(
+      "The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received \"" +
+        path.replaceAll("\0", "\\u0000") +
+        '"',
+    );
+  const handle = unsafe {
+    fsh_rt_watch_open(cString(path), options.recursive === true ? 1 : 0)
+  };
   if (handle < 0) throw failed(handle, "watch", path);
   return watchChanges(handle, options.signal ?? new AbortController().signal);
 }
 
 // A wait the iterator stops awaiting stays in its frame and is resumed by the next call, so racing
 // next() against something else loses nothing.
-async function* watchChanges(handle: i64, signal: AbortSignal): AsyncGenerator<FileChangeInfo> {
+async function* watchChanges(
+  handle: i64,
+  signal: AbortSignal,
+): AsyncGenerator<FileChangeInfo> {
   while (true) {
     let got: string | null = null;
-    if (!signal.aborted) got = await Promise.race([watchWaited(handle), watchAborted(signal.clone())]);
+    if (!signal.aborted)
+      got = await Promise.race([
+        watchWaited(handle),
+        watchAborted(signal.clone()),
+      ]);
     if (got === null) {
-      unsafe { fsh_rt_watch_close(handle) };
+      unsafe {
+        fsh_rt_watch_close(handle);
+      }
       return;
     }
     for (const line of got.split("\0")) {
       if (line === "") continue;
-      const eventType: "rename" | "change" = line.startsWith("c") ? "change" : "rename";
+      const eventType: "rename" | "change" = line.startsWith("c")
+        ? "change"
+        : "rename";
       yield { eventType, filename: line.slice(1) };
     }
   }
@@ -384,7 +474,9 @@ async function* watchChanges(handle: i64, signal: AbortSignal): AsyncGenerator<F
 
 // The hold comes before the job reaches the pool, so a close racing it can't free the watcher first.
 async function watchWaited(handle: i64): Promise<string | null> {
-  unsafe { fsh_rt_watch_hold(handle) };
+  unsafe {
+    fsh_rt_watch_hold(handle);
+  }
   const got = await spawnBlocking(() => {
     let out: u8[] = new Array(65536).fill(0 as u8);
     const n = unsafe { fsh_rt_watch_wait(handle, mutPtrOf(out[0]), 65536) };
@@ -407,13 +499,20 @@ async function watchAborted(signal: AbortSignal): Promise<string | null> {
 // as its directory is read, so the order is the walk's. A directory matching an exclude pattern is
 // neither yielded nor read. A directory that can't be read is passed over, as Node passes it, and
 // links to directories aren't followed.
-export function glob(pattern: string | string[], options: { cwd?: string; exclude?: string[] } = {}): AsyncGenerator<string> {
+export function glob(
+  pattern: string | string[],
+  options: { cwd?: string; exclude?: string[] } = {},
+): AsyncGenerator<string> {
   const patterns = typeof pattern === "string" ? [pattern] : pattern;
   const none: string[] = [];
   return globbed(patterns, options.cwd ?? ".", options.exclude ?? none);
 }
 
-async function* globbed(patterns: string[], cwd: string, exclude: string[]): AsyncGenerator<string> {
+async function* globbed(
+  patterns: string[],
+  cwd: string,
+  exclude: string[],
+): AsyncGenerator<string> {
   let seen = new Set<string>();
   for (const written of patterns) {
     let pattern = written;
@@ -422,13 +521,22 @@ async function* globbed(patterns: string[], cwd: string, exclude: string[]): Asy
     // The walk starts below the segments with no wildcard, and goes no deeper than the pattern
     // unless it has a '**'.
     let fixed: i64 = 0;
-    while (fixed + 1 < (segments.length as i64) && !hasMagic(segments[fixed as usize])) fixed++;
-    const root = fixed === 1 && segments[0] === "" ? "/" : segments.slice(0, fixed).join("/");
+    while (
+      fixed + 1 < (segments.length as i64) &&
+      !hasMagic(segments[fixed as usize])
+    )
+      fixed++;
+    const root =
+      fixed === 1 && segments[0] === ""
+        ? "/"
+        : segments.slice(0, fixed).join("/");
     const rest = segments.slice(fixed);
-    const depth = rest.includes("**") ? -1 : rest.length as i64;
+    const depth = rest.includes("**") ? -1 : (rest.length as i64);
     // A wildcard never matches a name starting with '.', so only a pattern writing one reads such a directory.
     let dotted = false;
-    for (const s of rest) if (s.startsWith(".") || s.includes("{.") || s.includes(",.")) dotted = true;
+    for (const s of rest)
+      if (s.startsWith(".") || s.includes("{.") || s.includes(",."))
+        dotted = true;
     let dirs: string[] = [root];
     let levels: i64[] = [1];
     let next: usize = 0;
@@ -444,7 +552,12 @@ async function* globbed(patterns: string[], cwd: string, exclude: string[]): Asy
         continue;
       }
       // 'src/**' matches src itself, as Node's glob gives it.
-      if (level === 1 && dir !== "" && rest.every((s) => s === "**") && !seen.has(dir)) {
+      if (
+        level === 1 &&
+        dir !== "" &&
+        rest.every((s) => s === "**") &&
+        !seen.has(dir)
+      ) {
         seen.add(dir.clone());
         yield dir;
       }
@@ -455,7 +568,11 @@ async function* globbed(patterns: string[], cwd: string, exclude: string[]): Asy
           seen.add(path.clone());
           yield path.clone();
         }
-        if (e.isDirectory() && (depth < 0 || level < depth) && (dotted || !e.name.startsWith("."))) {
+        if (
+          e.isDirectory() &&
+          (depth < 0 || level < depth) &&
+          (dotted || !e.name.startsWith("."))
+        ) {
           dirs.push(path);
           levels.push(level + 1);
         }
@@ -465,7 +582,12 @@ async function* globbed(patterns: string[], cwd: string, exclude: string[]): Asy
 }
 
 function hasMagic(segment: string): boolean {
-  return segment.includes("*") || segment.includes("?") || segment.includes("[") || segment.includes("{");
+  return (
+    segment.includes("*") ||
+    segment.includes("?") ||
+    segment.includes("[") ||
+    segment.includes("{")
+  );
 }
 
 function under(dir: string, name: string): string {

@@ -6,7 +6,15 @@
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
 import type { Expr } from "./parser.fsh";
-import { complement, intersect, normalize, parsePattern, type Ranges, type RegexNode, type RegexTables } from "./regex.fsh";
+import {
+  complement,
+  intersect,
+  normalize,
+  parsePattern,
+  type Ranges,
+  type RegexNode,
+  type RegexTables,
+} from "./regex.fsh";
 import { forEachChild, type AnyNode } from "./walk.fsh";
 
 const TOP: u32 = 0x10ffff;
@@ -15,22 +23,42 @@ const TOP: u32 = 0x10ffff;
 type Literal = { pattern: string; flags: string; start: usize; end: usize };
 // `js`: names bound to a JS package's values; `consts`: the `const`s a literal initializes, by
 // name; `names`: the names whose pattern leaves; `leaving`: the literals that leave, by start.
-type Seen = { js: Set<string>; consts: Map<string, Literal>; names: Set<string>; leaving: Map<usize, Literal> };
+type Seen = {
+  js: Set<string>;
+  consts: Map<string, Literal>;
+  names: Set<string>;
+  leaving: Map<usize, Literal>;
+};
 
 // The W0017 warnings for the patterns of one of the program's own files that leave Fish's engine.
 // ponytail: names are matched within the file, not by scope, so a shadowing name can be taken for
 // the const it shadows; resolve through the checker's locals if that misleads.
-export function blowupsIn(m: Ref<Module>, tables: Mut<RegexTables>): CompileError[] {
-  let seen: Seen = { js: jsImports(m), consts: new Map<string, Literal>(), names: new Set<string>(), leaving: new Map<usize, Literal>() };
+export function blowupsIn(
+  m: Ref<Module>,
+  tables: Mut<RegexTables>,
+): CompileError[] {
+  let seen: Seen = {
+    js: jsImports(m),
+    consts: new Map<string, Literal>(),
+    names: new Set<string>(),
+    leaving: new Map<usize, Literal>(),
+  };
   patternsIn({ of: "stmts", node: m.statements }, seen);
   for (const n of seen.names) {
     const l = seen.consts.get(n);
-    if (l !== undefined) seen.leaving.set(l.start, { pattern: l.pattern, flags: l.flags, start: l.start, end: l.end });
+    if (l !== undefined)
+      seen.leaving.set(l.start, {
+        pattern: l.pattern,
+        flags: l.flags,
+        start: l.start,
+        end: l.end,
+      });
   }
   let out: CompileError[] = [];
   for (const l of seen.leaving.values()) {
     const key = judge(l.pattern, l.flags, tables);
-    if (key !== undefined) out.push(catalogued("W0017", key, [], l.start, l.end));
+    if (key !== undefined)
+      out.push(catalogued("W0017", key, [], l.start, l.end));
   }
   out.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return out;
@@ -45,7 +73,8 @@ function jsImports(m: Ref<Module>): Set<string> {
     if (t === undefined || !t.path.startsWith("pkg:")) continue;
     if (s.default !== undefined) out.add(s.default!);
     if (s.namespace !== undefined) out.add(s.namespace!);
-    if (s.named !== undefined) for (const n of s.named!) if (!n.typeOnly) out.add(n.alias ?? n.name);
+    if (s.named !== undefined)
+      for (const n of s.named!) if (!n.typeOnly) out.add(n.alias ?? n.name);
   }
   return out;
 }
@@ -54,7 +83,9 @@ function patternsIn(n: AnyNode, seen: Mut<Seen>): void {
   if (n.of === "stmt") {
     const s = n.node;
     if (s.kind === "export" && s.body.kind === "let") {
-      for (const d of s.body.declarations) if (d.init !== undefined && d.init.kind === "string") given(d.init!, seen);
+      for (const d of s.body.declarations)
+        if (d.init !== undefined && d.init.kind === "string")
+          given(d.init!, seen);
     }
     if (s.kind === "let" && s.keyword === "const") {
       for (const d of s.declarations) {
@@ -63,7 +94,8 @@ function patternsIn(n: AnyNode, seen: Mut<Seen>): void {
         const l = literal(init);
         if (l !== undefined) seen.consts.set(d.target.name, l!);
         const root = rootName(init);
-        if (root !== undefined && seen.js.has(root!)) seen.js.add(d.target.name);
+        if (root !== undefined && seen.js.has(root!))
+          seen.js.add(d.target.name);
       }
     }
   } else if (n.of === "expr") {
@@ -88,8 +120,10 @@ function given(e: Ref<Expr>, seen: Mut<Seen>): void {
 }
 
 function literal(e: Ref<Expr>): Literal | undefined {
-  if (e.kind === "regex") return { pattern: e.pattern, flags: e.flags, start: e.start, end: e.end };
-  if (e.kind === "string") return { pattern: e.value, flags: "", start: e.start, end: e.end };
+  if (e.kind === "regex")
+    return { pattern: e.pattern, flags: e.flags, start: e.start, end: e.end };
+  if (e.kind === "string")
+    return { pattern: e.value, flags: "", start: e.start, end: e.end };
   return undefined;
 }
 
@@ -114,7 +148,11 @@ function rootName(e: Ref<Expr>): string | undefined {
 
 // The message key for what is wrong with a pattern, or undefined when nothing is. A pattern that
 // doesn't parse is the checker's error, not this warning's.
-export function judge(source: string, flags: string, tables: Mut<RegexTables>): string | undefined {
+export function judge(
+  source: string,
+  flags: string,
+  tables: Mut<RegexTables>,
+): string | undefined {
   try {
     return verdict(parsePattern(source, flags, tables).tree);
   } catch {
@@ -126,7 +164,8 @@ function verdict(n: Ref<RegexNode>): string | undefined {
   switch (n.kind) {
     case "repeat":
       if (n.max === undefined && loose(n.body)) return "warnings.regexNested";
-      if (n.max === undefined && overlappingOptions(n.body)) return "warnings.regexOverlap";
+      if (n.max === undefined && overlappingOptions(n.body))
+        return "warnings.regexOverlap";
       return verdict(n.body);
     case "group":
     case "look":
@@ -173,7 +212,11 @@ function nullable(n: Ref<RegexNode>): boolean {
 function loose(n: Ref<RegexNode>): boolean {
   switch (n.kind) {
     case "repeat":
-      if ((n.max === undefined || (n.max! > n.min && n.max! > 1)) && !nullableOnly(n.body)) return true;
+      if (
+        (n.max === undefined || (n.max! > n.min && n.max! > 1)) &&
+        !nullableOnly(n.body)
+      )
+        return true;
       return n.min >= 1 && loose(n.body);
     case "group":
       return loose(n.body);
@@ -183,7 +226,8 @@ function loose(n: Ref<RegexNode>): boolean {
       for (let i: usize = 0; i < n.items.length; i++) {
         if (!loose(n.items[i]!)) continue;
         let rest = true;
-        for (let j: usize = 0; j < n.items.length; j++) if (j !== i && !nullable(n.items[j]!)) rest = false;
+        for (let j: usize = 0; j < n.items.length; j++)
+          if (j !== i && !nullable(n.items[j]!)) rest = false;
         if (rest) return true;
       }
       return false;
@@ -240,7 +284,12 @@ function overlappingOptions(n: Ref<RegexNode>): boolean {
   const sets = n.options.map((o) => single(o));
   for (let i: usize = 0; i < sets.length; i++) {
     for (let j: usize = i + 1; j < sets.length; j++) {
-      if (sets[i] !== undefined && sets[j] !== undefined && overlaps(sets[i]!, sets[j]!)) return true;
+      if (
+        sets[i] !== undefined &&
+        sets[j] !== undefined &&
+        overlaps(sets[i]!, sets[j]!)
+      )
+        return true;
     }
   }
   return false;

@@ -11,7 +11,8 @@ export type Names = { local: Set<string>; madeUp: Map<string, string> };
 // file's (`helper-fsh2`), and with made-up names shown as the user knows them.
 export function shown(text: string, names: Ref<Names>): string {
   let out = text;
-  for (const [name, display] of names.madeUp) out = quotedAs(out, name, display);
+  for (const [name, display] of names.madeUp)
+    out = quotedAs(out, name, display);
   return out.replace(/(?<=[\w$])-fsh\d+\b/g, "");
 }
 
@@ -19,12 +20,21 @@ export function shown(text: string, names: Ref<Names>): string {
 function quotedAs(text: string, name: string, display: string): string {
   let out = "";
   let from: usize = 0;
-  for (let found = text.indexOf(`'${name}`); found >= 0; found = text.indexOf(`'${name}`, from as i64)) {
+  for (
+    let found = text.indexOf(`'${name}`);
+    found >= 0;
+    found = text.indexOf(`'${name}`, from as i64)
+  ) {
     const at = found as usize;
     let end = at + name.length + 1;
     if (text.startsWith("-fsh", end as i64)) {
       let digits = end + 4;
-      while (digits < text.length && text.charAt(digits as i64) >= "0" && text.charAt(digits as i64) <= "9") digits++;
+      while (
+        digits < text.length &&
+        text.charAt(digits as i64) >= "0" &&
+        text.charAt(digits as i64) <= "9"
+      )
+        digits++;
       if (digits > end + 4) end = digits;
     }
     if (text.charAt(end as i64) !== "'") {
@@ -40,20 +50,45 @@ function quotedAs(text: string, name: string, display: string): string {
 
 // `text` with the hoisted names in it as they were written.
 export function written(text: string, names: Ref<Names>): string {
-  return text.replace(/([\w$]+)@m?\d+/g, (m, name: string) => (names.local.has(m) ? name : m));
+  return text.replace(/([\w$]+)@m?\d+/g, (m, name: string) =>
+    names.local.has(m) ? name : m,
+  );
 }
 
-// A second location an error refers to, like where a value was moved. One raised by key carries
+// Another location an error refers to, like where a value was moved. One raised by key carries
 // the catalog's `key` and its `args`, as an error raised through `catalogued` does.
-export type Note = { message: string; start: usize; end: usize; key?: string; args?: string[] };
+export type Note = {
+  message: string;
+  start: usize;
+  end: usize;
+  key?: string;
+  args?: string[];
+};
 
 // A note whose message is the catalog's `key` with `args`, raised with its English text.
-export function noted(key: string, args: string[], start: usize, end: usize): Note {
+export function noted(
+  key: string,
+  args: string[],
+  start: usize,
+  end: usize,
+): Note {
   return { message: message(key, args), start, end, key, args };
 }
 
 export function copyNote(n: Ref<Note>): Note {
-  return n.key === undefined ? { message: n.message, start: n.start, end: n.end } : { message: n.message, start: n.start, end: n.end, key: n.key!, args: [...n.args!] };
+  return n.key === undefined
+    ? { message: n.message, start: n.start, end: n.end }
+    : {
+        message: n.message,
+        start: n.start,
+        end: n.end,
+        key: n.key!,
+        args: [...n.args!],
+      };
+}
+
+export function copyNotes(notes: Ref<Note[]>): Note[] {
+  return notes.map((n) => copyNote(n));
 }
 
 // One source-range replacement in program offset space, resolved to a file via `sourceOf`.
@@ -65,20 +100,33 @@ export type Fix = { message: string; edits: TextEdit[]; kind: FixKind };
 // A move or a loan the move checker made, for a run that asked its session to log them: the
 // span of what moved or was lent, what happened as a message says it, and for a loan a variable
 // holds, where its holder is last used. Offsets are the program's, as an error's are.
-export type BorrowEvent = { kind: "move" | "lend"; start: usize; end: usize; text: string; until?: usize };
+export type BorrowEvent = {
+  kind: "move" | "lend";
+  start: usize;
+  end: usize;
+  text: string;
+  until?: usize;
+};
 
 // A file of a program other than the one an error is rendered against, from `base` on. `moves`
 // is set once `fishc watch` checks it again from what it kept: the nodes it kept hold their
 // first positions, and each stretch of those, as its start, its end and its start in `src` now,
 // says where they are now.
-export type Source = { base: usize; src: string; file: string; moves?: [usize, usize, usize][] };
+export type Source = {
+  base: usize;
+  src: string;
+  file: string;
+  moves?: [usize, usize, usize][];
+};
 
 // Where an offset into a source's file is in its text now.
 export function movedOffset(s: Ref<Source>, offset: usize): usize {
   if (s.moves === undefined) return offset;
-  for (const [a, b, x] of s.moves!) if (offset >= a && offset < b) return offset - a + x;
+  for (const [a, b, x] of s.moves!)
+    if (offset >= a && offset < b) return offset - a + x;
   // The end of a span is just past its stretch.
-  for (const [a, b, x] of s.moves!) if (offset === b && b > a) return offset - a + x;
+  for (const [a, b, x] of s.moves!)
+    if (offset === b && b > a) return offset - a + x;
   return offset;
 }
 
@@ -93,7 +141,8 @@ export class CompileError extends Error {
   code: string;
   start: usize;
   end: usize;
-  note: Note | undefined;
+  // The other locations the error refers to, in the order they are rendered under it.
+  notes: Note[] = [];
   sources: Source[] = [];
   names: Names = { local: new Set(), madeUp: new Map() };
   // The errors a group from one build stands for, in source order; none for a single error.
@@ -110,27 +159,39 @@ export class CompileError extends Error {
   // after the message as `, found <token>`; empty for any other error.
   found: string = "";
   foundArgs: string[] = [];
+  // For an error reported only because another failed first, that error, also its last note. A
+  // group shows such errors only when `--all-errors` asks.
+  causedBy: Note | undefined = undefined;
 
-  constructor(code: string, message: string, start: usize, end: usize = start + 1, note?: Note) {
+  constructor(
+    code: string,
+    message: string,
+    start: usize,
+    end: usize = start + 1,
+    note?: Note,
+  ) {
     super(message);
     this.code = code;
     this.start = start;
     this.end = end;
-    this.note = note;
+    if (note !== undefined) this.notes.push(note!);
   }
 
   clone(): CompileError {
-    let out = new CompileError(
-      this.code,
-      this.message,
-      this.start,
-      this.end,
-      this.note === undefined ? undefined : copyNote(this.note!),
-    );
+    let out = new CompileError(this.code, this.message, this.start, this.end);
+    out.notes = copyNotes(this.notes);
     let sources: Source[] = [];
-    for (const s of this.sources) sources.push(s.moves !== undefined ? { base: s.base, src: s.src, file: s.file, moves: [...s.moves!] } : { base: s.base, src: s.src, file: s.file });
+    for (const s of this.sources)
+      sources.push(
+        s.moves !== undefined
+          ? { base: s.base, src: s.src, file: s.file, moves: [...s.moves!] }
+          : { base: s.base, src: s.src, file: s.file },
+      );
     out.sources = sources;
-    out.names = { local: new Set([...this.names.local]), madeUp: new Map([...this.names.madeUp]) };
+    out.names = {
+      local: new Set([...this.names.local]),
+      madeUp: new Map([...this.names.madeUp]),
+    };
     out.errors = this.errors.map((e) => e.clone());
     out.borrows = this.borrows.map((b) => ({ ...b }));
     out.fixes = copyFixes(this.fixes);
@@ -138,12 +199,19 @@ export class CompileError extends Error {
     out.args = [...this.args];
     out.found = this.found;
     out.foundArgs = [...this.foundArgs];
+    if (this.causedBy !== undefined) out.causedBy = copyNote(this.causedBy!);
     return out;
   }
 }
 
 // An error whose message is the catalog's `key` with `args`, raised with its English text.
-export function catalogued(code: string, key: string, args: string[], start: usize, end: usize = start + 1): CompileError {
+export function catalogued(
+  code: string,
+  key: string,
+  args: string[],
+  start: usize,
+  end: usize = start + 1,
+): CompileError {
   let e = new CompileError(code, message(key, args), start, end);
   e.key = key;
   e.args = args;
@@ -152,8 +220,20 @@ export function catalogued(code: string, key: string, args: string[], start: usi
 
 // A parse error: the catalog's `key` with `args`, then `, found` and the catalog's `found` with
 // `foundArgs`, raised with its English text.
-export function foundInstead(key: string, args: string[], found: string, foundArgs: string[], start: usize, end: usize): CompileError {
-  let e = new CompileError("E0001", message("parser.found", [message(key, args), message(found, foundArgs)]), start, end);
+export function foundInstead(
+  key: string,
+  args: string[],
+  found: string,
+  foundArgs: string[],
+  start: usize,
+  end: usize,
+): CompileError {
+  let e = new CompileError(
+    "E0001",
+    message("parser.found", [message(key, args), message(found, foundArgs)]),
+    start,
+    end,
+  );
   e.key = key;
   e.args = args;
   e.found = found;
@@ -166,7 +246,10 @@ export function foundInstead(key: string, args: string[], found: string, foundAr
 export function said(e: Ref<CompileError>, names: Ref<Names>): string {
   const lang = process.env.FISH_LANG ?? "";
   if (e.key === "" || lang === "") return shown(e.message, names);
-  const text = e.found === "" ? translated(e.key, e.args, lang, CATALOGS) : translatedFound(e.key, e.args, e.found, e.foundArgs, lang, CATALOGS);
+  const text =
+    e.found === ""
+      ? translated(e.key, e.args, lang, CATALOGS)
+      : translatedFound(e.key, e.args, e.found, e.foundArgs, lang, CATALOGS);
   return shown(text === undefined ? e.message : written(text!, names), names);
 }
 
@@ -183,7 +266,8 @@ export function copyFixes(fixes: Ref<Fix[]>): Fix[] {
   let out: Fix[] = [];
   for (const f of fixes) {
     let edits: TextEdit[] = [];
-    for (const e of f.edits) edits.push({ start: e.start, end: e.end, text: e.text });
+    for (const e of f.edits)
+      edits.push({ start: e.start, end: e.end, text: e.text });
     out.push({ message: f.message, edits, kind: f.kind });
   }
   return out;
@@ -199,7 +283,13 @@ export function withFixes(e: CompileError, fixes: Fix[]): CompileError {
 // is looked at.
 export class CompileErrors extends CompileError {
   constructor(errors: CompileError[]) {
-    super(errors[0]!.code, errors[0]!.message, errors[0]!.start, errors[0]!.end, errors[0]!.note === undefined ? undefined : copyNote(errors[0]!.note!));
+    super(
+      errors[0]!.code,
+      errors[0]!.message,
+      errors[0]!.start,
+      errors[0]!.end,
+    );
+    this.notes = copyNotes(errors[0]!.notes);
     this.fixes = copyFixes(errors[0]!.fixes);
     this.key = errors[0]!.key;
     this.args = [...errors[0]!.args];
@@ -210,7 +300,13 @@ export class CompileErrors extends CompileError {
 }
 
 export function compileErrors(errors: CompileError[]): CompileError {
-  let out = new CompileError(errors[0]!.code, errors[0]!.message, errors[0]!.start, errors[0]!.end, errors[0]!.note === undefined ? undefined : copyNote(errors[0]!.note!));
+  let out = new CompileError(
+    errors[0]!.code,
+    errors[0]!.message,
+    errors[0]!.start,
+    errors[0]!.end,
+  );
+  out.notes = copyNotes(errors[0]!.notes);
   out.fixes = copyFixes(errors[0]!.fixes);
   out.key = errors[0]!.key;
   out.args = [...errors[0]!.args];
@@ -240,19 +336,26 @@ export function copyNames(names: Ref<Names>): Names {
 // `e`'s messages with the hoisted names in them as written.
 function rename(e: Mut<CompileError>, names: Ref<Names>): void {
   e.message = written(e.message, names);
-  if (e.note !== undefined) {
-    let n = copyNote(e.note!);
-    n.message = written(n.message, names);
-    e.note = n;
-  }
+  for (let i: usize = 0; i < e.notes.length; i++)
+    e.notes[i]!.message = written(e.notes[i]!.message, names);
 }
 
 // Which source an offset is in: the entry file's, or another file's from `sources`, which ends
 // with std's when the program was loaded with it.
-export function sourceOf(src: string, file: string, offset: usize, sources: Ref<Source[]>): { src: string; file: string; offset: usize } {
+export function sourceOf(
+  src: string,
+  file: string,
+  offset: usize,
+  sources: Ref<Source[]>,
+): { src: string; file: string; offset: usize } {
   for (let i = sources.length; i > 0; i--) {
     const other: Ref<Source> = sources[i - 1]!;
-    if (offset >= other.base) return { src: other.src, file: other.file, offset: movedOffset(other, offset - other.base) };
+    if (offset >= other.base)
+      return {
+        src: other.src,
+        file: other.file,
+        offset: movedOffset(other, offset - other.base),
+      };
   }
   return { src, file, offset };
 }
@@ -293,52 +396,161 @@ export class Lines {
 
   locate(this: Mut<this>, file: string, src: string, offset: usize) {
     let i: usize = 0;
-    while (i < this.tables.length && (this.tables[i]!.file !== file || this.tables[i]!.length !== src.length)) i++;
-    if (i === this.tables.length) this.tables.push({ file, length: src.length, starts: lineStarts(src) });
+    while (
+      i < this.tables.length &&
+      (this.tables[i]!.file !== file || this.tables[i]!.length !== src.length)
+    )
+      i++;
+    if (i === this.tables.length)
+      this.tables.push({ file, length: src.length, starts: lineStarts(src) });
     return locateIn(src, this.tables[i]!.starts, offset);
   }
 }
 
 // Renders `file:line:col: error[E0201]: msg`, or another `kind` than `error`, followed by the
-// source line with a caret underline, then the same for its note. Only errors and warnings show
+// source line with a caret underline, then the same for each of its notes. Only errors and warnings show
 // the code: lint findings render through here under their rule's name. A group renders each
-// error, a blank line apart, then a line counting them, as Rust's does. With `colour`, the
-// location, label, message and caret line are painted for a terminal, as rustc paints them.
-// An error whose code `explanations` holds is followed by that text, the first time its code shows.
-export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false, explanations: Map<string, string> = new Map<string, string>()): string {
+// error, a blank line apart, then a line counting them, as Rust's does, and how many each file
+// has when they span several. Errors with a cause are folded into a line counting them unless
+// `all` asks for them. With `colour`, the location, label, message and caret line are painted
+// for a terminal, as rustc paints them. An error whose code `explanations` holds is followed by
+// that text, the first time its code shows.
+export function formatError(
+  e: Ref<CompileError>,
+  path: string,
+  program: string,
+  kind = "error",
+  colour = false,
+  all = false,
+  explanations: Map<string, string> = new Map<string, string>(),
+): string {
   let lines = new Lines();
-  let shown = new Set<string>();
+  let told = new Set<string>();
   if (e.errors.length > 1) {
-    const summary = `${paint("error", RED, colour)}${paint(`: could not compile due to ${e.errors.length} previous errors`, BOLD, colour)}`;
+    let caused: usize = 0;
+    for (const x of e.errors) if (x.causedBy !== undefined) caused++;
+    // Errors are never all folded away.
+    const folded = all || caused === e.errors.length ? 0 : caused;
+    const shown = e.errors.length - folded;
     let out: string[] = [];
-    for (const x of e.errors) out.push(rendered(x, e, path, program, kind, colour, lines) + explained(x.code, explanations, shown));
-    out.push(summary);
+    for (const x of e.errors)
+      if (folded === 0 || x.causedBy === undefined)
+        out.push(
+          rendered(x, e, path, program, kind, colour, lines) +
+            explained(x.code, explanations, told),
+        );
+    if (folded > 0)
+      out.push(
+        `${paint("note", BOLD, colour)}: ${folded === 1 ? message("diag.foldedOne", []) : message("diag.folded", [`${folded}`])}`,
+      );
+    if (shown > 1)
+      out.push(
+        `${paint("error", RED, colour)}${paint(`: could not compile due to ${shown} previous errors${perFile(e, folded > 0, path, program)}`, BOLD, colour)}`,
+      );
     return out.join("\n\n");
   }
-  return rendered(e, e, path, program, kind, colour, lines) + explained(e.code, explanations, shown);
+  return (
+    rendered(e, e, path, program, kind, colour, lines) +
+    explained(e.code, explanations, told)
+  );
 }
 
-// `code`'s explanation after a blank line, or "" when it has none or `shown` already holds it.
-function explained(code: string, explanations: Ref<Map<string, string>>, shown: Mut<Set<string>>): string {
+// `code`'s explanation after a blank line, or "" when it has none or `told` already holds it.
+function explained(
+  code: string,
+  explanations: Ref<Map<string, string>>,
+  told: Mut<Set<string>>,
+): string {
   const text = explanations.get(code);
-  if (text === undefined || shown.has(code)) return "";
-  shown.add(code);
+  if (text === undefined || told.has(code)) return "";
+  told.add(code);
   return `\n\n${text}`;
+}
+
+// How many of a group's shown errors each file has, in the order the files first appear, as
+// `: 2 in a.fsh, 1 in b.fsh`; empty when they are all in one file.
+function perFile(
+  group: Ref<CompileError>,
+  folding: boolean,
+  path: string,
+  program: string,
+): string {
+  let files: string[] = [];
+  let counts: usize[] = [];
+  for (const x of group.errors) {
+    if (folding && x.causedBy !== undefined) continue;
+    const sources: Ref<Source[]> =
+      x.sources.length > 0 ? x.sources : group.sources;
+    const file = sourceOf(program, path, x.start, sources).file;
+    const i = files.indexOf(file);
+    if (i < 0) {
+      files.push(file);
+      counts.push(1);
+    } else counts[i as usize] = counts[i as usize]! + 1;
+  }
+  if (files.length < 2) return "";
+  let parts: string[] = [];
+  for (let i: usize = 0; i < files.length; i++)
+    parts.push(`${counts[i]!} in ${files[i]!}`);
+  return `: ${parts.join(", ")}`;
 }
 
 // One error, rendered against its group's sources when it has none of its own, and with the
 // names its group's compilation made up.
-function rendered(e: Ref<CompileError>, group: Ref<CompileError>, path: string, program: string, kind: string, colour: boolean, lines: Mut<Lines>): string {
+function rendered(
+  e: Ref<CompileError>,
+  group: Ref<CompileError>,
+  path: string,
+  program: string,
+  kind: string,
+  colour: boolean,
+  lines: Mut<Lines>,
+): string {
   const as = e.code === NOTE ? "note" : kind;
   const head = as === "error" || as === "warning" ? `${as}[${e.code}]` : as;
   const tone = as === "error" ? RED : as === "warning" ? YELLOW : BOLD;
-  const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
-  const out = noteLines(head, said(e, group.names), e, tone, path, program, sources, colour, lines);
-  return (e.note === undefined ? out : out.concat(noteLines("note", noteSaid(e.note!, group.names), e.note!, BOLD, path, program, sources, colour, lines))).join("\n");
+  const sources: Ref<Source[]> =
+    e.sources.length > 0 ? e.sources : group.sources;
+  let out = noteLines(
+    head,
+    said(e, group.names),
+    e,
+    tone,
+    path,
+    program,
+    sources,
+    colour,
+    lines,
+  );
+  for (const n of e.notes)
+    out = out.concat(
+      noteLines(
+        "note",
+        noteSaid(n, group.names),
+        n,
+        BOLD,
+        path,
+        program,
+        sources,
+        colour,
+        lines,
+      ),
+    );
+  return out.join("\n");
 }
 
 // A note's location line, saying `message`, its source line and its caret line.
-function noteLines(kind: string, message: string, note: Ref<Note>, tone: string, path: string, program: string, sources: Ref<Source[]>, colour: boolean, lines: Mut<Lines>): string[] {
+function noteLines(
+  kind: string,
+  message: string,
+  note: Ref<Note>,
+  tone: string,
+  path: string,
+  program: string,
+  sources: Ref<Source[]>,
+  colour: boolean,
+  lines: Mut<Lines>,
+): string[] {
   const { src, file, offset } = sourceOf(program, path, note.start, sources);
   // A position past its text would pad the caret line without end.
   const start = Math.min(offset, src.length);
@@ -356,28 +568,57 @@ function noteLines(kind: string, message: string, note: Ref<Note>, tone: string,
 
 // `fishc build --json`'s report: each of `found` as a diagnostic of `severity`, a group's errors each
 // on their own, with the file, the 1-based line and column, and the offsets into that file, of
-// where it starts and ends, and of its note. Versioned, so a tool can tell a later shape apart.
-export function diagnosticsJson(found: Ref<CompileError[]>, severity: string, path: string, program: string): string {
+// where it starts and ends, and of its notes: the first as `note`, every one in order as `notes`.
+// Versioned, so a tool can tell a later shape apart.
+export function diagnosticsJson(
+  found: Ref<CompileError[]>,
+  severity: string,
+  path: string,
+  program: string,
+): string {
   let out: string[] = [];
   for (const group of found) {
-    if (group.errors.length > 1) for (const e of group.errors) out.push(diagnosticJson(e, group, severity, path, program));
+    if (group.errors.length > 1)
+      for (const e of group.errors)
+        out.push(diagnosticJson(e, group, severity, path, program));
     else out.push(diagnosticJson(group, group, severity, path, program));
   }
   return `{"version":1,"diagnostics":[${out.join(",")}]}`;
 }
 
-function diagnosticJson(e: Ref<CompileError>, group: Ref<CompileError>, severity: string, path: string, program: string): string {
-  const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
+function diagnosticJson(
+  e: Ref<CompileError>,
+  group: Ref<CompileError>,
+  severity: string,
+  path: string,
+  program: string,
+): string {
+  const sources: Ref<Source[]> =
+    e.sources.length > 0 ? e.sources : group.sources;
   const head = `"severity":${JSON.stringify(e.code === NOTE ? "note" : severity)},"code":${JSON.stringify(e.code)},${rangeJson(said(e, group.names), e, path, program, sources)}`;
-  if (e.note === undefined) return `{${head}}`;
-  return `{${head},"note":{${rangeJson(noteSaid(e.note!, group.names), e.note!, path, program, sources)}}}`;
+  if (e.notes.length === 0) return `{${head}}`;
+  let notes: string[] = [];
+  for (const n of e.notes)
+    notes.push(
+      `{${rangeJson(noteSaid(n, group.names), n, path, program, sources)}}`,
+    );
+  return `{${head},"note":${notes[0]!},"notes":[${notes.join(",")}]}`;
 }
 
 // `message` and where it is, as JSON members.
-function rangeJson(message: string, note: Ref<Note>, path: string, program: string, sources: Ref<Source[]>): string {
+function rangeJson(
+  message: string,
+  note: Ref<Note>,
+  path: string,
+  program: string,
+  sources: Ref<Source[]>,
+): string {
   const { src, file, offset } = sourceOf(program, path, note.start, sources);
   const start = Math.min(offset, src.length);
-  const end = Math.min(start + (note.end > note.start ? note.end - note.start : 0), src.length);
+  const end = Math.min(
+    start + (note.end > note.start ? note.end - note.start : 0),
+    src.length,
+  );
   const from = locate(src, start);
   const to = locate(src, end);
   return `"message":${JSON.stringify(message)},"file":${JSON.stringify(file)},"line":${from.line},"column":${from.col},"endLine":${to.line},"endColumn":${to.col},"start":${start},"end":${end}`;
@@ -393,31 +634,50 @@ function paint(text: string, tone: string, colour: boolean): string {
 
 // An error, or each of a group's, as a GitHub Actions workflow command (`::error file=...::`), so a
 // CI run marks it on a pull request's changed lines. `kind` "warning" gives `::warning`.
-export function githubAnnotations(e: Ref<CompileError>, path: string, program: string, kind = "error"): string {
+export function githubAnnotations(
+  e: Ref<CompileError>,
+  path: string,
+  program: string,
+  kind = "error",
+): string {
   let lines = new Lines();
   if (e.errors.length <= 1) return annotation(e, e, path, program, kind, lines);
   let out: string[] = [];
-  for (const x of e.errors) out.push(annotation(x, e, path, program, kind, lines));
+  for (const x of e.errors)
+    out.push(annotation(x, e, path, program, kind, lines));
   return out.join("\n");
 }
 
-function annotation(e: Ref<CompileError>, group: Ref<CompileError>, path: string, program: string, kind: string, lines: Mut<Lines>): string {
+function annotation(
+  e: Ref<CompileError>,
+  group: Ref<CompileError>,
+  path: string,
+  program: string,
+  kind: string,
+  lines: Mut<Lines>,
+): string {
   const level = kind === "warning" ? "warning" : "error";
-  const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
+  const sources: Ref<Source[]> =
+    e.sources.length > 0 ? e.sources : group.sources;
   const { src, file, offset } = sourceOf(program, path, e.start, sources);
   const start = Math.min(offset, src.length);
-  const end = Math.min(start + (e.end > e.start ? e.end - e.start : 0), src.length);
+  const end = Math.min(
+    start + (e.end > e.start ? e.end - e.start : 0),
+    src.length,
+  );
   const from = lines.locate(file, src, start);
   const to = lines.locate(file, src, end);
   let message = said(e, group.names);
-  if (e.note !== undefined) {
-    const n = sourceOf(program, path, e.note!.start, sources);
+  for (const note of e.notes) {
+    const n = sourceOf(program, path, note.start, sources);
     const at = lines.locate(n.file, n.src, Math.min(n.offset, n.src.length));
-    message += `\nnote: ${n.file}:${at.line}:${at.col}: ${noteSaid(e.note!, group.names)}`;
+    message += `\nnote: ${n.file}:${at.line}:${at.col}: ${noteSaid(note, group.names)}`;
   }
   return `::${level} file=${property(file)},line=${from.line},col=${from.col},endLine=${to.line},endColumn=${to.col},title=${property(`${level}[${e.code}]`)}::${escapedData(message)}`;
 }
 
 // GitHub's escaping of a workflow command's message, and further of a property's value.
-const escapedData = (text: string): string => text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
-const property = (text: string): string => escapedData(text).replaceAll(":", "%3A").replaceAll(",", "%2C");
+const escapedData = (text: string): string =>
+  text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+const property = (text: string): string =>
+  escapedData(text).replaceAll(":", "%3A").replaceAll(",", "%2C");

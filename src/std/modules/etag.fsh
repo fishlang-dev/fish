@@ -7,17 +7,23 @@ export type EtagOptions = { weak?: boolean };
 // characters of the SHA-1's base64.
 export function etagOf(body: Ref<u8[]>, weak: boolean = true): string {
   const digest = hash("sha1", body.clone(), "base64").slice(0, 27);
-  const tag = "\"" + (body.length as i64).toString(16) + "-" + digest + "\"";
+  const tag = '"' + (body.length as i64).toString(16) + "-" + digest + '"';
   return weak ? "W/" + tag : tag;
 }
 
 // Whether a request already holds the response tagged tag, as Express's fresh package decides: a
 // GET or HEAD whose If-None-Match names it, compared weakly, or is *, and that doesn't ask past
 // caches with Cache-Control: no-cache.
-function fresh(method: string, asked: string | null, cache: string | null, tag: string): boolean {
+function fresh(
+  method: string,
+  asked: string | null,
+  cache: string | null,
+  tag: string,
+): boolean {
   if ((method !== "GET" && method !== "HEAD") || asked === null) return false;
   if (cache !== null) {
-    for (const part of cache.split(",")) if (part.trim().toLowerCase() === "no-cache") return false;
+    for (const part of cache.split(","))
+      if (part.trim().toLowerCase() === "no-cache") return false;
   }
   const own = tag.startsWith("W/") ? tag.slice(2) : tag;
   for (const each of asked.split(",")) {
@@ -28,19 +34,32 @@ function fresh(method: string, asked: string | null, cache: string | null, tag: 
 }
 
 // The headers RFC 9110 has a 304 keep from the 200 it stands for.
-const KEPT = ["cache-control", "content-location", "date", "etag", "expires", "vary"];
+const KEPT = [
+  "cache-control",
+  "content-location",
+  "date",
+  "etag",
+  "expires",
+  "vary",
+];
 
 // A Router middleware tagging each whole body with an ETag, weak by default, and answering a GET
 // or HEAD whose If-None-Match names it with an empty 304. A tag the handler set is kept; a
 // streamed body, whose bytes aren't known until it is sent, and a bodiless status get none.
-export function etag(options: EtagOptions = {}): (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response> {
+export function etag(
+  options: EtagOptions = {},
+): (
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+) => Promise<Response> {
   const weak = options.weak ?? true;
   return async (req, next) => {
     const method = req.method.clone();
     const asked = req.headers.get("if-none-match");
     const cache = req.headers.get("cache-control");
     let res = await next(req);
-    if (res.status < 200 || res.status === 204 || res.status === 304) return res;
+    if (res.status < 200 || res.status === 204 || res.status === 304)
+      return res;
     let tag = res.headers.get("etag");
     if (tag === null) {
       if (res.__streamed()) return res;
@@ -67,7 +86,10 @@ export type CurrentResource = { etag?: string; lastModified?: i64 | Date };
 // the current ETag, compared strongly, or be * for a resource that exists; with no If-Match,
 // If-Unmodified-Since must not be before the last change, compared in whole seconds. A date that
 // doesn't parse is ignored, as the RFC says.
-export function precondition(req: Ref<Request>, current: CurrentResource): Response | null {
+export function precondition(
+  req: Ref<Request>,
+  current: CurrentResource,
+): Response | null {
   const tag = current.etag;
   const match = req.headers.get("if-match");
   if (match !== null) {
@@ -81,7 +103,7 @@ export function precondition(req: Ref<Request>, current: CurrentResource): Respo
   if (at === undefined) return null;
   const ms = changed instanceof Date ? changed.getTime() : changed;
   // Last-Modified is written in whole seconds, so the change is compared at that precision.
-  const whole = ms - ((ms % 1000) + 1000) % 1000;
+  const whole = ms - (((ms % 1000) + 1000) % 1000);
   return whole > at ? failed(tag) : null;
 }
 

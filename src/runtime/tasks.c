@@ -440,6 +440,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   fsh_context_retain(t->context);
   t->budget = fsh_timeouts_starting ? NULL : fsh_budget_now;
   if (t->budget) fsh_budget_spawned(t->budget);
+  if (!fsh_timeouts_starting && fsh_stats_on()) __atomic_add_fetch(&fsh_tasks_spawned, 1, __ATOMIC_RELAXED);
   fsh_timeouts_starting = 0;
   fsh_tl_spawn(t);
   fsh_alive_shard *shard = fsh_shard_of(t);

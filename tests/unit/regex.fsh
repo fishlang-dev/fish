@@ -2,15 +2,22 @@
 // with each case in a JSON file, for what JavaScript makes of each case. The corpora are seeded
 // with integer arithmetic and draw a case's text before its pattern is tried, so they hold
 // different cases from Bun's, as many of them.
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { build } from "../../src/main.fsh";
 import { compile, parsePattern, type RegexTables } from "../../src/regex.fsh";
-import { UNICODE_PROPERTIES, UNICODE_PROPERTIES_VERSION } from "../../src/uniprops.fsh";
-import { emojiScript, propertyScript, type Recorded } from "../../scripts/proptables.fsh";
+import {
+  UNICODE_PROPERTIES,
+  UNICODE_PROPERTIES_VERSION,
+} from "../../src/uniprops.fsh";
+import {
+  emojiScript,
+  propertyScript,
+  type Recorded,
+} from "../../scripts/proptables.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { ranFor, reference, same } from "./support.fsh";
 
@@ -67,14 +74,21 @@ function remove(dir: string): void {
 }
 
 // JavaScript's answer for each case, as recorded from Bun under `key`.
-function asked(key: string, dir: string, mode: string, cases: Ref<Case[]>): string[] {
+function asked(
+  key: string,
+  dir: string,
+  mode: string,
+  cases: Ref<Case[]>,
+): string[] {
   try {
     const script = join(dir, "oracle.js");
     const file = join(dir, "cases.json");
     const listed = `[${cases.map((c) => `[${JSON.stringify(c.p)},${JSON.stringify(c.f)},${JSON.stringify(c.s)}]`).join(",\n")}]`;
     writeFileSync(script, oracle());
     writeFileSync(file, listed);
-    const run = reference(key, `${oracle()}\n${mode}\n${listed}`, () => ranFor("bun", [script, mode, file]));
+    const run = reference(key, `${oracle()}\n${mode}\n${listed}`, () =>
+      ranFor("bun", [script, mode, file]),
+    );
     assert(run.status === 0, `bun failed: ${run.stderr}`);
     return JSON.parse<string[]>(run.stdout);
   } catch (e) {
@@ -83,17 +97,115 @@ function asked(key: string, dir: string, mode: string, cases: Ref<Case[]>): stri
   }
 }
 
-const PIECES: string[] = ["a", "b", "\\", "(", ")", "(?:", "(?=", "(?!", "(?<=", "(?<!", "(?<n>", "(?<m>", "\\k<n>", "\\k", "[", "]", "[^", "-", "^", "$", ".", "*", "+", "?", "{", "}", "{2}", "{1,3}", "{3,1}", "{2,}", "|", "\\d", "\\W", "\\b", "\\B", "\\1", "\\2", "\\0", "\\01", "\\8", "\\x4", "\\x41", "\\u0041", "\\u{41}", "\\uD83D\\uDE00", "\\c", "\\cA", "\\c1", "\\p{L}", "\\P{Lu}", "\\p{Foo}", "\\q{ab|c}", "&&", "--", "\\-", "\\/", "/", "😀", "\\n", "\\z", "(?i:", "(?-i:", "(?m-s:", "(?ii:", "[a-z]", "[z-a]", "[\\d-z]", "\\s", "_", "&", "!", "\\&", "[[a]--b]", "[\\q{}]", "[a&&&b]", "[a--b--c]", "[a&&b--c]", "[^\\q{ab}]", "(?<n>a)|(?<n>b)", "(?<\\u0061>"];
-const FLAGS: string[] = ["", "u", "v", "i", "iu", "gm", "s", "y", "uv", "gg", "d"];
+const PIECES: string[] = [
+  "a",
+  "b",
+  "\\",
+  "(",
+  ")",
+  "(?:",
+  "(?=",
+  "(?!",
+  "(?<=",
+  "(?<!",
+  "(?<n>",
+  "(?<m>",
+  "\\k<n>",
+  "\\k",
+  "[",
+  "]",
+  "[^",
+  "-",
+  "^",
+  "$",
+  ".",
+  "*",
+  "+",
+  "?",
+  "{",
+  "}",
+  "{2}",
+  "{1,3}",
+  "{3,1}",
+  "{2,}",
+  "|",
+  "\\d",
+  "\\W",
+  "\\b",
+  "\\B",
+  "\\1",
+  "\\2",
+  "\\0",
+  "\\01",
+  "\\8",
+  "\\x4",
+  "\\x41",
+  "\\u0041",
+  "\\u{41}",
+  "\\uD83D\\uDE00",
+  "\\c",
+  "\\cA",
+  "\\c1",
+  "\\p{L}",
+  "\\P{Lu}",
+  "\\p{Foo}",
+  "\\q{ab|c}",
+  "&&",
+  "--",
+  "\\-",
+  "\\/",
+  "/",
+  "😀",
+  "\\n",
+  "\\z",
+  "(?i:",
+  "(?-i:",
+  "(?m-s:",
+  "(?ii:",
+  "[a-z]",
+  "[z-a]",
+  "[\\d-z]",
+  "\\s",
+  "_",
+  "&",
+  "!",
+  "\\&",
+  "[[a]--b]",
+  "[\\q{}]",
+  "[a&&&b]",
+  "[a--b--c]",
+  "[a&&b--c]",
+  "[^\\q{ab}]",
+  "(?<n>a)|(?<n>b)",
+  "(?<\\u0061>",
+];
+const FLAGS: string[] = [
+  "",
+  "u",
+  "v",
+  "i",
+  "iu",
+  "gm",
+  "s",
+  "y",
+  "uv",
+  "gg",
+  "d",
+];
 
 // Where the engine is more lenient than the standard, Fish follows the standard: under `u` or
 // `v`, an escaped character outside ASCII, and a class under `v` mixing a union with `--`.
 function lenient(p: string, f: string): boolean {
-  return (/[uv]/.test(f) && /\\[^\x00-\x7f]/.test(p)) || (f.includes("v") && /\[[^\]]*[^\[\]]\[[^\]]*\]--/.test(p));
+  return (
+    (/[uv]/.test(f) && /\\[^\x00-\x7f]/.test(p)) ||
+    (f.includes("v") && /\[[^\]]*[^\[\]]\[[^\]]*\]--/.test(p))
+  );
 }
 
 test("property escapes match what JavaScript's do", () => {
-  const asked = reference("regex-properties", propertyScript(), () => ranFor("bun", ["-e", propertyScript()]));
+  const asked = reference("regex-properties", propertyScript(), () =>
+    ranFor("bun", ["-e", propertyScript()]),
+  );
   same(asked.stderr, "", "recording the properties");
   let recorded: Recorded = { unicode: "", properties: [] };
   try {
@@ -101,7 +213,11 @@ test("property escapes match what JavaScript's do", () => {
   } catch (e) {
     assert(false, `the recorded properties don't parse: ${e.message}`);
   }
-  same(recorded.unicode, UNICODE_PROPERTIES_VERSION, "the Unicode version the properties were recorded at");
+  same(
+    recorded.unicode,
+    UNICODE_PROPERTIES_VERSION,
+    "the Unicode version the properties were recorded at",
+  );
   let t = tables();
   let wrong: string[] = [];
   for (const p of recorded.properties) {
@@ -116,15 +232,36 @@ test("property escapes match what JavaScript's do", () => {
       if (got !== want) wrong.push(`\\p{${body}}`);
     }
   }
-  assert(UNICODE_PROPERTIES.length > 0 && wrong.length === 0, `property escapes differ from the recorded ones; regenerate them with \`fishc run scripts/uniprops.fsh\`: ${wrong.slice(0, 10).join(", ")}`);
-  for (const body of ["Lu", "Uppercase_Letter", "General_Category=Lu", "gc=Uppercase_Letter", "Script=Latin", "Script_Extensions=Latn", "Alpha", "Any"]) {
+  assert(
+    UNICODE_PROPERTIES.length > 0 && wrong.length === 0,
+    `property escapes differ from the recorded ones; regenerate them with \`fishc run scripts/uniprops.fsh\`: ${wrong.slice(0, 10).join(", ")}`,
+  );
+  for (const body of [
+    "Lu",
+    "Uppercase_Letter",
+    "General_Category=Lu",
+    "gc=Uppercase_Letter",
+    "Script=Latin",
+    "Script_Extensions=Latn",
+    "Alpha",
+    "Any",
+  ]) {
     try {
       parsePattern(`\\p{${body}}`, "u", t);
     } catch (_e) {
       assert(false, `\\p{${body}} is refused`);
     }
   }
-  for (const body of ["lu", "Script", "General_Category", "Lu=Lu", "Alphabetic=Yes", "sc=Hrkt", "Script=", "ascii"]) {
+  for (const body of [
+    "lu",
+    "Script",
+    "General_Category",
+    "Lu=Lu",
+    "Alphabetic=Yes",
+    "sc=Hrkt",
+    "Script=",
+    "ascii",
+  ]) {
     let refused = false;
     try {
       parsePattern(`\\p{${body}}`, "u", t);
@@ -177,13 +314,24 @@ test("properties of strings match what JavaScript's do", () => {
     let got = "refused";
     try {
       const tree = parsePattern(`\\p{${a.name}}`, "v", t).tree;
-      if (tree.kind === "set") got = `${JSON.stringify(tree.ranges)} ${JSON.stringify(tree.strings.toSorted())}`;
+      if (tree.kind === "set")
+        got = `${JSON.stringify(tree.ranges)} ${JSON.stringify(tree.strings.toSorted())}`;
     } catch (_e) {}
     const want = `${JSON.stringify(a.ranges)} ${JSON.stringify(a.matched.map((i) => candidates[i as usize]!).toSorted())}`;
     if (got !== want) wrong.push(a.name);
   }
-  assert(wrong.length === 0, `properties of strings differ from JavaScript's; regenerate them with \`fishc run scripts/emoji.fsh\`: ${wrong.join(", ")}`);
-  const verdicts: [string, string, boolean][] = [["\\P{RGI_Emoji}", "v", false], ["\\p{RGI_Emoji}", "u", false], ["[^\\p{RGI_Emoji}]", "v", false], ["[^\\q{ab}--\\q{ab}]", "v", false], ["[^a&&\\p{RGI_Emoji}]", "v", true], ["[^\\q{a|b}]", "v", true]];
+  assert(
+    wrong.length === 0,
+    `properties of strings differ from JavaScript's; regenerate them with \`fishc run scripts/emoji.fsh\`: ${wrong.join(", ")}`,
+  );
+  const verdicts: [string, string, boolean][] = [
+    ["\\P{RGI_Emoji}", "v", false],
+    ["\\p{RGI_Emoji}", "u", false],
+    ["[^\\p{RGI_Emoji}]", "v", false],
+    ["[^\\q{ab}--\\q{ab}]", "v", false],
+    ["[^a&&\\p{RGI_Emoji}]", "v", true],
+    ["[^\\q{a|b}]", "v", true],
+  ];
   for (const [p, f, accepted] of verdicts) {
     let fish = true;
     try {
@@ -221,15 +369,92 @@ test("regex syntax is accepted and refused as JavaScript does", () => {
       fish = false;
     }
     const accepts = js[i] === "accepted";
-    if (accepts !== fish && !lenient(c.p, c.f)) wrong.push(`/${c.p}/${c.f}: JavaScript ${accepts ? "accepts" : "refuses"} it`);
+    if (accepts !== fish && !lenient(c.p, c.f))
+      wrong.push(
+        `/${c.p}/${c.f}: JavaScript ${accepts ? "accepts" : "refuses"} it`,
+      );
   }
-  assert(js.length === cases.length, `bun answered ${js.length} of ${cases.length} cases`);
+  assert(
+    js.length === cases.length,
+    `bun answered ${js.length} of ${cases.length} cases`,
+  );
   same(wrong.join("\n"), "", "patterns Fish judges differently");
 });
 
-const ATOMS: string[] = ["\\p{L}", "\\p{Lu}", "[\\p{L}--[a-z]]", "[\\q{ab|c}x]", "σ", "ς", "\\uD83D", "[😀-😂]", "a", "b", "c", ".", "[ab]", "[^a]", "\\d", "\\w", "\\s", "\\b", "\\B", "^", "$", "(a)", "(b|c)", "(?:ab)", "(a|)", "(?<n>a)", "\\1", "\\k<n>", "(?=a)", "(?!b)", "(?<=a)", "(?<!b)", "x", "\\n", "[a-c]", "(a*)", "(?:a|b)", "A", "😀", "[😀a]", "ß", "K", "k", "ſ", "s", "(?i:a)"];
-const QUANTIFIERS: string[] = ["", "", "", "*", "+", "?", "{2}", "{1,2}", "{0,}", "*?", "+?", "??"];
-const MATCH_FLAGS: string[] = ["", "i", "m", "s", "u", "iu", "im", "su", "v", "iv"];
+const ATOMS: string[] = [
+  "\\p{L}",
+  "\\p{Lu}",
+  "[\\p{L}--[a-z]]",
+  "[\\q{ab|c}x]",
+  "σ",
+  "ς",
+  "\\uD83D",
+  "[😀-😂]",
+  "a",
+  "b",
+  "c",
+  ".",
+  "[ab]",
+  "[^a]",
+  "\\d",
+  "\\w",
+  "\\s",
+  "\\b",
+  "\\B",
+  "^",
+  "$",
+  "(a)",
+  "(b|c)",
+  "(?:ab)",
+  "(a|)",
+  "(?<n>a)",
+  "\\1",
+  "\\k<n>",
+  "(?=a)",
+  "(?!b)",
+  "(?<=a)",
+  "(?<!b)",
+  "x",
+  "\\n",
+  "[a-c]",
+  "(a*)",
+  "(?:a|b)",
+  "A",
+  "😀",
+  "[😀a]",
+  "ß",
+  "K",
+  "k",
+  "ſ",
+  "s",
+  "(?i:a)",
+];
+const QUANTIFIERS: string[] = [
+  "",
+  "",
+  "",
+  "*",
+  "+",
+  "?",
+  "{2}",
+  "{1,2}",
+  "{0,}",
+  "*?",
+  "+?",
+  "??",
+];
+const MATCH_FLAGS: string[] = [
+  "",
+  "i",
+  "m",
+  "s",
+  "u",
+  "iu",
+  "im",
+  "su",
+  "v",
+  "iv",
+];
 
 function characters(): string[] {
   let out: string[] = [];
@@ -239,7 +464,11 @@ function characters(): string[] {
 
 // `count` patterns put together from atoms and quantifiers, each with a short string, that both
 // Fish and JavaScript accept, with what JavaScript gives for each in `mode`.
-function corpus(dir: string, mode: string, count: usize): { cases: Case[]; wants: string[] } {
+function corpus(
+  dir: string,
+  mode: string,
+  count: usize,
+): { cases: Case[]; wants: string[] } {
   const chars = characters();
   let seed: i64 = 3;
   const random = (n: usize): usize => {
@@ -250,7 +479,9 @@ function corpus(dir: string, mode: string, count: usize): { cases: Case[]; wants
   let tried: Case[] = [];
   while (tried.length < count * 2) {
     let p = "";
-    for (let k = random(5) + 1; k > 0; k--) p += ATOMS[random(ATOMS.length)]! + QUANTIFIERS[random(QUANTIFIERS.length)]!;
+    for (let k = random(5) + 1; k > 0; k--)
+      p +=
+        ATOMS[random(ATOMS.length)]! + QUANTIFIERS[random(QUANTIFIERS.length)]!;
     const f = MATCH_FLAGS[random(MATCH_FLAGS.length)]!;
     let s = "";
     for (let k = random(8); k > 0; k--) s += chars[random(chars.length)]!;
@@ -284,13 +515,21 @@ function ran(dir: string, name: string, src: string): string {
     return "";
   }
   const run = spawnSync("env", ["FISH_LEAKS=1", join(dir, name)]);
-  assert(!text(run.stderr).includes("fish: leaked"), `${name} leaked: ${text(run.stderr)}`);
+  assert(
+    !text(run.stderr).includes("fish: leaked"),
+    `${name} leaked: ${text(run.stderr)}`,
+  );
   return text(run.stdout);
 }
 
 // Each case whose printed line isn't JavaScript's. A line may hold a newline, so the output is
 // read case by case from the front rather than split.
-function disagreeing(cases: Ref<Case[]>, wants: Ref<string[]>, got: string, what: string): string {
+function disagreeing(
+  cases: Ref<Case[]>,
+  wants: Ref<string[]>,
+  got: string,
+  what: string,
+): string {
   let wrong: string[] = [];
   let at: i64 = 0;
   for (let i: usize = 0; i < cases.length; i++) {
@@ -302,41 +541,58 @@ function disagreeing(cases: Ref<Case[]>, wants: Ref<string[]>, got: string, what
     const end = got.indexOf("\n", at);
     const line = end < 0 ? got.slice(at) : got.slice(at, end);
     const c: Ref<Case> = cases[i]!;
-    wrong.push(`/${c.p}/${c.f} ${what} ${JSON.stringify(c.s)} gave ${line}, not ${wants[i]!}`);
-    at = end < 0 ? got.length as i64 : end + 1;
+    wrong.push(
+      `/${c.p}/${c.f} ${what} ${JSON.stringify(c.s)} gave ${line}, not ${wants[i]!}`,
+    );
+    at = end < 0 ? (got.length as i64) : end + 1;
   }
   return wrong.join("\n");
 }
 
-test("regex test agrees with JavaScript", () => {
-  const dir = temp();
-  const { cases, wants } = corpus(dir, "test", 400);
-  const body = cases.map((c) => `  console.log(/${c.p}/${c.f}.test(${JSON.stringify(c.s)}));`).join("\n");
-  const got = ran(dir, "corpus", `function main() {\n${body}\n}\n`);
-  remove(dir);
-  same(disagreeing(cases, wants, got, "test on"), "", "results");
-}, { timeout: 60_000 });
+test(
+  "regex test agrees with JavaScript",
+  () => {
+    const dir = temp();
+    const { cases, wants } = corpus(dir, "test", 400);
+    const body = cases
+      .map((c) => `  console.log(/${c.p}/${c.f}.test(${JSON.stringify(c.s)}));`)
+      .join("\n");
+    const got = ran(dir, "corpus", `function main() {\n${body}\n}\n`);
+    remove(dir);
+    same(disagreeing(cases, wants, got, "test on"), "", "results");
+  },
+  { timeout: 60_000 },
+);
 
-test("regex exec agrees with JavaScript", () => {
-  const dir = temp();
-  const { cases, wants } = corpus(dir, "exec", 400);
-  let t = tables();
-  let lines: string[] = [];
-  for (let i: usize = 0; i < cases.length; i++) {
-    const c: Ref<Case> = cases[i]!;
-    let parts = "";
-    try {
-      const captures = parsePattern(c.p, c.f, t).captures;
-      for (let k: usize = 0; k < captures.length; k++) parts += captures[k]!.optional ? `, m${i}[${k + 1}] ?? "-"` : `, m${i}[${k + 1}]`;
-    } catch (e) {
-      assert(false, e.message);
+test(
+  "regex exec agrees with JavaScript",
+  () => {
+    const dir = temp();
+    const { cases, wants } = corpus(dir, "exec", 400);
+    let t = tables();
+    let lines: string[] = [];
+    for (let i: usize = 0; i < cases.length; i++) {
+      const c: Ref<Case> = cases[i]!;
+      let parts = "";
+      try {
+        const captures = parsePattern(c.p, c.f, t).captures;
+        for (let k: usize = 0; k < captures.length; k++)
+          parts += captures[k]!.optional
+            ? `, m${i}[${k + 1}] ?? "-"`
+            : `, m${i}[${k + 1}]`;
+      } catch (e) {
+        assert(false, e.message);
+      }
+      lines.push(
+        `  const m${i} = /${c.p}/${c.f}.exec(${JSON.stringify(c.s)});\n  if (m${i} === null) console.log("null"); else console.log(m${i}.index, m${i}[0]${parts});`,
+      );
     }
-    lines.push(`  const m${i} = /${c.p}/${c.f}.exec(${JSON.stringify(c.s)});\n  if (m${i} === null) console.log("null"); else console.log(m${i}.index, m${i}[0]${parts});`);
-  }
-  const got = ran(dir, "exec", `function main() {\n${lines.join("\n")}\n}\n`);
-  remove(dir);
-  same(disagreeing(cases, wants, got, "exec on"), "", "results");
-}, { timeout: 60_000 });
+    const got = ran(dir, "exec", `function main() {\n${lines.join("\n")}\n}\n`);
+    remove(dir);
+    same(disagreeing(cases, wants, got, "exec on"), "", "results");
+  },
+  { timeout: 60_000 },
+);
 
 // Bun's 300 cases, built as two programs of 150, each case a function of its own, since building
 // them all at once runs past the test runner's 10 seconds: each distinct regex costs codegen about
@@ -361,18 +617,28 @@ function methodsAgree(half: usize): void {
     } catch (e) {
       assert(false, e.message);
     }
-    const split = optional ? `${s}.split(/${c.p}/${c.f}).map((x) => x ?? "-").join("|")` : `${s}.split(/${c.p}/${c.f}).join("|")`;
+    const split = optional
+      ? `${s}.split(/${c.p}/${c.f}).map((x) => x ?? "-").join("|")`
+      : `${s}.split(/${c.p}/${c.f}).join("|")`;
     const all = `(${s}.match(/${c.p}/g${c.f}) ?? ["none"]).join("|")`;
-    lines.push(`function case${i}() {\n  let each${i} = "";\n  for (const m of ${s}.matchAll(/${c.p}/g${c.f})) each${i} += m.index + ":" + m[0] + ";";\n` +
-      `  console.log(${s}.search(/${c.p}/${c.f}), ${split}, ${all}, each${i}, ${s}.replace(/${c.p}/g${c.f}, "<$&|$1|$\`>"), ${s}.replace(/${c.p}/${c.f}, (m) => "[" + m + "]"));\n}`);
+    lines.push(
+      `function case${i}() {\n  let each${i} = "";\n  for (const m of ${s}.matchAll(/${c.p}/g${c.f})) each${i} += m.index + ":" + m[0] + ";";\n` +
+        `  console.log(${s}.search(/${c.p}/${c.f}), ${split}, ${all}, each${i}, ${s}.replace(/${c.p}/g${c.f}, "<$&|$1|$\`>"), ${s}.replace(/${c.p}/${c.f}, (m) => "[" + m + "]"));\n}`,
+    );
   }
   let calls: string[] = [];
   for (let i: usize = 0; i < cases.length; i++) calls.push(`  case${i}();`);
-  const got = ran(dir, "methods", `${lines.join("\n")}\nfunction main() {\n${calls.join("\n")}\n}\n`);
+  const got = ran(
+    dir,
+    "methods",
+    `${lines.join("\n")}\nfunction main() {\n${calls.join("\n")}\n}\n`,
+  );
   remove(dir);
   same(disagreeing(cases, wants, got, "on"), "", "results");
 }
 
-test("string methods taking a regex agree with JavaScript", () => methodsAgree(0));
+test("string methods taking a regex agree with JavaScript", () =>
+  methodsAgree(0));
 
-test("string methods taking a regex agree with JavaScript, the second 150 cases", () => methodsAgree(1));
+test("string methods taking a regex agree with JavaScript, the second 150 cases", () =>
+  methodsAgree(1));

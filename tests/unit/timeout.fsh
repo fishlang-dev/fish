@@ -1,5 +1,5 @@
 // std:timeout behind serve: a request over TCP past its deadline gets 503.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { timeout } from "std:timeout";
@@ -23,10 +23,14 @@ async function main(): Promise<void> throws IoError | AbortError {
 }
 `;
 
-test("std:timeout answers 503 once a request runs past its deadline", () => {
-  const dir = scratch("fish-timeout-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout), "200 ok\n503 Service Unavailable\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:timeout answers 503 once a request runs past its deadline",
+  () => {
+    const dir = scratch("fish-timeout-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(text(ran.stdout), "200 ok\n503 Service Unavailable\n", "stdout");
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

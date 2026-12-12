@@ -60,7 +60,7 @@ function main() {
 }
 // case: log_module_lines
 // expect: {"level":"debug","module":"db","msg":"query","ms":3}
-// expect: {"level":"error","module":"db.pool","msg":"lost","n":2,"user":"ann"}
+// expect: {"level":"error","module":"db.pool","msg":"lost","user":"ann","n":2}
 // expect: {"level":"info","msg":"top"}
 // expect: {"level":"warn","msg":"list","fields":[1,2]}
 // The program runs itself with FISH_LOG=info,db=debug and prints the entries it wrote, without
@@ -88,13 +88,16 @@ async function main(): Promise<void> {
 // expect: http=debug: GET / 200, GET /fail 500
 // expect: http=debug, sampled to 0: GET /fail 500
 // serve logs each request at debug under "http", so only FISH_LOG turns it on; FISH_LOG_SAMPLE
-// keeps that share of them, and every 5xx.
+// keeps that share of them, and every 5xx. Only a program importing std:log has that log.
 import { spawnSync } from "node:child_process";
+import { debug } from "std:log";
 async function get(port: i64, path: string): Promise<void> throws IoError | AbortError {
   const res = await fetch("http://127.0.0.1:" + String(port) + path);
   await res.text();
 }
 async function child(): Promise<void> throws IoError | AbortError {
+  // Off at every FISH_LOG this runs with, so it adds no line.
+  debug("child starting");
   let app = new Router();
   app.get("/", async (_req) => new Response("ok"));
   app.get("/fail", async (_req) => new Response("no", { status: 500 }));

@@ -48,14 +48,16 @@ export class Deque<T> {
     const n = this.#length as i64;
     const k = i < 0 ? i + n : i;
     if (k < 0 || k >= n) return undefined;
-    const slot: Ref<T | undefined> = this.#slots[(this.#head + (k as usize)) % this.#slots.length];
+    const slot: Ref<T | undefined> =
+      this.#slots[(this.#head + (k as usize)) % this.#slots.length];
     if (slot === undefined) return undefined;
     return slot;
   }
 
   forEach(f: (value: Ref<T>, index: usize) => void): void {
     for (let i: usize = 0; i < this.#length; i++) {
-      const slot: Ref<T | undefined> = this.#slots[(this.#head + i) % this.#slots.length];
+      const slot: Ref<T | undefined> =
+        this.#slots[(this.#head + i) % this.#slots.length];
       if (slot !== undefined) f(slot, i);
     }
   }
@@ -63,7 +65,8 @@ export class Deque<T> {
   // Each element's clone, front to back: a generator can't lend them yet, which forEach does.
   *[Symbol.iterator](): Generator<T> {
     for (let i: usize = 0; i < this.#length; i++) {
-      const slot: Ref<T | undefined> = this.#slots[(this.#head + i) % this.#slots.length];
+      const slot: Ref<T | undefined> =
+        this.#slots[(this.#head + i) % this.#slots.length];
       if (slot !== undefined) yield slot.clone();
     }
   }
@@ -83,7 +86,8 @@ export class Deque<T> {
     const room = this.#slots.length === 0 ? 4 : this.#slots.length * 2;
     let bigger: (T | undefined)[] = [];
     bigger.reserve(room as i64);
-    for (let i: usize = 0; i < this.#length; i++) bigger.push(this.#take((this.#head + i) % this.#slots.length));
+    for (let i: usize = 0; i < this.#length; i++)
+      bigger.push(this.#take((this.#head + i) % this.#slots.length));
     while (bigger.length < room) bigger.push(undefined);
     this.#slots = bigger;
     this.#head = 0;
@@ -127,7 +131,10 @@ export class PriorityQueue<T> {
       const left = 2 * i + 1;
       if (left >= n) break;
       const right = left + 1;
-      const child = right < n && this.#compare(this.#slots[right]!, this.#slots[left]!) < 0 ? right : left;
+      const child =
+        right < n && this.#compare(this.#slots[right]!, this.#slots[left]!) < 0
+          ? right
+          : left;
       if (this.#compare(this.#slots[child]!, last) >= 0) break;
       this.#slots[i] = this.#take(child);
       i = child;
@@ -195,9 +202,13 @@ export class SortedMap<K, V> {
     return this.#find(this.#root[0], key);
   }
 
-  #find<A extends Lifetime>(node: Ref<BTreeNode<K, V>, A>, key: Ref<K>): Ref<V, A> | undefined {
+  #find<A extends Lifetime>(
+    node: Ref<BTreeNode<K, V>, A>,
+    key: Ref<K>,
+  ): Ref<V, A> | undefined {
     const i = this.#lowerBound(node, key);
-    if (i < node.keys.length && this.#compare(node.keys[i], key) === 0) return node.values[i];
+    if (i < node.keys.length && this.#compare(node.keys[i], key) === 0)
+      return node.values[i];
     if (node.children.length === 0) return undefined;
     return this.#find(node.children[i], key);
   }
@@ -221,7 +232,8 @@ export class SortedMap<K, V> {
   delete(this: Mut<this>, key: Ref<K>): boolean {
     let root = this.#root.pop()!;
     const removed = this.#remove(root, key);
-    if (root.keys.length === 0 && root.children.length > 0) root = root.children.pop()!;
+    if (root.keys.length === 0 && root.children.length > 0)
+      root = root.children.pop()!;
     this.#root.push(root);
     if (removed) this.#size -= 1;
     return removed;
@@ -274,12 +286,21 @@ export class SortedMap<K, V> {
   }
 
   // Each entry whose key is at least low and below high, in key order.
-  forRange(low: Ref<K>, high: Ref<K>, f: (value: Ref<V>, key: Ref<K>) => void): void {
+  forRange(
+    low: Ref<K>,
+    high: Ref<K>,
+    f: (value: Ref<V>, key: Ref<K>) => void,
+  ): void {
     this.#walk(this.#root[0], low, high, f);
   }
 
   // In order, with a stack of the nodes above and the index of the key each is at.
-  #walk(root: Ref<BTreeNode<K, V>>, low: Ref<K> | undefined, high: Ref<K> | undefined, f: (value: Ref<V>, key: Ref<K>) => void): void {
+  #walk(
+    root: Ref<BTreeNode<K, V>>,
+    low: Ref<K> | undefined,
+    high: Ref<K> | undefined,
+    f: (value: Ref<V>, key: Ref<K>) => void,
+  ): void {
     let nodes: Ref<BTreeNode<K, V>>[] = [];
     let at: usize[] = [];
     nodes.push(root);
@@ -355,7 +376,8 @@ export class SortedMap<K, V> {
   // topping up each child before going down to it. Whether the key was there.
   #remove(node: Mut<BTreeNode<K, V>>, key: Ref<K>): boolean {
     let i = this.#lowerBound(node, key);
-    const found = i < node.keys.length && this.#compare(node.keys[i], key) === 0;
+    const found =
+      i < node.keys.length && this.#compare(node.keys[i], key) === 0;
     if (node.children.length === 0) {
       if (!found) return false;
       removeAt(node.keys, i);
@@ -388,7 +410,8 @@ function splitChild<K, V>(node: Mut<BTreeNode<K, V>>, i: usize): void {
   let right = new BTreeNode<K, V>();
   right.keys = node.children[i].keys.splice(DEGREE as i64);
   right.values = node.children[i].values.splice(DEGREE as i64);
-  if (node.children[i].children.length > 0) right.children = node.children[i].children.splice(DEGREE as i64);
+  if (node.children[i].children.length > 0)
+    right.children = node.children[i].children.splice(DEGREE as i64);
   const k = node.children[i].keys.pop()!;
   const v = node.children[i].values.pop()!;
   node.keys.splice(i as i64, 0, k);
@@ -421,7 +444,10 @@ function topUp<K, V>(node: Mut<BTreeNode<K, V>>, i: usize): usize {
     }
     return i;
   }
-  if (i + 1 < node.children.length && node.children[i + 1].keys.length >= DEGREE) {
+  if (
+    i + 1 < node.children.length &&
+    node.children[i + 1].keys.length >= DEGREE
+  ) {
     const k = exchange(node.keys, i, node.children[i + 1].keys.shift()!);
     const v = exchange(node.values, i, node.children[i + 1].values.shift()!);
     node.children[i].keys.push(k);
@@ -450,15 +476,19 @@ function takeLast<K, V>(node: Mut<BTreeNode<K, V>>): [K, V] {
 
 // Takes the first entry out of node's subtree, which has at least DEGREE keys.
 function takeFirst<K, V>(node: Mut<BTreeNode<K, V>>): [K, V] {
-  if (node.children.length === 0) return [node.keys.shift()!, node.values.shift()!];
+  if (node.children.length === 0)
+    return [node.keys.shift()!, node.values.shift()!];
   topUp(node, 0);
   return takeFirst(node.children[0]);
 }
 
-
 // The first or the last key under node, or undefined when it has none.
-function edgeKey<K, V, A extends Lifetime>(node: Ref<BTreeNode<K, V>, A>, last: boolean): Ref<K, A> | undefined {
-  if (node.children.length > 0) return edgeKey(node.children[last ? node.children.length - 1 : 0], last);
+function edgeKey<K, V, A extends Lifetime>(
+  node: Ref<BTreeNode<K, V>, A>,
+  last: boolean,
+): Ref<K, A> | undefined {
+  if (node.children.length > 0)
+    return edgeKey(node.children[last ? node.children.length - 1 : 0], last);
   if (node.keys.length === 0) return undefined;
   return node.keys[last ? node.keys.length - 1 : 0];
 }
@@ -545,18 +575,25 @@ export class BitSet {
 
   clear(this: Mut<this>, bit: usize): void {
     const at = bit / 64;
-    if (at < this.#words.length) this.#words[at] &= ~((1 as u64) << ((bit % 64) as u64));
+    if (at < this.#words.length)
+      this.#words[at] &= ~((1 as u64) << ((bit % 64) as u64));
   }
 
   has(bit: usize): boolean {
     const at = bit / 64;
-    return at < this.#words.length && (this.#words[at] & ((1 as u64) << ((bit % 64) as u64))) !== 0;
+    return (
+      at < this.#words.length &&
+      (this.#words[at] & ((1 as u64) << ((bit % 64) as u64))) !== 0
+    );
   }
 
   // The bits set in this or other, as a new set.
   union(other: Ref<BitSet>): BitSet {
     let out = new BitSet();
-    const n = this.#words.length > other.#words.length ? this.#words.length : other.#words.length;
+    const n =
+      this.#words.length > other.#words.length
+        ? this.#words.length
+        : other.#words.length;
     for (let i: usize = 0; i < n; i++) {
       const a = i < this.#words.length ? this.#words[i] : 0;
       const b = i < other.#words.length ? other.#words[i] : 0;
@@ -568,8 +605,12 @@ export class BitSet {
   // The bits set in both this and other, as a new set.
   intersection(other: Ref<BitSet>): BitSet {
     let out = new BitSet();
-    const n = this.#words.length < other.#words.length ? this.#words.length : other.#words.length;
-    for (let i: usize = 0; i < n; i++) out.#words.push(this.#words[i] & other.#words[i]);
+    const n =
+      this.#words.length < other.#words.length
+        ? this.#words.length
+        : other.#words.length;
+    for (let i: usize = 0; i < n; i++)
+      out.#words.push(this.#words[i] & other.#words[i]);
     return out;
   }
 
@@ -577,8 +618,307 @@ export class BitSet {
   *[Symbol.iterator](): Generator<usize> {
     for (let i: usize = 0; i < this.#words.length; i++) {
       for (let b: usize = 0; b < 64; b++) {
-        if ((this.#words[i] & ((1 as u64) << (b as u64))) !== 0) yield i * 64 + b;
+        if ((this.#words[i] & ((1 as u64) << (b as u64))) !== 0)
+          yield i * 64 + b;
       }
     }
+  }
+}
+
+// Persistent collections are tries of nodes held in Rcs: an update copies the nodes on one path
+// from the root and shares every other node with the version it came from, so clone() is a count.
+const TRIE_BITS: usize = 5;
+const TRIE_MASK: usize = 31;
+
+// A list trie's node: elements in a leaf, up to 32 children otherwise.
+class PersistentListNode<T> {
+  children: Rc<PersistentListNode<T>>[] = [];
+  values: T[] = [];
+}
+
+function listRead<T>(
+  node: Ref<Rc<PersistentListNode<T>>>,
+  shift: usize,
+  i: usize,
+): T {
+  if (shift === 0) return node.values[i & TRIE_MASK].clone();
+  return listRead<T>(
+    node.children[(i >> shift) & TRIE_MASK],
+    shift - TRIE_BITS,
+    i,
+  );
+}
+
+// A copy of node with index i, inside it or one past its end, holding value.
+function listPut<T>(
+  node: Ref<Rc<PersistentListNode<T>>>,
+  shift: usize,
+  i: usize,
+  value: T,
+): PersistentListNode<T> {
+  let out = new PersistentListNode<T>();
+  const at = (i >> shift) & TRIE_MASK;
+  if (shift === 0) {
+    out.values = node.values.clone();
+    if (at === out.values.length) out.values.push(value);
+    else out.values[at] = value;
+    return out;
+  }
+  out.children = node.children.clone();
+  if (at === out.children.length)
+    out.children.push(listPath<T>(shift - TRIE_BITS, value));
+  else
+    out.children[at] = new Rc(
+      listPut<T>(node.children[at], shift - TRIE_BITS, i, value),
+    );
+  return out;
+}
+
+// A new branch down to a leaf holding only value.
+function listPath<T>(shift: usize, value: T): Rc<PersistentListNode<T>> {
+  let node = new PersistentListNode<T>();
+  if (shift === 0) node.values.push(value);
+  else node.children.push(listPath<T>(shift - TRIE_BITS, value));
+  return new Rc(node);
+}
+
+// An immutable list: push and set give a new list sharing all but one path of nodes with this
+// one, in O(log32 n), and get is O(log32 n). It holds Rcs, so it stays on one thread.
+export class PersistentList<T> {
+  #root: Rc<PersistentListNode<T>> = new Rc(new PersistentListNode<T>());
+  #length: usize = 0;
+  #shift: usize = 0;
+
+  get length(): usize {
+    return this.#length;
+  }
+
+  // A clone of the element at i, or undefined past the end.
+  get(i: usize): T | undefined {
+    if (i >= this.#length) return undefined;
+    return listRead<T>(this.#root, this.#shift, i);
+  }
+
+  push(value: T): PersistentList<T> {
+    let out = new PersistentList<T>();
+    out.#length = this.#length + 1;
+    if (this.#length === (TRIE_MASK + 1) << this.#shift) {
+      let top = new PersistentListNode<T>();
+      top.children.push(this.#root.clone());
+      top.children.push(listPath<T>(this.#shift, value));
+      out.#root = new Rc(top);
+      out.#shift = this.#shift + TRIE_BITS;
+      return out;
+    }
+    out.#root = new Rc(
+      listPut<T>(this.#root, this.#shift, this.#length, value),
+    );
+    out.#shift = this.#shift;
+    return out;
+  }
+
+  set(i: usize, value: T): PersistentList<T> {
+    if (i >= this.#length)
+      panic(
+        `index out of bounds: the len is ${this.#length} but the index is ${i}`,
+      );
+    let out = new PersistentList<T>();
+    out.#root = new Rc(listPut<T>(this.#root, this.#shift, i, value));
+    out.#length = this.#length;
+    out.#shift = this.#shift;
+    return out;
+  }
+
+  // Clones of the elements, in order.
+  toArray(): T[] {
+    let out: T[] = [];
+    for (let i: usize = 0; i < this.#length; i++)
+      out.push(listRead<T>(this.#root, this.#shift, i));
+    return out;
+  }
+
+  forEach(f: (value: Ref<T>, index: usize) => void): void {
+    const all = this.toArray();
+    for (let i: usize = 0; i < all.length; i++) f(all[i], i);
+  }
+
+  *[Symbol.iterator](): Generator<T> {
+    let all = this.toArray();
+    all.reverse();
+    while (all.length > 0) yield all.pop()!;
+  }
+}
+
+// A map trie's node: up to MAP_LEAF entries in a leaf, kept in a Map so keys compare as Map's
+// do, or 32 children chosen by the next five bits of a key's hash.
+class PersistentMapNode<K, V> {
+  children: Rc<PersistentMapNode<K, V>>[] = [];
+  entries: Map<K, V> = new Map<K, V>();
+}
+
+const MAP_LEAF: usize = 8;
+// A leaf this deep takes every key that reaches it, since a hash has no more bits to split on.
+const MAP_DEEPEST: usize = 60;
+
+function mapHash<K>(key: Ref<K>): u64 {
+  return __keyHash(key.clone());
+}
+
+function mapSlot(hash: u64, shift: usize): usize {
+  return ((hash >> (shift as u64)) & (TRIE_MASK as u64)) as usize;
+}
+
+function mapGet<K, V>(
+  node: Ref<Rc<PersistentMapNode<K, V>>>,
+  hash: u64,
+  shift: usize,
+  key: Ref<K>,
+): V | undefined {
+  if (node.children.length > 0)
+    return mapGet<K, V>(
+      node.children[mapSlot(hash, shift)],
+      hash,
+      shift + TRIE_BITS,
+      key,
+    );
+  const found = node.entries.get(key.clone());
+  if (found === undefined) return undefined;
+  return found.clone();
+}
+
+// A copy of node with key holding value, a full leaf split 32 ways.
+function mapPut<K, V>(
+  node: Ref<Rc<PersistentMapNode<K, V>>>,
+  hash: u64,
+  shift: usize,
+  key: K,
+  value: V,
+): PersistentMapNode<K, V> {
+  let out = new PersistentMapNode<K, V>();
+  if (node.children.length > 0) {
+    const at = mapSlot(hash, shift);
+    out.children = node.children.clone();
+    out.children[at] = new Rc(
+      mapPut<K, V>(node.children[at], hash, shift + TRIE_BITS, key, value),
+    );
+    return out;
+  }
+  out.entries = node.entries.clone();
+  out.entries.set(key, value);
+  if (out.entries.size <= MAP_LEAF || shift >= MAP_DEEPEST) return out;
+  let parts: PersistentMapNode<K, V>[] = [];
+  for (let i: usize = 0; i <= TRIE_MASK; i++)
+    parts.push(new PersistentMapNode<K, V>());
+  out.entries.forEach((v, k) => {
+    parts[mapSlot(mapHash<K>(k), shift)].entries.set(k.clone(), v.clone());
+  });
+  let split = new PersistentMapNode<K, V>();
+  parts.reverse();
+  while (parts.length > 0) split.children.push(new Rc(parts.pop()!));
+  return split;
+}
+
+// A copy of node without key, which it holds.
+// ponytail: emptied leaves stay split; merge them back if maps that shrink a lot matter.
+function mapDelete<K, V>(
+  node: Ref<Rc<PersistentMapNode<K, V>>>,
+  hash: u64,
+  shift: usize,
+  key: Ref<K>,
+): PersistentMapNode<K, V> {
+  let out = new PersistentMapNode<K, V>();
+  if (node.children.length > 0) {
+    const at = mapSlot(hash, shift);
+    out.children = node.children.clone();
+    out.children[at] = new Rc(
+      mapDelete<K, V>(node.children[at], hash, shift + TRIE_BITS, key),
+    );
+    return out;
+  }
+  out.entries = node.entries.clone();
+  out.entries.delete(key.clone());
+  return out;
+}
+
+function mapGather<K, V>(
+  node: Ref<Rc<PersistentMapNode<K, V>>>,
+  out: Mut<[K, V][]>,
+): void {
+  for (let i: usize = 0; i < node.children.length; i++)
+    mapGather<K, V>(node.children[i], out);
+  node.entries.forEach((v, k) => out.push([k.clone(), v.clone()]));
+}
+
+// An immutable map, a hash trie: set and delete give a new map sharing all but one path of nodes
+// with this one, and get is O(log32 n). Keys compare as Map's do; iteration goes in the trie's
+// order, not the order keys were set. It holds Rcs, so it stays on one thread.
+export class PersistentMap<K, V> {
+  #root: Rc<PersistentMapNode<K, V>> = new Rc(new PersistentMapNode<K, V>());
+  #size: usize = 0;
+
+  get size(): usize {
+    return this.#size;
+  }
+
+  // A clone of the key's value, or undefined when it is absent.
+  get(key: K): V | undefined {
+    return mapGet<K, V>(this.#root, mapHash<K>(key), 0, key);
+  }
+
+  has(key: K): boolean {
+    return mapGet<K, V>(this.#root, mapHash<K>(key), 0, key) !== undefined;
+  }
+
+  set(key: K, value: V): PersistentMap<K, V> {
+    const hash = mapHash<K>(key);
+    let out = new PersistentMap<K, V>();
+    out.#size =
+      mapGet<K, V>(this.#root, hash, 0, key) === undefined
+        ? this.#size + 1
+        : this.#size;
+    out.#root = new Rc(mapPut<K, V>(this.#root, hash, 0, key, value));
+    return out;
+  }
+
+  delete(key: K): PersistentMap<K, V> {
+    const hash = mapHash<K>(key);
+    let out = new PersistentMap<K, V>();
+    if (mapGet<K, V>(this.#root, hash, 0, key) === undefined) {
+      out.#root = this.#root.clone();
+      out.#size = this.#size;
+      return out;
+    }
+    out.#root = new Rc(mapDelete<K, V>(this.#root, hash, 0, key));
+    out.#size = this.#size - 1;
+    return out;
+  }
+
+  // Clones of the entries, keys and values, in the trie's order.
+  entries(): [K, V][] {
+    let out: [K, V][] = [];
+    mapGather<K, V>(this.#root, out);
+    return out;
+  }
+
+  keys(): K[] {
+    let out: K[] = [];
+    this.forEach((_value, key) => out.push(key.clone()));
+    return out;
+  }
+
+  values(): V[] {
+    let out: V[] = [];
+    this.forEach((value, _key) => out.push(value.clone()));
+    return out;
+  }
+
+  forEach(f: (value: Ref<V>, key: Ref<K>) => void): void {
+    for (const [key, value] of this.entries()) f(value, key);
+  }
+
+  *[Symbol.iterator](): Generator<[K, V]> {
+    let all = this.entries();
+    all.reverse();
+    while (all.length > 0) yield all.pop()!;
   }
 }

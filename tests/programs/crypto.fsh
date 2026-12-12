@@ -371,7 +371,7 @@ function main() {
 // expect: -----BEGIN PRIVATE KEY-----
 // expect: MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g
 // expect: -----END PRIVATE KEY-----
-// expect: {"crv":"Ed25519","kty":"OKP","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}
+// expect: {"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}
 // expect: true
 // RFC 8032's first Ed25519 vector, the empty message, from its key as a JWK.
 import { createPrivateKey, createPublicKey, sign, verify, KeyError } from "node:crypto";

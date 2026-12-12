@@ -7,9 +7,22 @@ import type { SourceFile } from "./program.fsh";
 
 // One call or expansion: `depth` counts the recorded entries it ran inside; `result` is empty
 // until it ends, and `threw` marks one that ended by throwing or stopping.
-export type TraceEntry = { kind: "call" | "macro"; name: string; at: string; args: string[]; result: string; threw: boolean; depth: usize };
+export type TraceEntry = {
+  kind: "call" | "macro";
+  name: string;
+  at: string;
+  args: string[];
+  result: string;
+  threw: boolean;
+  depth: usize;
+};
 
-type Trace = { on: boolean; filter: string; entries: TraceEntry[]; open: usize[] };
+type Trace = {
+  on: boolean;
+  filter: string;
+  entries: TraceEntry[];
+  open: usize[];
+};
 
 const TRACE = new Lock<Trace>({ on: false, filter: "", entries: [], open: [] });
 
@@ -29,13 +42,27 @@ export function traceOn(): boolean {
 
 // Opens an entry, and gives its index, or -1 when the filter leaves it out: a name not the filter,
 // outside every entry that was.
-export function traceEnter(kind: "call" | "macro", names: string[], at: string, args: string[]): i64 {
+export function traceEnter(
+  kind: "call" | "macro",
+  names: string[],
+  at: string,
+  args: string[],
+): i64 {
   let kept: string[] = [];
   for (const a of args) kept.push(cut(a));
   return TRACE.update((t): i64 => {
-    if (t.filter !== "" && t.open.length === 0 && !names.includes(t.filter)) return -1;
+    if (t.filter !== "" && t.open.length === 0 && !names.includes(t.filter))
+      return -1;
     const i = t.entries.length;
-    t.entries.push({ kind, name: names[0]!, at, args: [...kept], result: "", threw: false, depth: t.open.length });
+    t.entries.push({
+      kind,
+      name: names[0]!,
+      at,
+      args: [...kept],
+      result: "",
+      threw: false,
+      depth: t.open.length,
+    });
     t.open.push(i);
     return i as i64;
   });
@@ -46,7 +73,8 @@ export function traceExit(i: i64, result: string | undefined): void {
   if (i < 0) return;
   const shown = result === undefined ? "" : cut(result);
   TRACE.update((t) => {
-    while (t.open.length > 0 && t.open[t.open.length - 1]! >= (i as usize)) t.open.pop();
+    while (t.open.length > 0 && t.open[t.open.length - 1]! >= (i as usize))
+      t.open.pop();
     t.entries[i as usize]!.result = shown;
     t.entries[i as usize]!.threw = result === undefined;
   });
@@ -74,11 +102,18 @@ export function traceTree(): string {
   return TRACE.update((t): string => {
     let lines: string[] = [];
     for (const e of t.entries) {
-      const what = e.kind === "macro" ? `${e.name} on ${e.args.join(", ")}` : `${e.name}(${e.args.join(", ")})`;
+      const what =
+        e.kind === "macro"
+          ? `${e.name} on ${e.args.join(", ")}`
+          : `${e.name}(${e.args.join(", ")})`;
       const gave = e.threw ? "threw" : e.result;
-      lines.push(`${"  ".repeat(e.depth)}${what} -> ${gave}${e.at === "" ? "" : `  (${e.at})`}`);
+      lines.push(
+        `${"  ".repeat(e.depth)}${what} -> ${gave}${e.at === "" ? "" : `  (${e.at})`}`,
+      );
     }
-    return lines.length === 0 ? "comptime trace: nothing ran\n" : `comptime trace:\n${lines.join("\n")}\n`;
+    return lines.length === 0
+      ? "comptime trace: nothing ran\n"
+      : `comptime trace:\n${lines.join("\n")}\n`;
   });
 }
 
@@ -91,14 +126,20 @@ export function traceJson(): string {
   });
 }
 
-function nested(entries: Ref<TraceEntry[]>, depth: usize, pos: Mut<{ i: usize }>): string {
+function nested(
+  entries: Ref<TraceEntry[]>,
+  depth: usize,
+  pos: Mut<{ i: usize }>,
+): string {
   let parts: string[] = [];
   while (pos.i < entries.length && entries[pos.i]!.depth === depth) {
     const e: Ref<TraceEntry> = entries[pos.i]!;
     pos.i++;
     const args = e.args.map((a) => JSON.stringify(a)).join(",");
     const calls = nested(entries, depth + 1, pos);
-    parts.push(`{"kind":${JSON.stringify(e.kind)},"name":${JSON.stringify(e.name)},"at":${JSON.stringify(e.at)},"args":[${args}],"result":${JSON.stringify(e.result)},"threw":${e.threw ? "true" : "false"},"calls":${calls}}`);
+    parts.push(
+      `{"kind":${JSON.stringify(e.kind)},"name":${JSON.stringify(e.name)},"at":${JSON.stringify(e.at)},"args":[${args}],"result":${JSON.stringify(e.result)},"threw":${e.threw ? "true" : "false"},"calls":${calls}}`,
+    );
   }
   return `[${parts.join(",")}]`;
 }

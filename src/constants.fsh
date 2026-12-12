@@ -1,15 +1,36 @@
-import assert from "node:assert";
-import { compile as compileRegex, parsePattern, type RegexSyntaxError } from "./regex.fsh";
+import assert from "std:assert";
+import {
+  compile as compileRegex,
+  parsePattern,
+  type RegexSyntaxError,
+} from "./regex.fsh";
 import { CompileError } from "./diag.fsh";
 import { memberOf } from "./comptime.fsh";
 import type { Expr } from "./parser.fsh";
 import { ARRAY } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { isLock, type ClosureType, type ArrayType, type MapType, isFloat, isInteger, type ObjectType, type RegexType, type UnionType, type Type } from "./typing.fsh";
+import {
+  isLock,
+  type ClosureType,
+  type ArrayType,
+  type MapType,
+  isFloat,
+  isInteger,
+  type ObjectType,
+  type RegexType,
+  type UnionType,
+  type Type,
+} from "./typing.fsh";
 import { partOf } from "./places.fsh";
 import { type Value } from "./compilation.fsh";
 import { regexStringType } from "./context.fsh";
-import { type CodegenHost, Hooks, exprKey, floatConstant, plain } from "./emit.fsh";
+import {
+  type CodegenHost,
+  Hooks,
+  exprKey,
+  floatConstant,
+  plain,
+} from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Arrays } from "./arrays.fsh";
@@ -51,36 +72,58 @@ export class Constants<H extends CodegenHost> {
       const slash = held.indexOf("/");
       const [flags, pattern] = [held.slice(0, slash), held.slice(slash + 1)];
       try {
-        const part2 = parsePattern(pattern, flags, this.host.tables.regex).captures;
-        const regexType2 = this.host.tables.typing.regexType(pattern, flags, part2);
+        const part2 = parsePattern(
+          pattern,
+          flags,
+          this.host.tables.regex,
+        ).captures;
+        const regexType2 = this.host.tables.typing.regexType(
+          pattern,
+          flags,
+          part2,
+        );
         return this.regex(regexType2);
       } catch (err) {
-        this.host.deferred(new CompileError("E0508", (err as RegexSyntaxError).message, 0, 0));
+        this.host.deferred(
+          new CompileError("E0508", (err as RegexSyntaxError).message, 0, 0),
+        );
         return "undef";
       }
     }
     if (r?.kind === "union") {
-      const member = memberOf(this.host.tables.typing, tagged, type as UnionType);
+      const member = memberOf(
+        this.host.tables.typing,
+        tagged,
+        type as UnionType,
+      );
       const bake2 = this.bake(plain(tagged), member);
       return this.host.convert(bake2, member, type);
     }
     const v = plain(tagged);
     // A literal type, or the empty value, takes no space.
-    if ((r?.kind === "literal") || v === null) return "zeroinitializer";
+    if (r?.kind === "literal" || v === null) return "zeroinitializer";
     if (typeof v === "string") return this.host.text(v);
     if (typeof v === "boolean") return String(v);
     if (typeof v === "number") return floatConstant(v, type as "f32" | "f64");
     if (typeof v === "bigint" && type === "bigint") return this.bigConstant(v);
     if (typeof v === "bigint") return String(v);
     // An Atomic is its value; an atomic boolean a byte. A lock is its word, free, then its value.
-    if (typeof v === "object" && v.kind === "interior" && r?.kind === "interior") {
+    if (
+      typeof v === "object" &&
+      v.kind === "interior" &&
+      r?.kind === "interior"
+    ) {
       if (isLock(r)) {
         const made = this.host.temp();
         const line = `${made} = insertvalue ${this.host.llvm(type)} zeroinitializer, ${this.host.llvm(r.of)} ${this.bake(v.value, r.of)}, 1`;
         this.host.emit(line);
         return made;
       }
-      return this.host.llvm(type) === "i8" ? (v.value === true ? "1" : "0") : this.bake(v.value, r.of);
+      return this.host.llvm(type) === "i8"
+        ? v.value === true
+          ? "1"
+          : "0"
+        : this.bake(v.value, r.of);
     }
     // A table is built at start-up, each entry inserted in the order comptime made it.
     if (typeof v === "object" && v.kind === "map" && r?.kind === "map") {
@@ -106,9 +149,14 @@ export class Constants<H extends CodegenHost> {
         });
         const contents = `[${n} x ${t}] [${items.join(", ")}]`;
         const table = `@.table.${this.host.stableId("table", contents, contents)}`;
-        if (!this.host.emittedTables.has(table)) this.host.globals.push(`${table} = private unnamed_addr constant ${contents}`);
+        if (!this.host.emittedTables.has(table))
+          this.host.globals.push(
+            `${table} = private unnamed_addr constant ${contents}`,
+          );
         this.host.emittedTables.add(table);
-        this.host.intrinsics.add("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+        this.host.intrinsics.add(
+          "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+        );
         const line3 = `call void @llvm.memcpy.p0.p0.i64(ptr ${data}, ptr ${table}, i64 ${this.arrays().bytes(element, n)}, i1 false)`;
         this.host.emit(line3);
         return this.arrays().built(data, n, n);
@@ -130,13 +178,19 @@ export class Constants<H extends CodegenHost> {
       for (const item of v.items) {
         const next = this.host.temp();
         const baked = this.bake(item, r.element);
-        this.host.emit(`${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(r.element)} ${baked}, ${slot}`);
+        this.host.emit(
+          `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(r.element)} ${baked}, ${slot}`,
+        );
         made = next;
         slot++;
       }
       return made;
     }
-    if (typeof v === "object" && r !== undefined && (r.kind === "object" || r.kind === "class" || r.kind === "variant")) {
+    if (
+      typeof v === "object" &&
+      r !== undefined &&
+      (r.kind === "object" || r.kind === "class" || r.kind === "variant")
+    ) {
       let made = "zeroinitializer";
       let slot: usize = 0;
       if (r.kind === "class" && r.base !== undefined) {
@@ -149,7 +203,14 @@ export class Constants<H extends CodegenHost> {
       let i: usize = 0;
       for (const f of r.fields) {
         const next = this.host.temp();
-        const baked = this.bake(v.kind === "variant" ? v.args[i] : v.kind === "record" ? v.fields.get(f.name) : undefined, f.type);
+        const baked = this.bake(
+          v.kind === "variant"
+            ? v.args[i]
+            : v.kind === "record"
+              ? v.fields.get(f.name)
+              : undefined,
+          f.type,
+        );
         const line6 = `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(f.type)} ${baked}, ${slot}`;
         this.host.emit(line6);
         made = next;
@@ -158,7 +219,10 @@ export class Constants<H extends CodegenHost> {
       }
       return made;
     }
-    assert(false, `internal error: no baked form for a comptime value of type ${this.host.tables.typing.keyOf(type)}`);
+    assert(
+      false,
+      `internal error: no baked form for a comptime value of type ${this.host.tables.typing.keyOf(type)}`,
+    );
     return "undef";
   }
 
@@ -168,21 +232,43 @@ export class Constants<H extends CodegenHost> {
   // is its value, in the global the program changes. A Map or Set hashes with a seed each run picks,
   // and a union, regex or Lock is put together by instructions, so those give undefined and are
   // built before main instead.
-  data(this: Mut<this>, tagged: Ref<Value>, type: Type, inArray = false): string | undefined {
+  data(
+    this: Mut<this>,
+    tagged: Ref<Value>,
+    type: Type,
+    inArray = false,
+  ): string | undefined {
     const r = this.host.recOf(type);
-    if (r !== undefined && (r.kind === "union" || r.kind === "regex" || r.kind === "map")) return undefined;
+    if (
+      r !== undefined &&
+      (r.kind === "union" || r.kind === "regex" || r.kind === "map")
+    )
+      return undefined;
     const v = plain(tagged);
     if (r?.kind === "literal" || v === null) return "zeroinitializer";
     if (typeof v === "string") return this.host.text(v);
     if (typeof v === "boolean") return String(v);
     if (typeof v === "number") return floatConstant(v, type as "f32" | "f64");
-    if (typeof v === "bigint") return type === "bigint" ? this.bigConstant(v) : String(v);
-    if (typeof v === "object" && v.kind === "interior" && r?.kind === "interior") {
+    if (typeof v === "bigint")
+      return type === "bigint" ? this.bigConstant(v) : String(v);
+    if (
+      typeof v === "object" &&
+      v.kind === "interior" &&
+      r?.kind === "interior"
+    ) {
       if (inArray || isLock(r) || r.which === "Cell") return undefined;
-      return this.host.llvm(type) === "i8" ? (v.value === true ? "1" : "0") : this.data(v.value, r.of, inArray);
+      return this.host.llvm(type) === "i8"
+        ? v.value === true
+          ? "1"
+          : "0"
+        : this.data(v.value, r.of, inArray);
     }
     if (typeof v !== "object" || r === undefined) return undefined;
-    if (v.kind === "array" && (r.kind === "array" || (r.kind === "fixed" && r.simd !== true && r.size === v.items.length))) {
+    if (
+      v.kind === "array" &&
+      (r.kind === "array" ||
+        (r.kind === "fixed" && r.simd !== true && r.size === v.items.length))
+    ) {
       const t = this.host.llvm(r.element);
       let items: string[] = [];
       for (const item of v.items) {
@@ -194,11 +280,15 @@ export class Constants<H extends CodegenHost> {
       if (r.kind === "fixed") return `[${items.join(", ")}]`;
       const contents = `[${items.length} x ${t}] [${items.join(", ")}]`;
       const table = `@.data.${this.host.stableId("data", contents, contents)}`;
-      if (!this.host.emittedTables.has(table)) this.host.globals.push(`${table} = private unnamed_addr constant ${contents}`);
+      if (!this.host.emittedTables.has(table))
+        this.host.globals.push(
+          `${table} = private unnamed_addr constant ${contents}`,
+        );
       this.host.emittedTables.add(table);
       return `{ ptr ${table}, i64 ${items.length}, i64 ${items.length} }`;
     }
-    if (r.kind !== "object" && r.kind !== "class" && r.kind !== "variant") return undefined;
+    if (r.kind !== "object" && r.kind !== "class" && r.kind !== "variant")
+      return undefined;
     let parts: string[] = [];
     if (r.kind === "class" && r.base !== undefined) {
       const base = this.data(v, r.base, inArray);
@@ -207,7 +297,12 @@ export class Constants<H extends CodegenHost> {
     }
     let i: usize = 0;
     for (const f of r.fields) {
-      const d = v.kind === "variant" ? this.data(v.args[i], f.type, inArray) : v.kind === "record" ? this.data(v.fields.get(f.name), f.type, inArray) : undefined;
+      const d =
+        v.kind === "variant"
+          ? this.data(v.args[i], f.type, inArray)
+          : v.kind === "record"
+            ? this.data(v.fields.get(f.name), f.type, inArray)
+            : undefined;
       i++;
       if (d === undefined) return undefined;
       parts.push(`${this.host.llvm(f.type)} ${d}`);
@@ -221,28 +316,55 @@ export class Constants<H extends CodegenHost> {
   // slices of s, with null for a group that took no part.
   regexExec(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
     const object = partOf(e.callee);
-    const regexT = this.host.tables.typing.lower(this.host.valueType(object)) as RegexType;
-    let option = this.host.cur().types.get(e) as UnionType | undefined;
+    const regexT = this.host.tables.typing.lower(
+      this.host.valueType(object),
+    ) as RegexType;
+    let option = this.host.typeAt(e) as UnionType | undefined;
     if (option === undefined) {
       const matched = this.host.tables.typing.matchType(regexT);
-      option = this.host.tables.typing.unionType([matched, "null"]) as UnionType;
+      option = this.host.tables.typing.unionType([
+        matched,
+        "null",
+      ]) as UnionType;
     }
     const re = this.host.value(object, false);
     const operand = this.host.value(e.args[0]!, false);
     const from = e.args.length > 1 ? this.host.value(e.args[1]!, false) : "0";
     const result = this.execOf(regexT, option, re, operand, from);
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: option });
+    if (!this.host.typed(e))
+      this.host.pending.push({ v: result, type: option });
     return result;
   }
 
   // The first match of a regex in s from the code unit `from` on, or null.
-  execOf(this: Mut<this>, regexT: RegexType, option: UnionType, re: string, s: string, from: string = "0"): string {
-    const match = this.host.tables.typing.rec(option).members.find((m) => m !== "null") as ObjectType;
+  execOf(
+    this: Mut<this>,
+    regexT: RegexType,
+    option: UnionType,
+    re: string,
+    s: string,
+    from: string = "0",
+  ): string {
+    const match = this.host.tables.typing
+      .rec(option)
+      .members.find((m) => m !== "null") as ObjectType;
     const groups = this.host.tables.typing.rec(regexT).captures.length + 1;
-    const [out, found, yes] = [this.host.alloca(`[${groups * 2} x i64]`), this.host.temp(), this.host.temp()];
-    this.host.emit(from === "0" ? `${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${s}, ptr ${out})` : `${found} = call i32 @fsh_rt_regex_match_at(ptr ${re}, ptr ${s}, i64 ${from}, ptr ${out})`);
+    const [out, found, yes] = [
+      this.host.alloca(`[${groups * 2} x i64]`),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(
+      from === "0"
+        ? `${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${s}, ptr ${out})`
+        : `${found} = call i32 @fsh_rt_regex_match_at(ptr ${re}, ptr ${s}, i64 ${from}, ptr ${out})`,
+    );
     this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
-    const [made, none, done] = [this.host.label(), this.host.label(), this.host.label()];
+    const [made, none, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br i1 ${yes}, label %${made}, label %${none}`);
     this.host.startBlock(made);
     const matchValue2 = this.matchValue(regexT, match, s, out);
@@ -254,14 +376,23 @@ export class Constants<H extends CodegenHost> {
     this.host.emit(`br label %${done}`);
     this.host.startBlock(done);
     const result = this.host.temp();
-    this.host.emit(`${result} = phi ${this.host.llvm(option)} [ ${some}, %${filled} ], [ ${nothing}, %${none} ]`);
+    this.host.emit(
+      `${result} = phi ${this.host.llvm(option)} [ ${some}, %${filled} ], [ ${nothing}, %${none} ]`,
+    );
     return result;
   }
 
   // A match built from the starts and ends the runtime wrote at `slots`: slices of s, with null
   // for a group that took no part. Its `indices` is built the same way with each part a
   // `[start, end]` pair.
-  matchValue(this: Mut<this>, regexT: RegexType, match: ObjectType, s: string, slots: string, part: Type = "string"): string {
+  matchValue(
+    this: Mut<this>,
+    regexT: RegexType,
+    match: ObjectType,
+    s: string,
+    slots: string,
+    part: Type = "string",
+  ): string {
     const at = (cg: Mut<H>, k: usize) => {
       const [p, v] = [cg.temp(), cg.temp()];
       cg.emit(`${p} = getelementptr i64, ptr ${slots}, i64 ${k}`);
@@ -273,12 +404,18 @@ export class Constants<H extends CodegenHost> {
       const end = at(cg, i * 2 + 1);
       if (part !== "string") {
         const [first, pair] = [cg.temp(), cg.temp()];
-        cg.emit(`${first} = insertvalue ${cg.llvm(part)} undef, i64 ${start}, 0`);
-        cg.emit(`${pair} = insertvalue ${cg.llvm(part)} ${first}, i64 ${end}, 1`);
+        cg.emit(
+          `${first} = insertvalue ${cg.llvm(part)} undef, i64 ${start}, 0`,
+        );
+        cg.emit(
+          `${pair} = insertvalue ${cg.llvm(part)} ${first}, i64 ${end}, 1`,
+        );
         return pair;
       }
       const v = cg.temp();
-      cg.emit(`${v} = call ptr @fsh_rt_str_slice(ptr ${s}, i64 ${start}, i64 ${end}, i32 2)`);
+      cg.emit(
+        `${v} = call ptr @fsh_rt_str_slice(ptr ${s}, i64 ${start}, i64 ${end}, i32 2)`,
+      );
       return v;
     };
     // A group's part, or null when it took no part; one of a name's groups that took part.
@@ -290,7 +427,12 @@ export class Constants<H extends CodegenHost> {
       let result = cg.convert("zeroinitializer", "null", type);
       for (const i of indexes) {
         const start = at(cg, i * 2);
-        const [took, yes, next, from] = [cg.temp(), cg.label(), cg.label(), cg.block];
+        const [took, yes, next, from] = [
+          cg.temp(),
+          cg.label(),
+          cg.label(),
+          cg.block,
+        ];
         cg.emit(`${took} = icmp sge i64 ${start}, 0`);
         cg.emit(`br i1 ${took}, label %${yes}, label %${next}`);
         cg.startBlock(yes);
@@ -300,7 +442,9 @@ export class Constants<H extends CodegenHost> {
         cg.emit(`br label %${next}`);
         cg.startBlock(next);
         const merged = cg.temp();
-        cg.emit(`${merged} = phi ${cg.llvm(type)} [ ${result}, %${from} ], [ ${some}, %${filled} ]`);
+        cg.emit(
+          `${merged} = phi ${cg.llvm(type)} [ ${result}, %${from} ], [ ${some}, %${filled} ]`,
+        );
         result = merged;
       }
       return result;
@@ -312,14 +456,14 @@ export class Constants<H extends CodegenHost> {
       const i = iAt;
       iAt++;
       let v: string;
-      if (/^\d+$/.test(f.name)) v = capture(this.host, [parseInt(f.name)! as usize], f.type);
+      if (/^\d+$/.test(f.name))
+        v = capture(this.host, [parseInt(f.name)! as usize], f.type);
       else if (f.name === "index") v = at(this.host, 0);
       else if (f.name === "input") v = this.host.copied(s, "string");
       else if (f.name === "indices") {
         const pair = this.host.tables.typing.tupleType(["i64", "i64"]);
         v = this.matchValue(regexT, f.type as ObjectType, s, slots, pair);
-      }
-      else {
+      } else {
         const named = f.type as ObjectType;
         let inner = "undef";
         let jAt: usize = 0;
@@ -329,7 +473,8 @@ export class Constants<H extends CodegenHost> {
           jAt++;
           let indexes: usize[] = [];
           const captures = this.host.tables.typing.rec(regexT).captures;
-          for (let k: usize = 0; k < captures.length; k++) if (captures[k]!.name === g.name) indexes.push(k + 1);
+          for (let k: usize = 0; k < captures.length; k++)
+            if (captures[k]!.name === g.name) indexes.push(k + 1);
           const next = this.host.temp();
           const line3 = `${next} = insertvalue ${this.host.llvm(named)} ${inner}, ${this.host.llvm(g.type)} ${capture(this.host, indexes, g.type)}, ${j}`;
           this.host.emit(line3);
@@ -338,17 +483,25 @@ export class Constants<H extends CodegenHost> {
         v = inner;
       }
       const next = this.host.temp();
-      this.host.emit(`${next} = insertvalue ${this.host.llvm(match)} ${built}, ${this.host.llvm(f.type)} ${v}, ${i}`);
+      this.host.emit(
+        `${next} = insertvalue ${this.host.llvm(match)} ${built}, ${this.host.llvm(f.type)} ${v}, ${i}`,
+      );
       built = next;
     }
     return built;
   }
 
   // A string method given a regex: search, match, matchAll, split, replace and replaceAll.
-  regexString(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string): string {
+  regexString(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: string,
+  ): string {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member") return "";
-    const regexT = this.host.tables.typing.lower(this.host.valueType(e.args[0]!)) as RegexType;
+    const regexT = this.host.tables.typing.lower(
+      this.host.valueType(e.args[0]!),
+    ) as RegexType;
     const s = this.transfers().operand(callee.object, e.args, 0);
     const re = this.host.value(e.args[0]!, false);
     // A call used as a statement has no type of its own; what it makes, from this instance's
@@ -356,18 +509,26 @@ export class Constants<H extends CodegenHost> {
     const any = this.host.tables.typing.rec(regexT).any === true;
     // In an optional chain the call's type is the chain's Option, which what it makes becomes.
     const type = regexStringType(this.host.tables.typing, name, regexT, any);
-    const recorded = this.host.cur().types.get(e);
+    const recorded = this.host.typeAt(e);
     const call = (cg: Mut<H>, line: string) => {
       const v = cg.temp();
       cg.emit(`${v} = call ${line}`);
       return v;
     };
     let result: string;
-    if (name === "search") result = call(this.host, `i64 @fsh_rt_regex_search(ptr ${re}, ptr ${s})`);
-    else if (name === "match" && !this.host.tables.typing.rec(regexT).flags.includes("g")) result = this.execOf(regexT, type as UnionType, re, s);
+    if (name === "search")
+      result = call(this.host, `i64 @fsh_rt_regex_search(ptr ${re}, ptr ${s})`);
+    else if (
+      name === "match" &&
+      !this.host.tables.typing.rec(regexT).flags.includes("g")
+    )
+      result = this.execOf(regexT, type as UnionType, re, s);
     else if (name === "match") {
       const out = this.host.alloca(ARRAY);
-      const found = call(this.host, `i32 @fsh_rt_regex_match_all(ptr ${out}, ptr ${re}, ptr ${s})`);
+      const found = call(
+        this.host,
+        `i32 @fsh_rt_regex_match_all(ptr ${out}, ptr ${re}, ptr ${s})`,
+      );
       const [yes, list] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
       this.host.emit(`${list} = load ${ARRAY}, ptr ${out}`);
@@ -378,40 +539,77 @@ export class Constants<H extends CodegenHost> {
       result = v;
     } else if (name === "split") {
       const out = this.host.alloca(ARRAY);
-      const element = this.host.recOf(this.host.tables.typing.rec(type as ArrayType).element);
+      const element = this.host.recOf(
+        this.host.tables.typing.rec(type as ArrayType).element,
+      );
       const tagged = element?.kind === "union";
-      const tags = element !== undefined && element.kind === "union" ? [element.members.indexOf("null"), element.members.indexOf("string")] : [0, 0];
-      const limit = e.args.length > 1 ? this.host.value(e.args[1]!, false) : "-1";
-      this.host.emit(`call void @fsh_rt_regex_split(ptr ${out}, ptr ${re}, ptr ${s}, i64 ${limit}, i32 ${tagged ? 1 : 0}, i32 ${tags[0]!}, i32 ${tags[1]!})`);
+      const tags =
+        element !== undefined && element.kind === "union"
+          ? [element.members.indexOf("null"), element.members.indexOf("string")]
+          : [0, 0];
+      const limit =
+        e.args.length > 1 ? this.host.value(e.args[1]!, false) : "-1";
+      this.host.emit(
+        `call void @fsh_rt_regex_split(ptr ${out}, ptr ${re}, ptr ${s}, i64 ${limit}, i32 ${tagged ? 1 : 0}, i32 ${tags[0]!}, i32 ${tags[1]!})`,
+      );
       result = this.host.temp();
       this.host.emit(`${result} = load ${ARRAY}, ptr ${out}`);
     } else result = this.regexLoop(e, name, regexT, re, s, type);
     if (recorded === undefined) {
-      if (this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
+      if (this.host.needsDrop(type))
+        this.host.pending.push({ v: result, type });
       return result;
     }
-    return recorded !== type ? this.host.convert(result, type, recorded) : result;
+    return recorded !== type
+      ? this.host.convert(result, type, recorded)
+      : result;
   }
 
   // matchAll and replace, which go through the matches one at a time: matchAll builds each
   // into an array, replace puts what replaces each, from a pattern or a function, between the
   // text around them.
-  regexLoop(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string, regexT: RegexType, re: string, s: string, type: Type): string {
+  regexLoop(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: string,
+    regexT: RegexType,
+    re: string,
+    s: string,
+    type: Type,
+  ): string {
     // A regex whose flags aren't known here says in its program whether it is global.
-    const global = name === "matchAll" || this.host.tables.typing.rec(regexT).flags.includes("g") ? 1 : this.host.tables.typing.rec(regexT).any === true ? -1 : 0;
+    const global =
+      name === "matchAll" ||
+      this.host.tables.typing.rec(regexT).flags.includes("g")
+        ? 1
+        : this.host.tables.typing.rec(regexT).any === true
+          ? -1
+          : 0;
     const it = this.host.temp();
-    this.host.emit(`${it} = call ptr @fsh_rt_regex_iter(ptr ${re}, ptr ${s}, i32 ${global})`);
+    this.host.emit(
+      `${it} = call ptr @fsh_rt_regex_iter(ptr ${re}, ptr ${s}, i32 ${global})`,
+    );
     const called = e.args.length > 1 && e.args[1]!.kind === "arrow";
-    const closure = (called ? (this.host.cur().types.get(e.args[1]!) as ClosureType) : undefined);
+    const closure = called
+      ? (this.host.typeAt(e.args[1]!) as ClosureType)
+      : undefined;
     const env = called ? this.host.alloca(this.host.llvm(closure!)) : "";
     if (called) {
       const line = `store ${this.host.llvm(closure!)} ${this.transfers().owned(e.args[1]!)}, ptr ${env}`;
       this.host.emit(line);
     }
-    const pattern = name.startsWith("replace") && !called ? this.host.value(e.args[1]!, false) : undefined;
+    const pattern =
+      name.startsWith("replace") && !called
+        ? this.host.value(e.args[1]!, false)
+        : undefined;
     const list = name === "matchAll" ? this.host.alloca(ARRAY) : undefined;
-    if ((list !== undefined && list !== "")) this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${list}`);
-    const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+    if (list !== undefined && list !== "")
+      this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${list}`);
+    const [head, body, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${head}`);
     this.host.startBlock(head);
     const more = this.host.temp();
@@ -422,41 +620,69 @@ export class Constants<H extends CodegenHost> {
     this.host.startBlock(body);
     const slots = this.host.temp();
     this.host.emit(`${slots} = call ptr @fsh_rt_regex_slots(ptr ${it})`);
-    if ((list !== undefined && list !== "")) {
-      const matchValue2 = this.matchValue(regexT, this.host.tables.typing.rec(type as ArrayType).element as ObjectType, s, slots);
-      this.arrays().appended(list, this.host.tables.typing.rec(type as ArrayType).element, matchValue2);
-    }
-    else if ((pattern !== undefined && pattern !== "")) this.host.emit(`call void @fsh_rt_regex_put_pattern(ptr ${it}, ptr ${pattern})`);
+    if (list !== undefined && list !== "") {
+      const matchValue2 = this.matchValue(
+        regexT,
+        this.host.tables.typing.rec(type as ArrayType).element as ObjectType,
+        s,
+        slots,
+      );
+      this.arrays().appended(
+        list,
+        this.host.tables.typing.rec(type as ArrayType).element,
+        matchValue2,
+      );
+    } else if (pattern !== undefined && pattern !== "")
+      this.host.emit(
+        `call void @fsh_rt_regex_put_pattern(ptr ${it}, ptr ${pattern})`,
+      );
     else {
       const target = this.host.callOf(e.args[1]!)!;
       const match = this.host.tables.typing.matchType(regexT);
       const whole = this.matchValue(regexT, match, s, slots);
       const parts = this.host.tables.typing.elementsOf(match);
       const groups = this.host.tables.typing.field(match, "groups");
-      const kept = groups !== undefined ? this.host.alloca(this.host.llvm(groups.type)) : undefined;
-      const passed = this.host.tables.typing.rec(closure!).params.map((p, i) => {
-        if ((i as usize) < parts.length) {
-          const part = this.host.temp();
-          this.host.emit(`${part} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === String(i))}`);
-          const copied2 = this.host.copied(part, parts[i as usize]!);
-          return `${this.host.llvm(p)} ${this.host.convert(copied2, parts[i as usize]!, p)}`;
-        }
-        if ((i as usize) === parts.length) {
-          const index = this.host.temp();
-          this.host.emit(`${index} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === "index")}`);
-          return `i64 ${index}`;
-        }
-        if ((i as usize) === parts.length + 1) return `ptr ${this.host.copied(s, "string")}`;
-        const g = this.host.temp();
-        this.host.emit(`${g} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === "groups")}`);
-        this.host.emit(`store ${this.host.llvm(groups!.type)} ${g}, ptr ${kept!}`);
-        return `ptr ${kept!}`;
-      });
+      const kept =
+        groups !== undefined
+          ? this.host.alloca(this.host.llvm(groups.type))
+          : undefined;
+      const passed = this.host.tables.typing
+        .rec(closure!)
+        .params.map((p, i) => {
+          if ((i as usize) < parts.length) {
+            const part = this.host.temp();
+            this.host.emit(
+              `${part} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === String(i))}`,
+            );
+            const copied2 = this.host.copied(part, parts[i as usize]!);
+            return `${this.host.llvm(p)} ${this.host.convert(copied2, parts[i as usize]!, p)}`;
+          }
+          if ((i as usize) === parts.length) {
+            const index = this.host.temp();
+            this.host.emit(
+              `${index} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === "index")}`,
+            );
+            return `i64 ${index}`;
+          }
+          if ((i as usize) === parts.length + 1)
+            return `ptr ${this.host.copied(s, "string")}`;
+          const g = this.host.temp();
+          this.host.emit(
+            `${g} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === "groups")}`,
+          );
+          this.host.emit(
+            `store ${this.host.llvm(groups!.type)} ${g}, ptr ${kept!}`,
+          );
+          return `ptr ${kept!}`;
+        });
       // The match is read back from a slot in the landing pad: at -O0 a value carried in
       // registers into one may be lost.
       const stash = this.host.alloca(this.host.llvm(match));
       this.host.emit(`store ${this.host.llvm(match)} ${whole}, ptr ${stash}`);
-      const slice2 = passed.slice(0, this.host.bodyAt(target).params.length as i64);
+      const slice2 = passed.slice(
+        0,
+        this.host.bodyAt(target).params.length as i64,
+      );
       const part = new Hooks<H>(undefined, move (cg: Mut<H>) => {
         const held = cg.temp();
         cg.emit(`${held} = load ${cg.llvm(match)}, ptr ${stash}`);
@@ -467,8 +693,18 @@ export class Constants<H extends CodegenHost> {
           cg.dispose(unstash2, closure!);
         }
       });
-      const gives = this.transfers().invoke(target, env, slice2, exprKey(e), part)!;
-      const text = this.host.convert(gives, this.host.tables.typing.rec(closure!).returns, "string");
+      const gives = this.transfers().invoke(
+        target,
+        env,
+        slice2,
+        exprKey(e),
+        part,
+      )!;
+      const text = this.host.convert(
+        gives,
+        this.host.tables.typing.rec(closure!).returns,
+        "string",
+      );
       this.host.emit(`call void @fsh_rt_regex_put(ptr ${it}, ptr ${text})`);
       this.host.dispose(text, "string");
       this.host.dispose(whole, match);
@@ -479,7 +715,7 @@ export class Constants<H extends CodegenHost> {
       const unstash3 = this.futures().unstash(env, closure!);
       this.host.dispose(unstash3, closure!);
     }
-    if ((list !== undefined && list !== "")) {
+    if (list !== undefined && list !== "") {
       this.host.emit(`call void @fsh_rt_regex_close(ptr ${it})`);
       const v = this.host.temp();
       this.host.emit(`${v} = load ${ARRAY}, ptr ${list}`);
@@ -494,15 +730,26 @@ export class Constants<H extends CodegenHost> {
   regex(this: Mut<this>, t: RegexType): string {
     const key = `${this.host.tables.typing.rec(t).flags}/${this.host.tables.typing.rec(t).pattern}`;
     const made = this.host.regexes.get(key);
-    if ((made !== undefined && made !== "")) return made;
+    if (made !== undefined && made !== "") return made;
     let program: u32[] = [];
     try {
-      program = compileRegex(parsePattern(this.host.tables.typing.rec(t).pattern, this.host.tables.typing.rec(t).flags, this.host.tables.regex), this.host.tables.regex);
+      program = compileRegex(
+        parsePattern(
+          this.host.tables.typing.rec(t).pattern,
+          this.host.tables.typing.rec(t).flags,
+          this.host.tables.regex,
+        ),
+        this.host.tables.regex,
+      );
     } catch (err) {
-      this.host.deferred(new CompileError("E0508", (err as RegexSyntaxError).message, 0, 0));
+      this.host.deferred(
+        new CompileError("E0508", (err as RegexSyntaxError).message, 0, 0),
+      );
     }
     const name = `@.regex.${this.host.stableId("regex", key, key)}`;
-    this.host.globals.push(`${name} = private unnamed_addr constant [${program.length} x i32] [${program.map((w) => `i32 ${w | 0}`).join(", ")}]`);
+    this.host.globals.push(
+      `${name} = private unnamed_addr constant [${program.length} x i32] [${program.map((w) => `i32 ${w | 0}`).join(", ")}]`,
+    );
     this.host.regexes.set(key, name);
     return name;
   }
@@ -511,13 +758,21 @@ export class Constants<H extends CodegenHost> {
   bigConstant(this: Mut<this>, value: bigint): string {
     const key = String(value);
     const made = this.host.bigConstants.get(`${value}`);
-    if ((made !== undefined && made !== "")) return made;
+    if (made !== undefined && made !== "") return made;
     let limbs: bigint[] = [];
-    for (let m = value < 0n ? -value : value; m > 0n; m >>= 32n) limbs.push(m & 0xffffffffn);
+    for (let m = value < 0n ? -value : value; m > 0n; m >>= 32n)
+      limbs.push(m & 0xffffffffn);
     const name = `@.bigint.${this.host.stableId("bigint constant", key, key)}`;
     this.host.bigConstants.set(`${value}`, name);
-    const words = limbs.length === 0 ? "i32 0" : limbs.map((l) => `i32 ${l >= 2147483648n ? l - 4294967296n : l}`).join(", ");
-    this.host.globals.push(`${name} = private unnamed_addr constant { i64, i32, i64, [${Math.max(limbs.length, 1)} x i32] } { i64 -1, i32 ${value < 0n ? 1 : 0}, i64 ${limbs.length}, [${Math.max(limbs.length, 1)} x i32] [${words}] }`);
+    const words =
+      limbs.length === 0
+        ? "i32 0"
+        : limbs
+            .map((l) => `i32 ${l >= 2147483648n ? l - 4294967296n : l}`)
+            .join(", ");
+    this.host.globals.push(
+      `${name} = private unnamed_addr constant { i64, i32, i64, [${Math.max(limbs.length, 1)} x i32] } { i64 -1, i32 ${value < 0n ? 1 : 0}, i64 ${limbs.length}, [${Math.max(limbs.length, 1)} x i32] [${words}] }`,
+    );
     return name;
   }
 }

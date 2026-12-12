@@ -127,6 +127,7 @@ function main() {
   const g = () => o.n
 }
 // error: 'o' was moved, so it can't be used here
+// spec: memory.captures normative
 // case: closure_capture_released
 // Once a closure's last call is past, what it captured is free again.
 function main() {
@@ -167,6 +168,7 @@ function main() {
   print(f(10, { kind: "p", x: 5 }), new Box().scaled(3))
 }
 // expect: 337 17
+// spec: memory.captures normative
 // case: closure_catches
 // A closure that catches its own errors throws nothing.
 function t(n: i64): i64 throws i64 { if (n > 0) throw n; return 0 }
@@ -434,6 +436,7 @@ function main() {
   print(p.n)
 }
 // error: 'p.n' can't be used here because 'p' was moved
+// spec: memory.move-closures normative
 // case: closure_move_let_copy
 // A move closure changes its own copy of a let.
 function main() {

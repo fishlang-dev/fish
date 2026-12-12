@@ -1,34 +1,107 @@
-import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, emptyTables, type Instance, type Body, type ClassInfo } from "./arenas.fsh";
-import { cloneSignature, declareClass, inherited, isApart, isLifetime } from "./classes.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import {
+  bodyOf,
+  type Arenas,
+  type BodyId,
+  type ClassId,
+  type InstanceId,
+  emptyTables,
+  type Instance,
+  type Body,
+  type ClassInfo,
+} from "./arenas.fsh";
+import {
+  cloneSignature,
+  declareClass,
+  inherited,
+  isApart,
+  isLifetime,
+} from "./classes.fsh";
+import { catalogued, CompileError, noted, type Note } from "./diag.fsh";
+import { message } from "./messages.fsh";
 import type { Declarations, Tables } from "./compilation.fsh";
 import { literalValue } from "./narrow.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { familyMismatch, unsatisfied, type Members } from "./interfaces.fsh";
-import type { ClassNode, Expr, Id, Param, Span, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
-import { checkVariance, paramName, type BoundResolver, placeholders, withDefaults } from "./resolve.fsh";
+import type {
+  ClassNode,
+  Expr,
+  Id,
+  Param,
+  Span,
+  TypeMember,
+  TypeNode,
+  TypeParam,
+} from "./parser.fsh";
+import {
+  checkVariance,
+  paramName,
+  type BoundResolver,
+  placeholders,
+  withDefaults,
+} from "./resolve.fsh";
 import { inferredRef, type Candidate } from "./ownership.fsh";
 import { perInstance, perInstanceStandIn, unboxedClosure } from "./typefns.fsh";
 import { stdModuleAt } from "./program.fsh";
-import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, isNumeric, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
-import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable, holdsNode } from "./nodes.fsh";
+import { STD_BASE } from "./std.fsh";
+import {
+  INTERIORS,
+  ITERATOR,
+  TypeSet,
+  TypeMap,
+  digest,
+  isNumeric,
+  type RegexType,
+  type FunctionType,
+  type Bound,
+  type ClassType,
+  type InterfaceType,
+  type ObjectType,
+  type RefType,
+  type Type,
+  type VariantType,
+  type Typing,
+} from "./typing.fsh";
+import {
+  NodeMap,
+  NodeSet,
+  forEachChild,
+  nextId,
+  renumberTypeNode,
+  Rewrites,
+  walkWhile,
+  type AnyNode,
+  type Ids,
+  type SiteTable,
+  holdsNode,
+} from "./nodes.fsh";
 import { literalRetyped } from "./unions.fsh";
-import { cloneClassNode, cloneTypeNode, cloneTypeParam, rebuiltTypeNode } from "./rebuild.fsh";
+import {
+  cloneClassNode,
+  cloneTypeNode,
+  cloneTypeParam,
+  rebuiltTypeNode,
+} from "./rebuild.fsh";
 
 // Generic functions: the placeholders a generic body is checked with at its definition, the
 // type arguments a call infers, and the bounds those arguments must satisfy.
 
 // Whether a type holds the placeholder `t`, directly or in a function-typed parameter's bound.
 function holdsPlaceholder(typing: Ref<Typing>, given: Type, t: Type): boolean {
-  return typing.holdsPart(given, (u) => {
-    if (u === t) return true;
-    const r = typeof u === "string" ? undefined : typing.rec(u);
-    if (r === undefined || r.kind !== "param" || r.bound === undefined) return false;
-    const bound = typing.rec(r.bound);
-    if (bound.kind !== "function") return false;
-    for (const b of bound.params) if (holdsPlaceholder(typing, b, t)) return true;
-    return holdsPlaceholder(typing, bound.returns, t);
-  }, true);
+  return typing.holdsPart(
+    given,
+    (u) => {
+      if (u === t) return true;
+      const r = typeof u === "string" ? undefined : typing.rec(u);
+      if (r === undefined || r.kind !== "param" || r.bound === undefined)
+        return false;
+      const bound = typing.rec(r.bound);
+      if (bound.kind !== "function") return false;
+      for (const b of bound.params)
+        if (holdsPlaceholder(typing, b, t)) return true;
+      return holdsPlaceholder(typing, bound.returns, t);
+    },
+    true,
+  );
 }
 
 function merged2(m: Ref<Map<usize, Bound>>): Map<usize, Bound> {
@@ -39,15 +112,125 @@ function merged2(m: Ref<Map<usize, Bound>>): Map<usize, Bound> {
 
 // A concrete instance's symbol: its name and a hash of its type arguments, rather than a count,
 // so it is the same in every program using it. Arguments shown alike get numbered suffixes.
-function instanceSymbol<H extends InstancingHost>(host: Mut<H>, name: string, bindings: Ref<Map<string, Type>>, others: Ref<Map<string, InstanceId>>): string {
+function instanceSymbol<H extends InstancingHost>(
+  host: Mut<H>,
+  name: string,
+  bindings: Ref<Map<string, Type>>,
+  others: Ref<Map<string, InstanceId>>,
+): string {
   let parts: string[] = [];
-  for (const [k, t] of bindings) parts.push(`${k}=${host.tables.typing.described(t)}`);
+  for (const [k, t] of bindings)
+    parts.push(`${k}=${host.tables.typing.described(t)}`);
   const stem = `${name}#${digest(parts.join(","))}`;
   let symbols = new Set<string>();
-  for (const i of others.values()) symbols.add(host.tables.arenas.instanceOf(i).symbol);
+  for (const i of others.values())
+    symbols.add(host.tables.arenas.instanceOf(i).symbol);
   let symbol = stem;
   for (let n = 1; symbols.has(symbol); n++) symbol = `${stem}.${n}`;
   return symbol;
+}
+
+// The call that first asked for an instance, and the instance being checked when it did.
+type Cause = { from: InstanceId; start: usize; end: usize };
+
+// How many instances an unending chain keeps at each end when it is longer than twice this.
+const KEPT: usize = 5;
+
+// An instance's type arguments as `T = i64`, only those changed from `before`'s when it has
+// one, each then with the value it had there.
+/** @throws {CompileError} */
+function argumentsShown<H extends InstancingHost>(
+  host: Mut<H>,
+  id: InstanceId,
+  before: InstanceId | undefined,
+): string {
+  const f = cloneSignature(
+    bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(id)),
+  );
+  const bindings = merged(
+    host.tables.arenas.instanceOf(id).bindings,
+    undefined,
+  );
+  const earlier =
+    before !== undefined
+      ? merged(host.tables.arenas.instanceOf(before!).bindings, undefined)
+      : new Map<string, Type>();
+  let all: string[] = [];
+  let changed: string[] = [];
+  for (const [k, t] of bindings) {
+    if (isApart(k)) continue;
+    let name = k.startsWith("comptime ") ? k.slice(9) : k;
+    for (let i: usize = 0; i < f.params.length; i++)
+      if (k === `#${i}`) name = paramName(f.params[i]!);
+    const shown = host.tables.typing.show(t);
+    all.push(message("generics.argument", [name, shown]));
+    const old = earlier.get(k);
+    if (old !== undefined && old !== t)
+      changed.push(
+        message("generics.argumentWas", [
+          name,
+          shown,
+          host.tables.typing.show(old!),
+        ]),
+      );
+  }
+  if (changed.length > 0) return changed.join(", ");
+  return all.length > 0 ? all.join(", ") : message("generics.noArguments", []);
+}
+
+// The instances that led to `id`, innermost first, each as a note at the call that asked for
+// it with its type arguments, diffed against the next instance of the same body out, so the
+// argument that grows shows. A chain longer than twice KEPT keeps its ends and counts the rest.
+/** @throws {CompileError} */
+function instanceChain<H extends InstancingHost>(
+  host: Mut<H>,
+  id: InstanceId,
+): Note[] {
+  let steps: InstanceId[] = [];
+  let starts: usize[] = [];
+  let ends: usize[] = [];
+  let cur: InstanceId | undefined = id;
+  // Bounded, as a cause recorded for an instance made earlier could point back along the chain.
+  while (cur !== undefined && steps.length < 1000) {
+    const cause = host.instancingState.causes.get(cur!);
+    if (cause !== undefined) {
+      steps.push(cur!);
+      starts.push(cause.start);
+      ends.push(cause.end);
+      cur = cause.from;
+      continue;
+    }
+    // A closure is checked inside the instance it is written in, which asked for nothing itself.
+    const closure = bodyOf(
+      host.tables.arenas,
+      host.tables.arenas.instanceOf(cur!),
+    ).closure;
+    cur = closure !== undefined ? closure.parent : undefined;
+  }
+  const deep = steps.length > 2 * KEPT;
+  let out: Note[] = [];
+  for (let i: usize = 0; i < steps.length; i++) {
+    if (deep && i >= KEPT && i < steps.length - KEPT) continue;
+    const body = host.tables.arenas.instanceOf(steps[i]!).body;
+    let before: InstanceId | undefined = undefined;
+    for (let j = i + 1; j < steps.length && before === undefined; j++)
+      if (host.tables.arenas.instanceOf(steps[j]!).body === body)
+        before = steps[j]!;
+    const shown = argumentsShown(host, steps[i]!, before);
+    const name = host.tables.arenas.bodyOf(body).name;
+    if (deep && i === steps.length - KEPT)
+      out.push(
+        noted(
+          "generics.instanceAfter",
+          [name, shown, `${steps.length - 2 * KEPT}`],
+          starts[i]!,
+          ends[i]!,
+        ),
+      );
+    else
+      out.push(noted("generics.instance", [name, shown], starts[i]!, ends[i]!));
+  }
+  return out;
 }
 
 // A copy of a body's scope, empty when it has none.
@@ -58,12 +241,48 @@ function scopeCopy(f: Ref<Body>): Map<string, Type> {
 }
 
 // A copy of a generic class's declaration.
-function named(t: Ref<ClassNode & { name: string }>): ClassNode & { name: string } {
+function named(
+  t: Ref<ClassNode & { name: string }>,
+): ClassNode & { name: string } {
   return { ...cloneClassNode(t), name: t.name };
 }
 
+// std's WeakMap and WeakSet, written over their key's Rc, `WeakMap<Rc<K>, V>`, and declared over
+// what that Rc holds, so their methods take the key's Rc and find its entry by its identity.
+function weakKeyed(t: Ref<ClassNode & { name: string }>): boolean {
+  return t.start >= STD_BASE && (t.name === "WeakMap" || t.name === "WeakSet");
+}
+
+// A weak collection's type arguments as written, its key's Rc taken off; a key that isn't an Rc
+// has no identity to hold it by.
+/** @throws {CompileError} */
+function rcKeyed(
+  typing: Ref<Typing>,
+  template: Ref<ClassNode & { name: string }>,
+  args: Type[],
+  at: Ref<Span>,
+): Type[] {
+  if (!weakKeyed(template) || args.length === 0) return args;
+  let out = args;
+  const key = out[0]!;
+  const r = typeof key === "string" ? undefined : typing.rec(key);
+  if (r === undefined || r.kind !== "shared" || r.which !== "Rc")
+    throw catalogued(
+      "E0107",
+      "generics.weakKey",
+      [template.name, typing.show(key)],
+      at.start,
+      at.end,
+    );
+  out[0] = r.of;
+  return out;
+}
+
 // A copy of `a` with `b`'s entries over it, either of which may be missing.
-function merged(a: Ref<Map<string, Type>> | undefined, b: Ref<Map<string, Type>> | undefined): Map<string, Type> {
+function merged(
+  a: Ref<Map<string, Type>> | undefined,
+  b: Ref<Map<string, Type>> | undefined,
+): Map<string, Type> {
   let out = new Map<string, Type>();
   if (a !== undefined) for (const [n, t] of a) out.set(n, t);
   if (b !== undefined) for (const [n, t] of b) out.set(n, t);
@@ -71,19 +290,32 @@ function merged(a: Ref<Map<string, Type>> | undefined, b: Ref<Map<string, Type>>
 }
 
 // The literal type of the first literal argument given for a parameter typed `name`.
-function literalArgument(typing: Mut<Typing>, f: Ref<Body>, name: string, args: Ref<Expr[]>): Type | undefined {
+function literalArgument(
+  typing: Mut<Typing>,
+  f: Ref<Body>,
+  name: string,
+  args: Ref<Expr[]>,
+): Type | undefined {
   for (let i: usize = 0; i < f.params.length; i++) {
     const value = i < args.length ? literalValue(args[i]!) : undefined;
-    if (value !== undefined && namesParam(f.params[i]!, name)) return typing.literalType(value);
+    if (value !== undefined && namesParam(f.params[i]!, name))
+      return typing.literalType(value);
   }
   return undefined;
 }
 
 // So is an array literal of literals given for a `K[]` parameter, as `pick(["a", "b"])` infers
 // `"a" | "b"`.
-function literalElementsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string, args: Ref<Expr[]>): Type | undefined {
+function literalElementsArgument(
+  typing: Mut<Typing>,
+  f: Ref<Body>,
+  name: string,
+  args: Ref<Expr[]>,
+): Type | undefined {
   for (let i: usize = 0; i < f.params.length && i < args.length; i++) {
-    const values = namesElement(f.params[i]!, name) ? literalElements(args[i]!) : undefined;
+    const values = namesElement(f.params[i]!, name)
+      ? literalElements(args[i]!)
+      : undefined;
     if (values === undefined) continue;
     let parts: Type[] = [];
     for (const v of values) parts.push(typing.literalType(v));
@@ -95,11 +327,20 @@ function literalElementsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string
 // So is an object or array literal given for `name`, or an array literal of them for `name[]`,
 // whose literal values the bound takes only as literals, as `same(1, { k: 1 })` with
 // `V extends { k: K }` infers `{ k: 1 }`.
-function literalFieldsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string, args: Ref<Expr[]>, given: Type, bound: Type, types: Ref<SiteTable<Type>>): Type | undefined {
+function literalFieldsArgument(
+  typing: Mut<Typing>,
+  f: Ref<Body>,
+  name: string,
+  args: Ref<Expr[]>,
+  given: Type,
+  bound: Type,
+  types: Ref<SiteTable<Type>>,
+): Type | undefined {
   for (let i: usize = 0; i < f.params.length && i < args.length; i++) {
     const e: Ref<Expr> = args[i]!;
     let retyped: Type | undefined = undefined;
-    if (namesParam(f.params[i]!, name)) retyped = literalRetyped(typing, e, given, bound, types);
+    if (namesParam(f.params[i]!, name))
+      retyped = literalRetyped(typing, e, given, bound, types);
     else if (namesElement(f.params[i]!, name) && e.kind === "array") {
       for (const x of e.elements) {
         if (x === undefined || x.kind === "spread") return undefined;
@@ -108,7 +349,11 @@ function literalFieldsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string, 
         retyped = t;
       }
     } else continue;
-    return retyped !== undefined && retyped !== given && typing.fits(retyped, bound) ? retyped : undefined;
+    return retyped !== undefined &&
+      retyped !== given &&
+      typing.fits(retyped, bound)
+      ? retyped
+      : undefined;
   }
   return undefined;
 }
@@ -116,11 +361,17 @@ function literalFieldsArgument(typing: Mut<Typing>, f: Ref<Body>, name: string, 
 // Whether a parameter is typed as an array of the type parameter `name`.
 function namesElement(p: Ref<Param>, name: string): boolean {
   if (p.type === undefined || p.type.kind !== "array") return false;
-  return p.type.element.kind === "ref" && p.type.element.name === name && p.type.element.args.length === 0;
+  return (
+    p.type.element.kind === "ref" &&
+    p.type.element.name === name &&
+    p.type.element.args.length === 0
+  );
 }
 
 // The values of an array literal holding only literals.
-function literalElements(e: Ref<Expr>): (string | bigint | boolean)[] | undefined {
+function literalElements(
+  e: Ref<Expr>,
+): (string | bigint | boolean)[] | undefined {
   if (e.kind !== "array" || e.elements.length === 0) return undefined;
   let out: (string | bigint | boolean)[] = [];
   for (const x of e.elements) {
@@ -133,14 +384,22 @@ function literalElements(e: Ref<Expr>): (string | bigint | boolean)[] | undefine
 
 // Whether a parameter is typed as the type parameter `name` itself.
 function namesParam(p: Ref<Param>, name: string): boolean {
-  return p.type !== undefined && p.type.kind === "ref" && p.type.name === name && p.type.args.length === 0;
+  return (
+    p.type !== undefined &&
+    p.type.kind === "ref" &&
+    p.type.name === name &&
+    p.type.args.length === 0
+  );
 }
 
 // A generic class's placeholders, one set shared by its definition check and its members,
 // since each new set would name another instance of the class. They are kept by the class's
 // first type parameter, which only its own list holds; a list of none has nothing to share.
 /** @throws {CompileError} */
-function classPlaceholders<R extends BoundResolver>(r: Mut<R>, params: TypeParam[]): Map<string, Type> {
+function classPlaceholders<R extends BoundResolver>(
+  r: Mut<R>,
+  params: TypeParam[],
+): Map<string, Type> {
   if (params.length === 0) return new Map<string, Type>();
   const key = cloneTypeParam(params[0]!);
   const found = r.tables.classScopes.get(key);
@@ -153,21 +412,40 @@ function classPlaceholders<R extends BoundResolver>(r: Mut<R>, params: TypeParam
 // A body's type parameters, leaving out its lifetimes.
 export function typeParamsOf(f: Ref<Body>): TypeParam[] {
   let out: TypeParam[] = [];
-  if (f.typeParams !== undefined) for (const p of f.typeParams) if (!isLifetime(p)) out.push(cloneTypeParam(p));
+  if (f.typeParams !== undefined)
+    for (const p of f.typeParams)
+      if (!isLifetime(p)) out.push(cloneTypeParam(p));
   return out;
 }
 
 // Binds the type parameters `node` names by matching it against an argument's type, looking
 // through the check's type aliases.
 /** @throws {CompileError} */
-export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Ref<TypeNode>, arg: Type, names: Ref<Set<string>>, bindings: Mut<Map<string, Type>>, at: Ref<Span>): void {
+export function infer(
+  tables: Mut<Tables>,
+  declared: Ref<Declarations>,
+  node: Ref<TypeNode>,
+  arg: Type,
+  names: Ref<Set<string>>,
+  bindings: Mut<Map<string, Type>>,
+  at: Ref<Span>,
+): void {
   arg = tables.typing.unfold(arg);
   // `Pair<T>` naming a generic alias matches what the alias stands for, its parameters given
   // as written.
-  const alias = node.kind === "ref" && node.args.length > 0 && !names.has(node.name) ? declared.aliases.get(node.name) : undefined;
-  if (node.kind === "ref" && alias !== undefined && alias.typeParams.length === node.args.length && !tables.expanding.has(alias.name)) {
+  const alias =
+    node.kind === "ref" && node.args.length > 0 && !names.has(node.name)
+      ? declared.aliases.get(node.name)
+      : undefined;
+  if (
+    node.kind === "ref" &&
+    alias !== undefined &&
+    alias.typeParams.length === node.args.length &&
+    !tables.expanding.has(alias.name)
+  ) {
     let given = new Map<string, TypeNode>();
-    for (let i: usize = 0; i < alias.typeParams.length; i++) given.set(alias.typeParams[i]!.name, cloneTypeNode(node.args[i]!));
+    for (let i: usize = 0; i < alias.typeParams.length; i++)
+      given.set(alias.typeParams[i]!.name, cloneTypeNode(node.args[i]!));
     const name = alias.name;
     const body = substituted(tables.ids, alias.type, given);
     tables.expanding.add(name);
@@ -183,26 +461,56 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
     // A closure meeting T already decided as the stored callable it fits is boxed into it, as one
     // given first is boxed where the body holds T in a type argument.
     const heldArg = tables.typing.heldArgument(arg);
-    if (earlier !== undefined && tables.typing.sameCallable(earlier, heldArg)) return;
-    const heldEarlier = earlier !== undefined ? tables.typing.heldArgument(earlier) : undefined;
-    if (heldEarlier !== undefined && tables.typing.sameCallable(heldEarlier, arg)) {
+    if (earlier !== undefined && tables.typing.sameCallable(earlier, heldArg))
+      return;
+    const heldEarlier =
+      earlier !== undefined ? tables.typing.heldArgument(earlier) : undefined;
+    if (
+      heldEarlier !== undefined &&
+      tables.typing.sameCallable(heldEarlier, arg)
+    ) {
       bindings.set(node.name, arg);
       return;
     }
     // A literal and its base type, as a string literal and a callback taking a string give,
     // agree on the base type, as TypeScript widens them.
-    if (earlier !== undefined && earlier !== arg && tables.typing.widenLet(earlier) === tables.typing.widenLet(arg)) {
+    if (
+      earlier !== undefined &&
+      earlier !== arg &&
+      tables.typing.widenLet(earlier) === tables.typing.widenLet(arg)
+    ) {
       bindings.set(node.name, tables.typing.widenLet(arg));
       return;
     }
     // An `unknown` takes whatever else is given beside it, as TypeScript infers it.
-    if (earlier !== undefined && tables.typing.isUnknown(earlier) && tables.typing.fits(arg, earlier)) return;
-    if (earlier !== undefined && tables.typing.isUnknown(arg) && tables.typing.fits(earlier, arg)) {
+    if (
+      earlier !== undefined &&
+      tables.typing.isUnknown(earlier) &&
+      tables.typing.fits(arg, earlier)
+    )
+      return;
+    if (
+      earlier !== undefined &&
+      tables.typing.isUnknown(arg) &&
+      tables.typing.fits(earlier, arg)
+    ) {
       bindings.set(node.name, arg);
       return;
     }
-    if (earlier !== undefined && !(tables.typing.sameLowered(earlier, arg) && tables.typing.sameLowered(arg, earlier))) {
-      throw catalogued("E0104", "generics.conflictingArgument", [node.name, tables.typing.show(earlier), tables.typing.show(arg)], at.start, at.end);
+    if (
+      earlier !== undefined &&
+      !(
+        tables.typing.sameLowered(earlier, arg) &&
+        tables.typing.sameLowered(arg, earlier)
+      )
+    ) {
+      throw catalogued(
+        "E0104",
+        "generics.conflictingArgument",
+        [node.name, tables.typing.show(earlier), tables.typing.show(arg)],
+        at.start,
+        at.end,
+      );
     }
     bindings.set(node.name, arg);
     return;
@@ -210,75 +518,154 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
   const a = typeof arg === "string" ? undefined : tables.typing.rec(arg);
   // `T | null`, `Option<T>` and `T | string` against a value: the members the written ones
   // already cover say nothing, and the rest are T, as TypeScript infers. Absence alone gives no T.
-  const option = node.kind === "ref" && node.name === "Option" && node.args.length === 1 && !names.has(node.name);
+  const option =
+    node.kind === "ref" &&
+    node.name === "Option" &&
+    node.args.length === 1 &&
+    !names.has(node.name);
   const members = writtenMembers(node, option);
   if (members !== undefined) {
     // The one member naming a type parameter decides it, from what the others don't cover.
     let open: usize | undefined = undefined;
     let opens: usize = 0;
     for (let i: usize = 0; i < members.length; i++) {
-      if (!holdsNode({ of: "typeNode", node: members[i]! }, (x) => x.of === "typeNode" && x.node.kind === "ref" && names.has(x.node.name))) continue;
+      if (
+        !holdsNode(
+          { of: "typeNode", node: members[i]! },
+          (x) =>
+            x.of === "typeNode" &&
+            x.node.kind === "ref" &&
+            names.has(x.node.name),
+        )
+      )
+        continue;
       opens++;
       open = i;
     }
     if (opens !== 1 || open === undefined) return;
     let given: Type[] = [];
-    if (a !== undefined && a.kind === "union") for (const m of a.members) given.push(m);
+    if (a !== undefined && a.kind === "union")
+      for (const m of a.members) given.push(m);
     else given.push(arg);
     let rest: Type[] = [];
     for (const m of given) {
       if (option && m === "null") continue;
       let covered = false;
-      for (let i: usize = 0; i < members.length; i++) if (i !== open && covers(tables.typing, members[i]!, m)) covered = true;
+      for (let i: usize = 0; i < members.length; i++)
+        if (i !== open && covers(tables.typing, members[i]!, m)) covered = true;
       if (!covered) rest.push(m);
     }
     // Where nothing else decides T, a call with every member covered takes T from them all.
-    if (rest.length === 0 && names.has(COVERED)) for (const m of given) if (!(option && m === "null")) rest.push(m);
+    if (rest.length === 0 && names.has(COVERED))
+      for (const m of given) if (!(option && m === "null")) rest.push(m);
     if (rest.length > 0) {
-      const given = rest.length === 1 ? rest[0]! : tables.typing.unionType(rest);
+      const given =
+        rest.length === 1 ? rest[0]! : tables.typing.unionType(rest);
       infer(tables, declared, members[open]!, given, names, bindings, at);
     }
     return;
   }
   // `Ref<T>` against a value or a reference borrows a T.
-  if (node.kind === "ref" && (node.name === "Ref" || node.name === "Mut") && node.args.length >= 1 && !names.has(node.name)) {
-    infer(tables, declared, node.args[0]!, a?.kind === "ref" ? a.to : arg, names, bindings, at);
+  if (
+    node.kind === "ref" &&
+    (node.name === "Ref" || node.name === "Mut") &&
+    node.args.length >= 1 &&
+    !names.has(node.name)
+  ) {
+    infer(
+      tables,
+      declared,
+      node.args[0]!,
+      a?.kind === "ref" ? a.to : arg,
+      names,
+      bindings,
+      at,
+    );
     return;
   }
   // A function type against a closure binds through its parameters and what it gives.
   if (node.kind === "function" && a?.kind === "closure") {
     for (let i: usize = 0; i < node.params.length && i < a.params.length; i++) {
-      if (node.params[i]!.type !== undefined) infer(tables, declared, node.params[i]!.type!, a.params[i]!, names, bindings, at);
+      if (node.params[i]!.type !== undefined)
+        infer(
+          tables,
+          declared,
+          node.params[i]!.type!,
+          a.params[i]!,
+          names,
+          bindings,
+          at,
+        );
     }
-    if (a.returns !== "void" || node.returns.kind !== "ref" || !names.has(node.returns.name)) infer(tables, declared, node.returns, a.returns, names, bindings, at);
-    if (node.throws !== undefined && a.throws !== undefined) infer(tables, declared, node.throws, a.throws, names, bindings, at);
+    if (
+      a.returns !== "void" ||
+      node.returns.kind !== "ref" ||
+      !names.has(node.returns.name)
+    )
+      infer(tables, declared, node.returns, a.returns, names, bindings, at);
+    if (node.throws !== undefined && a.throws !== undefined)
+      infer(tables, declared, node.throws, a.throws, names, bindings, at);
     return;
   }
   // `Ptr<T>` against a raw pointer points at a T.
-  if (node.kind === "ref" && (node.name === "Ptr" || node.name === "MutPtr") && node.args.length === 1 && !names.has(node.name)) {
-    if (a?.kind === "pointer") infer(tables, declared, node.args[0]!, a.to, names, bindings, at);
+  if (
+    node.kind === "ref" &&
+    (node.name === "Ptr" || node.name === "MutPtr") &&
+    node.args.length === 1 &&
+    !names.has(node.name)
+  ) {
+    if (a?.kind === "pointer")
+      infer(tables, declared, node.args[0]!, a.to, names, bindings, at);
     return;
   }
   // `Lock<T>` against a Lock holds a T.
-  if (node.kind === "ref" && INTERIORS.has(node.name) && node.args.length === 1 && !names.has(node.name)) {
-    if (a?.kind === "interior" && a.which === node.name) infer(tables, declared, node.args[0]!, a.of, names, bindings, at);
+  if (
+    node.kind === "ref" &&
+    INTERIORS.has(node.name) &&
+    node.args.length === 1 &&
+    !names.has(node.name)
+  ) {
+    if (a?.kind === "interior" && a.which === node.name)
+      infer(tables, declared, node.args[0]!, a.of, names, bindings, at);
     return;
   }
-  if (node.kind === "ref" && node.name === "Channel" && node.args.length === 1 && !names.has(node.name)) {
-    if (a?.kind === "block" && a.which === "Channel") infer(tables, declared, node.args[0]!, a.of, names, bindings, at);
+  if (
+    node.kind === "ref" &&
+    node.name === "Channel" &&
+    node.args.length === 1 &&
+    !names.has(node.name)
+  ) {
+    if (a?.kind === "block" && a.which === "Channel")
+      infer(tables, declared, node.args[0]!, a.of, names, bindings, at);
     return;
   }
   // `Map<K, V>` and `Set<T>` against one match their key and value types.
-  if (node.kind === "ref" && (node.name === "Map" || node.name === "Set") && !names.has(node.name)) {
-    if (a !== undefined && a.kind === "map" && a.set === (node.name === "Set") && a.dict !== true) {
-      if (node.args.length > 0) infer(tables, declared, node.args[0]!, a.key, names, bindings, at);
-      if (node.args.length > 1) infer(tables, declared, node.args[1]!, a.value, names, bindings, at);
+  if (
+    node.kind === "ref" &&
+    (node.name === "Map" || node.name === "Set") &&
+    !names.has(node.name)
+  ) {
+    if (
+      a !== undefined &&
+      a.kind === "map" &&
+      a.set === (node.name === "Set") &&
+      a.dict !== true
+    ) {
+      if (node.args.length > 0)
+        infer(tables, declared, node.args[0]!, a.key, names, bindings, at);
+      if (node.args.length > 1)
+        infer(tables, declared, node.args[1]!, a.value, names, bindings, at);
     }
     return;
   }
   // `Record<string, V>` and `{ [k: string]: V }` against a dictionary match its value type.
   if (a !== undefined && a.kind === "map" && a.dict === true) {
-    if (node.kind === "ref" && node.name === "Record" && node.args.length === 2 && !names.has(node.name)) {
+    if (
+      node.kind === "ref" &&
+      node.name === "Record" &&
+      node.args.length === 2 &&
+      !names.has(node.name)
+    ) {
       infer(tables, declared, node.args[1]!, a.value, names, bindings, at);
       return;
     }
@@ -290,57 +677,140 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
       }
     }
   }
-  if (node.kind === "ref" && (node.name === "shared" || node.name === "Rc" || node.name === "Weak") && node.args.length === 1 && !names.has(node.name)) {
-    if (a?.kind === "shared" && a.which === node.name) infer(tables, declared, node.args[0]!, a.of, names, bindings, at);
+  if (
+    node.kind === "ref" &&
+    (node.name === "shared" || node.name === "Rc" || node.name === "Weak") &&
+    node.args.length === 1 &&
+    !names.has(node.name)
+  ) {
+    if (a?.kind === "shared" && a.which === node.name)
+      infer(tables, declared, node.args[0]!, a.of, names, bindings, at);
     return;
   }
   // `Box<T>` against `Box<i64>` matches the type arguments.
-  if (node.kind === "ref" && a?.kind === "class" && a.generic?.name === node.name) {
-    for (let i: usize = 0; i < node.args.length && i < a.generic!.args.length; i++) infer(tables, declared, node.args[i]!, a.generic!.args[i]!, names, bindings, at);
+  if (
+    node.kind === "ref" &&
+    a?.kind === "class" &&
+    a.generic?.name === node.name
+  ) {
+    for (
+      let i: usize = 0;
+      i < node.args.length && i < a.generic!.args.length;
+      i++
+    ) {
+      const n: Ref<TypeNode> = node.args[i]!;
+      const given = a.generic!.args[i]!;
+      // A weak collection holds the type its key's Rc holds.
+      const unkeyed =
+        i === 0 &&
+        (node.name === "WeakMap" || node.name === "WeakSet") &&
+        n.kind === "ref" &&
+        n.name === "Rc" &&
+        n.args.length === 1 &&
+        tables.typing.kindOf(given) !== "shared";
+      if (unkeyed && n.kind === "ref")
+        infer(tables, declared, n.args[0]!, given, names, bindings, at);
+      else infer(tables, declared, n, given, names, bindings, at);
+    }
     return;
   }
   // `Dyn<I>` against a Dyn matches the interface it holds.
-  if (node.kind === "ref" && node.name === "Dyn" && node.args.length === 1 && !names.has("Dyn") && a?.kind === "dyn") {
+  if (
+    node.kind === "ref" &&
+    node.name === "Dyn" &&
+    node.args.length === 1 &&
+    !names.has("Dyn") &&
+    a?.kind === "dyn"
+  ) {
     infer(tables, declared, node.args[0]!, a.of, names, bindings, at);
     return;
   }
   // So does a generic interface, given as one or held by a Dyn of one.
   const held = a?.kind === "dyn" ? a.of : arg;
   const trait = typeof held === "string" ? undefined : tables.typing.rec(held);
-  if (node.kind === "ref" && trait?.kind === "interface" && trait.generic?.name === node.name) {
-    for (let i: usize = 0; i < node.args.length && i < trait.generic!.args.length; i++) infer(tables, declared, node.args[i]!, trait.generic!.args[i]!, names, bindings, at);
+  if (
+    node.kind === "ref" &&
+    trait?.kind === "interface" &&
+    trait.generic?.name === node.name
+  ) {
+    for (
+      let i: usize = 0;
+      i < node.args.length && i < trait.generic!.args.length;
+      i++
+    )
+      infer(
+        tables,
+        declared,
+        node.args[i]!,
+        trait.generic!.args[i]!,
+        names,
+        bindings,
+        at,
+      );
     return;
   }
   // `Promise<T>` against a promise matches what it gives.
-  if (node.kind === "ref" && node.name === "Promise" && node.args.length === 1 && !names.has(node.name)) {
-    const gives = a?.kind === "future" ? a.gives : tables.typing.promiseElement(arg);
-    if (gives !== undefined) infer(tables, declared, node.args[0]!, gives, names, bindings, at);
+  if (
+    node.kind === "ref" &&
+    node.name === "Promise" &&
+    node.args.length === 1 &&
+    !names.has(node.name)
+  ) {
+    const gives =
+      a?.kind === "future" ? a.gives : tables.typing.promiseElement(arg);
+    if (gives !== undefined)
+      infer(tables, declared, node.args[0]!, gives, names, bindings, at);
     return;
   }
   // `Generator<T>` against a generator matches what it yields.
   // A parameter of a generator interface, or one standing for a generator, yields too.
-  if (node.kind === "ref" && node.name === "Generator" && node.args.length >= 1 && tables.typing.yieldsOf(arg) !== undefined) {
+  if (
+    node.kind === "ref" &&
+    node.name === "Generator" &&
+    node.args.length >= 1 &&
+    tables.typing.yieldsOf(arg) !== undefined
+  ) {
     const given = tables.typing.yieldsOf(arg)!;
     infer(tables, declared, node.args[0]!, given, names, bindings, at);
     return;
   }
   // `Iterable<T>` against anything a loop reads matches what it reads.
-  if (node.kind === "ref" && node.name === "Iterable" && node.args.length === 1 && !names.has(node.name) && tables.typing.iteratedBy(arg) !== undefined) {
+  if (
+    node.kind === "ref" &&
+    node.name === "Iterable" &&
+    node.args.length === 1 &&
+    !names.has(node.name) &&
+    tables.typing.iteratedBy(arg) !== undefined
+  ) {
     const given = tables.typing.iteratedBy(arg)!;
     infer(tables, declared, node.args[0]!, given, names, bindings, at);
     return;
   }
-  if (node.kind === "ref" && node.name === "AsyncGenerator" && node.args.length >= 1 && tables.typing.yieldsOf(arg, true) !== undefined) {
+  if (
+    node.kind === "ref" &&
+    node.name === "AsyncGenerator" &&
+    node.args.length >= 1 &&
+    tables.typing.yieldsOf(arg, true) !== undefined
+  ) {
     const given = tables.typing.yieldsOf(arg, true)!;
     infer(tables, declared, node.args[0]!, given, names, bindings, at);
     return;
   }
   // `FixedArray<T, N>` against a fixed array matches its element type.
-  if (node.kind === "ref" && node.name === "FixedArray" && node.args.length === 2 && a?.kind === "fixed") {
+  if (
+    node.kind === "ref" &&
+    node.name === "FixedArray" &&
+    node.args.length === 2 &&
+    a?.kind === "fixed"
+  ) {
     infer(tables, declared, node.args[0]!, a.element, names, bindings, at);
     return;
   }
-  if (node.kind === "operator" && node.op === "readonly" && node.type.kind === "tuple") {
+  if (
+    node.kind === "operator" &&
+    node.op === "readonly" &&
+    node.type.kind === "tuple"
+  ) {
     infer(tables, declared, node.type, arg, names, bindings, at);
     return;
   }
@@ -355,7 +825,10 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
     }
     const elements = tables.typing.elementsOf(arg as ObjectType);
     const tupleRest = tables.typing.rec(arg as ObjectType).rest;
-    if (elements.length === fixed && (fixed < node.elements.length) === (tupleRest !== undefined)) {
+    if (
+      elements.length === fixed &&
+      fixed < node.elements.length === (tupleRest !== undefined)
+    ) {
       // An optional element left out says nothing about its type.
       let k: usize = 0;
       for (const n of node.elements) {
@@ -368,7 +841,15 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
       }
       if (restAt !== undefined) {
         const array = tables.typing.arrayType(tupleRest!);
-        infer(tables, declared, node.elements[restAt]!.type, array, names, bindings, at);
+        infer(
+          tables,
+          declared,
+          node.elements[restAt]!.type,
+          array,
+          names,
+          bindings,
+          at,
+        );
       }
       return;
     }
@@ -377,24 +858,39 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
   // An empty literal's `never` elements say nothing about the element type.
   if (a !== undefined && a.kind === "array") {
     if (node.kind === "array") {
-      if (a.element !== "never") infer(tables, declared, node.element, a.element, names, bindings, at);
+      if (a.element !== "never")
+        infer(tables, declared, node.element, a.element, names, bindings, at);
       return;
     }
-    if (node.kind === "ref" && node.name === "Array" && node.args.length === 1) {
-      if (a.element !== "never") infer(tables, declared, node.args[0]!, a.element, names, bindings, at);
+    if (
+      node.kind === "ref" &&
+      node.name === "Array" &&
+      node.args.length === 1
+    ) {
+      if (a.element !== "never")
+        infer(tables, declared, node.args[0]!, a.element, names, bindings, at);
       return;
     }
   }
   if (node.kind !== "object" || typeof arg === "string") return;
   for (const m of node.members) {
-    if (m.kind !== "property" || typeof m.name !== "string" || m.type === undefined) continue;
+    if (
+      m.kind !== "property" ||
+      typeof m.name !== "string" ||
+      m.type === undefined
+    )
+      continue;
     const found = tables.typing.field(arg, m.name);
-    if (found !== undefined) infer(tables, declared, m.type, found.type, names, bindings, at);
+    if (found !== undefined)
+      infer(tables, declared, m.type, found.type, names, bindings, at);
   }
 }
 
 // The members of a union as written, or of `Option<T>`, the one it holds.
-function writtenMembers(node: Ref<TypeNode>, option: boolean): Ref<TypeNode[]> | undefined {
+function writtenMembers(
+  node: Ref<TypeNode>,
+  option: boolean,
+): Ref<TypeNode[]> | undefined {
   if (node.kind === "union") return node.types;
   if (node.kind === "ref" && option) return node.args;
   return undefined;
@@ -408,7 +904,12 @@ function covers(typing: Mut<Typing>, n: Ref<TypeNode>, m: Type): boolean {
   if (n.kind === "ref") {
     // `show` names an f64 as TypeScript does, `number`.
     const name = n.name === "f64" ? "number" : n.name;
-    return n.args.length === 0 && (m === "null" ? name === "null" || name === "undefined" : name === typing.show(m) || name === typing.show(typing.widenLet(m)));
+    return (
+      n.args.length === 0 &&
+      (m === "null"
+        ? name === "null" || name === "undefined"
+        : name === typing.show(m) || name === typing.show(typing.widenLet(m)))
+    );
   }
   if (n.kind !== "literal" || typeof m === "string") return false;
   const r = typing.rec(m);
@@ -428,7 +929,11 @@ function literalIs(v: Ref<Expr>, value: string | bigint | boolean): boolean {
 // parameters given.
 // The copy is renumbered before its names are replaced, so what the replacing records is the
 // copy's, never the alias's own nodes.
-export function substituted(ids: Mut<Ids>, node: Ref<TypeNode>, given: Ref<Map<string, TypeNode>>): TypeNode {
+export function substituted(
+  ids: Mut<Ids>,
+  node: Ref<TypeNode>,
+  given: Ref<Map<string, TypeNode>>,
+): TypeNode {
   const copy = renumberTypeNode(cloneTypeNode(node), () => nextId(ids));
   let rewrites = new Rewrites();
   walkWhile({ of: "typeNode", node: copy }, (n) => {
@@ -446,29 +951,77 @@ export function substituted(ids: Mut<Ids>, node: Ref<TypeNode>, given: Ref<Map<s
 // A type argument must satisfy its parameter's bound: an interface by shape, an object type
 // by fitting it.
 /** @throws {CompileError} */
-export function checkBound(type: Type, bound: Type, members: Mut<Members>, at: Ref<Span>) {
-  const trait = typeof bound === "string" ? undefined : members.typingView().rec(bound);
+export function checkBound(
+  type: Type,
+  bound: Type,
+  members: Mut<Members>,
+  at: Ref<Span>,
+) {
+  const trait =
+    typeof bound === "string" ? undefined : members.typingView().rec(bound);
   const interfaced = trait !== undefined && trait.kind === "interface";
-  const reason = interfaced ? unsatisfied(type, bound as InterfaceType, members, { start: at.start, end: at.end })
-    : members.typing().fits(type, bound) ? undefined : "";
+  const reason = interfaced
+    ? unsatisfied(type, bound as InterfaceType, members, {
+        start: at.start,
+        end: at.end,
+      })
+    : members.typing().fits(type, bound)
+      ? undefined
+      : "";
   if (reason === undefined) return;
-  throw reason !== "" ? catalogued("E0107", "generics.constraintBecause", [members.typingView().show(type), members.typingView().show(bound), reason], at.start, at.end) : catalogued("E0107", "generics.constraint", [members.typingView().show(type), members.typingView().show(bound)], at.start, at.end);
+  throw reason !== ""
+    ? catalogued(
+        "E0107",
+        "generics.constraintBecause",
+        [
+          members.typingView().show(type),
+          members.typingView().show(bound),
+          reason,
+        ],
+        at.start,
+        at.end,
+      )
+    : catalogued(
+        "E0107",
+        "generics.constraint",
+        [members.typingView().show(type), members.typingView().show(bound)],
+        at.start,
+        at.end,
+      );
 }
 
 // std:mmap's `PlainData` bound holds a type argument to a type any bytes are a valid value of,
 // since a mapped view reads a file's bytes as it: a number, a `@c` struct (whose fields its own
 // layout checks), or a fixed array of those. A placeholder passes, as each instance checks again.
 /** @throws {CompileError} */
-function checkPlainData(tables: Ref<Tables>, constraint: Ref<TypeNode>, type: Type, at: Ref<Span>) {
-  if (constraint.kind !== "ref" || constraint.name.replace(/-fsh\d+$/, "") !== "PlainData" || stdModuleAt(tables.files, constraint.start) !== "std:mmap") return;
-  if (!plainData(tables.typing, type)) throw catalogued("E0107", "generics.mmapPlainData", [tables.typing.show(type)], at.start, at.end);
+function checkPlainData(
+  tables: Ref<Tables>,
+  constraint: Ref<TypeNode>,
+  type: Type,
+  at: Ref<Span>,
+) {
+  if (
+    constraint.kind !== "ref" ||
+    constraint.name.replace(/-fsh\d+$/, "") !== "PlainData" ||
+    stdModuleAt(tables.files, constraint.start) !== "std:mmap"
+  )
+    return;
+  if (!plainData(tables.typing, type))
+    throw catalogued(
+      "E0107",
+      "generics.mmapPlainData",
+      [tables.typing.show(type)],
+      at.start,
+      at.end,
+    );
 }
 
 function plainData(typing: Ref<Typing>, t: Type): boolean {
   if (isNumeric(t)) return true;
   if (typeof t === "string") return false;
   const r = typing.rec(t);
-  if (r.kind === "param") return r.concrete === undefined || plainData(typing, r.concrete);
+  if (r.kind === "param")
+    return r.concrete === undefined || plainData(typing, r.concrete);
   if (r.kind === "fixed") return plainData(typing, r.element);
   return r.kind === "class" && r.c === true;
 }
@@ -493,13 +1046,16 @@ class Concreteness {
     const r = typing.rec(t);
     if (r.kind === "literal" || r.kind === "pattern") return true;
     // An interface describes values without being one, so only a definition check holds one.
-    if (r.kind === "param" || r.kind === "interface" || r.kind === "function") return false;
+    if (r.kind === "param" || r.kind === "interface" || r.kind === "function")
+      return false;
     if (r.kind === "class") {
       // A class may name itself in its base's type arguments, as `N extends Base<N>` does.
       if (this.visiting.has(t as ClassType)) return true;
       this.visiting.add(t as ClassType);
       try {
-        if (r.generic !== undefined) for (const a of r.generic.args) if (!this.concrete(typing, a)) return false;
+        if (r.generic !== undefined)
+          for (const a of r.generic.args)
+            if (!this.concrete(typing, a)) return false;
         return r.base === undefined || this.concrete(typing, r.base);
       } finally {
         this.visiting.delete(t as ClassType);
@@ -507,34 +1063,50 @@ class Concreteness {
     }
     // A type holding itself through an array is as concrete as the type arguments it was made with.
     const tied = typing.tiedBy(t);
-    if (tied !== undefined) return this.allConcrete(typing, typing.rec(tied).args);
+    if (tied !== undefined)
+      return this.allConcrete(typing, typing.rec(tied).args);
     if (r.kind === "union") return this.allConcrete(typing, r.members);
-    if (r.kind === "ref" || r.kind === "pointer") return this.concrete(typing, r.to);
-    if (r.kind === "handle") return this.concrete(typing, r.gives) && (r.throws === undefined || this.concrete(typing, r.throws));
-    if (r.kind === "interior" || r.kind === "shared" || r.kind === "block") return this.concrete(typing, r.of);
+    if (r.kind === "ref" || r.kind === "pointer")
+      return this.concrete(typing, r.to);
+    if (r.kind === "handle")
+      return (
+        this.concrete(typing, r.gives) &&
+        (r.throws === undefined || this.concrete(typing, r.throws))
+      );
+    if (r.kind === "interior" || r.kind === "shared" || r.kind === "block")
+      return this.concrete(typing, r.of);
     if (r.kind === "dyn" || r.kind === "regex") return true;
-    if (r.kind === "closure" || r.kind === "generator" || r.kind === "future") return r.concrete;
-    if (r.kind === "array" || r.kind === "fixed") return this.concrete(typing, r.element);
-    if (r.kind === "map") return this.concrete(typing, r.key) && this.concrete(typing, r.value);
+    if (r.kind === "closure" || r.kind === "generator" || r.kind === "future")
+      return r.concrete;
+    if (r.kind === "array" || r.kind === "fixed")
+      return this.concrete(typing, r.element);
+    if (r.kind === "map")
+      return this.concrete(typing, r.key) && this.concrete(typing, r.value);
     if (r.kind === "recursive") return this.allConcrete(typing, r.args);
     if (r.kind === "variant") {
       const known = this.concreteVariants.get(t as VariantType);
       if (known !== undefined) return known;
       let all = true;
       for (const a of r.args) if (all && !this.concrete(typing, a)) all = false;
-      for (const f of r.fields) if (all && !this.concrete(typing, f.type)) all = false;
+      for (const f of r.fields)
+        if (all && !this.concrete(typing, f.type)) all = false;
       this.concreteVariants.set(t as VariantType, all);
       return all;
     }
     const known = this.concreteObjects.get(t as ObjectType);
     if (known !== undefined) return known;
     let all = true;
-    for (const f of r.fields) if (all && !this.concrete(typing, f.type)) all = false;
+    for (const f of r.fields)
+      if (all && !this.concrete(typing, f.type)) all = false;
     this.concreteObjects.set(t as ObjectType, all);
     return all;
   }
 
-  private allConcrete(this: Mut<this>, typing: Ref<Typing>, ts: Ref<Type[]>): boolean {
+  private allConcrete(
+    this: Mut<this>,
+    typing: Ref<Typing>,
+    ts: Ref<Type[]>,
+  ): boolean {
     for (const t of ts) if (!this.concrete(typing, t)) return false;
     return true;
   }
@@ -552,13 +1124,27 @@ export interface InstancingHost {
   /** @throws {CompileError} */
   paramType(this: Mut<this>, p: Ref<Param>, property: boolean): Type;
   /** @throws {CompileError} */
-  resolveIn(this: Mut<this>, scope: Ref<Map<string, Type>> | undefined, t: Ref<TypeNode>): Type;
+  resolveIn(
+    this: Mut<this>,
+    scope: Ref<Map<string, Type>> | undefined,
+    t: Ref<TypeNode>,
+  ): Type;
   // A type in a body's own signature, where its parameter names shadow top-level ones.
   /** @throws {CompileError} */
-  resolveSigned(this: Mut<this>, f: BodyId, scope: Ref<Map<string, Type>>, t: Ref<TypeNode>): Type;
+  resolveSigned(
+    this: Mut<this>,
+    f: BodyId,
+    scope: Ref<Map<string, Type>>,
+    t: Ref<TypeNode>,
+  ): Type;
   // A body's parameter's type, in its signature.
   /** @throws {CompileError} */
-  paramTypeIn(this: Mut<this>, f: BodyId, scope: Ref<Map<string, Type>>, i: usize): Type;
+  paramTypeIn(
+    this: Mut<this>,
+    f: BodyId,
+    scope: Ref<Map<string, Type>>,
+    i: usize,
+  ): Type;
   members(this: Mut<this>): Members;
   instancingState: InstancingState;
   // The instance being checked, which new instantiations count their depth from.
@@ -588,10 +1174,22 @@ export function comptimeName(p: Ref<Param>): string {
 export const CLASS_ASKER: usize = 1 << 40;
 
 // Whether a body, or the one it is an instance's copy of, is checked only per instance.
-export function perInstanceBody(tables: Ref<Tables>, state: Ref<InstancingState>, id: BodyId): boolean {
+export function perInstanceBody(
+  tables: Ref<Tables>,
+  state: Ref<InstancingState>,
+  id: BodyId,
+): boolean {
   const f = tables.arenas.bodyOf(id);
-  if (state.perInstance.has(id) || (f.owner !== undefined && state.perInstanceMembers.has(f.start))) return true;
-  return f.copyOf !== undefined && f.copyOf !== id && perInstanceBody(tables, state, f.copyOf);
+  if (
+    state.perInstance.has(id) ||
+    (f.owner !== undefined && state.perInstanceMembers.has(f.start))
+  )
+    return true;
+  return (
+    f.copyOf !== undefined &&
+    f.copyOf !== id &&
+    perInstanceBody(tables, state, f.copyOf)
+  );
 }
 
 export class InstancingState {
@@ -623,6 +1221,8 @@ export class InstancingState {
   // instances a program has are those its roots reach through these.
   requestFrom: usize[] = [];
   requestTo: usize[] = [];
+  // Why each instance a generic's call made exists, which an instantiation that never ends lists.
+  causes = new Map<InstanceId, Cause>();
 
   constructor() {
     this.concreteness = new Concreteness();
@@ -637,7 +1237,8 @@ export class Instancing<H extends InstancingHost> {
   }
   all(): InstanceId[] {
     let out: InstanceId[] = [];
-    for (const m of this.host.instancingState.instances.values()) for (const i of m.values()) out.push(i);
+    for (const m of this.host.instancingState.instances.values())
+      for (const i of m.values()) out.push(i);
     return out;
   }
   siteOf(at: Span & Id) {
@@ -648,28 +1249,65 @@ export class Instancing<H extends InstancingHost> {
   // function type, with the type parameters the other arguments, or the written type
   // arguments, have decided. What it gives decides the rest, through \`infer\`.
   /** @throws {CompileError} */
-  callbackType(this: Mut<this>, f: Ref<Body>, typeArgs: Ref<TypeNode[]>, argTypes: (Type | undefined)[], i: usize, at: Ref<Span>): FunctionType | undefined {
-    const written = i < f.params.length && f.params[i]!.type !== undefined ? cloneTypeNode(f.params[i]!.type!) : undefined;
+  callbackType(
+    this: Mut<this>,
+    f: Ref<Body>,
+    typeArgs: Ref<TypeNode[]>,
+    argTypes: (Type | undefined)[],
+    i: usize,
+    at: Ref<Span>,
+  ): FunctionType | undefined {
+    const written =
+      i < f.params.length && f.params[i]!.type !== undefined
+        ? cloneTypeNode(f.params[i]!.type!)
+        : undefined;
     const params = typeParamsOf(f);
     // A parameter written as a type parameter given a function type, by the call as in
     // `id<(x: i64) => i64>((x) => x * 2)` or by its class's instance, types the arrow as that function.
     if (written?.kind === "ref" && written.args.length === 0) {
       const k = params.findIndex((p) => p.name === written.name);
-      const given = k < 0 ? (f.scope !== undefined ? f.scope.get(written.name) : undefined) : typeArgs.length === params.length ? this.host.resolveType(cloneTypeNode(typeArgs[k as usize]!)) : undefined;
-      const r = given === undefined || typeof given === "string" ? undefined : this.host.tables.typing.rec(given);
-      if (r?.kind === "dyn") return this.host.tables.typing.callableOf.get(r.of);
+      const given =
+        k < 0
+          ? f.scope !== undefined
+            ? f.scope.get(written.name)
+            : undefined
+          : typeArgs.length === params.length
+            ? this.host.resolveType(cloneTypeNode(typeArgs[k as usize]!))
+            : undefined;
+      const r =
+        given === undefined || typeof given === "string"
+          ? undefined
+          : this.host.tables.typing.rec(given);
+      if (r?.kind === "dyn")
+        return this.host.tables.typing.callableOf.get(r.of);
       if (r?.kind !== "function") return undefined;
-      if (r.generic !== undefined) throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
+      if (r.generic !== undefined)
+        throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
       return given as FunctionType;
     }
-    if (written?.kind !== "function" || !this.generic(f.bodyId)) return undefined;
+    if (written?.kind !== "function" || !this.generic(f.bodyId))
+      return undefined;
     let bindings = new Map<string, Type>();
-    if (typeArgs.length === params.length) for (let k: usize = 0; k < params.length; k++) bindings.set(params[k]!.name, this.host.resolveType(cloneTypeNode(typeArgs[k]!)));
+    if (typeArgs.length === params.length)
+      for (let k: usize = 0; k < params.length; k++)
+        bindings.set(
+          params[k]!.name,
+          this.host.resolveType(cloneTypeNode(typeArgs[k]!)),
+        );
     else {
       const names = new Set(params.map((p) => p.name));
       for (let k: usize = 0; k < f.params.length && k < argTypes.length; k++) {
         const given = argTypes[k];
-        if (f.params[k]!.type !== undefined && given !== undefined && k !== i) infer(this.host.tables, this.host.decls, f.params[k]!.type!, given, names, bindings, at);
+        if (f.params[k]!.type !== undefined && given !== undefined && k !== i)
+          infer(
+            this.host.tables,
+            this.host.decls,
+            f.params[k]!.type!,
+            given,
+            names,
+            bindings,
+            at,
+          );
       }
     }
     // Inferred from a literal, a type parameter types the arrow as its base type; written, as the
@@ -680,45 +1318,93 @@ export class Instancing<H extends InstancingHost> {
     for (const [n, t] of this.explicitPlaceholders(f.bodyId)) scope.set(n, t);
     for (const [n, t] of bindings) {
       const lowered = this.host.tables.typing.lowerKeepingBrands(t);
-      scope.set(n, explicit ? lowered : this.host.tables.typing.widenLet(lowered));
+      scope.set(
+        n,
+        explicit ? lowered : this.host.tables.typing.widenLet(lowered),
+      );
     }
     const resolved = this.host.resolveIn(scope, written);
-    const t = typeof resolved === "string" ? undefined : this.host.tables.typing.rec(resolved);
+    const t =
+      typeof resolved === "string"
+        ? undefined
+        : this.host.tables.typing.rec(resolved);
     if (t?.kind !== "function") return undefined;
     // A parameter only the callback itself could decide is left for the call to report.
-    const undecided = [...this.explicitPlaceholders(f.bodyId)].filter(([n]) => !bindings.has(n)).map(([, p]) => p);
-    if (t.params.some((p) => this.host.tables.typing.holdsPart(p, (u) => undecided.includes(u), true))) return undefined;
+    const undecided = [...this.explicitPlaceholders(f.bodyId)]
+      .filter(([n]) => !bindings.has(n))
+      .map(([, p]) => p);
+    if (
+      t.params.some((p) =>
+        this.host.tables.typing.holdsPart(
+          p,
+          (u) => undecided.includes(u),
+          true,
+        ),
+      )
+    )
+      return undefined;
     // What it gives is left open while it names a type parameter the call hasn't decided.
-    const undecidedIn = (u: Type) => this.host.tables.typing.holdsPart(u, (v) => {
-      const r = typeof v === "string" ? undefined : this.host.tables.typing.rec(v);
-      return r?.kind === "param" && r.concrete === undefined;
-    }, true);
+    const undecidedIn = (u: Type) =>
+      this.host.tables.typing.holdsPart(
+        u,
+        (v) => {
+          const r =
+            typeof v === "string" ? undefined : this.host.tables.typing.rec(v);
+          return r?.kind === "param" && r.concrete === undefined;
+        },
+        true,
+      );
     const open = undecidedIn(t.returns);
     // So is what it throws, which the arrow then infers.
     const openError = t.throws !== undefined && undecidedIn(t.throws);
-    const made = this.host.tables.typing.functionType(written.params.map((p, k) => (p.pattern.kind === "ident" ? p.pattern.name : `p${k}`)), t.params, open ? "void" : t.returns, openError ? undefined : t.throws, t.rest === true, t.construct === true);
+    const made = this.host.tables.typing.functionType(
+      written.params.map((p, k) =>
+        p.pattern.kind === "ident" ? p.pattern.name : `p${k}`,
+      ),
+      t.params,
+      open ? "void" : t.returns,
+      openError ? undefined : t.throws,
+      t.rest === true,
+      t.construct === true,
+    );
     if (openError) this.host.tables.typing.openThrows.add(made);
     return made;
   }
 
   // A generic class's constructor lent a value as `Mut<T>` keeps its read-only fields too.
   /** @throws {CompileError} */
-  constructs(this: Mut<this>, f: Ref<Body>, args: Ref<Expr[]>, argTypes: Type[]) {
+  constructs(
+    this: Mut<this>,
+    f: Ref<Body>,
+    args: Ref<Expr[]>,
+    argTypes: Type[],
+  ) {
     let scope = new Map<string, Type>();
     if (f.scope !== undefined) for (const [n, t] of f.scope) scope.set(n, t);
     const params = this.classParamsOf(f.bodyId);
-    const name = f.owner !== undefined ? this.host.tables.typing.rec(f.owner).name : f.name;
+    const name =
+      f.owner !== undefined
+        ? this.host.tables.typing.rec(f.owner).name
+        : f.name;
     readOnlyKept(this.host, f.params, params, scope, argTypes, args, name);
   }
 
   // A body's written return type. A reference to the type a reference parameter borrows is
   // to what that parameter points at, which may be wider, so a caller reads it as it is.
   /** @throws {CompileError} */
-  returnTypeOf(this: Mut<this>, f: Ref<Body>, scope: Map<string, Type>): Type | undefined {
+  returnTypeOf(
+    this: Mut<this>,
+    f: Ref<Body>,
+    scope: Map<string, Type>,
+  ): Type | undefined {
     return this.writtenReturn(f, scope);
   }
   /** @throws {CompileError} */
-  private writtenReturn(this: Mut<this>, f: Ref<Body>, scope: Map<string, Type>): Type | undefined {
+  private writtenReturn(
+    this: Mut<this>,
+    f: Ref<Body>,
+    scope: Map<string, Type>,
+  ): Type | undefined {
     if (f.returnType === undefined) return undefined;
     // `x is T` is a boolean that tells a caller's condition what x is; `asserts x is T` and
     // `asserts c` give nothing, and tell the statements after a call.
@@ -728,29 +1414,86 @@ export class Instancing<H extends InstancingHost> {
       // `this is T` tells a condition calling the method on a union of classes which member it
       // holds, so T names a member rather than fitting the declaring class.
       if (p.name === "this") {
-        if (p.asserts || p.type === undefined) throw unsupported("unsupported.assertsThisTypePredicates", p);
-        if (f.self === undefined || f.self.constructor) throw new CompileError("E0114", "a 'this' type predicate is written on a method, which has a 'this'", p.start, p.end);
+        if (p.asserts || p.type === undefined)
+          throw unsupported("unsupported.assertsThisTypePredicates", p);
+        if (f.self === undefined || f.self.constructor)
+          throw new CompileError(
+            "E0114",
+            "a 'this' type predicate is written on a method, which has a 'this'",
+            p.start,
+            p.end,
+          );
         let self = new Map<string, Type>();
         for (const [n, t] of scope) self.set(n, t);
         self.set("this", f.self.type);
         this.host.resolveSigned(f.bodyId, self, p.type!);
         return "boolean";
       }
-      const param = f.params.find((x) => x.pattern.kind === "ident" && x.pattern.name === p.name);
-      if (param === undefined) throw catalogued("E0114", "generics.predicateParam", [p.name], p.start, p.end);
-      if (p.asserts && (f.async === true || f.generator === true)) throw new CompileError("E0101", "an assertion function can't be async or a generator, since its caller must know it returned; return normally or throw", p.start, p.end);
-      if (p.asserts && param.comptime) throw new CompileError("E0101", `an assertion can't name a comptime parameter, and '${p.name}' is one`, p.start, p.end);
-      const narrowed = p.type !== undefined ? this.host.resolveSigned(f.bodyId, scope, p.type) : undefined;
-      const declared = param.type !== undefined ? this.host.resolveSigned(f.bodyId, scope, param.type) : undefined;
+      const param = f.params.find(
+        (x) => x.pattern.kind === "ident" && x.pattern.name === p.name,
+      );
+      if (param === undefined)
+        throw catalogued(
+          "E0114",
+          "generics.predicateParam",
+          [p.name],
+          p.start,
+          p.end,
+        );
+      if (p.asserts && (f.async === true || f.generator === true))
+        throw new CompileError(
+          "E0101",
+          "an assertion function can't be async or a generator, since its caller must know it returned; return normally or throw",
+          p.start,
+          p.end,
+        );
+      if (p.asserts && param.comptime)
+        throw new CompileError(
+          "E0101",
+          `an assertion can't name a comptime parameter, since its value is known while compiling, and '${p.name}' is one`,
+          p.start,
+          p.end,
+        );
+      const narrowed =
+        p.type !== undefined
+          ? this.host.resolveSigned(f.bodyId, scope, p.type)
+          : undefined;
+      const declared =
+        param.type !== undefined
+          ? this.host.resolveSigned(f.bodyId, scope, param.type)
+          : undefined;
       // Fish has no truthiness, so `asserts c` asserts a boolean is true.
       if (p.asserts && p.type === undefined) {
-        if (declared !== "boolean") throw new CompileError("E0101", `'asserts ${p.name}' needs '${p.name}' to be a 'boolean', as a condition is; write 'asserts ${p.name} is T' to say what type it holds`, p.start, p.end);
+        if (declared !== "boolean")
+          throw new CompileError(
+            "E0101",
+            `'asserts ${p.name}' needs '${p.name}' to be a 'boolean', as a condition is; write 'asserts ${p.name} is T' to say what type it holds`,
+            p.start,
+            p.end,
+          );
         return "void";
       }
       // A predicate on a borrowed parameter says what the value it points to is.
-      const ref = declared !== undefined && typeof declared !== "string" ? this.host.tables.typing.rec(declared) : undefined;
+      const ref =
+        declared !== undefined && typeof declared !== "string"
+          ? this.host.tables.typing.rec(declared)
+          : undefined;
       const held = ref?.kind === "ref" ? ref.to : declared;
-      if (narrowed !== undefined && held !== undefined && !this.host.tables.typing.fits(narrowed, held)) throw catalogued("E0101", "generics.predicateType", [this.host.tables.typing.show(narrowed), this.host.tables.typing.show(held)], p.type!.start, p.type!.end);
+      if (
+        narrowed !== undefined &&
+        held !== undefined &&
+        !this.host.tables.typing.fits(narrowed, held)
+      )
+        throw catalogued(
+          "E0101",
+          "generics.predicateType",
+          [
+            this.host.tables.typing.show(narrowed),
+            this.host.tables.typing.show(held),
+          ],
+          p.type!.start,
+          p.type!.end,
+        );
       return p.asserts ? "void" : "boolean";
     }
     // A function type returned is a stored callable, and a `Promise<T>` a boxed future, except
@@ -758,9 +1501,11 @@ export class Instancing<H extends InstancingHost> {
     // In a method's return type, `this` is the class of the receiver: each subclass checks its own copy.
     let self = new Map<string, Type>();
     for (const [n, t] of scope) self.set(n, t);
-    if (f.self !== undefined && !f.self.constructor) self.set("this", f.self.type);
+    if (f.self !== undefined && !f.self.constructor)
+      self.set("this", f.self.type);
     const written = this.host.resolveSigned(f.bodyId, self, f.returnType);
-    const returned = f.async === true ? written : this.host.tables.typing.stored(written);
+    const returned =
+      f.async === true ? written : this.host.tables.typing.stored(written);
     if (typeof returned === "string") return returned;
     const t = this.host.tables.typing.rec(returned);
     if (t.kind !== "ref") return returned;
@@ -774,18 +1519,44 @@ export class Instancing<H extends InstancingHost> {
       index++;
       const lent = this.host.instancingState.lent.get(f.bodyId);
       const kept = lent !== undefined ? lent.get(i) : undefined;
-      const type = kept !== undefined ? kept : p.type !== undefined ? this.host.resolveSigned(f.bodyId, scope, p.type) : undefined;
-      const r = type !== undefined && typeof type !== "string" ? this.host.tables.typing.rec(type) : undefined;
-      if (r !== undefined && r.kind === "ref" && (life === undefined || r.life === life)) refs.push(i);
+      const type =
+        kept !== undefined
+          ? kept
+          : p.type !== undefined
+            ? this.host.resolveSigned(f.bodyId, scope, p.type)
+            : undefined;
+      const r =
+        type !== undefined && typeof type !== "string"
+          ? this.host.tables.typing.rec(type)
+          : undefined;
+      if (
+        r !== undefined &&
+        r.kind === "ref" &&
+        (life === undefined || r.life === life)
+      )
+        refs.push(i);
     }
     const i = refs.length === 1 ? refs[0]! : undefined;
     const method = f.self !== undefined && !f.self.constructor;
-    const bound = i !== undefined && !(method && life === undefined) ? implicit.get(i) : undefined;
+    const bound =
+      i !== undefined && !(method && life === undefined)
+        ? implicit.get(i)
+        : undefined;
     if (i === undefined || bound === undefined) return returned;
     const lent = this.host.instancingState.lent.get(f.bodyId);
-    if (lent === undefined || !lent.has(i) || this.host.tables.typing.lower(t.to) !== this.host.tables.typing.lower(bound)) return returned;
+    if (
+      lent === undefined ||
+      !lent.has(i) ||
+      this.host.tables.typing.lower(t.to) !==
+        this.host.tables.typing.lower(bound)
+    )
+      return returned;
     const given = scope.get(`#${i}`);
-    return this.host.tables.typing.refType(given !== undefined ? given : bound, t.mutable, life);
+    return this.host.tables.typing.refType(
+      given !== undefined ? given : bound,
+      t.mutable,
+      life,
+    );
   }
 
   // A body's parameter types as written: an implicit parameter's is its interface or object
@@ -798,20 +1569,36 @@ export class Instancing<H extends InstancingHost> {
     let out: Type[] = [];
     for (let i: usize = 0; i < f.params.length; i++) {
       const implicitType = this.implicitParam(f.bodyId, i, implicit.get(i));
-      out.push(implicitType !== undefined ? implicitType : this.host.paramTypeIn(f.bodyId, scope, i));
+      out.push(
+        implicitType !== undefined
+          ? implicitType
+          : this.host.paramTypeIn(f.bodyId, scope, i),
+      );
     }
     return out;
   }
 
   // An implicit parameter's type as the body and its callers see it: borrowed when it is a
   // reference, and empty when it is optional and left out.
-  private implicitParam(this: Mut<this>, id: BodyId, i: usize, t: Type | undefined): Type | undefined {
+  private implicitParam(
+    this: Mut<this>,
+    id: BodyId,
+    i: usize,
+    t: Type | undefined,
+  ): Type | undefined {
     const optional = this.host.tables.arenas.bodyOf(id).params[i]!.optional;
-    return t !== undefined && optional ? this.host.tables.typing.unionType([t, "null"]) : this.lentAs(id, i, t);
+    return t !== undefined && optional
+      ? this.host.tables.typing.unionType([t, "null"])
+      : this.lentAs(id, i, t);
   }
 
   // An implicit parameter's type, borrowed when the parameter is a reference to it.
-  private lentAs(this: Mut<this>, id: BodyId, i: usize, t: Type | undefined): Type | undefined {
+  private lentAs(
+    this: Mut<this>,
+    id: BodyId,
+    i: usize,
+    t: Type | undefined,
+  ): Type | undefined {
     const lent = this.host.instancingState.lent.get(id);
     const ref = lent !== undefined ? lent.get(i) : undefined;
     if (t === undefined || ref === undefined) return t;
@@ -830,11 +1617,21 @@ export class Instancing<H extends InstancingHost> {
     let scope = this.explicitPlaceholders(f.bodyId);
     for (const [i, bound] of this.implicitOf(f.bodyId)) {
       const shown = this.host.tables.typing.show(bound);
-      const same = this.sameParams(f.bodyId, i, bound, merged(scopeCopy(f), scope));
+      const same = this.sameParams(
+        f.bodyId,
+        i,
+        bound,
+        merged(scopeCopy(f), scope),
+      );
       scope.set(`#${i}`, this.host.tables.typing.typeParameter(shown, same));
     }
     // A comptime parameter's value is known only at each call; the definition has a placeholder.
-    for (const p of f.params) if (p.comptime) scope.set(comptimeName(p), this.host.tables.typing.typeParameter(comptimeName(p), undefined));
+    for (const p of f.params)
+      if (p.comptime)
+        scope.set(
+          comptimeName(p),
+          this.host.tables.typing.typeParameter(comptimeName(p), undefined),
+        );
     const found = this.instanceOf(f, merged(scopeCopy(f), scope));
     const id = found.id;
     this.host.instancingState.definitions.set(f.bodyId, id);
@@ -843,12 +1640,21 @@ export class Instancing<H extends InstancingHost> {
 
   // A member of a generic class's instance runs with the class's type arguments in scope.
   /** @throws {CompileError} */
-  instanceOf(this: Mut<this>, f: Ref<Body>, given?: Map<string, Type>): Ref<Instance> {
+  instanceOf(
+    this: Mut<this>,
+    f: Ref<Body>,
+    given?: Map<string, Type>,
+  ): Ref<Instance> {
     const bindings = given !== undefined ? given : scopeCopy(f);
     let parts: string[] = [];
-    for (const t of bindings.values()) parts.push(this.host.tables.typing.keyId(t));
+    for (const t of bindings.values())
+      parts.push(this.host.tables.typing.keyId(t));
     const key = parts.join(",");
-    if (!this.host.instancingState.instances.has(f.bodyId)) this.host.instancingState.instances.set(f.bodyId, new Map<string, InstanceId>());
+    if (!this.host.instancingState.instances.has(f.bodyId))
+      this.host.instancingState.instances.set(
+        f.bodyId,
+        new Map<string, InstanceId>(),
+      );
     let byKey = this.host.instancingState.instances.get(f.bodyId)!;
     const known = byKey.get(key);
     const asking = this.host.asker();
@@ -858,17 +1664,41 @@ export class Instancing<H extends InstancingHost> {
       return this.host.tables.arenas.instanceOf(known);
     }
     // Every type parameter, implicit ones included, needs a concrete binding to compile.
-    const complete = typeParamsOf(f).every((p) => bindings.has(p.name)) && [...this.implicitOf(f.bodyId).keys()].every((i) => bindings.has(`#${i}`)) && f.params.every((p) => !p.comptime || bindings.has(comptimeName(p)));
-    const isConcrete = complete && [...bindings].every(([name, t]) => isApart(name) || this.host.instancingState.concreteness.concrete(this.host.tables.typing, t));
+    const complete =
+      typeParamsOf(f).every((p) => bindings.has(p.name)) &&
+      [...this.implicitOf(f.bodyId).keys()].every((i) =>
+        bindings.has(`#${i}`),
+      ) &&
+      f.params.every((p) => !p.comptime || bindings.has(comptimeName(p)));
+    const isConcrete =
+      complete &&
+      [...bindings].every(
+        ([name, t]) =>
+          isApart(name) ||
+          this.host.instancingState.concreteness.concrete(
+            this.host.tables.typing,
+            t,
+          ),
+      );
     const generic = bindings.size > 0;
     // The arena's own body, by its id: `f` may be a copy taken before an earlier check rebuilt it.
     const body = f.bodyId;
-    const symbol = generic && isConcrete ? instanceSymbol(this.host, f.name, bindings, byKey) : f.name;
+    const symbol =
+      generic && isConcrete
+        ? instanceSymbol(this.host, f.name, bindings, byKey)
+        : f.name;
     const checking = this.host.checking();
-    const depth = generic && checking !== undefined ? this.host.tables.arenas.instanceOf(checking).depth + 1 : 0;
+    const depth =
+      generic && checking !== undefined
+        ? this.host.tables.arenas.instanceOf(checking).depth + 1
+        : 0;
     const found = this.host.tables.arenas.addInstance({
-      body, symbol, bindings, concrete: isConcrete,
-      depth, returns: "void",
+      body,
+      symbol,
+      bindings,
+      concrete: isConcrete,
+      depth,
+      returns: "void",
       ...emptyTables(this.host.tables.session.plain === true),
     });
     byKey.set(key, found.id);
@@ -882,43 +1712,108 @@ export class Instancing<H extends InstancingHost> {
   // The instance a call runs: a generic function's type arguments come from the call, or are
   // inferred from its arguments, and must satisfy their bounds.
   /** @throws {CompileError} */
-  instantiate(this: Mut<this>, f: Ref<Body>, typeArgs: Ref<TypeNode[]>, args: Ref<Expr[]>, argTypes: Type[], at: Ref<Span & Id>): Ref<Instance> {
+  instantiate(
+    this: Mut<this>,
+    f: Ref<Body>,
+    typeArgs: Ref<TypeNode[]>,
+    args: Ref<Expr[]>,
+    argTypes: Type[],
+    at: Ref<Span & Id>,
+  ): Ref<Instance> {
     // A call of a body whose signature failed, or whose result only its body could tell, would
     // report the same mistake again in other words; one with a written signature is typed by it.
     const failed = this.host.failure(f);
     // The statements are read from the arena, since `f` may be a copy of the signature alone.
-    const signature = { start: f.start, end: firstStatementAt(this.host.tables.arenas.bodyOf(f.bodyId)) };
-    if (failed !== undefined && (f.returnType === undefined || (failed.start >= signature.start && failed.end <= signature.end))) throw failed;
+    const signature = {
+      start: f.start,
+      end: firstStatementAt(this.host.tables.arenas.bodyOf(f.bodyId)),
+    };
+    if (
+      failed !== undefined &&
+      (f.returnType === undefined ||
+        (failed.start >= signature.start && failed.end <= signature.end))
+    )
+      throw failed;
     const params = typeParamsOf(f);
     const least = params.filter((p) => p.default === undefined).length;
-    if (typeArgs.length > 0 && (typeArgs.length < least || typeArgs.length > params.length)) {
-      const expected = least === params.length ? `${least}` : `${least}-${params.length}`;
-      throw catalogued("E0106", expected === "1" ? "expr.expectedOneTypeArg" : "expr.expectedTypeArgs", [expected, `${typeArgs.length}`], at.start, at.end);
+    if (
+      typeArgs.length > 0 &&
+      (typeArgs.length < least || typeArgs.length > params.length)
+    ) {
+      const expected =
+        least === params.length ? `${least}` : `${least}-${params.length}`;
+      throw catalogued(
+        "E0106",
+        expected === "1" ? "expr.expectedOneTypeArg" : "expr.expectedTypeArgs",
+        [expected, `${typeArgs.length}`],
+        at.start,
+        at.end,
+      );
     }
     if (!this.generic(f.bodyId)) return this.instanceOf(f);
     // Optional parameters may be left out at the end.
     const required = f.params.filter((p) => !p.optional).length;
     if (args.length < required || args.length > f.params.length) {
-      const expected = required === f.params.length ? `${required}` : `${required}-${f.params.length}`;
-      throw catalogued("E0501", expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs", [expected, `${args.length}`], at.start, at.end);
+      const expected =
+        required === f.params.length
+          ? `${required}`
+          : `${required}-${f.params.length}`;
+      throw catalogued(
+        "E0501",
+        expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs",
+        [expected, `${args.length}`],
+        at.start,
+        at.end,
+      );
     }
     let bindings = new Map<string, Type>();
     if (typeArgs.length > 0) {
       for (let i: usize = 0; i < typeArgs.length; i++) {
         const resolved = this.host.resolveType(cloneTypeNode(typeArgs[i]!));
-        bindings.set(params[i]!.name, this.host.tables.typing.heldArgument(resolved));
+        bindings.set(
+          params[i]!.name,
+          this.host.tables.typing.heldArgument(resolved),
+        );
       }
     } else {
       const names = new Set(params.map((p) => p.name));
       for (let i: usize = 0; i < f.params.length && i < argTypes.length; i++) {
         if (f.params[i]!.type === undefined) continue;
-        const given = this.iteratesAs(f.params[i]!.type!, argTypes[i]!, { start: at.start, end: at.end });
-        infer(this.host.tables, this.host.decls, f.params[i]!.type!, given, names, bindings, at);
+        const given = this.iteratesAs(f.params[i]!.type!, argTypes[i]!, {
+          start: at.start,
+          end: at.end,
+        });
+        infer(
+          this.host.tables,
+          this.host.decls,
+          f.params[i]!.type!,
+          given,
+          names,
+          bindings,
+          at,
+        );
       }
       // `G extends Generator<U>` decides `U` from what `G`'s generator yields.
       for (const p of params) {
-        const yields = bindings.has(p.name) ? this.host.tables.typing.yieldsOf(bindings.get(p.name)!) : undefined;
-        if (p.constraint !== undefined && p.constraint.kind === "ref" && p.constraint.name === "Generator" && p.constraint.args.length === 1 && yields !== undefined) infer(this.host.tables, this.host.decls, p.constraint.args[0]!, yields, names, bindings, at);
+        const yields = bindings.has(p.name)
+          ? this.host.tables.typing.yieldsOf(bindings.get(p.name)!)
+          : undefined;
+        if (
+          p.constraint !== undefined &&
+          p.constraint.kind === "ref" &&
+          p.constraint.name === "Generator" &&
+          p.constraint.args.length === 1 &&
+          yields !== undefined
+        )
+          infer(
+            this.host.tables,
+            this.host.decls,
+            p.constraint.args[0]!,
+            yields,
+            names,
+            bindings,
+            at,
+          );
       }
     }
     // A parameter neither written nor inferred takes its default, seeing those before it.
@@ -935,12 +1830,29 @@ export class Instancing<H extends InstancingHost> {
       names.add(COVERED);
       let again = new Map<string, Type>();
       try {
-        for (let i: usize = 0; i < f.params.length && i < argTypes.length; i++) {
+        for (
+          let i: usize = 0;
+          i < f.params.length && i < argTypes.length;
+          i++
+        ) {
           if (f.params[i]!.type === undefined) continue;
-          const given = this.iteratesAs(f.params[i]!.type!, argTypes[i]!, { start: at.start, end: at.end });
-          infer(this.host.tables, this.host.decls, f.params[i]!.type!, given, names, again, at);
+          const given = this.iteratesAs(f.params[i]!.type!, argTypes[i]!, {
+            start: at.start,
+            end: at.end,
+          });
+          infer(
+            this.host.tables,
+            this.host.decls,
+            f.params[i]!.type!,
+            given,
+            names,
+            again,
+            at,
+          );
         }
-        for (const p of params) if (!bindings.has(p.name) && again.has(p.name)) bindings.set(p.name, again.get(p.name)!);
+        for (const p of params)
+          if (!bindings.has(p.name) && again.has(p.name))
+            bindings.set(p.name, again.get(p.name)!);
       } catch (e) {
         // A second inference that conflicts leaves the parameter undecided, refused below.
         if (!(e instanceof CompileError)) throw e;
@@ -948,15 +1860,36 @@ export class Instancing<H extends InstancingHost> {
     }
     for (const p of params) {
       const type = bindings.get(p.name);
-      if (type === undefined) throw catalogued("E0104", "generics.cantInfer", [p.name], at.start, at.end);
-      const r = typeof type === "string" ? undefined : this.host.tables.typing.rec(type);
+      if (type === undefined)
+        throw catalogued(
+          "E0104",
+          "generics.cantInfer",
+          [p.name],
+          at.start,
+          at.end,
+        );
+      const r =
+        typeof type === "string"
+          ? undefined
+          : this.host.tables.typing.rec(type);
       if (r?.kind === "interface") {
-        throw catalogued("E0115", "generics.interfaceArgument", [], at.start, at.end);
+        throw catalogued(
+          "E0115",
+          "generics.interfaceArgument",
+          [],
+          at.start,
+          at.end,
+        );
       }
-      if (r !== undefined && r.kind === "function" && r.generic !== undefined) throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
+      if (r !== undefined && r.kind === "function" && r.generic !== undefined)
+        throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
       // A closure inferred for T is the closure's own type, compiled for it, unless the body holds
       // T in a type argument, which holds the boxed callable, as a written function type is.
-      if ((r?.kind === "closure" || r?.kind === "function") && heldInArgument(this.host.tables.arenas.bodyOf(f.bodyId), p.name)) bindings.set(p.name, this.host.tables.typing.heldArgument(type));
+      if (
+        (r?.kind === "closure" || r?.kind === "function") &&
+        heldInArgument(this.host.tables.arenas.bodyOf(f.bodyId), p.name)
+      )
+        bindings.set(p.name, this.host.tables.typing.heldArgument(type));
     }
     // A bound may name the class's parameters too, as this instance of it holds them.
     let bounded = new Map<string, Type>();
@@ -967,13 +1900,35 @@ export class Instancing<H extends InstancingHost> {
       const bound = this.host.resolveIn(bounded, p.constraint);
       // A number literal argument is that literal where the bound takes it and not its type, as
       // `lt(1)` with `K extends 1 | 2` infers `1` in TypeScript.
-      const literal = typeArgs.length === 0 && !this.host.tables.typing.fits(bindings.get(p.name)!, bound) ? literalArgument(this.host.tables.typing, f, p.name, args) : undefined;
-      if (literal !== undefined && this.host.tables.typing.fits(literal, bound)) bindings.set(p.name, literal);
+      const literal =
+        typeArgs.length === 0 &&
+        !this.host.tables.typing.fits(bindings.get(p.name)!, bound)
+          ? literalArgument(this.host.tables.typing, f, p.name, args)
+          : undefined;
+      if (literal !== undefined && this.host.tables.typing.fits(literal, bound))
+        bindings.set(p.name, literal);
       // So does an array of literals, which is named by its literals when the bound refuses them.
-      const listed = typeArgs.length === 0 && !this.host.tables.typing.fits(bindings.get(p.name)!, bound) ? literalElementsArgument(this.host.tables.typing, f, p.name, args) : undefined;
+      const listed =
+        typeArgs.length === 0 &&
+        !this.host.tables.typing.fits(bindings.get(p.name)!, bound)
+          ? literalElementsArgument(this.host.tables.typing, f, p.name, args)
+          : undefined;
       if (listed !== undefined) bindings.set(p.name, listed);
       const caller = this.host.checking();
-      const fielded = typeArgs.length === 0 && caller !== undefined && !this.host.tables.typing.fits(bindings.get(p.name)!, bound) ? literalFieldsArgument(this.host.tables.typing, f, p.name, args, bindings.get(p.name)!, bound, this.host.tables.arenas.instanceOf(caller).types) : undefined;
+      const fielded =
+        typeArgs.length === 0 &&
+        caller !== undefined &&
+        !this.host.tables.typing.fits(bindings.get(p.name)!, bound)
+          ? literalFieldsArgument(
+              this.host.tables.typing,
+              f,
+              p.name,
+              args,
+              bindings.get(p.name)!,
+              bound,
+              this.host.tables.arenas.instanceOf(caller).types,
+            )
+          : undefined;
       if (fielded !== undefined) bindings.set(p.name, fielded);
       bounded.set(p.name, bindings.get(p.name)!);
       let members = this.host.members();
@@ -985,13 +1940,27 @@ export class Instancing<H extends InstancingHost> {
     // on in an argument of its own.
     const open = new TypeSet([...this.explicitPlaceholders(f.bodyId).values()]);
     // A placeholder an argument holds, directly or in a function-typed parameter's bound.
-    if (typeArgs.length === 0) for (const p of params) {
-      const t = bindings.get(p.name)!;
-      if (!open.has(t)) continue;
-      let held = false;
-      for (let i: usize = 0; i < args.length && i < argTypes.length; i++) if (!held && args[i]!.kind !== "arrow" && holdsPlaceholder(this.host.tables.typing, argTypes[i]!, t)) held = true;
-      if (!held) throw catalogued("E0104", "generics.cantInfer", [p.name], at.start, at.end);
-    }
+    if (typeArgs.length === 0)
+      for (const p of params) {
+        const t = bindings.get(p.name)!;
+        if (!open.has(t)) continue;
+        let held = false;
+        for (let i: usize = 0; i < args.length && i < argTypes.length; i++)
+          if (
+            !held &&
+            args[i]!.kind !== "arrow" &&
+            holdsPlaceholder(this.host.tables.typing, argTypes[i]!, t)
+          )
+            held = true;
+        if (!held)
+          throw catalogued(
+            "E0104",
+            "generics.cantInfer",
+            [p.name],
+            at.start,
+            at.end,
+          );
+      }
     readOnlyKept(this.host, f.params, params, bindings, argTypes, args, f.name);
     // An argument from inside another instance may be one of its type parameters; the instance
     // is keyed by what that stands for, and the call site remembers the parameter itself.
@@ -1015,36 +1984,121 @@ export class Instancing<H extends InstancingHost> {
     for (const [i, bound] of this.implicitOf(f.bodyId)) {
       const meant = rebound(this.host, bound, decided);
       if (f.params[i]!.optional) {
-        own.set(`#${i}`, presentArgument(this.host, i < args.length ? args[i] : undefined, i < argTypes.length ? argTypes[i] : undefined, meant));
+        own.set(
+          `#${i}`,
+          presentArgument(
+            this.host,
+            i < args.length ? args[i] : undefined,
+            i < argTypes.length ? argTypes[i] : undefined,
+            meant,
+          ),
+        );
         continue;
       }
       const lentAs = this.host.instancingState.lent.get(f.bodyId)!.get(i);
-      own.set(`#${i}`, implicitArgument(this.host, args[i]!, argTypes[i]!, meant, lentAs, inferredRef(f.params[i]!)));
+      own.set(
+        `#${i}`,
+        implicitArgument(
+          this.host,
+          args[i]!,
+          argTypes[i]!,
+          meant,
+          lentAs,
+          inferredRef(f.params[i]!),
+        ),
+      );
       const given = argTypes[i]!;
-      const r = typeof given === "string" ? undefined : this.host.tables.typing.rec(given);
+      const r =
+        typeof given === "string"
+          ? undefined
+          : this.host.tables.typing.rec(given);
       const held = r?.kind === "ref" ? r.to : given;
       const ref = this.host.instancingState.lent.get(f.bodyId)!.get(i);
-      const unlocked = ref !== undefined && this.host.tables.typing.rec(ref).mutable ? this.host.tables.typing.unlocks(held, meant) : undefined;
-      if (unlocked !== undefined) throw catalogued("E0206", "generics.readOnlyLent", [unlocked, f.name, this.host.tables.typing.show(meant)], args[i]!.start, args[i]!.end);
-      if (r !== undefined && r.kind === "closure" && r.once !== undefined && r.once !== "" && repeats(this.host.tables.arenas.bodyOf(f.bodyId), paramName(f.params[i]!))) {
-        throw catalogued("E0210", "generics.calledOnce", [f.name, paramName(f.params[i]!), r.once], args[i]!.start, args[i]!.end);
+      const unlocked =
+        ref !== undefined && this.host.tables.typing.rec(ref).mutable
+          ? this.host.tables.typing.unlocks(held, meant)
+          : undefined;
+      if (unlocked !== undefined)
+        throw catalogued(
+          "E0206",
+          "generics.readOnlyLent",
+          [unlocked, f.name, this.host.tables.typing.show(meant)],
+          args[i]!.start,
+          args[i]!.end,
+        );
+      if (
+        r !== undefined &&
+        r.kind === "closure" &&
+        r.once !== undefined &&
+        r.once !== "" &&
+        repeats(
+          this.host.tables.arenas.bodyOf(f.bodyId),
+          paramName(f.params[i]!),
+        )
+      ) {
+        throw catalogued(
+          "E0210",
+          "generics.calledOnce",
+          [f.name, paramName(f.params[i]!), r.once],
+          args[i]!.start,
+          args[i]!.end,
+        );
       }
     }
     // Each value a comptime parameter is given makes an instance of its own.
-    for (let i: usize = 0; i < f.params.length; i++) if (f.params[i]!.comptime) own.set(comptimeName(f.params[i]!), this.host.comptimeArgument(args[i]!));
+    for (let i: usize = 0; i < f.params.length; i++)
+      if (f.params[i]!.comptime)
+        own.set(
+          comptimeName(f.params[i]!),
+          this.host.comptimeArgument(args[i]!),
+        );
     // A type argument holding a pattern keeps it, so the instance's parameters still ask for it;
     // one holding no type parameter keeps how its fields were spelled, which printing and JSON
     // read.
     let lowered = new Map<string, Type>();
-    for (const [name, t] of own) lowered.set(name, this.host.tables.typing.holdsPattern(t) || this.host.instancingState.concreteness.concrete(this.host.tables.typing, t) ? t : this.host.tables.typing.lowerKeepingBrands(t));
+    for (const [name, t] of own)
+      lowered.set(
+        name,
+        this.host.tables.typing.holdsPattern(t) ||
+          this.host.instancingState.concreteness.concrete(
+            this.host.tables.typing,
+            t,
+          )
+          ? t
+          : this.host.tables.typing.lowerKeepingBrands(t),
+      );
     // Every instance of the calling body shares the call's node, so each call resets it.
-    if ([...own].some(([name, t]) => lowered.get(name) !== t)) this.host.instancingState.sites.set({ id: at.id, start: at.start, end: at.end }, own);
+    if ([...own].some(([name, t]) => lowered.get(name) !== t))
+      this.host.instancingState.sites.set(
+        { id: at.id, start: at.start, end: at.end },
+        own,
+      );
     else this.host.instancingState.sites.delete(at);
     const id = this.instanceOf(f, merged(scopeCopy(f), lowered)).id;
+    const checking = this.host.checking();
+    if (
+      checking !== undefined &&
+      this.host.tables.arenas.instanceOf(id).depth > 0 &&
+      !this.host.instancingState.causes.has(id)
+    )
+      this.host.instancingState.causes.set(id, {
+        from: checking!,
+        start: at.start,
+        end: at.end,
+      });
     if (this.host.tables.arenas.instanceOf(id).depth > 64) {
       const comptime = f.params.some((p) => p.comptime);
-      const why = comptime && typeParamsOf(f).length === 0 && this.implicitOf(f.bodyId).size === 0 ? "generics.neverEndsComptime" : comptime ? "generics.neverEndsComptimeOrLarger" : "generics.neverEnds";
-      throw catalogued("E0113", why, [f.name], at.start, at.end);
+      const why =
+        comptime &&
+        typeParamsOf(f).length === 0 &&
+        this.implicitOf(f.bodyId).size === 0
+          ? "generics.neverEndsComptime"
+          : comptime
+            ? "generics.neverEndsComptimeOrLarger"
+            : "generics.neverEnds";
+      let error = catalogued("E0113", why, [f.name], at.start, at.end);
+      error.notes = error.notes.concat(instanceChain(this.host, id));
+      throw error;
     }
     return this.host.tables.arenas.instanceOf(id);
   }
@@ -1052,9 +2106,14 @@ export class Instancing<H extends InstancingHost> {
   // The parameter types an instance's callers pass, or with `scopeOf(instance)`, the ones its
   // body sees.
   /** @throws {CompileError} */
-  paramTypes(this: Mut<this>, id: InstanceId, given?: Map<string, Type>): Type[] {
+  paramTypes(
+    this: Mut<this>,
+    id: InstanceId,
+    given?: Map<string, Type>,
+  ): Type[] {
     const instance = this.host.tables.arenas.instanceOf(id);
-    const scope = given !== undefined ? given : merged(instance.bindings, undefined);
+    const scope =
+      given !== undefined ? given : merged(instance.bindings, undefined);
     const f = cloneSignature(bodyOf(this.host.tables.arenas, instance));
     const implicit = this.implicitOf(f.bodyId);
     // A generic class's instance gives its parameters what they stand for there, in an implicit
@@ -1069,9 +2128,18 @@ export class Instancing<H extends InstancingHost> {
     let out: Type[] = [];
     for (let i: usize = 0; i < f.params.length; i++) {
       const given = scope.get(`#${i}`);
-      const bound = given !== undefined ? given : implicit.has(i) ? rebound(this.host, implicit.get(i)!, decided) : undefined;
+      const bound =
+        given !== undefined
+          ? given
+          : implicit.has(i)
+            ? rebound(this.host, implicit.get(i)!, decided)
+            : undefined;
       const implicitType = this.implicitParam(f.bodyId, i, bound);
-      out.push(implicitType !== undefined ? implicitType : this.host.paramTypeIn(f.bodyId, scope, i));
+      out.push(
+        implicitType !== undefined
+          ? implicitType
+          : this.host.paramTypeIn(f.bodyId, scope, i),
+      );
     }
     return out;
   }
@@ -1081,53 +2149,125 @@ export class Instancing<H extends InstancingHost> {
   // concrete type for codegen. A function checked only per instance sees the concrete types.
   /** @throws {CompileError} */
   scopeOf(this: Mut<this>, id: InstanceId): Map<string, Type> {
-    const f = cloneSignature(bodyOf(this.host.tables.arenas, this.host.tables.arenas.instanceOf(id)));
+    const f = cloneSignature(
+      bodyOf(this.host.tables.arenas, this.host.tables.arenas.instanceOf(id)),
+    );
     // What the instance's type parameters stand for, copied, as checking may add instances.
-    const bindings = merged(this.host.tables.arenas.instanceOf(id).bindings, undefined);
+    const bindings = merged(
+      this.host.tables.arenas.instanceOf(id).bindings,
+      undefined,
+    );
     const outer = this.host.classParams(f);
     const outerCount = outer.length;
     // A member checked only per instance sees its class's type arguments themselves, as this
     // instance of the class holds them.
-    if (outerCount > 0 && perInstanceBody(this.host.tables, this.host.instancingState, f.bodyId)) {
+    if (
+      outerCount > 0 &&
+      perInstanceBody(this.host.tables, this.host.instancingState, f.bodyId)
+    ) {
       let held = merged(bindings, undefined);
-      if (f.scope !== undefined) for (const [n, t] of f.scope) if (!held.has(n)) held.set(n, t);
-      if (this.known(held, outer.map((p) => p.name))) return held;
+      if (f.scope !== undefined)
+        for (const [n, t] of f.scope) if (!held.has(n)) held.set(n, t);
+      if (
+        this.known(
+          held,
+          outer.map((p) => p.name),
+        )
+      )
+        return held;
     }
     let scope = new Map<string, Type>();
-    if (outer.length > 0 && this.known(bindings, outer.map((p) => p.name))) scope = placeholders(this.host, outer, undefined, merged(bindings, undefined), true);
-    else if (f.scope !== undefined) for (const [n, t] of f.scope) scope.set(n, t);
+    if (
+      outer.length > 0 &&
+      this.known(
+        bindings,
+        outer.map((p) => p.name),
+      )
+    )
+      scope = placeholders(
+        this.host,
+        outer,
+        undefined,
+        merged(bindings, undefined),
+        true,
+      );
+    else if (f.scope !== undefined)
+      for (const [n, t] of f.scope) scope.set(n, t);
     // A constructor taking its base's parameters also holds the base's type arguments.
-    if (f.scope !== undefined) for (const [name, t] of f.scope) if (!scope.has(name)) scope.set(name, t);
-    const names = [...typeParamsOf(f).map((p) => p.name), ...[...this.implicitOf(f.bodyId).keys()].map((i) => `#${i}`)];
+    if (f.scope !== undefined)
+      for (const [name, t] of f.scope) if (!scope.has(name)) scope.set(name, t);
+    const names = [
+      ...typeParamsOf(f).map((p) => p.name),
+      ...[...this.implicitOf(f.bodyId).keys()].map((i) => `#${i}`),
+    ];
     // A function-typed parameter of a class's member is seen in terms of the class's parameters
     // as this body holds them, even while the parameter itself is still open.
     if (!this.known(bindings, names)) {
       if (outerCount === 0) return merged(bindings, undefined);
       // A generic method's own parameters are open here too, offering their bounds.
-      for (const [name, t] of this.explicitPlaceholders(f.bodyId)) if (!scope.has(name)) scope.set(name, bindings.get(name) ?? t);
+      for (const [name, t] of this.explicitPlaceholders(f.bodyId))
+        if (!scope.has(name)) scope.set(name, bindings.get(name) ?? t);
       for (const [i, bound] of this.implicitOf(f.bodyId)) {
-        if (this.host.tables.typing.kindOf(bound) !== "function" || !bindings.has(`#${i}`)) continue;
+        if (
+          this.host.tables.typing.kindOf(bound) !== "function" ||
+          !bindings.has(`#${i}`)
+        )
+          continue;
         const shown = this.host.tables.typing.show(bound);
-        const same = this.sameParams(f.bodyId, i, bound, merged(scope, undefined));
-        scope.set(`#${i}`, this.host.tables.typing.wrapped(shown, same, bindings.get(`#${i}`)!));
+        const same = this.sameParams(
+          f.bodyId,
+          i,
+          bound,
+          merged(scope, undefined),
+        );
+        scope.set(
+          `#${i}`,
+          this.host.tables.typing.wrapped(shown, same, bindings.get(`#${i}`)!),
+        );
       }
       return scope;
     }
-    if (perInstanceBody(this.host.tables, this.host.instancingState, f.bodyId)) return bindings;
-    for (const [name, t] of placeholders(this.host, typeParamsOf(f), merged(scope, undefined), merged(bindings, undefined))) scope.set(name, t);
+    if (perInstanceBody(this.host.tables, this.host.instancingState, f.bodyId))
+      return bindings;
+    for (const [name, t] of placeholders(
+      this.host,
+      typeParamsOf(f),
+      merged(scope, undefined),
+      merged(bindings, undefined),
+    ))
+      scope.set(name, t);
     for (const [i, bound] of this.implicitOf(f.bodyId)) {
       const shown = this.host.tables.typing.show(bound);
-      const same = this.sameParams(f.bodyId, i, bound, merged(scope, undefined));
-      scope.set(`#${i}`, this.host.tables.typing.wrapped(shown, same, bindings.get(`#${i}`)!));
+      const same = this.sameParams(
+        f.bodyId,
+        i,
+        bound,
+        merged(scope, undefined),
+      );
+      scope.set(
+        `#${i}`,
+        this.host.tables.typing.wrapped(shown, same, bindings.get(`#${i}`)!),
+      );
     }
     return scope;
   }
 
   // Whether an instance gives each of `names` a concrete type.
-  private known(this: Mut<this>, bindings: Ref<Map<string, Type>>, names: string[]): boolean {
+  private known(
+    this: Mut<this>,
+    bindings: Ref<Map<string, Type>>,
+    names: string[],
+  ): boolean {
     for (const n of names) {
       const t = bindings.get(n);
-      if (t === undefined || !this.host.instancingState.concreteness.concrete(this.host.tables.typing, t)) return false;
+      if (
+        t === undefined ||
+        !this.host.instancingState.concreteness.concrete(
+          this.host.tables.typing,
+          t,
+        )
+      )
+        return false;
     }
     return true;
   }
@@ -1144,18 +2284,30 @@ export class Instancing<H extends InstancingHost> {
   // A function-typed parameter's bound as the body sees it: written in terms of the type
   // parameters the body itself holds, so calling it with one of them fits.
   /** @throws {CompileError} */
-  private sameParams(this: Mut<this>, id: BodyId, i: usize, bound: Bound, scope: Map<string, Type>): Bound {
+  private sameParams(
+    this: Mut<this>,
+    id: BodyId,
+    i: usize,
+    bound: Bound,
+    scope: Map<string, Type>,
+  ): Bound {
     const f = cloneSignature(this.host.tables.arenas.bodyOf(id));
     const t = this.host.resolveIn(scope, f.params[i]!.type!);
-    const r = typeof t === "string" ? undefined : this.host.tables.typing.rec(t);
+    const r =
+      typeof t === "string" ? undefined : this.host.tables.typing.rec(t);
     const own = r?.kind === "ref" ? r.to : t;
-    return typeof own !== "string" && this.host.tables.typing.kindOf(own) === this.host.tables.typing.kindOf(bound) ? (own as Bound) : bound;
+    return typeof own !== "string" &&
+      this.host.tables.typing.kindOf(own) ===
+        this.host.tables.typing.kindOf(bound)
+      ? (own as Bound)
+      : bound;
   }
 
   /** @throws {CompileError} */
   generic(this: Mut<this>, id: BodyId): boolean {
     const f = this.host.tables.arenas.bodyOf(id);
-    const own = f.typeParams !== undefined && f.typeParams.some((p) => !isLifetime(p));
+    const own =
+      f.typeParams !== undefined && f.typeParams.some((p) => !isLifetime(p));
     const comptime = f.params.some((p) => p.comptime);
     if (own) return true;
     if (this.implicitOf(id).size > 0) return true;
@@ -1168,7 +2320,11 @@ export class Instancing<H extends InstancingHost> {
   private explicitPlaceholders(this: Mut<this>, id: BodyId): Map<string, Type> {
     // An instance's own copy of a function checked per instance has its original's parameters.
     const original = this.host.tables.arenas.bodyOf(id).copyOf;
-    if (original !== undefined && perInstanceBody(this.host.tables, this.host.instancingState, original)) return this.explicitPlaceholders(original);
+    if (
+      original !== undefined &&
+      perInstanceBody(this.host.tables, this.host.instancingState, original)
+    )
+      return this.explicitPlaceholders(original);
     let made = this.host.instancingState.explicit.get(id);
     if (made === undefined) {
       const f = cloneSignature(this.host.tables.arenas.bodyOf(id));
@@ -1176,12 +2332,32 @@ export class Instancing<H extends InstancingHost> {
       // when no bound names the class's parameters, so 'map<U>(): Box<U>' makes one 'Box<U>'.
       const own = typeParamsOf(f);
       const outer = this.host.classParams(f).map((p) => p.name);
-      const shared = f.owner !== undefined && own.length > 0 && !own.some((p) => p.constraint !== undefined && holdsNode({ of: "typeNode", node: p.constraint }, (n) => n.of === "typeNode" && n.node.kind === "ref" && outer.includes(n.node.name)));
-      made = shared ? this.host.instancingState.sharedPlaceholders.get(f.typeParams![0]!) : undefined;
+      const shared =
+        f.owner !== undefined &&
+        own.length > 0 &&
+        !own.some(
+          (p) =>
+            p.constraint !== undefined &&
+            holdsNode(
+              { of: "typeNode", node: p.constraint },
+              (n) =>
+                n.of === "typeNode" &&
+                n.node.kind === "ref" &&
+                outer.includes(n.node.name),
+            ),
+        );
+      made = shared
+        ? this.host.instancingState.sharedPlaceholders.get(f.typeParams![0]!)
+        : undefined;
       // A bound may name the class's own parameters, as this instance holds them.
       const around = scopeCopy(f);
-      if (made === undefined) made = placeholders(this.host, own, around, undefined);
-      if (shared) this.host.instancingState.sharedPlaceholders.set(cloneTypeParam(f.typeParams![0]!), merged(made, undefined));
+      if (made === undefined)
+        made = placeholders(this.host, own, around, undefined);
+      if (shared)
+        this.host.instancingState.sharedPlaceholders.set(
+          cloneTypeParam(f.typeParams![0]!),
+          merged(made, undefined),
+        );
       const copy = merged(made, undefined);
       this.host.instancingState.explicit.set(f.bodyId, made);
       return copy;
@@ -1192,19 +2368,32 @@ export class Instancing<H extends InstancingHost> {
   // What a class argument to an `Iterable<T>` parameter, or a reference to one, gives to infer `T`
   // from: what its `[Symbol.iterator]` method gives, which inference alone can't read.
   /** @throws {CompileError} */
-  private iteratesAs(this: Mut<this>, node: Ref<TypeNode>, t: Type, at: Span): Type {
+  private iteratesAs(
+    this: Mut<this>,
+    node: Ref<TypeNode>,
+    t: Type,
+    at: Span,
+  ): Type {
     const written = unlent(node);
     if (written.kind !== "ref" || written.name !== "Iterable") return t;
-    const r = typeof t === "string" ? undefined : this.host.tables.typing.rec(t);
+    const r =
+      typeof t === "string" ? undefined : this.host.tables.typing.rec(t);
     const held = r?.kind === "ref" ? r.to : t;
     if (this.host.tables.typing.kindOf(held) !== "class") return t;
     let members = this.host.members();
     const classId = members.classIdOf(held as ClassType);
-    const method = inherited(members.arenas(), members.arenas().classOf(classId), "methods", ITERATOR);
+    const method = inherited(
+      members.arenas(),
+      members.arenas().classOf(classId),
+      "methods",
+      ITERATOR,
+    );
     if (method === undefined) return t;
     const methodId = method.bodyId;
     const gives = members.returnOf(methodId, at);
-    return r?.kind === "ref" ? this.host.tables.typing.refType(gives, r.mutable) : gives;
+    return r?.kind === "ref"
+      ? this.host.tables.typing.refType(gives, r.mutable)
+      : gives;
   }
 
   // A parameter typed with an interface or an object type is an implicit type parameter, so
@@ -1235,32 +2424,69 @@ export class Instancing<H extends InstancingHost> {
       // class's member, is typed in each instance rather than made a type parameter.
       let written: Type | undefined = undefined;
       try {
-        written = p.type !== undefined ? this.host.resolveIn(scope, p.type) : undefined;
+        written =
+          p.type !== undefined ? this.host.resolveIn(scope, p.type) : undefined;
       } catch (e) {
         if (e instanceof CompileError && perInstance(e)) continue;
         throw e;
       }
-      if (written !== undefined && perInstanceStandIn(this.host.tables.typing, written)) continue;
+      if (
+        written !== undefined &&
+        perInstanceStandIn(this.host.tables.typing, written)
+      )
+        continue;
       // A reference to an interface or object type is one over what it borrows.
-      const w = written !== undefined && typeof written !== "string" ? this.host.tables.typing.rec(written) : undefined;
+      const w =
+        written !== undefined && typeof written !== "string"
+          ? this.host.tables.typing.rec(written)
+          : undefined;
       const type = w?.kind === "ref" ? w.to : written;
       // An optional parameter is an Option of its type, not a type parameter, save one of an
       // interface type, which is an Option of a type parameter. One with a default holds the
       // default's type when left out, which differs from an argument's, so it stays refused. A
       // function-typed parameter property takes a closure as a declared field assigned from a
       // parameter does.
-      const optional = p.optional && (written !== type || this.host.tables.typing.kindOf(type) !== "interface" || this.host.tables.defaulted.has(p));
+      const optional =
+        p.optional &&
+        (written !== type ||
+          this.host.tables.typing.kindOf(type) !== "interface" ||
+          this.host.tables.defaulted.has(p));
       if (type === undefined || typeof type === "string" || optional) continue;
       const t = this.host.tables.typing.rec(type);
       if (p.modifiers.length > 0 && t.kind !== "function") continue;
       if (f.accessor === true && t.kind === "interface") {
-        throw catalogued("E0705", "generics.setterInterface", [t.name], p.start, p.end);
+        throw catalogued(
+          "E0705",
+          "generics.setterInterface",
+          [t.name],
+          p.start,
+          p.end,
+        );
       }
       // A tuple's elements are inferred like any other type's parts, so it is no bound of its own.
       // A package's function or object parameter is a callback JS keeps or a JS object, its type
       // the same for every call, not a bound.
-      if (f.accessor !== true && ((t.kind === "interface" && !(f.js !== undefined && this.host.tables.typing.promiseElement(type) !== undefined)) || (t.kind === "function" && f.js === undefined && f.foreign !== true) || (t.kind === "regex" && t.any === true) || (t.kind === "object" && t.tuple !== true && this.host.instancingState.concreteness.concrete(this.host.tables.typing, type) && f.js === undefined))) {
-        found.set(i, type as FunctionType | InterfaceType | ObjectType | RegexType);
+      if (
+        f.accessor !== true &&
+        ((t.kind === "interface" &&
+          !(
+            f.js !== undefined &&
+            this.host.tables.typing.promiseElement(type) !== undefined
+          )) ||
+          (t.kind === "function" && f.js === undefined && f.foreign !== true) ||
+          (t.kind === "regex" && t.any === true) ||
+          (t.kind === "object" &&
+            t.tuple !== true &&
+            this.host.instancingState.concreteness.concrete(
+              this.host.tables.typing,
+              type,
+            ) &&
+            f.js === undefined))
+      ) {
+        found.set(
+          i,
+          type as FunctionType | InterfaceType | ObjectType | RegexType,
+        );
         if (written !== type) borrows.set(i, written as RefType);
       }
     }
@@ -1268,19 +2494,24 @@ export class Instancing<H extends InstancingHost> {
     this.host.instancingState.implicits.set(f.bodyId, merged2(found));
     return found;
   }
-
 }
 
 // The path to a field of `to`, at any depth, that a value of `from` leaves out: an optional one,
 // since `from` fits.
-function lacks(typing: Ref<Typing>, from: Type, to: Type, path = ""): string | undefined {
+function lacks(
+  typing: Ref<Typing>,
+  from: Type,
+  to: Type,
+  path = "",
+): string | undefined {
   if (typeof from === "string" || typeof to === "string") return undefined;
   const r = typing.rec(to);
   if (r.kind !== "object") return undefined;
   for (const f of r.fields) {
     const found = typing.field(from, f.name);
     const at = `${path}${f.name}`;
-    const deeper = found !== undefined ? lacks(typing, found.type, f.type, `${at}.`) : at;
+    const deeper =
+      found !== undefined ? lacks(typing, found.type, f.type, `${at}.`) : at;
     if (deeper !== undefined) return deeper;
   }
   return undefined;
@@ -1302,17 +2533,37 @@ function repeats(f: Ref<Body>, name: string): boolean {
 
 type Calls = { calls: usize; again: boolean };
 
-function callsIn(n: AnyNode, name: string, repeated: boolean, count: Mut<Calls>): void {
-  if (n.of === "expr" && n.node.kind === "call" && n.node.callee.kind === "ident" && n.node.callee.name === name) {
+function callsIn(
+  n: AnyNode,
+  name: string,
+  repeated: boolean,
+  count: Mut<Calls>,
+): void {
+  if (
+    n.of === "expr" &&
+    n.node.kind === "call" &&
+    n.node.callee.kind === "ident" &&
+    n.node.callee.name === name
+  ) {
     count.calls++;
     if (repeated) count.again = true;
-    for (const a of n.node.args) callsIn({ of: "expr", node: a }, name, repeated, count);
+    for (const a of n.node.args)
+      callsIn({ of: "expr", node: a }, name, repeated, count);
     return;
   }
-  if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name) count.again = true;
-  if (n.of === "pattern" && n.node.kind === "ident" && n.node.name === name) count.again = true;
-  const kind = n.of === "stmt" ? n.node.kind : n.of === "expr" ? n.node.kind : undefined;
-  const loops = kind === "while" || kind === "doWhile" || kind === "for" || kind === "forOf" || kind === "forIn" || kind === "arrow";
+  if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name)
+    count.again = true;
+  if (n.of === "pattern" && n.node.kind === "ident" && n.node.name === name)
+    count.again = true;
+  const kind =
+    n.of === "stmt" ? n.node.kind : n.of === "expr" ? n.node.kind : undefined;
+  const loops =
+    kind === "while" ||
+    kind === "doWhile" ||
+    kind === "for" ||
+    kind === "forOf" ||
+    kind === "forIn" ||
+    kind === "arrow";
   forEachChild(n, (c) => {
     callsIn(c, name, repeated || loops, count);
   });
@@ -1333,12 +2584,22 @@ export interface GenericClassesHost {
   /** @throws {CompileError} */
   resolveType(t: TypeNode): Type;
   /** @throws {CompileError} */
-  resolveIn(this: Mut<this>, scope: Ref<Map<string, Type>> | undefined, t: Ref<TypeNode>): Type;
+  resolveIn(
+    this: Mut<this>,
+    scope: Ref<Map<string, Type>> | undefined,
+    t: Ref<TypeNode>,
+  ): Type;
 }
 
 // The type a parameter written `Mut<T>` lends, by the name `T` it is written with.
 function mutOf(p: Ref<Param>): string | undefined {
-  if (p.type === undefined || p.type.kind !== "ref" || p.type.name !== "Mut" || p.type.args.length === 0) return undefined;
+  if (
+    p.type === undefined ||
+    p.type.kind !== "ref" ||
+    p.type.name !== "Mut" ||
+    p.type.args.length === 0
+  )
+    return undefined;
   return refName(p.type.args[0]!);
 }
 
@@ -1348,48 +2609,102 @@ function refName(t: Ref<TypeNode>): string | undefined {
 
 // What a parameter written `Ref<T>` or `Mut<T>` borrows, or its type.
 function unlent(node: Ref<TypeNode>): Ref<TypeNode> {
-  if (node.kind === "ref" && (node.name === "Ref" || node.name === "Mut") && node.args.length === 1) return node.args[0]!;
+  if (
+    node.kind === "ref" &&
+    (node.name === "Ref" || node.name === "Mut") &&
+    node.args.length === 1
+  )
+    return node.args[0]!;
   return node;
 }
 
 // Whether a body's signature or code writes its type parameter `name` inside a type argument, as
 // in `Box<T>`, `Lock<T>` or `T[]`; a reference, a pointer or an Option to T doesn't hold one.
 function heldInArgument(f: Ref<Body>, name: string): boolean {
-  const isT = (n: AnyNode) => n.of === "typeNode" && n.node.kind === "ref" && n.node.name === name && n.node.args.length === 0;
+  const isT = (n: AnyNode) =>
+    n.of === "typeNode" &&
+    n.node.kind === "ref" &&
+    n.node.name === name &&
+    n.node.args.length === 0;
   const holds = (n: AnyNode) => {
     if (n.of !== "typeNode") return false;
     const t = n.node;
-    if (t.kind === "array") return holdsNode({ of: "typeNode", node: t.element }, isT);
-    return t.kind === "ref" && t.args.length > 0 && !["Ref", "Mut", "Ptr", "MutPtr", "Option"].includes(t.name) && t.args.some((a) => holdsNode({ of: "typeNode", node: a }, isT));
+    if (t.kind === "array")
+      return holdsNode({ of: "typeNode", node: t.element }, isT);
+    return (
+      t.kind === "ref" &&
+      t.args.length > 0 &&
+      !["Ref", "Mut", "Ptr", "MutPtr", "Option"].includes(t.name) &&
+      t.args.some((a) => holdsNode({ of: "typeNode", node: a }, isT))
+    );
   };
-  return f.params.some((p) => p.type !== undefined && holdsNode({ of: "typeNode", node: p.type }, holds)) || (f.returnType !== undefined && holdsNode({ of: "typeNode", node: f.returnType }, holds)) || holdsNode({ of: "stmts", node: f.body }, holds);
+  return (
+    f.params.some(
+      (p) =>
+        p.type !== undefined &&
+        holdsNode({ of: "typeNode", node: p.type }, holds),
+    ) ||
+    (f.returnType !== undefined &&
+      holdsNode({ of: "typeNode", node: f.returnType }, holds)) ||
+    holdsNode({ of: "stmts", node: f.body }, holds)
+  );
 }
 
 // A value lent as `Mut<T>`, for a type parameter `T` bounded by a type that declares one of its
 // read-only fields writable, could be changed there.
 /** @throws {CompileError} */
-function readOnlyKept<H extends InstancingHost>(host: Mut<H>, written: Ref<Param[]>, params: Ref<TypeParam[]>, bindings: Ref<Map<string, Type>>, argTypes: Ref<Type[]>, args: Ref<Expr[]>, name: string): void {
+function readOnlyKept<H extends InstancingHost>(
+  host: Mut<H>,
+  written: Ref<Param[]>,
+  params: Ref<TypeParam[]>,
+  bindings: Ref<Map<string, Type>>,
+  argTypes: Ref<Type[]>,
+  args: Ref<Expr[]>,
+  name: string,
+): void {
   for (let i: usize = 0; i < written.length; i++) {
     const lent = mutOf(written[i]!);
     if (lent === undefined || i >= argTypes.length) continue;
     let constraint: TypeNode | undefined = undefined;
-    for (const q of params) if (constraint === undefined && q.name === lent && q.constraint !== undefined) constraint = cloneTypeNode(q.constraint);
+    for (const q of params)
+      if (
+        constraint === undefined &&
+        q.name === lent &&
+        q.constraint !== undefined
+      )
+        constraint = cloneTypeNode(q.constraint);
     if (constraint === undefined) continue;
     const given = argTypes[i]!;
-    const r = typeof given === "string" ? undefined : host.tables.typing.rec(given);
+    const r =
+      typeof given === "string" ? undefined : host.tables.typing.rec(given);
     const held = r !== undefined && r.kind === "ref" ? r.to : given;
     const bound = host.resolveIn(bindings, constraint);
     const unlocked = host.tables.typing.unlocks(held, bound);
-    if (unlocked !== undefined) throw catalogued("E0206", "generics.readOnlyLent", [unlocked, name, host.tables.typing.show(bound)], args[i]!.start, args[i]!.end);
+    if (unlocked !== undefined)
+      throw catalogued(
+        "E0206",
+        "generics.readOnlyLent",
+        [unlocked, name, host.tables.typing.show(bound)],
+        args[i]!.start,
+        args[i]!.end,
+      );
   }
 }
 
 // An implicit parameter's bound with the type parameters a call or a class instance decided
 // replaced by what they stand for.
 /** @throws {CompileError} */
-function rebound<H extends InstancingHost>(host: Mut<H>, bound: Bound, decided: Ref<TypeMap<Type, Type>>): Bound {
+function rebound<H extends InstancingHost>(
+  host: Mut<H>,
+  bound: Bound,
+  decided: Ref<TypeMap<Type, Type>>,
+): Bound {
   if (decided.size === 0) return bound;
-  const [element, asyncElement, promised] = [host.tables.typing.generatorElement(bound), host.tables.typing.generatorElement(bound, true), host.tables.typing.promiseElement(bound)];
+  const [element, asyncElement, promised] = [
+    host.tables.typing.generatorElement(bound),
+    host.tables.typing.generatorElement(bound, true),
+    host.tables.typing.promiseElement(bound),
+  ];
   if (element !== undefined) {
     const yields = host.replaced(element, decided);
     return host.tables.typing.generatorInterface(yields);
@@ -1406,11 +2721,15 @@ function rebound<H extends InstancingHost>(host: Mut<H>, bound: Bound, decided: 
   if (promised !== undefined) {
     const gives = host.replaced(promised, decided);
     const thrown = host.tables.typing.promiseThrows(bound);
-    const throws = thrown === undefined ? undefined : host.replaced(thrown, decided);
+    const throws =
+      thrown === undefined ? undefined : host.replaced(thrown, decided);
     return host.tables.typing.promiseInterface(gives, throws);
   }
   const b = host.tables.typing.rec(bound);
-  return b.kind === "function" || (b.kind === "interface" && b.generic !== undefined) ? host.replaced(bound, decided) as Bound : bound;
+  return b.kind === "function" ||
+    (b.kind === "interface" && b.generic !== undefined)
+    ? (host.replaced(bound, decided) as Bound)
+    : bound;
 }
 
 // What an optional interface parameter stands for in a call: what the argument holds besides
@@ -1418,12 +2737,21 @@ function rebound<H extends InstancingHost>(host: Mut<H>, bound: Bound, decided: 
 // type only needs to satisfy the bound: an array for an `Iterable`, so loops over it check, and
 // otherwise `never`.
 /** @throws {CompileError} */
-function presentArgument<H extends InstancingHost>(host: Mut<H>, arg: Ref<Expr> | undefined, type: Type | undefined, bound: Bound): Type {
+function presentArgument<H extends InstancingHost>(
+  host: Mut<H>,
+  arg: Ref<Expr> | undefined,
+  type: Type | undefined,
+  bound: Bound,
+): Type {
   const element = host.tables.typing.iterableElement(bound);
-  const absent = element !== undefined ? host.tables.typing.arrayType(element) : "never";
+  const absent =
+    element !== undefined ? host.tables.typing.arrayType(element) : "never";
   if (arg === undefined || type === undefined || type === "null") return absent;
   const r = typeof type === "string" ? undefined : host.tables.typing.rec(type);
-  const held = r?.kind === "union" && r.members.includes("null") ? host.tables.typing.unionType(r.members.filter((m) => m !== "null")) : type;
+  const held =
+    r?.kind === "union" && r.members.includes("null")
+      ? host.tables.typing.unionType(r.members.filter((m) => m !== "null"))
+      : type;
   if (host.tables.typing.lower(held) === "never") return absent;
   return implicitArgument(host, arg, held, bound, undefined, false);
 }
@@ -1432,18 +2760,43 @@ function presentArgument<H extends InstancingHost>(host: Mut<H>, arg: Ref<Expr> 
 // satisfy the parameter's. A fresh object literal takes the declared object type instead, so
 // it gets TypeScript's excess property check.
 /** @throws {CompileError} */
-function implicitArgument<H extends InstancingHost>(host: Mut<H>, arg: Ref<Expr>, type: Type, bound: Bound, lent: RefType | undefined, inferred: boolean): Type {
+function implicitArgument<H extends InstancingHost>(
+  host: Mut<H>,
+  arg: Ref<Expr>,
+  type: Type,
+  bound: Bound,
+  lent: RefType | undefined,
+  inferred: boolean,
+): Type {
   const borrowed = lent !== undefined;
   // A borrowed argument stands for what it is, or what it refers to.
-  const given = typeof type === "string" ? undefined : host.tables.typing.rec(type);
+  const given =
+    typeof type === "string" ? undefined : host.tables.typing.rec(type);
   // Looping over a generator advances it, which a shared reference to one can't.
   const referred = given?.kind === "ref" ? given.to : type;
-  if (lent !== undefined && !host.tables.typing.rec(lent).mutable && host.tables.typing.iterableElement(bound) !== undefined && generatorLike(host.tables.typing, referred)) {
-    throw catalogued("E0206", "generics.iterableGeneratorRef", [], arg.start, arg.end);
+  if (
+    lent !== undefined &&
+    !host.tables.typing.rec(lent).mutable &&
+    host.tables.typing.iterableElement(bound) !== undefined &&
+    generatorLike(host.tables.typing, referred)
+  ) {
+    throw catalogued(
+      "E0206",
+      "generics.iterableGeneratorRef",
+      [],
+      arg.start,
+      arg.end,
+    );
   }
   if (borrowed && given?.kind === "ref") type = given.to;
   else if (given?.kind === "ref") {
-    throw catalogued("E0202", "expr.moveOutOfReference", [], arg.start, arg.end);
+    throw catalogued(
+      "E0202",
+      "expr.moveOutOfReference",
+      [],
+      arg.start,
+      arg.end,
+    );
   }
   // A recursive type's value stands for the type it stands for.
   type = host.tables.typing.unfold(type);
@@ -1455,41 +2808,115 @@ function implicitArgument<H extends InstancingHost>(host: Mut<H>, arg: Ref<Expr>
   const b = host.tables.typing.rec(bound);
   // A generic function type takes a generic function value, whose calls each instantiate it.
   if (b.kind === "function" && b.generic !== undefined) {
-    const held = t !== undefined && t.kind === "param" && t.concrete !== undefined ? host.tables.typing.lower(type) : type;
-    const h = typeof held === "string" ? undefined : host.tables.typing.rec(held);
+    const held =
+      t !== undefined && t.kind === "param" && t.concrete !== undefined
+        ? host.tables.typing.lower(type)
+        : type;
+    const h =
+      typeof held === "string" ? undefined : host.tables.typing.rec(held);
     // A parameter of the same generic function type is passed on as it is, the type known by
     // its signature as written.
     // ponytail: compared as shown, which misses differing bounds; compare structurally if that matters
     const family = h?.kind === "param" ? h.bound : held;
-    const fam = family === undefined || typeof family === "string" ? undefined : host.tables.typing.rec(family);
-    if (fam !== undefined && fam.kind === "function" && fam.generic !== undefined && fam.name === b.name) return type;
+    const fam =
+      family === undefined || typeof family === "string"
+        ? undefined
+        : host.tables.typing.rec(family);
+    if (
+      fam !== undefined &&
+      fam.kind === "function" &&
+      fam.generic !== undefined &&
+      fam.name === b.name
+    )
+      return type;
     if (h !== undefined && h.kind === "closure" && h.generic !== undefined) {
       const f = host.members().bodyIdNamed(h.generic);
-      const reason = f !== undefined ? familyMismatch(f, bound as FunctionType, host.members(), { start: arg.start, end: arg.end }) : undefined;
-      if (reason !== undefined && reason !== "") throw catalogued("E0101", "generics.argumentBecause", [...said, reason], arg.start, arg.end);
+      const reason =
+        f !== undefined
+          ? familyMismatch(f, bound as FunctionType, host.members(), {
+              start: arg.start,
+              end: arg.end,
+            })
+          : undefined;
+      if (reason !== undefined && reason !== "")
+        throw catalogued(
+          "E0101",
+          "generics.argumentBecause",
+          [...said, reason],
+          arg.start,
+          arg.end,
+        );
       return type;
     }
-    throw catalogued("E0101", "generics.argumentGenericFunction", said, arg.start, arg.end);
+    throw catalogued(
+      "E0101",
+      "generics.argumentGenericFunction",
+      said,
+      arg.start,
+      arg.end,
+    );
   }
   if (b.kind === "function") {
-    if (!host.tables.typing.fits(type, bound)) throw catalogued("E0101", "expr.argumentNotAssignable", said, arg.start, arg.end);
+    if (!host.tables.typing.fits(type, bound))
+      throw catalogued(
+        "E0101",
+        "expr.argumentNotAssignable",
+        said,
+        arg.start,
+        arg.end,
+      );
     return type;
   }
   if (b.kind === "interface") {
-    const reason = unsatisfied(t !== undefined && t.kind === "param" && t.concrete !== undefined ? host.tables.typing.lower(type) : type, bound as InterfaceType, host.members(), { start: arg.start, end: arg.end });
-    if (reason !== undefined && reason !== "") throw catalogued("E0101", "generics.argumentBecause", [...said, reason], arg.start, arg.end);
+    const reason = unsatisfied(
+      t !== undefined && t.kind === "param" && t.concrete !== undefined
+        ? host.tables.typing.lower(type)
+        : type,
+      bound as InterfaceType,
+      host.members(),
+      { start: arg.start, end: arg.end },
+    );
+    if (reason !== undefined && reason !== "")
+      throw catalogued(
+        "E0101",
+        "generics.argumentBecause",
+        [...said, reason],
+        arg.start,
+        arg.end,
+      );
     return type;
   }
   // A fresh object literal is checked against the parameter's type when it meets it, as its
   // nested literals then take their shapes from it.
-  if (arg.kind === "object" && (host.tables.typing.holdsRef(bound) || !host.tables.typing.fits(type, bound))) return bound;
-  if (!host.tables.typing.fits(type, bound)) throw catalogued("E0101", "expr.argumentNotAssignable", said, arg.start, arg.end);
+  if (
+    arg.kind === "object" &&
+    (host.tables.typing.holdsRef(bound) ||
+      !host.tables.typing.fits(type, bound))
+  )
+    return bound;
+  if (!host.tables.typing.fits(type, bound))
+    throw catalogued(
+      "E0101",
+      "expr.argumentNotAssignable",
+      said,
+      arg.start,
+      arg.end,
+    );
   // A value leaving out an optional field is copied into the parameter's type, which fills
   // it in empty; a written reference can't be, but an inferred one reads a filled-in copy, as
   // the owned parameter it stands for took one.
   const missing = lacks(host.tables.typing, type, bound);
-  if (missing !== undefined && missing !== "" && borrowed && !inferred) throw catalogued("E0101", "generics.argumentReferenceMissing", [...said, missing], arg.start, arg.end);
-  return arg.kind === "object" || (missing !== undefined && missing !== "") ? bound : type;
+  if (missing !== undefined && missing !== "" && borrowed && !inferred)
+    throw catalogued(
+      "E0101",
+      "generics.argumentReferenceMissing",
+      [...said, missing],
+      arg.start,
+      arg.end,
+    );
+  return arg.kind === "object" || (missing !== undefined && missing !== "")
+    ? bound
+    : type;
 }
 
 // Whether a type, lowered, is a generator.
@@ -1520,7 +2947,9 @@ export class GenericClasses<H extends GenericClassesHost> {
     this.host = host;
   }
   definedClass(name: string) {
-    return this.host.tables.arenas.classOf(this.host.genericClassesState.defined.get(name));
+    return this.host.tables.arenas.classOf(
+      this.host.genericClassesState.defined.get(name),
+    );
   }
 
   /** @throws {CompileError} */
@@ -1536,13 +2965,15 @@ export class GenericClasses<H extends GenericClassesHost> {
   /** @throws {CompileError} */
   define(this: Mut<this>) {
     let templates: (ClassNode & { name: string })[] = [];
-    for (const t of this.host.templates.values()) templates.push({ ...cloneClassNode(t), name: t.name });
+    for (const t of this.host.templates.values())
+      templates.push({ ...cloneClassNode(t), name: t.name });
     while (templates.length > 0) {
       const t = templates.shift()!;
       let params: TypeParam[] = [];
       for (const p of t.typeParams) params.push(cloneTypeParam(p));
       let args: Type[] = [];
-      for (const a of classPlaceholders(this.host, params).values()) args.push(a);
+      for (const a of classPlaceholders(this.host, params).values())
+        args.push(a);
       let roots: AnyNode[] = [];
       for (const m of t.members) roots.push({ of: "classMember", node: m });
       for (const i of t.implements) roots.push({ of: "typeNode", node: i });
@@ -1555,24 +2986,44 @@ export class GenericClasses<H extends GenericClassesHost> {
   }
 
   /** @throws {CompileError} */
-  classNamed(this: Mut<this>, name: string, args: Type[], at: Span, derived = false): ClassType | undefined {
+  classNamed(
+    this: Mut<this>,
+    name: string,
+    args: Type[],
+    at: Span,
+    derived = false,
+  ): ClassType | undefined {
     const c = this.host.tables.arenas.classOf(this.host.classes.get(name));
-    if (c !== undefined && args.length > 0) throw catalogued("E0106", "resolve.notGeneric", [name], at.start, at.end);
+    if (c !== undefined && args.length > 0)
+      throw catalogued("E0106", "resolve.notGeneric", [name], at.start, at.end);
     if (c !== undefined) return c.type;
     const template = this.host.templates.get(name);
     if (template === undefined) return undefined;
-    const id = this.classInstance(named(template), args, at, derived);
+    const given = derived
+      ? args
+      : rcKeyed(this.host.tables.typing, template, args, at);
+    const id = this.classInstance(named(template), given, at, derived);
     return this.host.tables.arenas.classOf(id).type;
   }
 
   // The class a generic class's type arguments make, declared on first use, checked for its
   // bounds, and named like `Box<i64>`.
   /** @throws {CompileError} */
-  private classInstance(this: Mut<this>, template: ClassNode & { name: string }, given: Ref<Type[]>, at: Span, derived: boolean): ClassId {
+  private classInstance(
+    this: Mut<this>,
+    template: ClassNode & { name: string },
+    given: Ref<Type[]>,
+    at: Span,
+    derived: boolean,
+  ): ClassId {
     for (const a of given) {
       if (typeof a === "string") continue;
       const r = this.host.tables.typing.rec(a);
-      if ((r.kind === "function" || r.kind === "closure") && r.generic !== undefined) throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
+      if (
+        (r.kind === "function" || r.kind === "closure") &&
+        r.generic !== undefined
+      )
+        throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
     }
     for (const a of given) unboxedClosure(this.host.tables.typing, a, at);
     let held: Type[] = [];
@@ -1580,27 +3031,68 @@ export class GenericClasses<H extends GenericClassesHost> {
     const args = withDefaults(this.host, template.typeParams, held, undefined);
     const count = template.typeParams.length;
     if (args.length !== count) {
-      throw catalogued("E0106", count === 1 ? "generics.expectsTypeArg" : "generics.expectsTypeArgs", [template.name, `${count}`, `${args.length}`], at.start, at.end);
+      throw catalogued(
+        "E0106",
+        count === 1 ? "generics.expectsTypeArg" : "generics.expectsTypeArgs",
+        [template.name, `${count}`, `${args.length}`],
+        at.start,
+        at.end,
+      );
     }
-    if (!this.host.genericClassesState.instancesOf.has(template.id)) this.host.genericClassesState.instancesOf.set(template.id, new Map<string, ClassId>());
+    if (!this.host.genericClassesState.instancesOf.has(template.id))
+      this.host.genericClassesState.instancesOf.set(
+        template.id,
+        new Map<string, ClassId>(),
+      );
     let keys: string[] = [];
     for (const t of args) keys.push(this.host.tables.typing.keyId(t));
     const key = keys.join(",");
-    const found = this.host.genericClassesState.instancesOf.get(template.id)!.get(key);
+    const found = this.host.genericClassesState.instancesOf
+      .get(template.id)!
+      .get(key);
     if (found !== undefined) return found;
     // Spellings of one value shape, like `{ a?: T }` and `{ a: T | null }`, count once.
-    if (!this.host.genericClassesState.shapesOf.has(template.id)) this.host.genericClassesState.shapesOf.set(template.id, new Set<string>());
+    if (!this.host.genericClassesState.shapesOf.has(template.id))
+      this.host.genericClassesState.shapesOf.set(
+        template.id,
+        new Set<string>(),
+      );
     let shapes: string[] = [];
     for (const t of args) shapes.push(this.host.tables.typing.shapeKey(t));
     const shape = shapes.join(",");
     const seen = this.host.genericClassesState.shapesOf.get(template.id)!;
-    if (!seen.has(shape) && seen.size > 64) throw catalogued("E0113", "generics.neverEnds", [template.name], at.start, at.end);
-    for (const a of args) if (typeof a !== "string" && this.host.tables.typing.kindOf(a) === "interface") throw catalogued("E0115", "generics.interfaceArgument", [], at.start, at.end);
+    if (!seen.has(shape) && seen.size > 64)
+      throw catalogued(
+        "E0113",
+        "generics.neverEnds",
+        [template.name],
+        at.start,
+        at.end,
+      );
+    for (const a of args)
+      if (
+        typeof a !== "string" &&
+        this.host.tables.typing.kindOf(a) === "interface"
+      )
+        throw catalogued(
+          "E0115",
+          "generics.interfaceArgument",
+          [],
+          at.start,
+          at.end,
+        );
     let scope = new Map<string, Type>();
-    for (let i: usize = 0; i < count; i++) scope.set(template.typeParams[i]!.name, args[i]!);
+    for (let i: usize = 0; i < count; i++)
+      scope.set(template.typeParams[i]!.name, args[i]!);
     let shown: string[] = [];
     for (const t of args) shown.push(this.host.tables.typing.show(t));
-    const id = declareClass(this.host.tables, template, `${template.name}<${shown.join(", ")}>`, scope);
+    if (weakKeyed(template) && shown.length > 0) shown[0] = `Rc<${shown[0]!}>`;
+    const id = declareClass(
+      this.host.tables,
+      template,
+      `${template.name}<${shown.join(", ")}>`,
+      scope,
+    );
     let byKey = this.host.genericClassesState.instancesOf.get(template.id)!;
     byKey.set(key, id);
     this.host.genericClassesState.instancesOf.set(template.id, byKey);
@@ -1611,7 +3103,11 @@ export class GenericClasses<H extends GenericClassesHost> {
     shapeSet.add(shape);
     this.host.genericClassesState.shapesOf.set(template.id, shapeSet);
     this.host.register(id);
-    this.host.genericClassesState.uses.set(type, { c: id, at: { start: at.start, end: at.end }, derived });
+    this.host.genericClassesState.uses.set(type, {
+      c: id,
+      at: { start: at.start, end: at.end },
+      derived,
+    });
     let lowered: Type[] = [];
     let changed = false;
     for (const a of args) {
@@ -1644,7 +3140,12 @@ export class GenericClasses<H extends GenericClassesHost> {
         if (perInstanceStandIn(this.host.tables.typing, bound)) continue;
         let members = this.host.members();
         checkBound(scope.get(p.name)!, bound, members, use.at);
-        checkPlainData(this.host.tables, p.constraint, scope.get(p.name)!, use.at);
+        checkPlainData(
+          this.host.tables,
+          p.constraint,
+          scope.get(p.name)!,
+          use.at,
+        );
       }
     }
     this.host.layout(id);
@@ -1653,18 +3154,40 @@ export class GenericClasses<H extends GenericClassesHost> {
   // The class a `new` builds; a generic one's type arguments come from the expression or are
   // inferred from the constructor's arguments.
   /** @throws {CompileError} */
-  construct(this: Mut<this>, name: string, typeArgs: Ref<TypeNode[]>, argTypes: Type[], at: Ref<Span>): Ref<ClassInfo> | undefined {
+  construct(
+    this: Mut<this>,
+    name: string,
+    typeArgs: Ref<TypeNode[]>,
+    argTypes: Type[],
+    at: Ref<Span>,
+  ): Ref<ClassInfo> | undefined {
     const c = this.host.tables.arenas.classOf(this.host.classes.get(name));
-    if (c !== undefined && typeArgs.length > 0) throw catalogued("E0106", "resolve.notGeneric", [name], at.start, at.end);
+    if (c !== undefined && typeArgs.length > 0)
+      throw catalogued("E0106", "resolve.notGeneric", [name], at.start, at.end);
     const template = this.host.templates.get(name);
     if (template === undefined) return c;
     if (typeArgs.length > 0) {
       let args: Type[] = [];
-      for (const t of typeArgs) args.push(this.host.resolveType(cloneTypeNode(t)));
-      const made = this.classInstance(named(template), args, { start: at.start, end: at.end }, false);
+      for (const t of typeArgs)
+        args.push(this.host.resolveType(cloneTypeNode(t)));
+      const keyed = rcKeyed(this.host.tables.typing, template, args, {
+        start: at.start,
+        end: at.end,
+      });
+      const made = this.classInstance(
+        named(template),
+        keyed,
+        { start: at.start, end: at.end },
+        false,
+      );
       return this.host.tables.arenas.classOf(made);
     }
-    let bindings = this.inferred(named(template), argTypes, { start: at.start, end: at.end }, new NodeSet<ClassNode>());
+    let bindings = this.inferred(
+      named(template),
+      argTypes,
+      { start: at.start, end: at.end },
+      new NodeSet<ClassNode>(),
+    );
     let args: Type[] = [];
     for (const p of template.typeParams) {
       if (!bindings.has(p.name) && p.default !== undefined) {
@@ -1672,42 +3195,97 @@ export class GenericClasses<H extends GenericClassesHost> {
         bindings.set(p.name, this.host.tables.typing.heldArgument(d));
       }
       const type = bindings.get(p.name);
-      if (type === undefined) throw catalogued("E0104", "generics.cantInfer", [p.name], at.start, at.end);
+      if (type === undefined)
+        throw catalogued(
+          "E0104",
+          "generics.cantInfer",
+          [p.name],
+          at.start,
+          at.end,
+        );
       args.push(type);
     }
-    const made = this.classInstance(template, args, { start: at.start, end: at.end }, false);
+    const made = this.classInstance(
+      template,
+      args,
+      { start: at.start, end: at.end },
+      false,
+    );
     return this.host.tables.arenas.classOf(made);
   }
 
   // A class with no constructor of its own takes its base's parameters, so its type arguments
   // are inferred through the base's, as its `extends` clause passes them on.
   /** @throws {CompileError} */
-  private inferred(this: Mut<this>, template: ClassNode & { name: string }, argTypes: Type[], at: Span, seen: NodeSet<ClassNode>): Map<string, Type> {
+  private inferred(
+    this: Mut<this>,
+    template: ClassNode & { name: string },
+    argTypes: Type[],
+    at: Span,
+    seen: NodeSet<ClassNode>,
+  ): Map<string, Type> {
     let names = new Set<string>();
     for (const p of template.typeParams) names.add(p.name);
     let bindings = new Map<string, Type>();
     let hasConstructor = false;
     for (const m of template.members) {
-      if (m.kind !== "constructor" || m.body === undefined || hasConstructor) continue;
+      if (m.kind !== "constructor" || m.body === undefined || hasConstructor)
+        continue;
       hasConstructor = true;
       for (let i: usize = 0; i < m.params.length; i++) {
-        if (m.params[i]!.type !== undefined && i < argTypes.length) infer(this.host.tables, this.host.decls, m.params[i]!.type!, argTypes[i]!, names, bindings, { start: at.start, end: at.end });
+        if (m.params[i]!.type !== undefined && i < argTypes.length)
+          infer(
+            this.host.tables,
+            this.host.decls,
+            m.params[i]!.type!,
+            argTypes[i]!,
+            names,
+            bindings,
+            { start: at.start, end: at.end },
+          );
       }
     }
     let baseName: string | undefined = undefined;
-    if (template.extends !== undefined && template.extends.kind === "instantiation" && template.extends.expr.kind === "ident") baseName = template.extends.expr.name;
-    const found = baseName !== undefined ? this.host.templates.get(baseName) : undefined;
-    if (hasConstructor || found === undefined || seen.has(found) || template.extends === undefined || template.extends.kind !== "instantiation") return bindings;
+    if (
+      template.extends !== undefined &&
+      template.extends.kind === "instantiation" &&
+      template.extends.expr.kind === "ident"
+    )
+      baseName = template.extends.expr.name;
+    const found =
+      baseName !== undefined ? this.host.templates.get(baseName) : undefined;
+    if (
+      hasConstructor ||
+      found === undefined ||
+      seen.has(found) ||
+      template.extends === undefined ||
+      template.extends.kind !== "instantiation"
+    )
+      return bindings;
     const base = named(found);
     seen.add(cloneClassNode(template));
     let passed: TypeNode[] = [];
     for (const a of template.extends.typeArgs) passed.push(cloneTypeNode(a));
     let params: string[] = [];
     for (const p of base.typeParams) params.push(p.name);
-    const given = this.inferred(base, argTypes.slice(), { start: at.start, end: at.end }, seen);
+    const given = this.inferred(
+      base,
+      argTypes.slice(),
+      { start: at.start, end: at.end },
+      seen,
+    );
     for (let i: usize = 0; i < params.length; i++) {
       const g = given.get(params[i]!);
-      if (g !== undefined && i < passed.length) infer(this.host.tables, this.host.decls, passed[i]!, g, names, bindings, { start: at.start, end: at.end });
+      if (g !== undefined && i < passed.length)
+        infer(
+          this.host.tables,
+          this.host.decls,
+          passed[i]!,
+          g,
+          names,
+          bindings,
+          { start: at.start, end: at.end },
+        );
     }
     return bindings;
   }

@@ -3,17 +3,45 @@
 // are renamed to them through its block, so the module is linked as a static import is. Any other
 // `import()` is refused.
 import { catalogued, CompileError } from "./diag.fsh";
-import type { Declarator, Expr, Pattern, PropertyName, Specifier, Stmt, TypeNode } from "./parser.fsh";
-import { forEachChild, nextId, nodeIdOf, Rewrites, walk, type AnyNode, type Ids } from "./nodes.fsh";
+import type {
+  Declarator,
+  Expr,
+  Pattern,
+  PropertyName,
+  Specifier,
+  Stmt,
+  TypeNode,
+} from "./parser.fsh";
+import {
+  forEachChild,
+  nextId,
+  nodeIdOf,
+  Rewrites,
+  walk,
+  type AnyNode,
+  type Ids,
+} from "./nodes.fsh";
 import { cloneStmt, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
-import { Edits, headOf, namedOf, scopedWalk, withHead, type Scoping } from "./scoping.fsh";
+import {
+  Edits,
+  headOf,
+  namedOf,
+  scopedWalk,
+  withHead,
+  type Scoping,
+} from "./scoping.fsh";
 
 // The `import()` a `const` or `let` declarator binds: awaited, its one argument a string, and its
 // target a name or an object pattern of plain names. Gives the import's id and path.
-export function boundImport(keyword: string, d: Ref<Declarator>): { id: usize; path: string } | undefined {
-  if ((keyword !== "const" && keyword !== "let") || d.type !== undefined) return undefined;
+export function boundImport(
+  keyword: string,
+  d: Ref<Declarator>,
+): { id: usize; path: string } | undefined {
+  if ((keyword !== "const" && keyword !== "let") || d.type !== undefined)
+    return undefined;
   const init: Ref<Expr | undefined> = d.init;
-  if (init === undefined || init.kind !== "unary" || init.op !== "await") return undefined;
+  if (init === undefined || init.kind !== "unary" || init.op !== "await")
+    return undefined;
   const call: Ref<Expr> = init.operand;
   if (call.kind !== "import" || call.args.length !== 1) return undefined;
   const first: Ref<Expr> = call.args[0]!;
@@ -23,7 +51,11 @@ export function boundImport(keyword: string, d: Ref<Declarator>): { id: usize; p
 
 function bindable(p: Ref<Pattern>): boolean {
   if (p.kind === "ident") return true;
-  return p.kind === "object" && p.rest === undefined && p.props.every((x) => typeof x.key === "string" && x.value.kind === "ident");
+  return (
+    p.kind === "object" &&
+    p.rest === undefined &&
+    p.props.every((x) => typeof x.key === "string" && x.value.kind === "ident")
+  );
 }
 
 // The name a bound name is renamed to, and whether it stands for the module's namespace, which is
@@ -36,7 +68,8 @@ class Lowering implements Scoping {
   imports: Stmt[] = [];
   bound: Set<usize> = new Set<usize>();
   dropped: Set<usize> = new Set<usize>();
-  calls: { id: usize; path: string | undefined; start: usize; end: usize }[] = [];
+  calls: { id: usize; path: string | undefined; start: usize; end: usize }[] =
+    [];
   names: Map<string, Bound> = new Map<string, Bound>();
   edits: Edits = new Edits();
   ids: Ids = { last: 0 };
@@ -51,7 +84,14 @@ class Lowering implements Scoping {
   }
 
   fail(this: Mut<this>, name: string, start: usize, end: usize): boolean {
-    if (this.failure === undefined) this.failure = catalogued("E0801", "namespaces.notValue", [name], start, end);
+    if (this.failure === undefined)
+      this.failure = catalogued(
+        "E0801",
+        "namespaces.notValue",
+        [name],
+        start,
+        end,
+      );
     return true;
   }
 
@@ -63,7 +103,12 @@ class Lowering implements Scoping {
         const first: Ref<Expr> = n.node.args[0]!;
         if (first.kind === "string") path = first.value;
       }
-      this.calls.push({ id: n.node.id, path, start: n.node.start, end: n.node.end });
+      this.calls.push({
+        id: n.node.id,
+        path,
+        start: n.node.start,
+        end: n.node.end,
+      });
     }
     if (n.of === "stmts") this.bindIn(n.node);
     forEachChild(n, (c) => this.scan(c));
@@ -83,7 +128,9 @@ class Lowering implements Scoping {
         if (target.kind === "ident") {
           const alias = `${target.name}:${index}`;
           names.set(target.name, { alias, whole: true });
-          this.imports.push(importStmt(this.ids, found.path, alias, undefined, d));
+          this.imports.push(
+            importStmt(this.ids, found.path, alias, undefined, d),
+          );
         } else if (target.kind === "object") {
           let named: Specifier[] = [];
           for (const p of target.props) {
@@ -92,15 +139,25 @@ class Lowering implements Scoping {
             if (value.kind !== "ident" || typeof key !== "string") continue;
             const alias = `${value.name}:${index}`;
             names.set(value.name, { alias, whole: false });
-            named.push({ id: nextId(this.ids), name: `${key}`, alias, typeOnly: false, start: p.start, end: p.end });
+            named.push({
+              id: nextId(this.ids),
+              name: `${key}`,
+              alias,
+              typeOnly: false,
+              start: p.start,
+              end: p.end,
+            });
           }
-          this.imports.push(importStmt(this.ids, found.path, undefined, named, d));
+          this.imports.push(
+            importStmt(this.ids, found.path, undefined, named, d),
+          );
         }
       }
     }
     if (names.size === 0) return;
     this.names = names;
-    for (const s of list) scopedWalk(this, { of: "stmt", node: s }, new Set<string>());
+    for (const s of list)
+      scopedWalk(this, { of: "stmt", node: s }, new Set<string>());
   }
 
   visit(this: Mut<this>, x: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean {
@@ -125,20 +182,42 @@ class Lowering implements Scoping {
     const head = headOf(name);
     const b = hidden.has(head) ? undefined : this.names.get(head);
     if (b === undefined) return false;
-    if (b.whole && x.of === "expr" && x.node.kind === "ident") return this.fail(head, x.node.start, x.node.end);
+    if (b.whole && x.of === "expr" && x.node.kind === "ident")
+      return this.fail(head, x.node.start, x.node.end);
     this.edits.names.set(nodeIdOf(x) as usize, withHead(name, b.alias));
     return false;
   }
 }
 
-function importStmt(ids: Mut<Ids>, path: string, namespace: string | undefined, named: Specifier[] | undefined, at: Ref<Declarator>): Stmt {
-  return { id: nextId(ids), kind: "import", typeOnly: false, defer: false, default: undefined, namespace, named, module: path, attributes: undefined, start: at.start, end: at.end };
+function importStmt(
+  ids: Mut<Ids>,
+  path: string,
+  namespace: string | undefined,
+  named: Specifier[] | undefined,
+  at: Ref<Declarator>,
+): Stmt {
+  return {
+    id: nextId(ids),
+    kind: "import",
+    typeOnly: false,
+    defer: false,
+    default: undefined,
+    namespace,
+    named,
+    module: path,
+    attributes: undefined,
+    start: at.start,
+    end: at.end,
+  };
 }
 
 // Lowers a file's bound dynamic imports to static ones at its top, and refuses every other
 // `import()`: one with a computed path, and one not awaited and bound by a declaration.
 /** @throws {CompileError} */
-export function lowerDynamicImports(ids: Mut<Ids>, statements: Mut<Stmt[]>): void {
+export function lowerDynamicImports(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+): void {
   let w = new Lowering();
   w.ids = { last: ids.last };
   w.scan({ of: "stmts", node: statements });
@@ -146,8 +225,15 @@ export function lowerDynamicImports(ids: Mut<Ids>, statements: Mut<Stmt[]>): voi
   if (w.failure !== undefined) throw w.failure;
   for (const c of w.calls) {
     if (w.bound.has(c.id)) continue;
-    if (c.path === undefined) throw catalogued("E0801", "modules.dynamicPath", [], c.start, c.end);
-    throw catalogued("E0801", "modules.dynamicUnbound", [c.path!], c.start, c.end);
+    if (c.path === undefined)
+      throw catalogued("E0801", "modules.dynamicPath", [], c.start, c.end);
+    throw catalogued(
+      "E0801",
+      "modules.dynamicUnbound",
+      [c.path!],
+      c.start,
+      c.end,
+    );
   }
   if (w.imports.length === 0) return;
   rebuiltStmts(statements, w.edits);
@@ -159,9 +245,15 @@ export function lowerDynamicImports(ids: Mut<Ids>, statements: Mut<Stmt[]>): voi
     const s = x.node;
     if (!s.declarations.some((d) => dropped.has(d.id))) return;
     let made = cloneStmt(s);
-    if (made.kind === "let") made.declarations = made.declarations.filter((d) => !dropped.has(d.id));
+    if (made.kind === "let")
+      made.declarations = made.declarations.filter((d) => !dropped.has(d.id));
     const empty = made.kind === "let" && made.declarations.length === 0;
-    rewrites.replaceStmt(s, empty ? { id: nextId(ids), kind: "empty", start: s.start, end: s.end } : made);
+    rewrites.replaceStmt(
+      s,
+      empty
+        ? { id: nextId(ids), kind: "empty", start: s.start, end: s.end }
+        : made,
+    );
   });
   rebuiltStmts(statements, rewrites);
   let imports = w.imports;
@@ -183,20 +275,52 @@ class TypeImports {
   failure: CompileError | undefined = undefined;
 
   // The name the head of `name` from `module` is imported under, importing it the first time.
-  aliasOf(this: Mut<this>, module: string, name: string, value: boolean, at: Ref<TypeNode>): string {
+  aliasOf(
+    this: Mut<this>,
+    module: string,
+    name: string,
+    value: boolean,
+    at: Ref<TypeNode>,
+  ): string {
     const head = name.split(".")[0]!;
     const key = `${value ? "value" : "type"} ${module} ${head}`;
     const known = this.aliases.get(key);
     if (known !== undefined) return known;
     const alias = `${head}:t${this.aliases.size}`;
     this.aliases.set(key, alias);
-    const named: Specifier[] = [{ id: nextId(this.ids), name: head, alias, typeOnly: !value, start: at.start, end: at.end }];
-    this.imports.push({ id: nextId(this.ids), kind: "import", typeOnly: false, defer: false, default: undefined, namespace: undefined, named, module, attributes: undefined, start: at.start, end: at.end });
+    const named: Specifier[] = [
+      {
+        id: nextId(this.ids),
+        name: head,
+        alias,
+        typeOnly: !value,
+        start: at.start,
+        end: at.end,
+      },
+    ];
+    this.imports.push({
+      id: nextId(this.ids),
+      kind: "import",
+      typeOnly: false,
+      defer: false,
+      default: undefined,
+      namespace: undefined,
+      named,
+      module,
+      attributes: undefined,
+      start: at.start,
+      end: at.end,
+    });
     return alias;
   }
 
   visit(this: Mut<this>, x: Ref<AnyNode>): void {
-    if (x.of !== "typeNode" || this.failure !== undefined || this.done.has(x.node.id)) return;
+    if (
+      x.of !== "typeNode" ||
+      this.failure !== undefined ||
+      this.done.has(x.node.id)
+    )
+      return;
     const t = x.node;
     if (t.kind === "query") {
       const target: Ref<TypeNode> = t.target;
@@ -209,24 +333,56 @@ class TypeImports {
       if (object.kind !== "query" || index.kind !== "literal") return;
       const target: Ref<TypeNode> = object.target;
       const key: Ref<Expr> = index.value;
-      if (target.kind !== "import" || target.name !== undefined || target.args.length > 0 || key.kind !== "string") return;
+      if (
+        target.kind !== "import" ||
+        target.name !== undefined ||
+        target.args.length > 0 ||
+        key.kind !== "string"
+      )
+        return;
       this.done.add(object.id);
       this.done.add(target.id);
       const alias = this.aliasOf(target.module, key.value, true, t);
-      const name: TypeNode = { id: nextId(this.ids), kind: "ref", name: alias, args: [], start: t.start, end: t.end };
-      this.rewrites.replaceTypeNode(t, { id: t.id, kind: "query", target: name, start: t.start, end: t.end });
+      const name: TypeNode = {
+        id: nextId(this.ids),
+        kind: "ref",
+        name: alias,
+        args: [],
+        start: t.start,
+        end: t.end,
+      };
+      this.rewrites.replaceTypeNode(t, {
+        id: t.id,
+        kind: "query",
+        target: name,
+        start: t.start,
+        end: t.end,
+      });
       return;
     }
     if (t.kind !== "import") return;
     const value = this.values.has(t.id);
     if (t.name === undefined) {
-      this.failure = catalogued("E0801", value ? "modules.typeofWholeModule" : "modules.wholeModuleType", [t.module], t.start, t.end);
+      this.failure = catalogued(
+        "E0801",
+        value ? "modules.typeofWholeModule" : "modules.wholeModuleType",
+        [t.module],
+        t.start,
+        t.end,
+      );
       return;
     }
     const name = t.name!;
     const head = name.split(".")[0]!;
     const alias = this.aliasOf(t.module, name, value, t);
-    this.rewrites.replaceTypeNode(t, { id: t.id, kind: "ref", name: alias + name.slice(head.length as i64), args: t.args.map((a) => cloneTypeNode(a)), start: t.start, end: t.end });
+    this.rewrites.replaceTypeNode(t, {
+      id: t.id,
+      kind: "ref",
+      name: alias + name.slice(head.length as i64),
+      args: t.args.map((a) => cloneTypeNode(a)),
+      start: t.start,
+      end: t.end,
+    });
   }
 }
 

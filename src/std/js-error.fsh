@@ -1,4 +1,3 @@
-
 class JsError extends Error {
   value: JsValue;
   constructor(message: string, value: JsValue) {

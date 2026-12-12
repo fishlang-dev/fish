@@ -1,4 +1,3 @@
-
 declare function fishdev_host_start(control: Ptr<u8>): i64;
 declare function fishdev_host_port(): i64;
 declare function fishdev_host_hostname(): Ptr<u8>;
@@ -9,10 +8,20 @@ declare function fishdev_host_state(): Ptr<u8>;
 type __DevReply = { status: i64; headers: string[][]; body: string };
 async function __devAsked(req: Request): Promise<string> {
   const bytes = await req.bytes();
-  let out = '{"method":' + JSON.stringify(req.method) + ',"url":' + JSON.stringify(req.url) + ',"headers":[';
+  let out =
+    '{"method":' +
+    JSON.stringify(req.method) +
+    ',"url":' +
+    JSON.stringify(req.url) +
+    ',"headers":[';
   for (let i: usize = 0; i < req.headers.names.length; i++) {
     if (i > 0) out += ",";
-    out += "[" + JSON.stringify(req.headers.names[i]!) + "," + JSON.stringify(req.headers.__values[i]!) + "]";
+    out +=
+      "[" +
+      JSON.stringify(req.headers.names[i]!) +
+      "," +
+      JSON.stringify(req.headers.__values[i]!) +
+      "]";
   }
   return out + '],"body":' + JSON.stringify(bytes.toBase64()) + "}";
 }
@@ -20,51 +29,72 @@ async function __devAsked(req: Request): Promise<string> {
 function __devCall(asked: string): string {
   const given = unsafe { fishdev_host_call(cString(asked)) };
   const text = unsafe { fromCString(given) };
-  unsafe { fishdev_host_free(given) };
+  unsafe {
+    fishdev_host_free(given);
+  }
   return text;
 }
 function __devAnswered(text: string): Response throws JsonError | TypeError {
   const r = JSON.parse<__DevReply>(text);
   let headers = new Headers();
-  for (const pair of r.headers) if (pair.length === 2) headers.append(pair[0]!.clone(), pair[1]!.clone());
+  for (const pair of r.headers)
+    if (pair.length === 2) headers.append(pair[0]!.clone(), pair[1]!.clone());
   return new Response(u8.fromBase64(r.body), { status: r.status, headers });
 }
 // The dashboard's page, or with `state` what it shows, as JSON.
 function __devDashboard(state: boolean): string {
   const given = unsafe { state ? fishdev_host_state() : fishdev_host_page() };
   const text = unsafe { fromCString(given) };
-  unsafe { fishdev_host_free(given) };
+  unsafe {
+    fishdev_host_free(given);
+  }
   return text;
 }
 function __devStart(control: string): i64 {
   return unsafe { fishdev_host_start(cString(control)) };
 }
 async function __devHost(control: string): Promise<void> throws IoError {
-  if (__devStart(control) !== 0) throw new IoError("fishc dev: the host has no handlers to load");
+  if (__devStart(control) !== 0)
+    throw new IoError("fishc dev: the host has no handlers to load");
   const port = await spawnBlocking(() => unsafe { fishdev_host_port() });
   const hostname = unsafe { fromCString(fishdev_host_hostname()) };
   const shown = hostname === "0.0.0.0" ? "localhost" : hostname.clone();
   // No idle or header timeout: a connection the host keeps waits out each reload's build, which can
   // take longer than serve's defaults.
-  const server = await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => {
-    const at = "http://" + shown + ":" + String(info.port);
-    console.error("[fishc] serving on " + at);
-    console.error("[fishc] dashboard on " + at + "/_fishc");
-  } }, async (req: Request) => {
-    if (req.path === "/_fishc" || req.path === "/_fishc/state") {
-      const state = req.path === "/_fishc/state";
-      let headers = new Headers();
-      headers.set("content-type", state ? "application/json" : "text/html; charset=utf-8");
-      headers.set("cache-control", "no-store");
-      return new Response(__devDashboard(state), { status: 200, headers });
-    }
-    const asked = await __devAsked(req);
-    const given = await spawnBlocking(() => __devCall(asked));
-    try {
-      return __devAnswered(given);
-    } catch (_e) {
-      return new Response("fishc dev: the handlers gave a reply the host couldn't read\n", { status: 502 });
-    }
-  });
+  const server = await serve(
+    {
+      hostname,
+      port,
+      idleTimeout: 0,
+      headerTimeout: 0,
+      onListen: (info: ServeInfo) => {
+        const at = "http://" + shown + ":" + String(info.port);
+        console.error("[fishc] serving on " + at);
+        console.error("[fishc] dashboard on " + at + "/_fishc");
+      },
+    },
+    async (req: Request) => {
+      if (req.path === "/_fishc" || req.path === "/_fishc/state") {
+        const state = req.path === "/_fishc/state";
+        let headers = new Headers();
+        headers.set(
+          "content-type",
+          state ? "application/json" : "text/html; charset=utf-8",
+        );
+        headers.set("cache-control", "no-store");
+        return new Response(__devDashboard(state), { status: 200, headers });
+      }
+      const asked = await __devAsked(req);
+      const given = await spawnBlocking(() => __devCall(asked));
+      try {
+        return __devAnswered(given);
+      } catch (_e) {
+        return new Response(
+          "fishc dev: the handlers gave a reply the host couldn't read\n",
+          { status: 502 },
+        );
+      }
+    },
+  );
   await server.finished;
 }

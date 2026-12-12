@@ -4,18 +4,55 @@
 // arithmetic of their own types. What JavaScript runs as Fish does, strings, arrays, Maps, Sets,
 // Math, closures, generators and promises, is written as it was; integers go through `$fsh`
 // (`src/jsruntime.fsh`). A form that needs the native runtime is refused at its span.
-import { bodyOf, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
+import {
+  bodyOf,
+  type InstanceId,
+  type LocalId,
+  type Instance,
+  type Body,
+} from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
-import { catalogued, CompileError, locate, sourceOf, type Source } from "./diag.fsh";
-import type { Declarator, Expr, ObjectProp, Param, Pattern, PropertyName, Span, Stmt } from "./parser.fsh";
+import {
+  catalogued,
+  CompileError,
+  locate,
+  sourceOf,
+  type Source,
+} from "./diag.fsh";
+import type {
+  Declarator,
+  Expr,
+  ObjectProp,
+  Param,
+  Pattern,
+  PropertyName,
+  Span,
+  Stmt,
+} from "./parser.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Tables } from "./compilation.fsh";
-import { idOf, isFloat, isInteger, literalText, type ClassType, type Integer, type Type, type Typing } from "./typing.fsh";
+import {
+  idOf,
+  isFloat,
+  isInteger,
+  literalText,
+  type ClassType,
+  type Integer,
+  type Type,
+  type Typing,
+} from "./typing.fsh";
 import { jsRuntime } from "./jsruntime.fsh";
 import { printStream } from "./context.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
+import { madeConst } from "./startup.fsh";
 
-export type JsOptions = { src: string; file: string; sources: Source[]; release: boolean; library: boolean };
+export type JsOptions = {
+  src: string;
+  file: string;
+  sources: Source[];
+  release: boolean;
+  library: boolean;
+};
 export type JsModule = { js: string; dts: string };
 
 // The checked program as a module and its declarations.
@@ -30,7 +67,9 @@ type Held = "number" | "big";
 
 // The integer types held as BigInts: those wider than a double holds exactly, and `bigint`.
 export function heldAs(t: Integer | "bigint"): Held {
-  return t === "u64" || t === "i128" || t === "u128" || t === "bigint" ? "big" : "number";
+  return t === "u64" || t === "i128" || t === "u128" || t === "bigint"
+    ? "big"
+    : "number";
 }
 
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
@@ -45,22 +84,36 @@ export function jsName(name: string, fallback: string): string {
 // and one that isn't an identifier is read with brackets.
 export function memberText(name: string, optional: boolean): string {
   const shown = name.startsWith("#") ? name.replace(/@.*$/, "") : name;
-  if (IDENTIFIER.test(shown) || /^#[\w$]+$/.test(shown)) return `${optional ? "?." : "."}${shown}`;
+  if (IDENTIFIER.test(shown) || /^#[\w$]+$/.test(shown))
+    return `${optional ? "?." : "."}${shown}`;
   return `${optional ? "?." : ""}[${JSON.stringify(shown)}]`;
 }
 
 // A method's name as a class body declares it: a computed one, as `[Symbol.iterator]`, as written.
 function declaredName(name: string): string {
   const shown = name.startsWith("#") ? name.replace(/@.*$/, "") : name;
-  if (shown.startsWith("[") || IDENTIFIER.test(shown) || /^#[\w$]+$/.test(shown)) return shown;
+  if (
+    shown.startsWith("[") ||
+    IDENTIFIER.test(shown) ||
+    /^#[\w$]+$/.test(shown)
+  )
+    return shown;
   return JSON.stringify(shown);
 }
 
 // How a class member is declared, read from its body's name: `C.m`, `C.static m`, `C.get x`.
-export function memberOf(bodyName: string): { name: string; static: boolean; accessor: "get" | "set" | undefined } | undefined {
-  const m = /\.(static )?((?:get|set) )?(#?[\w$]+(?:@[\w$]+)?|\[[^\]]*\])$/.exec(bodyName);
+export function memberOf(
+  bodyName: string,
+):
+  | { name: string; static: boolean; accessor: "get" | "set" | undefined }
+  | undefined {
+  const m =
+    /\.(static )?((?:get|set) )?(#?[\w$]+(?:@[\w$]+)?|\[[^\]]*\])$/.exec(
+      bodyName,
+    );
   if (m === null) return undefined;
-  const accessor = m[2] === "get " ? "get" : m[2] === "set " ? "set" : undefined;
+  const accessor =
+    m[2] === "get " ? "get" : m[2] === "set " ? "set" : undefined;
   return { name: m[3]!, static: m[1] !== undefined, accessor };
 }
 
@@ -111,7 +164,10 @@ class JsEmitter {
   }
 
   bodyAt(id: InstanceId): Ref<Body> {
-    return bodyOf(this.checked.tables.arenas, this.checked.tables.arenas.instanceOf(id)!);
+    return bodyOf(
+      this.checked.tables.arenas,
+      this.checked.tables.arenas.instanceOf(id)!,
+    );
   }
 
   // The typed tree of an instance entered.
@@ -142,7 +198,11 @@ class JsEmitter {
       else if (r.kind === "recursive") at = r.of;
       else if (r.kind === "literal") {
         const v = r.value;
-        return typeof v === "string" ? "string" : typeof v === "boolean" ? "boolean" : "i64";
+        return typeof v === "string"
+          ? "string"
+          : typeof v === "boolean"
+            ? "boolean"
+            : "i64";
       } else return at;
     }
     return at;
@@ -157,7 +217,9 @@ class JsEmitter {
 
   kind(t: Type | undefined): string | undefined {
     const p = this.plain(t);
-    return p === undefined || typeof p === "string" ? undefined : this.checked.tables.typing.kindOf(p);
+    return p === undefined || typeof p === "string"
+      ? undefined
+      : this.checked.tables.typing.kindOf(p);
   }
 
   // A tuple or fixed array, which copies where Fish copies it.
@@ -221,7 +283,10 @@ class JsEmitter {
     this.reach(id, at);
     const known = this.names.get(id);
     if (known !== undefined) return known;
-    const wanted = this.bodyAt(id).comptime === "const" ? `${this.bodyAt(id).name}$const` : this.inst(id).symbol.replace(/#.*$/, "");
+    const wanted =
+      this.bodyAt(id).comptime === "const"
+        ? `${this.bodyAt(id).name}$const`
+        : this.inst(id).symbol.replace(/#.*$/, "");
     const name = this.fresh(wanted);
     this.names.set(id, name);
     return name;
@@ -230,7 +295,11 @@ class JsEmitter {
   /** @throws {CompileError} */
   reach(this: Mut<this>, id: InstanceId, at: Ref<Span>): void {
     if (this.reached.has(id)) return;
-    if (this.bodyAt(id).foreign === true) throw this.refused(this.bodyAt(id).rust !== undefined ? "rustFunctions" : "cFunctions", at);
+    if (this.bodyAt(id).foreign === true)
+      throw this.refused(
+        this.bodyAt(id).rust !== undefined ? "rustFunctions" : "cFunctions",
+        at,
+      );
     if (this.bodyAt(id).js !== undefined) throw this.refused("npmPackages", at);
     const owner = this.bodyAt(id).self?.type;
     const ofStd = this.bodyAt(id).start >= STD_BASE;
@@ -244,10 +313,16 @@ class JsEmitter {
   }
 
   // Where a function of std's is reported when it's refused: at the program's call that reached it.
-  noteCaller(this: Mut<this>, id: InstanceId, ofStd: boolean, at: Ref<Span>): void {
+  noteCaller(
+    this: Mut<this>,
+    id: InstanceId,
+    ofStd: boolean,
+    at: Ref<Span>,
+  ): void {
     const caller = this.calledAt.get(this.current);
     if (caller !== undefined) this.calledAt.set(id, caller!);
-    else if (ofStd && this.inUser() !== false) this.calledAt.set(id, { start: at.start, end: at.end });
+    else if (ofStd && this.inUser() !== false)
+      this.calledAt.set(id, { start: at.start, end: at.end });
   }
 
   // A class reached: its base first, then every member it compiles, since a call through its
@@ -257,10 +332,18 @@ class JsEmitter {
     const key = idOf(c);
     const known = this.classNames.get(key);
     if (known !== undefined) return known;
-    if (this.checked.tables.typing.rec(c).rust !== undefined) throw this.refused("rustTypes", at);
-    if (this.checked.tables.typing.rec(c).fields.some((f) => f.name === "#embedded base")) throw this.refused("mapSetClasses", at);
+    if (this.checked.tables.typing.rec(c).rust !== undefined)
+      throw this.refused("rustTypes", at);
+    if (
+      this.checked.tables.typing
+        .rec(c)
+        .fields.some((f) => f.name === "#embedded base")
+    )
+      throw this.refused("mapSetClasses", at);
     const base = this.checked.tables.typing.rec(c).base;
-    const wanted = this.checked.tables.typing.rec(c).generic?.name ?? this.checked.tables.typing.rec(c).name;
+    const wanted =
+      this.checked.tables.typing.rec(c).generic?.name ??
+      this.checked.tables.typing.rec(c).name;
     if (base !== undefined) this.reachClass(base!, at);
     const name = this.fresh(wanted);
     this.classNames.set(key, name);
@@ -270,7 +353,15 @@ class JsEmitter {
     for (const id of all) {
       const x = this.inst(id);
       const body = this.bodyAt(id);
-      if (x.retired === true || !x.concrete || body.closure !== undefined || body.abstract === true || body.template === true || body.comptime !== undefined) continue;
+      if (
+        x.retired === true ||
+        !x.concrete ||
+        body.closure !== undefined ||
+        body.abstract === true ||
+        body.template === true ||
+        body.comptime !== undefined
+      )
+        continue;
       const self = body.self?.type;
       if (self === undefined || idOf(self) !== key) continue;
       own.push(id);
@@ -282,7 +373,10 @@ class JsEmitter {
       const slot = `${m.static ? "static " : ""}${m.accessor !== undefined ? m.accessor! : ""} ${m.name}`;
       const count = seen.get(slot) ?? 0;
       seen.set(slot, count + 1);
-      this.methodNames.set(id, count === 0 ? m.name : `${m.name.replace(/[^\w$]/g, "_")}$${count + 1}`);
+      this.methodNames.set(
+        id,
+        count === 0 ? m.name : `${m.name.replace(/[^\w$]/g, "_")}$${count + 1}`,
+      );
     }
     for (const id of own) {
       if (this.reached.has(id)) continue;
@@ -308,19 +402,30 @@ class JsEmitter {
         this.classesByName.set(named, owner!);
         continue;
       }
-      if (this.inst(id).symbol === "main" && this.bodyAt(id).closure === undefined) main = id;
+      if (
+        this.inst(id).symbol === "main" &&
+        this.bodyAt(id).closure === undefined
+      )
+        main = id;
       if (this.exportable(id)) exports.push([this.bodyAt(id).name, id]);
     }
-    const mainName = main !== undefined && !this.library ? this.functionName(main!, none) : undefined;
+    const mainName =
+      main !== undefined && !this.library
+        ? this.functionName(main!, none)
+        : undefined;
     let exported: string[] = [];
-    for (const [name, id] of exports) exported.push(`${this.functionName(id, none)} as ${name}`);
+    for (const [name, id] of exports)
+      exported.push(`${this.functionName(id, none)} as ${name}`);
     this.drain();
     for (const [, id] of exports) this.enter(id);
     let out: string[] = [jsRuntime(this.release)];
     const order = [...this.classOrder];
     for (const c of order) out.push(this.classText(c));
-    for (const [id, text] of this.texts) if (this.bodyAt(id).self === undefined) out.push(text);
-    if (this.library) for (const c of order) if (this.isUser(c)) exported.push(this.classNames.get(idOf(c))!);
+    for (const [id, text] of this.texts)
+      if (this.bodyAt(id).self === undefined) out.push(text);
+    if (this.library)
+      for (const c of order)
+        if (this.isUser(c)) exported.push(this.classNames.get(idOf(c))!);
     if (exported.length > 0) out.push(`export { ${exported.join(", ")} };`);
     if (mainName !== undefined) out.push(`$fsh.main(${mainName});`);
     return { js: `${out.join("\n")}\n`, dts: this.declarations(exports) };
@@ -329,9 +434,18 @@ class JsEmitter {
   // An entry file's exported function, with no type parameters, which the module exports.
   exportable(id: InstanceId): boolean {
     const body = this.bodyAt(id);
-    if (body.exported !== true || body.closure !== undefined || !this.inst(id).concrete || body.start >= STD_BASE) return false;
-    if (body.typeParams !== undefined && body.typeParams!.length > 0) return false;
-    return sourceOf(this.src, this.file, body.start, this.sources).file === this.file;
+    if (
+      body.exported !== true ||
+      body.closure !== undefined ||
+      !this.inst(id).concrete ||
+      body.start >= STD_BASE
+    )
+      return false;
+    if (body.typeParams !== undefined && body.typeParams!.length > 0)
+      return false;
+    return (
+      sourceOf(this.src, this.file, body.start, this.sources).file === this.file
+    );
   }
 
   isUser(c: ClassType): boolean {
@@ -354,7 +468,13 @@ class JsEmitter {
         const at = this.calledAt.get(id);
         if (at !== undefined && e.start >= STD_BASE) {
           const name = this.bodyAt(id).name.replace(/^__/, "");
-          throw catalogued(e.code, "jsgen.inStd", [e.message, name], at!.start, at!.end);
+          throw catalogued(
+            e.code,
+            "jsgen.inStd",
+            [e.message, name],
+            at!.start,
+            at!.end,
+          );
         }
         throw e;
       }
@@ -364,8 +484,11 @@ class JsEmitter {
   classText(c: ClassType): string {
     const r = this.checked.tables.typing.rec(c);
     const name = this.classNames.get(idOf(c))!;
-    const base = r.base !== undefined ? this.classNames.get(idOf(r.base!)) : undefined;
-    let lines: string[] = [`class ${name}${base !== undefined ? ` extends ${base}` : ""} {`];
+    const base =
+      r.base !== undefined ? this.classNames.get(idOf(r.base!)) : undefined;
+    let lines: string[] = [
+      `class ${name}${base !== undefined ? ` extends ${base}` : ""} {`,
+    ];
     let inherited = new Set<string>();
     if (r.base !== undefined) {
       const base = this.checked.tables.typing.rec(r.base!);
@@ -373,7 +496,8 @@ class JsEmitter {
     }
     for (const f of r.fields) {
       const shown = f.name.replace(/@.*$/, "");
-      if (/^#[\w$]+$/.test(shown) && !inherited.has(shown)) lines.push(`  ${shown};`);
+      if (/^#[\w$]+$/.test(shown) && !inherited.has(shown))
+        lines.push(`  ${shown};`);
     }
     const own = this.members.get(idOf(c));
     if (own !== undefined) {
@@ -395,7 +519,9 @@ class JsEmitter {
     try {
       const member = this.bodyAt(id).self !== undefined;
       const constant = this.bodyAt(id).comptime === "const";
-      const header = constant ? `const ${this.names.get(id)!} = $fsh.once(function ()` : this.header(id);
+      const header = constant
+        ? `const ${this.names.get(id)!} = $fsh.once(function ()`
+        : this.header(id);
       const statements = this.takeBody(id);
       let text = "";
       try {
@@ -415,13 +541,16 @@ class JsEmitter {
   takeBody(this: Mut<this>, id: InstanceId): Stmt[] {
     const bodyId = this.inst(id).body;
     const apart = this.inst(id).lowered;
-    return apart !== undefined ? this.checked.tables.arenas.loweredMut(apart).body.splice(0) : this.checked.tables.arenas.bodyMut(bodyId).body.splice(0);
+    return apart !== undefined
+      ? this.checked.tables.arenas.loweredMut(apart).body.splice(0)
+      : this.checked.tables.arenas.bodyMut(bodyId).body.splice(0);
   }
 
   putBody(this: Mut<this>, id: InstanceId, statements: Stmt[]): void {
     const bodyId = this.inst(id).body;
     const apart = this.inst(id).lowered;
-    if (apart !== undefined) this.checked.tables.arenas.loweredMut(apart).body = statements;
+    if (apart !== undefined)
+      this.checked.tables.arenas.loweredMut(apart).body = statements;
     else this.checked.tables.arenas.bodyMut(bodyId).body = statements;
   }
 
@@ -431,7 +560,8 @@ class JsEmitter {
     const params = this.params(id);
     const prefix = `${body.async === true ? "async " : ""}`;
     const star = body.generator === true ? "*" : "";
-    if (body.self === undefined) return `${prefix}function${star} ${this.names.get(id)!}(${params})`;
+    if (body.self === undefined)
+      return `${prefix}function${star} ${this.names.get(id)!}(${params})`;
     if (body.self!.constructor) return `constructor(${params})`;
     const m = memberOf(body.name)!;
     const name = declaredName(this.methodNames.get(id) ?? m.name);
@@ -448,9 +578,13 @@ class JsEmitter {
       const local = this.hir(id).localOf(p.id);
       if (local === undefined) throw this.refused("paramForm", p);
       const t = this.checked.tables.arenas.localOf(local!)!.type;
-      if (typeof t !== "string" && this.checked.tables.typing.kindOf(t) === "ref") {
+      if (
+        typeof t !== "string" &&
+        this.checked.tables.typing.kindOf(t) === "ref"
+      ) {
         const r = this.checked.tables.typing.rec(t);
-        if (r.kind === "ref" && r.mutable && this.byValue(r.to)) throw this.refused("mutableScalarBorrows", p);
+        if (r.kind === "ref" && r.mutable && this.byValue(r.to))
+          throw this.refused("mutableScalarBorrows", p);
       }
       out.push(`${p.rest ? "..." : ""}${this.localName(local!)}`);
     }
@@ -480,7 +614,20 @@ class JsEmitter {
       case "expr":
         return `${pad}${this.expr(s.expr)};\n`;
       case "let": {
-        if (s.keyword === "using" || s.keyword === "await using") throw this.refused("using", s);
+        // A const start-up makes: its value, made once, made here.
+        const making = madeConst(s);
+        if (making !== undefined) {
+          const c = this.checked.instances.find(
+            (i) =>
+              this.bodyAt(i).name === making &&
+              this.bodyAt(i).comptime === "const",
+          );
+          return c === undefined
+            ? ""
+            : `${pad}${this.functionName(c!, s)}();\n`;
+        }
+        if (s.keyword === "using" || s.keyword === "await using")
+          throw this.refused("using", s);
         const keyword = s.keyword === "const" ? "const" : "let";
         let parts: string[] = [];
         for (const d of s.declarations) parts.push(this.declarator(s, d));
@@ -490,7 +637,8 @@ class JsEmitter {
         return `${pad}return${s.value !== undefined ? ` ${this.value(s.value!)}` : ""};\n`;
       case "if": {
         let text = `${pad}if (${this.expr(s.cond)}) {\n${this.block(s.then, inner)}${pad}}`;
-        if (s.else !== undefined) text += ` else {\n${this.block(s.else!, inner)}${pad}}`;
+        if (s.else !== undefined)
+          text += ` else {\n${this.block(s.else!, inner)}${pad}}`;
         return `${text}\n`;
       }
       case "while":
@@ -498,7 +646,10 @@ class JsEmitter {
       case "doWhile":
         return `${pad}do {\n${this.block(s.body, inner)}${pad}} while (${this.expr(s.cond)});\n`;
       case "for": {
-        const init = s.init === undefined ? "" : this.statement(s.init!, "").trim().replace(/;$/, "");
+        const init =
+          s.init === undefined
+            ? ""
+            : this.statement(s.init!, "").trim().replace(/;$/, "");
         const test = s.test === undefined ? "" : this.expr(s.test!);
         const update = s.update === undefined ? "" : this.expr(s.update!);
         return `${pad}for (${init}; ${test}; ${update}) {\n${this.block(s.body, inner)}${pad}}\n`;
@@ -507,7 +658,8 @@ class JsEmitter {
       case "forIn": {
         const left: Ref<Stmt | Pattern> = s.left;
         let head = "";
-        if (left.kind === "let") head = `const ${this.declarator(left, left.declarations[0]!)}`;
+        if (left.kind === "let")
+          head = `const ${this.declarator(left, left.declarations[0]!)}`;
         else if (left.kind === "ident") head = jsName(left.name, "$_");
         else throw this.refused("patternLoops", { start: s.start, end: s.end });
         return `${pad}for ${s.await ? "await " : ""}(${head} ${s.kind === "forOf" ? "of" : "in"} ${this.expr(s.right)}) {\n${this.block(s.body, inner)}${pad}}\n`;
@@ -515,7 +667,10 @@ class JsEmitter {
       case "switch": {
         let text = `${pad}switch (${this.expr(s.discriminant)}) {\n`;
         for (const c of s.cases) {
-          text += c.test !== undefined ? `${inner}case ${this.expr(c.test!)}: {\n` : `${inner}default: {\n`;
+          text +=
+            c.test !== undefined
+              ? `${inner}case ${this.expr(c.test!)}: {\n`
+              : `${inner}default: {\n`;
           text += `${this.block(c.body, `${inner}  `)}${inner}}\n`;
         }
         return `${text}${pad}}\n`;
@@ -531,12 +686,17 @@ class JsEmitter {
         let text = `${pad}try {\n${this.block(s.block, inner)}${pad}}`;
         if (s.handler !== undefined) {
           const param: Ref<Pattern | undefined> = s.param;
-          const named = param !== undefined && param.kind === "ident" ? jsName(param.name, "$e") : "$e";
+          const named =
+            param !== undefined && param.kind === "ident"
+              ? jsName(param.name, "$e")
+              : "$e";
           let head = `${inner}$fsh.pass(${named});\n`;
-          if (param !== undefined && param.kind !== "ident") head += `${inner}let ${this.pattern(param!)} = $e;\n`;
+          if (param !== undefined && param.kind !== "ident")
+            head += `${inner}let ${this.pattern(param!)} = $e;\n`;
           text += ` catch (${named}) {\n${head}${this.block(s.handler!, inner)}${pad}}`;
         }
-        if (s.finalizer !== undefined) text += ` finally {\n${this.block(s.finalizer!, inner)}${pad}}`;
+        if (s.finalizer !== undefined)
+          text += ` finally {\n${this.block(s.finalizer!, inner)}${pad}}`;
         return `${text}\n`;
       }
       case "block":
@@ -553,14 +713,19 @@ class JsEmitter {
       case "unsafe":
         throw this.refused("unsafeBlocks", s);
       default:
-        throw this.refused("statementKind", { start: s.start, end: s.end }, [s.kind]);
+        throw this.refused("statementKind", { start: s.start, end: s.end }, [
+          s.kind,
+        ]);
     }
   }
 
   /** @throws {CompileError} */
   declarator(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>): string {
     const local = this.hir(this.current).localOf(s.id);
-    const target = d.target.kind === "ident" && local !== undefined ? this.localName(local!) : this.pattern(d.target);
+    const target =
+      d.target.kind === "ident" && local !== undefined
+        ? this.localName(local!)
+        : this.pattern(d.target);
     return d.init !== undefined ? `${target} = ${this.value(d.init!)}` : target;
   }
 
@@ -571,13 +736,15 @@ class JsEmitter {
         return jsName(p.name, "$_");
       case "object": {
         let parts: string[] = [];
-        for (const prop of p.props) parts.push(`${this.key(prop.key)}: ${this.pattern(prop.value)}`);
+        for (const prop of p.props)
+          parts.push(`${this.key(prop.key)}: ${this.pattern(prop.value)}`);
         if (p.rest !== undefined) parts.push(`...${this.pattern(p.rest!)}`);
         return `{ ${parts.join(", ")} }`;
       }
       case "array": {
         let parts: string[] = [];
-        for (const e of p.elements) parts.push(e === undefined ? "" : this.pattern(e!));
+        for (const e of p.elements)
+          parts.push(e === undefined ? "" : this.pattern(e!));
         if (p.rest !== undefined) parts.push(`...${this.pattern(p.rest!)}`);
         return `[${parts.join(", ")}]`;
       }
@@ -592,7 +759,8 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   key(this: Mut<this>, k: Ref<PropertyName>): string {
-    if (typeof k === "string") return IDENTIFIER.test(k) ? k : JSON.stringify(k);
+    if (typeof k === "string")
+      return IDENTIFIER.test(k) ? k : JSON.stringify(k);
     return `[${this.expr(k)}]`;
   }
 
@@ -601,14 +769,25 @@ class JsEmitter {
   /** @throws {CompileError} */
   value(this: Mut<this>, e: Ref<Expr>): string {
     const text = this.expr(e);
-    if ((e.kind === "ident" || e.kind === "member" || e.kind === "index") && this.copies(this.typeOf(e))) return `$fsh.copy(${text})`;
+    if (
+      (e.kind === "ident" || e.kind === "member" || e.kind === "index") &&
+      this.copies(this.typeOf(e))
+    )
+      return `$fsh.copy(${text})`;
     return text;
   }
 
   /** @throws {CompileError} */
   args(this: Mut<this>, list: Ref<Expr[]>): string {
     let out: string[] = [];
-    for (const a of list) out.push(a.kind === "spread" ? `...${this.expr(a.value)}` : this.checked.tables.spreadArgs.has(a) ? `...${this.expr(a)}` : this.value(a));
+    for (const a of list)
+      out.push(
+        a.kind === "spread"
+          ? `...${this.expr(a.value)}`
+          : this.checked.tables.spreadArgs.has(a)
+            ? `...${this.expr(a)}`
+            : this.value(a),
+      );
     return out.join(", ");
   }
 
@@ -658,7 +837,11 @@ class JsEmitter {
             continue;
           }
           const element: Ref<Expr> = x!;
-          parts.push(element.kind === "spread" ? `...${this.expr(element.value)}` : this.value(element));
+          parts.push(
+            element.kind === "spread"
+              ? `...${this.expr(element.value)}`
+              : this.value(element),
+          );
         }
         return `[${parts.join(", ")}]`;
       }
@@ -672,7 +855,8 @@ class JsEmitter {
       case "index": {
         const object = this.expr(e.object);
         const held = this.kind(this.typeOf(e.object));
-        if ((held === "array" || held === "fixed") && !e.optional) return `$fsh.at(${object}, ${this.expr(e.index)}, ${this.place(e)})`;
+        if ((held === "array" || held === "fixed") && !e.optional)
+          return `$fsh.at(${object}, ${this.expr(e.index)}, ${this.place(e)})`;
         return `${object}${e.optional ? "?." : ""}[${this.expr(e.index)}]`;
       }
       case "call":
@@ -684,7 +868,12 @@ class JsEmitter {
       case "nonNull": {
         const inner = this.expr(e.expr);
         const t = this.typeOf(e.expr);
-        if (e.redundant === true || t === undefined || (t !== "null" && !this.checked.tables.typing.isOption(t!))) return inner;
+        if (
+          e.redundant === true ||
+          t === undefined ||
+          (t !== "null" && !this.checked.tables.typing.isOption(t!))
+        )
+          return inner;
         return `$fsh.some(${inner}, ${JSON.stringify(e.reason ?? "called `Option::unwrap()` on a `None` value")}, ${this.place(e)})`;
       }
       case "throw":
@@ -715,7 +904,10 @@ class JsEmitter {
       case "as":
       case "satisfies":
       case "assertion":
-        return this.converted(e.expr, this.typeOf(e), { start: e.start, end: e.end });
+        return this.converted(e.expr, this.typeOf(e), {
+          start: e.start,
+          end: e.end,
+        });
       case "match":
         throw this.refused("match", e);
       case "comptime":
@@ -727,20 +919,29 @@ class JsEmitter {
       case "tagged":
         throw this.refused("taggedTemplates", e);
       default:
-        throw this.refused("expressionKind", { start: e.start, end: e.end }, [e.kind]);
+        throw this.refused("expressionKind", { start: e.start, end: e.end }, [
+          e.kind,
+        ]);
     }
   }
 
   // `x as T`: a number converted to another numeric type, or the value as it is.
   /** @throws {CompileError} */
-  converted(this: Mut<this>, inner: Ref<Expr>, to: Type | undefined, at: Ref<Span>): string {
+  converted(
+    this: Mut<this>,
+    inner: Ref<Expr>,
+    to: Type | undefined,
+    at: Ref<Span>,
+  ): string {
     const text = this.expr(inner);
     const from = this.plain(this.typeOf(inner));
     const target = this.plain(to);
-    if (from === undefined || target === undefined || from === target) return text;
+    if (from === undefined || target === undefined || from === target)
+      return text;
     const numeric = (t: Type) => isInteger(t) || isFloat(t) || t === "bigint";
     if (!numeric(from!) || !numeric(target!)) return text;
-    const same = (t: Type): string => (isFloat(t) ? "float" : heldAs(t as Integer | "bigint"));
+    const same = (t: Type): string =>
+      isFloat(t) ? "float" : heldAs(t as Integer | "bigint");
     if (isFloat(from!) && target === "f64") return text;
     if (same(from!) === "number" && target === "f64") return text;
     return `$fsh.cast(${text}, ${JSON.stringify(from)}, ${JSON.stringify(target)}, ${this.place(at)})`;
@@ -749,8 +950,10 @@ class JsEmitter {
   /** @throws {CompileError} */
   ident(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>): string {
     const read = this.hir(this.current).callOf(e.id);
-    if (read !== undefined && this.bodyAt(read!).comptime === "const") return `${this.functionName(read!, e)}()`;
-    if (this.checked.tables.jsExports.has(e)) throw this.refused("npmPackages", e);
+    if (read !== undefined && this.bodyAt(read!).comptime === "const")
+      return `${this.functionName(read!, e)}()`;
+    if (this.checked.tables.jsExports.has(e))
+      throw this.refused("npmPackages", e);
     const local = this.hir(this.current).localOf(e.id);
     if (local !== undefined) return this.localName(local!);
     const literal = this.literal(this.typeOf(e));
@@ -762,14 +965,22 @@ class JsEmitter {
     if (t === undefined || typeof t === "string") return undefined;
     const r = this.checked.tables.typing.rec(t);
     if (r.kind !== "literal") return undefined;
-    return typeof r.value === "string" ? JSON.stringify(r.value) : literalText(r.value);
+    return typeof r.value === "string"
+      ? JSON.stringify(r.value)
+      : literalText(r.value);
   }
 
   /** @throws {CompileError} */
   member(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
-    if (e.object.kind === "ident" && this.hir(this.current).localOf(e.object.id) === undefined) {
+    if (
+      e.object.kind === "ident" &&
+      this.hir(this.current).localOf(e.object.id) === undefined
+    ) {
       const literal = this.literal(this.typeOf(e));
-      const owner = this.literal(this.typeOf(e)) !== undefined ? this.enumOwned(this.typeOf(e)) : false;
+      const owner =
+        this.literal(this.typeOf(e)) !== undefined
+          ? this.enumOwned(this.typeOf(e))
+          : false;
       if (literal !== undefined && owner) return literal!;
     }
     return `${this.expr(e.object)}${memberText(e.name, e.optional)}`;
@@ -786,7 +997,9 @@ class JsEmitter {
     let parts: string[] = [];
     for (const p of e.props) parts.push(this.property(p));
     const text = `{ ${parts.join(", ")} }`;
-    return this.kind(this.typeOf(e)) === "map" ? `$fsh.dict(${text})` : `(${text})`;
+    return this.kind(this.typeOf(e)) === "map"
+      ? `$fsh.dict(${text})`
+      : `(${text})`;
   }
 
   /** @throws {CompileError} */
@@ -809,12 +1022,17 @@ class JsEmitter {
   /** @throws {CompileError} */
   closure(this: Mut<this>, e: Ref<Expr>): string {
     const id = this.hir(this.current).callOf(e.id);
-    if (id === undefined) throw this.refused("functionForm", { start: e.start, end: e.end });
+    if (id === undefined)
+      throw this.refused("functionForm", { start: e.start, end: e.end });
     const outer = this.current;
     this.enter(id!);
     this.current = id!;
     try {
-      if (this.bodyAt(id!).generator === true) throw this.refused("generatorExpressions", { start: e.start, end: e.end });
+      if (this.bodyAt(id!).generator === true)
+        throw this.refused("generatorExpressions", {
+          start: e.start,
+          end: e.end,
+        });
       const prefix = this.bodyAt(id!).async === true ? "async " : "";
       const params = this.params(id!);
       const statements = this.takeBody(id!);
@@ -824,7 +1042,9 @@ class JsEmitter {
       } finally {
         this.putBody(id!, statements);
       }
-      return e.kind === "function" ? `(${prefix}function (${params}) {\n${text}  })` : `(${prefix}(${params}) => {\n${text}  })`;
+      return e.kind === "function"
+        ? `(${prefix}function (${params}) {\n${text}  })`
+        : `(${prefix}(${params}) => {\n${text}  })`;
     } finally {
       this.current = outer;
     }
@@ -843,23 +1063,35 @@ class JsEmitter {
           continue;
         }
         const t = this.integer(this.typeOf(a));
-        parts.push(t !== undefined && t !== "bigint" && heldAs(t!) === "big" ? `$fsh.text(${text})` : text);
+        parts.push(
+          t !== undefined && t !== "bigint" && heldAs(t!) === "big"
+            ? `$fsh.text(${text})`
+            : text,
+        );
       }
       return `console.${callee.kind === "member" ? callee.name : "log"}(${parts.join(", ")})`;
     }
     const asserted = this.checked.tables.asserts.get(e);
     if (asserted !== undefined) {
-      const message = e.args.length > 1 ? `() => ${this.value(e.args[1]!)}` : "undefined";
+      const message =
+        e.args.length > 1 ? `() => ${this.value(e.args[1]!)}` : "undefined";
       return `$fsh.check(${this.expr(e.args[0]!)}, ${message}, ${JSON.stringify(asserted)}, ${this.place(e)})`;
     }
     const said = this.checked.tables.panics.get(e);
     if (said !== undefined) {
-      const message = e.args.length === 0 ? JSON.stringify(said === "" ? "explicit panic" : said) : said === "" ? this.value(e.args[0]!) : `${JSON.stringify(`${said}: `)} + ${this.value(e.args[0]!)}`;
+      const message =
+        e.args.length === 0
+          ? JSON.stringify(said === "" ? "explicit panic" : said)
+          : said === ""
+            ? this.value(e.args[0]!)
+            : `${JSON.stringify(`${said}: `)} + ${this.value(e.args[0]!)}`;
       return `$fsh.panic(${message}, ${this.place(e)})`;
     }
     const parsed = this.checked.tables.parses.get(e);
-    if (parsed !== undefined) return `$fsh.parse(${JSON.stringify(parsed)}, ${this.args(e.args)})`;
-    if (this.checked.tables.stringBuilds.has(e)) return `${this.expr(callee)}(...${this.expr(e.args[0]!)})`;
+    if (parsed !== undefined)
+      return `$fsh.parse(${JSON.stringify(parsed)}, ${this.args(e.args)})`;
+    if (this.checked.tables.stringBuilds.has(e))
+      return `${this.expr(callee)}(...${this.expr(e.args[0]!)})`;
     this.refuseNative(e);
     const target = this.hir(this.current).callOf(e.id);
     // An Error's frames are the native runtime's, so a js build records none and its stack is the
@@ -875,27 +1107,56 @@ class JsEmitter {
     const args = this.args(e.args);
     const open = e.optional ? "?.(" : "(";
     if (target === undefined) {
-      if (callee.kind === "member" && callee.name === "clone" && e.args.length === 0) return `$fsh.clone(${this.expr(callee.object)})`;
-      if (this.kind(this.typeOf(callee)) === "variant") throw this.refused("dataVariants", e);
+      if (
+        callee.kind === "member" &&
+        callee.name === "clone" &&
+        e.args.length === 0
+      )
+        return `$fsh.clone(${this.expr(callee.object)})`;
+      if (this.kind(this.typeOf(callee)) === "variant")
+        throw this.refused("dataVariants", e);
       return `${this.expr(callee)}${open}${args})`;
     }
-    if (this.bodyAt(target!).closure !== undefined || this.inst(this.current).envs?.has(callee) === true || this.inst(this.current).envs?.has(e) === true) return `${this.expr(callee)}${open}${args})`;
+    if (
+      this.bodyAt(target!).closure !== undefined ||
+      this.inst(this.current).envs?.has(callee) === true ||
+      this.inst(this.current).envs?.has(e) === true
+    )
+      return `${this.expr(callee)}${open}${args})`;
     const selfType = this.bodyAt(target!).self?.type;
     const constructs = this.bodyAt(target!).self?.constructor === true;
     if (selfType !== undefined && !constructs) {
       const m = memberOf(this.bodyAt(target!).name);
       const owner = this.reachClass(selfType!, e);
       this.reach(target!, e);
-      const name = memberText(this.methodNames.get(target!) ?? m?.name ?? "", false);
+      const name = memberText(
+        this.methodNames.get(target!) ?? m?.name ?? "",
+        false,
+      );
       if (m !== undefined && m.static) return `${owner}${name}${open}${args})`;
-      if (callee.kind === "member") return `${this.expr(callee.object)}${callee.optional ? "?" : ""}${name}${open}${args})`;
-      if (callee.kind === "index") return `${this.expr(callee.object)}${name}${open}${args})`;
+      if (callee.kind === "member")
+        return `${this.expr(callee.object)}${callee.optional ? "?" : ""}${name}${open}${args})`;
+      if (callee.kind === "index")
+        return `${this.expr(callee.object)}${name}${open}${args})`;
       throw this.refused("methodCalls", e);
     }
-    if (callee.kind === "ident" && this.hir(this.current).localOf(callee.id) !== undefined) return `${this.expr(callee)}${open}${args})`;
+    if (
+      callee.kind === "ident" &&
+      this.hir(this.current).localOf(callee.id) !== undefined
+    )
+      return `${this.expr(callee)}${open}${args})`;
     // A method of a built-in type that std writes as a function takes its receiver first.
-    const receiver = callee.kind === "member" && this.bodyAt(target!).params.length === e.args.length + 1 ? this.value(callee.object) : undefined;
-    const given = receiver !== undefined ? (args === "" ? receiver! : `${receiver!}, ${args}`) : args;
+    const receiver =
+      callee.kind === "member" &&
+      this.bodyAt(target!).params.length === e.args.length + 1
+        ? this.value(callee.object)
+        : undefined;
+    const given =
+      receiver !== undefined
+        ? args === ""
+          ? receiver!
+          : `${receiver!}, ${args}`
+        : args;
     return `${this.functionName(target!, e)}${open}${given})`;
   }
 
@@ -904,13 +1165,22 @@ class JsEmitter {
   refuseNative(e: Ref<Expr>): void {
     const t: Ref<Tables> = this.checked.tables;
     const at: Span = { start: e.start, end: e.end };
-    if (t.jsCalls.has(e) || t.jsStatics.has(e)) throw this.refused("npmPackages", at);
+    if (t.jsCalls.has(e) || t.jsStatics.has(e))
+      throw this.refused("npmPackages", at);
     if (t.integerCalls.has(e)) throw this.refused("integerMethods", at);
     if (t.bitCalls.has(e)) throw this.refused("bits", at);
-    if (t.integerConversions.has(e)) throw this.refused("integerConversions", at);
+    if (t.integerConversions.has(e))
+      throw this.refused("integerConversions", at);
     if (t.simdCalls.has(e)) throw this.refused("simd", at);
-    if (t.fileCalls.has(e) || t.syncFileCalls.has(e)) throw this.refused("files", at);
-    if (t.joinCalls.has(e) || t.abortCalls.has(e) || t.groupCalls.has(e) || t.blockingRuns.has(e)) throw this.refused("threads", at);
+    if (t.fileCalls.has(e) || t.syncFileCalls.has(e))
+      throw this.refused("files", at);
+    if (
+      t.joinCalls.has(e) ||
+      t.abortCalls.has(e) ||
+      t.groupCalls.has(e) ||
+      t.blockingRuns.has(e)
+    )
+      throw this.refused("threads", at);
     if (t.inspectCalls.has(e)) throw this.refused("inspect", at);
     if (t.dbgTexts.has(e)) throw this.refused("dbg", at);
     if (t.sameValues.has(e)) throw this.refused("sameValue", at);
@@ -923,14 +1193,23 @@ class JsEmitter {
     const target = this.hir(this.current).callOf(e.id);
     if (target !== undefined) {
       const selfType = this.bodyAt(target!).self?.type;
-      if (selfType !== undefined && this.bodyAt(target!).self?.constructor === true) {
+      if (
+        selfType !== undefined &&
+        this.bodyAt(target!).self?.constructor === true
+      ) {
         const name = this.reachClass(selfType!, e);
         this.reach(target!, e);
         return `new ${name}(${args})`;
       }
     }
     const kind = this.kind(this.typeOf(e));
-    if (kind === "interior" || kind === "shared" || kind === "handle" || kind === "block") throw this.refused("cells", e);
+    if (
+      kind === "interior" ||
+      kind === "shared" ||
+      kind === "handle" ||
+      kind === "block"
+    )
+      throw this.refused("cells", e);
     return `new ${this.expr(e.callee)}(${args})`;
   }
 
@@ -942,13 +1221,16 @@ class JsEmitter {
       const zero = heldAs(t!) === "big" ? "0n" : "0";
       return `$fsh.ar("-", ${zero}, ${operand}, ${JSON.stringify(t)}, ${this.place(e)}, "negate")`;
     }
-    if (e.op === "~" && t !== undefined) return `$fsh.not(${operand}, ${JSON.stringify(t)}, ${this.place(e)})`;
+    if (e.op === "~" && t !== undefined)
+      return `$fsh.not(${operand}, ${JSON.stringify(t)}, ${this.place(e)})`;
     if (e.op === "typeof") {
       const held = this.integer(this.typeOf(e.operand));
-      if (held !== undefined && held !== "bigint" && heldAs(held!) === "big") return `"number"`;
+      if (held !== undefined && held !== "bigint" && heldAs(held!) === "big")
+        return `"number"`;
       return `(typeof ${operand})`;
     }
-    if (e.op === "await" || e.op === "void" || e.op === "delete") return `(${e.op} ${operand})`;
+    if (e.op === "await" || e.op === "void" || e.op === "delete")
+      return `(${e.op} ${operand})`;
     return `(${e.op}${operand})`;
   }
 
@@ -956,25 +1238,36 @@ class JsEmitter {
   /** @throws {CompileError} */
   update(this: Mut<this>, e: Ref<Extract<Expr, { kind: "update" }>>): string {
     const t = this.integer(this.typeOf(e.operand));
-    if (t === undefined) return e.prefix ? `(${e.op}${this.expr(e.operand)})` : `(${this.expr(e.operand)}${e.op})`;
+    if (t === undefined)
+      return e.prefix
+        ? `(${e.op}${this.expr(e.operand)})`
+        : `(${this.expr(e.operand)}${e.op})`;
     const one = heldAs(t!) === "big" ? "1n" : "1";
     const op = e.op === "++" ? "+" : "-";
     const named = JSON.stringify(t);
     const place = this.place(e);
-    const step = (old: string) => `$fsh.ar("${op}", ${old}, ${one}, ${named}, ${place})`;
+    const step = (old: string) =>
+      `$fsh.ar("${op}", ${old}, ${one}, ${named}, ${place})`;
     return this.changed(e.operand, step, !e.prefix);
   }
 
   // A target changed through `step`, which reads it: an update or a compound assignment. A member
   // or element goes through `$fsh.upd`, so its object and key run once.
   /** @throws {CompileError} */
-  changed(this: Mut<this>, target: Ref<Expr>, step: (old: string) => string, post: boolean): string {
-    if (target.kind === "member") return `$fsh.upd(${this.expr(target.object)}, ${JSON.stringify(target.name.replace(/@.*$/, ""))}, ($old) => ${step("$old")}, ${post ? "true" : "false"})`;
+  changed(
+    this: Mut<this>,
+    target: Ref<Expr>,
+    step: (old: string) => string,
+    post: boolean,
+  ): string {
+    if (target.kind === "member")
+      return `$fsh.upd(${this.expr(target.object)}, ${JSON.stringify(target.name.replace(/@.*$/, ""))}, ($old) => ${step("$old")}, ${post ? "true" : "false"})`;
     if (target.kind === "index") {
       const held = this.kind(this.typeOf(target.object));
       const object = this.expr(target.object);
       const index = this.expr(target.index);
-      if (held === "array" || held === "fixed") return `(($o, $k) => $fsh.upd($o, $fsh.ix($o, $k, ${this.place(target)}), ($old) => ${step("$old")}, ${post ? "true" : "false"}))(${object}, ${index})`;
+      if (held === "array" || held === "fixed")
+        return `(($o, $k) => $fsh.upd($o, $fsh.ix($o, $k, ${this.place(target)}), ($old) => ${step("$old")}, ${post ? "true" : "false"}))(${object}, ${index})`;
       return `$fsh.upd(${object}, ${index}, ($old) => ${step("$old")}, ${post ? "true" : "false"})`;
     }
     const name = this.expr(target);
@@ -985,23 +1278,32 @@ class JsEmitter {
   /** @throws {CompileError} */
   binary(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
     const op = e.op;
-    if (op === "===" || op === "!==" || op === "==" || op === "!=") return this.equality(e);
-    if (op === "instanceof") return `(${this.expr(e.left)} instanceof ${this.className(e.right)})`;
+    if (op === "===" || op === "!==" || op === "==" || op === "!=")
+      return this.equality(e);
+    if (op === "instanceof")
+      return `(${this.expr(e.left)} instanceof ${this.className(e.right)})`;
     const t = this.integer(this.typeOf(e));
     const operand = this.integer(this.typeOf(e.left));
     const left = this.value(e.left);
     const right = this.value(e.right);
-    if (t !== undefined && ARITHMETIC.has(op)) return `$fsh.ar("${op}", ${left}, ${right}, ${JSON.stringify(t)}, ${this.place(e)})`;
-    if (t !== undefined && BITWISE.has(op)) return `$fsh.bit("${op}", ${left}, ${right}, ${JSON.stringify(t)}, ${this.place(e)})`;
-    if (operand !== undefined && SHIFTS.has(op)) return `$fsh.sh("${op}", ${left}, ${right}, ${JSON.stringify(operand)}, ${this.place(e)})`;
-    if (BITWISE.has(op) && this.plain(this.typeOf(e)) === "boolean") return `((${left} ${op} ${right}) !== 0)`;
+    if (t !== undefined && ARITHMETIC.has(op))
+      return `$fsh.ar("${op}", ${left}, ${right}, ${JSON.stringify(t)}, ${this.place(e)})`;
+    if (t !== undefined && BITWISE.has(op))
+      return `$fsh.bit("${op}", ${left}, ${right}, ${JSON.stringify(t)}, ${this.place(e)})`;
+    if (operand !== undefined && SHIFTS.has(op))
+      return `$fsh.sh("${op}", ${left}, ${right}, ${JSON.stringify(operand)}, ${this.place(e)})`;
+    if (BITWISE.has(op) && this.plain(this.typeOf(e)) === "boolean")
+      return `((${left} ${op} ${right}) !== 0)`;
     return `(${left} ${op} ${right})`;
   }
 
   // A class named on the right of `instanceof`, by the name it has in the module.
   /** @throws {CompileError} */
   className(this: Mut<this>, e: Ref<Expr>): string {
-    if (e.kind === "ident" && this.hir(this.current).localOf(e.id) === undefined) {
+    if (
+      e.kind === "ident" &&
+      this.hir(this.current).localOf(e.id) === undefined
+    ) {
       const c = this.classesByName.get(e.name);
       if (c !== undefined) return this.reachClass(c!, e);
     }
@@ -1011,9 +1313,19 @@ class JsEmitter {
   /** @throws {CompileError} */
   equality(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
     const negated = e.op === "!==" || e.op === "!=";
-    const empty = (x: Ref<Expr>) => x.kind === "null" || (x.kind === "ident" && x.name === "undefined" && this.hir(this.current).localOf(x.id) === undefined) || this.typeOf(x) === "null";
-    if (empty(e.left) || empty(e.right)) return `(${this.expr(e.left)} ${negated ? "!=" : "=="} ${this.expr(e.right)})`;
-    if (this.compound(this.typeOf(e.left)) || this.compound(this.typeOf(e.right))) throw this.refused("compoundComparisons", e);
+    const empty = (x: Ref<Expr>) =>
+      x.kind === "null" ||
+      (x.kind === "ident" &&
+        x.name === "undefined" &&
+        this.hir(this.current).localOf(x.id) === undefined) ||
+      this.typeOf(x) === "null";
+    if (empty(e.left) || empty(e.right))
+      return `(${this.expr(e.left)} ${negated ? "!=" : "=="} ${this.expr(e.right)})`;
+    if (
+      this.compound(this.typeOf(e.left)) ||
+      this.compound(this.typeOf(e.right))
+    )
+      throw this.refused("compoundComparisons", e);
     return `(${this.expr(e.left)} ${negated ? "!==" : "==="} ${this.expr(e.right)})`;
   }
 
@@ -1021,7 +1333,14 @@ class JsEmitter {
   // what it holds and JavaScript by identity.
   compound(t: Type | undefined): boolean {
     const kind = this.kind(t);
-    return kind === "object" || kind === "class" || kind === "array" || kind === "map" || kind === "fixed" || kind === "variant";
+    return (
+      kind === "object" ||
+      kind === "class" ||
+      kind === "array" ||
+      kind === "map" ||
+      kind === "fixed" ||
+      kind === "variant"
+    );
   }
 
   /** @throws {CompileError} */
@@ -1029,23 +1348,45 @@ class JsEmitter {
     const target: Ref<Expr> = e.target;
     if (target.kind === "ident") {
       const local = this.hir(this.current).localOf(target.id);
-      if (local !== undefined && this.kind(this.checked.tables.arenas.localOf(local!)!.type) === "ref") throw this.refused("borrowAssignments", e);
+      if (
+        local !== undefined &&
+        this.kind(this.checked.tables.arenas.localOf(local!)!.type) === "ref"
+      )
+        throw this.refused("borrowAssignments", e);
     }
     const op = e.op;
     const t = this.integer(this.typeOf(target));
-    if (op !== "=" && op !== "&&=" && op !== "||=" && op !== "??=" && t !== undefined) {
+    if (
+      op !== "=" &&
+      op !== "&&=" &&
+      op !== "||=" &&
+      op !== "??=" &&
+      t !== undefined
+    ) {
       const bare = op.slice(0, -1);
       const value = this.value(e.value);
       const place = this.place(e);
       const named = JSON.stringify(t);
-      const helper = ARITHMETIC.has(bare) ? "ar" : BITWISE.has(bare) ? "bit" : "sh";
-      return this.changed(target, (old: string) => `$fsh.${helper}("${bare}", ${old}, ${value}, ${named}, ${place})`, false);
+      const helper = ARITHMETIC.has(bare)
+        ? "ar"
+        : BITWISE.has(bare)
+          ? "bit"
+          : "sh";
+      return this.changed(
+        target,
+        (old: string) =>
+          `$fsh.${helper}("${bare}", ${old}, ${value}, ${named}, ${place})`,
+        false,
+      );
     }
     let left = "";
     if (target.kind === "index") {
       const held = this.kind(this.typeOf(target.object));
       const object = this.expr(target.object);
-      left = held === "array" || held === "fixed" ? `${object}[$fsh.ix(${object}, ${this.expr(target.index)}, ${this.place(target)})]` : `${object}[${this.expr(target.index)}]`;
+      left =
+        held === "array" || held === "fixed"
+          ? `${object}[$fsh.ix(${object}, ${this.expr(target.index)}, ${this.place(target)})]`
+          : `${object}[${this.expr(target.index)}]`;
     } else left = this.expr(target);
     return `(${left} ${op} ${this.value(e.value)})`;
   }
@@ -1061,22 +1402,34 @@ class JsEmitter {
       for (let i: usize = 0; i < count; i++) {
         const p: Ref<Param> = this.bodyAt(id).params[i]!;
         const local = this.hir(id).localOf(p.id);
-        const t = local !== undefined ? this.checked.tables.arenas.localOf(local!)!.type : "never";
+        const t =
+          local !== undefined
+            ? this.checked.tables.arenas.localOf(local!)!.type
+            : "never";
         const shown = local !== undefined ? this.localName(local!) : `arg${i}`;
         params.push(`${p.rest ? "..." : ""}${shown}: ${this.tsType(t, named)}`);
       }
       const returns = this.inst(id).returns;
       const shown = this.tsType(returns, named);
-      const result = this.bodyAt(id).async === true && this.kind(returns) !== "future" ? `Promise<${shown}>` : shown;
-      lines.push(`export declare function ${name}(${params.join(", ")}): ${result};`);
+      const result =
+        this.bodyAt(id).async === true && this.kind(returns) !== "future"
+          ? `Promise<${shown}>`
+          : shown;
+      lines.push(
+        `export declare function ${name}(${params.join(", ")}): ${result};`,
+      );
     }
     for (const [key, c] of named) {
       const r = this.checked.tables.typing.rec(c);
       let fields: string[] = [];
       let none = new Map<usize, ClassType>();
-      for (const f of r.fields) if (!f.name.startsWith("#") && f.access === undefined) fields.push(`  ${f.name}: ${this.tsType(f.type, none)};`);
+      for (const f of r.fields)
+        if (!f.name.startsWith("#") && f.access === undefined)
+          fields.push(`  ${f.name}: ${this.tsType(f.type, none)};`);
       const name = this.classNames.get(key) ?? r.name;
-      lines.unshift(`export declare class ${name} {\n${fields.join("\n")}${fields.length > 0 ? "\n" : ""}  private constructor();\n}`);
+      lines.unshift(
+        `export declare class ${name} {\n${fields.join("\n")}${fields.length > 0 ? "\n" : ""}  private constructor();\n}`,
+      );
     }
     if (lines.length === 0) lines.push("export {};");
     return `${lines.join("\n")}\n`;
@@ -1105,16 +1458,22 @@ class JsEmitter {
           return `[${parts.join(", ")}]`;
         }
         let parts: string[] = [];
-        for (const f of r.fields) parts.push(`${IDENTIFIER.test(f.name) ? f.name : JSON.stringify(f.name)}: ${this.tsType(f.type, named)}`);
+        for (const f of r.fields)
+          parts.push(
+            `${IDENTIFIER.test(f.name) ? f.name : JSON.stringify(f.name)}: ${this.tsType(f.type, named)}`,
+          );
         return `{ ${parts.join("; ")} }`;
       }
       case "union": {
         let parts: string[] = [];
-        for (const m of r.members) parts.push(m === "null" ? "null | undefined" : this.tsType(m, named));
+        for (const m of r.members)
+          parts.push(m === "null" ? "null | undefined" : this.tsType(m, named));
         return parts.join(" | ");
       }
       case "map":
-        return r.set ? `Set<${this.tsType(r.key, named)}>` : `Map<${this.tsType(r.key, named)}, ${this.tsType(r.value, named)}>`;
+        return r.set
+          ? `Set<${this.tsType(r.key, named)}>`
+          : `Map<${this.tsType(r.key, named)}, ${this.tsType(r.value, named)}>`;
       case "class": {
         named.set(idOf(p), p as ClassType);
         return this.classNames.get(idOf(p)) ?? r.name;
@@ -1122,7 +1481,8 @@ class JsEmitter {
       case "closure":
       case "function": {
         let parts: string[] = [];
-        for (let i: usize = 0; i < r.params.length; i++) parts.push(`arg${i}: ${this.tsType(r.params[i]!, named)}`);
+        for (let i: usize = 0; i < r.params.length; i++)
+          parts.push(`arg${i}: ${this.tsType(r.params[i]!, named)}`);
         return `((${parts.join(", ")}) => ${this.tsType(r.returns, named)})`;
       }
       case "future":

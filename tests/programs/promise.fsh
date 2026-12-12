@@ -693,6 +693,21 @@ async function main(): Promise<void> {
   console.log(out.join(","));
 }
 // expect: a,b
+// case: promise_all_lint_suppressed
+// A build knows the lint's C1 rule, so suppressing it raises no warning, and awaits kept in order run in order.
+async function step(n: i64): Promise<i64> {
+  console.log(`step ${n}`);
+  return n;
+}
+async function main(): Promise<void> {
+  // fish-ignore-next-line C1
+  const a = await step(1);
+  const b = await step(2);
+  console.log(a + b);
+}
+// expect: step 1
+// expect: step 2
+// expect: 3
 // case: promise_all_map_async
 // expect: [ 'a1!', 'b2!', 'c3!' ] true
 // expect: [ 'a', 'b', 'c' ]

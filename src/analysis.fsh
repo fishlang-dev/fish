@@ -1,8 +1,20 @@
 // A program loaded, its macros expanded and its files linked, as every compile and check starts.
 import { checkCapabilities } from "./capabilities.fsh";
 import { check, type Checked } from "./check.fsh";
-import { newCompilation, stageEnd, stageStart, type Compilation, type Session } from "./compilation.fsh";
-import { CompileError, copyNames, named, type Names, type Source } from "./diag.fsh";
+import {
+  newCompilation,
+  stageEnd,
+  stageStart,
+  type Compilation,
+  type Session,
+} from "./compilation.fsh";
+import {
+  CompileError,
+  copyNames,
+  named,
+  type Names,
+  type Source,
+} from "./diag.fsh";
 import { expandMacros, runLints } from "./macros.fsh";
 import { sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { flatten, load, type Loaded, type Module } from "./modules.fsh";
@@ -10,6 +22,7 @@ import type { Stmt } from "./parser.fsh";
 import { liftBenches, stripBenches } from "./benches.fsh";
 import { liftFuzz, stripFuzz } from "./fuzz.fsh";
 import { liftTests, stripTests } from "./tests.fsh";
+import { topologyFileOf } from "./topology.fsh";
 import { noUses, unusedIn, usesIn, type Uses } from "./deadcode.fsh";
 import { blowupsIn } from "./redos.fsh";
 
@@ -17,27 +30,38 @@ import { blowupsIn } from "./redos.fsh";
 // tests included. The file may be one another imports, so it needs no `main`. `read` reads the
 // files it imports before the disk. It compiles within `session`, whose caches it uses.
 /** @throws {CompileError | Error | IoError} */
-export function analyze(session: Session, src: string, file: string, read?: (path: string) => string | undefined): { checked: Checked; sources: Source[] } {
+export function analyze(
+  session: Session,
+  src: string,
+  file: string,
+  read?: (path: string) => string | undefined,
+): { checked: Checked; sources: Source[] } {
   let compilation = newCompilation(session);
   compilation.sql = sqlSchemaOf(file);
   compilation.css = stylesheetOf(file);
+  compilation.topology = topologyFileOf(file);
   compilation.tests = true;
   let loaded = load(compilation, file, src, read);
   let program: Stmt[] = [];
   try {
     const first = loaded.modules[0]!.pkg;
     let own: string[] = [];
-    for (const m of loaded.modules) if (m.pkg === first && !m.path.startsWith("std:")) own.push(m.path);
+    for (const m of loaded.modules)
+      if (m.pkg === first && !m.path.startsWith("std:")) own.push(m.path);
     liftTests(compilation, loaded.modules, own);
     liftFuzz(compilation, loaded.modules, own);
     liftBenches(compilation, loaded.modules, own);
     program = expanded(compilation, loaded, false);
   } catch (e) {
-    if (e instanceof CompileError) throw sourced(e, copyNames(compilation.names), loaded.sources);
+    if (e instanceof CompileError)
+      throw sourced(e, copyNames(compilation.names), loaded.sources);
     throw e;
   }
   try {
-    return { checked: check(compilation, program, false, false, true), sources: loaded.sources };
+    return {
+      checked: check(compilation, program, false, false, true),
+      sources: loaded.sources,
+    };
   } catch (e) {
     if (e instanceof CompileError) throw sourced(e, undefined, loaded.sources);
     throw e;
@@ -47,22 +71,34 @@ export function analyze(session: Session, src: string, file: string, read?: (pat
 // The program's files with their macros expanded, linked into one program. Tests not lifted
 // already are left out.
 /** @throws {CompileError | Error} */
-export function expanded(compilation: Mut<Compilation>, loaded: Mut<Loaded>, library: boolean): Stmt[] {
+export function expanded(
+  compilation: Mut<Compilation>,
+  loaded: Mut<Loaded>,
+  library: boolean,
+): Stmt[] {
   let started = stageStart(compilation.session);
   // What the program's own files name, tests included, before tests are left out of a build.
   let uses: Uses[] = [];
   for (const m of loaded.modules) {
     let u = noUses();
-    if (own(loaded, m)) usesIn({ of: "stmts", node: m.statements }, compilation.generated, u);
+    if (own(loaded, m))
+      usesIn({ of: "stmts", node: m.statements }, compilation.generated, u);
     uses.push(u);
   }
   stripTests(loaded);
   stripFuzz(loaded);
   stripBenches(loaded);
-  expandMacros(compilation, loaded, library, (round, macros) => check(round, macros, false, true));
-  let linted = runLints(compilation, loaded, library, (round, lints) => check(round, lints, false, true));
+  expandMacros(compilation, loaded, library, (round, macros) =>
+    check(round, macros, false, true),
+  );
+  let linted = runLints(compilation, loaded, library, (round, lints) =>
+    check(round, lints, false, true),
+  );
   if (linted.length > 0) {
-    let all: CompileError[] = compilation.editionWarnings !== undefined ? compilation.editionWarnings!.map((w) => w.clone()) : [];
+    let all: CompileError[] =
+      compilation.editionWarnings !== undefined
+        ? compilation.editionWarnings!.map((w) => w.clone())
+        : [];
     linted.reverse();
     while (linted.length > 0) all.push(linted.pop()!);
     compilation.editionWarnings = all;
@@ -80,13 +116,26 @@ export function expanded(compilation: Mut<Compilation>, loaded: Mut<Loaded>, lib
 // Whether a file is the program's own: in the entry's package, and none of std's, a JS package's
 // or a Rust crate's.
 function own(loaded: Ref<Loaded>, m: Ref<Module>): boolean {
-  return m.pkg === loaded.modules[0]!.pkg && !m.path.startsWith("std:") && !m.path.startsWith("pkg:") && !m.path.startsWith("rust:") && m.owner === undefined;
+  return (
+    m.pkg === loaded.modules[0]!.pkg &&
+    !m.path.startsWith("std:") &&
+    !m.path.startsWith("pkg:") &&
+    !m.path.startsWith("rust:") &&
+    m.owner === undefined
+  );
 }
 
 // Warns about the program's own declarations nothing names, adding to what its files named before
 // macros ran what they name after, and about its regex literals that can backtrack without end.
-function deadCode(compilation: Mut<Compilation>, loaded: Ref<Loaded>, before: Mut<Uses[]>): void {
-  let all: CompileError[] = compilation.editionWarnings !== undefined ? compilation.editionWarnings!.map((w) => w.clone()) : [];
+function deadCode(
+  compilation: Mut<Compilation>,
+  loaded: Ref<Loaded>,
+  before: Mut<Uses[]>,
+): void {
+  let all: CompileError[] =
+    compilation.editionWarnings !== undefined
+      ? compilation.editionWarnings!.map((w) => w.clone())
+      : [];
   const count = all.length;
   for (let i: usize = 0; i < loaded.modules.length; i++) {
     const m: Ref<Module> = loaded.modules[i]!;
@@ -101,7 +150,11 @@ function deadCode(compilation: Mut<Compilation>, loaded: Ref<Loaded>, before: Mu
 
 // A compile error given the program's other files to render against, and, when it was thrown
 // before a check named it, the names its compilation made up.
-export function sourced(e: CompileError, names: Names | undefined, sources: Ref<Source[]>): CompileError {
+export function sourced(
+  e: CompileError,
+  names: Names | undefined,
+  sources: Ref<Source[]>,
+): CompileError {
   let out = names === undefined ? e : named(e, names);
   out.sources = [...sources];
   return out;

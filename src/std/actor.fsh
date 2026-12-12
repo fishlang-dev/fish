@@ -1,6 +1,9 @@
 // The task an @actor's state lives on. It runs the jobs its mailbox receives one at a time, each
 // taking the state and handing it back when it ends, so only one call ever holds it.
-async function __actorServe<S>(state: S, jobs: Channel<(state: S) => Promise<S>>): Promise<void> {
+async function __actorServe<S>(
+  state: S,
+  jobs: Channel<(state: S) => Promise<S>>,
+): Promise<void> {
   let held = state;
   while (true) {
     const job = await jobs.receive();

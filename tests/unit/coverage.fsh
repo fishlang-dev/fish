@@ -1,18 +1,30 @@
 // `fishc test --coverage`: the MD5 LLVM keys a coverage mapping by, the table read from llvm-cov's
 // lcov, and a package's tests run with coverage through the native fishc.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { coverageTable, lineRuns, md5Low } from "../../src/coverage.fsh";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";
 
 test("md5Low gives the first eight bytes of MD5, read little-endian", () => {
   const none: u8[] = [];
   same(md5Low(none).toString(16), "4b2008fd98c1dd4", "md5 of nothing");
-  same(md5Low(new TextEncoder().encode("abc")).toString(16), "b04fd23c98500190", "md5 of abc");
+  same(
+    md5Low(new TextEncoder().encode("abc")).toString(16),
+    "b04fd23c98500190",
+    "md5 of abc",
+  );
   // Past one 64-byte block, so the length spills into a second.
-  assert(md5Low(new TextEncoder().encode("a".repeat(60))) === md5Low(new TextEncoder().encode("a".repeat(60))), "md5 is the same twice");
-  assert(md5Low(new TextEncoder().encode("a".repeat(60))) !== md5Low(new TextEncoder().encode("a".repeat(61))), "md5 differs by a byte");
+  assert(
+    md5Low(new TextEncoder().encode("a".repeat(60))) ===
+      md5Low(new TextEncoder().encode("a".repeat(60))),
+    "md5 is the same twice",
+  );
+  assert(
+    md5Low(new TextEncoder().encode("a".repeat(60))) !==
+      md5Low(new TextEncoder().encode("a".repeat(61))),
+    "md5 differs by a byte",
+  );
 });
 
 test("lineRuns joins consecutive lines into ranges", () => {
@@ -63,9 +75,16 @@ test("coverageTable shows the package's files with their functions, lines and br
 });
 
 // Runs `fishc test` with `args` in `cwd`.
-function fishcTest(cwd: string, args: string[]): { code: i64; out: string; err: string } {
+function fishcTest(
+  cwd: string,
+  args: string[],
+): { code: i64; out: string; err: string } {
   const run = spawnSync(fishcPath(), ["test", ...args], { cwd });
-  return { code: run.status ?? -1, out: text(run.stdout), err: text(run.stderr) };
+  return {
+    code: run.status ?? -1,
+    out: text(run.stdout),
+    err: text(run.stderr),
+  };
 }
 
 function counted(): string {
@@ -92,7 +111,10 @@ test("--coverage prints each file's coverage, and --coverage-reporter lcov write
   const dir = join(root, "pkg");
   try {
     mkdirSync(dir);
-    writeFileSync(join(dir, "fish.toml"), `[package]\nname = "pkg"\nversion = "0.1.0"\n`);
+    writeFileSync(
+      join(dir, "fish.toml"),
+      `[package]\nname = "pkg"\nversion = "0.1.0"\n`,
+    );
     writeFileSync(join(dir, "main.fsh"), counted());
   } catch (e) {
     assert(false, `can't write the package: ${e.message}`);
@@ -107,7 +129,10 @@ test("--coverage prints each file's coverage, and --coverage-reporter lcov write
   assert(row!.includes("5"), `line 5 isn't uncovered:\n${run.out}`);
   const lcov = fishcTest(dir, ["--coverage", "--coverage-reporter", "lcov"]);
   assert(lcov.code === 0, `exit ${lcov.code}\n${lcov.out}\n${lcov.err}`);
-  assert(existsSync(join(dir, "coverage", "lcov.info")), "no coverage/lcov.info");
+  assert(
+    existsSync(join(dir, "coverage", "lcov.info")),
+    "no coverage/lcov.info",
+  );
   const written = read(join(dir, "coverage", "lcov.info"));
   assert(written.includes("main.fsh") && written.includes("BRDA:2,"), written);
   removed(root);
@@ -118,15 +143,24 @@ test("--coverage-reporter needs --coverage, and --coverage is refused with --wat
   const dir = join(root, "pkg");
   try {
     mkdirSync(dir);
-    writeFileSync(join(dir, "fish.toml"), `[package]\nname = "pkg"\nversion = "0.1.0"\n`);
+    writeFileSync(
+      join(dir, "fish.toml"),
+      `[package]\nname = "pkg"\nversion = "0.1.0"\n`,
+    );
   } catch (e) {
     assert(false, `can't write the package: ${e.message}`);
   }
   const alone = fishcTest(dir, ["--coverage-reporter", "lcov"]);
-  assert(alone.code !== 0 && alone.err.includes("give --coverage too"), alone.err);
+  assert(
+    alone.code !== 0 && alone.err.includes("give --coverage too"),
+    alone.err,
+  );
   const other = fishcTest(dir, ["--coverage", "--coverage-reporter", "html"]);
   assert(other.code !== 0 && other.err.includes("'text' or 'lcov'"), other.err);
   const watching = fishcTest(dir, ["--coverage", "--watch"]);
-  assert(watching.code !== 0 && watching.err.includes("--watch or --interpret"), watching.err);
+  assert(
+    watching.code !== 0 && watching.err.includes("--watch or --interpret"),
+    watching.err,
+  );
   removed(root);
 });

@@ -1,4 +1,13 @@
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { cacheDir } from "./target.fsh";
 
@@ -119,7 +128,10 @@ export function cleanObjects(): Usage {
       } catch (e) {
         if ((e as IoError).code !== "EEXIST") throw e;
         const other = cleaner();
-        if (other !== undefined) throw new Error(`another fishc cache clean is running (process ${other}); try again once it ends`);
+        if (other !== undefined)
+          throw new Error(
+            `another fishc cache clean is running (process ${other}); try again once it ends`,
+          );
         if (tries >= 3) throw e;
       }
     }
@@ -128,7 +140,10 @@ export function cleanObjects(): Usage {
   }
   try {
     const live = liveBuilds();
-    if (live.length > 0) throw new Error(`a fishc build, watch or daemon is using the cache (process ${live.map((p) => `${p}`).join(", ")}); try again once it ends`);
+    if (live.length > 0)
+      throw new Error(
+        `a fishc build, watch or daemon is using the cache (process ${live.map((p) => `${p}`).join(", ")}); try again once it ends`,
+      );
     const was = cacheUsage();
     rmSync(objectsDir(), { recursive: true, force: true });
     return was;

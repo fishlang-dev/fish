@@ -18,7 +18,8 @@ export type Explored = { ir: IrLine[]; asm: AsmLine[]; drops: Drop[] };
 
 const FN = /^ {2};fsh\.fn (\d+) \d+$/;
 const AT = /^ {2};fsh\.at (\d+) (\d+)$/;
-const DROP = /^ {2}(?:call|invoke) void @(?:fsh\.(?:element\.)?drop\.|fsh_rt_\w+_(?:release|drop)\()/;
+const DROP =
+  /^ {2}(?:call|invoke) void @(?:fsh\.(?:element\.)?drop\.|fsh_rt_\w+_(?:release|drop)\()/;
 // A binding's slot is named `%<name>.<id>`; a temporary has no dot.
 const SLOT = /^%([A-Za-z_$][\w$]*)\.\d+$/;
 const LOAD = /^ {2}(%[\w.$-]+) = load .*, ptr (%[\w.$-]+)$/;
@@ -28,7 +29,11 @@ const FILE = /^\s*\.file\s+(\d+)\s+"([^"]*)"(?:\s+"([^"]*)")?/;
 const LOC = /^\s*\.loc\s+(\d+)\s+(\d+)\s+(\d+)/;
 
 // What a drop call gives back, said from the slot it reads when it reads one.
-function dropText(line: string, loads: Ref<Map<string, string>>, unwinding: boolean): string {
+function dropText(
+  line: string,
+  loads: Ref<Map<string, string>>,
+  unwinding: boolean,
+): string {
   const arg = ARG.exec(line.slice(line.indexOf("(") + 1));
   let operand = arg === null ? "" : arg[1]!;
   if (!SLOT.test(operand)) operand = loads.get(operand) ?? "";
@@ -40,7 +45,10 @@ function dropText(line: string, loads: Ref<Map<string, string>>, unwinding: bool
 // The IR of the functions whose marks put them in the first `length` offsets, the entry file's
 // own, with the marks left out and each instruction given its span; the drops they make; and the
 // functions' symbols.
-export function exploredIr(ir: string, length: usize): { lines: IrLine[]; drops: Drop[]; symbols: Set<string> } {
+export function exploredIr(
+  ir: string,
+  length: usize,
+): { lines: IrLine[]; drops: Drop[]; symbols: Set<string> } {
   let lines: IrLine[] = [];
   let drops: Drop[] = [];
   let symbols = new Set<string>();
@@ -69,7 +77,12 @@ export function exploredIr(ir: string, length: usize): { lines: IrLine[]; drops:
     if (fn !== null) {
       kept = (Number(fn[1]!)! as usize) < length;
       const header = held[0]!.text;
-      if (kept) symbols.add(header.slice(header.indexOf("@") + 1, header.indexOf("(")).replaceAll('"', ""));
+      if (kept)
+        symbols.add(
+          header
+            .slice(header.indexOf("@") + 1, header.indexOf("("))
+            .replaceAll('"', ""),
+        );
       continue;
     }
     const at = AT.exec(line);
@@ -83,8 +96,17 @@ export function exploredIr(ir: string, length: usize): { lines: IrLine[]; drops:
     else if (line.includes(" landingpad ")) unwinding = true;
     const load = LOAD.exec(line);
     if (load !== null) loads.set(load[1]!, load[2]!);
-    if (start >= 0 && DROP.test(line)) found.push({ start: start as usize, end: end as usize, text: dropText(line, loads, unwinding) });
-    held.push(line.startsWith("  ") ? { text: line, start, end } : { text: line, start: -1, end: -1 });
+    if (start >= 0 && DROP.test(line))
+      found.push({
+        start: start as usize,
+        end: end as usize,
+        text: dropText(line, loads, unwinding),
+      });
+    held.push(
+      line.startsWith("  ")
+        ? { text: line, start, end }
+        : { text: line, start: -1, end: -1 },
+    );
     if (line !== "}") continue;
     inside = false;
     if (!kept) continue;
@@ -97,7 +119,12 @@ export function exploredIr(ir: string, length: usize): { lines: IrLine[]; drops:
 
 // The assembly of the functions `symbols` names, without its call-frame and line directives, each
 // instruction given where in `src`, the text of `file`, its span starts.
-export function exploredAsm(asm: string, file: string, src: string, symbols: Ref<Set<string>>): AsmLine[] {
+export function exploredAsm(
+  asm: string,
+  file: string,
+  src: string,
+  symbols: Ref<Set<string>>,
+): AsmLine[] {
   const starts = lineStarts(src);
   let lines: AsmLine[] = [];
   let files = new Set<string>();
@@ -106,7 +133,8 @@ export function exploredAsm(asm: string, file: string, src: string, symbols: Ref
   for (const line of asm.split("\n")) {
     const named = FILE.exec(line);
     if (named !== null) {
-      const path = named[3] === undefined ? named[2]! : join(named[2]!, named[3]!);
+      const path =
+        named[3] === undefined ? named[2]! : join(named[2]!, named[3]!);
       if (resolve(path) === resolve(file)) files.add(named[1]!);
       continue;
     }
@@ -120,7 +148,12 @@ export function exploredAsm(asm: string, file: string, src: string, symbols: Ref
     const loc = LOC.exec(line);
     if (loc !== null) {
       const row = Number(loc[2]!)! as usize;
-      at = files.has(loc[1]!) && row >= 1 && row <= starts.length ? (starts[row - 1]! + Math.max(1, Number(loc[3]!)! as usize) - 1) as i64 : -1;
+      at =
+        files.has(loc[1]!) && row >= 1 && row <= starts.length
+          ? ((starts[row - 1]! +
+              Math.max(1, Number(loc[3]!)! as usize) -
+              1) as i64)
+          : -1;
       continue;
     }
     if (line.includes(".cfi_endproc")) kept = false;
@@ -132,10 +165,22 @@ export function exploredAsm(asm: string, file: string, src: string, symbols: Ref
 
 // `src`, the text of `file`, its moves and loans as `explain-borrows --json` gives them, and its
 // code, as one self-contained page. `note` says why there is no code, when there is none.
-export function explorePage(src: string, file: string, borrows: string, code: Ref<Explored>, note: string): string {
-  const ir = code.ir.map((l) => `[${JSON.stringify(l.text)},${l.start},${l.end}]`).join(",");
-  const asm = code.asm.map((l) => `[${JSON.stringify(l.text)},${l.at}]`).join(",");
-  const drops = code.drops.map((d) => `[${d.start},${d.end},${JSON.stringify(d.text)}]`).join(",");
+export function explorePage(
+  src: string,
+  file: string,
+  borrows: string,
+  code: Ref<Explored>,
+  note: string,
+): string {
+  const ir = code.ir
+    .map((l) => `[${JSON.stringify(l.text)},${l.start},${l.end}]`)
+    .join(",");
+  const asm = code.asm
+    .map((l) => `[${JSON.stringify(l.text)},${l.at}]`)
+    .join(",");
+  const drops = code.drops
+    .map((d) => `[${d.start},${d.end},${JSON.stringify(d.text)}]`)
+    .join(",");
   const data = `{"file":${JSON.stringify(file)},"src":${JSON.stringify(src)},"borrows":${borrows},"drops":[${drops}],"ir":[${ir}],"asm":[${asm}],"note":${JSON.stringify(note)}}`;
   const title = file.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
   // `<` escaped keeps a `</script>` in the source from ending the data early.
@@ -285,7 +330,8 @@ function exploreDir(): string {
 export function exploreServer(): string {
   mkdirSync(exploreDir(), { recursive: true });
   const path = join(exploreDir(), "server.fsh");
-  if (!existsSync(path) || readFileSync(path, "utf8") !== SERVER) writeFileSync(path, SERVER);
+  if (!existsSync(path) || readFileSync(path, "utf8") !== SERVER)
+    writeFileSync(path, SERVER);
   return path;
 }
 

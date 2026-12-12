@@ -1,10 +1,17 @@
 // `fishc sandbox`: an OS sandbox profile allowing what a program uses and denying the rest. The
 // capabilities come from the program's source, as dependencies' are checked, or with --learn from
 // what a run of the built program did, recorded by `src/runtime/sandbox_learn.c` preloaded into it.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { spawnSync } from "std:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join, resolve } from "std:path";
 import { readText } from "std:comptime";
 import { expanded, sourced } from "./analysis.fsh";
 import { programUses } from "./capabilities.fsh";
@@ -20,24 +27,48 @@ export type SandboxOs = "macos" | "linux";
 // What a profile allows: the capabilities, why each is there, and after --learn the files read and
 // written, which narrow fs to their directories. `program` is the binary's path, the one systemd
 // may still run without spawn.
-export type Allowed = { capabilities: Map<Capability, string>; reads: string[]; writes: string[]; learned: boolean; program: string };
+export type Allowed = {
+  capabilities: Map<Capability, string>;
+  reads: string[];
+  writes: string[];
+  learned: boolean;
+  program: string;
+};
 
 // Where a program reads at start without asking: dyld, the system's libraries and settings, and
 // Homebrew's libraries a build links.
-const SYSTEM_READS = ["/usr", "/System", "/Library", "/private/etc", "/private/var/db", "/dev", "/opt/homebrew", "/usr/local"];
+const SYSTEM_READS = [
+  "/usr",
+  "/System",
+  "/Library",
+  "/private/etc",
+  "/private/var/db",
+  "/dev",
+  "/opt/homebrew",
+  "/usr/local",
+];
 
 // What a capability lets the program do, in the words a profile's comment uses.
 function allows(allowed: Ref<Allowed>, c: Capability): boolean {
   if (allowed.capabilities.has(c)) return true;
   // C and unsafe code can make any call, so a program using them gets all three.
-  return (c === "fs" || c === "net" || c === "spawn") && (allowed.capabilities.has("ffi") || allowed.capabilities.has("unsafe"));
+  return (
+    (c === "fs" || c === "net" || c === "spawn") &&
+    (allowed.capabilities.has("ffi") || allowed.capabilities.has("unsafe"))
+  );
 }
 
 function header(allowed: Ref<Allowed>, comment: string): string {
   let lines: string[] = [];
-  const source = allowed.learned ? "seen in a run of the program" : "found in the program's source";
-  if (allowed.capabilities.size === 0) lines.push(`${comment} No capabilities ${source}: no files, network or processes.`);
-  for (const [c, why] of allowed.capabilities) lines.push(`${comment} ${c}: ${why}`);
+  const source = allowed.learned
+    ? "seen in a run of the program"
+    : "found in the program's source";
+  if (allowed.capabilities.size === 0)
+    lines.push(
+      `${comment} No capabilities ${source}: no files, network or processes.`,
+    );
+  for (const [c, why] of allowed.capabilities)
+    lines.push(`${comment} ${c}: ${why}`);
   return lines.join("\n");
 }
 
@@ -65,12 +96,22 @@ ${header(allowed, ";")}
 (allow default)
 `;
   if (!allows(allowed, "net")) out += "(deny network*)\n";
-  if (!allows(allowed, "spawn")) out += `(deny process-fork)\n(deny process-exec* (require-not (literal (param "PROGRAM"))))\n`;
+  if (!allows(allowed, "spawn"))
+    out += `(deny process-fork)\n(deny process-exec* (require-not (literal (param "PROGRAM"))))\n`;
   const fsLearned = allowed.learned && allowed.capabilities.has("fs");
   if (!allows(allowed, "fs") || fsLearned) {
-    const writes = fsLearned ? dirsOf(allowed.writes).map((d) => ` (subpath ${quotedSb(d)})`).join("") : "";
+    const writes = fsLearned
+      ? dirsOf(allowed.writes)
+          .map((d) => ` (subpath ${quotedSb(d)})`)
+          .join("")
+      : "";
     out += `(deny file-write* (require-not (require-any (subpath "/dev")${writes})))\n`;
-    const reads = fsLearned ? dirsOf(allowed.reads).concat(dirsOf(allowed.writes)).map((d) => ` (subpath ${quotedSb(d)})`).join("") : "";
+    const reads = fsLearned
+      ? dirsOf(allowed.reads)
+          .concat(dirsOf(allowed.writes))
+          .map((d) => ` (subpath ${quotedSb(d)})`)
+          .join("")
+      : "";
     // "/" itself is read by dyld as the program starts.
     out += `(deny file-read-data (require-not (require-any (literal (param "PROGRAM")) (literal "/")${SYSTEM_READS.map((d) => ` (subpath "${d}")`).join("")}${reads})))\n`;
   }
@@ -88,8 +129,10 @@ ${header(allowed, "#")}
 [Service]
 NoNewPrivileges=yes
 `;
-  if (!allows(allowed, "net")) out += "PrivateNetwork=yes\nRestrictAddressFamilies=AF_UNIX\n";
-  if (!allows(allowed, "spawn")) out += `NoExecPaths=/\nExecPaths=${allowed.program}\n`;
+  if (!allows(allowed, "net"))
+    out += "PrivateNetwork=yes\nRestrictAddressFamilies=AF_UNIX\n";
+  if (!allows(allowed, "spawn"))
+    out += `NoExecPaths=/\nExecPaths=${allowed.program}\n`;
   const fsLearned = allowed.learned && allowed.capabilities.has("fs");
   if (!allows(allowed, "fs") || fsLearned) {
     out += "ProtectSystem=strict\nPrivateTmp=yes\nPrivateDevices=yes\n";
@@ -107,7 +150,13 @@ export function profileFor(allowed: Ref<Allowed>, os: SandboxOs): string {
 // system's directories and the program's own, any written outside /dev, a connection or bound
 // address other than a Unix socket, and any program run.
 export function learnedOf(log: string, program: string): Allowed {
-  let allowed: Allowed = { capabilities: new Map(), reads: [], writes: [], learned: true, program: program.clone() };
+  let allowed: Allowed = {
+    capabilities: new Map(),
+    reads: [],
+    writes: [],
+    learned: true,
+    program: program.clone(),
+  };
   const dir = dirname(program);
   for (const line of log.split("\n")) {
     const space = line.indexOf(" ");
@@ -116,16 +165,36 @@ export function learnedOf(log: string, program: string): Allowed {
     const what = line.slice(space + 1);
     if (kind === "read" || kind === "write") {
       if (!what.startsWith("/")) continue;
-      const system = what === "/" || what === program || what === dir || what === `${dir}/Info.plist` || SYSTEM_READS.some((d) => what === d || what.startsWith(`${d}/`));
+      const system =
+        what === "/" ||
+        what === program ||
+        what === dir ||
+        what === `${dir}/Info.plist` ||
+        SYSTEM_READS.some((d) => what === d || what.startsWith(`${d}/`));
       if (kind === "read" && system) continue;
-      if (kind === "write" && (what === "/dev" || what.startsWith("/dev/"))) continue;
-      if (kind === "read" && !allowed.reads.includes(what)) allowed.reads.push(what);
-      if (kind === "write" && !allowed.writes.includes(what)) allowed.writes.push(what);
-      if (!allowed.capabilities.has("fs")) allowed.capabilities.set("fs", `${kind === "read" ? "read" : "wrote"} ${what}`);
+      if (kind === "write" && (what === "/dev" || what.startsWith("/dev/")))
+        continue;
+      if (kind === "read" && !allowed.reads.includes(what))
+        allowed.reads.push(what);
+      if (kind === "write" && !allowed.writes.includes(what))
+        allowed.writes.push(what);
+      if (!allowed.capabilities.has("fs"))
+        allowed.capabilities.set(
+          "fs",
+          `${kind === "read" ? "read" : "wrote"} ${what}`,
+        );
     } else if ((kind === "connect" || kind === "bind") && what !== "unix") {
-      if (!allowed.capabilities.has("net")) allowed.capabilities.set("net", kind === "connect" ? "made a connection" : "bound an address");
+      if (!allowed.capabilities.has("net"))
+        allowed.capabilities.set(
+          "net",
+          kind === "connect" ? "made a connection" : "bound an address",
+        );
     } else if (kind === "spawn") {
-      if (!allowed.capabilities.has("spawn")) allowed.capabilities.set("spawn", what === "fork" ? "forked" : `ran ${what}`);
+      if (!allowed.capabilities.has("spawn"))
+        allowed.capabilities.set(
+          "spawn",
+          what === "fork" ? "forked" : `ran ${what}`,
+        );
     }
   }
   return allowed;
@@ -133,26 +202,43 @@ export function learnedOf(log: string, program: string): Allowed {
 
 // The capabilities the program at `file` uses in its own files and its dependencies'.
 /** @throws {CompileError | Error | IoError} */
-export function derivedOf(session: Session, file: string, src: string): Allowed {
+export function derivedOf(
+  session: Session,
+  file: string,
+  src: string,
+): Allowed {
   let compilation = newCompilation(session);
   let loaded = load(compilation, file, src);
   try {
     expanded(compilation, loaded, false);
   } catch (e) {
-    if (e instanceof CompileError) throw sourced(e, copyNames(compilation.names), loaded.sources);
+    if (e instanceof CompileError)
+      throw sourced(e, copyNames(compilation.names), loaded.sources);
     throw e;
   }
   // The binary `fishc build` writes by default.
   const program = resolve(file.slice(0, (file.length as i64) - 4));
-  return { capabilities: programUses(loaded), reads: [], writes: [], learned: false, program };
+  return {
+    capabilities: programUses(loaded),
+    reads: [],
+    writes: [],
+    learned: false,
+    program,
+  };
 }
 
 // Runs `command` with the recorder preloaded, giving what it did and its exit status. The recorder
 // is compiled with clang into a scratch directory removed after.
 /** @throws {Error | IoError} */
-export function learnRun(command: string[], os: SandboxOs): { allowed: Allowed; status: i64 } {
+export function learnRun(
+  command: string[],
+  os: SandboxOs,
+): { allowed: Allowed; status: i64 } {
   const program = command[0]!;
-  if (!existsSync(program)) throw new Error(`'${program}' doesn't exist; --learn runs a built program, as in fishc sandbox --learn -- ./app`);
+  if (!existsSync(program))
+    throw new Error(
+      `'${program}' doesn't exist; --learn runs a built program, as in fishc sandbox --learn -- ./app`,
+    );
   const real = realpathSync(resolve(program));
   const dir = mkdtempSync(join(tmpdir(), "fish-sandbox-"));
   try {
@@ -161,7 +247,10 @@ export function learnRun(command: string[], os: SandboxOs): { allowed: Allowed; 
     let flags = ["-shared", "-fPIC", "-O1", "-o", lib, join(dir, "learn.c")];
     if (os === "linux") flags.push("-ldl");
     const cc = spawnSync("clang", flags);
-    if (cc.status !== 0) throw new Error(`clang couldn't build the recorder: ${new TextDecoder().decode(cc.stderr).trim()}`);
+    if (cc.status !== 0)
+      throw new Error(
+        `clang couldn't build the recorder: ${new TextDecoder().decode(cc.stderr).trim()}`,
+      );
     const log = join(dir, "learned.txt");
     let env: { [name: string]: string } = {};
     for (const [k, v] of Object.entries(process.env)) env[k] = v;
@@ -169,7 +258,12 @@ export function learnRun(command: string[], os: SandboxOs): { allowed: Allowed; 
     env["FISH_SANDBOX_LEARN"] = log;
     let argv = [real];
     for (const a of command.slice(1)) argv.push(a);
-    const run = Bun.spawnSync(argv, { env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+    const run = Bun.spawnSync(argv, {
+      env,
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
     const seen = existsSync(log) ? readFileSync(log, "utf8") : "";
     return { allowed: learnedOf(seen, real), status: run.exitCode ?? 1 };
   } finally {

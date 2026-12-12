@@ -10,7 +10,9 @@ const MIGRATIONS: Migration[] = [
 
 // The database at path, ":memory:" for one that lives as long as the process, with every
 // migration applied.
-export async function openDatabase(path: string): Promise<Database> throws SqliteError | RowError | MigrationError {
+export async function openDatabase(
+  path: string,
+): Promise<Database> throws SqliteError | RowError | MigrationError {
   const db = await Database.open(path);
   await db.migrate(MIGRATIONS);
   return db;

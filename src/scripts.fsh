@@ -1,9 +1,15 @@
 // Where `fishc <file.fsh>` keeps a script's binary between runs, and how a run knows the binary it
 // finds was built from the script as it is now, by this fishc. `fishc build --addon --cache` keeps
 // its addons the same way, under its own `kind` and artifact `name`.
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "std:crypto";
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "std:fs";
+import { dirname, join } from "std:path";
 import { compilerDigest } from "./checkcache.fsh";
 import { LOCKFILE } from "./dependencies.fsh";
 import { findManifest, readableFiles, readsFor } from "./manifest.fsh";
@@ -55,7 +61,11 @@ export function scriptRecord(script: string, looked: Ref<string[]>): string {
 
 // The cached binary for `script` when its record still holds: the same fishc, and every file it
 // lists unchanged. Undefined is a miss, never an error: the cache only ever saves a build.
-export function cachedScript(script: string, kind = "scripts", name = "program"): string | undefined {
+export function cachedScript(
+  script: string,
+  kind = "scripts",
+  name = "program",
+): string | undefined {
   try {
     const dir = scriptDir(script, kind);
     const binary = join(dir, name);
@@ -77,7 +87,13 @@ export function cachedScript(script: string, kind = "scripts", name = "program")
 // Puts a binary built at `built` in place for `script` with its record, each through a rename, so a
 // run reading the cache never sees half of either. Gives where the binary now is.
 /** @throws {IoError} */
-export function keepScript(script: string, built: string, looked: Ref<string[]>, kind = "scripts", name = "program"): string {
+export function keepScript(
+  script: string,
+  built: string,
+  looked: Ref<string[]>,
+  kind = "scripts",
+  name = "program",
+): string {
   const dir = scriptDir(script, kind);
   const binary = join(dir, name);
   const record = join(dir, "record");
@@ -96,6 +112,10 @@ export function keepScript(script: string, built: string, looked: Ref<string[]>,
 
 // Where a script's build writes before it is kept: beside the cache, so the rename stays on one disk.
 /** @throws {IoError} */
-export function scriptBuildPath(script: string, kind = "scripts", name = "program"): string {
+export function scriptBuildPath(
+  script: string,
+  kind = "scripts",
+  name = "program",
+): string {
   return partial(join(scriptDir(script, kind), name));
 }

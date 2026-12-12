@@ -3,8 +3,8 @@
 // properties are a recorded answer, kept with the tests' other reference answers;
 // scripts/references.fsh records them anew.
 //   fishc run scripts/uniprops.fsh
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { recordedProperties } from "./proptables.fsh";
 import { encodeRanges } from "../src/regex.fsh";
 
@@ -13,11 +13,15 @@ function main(): void throws Error | JsonError | IoError {
   let rows: string[] = [];
   let script = new Map<string, string>();
   for (const p of recorded.properties) {
-    const ranges = encodeRanges(p.ranges.map((r): [u32, u32] => [r[0]! as u32, r[1]! as u32]));
+    const ranges = encodeRanges(
+      p.ranges.map((r): [u32, u32] => [r[0]! as u32, r[1]! as u32]),
+    );
     const key = p.names.join(" ");
     if (p.kind === "sc") script.set(key, ranges);
     if (p.kind === "scx" && script.get(key) === ranges) continue;
-    rows.push(`  [${JSON.stringify(p.kind)}, ${JSON.stringify(ranges)}, ${p.names.map((n) => JSON.stringify(n)).join(", ")}],`);
+    rows.push(
+      `  [${JSON.stringify(p.kind)}, ${JSON.stringify(ranges)}, ${p.names.map((n) => JSON.stringify(n)).join(", ")}],`,
+    );
   }
   writeFileSync(
     join(import.meta.dir, "..", "src", "uniprops.fsh"),
@@ -33,5 +37,7 @@ ${rows.join("\n")}
 export const UNICODE_PROPERTIES_VERSION = ${JSON.stringify(recorded.unicode)};
 `,
   );
-  console.log(`${rows.length} properties of ${recorded.properties.length}, Unicode ${recorded.unicode}`);
+  console.log(
+    `${rows.length} properties of ${recorded.properties.length}, Unicode ${recorded.unicode}`,
+  );
 }

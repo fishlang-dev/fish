@@ -120,10 +120,22 @@ class GqlParser {
     const n = this.src.length as i64;
     while (this.at < n) {
       const c = this.src.charAt(this.at);
-      if (c === " " || c === "\t" || c === "\n" || c === "\r" || c === "," || c === "﻿") {
+      if (
+        c === " " ||
+        c === "\t" ||
+        c === "\n" ||
+        c === "\r" ||
+        c === "," ||
+        c === "﻿"
+      ) {
         this.at += 1;
       } else if (c === "#") {
-        while (this.at < n && this.src.charAt(this.at) !== "\n" && this.src.charAt(this.at) !== "\r") this.at += 1;
+        while (
+          this.at < n &&
+          this.src.charAt(this.at) !== "\n" &&
+          this.src.charAt(this.at) !== "\r"
+        )
+          this.at += 1;
       } else {
         break;
       }
@@ -136,7 +148,11 @@ class GqlParser {
     }
     const c = this.src.charAt(this.at);
     if (c === ".") {
-      if (this.ch(this.at + 1) !== "." || this.ch(this.at + 2) !== ".") throw new GqlError("Syntax Error: Unexpected \".\"; did you mean the spread \"...\"?", this.at);
+      if (this.ch(this.at + 1) !== "." || this.ch(this.at + 2) !== ".")
+        throw new GqlError(
+          'Syntax Error: Unexpected "."; did you mean the spread "..."?',
+          this.at,
+        );
       t.kind = "punct";
       t.text = "...";
       this.at += 3;
@@ -151,12 +167,16 @@ class GqlParser {
       t.text = this.src.slice(from, this.at);
     } else if (c === "-" || gqlDigit(c)) {
       this.number(t);
-    } else if (c === "\"") {
+    } else if (c === '"') {
       t.kind = "string";
-      if (this.ch(this.at + 1) === "\"" && this.ch(this.at + 2) === "\"") t.text = this.blockString();
+      if (this.ch(this.at + 1) === '"' && this.ch(this.at + 2) === '"')
+        t.text = this.blockString();
       else t.text = this.string();
     } else {
-      throw new GqlError("Syntax Error: Unexpected character " + JSON.stringify(c) + ".", this.at);
+      throw new GqlError(
+        "Syntax Error: Unexpected character " + JSON.stringify(c) + ".",
+        this.at,
+      );
     }
     this.tok = t;
   }
@@ -166,27 +186,49 @@ class GqlParser {
     if (this.ch(this.at) === "-") this.at += 1;
     if (this.ch(this.at) === "0") {
       this.at += 1;
-      if (gqlDigit(this.ch(this.at))) throw new GqlError("Syntax Error: Invalid number, unexpected digit after 0.", this.at);
+      if (gqlDigit(this.ch(this.at)))
+        throw new GqlError(
+          "Syntax Error: Invalid number, unexpected digit after 0.",
+          this.at,
+        );
     } else {
-      if (!gqlDigit(this.ch(this.at))) throw new GqlError("Syntax Error: Invalid number, expected digit.", this.at);
+      if (!gqlDigit(this.ch(this.at)))
+        throw new GqlError(
+          "Syntax Error: Invalid number, expected digit.",
+          this.at,
+        );
       while (gqlDigit(this.ch(this.at))) this.at += 1;
     }
     let float = false;
     if (this.ch(this.at) === ".") {
       float = true;
       this.at += 1;
-      if (!gqlDigit(this.ch(this.at))) throw new GqlError("Syntax Error: Invalid number, expected digit.", this.at);
+      if (!gqlDigit(this.ch(this.at)))
+        throw new GqlError(
+          "Syntax Error: Invalid number, expected digit.",
+          this.at,
+        );
       while (gqlDigit(this.ch(this.at))) this.at += 1;
     }
     if (this.ch(this.at) === "e" || this.ch(this.at) === "E") {
       float = true;
       this.at += 1;
       if (this.ch(this.at) === "+" || this.ch(this.at) === "-") this.at += 1;
-      if (!gqlDigit(this.ch(this.at))) throw new GqlError("Syntax Error: Invalid number, expected digit.", this.at);
+      if (!gqlDigit(this.ch(this.at)))
+        throw new GqlError(
+          "Syntax Error: Invalid number, expected digit.",
+          this.at,
+        );
       while (gqlDigit(this.ch(this.at))) this.at += 1;
     }
     const after = this.ch(this.at);
-    if (after === "." || gqlNameStart(after)) throw new GqlError("Syntax Error: Invalid number, unexpected " + JSON.stringify(after) + ".", this.at);
+    if (after === "." || gqlNameStart(after))
+      throw new GqlError(
+        "Syntax Error: Invalid number, unexpected " +
+          JSON.stringify(after) +
+          ".",
+        this.at,
+      );
     t.kind = float ? "float" : "int";
     t.text = this.src.slice(from, this.at);
   }
@@ -197,23 +239,28 @@ class GqlParser {
     let out = "";
     while (true) {
       const c = this.ch(this.at);
-      if (c === "" || c === "\n" || c === "\r") throw new GqlError("Syntax Error: Unterminated string.", start);
+      if (c === "" || c === "\n" || c === "\r")
+        throw new GqlError("Syntax Error: Unterminated string.", start);
       this.at += 1;
-      if (c === "\"") return out;
+      if (c === '"') return out;
       if (c !== "\\") {
         out += c;
         continue;
       }
       const e = this.ch(this.at);
       this.at += 1;
-      if (e === "\"" || e === "\\" || e === "/") out += e;
+      if (e === '"' || e === "\\" || e === "/") out += e;
       else if (e === "b") out += "\b";
       else if (e === "f") out += "\f";
       else if (e === "n") out += "\n";
       else if (e === "r") out += "\r";
       else if (e === "t") out += "\t";
       else if (e === "u") out += this.unicode();
-      else throw new GqlError("Syntax Error: Invalid character escape sequence: \\" + e + ".", this.at - 2);
+      else
+        throw new GqlError(
+          "Syntax Error: Invalid character escape sequence: \\" + e + ".",
+          this.at - 2,
+        );
     }
     return out;
   }
@@ -224,21 +271,31 @@ class GqlParser {
     let code: i64 = 0;
     if (this.ch(this.at) === "{") {
       const close = this.src.indexOf("}", this.at);
-      if (close < 0) throw new GqlError("Syntax Error: Invalid Unicode escape sequence.", at);
+      if (close < 0)
+        throw new GqlError(
+          "Syntax Error: Invalid Unicode escape sequence.",
+          at,
+        );
       code = gqlHex(this.src.slice(this.at + 1, close));
       this.at = close + 1;
     } else {
       code = gqlHex(this.src.slice(this.at, this.at + 4));
       this.at += 4;
-      if (code >= 0xD800 && code <= 0xDBFF && this.ch(this.at) === "\\" && this.ch(this.at + 1) === "u") {
+      if (
+        code >= 0xd800 &&
+        code <= 0xdbff &&
+        this.ch(this.at) === "\\" &&
+        this.ch(this.at + 1) === "u"
+      ) {
         const low = gqlHex(this.src.slice(this.at + 2, this.at + 6));
-        if (low >= 0xDC00 && low <= 0xDFFF) {
+        if (low >= 0xdc00 && low <= 0xdfff) {
           this.at += 6;
-          code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+          code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
         }
       }
     }
-    if (code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) throw new GqlError("Syntax Error: Invalid Unicode escape sequence.", at);
+    if (code < 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff))
+      throw new GqlError("Syntax Error: Invalid Unicode escape sequence.", at);
     return String.fromCodePoint(code as u32);
   }
 
@@ -248,13 +305,14 @@ class GqlParser {
     this.at += 3;
     let raw = "";
     while (true) {
-      if (this.at >= (this.src.length as i64)) throw new GqlError("Syntax Error: Unterminated string.", start);
-      if (this.src.startsWith("\"\"\"", this.at)) {
+      if (this.at >= (this.src.length as i64))
+        throw new GqlError("Syntax Error: Unterminated string.", start);
+      if (this.src.startsWith('"""', this.at)) {
         this.at += 3;
         break;
       }
-      if (this.src.startsWith("\\\"\"\"", this.at)) {
-        raw += "\"\"\"";
+      if (this.src.startsWith('\\"""', this.at)) {
+        raw += '"""';
         this.at += 4;
         continue;
       }
@@ -265,7 +323,8 @@ class GqlParser {
   }
 
   expect(this: Mut<this>, p: string): i64 throws GqlError {
-    if (this.tok.kind !== "punct" || this.tok.text !== p) throw this.unexpected("Expected " + JSON.stringify(p));
+    if (this.tok.kind !== "punct" || this.tok.text !== p)
+      throw this.unexpected("Expected " + JSON.stringify(p));
     const at = this.tok.start;
     this.next();
     return at;
@@ -289,8 +348,16 @@ class GqlParser {
   }
 
   unexpected(this: Ref<this>, wanted: string): GqlError {
-    const found = this.tok.kind === "eof" ? "<EOF>" : this.tok.kind === "string" ? "string" : JSON.stringify(this.tok.text);
-    return new GqlError("Syntax Error: " + wanted + ", found " + found + ".", this.tok.start);
+    const found =
+      this.tok.kind === "eof"
+        ? "<EOF>"
+        : this.tok.kind === "string"
+          ? "string"
+          : JSON.stringify(this.tok.text);
+    return new GqlError(
+      "Syntax Error: " + wanted + ", found " + found + ".",
+      this.tok.start,
+    );
   }
 
   name(this: Mut<this>): string throws GqlError {
@@ -302,7 +369,8 @@ class GqlParser {
 
   document(this: Mut<this>): void throws GqlError {
     this.next();
-    if (this.atEnd()) throw this.unexpected("Unexpected <EOF>; a document needs an operation");
+    if (this.atEnd())
+      throw this.unexpected("Unexpected <EOF>; a document needs an operation");
     while (!this.atEnd()) this.definition();
   }
 
@@ -320,9 +388,11 @@ class GqlParser {
       let f = new GqlFragment();
       f.start = this.tok.start;
       this.next();
-      if (this.tok.kind === "name" && this.tok.text === "on") throw this.unexpected("Unexpected Name \"on\"; a fragment needs a name");
+      if (this.tok.kind === "name" && this.tok.text === "on")
+        throw this.unexpected('Unexpected Name "on"; a fragment needs a name');
       f.name = this.name();
-      if (this.tok.kind !== "name" || this.tok.text !== "on") throw this.unexpected("Expected \"on\"");
+      if (this.tok.kind !== "name" || this.tok.text !== "on")
+        throw this.unexpected('Expected "on"');
       this.next();
       f.on = this.name();
       f.directives = this.directives();
@@ -331,7 +401,23 @@ class GqlParser {
       return;
     }
     if (word !== "query" && word !== "mutation" && word !== "subscription") {
-      if (word === "schema" || word === "scalar" || word === "type" || word === "interface" || word === "union" || word === "enum" || word === "input" || word === "directive" || word === "extend") throw new GqlError("Syntax Error: a request holds operations and fragments, not the type system definition \"" + word + "\".", this.tok.start);
+      if (
+        word === "schema" ||
+        word === "scalar" ||
+        word === "type" ||
+        word === "interface" ||
+        word === "union" ||
+        word === "enum" ||
+        word === "input" ||
+        word === "directive" ||
+        word === "extend"
+      )
+        throw new GqlError(
+          'Syntax Error: a request holds operations and fragments, not the type system definition "' +
+            word +
+            '".',
+          this.tok.start,
+        );
       throw this.unexpected("Unexpected");
     }
     let op = new GqlOperation();
@@ -446,7 +532,8 @@ class GqlParser {
     v.start = this.tok.start;
     const t = this.tok.kind;
     if (this.is("$")) {
-      if (constant) throw this.unexpected("Unexpected variable in a constant value");
+      if (constant)
+        throw this.unexpected("Unexpected variable in a constant value");
       this.next();
       v.kind = "variable";
       v.text = this.name();
@@ -466,7 +553,12 @@ class GqlParser {
       this.next();
     } else if (t === "name") {
       const n = this.tok.text;
-      v.kind = n === "true" || n === "false" ? "boolean" : n === "null" ? "null" : "enum";
+      v.kind =
+        n === "true" || n === "false"
+          ? "boolean"
+          : n === "null"
+            ? "null"
+            : "enum";
       v.text = n;
       this.next();
     } else {
@@ -481,7 +573,7 @@ function gqlHex(s: string): i64 {
   let n: i64 = 0;
   for (const c of s) {
     const d = "0123456789abcdef".indexOf(c.toLowerCase());
-    if (d < 0 || n > 0x10FFFF) return -1;
+    if (d < 0 || n > 0x10ffff) return -1;
     n = n * 16 + (d as i64);
   }
   return n;
@@ -499,8 +591,13 @@ function gqlBlockValue(raw: string): string {
       continue;
     }
     let indent: i64 = 0;
-    while (indent < (line.length as i64) && (line.charAt(indent) === " " || line.charAt(indent) === "\t")) indent += 1;
-    if (indent < (line.length as i64) && (common < 0 || indent < common)) common = indent;
+    while (
+      indent < (line.length as i64) &&
+      (line.charAt(indent) === " " || line.charAt(indent) === "\t")
+    )
+      indent += 1;
+    if (indent < (line.length as i64) && (common < 0 || indent < common))
+      common = indent;
   }
   let kept: string[] = [];
   first = true;
@@ -509,7 +606,8 @@ function gqlBlockValue(raw: string): string {
     first = false;
   }
   while (kept.length > 0 && kept[0].trim().length === 0) kept.shift();
-  while (kept.length > 0 && kept[kept.length - 1].trim().length === 0) kept.pop();
+  while (kept.length > 0 && kept[kept.length - 1].trim().length === 0)
+    kept.pop();
   return kept.join("\n");
 }
 

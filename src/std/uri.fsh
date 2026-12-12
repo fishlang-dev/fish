@@ -1,16 +1,49 @@
-function encodeURIComponent(text: string): string throws URIError { return __uriEncode(text, false); }
-function encodeURI(text: string): string throws URIError { return __uriEncode(text, true); }
-function decodeURIComponent(text: string): string throws URIError { return __uriDecode(text, false); }
-function decodeURI(text: string): string throws URIError { return __uriDecode(text, true); }
+function encodeURIComponent(text: string): string throws URIError {
+  return __uriEncode(text, false);
+}
+function encodeURI(text: string): string throws URIError {
+  return __uriEncode(text, true);
+}
+function decodeURIComponent(text: string): string throws URIError {
+  return __uriDecode(text, false);
+}
+function decodeURI(text: string): string throws URIError {
+  return __uriDecode(text, true);
+}
 
 // The characters decodeURI leaves escaped and encodeURI leaves alone: ; / ? : @ & = + $ , #
 function __uriReserved(c: i64): boolean {
-  return c === 59 || c === 47 || c === 63 || c === 58 || c === 64 || c === 38 || c === 61 || c === 43 || c === 36 || c === 44 || c === 35;
+  return (
+    c === 59 ||
+    c === 47 ||
+    c === 63 ||
+    c === 58 ||
+    c === 64 ||
+    c === 38 ||
+    c === 61 ||
+    c === 43 ||
+    c === 36 ||
+    c === 44 ||
+    c === 35
+  );
 }
 
 // Letters, digits and - _ . ! ~ * ' ( ), which no URI function escapes.
 function __uriUnreserved(c: i64): boolean {
-  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45 || c === 95 || c === 46 || c === 33 || c === 126 || c === 42 || c === 39 || c === 40 || c === 41;
+  return (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    (c >= 48 && c <= 57) ||
+    c === 45 ||
+    c === 95 ||
+    c === 46 ||
+    c === 33 ||
+    c === 126 ||
+    c === 42 ||
+    c === 39 ||
+    c === 40 ||
+    c === 41
+  );
 }
 
 // Text as UTF-8, each byte escaped as %XX unless it is a character the function keeps.
@@ -41,7 +74,8 @@ function __uriHex(c: i64): i64 {
 
 // The byte the escape at i writes, '%' and two hex digits.
 function __uriByte(text: string, i: usize): i64 throws URIError {
-  if (i + 2 >= text.length || text.charCodeAt(i) !== 37) throw new URIError("URI malformed");
+  if (i + 2 >= text.length || text.charCodeAt(i) !== 37)
+    throw new URIError("URI malformed");
   const high = __uriHex(text.charCodeAt(i + 1) as i64);
   const low = __uriHex(text.charCodeAt(i + 2) as i64);
   if (high < 0 || low < 0) throw new URIError("URI malformed");
@@ -69,20 +103,29 @@ function __uriDecode(text: string, uri: boolean): string throws URIError {
     // neither overlong, a surrogate nor past U+10FFFF.
     let need: usize = 0;
     let low: i64 = 0x80;
-    let high: i64 = 0xBF;
+    let high: i64 = 0xbf;
     if (lead < 0x80) need = 1;
-    else if (lead >= 0xC2 && lead <= 0xDF) need = 2;
-    else if (lead === 0xE0) { need = 3; low = 0xA0; }
-    else if (lead === 0xED) { need = 3; high = 0x9F; }
-    else if (lead >= 0xE1 && lead <= 0xEF) need = 3;
-    else if (lead === 0xF0) { need = 4; low = 0x90; }
-    else if (lead === 0xF4) { need = 4; high = 0x8F; }
-    else if (lead >= 0xF1 && lead <= 0xF3) need = 4;
+    else if (lead >= 0xc2 && lead <= 0xdf) need = 2;
+    else if (lead === 0xe0) {
+      need = 3;
+      low = 0xa0;
+    } else if (lead === 0xed) {
+      need = 3;
+      high = 0x9f;
+    } else if (lead >= 0xe1 && lead <= 0xef) need = 3;
+    else if (lead === 0xf0) {
+      need = 4;
+      low = 0x90;
+    } else if (lead === 0xf4) {
+      need = 4;
+      high = 0x8f;
+    } else if (lead >= 0xf1 && lead <= 0xf3) need = 4;
     else throw new URIError("URI malformed");
     let bytes: u8[] = [lead as u8];
     for (let k: usize = 1; k < need; k++) {
       const b = __uriByte(text, i);
-      if (k === 1 ? b < low || b > high : (b & 0xC0) !== 0x80) throw new URIError("URI malformed");
+      if (k === 1 ? b < low || b > high : (b & 0xc0) !== 0x80)
+        throw new URIError("URI malformed");
       bytes.push(b as u8);
       i += 3;
     }

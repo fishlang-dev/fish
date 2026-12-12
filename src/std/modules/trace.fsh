@@ -1,11 +1,28 @@
-
 // endpoint is the collector's base URL, as OTEL_EXPORTER_OTLP_ENDPOINT is, and "" turns tracing
 // off whatever the environment says; serviceName is the service the spans are from; batchDelay
 // is the milliseconds finished spans wait to be sent together. What isn't given is read from
 // the environment, or left as it is for batchDelay. exporter is OTEL_TRACES_EXPORTER's choice:
 // "console" prints each span to stderr as it ends, for local development without a collector,
-// "none" turns tracing off, and "otlp" sends spans to the endpoint.
-export type TracingOptions = { endpoint?: string; serviceName?: string; batchDelay?: i64; exporter?: "otlp" | "console" | "none" };
+// "none" turns tracing off, "otlp" sends spans to the endpoint, and "memory" keeps them in the
+// process for takeSpans, as a test asserting what a request traced wants.
+export type TracingOptions = {
+  endpoint?: string;
+  serviceName?: string;
+  batchDelay?: i64;
+  exporter?: "otlp" | "console" | "none" | "memory";
+};
+
+// A span the "memory" exporter kept: OTLP's kind (1 internal, 2 server, 3 client), its ids in
+// lowercase hex with "" for a root's parent, when it started in Unix nanoseconds, and each
+// attribute's value as text.
+export type FinishedSpan = {
+  name: string;
+  kind: i64;
+  spanId: string;
+  parentSpanId: string;
+  start: i64;
+  attributes: Map<string, string>;
+};
 
 // One timed piece of work in a trace. It ends at end(), or where its scope does when it is
 // bound with 'using', and is then sent to the collector with the batch it joins.
@@ -24,7 +41,9 @@ export class Span {
   // The ids as OTLP writes them, in lowercase hex, or "" where there is none: every id of a
   // span made while tracing is off, and a root span's parent.
   get traceId(): string {
-    return this.#record.id === 0 ? "" : __traceHex([this.#record.hi, this.#record.lo]);
+    return this.#record.id === 0
+      ? ""
+      : __traceHex([this.#record.hi, this.#record.lo]);
   }
 
   get spanId(): string {
@@ -49,19 +68,38 @@ export class Span {
   }
 
   // Records something that happened at this moment of the span, with attributes of its own.
-  addEvent(this: Mut<this>, name: string, attributes: Record<string, string | i64 | boolean> = {}): void {
+  addEvent(
+    this: Mut<this>,
+    name: string,
+    attributes: Record<string, string | i64 | boolean> = {},
+  ): void {
     if (!this.#open) return;
     let list: __traceAttribute[] = [];
-    for (const [key, value] of Object.entries(attributes)) list.push({ key: key, value: value });
-    this.#record.events.push({ name: name, time: __traceNow(), attributes: list });
+    for (const [key, value] of Object.entries(attributes))
+      list.push({ key: key, value: value });
+    this.#record.events.push({
+      name: name,
+      time: __traceNow(),
+      attributes: list,
+    });
   }
 
   // Records an error as OpenTelemetry's "exception" event, with its name and message. The status
   // is left as it is, since the error may have been handled; setStatus("error") says it wasn't.
-  recordError<E extends { name: string; message: string }>(this: Mut<this>, err: Ref<E>): void {
+  recordError<E extends { name: string; message: string }>(
+    this: Mut<this>,
+    err: Ref<E>,
+  ): void {
     if (!this.#open) return;
-    const list: __traceAttribute[] = [{ key: "exception.type", value: err.name.clone() }, { key: "exception.message", value: err.message.clone() }];
-    this.#record.events.push({ name: "exception", time: __traceNow(), attributes: list });
+    const list: __traceAttribute[] = [
+      { key: "exception.type", value: err.name.clone() },
+      { key: "exception.message", value: err.message.clone() },
+    ];
+    this.#record.events.push({
+      name: "exception",
+      time: __traceNow(),
+      attributes: list,
+    });
   }
 
   // Ends the span, once: its parent is the current span again.
@@ -79,14 +117,38 @@ export class Span {
 // Begins a span under the current one, a new trace when there is none, and makes it current
 // for this task and the tasks it spawns. With tracing off it records nothing.
 export function span(name: string): Span {
-  if (!__traceOn()) return new Span({ name: "", hi: 0, lo: 0, id: 0, parent: 0, flags: 0, kind: 0, start: 0, end: 0, attributes: [], events: [], status: 0, message: "" }, [], false);
+  if (!__traceOn())
+    return new Span(
+      {
+        name: "",
+        hi: 0,
+        lo: 0,
+        id: 0,
+        parent: 0,
+        flags: 0,
+        kind: 0,
+        start: 0,
+        end: 0,
+        attributes: [],
+        events: [],
+        status: 0,
+        message: "",
+      },
+      [],
+      false,
+    );
   const prior = __traceWords();
   return new Span(__traceBegin(name, 1, prior), prior, true);
 }
 
 // Sets where spans go, in place of what the environment says.
 export function configureTracing(options: TracingOptions): void {
-  __traceConfigure(options.endpoint, options.serviceName, options.batchDelay, options.exporter);
+  __traceConfigure(
+    options.endpoint,
+    options.serviceName,
+    options.batchDelay,
+    options.exporter,
+  );
 }
 
 // Sends the spans that have ended so far, std:log's entries and std:metrics' families, without
@@ -94,4 +156,68 @@ export function configureTracing(options: TracingOptions): void {
 // timer has sent them.
 export async function flushTraces(): Promise<void> {
   await __traceSend();
+}
+
+// The spans that ended since the last take while the exporter is "memory", in the order they
+// started.
+export function takeSpans(): FinishedSpan[] {
+  let out: FinishedSpan[] = [];
+  for (const r of __traceTake()) {
+    let attributes = new Map<string, string>();
+    for (const a of r.attributes) {
+      const v = a.value;
+      attributes.set(
+        a.key.clone(),
+        typeof v === "string"
+          ? v.clone()
+          : typeof v === "boolean"
+            ? v
+              ? "true"
+              : "false"
+            : String(v),
+      );
+    }
+    out.push({
+      name: r.name.clone(),
+      kind: r.kind,
+      spanId: __traceHex([r.id]),
+      parentSpanId: r.parent === 0 ? "" : __traceHex([r.parent]),
+      start: r.start,
+      attributes: attributes,
+    });
+  }
+  out.sort((a, b) => a.start - b.start);
+  return out;
+}
+
+// The spans as a tree, a name a line, indented two spaces under its parent, siblings in the order
+// they started; a span whose parent isn't among them is a root.
+export function spanTree(spans: Ref<FinishedSpan[]>): string {
+  let out = "";
+  for (let i: usize = 0; i < spans.length; i++)
+    if (!spans.some((p) => p.spanId === spans[i].parentSpanId))
+      out += treeLines(spans, i, 0);
+  return out;
+}
+
+function treeLines(
+  spans: Ref<FinishedSpan[]>,
+  at: usize,
+  depth: usize,
+): string {
+  let out = "  ".repeat(depth) + spans[at].name + "\n";
+  for (let j: usize = 0; j < spans.length; j++)
+    if (spans[j].parentSpanId === spans[at].spanId)
+      out += treeLines(spans, j, depth + 1);
+  return out;
+}
+
+// The database queries the spans ran, as their db.query.text, in the order they started.
+export function dbQueries(spans: Ref<FinishedSpan[]>): string[] {
+  let out: string[] = [];
+  for (const s of spans) {
+    const text = s.attributes.get("db.query.text");
+    if (text !== null) out.push(text.clone());
+  }
+  return out;
 }

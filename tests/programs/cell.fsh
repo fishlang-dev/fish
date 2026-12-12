@@ -39,6 +39,7 @@ function main() {
   console.log(b, n.last.replace("d"));
   const unused = two;
 }
+// spec: memory.interior normative
 // case: cell_of_future
 // expect: 12
 async function job(n: i64): Promise<i64> {
@@ -61,6 +62,7 @@ async function main() {
   const h = spawn(count(new Cell(1)));
   console.log(await h);
 }
+// spec: memory.threads normative
 // case: cell_string_get
 // expect: hi hi
 function main() {

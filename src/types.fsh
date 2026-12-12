@@ -1,7 +1,23 @@
 import type { CompileError } from "./diag.fsh";
 import { expression, primary, templateParts, unary } from "./expressions.fsh";
 import { isToken, type Token } from "./lexer.fsh";
-import { accessorOf, documentedThrows, modifierOf, NEST_OTHER, NEST_TYPE, type Cursor, type Parse, type Modifier, type Param, type Pattern, type PropertyName, type TupleElement, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
+import {
+  accessorOf,
+  documentedThrows,
+  modifierOf,
+  NEST_OTHER,
+  NEST_TYPE,
+  type Cursor,
+  type Parse,
+  type Modifier,
+  type Param,
+  type Pattern,
+  type PropertyName,
+  type TupleElement,
+  type TypeMember,
+  type TypeNode,
+  type TypeParam,
+} from "./parser.fsh";
 import { decoratorList } from "./declarations.fsh";
 import { bindingPattern } from "./patterns.fsh";
 import { nextId } from "./ids.fsh";
@@ -18,14 +34,25 @@ export function typeParameters(c: Mut<Cursor>): TypeParam[] {
 function typeParameter(c: Mut<Cursor>): TypeParam {
   const start = c.peek().start;
   let modifiers: TypeParam["modifiers"] = [];
-  while ((c.at("const") || c.at("in") || c.at("out")) && c.peek(1).kind === "ident") {
+  while (
+    (c.at("const") || c.at("in") || c.at("out")) &&
+    c.peek(1).kind === "ident"
+  ) {
     const word = c.next().text;
     modifiers.push(word === "const" ? "const" : word === "in" ? "in" : "out");
   }
   const name = c.ident().text;
   const constraint = c.eat("extends") ? type(c) : undefined;
   const fallback = c.eat("=") ? type(c) : undefined;
-  return { id: nextId(c.ids), name, constraint, default: fallback, modifiers, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    name,
+    constraint,
+    default: fallback,
+    modifiers,
+    start,
+    end: c.end(),
+  };
 }
 
 // Parameters in parentheses, or after an index signature's `[`, up to `close`.
@@ -41,18 +68,46 @@ function parameter(c: Mut<Cursor>): Param {
   const decorators = decoratorList(c);
   let modifiers: Modifier[] = [];
   // A parameter property's modifiers, each followed on the same line by what it modifies.
-  while (c.atAny(["public", "private", "protected", "readonly", "override"]) && !c.peek(1).newlineBefore && startsBinding(c.peek(1))) {
+  while (
+    c.atAny(["public", "private", "protected", "readonly", "override"]) &&
+    !c.peek(1).newlineBefore &&
+    startsBinding(c.peek(1))
+  ) {
     modifiers.push(modifierOf(c.next().text));
   }
   // `comptime n: i64` takes its argument at compile time.
-  const comptime = c.at("comptime") && !c.peek(1).newlineBefore && startsBinding(c.peek(1)) && c.eat("comptime");
+  const comptime =
+    c.at("comptime") &&
+    !c.peek(1).newlineBefore &&
+    startsBinding(c.peek(1)) &&
+    c.eat("comptime");
   const rest = c.eat("...");
   const t = c.token();
-  const pattern: Pattern = c.eat("this") ? { id: nextId(c.ids), kind: "ident", name: "this", start: t.start, end: t.end } : bindingPattern(c);
+  const pattern: Pattern = c.eat("this")
+    ? {
+        id: nextId(c.ids),
+        kind: "ident",
+        name: "this",
+        start: t.start,
+        end: t.end,
+      }
+    : bindingPattern(c);
   const optional = c.eat("?");
   const type = c.at(":") ? annotation(c) : undefined;
   const fallback = c.eat("=") ? expression(c) : undefined;
-  return { id: nextId(c.ids), pattern, type, optional, rest, default: fallback, modifiers, decorators, comptime, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    pattern,
+    type,
+    optional,
+    rest,
+    default: fallback,
+    modifiers,
+    decorators,
+    comptime,
+    start,
+    end: c.end(),
+  };
 }
 
 function startsBinding(t: Ref<Token>): boolean {
@@ -87,15 +142,28 @@ function returnType(c: Mut<Cursor>): TypeNode {
   const start = c.peek().start;
   const after = c.token(1);
   // `asserts is T` narrows a parameter named `asserts`.
-  const asserts = c.at("asserts") && after.kind === "ident" && !after.newlineBefore && !isToken(after, "is");
+  const asserts =
+    c.at("asserts") &&
+    after.kind === "ident" &&
+    !after.newlineBefore &&
+    !isToken(after, "is");
   if (asserts) c.next();
   const subject = c.token();
   const is = c.token(1);
-  const narrows = subject.kind === "ident" && isToken(is, "is") && !is.newlineBefore;
+  const narrows =
+    subject.kind === "ident" && isToken(is, "is") && !is.newlineBefore;
   if (!asserts && !narrows) return type(c);
   c.next();
   const narrowed = narrows && c.eat("is") ? type(c) : undefined;
-  return { id: nextId(c.ids), kind: "predicate", asserts, name: subject.text, type: narrowed, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "predicate",
+    asserts,
+    name: subject.text,
+    type: narrowed,
+    start,
+    end: c.end(),
+  };
 }
 
 /** @throws {CompileError} */
@@ -113,8 +181,11 @@ export function type(c: Mut<Cursor>, allowConditional = true): TypeNode {
 /** @throws {CompileError} */
 function conditionalType(c: Mut<Cursor>): TypeNode {
   if (atFunctionType(c)) return functionType(c);
-  const check = composite(c, "union", "|", (c) => composite(c, "intersection", "&", (c) => typeOperator(c)));
-  if (!c.conditionalAllowed || !c.at("extends") || c.peek().newlineBefore) return check;
+  const check = composite(c, "union", "|", (c) =>
+    composite(c, "intersection", "&", (c) => typeOperator(c)),
+  );
+  if (!c.conditionalAllowed || !c.at("extends") || c.peek().newlineBefore)
+    return check;
   c.next();
   const extendsType = type(c, false);
   c.expect("?");
@@ -123,7 +194,16 @@ function conditionalType(c: Mut<Cursor>): TypeNode {
   const otherwise = type(c);
   const checkStart: usize = check.start;
   const otherwiseEnd: usize = otherwise.end;
-  return { id: nextId(c.ids), kind: "conditional", check, extends: extendsType, then, else: otherwise, start: checkStart, end: otherwiseEnd };
+  return {
+    id: nextId(c.ids),
+    kind: "conditional",
+    check,
+    extends: extendsType,
+    then,
+    else: otherwise,
+    start: checkStart,
+    end: otherwiseEnd,
+  };
 }
 
 // Whether `t` can follow a parameter's name or pattern.
@@ -134,7 +214,12 @@ function paramFollows(t: Ref<Token>): boolean {
 // `(` starts a function type only when what follows can't be a parenthesised type.
 /** @throws {CompileError} */
 function atFunctionType(c: Mut<Cursor>): boolean {
-  if (c.at("<") || c.at("new") || (c.at("abstract") && isToken(c.peek(1), "new"))) return true;
+  if (
+    c.at("<") ||
+    c.at("new") ||
+    (c.at("abstract") && isToken(c.peek(1), "new"))
+  )
+    return true;
   if (!c.at("(")) return false;
   const a = c.token(1);
   const b = c.token(2);
@@ -166,14 +251,29 @@ function functionType(c: Mut<Cursor>): TypeNode {
   const returns = returnType(c);
   const throws = throwsClause(c);
   const end = throws === undefined ? returns.end : throws!.end;
-  let t: Extract<TypeNode, { kind: "function" }> = { id: nextId(c.ids), kind: "function", typeParams, params, returns, construct, abstract, start, end };
+  let t: Extract<TypeNode, { kind: "function" }> = {
+    id: nextId(c.ids),
+    kind: "function",
+    typeParams,
+    params,
+    returns,
+    construct,
+    abstract,
+    start,
+    end,
+  };
   if (throws !== undefined) t.throws = throws;
   return t;
 }
 
 // A union or intersection; a leading separator is allowed, as in a multi-line union.
 /** @throws {CompileError} */
-function composite(c: Mut<Cursor>, kind: "union" | "intersection", separator: string, member: Parse<TypeNode>): TypeNode {
+function composite(
+  c: Mut<Cursor>,
+  kind: "union" | "intersection",
+  separator: string,
+  member: Parse<TypeNode>,
+): TypeNode {
   const start = c.peek().start;
   c.eat(separator);
   let types = [member(c)];
@@ -192,8 +292,20 @@ function typeOperator(c: Mut<Cursor>): TypeNode {
     const operand = typeOperator(c);
     c.depth -= NEST_OTHER;
     const operandEnd: usize = operand.end;
-    const op: "keyof" | "readonly" | "unique" = t.text === "keyof" ? "keyof" : t.text === "readonly" ? "readonly" : "unique";
-    return { id: nextId(c.ids), kind: "operator", op, type: operand, start: t.start, end: operandEnd };
+    const op: "keyof" | "readonly" | "unique" =
+      t.text === "keyof"
+        ? "keyof"
+        : t.text === "readonly"
+          ? "readonly"
+          : "unique";
+    return {
+      id: nextId(c.ids),
+      kind: "operator",
+      op,
+      type: operand,
+      start: t.start,
+      end: operandEnd,
+    };
   }
   if (c.at("infer") && c.peek(1).kind === "ident") return inferType(c);
   return postfixType(c);
@@ -211,7 +323,14 @@ function inferType(c: Mut<Cursor>): TypeNode {
     c.pos = before;
     constraint = undefined;
   }
-  return { id: nextId(c.ids), kind: "infer", name, constraint, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "infer",
+    name,
+    constraint,
+    start,
+    end: c.end(),
+  };
 }
 
 // `T[]` and `T[K]`. A `[` on a new line starts the next statement instead, as in TypeScript.
@@ -222,11 +341,24 @@ function postfixType(c: Mut<Cursor>): TypeNode {
     c.next();
     if (c.at("]")) {
       const tStart: usize = t.start;
-      t = { id: nextId(c.ids), kind: "array", element: t, start: tStart, end: c.next().end };
+      t = {
+        id: nextId(c.ids),
+        kind: "array",
+        element: t,
+        start: tStart,
+        end: c.next().end,
+      };
     } else {
       const index = type(c);
       const tStart: usize = t.start;
-      t = { id: nextId(c.ids), kind: "indexed", object: t, index, start: tStart, end: c.expect("]").end };
+      t = {
+        id: nextId(c.ids),
+        kind: "indexed",
+        object: t,
+        index,
+        start: tStart,
+        end: c.expect("]").end,
+      };
     }
   }
   return t;
@@ -240,19 +372,39 @@ function primaryType(c: Mut<Cursor>): TypeNode {
     c.expect(")");
     return inner;
   }
-  const isNumber = (t: Ref<Token>) => t.kind === "int" || t.kind === "float" || t.kind === "bigint";
+  const isNumber = (t: Ref<Token>) =>
+    t.kind === "int" || t.kind === "float" || t.kind === "bigint";
   if (t.kind === "string" || isNumber(t) || c.at("true") || c.at("false")) {
-    return { id: nextId(c.ids), kind: "literal", value: primary(c), start: t.start, end: t.end };
+    return {
+      id: nextId(c.ids),
+      kind: "literal",
+      value: primary(c),
+      start: t.start,
+      end: t.end,
+    };
   }
   if (c.at("-") && isNumber(c.peek(1))) {
     const value = unary(c);
     const valueStart: usize = value.start;
     const valueEnd: usize = value.end;
-    return { id: nextId(c.ids), kind: "literal", value, start: valueStart, end: valueEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "literal",
+      value,
+      start: valueStart,
+      end: valueEnd,
+    };
   }
   if (t.kind === "template" || t.kind === "templateHead") {
     const { quasis, parts, start, end } = templateParts(c, (c) => type(c));
-    return { id: nextId(c.ids), kind: "template", quasis, types: parts, start, end };
+    return {
+      id: nextId(c.ids),
+      kind: "template",
+      quasis,
+      types: parts,
+      start,
+      end,
+    };
   }
   if (c.at("[")) return tuple(c);
   if (c.at("{")) return atMappedType(c) ? mappedType(c) : objectType(c);
@@ -260,7 +412,13 @@ function primaryType(c: Mut<Cursor>): TypeNode {
   if (c.eat("typeof")) {
     const target = c.at("import") ? importType(c) : typeReference(c);
     const targetEnd: usize = target.end;
-    return { id: nextId(c.ids), kind: "query", target, start: t.start, end: targetEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "query",
+      target,
+      start: t.start,
+      end: targetEnd,
+    };
   }
   return typeReference(c);
 }
@@ -273,13 +431,23 @@ function tuple(c: Mut<Cursor>): TypeNode {
     const rest = c.eat("...");
     const after = c.token(1);
     const then = c.token(2);
-    const named = c.peek().kind === "ident" && (isToken(after, ":") || (isToken(after, "?") && isToken(then, ":")));
+    const named =
+      c.peek().kind === "ident" &&
+      (isToken(after, ":") || (isToken(after, "?") && isToken(then, ":")));
     const name = named ? c.next().text : undefined;
     let optional = named && c.eat("?");
     if (named) c.expect(":");
     const element = type(c);
     if (!named) optional = c.eat("?");
-    return { id: nextId(c.ids), name, optional, rest, type: element, start, end: c.end() };
+    return {
+      id: nextId(c.ids),
+      name,
+      optional,
+      rest,
+      type: element,
+      start,
+      end: c.end(),
+    };
   }, "]");
   return { id: nextId(c.ids), kind: "tuple", elements, start, end: c.end() };
 }
@@ -289,7 +457,11 @@ function atMappedType(c: Mut<Cursor>): boolean {
   let i = 1;
   if (isToken(c.peek(i), "+") || isToken(c.peek(i), "-")) i++;
   if (isToken(c.peek(i), "readonly")) i++;
-  return isToken(c.peek(i), "[") && c.peek(i + 1).kind === "ident" && isToken(c.peek(i + 2), "in");
+  return (
+    isToken(c.peek(i), "[") &&
+    c.peek(i + 1).kind === "ident" &&
+    isToken(c.peek(i + 2), "in")
+  );
 }
 
 // `{ readonly [K in T as N]?: V }`, where each modifier may carry `+` or `-`.
@@ -307,7 +479,18 @@ function mappedType(c: Mut<Cursor>): TypeNode {
   const valueType = c.at(":") ? annotation(c) : undefined;
   if (!c.eat(";")) c.eat(",");
   c.expect("}");
-  return { id: nextId(c.ids), kind: "mapped", name, constraint, as, type: valueType, readonly, optional, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "mapped",
+    name,
+    constraint,
+    as,
+    type: valueType,
+    readonly,
+    optional,
+    start,
+    end: c.end(),
+  };
 }
 
 /** @throws {CompileError} */
@@ -334,7 +517,15 @@ function importType(c: Mut<Cursor>): TypeNode {
   }
   const name = dotted === "" ? undefined : dotted;
   const args: TypeNode[] = c.eat("<") ? c.list((c) => type(c), ">") : [];
-  return { id: nextId(c.ids), kind: "import", module, name, args, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "import",
+    module,
+    name,
+    args,
+    start,
+    end: c.end(),
+  };
 }
 
 /** @throws {CompileError} */
@@ -351,7 +542,8 @@ export function typeMembers(c: Mut<Cursor>): TypeMember[] {
   while (!c.eat("}")) {
     if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
     members.push(typeMember(c));
-    if (!c.eat(";") && !c.eat(",") && !c.at("}") && !c.peek().newlineBefore) throw c.error("parser.expected", [";"]);
+    if (!c.eat(";") && !c.eat(",") && !c.at("}") && !c.peek().newlineBefore)
+      throw c.error("parser.expected", [";"]);
   }
   return members;
 }
@@ -363,17 +555,38 @@ function typeMember(c: Mut<Cursor>): TypeMember {
   const start = c.peek().start;
   const jsdoc = c.doc();
   const startsName = (t: Ref<Token>) => isPropertyName(t) || isToken(t, "[");
-  if (c.at("(") || c.at("<")) return { id: nextId(c.ids), kind: "call", ...signature(c), start, end: c.end() };
+  if (c.at("(") || c.at("<"))
+    return {
+      id: nextId(c.ids),
+      kind: "call",
+      ...signature(c),
+      start,
+      end: c.end(),
+    };
   const after = c.token(1);
   if (c.at("new") && (isToken(after, "(") || isToken(after, "<"))) {
     c.next();
-    return { id: nextId(c.ids), kind: "construct", ...signature(c), start, end: c.end() };
+    return {
+      id: nextId(c.ids),
+      kind: "construct",
+      ...signature(c),
+      start,
+      end: c.end(),
+    };
   }
   if ((c.at("get") || c.at("set")) && startsName(after)) {
     const kind = accessorOf(c.next().text);
     const name = propertyName(c);
     const { params, returns } = signature(c);
-    return { id: nextId(c.ids), kind, name, params, returns, start, end: c.end() };
+    return {
+      id: nextId(c.ids),
+      kind,
+      name,
+      params,
+      returns,
+      start,
+      end: c.end(),
+    };
   }
   const readonly = c.at("readonly") && startsName(after) && c.eat("readonly");
   if (c.at("[") && c.peek(1).kind === "ident" && isToken(c.peek(2), ":")) {
@@ -381,10 +594,19 @@ function typeMember(c: Mut<Cursor>): TypeMember {
     const params = [parameter(c)];
     c.expect("]");
     const type = annotation(c);
-    return { id: nextId(c.ids), kind: "index", readonly, params, type, start, end: c.end() };
+    return {
+      id: nextId(c.ids),
+      kind: "index",
+      readonly,
+      params,
+      type,
+      start,
+      end: c.end(),
+    };
   }
   // `static`, as `readonly`, only when a name follows, so `{ static: T }` is a property.
-  const isStatic = !readonly && c.at("static") && startsName(after) && c.eat("static");
+  const isStatic =
+    !readonly && c.at("static") && startsName(after) && c.eat("static");
   const name = propertyName(c);
   const optional = c.eat("?");
   if (c.at("(") || c.at("<")) {
@@ -392,7 +614,15 @@ function typeMember(c: Mut<Cursor>): TypeMember {
     const written = throwsClause(c);
     const doc = documentedThrows(c, start, written);
     const throws = written ?? doc;
-    let method: Extract<TypeMember, { kind: "method" }> = { id: nextId(c.ids), kind: "method", name, optional, ...sig, start, end: c.end() };
+    let method: Extract<TypeMember, { kind: "method" }> = {
+      id: nextId(c.ids),
+      kind: "method",
+      name,
+      optional,
+      ...sig,
+      start,
+      end: c.end(),
+    };
     if (jsdoc !== undefined) method.doc = jsdoc;
     if (throws !== undefined) method.throws = throws;
     if (isStatic) method.static = true;
@@ -400,7 +630,16 @@ function typeMember(c: Mut<Cursor>): TypeMember {
   }
   if (isStatic) throw c.error("parser.interfaceStatic", []);
   const type = c.at(":") ? annotation(c) : undefined;
-  let property: Extract<TypeMember, { kind: "property" }> = { id: nextId(c.ids), kind: "property", name, optional, readonly, type, start, end: c.end() };
+  let property: Extract<TypeMember, { kind: "property" }> = {
+    id: nextId(c.ids),
+    kind: "property",
+    name,
+    optional,
+    readonly,
+    type,
+    start,
+    end: c.end(),
+  };
   if (jsdoc !== undefined) property.doc = jsdoc;
   return property;
 }
@@ -442,5 +681,12 @@ export function typeReference(c: Mut<Cursor>): TypeNode {
     name += "." + c.next().text;
   }
   const args: TypeNode[] = c.eat("<") ? c.list((c) => type(c), ">") : [];
-  return { id: nextId(c.ids), kind: "ref", name, args, start: first.start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "ref",
+    name,
+    args,
+    start: first.start,
+    end: c.end(),
+  };
 }

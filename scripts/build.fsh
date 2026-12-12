@@ -16,15 +16,35 @@
 // build with debug info in place of the release build, to reproduce a compiler crash under either.
 //   fishc run scripts/build.fsh -- [-o <fishc>] [--stage0 <fishc>|<tarball>] [--record] [--source <tree>] [--leaks]
 //                                  [--sanitize address|thread] [--debug]
-import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { createHash } from "node:crypto";
-import { cacheDir, hostKey, pinned, stage0Digest, tarballName, treeOf, unpacked, written, type Pinned } from "./stage0.fsh";
+import { spawnSync } from "std:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "std:fs";
+import { dirname, join, resolve } from "std:path";
+import { createHash } from "std:crypto";
+import {
+  cacheDir,
+  hostKey,
+  pinned,
+  stage0Digest,
+  tarballName,
+  treeOf,
+  unpacked,
+  written,
+  type Pinned,
+} from "./stage0.fsh";
 
 // The value after `flag` in the arguments, or undefined.
 function option(args: Ref<string[]>, flag: string): string | undefined {
-  for (let i: usize = 0; i + 1 < args.length; i++) if (args[i]! === flag) return args[i + 1]!.clone();
+  for (let i: usize = 0; i + 1 < args.length; i++)
+    if (args[i]! === flag) return args[i + 1]!.clone();
   return undefined;
 }
 
@@ -43,29 +63,50 @@ function noStage0(): string {
 function untarred(p: Ref<Pinned>, file: string): void throws IoError {
   const dir = join(cacheDir(), "stage0", p.commit);
   mkdirSync(dir, { recursive: true });
-  const untar = spawnSync("tar", ["-xzf", file, "-C", dir, "--strip-components=1"]);
-  if (untar.status !== 0) fail(`can't unpack ${file}: ${new TextDecoder().decode(untar.stderr).trim()}`);
+  const untar = spawnSync("tar", [
+    "-xzf",
+    file,
+    "-C",
+    dir,
+    "--strip-components=1",
+  ]);
+  if (untar.status !== 0)
+    fail(
+      `can't unpack ${file}: ${new TextDecoder().decode(untar.stderr).trim()}`,
+    );
 }
 
 // The pinned release's tarball for this machine, at `tarball` or downloaded, checked against its
 // sha256 and unpacked into the cache, then its fishc checked against its digest.
-function unpackedRelease(p: Ref<Pinned>, tarball: string | undefined): string throws IoError {
-  const release = p.release ?? fail("stage0.toml pins no release to take stage 0 from");
+function unpackedRelease(
+  p: Ref<Pinned>,
+  tarball: string | undefined,
+): string throws IoError {
+  const release =
+    p.release ?? fail("stage0.toml pins no release to take stage 0 from");
   const want = p.tarballs.get(hostKey()) ?? fail(noStage0());
-  let file = tarball ?? join(cacheDir(), "stage0", tarballName(release, hostKey()));
+  let file =
+    tarball ?? join(cacheDir(), "stage0", tarballName(release, hostKey()));
   if (tarball === undefined) {
     mkdirSync(dirname(file), { recursive: true });
     const url = `${p.releases ?? "https://github.com/fishlang-dev/fish/releases/download"}/${release}/${tarballName(release, hostKey())}`;
     console.log(`downloading stage 0, ${url}`);
     const got = spawnSync("curl", ["-fsSL", "-o", file, url]);
-    if (got.status !== 0) fail(`can't download ${url}: ${new TextDecoder().decode(got.stderr).trim()}; give it from disk with --stage0 <tarball>`);
+    if (got.status !== 0)
+      fail(
+        `can't download ${url}: ${new TextDecoder().decode(got.stderr).trim()}; give it from disk with --stage0 <tarball>`,
+      );
   }
   const sum = createHash("sha256").update(readFileSync(file)).digest("hex");
-  if (sum !== want) fail(`${file} isn't ${release}'s tarball for ${hostKey()}: its sha256 is ${sum}, and stage0.toml pins ${want}`);
+  if (sum !== want)
+    fail(
+      `${file} isn't ${release}'s tarball for ${hostKey()}: its sha256 is ${sum}, and stage0.toml pins ${want}`,
+    );
   untarred(p, file);
   if (tarball === undefined) rmSync(file);
   const path = stage0Path(p);
-  if (!checked(p, path)) fail(`the fishc in ${release}'s tarball isn't the one stage0.toml pins`);
+  if (!checked(p, path))
+    fail(`the fishc in ${release}'s tarball isn't the one stage0.toml pins`);
   console.log(`stage 0 is ${release}, cached at ${path}`);
   return path;
 }
@@ -74,7 +115,8 @@ function unpackedRelease(p: Ref<Pinned>, tarball: string | undefined): string th
 // sha256 and its fishc's digest written into stage0.toml for this machine.
 function seeded(root: string, tarball: string): string throws IoError | Error {
   let p = pinned(root);
-  if (p.release === undefined) fail("stage0.toml pins no release for the tarball to be a target's of");
+  if (p.release === undefined)
+    fail("stage0.toml pins no release for the tarball to be a target's of");
   const sum = createHash("sha256").update(readFileSync(tarball)).digest("hex");
   untarred(p, tarball);
   const path = stage0Path(p);
@@ -82,7 +124,9 @@ function seeded(root: string, tarball: string): string throws IoError | Error {
   p.tarballs.set(hostKey(), sum);
   p.digests.set(hostKey(), digest);
   writeFileSync(join(root, "stage0.toml"), written(p));
-  console.log(`stage0.toml names ${hostKey()}: digest ${digest}, tarball ${sum}`);
+  console.log(
+    `stage0.toml names ${hostKey()}: digest ${digest}, tarball ${sum}`,
+  );
   return path;
 }
 
@@ -94,10 +138,15 @@ function fail(message: string): never {
 // Whether `binary` is the pinned stage 0 for this machine, saying why not when it isn't.
 function checked(p: Ref<Pinned>, binary: string): boolean throws IoError {
   const want = p.digests.get(hostKey());
-  if (want === undefined) fail(`stage0.toml has no digest for ${hostKey()}; this machine's stage 0 can't be checked`);
+  if (want === undefined)
+    fail(
+      `stage0.toml has no digest for ${hostKey()}; this machine's stage 0 can't be checked`,
+    );
   const got = stage0Digest(binary);
   if (got === want!) return true;
-  console.error(`build: ${binary} isn't stage 0 for ${hostKey()}: its digest is ${got}, and stage0.toml pins ${want!}`);
+  console.error(
+    `build: ${binary} isn't stage 0 for ${hostKey()}: its digest is ${got}, and stage0.toml pins ${want!}`,
+  );
   return false;
 }
 
@@ -127,10 +176,18 @@ async function aMinute(): Promise<i64> {
 
 // `cmd` run in `cwd` with its output shown as it comes, saying once a minute how long it has run,
 // since a build of fishc says nothing of its own for tens of minutes. Its exit code.
-async function ran(label: string, cmd: string[], cwd: string): Promise<i64> throws IoError {
+async function ran(
+  label: string,
+  cmd: string[],
+  cwd: string,
+): Promise<i64> throws IoError {
   console.log(label);
   const started = Date.now();
-  const child = Bun.spawn(cmd, { cwd: cwd, stdout: "inherit", stderr: "inherit" });
+  const child = Bun.spawn(cmd, {
+    cwd: cwd,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
   while (true) {
     const code = await Promise.race([exitOf(child.exited), aMinute()]);
     if (code !== STILL) return code;
@@ -145,7 +202,8 @@ function buildFlags(args: Ref<string[]>): string[] {
   if (args.includes("--leaks")) flags.push("--leaks");
   if (args.includes("--sanitize")) {
     const kind = option(args, "--sanitize") ?? "";
-    if (kind !== "address" && kind !== "thread") fail(`--sanitize takes address or thread, not '${kind}'`);
+    if (kind !== "address" && kind !== "thread")
+      fail(`--sanitize takes address or thread, not '${kind}'`);
     flags.push("--sanitize");
     flags.push(kind);
   }
@@ -156,9 +214,18 @@ function buildFlags(args: Ref<string[]>): string[] {
 // default). A fishc finds vendor and the runtime's sources from where its source was when it was
 // built, so `src` is a directory that stays: the repository's src, or that of a commit's tree at
 // its fixed path. A `--leaks` build's fishc reports at exit what it still holds, by allocation site.
-export async function compiled(fishc: string, src: string, out: string, flags: string[] = ["--release"]): Promise<boolean> throws IoError {
+export async function compiled(
+  fishc: string,
+  src: string,
+  out: string,
+  flags: string[] = ["--release"],
+): Promise<boolean> throws IoError {
   const started = Date.now();
-  const code = await ran(`building ${out} from ${src}, about 5 minutes on a fast machine`, [fishc, "build", "main.fsh", ...flags, "-o", out], src);
+  const code = await ran(
+    `building ${out} from ${src}, about 5 minutes on a fast machine`,
+    [fishc, "build", "main.fsh", ...flags, "-o", out],
+    src,
+  );
   if (code !== 0) return false;
   console.log(`built ${out} in ${(Date.now() - started) / 1000}s`);
   return true;
@@ -177,8 +244,13 @@ async function main(): Promise<void> throws IoError | Error {
   const given = option(args, "--stage0");
   const tarball = given !== undefined && given!.endsWith(".tar.gz");
   if (args.includes("--record")) {
-    if (!tarball) fail("--record writes a target's first stage 0 into stage0.toml from its tarball: --stage0 <tarball> --record");
-    console.log(`stage 0 cached at ${seeded(root, resolve(given!))}; nothing is built`);
+    if (!tarball)
+      fail(
+        "--record writes a target's first stage 0 into stage0.toml from its tarball: --stage0 <tarball> --record",
+      );
+    console.log(
+      `stage 0 cached at ${seeded(root, resolve(given!))}; nothing is built`,
+    );
     return;
   }
   const p = pinned(root);
@@ -188,13 +260,21 @@ async function main(): Promise<void> throws IoError | Error {
   else if (!existsSync(stage0)) stage0 = unpackedRelease(p, undefined);
   else {
     console.log(`checking the cached stage 0, ${stage0}`);
-    if (!checked(p, stage0)) fail("the cached stage 0 has changed; adopt a good one with --stage0 <fishc>");
+    if (!checked(p, stage0))
+      fail(
+        "the cached stage 0 has changed; adopt a good one with --stage0 <fishc>",
+      );
     console.log("stage 0's digest matches stage0.toml");
   }
   // A stage 0 adopted as a bare binary reads its commit's tree at its fixed path as it builds.
   unpacked(p.commit, root);
   mkdirSync(dirname(out), { recursive: true });
   const tree = option(args, "--source");
-  const built = await compiled(stage0, join(tree === undefined ? root : resolve(tree!), "src"), out, flags);
+  const built = await compiled(
+    stage0,
+    join(tree === undefined ? root : resolve(tree!), "src"),
+    out,
+    flags,
+  );
   if (!built) fail(`stage 0 couldn't build ${out}`);
 }

@@ -6,8 +6,8 @@ Support for Fish Lang (`.fsh`) files:
   `comptime`, `unsafe`, `macro function`, `throws`, `move`, the sized number and borrow types, and
   server-side JSX elements and fragments, whose text is never read as keywords.
 - **The fishc language server** (`fishc lsp`): errors and warnings as you type, hints on calls
-  that can throw and on the inferred type of an unannotated `let` or `const`, hover types, go to definition, find all references, rename, member completion after
-  `.`, a string's, an array's, a Map's and a Set's built-in members included, signature help while a call is typed, every overload's included, the document outline with overloads folded, workspace symbol search (Go to Symbol in Workspace) across the folder's `.fsh` files, formatting, on save by default (`editor.formatOnSave` under `[fsh]` turns it off), and quick
+  that can throw and on the inferred type of an unannotated `let` or `const`, hover types, go to definition, find all references, rename, the call hierarchy, go to implementation between interfaces and the classes satisfying them, member completion after
+  `.`, a string's, an array's, a Map's and a Set's built-in members included, name completion offering the names in scope and the exports of the package's other files and std's modules, adding the `import` for one picked, signature help while a call is typed, every overload's included, the document outline with overloads folded, workspace symbol search (Go to Symbol in Workspace) across the folder's `.fsh` files, formatting, on save by default (`editor.formatOnSave` under `[fsh]` turns it off), and quick
   fixes renaming an unused variable to `_x` and replacing a misspelled name with the one suggested.
 - **Semantic highlighting**: each binding marked as a variable or a parameter, with the `readonly`
   modifier on one that can't be assigned again, `mutable` on one that can, and `mutableBorrow` on
@@ -44,6 +44,12 @@ Support for Fish Lang (`.fsh`) files:
 `fsh.inlayHints.enabled` and `fsh.codeLens.enabled` turn the server's hints and lenses off and on
 without a reload. `fsh.lsp.logPath` names a file the server appends its JSON-RPC traffic and errors
 to, each line timestamped, as `fishc lsp --log <path>` does; it helps when reporting a server bug.
+
+The server keeps a record, on this machine only, of which error codes you hit and how many edits
+each outlived before it went away, in `~/.fishc_stuck.json` (or the file `FISH_STUCK` names; set it
+empty to keep none). Nothing is sent anywhere. The five codes that have cost the most edits, each at
+least three, get a note on their errors pointing at `fishc explain <code>`, and at `fishc fix` for
+the ownership errors it can fix.
 
 ## Developing
 

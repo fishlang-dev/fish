@@ -30,6 +30,10 @@ static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const ui
   sigaddset(&pipe_only, SIGPIPE);
   pthread_sigmask(SIG_BLOCK, &pipe_only, &before);
   if (in[1] >= 0) fcntl(in[1], F_SETFL, fcntl(in[1], F_GETFL) | O_NONBLOCK);
+#ifdef F_SETNOSIGPIPE
+  // macOS sends a pipe's SIGPIPE to the process, where another thread may take it.
+  if (in[1] >= 0) fcntl(in[1], F_SETNOSIGPIPE, 1);
+#endif
   int64_t written = 0;
   if (in[1] >= 0 && length == 0) {
     close(in[1]);
@@ -132,6 +136,46 @@ void fsh_rt_spawn_release(int64_t handle) {
   waitpid(child->pid, NULL, WNOHANG);
   fsh_rt_free(child->input);
   fsh_rt_free(child);
+}
+
+// The write end of a started child's stdin pipe, taken from its handle so fsh_rt_spawn_finish
+// neither writes to nor closes it: the caller writes while the child runs, and closes it. -1 when
+// stdin wasn't piped.
+int64_t fsh_rt_spawn_stdin(int64_t handle) {
+  fsh_child *child = (fsh_child *)(intptr_t)handle;
+  int fd = child->in;
+  child->in = -1;
+  return fd;
+}
+
+// Writes all of data to a child's stdin, giving 0 or the errno that stopped it: EPIPE once the
+// child has closed its end, which mustn't end this process with SIGPIPE, so the signal is held
+// back on this thread and a pending one taken. Blocks, so std runs it on the blocking pool.
+int64_t fsh_rt_spawn_write(int64_t fd, const uint8_t *data, int64_t length) {
+  sigset_t pipe_only, before, pending;
+  sigemptyset(&pipe_only);
+  sigaddset(&pipe_only, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &pipe_only, &before);
+#ifdef F_SETNOSIGPIPE
+  // macOS sends a pipe's SIGPIPE to the process, where another thread may take it.
+  fcntl((int)fd, F_SETNOSIGPIPE, 1);
+#endif
+  int64_t failure = 0, written = 0;
+  while (written < length) {
+    ssize_t n = write((int)fd, data + written, (size_t)(length - written));
+    if (n >= 0) written += n;
+    else if (errno != EINTR) {
+      failure = errno;
+      break;
+    }
+  }
+  sigpending(&pending);
+  if (sigismember(&pending, SIGPIPE)) {
+    int taken;
+    sigwait(&pipe_only, &taken);
+  }
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+  return failure;
 }
 
 // What a child started with bit 9 left: its stdout and stderr, read until they close, and how it

@@ -68,7 +68,7 @@ Working today:
 - npm packages, Rust crates and `.d.ts` declarations
 - `fishc test` with in-file `test()` blocks, `fishc fmt`, the package manager, the migration
   lint and `fishc survey`
-- `fishc lsp` and a VS Code extension, with hover, go to definition, references, completion and
+- `fishc lsp` and a VS Code extension, with hover, go to definition, references, call hierarchy, go to implementation, completion and
   formatting
 
 Designed but not built yet: the `@route` registry, lazy iterators over arrays (`arr.iter()`), and
@@ -96,6 +96,11 @@ brew install fishc
 ```
 
 `brew upgrade fishc` moves it to a new release, and `fishc upgrade` leaves a Homebrew install to it.
+
+A package can pin the release it builds with: `toolchain = "0.1.5"` under `[package]` in
+`fish.toml`. Any installed `fishc` run inside the package then runs that release in its place,
+downloading it under `~/.fishc` and checking its sha256 the first time, and leaving the global
+`fishc` link alone.
 
 In GitHub Actions, the `setup-fish` action in this repository installs a release and a clang 15 or
 newer and puts both on `PATH`, caching the download:
@@ -146,7 +151,10 @@ cd hello
 fishc run             # prints: Hello from hello!
 ```
 
-`fishc new` writes `fish.toml` and `src/main.fsh`. A program starts at `main`:
+`fishc new` writes `fish.toml` and `src/main.fsh`. `fishc init` makes a package in the directory
+it runs in; beside a `package.json` it takes that package's name and version, and notes each
+dependency in `fish.toml` with what replaces it in Fish, listing those with no counterpart. A
+program starts at `main`:
 
 ```ts
 function main() {

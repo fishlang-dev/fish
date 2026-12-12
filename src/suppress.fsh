@@ -1,22 +1,39 @@
 import { catalogued, type CompileError } from "./diag.fsh";
-import { parseWithComments, type Expr, type Span, type Stmt } from "./parser.fsh";
+import {
+  parseWithComments,
+  type Expr,
+  type Span,
+  type Stmt,
+} from "./parser.fsh";
+import { RULES } from "./rules.fsh";
 
 // Turning warnings and lints off where they would point: `// fish-ignore-next-line <name>...` for
 // the line after the comment, and `@allow("<name>", ...)` for a whole declaration. A name is a
 // warning's, as `LINTS` gives it, its code, or a `fishc lint` rule's id. A name that turns nothing
 // off is reported, as ESLint's `--report-unused-disable-directives` does, so stale ones don't pile up.
 
-// Every `fishc lint` rule's id, as `fishc lint --rule` takes it, in the order of the rules' catalog
-// in `src/lintrules.fsh`; a unit test keeps the two the same. Written out because a constant is
-// computed while compiling, where `map` isn't available.
-export const RULES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12", "G13", "R1", "R2", "R3", "R5", "R6", "R7", "O1", "O2", "O3"];
+// Every `fishc lint` rule's id, as `fishc lint --rule` takes it, from the table the survey shares.
+// It is kept apart from the migration lint so the checker can tell a rule from a warning without
+// reaching the lint.
+export { RULES } from "./rules.fsh";
 
 // Each warning's name, by its code.
 export const LINTS = new Map<string, string>([
-  ["unused", "W0001"], ["unreachable", "W0002"], ["blocking", "W0004"], ["rc-cycle", "W0005"],
-  ["deprecated", "W0006"], ["unused-throws", "W0007"], ["must-use", "W0008"], ["shadow", "W0010"], ["rust-borrow", "W0011"], ["cancel-hazard", "W0012"],
+  ["unused", "W0001"],
+  ["unreachable", "W0002"],
+  ["blocking", "W0004"],
+  ["rc-cycle", "W0005"],
+  ["deprecated", "W0006"],
+  ["unused-throws", "W0007"],
+  ["must-use", "W0008"],
+  ["shadow", "W0010"],
+  ["rust-borrow", "W0011"],
+  ["cancel-hazard", "W0012"],
   ["unused-import", "W0013"],
-  ["prefer-const", "W0014"], ["dead-code", "W0015"], ["dead-store", "W0016"], ["regex-blowup", "W0017"],
+  ["prefer-const", "W0014"],
+  ["dead-code", "W0015"],
+  ["dead-store", "W0016"],
+  ["regex-blowup", "W0017"],
 ]);
 
 // The warnings a program has to turn on, with `// fish-warn <name>...` for the rest of its file or
@@ -40,7 +57,12 @@ export function commentSuppressions(src: string, base: usize): Suppression[] {
     if (lineEnd < 0) continue;
     const nextEnd = src.indexOf("\n", lineEnd + 1);
     const end: usize = nextEnd < 0 ? src.length : (nextEnd as usize);
-    out.push({ names: namesIn(m[1]!), start: base + (at as usize), end: base + (at as usize) + m[0]!.length, within: { start: base + (lineEnd as usize) + 1, end: base + end } });
+    out.push({
+      names: namesIn(m[1]!),
+      start: base + (at as usize),
+      end: base + (at as usize) + m[0]!.length,
+      within: { start: base + (lineEnd as usize) + 1, end: base + end },
+    });
   }
   return out;
 }
@@ -54,7 +76,8 @@ function lineComments(src: string): Set<usize> {
     for (const c of parsed.comments) if (c.kind === "line") starts.add(c.start);
   } catch (e) {
     // A file that doesn't parse is reported by its check; every match is taken as written.
-    for (let i = src.indexOf("//"); i >= 0; i = src.indexOf("//", i + 1)) starts.add(i as usize);
+    for (let i = src.indexOf("//"); i >= 0; i = src.indexOf("//", i + 1))
+      starts.add(i as usize);
   }
   return starts;
 }
@@ -73,7 +96,12 @@ function covers(name: string, code: string): boolean {
 // `found` without what a suppression turns off, then a W0009 warning for each name of a suppression
 // that turned nothing off. `ours` says which names this pass decides on: a warning's in a build, a
 // rule's in `fishc lint`; any other is the other pass's, or unknown to both.
-export function suppressed<T extends Span>(found: T[], codeOf: (x: Ref<T>) => string, sups: Ref<Suppression[]>, ours: (name: string) => boolean): { kept: T[]; unused: CompileError[] } {
+export function suppressed<T extends Span>(
+  found: T[],
+  codeOf: (x: Ref<T>) => string,
+  sups: Ref<Suppression[]>,
+  ours: (name: string) => boolean,
+): { kept: T[]; unused: CompileError[] } {
   let used = new Set<string>();
   let kept: T[] = [];
   let rest = found;
@@ -93,11 +121,30 @@ export function suppressed<T extends Span>(found: T[], codeOf: (x: Ref<T>) => st
   }
   let unused: CompileError[] = [];
   for (const s of sups) {
-    if (s.names.length === 0) unused.push(catalogued("W0009", "warnings.suppressesNothing", [], s.start, s.end));
+    if (s.names.length === 0)
+      unused.push(
+        catalogued("W0009", "warnings.suppressesNothing", [], s.start, s.end),
+      );
     for (const n of s.names) {
       if (!ours(n) || used.has(`${s.start} ${n}`)) continue;
       const known = isWarning(n) || RULES.includes(n);
-      unused.push(known ? catalogued("W0009", "warnings.suppressionUnused", [n], s.start, s.end) : catalogued("W0009", "warnings.suppressionUnknown", [n, [...LINTS.keys()].map((k) => `'${k}'`).join(", ")], s.start, s.end));
+      unused.push(
+        known
+          ? catalogued(
+              "W0009",
+              "warnings.suppressionUnused",
+              [n],
+              s.start,
+              s.end,
+            )
+          : catalogued(
+              "W0009",
+              "warnings.suppressionUnknown",
+              [n, [...LINTS.keys()].map((k) => `'${k}'`).join(", ")],
+              s.start,
+              s.end,
+            ),
+      );
     }
   }
   return { kept, unused };
@@ -116,14 +163,28 @@ export function commentOptIns(src: string, base: usize): Suppression[] {
     if (comments === undefined) comments = lineComments(src);
     if (!comments!.has(m.index! as usize)) continue;
     const at = base + (m.index! as usize);
-    out.push({ names: namesIn(m[1]!), start: at, end: at + m[0]!.length, within: { start: at, end: base + src.length } });
+    out.push({
+      names: namesIn(m[1]!),
+      start: at,
+      end: at + m[0]!.length,
+      within: { start: at, end: base + src.length },
+    });
   }
   return out;
 }
 
 // Whether one of `regions` turns `code` on at `at`.
-export function optedIn(regions: Ref<Suppression[]>, code: string, at: usize): boolean {
-  return regions.some((r) => at >= r.within.start && at < r.within.end && r.names.some((n) => covers(n, code)));
+export function optedIn(
+  regions: Ref<Suppression[]>,
+  code: string,
+  at: usize,
+): boolean {
+  return regions.some(
+    (r) =>
+      at >= r.within.start &&
+      at < r.within.end &&
+      r.names.some((n) => covers(n, code)),
+  );
 }
 
 // The `@<mark>(...)` lists, `@allow` or `@warn`, on the top-level functions and classes of
@@ -149,12 +210,27 @@ export function allowsOf(program: Ref<Stmt[]>, mark: string): Suppression[] {
   return out;
 }
 
-function allowsIn(decorators: Ref<Expr[] | undefined>, within: Ref<Span>, mark: string, out: Mut<Suppression[]>): void {
+function allowsIn(
+  decorators: Ref<Expr[] | undefined>,
+  within: Ref<Span>,
+  mark: string,
+  out: Mut<Suppression[]>,
+): void {
   if (decorators === undefined) return;
   for (const d of decorators) {
-    if (d.kind !== "call" || d.callee.kind !== "ident" || d.callee.name !== mark) continue;
+    if (
+      d.kind !== "call" ||
+      d.callee.kind !== "ident" ||
+      d.callee.name !== mark
+    )
+      continue;
     let names: string[] = [];
     for (const a of d.args) if (a.kind === "string") names.push(a.value);
-    out.push({ names, start: d.start, end: d.end, within: { start: within.start, end: within.end } });
+    out.push({
+      names,
+      start: d.start,
+      end: d.end,
+      within: { start: within.start, end: within.end },
+    });
   }
 }

@@ -2,15 +2,28 @@
 // directory, so `fishc build` and `fishc check` after an edit take `fishc watch`'s incremental path
 // instead of loading and checking the whole program again. A client writes one request as a JSON
 // line; the daemon answers with one JSON reply and closes the connection.
-import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, realpathSync, rmSync } from "std:fs";
+import { dirname, join, resolve } from "std:path";
 import { compilerDigest } from "./checkcache.fsh";
 import type { Kept } from "./incremental.fsh";
 import { cacheDir } from "./target.fsh";
 
 // A build or check handed over: `fishc` is the client's `compilerDigest`, so a daemon built from
 // other source refuses it, and `colour` whether the client's stderr takes painted errors.
-export type DaemonRequest = { fishc: string; cwd: string; command: string; file: string; out: string; release: boolean; panic: string; links: string[]; debug: boolean; leaks: boolean; locked: boolean; colour: boolean };
+export type DaemonRequest = {
+  fishc: string;
+  cwd: string;
+  command: string;
+  file: string;
+  out: string;
+  release: boolean;
+  panic: string;
+  links: string[];
+  debug: boolean;
+  leaks: boolean;
+  locked: boolean;
+  colour: boolean;
+};
 
 // What the client prints and exits with, or `stale` when it should build itself.
 export type DaemonReply = { code: i64; stderr: string; stale: boolean };
@@ -63,7 +76,9 @@ async function untilEnd(conn: Ref<UnixStream>): Promise<string> {
 
 // The daemon's answer to `request`, or undefined when there is none to ask or it didn't answer, as
 // when it died building: the caller then builds itself.
-export async function viaDaemon(request: Ref<DaemonRequest>): Promise<DaemonReply | undefined> {
+export async function viaDaemon(
+  request: Ref<DaemonRequest>,
+): Promise<DaemonReply | undefined> {
   try {
     const conn = await UnixStream.connect(daemonSocket());
     await conn.write(new TextEncoder().encode(JSON.stringify(request) + "\n"));
@@ -86,7 +101,9 @@ function removed(path: string): void {
 
 // Serves builds one at a time until SIGINT or SIGTERM, `build` doing each from what the last kept.
 /** @throws {IoError} */
-export async function serveDaemon(build: (r: Ref<DaemonRequest>, kept: Kept | undefined) => Served): Promise<never> {
+export async function serveDaemon(
+  build: (r: Ref<DaemonRequest>, kept: Kept | undefined) => Served,
+): Promise<never> {
   const path = daemonSocket();
   mkdirSync(dirname(path), { recursive: true });
   if (existsSync(path)) {
@@ -107,7 +124,9 @@ export async function serveDaemon(build: (r: Ref<DaemonRequest>, kept: Kept | un
   try {
     bound = await UnixListener.bind(path);
   } catch (e) {
-    console.error(`fishc daemon: can't listen on ${path}: ${e.message}; set FISH_CACHE_DIR to a directory with a shorter path`);
+    console.error(
+      `fishc daemon: can't listen on ${path}: ${e.message}; set FISH_CACHE_DIR to a directory with a shorter path`,
+    );
     process.exit(1);
   }
   const listener = bound!;
@@ -141,7 +160,9 @@ export async function serveDaemon(build: (r: Ref<DaemonRequest>, kept: Kept | un
         kept = next;
         key = kept === undefined ? "" : wanted;
         const carried = kept === undefined ? 0 : kept.carried;
-        console.error(`[fishc] ${request.command} ${request.file}: exit ${answer.code} in ${(performance.now() - start).toFixed(0)} ms, ${carried} build(s) in a row from kept state`);
+        console.error(
+          `[fishc] ${request.command} ${request.file}: exit ${answer.code} in ${(performance.now() - start).toFixed(0)} ms, ${carried} build(s) in a row from kept state`,
+        );
         reply = answer;
       }
     } catch (e) {

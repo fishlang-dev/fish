@@ -700,6 +700,62 @@ fsh_str *fsh_rt_insp_done(fsh_insp *v) {
   return s;
 }
 
+// The bars of a power-assert diagram: one under each part shown left of `before`.
+static int64_t fsh_power_bars(fsh_sb *b, int64_t n, const int64_t *columns, char **shown, int64_t before) {
+  int64_t at = 0;
+  for (int64_t i = 0; i < n && columns[i] < before; i++) {
+    if (!shown[i]) continue;
+    fsh_sb_spaces(b, columns[i] - at);
+    fsh_sb_put(b, "|", 1);
+    at = columns[i] + 1;
+  }
+  return at;
+}
+
+// A failing assertion's panic, as power-assert lays one out: the condition, a bar under each part
+// that ran, then each part's value under it on a line of its own, rightmost first. columns[i] is
+// where part i sits on the condition's line, in order, and trees[i] its value's tree, or NULL when
+// it never ran. A value laid out over several lines is joined onto one.
+_Noreturn void fsh_rt_panic_power(const char *at, const char *header, int64_t n, const int64_t *columns, fsh_insp **trees) {
+  char **shown = fsh_rt_alloc((n > 0 ? n : 1) * (int64_t)sizeof(char *));
+  for (int64_t i = 0; i < n; i++) {
+    shown[i] = NULL;
+    if (!trees[i]) continue;
+    fsh_ictx c = fsh_insp_defaults;
+    char *text = fsh_insp_value(&c, trees[i], 0);
+    fsh_insp_free(trees[i]);
+    char *to = text;
+    for (char *from = text; *from; from++) {
+      if (*from != '\n') *to++ = *from;
+      else {
+        *to++ = ' ';
+        while (from[1] == ' ') from++;
+      }
+    }
+    *to = 0;
+    shown[i] = text;
+  }
+  fsh_sb b = {0};
+  fsh_sb_str(&b, header);
+  fsh_sb_put(&b, "\n", 1);
+  fsh_power_bars(&b, n, columns, shown, INT64_MAX);
+  for (int64_t i = n - 1; i >= 0; i--) {
+    if (!shown[i]) continue;
+    fsh_sb_put(&b, "\n", 1);
+    int64_t reached = fsh_power_bars(&b, n, columns, shown, columns[i]);
+    fsh_sb_spaces(&b, columns[i] - reached);
+    fsh_sb_str(&b, shown[i]);
+    fsh_rt_free(shown[i]);
+  }
+  fsh_rt_free(shown);
+  char *text = fsh_sb_done(&b);
+  fsh_panic_at(at);
+  fsh_panic_write(text, strlen(text));
+  fsh_panic_reason(text, strlen(text));
+  fsh_rt_free(text);
+  fsh_rt_panic("\n");
+}
+
 // A console.table cell, inspected as Node's table inspects one: on one line, a list's first 3
 // entries, and an object of more than 2 keys cut to its name.
 static char *fsh_table_cell(fsh_insp *v) {
@@ -951,7 +1007,9 @@ static void fsh_farg_number(fsh_sb *b, double x) {
 // A scalar as console.log prints it on its own.
 static void fsh_farg_plain(fsh_sb *b, fsh_farg *a) {
   char t[32];
-  fsh_str *text = a->text;
+  // Only these kinds carry text; a number's `text` is never written, and reading it would branch
+  // on uninitialized memory.
+  fsh_str *text = a->kind == FSH_FARG_STRING || a->kind == FSH_FARG_DIGITS || a->kind == FSH_FARG_BIGINT ? a->text : NULL;
   FSH_OPEN(text);
   switch (a->kind) {
     case FSH_FARG_STRING: fsh_sb_put(b, text->bytes, text->length); break;

@@ -4,7 +4,8 @@
 //
 //   registry token <owner>   prints a new publish token for owner, kept only as its hash
 //   registry verify          packs each version waiting on verification again from its source
-//   registry                 serves on REGISTRY_HOST (127.0.0.1) and REGISTRY_PORT (8080)
+//   registry                 serves on REGISTRY_HOST (127.0.0.1) and REGISTRY_PORT (8080), with
+//                            /healthz and /readyz for probes and /metrics for Prometheus
 //
 // REGISTRY_DB names the SQLite file (registry.db) and REGISTRY_ARCHIVES the archive directory
 // (archives). REGISTRY_S3_BUCKET, when set, keeps archives in that bucket instead, with the
@@ -22,6 +23,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { readFile, writeFile } from "fs/promises";
 import { S3Client } from "std:s3";
 import * as log from "std:log";
+import { health } from "std:health";
+import { metricsHandler } from "std:metrics";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { firstLine, git } from "../src/git.fsh";
@@ -392,6 +395,10 @@ async function main(): Promise<void> throws SqliteError | RowError | IoError {
   app.get("/api/v1/packages/:name/:version/download", download);
   app.post("/api/v1/packages/:name/:version/yank", yank);
   app.post("/api/v1/packages/:name/:version/unyank", unyank);
+  let probes = new Router();
+  health(probes);
+  probes.get("/metrics", metricsHandler);
+  app.mount("/", probes);
   const port = parseInt(env("REGISTRY_PORT", "8080")) ?? 8080;
   const hostname = env("REGISTRY_HOST", "127.0.0.1");
   const server = await serve({ port, hostname, maxBodySize: MAX_ARCHIVE, onListen: (at) => { log.info("listening", { hostname: at.hostname, port: at.port }); } }, app.handler());

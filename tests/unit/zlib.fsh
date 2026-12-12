@@ -2,14 +2,26 @@
 // output compared with what node printed for it, as recorded. The body is TypeScript, its types
 // stripped by node, which ran it as a `.cts` file. Where a test needs a second implementation at
 // hand, to read what Fish wrote or write what Fish reads, perl's compressors are it.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { compile, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
 import { ZLIB_NATIVE } from "../../src/native.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { HOST_TARGET, sanitizedTarget } from "../../src/target.fsh";
-import { built, fishc, onSystem, ranFor, read, reference, removed, root, same, scratch, text } from "./support.fsh";
+import {
+  built,
+  fishc,
+  onSystem,
+  ranFor,
+  read,
+  reference,
+  removed,
+  root,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 function fishHelpers(): string {
   return `
@@ -61,11 +73,32 @@ Object.defineProperty(Array.prototype, "clone", { value() { return this.slice();
 }
 
 function names(): string[] {
-  return ["gzipSync", "gunzipSync", "deflateSync", "inflateSync", "deflateRawSync", "inflateRawSync", "unzipSync", "gzip", "gunzip", "deflate", "inflate", "deflateRaw", "inflateRaw", "unzip", "constants"];
+  return [
+    "gzipSync",
+    "gunzipSync",
+    "deflateSync",
+    "inflateSync",
+    "deflateRawSync",
+    "inflateRawSync",
+    "unzipSync",
+    "gzip",
+    "gunzip",
+    "deflate",
+    "inflate",
+    "deflateRaw",
+    "inflateRaw",
+    "unzip",
+    "constants",
+  ];
 }
 
 function wordChar(c: string): boolean {
-  return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c === "_";
+  return (
+    (c >= "a" && c <= "z") ||
+    (c >= "A" && c <= "Z") ||
+    (c >= "0" && c <= "9") ||
+    c === "_"
+  );
 }
 
 // Whether `body` names `n` as a whole word followed by a call or a member, as the regex
@@ -76,7 +109,11 @@ function named(body: string, n: string): boolean {
   while (at >= 0) {
     const after = body.slice(at + size, at + size + 1);
     const before = at === 0 ? "" : body.slice(at - 1, at);
-    if ((after === "(" || after === ".") && (before === "" || !wordChar(before))) return true;
+    if (
+      (after === "(" || after === ".") &&
+      (before === "" || !wordChar(before))
+    )
+      return true;
     at = body.indexOf(n, at + 1);
   }
   return false;
@@ -103,7 +140,13 @@ function made(path: string): string {
 // there first, and compares what it prints with what node printed for it in such a directory, as
 // recorded, for each system when the body prints a gzip header, whose OS byte node writes as the
 // system's; gives the two directories.
-function compare(tmp: string, name: string, body: string, setup: string, header: boolean = false): [string, string] {
+function compare(
+  tmp: string,
+  name: string,
+  body: string,
+  setup: string,
+  header: boolean = false,
+): [string, string] {
   const fishDir = made(join(tmp, `${name}-fish`));
   const nodeDir = made(join(tmp, `${name}-node`));
   if (setup !== "") {
@@ -115,11 +158,22 @@ function compare(tmp: string, name: string, body: string, setup: string, header:
   const async = body.includes("await ");
   const used = names().filter((n) => named(body, n));
   const imports = `import { ${used.join(", ")}, ZlibError } from "node:zlib";\nimport { readFileSync, writeFileSync } from "node:fs";`;
-  const out = built(tmp, name, `${imports}\n${fishHelpers()}\n${async ? "async " : ""}function main(): ${async ? "Promise<void>" : "void"} throws ZlibError | IoError {${body}\n}\n`);
+  const out = built(
+    tmp,
+    name,
+    `${imports}\n${fishHelpers()}\n${async ? "async " : ""}function main(): ${async ? "Promise<void>" : "void"} throws ZlibError | IoError {${body}\n}\n`,
+  );
   const fish = spawnSync("env", ["FISH_LEAKS=1", out], { cwd: fishDir });
   const script = join(tmp, `${name}.cts`);
-  write(script, `${nodeHelpers()}\n(${async ? "async " : ""}() => {${body}\n})();\n`);
-  const node = reference(header ? onSystem(`zlib-${name}`) : `zlib-${name}`, `${nodeHelpers()}\n${body}\n${setup.replaceAll(tmp, "<tmp>")}`, () => ranFor("node", [script], nodeDir));
+  write(
+    script,
+    `${nodeHelpers()}\n(${async ? "async " : ""}() => {${body}\n})();\n`,
+  );
+  const node = reference(
+    header ? onSystem(`zlib-${name}`) : `zlib-${name}`,
+    `${nodeHelpers()}\n${body}\n${setup.replaceAll(tmp, "<tmp>")}`,
+    () => ranFor("node", [script], nodeDir),
+  );
   same(text(fish.stderr), "", `${name}'s stderr`);
   same(node.stderr, "", `node's stderr for ${name}`);
   same(text(fish.stdout), node.stdout, `${name}'s output`);
@@ -127,9 +181,14 @@ function compare(tmp: string, name: string, body: string, setup: string, header:
   return [fishDir, nodeDir];
 }
 
-test("small inputs compress to node's bytes at every level, and decompress", () => {
-  const tmp = scratch("fish-zlib-");
-  compare(tmp, "small", `
+test(
+  "small inputs compress to node's bytes at every level, and decompress",
+  () => {
+    const tmp = scratch("fish-zlib-");
+    compare(
+      tmp,
+      "small",
+      `
   const inputs = ["", "hello", "héllo 👍", "abcabcabc ".repeat(400)];
   for (const input of inputs) {
     for (let level = -1; level <= 9; level++) {
@@ -150,17 +209,43 @@ test("small inputs compress to node's bytes at every level, and decompress", () 
   const bytes: u8[] = [0, 1, 2, 255];
   console.log(show(gzipSync(bytes.clone())), show(gunzipSync(gzipSync(bytes))));
   console.log(constants.Z_NO_COMPRESSION, constants.Z_BEST_SPEED, constants.Z_BEST_COMPRESSION, constants.Z_DEFAULT_COMPRESSION);
-  console.log(show(gzipSync("x", { level: constants.Z_BEST_COMPRESSION })), show(gzipSync("x", {})));`, "", true);
-  removed(tmp);
-}, { timeout: 30_000 });
+  console.log(show(gzipSync("x", { level: constants.Z_BEST_COMPRESSION })), show(gzipSync("x", {})));`,
+      "",
+      true,
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
 // Text that deflates in several blocks, with long and short matches.
 function large(): string {
   let letters: string[] = [];
-  for (let i: i64 = 0; i < 200000; i++) letters.push(String.fromCharCode((97 + ((i * i * 7 + i) % 26)) as u16) + (i % 13 === 0 ? " " : ""));
+  for (let i: i64 = 0; i < 200000; i++)
+    letters.push(
+      String.fromCharCode((97 + ((i * i * 7 + i) % 26)) as u16) +
+        (i % 13 === 0 ? " " : ""),
+    );
   // Then words in an order a fixed seed gives, so the text is the same wherever it is made and the
   // answer recorded for it holds.
-  const words = ["const", "return", "function", "string", "import", "export", "while", "await", "(", ")", "{", "}", ";", "=>", "\n", "  "];
+  const words = [
+    "const",
+    "return",
+    "function",
+    "string",
+    "import",
+    "export",
+    "while",
+    "await",
+    "(",
+    ")",
+    "{",
+    "}",
+    ";",
+    "=>",
+    "\n",
+    "  ",
+  ];
   let seed: i64 = 7;
   let drawn: string[] = [];
   for (let i = 0; i < 120000; i++) {
@@ -170,30 +255,58 @@ function large(): string {
   return letters.join("") + drawn.join(" ");
 }
 
-test("a large input round-trips with another implementation both ways", () => {
-  const tmp = scratch("fish-zlib-");
-  const big = join(tmp, "big.txt");
-  write(big, large());
-  // Perl's own compressors make what Fish reads, and its decompressors read what Fish makes: an
-  // implementation that isn't Fish's, on every system the tests run on.
-  const setup = `cp "${big}" big.txt && perl -MIO::Compress::Gzip=gzip -MIO::Compress::Deflate=deflate -MIO::Compress::RawDeflate=rawdeflate -e 'gzip("big.txt" => "made.gz") or die; deflate("big.txt" => "made.z", Level => 1) or die; rawdeflate("big.txt" => "made.raw", Level => 9) or die;'`;
-  const [fishDir, _nodeDir] = compare(tmp, "large", `
+test(
+  "a large input round-trips with another implementation both ways",
+  () => {
+    const tmp = scratch("fish-zlib-");
+    const big = join(tmp, "big.txt");
+    write(big, large());
+    // Perl's own compressors make what Fish reads, and its decompressors read what Fish makes: an
+    // implementation that isn't Fish's, on every system the tests run on.
+    const setup = `cp "${big}" big.txt && perl -MIO::Compress::Gzip=gzip -MIO::Compress::Deflate=deflate -MIO::Compress::RawDeflate=rawdeflate -e 'gzip("big.txt" => "made.gz") or die; deflate("big.txt" => "made.z", Level => 1) or die; rawdeflate("big.txt" => "made.raw", Level => 9) or die;'`;
+    const [fishDir, _nodeDir] = compare(
+      tmp,
+      "large",
+      `
   const big = readFileSync("big.txt");
   const back = [gunzipSync(readFileSync("made.gz")), inflateSync(readFileSync("made.z")), inflateRawSync(readFileSync("made.raw")), unzipSync(readFileSync("made.gz")), unzipSync(readFileSync("made.z"))];
   for (const b of back) console.log(b.length, same(b, big));
   writeFileSync("out.gz", gzipSync(big.clone()));
   writeFileSync("out.z", deflateSync(big.clone(), { level: 1 }));
   writeFileSync("out.raw", deflateRawSync(big.clone(), { level: 9 }));
-  writeFileSync("out0.gz", gzipSync(big, { level: 0 }));`, setup);
-  const check = spawnSync("perl", ["-MIO::Uncompress::Gunzip=gunzip", "-MIO::Uncompress::Inflate=inflate", "-MIO::Uncompress::RawInflate=rawinflate", "-e", `local $/; open F, "<", "big.txt" or die; binmode F; my $big = <F>; my @r; for (["out.gz", \\&gunzip], ["out.z", \\&inflate], ["out.raw", \\&rawinflate], ["out0.gz", \\&gunzip]) { my $o; $_->[1]->($_->[0] => \\$o) or die; push @r, ($o eq $big ? "true" : "false"); } print "@r\\n";`], { cwd: fishDir });
-  same(text(check.stderr), "", "perl's stderr reading Fish's output");
-  same(text(check.stdout), "true true true true\n", "perl decompressing Fish's output");
-  removed(tmp);
-}, { timeout: 30_000 });
+  writeFileSync("out0.gz", gzipSync(big, { level: 0 }));`,
+      setup,
+    );
+    const check = spawnSync(
+      "perl",
+      [
+        "-MIO::Uncompress::Gunzip=gunzip",
+        "-MIO::Uncompress::Inflate=inflate",
+        "-MIO::Uncompress::RawInflate=rawinflate",
+        "-e",
+        `local $/; open F, "<", "big.txt" or die; binmode F; my $big = <F>; my @r; for (["out.gz", \\&gunzip], ["out.z", \\&inflate], ["out.raw", \\&rawinflate], ["out0.gz", \\&gunzip]) { my $o; $_->[1]->($_->[0] => \\$o) or die; push @r, ($o eq $big ? "true" : "false"); } print "@r\\n";`,
+      ],
+      { cwd: fishDir },
+    );
+    same(text(check.stderr), "", "perl's stderr reading Fish's output");
+    same(
+      text(check.stdout),
+      "true true true true\n",
+      "perl decompressing Fish's output",
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("corrupt input fails with node's message, errno and code", () => {
-  const tmp = scratch("fish-zlib-");
-  compare(tmp, "corrupt", `
+test(
+  "corrupt input fails with node's message, errno and code",
+  () => {
+    const tmp = scratch("fish-zlib-");
+    compare(
+      tmp,
+      "corrupt",
+      `
   const gz = gzipSync("a");
   const df = deflateSync("abc");
   const cases: u8[][] = [
@@ -223,13 +336,22 @@ test("corrupt input fails with node's message, errno and code", () => {
         console.log(which, e.message, errnoOf(e), e.code);
       }
     }
-  }`, "");
-  removed(tmp);
-}, { timeout: 30_000 });
+  }`,
+      "",
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("a level out of range is node's range error, for every call", () => {
-  const tmp = scratch("fish-zlib-");
-  compare(tmp, "level", `
+test(
+  "a level out of range is node's range error, for every call",
+  () => {
+    const tmp = scratch("fish-zlib-");
+    compare(
+      tmp,
+      "level",
+      `
   for (const level of [10, -2, 12, 4294967296, 4294967297, -10000000000]) {
     try {
       gzipSync("x", { level });
@@ -241,9 +363,13 @@ test("a level out of range is node's range error, for every call", () => {
     } catch (e) {
       console.log(e.message, errnoOf(e), e.code);
     }
-  }`, "");
-  removed(tmp);
-}, { timeout: 30_000 });
+  }`,
+      "",
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
 function irOf(tmp: string, name: string, src: string): string {
   const file = join(tmp, name);
@@ -265,20 +391,49 @@ function unitNames(ir: string): string[] {
   }
 }
 
-test("zlib is compiled and linked into a program only when it calls the module", () => {
-  const tmp = scratch("fish-zlib-");
-  const using = irOf(tmp, "using.fsh", `import { gzipSync, ZlibError } from "node:zlib";\nfunction main(): void throws ZlibError { console.log(gzipSync("x").length); }\n`);
-  const plain = irOf(tmp, "plain.fsh", `function main() { console.log(new TextEncoder().encode("x").length); }\n`);
-  assert(runtimeLinks([using], HOST_TARGET).includes("-lz"), "the program calling zlib doesn't link -lz");
-  assert(unitNames(using).includes("zlib"), "the program calling zlib has no zlib unit");
-  assert(!runtimeLinks([plain], HOST_TARGET).includes("-lz"), "the plain program links -lz");
-  assert(!unitNames(plain).includes("zlib"), "the plain program has a zlib unit");
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "zlib is compiled and linked into a program only when it calls the module",
+  () => {
+    const tmp = scratch("fish-zlib-");
+    const using = irOf(
+      tmp,
+      "using.fsh",
+      `import { gzipSync, ZlibError } from "node:zlib";\nfunction main(): void throws ZlibError { console.log(gzipSync("x").length); }\n`,
+    );
+    const plain = irOf(
+      tmp,
+      "plain.fsh",
+      `function main() { console.log(new TextEncoder().encode("x").length); }\n`,
+    );
+    assert(
+      runtimeLinks([using], HOST_TARGET).includes("-lz"),
+      "the program calling zlib doesn't link -lz",
+    );
+    assert(
+      unitNames(using).includes("zlib"),
+      "the program calling zlib has no zlib unit",
+    );
+    assert(
+      !runtimeLinks([plain], HOST_TARGET).includes("-lz"),
+      "the plain program links -lz",
+    );
+    assert(
+      !unitNames(plain).includes("zlib"),
+      "the plain program has a zlib unit",
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("the promise forms give what node's promisified calls give", () => {
-  const tmp = scratch("fish-zlib-");
-  compare(tmp, "promises", `
+test(
+  "the promise forms give what node's promisified calls give",
+  () => {
+    const tmp = scratch("fish-zlib-");
+    compare(
+      tmp,
+      "promises",
+      `
   const gz = await gzip("hello", { level: 9 });
   const df = await deflate("hello");
   const raw = await deflateRaw(utf8("hello"), { level: 1 });
@@ -308,9 +463,14 @@ test("the promise forms give what node's promisified calls give", () => {
     await deflate("x", { level: 10 });
   } catch (e) {
     console.log(e.message, errnoOf(e), e.code);
-  }`, "", true);
-  removed(tmp);
-}, { timeout: 30_000 });
+  }`,
+      "",
+      true,
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
 function harness(): string {
   return `
@@ -346,19 +506,41 @@ int main(void) {
 
 // Input past zlib's 32-bit counts is fed in chunks; built with a 1000-byte chunk, the runtime must
 // still compress and decompress the whole of a larger input.
-test("input fed to zlib in several chunks is compressed and decompressed whole", () => {
-  const dir = scratch("fish-zlib-");
-  write(join(dir, "zlib.c"), ZLIB_NATIVE);
-  write(join(dir, "main.c"), harness());
-  const clang = spawnSync("clang", ["-DFSH_ZLIB_CHUNK=1000", "zlib.c", "main.c", "-lz", "-o", "main"], { cwd: dir });
-  same(text(clang.stderr), "", "clang's stderr");
-  const ran = spawnSync(join(dir, "main"), [], { cwd: dir });
-  same(text(ran.stdout), "0 100000 1\n".repeat(3), "the harness's output");
-  const check = spawnSync("perl", ["-MIO::Uncompress::Gunzip=gunzip", "-MIO::Uncompress::Inflate=inflate", "-MIO::Uncompress::RawInflate=rawinflate", "-e", `my $input = join "", map { chr(97 + (($_ * $_ * 7 + $_) % 26)) } 0 .. 99999; my @r; for (["out0", \\&inflate], ["out1", \\&gunzip], ["out2", \\&rawinflate]) { my $o; $_->[1]->($_->[0] => \\$o) or die; push @r, ($o eq $input ? "true" : "false"); } print "@r\\n";`], { cwd: dir });
-  same(text(check.stderr), "", "perl's stderr");
-  same(text(check.stdout), "true true true\n", "perl decompressing the harness's output");
-  removed(dir);
-}, { timeout: 30_000 });
+test(
+  "input fed to zlib in several chunks is compressed and decompressed whole",
+  () => {
+    const dir = scratch("fish-zlib-");
+    write(join(dir, "zlib.c"), ZLIB_NATIVE);
+    write(join(dir, "main.c"), harness());
+    const clang = spawnSync(
+      "clang",
+      ["-DFSH_ZLIB_CHUNK=1000", "zlib.c", "main.c", "-lz", "-o", "main"],
+      { cwd: dir },
+    );
+    same(text(clang.stderr), "", "clang's stderr");
+    const ran = spawnSync(join(dir, "main"), [], { cwd: dir });
+    same(text(ran.stdout), "0 100000 1\n".repeat(3), "the harness's output");
+    const check = spawnSync(
+      "perl",
+      [
+        "-MIO::Uncompress::Gunzip=gunzip",
+        "-MIO::Uncompress::Inflate=inflate",
+        "-MIO::Uncompress::RawInflate=rawinflate",
+        "-e",
+        `my $input = join "", map { chr(97 + (($_ * $_ * 7 + $_) % 26)) } 0 .. 99999; my @r; for (["out0", \\&inflate], ["out1", \\&gunzip], ["out2", \\&rawinflate]) { my $o; $_->[1]->($_->[0] => \\$o) or die; push @r, ($o eq $input ? "true" : "false"); } print "@r\\n";`,
+      ],
+      { cwd: dir },
+    );
+    same(text(check.stderr), "", "perl's stderr");
+    same(
+      text(check.stdout),
+      "true true true\n",
+      "perl decompressing the harness's output",
+    );
+    removed(dir);
+  },
+  { timeout: 30_000 },
+);
 
 // Fails the test unless clang can build for the host with the address sanitizer, which every
 // runner the tests run on has.
@@ -366,16 +548,23 @@ function needAsan(): void {
   try {
     sanitizedTarget(HOST_TARGET.clone(), ["address"]);
   } catch (e) {
-    assert(false, `clang can't build for the host with the address sanitizer: ${e.message}`);
+    assert(
+      false,
+      `clang can't build for the host with the address sanitizer: ${e.message}`,
+    );
   }
 }
 
 // A promise form whose future is dropped, losing a race, leaves its job running on the blocking
 // pool; the job reads its own copy of the input, so the memory reused meanwhile is never its own.
-test("a promise form that loses a race finishes its job on memory of its own", () => {
-  needAsan();
-  const dir = scratch("fish-zlib-");
-  write(join(dir, "main.fsh"), `import { deflate, ZlibError } from "node:zlib";
+test(
+  "a promise form that loses a race finishes its job on memory of its own",
+  () => {
+    needAsan();
+    const dir = scratch("fish-zlib-");
+    write(
+      join(dir, "main.fsh"),
+      `import { deflate, ZlibError } from "node:zlib";
 
 async function main(): Promise<void> throws ZlibError {
   let input: u8[] = [];
@@ -394,11 +583,26 @@ async function main(): Promise<void> throws ZlibError {
   await sleep(3000);
   console.log("done", total);
 }
-`);
-  const build = fishc(dir, ["build", "main.fsh", "-o", "main", "--sanitize", "address"]);
-  assert(build.code === 0, `the build exited with ${build.code}: ${build.err}`);
-  const ran = spawnSync("env", ["FISH_LEAKS=1", join(dir, "main")], { cwd: dir });
-  same(text(ran.stderr), "", "the program's stderr");
-  same(text(ran.stdout), "sleep won\ndone 350\n", "the program's output");
-  removed(dir);
-}, { timeout: 30_000 });
+`,
+    );
+    const build = fishc(dir, [
+      "build",
+      "main.fsh",
+      "-o",
+      "main",
+      "--sanitize",
+      "address",
+    ]);
+    assert(
+      build.code === 0,
+      `the build exited with ${build.code}: ${build.err}`,
+    );
+    const ran = spawnSync("env", ["FISH_LEAKS=1", join(dir, "main")], {
+      cwd: dir,
+    });
+    same(text(ran.stderr), "", "the program's stderr");
+    same(text(ran.stdout), "sleep won\ndone 350\n", "the program's output");
+    removed(dir);
+  },
+  { timeout: 30_000 },
+);

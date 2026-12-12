@@ -14,6 +14,7 @@ function main() {
   const n = 0;
   const ch = new Channel<i64>(n);
 }
+// spec: memory.waiting normative
 // case: channel_capacity_too_large
 // panic: a channel's capacity is too large to allocate
 async function main() {

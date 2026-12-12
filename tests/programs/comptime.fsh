@@ -109,6 +109,31 @@ function main() {
   console.log(f2?.code ?? -1, g2?.code ?? -1);
   console.log(total());
 }
+// case: comptime_backtrace
+// error: this comptime code panicked: attempt to divide by zero
+// error: note: it panicked here
+// error: note: in 'ratio', called here
+// error: note: in 'scaled', called here
+// A comptime panic lists the comptime calls that led to it, innermost first.
+function ratio(a: i64, b: i64): i64 { return a / b; }
+function scaled(n: i64): i64 { return ratio(n, 0) * 2; }
+function main() { console.log(comptime scaled(3)); }
+// case: comptime_backtrace_deep
+// error: this comptime code panicked: attempt to divide by zero
+// error: note: in 'down', called here
+// error: note: in 'down', called here, with 11 calls between this one and the one above left out
+// A deep chain keeps five calls at each end and counts the ones between.
+function down(n: i64): i64 { return n === 0 ? 1 / n : down(n - 1); }
+function main() { console.log(comptime down(20)); }
+// case: comptime_backtrace_thrown
+// error: this comptime code threw an error it didn't catch
+// error: note: in 'parse', called here
+// An error comptime code throws and doesn't catch lists its calls too.
+function parse(s: string): i64 throws Error {
+  if (s === "") throw new Error("empty");
+  return 1;
+}
+function main() { console.log(comptime parse("")); }
 // case: comptime_block_break
 // error: 'break' can't leave a comptime block
 // A comptime block runs while compiling, so nothing in it can jump out to the program.
@@ -158,9 +183,11 @@ const Y = X.a ?? 5;
 function main() { console.log(X.b, X.a ?? 0, Y); }
 // case: comptime_const_runtime
 // error: 'Promise<TcpListener> throws IoError' can't be computed while compiling
-// A top-level const needing run-time work, like a socket, is refused, naming it.
-const L = TcpListener.bind("127.0.0.1", 0);
-async function main(): Promise<void> {}
+// A comptime value needing run-time work, like a socket, is refused, naming it; a top-level const
+// like it is made at start-up instead.
+async function main(): Promise<void> {
+  const L = comptime TcpListener.bind("127.0.0.1", 0);
+}
 // case: comptime_consts
 // expect: 4 hello world 1048576 16 mul 64 -1
 // Top-level consts are computed while compiling and read from any function; comptime blocks
@@ -552,31 +579,61 @@ function main() { console.log(outer(2), outer(3)); }
 // case: comptime_param_closure_read
 // expect: 21 31
 // Comptime code in a closure reads its function's comptime parameter.
-function outer(comptime n: i64): i64 { const f = (x: i64) => (comptime n * 10) + x; return f(1); }
-function main() { console.log(outer(2), outer(3)); }
+function outer(comptime n: i64): i64 {
+  const f = (x: i64) => (comptime n) * 10 + x;
+  return f(1);
+}
+function main() {
+  console.log(outer(2), outer(3));
+}
 // case: comptime_param_default
 // expect: 3 5 3
 // A call leaving out a comptime parameter with a default passes the default while compiling.
-function times(x: i64, comptime n: i64 = 3): i64 { return x * n; }
-function main() { console.log(times(1), times(1, 5), times(1, 3)); }
+function times(x: i64, comptime n: i64 = 3): i64 {
+  return x * n;
+}
+function main() {
+  console.log(times(1), times(1, 5), times(1, 3));
+}
 // case: comptime_param_default_kinds
 // expect: hi! 2 -1 false
 // A default may be a string, an array of strings, a negative integer or a boolean.
-function shout(s: string, comptime end: string = "!"): string { return s + end; }
-function count(comptime names: string[] = ["a", "b"]): i64 { return names.length as i64; }
-function low(comptime n: i64 = -1): i64 { return n; }
-function flag(comptime on: boolean = false): boolean { return on; }
-function main() { console.log(shout("hi"), count(), low(), flag()); }
+function shout(s: string, comptime end: string = "!"): string {
+  return s + end;
+}
+function count(comptime names: string[] = ["a", "b"]): i64 {
+  return names.length as i64;
+}
+function low(comptime n: i64 = -1): i64 {
+  return n;
+}
+function flag(comptime on: boolean = false): boolean {
+  return on;
+}
+function main() {
+  console.log(shout("hi"), count(), low(), flag());
+}
 // case: comptime_param_default_method
 // expect: 20 30
 // A method's comptime parameter takes a default too.
-class Scale { by(x: i64, comptime k: i64 = 10): i64 { return x * k; } }
-function main() { const s = new Scale(); console.log(s.by(2), s.by(3)); }
+class Scale {
+  by(x: i64, comptime k: i64 = 10): i64 {
+    return x * k;
+  }
+}
+function main() {
+  const s = new Scale();
+  console.log(s.by(2), s.by(3));
+}
 // case: comptime_param_default_after
 // expect: 7 9
 // A defaulted comptime parameter may follow a comptime one without a default.
-function add(comptime a: i64, comptime b: i64 = 5): i64 { return a + b; }
-function main() { console.log(add(2), add(4)); }
+function add(comptime a: i64, comptime b: i64 = 5): i64 {
+  return a + b;
+}
+function main() {
+  console.log(add(2), add(4));
+}
 // case: comptime_param_default_comptime_block
 // error: this comptime code threw an error it didn't catch: IoError: too many
 // A comptime block checks the default as it checks a value passed.
@@ -586,23 +643,37 @@ function cap(comptime n: i64 = 100): i64 {
   }
   return n;
 }
-function main() { console.log(cap()); }
+function main() {
+  console.log(cap());
+}
 // case: comptime_param_default_literal
 // error: a comptime parameter's default is given in place of the argument at each call leaving it out, so it is a literal
 // A default that isn't a literal could name something the caller can't see.
 const N = 3;
-function f(comptime n: i64 = N + 1): i64 { return n; }
-function main() { console.log(f()); }
+function f(comptime n: i64 = N + 1): i64 {
+  return n;
+}
+function main() {
+  console.log(f());
+}
 // case: comptime_param_default_type
 // error: is not assignable to parameter of type 'string'
 // A default is checked against its parameter's type as a value passed is.
-function f(comptime s: string = 3): string { return s; }
-function main() { console.log(f()); }
+function f(comptime s: string = 3): string {
+  return s;
+}
+function main() {
+  console.log(f());
+}
 // case: comptime_param_default_order
 // error: a parameter with a default has to come after the required ones
 // A comptime default comes after the required parameters, as any default does.
-function f(comptime n: i64 = 1, x: i64): i64 { return n + x; }
-function main() { console.log(f(1, 2)); }
+function f(comptime n: i64 = 1, x: i64): i64 {
+  return n + x;
+}
+function main() {
+  console.log(f(1, 2));
+}
 // case: comptime_param_dyn
 // error: its method 'scaled' takes a comptime parameter, so it has a version per value and no one method a Dyn could call
 // A method with a comptime parameter can't be one a Dyn calls.
@@ -797,8 +868,15 @@ function main() {
 // expect: 1 4
 // Comptime code's console.log is a note the build prints at the call; nothing prints at run time.
 // A top-level const that prints is made as the program starts instead, so its line is output.
-function say(): i64 { console.log("hi"); console.log("n =", 3, [1, 2], { a: "x" }, true); return 1; }
-function table(): i64 { console.log("table ready"); return 4; }
+function say(): i64 {
+  console.log("hi");
+  console.log("n =", 3, [1, 2], { a: "x" }, true);
+  return 1;
+}
+function table(): i64 {
+  console.log("table ready");
+  return 4;
+}
 const SIZE = table();
 function main() { console.log(comptime say(), SIZE); }
 // case: comptime_runtime_local
@@ -1268,8 +1346,13 @@ function main() {
   for (const x of comptime range(0, 3)) console.log(x);
 }
 // case: comptime_regex_replace
+// error: 'replace' with a regex isn't supported in comptime code yet
+function main() {
+  console.log(comptime "foo boo".replace(/o/g, "0"));
+}
+// case: comptime_regex_replace_const
 // expect: f00 b00
-// What comptime doesn't run yet is computed on the const's first read.
+// What comptime doesn't run yet is computed when the program runs.
 const AT_BUILD = "foo boo".replace(/o/g, "0");
 function main() {
   console.log(AT_BUILD);

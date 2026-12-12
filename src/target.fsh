@@ -1,28 +1,62 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { spawnSync } from "std:child_process";
+import { createHash } from "std:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+} from "std:fs";
+import { basename, dirname, join, resolve } from "std:path";
 import type { BuildInfo } from "./compilation.fsh";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "std:os";
 
 // Build targets: the four v1 platforms and Linux over musl for static binaries, named by their
 // Rust triples, and the clang flags that build for one from the host fishc runs on.
 
-export const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl", "wasm32-wasip1", "wasm32-wasip2", "browser", "x86_64-w64-windows-gnu", "aarch64-w64-windows-gnu", "lambda", "lambda-arm64", "edge", "js", "thumbv7em-none-eabihf", "riscv32imc-unknown-none-elf"];
+export const TARGETS = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-musl",
+  "x86_64-unknown-linux-musl",
+  "wasm32-wasip1",
+  "wasm32-wasip2",
+  "browser",
+  "x86_64-w64-windows-gnu",
+  "aarch64-w64-windows-gnu",
+  "lambda",
+  "lambda-arm64",
+  "edge",
+  "js",
+  "thumbv7em-none-eabihf",
+  "riscv32imc-unknown-none-elf",
+];
 
 // A WebAssembly module over WASI preview 1, the same module with a JavaScript loader giving it
 // those calls in a page, one answering a request a Workers-style fetch hands it, and a component
 // over WASI preview 2.
-export const isWasm = (triple: string) => triple === "wasm32-wasip1" || triple === "wasm32-wasip2" || triple === "browser" || triple === "edge";
+export const isWasm = (triple: string) =>
+  triple === "wasm32-wasip1" ||
+  triple === "wasm32-wasip2" ||
+  triple === "browser" ||
+  triple === "edge";
 
 // An AWS Lambda function's bootstrap: a static Linux executable over musl, zipped.
-export const isLambda = (triple: string) => triple === "lambda" || triple === "lambda-arm64";
-const lambdaCpu = (triple: string) => (triple === "lambda-arm64" ? "aarch64" : "x86_64");
+export const isLambda = (triple: string) =>
+  triple === "lambda" || triple === "lambda-arm64";
+const lambdaCpu = (triple: string) =>
+  triple === "lambda-arm64" ? "aarch64" : "x86_64";
 
 // Windows over the MinGW ABI, with UCRT as its C library.
-export const isWindows = (triple: string) => triple.endsWith("-w64-windows-gnu");
+export const isWindows = (triple: string) =>
+  triple.endsWith("-w64-windows-gnu");
 
 // A microcontroller with no OS: a Cortex-M4F or an ESP32-C3's RISC-V core.
-export const isBareMetal = (triple: string) => triple === "thumbv7em-none-eabihf" || triple === "riscv32imc-unknown-none-elf";
+export const isBareMetal = (triple: string) =>
+  triple === "thumbv7em-none-eabihf" ||
+  triple === "riscv32imc-unknown-none-elf";
 
 // `compile` goes to every clang compile, and `compile` then `link` to the final link. The host's
 // own target has both empty, so its builds and cache keys are what they were before targets.
@@ -33,9 +67,29 @@ export const isBareMetal = (triple: string) => triple === "thumbv7em-none-eabihf
 // rather than speed.
 // `package` is the directory of the program built, where process.build reads its version and commit.
 // `opt` is `--opt`'s level, which replaces the one `--release` or a dev build would choose.
-export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean; allocator?: string; package?: string; opt?: string };
+// `ownership` builds the runtime checking that each value it owns is dropped exactly once and
+// that a value read through a borrow hasn't been dropped, `--sanitize ownership`.
+export type Target = {
+  triple: string;
+  compile: string[];
+  link: string[];
+  ar: string;
+  sanitize?: string;
+  cc?: string;
+  linker?: string;
+  size?: boolean;
+  allocator?: string;
+  package?: string;
+  opt?: string;
+  ownership?: boolean;
+};
 
-export const HOST_TARGET: Target = { triple: "", compile: [], link: [], ar: "ar" };
+export const HOST_TARGET: Target = {
+  triple: "",
+  compile: [],
+  link: [],
+  ar: "ar",
+};
 
 // The host as a target, made fresh for a caller to own.
 export function hostTarget(): Target {
@@ -44,34 +98,69 @@ export function hostTarget(): Target {
 
 // A copy of `target` for a caller to own.
 export function copyTarget(target: Ref<Target>): Target {
-  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size, allocator: target.allocator, package: target.package, opt: target.opt };
+  return {
+    triple: target.triple,
+    compile: [...target.compile],
+    link: [...target.link],
+    ar: target.ar,
+    sanitize: target.sanitize,
+    cc: target.cc,
+    linker: target.linker,
+    size: target.size,
+    allocator: target.allocator,
+    package: target.package,
+    opt: target.opt,
+    ownership: target.ownership,
+  };
 }
 
 export const LINKERS = ["system", "lld", "mold"];
 
 // The linkers searched for when none is chosen, fastest first, by OS. On macOS Apple's own links
 // faster than lld, so none is.
-const faster = (os: string): string[] => (os === "Linux" ? ["mold", "lld"] : []);
+const faster = (os: string): string[] =>
+  os === "Linux" ? ["mold", "lld"] : [];
 
 // The flags choosing the linker for `target`'s final link: nothing when its own link flags already
 // pick one or the platform's is chosen; for a linker chosen, the flag, or an Error when it isn't on
 // PATH; for none chosen, the first of the faster ones on PATH, else nothing.
 /** @throws {Error} */
-export function linkerFlags(target: Ref<Target>, given?: string, which?: (tool: string) => string | null): string[] {
+export function linkerFlags(
+  target: Ref<Target>,
+  given?: string,
+  which?: (tool: string) => string | null,
+): string[] {
   const none: string[] = [];
-  if (target.linker === "system" || target.link.some((f) => f.startsWith("-fuse-ld="))) return none;
+  if (
+    target.linker === "system" ||
+    target.link.some((f) => f.startsWith("-fuse-ld="))
+  )
+    return none;
   const host = given ?? hostTriple();
   const triple = target.triple !== "" ? target.triple : host;
   // A target with a clang or a link of its own, such as WebAssembly's or a microcontroller's, keeps
   // the linker that link names.
-  const own = target.cc !== undefined || (triple !== undefined && (isWasm(triple) || isWindows(triple) || isBareMetal(triple) || isLambda(triple)));
+  const own =
+    target.cc !== undefined ||
+    (triple !== undefined &&
+      (isWasm(triple) ||
+        isWindows(triple) ||
+        isBareMetal(triple) ||
+        isLambda(triple)));
   if (target.linker === undefined && own) return none;
   const os = triple === undefined ? "Linux" : osOf(triple);
   const binary = (l: string) => (os === "macOS" ? `ld64.${l}` : `ld.${l}`);
-  const found = (l: string) => (which === undefined ? Bun.which(binary(l)) : which(binary(l))) !== null;
+  const found = (l: string) =>
+    (which === undefined ? Bun.which(binary(l)) : which(binary(l))) !== null;
   if (target.linker !== undefined) {
-    if (!LINKERS.includes(target.linker)) throw new Error(`fishc: unknown linker '${target.linker}'; use one of ${LINKERS.join(", ")}`);
-    if (!found(target.linker)) throw new Error(`fishc: '--linker ${target.linker}' links with '${binary(target.linker)}', which isn't on PATH; install ${target.linker}, or leave out '--linker' to use the fastest linker found`);
+    if (!LINKERS.includes(target.linker))
+      throw new Error(
+        `fishc: unknown linker '${target.linker}'; use one of ${LINKERS.join(", ")}`,
+      );
+    if (!found(target.linker))
+      throw new Error(
+        `fishc: '--linker ${target.linker}' links with '${binary(target.linker)}', which isn't on PATH; install ${target.linker}, or leave out '--linker' to use the fastest linker found`,
+      );
     return [`-fuse-ld=${target.linker}`];
   }
   for (const l of faster(os)) if (found(l)) return [`-fuse-ld=${l}`];
@@ -80,13 +169,22 @@ export function linkerFlags(target: Ref<Target>, given?: string, which?: (tool: 
 
 // Apple's linker gives each link a UUID of its own unless told to be reproducible; lld, mold and GNU
 // ld derive theirs from what they write. `chosen` is what `linkerFlags` gave the target.
-export function reproducibleFlags(target: Ref<Target>, chosen: Ref<string[]>, given?: string): string[] {
-  const triple = target.triple !== "" ? target.triple : given ?? hostTriple();
-  const apple = triple !== undefined && osOf(triple) === "macOS" && chosen.length === 0 && !target.link.some((f) => f.startsWith("-fuse-ld="));
+export function reproducibleFlags(
+  target: Ref<Target>,
+  chosen: Ref<string[]>,
+  given?: string,
+): string[] {
+  const triple = target.triple !== "" ? target.triple : (given ?? hostTriple());
+  const apple =
+    triple !== undefined &&
+    osOf(triple) === "macOS" &&
+    chosen.length === 0 &&
+    !target.link.some((f) => f.startsWith("-fuse-ld="));
   return apple ? ["-Wl,-reproducible"] : [];
 }
 
-const osOf = (triple: string) => (triple.includes("-apple-") ? "macOS" : "Linux");
+const osOf = (triple: string) =>
+  triple.includes("-apple-") ? "macOS" : "Linux";
 const musl = (triple: string) => triple.endsWith("-musl");
 
 // The triple of the machine running fishc, if it is one of the targets.
@@ -105,11 +203,17 @@ function ownMappings(): string {
   }
 }
 
-export function hostTriple(platform: string = process.platform, arch: string = process.arch, onMusl?: boolean): string | undefined {
-  const cpu = arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : undefined;
+export function hostTriple(
+  platform: string = process.platform,
+  arch: string = process.arch,
+  onMusl?: boolean,
+): string | undefined {
+  const cpu =
+    arch === "arm64" ? "aarch64" : arch === "x64" ? "x86_64" : undefined;
   if (cpu === undefined) return undefined;
   if (platform === "darwin") return `${cpu}-apple-darwin`;
-  if (platform === "linux") return `${cpu}-unknown-linux-${onMusl ?? runsOnMusl() ? "musl" : "gnu"}`;
+  if (platform === "linux")
+    return `${cpu}-unknown-linux-${(onMusl ?? runsOnMusl()) ? "musl" : "gnu"}`;
   return undefined;
 }
 
@@ -119,16 +223,43 @@ export function hostTriple(platform: string = process.platform, arch: string = p
 // Linux over the other libc, musl or glibc, needs that libc's sysroot too.
 // Throws an Error whose message is the user-facing reason. `host` is the machine's own when left out.
 /** @throws {Error} */
-export function resolveTarget(triple: string | undefined, sysroot: string | undefined, given?: string, which?: (tool: string) => string | null, found?: (path: string) => boolean): Target {
-  if (triple !== undefined && isWasm(triple)) return wasmTarget(triple, sysroot, which, found);
-  if (triple !== undefined && isWindows(triple)) return windowsTarget(triple, sysroot, found);
-  if (triple !== undefined && isBareMetal(triple)) return bareMetalTarget(triple, which, found);
-  if (triple !== undefined && isLambda(triple)) return { ...staticTarget(resolveTarget(`${lambdaCpu(triple)}-unknown-linux-musl`, sysroot, given, which)), triple };
+export function resolveTarget(
+  triple: string | undefined,
+  sysroot: string | undefined,
+  given?: string,
+  which?: (tool: string) => string | null,
+  found?: (path: string) => boolean,
+): Target {
+  if (triple !== undefined && isWasm(triple))
+    return wasmTarget(triple, sysroot, which, found);
+  if (triple !== undefined && isWindows(triple))
+    return windowsTarget(triple, sysroot, found);
+  if (triple !== undefined && isBareMetal(triple))
+    return bareMetalTarget(triple, which, found);
+  if (triple !== undefined && isLambda(triple))
+    return {
+      ...staticTarget(
+        resolveTarget(
+          `${lambdaCpu(triple)}-unknown-linux-musl`,
+          sysroot,
+          given,
+          which,
+        ),
+      ),
+      triple,
+    };
   const host = given ?? hostTriple();
   // Cached objects compile in an empty directory of their own, where a relative path means nothing.
-  sysroot = sysroot !== undefined && sysroot !== "" ? resolve(sysroot) : undefined;
-  if (triple === undefined || triple === host) return sysroot !== undefined ? { ...HOST_TARGET, triple: host ?? "", compile: ["--sysroot", sysroot] } : HOST_TARGET;
-  if (!TARGETS.includes(triple)) throw new Error(`fishc build: unknown target '${triple}'; use one of ${TARGETS.join(", ")}`);
+  sysroot =
+    sysroot !== undefined && sysroot !== "" ? resolve(sysroot) : undefined;
+  if (triple === undefined || triple === host)
+    return sysroot !== undefined
+      ? { ...HOST_TARGET, triple: host ?? "", compile: ["--sysroot", sysroot] }
+      : HOST_TARGET;
+  if (!TARGETS.includes(triple))
+    throw new Error(
+      `fishc build: unknown target '${triple}'; use one of ${TARGETS.join(", ")}`,
+    );
   const os = osOf(triple);
   const foreign = host === undefined || osOf(host) !== os;
   if ((foreign || musl(triple) !== musl(host!)) && sysroot === undefined) {
@@ -137,26 +268,52 @@ export function resolveTarget(triple: string | undefined, sysroot: string | unde
       : os === "Linux"
         ? "a Linux sysroot, a directory holding the target's /usr/include and /usr/lib with glibc and libgcc"
         : "a macOS SDK, such as the MacOSX.sdk directory from Xcode's command-line tools";
-    throw new Error(`fishc build: building for ${triple} from ${host !== undefined ? osOf(host) : "this machine"} needs ${what}; give it with --sysroot <dir> or FISH_SYSROOT`);
+    throw new Error(
+      `fishc build: building for ${triple} from ${host !== undefined ? osOf(host) : "this machine"} needs ${what}; give it with --sysroot <dir> or FISH_SYSROOT`,
+    );
   }
   const lld = foreign || osOf(host!) === "Linux";
   const linker = os === "Linux" ? "ld.lld" : "ld64.lld";
-  if (lld && (which === undefined ? Bun.which(linker) : which(linker)) === null) {
-    const install = host !== undefined && osOf(host) === "macOS" ? "'brew install lld'" : "your package manager's lld package, such as 'apt install lld'";
-    throw new Error(`fishc build: building for ${triple} links with lld, and '${linker}' isn't on PATH; install it with ${install}`);
+  if (
+    lld &&
+    (which === undefined ? Bun.which(linker) : which(linker)) === null
+  ) {
+    const install =
+      host !== undefined && osOf(host) === "macOS"
+        ? "'brew install lld'"
+        : "your package manager's lld package, such as 'apt install lld'";
+    throw new Error(
+      `fishc build: building for ${triple} links with lld, and '${linker}' isn't on PATH; install it with ${install}`,
+    );
   }
   // The IR names no triple, which clang warns of when given one. A darwin triple names no macOS
   // version, which clang off a Mac reads as one too old for thread-locals; the oldest each
   // architecture's Rust target supports is used, as Rust does.
-  const macos: string[] = os === "macOS" ? [`-mmacosx-version-min=${triple.startsWith("x86_64") ? "10.12" : "11.0"}`] : [];
+  const macos: string[] =
+    os === "macOS"
+      ? [
+          `-mmacosx-version-min=${triple.startsWith("x86_64") ? "10.12" : "11.0"}`,
+        ]
+      : [];
   const roots: string[] = sysroot !== undefined ? ["--sysroot", sysroot] : [];
   const link: string[] = lld ? ["-fuse-ld=lld"] : [];
-  return { triple, compile: ["-target", triple, "-Wno-override-module", ...macos, ...roots], link, ar: foreign ? "llvm-ar" : "ar" };
+  return {
+    triple,
+    compile: ["-target", triple, "-Wno-override-module", ...macos, ...roots],
+    link,
+    ar: foreign ? "llvm-ar" : "ar",
+  };
 }
 
 // Where Homebrew's wasi-libc and wasi-runtimes put the sysroot and compiler-rt's builtins.
-const WASI_SYSROOTS = ["/opt/homebrew/opt/wasi-libc/share/wasi-sysroot", "/usr/local/opt/wasi-libc/share/wasi-sysroot"];
-const WASI_RUNTIMES = ["/opt/homebrew/opt/wasi-runtimes/share/wasi-runtimes/lib", "/usr/local/opt/wasi-runtimes/share/wasi-runtimes/lib"];
+const WASI_SYSROOTS = [
+  "/opt/homebrew/opt/wasi-libc/share/wasi-sysroot",
+  "/usr/local/opt/wasi-libc/share/wasi-sysroot",
+];
+const WASI_RUNTIMES = [
+  "/opt/homebrew/opt/wasi-runtimes/share/wasi-runtimes/lib",
+  "/usr/local/opt/wasi-runtimes/share/wasi-runtimes/lib",
+];
 
 // wasm32-wasip1 over wasi-libc. WASI has no signals, process clocks or mmap of its own, which
 // wasi-libc emulates in libraries of their own. The module exports `_start`, linked by wasm-ld with
@@ -166,19 +323,78 @@ const WASI_RUNTIMES = ["/opt/homebrew/opt/wasi-runtimes/share/wasi-runtimes/lib"
 // component's core module: over wasi-libc's preview 2 build, linked by wasm-ld itself rather than
 // the wasm-component-ld clang reaches for there, since wasm-tools makes the component.
 /** @throws {Error} */
-function wasmTarget(triple: string, sysroot: string | undefined, which?: (tool: string) => string | null, found?: (path: string) => boolean): Target {
-  const exists = (path: string): boolean => (found === undefined ? existsSync(path) : found(path));
-  const root = sysroot !== undefined && sysroot !== "" ? resolve(sysroot) : WASI_SYSROOTS.find((d) => exists(d));
-  if (root === undefined) throw new Error(`fishc build: building for ${triple} needs a WASI sysroot, wasi-libc's headers and libraries; install it with 'brew install wasi-libc wasi-runtimes', or give one with --sysroot <dir> or FISH_SYSROOT`);
-  if ((which === undefined ? Bun.which("wasm-ld") : which("wasm-ld")) === null) throw new Error(`fishc build: building for ${triple} links with wasm-ld, which isn't on PATH; install it with 'brew install lld', or your package manager's lld package`);
+function wasmTarget(
+  triple: string,
+  sysroot: string | undefined,
+  which?: (tool: string) => string | null,
+  found?: (path: string) => boolean,
+): Target {
+  const exists = (path: string): boolean =>
+    found === undefined ? existsSync(path) : found(path);
+  const root =
+    sysroot !== undefined && sysroot !== ""
+      ? resolve(sysroot)
+      : WASI_SYSROOTS.find((d) => exists(d));
+  if (root === undefined)
+    throw new Error(
+      `fishc build: building for ${triple} needs a WASI sysroot, wasi-libc's headers and libraries; install it with 'brew install wasi-libc wasi-runtimes', or give one with --sysroot <dir> or FISH_SYSROOT`,
+    );
+  if ((which === undefined ? Bun.which("wasm-ld") : which("wasm-ld")) === null)
+    throw new Error(
+      `fishc build: building for ${triple} links with wasm-ld, which isn't on PATH; install it with 'brew install lld', or your package manager's lld package`,
+    );
   const wasi = triple === "wasm32-wasip2" ? "wasm32-wasip2" : "wasm32-wasip1";
-  if (wasi === "wasm32-wasip2" && (which === undefined ? Bun.which("wasm-tools") : which("wasm-tools")) === null) throw new Error(`fishc build: building for ${triple} makes a component with wasm-tools, which isn't on PATH; install it with 'brew install wasm-tools' or 'cargo install wasm-tools'`);
-  const builtins = [join(root, "lib", wasi, "libclang_rt.builtins-wasm32.a"), ...WASI_RUNTIMES.map((d) => join(d, `wasm32-unknown-${wasi.slice(7)}`, "libclang_rt.builtins.a"))].find((f) => exists(f));
-  if (builtins === undefined) throw new Error(`fishc build: building for ${triple} links compiler-rt's builtins for wasm32, which weren't found; install them with 'brew install wasi-runtimes'`);
-  const emulated = ["-D_WASI_EMULATED_SIGNAL", "-D_WASI_EMULATED_PROCESS_CLOCKS", "-D_WASI_EMULATED_GETPID", "-D_WASI_EMULATED_MMAN"];
-  const libraries = ["-lwasi-emulated-signal", "-lwasi-emulated-process-clocks", "-lwasi-emulated-getpid", "-lwasi-emulated-mman"];
+  if (
+    wasi === "wasm32-wasip2" &&
+    (which === undefined ? Bun.which("wasm-tools") : which("wasm-tools")) ===
+      null
+  )
+    throw new Error(
+      `fishc build: building for ${triple} makes a component with wasm-tools, which isn't on PATH; install it with 'brew install wasm-tools' or 'cargo install wasm-tools'`,
+    );
+  const builtins = [
+    join(root, "lib", wasi, "libclang_rt.builtins-wasm32.a"),
+    ...WASI_RUNTIMES.map((d) =>
+      join(d, `wasm32-unknown-${wasi.slice(7)}`, "libclang_rt.builtins.a"),
+    ),
+  ].find((f) => exists(f));
+  if (builtins === undefined)
+    throw new Error(
+      `fishc build: building for ${triple} links compiler-rt's builtins for wasm32, which weren't found; install them with 'brew install wasi-runtimes'`,
+    );
+  const emulated = [
+    "-D_WASI_EMULATED_SIGNAL",
+    "-D_WASI_EMULATED_PROCESS_CLOCKS",
+    "-D_WASI_EMULATED_GETPID",
+    "-D_WASI_EMULATED_MMAN",
+  ];
+  const libraries = [
+    "-lwasi-emulated-signal",
+    "-lwasi-emulated-process-clocks",
+    "-lwasi-emulated-getpid",
+    "-lwasi-emulated-mman",
+  ];
   const linker: string[] = wasi === "wasm32-wasip2" ? ["-fuse-ld=lld"] : [];
-  return { triple, compile: ["-target", wasi, "--sysroot", root, "-Wno-override-module", ...emulated], link: [...linker, "-nodefaultlibs", "-lc", ...libraries, builtins, "-Wl,-z,stack-size=8388608"], ar: "llvm-ar" };
+  return {
+    triple,
+    compile: [
+      "-target",
+      wasi,
+      "--sysroot",
+      root,
+      "-Wno-override-module",
+      ...emulated,
+    ],
+    link: [
+      ...linker,
+      "-nodefaultlibs",
+      "-lc",
+      ...libraries,
+      builtins,
+      "-Wl,-z,stack-size=8388608",
+    ],
+    ar: "llvm-ar",
+  };
 }
 
 // Windows through llvm-mingw, a toolchain holding a clang, lld, compiler-rt, libunwind and the
@@ -188,56 +404,123 @@ function wasmTarget(triple: string, sysroot: string | undefined, which?: (tool: 
 // the system's own: winpthreads and libunwind are inside it. Winsock, ntdll's AFD calls the reactor
 // polls sockets with, and the system's random source are Windows libraries.
 /** @throws {Error} */
-function windowsTarget(triple: string, sysroot: string | undefined, found?: (path: string) => boolean): Target {
-  const exists = (path: string): boolean => (found === undefined ? existsSync(path) : found(path));
+function windowsTarget(
+  triple: string,
+  sysroot: string | undefined,
+  found?: (path: string) => boolean,
+): Target {
+  const exists = (path: string): boolean =>
+    found === undefined ? existsSync(path) : found(path);
   const cpu = triple.split("-")[0]!;
   const mingw = `${cpu}-w64-mingw32`;
   const get = `download llvm-mingw's ucrt release for this machine from https://github.com/mstorsjo/llvm-mingw/releases, unpack it, and give its directory with --sysroot <dir> or FISH_SYSROOT`;
-  if (sysroot === undefined || sysroot === "") throw new Error(`fishc build: building for ${triple} needs llvm-mingw; ${get}`);
+  if (sysroot === undefined || sysroot === "")
+    throw new Error(
+      `fishc build: building for ${triple} needs llvm-mingw; ${get}`,
+    );
   const root = resolve(sysroot);
   const cc = join(root, "bin", "clang");
-  if (!exists(cc) || !exists(join(root, mingw))) throw new Error(`fishc build: ${root} isn't an llvm-mingw toolchain for ${triple}: it needs bin/clang and ${mingw}; ${get}`);
-  return { triple, compile: ["-target", triple, "-Wno-override-module", "-D_WIN32_WINNT=0x0A00"], link: ["-static", "-lws2_32", "-lntdll", "-lbcrypt"], ar: join(root, "bin", "llvm-ar"), cc };
+  if (!exists(cc) || !exists(join(root, mingw)))
+    throw new Error(
+      `fishc build: ${root} isn't an llvm-mingw toolchain for ${triple}: it needs bin/clang and ${mingw}; ${get}`,
+    );
+  return {
+    triple,
+    compile: [
+      "-target",
+      triple,
+      "-Wno-override-module",
+      "-D_WIN32_WINNT=0x0A00",
+    ],
+    link: ["-static", "-lws2_32", "-lntdll", "-lbcrypt"],
+    ar: join(root, "bin", "llvm-ar"),
+    cc,
+  };
 }
 
 // Windows unwinds through SEH, whose tables name a personality of their own: the C personality's
 // SEH form, which libunwind gives as GCC does.
 export function forTarget(ir: string, target: Ref<Target>): string {
-  return isWindows(target.triple) ? ir.replaceAll("@__gcc_personality_v0", "@__gcc_personality_seh0") : ir;
+  return isWindows(target.triple)
+    ? ir.replaceAll("@__gcc_personality_v0", "@__gcc_personality_seh0")
+    : ir;
 }
 
 // Homebrew's LLVM, whose clang has the ARM and RISC-V backends Apple's lacks.
-const BREW_CLANGS = ["/opt/homebrew/opt/llvm/bin/clang", "/usr/local/opt/llvm/bin/clang"];
+const BREW_CLANGS = [
+  "/opt/homebrew/opt/llvm/bin/clang",
+  "/usr/local/opt/llvm/bin/clang",
+];
 
 // Where `gcc` keeps libgcc for a core built with `cpu`, or "" when it can't say.
 function libgccOf(gcc: string, cpu: Ref<string[]>): string {
-  try {
-    const asked = Bun.spawnSync([gcc, ...cpu, "-print-libgcc-file-name"]);
-    return asked.exitCode === 0 ? new TextDecoder().decode(asked.stdout).trim() : "";
-  } catch (_e) {
-    return "";
-  }
+  const asked = spawnSync(gcc, [...cpu, "-print-libgcc-file-name"]);
+  return asked.status === 0
+    ? new TextDecoder().decode(asked.stdout).trim()
+    : "";
 }
 
 // A microcontroller build: clang for the core with nothing of the host's, linked by lld with
 // libgcc from the GNU bare-metal toolchain, whose helpers do the 64-bit and floating-point
 // arithmetic the core has no instructions for.
 /** @throws {Error} */
-function bareMetalTarget(triple: string, which?: (tool: string) => string | null, found?: (path: string) => boolean): Target {
-  const exists = (path: string): boolean => (found === undefined ? existsSync(path) : found(path));
-  const lookup = (tool: string): string | null => (which === undefined ? Bun.which(tool) : which(tool));
+function bareMetalTarget(
+  triple: string,
+  which?: (tool: string) => string | null,
+  found?: (path: string) => boolean,
+): Target {
+  const exists = (path: string): boolean =>
+    found === undefined ? existsSync(path) : found(path);
+  const lookup = (tool: string): string | null =>
+    which === undefined ? Bun.which(tool) : which(tool);
   const arm = triple.startsWith("thumb");
-  const cc = process.platform === "darwin" ? BREW_CLANGS.find((c) => exists(c)) : lookup("clang") ?? undefined;
-  if (cc === undefined) throw new Error(`fishc build: building for ${triple} needs clang with the ${arm ? "ARM" : "RISC-V"} backend, which Apple's clang lacks; install it with 'brew install llvm lld'`);
-  if (lookup("ld.lld") === null) throw new Error(`fishc build: building for ${triple} links with ld.lld, which isn't on PATH; install it with 'brew install lld', or your package manager's lld package`);
-  const cpu = arm ? ["-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=hard", "-mfpu=fpv4-sp-d16"] : ["-march=rv32imc", "-mabi=ilp32"];
-  const gccs = arm ? ["arm-none-eabi-gcc"] : ["riscv64-elf-gcc", "riscv64-unknown-elf-gcc"];
+  const cc =
+    process.platform === "darwin"
+      ? BREW_CLANGS.find((c) => exists(c))
+      : (lookup("clang") ?? undefined);
+  if (cc === undefined)
+    throw new Error(
+      `fishc build: building for ${triple} needs clang with the ${arm ? "ARM" : "RISC-V"} backend, which Apple's clang lacks; install it with 'brew install llvm lld'`,
+    );
+  if (lookup("ld.lld") === null)
+    throw new Error(
+      `fishc build: building for ${triple} links with ld.lld, which isn't on PATH; install it with 'brew install lld', or your package manager's lld package`,
+    );
+  const cpu = arm
+    ? ["-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=hard", "-mfpu=fpv4-sp-d16"]
+    : ["-march=rv32imc", "-mabi=ilp32"];
+  const gccs = arm
+    ? ["arm-none-eabi-gcc"]
+    : ["riscv64-elf-gcc", "riscv64-unknown-elf-gcc"];
   const gcc = gccs.find((g) => lookup(g) !== null);
-  const install = arm ? "'brew install arm-none-eabi-gcc', or your package manager's gcc-arm-none-eabi" : "'brew install riscv64-elf-gcc', or your package manager's gcc-riscv64-unknown-elf";
-  if (gcc === undefined) throw new Error(`fishc build: building for ${triple} links libgcc from the GNU bare-metal toolchain, and ${gccs.join(" or ")} isn't on PATH; install it with ${install}`);
+  const install = arm
+    ? "'brew install arm-none-eabi-gcc', or your package manager's gcc-arm-none-eabi"
+    : "'brew install riscv64-elf-gcc', or your package manager's gcc-riscv64-unknown-elf";
+  if (gcc === undefined)
+    throw new Error(
+      `fishc build: building for ${triple} links libgcc from the GNU bare-metal toolchain, and ${gccs.join(" or ")} isn't on PATH; install it with ${install}`,
+    );
   const libgcc = libgccOf(gcc!, cpu);
-  if (libgcc === "" || !exists(libgcc)) throw new Error(`fishc build: ${gcc!} has no libgcc for ${triple}; install a build of it with multilibs for ${arm ? "Cortex-M4 hard float" : "rv32imc"}`);
-  return { triple, compile: [`--target=${arm ? triple : "riscv32-unknown-elf"}`, ...cpu, "-Wno-override-module", "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-ffunction-sections", "-fdata-sections"], link: ["-nostdlib", "-static", "-fuse-ld=lld", "-Wl,--gc-sections", libgcc], ar: "llvm-ar", cc };
+  if (libgcc === "" || !exists(libgcc))
+    throw new Error(
+      `fishc build: ${gcc!} has no libgcc for ${triple}; install a build of it with multilibs for ${arm ? "Cortex-M4 hard float" : "rv32imc"}`,
+    );
+  return {
+    triple,
+    compile: [
+      `--target=${arm ? triple : "riscv32-unknown-elf"}`,
+      ...cpu,
+      "-Wno-override-module",
+      "-ffreestanding",
+      "-fno-builtin",
+      "-fno-exceptions",
+      "-ffunction-sections",
+      "-fdata-sections",
+    ],
+    link: ["-nostdlib", "-static", "-fuse-ld=lld", "-Wl,--gc-sections", libgcc],
+    ar: "llvm-ar",
+    cc,
+  };
 }
 
 // The Docker image and platform `fishc test --target` runs a Linux target's tests in: Debian's for
@@ -250,19 +533,41 @@ export type TestImage = { image: string; platform: string; user?: string };
 // the other Mac architecture's under Rosetta, giving undefined; in Docker for Linux. Throws an Error
 // saying why for a target that can't run here.
 /** @throws {Error} */
-export function testImage(triple: string, given?: string): TestImage | undefined {
+export function testImage(
+  triple: string,
+  given?: string,
+): TestImage | undefined {
   const host = given ?? hostTriple();
   if (triple === "" || triple === host) return undefined;
-  if (!TARGETS.includes(triple) || triple === "js" || isWasm(triple) || isWindows(triple) || isBareMetal(triple) || isLambda(triple)) {
-    throw new Error(`fishc test: --target runs tests built for macOS or Linux, which ${triple} isn't`);
+  if (
+    !TARGETS.includes(triple) ||
+    triple === "js" ||
+    isWasm(triple) ||
+    isWindows(triple) ||
+    isBareMetal(triple) ||
+    isLambda(triple)
+  ) {
+    throw new Error(
+      `fishc test: --target runs tests built for macOS or Linux, which ${triple} isn't`,
+    );
   }
   const cpu = triple.split("-")[0]!;
   if (osOf(triple) === "macOS") {
     // Rosetta runs x86-64 code on Apple silicon; nothing runs ARM64 code on an Intel Mac.
-    if (host !== undefined && osOf(host) === "macOS" && (cpu === "x86_64" || host.startsWith("aarch64"))) return undefined;
-    throw new Error(`fishc test: tests built for ${triple} run only on a Mac that runs its code; run them on one, or test for a Linux target`);
+    if (
+      host !== undefined &&
+      osOf(host) === "macOS" &&
+      (cpu === "x86_64" || host.startsWith("aarch64"))
+    )
+      return undefined;
+    throw new Error(
+      `fishc test: tests built for ${triple} run only on a Mac that runs its code; run them on one, or test for a Linux target`,
+    );
   }
-  return { image: musl(triple) ? "alpine:3" : "debian:bookworm", platform: `linux/${cpu === "aarch64" ? "arm64" : "amd64"}` };
+  return {
+    image: musl(triple) ? "alpine:3" : "debian:bookworm",
+    platform: `linux/${cpu === "aarch64" ? "arm64" : "amd64"}`,
+  };
 }
 
 // The flags that give a build threads: none for WebAssembly, whose runtime runs on one.
@@ -274,10 +579,12 @@ export function threading(target: Ref<Target>): string[] {
 // can't look up names or users from a static binary.
 /** @throws {Error} */
 export function staticTarget(target: Target, given?: string): Target {
-  const triple = target.triple !== "" ? target.triple : given ?? hostTriple();
+  const triple = target.triple !== "" ? target.triple : (given ?? hostTriple());
   if (triple === undefined || !musl(triple)) {
     const cpu = triple === undefined ? "x86_64" : triple.split("-")[0]!;
-    throw new Error(`fishc build: --static links musl into the binary, so it builds only for a musl target; pass --target ${cpu}-unknown-linux-musl with a musl sysroot in --sysroot or FISH_SYSROOT`);
+    throw new Error(
+      `fishc build: --static links musl into the binary, so it builds only for a musl target; pass --target ${cpu}-unknown-linux-musl with a musl sysroot in --sysroot or FISH_SYSROOT`,
+    );
   }
   return { ...target, link: [...target.link, "-static"] };
 }
@@ -297,7 +604,10 @@ const CERTS = "/etc/ssl/certs/ca-certificates.crt";
 /** @throws {Error} */
 export function dockerfile(binary: string, container: Ref<Container>): string {
   const name = basename(binary);
-  if (/[$*?[\\"']/.test(name)) throw new Error(`fishc build: a Dockerfile reads $, *, ?, [, quotes and \\ in '${name}' specially, so '--dockerfile' can't copy it; choose another name with -o`);
+  if (/[$*?[\\"']/.test(name))
+    throw new Error(
+      `fishc build: a Dockerfile reads $, *, ?, [, quotes and \\ in '${name}' specially, so '--dockerfile' can't copy it; choose another name with -o`,
+    );
   let lines: string[] = [];
   if (container.certs) {
     lines.push("FROM alpine:3 AS certs");
@@ -312,8 +622,11 @@ export function dockerfile(binary: string, container: Ref<Container>): string {
   lines.push("USER 65532:65532");
   for (const port of container.expose) {
     const m = /^(\d{1,5})(\/(tcp|udp))?$/.exec(port);
-    const n = m === null ? 0 : Number(m[1]!) ?? 0;
-    if (n < 1 || n > 65535) throw new Error(`fishc build: '--expose ${port}' isn't a port; give a number from 1 to 65535, with '/tcp' or '/udp' after it if you like`);
+    const n = m === null ? 0 : (Number(m[1]!) ?? 0);
+    if (n < 1 || n > 65535)
+      throw new Error(
+        `fishc build: '--expose ${port}' isn't a port; give a number from 1 to 65535, with '/tcp' or '/udp' after it if you like`,
+      );
     lines.push(`EXPOSE ${port}`);
   }
   lines.push(`ENTRYPOINT ${JSON.stringify([`/${name}`])}`);
@@ -324,17 +637,27 @@ export function dockerfile(binary: string, container: Ref<Container>): string {
 // when `--dockerfile` wrote it, for this binary with any options or as fishc once wrote it without
 // a user and ports, so a rebuild works and the user's own is kept.
 /** @throws {Error | IoError} */
-export function dockerfilePath(binary: string, container: Ref<Container>): string {
+export function dockerfilePath(
+  binary: string,
+  container: Ref<Container>,
+): string {
   const name = basename(binary);
   const _checked = dockerfile(binary, container);
   const at = join(dirname(binary), "Dockerfile");
   // Compared without case, as macOS's file system names files.
-  if (name.toLowerCase() === "dockerfile") throw new Error(`fishc build: '--dockerfile' writes ${at}, which is the binary's own name; choose another name with -o`);
+  if (name.toLowerCase() === "dockerfile")
+    throw new Error(
+      `fishc build: '--dockerfile' writes ${at}, which is the binary's own name; choose another name with -o`,
+    );
   if (!existsSync(at)) return at;
   const text = readFileSync(at, "utf8");
   let expose: string[] = [];
-  for (const line of text.split("\n")) if (line.startsWith("EXPOSE ")) expose.push(line.slice(7));
-  const earlier: Container = { expose, certs: text.startsWith("FROM alpine:3 AS certs\n") };
+  for (const line of text.split("\n"))
+    if (line.startsWith("EXPOSE ")) expose.push(line.slice(7));
+  const earlier: Container = {
+    expose,
+    certs: text.startsWith("FROM alpine:3 AS certs\n"),
+  };
   const legacy = `FROM scratch\nCOPY ${JSON.stringify([name, `/${name}`])}\nENTRYPOINT ${JSON.stringify([`/${name}`])}\n`;
   let ours = text === legacy;
   try {
@@ -342,11 +665,20 @@ export function dockerfilePath(binary: string, container: Ref<Container>): strin
   } catch (_e) {
     // An EXPOSE line no build would write: someone else's file.
   }
-  if (!ours) throw new Error(`fishc build: '--dockerfile' would replace ${at}, which holds something else; move it, or build into another directory with -o`);
+  if (!ours)
+    throw new Error(
+      `fishc build: '--dockerfile' would replace ${at}, which holds something else; move it, or build into another directory with -o`,
+    );
   return at;
 }
 
-export const SANITIZERS = ["address", "thread", "undefined"];
+export const SANITIZERS = [
+  "address",
+  "thread",
+  "undefined",
+  "memory",
+  "ownership",
+];
 
 // The directory where clang keeps its runtime libraries for `triple`, sanitizers' among them.
 /** @throws {Error | IoError} */
@@ -354,8 +686,9 @@ type RuntimeDir = (triple: string) => string;
 
 /** @throws {Error | IoError} */
 function clangRuntimeDir(triple: string): string {
-  const done = Bun.spawnSync(["clang", `--target=${triple}`, "-print-runtime-dir"]);
-  if (done.exitCode !== 0) throw new Error(`clang failed:\n${new TextDecoder().decode(done.stderr)}`);
+  const done = spawnSync("clang", [`--target=${triple}`, "-print-runtime-dir"]);
+  if (done.status !== 0)
+    throw new Error(`clang failed:\n${new TextDecoder().decode(done.stderr)}`);
   return new TextDecoder().decode(done.stdout).trim();
 }
 
@@ -363,25 +696,24 @@ function clangRuntimeDir(triple: string): string {
 // beside the directory `-print-runtime-dir` names and still link it from there, as Ubuntu 26.04
 // does; asked for a file, clang gives its path when it has it and the bare name back when not.
 function clangFinds(triple: string, name: string, cc = "clang"): boolean {
-  try {
-    const done = Bun.spawnSync([cc, `--target=${triple}`, `-print-file-name=${name}`]);
-    if (done.exitCode !== 0) return false;
-    const path = new TextDecoder().decode(done.stdout).trim();
-    return path !== name && existsSync(path);
-  } catch (_e) {
-    return false;
-  }
+  const done = spawnSync(cc, [
+    `--target=${triple}`,
+    `-print-file-name=${name}`,
+  ]);
+  if (done.status !== 0) return false;
+  const path = new TextDecoder().decode(done.stdout).trim();
+  return path !== name && existsSync(path);
 }
 
-function clangHasRuntime(cc: string, triple: string, names: Ref<string[]>): boolean {
-  try {
-    const rt = Bun.spawnSync([cc, `--target=${triple}`, "-print-runtime-dir"]);
-    if (rt.exitCode === 0) {
-      const dir = new TextDecoder().decode(rt.stdout).trim();
-      if (dir !== "" && names.some((n) => existsSync(join(dir, n)))) return true;
-    }
-  } catch (_e) {
-    return false;
+function clangHasRuntime(
+  cc: string,
+  triple: string,
+  names: Ref<string[]>,
+): boolean {
+  const rt = spawnSync(cc, [`--target=${triple}`, "-print-runtime-dir"]);
+  if (rt.status === 0) {
+    const dir = new TextDecoder().decode(rt.stdout).trim();
+    if (dir !== "" && names.some((n) => existsSync(join(dir, n)))) return true;
   }
   return names.some((n) => clangFinds(triple, n, cc));
 }
@@ -392,18 +724,28 @@ function clangHasRuntime(cc: string, triple: string, names: Ref<string[]>): bool
 export function findFuzzerClang(asan = true, given?: string): string {
   const triple = given ?? hostTriple();
   if (triple === undefined || musl(triple)) {
-    throw new Error(`fishc fuzz: libFuzzer isn't available for ${triple ?? "this machine"}`);
+    throw new Error(
+      `fishc fuzz: libFuzzer isn't available for ${triple ?? "this machine"}`,
+    );
   }
   const cpu = triple.split("-")[0]!;
   const darwin = triple.includes("-apple-");
-  const fuzzerNames = darwin ? ["libclang_rt.fuzzer_osx.a"] : ["libclang_rt.fuzzer.a", `libclang_rt.fuzzer-${cpu}.a`];
-  const asanNames = darwin ? ["libclang_rt.asan_osx_dynamic.dylib"] : ["libclang_rt.asan.a", `libclang_rt.asan-${cpu}.a`];
+  const fuzzerNames = darwin
+    ? ["libclang_rt.fuzzer_osx.a"]
+    : ["libclang_rt.fuzzer.a", `libclang_rt.fuzzer-${cpu}.a`];
+  const asanNames = darwin
+    ? ["libclang_rt.asan_osx_dynamic.dylib"]
+    : ["libclang_rt.asan.a", `libclang_rt.asan-${cpu}.a`];
   let candidates: string[] = [];
   const envCc = process.env.FISH_CLANG;
   if (envCc !== undefined && envCc !== "") {
     candidates.push(envCc.includes("/") ? resolve(envCc) : envCc);
   }
-  for (const cc of ["clang", "/opt/homebrew/opt/llvm/bin/clang", "/usr/local/opt/llvm/bin/clang"]) {
+  for (const cc of [
+    "clang",
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "/usr/local/opt/llvm/bin/clang",
+  ]) {
     if (!candidates.includes(cc)) candidates.push(cc);
   }
   let sawFuzzer = false;
@@ -424,15 +766,21 @@ export function findFuzzerClang(asan = true, given?: string): string {
     if (!asan || clangHasRuntime(cc, triple, asanNames)) return cc;
   }
   if (sawFuzzer && asan) {
-    throw new Error("fishc fuzz: found libFuzzer clang without an AddressSanitizer runtime; pass --no-asan to fuzz without AddressSanitizer");
+    throw new Error(
+      "fishc fuzz: found libFuzzer clang without an AddressSanitizer runtime; pass --no-asan to fuzz without AddressSanitizer",
+    );
   }
-  const hint = darwin ? "install LLVM with 'brew install llvm' or set FISH_CLANG" : "install clang with libFuzzer (e.g. 'apt install clang') or set FISH_CLANG";
+  const hint = darwin
+    ? "install LLVM with 'brew install llvm' or set FISH_CLANG"
+    : "install clang with libFuzzer (e.g. 'apt install clang') or set FISH_CLANG";
   throw new Error(`fishc fuzz: no clang with libFuzzer was found; ${hint}`);
 }
 
 // Target flags for coverage-guided fuzzing with libFuzzer (and ASan unless disabled).
 export function fuzzerTarget(asan = true): Target {
-  const compile = asan ? ["-fsanitize=fuzzer-no-link,address", "-fno-omit-frame-pointer"] : ["-fsanitize=fuzzer-no-link", "-fno-omit-frame-pointer"];
+  const compile = asan
+    ? ["-fsanitize=fuzzer-no-link,address", "-fno-omit-frame-pointer"]
+    : ["-fsanitize=fuzzer-no-link", "-fno-omit-frame-pointer"];
   const link = asan ? ["-fsanitize=fuzzer,address"] : ["-fsanitize=fuzzer"];
   if (asan) return { triple: "", compile, link, ar: "ar", sanitize: "address" };
   return { triple: "", compile, link, ar: "ar" };
@@ -442,27 +790,72 @@ export function fuzzerTarget(asan = true): Target {
 // the C runtime and std are checked as well as the program. Frame pointers are kept so reports show
 // whole stacks. Clang ships the runtimes per target, and none for musl, so a target it has none for
 // is refused. Throws an Error whose message is the user-facing reason.
+// `ownership` is Fish's own checks rather than clang's, made in the runtime, so it goes beside any
+// one of clang's.
 /** @throws {Error | IoError} */
-export function sanitizedTarget(target: Target, kinds: string[], given?: string, runtimeDir?: RuntimeDir): Target {
+export function sanitizedTarget(
+  target: Target,
+  kinds: string[],
+  given?: string,
+  runtimeDir?: RuntimeDir,
+): Target {
   const unknown = kinds.find((k) => !SANITIZERS.includes(k));
-  if (unknown !== undefined) throw new Error(`fishc build: unknown sanitizer '${unknown}'; use one of ${SANITIZERS.join(", ")}`);
-  if (kinds.length > 1) throw new Error(`fishc build: --sanitize takes one sanitizer at a time; ${kinds.join(" and ")} can't instrument the same build`);
-  const kind = kinds[0]!;
-  const triple = target.triple !== "" ? target.triple : given ?? hostTriple();
-  if (target.link.includes("-static")) throw new Error(`fishc build: --sanitize=${kind} links clang's sanitizer runtime, which a --static build can't; leave out one of them`);
+  if (unknown !== undefined)
+    throw new Error(
+      `fishc build: unknown sanitizer '${unknown}'; use one of ${SANITIZERS.join(", ")}`,
+    );
+  const ownership = kinds.includes("ownership");
+  const clang = kinds.filter((k) => k !== "ownership");
+  if (clang.length === 0) return { ...target, ownership: true };
+  if (clang.length > 1)
+    throw new Error(
+      `fishc build: --sanitize takes one sanitizer at a time; ${clang.join(" and ")} can't instrument the same build`,
+    );
+  const kind = clang[0]!;
+  const triple = target.triple !== "" ? target.triple : (given ?? hostTriple());
+  if (target.link.includes("-static"))
+    throw new Error(
+      `fishc build: --sanitize=${kind} links clang's sanitizer runtime, which a --static build can't; leave out one of them`,
+    );
   const cpu = triple === undefined ? undefined : triple.split("-")[0];
-  const lib = kind === "address" ? "asan" : kind === "thread" ? "tsan" : "ubsan";
+  const lib =
+    kind === "address"
+      ? "asan"
+      : kind === "thread"
+        ? "tsan"
+        : kind === "memory"
+          ? "msan"
+          : "ubsan";
   // Linux keeps UBSan's runtime as the standalone one, the other being for linking into ASan's.
   const linuxLib = kind === "undefined" ? "ubsan_standalone" : lib;
-  const names = triple !== undefined && triple.includes("-apple-") ? [`libclang_rt.${lib}_osx_dynamic.dylib`] : [`libclang_rt.${linuxLib}.a`, `libclang_rt.${linuxLib}-${cpu ?? ""}.a`];
+  const names =
+    triple !== undefined && triple.includes("-apple-")
+      ? [`libclang_rt.${lib}_osx_dynamic.dylib`]
+      : [`libclang_rt.${linuxLib}.a`, `libclang_rt.${linuxLib}-${cpu ?? ""}.a`];
   let found = false;
   if (triple !== undefined && !musl(triple)) {
-    const dir = runtimeDir === undefined ? clangRuntimeDir(triple) : runtimeDir(triple);
-    found = names.some((n) => existsSync(join(dir, n))) || (runtimeDir === undefined && names.some((n) => clangFinds(triple, n)));
+    const dir =
+      runtimeDir === undefined ? clangRuntimeDir(triple) : runtimeDir(triple);
+    found =
+      names.some((n) => existsSync(join(dir, n))) ||
+      (runtimeDir === undefined && names.some((n) => clangFinds(triple, n)));
   }
-  if (!found) throw new Error(`fishc build: clang has no ${kind} sanitizer runtime for ${triple ?? "this machine"}; build for a target it has one for, such as the host's own`);
-  const flags = [`-fsanitize=${kind}`, "-fno-omit-frame-pointer"];
-  return { ...target, compile: [...target.compile, ...flags], sanitize: kind };
+  if (!found)
+    throw new Error(
+      `fishc build: clang has no ${kind} sanitizer runtime for ${triple ?? "this machine"}; build for a target it has one for, such as the host's own`,
+    );
+  // Origins make a memory report say where the uninitialized value was allocated, not only where
+  // it was read.
+  let flags = [`-fsanitize=${kind}`, "-fno-omit-frame-pointer"];
+  if (kind === "memory") flags.push("-fsanitize-memory-track-origins");
+  return ownership
+    ? {
+        ...target,
+        compile: [...target.compile, ...flags],
+        sanitize: kind,
+        ownership: true,
+      }
+    : { ...target, compile: [...target.compile, ...flags], sanitize: kind };
 }
 
 // Clang's front end marks each function a sanitizer should instrument, and Fish's IR carries no
@@ -472,49 +865,83 @@ export function sanitizedTarget(target: Target, kinds: string[], given?: string,
 // as it reads C, so IR handed to clang gets none, and only the C units, the runtime and any C a
 // program links, are checked under it.
 export function instrumented(ir: string, target: Ref<Target>): string {
-  if (target.sanitize === undefined || target.sanitize === "undefined") return ir;
-  const attribute = `${target.sanitize === "address" ? "sanitize_address" : "sanitize_thread"} noinline`;
+  if (target.sanitize === undefined || target.sanitize === "undefined")
+    return ir;
+  const attribute = `sanitize_${target.sanitize!} noinline`;
   return ir.replace(/^(define [^\n]*\))( uwtable| \{$)/gm, `$1 ${attribute}$2`);
 }
 
 // Where OpenSSL, or libbrotlienc, is for a target: the flags to compile and link its runtime
 // with, or why it isn't there.
-export type OpenSsl = { compile: string[]; link: string[] } | { missing: string };
+export type OpenSsl =
+  { compile: string[]; link: string[] } | { missing: string };
 
 const LIBS = ["-lssl", "-lcrypto"];
-const INSTALL = "install it (brew install openssl@3 on macOS, apt install libssl-dev on Debian and Ubuntu, apk add openssl-dev on Alpine) and build the program again";
+const INSTALL =
+  "install it (brew install openssl@3 on macOS, apt install libssl-dev on Debian and Ubuntu, apk add openssl-dev on Alpine) and build the program again";
 
 // OpenSSL for `target`: on this machine through pkg-config, else Homebrew's openssl@3, else the
 // system's headers; for another target or a sysroot, only in the sysroot, never this machine's.
 // What pkg-config says a package is compiled and linked with, if it is there and knows.
 function pkgConfigFlags(name: string): string[] | undefined {
   if (Bun.which("pkg-config") === null) return undefined;
-  try {
-    const asked = Bun.spawnSync(["pkg-config", "--cflags", "--libs", name]);
-    if (asked.exitCode !== 0) return undefined;
-    return new TextDecoder().decode(asked.stdout).trim().split(/\s+/).filter((f) => f !== "");
-  } catch (_e) {
-    return undefined;
-  }
+  const asked = spawnSync("pkg-config", ["--cflags", "--libs", name]);
+  if (asked.status !== 0) return undefined;
+  return new TextDecoder()
+    .decode(asked.stdout)
+    .trim()
+    .split(/\s+/)
+    .filter((f) => f !== "");
 }
 
 export function findOpenSsl(target: Ref<Target>): OpenSsl {
   const at = target.compile.indexOf("--sysroot");
   const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
   if (sysroot !== undefined || target.compile.includes("-target")) {
-    if (sysroot !== undefined && existsSync(join(sysroot, "usr", "include", "openssl", "ssl.h"))) return { compile: [], link: [...LIBS] };
-    const local = sysroot === undefined ? undefined : join(sysroot, "usr", "local");
-    if (local !== undefined && existsSync(join(local, "include", "openssl", "ssl.h"))) return { compile: ["-I", join(local, "include")], link: ["-L", join(local, "lib"), ...LIBS] };
-    const where = sysroot === undefined ? "no sysroot was given" : `the sysroot ${sysroot} has no OpenSSL headers`;
-    return { missing: `TLS needs OpenSSL built for ${target.triple}, and ${where}; install OpenSSL's headers and libraries into a sysroot for that target and build the program again` };
+    if (
+      sysroot !== undefined &&
+      existsSync(join(sysroot, "usr", "include", "openssl", "ssl.h"))
+    )
+      return { compile: [], link: [...LIBS] };
+    const local =
+      sysroot === undefined ? undefined : join(sysroot, "usr", "local");
+    if (
+      local !== undefined &&
+      existsSync(join(local, "include", "openssl", "ssl.h"))
+    )
+      return {
+        compile: ["-I", join(local, "include")],
+        link: ["-L", join(local, "lib"), ...LIBS],
+      };
+    const where =
+      sysroot === undefined
+        ? "no sysroot was given"
+        : `the sysroot ${sysroot} has no OpenSSL headers`;
+    return {
+      missing: `TLS needs OpenSSL built for ${target.triple}, and ${where}; install OpenSSL's headers and libraries into a sysroot for that target and build the program again`,
+    };
   }
   const flags = pkgConfigFlags("openssl");
-  if (flags !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: flags.filter((f) => !f.startsWith("-I")) };
-  for (const dir of ["/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"]) {
-    if (existsSync(join(dir, "include", "openssl", "ssl.h"))) return { compile: ["-I", join(dir, "include")], link: ["-L", join(dir, "lib"), ...LIBS] };
+  if (flags !== undefined)
+    return {
+      compile: flags.filter((f) => f.startsWith("-I")),
+      link: flags.filter((f) => !f.startsWith("-I")),
+    };
+  for (const dir of [
+    "/opt/homebrew/opt/openssl@3",
+    "/usr/local/opt/openssl@3",
+  ]) {
+    if (existsSync(join(dir, "include", "openssl", "ssl.h")))
+      return {
+        compile: ["-I", join(dir, "include")],
+        link: ["-L", join(dir, "lib"), ...LIBS],
+      };
   }
-  if (existsSync("/usr/include/openssl/ssl.h")) return { compile: [], link: [...LIBS] };
-  return { missing: `TLS needs OpenSSL, which wasn't found when this program was built; ${INSTALL}` };
+  if (existsSync("/usr/include/openssl/ssl.h"))
+    return { compile: [], link: [...LIBS] };
+  return {
+    missing: `TLS needs OpenSSL, which wasn't found when this program was built; ${INSTALL}`,
+  };
 }
 
 const BROTLI = ["-lbrotlienc", "-lbrotlidec", "-lbrotlicommon"];
@@ -526,18 +953,39 @@ export function findBrotli(target: Ref<Target>): OpenSsl {
   const at = target.compile.indexOf("--sysroot");
   const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
   if (sysroot !== undefined || target.compile.includes("-target")) {
-    if (sysroot !== undefined && existsSync(join(sysroot, "usr", "include", "brotli", "encode.h"))) return { compile: [], link: [...BROTLI] };
-    const where = sysroot === undefined ? "no sysroot was given" : `the sysroot ${sysroot} has no brotli headers`;
-    return { missing: `fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec built for ${target.triple}, and ${where}; install brotli's headers and libraries into a sysroot for that target and build the program again` };
+    if (
+      sysroot !== undefined &&
+      existsSync(join(sysroot, "usr", "include", "brotli", "encode.h"))
+    )
+      return { compile: [], link: [...BROTLI] };
+    const where =
+      sysroot === undefined
+        ? "no sysroot was given"
+        : `the sysroot ${sysroot} has no brotli headers`;
+    return {
+      missing: `fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec built for ${target.triple}, and ${where}; install brotli's headers and libraries into a sysroot for that target and build the program again`,
+    };
   }
   const flags = pkgConfigFlags("libbrotlienc");
   const decoder = pkgConfigFlags("libbrotlidec");
-  if (flags !== undefined && decoder !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: [...flags, ...decoder].filter((f) => !f.startsWith("-I")) };
+  if (flags !== undefined && decoder !== undefined)
+    return {
+      compile: flags.filter((f) => f.startsWith("-I")),
+      link: [...flags, ...decoder].filter((f) => !f.startsWith("-I")),
+    };
   for (const dir of ["/opt/homebrew/opt/brotli", "/usr/local/opt/brotli"]) {
-    if (existsSync(join(dir, "include", "brotli", "encode.h"))) return { compile: ["-I", join(dir, "include")], link: ["-L", join(dir, "lib"), ...BROTLI] };
+    if (existsSync(join(dir, "include", "brotli", "encode.h")))
+      return {
+        compile: ["-I", join(dir, "include")],
+        link: ["-L", join(dir, "lib"), ...BROTLI],
+      };
   }
-  if (existsSync("/usr/include/brotli/encode.h")) return { compile: [], link: [...BROTLI] };
-  return { missing: "fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec, which weren't found; install brotli (brew install brotli on macOS, apt install libbrotli-dev on Debian and Ubuntu, apk add brotli-dev on Alpine) and build the program again" };
+  if (existsSync("/usr/include/brotli/encode.h"))
+    return { compile: [], link: [...BROTLI] };
+  return {
+    missing:
+      "fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec, which weren't found; install brotli (brew install brotli on macOS, apt install libbrotli-dev on Debian and Ubuntu, apk add brotli-dev on Alpine) and build the program again",
+  };
 }
 
 const IMAGE_LIBS = ["-lturbojpeg", "-lpng16", "-lwebp"];
@@ -550,24 +998,46 @@ export function findImageCodecs(target: Ref<Target>): OpenSsl {
   const at = target.compile.indexOf("--sysroot");
   const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
   if (sysroot !== undefined || target.compile.includes("-target")) {
-    if (sysroot !== undefined && headers.every((h) => existsSync(join(sysroot, "usr", "include", h)))) return { compile: [], link: [...IMAGE_LIBS] };
-    const where = sysroot === undefined ? "no sysroot was given" : `the sysroot ${sysroot} lacks their headers`;
-    return { missing: `fishc build: std:image needs libjpeg-turbo, libpng and libwebp built for ${target.triple}, and ${where}; install them into a sysroot for that target and build the program again` };
+    if (
+      sysroot !== undefined &&
+      headers.every((h) => existsSync(join(sysroot, "usr", "include", h)))
+    )
+      return { compile: [], link: [...IMAGE_LIBS] };
+    const where =
+      sysroot === undefined
+        ? "no sysroot was given"
+        : `the sysroot ${sysroot} lacks their headers`;
+    return {
+      missing: `fishc build: std:image needs libjpeg-turbo, libpng and libwebp built for ${target.triple}, and ${where}; install them into a sysroot for that target and build the program again`,
+    };
   }
   const flags = pkgConfigFlags("libturbojpeg libpng libwebp");
-  if (flags !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: flags.filter((f) => !f.startsWith("-I")) };
+  if (flags !== undefined)
+    return {
+      compile: flags.filter((f) => f.startsWith("-I")),
+      link: flags.filter((f) => !f.startsWith("-I")),
+    };
   let compile: string[] = [];
   let link: string[] = [];
-  const homes: [string, string][] = [["jpeg-turbo", "turbojpeg.h"], ["libpng", "png.h"], ["webp", join("webp", "encode.h")]];
+  const homes: [string, string][] = [
+    ["jpeg-turbo", "turbojpeg.h"],
+    ["libpng", "png.h"],
+    ["webp", join("webp", "encode.h")],
+  ];
   for (const [name, header] of homes) {
-    const dir = ["/opt/homebrew/opt", "/usr/local/opt"].map((d) => join(d, name)).find((d) => existsSync(join(d, "include", header)));
+    const dir = ["/opt/homebrew/opt", "/usr/local/opt"]
+      .map((d) => join(d, name))
+      .find((d) => existsSync(join(d, "include", header)));
     if (dir !== undefined) {
       compile.push("-I");
       compile.push(join(dir, "include"));
       link.push("-L");
       link.push(join(dir, "lib"));
     } else if (!existsSync(join("/usr/include", header))) {
-      return { missing: "fishc build: std:image needs libjpeg-turbo, libpng and libwebp, which weren't all found; install them (brew install jpeg-turbo libpng webp on macOS, apt install libturbojpeg0-dev libpng-dev libwebp-dev on Debian and Ubuntu, apk add libjpeg-turbo-dev libpng-dev libwebp-dev on Alpine) and build the program again" };
+      return {
+        missing:
+          "fishc build: std:image needs libjpeg-turbo, libpng and libwebp, which weren't all found; install them (brew install jpeg-turbo libpng webp on macOS, apt install libturbojpeg0-dev libpng-dev libwebp-dev on Debian and Ubuntu, apk add libjpeg-turbo-dev libpng-dev libwebp-dev on Alpine) and build the program again",
+      };
     }
   }
   return { compile, link: [...link, ...IMAGE_LIBS] };
@@ -579,37 +1049,77 @@ export const ALLOCATORS = ["mimalloc", "jemalloc"];
 // through pkg-config, Homebrew's prefix or the system's headers, and only in the sysroot for
 // another target; or why it isn't there. jemalloc's header is jemalloc/jemalloc.h.
 export function findAllocator(target: Ref<Target>, name: string): OpenSsl {
-  const header = name === "jemalloc" ? join("jemalloc", "jemalloc.h") : "mimalloc.h";
+  const header =
+    name === "jemalloc" ? join("jemalloc", "jemalloc.h") : "mimalloc.h";
   const libs = [`-l${name}`];
   const at = target.compile.indexOf("--sysroot");
   const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
   if (sysroot !== undefined || target.compile.includes("-target")) {
-    if (sysroot !== undefined && existsSync(join(sysroot, "usr", "include", header))) return { compile: [], link: libs };
-    const where = sysroot === undefined ? "no sysroot was given" : `the sysroot ${sysroot} has no ${name} headers`;
-    return { missing: `fishc build: '--allocator=${name}' needs ${name} built for ${target.triple}, and ${where}; install ${name}'s headers and libraries into a sysroot for that target and build the program again` };
+    if (
+      sysroot !== undefined &&
+      existsSync(join(sysroot, "usr", "include", header))
+    )
+      return { compile: [], link: libs };
+    const where =
+      sysroot === undefined
+        ? "no sysroot was given"
+        : `the sysroot ${sysroot} has no ${name} headers`;
+    return {
+      missing: `fishc build: '--allocator=${name}' needs ${name} built for ${target.triple}, and ${where}; install ${name}'s headers and libraries into a sysroot for that target and build the program again`,
+    };
   }
   const flags = pkgConfigFlags(name);
-  if (flags !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: flags.filter((f) => !f.startsWith("-I")) };
+  if (flags !== undefined)
+    return {
+      compile: flags.filter((f) => f.startsWith("-I")),
+      link: flags.filter((f) => !f.startsWith("-I")),
+    };
   for (const dir of [`/opt/homebrew/opt/${name}`, `/usr/local/opt/${name}`]) {
-    if (existsSync(join(dir, "include", header))) return { compile: ["-I", join(dir, "include")], link: ["-L", join(dir, "lib"), ...libs] };
+    if (existsSync(join(dir, "include", header)))
+      return {
+        compile: ["-I", join(dir, "include")],
+        link: ["-L", join(dir, "lib"), ...libs],
+      };
   }
-  if (existsSync(join("/usr/include", header))) return { compile: [], link: libs };
+  if (existsSync(join("/usr/include", header)))
+    return { compile: [], link: libs };
   const apt = name === "jemalloc" ? "libjemalloc-dev" : "libmimalloc-dev";
-  return { missing: `fishc build: '--allocator=${name}' needs ${name}, which wasn't found; install it (brew install ${name} on macOS, apt install ${apt} on Debian and Ubuntu, apk add ${name}-dev on Alpine) and build the program again` };
+  return {
+    missing: `fishc build: '--allocator=${name}' needs ${name}, which wasn't found; install it (brew install ${name} on macOS, apt install ${apt} on Debian and Ubuntu, apk add ${name}-dev on Alpine) and build the program again`,
+  };
 }
 
 // The flags of a build instrumented for profile-guided optimization: running it writes
 // default.profraw in its working directory. Fish hands clang IR, so the instrumentation is
 // LLVM's IR-level kind; clang's front-end kind would find no source to count.
-export const PGO_INSTRUMENT = ["-fprofile-generate", "-Xclang", "-fprofile-instrument-path=default.profraw"];
+export const PGO_INSTRUMENT = [
+  "-fprofile-generate",
+  "-Xclang",
+  "-fprofile-instrument-path=default.profraw",
+];
 
 // `target` tuned for a small binary: whole-program LTO, every function and global in a section of
 // its own so the link drops the ones nothing reaches, and the symbol table stripped. Backtraces
 // name frames from the runtime's own records, so stripping keeps them.
 export function sizeTarget(target: Target): Target {
-  const apple = target.triple === "" ? process.platform === "darwin" : target.triple.includes("-apple-");
-  const strip = apple ? ["-Wl,-dead_strip", "-Wl,-x", "-Wl,-S"] : ["-Wl,--gc-sections", "-Wl,-s"];
-  return { ...target, compile: [...target.compile, "-flto", "-ffunction-sections", "-fdata-sections"], link: [...target.link, ...strip], size: true };
+  const apple =
+    target.triple === ""
+      ? process.platform === "darwin"
+      : target.triple.includes("-apple-");
+  const strip = apple
+    ? ["-Wl,-dead_strip", "-Wl,-x", "-Wl,-S"]
+    : ["-Wl,--gc-sections", "-Wl,-s"];
+  return {
+    ...target,
+    compile: [
+      ...target.compile,
+      "-flto",
+      "-ffunction-sections",
+      "-fdata-sections",
+    ],
+    link: [...target.link, ...strip],
+    size: true,
+  };
 }
 
 // `target` compiling for the CPU `cpu`, `native` for this machine's: `-mcpu` on Arm, where clang
@@ -618,19 +1128,27 @@ export function sizeTarget(target: Target): Target {
 // Throws an Error whose message is the user-facing reason.
 /** @throws {Error} */
 export function cpuTarget(target: Target, cpu: string, cc = "clang"): Target {
-  const triple = target.triple === "" ? hostTriple() ?? "" : target.triple;
-  if (cpu === "native" && triple !== hostTriple()) throw new Error(`fishc build: '--target-cpu native' is the CPU of the machine building, which a ${triple} build doesn't run on; name the target's CPU instead`);
+  const triple = target.triple === "" ? (hostTriple() ?? "") : target.triple;
+  if (cpu === "native" && triple !== hostTriple())
+    throw new Error(
+      `fishc build: '--target-cpu native' is the CPU of the machine building, which a ${triple} build doesn't run on; name the target's CPU instead`,
+    );
   const flag = `${/^(aarch64|arm64|arm|thumb)/.test(triple) ? "-mcpu" : "-march"}=${cpu}`;
-  if (!/^[A-Za-z0-9][\w.+-]*$/.test(cpu) || !clangAccepts(cc, [...target.compile, flag])) throw new Error(`fishc build: '--target-cpu ${cpu}' isn't a CPU clang knows for ${triple}; 'clang --target=${triple} --print-supported-cpus' lists them`);
+  if (
+    !/^[A-Za-z0-9][\w.+-]*$/.test(cpu) ||
+    !clangAccepts(cc, [...target.compile, flag])
+  )
+    throw new Error(
+      `fishc build: '--target-cpu ${cpu}' isn't a CPU clang knows for ${triple}; 'clang --target=${triple} --print-supported-cpus' lists them`,
+    );
   return withFlags(target, [flag]);
 }
 
 function clangAccepts(cc: string, flags: string[]): boolean {
-  try {
-    return Bun.spawnSync([cc, ...flags, "-x", "c", "-fsyntax-only", "/dev/null"]).exitCode === 0;
-  } catch (_e) {
-    return false;
-  }
+  return (
+    spawnSync(cc, [...flags, "-x", "c", "-fsyntax-only", "/dev/null"])
+      .status === 0
+  );
 }
 
 // `target` with `flags` added to every clang call it makes, the runtime's and the link's included.
@@ -641,22 +1159,16 @@ export function withFlags(target: Target, flags: string[]): Target {
 // The LLVM tool `name`, such as llvm-profdata, of the clang that builds, else the one on PATH, else
 // Xcode's on macOS.
 export function llvmTool(name: string): string | undefined {
-  try {
-    const beside = new TextDecoder().decode(Bun.spawnSync(["clang", `-print-prog-name=${name}`]).stdout).trim();
-    if (beside.startsWith("/") && existsSync(beside)) return beside;
-  } catch (_e) {
-    // clang's own answer is only the first place looked.
-  }
+  const beside = new TextDecoder()
+    .decode(spawnSync("clang", [`-print-prog-name=${name}`]).stdout)
+    .trim();
+  if (beside.startsWith("/") && existsSync(beside)) return beside;
   const onPath = Bun.which(name);
   if (onPath !== null) return onPath;
   if (process.platform !== "darwin") return undefined;
-  try {
-    const found = Bun.spawnSync(["xcrun", "-f", name]);
-    const path = new TextDecoder().decode(found.stdout).trim();
-    return found.exitCode === 0 && path !== "" ? path : undefined;
-  } catch (_e) {
-    return undefined;
-  }
+  const found = spawnSync("xcrun", ["-f", name]);
+  const path = new TextDecoder().decode(found.stdout).trim();
+  return found.status === 0 && path !== "" ? path : undefined;
 }
 
 // The flags of a release build optimized with `profiles`: raw profiles from instrumented runs, an
@@ -664,30 +1176,62 @@ export function llvmTool(name: string): string | undefined {
 // cache by its digest, so cached objects built from a profile never outlive a change to it.
 /** @throws {Error | IoError} */
 export function pgoUse(profiles: Ref<string[]>): string[] {
-  for (const p of profiles) if (!existsSync(p)) throw new Error(`fishc build: the profile '${p}' doesn't exist; build with '--pgo-instrument', run the program it writes, and pass the default.profraw the run leaves`);
+  for (const p of profiles)
+    if (!existsSync(p))
+      throw new Error(
+        `fishc build: the profile '${p}' doesn't exist; build with '--pgo-instrument', run the program it writes, and pass the default.profraw the run leaves`,
+      );
   const tool = llvmTool("llvm-profdata");
-  if (tool === undefined) throw new Error("fishc build: '--pgo' merges profiles with llvm-profdata, which wasn't found beside clang or on PATH; install LLVM (apt install llvm on Debian and Ubuntu, or Xcode's command line tools on macOS) and put its bin directory on PATH");
+  if (tool === undefined)
+    throw new Error(
+      "fishc build: '--pgo' merges profiles with llvm-profdata, which wasn't found beside clang or on PATH; install LLVM (apt install llvm on Debian and Ubuntu, or Xcode's command line tools on macOS) and put its bin directory on PATH",
+    );
   const dir = join(cacheDir(), "pgo");
   mkdirSync(dir, { recursive: true });
   const merging = join(dir, `merging-${process.pid}.profdata`);
-  const merged = Bun.spawnSync([tool, "merge", "-o", merging, ...profiles]);
-  if (merged.exitCode !== 0) throw new Error(`fishc build: llvm-profdata couldn't merge the profiles:\n${new TextDecoder().decode(merged.stderr).trim()}`);
-  const digest = createHash("sha256").update(readFileSync(merging)).digest("hex").slice(0, 16);
+  const merged = spawnSync(tool, ["merge", "-o", merging, ...profiles]);
+  if (merged.status !== 0)
+    throw new Error(
+      `fishc build: llvm-profdata couldn't merge the profiles:\n${new TextDecoder().decode(merged.stderr).trim()}`,
+    );
+  const digest = createHash("sha256")
+    .update(readFileSync(merging))
+    .digest("hex")
+    .slice(0, 16);
   const kept = join(dir, `${digest}.profdata`);
   renameSync(merging, kept);
   // A function the profile doesn't know, or knows from other code, is optimized without it.
-  return [`-fprofile-use=${kept}`, "-Wno-profile-instr-unprofiled", "-Wno-profile-instr-out-of-date", "-Wno-backend-plugin"];
+  return [
+    `-fprofile-use=${kept}`,
+    "-Wno-profile-instr-unprofiled",
+    "-Wno-profile-instr-out-of-date",
+    "-Wno-backend-plugin",
+  ];
 }
 
 // The OS, CPU and libc `std:build` names for a build of `info`.
-export function buildFacts(info: Ref<BuildInfo>): { os: string; arch: string; libc: string } {
-  const triple = info.triple !== "" ? info.triple : hostTriple() ?? "";
+export function buildFacts(info: Ref<BuildInfo>): {
+  os: string;
+  arch: string;
+  libc: string;
+} {
+  const triple = info.triple !== "" ? info.triple : (hostTriple() ?? "");
   if (isWasm(triple)) return { os: "wasi", arch: "wasm32", libc: "wasi" };
-  if (isLambda(triple)) return { os: "linux", arch: lambdaCpu(triple), libc: "musl" };
-  if (isWindows(triple)) return { os: "windows", arch: triple.startsWith("x86_64") ? "x86_64" : "aarch64", libc: "ucrt" };
+  if (isLambda(triple))
+    return { os: "linux", arch: lambdaCpu(triple), libc: "musl" };
+  if (isWindows(triple))
+    return {
+      os: "windows",
+      arch: triple.startsWith("x86_64") ? "x86_64" : "aarch64",
+      libc: "ucrt",
+    };
   const os = triple.includes("-apple-") ? "macos" : "linux";
   const arch = triple.startsWith("x86_64") ? "x86_64" : "aarch64";
-  const libc = triple.includes("-apple-") ? "darwin" : triple.endsWith("-musl") ? "musl" : "gnu";
+  const libc = triple.includes("-apple-")
+    ? "darwin"
+    : triple.endsWith("-musl")
+      ? "musl"
+      : "gnu";
   return { os, arch, libc };
 }
 
@@ -696,7 +1240,9 @@ export function buildFacts(info: Ref<BuildInfo>): { os: string; arch: string; li
 export function buildModule(info: Ref<BuildInfo>): string {
   const { os, arch, libc } = buildFacts(info);
   const names = info.flags.map((f) => JSON.stringify(f.name)).join(", ");
-  const values = info.flags.map((f) => (f.value === null ? "null" : JSON.stringify(f.value))).join(", ");
+  const values = info.flags
+    .map((f) => (f.value === null ? "null" : JSON.stringify(f.value)))
+    .join(", ");
   return `
 export type Os = "macos" | "linux" | "wasi" | "windows";
 export type Arch = "x86_64" | "aarch64" | "wasm32";
@@ -729,6 +1275,11 @@ export function cacheDir(): string {
   if (given !== undefined && given !== "") return given;
   const xdg = process.env.XDG_CACHE_HOME;
   const home = homedir();
-  const base = xdg !== undefined && xdg !== "" ? xdg : home !== "" ? join(home, ".cache") : tmpdir();
+  const base =
+    xdg !== undefined && xdg !== ""
+      ? xdg
+      : home !== ""
+        ? join(home, ".cache")
+        : tmpdir();
   return join(base, "fish");
 }

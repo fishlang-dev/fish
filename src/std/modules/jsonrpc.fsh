@@ -28,22 +28,39 @@ export class RpcServer {
   constructor() {
     // Named first: an empty array literal for a field of callables is typed 'never[]'.
     const runs: __rpcRun[] = [];
-    this.#table = shared<__rpcTable>({ names: new RwLock<string[]>([]), runs: new RwLock<__rpcRun[]>(runs) });
+    this.#table = shared<__rpcTable>({
+      names: new RwLock<string[]>([]),
+      runs: new RwLock<__rpcRun[]>(runs),
+    });
   }
 
   // Adds a method: its params are read as P, answered -32602 when they don't fit, and its result
   // written as R. A handler answers with an error by returning an RpcError, as a Rust handler
   // returns Err.
-  method<P, R>(this: Mut<this>, name: string, handler: (params: P) => Promise<R | RpcError>) {
-    assert(!name.startsWith("rpc."), "JSON-RPC keeps method names starting 'rpc.' for itself");
-    const run: __rpcRun = async (params: string): Promise<string | RpcError> => {
-      let given: P | null = null;
+  method<P, R>(
+    this: Mut<this>,
+    name: string,
+    handler: (params: P) => Promise<R | RpcError>,
+  ) {
+    assert(
+      !name.startsWith("rpc."),
+      "JSON-RPC keeps method names starting 'rpc.' for itself",
+    );
+    const run: __rpcRun = async (
+      params: string,
+    ): Promise<string | RpcError> => {
+      // Not `P | null`: a P that admits null, as Json does for absent params, would read as unset.
+      let given: P;
       try {
         given = JSON.parse<P>(params);
       } catch (e) {
-        return new RpcError(-32602, "Invalid params", JSON.stringify(e.message));
+        return new RpcError(
+          -32602,
+          "Invalid params",
+          JSON.stringify(e.message),
+        );
       }
-      const result = await handler(given!);
+      const result = await handler(given);
       if (result instanceof RpcError) return result;
       return JSON.stringify(result);
     };
@@ -65,7 +82,8 @@ export class RpcServer {
       return __rpcAnswer("null", null, new RpcError(-32700, "Parse error"));
     }
     if (!Array.isArray(parsed)) return await this.__rpcOne(parsed);
-    if (parsed.length === 0) return __rpcAnswer("null", null, new RpcError(-32600, "Invalid Request"));
+    if (parsed.length === 0)
+      return __rpcAnswer("null", null, new RpcError(-32600, "Invalid Request"));
     let answers: string[] = [];
     for (const item of parsed) {
       const one = await this.__rpcOne(item.clone());
@@ -79,7 +97,8 @@ export class RpcServer {
   handler(): (req: Request) => Promise<Response> {
     const server = this.clone();
     return async (req: Request): Promise<Response> => {
-      if (req.method !== "POST") return new Response("JSON-RPC takes POST\n", { status: 405 });
+      if (req.method !== "POST")
+        return new Response("JSON-RPC takes POST\n", { status: 405 });
       const body = await req.text();
       const answer = await server.handle(body);
       if (answer === null) return new Response(null, { status: 204 });
@@ -118,16 +137,26 @@ export class RpcServer {
   }
 
   async __rpcOne(message: Json): Promise<string | null> {
-    if (!(message instanceof Map)) return __rpcAnswer("null", null, new RpcError(-32600, "Invalid Request"));
+    if (!(message instanceof Map))
+      return __rpcAnswer("null", null, new RpcError(-32600, "Invalid Request"));
     const id = message.get("id");
     const hasId = message.has("id");
     const idText = hasId ? JSON.stringify(id) : "null";
     const method = message.get("method");
-    if (message.get("jsonrpc") !== "2.0" || typeof method !== "string" || (hasId && id !== null && typeof id !== "string" && typeof id !== "number")) return __rpcAnswer(idText, null, new RpcError(-32600, "Invalid Request"));
+    if (
+      message.get("jsonrpc") !== "2.0" ||
+      typeof method !== "string" ||
+      (hasId && id !== null && typeof id !== "string" && typeof id !== "number")
+    )
+      return __rpcAnswer(idText, null, new RpcError(-32600, "Invalid Request"));
     const params = message.get("params");
-    if (params !== null && !Array.isArray(params) && !(params instanceof Map)) return __rpcAnswer(idText, null, new RpcError(-32600, "Invalid Request"));
+    if (params !== null && !Array.isArray(params) && !(params instanceof Map))
+      return __rpcAnswer(idText, null, new RpcError(-32600, "Invalid Request"));
     const at = this.#table.names.read((n) => n.indexOf(method));
-    if (at < 0) return hasId ? __rpcAnswer(idText, null, new RpcError(-32601, "Method not found")) : null;
+    if (at < 0)
+      return hasId
+        ? __rpcAnswer(idText, null, new RpcError(-32601, "Method not found"))
+        : null;
     const run = this.#table.runs.read((r) => r[at as usize].clone());
     const given = message.has("params") ? JSON.stringify(params) : "null";
     const result = await run(given);
@@ -137,12 +166,24 @@ export class RpcServer {
   }
 }
 
-
-function __rpcAnswer(id: string, result: string | null, error: RpcError | null): string {
-  if (error !== null) return '{"jsonrpc":"2.0","error":{"code":' + String(error.code) + ',"message":' + JSON.stringify(error.message) + (error.data.length > 0 ? ',"data":' + error.data : "") + '},"id":' + id + "}";
+function __rpcAnswer(
+  id: string,
+  result: string | null,
+  error: RpcError | null,
+): string {
+  if (error !== null)
+    return (
+      '{"jsonrpc":"2.0","error":{"code":' +
+      String(error.code) +
+      ',"message":' +
+      JSON.stringify(error.message) +
+      (error.data.length > 0 ? ',"data":' + error.data : "") +
+      '},"id":' +
+      id +
+      "}"
+    );
   return '{"jsonrpc":"2.0","result":' + result! + ',"id":' + id + "}";
 }
-
 
 type __rpcError = { code: i64; message: string; data?: Json };
 type __rpcReply = { result?: Json; error?: __rpcError; id?: Json };
@@ -169,23 +210,41 @@ export class RpcClient {
   static async webSocket(url: string): Promise<RpcClient> throws IoError {
     let ws = new WebSocket(url.clone());
     await ws.opened();
-    const socket = shared<__rpcSocket>({ ws: ws, waiting: new Lock<__rpcWaiter[]>([]) });
+    const socket = shared<__rpcSocket>({
+      ws: ws,
+      waiting: new Lock<__rpcWaiter[]>([]),
+    });
     spawn(__rpcReader(socket.clone()));
     return new RpcClient(url, socket);
   }
 
   // Calls a method with params, which serialize as JSON, and reads its result as R; an error the
   // server answers is thrown as an RpcError, and one reaching it as an IoError.
-  async call<P, R>(method: string, params: P): Promise<R> throws RpcError | IoError {
+  async call<P, R>(
+    method: string,
+    params: P,
+  ): Promise<R> throws RpcError | IoError {
     const id = this.#next.add(1) + 1;
-    const text = '{"jsonrpc":"2.0","method":' + JSON.stringify(method) + ',"params":' + JSON.stringify(params) + ',"id":' + String(id) + "}";
+    const text =
+      '{"jsonrpc":"2.0","method":' +
+      JSON.stringify(method) +
+      ',"params":' +
+      JSON.stringify(params) +
+      ',"id":' +
+      String(id) +
+      "}";
     const reply = await this.__rpcSend(text, id);
     return __rpcResult<R>(reply ?? "");
   }
 
   // Sends a notification, which gets no answer.
   async notify<P>(method: string, params: P): Promise<void> throws IoError {
-    const text = '{"jsonrpc":"2.0","method":' + JSON.stringify(method) + ',"params":' + JSON.stringify(params) + "}";
+    const text =
+      '{"jsonrpc":"2.0","method":' +
+      JSON.stringify(method) +
+      ',"params":' +
+      JSON.stringify(params) +
+      "}";
     await this.__rpcSend(text, 0);
   }
 
@@ -195,7 +254,10 @@ export class RpcClient {
     if (socket !== null) socket.ws.close();
   }
 
-  async __rpcSend(text: string, id: i64): Promise<string | null> throws IoError {
+  async __rpcSend(
+    text: string,
+    id: i64,
+  ): Promise<string | null> throws IoError {
     const socket = this.#socket.clone();
     if (socket === null) {
       let headers = new Headers();
@@ -205,7 +267,8 @@ export class RpcClient {
       const res = posted;
       const body = await res.text();
       if (id === 0) return null;
-      if (res.status !== 200) throw new IoError("the JSON-RPC server answered " + String(res.status));
+      if (res.status !== 200)
+        throw new IoError("the JSON-RPC server answered " + String(res.status));
       return body;
     }
     if (id === 0) {
@@ -218,7 +281,10 @@ export class RpcClient {
     });
     socket.ws.send(text);
     const got = await answer.receive();
-    if (got === null) throw new IoError("the JSON-RPC WebSocket closed before the call was answered");
+    if (got === null)
+      throw new IoError(
+        "the JSON-RPC WebSocket closed before the call was answered",
+      );
     return got;
   }
 }
@@ -260,19 +326,34 @@ function __rpcResult<R>(text: string): R throws RpcError {
   try {
     reply = JSON.parse<__rpcReply>(text);
   } catch (e) {
-    throw new RpcError(-32700, "the server's answer isn't JSON-RPC: " + e.message);
+    throw new RpcError(
+      -32700,
+      "the server's answer isn't JSON-RPC: " + e.message,
+    );
   }
   const r = reply!;
   const error = r.error;
-  if (error !== null) throw new RpcError(error.code, error.message, error.data !== null ? JSON.stringify(error.data) : "");
+  if (error !== null)
+    throw new RpcError(
+      error.code,
+      error.message,
+      error.data !== null ? JSON.stringify(error.data) : "",
+    );
   try {
     return JSON.parse<R>(JSON.stringify(r.result));
   } catch (e) {
-    throw new RpcError(-32603, "the result doesn't fit the type asked for: " + e.message);
+    throw new RpcError(
+      -32603,
+      "the result doesn't fit the type asked for: " + e.message,
+    );
   }
 }
 
-async function __rpcPost(url: string, text: string, headers: Headers): Promise<Response | string> {
+async function __rpcPost(
+  url: string,
+  text: string,
+  headers: Headers,
+): Promise<Response | string> {
   try {
     return await fetch(url, { method: "POST", headers: headers, body: text });
   } catch (e) {

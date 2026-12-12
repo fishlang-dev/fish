@@ -471,7 +471,7 @@ export function unquoteInterface(ids: Mut<Ids>, v: Ref<Value>): Interface {
 
 /** @throws {Error} */
 export function unquoteJsName(ids: Mut<Ids>, v: Ref<Value>): JsName {
-  return { module: text(field(v, "module")), package: count(field(v, "package")), name: text(field(v, "name")), const: absent(field(v, "const")) ? undefined : true as const, overloads: absent(field(v, "overloads")) ? undefined : itemsOf(field(v, "overloads")).map((x147): Func => unquoteFunc(ids, x147)) };
+  return { module: text(field(v, "module")), package: count(field(v, "package")), name: text(field(v, "name")), const: absent(field(v, "const")) ? undefined : true as const, overloads: absent(field(v, "overloads")) ? undefined : itemsOf(field(v, "overloads")).map((x147): Func => unquoteFunc(ids, x147)), declared: absent(field(v, "declared")) ? undefined : text(field(v, "declared")) };
 }
 
 /** @throws {Error} */

@@ -306,6 +306,7 @@ function main() {
   xs.push(2);
 }
 // error: cannot push to 'xs' because it is a constant
+// spec: memory.const normative
 // case: array_constructor_bare
 // error: 'new Array(n)' would hold n empty slots, which Fish has no way to make; fill it, as in 'new Array(n).fill(0)', or use 'Array.from({ length: n }, (_, i) => ...)'
 function main() { const xs = new Array(3); }

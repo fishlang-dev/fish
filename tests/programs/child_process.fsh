@@ -1,4 +1,4 @@
-// std:child_process's sync calls: their timeout and stdio options.
+// std:child_process's calls: the sync ones' timeout and stdio options, and spawn's running child.
 // case: child_process_timeout
 // expect: null SIGTERM ETIMEDOUT spawnSync sleep ETIMEDOUT
 // expect: 0 ok
@@ -39,4 +39,37 @@ function main(): void {
   const loud = spawnSync("echo", ["inherited"], { stdio: "inherit" });
   const fed = spawnSync("cat", [], { stdio: "inherit", input: "fed in\n" });
   console.log(fed.status, loud.stdout.length + fed.stdout.length);
+}
+// case: child_process_spawn_stdin
+// expect: true
+// expect: got one
+// expect: then two
+// expect: 0
+// spawn's child reads what its stdin is given while it runs; end sends the last chunk and closes
+// the pipe.
+import { spawn } from "node:child_process";
+
+async function main(): Promise<void> throws IoError {
+  const child = spawn("sh", ["-c", "read a; echo got $a; read b; echo then $b"]);
+  const wrote = await child.stdin.write("one\n");
+  console.log(wrote);
+  await child.stdin.end("two\n");
+  for await (const text of child.stdout) console.log(text.trim());
+  const code = await child.exited;
+  console.log(code);
+}
+// case: child_process_spawn_stdio
+// expect: inherited
+// expect: 3 null
+// stdio "inherit" hands the child this process's streams; a child ended by a signal has exit code
+// 128 and the signal's number, and no exitCode.
+import { spawn } from "node:child_process";
+
+async function main(): Promise<void> throws IoError {
+  const loud = spawn("echo", ["inherited"], { stdio: "inherit" });
+  const _done = await loud.exited;
+  const slow = spawn("sleep", ["5"], { stdio: ["pipe", "ignore", "ignore"] });
+  const _sent = slow.kill("SIGQUIT");
+  const code = await slow.exited;
+  console.log(code - 128, slow.exitCode);
 }

@@ -1,15 +1,53 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "std:fs";
+import { isAbsolute, join, relative, sep } from "std:path";
+import { fileURLToPath } from "std:url";
 import { CompileError, locate } from "./diag.fsh";
 import { boundImport } from "./dynimports.fsh";
-import { countOf, dependencies, dependencyCounts, formatDependencies, GROUPS, groupNames, groupTitle, type Dependencies } from "./deps.fsh";
+import {
+  countOf,
+  dependencies,
+  dependencyCounts,
+  formatDependencies,
+  GROUPS,
+  groupNames,
+  groupTitle,
+  type Dependencies,
+} from "./deps.fsh";
 import { hoistLocals } from "./locals.fsh";
+import { NODE_MODULES } from "./noderesolve.fsh";
 import { surveyHits } from "./migrate.fsh";
 import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
-import { parse, type ClassMember, type Expr, type ObjectProp, type Param, type Pattern, type PropertyName, type Specifier, type Stmt, type TupleElement, type TypeMember, type TypeNode } from "./parser.fsh";
+import {
+  parse,
+  type ClassMember,
+  type Expr,
+  type ObjectProp,
+  type Param,
+  type Pattern,
+  type PropertyName,
+  type Specifier,
+  type Stmt,
+  type TupleElement,
+  type TypeMember,
+  type TypeNode,
+} from "./parser.fsh";
+import {
+  roleOf,
+  roles,
+  ROLES,
+  targeted,
+  type Placed,
+  type Role,
+} from "./roles.fsh";
 import { routeSites } from "./routes.fsh";
-import { BUFFER_REFUSED, BUFFER_STATICS, STD_MODULES, stdModule } from "./std.fsh";
+import { LINT_RULES, type Action } from "./rules.fsh";
+import { TEST_RUNNERS } from "./suites.fsh";
+import {
+  BUFFER_REFUSED,
+  BUFFER_STATICS,
+  STD_MODULES,
+  stdModule,
+} from "./std.fsh";
 import { covers } from "./reads.fsh";
 import { knownText } from "./regex.fsh";
 import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
@@ -18,99 +56,340 @@ import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
 // The grade counts the work a person does, the migration lint's rejected constructs and guided
 // rewrites; constructs Fish doesn't support yet are listed apart, as what Fish itself still needs.
 
-export type Action = "reject" | "unsupported" | "guided" | "auto";
-// `feature` names the planned Fish feature that lifts a rule Fish doesn't support yet.
-type Rule = { id: string; action: Action; title: string; feature?: string };
+export type { Action } from "./rules.fsh";
+// `feature` names the planned Fish feature that lifts a rule Fish doesn't support yet; `stays` says
+// why the rule still holds once that feature's item is done, so `--check-rules` keeps it.
+type Rule = {
+  id: string;
+  action: Action;
+  title: string;
+  feature?: string;
+  stays?: string;
+};
 // `module` names the Node built-in an import of one brings in, or the member a `process` finding
 // reads; `member` the member of a built-in std lacks, for those whose members are found one by one.
-type Example = { file: string; line: usize; col: usize; note?: string; module?: string; member?: string };
-export type RuleCount = { id: string; action: Action; title: string; feature?: string; count: usize; examples: Example[] };
+type Example = {
+  file: string;
+  line: usize;
+  col: usize;
+  note?: string;
+  module?: string;
+  member?: string;
+};
+export type RuleCount = {
+  id: string;
+  action: Action;
+  title: string;
+  feature?: string;
+  count: usize;
+  examples: Example[];
+};
+// Files and lines of one role, every file counted whether a port targets it or not.
+export type RoleCount = { files: usize; lines: usize };
+// Files a port doesn't target, by the role and the rule that placed them there.
+export type Apart = { role: Role; rule: string; files: string[]; lines: usize };
+// `version` is raised whenever the JSON report's shape changes; 2 added `roles` and `apart`, 3
+// `ported`.
+export const REPORT_VERSION: usize = 3;
 export type Report = {
-  files: usize; lines: usize; unread: { files: usize; lines: usize }; score: f64;
+  version: usize;
+  files: usize;
+  lines: usize;
+  unread: { files: usize; lines: usize };
+  score: f64;
   // None when less than half the lines could be read, since the score wouldn't speak for them.
   grade: string | null;
-  counts: Record<Action, usize>; rules: RuleCount[]; waiting: RuleCount[];
+  counts: Record<Action, usize>;
+  rules: RuleCount[];
+  waiting: RuleCount[];
   // What the project's package.json depends on, when it has one.
   dependencies?: Dependencies;
   // The Node built-ins the project imports, the most used first, when it imports any.
   builtins?: Builtin[];
+  // Every file by role, and the files the grade leaves out because a port doesn't target them.
+  roles: Record<Role, RoleCount>;
+  apart: Apart[];
+  // The `.fsh` files already beside the TypeScript, when a port has begun.
+  ported?: RoleCount;
 };
 // `files` counts the files where the module still waits, `used` every file using it: by import,
 // `require`, or the `Buffer` and `process` globals; `functions` what those files use of it, the
 // most used first, and whether Fish has each.
-export type Builtin = { module: string; files: usize; used: usize; functions: BuiltinFunction[]; equivalent?: { name: string; planned: boolean; rewrite: boolean } };
+export type Builtin = {
+  module: string;
+  files: usize;
+  used: usize;
+  functions: BuiltinFunction[];
+  equivalent?: { name: string; planned: boolean; rewrite: boolean };
+};
 export type BuiltinFunction = { name: string; files: usize; fish: boolean };
 // One use of a Node built-in: a member of it, or the module itself when `name` is undefined.
-export type BuiltinUse = { module: string; name: string | undefined; fish: boolean };
+export type BuiltinUse = {
+  module: string;
+  name: string | undefined;
+  fish: boolean;
+};
 
-const RULES: Rule[] = [
-  { id: "R1", action: "reject", title: "eval and new Function: a native binary has no compiler to run code made at run time" },
-  { id: "R2", action: "reject", title: "prototype edits and Object.defineProperty: Fish types have fixed layouts" },
-  { id: "R3", action: "reject", title: "delete on an object not declared as a dictionary: Fish objects have fixed layouts; use an Option field, a dictionary type or a Map" },
-  { id: "R5", action: "reject", title: "the arguments object: use rest parameters" },
-  { id: "R6", action: "reject", title: "Symbol: Fish has no runtime reflection" },
-  { id: "R7", action: "reject", title: "declaration merging and module augmentation: Fish types are closed after they are declared" },
-  { id: "G1", action: "guided", title: "any: choose a concrete type, a union, unknown narrowed before use, or the dynamic Json value" },
-  { id: "G2", action: "guided", title: "a promise dropped un-awaited: add await, or spawn() it to run on its own" },
-  { id: "G3", action: "guided", title: "a number used as a count or an index: make it i64, or usize for an index" },
-  { id: "G4", action: "guided", title: "class extends with the base used as a type: Fish embeds the base, so a polymorphic hierarchy becomes an interface" },
-  { id: "G5", action: "guided", title: "instanceof a class others extend: match on an interface or an enum instead" },
-  { id: "G6", action: "guided", title: "indexing an object not declared as a dictionary with a string key, or testing a key known only at run time with 'in': declare it '{ [k: string]: T }' or 'Record<string, T>', or use a Map" },
-  { id: "G7", action: "guided", title: "top-level code with side effects: move it into main() or a Lazy<T>" },
-  { id: "G8", action: "guided", title: "isNaN after parsing: Fish's parsing gives an Option to check" },
-  { id: "G9", action: "guided", title: ".call, .apply and .bind: pass the receiver explicitly or use a closure" },
-  { id: "G10", action: "guided", title: "an async callback passed to forEach: use for...of with await, or spawned tasks" },
-  { id: "G11", action: "guided", title: "a value aliased and changed from two names: the reference-counted edition for the file, Rc<T> in one thread, shared<T> across tasks, a .clone(), or restructuring" },
-  { id: "G12", action: "guided", title: "DisposableStack, and Symbol.dispose and Symbol.asyncDispose beyond a class's methods: give a class a [Symbol.dispose]() method, which runs when an instance is dropped, or an async [Symbol.asyncDispose]() one for 'await using'" },
-  { id: "A1", action: "auto", title: "var: const or let" },
-  { id: "A2", action: "auto", title: "null, undefined and ?: Option" },
-  { id: "A3", action: "auto", title: "== and !=: === and !==" },
-  { id: "A4", action: "auto", title: "a top-level let: a const holding an Atomic" },
-  { id: "A8", action: "auto", title: "JSON.parse(s) as T: JSON.parse<T>(s)" },
-  { id: "A9", action: "auto", title: "function expressions: arrow functions" },
-  { id: "structuredClone", action: "auto", title: "structuredClone(x): a deep x.clone()" },
-  { id: "routes", action: "auto", title: "Hono, Express and Fastify route registrations: Router handlers taking a Request and giving a Response, written by fishc port --skeleton" },
-  { id: "constMutation", action: "auto", title: "a const array, Map, Set or object changed later: let, since a Fish const is deeply immutable" },
-  { id: "parse", action: "unsupported", title: "files Fish's parser can't read", feature: "parser gaps" },
-  { id: "unreadable", action: "unsupported", title: "files that couldn't be opened" },
-  { id: "jsx", action: "guided", title: "JSX: an element compiles as written and gives an Html; a component React renders becomes a function that gives one" },
-  { id: "moduleForms", action: "unsupported", title: "dynamic import() with a computed path or not bound by a declaration, re-exports of a whole package, 'import x = A.B' aliases and 'export as namespace'", feature: "Dynamic imports and whole-package re-exports" },
-  { id: "pathAliases", action: "guided", title: "imports through path aliases such as '@/lib' or '~/lib': list each under [paths] in fish.toml, as tsconfig's paths, as in \"@/*\" = \"src/*\"" },
-  { id: "bunModules", action: "unsupported", title: "imports of Bun's own modules such as bun:test", feature: "Bun's own modules" },
-  { id: "nodeBuiltins", action: "unsupported", title: "imports of Node built-in modules such as node:fs", feature: "Node built-ins" },
-  { id: "destructuring", action: "guided", title: "destructuring Fish can't take as written: computed keys known only at run time; name the parts" },
-  { id: "localCaptures", action: "guided", title: "a class or enum declared inside a function that uses the function's variables: pass them to its constructor" },
-  { id: "destructuringAssignment", action: "guided", title: "a destructuring assignment used as a value or as a for update: write it as a statement of its own" },
-  { id: "nullishAssignment", action: "guided", title: "a '??=' assignment used as a value: write it as a statement of its own" },
-  { id: "defaults", action: "guided", title: "a default Fish can't take as written: before a required parameter, on a parameter that may be null, or neither typed nor a literal; move it last, use '?' and default in the body, or write the type" },
-  { id: "tuples", action: "unsupported", title: "a rest element beside optional elements in a tuple type" },
-  { id: "spread", action: "guided", title: "spread arguments: Fish spreads an array argument only into a rest parameter, push, unshift, Math.max, Math.min and console's prints, or a tuple held in a variable into any parameters" },
-  { id: "collections", action: "unsupported", title: "WeakMap and WeakSet", feature: "WeakMap and WeakSet over Rc" },
-  { id: "dynamicRegex", action: "reject", title: "regexes built while the program runs: Fish compiles every regex while compiling" },
-  { id: "regexStrings", action: "guided", title: "match, matchAll and search given a pattern built at run time, and next() on matchAll: Fish takes a regex or string literal there, and matchAll gives an array" },
-  { id: "regexState", action: "guided", title: "exec or test on a g or y regex, and lastIndex: a Fish regex keeps no state; use matchAll, execAt or testAt with the position, or drop the flag" },
-  { id: "forIn", action: "unsupported", title: "for...in loops assigning a variable declared outside them; declare it in the loop's head", feature: "for...in" },
-  { id: "decorators", action: "unsupported", title: "decorators, which Fish runs as macros, so a framework's decorators need a Fish macro of the same name" },
-  { id: "namespaces", action: "unsupported", title: "module declarations and global augmentations", feature: "Namespaces" },
-  { id: "genericFunctionsHeld", action: "unsupported", title: "generic function types held in class fields, arrays or unions, which would box a family of functions" },
-  { id: "cluster", action: "guided", title: "the cluster module: Fish's runtime runs tasks on every core, so one process serves on all of them; drop the fork and run the server once" },
-  { id: "promisify", action: "guided", title: "util.promisify: std's I/O is already awaitable, as in node:fs/promises; wrap a callback API by hand in new Promise((resolve, reject) => ...)" },
-  { id: "v8Serialize", action: "guided", title: "v8.serialize and v8.deserialize: give the type @derive(Json) and use JSON.stringify and JSON.parse<T>, or structuredClone(x) for a copy" },
-  { id: "createRequire", action: "guided", title: "module.createRequire: import the package, or a JSON file with 'with { type: \"json\" }', as Fish bundles both while compiling" },
-  { id: "arrayCallbacks", action: "guided", title: "an array method's callback taking the array as its last parameter: Fish passes the element and its index, since the array is already borrowed; use the array by its name" },
-  { id: "tagged", action: "guided", title: "tagged templates whose tag is a method or another value: a Fish tag is the name of a top-level function, so tag with one that does what the method does" },
-  { id: "process", action: "unsupported", title: "process members besides argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, on, once, kill, pid, hrtime, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete" },
-  { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
-  { id: "importMeta", action: "unsupported", title: "import.meta besides its path, file, dir, url, main, dirname and filename members" },
-  { id: "timerForms", action: "unsupported", title: "more than two arguments passed on to a timer's function" },
-  { id: "console", action: "unsupported", title: "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace, table and dir" },
-  { id: "json", action: "unsupported", title: "JSON.stringify replacer functions" },
-  { id: "nestedFunctions", action: "unsupported", title: "generic or generator function declarations inside a function" },
-  { id: "generatorExpressions", action: "unsupported", title: "generator function expressions, as in 'function* () {}': declare the generator at the top level" },
-];
+// The lint rules the survey counts come first, from the table the lint shares, then its own.
+const RULES: Rule[] = withLintRules([
+  {
+    id: "structuredClone",
+    action: "auto",
+    title: "structuredClone(x): a deep x.clone()",
+  },
+  {
+    id: "routes",
+    action: "auto",
+    title:
+      "Hono, Express and Fastify route registrations: Router handlers taking a Request and giving a Response, written by fishc port --skeleton",
+  },
+  {
+    id: "testSuites",
+    action: "auto",
+    title:
+      "Jest, Vitest and bun:test suites: test() blocks with std:test's expect, written by fishc port --tests, mocks given as guided rewrites",
+  },
+  {
+    id: "constMutation",
+    action: "auto",
+    title:
+      "a const array, Map, Set or object changed later: let, since a Fish const is deeply immutable",
+  },
+  {
+    id: "parse",
+    action: "unsupported",
+    title: "files Fish's parser can't read",
+    feature: "parser gaps",
+  },
+  {
+    id: "unreadable",
+    action: "unsupported",
+    title: "files that couldn't be opened",
+  },
+  {
+    id: "jsx",
+    action: "guided",
+    title:
+      "JSX: an element compiles as written and gives an Html; a component React renders becomes a function that gives one",
+  },
+  {
+    id: "moduleForms",
+    action: "unsupported",
+    title:
+      "dynamic import() with a computed path or not bound by a declaration, re-exports of a whole package, 'import x = A.B' aliases and 'export as namespace'",
+    feature: "Dynamic imports and whole-package re-exports",
+  },
+  {
+    id: "pathAliases",
+    action: "guided",
+    title:
+      "imports through path aliases such as '@/lib' or '~/lib': list each under [paths] in fish.toml, as tsconfig's paths, as in \"@/*\" = \"src/*\"",
+  },
+  {
+    id: "bunModules",
+    action: "unsupported",
+    title: "imports of Bun's own modules such as bun:test",
+    feature: "Bun's own modules",
+  },
+  {
+    id: "nodeBuiltins",
+    action: "unsupported",
+    title: "imports of Node built-in modules such as node:fs",
+    feature: "Node built-ins",
+  },
+  {
+    id: "destructuring",
+    action: "guided",
+    title:
+      "destructuring Fish can't take as written: computed keys known only at run time; name the parts",
+  },
+  {
+    id: "localCaptures",
+    action: "guided",
+    title:
+      "a class or enum declared inside a function that uses the function's variables: pass them to its constructor",
+  },
+  {
+    id: "destructuringAssignment",
+    action: "guided",
+    title:
+      "a destructuring assignment used as a value or as a for update: write it as a statement of its own",
+  },
+  {
+    id: "nullishAssignment",
+    action: "guided",
+    title:
+      "a '??=' assignment used as a value: write it as a statement of its own",
+  },
+  {
+    id: "defaults",
+    action: "guided",
+    title:
+      "a default Fish can't take as written: before a required parameter, on a parameter that may be null, or neither typed nor a literal; move it last, use '?' and default in the body, or write the type",
+  },
+  {
+    id: "tuples",
+    action: "unsupported",
+    title: "a rest element beside optional elements in a tuple type",
+  },
+  {
+    id: "spread",
+    action: "guided",
+    title:
+      "spread arguments: Fish spreads an array argument only into a rest parameter, push, unshift, Math.max, Math.min and console's prints, or a tuple held in a variable into any parameters",
+  },
+  {
+    id: "dynamicRegex",
+    action: "reject",
+    title:
+      "regexes built while the program runs: Fish compiles every regex while compiling",
+  },
+  {
+    id: "regexStrings",
+    action: "guided",
+    title:
+      "match, matchAll and search given a pattern built at run time, and next() on matchAll: Fish takes a regex or string literal there, and matchAll gives an array",
+  },
+  {
+    id: "regexState",
+    action: "guided",
+    title:
+      "exec or test on a g or y regex, and lastIndex: a Fish regex keeps no state; use matchAll, execAt or testAt with the position, or drop the flag",
+  },
+  {
+    id: "forIn",
+    action: "unsupported",
+    title:
+      "for...in loops assigning a variable declared outside them; declare it in the loop's head",
+    feature: "for...in",
+  },
+  {
+    id: "decorators",
+    action: "unsupported",
+    title:
+      "decorators, which Fish runs as macros, so a framework's decorators need a Fish macro of the same name",
+  },
+  {
+    id: "namespaces",
+    action: "unsupported",
+    title: "module declarations and global augmentations",
+    feature: "Namespaces",
+  },
+  {
+    id: "genericFunctionsHeld",
+    action: "unsupported",
+    title:
+      "generic function types held in class fields, arrays or unions, which would box a family of functions",
+  },
+  {
+    id: "cluster",
+    action: "guided",
+    title:
+      "the cluster module: Fish's runtime runs tasks on every core, so one process serves on all of them; drop the fork and run the server once",
+  },
+  {
+    id: "promisify",
+    action: "guided",
+    title:
+      "util.promisify: std's I/O is already awaitable, as in node:fs/promises; wrap a callback API by hand in new Promise((resolve, reject) => ...)",
+  },
+  {
+    id: "v8Serialize",
+    action: "guided",
+    title:
+      "v8.serialize and v8.deserialize: give the type @derive(Json) and use JSON.stringify and JSON.parse<T>, or structuredClone(x) for a copy",
+  },
+  {
+    id: "createRequire",
+    action: "guided",
+    title:
+      "module.createRequire: import the package, or a JSON file with 'with { type: \"json\" }', as Fish bundles both while compiling",
+  },
+  {
+    id: "arrayCallbacks",
+    action: "guided",
+    title:
+      "an array method's callback taking the array as its last parameter: Fish passes the element and its index, since the array is already borrowed; use the array by its name",
+  },
+  {
+    id: "tagged",
+    action: "guided",
+    title:
+      "tagged templates whose tag is a method or another value: a Fish tag is the name of a top-level function, so tag with one that does what the method does",
+  },
+  {
+    id: "process",
+    action: "unsupported",
+    title:
+      "process members besides argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, on, once, kill, pid, hrtime, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete",
+  },
+  {
+    id: "bunGlobals",
+    action: "unsupported",
+    title:
+      "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version",
+  },
+  {
+    id: "importMeta",
+    action: "unsupported",
+    title:
+      "import.meta besides its path, file, dir, url, main, dirname and filename members",
+  },
+  {
+    id: "timerForms",
+    action: "unsupported",
+    title: "more than two arguments passed on to a timer's function",
+  },
+  {
+    id: "console",
+    action: "unsupported",
+    title:
+      "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace, table and dir",
+  },
+  {
+    id: "json",
+    action: "unsupported",
+    title: "JSON.stringify replacer functions",
+  },
+  {
+    id: "nestedFunctions",
+    action: "unsupported",
+    title: "generic or generator function declarations inside a function",
+  },
+  {
+    id: "generatorExpressions",
+    action: "unsupported",
+    title:
+      "generator function expressions, as in 'function* () {}': declare the generator at the top level",
+  },
+]);
+
+function withLintRules(own: Rule[]): Rule[] {
+  let out: Rule[] = [];
+  for (const r of LINT_RULES)
+    if (r.lintOnly !== true)
+      out.push({ id: r.id, action: r.action, title: r.title });
+  for (const r of own) out.push(r.clone());
+  return out;
+}
 
 // The console methods Fish has.
-const CONSOLE_METHODS = new Set(["log", "error", "warn", "debug", "info", "time", "timeEnd", "count", "group", "groupEnd", "assert", "trace", "table", "dir"]);
+const CONSOLE_METHODS = new Set([
+  "log",
+  "error",
+  "warn",
+  "debug",
+  "info",
+  "time",
+  "timeEnd",
+  "count",
+  "group",
+  "groupEnd",
+  "assert",
+  "trace",
+  "table",
+  "dir",
+]);
 
 // A rejected construct has no Fish equivalent and needs a redesign; a guided one, a rewrite.
 function weight(a: Action): usize {
@@ -121,24 +400,42 @@ function weight(a: Action): usize {
 
 function bump(counts: Mut<Record<Action, usize>>, a: Action, by: usize) {
   switch (a) {
-    case "reject": counts.reject += by; break;
-    case "unsupported": counts.unsupported += by; break;
-    case "guided": counts.guided += by; break;
-    case "auto": counts.auto += by; break;
+    case "reject":
+      counts.reject += by;
+      break;
+    case "unsupported":
+      counts.unsupported += by;
+      break;
+    case "guided":
+      counts.guided += by;
+      break;
+    case "auto":
+      counts.auto += by;
+      break;
   }
 }
 
 // Score per 1000 lines at the top of each grade, set so published TypeScript packages spread
 // across them: a careful codebase scores near 5, a library leaning on `any` near 40, a DOM
 // implementation patching prototypes near 90.
-const GRADES: [string, f64][] = [["A", 5], ["B", 15], ["C", 40], ["D", 100]];
+const GRADES: [string, f64][] = [
+  ["A", 5],
+  ["B", 15],
+  ["C", 40],
+  ["D", 100],
+];
 
 // Every TypeScript file under `dir`, skipping dependencies, hidden directories, declarations and
 // symbolic links (which may loop, or count a file twice); an entry that can't be read is skipped.
 // The TypeScript files under `dir`, outside node_modules and dot-directories; with `fish`, its Fish
 // files too, as the compiler's own source is read when a ranking is compared with it. A file or
 // directory the `exclude` globs cover, relative to `root`, is left out.
-export function sources(dir: string, fish: boolean = false, exclude: string[] = [], root: string = dir): string[] {
+export function sources(
+  dir: string,
+  fish: boolean = false,
+  exclude: string[] = [],
+  root: string = dir,
+): string[] {
   let found: string[] = [];
   let names: string[] = [];
   try {
@@ -157,10 +454,21 @@ export function sources(dir: string, fish: boolean = false, exclude: string[] = 
     } catch (_e) {
       continue;
     }
-    if (exclude.length > 0 && covers(exclude, relative(root, path).split(sep).join("/"))) continue;
+    if (
+      exclude.length > 0 &&
+      covers(exclude, relative(root, path).split(sep).join("/"))
+    )
+      continue;
     if (directory) {
-      if (name !== "node_modules" && !name.startsWith(".")) for (const p of sources(path, fish, exclude.clone(), root)) found.push(p);
-    } else if (file && /\.(ts|tsx|mts)$/.test(name) && !/\.d\.(ts|mts)$/.test(name)) found.push(path);
+      if (name !== "node_modules" && !name.startsWith("."))
+        for (const p of sources(path, fish, exclude.clone(), root))
+          found.push(p);
+    } else if (
+      file &&
+      /\.(ts|tsx|mts)$/.test(name) &&
+      !/\.d\.(ts|mts)$/.test(name)
+    )
+      found.push(path);
     else if (fish && file && name.endsWith(".fsh")) found.push(path);
   }
   return found;
@@ -168,14 +476,37 @@ export function sources(dir: string, fish: boolean = false, exclude: string[] = 
 
 // One file as surveyed: its non-blank lines, whether it could be read, what it shows, in
 // source order, and the npm packages it imports by value, by name.
-export type FileScan = { file: string; lines: usize; read: boolean; findings: [string, Example][]; uses: BuiltinUse[]; packages: string[] };
+// `role` and `rule` say what part of the project it is and why.
+export type FileScan = {
+  file: string;
+  role: Role;
+  rule: string;
+  lines: usize;
+  read: boolean;
+  findings: [string, Example][];
+  uses: BuiltinUse[];
+  packages: string[];
+};
 
-export function scanFiles(dir: string, fish: boolean = false, exclude: string[] = []): FileScan[] {
+export function scanFiles(
+  dir: string,
+  fish: boolean = false,
+  exclude: string[] = [],
+): FileScan[] {
   let paths = sources(dir, fish, exclude);
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let scans: FileScan[] = [];
-  for (const path of paths) scans.push(scanFile(path, relative(dir, path)));
+  let placing = roles(dir);
+  for (const path of paths) {
+    const file = relative(dir, path);
+    scans.push(scanFile(path, file, roleOf(placing, file)));
+  }
   return scans;
+}
+
+// The files a port targets, the rest left out.
+export function targetedFiles(dir: string, exclude: string[] = []): FileScan[] {
+  return scanFiles(dir, false, exclude).filter((f) => targeted(f.role));
 }
 
 // What a failed read or parse says, or `otherwise` for what isn't an Error, as Fish's IoError isn't.
@@ -183,7 +514,13 @@ function messageOf(e: Ref<unknown>, otherwise: string): string {
   return e instanceof Error ? e.message : otherwise;
 }
 
-function example(file: string, src: string, offset: usize, module: string | undefined, member?: string): Example {
+function example(
+  file: string,
+  src: string,
+  offset: usize,
+  module: string | undefined,
+  member?: string,
+): Example {
   const { line, col } = locate(src, offset);
   let e: Example = { file, line, col };
   if (module !== undefined) e.module = module;
@@ -191,12 +528,28 @@ function example(file: string, src: string, offset: usize, module: string | unde
   return e;
 }
 
-function scanFile(path: string, file: string): FileScan {
+function scanFile(path: string, file: string, placed: Placed): FileScan {
+  const role = placed.role;
+  const rule = placed.rule;
   let src = "";
   try {
     src = readFileSync(path, "utf8").replace(/^﻿/, "");
   } catch (e) {
-    return { file, lines: 0, read: false, findings: [["unreadable", { file, line: 1, col: 1, note: messageOf(e, "it can't be opened") }]], uses: [], packages: [] };
+    return {
+      file,
+      role,
+      rule,
+      lines: 0,
+      read: false,
+      findings: [
+        [
+          "unreadable",
+          { file, line: 1, col: 1, note: messageOf(e, "it can't be opened") },
+        ],
+      ],
+      uses: [],
+      packages: [],
+    };
   }
   let lines: usize = 0;
   for (const l of src.split("\n")) if (l.trim() !== "") lines++;
@@ -213,9 +566,12 @@ function scanFile(path: string, file: string): FileScan {
     }
     // The reject and guided rules, A1, A3 and A8 come from the migration lint's detector. Its A2, A4 and A9
     // find only what they can fix, so the survey counts those its own wider way.
-    for (const hit of surveyHits(program)) findings.push([hit.rule, example(file, src, hit.start, undefined)]);
-    for (const offset of routeSites(src, program)) findings.push(["routes", example(file, src, offset, undefined)]);
-    for (const offset of captures(program, ids.last)) findings.push(["localCaptures", example(file, src, offset, undefined)]);
+    for (const hit of surveyHits(program))
+      findings.push([hit.rule, example(file, src, hit.start, undefined)]);
+    for (const offset of routeSites(src, program))
+      findings.push(["routes", example(file, src, offset, undefined)]);
+    for (const offset of captures(program, ids.last))
+      findings.push(["localCaptures", example(file, src, offset, undefined)]);
   } catch (e) {
     // A file the parser can't read, or too deeply nested to walk, adds none of its findings or
     // lines, so it can't flatter the score.
@@ -226,19 +582,36 @@ function scanFile(path: string, file: string): FileScan {
       line = at.line;
       col = at.col;
     }
-    const note = e instanceof Error && e.name === "RangeError" ? "too deeply nested to read" : messageOf(e, "it can't be read");
-    return { file, lines, read: false, findings: [["parse", { file, line, col, note }]], uses: [], packages: [] };
+    const note =
+      e instanceof Error && e.name === "RangeError"
+        ? "too deeply nested to read"
+        : messageOf(e, "it can't be read");
+    return {
+      file,
+      role,
+      rule,
+      lines,
+      read: false,
+      findings: [["parse", { file, line, col, note }]],
+      uses: [],
+      packages: [],
+    };
   }
   findings.sort((a, b) => {
     const byLine = (a[1].line as i64) - (b[1].line as i64);
     return byLine !== 0 ? byLine : (a[1].col as i64) - (b[1].col as i64);
   });
-  return { file, lines, read: true, findings, uses, packages };
+  return { file, role, rule, lines, read: true, findings, uses, packages };
 }
 
 // What the survey finds in one file's text that the migration lint's detector doesn't: each rule at
 // its offset, with what to say of it there. Throws a CompileError when the text doesn't parse.
-export type Finding = { rule: string; action: Action; at: usize; message: string };
+export type Finding = {
+  rule: string;
+  action: Action;
+  at: usize;
+  message: string;
+};
 
 /** @throws {CompileError} */
 export function findingsIn(path: string, src: string): Finding[] {
@@ -247,17 +620,21 @@ export function findingsIn(path: string, src: string): Finding[] {
   let uses: BuiltinUse[] = [];
   let packages: string[] = [];
   let found: Finding[] = [];
-  for (const h of scan(path, program, uses, packages)) found.push(findingOf(h.id, h.at, h.module));
-  for (const at of captures(program, ids.last)) found.push(findingOf("localCaptures", at, undefined));
+  for (const h of scan(path, program, uses, packages))
+    found.push(findingOf(h.id, h.at, h.module));
+  for (const at of captures(program, ids.last))
+    found.push(findingOf("localCaptures", at, undefined));
   return found;
 }
 
 function findingOf(id: string, at: usize, module: string | undefined): Finding {
   let message = TITLES.get(id) ?? id;
-  if (id === "nodeBuiltins" && module !== undefined) message = `what this uses of node:${module} isn't in Fish yet`;
+  if (id === "nodeBuiltins" && module !== undefined)
+    message = `what this uses of node:${module} isn't in Fish yet`;
   // "Node built-ins" names no feature of its own, so a built-in nothing plans waits on nothing named.
   const feature = featureOf(id, module);
-  if (feature !== undefined && feature !== FEATURES.get("nodeBuiltins")) message += `; it waits on ${feature}`;
+  if (feature !== undefined && feature !== FEATURES.get("nodeBuiltins"))
+    message += `; it waits on ${feature}`;
   return { rule: id, action: ACTIONS.get(id) ?? "unsupported", at, message };
 }
 
@@ -278,20 +655,26 @@ export function featuresOf(f: Ref<FileScan>): string[] {
 // replaces that module, none when std already does, and "Node built-ins" when nothing will. An
 // import of a Fish std module is found only for a member std lacks, which waits on the plan item
 // providing that member when it is one whose members are found one by one, else on nothing planned.
-export function featureOf(id: string, module?: string, member?: string): string | undefined {
+export function featureOf(
+  id: string,
+  module?: string,
+  member?: string,
+): string | undefined {
   if (id === "process" && module !== undefined) return processFeature(module);
   if (id !== "nodeBuiltins" || module === undefined) return FEATURES.get(id);
   if (member !== undefined) return memberFeature(module, member);
   const equivalent = BUILTINS.get(module);
   if (equivalent === undefined) return FEATURES.get(id);
-  if (!equivalent.planned && stdModule(module) !== undefined) return FEATURES.get(id);
+  if (!equivalent.planned && stdModule(module) !== undefined)
+    return FEATURES.get(id);
   return equivalent.planned ? equivalent.name : undefined;
 }
 
 // The plan titles that provide process members Fish lacks. Any other member waits on itself,
 // which no plan item names.
 const PROCESS_PLANNED = new Map<string, string>([
-  ["exitCode", "process.exitCode"], ["hrtime", "process.hrtime"],
+  ["exitCode", "process.exitCode"],
+  ["hrtime", "process.hrtime"],
 ]);
 
 function processFeature(member: string): string {
@@ -306,7 +689,8 @@ const MEMBER_MODULES = ["fs", "fs/promises", "path", "util", "os"];
 // The plan titles that provide members of those built-ins std lacks; any other member waits on
 // itself, which no plan item names.
 const MEMBERS_PLANNED = new Map<string, string>([
-  ["path.posix", "path.posix, sep and delimiter"], ["util.promisify", "Survey guidance for modules Fish replaces by design"],
+  ["path.posix", "path.posix, sep and delimiter"],
+  ["util.promisify", "Survey guidance for modules Fish replaces by design"],
 ]);
 
 function memberFeature(module: string, member: string): string {
@@ -319,34 +703,165 @@ function memberFeature(module: string, member: string): string {
 // A subpath is looked up before its module, and a member filed on its own as `module.name`. Those
 // in MEMBER_MODULES are named alone here; the report lists what they have from std's exports.
 type Equivalent = { name: string; planned: boolean; rewrite: boolean };
-const STD = (name: string): Equivalent => ({ name, planned: false, rewrite: false });
-const PLANNED = (title: string): Equivalent => ({ name: title, planned: true, rewrite: false });
-const REWRITE = (how: string): Equivalent => ({ name: how, planned: false, rewrite: true });
+const STD = (name: string): Equivalent => ({
+  name,
+  planned: false,
+  rewrite: false,
+});
+const PLANNED = (title: string): Equivalent => ({
+  name: title,
+  planned: true,
+  rewrite: false,
+});
+const REWRITE = (how: string): Equivalent => ({
+  name: how,
+  planned: false,
+  rewrite: true,
+});
 // The built-ins Fish replaces by design, by the guided rule a use of each is counted under.
 const REPLACED = new Map<string, string>([
-  ["cluster", "cluster"], ["util.promisify", "promisify"], ["v8.serialize", "v8Serialize"], ["v8.deserialize", "v8Serialize"],
+  ["cluster", "cluster"],
+  ["util.promisify", "promisify"],
+  ["v8.serialize", "v8Serialize"],
+  ["v8.deserialize", "v8Serialize"],
   ["module.createRequire", "createRequire"],
 ]);
+
+// A rule naming a planned feature, as `--check-rules` checks it against a plan; a Node built-in's
+// planned equivalent is its own entry, `nodeBuiltins (node:<module>)`.
+export type RuleFeature = { rule: string; feature: string; stays?: string };
+
+export function ruleFeatures(): RuleFeature[] {
+  let out: RuleFeature[] = [];
+  for (const r of RULES) {
+    const feature = r.feature;
+    if (feature === undefined) continue;
+    let f: RuleFeature = { rule: r.id, feature };
+    const stays = r.stays;
+    if (stays !== undefined) f.stays = stays;
+    out.push(f);
+  }
+  for (const [module, e] of BUILTINS)
+    if (e.planned)
+      out.push({ rule: `nodeBuiltins (node:${module})`, feature: e.name });
+  return out;
+}
 const BUILTINS = new Map<string, Equivalent>([
-  ["net", STD("std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream")], ["worker_threads", STD("spawn, spawnBlocking and parallel(items).map")], ["string_decoder", STD("TextDecoder for utf-8, utf-16le and latin1 (windows-1252), with fatal, ignoreBOM and stream")],
-  ["timers/promises", STD("std:timers/promises, for setTimeout and setInterval with a value and a signal")], ["dns/promises", STD("std:dns/promises, for lookup with family and all")],
-  ["http", STD("std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address")], ["console", PLANNED("The rest of console")],
-  ["test", PLANNED("Jest-style test API")], ["sqlite", STD("std:sqlite's Database, each call awaited")],
-  ["fs/promises", STD("std:fs/promises")], ["fs", STD("std:fs")], ["util", STD("std:util")], ["path", STD("std:path")], ["crypto", STD("crypto, for createHash, createHmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync")],
+  [
+    "net",
+    STD(
+      "std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
+    ),
+  ],
+  ["worker_threads", STD("spawn, spawnBlocking and parallel(items).map")],
+  [
+    "string_decoder",
+    STD(
+      "TextDecoder for utf-8, utf-16le and latin1 (windows-1252), with fatal, ignoreBOM and stream",
+    ),
+  ],
+  [
+    "timers/promises",
+    STD(
+      "std:timers/promises, for setTimeout and setInterval with a value and a signal",
+    ),
+  ],
+  ["dns/promises", STD("std:dns/promises, for lookup with family and all")],
+  [
+    "http",
+    STD(
+      "std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address",
+    ),
+  ],
+  ["console", PLANNED("The rest of console")],
+  ["test", PLANNED("Jest-style test API")],
+  ["sqlite", STD("std:sqlite's Database, each call awaited")],
+  ["fs/promises", STD("std:fs/promises")],
+  ["fs", STD("std:fs")],
+  ["util", STD("std:util")],
+  ["path", STD("std:path")],
+  [
+    "crypto",
+    STD(
+      "crypto, for createHash, createHmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync",
+    ),
+  ],
   // fetch and serve speak HTTPS and HTTP/2, but importing `https` or `http2` needs the same shim
   // as `http`, and `tls` Node's own connect and its sockets with events.
-  ["https", PLANNED("node:http server shim")], ["tls", PLANNED("node:tls")], ["http2", PLANNED("node:http server shim")], ["child_process", STD("std:child_process, for spawnSync, execFileSync and execSync")],
-  ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode")], ["punycode", STD("std:text's domainToASCII and domainToUnicode")], ["querystring", STD("std:querystring, for parse, stringify, escape and unescape")],
-  ["os", STD("std:os")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32")], ["stream", STD("ReadableStream and WritableStream, as globals")],
-  ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods")], ["assert", STD("std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual and throws")], ["timers", STD("the setTimeout and setInterval globals")],
+  ["https", PLANNED("node:http server shim")],
+  ["tls", PLANNED("node:tls")],
+  ["http2", PLANNED("node:http server shim")],
+  [
+    "child_process",
+    STD("std:child_process, for spawn, spawnSync, execFileSync and execSync"),
+  ],
+  ["events", PLANNED("EventTarget and EventEmitter")],
+  [
+    "url",
+    STD(
+      "std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode",
+    ),
+  ],
+  ["punycode", STD("std:text's domainToASCII and domainToUnicode")],
+  [
+    "querystring",
+    STD("std:querystring, for parse, stringify, escape and unescape"),
+  ],
+  ["os", STD("std:os")],
+  [
+    "zlib",
+    STD(
+      "std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32",
+    ),
+  ],
+  [
+    "stream",
+    STD(
+      "ReadableStream and WritableStream, and CompressionStream, DecompressionStream, TextEncoderStream and TextDecoderStream through pipeThrough, as globals",
+    ),
+  ],
+  [
+    "buffer",
+    STD(
+      "Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods",
+    ),
+  ],
+  [
+    "assert",
+    STD(
+      "std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual and throws",
+    ),
+  ],
+  ["timers", STD("the setTimeout and setInterval globals")],
   // `buffer` is the Buffer global; its methods std lacks, such as `readUIntBE`, are found by name.
   // `crypto` is more than std's random functions and one-shot hashes: an import of only those is portable.
-  ["readline", STD("the readLine global and std:stdin, for lines, text and bytes")], ["dgram", STD("UdpSocket")],
-  ["process", STD("std:process, for argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, pid, hrtime, on, once, kill, signals, stdout.write, stderr.write and their isTTY")], ["perf_hooks", STD("the global performance, for now(), mark(), measure(), getEntries() and timeOrigin")],
-  ["async_hooks", STD("std:async_hooks, for AsyncLocalStorage's run and getStore")], ["tty", PLANNED("Terminal detection and styled text")],
-  ["cluster", REWRITE("one process, as the runtime uses every core")], ["util.promisify", REWRITE("awaitable std calls, or new Promise")],
-  ["v8.serialize", REWRITE("@derive(Json) with JSON.stringify")], ["v8.deserialize", REWRITE("@derive(Json) with JSON.parse<T>")],
-  ["module.createRequire", REWRITE("import, with { type: \"json\" } for JSON")],
+  [
+    "readline",
+    STD("the readLine global and std:stdin, for lines, text and bytes"),
+  ],
+  ["dgram", STD("UdpSocket")],
+  [
+    "process",
+    STD(
+      "std:process, for argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, pid, hrtime, on, once, kill, signals, stdout.write, stderr.write and their isTTY",
+    ),
+  ],
+  [
+    "perf_hooks",
+    STD(
+      "the global performance, for now(), mark(), measure(), getEntries() and timeOrigin",
+    ),
+  ],
+  [
+    "async_hooks",
+    STD("std:async_hooks, for AsyncLocalStorage's run and getStore"),
+  ],
+  ["tty", PLANNED("Terminal detection and styled text")],
+  ["cluster", REWRITE("one process, as the runtime uses every core")],
+  ["util.promisify", REWRITE("awaitable std calls, or new Promise")],
+  ["v8.serialize", REWRITE("@derive(Json) with JSON.stringify")],
+  ["v8.deserialize", REWRITE("@derive(Json) with JSON.parse<T>")],
+  ["module.createRequire", REWRITE('import, with { type: "json" } for JSON')],
 ]);
 const FEATURES = features();
 const ACTIONS = actions();
@@ -373,7 +888,27 @@ function features(): Map<string, string> {
 type Found = { count: usize; examples: Example[] };
 
 export function survey(dir: string, exclude: string[] = []): Report {
-  const scans = scanFiles(dir, false, exclude);
+  let scans: FileScan[] = [];
+  let counted = noRoles();
+  let apart = new Map<string, Apart>();
+  let every = scanFiles(dir, false, exclude.clone());
+  while (every.length > 0) {
+    const f = every.shift()!;
+    tallyRole(counted, f.role, f.lines);
+    if (targeted(f.role)) {
+      scans.push(f);
+      continue;
+    }
+    const key = `${f.role} ${f.rule}`;
+    const had = apart.get(key);
+    let a: Apart =
+      had !== undefined
+        ? had
+        : { role: f.role, rule: f.rule, files: [], lines: 0 };
+    a.files.push(f.file);
+    a.lines += f.lines;
+    apart.set(key, a);
+  }
   let found = new Map<string, Found>();
   let lines: usize = 0;
   let unread: { files: usize; lines: usize } = { files: 0, lines: 0 };
@@ -391,15 +926,82 @@ export function survey(dir: string, exclude: string[] = []): Report {
     const count = had !== undefined ? had.count : 0;
     const examples: Example[] = had !== undefined ? had.examples : [];
     const feature = r.feature;
-    if (feature !== undefined) all.push({ id: r.id, action: r.action, title: r.title, feature, count, examples });
-    else all.push({ id: r.id, action: r.action, title: r.title, count, examples });
+    if (feature !== undefined)
+      all.push({
+        id: r.id,
+        action: r.action,
+        title: r.title,
+        feature,
+        count,
+        examples,
+      });
+    else
+      all.push({ id: r.id, action: r.action, title: r.title, count, examples });
   }
   const deps = dependencies(dir);
   const builtins = builtinsOf(scans);
   let result = report(scans.length, lines, unread, all);
   if (deps !== undefined) result.dependencies = deps;
   if (builtins.length > 0) result.builtins = builtins;
+  result.roles = counted;
+  const ported = portedOf(dir, exclude);
+  if (ported.files > 0) result.ported = ported;
+  for (const a of apart.values()) result.apart.push(a.clone());
+  result.apart.sort((a, b) =>
+    a.lines !== b.lines
+      ? (b.lines as i64) - (a.lines as i64)
+      : a.rule < b.rule
+        ? -1
+        : 1,
+  );
   return result;
+}
+
+// The Fish files under `dir` and their non-blank lines, found as the TypeScript files are.
+function portedOf(dir: string, exclude: string[]): RoleCount {
+  let n: RoleCount = { files: 0, lines: 0 };
+  for (const path of sources(dir, true, exclude)) {
+    if (!path.endsWith(".fsh")) continue;
+    n.files++;
+    try {
+      for (const l of readFileSync(path, "utf8").split("\n"))
+        if (l.trim() !== "") n.lines++;
+    } catch (_e) {}
+  }
+  return n;
+}
+
+// Ported files and lines, and the share of the project's lines they make, Fish and TypeScript.
+function portedText(r: Ref<Report>, p: Ref<RoleCount>): string {
+  const all = p.lines + r.lines + r.unread.lines;
+  const share =
+    all === 0 ? 0 : Math.round(((p.lines * 100) as f64) / (all as f64));
+  return `${plural(p.files, "file")} (${plural(p.lines, "line")}) in Fish, ${share}% of the lines`;
+}
+
+function tallyRole(
+  counted: Mut<Record<Role, RoleCount>>,
+  role: Role,
+  lines: usize,
+) {
+  switch (role) {
+    case "backend":
+      counted.backend.files++;
+      counted.backend.lines += lines;
+      break;
+    case "frontend":
+      counted.frontend.files++;
+      counted.frontend.lines += lines;
+      break;
+    case "tests":
+      counted.tests.files++;
+      counted.tests.lines += lines;
+      break;
+    case "scripts":
+      counted.scripts.files++;
+      counted.scripts.lines += lines;
+      break;
+  }
 }
 
 // Each Node built-in used, with how many files use it, in how many it waits, what of it they use
@@ -438,34 +1040,65 @@ function builtinsOf(scans: Ref<FileScan[]>): Builtin[] {
       files.set(module, set);
     }
   }
-  for (const module of files.keys()) if (!used.has(module)) used.set(module, new Set<string>());
+  for (const module of files.keys())
+    if (!used.has(module)) used.set(module, new Set<string>());
   let out: Builtin[] = [];
   for (const [module, set] of used) {
     const waiting = files.get(module);
     const had = functions.get(module);
     let list: BuiltinFunction[] = [];
-    if (had !== undefined) for (const fn of had.values()) list.push({ name: fn.name, files: fn.files, fish: fn.fish });
-    list.sort((a, b) => (a.files !== b.files ? (b.files as i64) - (a.files as i64) : a.name < b.name ? -1 : 1));
+    if (had !== undefined)
+      for (const fn of had.values())
+        list.push({ name: fn.name, files: fn.files, fish: fn.fish });
+    list.sort((a, b) =>
+      a.files !== b.files
+        ? (b.files as i64) - (a.files as i64)
+        : a.name < b.name
+          ? -1
+          : 1,
+    );
     const count = waiting !== undefined ? waiting.size : 0;
-    let b: Builtin = { module, files: count, used: set.size > count ? set.size : count, functions: list };
+    let b: Builtin = {
+      module,
+      files: count,
+      used: set.size > count ? set.size : count,
+      functions: list,
+    };
     const equivalent = BUILTINS.get(module);
-    if (equivalent !== undefined) b.equivalent = MEMBER_MODULES.includes(module) ? STD(`${equivalent.name}, for ${andList(exportList(module))}`) : equivalent;
+    if (equivalent !== undefined)
+      b.equivalent = MEMBER_MODULES.includes(module)
+        ? STD(`${equivalent.name}, for ${andList(exportList(module))}`)
+        : equivalent;
     out.push(b);
   }
-  out.sort((a, b) => (a.files !== b.files ? (b.files as i64) - (a.files as i64) : a.used !== b.used ? (b.used as i64) - (a.used as i64) : a.module < b.module ? -1 : 1));
+  out.sort((a, b) =>
+    a.files !== b.files
+      ? (b.files as i64) - (a.files as i64)
+      : a.used !== b.used
+        ? (b.used as i64) - (a.used as i64)
+        : a.module < b.module
+          ? -1
+          : 1,
+  );
   return out;
 }
 
 // A file's readiness to port: the rewrites a person makes in it, and what it waits on in Fish, each
 // with how often it is found there, the most found first.
 export type Blocker = { name: string; count: usize };
-export type Readiness = { file: string; lines: usize; read: boolean; rewrites: usize; blockers: Blocker[] };
+export type Readiness = {
+  file: string;
+  lines: usize;
+  read: boolean;
+  rewrites: usize;
+  blockers: Blocker[];
+};
 
-// Every file under `dir` by where to start a port: those waiting on nothing first, fewest rewrites
+// Every file under `dir` a port targets, by where to start: those waiting on nothing first, fewest rewrites
 // first, then those with fewest things to wait on, and of those the fewest found.
 export function readiness(dir: string, exclude: string[] = []): Readiness[] {
   let out: Readiness[] = [];
-  for (const f of scanFiles(dir, false, exclude)) {
+  for (const f of targetedFiles(dir, exclude)) {
     let counts = new Map<string, usize>();
     let rewrites: usize = 0;
     for (const [id, example] of f.findings) {
@@ -479,14 +1112,28 @@ export function readiness(dir: string, exclude: string[] = []): Readiness[] {
     }
     let blockers: Blocker[] = [];
     for (const [name, count] of counts) blockers.push({ name, count });
-    blockers.sort((a, b) => (a.count !== b.count ? (b.count as i64) - (a.count as i64) : a.name < b.name ? -1 : 1));
-    out.push({ file: f.file, lines: f.lines, read: f.read, rewrites, blockers });
+    blockers.sort((a, b) =>
+      a.count !== b.count
+        ? (b.count as i64) - (a.count as i64)
+        : a.name < b.name
+          ? -1
+          : 1,
+    );
+    out.push({
+      file: f.file,
+      lines: f.lines,
+      read: f.read,
+      rewrites,
+      blockers,
+    });
   }
   out.sort((a, b) => {
-    if (a.blockers.length !== b.blockers.length) return (a.blockers.length as i64) - (b.blockers.length as i64);
+    if (a.blockers.length !== b.blockers.length)
+      return (a.blockers.length as i64) - (b.blockers.length as i64);
     const found = (total(a.blockers) as i64) - (total(b.blockers) as i64);
     if (found !== 0) return found;
-    if (a.rewrites !== b.rewrites) return (a.rewrites as i64) - (b.rewrites as i64);
+    if (a.rewrites !== b.rewrites)
+      return (a.rewrites as i64) - (b.rewrites as i64);
     return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
   });
   return out;
@@ -500,18 +1147,26 @@ function total(blockers: Ref<Blocker[]>): usize {
 
 // What an unsupported finding waits on: the planned feature that lifts it, the Node built-in by its
 // name when nothing replaces it, or else its rule; none for a built-in std replaces.
-function blockerOf(id: string, module: string | undefined, member?: string): string | undefined {
+function blockerOf(
+  id: string,
+  module: string | undefined,
+  member?: string,
+): string | undefined {
   if (id === "nodeBuiltins") {
     const feature = featureOf(id, module, member);
     if (feature === undefined) return undefined;
-    return feature === FEATURES.get(id) && module !== undefined ? `node:${module}` : feature;
+    return feature === FEATURES.get(id) && module !== undefined
+      ? `node:${module}`
+      : feature;
   }
   const feature = featureOf(id, module);
   return feature !== undefined ? feature : TITLES.get(id);
 }
 
 function readinessLine(r: Ref<Readiness>): string {
-  const what = r.read ? `${plural(r.lines, "line")}, ${plural(r.rewrites, "rewrite")}` : "unread";
+  const what = r.read
+    ? `${plural(r.lines, "line")}, ${plural(r.rewrites, "rewrite")}`
+    : "unread";
   const waits = r.blockers.map((b) => `${b.name} (${b.count})`).join(", ");
   return `  ${r.file}  (${what})${waits !== "" ? `: ${waits}` : ""}`;
 }
@@ -520,7 +1175,9 @@ function readinessLine(r: Ref<Readiness>): string {
 export function formatReadiness(all: Ref<Readiness[]>): string {
   const ready = all.filter((r) => r.blockers.length === 0);
   const waiting = all.filter((r) => r.blockers.length > 0);
-  let lines = [`fishc survey --files: ${plural(all.length, "file")}, ${ready.length} waiting on nothing in Fish`];
+  let lines = [
+    `fishc survey --files: ${plural(all.length, "file")}, ${ready.length} waiting on nothing in Fish`,
+  ];
   if (ready.length > 0) {
     lines.push("");
     lines.push("ready to port, fewest rewrites first");
@@ -539,13 +1196,33 @@ export function formatReadiness(all: Ref<Readiness[]>): string {
 // `samples` carries its counts in each node's `hitCount`.
 type ProfileFrame = { url?: string };
 type ProfileNode = { id?: i64; callFrame?: ProfileFrame; hitCount?: i64 };
-type CpuProfile = { nodes?: ProfileNode[]; samples?: i64[]; startTime?: f64; endTime?: f64 };
+type CpuProfile = {
+  nodes?: ProfileNode[];
+  samples?: i64[];
+  startTime?: f64;
+  endTime?: f64;
+};
 
 // A file ranked by the time a profile spent in it: `share` of every sample, `ms` its estimated self
 // time.
-export type Profiled = { file: string; lines: usize; read: boolean; rewrites: usize; blockers: Blocker[]; samples: usize; share: f64; ms: f64 };
+export type Profiled = {
+  file: string;
+  lines: usize;
+  read: boolean;
+  rewrites: usize;
+  blockers: Blocker[];
+  samples: usize;
+  share: f64;
+  ms: f64;
+};
 // `elsewhere` is the share sampled outside the project's files: dependencies, the runtime, idle.
-export type ProfileRanking = { samples: usize; ms: f64; elsewhere: f64; unsampled: usize; files: Profiled[] };
+export type ProfileRanking = {
+  samples: usize;
+  ms: f64;
+  elsewhere: f64;
+  unsampled: usize;
+  files: Profiled[];
+};
 
 // The project's files a profile spent time in, by where porting pays most: those waiting on nothing
 // in Fish first, then the rest, each by most samples per line. Self time only, since porting a file
@@ -566,8 +1243,14 @@ export function profileRanking(dir: string, text: string): ProfileRanking {
   let urls = new Map<i64, string>();
   for (const n of nodes) {
     if (!isObject(n) || n.id === undefined) throw new Error(bad);
-    urls.set(n.id!, n.callFrame !== undefined && n.callFrame!.url !== undefined ? n.callFrame!.url! : "");
-    if (p.samples === undefined && n.hitCount !== undefined && n.hitCount! > 0) hits.set(n.id!, n.hitCount! as usize);
+    urls.set(
+      n.id!,
+      n.callFrame !== undefined && n.callFrame!.url !== undefined
+        ? n.callFrame!.url!
+        : "",
+    );
+    if (p.samples === undefined && n.hitCount !== undefined && n.hitCount! > 0)
+      hits.set(n.id!, n.hitCount! as usize);
   }
   if (p.samples !== undefined) {
     for (const id of p.samples!) {
@@ -591,28 +1274,53 @@ export function profileRanking(dir: string, text: string): ProfileRanking {
     const had = perFile.get(file!);
     perFile.set(file!, (had !== undefined ? had : 0) + count);
   }
-  const span = p.startTime !== undefined && p.endTime !== undefined && p.endTime! > p.startTime! ? (p.endTime! - p.startTime!) / 1000 : 0;
+  const span =
+    p.startTime !== undefined &&
+    p.endTime !== undefined &&
+    p.endTime! > p.startTime!
+      ? (p.endTime! - p.startTime!) / 1000
+      : 0;
   let files: Profiled[] = [];
   let inside: usize = 0;
   for (const [file, samples] of perFile) {
     inside += samples;
     const r = ready.get(file)!;
     const share = (samples as f64) / (total as f64);
-    files.push({ file, lines: r.lines, read: r.read, rewrites: r.rewrites, blockers: r.blockers.map((b) => ({ name: b.name, count: b.count })), samples, share, ms: share * span });
+    files.push({
+      file,
+      lines: r.lines,
+      read: r.read,
+      rewrites: r.rewrites,
+      blockers: r.blockers.map((b) => ({ name: b.name, count: b.count })),
+      samples,
+      share,
+      ms: share * span,
+    });
   }
   files.sort((a, b) => {
-    const waits = (a.blockers.length > 0 ? 1 : 0) - (b.blockers.length > 0 ? 1 : 0);
+    const waits =
+      (a.blockers.length > 0 ? 1 : 0) - (b.blockers.length > 0 ? 1 : 0);
     if (waits !== 0) return waits;
     const dense = density(b) - density(a);
     if (dense !== 0) return dense > 0 ? 1 : -1;
     if (a.samples !== b.samples) return (b.samples as i64) - (a.samples as i64);
     return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
   });
-  return { samples: total, ms: span, elsewhere: total > 0 ? ((total - inside) as f64) / (total as f64) : 0, unsampled: ready.size - files.length, files };
+  return {
+    samples: total,
+    ms: span,
+    elsewhere: total > 0 ? ((total - inside) as f64) / (total as f64) : 0,
+    unsampled: ready.size - files.length,
+    files,
+  };
 }
 
 // The project file a frame's URL names, by its path under the directory as given or its real path.
-function projectFile(url: string, roots: Ref<string[]>, ready: Ref<Map<string, Readiness>>): string | undefined {
+function projectFile(
+  url: string,
+  roots: Ref<string[]>,
+  ready: Ref<Map<string, Readiness>>,
+): string | undefined {
   let path = url;
   if (url.startsWith("file://")) {
     try {
@@ -638,7 +1346,9 @@ function percent(share: f64): string {
 }
 
 function profiledLine(f: Ref<Profiled>, timed: boolean): string {
-  const time = timed ? `${percent(f.share)} (${Math.round(f.ms)} ms)` : percent(f.share);
+  const time = timed
+    ? `${percent(f.share)} (${Math.round(f.ms)} ms)`
+    : percent(f.share);
   const waits = f.blockers.map((b) => `${b.name} (${b.count})`).join(", ");
   return `  ${f.file}  ${time}, ${plural(f.lines, "line")}, ${plural(f.rewrites, "rewrite")}${waits !== "" ? `: ${waits}` : ""}`;
 }
@@ -647,8 +1357,11 @@ function profiledLine(f: Ref<Profiled>, timed: boolean): string {
 export function formatProfile(r: Ref<ProfileRanking>): string {
   const timed = r.ms > 0;
   const span = timed ? ` over ${Math.round(r.ms)} ms` : "";
-  let lines = [`fishc survey --profile: ${plural(r.samples, "sample")}${span}, ${percent(1 - r.elsewhere)} in ${plural(r.files.length, "file")} of the project, ${percent(r.elsewhere)} elsewhere`];
-  if (r.unsampled > 0) lines.push(`${plural(r.unsampled, "file")} took no sampled time`);
+  let lines = [
+    `fishc survey --profile: ${plural(r.samples, "sample")}${span}, ${percent(1 - r.elsewhere)} in ${plural(r.files.length, "file")} of the project, ${percent(r.elsewhere)} elsewhere`,
+  ];
+  if (r.unsampled > 0)
+    lines.push(`${plural(r.unsampled, "file")} took no sampled time`);
   const ready = r.files.filter((f) => f.blockers.length === 0);
   const waiting = r.files.filter((f) => f.blockers.length > 0);
   if (ready.length > 0) {
@@ -666,15 +1379,28 @@ export function formatProfile(r: Ref<ProfileRanking>): string {
 
 // A report from its rules' counts: the counts by action, the score and the grade, so a saved
 // report read back is scored by the same rules as a fresh one.
-function report(files: usize, lines: usize, unread: { files: usize; lines: usize }, all: RuleCount[]): Report {
-  let counts: Record<Action, usize> = { reject: 0, unsupported: 0, guided: 0, auto: 0 };
+function report(
+  files: usize,
+  lines: usize,
+  unread: { files: usize; lines: usize },
+  all: RuleCount[],
+): Report {
+  let counts: Record<Action, usize> = {
+    reject: 0,
+    unsupported: 0,
+    guided: 0,
+    auto: 0,
+  };
   let weighted: usize = 0;
   for (const r of all) {
     bump(counts, r.action, r.count);
     weighted += weight(r.action) * r.count;
   }
   // Per 1000 lines, and never per fewer, so one finding in a small script doesn't swing the grade.
-  const score = Math.round(((weighted * 1000) as f64) / Math.max(lines as f64, 1000) * 10) / 10;
+  const score =
+    Math.round(
+      (((weighted * 1000) as f64) / Math.max(lines as f64, 1000)) * 10,
+    ) / 10;
   const graded = lines > 0 && lines >= unread.lines;
   let rules: RuleCount[] = [];
   let waiting: RuleCount[] = [];
@@ -685,7 +1411,28 @@ function report(files: usize, lines: usize, unread: { files: usize; lines: usize
   }
   rules.sort(byCount);
   waiting.sort(byCount);
-  return { files, lines, unread, score, grade: graded ? grade(score) : null, counts, rules, waiting };
+  return {
+    version: REPORT_VERSION,
+    files,
+    lines,
+    unread,
+    score,
+    grade: graded ? grade(score) : null,
+    counts,
+    rules,
+    waiting,
+    roles: noRoles(),
+    apart: [],
+  };
+}
+
+function noRoles(): Record<Role, RoleCount> {
+  return {
+    backend: { files: 0, lines: 0 },
+    frontend: { files: 0, lines: 0 },
+    tests: { files: 0, lines: 0 },
+    scripts: { files: 0, lines: 0 },
+  };
 }
 
 function byCount(a: Ref<RuleCount>, b: Ref<RuleCount>): i64 {
@@ -694,7 +1441,11 @@ function byCount(a: Ref<RuleCount>, b: Ref<RuleCount>): i64 {
 }
 
 // Records a finding, keeping three examples.
-function add(found: Mut<Map<string, Found>>, id: string, example: Ref<Example>) {
+function add(
+  found: Mut<Map<string, Found>>,
+  id: string,
+  example: Ref<Example>,
+) {
   const had = found.get(id);
   let entry: Found = had !== undefined ? had : { count: 0, examples: [] };
   entry.count++;
@@ -720,7 +1471,10 @@ export function grade(score: f64): string {
 // the parser's last id; a file it can't hoist adds none.
 function captures(program: Mut<Stmt[]>, last: usize): usize[] {
   try {
-    let env = { names: { local: new Set<string>(), madeUp: new Map<string, string>() }, ids: { last } };
+    let env = {
+      names: { local: new Set<string>(), madeUp: new Map<string, string>() },
+      ids: { last },
+    };
     return hoistLocals(env, program, true).captured;
   } catch (_e) {
     return [];
@@ -729,7 +1483,12 @@ function captures(program: Mut<Stmt[]>, last: usize): usize[] {
 
 // A rule a file shows, at an offset, with the Node built-in a `nodeBuiltins` finding brings in or
 // the member a `process` finding reads, and the member of one std lacks, for MEMBER_MODULES.
-type Hit = { id: string; at: usize; module: string | undefined; member?: string };
+type Hit = {
+  id: string;
+  at: usize;
+  module: string | undefined;
+  member?: string;
+};
 
 // A std module imported whole, by its local name, with what it exports: a member it doesn't
 // have still waits, though the import is portable.
@@ -747,13 +1506,24 @@ type Spread = { at: usize; name: string | undefined };
 // member is read, `writes` the `process.stdout` and `process.stderr` nodes whose `write` or
 // `isTTY` is read, and `imported` the dynamic imports a declaration binds.
 type Scan = {
-  path: string; hits: Hit[]; ownBun: boolean; wholes: Map<string, Whole>; exports: Map<string, Set<string>>;
-  envKeys: Set<usize>; statements: Set<usize>; metaRead: Set<usize>; writes: Set<usize>; imported: Set<usize>;
-  spreads: Spread[]; tuples: Set<string>;
+  path: string;
+  hits: Hit[];
+  ownBun: boolean;
+  wholes: Map<string, Whole>;
+  exports: Map<string, Set<string>>;
+  envKeys: Set<usize>;
+  statements: Set<usize>;
+  metaRead: Set<usize>;
+  writes: Set<usize>;
+  imported: Set<usize>;
+  spreads: Spread[];
+  tuples: Set<string>;
   // Where each const holding an array, Map, Set or object is declared, by name, and the names changed.
-  consts: Map<string, usize[]>; mutated: Set<string>;
+  consts: Map<string, usize[]>;
+  mutated: Set<string>;
   // Node built-ins used, and the local names bound to one whole, by import or `require`.
-  uses: BuiltinUse[]; bound: Map<string, string>;
+  uses: BuiltinUse[];
+  bound: Map<string, string>;
   packages: string[];
 };
 
@@ -766,17 +1536,39 @@ function noteProcess(s: Mut<Scan>, member: string, at: usize) {
 }
 
 // The rules a file's tree shows, each at its offset, in the order the walk meets them.
-function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>, packages: Mut<string[]>): Hit[] {
+function scan(
+  path: string,
+  program: Ref<Stmt[]>,
+  uses: Mut<BuiltinUse[]>,
+  packages: Mut<string[]>,
+): Hit[] {
   let s: Scan = {
-    path, hits: [], ownBun: false, wholes: new Map<string, Whole>(), exports: new Map<string, Set<string>>(),
-    envKeys: new Set<usize>(), statements: new Set<usize>(), metaRead: new Set<usize>(), writes: new Set<usize>(), imported: new Set<usize>(),
-    spreads: [], tuples: new Set<string>(),
-    consts: new Map<string, usize[]>(), mutated: new Set<string>(),
-    uses: [], bound: new Map<string, string>(), packages: [],
+    path,
+    hits: [],
+    ownBun: false,
+    wholes: new Map<string, Whole>(),
+    exports: new Map<string, Set<string>>(),
+    envKeys: new Set<usize>(),
+    statements: new Set<usize>(),
+    metaRead: new Set<usize>(),
+    writes: new Set<usize>(),
+    imported: new Set<usize>(),
+    spreads: [],
+    tuples: new Set<string>(),
+    consts: new Map<string, usize[]>(),
+    mutated: new Set<string>(),
+    uses: [],
+    bound: new Map<string, string>(),
+    packages: [],
   };
   for (const st of program) {
     if (st.kind === "let" && st.keyword === "let") note(s, "A4", st.start);
-    else if (st.kind === "export" && st.body.kind === "let" && st.body.keyword === "let") note(s, "A4", st.body.start);
+    else if (
+      st.kind === "export" &&
+      st.body.kind === "let" &&
+      st.body.keyword === "let"
+    )
+      note(s, "A4", st.body.start);
   }
   for (const st of program) {
     if (st.kind !== "import") continue;
@@ -784,14 +1576,23 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>, packa
     const whole = st.namespace !== undefined ? st.namespace : st.default;
     if (name === undefined || whole === undefined) continue;
     const has = stdExports(s, name);
-    s.wholes.set(whole, { module: builtinModule(st.module), has, names: nameModules(name) });
+    s.wholes.set(whole, {
+      module: builtinModule(st.module),
+      has,
+      names: nameModules(name),
+    });
   }
   for (const st of program) if (declaresBun(st)) s.ownBun = true;
   visit({ of: "stmts", node: program }, s, false);
   for (const st of program) importUses(s, st);
   let late: Hit[] = [];
-  for (const a of s.spreads) if (a.name === undefined || !s.tuples.has(a.name)) late.push({ id: "spread", at: a.at, module: undefined });
-  for (const [name, at] of s.consts) if (s.mutated.has(name)) for (const offset of at) late.push({ id: "constMutation", at: offset, module: undefined });
+  for (const a of s.spreads)
+    if (a.name === undefined || !s.tuples.has(a.name))
+      late.push({ id: "spread", at: a.at, module: undefined });
+  for (const [name, at] of s.consts)
+    if (s.mutated.has(name))
+      for (const offset of at)
+        late.push({ id: "constMutation", at: offset, module: undefined });
   while (late.length > 0) s.hits.push(late.shift()!);
   while (s.uses.length > 0) uses.push(s.uses.shift()!);
   while (s.packages.length > 0) packages.push(s.packages.shift()!);
@@ -804,7 +1605,8 @@ export function changedConsts(path: string, program: Ref<Stmt[]>): usize[] {
   let uses: BuiltinUse[] = [];
   let packages: string[] = [];
   let out: usize[] = [];
-  for (const h of scan(path, program, uses, packages)) if (h.id === "constMutation") out.push(h.at);
+  for (const h of scan(path, program, uses, packages))
+    if (h.id === "constMutation") out.push(h.at);
   return out;
 }
 
@@ -844,7 +1646,8 @@ function judge(n: AnyNode, s: Mut<Scan>, ambient: boolean) {
       decorators(s, n.node.decorators);
       break;
     case "pattern":
-      if (n.node.kind === "expr" && n.node.expr.kind === "destructure") s.statements.add(n.node.expr.id);
+      if (n.node.kind === "expr" && n.node.expr.kind === "destructure")
+        s.statements.add(n.node.expr.id);
       break;
     default:
       break;
@@ -877,16 +1680,91 @@ function processEnv(e: Ref<Expr>): boolean {
 
 const literalString = (e: Ref<Expr>): boolean => knownText(e) !== undefined;
 // The members of Bun's global that std's Bun module has.
-const BUN_MEMBERS = ["file", "stdin", "write", "env", "argv", "sleep", "sleepSync", "which", "spawn", "spawnSync", "serve", "version", "hash", "randomUUIDv7", "CryptoHasher"];
-const PROCESS_MEMBERS = ["argv", "env", "exit", "exitCode", "nextTick", "platform", "arch", "execPath", "cwd", "chdir", "on", "once", "kill", "pid", "ppid", "hrtime", "uptime", "memoryUsage", "resourceUsage", "getResourceLimit", "setResourceLimit", "setUser"];
+const BUN_MEMBERS = [
+  "file",
+  "stdin",
+  "write",
+  "env",
+  "argv",
+  "sleep",
+  "sleepSync",
+  "which",
+  "spawn",
+  "spawnSync",
+  "serve",
+  "version",
+  "hash",
+  "randomUUIDv7",
+  "CryptoHasher",
+];
+const PROCESS_MEMBERS = [
+  "argv",
+  "env",
+  "exit",
+  "exitCode",
+  "nextTick",
+  "platform",
+  "arch",
+  "execPath",
+  "cwd",
+  "chdir",
+  "on",
+  "once",
+  "kill",
+  "pid",
+  "ppid",
+  "hrtime",
+  "uptime",
+  "memoryUsage",
+  "resourceUsage",
+  "getResourceLimit",
+  "setResourceLimit",
+  "setUser",
+];
 // The process members Fish takes only for their write and isTTY, as in `process.stdout.write(text)`.
 const STREAMS = ["stdout", "stderr"];
 // The array methods that give a new array, as in `for await (const r of urls.map(fetch))`.
-const ARRAY_MAKERS = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "toSpliced", "with"]);
+const ARRAY_MAKERS = new Set([
+  "map",
+  "filter",
+  "slice",
+  "concat",
+  "flat",
+  "flatMap",
+  "toSorted",
+  "toReversed",
+  "toSpliced",
+  "with",
+]);
 // The methods that change an array, a Map or a Set in place.
-const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set", "add", "delete", "clear"]);
+const MUTATORS = new Set([
+  "push",
+  "pop",
+  "shift",
+  "unshift",
+  "splice",
+  "sort",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "set",
+  "add",
+  "delete",
+  "clear",
+]);
 // The array methods taking a callback, which JavaScript passes the array last and Fish doesn't.
-const CALLBACK_METHODS = new Set(["map", "filter", "find", "some", "every", "forEach", "flatMap", "findIndex", "findLast", "findLastIndex"]);
+const CALLBACK_METHODS = new Set([
+  "map",
+  "filter",
+  "find",
+  "some",
+  "every",
+  "forEach",
+  "flatMap",
+  "findIndex",
+  "findLast",
+  "findLastIndex",
+]);
 
 // The name a member or index chain starts from, as `xs` in `xs[0].name`.
 function rootName(e: Ref<Expr>): string | undefined {
@@ -897,9 +1775,21 @@ function rootName(e: Ref<Expr>): string | undefined {
 
 // A value a const holds that Fish's const would keep from changing: an array, an object or
 // anything constructed.
-function changeable(init: Ref<Expr | undefined>, type: Ref<TypeNode | undefined>): boolean {
-  if (type !== undefined) return arrayType(type) || type.kind === "object" || (type.kind === "ref" && (type.name === "Map" || type.name === "Set" || type.name === "Record"));
-  return init !== undefined && (init.kind === "object" || init.kind === "new" || arrayMade(init));
+function changeable(
+  init: Ref<Expr | undefined>,
+  type: Ref<TypeNode | undefined>,
+): boolean {
+  if (type !== undefined)
+    return (
+      arrayType(type) ||
+      type.kind === "object" ||
+      (type.kind === "ref" &&
+        (type.name === "Map" || type.name === "Set" || type.name === "Record"))
+    );
+  return (
+    init !== undefined &&
+    (init.kind === "object" || init.kind === "new" || arrayMade(init))
+  );
 }
 
 // Whether an expression is an array whatever names the file declares: a literal, an array
@@ -908,7 +1798,10 @@ function changeable(init: Ref<Expr | undefined>, type: Ref<TypeNode | undefined>
 function arrayMade(e: Ref<Expr>): boolean {
   if (e.kind === "array") return true;
   if (e.kind !== "call" || e.callee.kind !== "member") return false;
-  return ARRAY_MAKERS.has(e.callee.name) || (named(e.callee.object, "Array") && e.callee.name === "from");
+  return (
+    ARRAY_MAKERS.has(e.callee.name) ||
+    (named(e.callee.object, "Array") && e.callee.name === "from")
+  );
 }
 
 // The rules an expression shows by itself, each with where to point: a call's own method name
@@ -916,25 +1809,39 @@ function arrayMade(e: Ref<Expr>): boolean {
 function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
   if (e.kind === "call") callRules(e, s);
   // The parser reads a JSX element as the call that builds its Html.
-  if (e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "__htmlOf") note(s, "jsx", e.start);
+  if (
+    e.kind === "call" &&
+    e.callee.kind === "ident" &&
+    e.callee.name === "__htmlOf"
+  )
+    note(s, "jsx", e.start);
   else if (e.kind === "new") {
     const args: Ref<Expr[] | undefined> = e.args;
-    if (args !== undefined) for (const a of args) if (a.kind === "spread") s.spreads.push({ at: a.start, name: identName(a.value) });
-    if (named(e.callee, "WeakMap") || named(e.callee, "WeakSet")) note(s, "collections", e.start);
-    if (named(e.callee, "RegExp") && args !== undefined && !args.every(literalString)) note(s, "dynamicRegex", e.start);
+    if (args !== undefined)
+      for (const a of args)
+        if (a.kind === "spread")
+          s.spreads.push({ at: a.start, name: identName(a.value) });
+    if (
+      named(e.callee, "RegExp") &&
+      args !== undefined &&
+      !args.every(literalString)
+    )
+      note(s, "dynamicRegex", e.start);
   } else if (e.kind === "member") memberRules(e, s);
   else if (e.kind === "unary") {
     if (e.op === "delete") changed(s, e.operand);
-  }
-  else if (e.kind === "meta") {
-    if (e.name === "import.meta" && !s.metaRead.has(e.id)) note(s, "importMeta", e.start);
+  } else if (e.kind === "meta") {
+    if (e.name === "import.meta" && !s.metaRead.has(e.id))
+      note(s, "importMeta", e.start);
   } else if (e.kind === "object") {
     // `{ ...process.env, NAME: value }` copies the environment.
-    for (const p of e.props) if (p.kind === "spread" && processEnv(p.value)) s.envKeys.add(p.value.id);
+    for (const p of e.props)
+      if (p.kind === "spread" && processEnv(p.value)) s.envKeys.add(p.value.id);
   } else if (e.kind === "assign") {
     changed(s, e.target);
     if (envEntry(e.target) && e.op !== "=") noteProcess(s, "env", e.start);
-    if (e.op === "??=" && !s.statements.has(e.id)) note(s, "nullishAssignment", e.start);
+    if (e.op === "??=" && !s.statements.has(e.id))
+      note(s, "nullishAssignment", e.start);
   } else if (e.kind === "update") {
     changed(s, e.operand);
     if (envEntry(e.operand)) noteProcess(s, "env", e.start);
@@ -942,7 +1849,12 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
     const object: Ref<Expr> = e.object;
     if (envEntry(e) && !e.optional) s.envKeys.add(object.id);
     const index: Ref<Expr> = e.index;
-    if (object.kind === "meta" && index.kind === "string" && IMPORT_META_MEMBERS.includes(index.value)) s.metaRead.add(object.id);
+    if (
+      object.kind === "meta" &&
+      index.kind === "string" &&
+      IMPORT_META_MEMBERS.includes(index.value)
+    )
+      s.metaRead.add(object.id);
   } else if (e.kind === "function") {
     note(s, e.generator ? "generatorExpressions" : "A9", e.start);
     params(s, e.params);
@@ -953,7 +1865,15 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
   } else if (e.kind === "tagged") {
     // A top-level function's name, and `String.raw`, are tags Fish has.
     const tag: Ref<Expr> = e.tag;
-    if (tag.kind !== "ident" && !(tag.kind === "member" && tag.name === "raw" && named(tag.object, "String"))) note(s, "tagged", e.start);
+    if (
+      tag.kind !== "ident" &&
+      !(
+        tag.kind === "member" &&
+        tag.name === "raw" &&
+        named(tag.object, "String")
+      )
+    )
+      note(s, "tagged", e.start);
   } else if (e.kind === "import") {
     // A dynamic `import("x")` names its module as its first argument, and one a declaration binds
     // is linked as a namespace import is.
@@ -963,7 +1883,13 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
       if (first.kind === "string") specifier = first.value;
     }
     const namespaced = specifier !== undefined && s.imported.has(e.id);
-    moduleRule(s, e.start, { specifier, form: true, namespaced, std: true, names: [] });
+    moduleRule(s, e.start, {
+      specifier,
+      form: true,
+      namespaced,
+      std: true,
+      names: [],
+    });
   } else if (e.kind === "class") decorators(s, e.decorators);
 }
 
@@ -979,22 +1905,43 @@ function changed(s: Mut<Scan>, target: Ref<Expr>) {
 function spreadsBuiltin(callee: Ref<Expr>): boolean {
   if (callee.kind !== "member") return false;
   if (callee.name === "push" || callee.name === "unshift") return true;
-  if (named(callee.object, "Math")) return callee.name === "max" || callee.name === "min";
-  return named(callee.object, "console") && ["log", "info", "debug", "error", "warn", "trace"].includes(callee.name);
+  if (named(callee.object, "Math"))
+    return callee.name === "max" || callee.name === "min";
+  return (
+    named(callee.object, "console") &&
+    ["log", "info", "debug", "error", "warn", "trace"].includes(callee.name)
+  );
 }
 
 function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   const callee: Ref<Expr> = e.callee;
   // An HTML element's attributes with a spread among them, which ports as written.
   if (named(callee, "__htmlAttrs")) return;
-  if (!spreadsBuiltin(callee)) for (const a of e.args) if (a.kind === "spread") s.spreads.push({ at: a.start, name: identName(a.value) });
-  const at = callee.kind === "member" ? callee.end - (callee.name.length as usize) : e.start;
+  if (!spreadsBuiltin(callee))
+    for (const a of e.args)
+      if (a.kind === "spread")
+        s.spreads.push({ at: a.start, name: identName(a.value) });
+  const at =
+    callee.kind === "member"
+      ? callee.end - (callee.name.length as usize)
+      : e.start;
   if (named(callee, "structuredClone")) note(s, "structuredClone", at);
-  if ((named(callee, "setTimeout") || named(callee, "setInterval")) && e.args.length > 4) note(s, "timerForms", at);
-  if (named(callee, "setImmediate") && e.args.length > 3) note(s, "timerForms", at);
+  if (
+    (named(callee, "setTimeout") || named(callee, "setInterval")) &&
+    e.args.length > 4
+  )
+    note(s, "timerForms", at);
+  if (named(callee, "setImmediate") && e.args.length > 3)
+    note(s, "timerForms", at);
   const required = requireOf(e);
   if (required !== undefined) {
-    moduleRule(s, e.start, { specifier: required, form: true, namespaced: false, std: false, names: [] });
+    moduleRule(s, e.start, {
+      specifier: required,
+      form: true,
+      namespaced: false,
+      std: false,
+      names: [],
+    });
     if (isBuiltin(required)) use(s, builtinModule(required), undefined);
   }
   if (callee.kind !== "member") return;
@@ -1003,44 +1950,106 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
     const root = rootName(callee.object);
     if (root !== undefined) s.mutated.add(root);
   }
-  if (e.args.length > 0 && (CALLBACK_METHODS.has(name) || name === "reduce" || name === "reduceRight")) {
+  if (
+    e.args.length > 0 &&
+    (CALLBACK_METHODS.has(name) || name === "reduce" || name === "reduceRight")
+  ) {
     const f: Ref<Expr> = e.args[0]!;
     const passed: usize = CALLBACK_METHODS.has(name) ? 3 : 4;
-    if ((f.kind === "arrow" || f.kind === "function") && f.params.length >= passed) note(s, "arrayCallbacks", f.params[passed - 1]!.start);
+    if (
+      (f.kind === "arrow" || f.kind === "function") &&
+      f.params.length >= passed
+    )
+      note(s, "arrayCallbacks", f.params[passed - 1]!.start);
   }
-  if (named(callee.object, "console") && !CONSOLE_METHODS.has(name)) note(s, "console", at);
+  if (named(callee.object, "console") && !CONSOLE_METHODS.has(name))
+    note(s, "console", at);
   // Fish's stringify takes a list of keys but no replacer function.
-  const replacer = e.args.length > 1 && (e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function");
-  if (named(callee.object, "JSON") && name === "stringify" && replacer) note(s, "json", at);
+  const replacer =
+    e.args.length > 1 &&
+    (e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function");
+  if (named(callee.object, "JSON") && name === "stringify" && replacer)
+    note(s, "json", at);
   // Object.entries(process.env) and Object.keys(process.env) read the whole environment.
-  if (named(callee.object, "Object") && (name === "entries" || name === "keys") && e.args.length > 0 && processEnv(e.args[0]!)) s.envKeys.add(e.args[0]!.id);
+  if (
+    named(callee.object, "Object") &&
+    (name === "entries" || name === "keys") &&
+    e.args.length > 0 &&
+    processEnv(e.args[0]!)
+  )
+    s.envKeys.add(e.args[0]!.id);
   // A regex literal or a string literal ports; a pattern built while the program runs can't.
-  const pattern: Ref<Expr> | undefined = e.args.length > 0 ? e.args[0]! : undefined;
-  if (pattern !== undefined && pattern.kind === "template" && pattern.exprs.length > 0 && (name === "match" || name === "matchAll" || name === "search")) note(s, "regexStrings", at);
+  const pattern: Ref<Expr> | undefined =
+    e.args.length > 0 ? e.args[0]! : undefined;
+  if (
+    pattern !== undefined &&
+    pattern.kind === "template" &&
+    pattern.exprs.length > 0 &&
+    (name === "match" || name === "matchAll" || name === "search")
+  )
+    note(s, "regexStrings", at);
   const object: Ref<Expr> = callee.object;
-  if (name === "next" && object.kind === "call" && object.callee.kind === "member" && object.callee.name === "matchAll") note(s, "regexStrings", at);
-  if ((name === "exec" || name === "test") && object.kind === "regex" && /[gy]/.test(object.flags)) note(s, "regexState", at);
+  if (
+    name === "next" &&
+    object.kind === "call" &&
+    object.callee.kind === "member" &&
+    object.callee.name === "matchAll"
+  )
+    note(s, "regexStrings", at);
+  if (
+    (name === "exec" || name === "test") &&
+    object.kind === "regex" &&
+    /[gy]/.test(object.flags)
+  )
+    note(s, "regexState", at);
 }
 
 function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   const object: Ref<Expr> = e.object;
-  if ((e.name === "write" || e.name === "isTTY") && object.kind === "member" && named(object.object, "process") && STREAMS.includes(object.name)) s.writes.add(object.id);
-  if (named(object, "process") && !PROCESS_MEMBERS.includes(e.name) && !(STREAMS.includes(e.name) && s.writes.has(e.id))) noteProcess(s, e.name, e.start);
-  if (named(object, "process") && e.name === "env" && !s.envKeys.has(e.id)) noteProcess(s, "env", e.start);
-  if (!s.ownBun && named(object, "Bun") && !BUN_MEMBERS.includes(e.name)) note(s, "bunGlobals", e.start);
+  if (
+    (e.name === "write" || e.name === "isTTY") &&
+    object.kind === "member" &&
+    named(object.object, "process") &&
+    STREAMS.includes(object.name)
+  )
+    s.writes.add(object.id);
+  if (
+    named(object, "process") &&
+    !PROCESS_MEMBERS.includes(e.name) &&
+    !(STREAMS.includes(e.name) && s.writes.has(e.id))
+  )
+    noteProcess(s, e.name, e.start);
+  if (named(object, "process") && e.name === "env" && !s.envKeys.has(e.id))
+    noteProcess(s, "env", e.start);
+  if (!s.ownBun && named(object, "Bun") && !BUN_MEMBERS.includes(e.name))
+    note(s, "bunGlobals", e.start);
   if (envEntry(e) && !e.optional) s.envKeys.add(object.id);
-  if (object.kind === "meta" && IMPORT_META_MEMBERS.includes(e.name)) s.metaRead.add(object.id);
+  if (object.kind === "meta" && IMPORT_META_MEMBERS.includes(e.name))
+    s.metaRead.add(object.id);
   if (e.name === "lastIndex") note(s, "regexState", e.start);
   // A Buffer member std lacks: a static on the global, or a method only Buffer has.
-  if ((BUFFER_REFUSED.has(e.name) && !s.writes.has(object.id)) || (named(object, "Buffer") && !BUFFER_STATICS.includes(e.name) && e.name !== "BYTES_PER_ELEMENT")) s.hits.push({ id: "nodeBuiltins", at: e.start, module: "buffer" });
+  if (
+    (BUFFER_REFUSED.has(e.name) && !s.writes.has(object.id)) ||
+    (named(object, "Buffer") &&
+      !BUFFER_STATICS.includes(e.name) &&
+      e.name !== "BYTES_PER_ELEMENT")
+  )
+    s.hits.push({ id: "nodeBuiltins", at: e.start, module: "buffer" });
   if (object.kind !== "ident") return;
   const bound = s.bound.get(object.name);
   if (bound !== undefined) use(s, bound, e.name);
-  else if (object.name === "Buffer" || object.name === "process") use(s, object.name === "Buffer" ? "buffer" : "process", e.name);
+  else if (object.name === "Buffer" || object.name === "process")
+    use(s, object.name === "Buffer" ? "buffer" : "process", e.name);
   const whole = s.wholes.get(object.name);
   if (whole === undefined || whole.has.has(e.name)) return;
   const m = filedUnder(whole.module, e.name, whole.names);
-  if (m === whole.module && MEMBER_MODULES.includes(whole.module)) s.hits.push({ id: "nodeBuiltins", at: e.start, module: whole.module, member: e.name });
+  if (m === whole.module && MEMBER_MODULES.includes(whole.module))
+    s.hits.push({
+      id: "nodeBuiltins",
+      at: e.start,
+      module: whole.module,
+      member: e.name,
+    });
   else waits(s, e.start, m);
 }
 
@@ -1050,8 +2059,14 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
       for (const d of st.declarations) {
         const init: Ref<Expr | undefined> = d.init;
         // `const { file } = import.meta` reads its members.
-        if (d.target.kind === "object" && init !== undefined && init.kind === "meta") s.metaRead.add(init.id);
-        if (init !== undefined && init.kind === "call") requireBinding(s, d.target, init);
+        if (
+          d.target.kind === "object" &&
+          init !== undefined &&
+          init.kind === "meta"
+        )
+          s.metaRead.add(init.id);
+        if (init !== undefined && init.kind === "call")
+          requireBinding(s, d.target, init);
         const dynamic = boundImport(st.keyword, d);
         if (dynamic !== undefined) s.imported.add(dynamic.id);
         const name = d.target.kind === "ident" ? d.target.name : undefined;
@@ -1068,14 +2083,20 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
       letRules(st, s);
       break;
     case "forIn":
-      if (st.left.kind !== "let" || st.left.keyword === "var") note(s, "forIn", st.start);
+      if (st.left.kind !== "let" || st.left.keyword === "var")
+        note(s, "forIn", st.start);
       break;
     case "namespace":
       // A namespace with a block is a scope of its own; a module's or global augmentation isn't.
-      if (st.quoted || st.global || st.body === undefined) note(s, "namespaces", st.start);
+      if (st.quoted || st.global || st.body === undefined)
+        note(s, "namespaces", st.start);
       break;
     case "expr":
-      if (st.expr.kind === "destructure" || (st.expr.kind === "assign" && st.expr.op === "??=")) s.statements.add(st.expr.id);
+      if (
+        st.expr.kind === "destructure" ||
+        (st.expr.kind === "assign" && st.expr.op === "??=")
+      )
+        s.statements.add(st.expr.id);
       break;
     case "function":
       decorators(s, st.decorators);
@@ -1088,20 +2109,58 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
       decorators(s, st.decorators);
       break;
     case "import":
-      moduleRule(s, st.start, { specifier: st.module, form: st.namespace !== undefined, namespaced: st.namespace !== undefined, std: true, names: specifierNames(st.named), types: typesOnly(st.typeOnly, st.default === undefined && st.namespace === undefined, st.named) });
+      moduleRule(s, st.start, {
+        specifier: st.module,
+        form: st.namespace !== undefined,
+        namespaced: st.namespace !== undefined,
+        std: true,
+        names: specifierNames(st.named),
+        types: typesOnly(
+          st.typeOnly,
+          st.default === undefined && st.namespace === undefined,
+          st.named,
+        ),
+      });
       break;
     case "importEquals":
       // `import x = require("m")` reads as `import x from "m"`; `import x = A.B` is still refused.
-      moduleRule(s, st.start, { specifier: st.require, form: st.require === undefined, namespaced: false, std: st.require !== undefined, names: [], types: st.typeOnly });
+      moduleRule(s, st.start, {
+        specifier: st.require,
+        form: st.require === undefined,
+        namespaced: false,
+        std: st.require !== undefined,
+        names: [],
+        types: st.typeOnly,
+      });
       break;
     case "exportAll":
-      moduleRule(s, st.start, { specifier: st.module, form: st.alias !== undefined && !st.module.startsWith("."), namespaced: false, std: st.alias === undefined, names: [], types: st.typeOnly });
+      moduleRule(s, st.start, {
+        specifier: st.module,
+        form: st.alias !== undefined && !st.module.startsWith("."),
+        namespaced: false,
+        std: st.alias === undefined,
+        names: [],
+        types: st.typeOnly,
+      });
       break;
     case "exportAsNamespace":
-      moduleRule(s, st.start, { specifier: undefined, form: true, namespaced: false, std: false, names: [] });
+      moduleRule(s, st.start, {
+        specifier: undefined,
+        form: true,
+        namespaced: false,
+        std: false,
+        names: [],
+      });
       break;
     case "exportNamed":
-      moduleRule(s, st.start, { specifier: st.module, form: false, namespaced: false, std: true, names: specifierNames(st.specifiers), types: typesOnly(st.typeOnly, true, st.specifiers) });
+      moduleRule(s, st.start, {
+        specifier: st.module,
+        form: false,
+        namespaced: false,
+        std: true,
+        names: specifierNames(st.specifiers),
+        types: typesOnly(st.typeOnly, true, st.specifiers),
+      });
       break;
     default:
       break;
@@ -1110,9 +2169,18 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
 
 // Whether an import or re-export brings in only types: `import type`, or braces whose every name
 // is marked `type`, beside no default or namespace binding.
-function typesOnly(typeOnly: boolean, named: boolean, list: Ref<Specifier[] | undefined>): boolean {
+function typesOnly(
+  typeOnly: boolean,
+  named: boolean,
+  list: Ref<Specifier[] | undefined>,
+): boolean {
   if (typeOnly) return true;
-  return named && list !== undefined && list.length > 0 && list.every((sp) => sp.typeOnly);
+  return (
+    named &&
+    list !== undefined &&
+    list.length > 0 &&
+    list.every((sp) => sp.typeOnly)
+  );
 }
 
 function specifierNames(list: Ref<Specifier[] | undefined>): string[] {
@@ -1125,22 +2193,30 @@ function typeRules(t: Ref<TypeNode>, s: Mut<Scan>) {
   switch (t.kind) {
     case "ref":
       if (t.name === "null" || t.name === "undefined") note(s, "A2", t.start);
-      if (t.name === "WeakMap" || t.name === "WeakSet") note(s, "collections", t.start);
       break;
     case "tuple":
       if (restMidway(t.elements)) note(s, "tuples", t.start);
       break;
     case "array":
-      if (genericFunctionType(t.element)) note(s, "genericFunctionsHeld", t.start);
+      if (genericFunctionType(t.element))
+        note(s, "genericFunctionsHeld", t.start);
       break;
     case "union":
-      if (t.types.some(genericFunctionType)) note(s, "genericFunctionsHeld", t.start);
+      if (t.types.some(genericFunctionType))
+        note(s, "genericFunctionsHeld", t.start);
       break;
     case "function":
       params(s, t.params);
       break;
     case "import":
-      moduleRule(s, t.start, { specifier: t.module, form: false, namespaced: false, std: true, names: [], types: true });
+      moduleRule(s, t.start, {
+        specifier: t.module,
+        form: false,
+        namespaced: false,
+        std: true,
+        names: [],
+        types: true,
+      });
       break;
     default:
       break;
@@ -1157,7 +2233,8 @@ function typeMemberRules(m: Ref<TypeMember>, s: Mut<Scan>) {
 }
 
 function objectPropRules(p: Ref<ObjectProp>, s: Mut<Scan>) {
-  if (p.kind === "method" || p.kind === "get" || p.kind === "set") params(s, p.params);
+  if (p.kind === "method" || p.kind === "get" || p.kind === "set")
+    params(s, p.params);
 }
 
 function classMemberRules(m: Ref<ClassMember>, s: Mut<Scan>) {
@@ -1165,7 +2242,8 @@ function classMemberRules(m: Ref<ClassMember>, s: Mut<Scan>) {
   if (m.kind === "field") {
     if (m.optional) note(s, "A2", m.start);
     const type: Ref<TypeNode | undefined> = m.type;
-    if (type !== undefined && genericFunctionType(type)) note(s, "genericFunctionsHeld", m.start);
+    if (type !== undefined && genericFunctionType(type))
+      note(s, "genericFunctionsHeld", m.start);
   } else if (m.kind === "method") {
     if (m.optional) note(s, "A2", m.start);
     params(s, m.params);
@@ -1179,12 +2257,19 @@ function restMidway(elements: Ref<TupleElement[]>): boolean {
 
 // An array type, or a tuple one, which is an array too.
 function arrayType(t: Ref<TypeNode>): boolean {
-  return t.kind === "array" || t.kind === "tuple" || (t.kind === "ref" && (t.name === "Array" || t.name === "ReadonlyArray"));
+  return (
+    t.kind === "array" ||
+    t.kind === "tuple" ||
+    (t.kind === "ref" && (t.name === "Array" || t.name === "ReadonlyArray"))
+  );
 }
 
 // A tuple type, readonly or not.
 function tupleType(t: Ref<TypeNode>): boolean {
-  return t.kind === "tuple" || (t.kind === "operator" && t.op === "readonly" && t.type.kind === "tuple");
+  return (
+    t.kind === "tuple" ||
+    (t.kind === "operator" && t.op === "readonly" && t.type.kind === "tuple")
+  );
 }
 
 // A generic function type, as `<T>(x: T) => T`.
@@ -1194,18 +2279,39 @@ function genericFunctionType(t: Ref<TypeNode>): boolean {
 
 // Whether Fish takes a parameter's default as written: trailing, on a type without null, and
 // typed or a literal that says its type.
-function takesDefault(p: Ref<Param>, d: Ref<Expr>, list: Ref<Param[]>, after: usize): boolean {
-  for (let i = after; i < list.length; i++) if (list[i]!.default === undefined && !list[i]!.optional && !list[i]!.rest) return false;
+function takesDefault(
+  p: Ref<Param>,
+  d: Ref<Expr>,
+  list: Ref<Param[]>,
+  after: usize,
+): boolean {
+  for (let i = after; i < list.length; i++)
+    if (list[i]!.default === undefined && !list[i]!.optional && !list[i]!.rest)
+      return false;
   const type: Ref<TypeNode | undefined> = p.type;
   if (type === undefined) return literalDefault(d);
-  return !nullable(type) || d.kind === "null" || (d.kind === "ident" && d.name === "undefined");
+  return (
+    !nullable(type) ||
+    d.kind === "null" ||
+    (d.kind === "ident" && d.name === "undefined")
+  );
 }
 
 // A literal that says its type.
 function literalDefault(d: Ref<Expr>): boolean {
-  if (d.kind === "int" || d.kind === "float" || d.kind === "string" || d.kind === "bool") return true;
+  if (
+    d.kind === "int" ||
+    d.kind === "float" ||
+    d.kind === "string" ||
+    d.kind === "bool"
+  )
+    return true;
   if (d.kind === "template") return d.exprs.length === 0;
-  return d.kind === "unary" && d.op === "-" && (d.operand.kind === "int" || d.operand.kind === "float");
+  return (
+    d.kind === "unary" &&
+    d.op === "-" &&
+    (d.operand.kind === "int" || d.operand.kind === "float")
+  );
 }
 
 function nullable(t: Ref<TypeNode>): boolean {
@@ -1219,10 +2325,13 @@ function params(s: Mut<Scan>, list: Ref<Param[]>) {
     const p: Ref<Param> = list[i]!;
     const name = p.pattern.kind === "ident" ? p.pattern.name : undefined;
     const type: Ref<TypeNode | undefined> = p.type;
-    if (name !== undefined && type !== undefined && tupleType(type)) s.tuples.add(name);
+    if (name !== undefined && type !== undefined && tupleType(type))
+      s.tuples.add(name);
     const d: Ref<Expr | undefined> = p.default;
-    if (d !== undefined && !takesDefault(p, d, list, i + 1)) note(s, "defaults", d.start);
-    if (p.pattern.kind !== "ident" && !fishPattern(p.pattern)) note(s, "destructuring", p.pattern.start);
+    if (d !== undefined && !takesDefault(p, d, list, i + 1))
+      note(s, "defaults", d.start);
+    if (p.pattern.kind !== "ident" && !fishPattern(p.pattern))
+      note(s, "destructuring", p.pattern.start);
     if (p.optional) note(s, "A2", p.start);
   }
 }
@@ -1232,7 +2341,13 @@ function params(s: Mut<Scan>, list: Ref<Param[]>) {
 function patternKey(k: Ref<PropertyName>): boolean {
   if (typeof k === "string") return true;
   if (k.kind === "member") return !named(k.object, "Symbol");
-  return k.kind === "string" || k.kind === "int" || k.kind === "float" || k.kind === "template" || k.kind === "ident";
+  return (
+    k.kind === "string" ||
+    k.kind === "int" ||
+    k.kind === "float" ||
+    k.kind === "template" ||
+    k.kind === "ident"
+  );
 }
 
 // A pattern Fish destructures in a declaration, a loop's head or a parameter: names, renames,
@@ -1244,12 +2359,14 @@ function fishPattern(p: Ref<Pattern>): boolean {
     case "default":
       return fishPattern(p.target);
     case "array": {
-      for (const x of p.elements) if (x !== undefined && !fishPattern(x)) return false;
+      for (const x of p.elements)
+        if (x !== undefined && !fishPattern(x)) return false;
       const rest: Ref<Pattern | undefined> = p.rest;
       return rest === undefined || fishPattern(rest);
     }
     case "object": {
-      for (const q of p.props) if (!patternKey(q.key) || !fishPattern(q.value)) return false;
+      for (const q of p.props)
+        if (!patternKey(q.key) || !fishPattern(q.value)) return false;
       const rest: Ref<Pattern | undefined> = p.rest;
       return rest === undefined || fishPattern(rest);
     }
@@ -1259,7 +2376,12 @@ function fishPattern(p: Ref<Pattern>): boolean {
 }
 
 function letRules(st: Ref<Extract<Stmt, { kind: "let" }>>, s: Mut<Scan>) {
-  if (st.declarations.some((d) => d.target.kind !== "ident" && !fishPattern(d.target))) note(s, "destructuring", st.start);
+  if (
+    st.declarations.some(
+      (d) => d.target.kind !== "ident" && !fishPattern(d.target),
+    )
+  )
+    note(s, "destructuring", st.start);
 }
 
 // Whether a top-level statement, seen through one `export` or `declare`, names something Bun, so
@@ -1273,13 +2395,29 @@ function namesBun(top: Ref<Stmt>): boolean {
   if (top.kind === "import") {
     const d = top.default;
     const ns = top.namespace;
-    if ((d !== undefined && d === "Bun") || (ns !== undefined && ns === "Bun")) return true;
+    if ((d !== undefined && d === "Bun") || (ns !== undefined && ns === "Bun"))
+      return true;
     const list: Ref<Specifier[] | undefined> = top.named;
-    if (list !== undefined) for (const sp of list) if ((sp.alias !== undefined ? sp.alias : sp.name) === "Bun") return true;
+    if (list !== undefined)
+      for (const sp of list)
+        if ((sp.alias !== undefined ? sp.alias : sp.name) === "Bun")
+          return true;
     return false;
   }
-  if (top.kind === "let") return top.declarations.some((d) => d.target.kind === "ident" && d.target.name === "Bun");
-  if (top.kind === "function" || top.kind === "class" || top.kind === "enum" || top.kind === "namespace" || top.kind === "typeAlias" || top.kind === "interface" || top.kind === "importEquals" || top.kind === "exportAsNamespace") {
+  if (top.kind === "let")
+    return top.declarations.some(
+      (d) => d.target.kind === "ident" && d.target.name === "Bun",
+    );
+  if (
+    top.kind === "function" ||
+    top.kind === "class" ||
+    top.kind === "enum" ||
+    top.kind === "namespace" ||
+    top.kind === "typeAlias" ||
+    top.kind === "interface" ||
+    top.kind === "importEquals" ||
+    top.kind === "exportAsNamespace"
+  ) {
     const name = top.name;
     return name !== undefined && name === "Bun";
   }
@@ -1289,7 +2427,14 @@ function namesBun(top: Ref<Stmt>): boolean {
 // An import, export or re-export as the module rules read it: its specifier, whether it is in a
 // form Fish refuses, whether it is a namespace import, whether Fish's std may answer
 // it, the names it imports or re-exports, and whether it brings in only types.
-type Use = { specifier: string | undefined; form: boolean; namespaced: boolean; std: boolean; names: string[]; types?: boolean };
+type Use = {
+  specifier: string | undefined;
+  form: boolean;
+  namespaced: boolean;
+  std: boolean;
+  names: string[];
+  types?: boolean;
+};
 
 // What an import, export or re-export still needs, if anything: imports and exports between the
 // program's files work, except in the forms Fish refuses; a path alias (`~/`, `@/` or `#`), a
@@ -1311,8 +2456,15 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
     if (u.form && !u.namespaced) note(s, "moduleForms", at);
     return;
   }
+  if (TEST_RUNNERS.includes(specifier)) {
+    note(s, "testSuites", at);
+    return;
+  }
   if (stdHas(s, u, specifier)) return;
-  if (specifier.startsWith("node:") || NODE_MODULES.has(specifier.split("/")[0]!)) {
+  if (
+    specifier.startsWith("node:") ||
+    NODE_MODULES.has(specifier.split("/")[0]!)
+  ) {
     waiting(s, u.names, specifier, at);
     return;
   }
@@ -1322,7 +2474,10 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
   if (rule !== undefined) note(s, rule, at);
   if (rule !== "bunModules" && !specifier.includes(":") && u.types !== true) {
     const parts = specifier.split("/");
-    const name = specifier.startsWith("@") && parts.length > 1 ? `${parts[0]!}/${parts[1]!}` : parts[0]!;
+    const name =
+      specifier.startsWith("@") && parts.length > 1
+        ? `${parts[0]!}/${parts[1]!}`
+        : parts[0]!;
     if (!s.packages.includes(name)) s.packages.push(name);
   }
 }
@@ -1338,11 +2493,15 @@ function stdHas(s: Mut<Scan>, u: Ref<Use>, specifier: string): boolean {
 
 // Whether a specifier names one of Node's own modules.
 function isBuiltin(specifier: string): boolean {
-  return specifier.startsWith("node:") || NODE_MODULES.has(specifier.split("/")[0]!);
+  return (
+    specifier.startsWith("node:") || NODE_MODULES.has(specifier.split("/")[0]!)
+  );
 }
 
 // The module a `require("m")` call names, when it names one by a string.
-function requireOf(e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
+function requireOf(
+  e: Ref<Extract<Expr, { kind: "call" }>>,
+): string | undefined {
   if (!named(e.callee, "require") || e.args.length !== 1) return undefined;
   const arg: Ref<Expr> = e.args[0]!;
   return arg.kind === "string" ? arg.value : undefined;
@@ -1358,8 +2517,10 @@ function use(s: Mut<Scan>, module: string, name: string | undefined) {
   }
   let fish = false;
   if (name !== undefined) {
-    if (module === "buffer") fish = BUFFER_STATICS.includes(name) || name === "Buffer";
-    else if (module === "process") fish = PROCESS_MEMBERS.includes(name) || STREAMS.includes(name);
+    if (module === "buffer")
+      fish = BUFFER_STATICS.includes(name) || name === "Buffer";
+    else if (module === "process")
+      fish = PROCESS_MEMBERS.includes(name) || STREAMS.includes(name);
     else {
       const std = stdModule(module);
       fish = std !== undefined && stdExports(s, std).has(name);
@@ -1388,12 +2549,18 @@ function importUses(s: Mut<Scan>, st: Ref<Stmt>) {
 }
 
 // `const fs = require("fs")` binds the module whole; `const { a } = require("fs")` uses `a`.
-function requireBinding(s: Mut<Scan>, target: Ref<Pattern>, init: Ref<Extract<Expr, { kind: "call" }>>) {
+function requireBinding(
+  s: Mut<Scan>,
+  target: Ref<Pattern>,
+  init: Ref<Extract<Expr, { kind: "call" }>>,
+) {
   const required = requireOf(init);
   if (required === undefined || !isBuiltin(required)) return;
   const module = builtinModule(required);
   if (target.kind === "ident") s.bound.set(target.name, module);
-  else if (target.kind === "object") for (const p of target.props) if (typeof p.key === "string") use(s, module, p.key);
+  else if (target.kind === "object")
+    for (const p of target.props)
+      if (typeof p.key === "string") use(s, module, p.key);
 }
 
 // Names of a std module's Node counterpart that wait on something besides the module's own
@@ -1428,10 +2595,20 @@ function exportList(name: string): string[] {
   }
   for (const st of program) {
     let names: string[] = [];
-    if (st.kind === "exportNamed") for (const sp of st.specifiers) names.push(sp.alias !== undefined ? sp.alias : sp.name);
-    if (st.kind === "export" && st.body.kind === "function") names.push(st.body.name);
-    if (st.kind === "export" && st.body.kind === "class" && st.body.name !== undefined) names.push(st.body.name);
-    if (st.kind === "export" && st.body.kind === "let") for (const d of st.body.declarations) if (d.target.kind === "ident") names.push(d.target.name);
+    if (st.kind === "exportNamed")
+      for (const sp of st.specifiers)
+        names.push(sp.alias !== undefined ? sp.alias : sp.name);
+    if (st.kind === "export" && st.body.kind === "function")
+      names.push(st.body.name);
+    if (
+      st.kind === "export" &&
+      st.body.kind === "class" &&
+      st.body.name !== undefined
+    )
+      names.push(st.body.name);
+    if (st.kind === "export" && st.body.kind === "let")
+      for (const d of st.body.declarations)
+        if (d.target.kind === "ident") names.push(d.target.name);
     for (const n of names) if (!filed.has(n) && !has.includes(n)) has.push(n);
   }
   return has;
@@ -1446,11 +2623,17 @@ function andList(names: Ref<string[]>): string {
 // What an import of a built-in waits on: one finding for each built-in a name std lacks is filed
 // under, so a file importing names that wait on different features waits on all of them, and for
 // MEMBER_MODULES one for each name std lacks.
-function waiting(s: Mut<Scan>, names: Ref<string[]>, specifier: string, at: usize) {
+function waiting(
+  s: Mut<Scan>,
+  names: Ref<string[]>,
+  specifier: string,
+  at: usize,
+) {
   const name = stdModule(specifier);
   const module = builtinModule(specifier);
   const has = name !== undefined ? stdExports(s, name) : new Set<string>();
-  const filed = name !== undefined ? nameModules(name) : new Map<string, string>();
+  const filed =
+    name !== undefined ? nameModules(name) : new Map<string, string>();
   const byMember = MEMBER_MODULES.includes(module);
   let any = false;
   let modules: string[] = [];
@@ -1470,7 +2653,11 @@ function waiting(s: Mut<Scan>, names: Ref<string[]>, specifier: string, at: usiz
 
 // The built-in a name std lacks is filed under: itself when Fish replaces it by design, where
 // `filed` puts it, or else its module.
-function filedUnder(module: string, name: string, filed: Ref<Map<string, string>>): string {
+function filedUnder(
+  module: string,
+  name: string,
+  filed: Ref<Map<string, string>>,
+): string {
   const own = `${module}.${name}`;
   if (REPLACED.has(own)) return own;
   const other = filed.get(name);
@@ -1491,12 +2678,6 @@ function builtinModule(specifier: string): string {
   return BUILTINS.has(path) ? path : path.split("/")[0]!;
 }
 
-// Node's own modules, fixed so the answer doesn't depend on the runtime running the survey.
-export const NODE_MODULES = new Set(["assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
-  "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net", "os",
-  "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder", "sys", "timers",
-  "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib"]);
-
 function plural(n: usize, what: string): string {
   return `${n} ${what}${n === 1 ? "" : "s"}`;
 }
@@ -1512,7 +2693,9 @@ function top(rules: Ref<RuleCount[]>): string[] {
   for (const x of rules) {
     if (x.count === 0) continue;
     if (lines.length === 10) break;
-    lines.push(`  ${`${x.count}`.padStart(5)}  ${x.title}\n         e.g. ${exampleText(x.examples[0]!)}`);
+    lines.push(
+      `  ${`${x.count}`.padStart(5)}  ${x.title}\n         e.g. ${exampleText(x.examples[0]!)}`,
+    );
   }
   return lines;
 }
@@ -1531,7 +2714,9 @@ function builtinLine(b: Ref<Builtin>): string {
 
 // What of a built-in the project uses, each with its files, marked where Fish lacks it.
 function functionsText(b: Ref<Builtin>): string {
-  return b.functions.map((f) => `${f.name} ${f.files}${f.fish ? "" : " (not in Fish)"}`).join(", ");
+  return b.functions
+    .map((f) => `${f.name} ${f.files}${f.fish ? "" : " (not in Fish)"}`)
+    .join(", ");
 }
 
 // The report as text: what was read, the grade, the rewrites that cost most, then what Fish
@@ -1539,10 +2724,17 @@ function functionsText(b: Ref<Builtin>): string {
 export function formatReport(r: Ref<Report>): string {
   const rewrites = top(r.rules.filter((x) => x.action !== "auto"));
   const waiting = top(r.waiting);
-  const share = r.lines + r.unread.lines === 0 ? 0 : Math.round(((r.lines * 100) as f64) / ((r.lines + r.unread.lines) as f64));
+  const share =
+    r.lines + r.unread.lines === 0
+      ? 0
+      : Math.round(
+          ((r.lines * 100) as f64) / ((r.lines + r.unread.lines) as f64),
+        );
   const grade = r.grade;
-  const verdict = grade !== null ? `grade ${grade} (score ${r.score} per 1000 lines${share < 100 ? `, from ${share}% of the lines` : ""})`
-    : `no grade: only ${share}% of the lines could be read`;
+  const verdict =
+    grade !== null
+      ? `grade ${grade} (score ${r.score} per 1000 lines${share < 100 ? `, from ${share}% of the lines` : ""})`
+      : `no grade: only ${share}% of the lines could be read`;
   let lines = [
     `fishc survey: ${plural(r.files, "file")}, ${plural(r.lines, "line")} read`,
     verdict,
@@ -1550,16 +2742,32 @@ export function formatReport(r: Ref<Report>): string {
     `  guided:   ${r.counts.guided}`,
     `  auto-fix: ${r.counts.auto}`,
   ];
-  if (r.unread.files > 0) lines.push(`  unread:   ${plural(r.unread.files, "file")} (${plural(r.unread.lines, "line")}), not in the score`);
+  if (r.unread.files > 0)
+    lines.push(
+      `  unread:   ${plural(r.unread.files, "file")} (${plural(r.unread.lines, "line")}), not in the score`,
+    );
+  const ported: Ref<RoleCount | undefined> = r.ported;
+  if (ported !== undefined) lines.push(`  ported:   ${portedText(r, ported)}`);
+  const byRole = rolesText(r);
+  if (byRole !== "") lines.push(`  roles:    ${byRole}`);
+  if (r.apart.length > 0) {
+    lines.push("");
+    lines.push("not graded, since a port doesn't target them");
+    for (const a of r.apart)
+      lines.push(`  ${a.role.padEnd(9)}${plural(a.files.length, "file").padStart(10)} (${plural(a.lines, "line")})  ${a.rule}
+         e.g. ${a.files[0]!}`);
+  }
   const deps: Ref<Dependencies | undefined> = r.dependencies;
-  if (deps !== undefined) for (const l of formatDependencies(deps)) lines.push(l);
+  if (deps !== undefined)
+    for (const l of formatDependencies(deps)) lines.push(l);
   const builtins: Ref<Builtin[] | undefined> = r.builtins;
   if (builtins !== undefined) {
     lines.push("");
     lines.push("Node built-ins");
     for (const b of builtins) {
       lines.push(builtinLine(b));
-      if (b.functions.length > 0) lines.push(`${" ".repeat(25)}${functionsText(b)}`);
+      if (b.functions.length > 0)
+        lines.push(`${" ".repeat(25)}${functionsText(b)}`);
     }
   }
   if (rewrites.length > 0) {
@@ -1575,14 +2783,47 @@ export function formatReport(r: Ref<Report>): string {
   return lines.join("\n");
 }
 
+// Each role holding files, as in "backend 12 files, tests 3 files".
+function rolesText(r: Ref<Report>): string {
+  let parts: string[] = [];
+  for (const role of ROLES) {
+    const n = roleCount(r, role);
+    if (n.files > 0) parts.push(`${role} ${plural(n.files, "file")}`);
+  }
+  return parts.join(", ");
+}
+
+function roleCount(r: Ref<Report>, role: Role): RoleCount {
+  if (role === "backend")
+    return { files: r.roles.backend.files, lines: r.roles.backend.lines };
+  if (role === "frontend")
+    return { files: r.roles.frontend.files, lines: r.roles.frontend.lines };
+  if (role === "tests")
+    return { files: r.roles.tests.files, lines: r.roles.tests.lines };
+  return { files: r.roles.scripts.files, lines: r.roles.scripts.lines };
+}
+
 // Text safe in a Markdown table cell: a pipe would end the cell, a line break the row, and `<`
 // could open an HTML tag where a note quotes source.
 function cell(text: string): string {
-  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/</g, "&lt;").replace(/\r?\n/g, " ");
+  return text
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/</g, "&lt;")
+    .replace(/\r?\n/g, " ");
 }
 
 function table(head: string, rows: Ref<string[][]>): string[] {
-  let lines = [`| ${head.split("|").map((h) => h.trim()).join(" | ")} |`, `|${head.split("|").map((h) => (h.startsWith(" ") ? " ---: " : " --- ")).join("|")}|`];
+  let lines = [
+    `| ${head
+      .split("|")
+      .map((h) => h.trim())
+      .join(" | ")} |`,
+    `|${head
+      .split("|")
+      .map((h) => (h.startsWith(" ") ? " ---: " : " --- "))
+      .join("|")}|`,
+  ];
   for (const r of rows) lines.push(`| ${r.join(" | ")} |`);
   return lines;
 }
@@ -1601,7 +2842,11 @@ function ruleRows(rules: Ref<RuleCount[]>): string[][] {
     if (rows.length === 10) break;
     const e: Ref<Example> = x.examples[0]!;
     const note = e.note;
-    rows.push([`${x.count}`, cell(x.title), `\`${cell(`${e.file}:${e.line}:${e.col}`)}\`${note !== undefined && note !== "" ? ` ${cell(note)}` : ""}`]);
+    rows.push([
+      `${x.count}`,
+      cell(x.title),
+      `\`${cell(`${e.file}:${e.line}:${e.col}`)}\`${note !== undefined && note !== "" ? ` ${cell(note)}` : ""}`,
+    ]);
   }
   return rows;
 }
@@ -1609,14 +2854,52 @@ function ruleRows(rules: Ref<RuleCount[]>): string[][] {
 // The report as Markdown, to paste into an issue or a pull request: the same parts as the text,
 // each list a table. A column whose heading starts with a space is a number, aligned right.
 export function formatReportMarkdown(r: Ref<Report>): string {
-  const share = r.lines + r.unread.lines === 0 ? 0 : Math.round(((r.lines * 100) as f64) / ((r.lines + r.unread.lines) as f64));
+  const share =
+    r.lines + r.unread.lines === 0
+      ? 0
+      : Math.round(
+          ((r.lines * 100) as f64) / ((r.lines + r.unread.lines) as f64),
+        );
   const grade = r.grade;
-  const verdict = grade !== null ? `**Grade ${grade}** (score ${r.score} per 1000 lines${share < 100 ? `, from ${share}% of the lines` : ""})`
-    : `**No grade**: only ${share}% of the lines could be read`;
-  let counts = [["rejected", `${r.counts.reject}`], ["guided", `${r.counts.guided}`], ["auto-fix", `${r.counts.auto}`]];
-  if (r.unread.files > 0) counts.push(["unread, not in the score", `${plural(r.unread.files, "file")} (${plural(r.unread.lines, "line")})`]);
-  let lines = [`### fishc survey: ${plural(r.files, "file")}, ${plural(r.lines, "line")} read`, "", verdict, ""];
+  const verdict =
+    grade !== null
+      ? `**Grade ${grade}** (score ${r.score} per 1000 lines${share < 100 ? `, from ${share}% of the lines` : ""})`
+      : `**No grade**: only ${share}% of the lines could be read`;
+  let counts = [
+    ["rejected", `${r.counts.reject}`],
+    ["guided", `${r.counts.guided}`],
+    ["auto-fix", `${r.counts.auto}`],
+  ];
+  if (r.unread.files > 0)
+    counts.push([
+      "unread, not in the score",
+      `${plural(r.unread.files, "file")} (${plural(r.unread.lines, "line")})`,
+    ]);
+  const ported: Ref<RoleCount | undefined> = r.ported;
+  if (ported !== undefined) counts.push(["ported", portedText(r, ported)]);
+  const byRole = rolesText(r);
+  if (byRole !== "") counts.push(["files by role", byRole]);
+  let lines = [
+    `### fishc survey: ${plural(r.files, "file")}, ${plural(r.lines, "line")} read`,
+    "",
+    verdict,
+    "",
+  ];
   for (const l of table("construct| count", counts)) lines.push(l);
+  if (r.apart.length > 0) {
+    const rows = r.apart.map((a) => [
+      `${a.role}`,
+      `${a.files.length}`,
+      `${a.lines}`,
+      cell(a.rule),
+      `\`${cell(a.files[0]!)}\``,
+    ]);
+    section(
+      lines,
+      "Not graded, since a port doesn't target them",
+      table("role| files| lines|rule|e.g.", rows),
+    );
+  }
   const deps: Ref<Dependencies | undefined> = r.dependencies;
   if (deps !== undefined) {
     let body: string[] = [];
@@ -1625,7 +2908,8 @@ export function formatReportMarkdown(r: Ref<Report>): string {
     let rows: string[][] = [];
     for (const g of GROUPS) {
       const count = countOf(deps.counts, g);
-      if (count > 0) rows.push([groupTitle(g), `${count}`, cell(groupNames(deps, g))]);
+      if (count > 0)
+        rows.push([groupTitle(g), `${count}`, cell(groupNames(deps, g))]);
     }
     if (rows.length > 0) {
       if (body.length > 0) body.push("");
@@ -1638,31 +2922,81 @@ export function formatReportMarkdown(r: Ref<Report>): string {
     let rows: string[][] = [];
     for (const b of builtins) {
       const e: Ref<Equivalent | undefined> = b.equivalent;
-      rows.push([`\`${b.module}\``, `${b.used}`, `${b.files}`, cell(inFish(e)), cell(functionsText(b))]);
+      rows.push([
+        `\`${b.module}\``,
+        `${b.used}`,
+        `${b.files}`,
+        cell(inFish(e)),
+        cell(functionsText(b)),
+      ]);
     }
-    section(lines, "Node built-ins", table("module| files| waiting|in Fish|used", rows));
+    section(
+      lines,
+      "Node built-ins",
+      table("module| files| waiting|in Fish|used", rows),
+    );
   }
   const rewrites = ruleRows(r.rules.filter((x) => x.action !== "auto"));
-  if (rewrites.length > 0) section(lines, "Top rewrites", table(" count|rewrite|first seen", rewrites));
+  if (rewrites.length > 0)
+    section(
+      lines,
+      "Top rewrites",
+      table(" count|rewrite|first seen", rewrites),
+    );
   const waiting = ruleRows(r.waiting);
-  if (waiting.length > 0) section(lines, "Waiting on Fish", table(" count|construct|first seen", waiting));
+  if (waiting.length > 0)
+    section(
+      lines,
+      "Waiting on Fish",
+      table(" count|construct|first seen", waiting),
+    );
   return lines.join("\n");
 }
 
 // A summary of one survey, as a comparison shows it then and now.
-type Summary = { files: usize; lines: usize; unread: { files: usize; lines: usize }; score: f64; grade: string | null; counts: Record<Action, usize> };
+type Summary = {
+  files: usize;
+  lines: usize;
+  unread: { files: usize; lines: usize };
+  ported: RoleCount;
+  score: f64;
+  grade: string | null;
+  counts: Record<Action, usize>;
+};
 // `seen` is where the current survey found the rule, its first examples.
-type Moved = { id: string; action: Action; title: string; then: usize; now: usize; change: i64; seen: Example[] };
+type Moved = {
+  id: string;
+  action: Action;
+  title: string;
+  then: usize;
+  now: usize;
+  change: i64;
+  seen: Example[];
+};
 export type Comparison = { then: Summary; now: Summary; rules: Moved[] };
 
 // A saved report's fields as read back. Fish checks their types as it parses; TypeScript doesn't,
 // so each is still checked where it is read.
-type SavedRule = { id?: string; action?: string; title?: string; count?: usize };
-type SavedReport = { files?: usize; lines?: usize; unread?: { files?: usize; lines?: usize }; rules?: SavedRule[]; waiting?: SavedRule[] };
+type SavedRule = {
+  id?: string;
+  action?: string;
+  title?: string;
+  count?: usize;
+};
+type SavedReport = {
+  files?: usize;
+  lines?: usize;
+  unread?: { files?: usize; lines?: usize };
+  ported?: { files?: usize; lines?: usize };
+  rules?: SavedRule[];
+  waiting?: SavedRule[];
+};
 
-const isObject = (v: Ref<unknown>): boolean => typeof v === "object" && v !== null && !Array.isArray(v);
+const isObject = (v: Ref<unknown>): boolean =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
 const isNull = (v: Ref<unknown>): boolean => v === null;
-const isCount = (n: Ref<unknown>): boolean => typeof n === "number" && Number.isInteger(n) && n >= 0;
+const isCount = (n: Ref<unknown>): boolean =>
+  typeof n === "number" && Number.isInteger(n) && n >= 0;
 
 function actionOf(a: string): Action | undefined {
   if (a === "reject") return "reject";
@@ -1675,7 +3009,8 @@ function actionOf(a: string): Action | undefined {
 // A saved `fishc survey --json` report, checked enough to compare with, and scored again by
 // today's rules, so a change in how scores are made isn't mistaken for a change in the project.
 // A report saved before `waiting` or `unread` existed lists every rule in `rules`, and had none
-// unread. Its rules keep only what a comparison reads.
+// unread; one saved before `ported` had no Fish files counted. Its rules keep only what a
+// comparison reads.
 /** @throws {Error} */
 export function readReport(text: string): Report {
   try {
@@ -1693,47 +3028,113 @@ export function readReport(text: string): Report {
   }
   const rules: Ref<SavedRule[] | undefined> = o.rules;
   const waiting: Ref<SavedRule[] | undefined> = o.waiting;
-  if (rules === undefined || !Array.isArray(rules) || (waiting !== undefined && !Array.isArray(waiting))) throw new Error(bad);
+  if (
+    rules === undefined ||
+    !Array.isArray(rules) ||
+    (waiting !== undefined && !Array.isArray(waiting))
+  )
+    throw new Error(bad);
   let all: RuleCount[] = [];
   let ids = new Set<string>();
   for (const x of rules) all.push(savedRule(x, ids, bad));
-  if (waiting !== undefined) for (const x of waiting) all.push(savedRule(x, ids, bad));
+  if (waiting !== undefined)
+    for (const x of waiting) all.push(savedRule(x, ids, bad));
   const u: Ref<{ files?: usize; lines?: usize } | undefined> = o.unread;
   let unread: { files: usize; lines: usize } = { files: 0, lines: 0 };
   if (u !== undefined && !isNull(u)) {
-    if (!isObject(u) || !isCount(u.files) || !isCount(u.lines)) throw new Error(bad);
+    if (!isObject(u) || !isCount(u.files) || !isCount(u.lines))
+      throw new Error(bad);
     unread = { files: u.files!, lines: u.lines! };
   }
+  const p: Ref<{ files?: usize; lines?: usize } | undefined> = o.ported;
+  if (
+    p !== undefined &&
+    !isNull(p) &&
+    (!isObject(p) || !isCount(p.files) || !isCount(p.lines))
+  )
+    throw new Error(bad);
   const files = o.files;
   const lines = o.lines;
-  if (files === undefined || lines === undefined || !isCount(files) || !isCount(lines)) throw new Error(bad);
-  return report(files, lines, unread, all);
+  if (
+    files === undefined ||
+    lines === undefined ||
+    !isCount(files) ||
+    !isCount(lines)
+  )
+    throw new Error(bad);
+  let r = report(files, lines, unread, all);
+  if (p !== undefined && !isNull(p) && p.files! > 0)
+    r.ported = { files: p.files!, lines: p.lines! };
+  return r;
 }
 
 /** @throws {Error} */
-function savedRule(x: Ref<SavedRule>, ids: Mut<Set<string>>, bad: string): RuleCount {
+function savedRule(
+  x: Ref<SavedRule>,
+  ids: Mut<Set<string>>,
+  bad: string,
+): RuleCount {
   if (!isObject(x)) throw new Error(bad);
   const id = x.id;
   const title = x.title;
   const count = x.count;
   const action = x.action;
-  if (typeof (id as unknown) !== "string" || typeof (title as unknown) !== "string" || !isCount(count)) throw new Error(bad);
-  const known = typeof (action as unknown) === "string" ? actionOf(action!) : undefined;
+  if (
+    typeof (id as unknown) !== "string" ||
+    typeof (title as unknown) !== "string" ||
+    !isCount(count)
+  )
+    throw new Error(bad);
+  const known =
+    typeof (action as unknown) === "string" ? actionOf(action!) : undefined;
   if (known === undefined || ids.has(id!)) throw new Error(bad);
   ids.add(id!);
   return { id: id!, action: known, title: title!, count: count!, examples: [] };
 }
 
 function summaryOf(r: Ref<Report>): Summary {
-  return { files: r.files, lines: r.lines, unread: { files: r.unread.files, lines: r.unread.lines }, score: r.score, grade: r.grade, counts: { reject: r.counts.reject, unsupported: r.counts.unsupported, guided: r.counts.guided, auto: r.counts.auto } };
+  const p: Ref<RoleCount | undefined> = r.ported;
+  const ported: RoleCount =
+    p !== undefined
+      ? { files: p.files, lines: p.lines }
+      : { files: 0, lines: 0 };
+  return {
+    files: r.files,
+    lines: r.lines,
+    unread: { files: r.unread.files, lines: r.unread.lines },
+    ported,
+    score: r.score,
+    grade: r.grade,
+    counts: {
+      reject: r.counts.reject,
+      unsupported: r.counts.unsupported,
+      guided: r.counts.guided,
+      auto: r.counts.auto,
+    },
+  };
 }
 
 // Counts each of a report's rules into `moved`, then or now. The current report's action and
 // title win, a rule's wording may have changed since.
-function tally(moved: Mut<Map<string, Moved>>, list: Ref<RuleCount[]>, now: boolean) {
+function tally(
+  moved: Mut<Map<string, Moved>>,
+  list: Ref<RuleCount[]>,
+  now: boolean,
+) {
   for (const r of list) {
     const had = moved.get(r.id);
-    let m: Moved = had !== undefined ? had : { id: r.id, action: r.action, title: r.title, then: 0, now: 0, change: 0, seen: [] };
+    let m: Moved =
+      had !== undefined
+        ? had
+        : {
+            id: r.id,
+            action: r.action,
+            title: r.title,
+            then: 0,
+            now: 0,
+            change: 0,
+            seen: [],
+          };
     if (now) {
       m.action = r.action;
       m.title = r.title;
@@ -1755,16 +3156,32 @@ export function compare(then: Ref<Report>, now: Ref<Report>): Comparison {
   let rules: Moved[] = [];
   for (const m of moved.values()) {
     const change = (m.now as i64) - (m.then as i64);
-    if (change !== 0) rules.push({ id: m.id, action: m.action, title: m.title, then: m.then, now: m.now, change, seen: m.seen.map((e) => copied(e)) });
+    if (change !== 0)
+      rules.push({
+        id: m.id,
+        action: m.action,
+        title: m.title,
+        then: m.then,
+        now: m.now,
+        change,
+        seen: m.seen.map((e) => copied(e)),
+      });
   }
-  rules.sort((a, b) => (Math.abs(a.change) !== Math.abs(b.change) ? Math.abs(b.change) - Math.abs(a.change) : a.id < b.id ? -1 : 1));
+  rules.sort((a, b) =>
+    Math.abs(a.change) !== Math.abs(b.change)
+      ? Math.abs(b.change) - Math.abs(a.change)
+      : a.id < b.id
+        ? -1
+        : 1,
+  );
   return { then: summaryOf(then), now: summaryOf(now), rules };
 }
 
 // Where a grade sits, best first; no grade is worst, since too little could be read to give one.
 function gradeRank(g: string | null): usize {
   if (g === null) return GRADES.length + 1;
-  for (let i: usize = 0; i < GRADES.length; i++) if (GRADES[i]![0] === g) return i;
+  for (let i: usize = 0; i < GRADES.length; i++)
+    if (GRADES[i]![0] === g) return i;
   return GRADES.length;
 }
 
@@ -1774,9 +3191,17 @@ export function worse(c: Ref<Comparison>): string[] {
   let why: string[] = [];
   const then: Ref<Summary> = c.then;
   const now: Ref<Summary> = c.now;
-  if (gradeRank(now.grade) > gradeRank(then.grade)) why.push(`the grade fell from ${grades(then.grade, now.grade).replace(" -> ", " to ")}`);
-  if (now.score > then.score) why.push(`the score rose from ${then.score} to ${now.score} per 1000 lines`);
-  for (const m of c.rules) if (m.action === "reject" && m.change > 0) why.push(`${m.title}: ${m.then} -> ${m.now}`);
+  if (gradeRank(now.grade) > gradeRank(then.grade))
+    why.push(
+      `the grade fell from ${grades(then.grade, now.grade).replace(" -> ", " to ")}`,
+    );
+  if (now.score > then.score)
+    why.push(
+      `the score rose from ${then.score} to ${now.score} per 1000 lines`,
+    );
+  for (const m of c.rules)
+    if (m.action === "reject" && m.change > 0)
+      why.push(`${m.title}: ${m.then} -> ${m.now}`);
   return why;
 }
 
@@ -1810,6 +3235,10 @@ export function formatComparison(c: Ref<Comparison>): string {
     pair("auto-fix", then.counts.auto, now.counts.auto),
     pair("waiting", then.counts.unsupported, now.counts.unsupported),
   ];
+  if (then.ported.files > 0 || now.ported.files > 0) {
+    lines.push(pair("fsh files", then.ported.files, now.ported.files));
+    lines.push(pair("fsh lines", then.ported.lines, now.ported.lines));
+  }
   if (c.rules.length === 0) {
     lines.push("");
     lines.push("no rule's count changed");
@@ -1828,7 +3257,12 @@ export function formatComparison(c: Ref<Comparison>): string {
 }
 
 function movedRows(moved: Ref<Moved[]>): string[][] {
-  return moved.map((m) => [`${m.change > 0 ? "+" : ""}${m.change}`, cell(m.title), `${m.then}`, `${m.now}`]);
+  return moved.map((m) => [
+    `${m.change > 0 ? "+" : ""}${m.change}`,
+    cell(m.title),
+    `${m.then}`,
+    `${m.now}`,
+  ]);
 }
 
 function grades(then: string | null, now: string | null): string {
@@ -1839,9 +3273,14 @@ function grades(then: string | null, now: string | null): string {
 export function formatComparisonMarkdown(c: Ref<Comparison>): string {
   const then: Ref<Summary> = c.then;
   const now: Ref<Summary> = c.now;
-  const row = (label: string, a: f64, b: f64): string[] => [label, `${a}`, `${b}`, delta(a, b).replace(/^ \((.*)\)$/, "$1")];
+  const row = (label: string, a: f64, b: f64): string[] => [
+    label,
+    `${a}`,
+    `${b}`,
+    delta(a, b).replace(/^ \((.*)\)$/, "$1"),
+  ];
   let lines = [`### fishc survey: grade ${grades(then.grade, now.grade)}`, ""];
-  for (const l of table("| then| now| change", [
+  let rows = [
     row("score per 1000 lines", then.score, now.score),
     row("files", then.files as f64, now.files as f64),
     row("lines", then.lines as f64, now.lines as f64),
@@ -1849,22 +3288,58 @@ export function formatComparisonMarkdown(c: Ref<Comparison>): string {
     row("rejected", then.counts.reject as f64, now.counts.reject as f64),
     row("guided", then.counts.guided as f64, now.counts.guided as f64),
     row("auto-fix", then.counts.auto as f64, now.counts.auto as f64),
-    row("waiting", then.counts.unsupported as f64, now.counts.unsupported as f64),
-  ])) lines.push(l);
+    row(
+      "waiting",
+      then.counts.unsupported as f64,
+      now.counts.unsupported as f64,
+    ),
+  ];
+  if (then.ported.files > 0 || now.ported.files > 0) {
+    rows.push(
+      row("Fish files", then.ported.files as f64, now.ported.files as f64),
+    );
+    rows.push(
+      row("Fish lines", then.ported.lines as f64, now.ported.lines as f64),
+    );
+  }
+  for (const l of table("| then| now| change", rows)) lines.push(l);
   const porter = c.rules.filter((m) => m.action !== "unsupported");
   const waiting = c.rules.filter((m) => m.action === "unsupported");
   if (c.rules.length === 0) {
     lines.push("");
     lines.push("No rule's count changed.");
   }
-  const blocked = c.rules.filter((m) => (m.action === "reject" || m.action === "unsupported") && m.change > 0);
+  const blocked = c.rules.filter(
+    (m) =>
+      (m.action === "reject" || m.action === "unsupported") && m.change > 0,
+  );
   if (blocked.length > 0) {
     let more: i64 = 0;
     for (const m of blocked) more += m.change;
-    const rows = blocked.map((m) => [`+${m.change}`, cell(m.title), m.seen.map((e) => `\`${cell(`${e.file}:${e.line}:${e.col}`)}\``).join(", ")]);
-    section(lines, `Newly blocked lines (${more})`, table(" more|construct|found at, e.g.", rows));
+    const rows = blocked.map((m) => [
+      `+${m.change}`,
+      cell(m.title),
+      m.seen
+        .map((e) => `\`${cell(`${e.file}:${e.line}:${e.col}`)}\``)
+        .join(", "),
+    ]);
+    section(
+      lines,
+      `Newly blocked lines (${more})`,
+      table(" more|construct|found at, e.g.", rows),
+    );
   }
-  if (porter.length > 0) section(lines, "Rewrites that changed", table(" change|rewrite| then| now", movedRows(porter)));
-  if (waiting.length > 0) section(lines, "Waiting on Fish, changed", table(" change|construct| then| now", movedRows(waiting)));
+  if (porter.length > 0)
+    section(
+      lines,
+      "Rewrites that changed",
+      table(" change|rewrite| then| now", movedRows(porter)),
+    );
+  if (waiting.length > 0)
+    section(
+      lines,
+      "Waiting on Fish, changed",
+      table(" change|construct| then| now", movedRows(waiting)),
+    );
   return lines.join("\n");
 }

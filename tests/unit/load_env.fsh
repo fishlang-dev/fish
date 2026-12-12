@@ -1,8 +1,8 @@
 // std:env's loadEnv<T>(): a .env file in the working directory read as dotenv reads it, under the
 // process's own variables.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { loadEnv } from "std:env";
@@ -39,21 +39,47 @@ test("loadEnv reads .env as dotenv does, the process's variables winning", () =>
   }
   const run = spawnSync("env", ["-i", "WON=process", out], { cwd: dir });
   same(text(run.stderr), "", "stderr");
-  same(text(run.stdout), JSON.stringify(["plain", "two words", "single # kept", "a\nb", "first\nsecond", "tick", "", "colon", "8080", "process"]) + "\n", "stdout");
+  same(
+    text(run.stdout),
+    JSON.stringify([
+      "plain",
+      "two words",
+      "single # kept",
+      "a\nb",
+      "first\nsecond",
+      "tick",
+      "",
+      "colon",
+      "8080",
+      "process",
+    ]) + "\n",
+    "stdout",
+  );
   removed(dir);
 });
 
 test("loadEnv with no .env reads the process's variables alone", () => {
   const dir = scratch("fish-load-env-");
-  const out = built(dir, "main", `import { loadEnv } from "std:env";
+  const out = built(
+    dir,
+    "main",
+    `import { loadEnv } from "std:env";
 function main() {
   console.log(loadEnv<{ ONLY: string; GONE?: string }>().ONLY);
 }
-`);
+`,
+  );
   const run = spawnSync("env", ["-i", "ONLY=here", out], { cwd: dir });
   same(text(run.stdout), "here\n", "stdout");
   const missing = spawnSync("env", ["-i", out], { cwd: dir });
-  same(text(missing.stderr), "error: invalid environment\n  ONLY: missing\n", "stderr with ONLY unset");
-  assert(missing.status === 1, `exit ${missing.status === null ? "none" : String(missing.status!)}`);
+  same(
+    text(missing.stderr),
+    "error: invalid environment\n  ONLY: missing\n",
+    "stderr with ONLY unset",
+  );
+  assert(
+    missing.status === 1,
+    `exit ${missing.status === null ? "none" : String(missing.status!)}`,
+  );
   removed(dir);
 });

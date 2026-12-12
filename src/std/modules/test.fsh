@@ -22,7 +22,9 @@ export class Expectation<T> {
   // `expect(x).not.toBe(y)` is checked as `expect(x).__negated().toBe(y)`, so `not` is read only
   // before a matcher.
   get not(): Expectation<T> {
-    return panic("'not' is written before a matcher, as in 'expect(x).not.toBe(y)'");
+    return panic(
+      "'not' is written before a matcher, as in 'expect(x).not.toBe(y)'",
+    );
   }
 
   toBe(_expected: T): void {}
@@ -54,20 +56,40 @@ export class Expectation<T> {
 
   // A comparison with an expected value of the same type; `sign` leads the expected value shown,
   // and `call` is the matcher as a message shows it.
-  __compared(expected: T, pass: (value: Ref<T>, expected: Ref<T>) => boolean, show: (x: Ref<Expectation<T>>, value: Ref<T>) => string, call: string, sign: string): void {
+  __compared(
+    expected: T,
+    pass: (value: Ref<T>, expected: Ref<T>) => boolean,
+    show: (x: Ref<Expectation<T>>, value: Ref<T>) => string,
+    call: string,
+    sign: string,
+  ): void {
     if (pass(this.value, expected) !== this.negated) return;
-    this.#failed(call, `${sign}${show(this, expected)}`, show(this, this.value));
+    this.#failed(
+      call,
+      `${sign}${show(this, expected)}`,
+      show(this, this.value),
+    );
   }
 
   // A check against an expected value of another type, such as an element or a length.
-  __matched<E>(expected: E, pass: (value: Ref<T>, expected: E) => boolean, show: (x: Ref<Expectation<T>>, value: Ref<T>) => string, call: string): void {
+  __matched<E>(
+    expected: E,
+    pass: (value: Ref<T>, expected: E) => boolean,
+    show: (x: Ref<Expectation<T>>, value: Ref<T>) => string,
+    call: string,
+  ): void {
     const shown = inspect(expected);
     if (pass(this.value, expected) !== this.negated) return;
     this.#failed(call, shown, show(this, this.value));
   }
 
   // A check of the value alone; `expected` is what the matcher was given, as written.
-  __satisfied(pass: (value: Ref<T>) => boolean, show: (x: Ref<Expectation<T>>, value: Ref<T>) => string, call: string, expected: string): void {
+  __satisfied(
+    pass: (value: Ref<T>) => boolean,
+    show: (x: Ref<Expectation<T>>, value: Ref<T>) => string,
+    call: string,
+    expected: string,
+  ): void {
     if (pass(this.value) !== this.negated) return;
     this.#failed(call, expected, show(this, this.value));
   }
@@ -75,11 +97,15 @@ export class Expectation<T> {
   // toThrow's check, its value a function, which can't be shown.
   __thrown(pass: (value: Ref<T>) => boolean, expected: string): void {
     if (pass(this.value) !== this.negated) return;
-    panic(`expect(received).${this.negated ? "not." : ""}toThrow(${expected})\n\n${this.negated ? "Received function threw" : "Received function did not throw"}${expected === "" ? "" : ` an error matching ${expected}`}`);
+    panic(
+      `expect(received).${this.negated ? "not." : ""}toThrow(${expected})\n\n${this.negated ? "Received function threw" : "Received function did not throw"}${expected === "" ? "" : ` an error matching ${expected}`}`,
+    );
   }
 
   #failed(call: string, expected: string, received: string): void {
-    panic(`expect(received).${this.negated ? "not." : ""}${call}\n\nExpected: ${this.negated ? "not " : ""}${expected}\nReceived: ${received}`);
+    panic(
+      `expect(received).${this.negated ? "not." : ""}${call}\n\nExpected: ${this.negated ? "not " : ""}${expected}\nReceived: ${received}`,
+    );
   }
 
   // toMatchSnapshot's check: passes when the value, as `show` shows it, is the one stored for this
@@ -89,19 +115,25 @@ export class Expectation<T> {
   // them isn't warned of blocking its thread: a test's run is its process's only work.
   __snapshot(show: (x: Ref<Expectation<T>>, value: Ref<T>) => string): void {
     const dir = env("FISH_SNAPSHOT_DIR") ?? "";
-    if (dir === "") panic("toMatchSnapshot compares with the snapshots 'fishc test' keeps, so it runs in a test that 'fishc test' runs");
+    if (dir === "")
+      panic(
+        "toMatchSnapshot compares with the snapshots 'fishc test' keeps, so it runs in a test that 'fishc test' runs",
+      );
     const n = matched.add(1) + 1;
     const received = show(this, this.value);
     const stored = `${dir}/${n}.snap`;
     let expected: string | null = null;
     try {
       fileWriteSync(`${dir}/${n}.received`, new TextEncoder().encode(received));
-      if (env("FISH_SNAPSHOT_UPDATE") !== "1" && pathExists(stored)) expected = new TextDecoder().decode(fileReadSync(stored));
+      if (env("FISH_SNAPSHOT_UPDATE") !== "1" && pathExists(stored))
+        expected = new TextDecoder().decode(fileReadSync(stored));
     } catch (e) {
       panic(`snapshot ${n} couldn't be read or written: ${e.message}`);
     }
     if (expected === null || expected === received) return;
-    panic(`snapshot ${n} doesn't match the one stored; run 'fishc test --update' to store the new one\n${lines("-", expected)}${lines("+", received)}`.trimEnd());
+    panic(
+      `snapshot ${n} doesn't match the one stored; run 'fishc test --update' to store the new one\n${lines("-", expected)}${lines("+", received)}`.trimEnd(),
+    );
   }
 }
 
@@ -110,5 +142,8 @@ export function expect<T>(value: T): Expectation<T> {
 }
 
 function lines(mark: string, text: string): string {
-  return text.split("\n").map((line) => `${mark} ${line}\n`).join("");
+  return text
+    .split("\n")
+    .map((line) => `${mark} ${line}\n`)
+    .join("");
 }

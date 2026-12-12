@@ -7,7 +7,8 @@ declare function fsh_rt_timeout_unref(id: i64): void;
 
 // dotenv 16's line pattern: `export` and `KEY: value` allowed, a quoted value may span lines,
 // an unquoted one ends at a comment.
-const LINE = /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/gm;
+const LINE =
+  /(?:^|^)\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?)(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?(?:$|$)/gm;
 
 // A .env file's variables as dotenv reads them; a later line wins, and lines it can't read are skipped.
 export function parseDotenv(text: string): Map<string, string> {
@@ -15,9 +16,13 @@ export function parseDotenv(text: string): Map<string, string> {
   for (const m of text.replace(/\r\n?/g, "\n").matchAll(LINE)) {
     let value = (m[2] ?? "").trim();
     const quote = value.length >= 2 ? value.charAt(0) : "";
-    if ((quote === "'" || quote === "\"" || quote === "`") && value.endsWith(quote)) {
+    if (
+      (quote === "'" || quote === '"' || quote === "`") &&
+      value.endsWith(quote)
+    ) {
       value = value.slice(1, -1);
-      if (quote === "\"") value = value.replaceAll("\\n", "\n").replaceAll("\\r", "\r");
+      if (quote === '"')
+        value = value.replaceAll("\\n", "\n").replaceAll("\\r", "\r");
     }
     out.set(m[1]!, value);
   }
@@ -26,7 +31,13 @@ export function parseDotenv(text: string): Map<string, string> {
 
 // A field of loadEnv<T>()'s type as the checker gives it: its variable, what it reads as
 // ("string", "boolean", "integer" or "float"), whether it may be unset, and an integer's range.
-type EnvSpec = { name: string; kind: string; optional: boolean; min: i64; max: i64 };
+type EnvSpec = {
+  name: string;
+  kind: string;
+  optional: boolean;
+  min: i64;
+  max: i64;
+};
 
 // The variables loadEnv<T>() reads: the process's, then the .env file's.
 export class EnvValues {
@@ -56,14 +67,19 @@ export class EnvValues {
     const t = this.text(name);
     if (t === null) return null;
     const lower = t.toLowerCase();
-    if (lower === "true" || lower === "1" || lower === "yes" || lower === "on") return true;
-    if (lower === "false" || lower === "0" || lower === "no" || lower === "off") return false;
+    if (lower === "true" || lower === "1" || lower === "yes" || lower === "on")
+      return true;
+    if (lower === "false" || lower === "0" || lower === "no" || lower === "off")
+      return false;
     return null;
   }
 }
 
 // What's wrong with each variable the specs read, one line each, in the specs' order.
-export function envProblems(specs: Ref<EnvSpec[]>, values: Ref<EnvValues>): string[] {
+export function envProblems(
+  specs: Ref<EnvSpec[]>,
+  values: Ref<EnvValues>,
+): string[] {
   let out: string[] = [];
   for (const s of specs) {
     const given = values.text(s.name);
@@ -72,11 +88,22 @@ export function envProblems(specs: Ref<EnvSpec[]>, values: Ref<EnvValues>): stri
       continue;
     }
     const shown = JSON.stringify(given);
-    if (s.kind === "boolean" && values.flag(s.name) === null) out.push(s.name + ": expected true or false, got " + shown);
-    if (s.kind === "float" && values.float(s.name) === null) out.push(s.name + ": expected a number, got " + shown);
+    if (s.kind === "boolean" && values.flag(s.name) === null)
+      out.push(s.name + ": expected true or false, got " + shown);
+    if (s.kind === "float" && values.float(s.name) === null)
+      out.push(s.name + ": expected a number, got " + shown);
     if (s.kind === "integer") {
       const n = values.integer(s.name);
-      if (n === null || n! < s.min || n! > s.max) out.push(s.name + ": expected an integer from " + String(s.min) + " to " + String(s.max) + ", got " + shown);
+      if (n === null || n! < s.min || n! > s.max)
+        out.push(
+          s.name +
+            ": expected an integer from " +
+            String(s.min) +
+            " to " +
+            String(s.max) +
+            ", got " +
+            shown,
+        );
     }
   }
   return out;
@@ -117,7 +144,11 @@ export class LiveEnv<T> {
   #specs: EnvSpec[];
   #build: (v: Ref<EnvValues>) => T;
 
-  constructor(state: shared<{ value: RwLock<{ current: T; dotenv: string }> }>, specs: EnvSpec[], build: (v: Ref<EnvValues>) => T) {
+  constructor(
+    state: shared<{ value: RwLock<{ current: T; dotenv: string }> }>,
+    specs: EnvSpec[],
+    build: (v: Ref<EnvValues>) => T,
+  ) {
     this.#state = state;
     this.#specs = specs;
     this.#build = build;
@@ -134,9 +165,12 @@ export class LiveEnv<T> {
     const text = dotenvText();
     const values = new EnvValues(parseDotenv(text));
     const problems = envProblems(this.#specs, values);
-    if (problems.length > 0) console.error("warning: environment not reloaded\n  " + problems.join("\n  "));
+    if (problems.length > 0)
+      console.error(
+        "warning: environment not reloaded\n  " + problems.join("\n  "),
+      );
     let next: T | null = null;
-    if (problems.length === 0) next = (this.#build)(values);
+    if (problems.length === 0) next = this.#build(values);
     this.#state.value.update((v) => {
       // A bad .env is remembered too, so watch() doesn't report it again until it changes.
       v.dotenv = text;
@@ -153,21 +187,33 @@ export class LiveEnv<T> {
       hup.reload();
     });
     const polled = this.clone();
-    const id = setInterval(() => {
-      const text = dotenvText();
-      if (polled.#state.value.read((v) => v.dotenv !== text)) polled.reload();
-    }, intervalMs < 1 ? 1 : intervalMs);
-    unsafe { fsh_rt_timeout_unref(id) };
+    const id = setInterval(
+      () => {
+        const text = dotenvText();
+        if (polled.#state.value.read((v) => v.dotenv !== text)) polled.reload();
+      },
+      intervalMs < 1 ? 1 : intervalMs,
+    );
+    unsafe {
+      fsh_rt_timeout_unref(id);
+    }
   }
 
   clone(): LiveEnv<T> {
-    return new LiveEnv<T>(this.#state.clone(), this.#specs.clone(), this.#build.clone());
+    return new LiveEnv<T>(
+      this.#state.clone(),
+      this.#specs.clone(),
+      this.#build.clone(),
+    );
   }
 }
 
 // What liveEnv<T>() is rewritten to: loadEnv's check at startup, then T kept live.
 @blocking
-function __liveEnv<V>(specs: EnvSpec[], build: (v: Ref<EnvValues>) => V): LiveEnv<V> {
+function __liveEnv<V>(
+  specs: EnvSpec[],
+  build: (v: Ref<EnvValues>) => V,
+): LiveEnv<V> {
   const text = dotenvText();
   const values = new EnvValues(parseDotenv(text));
   const problems = envProblems(specs, values);
@@ -176,7 +222,16 @@ function __liveEnv<V>(specs: EnvSpec[], build: (v: Ref<EnvValues>) => V): LiveEn
     process.exit(1);
   }
   const first = build(values);
-  return new LiveEnv<V>(shared({ value: new RwLock<{ current: V; dotenv: string }>({ current: first, dotenv: text }) }), specs, build);
+  return new LiveEnv<V>(
+    shared({
+      value: new RwLock<{ current: V; dotenv: string }>({
+        current: first,
+        dotenv: text,
+      }),
+    }),
+    specs,
+    build,
+  );
 }
 
 // T read from the environment and kept live. The checker rewrites each call, so this body never runs.

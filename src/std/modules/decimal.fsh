@@ -4,7 +4,8 @@
 // How a result with more digits than it can keep is rounded, as Java's RoundingMode names them:
 // toward or away from zero, toward positive or negative infinity, or to the nearest with a tie
 // going away from zero, toward zero or to the even neighbour (banker's rounding).
-export type Rounding = "down" | "up" | "ceiling" | "floor" | "halfUp" | "halfDown" | "halfEven";
+export type Rounding =
+  "down" | "up" | "ceiling" | "floor" | "halfUp" | "halfDown" | "halfEven";
 
 // Text that isn't a decimal: not digits with an optional sign and point, more than 28 digits after
 // the point, or too large to hold.
@@ -27,26 +28,45 @@ function pow10(n: i64): u128 {
 }
 
 function magnitude(m: i128): u128 {
-  return m < 0 ? ((-(m + 1)) as u128) + 1 : m as u128;
+  return m < 0 ? (-(m + 1) as u128) + 1 : (m as u128);
 }
 
 // Whether a quotient q is rounded up, given how its dropped part compares with half a unit (-1
 // below, 0 exactly, 1 above), whether anything was dropped, and the sign of the result.
-function roundsUp(q: u128, half: i64, inexact: boolean, negative: boolean, mode: Rounding): boolean {
+function roundsUp(
+  q: u128,
+  half: i64,
+  inexact: boolean,
+  negative: boolean,
+  mode: Rounding,
+): boolean {
   if (!inexact) return false;
   switch (mode) {
-    case "down": return false;
-    case "up": return true;
-    case "ceiling": return !negative;
-    case "floor": return negative;
-    case "halfUp": return half >= 0;
-    case "halfDown": return half > 0;
-    default: return half > 0 || (half === 0 && q % 2 === 1);
+    case "down":
+      return false;
+    case "up":
+      return true;
+    case "ceiling":
+      return !negative;
+    case "floor":
+      return negative;
+    case "halfUp":
+      return half >= 0;
+    case "halfDown":
+      return half > 0;
+    default:
+      return half > 0 || (half === 0 && q % 2 === 1);
   }
 }
 
 // n / p rounded by mode; sticky says the true dividend is a little more than n.
-function divRound(n: u128, p: u128, sticky: boolean, negative: boolean, mode: Rounding): u128 {
+function divRound(
+  n: u128,
+  p: u128,
+  sticky: boolean,
+  negative: boolean,
+  mode: Rounding,
+): u128 {
   const q = n / p;
   const rem = n % p;
   const twice = rem * 2;
@@ -56,7 +76,7 @@ function divRound(n: u128, p: u128, sticky: boolean, negative: boolean, mode: Ro
 
 function signed(mag: u128, negative: boolean, op: string): i128 {
   if (mag > LIMIT) panic("attempt to " + op + " decimals with overflow");
-  return negative ? -(mag as i128) : mag as i128;
+  return negative ? -(mag as i128) : (mag as i128);
 }
 
 // The 256-bit product of two magnitudes, as its high and low halves.
@@ -76,9 +96,12 @@ function wideMul(a: u128, b: u128): Wide {
 }
 
 function wideDiv10(w: Wide): { q: Wide; digit: u128 } {
-  const top = (w.hi % 10) << 64 | w.lo >> 64;
-  const bottom = (top % 10) << 64 | (w.lo & LOW);
-  return { q: { hi: w.hi / 10, lo: (top / 10) << 64 | bottom / 10 }, digit: bottom % 10 };
+  const top = ((w.hi % 10) << 64) | (w.lo >> 64);
+  const bottom = ((top % 10) << 64) | (w.lo & LOW);
+  return {
+    q: { hi: w.hi / 10, lo: ((top / 10) << 64) | (bottom / 10) },
+    digit: bottom % 10,
+  };
 }
 
 export class Decimal {
@@ -87,7 +110,8 @@ export class Decimal {
 
   // mantissa / 10^scale; a scale outside 0 to 28 panics.
   constructor(mantissa: i128, scale: i64 = 0) {
-    if (scale < 0 || scale > MAX_SCALE) panic("a decimal's scale is 0 to 28, not " + scale);
+    if (scale < 0 || scale > MAX_SCALE)
+      panic("a decimal's scale is 0 to 28, not " + scale);
     this.mantissa = mantissa;
     this.scale = scale;
   }
@@ -107,21 +131,33 @@ export class Decimal {
         scale = 0;
         continue;
       }
-      if (c < 48 || c > 57) throw new DecimalError("'" + text + "' isn't a decimal number");
+      if (c < 48 || c > 57)
+        throw new DecimalError("'" + text + "' isn't a decimal number");
       const next = mag * 10 + ((c - 48) as u128);
-      if (mag > LIMIT / 10 || next > LIMIT) throw new DecimalError("'" + text + "' is too large for a decimal");
+      if (mag > LIMIT / 10 || next > LIMIT)
+        throw new DecimalError("'" + text + "' is too large for a decimal");
       mag = next;
       digits++;
       if (scale >= 0) scale++;
     }
-    if (digits === 0) throw new DecimalError("'" + text + "' isn't a decimal number");
-    if (scale > MAX_SCALE) throw new DecimalError("'" + text + "' has more than 28 digits after the point");
-    return new Decimal(negative ? -(mag as i128) : mag as i128, scale < 0 ? 0 : scale);
+    if (digits === 0)
+      throw new DecimalError("'" + text + "' isn't a decimal number");
+    if (scale > MAX_SCALE)
+      throw new DecimalError(
+        "'" + text + "' has more than 28 digits after the point",
+      );
+    return new Decimal(
+      negative ? -(mag as i128) : (mag as i128),
+      scale < 0 ? 0 : scale,
+    );
   }
 
   // Every digit, with as many after the point as the scale.
   toString(): string {
-    let digits = String(magnitude(this.mantissa)).padStart((this.scale + 1) as usize, "0");
+    let digits = String(magnitude(this.mantissa)).padStart(
+      (this.scale + 1) as usize,
+      "0",
+    );
     if (this.scale > 0) {
       const at = (digits.length as i64) - this.scale;
       digits = digits.slice(0, at) + "." + digits.slice(at);
@@ -144,19 +180,30 @@ export class Decimal {
     const to = digits < 0 ? 0 : digits;
     if (to >= this.scale) return new Decimal(this.mantissa, this.scale);
     const negative = this.mantissa < 0;
-    const mag = divRound(magnitude(this.mantissa), pow10(this.scale - to), false, negative, mode);
+    const mag = divRound(
+      magnitude(this.mantissa),
+      pow10(this.scale - to),
+      false,
+      negative,
+      mode,
+    );
     return new Decimal(signed(mag, negative, "round"), to);
   }
 
   // The same value with scale digits after the point, which must not be fewer than it has.
   private rescaled(scale: i64): Decimal {
-    const m = this.mantissa.checkedMul(pow10(scale - this.scale) as i128) ?? panic("attempt to rescale decimals with overflow");
+    const m =
+      this.mantissa.checkedMul(pow10(scale - this.scale) as i128) ??
+      panic("attempt to rescale decimals with overflow");
     return new Decimal(m, scale);
   }
 
   add(other: Ref<Decimal>): Decimal {
     const scale = this.scale > other.scale ? this.scale : other.scale;
-    const m = this.rescaled(scale).mantissa.checkedAdd(other.rescaled(scale).mantissa) ?? panic("attempt to add decimals with overflow");
+    const m =
+      this.rescaled(scale).mantissa.checkedAdd(
+        other.rescaled(scale).mantissa,
+      ) ?? panic("attempt to add decimals with overflow");
     return new Decimal(m, scale);
   }
 
@@ -167,7 +214,7 @@ export class Decimal {
   // The exact product, keeping as many digits after the point as fit, at most 28, rounded half
   // to even past that.
   mul(other: Ref<Decimal>): Decimal {
-    const negative = (this.mantissa < 0) !== (other.mantissa < 0);
+    const negative = this.mantissa < 0 !== other.mantissa < 0;
     let w = wideMul(magnitude(this.mantissa), magnitude(other.mantissa));
     let scale = this.scale + other.scale;
     let last: u128 = 0;
@@ -181,18 +228,24 @@ export class Decimal {
       scale--;
     }
     const half = last > 5 || (last === 5 && sticky) ? 1 : last === 5 ? 0 : -1;
-    const mag = roundsUp(w.lo, half, last !== 0 || sticky, negative, "halfEven") ? w.lo + 1 : w.lo;
+    const mag = roundsUp(w.lo, half, last !== 0 || sticky, negative, "halfEven")
+      ? w.lo + 1
+      : w.lo;
     return new Decimal(signed(mag, negative, "multiply"), scale);
   }
 
   // The quotient to scale digits after the point, rounded by mode. With no scale it keeps as many
   // digits as fit, at most 28, rounded half to even, then drops trailing zeros. Dividing by zero
   // panics.
-  div(other: Ref<Decimal>, scale: i64 = -1, mode: Rounding = "halfEven"): Decimal {
+  div(
+    other: Ref<Decimal>,
+    scale: i64 = -1,
+    mode: Rounding = "halfEven",
+  ): Decimal {
     if (other.mantissa === 0) panic("attempt to divide a decimal by zero");
     const exact = scale < 0;
     const to = exact ? MAX_SCALE : scale > MAX_SCALE ? MAX_SCALE : scale;
-    const negative = (this.mantissa < 0) !== (other.mantissa < 0);
+    const negative = this.mantissa < 0 !== other.mantissa < 0;
     const a = magnitude(this.mantissa);
     const b = magnitude(other.mantissa);
     // The quotient's digits are a / b's, shifted by the scales: n more digits after its point.
@@ -223,7 +276,8 @@ export class Decimal {
       taken++;
     }
     const dropped = n - taken;
-    if (dropped > (exact ? to : 0)) panic("attempt to divide decimals with overflow");
+    if (dropped > (exact ? to : 0))
+      panic("attempt to divide decimals with overflow");
     const twice = r * 2;
     const half = twice > b ? 1 : twice === b ? 0 : -1;
     let mag = roundsUp(q, half, r !== 0, negative, mode) ? q + 1 : q;
@@ -236,12 +290,15 @@ export class Decimal {
   }
 
   neg(): Decimal {
-    if (this.mantissa === MIN) panic("attempt to negate a decimal with overflow");
+    if (this.mantissa === MIN)
+      panic("attempt to negate a decimal with overflow");
     return new Decimal(-this.mantissa, this.scale);
   }
 
   abs(): Decimal {
-    return this.mantissa < 0 ? this.neg() : new Decimal(this.mantissa, this.scale);
+    return this.mantissa < 0
+      ? this.neg()
+      : new Decimal(this.mantissa, this.scale);
   }
 
   // -1, 0 or 1 as this is less than, equal to or greater than other, whatever their scales.

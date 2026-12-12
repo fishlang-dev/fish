@@ -23,7 +23,11 @@ type Arm = { key: string; parts: Part[] };
 type Kind = "number" | "string" | "either";
 
 type Message = { key: string; parts: Part[]; kinds: Map<string, Kind> };
-type Catalog = { locale: string; written: string; messages: Map<string, Message> };
+type Catalog = {
+  locale: string;
+  written: string;
+  messages: Map<string, Message>;
+};
 
 const PLURAL_KEYS = ["zero", "one", "two", "few", "many", "other"];
 const SPECIAL = new Set<string>(["for", "locale", "constructor"]);
@@ -32,19 +36,32 @@ const SPECIAL = new Set<string>(["for", "locale", "constructor"]);
 // they give: a key a translation lacks, which falls back to the source's message, or one only a
 // translation has. Errors and warnings are at `start`..`end`, the import of std:i18n.
 /** @throws {CompileError} */
-export function catalogModule(files: Ref<LocaleText[]>, start: usize, end: usize): { text: string; warnings: CompileError[] } {
+export function catalogModule(
+  files: Ref<LocaleText[]>,
+  start: usize,
+  end: usize,
+): { text: string; warnings: CompileError[] } {
   let catalogs: Catalog[] = [];
   let methods = new Map<string, string>();
   for (const f of files) {
-    if (!/^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$/.test(f.locale)) throw catalogued("E1120", "i18n.localeName", [f.written], start, end);
+    if (!/^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$/.test(f.locale))
+      throw catalogued("E1120", "i18n.localeName", [f.written], start, end);
     catalogs.push(catalogOf(f, start, end));
   }
   const source: Ref<Catalog> = catalogs[0]!;
   for (const key of source.messages.keys()) {
     const name = methodOf(key);
-    if (name === undefined) throw catalogued("E1120", "i18n.methodName", [key], start, end);
+    if (name === undefined)
+      throw catalogued("E1120", "i18n.methodName", [key], start, end);
     const other = methods.get(name!);
-    if (other !== undefined) throw catalogued("E1120", "i18n.sameMethod", [other!, key, name!], start, end);
+    if (other !== undefined)
+      throw catalogued(
+        "E1120",
+        "i18n.sameMethod",
+        [other!, key, name!],
+        start,
+        end,
+      );
     methods.set(name!, key);
   }
   let warnings: CompileError[] = [];
@@ -53,17 +70,53 @@ export function catalogModule(files: Ref<LocaleText[]>, start: usize, end: usize
     for (const [key, m] of c.messages) {
       const from = source.messages.get(key);
       if (from === undefined) {
-        warnings.push(catalogued("W0021", "i18n.extraKey", [c.written, key, source.written], start, end));
+        warnings.push(
+          catalogued(
+            "W0021",
+            "i18n.extraKey",
+            [c.written, key, source.written],
+            start,
+            end,
+          ),
+        );
         continue;
       }
       for (const [name, kind] of m.kinds) {
         const was = from!.kinds.get(name);
-        if (was === undefined) throw catalogued("E1120", "i18n.message", [c.written, key, message("i18n.extraArg", [name, source.written])], start, end);
+        if (was === undefined)
+          throw catalogued(
+            "E1120",
+            "i18n.message",
+            [c.written, key, message("i18n.extraArg", [name, source.written])],
+            start,
+            end,
+          );
         const wanted = was! === "number" ? "number" : "string";
-        if (kind !== "either" && kind !== wanted) throw catalogued("E1120", "i18n.message", [c.written, key, message("i18n.otherKind", [name, wanted, source.written, kind])], start, end);
+        if (kind !== "either" && kind !== wanted)
+          throw catalogued(
+            "E1120",
+            "i18n.message",
+            [
+              c.written,
+              key,
+              message("i18n.otherKind", [name, wanted, source.written, kind]),
+            ],
+            start,
+            end,
+          );
       }
     }
-    for (const key of source.messages.keys()) if (!c.messages.has(key)) warnings.push(catalogued("W0021", "i18n.missingKey", [c.written, key, source.written], start, end));
+    for (const key of source.messages.keys())
+      if (!c.messages.has(key))
+        warnings.push(
+          catalogued(
+            "W0021",
+            "i18n.missingKey",
+            [c.written, key, source.written],
+            start,
+            end,
+          ),
+        );
   }
   return { text: moduleText(catalogs), warnings };
 }
@@ -74,7 +127,13 @@ function catalogOf(f: Ref<LocaleText>, start: usize, end: usize): Catalog {
   try {
     entries = JSON.parse<Record<string, string>>(f.text);
   } catch (e) {
-    throw catalogued("E1120", "i18n.notFlat", [f.written, e.message], start, end);
+    throw catalogued(
+      "E1120",
+      "i18n.notFlat",
+      [f.written, e.message],
+      start,
+      end,
+    );
   }
   let messages = new Map<string, Message>();
   for (const key of Object.keys(entries)) {
@@ -84,7 +143,14 @@ function catalogOf(f: Ref<LocaleText>, start: usize, end: usize): Catalog {
       kindsOf(parts, kinds);
       messages.set(key, { key, parts, kinds });
     } catch (e) {
-      if (e instanceof CompileError) throw catalogued("E1120", "i18n.message", [f.written, key, e.message], start, end);
+      if (e instanceof CompileError)
+        throw catalogued(
+          "E1120",
+          "i18n.message",
+          [f.written, key, e.message],
+          start,
+          end,
+        );
       throw e;
     }
   }
@@ -96,15 +162,18 @@ export function methodOf(key: string): string | undefined {
   const words = key.split(/[^A-Za-z0-9_]+/).filter((w) => w !== "");
   if (words.length === 0) return undefined;
   let name = words[0]!;
-  for (let i: usize = 1; i < words.length; i++) name += words[i]!.slice(0, 1).toUpperCase() + words[i]!.slice(1);
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || SPECIAL.has(name)) return undefined;
+  for (let i: usize = 1; i < words.length; i++)
+    name += words[i]!.slice(0, 1).toUpperCase() + words[i]!.slice(1);
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || SPECIAL.has(name))
+    return undefined;
   return name;
 }
 
 /** @throws {CompileError} */
 function kindsOf(parts: Ref<Part[]>, into: Mut<Map<string, Kind>>): void {
   for (const p of parts) {
-    if (p.kind === "arg") noteKind(into, p.name, p.number ? "number" : "either");
+    if (p.kind === "arg")
+      noteKind(into, p.name, p.number ? "number" : "either");
     else if (p.kind === "plural") {
       noteKind(into, p.name, "number");
       for (const a of p.arms) kindsOf(a.parts, into);
@@ -116,10 +185,15 @@ function kindsOf(parts: Ref<Part[]>, into: Mut<Map<string, Kind>>): void {
 }
 
 /** @throws {CompileError} */
-function noteKind(into: Mut<Map<string, Kind>>, name: string, kind: Kind): void {
+function noteKind(
+  into: Mut<Map<string, Kind>>,
+  name: string,
+  kind: Kind,
+): void {
   const was = into.get(name);
   if (was === undefined || was! === "either") into.set(name, kind);
-  else if (kind !== "either" && kind !== was!) throw catalogued("E1120", "i18n.twoKinds", [name], 0);
+  else if (kind !== "either" && kind !== was!)
+    throw catalogued("E1120", "i18n.twoKinds", [name], 0);
 }
 
 // ICU MessageFormat as FormatJS and ICU read it: `{name}`, `{name, number}`, and plural,
@@ -166,7 +240,8 @@ class IcuParser {
       }
       from = this.at;
     }
-    if (nested && this.at >= this.text.length) throw catalogued("E1120", "i18n.unclosed", [], 0);
+    if (nested && this.at >= this.text.length)
+      throw catalogued("E1120", "i18n.unclosed", [], 0);
     text += this.text.slice(from as i64, this.at as i64);
     if (text !== "") parts.push({ kind: "text", text });
     return parts;
@@ -208,7 +283,8 @@ class IcuParser {
     this.at++;
     this.space();
     const name = this.word();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw catalogued("E1120", "i18n.argName", [name], 0);
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
+      throw catalogued("E1120", "i18n.argName", [name], 0);
     this.space();
     if (this.eat("}")) return { kind: "arg", name, number: false };
     if (!this.eat(",")) throw catalogued("E1120", "i18n.unclosed", [], 0);
@@ -219,8 +295,10 @@ class IcuParser {
       if (this.eat("}")) return { kind: "arg", name, number: true };
       throw catalogued("E1120", "i18n.numberStyle", [name], 0);
     }
-    if (type === "date" || type === "time") throw catalogued("E1120", "i18n.dateTime", [type], 0);
-    if (type !== "plural" && type !== "selectordinal" && type !== "select") throw catalogued("E1120", "i18n.argType", [type], 0);
+    if (type === "date" || type === "time")
+      throw catalogued("E1120", "i18n.dateTime", [type], 0);
+    if (type !== "plural" && type !== "selectordinal" && type !== "select")
+      throw catalogued("E1120", "i18n.argType", [type], 0);
     if (!this.eat(",")) throw catalogued("E1120", "i18n.noArms", [type], 0);
     const plural = type !== "select";
     this.space();
@@ -230,37 +308,58 @@ class IcuParser {
       this.space();
       const digits = this.word();
       const n = /^[0-9]{1,9}$/.test(digits) ? parseInt(digits) : undefined;
-      if (n === undefined) throw catalogued("E1120", "i18n.offset", [digits], 0);
+      if (n === undefined)
+        throw catalogued("E1120", "i18n.offset", [digits], 0);
       offset = n!;
     }
     let arms: Arm[] = [];
     while (true) {
       this.space();
-      if (this.at >= this.text.length) throw catalogued("E1120", "i18n.unclosed", [], 0);
+      if (this.at >= this.text.length)
+        throw catalogued("E1120", "i18n.unclosed", [], 0);
       if (this.eat("}")) break;
       const key = this.word();
-      if (plural && !PLURAL_KEYS.includes(key) && !/^=[0-9]{1,15}$/.test(key)) throw catalogued("E1120", "i18n.pluralKey", [key], 0);
-      if (arms.some((a) => a.key === key)) throw catalogued("E1120", "i18n.sameArm", [key], 0);
+      if (plural && !PLURAL_KEYS.includes(key) && !/^=[0-9]{1,15}$/.test(key))
+        throw catalogued("E1120", "i18n.pluralKey", [key], 0);
+      if (arms.some((a) => a.key === key))
+        throw catalogued("E1120", "i18n.sameArm", [key], 0);
       this.space();
-      if (key === "" || !this.eat("{")) throw catalogued("E1120", "i18n.armBody", [key], 0);
+      if (key === "" || !this.eat("{"))
+        throw catalogued("E1120", "i18n.armBody", [key], 0);
       const parts = this.parts(plural, true);
       this.at++;
       arms.push({ key, parts });
     }
-    if (!arms.some((a) => a.key === "other")) throw catalogued("E1120", "i18n.noOther", [type], 0);
-    if (plural) return { kind: "plural", name, ordinal: type === "selectordinal", offset, arms };
+    if (!arms.some((a) => a.key === "other"))
+      throw catalogued("E1120", "i18n.noOther", [type], 0);
+    if (plural)
+      return {
+        kind: "plural",
+        name,
+        ordinal: type === "selectordinal",
+        offset,
+        arms,
+      };
     return { kind: "select", name, arms };
   }
 
   // The characters up to white space or punctuation.
   word(this: Mut<this>): string {
     const from = this.at;
-    while (this.at < this.text.length && !/[\s,{}]/.test(this.text.charAt(this.at as i64))) this.at++;
+    while (
+      this.at < this.text.length &&
+      !/[\s,{}]/.test(this.text.charAt(this.at as i64))
+    )
+      this.at++;
     return this.text.slice(from as i64, this.at as i64);
   }
 
   space(this: Mut<this>): void {
-    while (this.at < this.text.length && /\s/.test(this.text.charAt(this.at as i64))) this.at++;
+    while (
+      this.at < this.text.length &&
+      /\s/.test(this.text.charAt(this.at as i64))
+    )
+      this.at++;
   }
 
   eat(this: Mut<this>, c: string): boolean {
@@ -300,15 +399,33 @@ function moduleText(catalogs: Ref<Catalog[]>): string {
     `    let tag = locale.replaceAll("_", "-").toLowerCase();`,
     `    while (true) {`,
   ];
-  for (const c of catalogs) out.push(`      if (tag === ${JSON.stringify(c.locale.replaceAll("_", "-").toLowerCase())}) return new Messages(${JSON.stringify(c.locale)});`);
-  out.push(`      const cut = tag.lastIndexOf("-");` + "\n" + `      if (cut < 0) return new Messages(${JSON.stringify(source.locale)});` + "\n" + `      tag = tag.slice(0, cut);` + "\n" + `    }` + "\n" + `  }`);
+  for (const c of catalogs)
+    out.push(
+      `      if (tag === ${JSON.stringify(c.locale.replaceAll("_", "-").toLowerCase())}) return new Messages(${JSON.stringify(c.locale)});`,
+    );
+  out.push(
+    `      const cut = tag.lastIndexOf("-");` +
+      "\n" +
+      `      if (cut < 0) return new Messages(${JSON.stringify(source.locale)});` +
+      "\n" +
+      `      tag = tag.slice(0, cut);` +
+      "\n" +
+      `    }` +
+      "\n" +
+      `  }`,
+  );
   for (const [key, m] of source.messages) {
     let fields: string[] = [];
     let names = [...m.kinds.keys()];
     names.sort();
-    for (const name of names) fields.push(`${name}: ${m.kinds.get(name)! === "number" ? "i64 | f64" : "string"}`);
+    for (const name of names)
+      fields.push(
+        `${name}: ${m.kinds.get(name)! === "number" ? "i64 | f64" : "string"}`,
+      );
     const params = fields.length > 0 ? `args: { ${fields.join("; ")} }` : "";
-    out.push(`\n  // ${JSON.stringify(key)}\n  ${methodOf(key)!}(${params}): string {\n    let s = "";`);
+    out.push(
+      `\n  // ${JSON.stringify(key)}\n  ${methodOf(key)!}(${params}): string {\n    let s = "";`,
+    );
     let count: usize[] = [0];
     for (let i: usize = 1; i < catalogs.length; i++) {
       const c: Ref<Catalog> = catalogs[i]!;
@@ -326,21 +443,43 @@ function moduleText(catalogs: Ref<Catalog[]>): string {
 }
 
 // Statements appending `parts` to `s`, for `locale`, where `#` stands for `pound`.
-function rendered(parts: Ref<Part[]>, kinds: Ref<Map<string, Kind>>, locale: string, pound: string | undefined, indent: string, count: Mut<usize[]>, out: Mut<string[]>): void {
+function rendered(
+  parts: Ref<Part[]>,
+  kinds: Ref<Map<string, Kind>>,
+  locale: string,
+  pound: string | undefined,
+  indent: string,
+  count: Mut<usize[]>,
+  out: Mut<string[]>,
+): void {
   for (const p of parts) {
     if (p.kind === "text") out.push(`${indent}s += ${JSON.stringify(p.text)};`);
-    else if (p.kind === "pound") out.push(`${indent}s += ${pound ?? JSON.stringify("#")};`);
-    else if (p.kind === "arg") out.push(`${indent}s += ${kinds.get(p.name)! === "number" ? `digits(args.${p.name})` : `args.${p.name}`};`);
+    else if (p.kind === "pound")
+      out.push(`${indent}s += ${pound ?? JSON.stringify("#")};`);
+    else if (p.kind === "arg")
+      out.push(
+        `${indent}s += ${kinds.get(p.name)! === "number" ? `digits(args.${p.name})` : `args.${p.name}`};`,
+      );
     else if (p.kind === "select") {
       let first = true;
       for (const a of p.arms) {
         if (a.key === "other") continue;
-        out.push(`${indent}${first ? "" : "} else "}if (args.${p.name} === ${JSON.stringify(a.key)}) {`);
+        out.push(
+          `${indent}${first ? "" : "} else "}if (args.${p.name} === ${JSON.stringify(a.key)}) {`,
+        );
         rendered(a.parts, kinds, locale, pound, `${indent}  `, count, out);
         first = false;
       }
       out.push(first ? `${indent}{` : `${indent}} else {`);
-      rendered(p.arms.find((a) => a.key === "other")!.parts, kinds, locale, pound, `${indent}  `, count, out);
+      rendered(
+        p.arms.find((a) => a.key === "other")!.parts,
+        kinds,
+        locale,
+        pound,
+        `${indent}  `,
+        count,
+        out,
+      );
       out.push(`${indent}}`);
     } else {
       const value = `args.${p.name}`;
@@ -348,23 +487,53 @@ function rendered(parts: Ref<Part[]>, kinds: Ref<Map<string, Kind>>, locale: str
       const n = count[0]!;
       count[0] = n + 1;
       out.push(`${indent}{`);
-      out.push(`${indent}  const c${n} = ${p.ordinal ? "ordinalCategory" : "pluralCategory"}(${JSON.stringify(locale)}, ${shifted});`);
+      out.push(
+        `${indent}  const c${n} = ${p.ordinal ? "ordinalCategory" : "pluralCategory"}(${JSON.stringify(locale)}, ${shifted});`,
+      );
       let first = true;
       // Exact arms are tried first, on the number before any offset, as ICU does.
       for (const a of p.arms) {
         if (!a.key.startsWith("=")) continue;
-        out.push(`${indent}  ${first ? "" : "} else "}if (${value} === ${a.key.slice(1)}) {`);
-        rendered(a.parts, kinds, locale, `digits(${shifted})`, `${indent}    `, count, out);
+        out.push(
+          `${indent}  ${first ? "" : "} else "}if (${value} === ${a.key.slice(1)}) {`,
+        );
+        rendered(
+          a.parts,
+          kinds,
+          locale,
+          `digits(${shifted})`,
+          `${indent}    `,
+          count,
+          out,
+        );
         first = false;
       }
       for (const a of p.arms) {
         if (a.key.startsWith("=") || a.key === "other") continue;
-        out.push(`${indent}  ${first ? "" : "} else "}if (c${n} === ${JSON.stringify(a.key)}) {`);
-        rendered(a.parts, kinds, locale, `digits(${shifted})`, `${indent}    `, count, out);
+        out.push(
+          `${indent}  ${first ? "" : "} else "}if (c${n} === ${JSON.stringify(a.key)}) {`,
+        );
+        rendered(
+          a.parts,
+          kinds,
+          locale,
+          `digits(${shifted})`,
+          `${indent}    `,
+          count,
+          out,
+        );
         first = false;
       }
       out.push(first ? `${indent}  {` : `${indent}  } else {`);
-      rendered(p.arms.find((a) => a.key === "other")!.parts, kinds, locale, `digits(${shifted})`, `${indent}    `, count, out);
+      rendered(
+        p.arms.find((a) => a.key === "other")!.parts,
+        kinds,
+        locale,
+        `digits(${shifted})`,
+        `${indent}    `,
+        count,
+        out,
+      );
       out.push(`${indent}  }` + "\n" + `${indent}}`);
     }
   }

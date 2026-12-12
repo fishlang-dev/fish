@@ -1,7 +1,35 @@
 // Walks and renames over a file's tree that keep its scoping: the names a declaration, a pattern
 // or a loop head binds, a scope-aware walk, and renaming a name everywhere it binds or is used.
-import type { ClassMember, ClassNode, Declarator, EnumMember, Expr, Func, Interface, MatchArm, ObjectProp, Param, Pattern, PatternProp, Specifier, Stmt, SwitchCase, TupleElement, TypeAlias, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
-import { forEachChild, nextId, nodeIdOf, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
+import type {
+  ClassMember,
+  ClassNode,
+  Declarator,
+  EnumMember,
+  Expr,
+  Func,
+  Interface,
+  MatchArm,
+  ObjectProp,
+  Param,
+  Pattern,
+  PatternProp,
+  Specifier,
+  Stmt,
+  SwitchCase,
+  TupleElement,
+  TypeAlias,
+  TypeMember,
+  TypeNode,
+  TypeParam,
+} from "./parser.fsh";
+import {
+  forEachChild,
+  nextId,
+  nodeIdOf,
+  walkWhile,
+  type AnyNode,
+  type Ids,
+} from "./nodes.fsh";
 import { rebuiltStmts, type Replacements } from "./rebuild.fsh";
 import { forEachNamedChild } from "./walk.fsh";
 
@@ -16,19 +44,26 @@ export interface Scoping {
   stopped(): boolean;
 }
 
-export function scopedWalk(w: Mut<Scoping>, n: AnyNode, hidden: Ref<Set<string>>): void {
+export function scopedWalk(
+  w: Mut<Scoping>,
+  n: AnyNode,
+  hidden: Ref<Set<string>>,
+): void {
   if (w.stopped()) return;
   if (n.of === "stmts") {
     let declared: string[] = [];
     for (const d of n.node) {
       if (d.kind === "let") {
-        for (const x of d.declarations) for (const b of bindings(x.target)) declared.push(b);
-      } else if (d.kind === "function" || d.kind === "class") for (const b of namesOf(d)) declared.push(b);
+        for (const x of d.declarations)
+          for (const b of bindings(x.target)) declared.push(b);
+      } else if (d.kind === "function" || d.kind === "class")
+        for (const b of namesOf(d)) declared.push(b);
     }
     if (declared.some((d) => w.matters(d))) {
       const inner = joined(hidden, declared);
       for (const s of n.node) scopedWalk(w, { of: "stmt", node: s }, inner);
-    } else for (const s of n.node) scopedWalk(w, { of: "stmt", node: s }, hidden);
+    } else
+      for (const s of n.node) scopedWalk(w, { of: "stmt", node: s }, hidden);
     return;
   }
   // A catch clause's name reaches only its handler, so the try's own blocks are walked first.
@@ -43,21 +78,27 @@ export function scopedWalk(w: Mut<Scoping>, n: AnyNode, hidden: Ref<Set<string>>
           scopedWalk(w, { of: "stmts", node: t.handler }, inner);
         } else scopedWalk(w, { of: "stmts", node: t.handler }, hidden);
       }
-      if (t.finalizer !== undefined) scopedWalk(w, { of: "stmts", node: t.finalizer }, hidden);
+      if (t.finalizer !== undefined)
+        scopedWalk(w, { of: "stmts", node: t.finalizer }, hidden);
       return;
     }
   }
   let own: string[] = [];
   const params = paramsOf(n);
-  if (params !== undefined) for (const p of params) for (const b of bindings(p.pattern)) own.push(b);
+  if (params !== undefined)
+    for (const p of params) for (const b of bindings(p.pattern)) own.push(b);
   for (const b of headBindings(n)) own.push(b);
   if (own.some((o) => w.matters(o))) {
     const inner = joined(hidden, own);
     if (!w.visit(n, inner)) forEachChild(n, (c) => scopedWalk(w, c, inner));
-  } else if (!w.visit(n, hidden)) forEachChild(n, (c) => scopedWalk(w, c, hidden));
+  } else if (!w.visit(n, hidden))
+    forEachChild(n, (c) => scopedWalk(w, c, hidden));
 }
 
-export function joined(hidden: Ref<Set<string>>, names: Ref<string[]>): Set<string> {
+export function joined(
+  hidden: Ref<Set<string>>,
+  names: Ref<string[]>,
+): Set<string> {
   let out = new Set<string>();
   for (const h of hidden) out.add(h);
   for (const n of names) out.add(n);
@@ -122,12 +163,17 @@ export function headBindings(n: Ref<AnyNode>): string[] {
 
 export function letBindings(s: Ref<Stmt>): string[] {
   let found: string[] = [];
-  if (s.kind === "let") for (const d of s.declarations) for (const b of bindings(d.target)) found.push(b);
+  if (s.kind === "let")
+    for (const d of s.declarations)
+      for (const b of bindings(d.target)) found.push(b);
   return found;
 }
 
 export function isEncoding(p: Ref<ObjectProp>): boolean {
-  return (p.kind === "property" && p.key === "encoding") || (p.kind === "shorthand" && p.name === "encoding");
+  return (
+    (p.kind === "property" && p.key === "encoding") ||
+    (p.kind === "shorthand" && p.name === "encoding")
+  );
 }
 
 // The names a binding pattern binds.
@@ -153,8 +199,12 @@ export function bindingsIn(n: AnyNode, found: Mut<string[]>): void {
 }
 
 // The names a declaration's pattern binds, with where each is written; a default's value binds none.
-export function boundNames(p: Ref<Pattern>, out: Mut<{ name: string; start: usize; end: usize }[]>): void {
-  if (p.kind === "ident") out.push({ name: p.name, start: p.start, end: p.end });
+export function boundNames(
+  p: Ref<Pattern>,
+  out: Mut<{ name: string; start: usize; end: usize }[]>,
+): void {
+  if (p.kind === "ident")
+    out.push({ name: p.name, start: p.start, end: p.end });
   else if (p.kind === "default") boundNames(p.target, out);
   else if (p.kind === "object") {
     for (const prop of p.props) boundNames(prop.value, out);
@@ -168,7 +218,10 @@ export function boundNames(p: Ref<Pattern>, out: Mut<{ name: string; start: usiz
 // The top-level names a declaration introduces.
 export function namesOf(s: Ref<Stmt>): string[] {
   switch (s.kind) {
-    case "function": case "enum": case "typeAlias": case "interface":
+    case "function":
+    case "enum":
+    case "typeAlias":
+    case "interface":
       return [s.name];
     case "class":
       return s.name === undefined ? [] : [s.name];
@@ -190,7 +243,11 @@ export function namesOf(s: Ref<Stmt>): string[] {
 // gives nothing for stays. Renaming a name everywhere in a file keeps its scoping, so a local
 // shadowing a top-level name still does. A qualified name renames its first part. The names are
 // found first, `to` asked once for each place, and the tree is then renamed in place.
-export function renameIn(ids: Mut<Ids>, statements: Mut<Stmt[]>, to: (name: string) => string | undefined): void {
+export function renameIn(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  to: (name: string) => string | undefined,
+): void {
   let edits = new Edits();
   let seen = new Set<i64>();
   walkWhile({ of: "stmts", node: statements }, (n) => {
@@ -203,7 +260,11 @@ export function renameIn(ids: Mut<Ids>, statements: Mut<Stmt[]>, to: (name: stri
       const given = to(n.node.name);
       // `{ x }` keeps its key while its value takes the new name.
       // A shorthand's name has no dots, so it is the name given.
-      if (given !== undefined) edits.shorthands.set(n.node.id, { name: withHead(n.node.name, given), id: nextId(ids) });
+      if (given !== undefined)
+        edits.shorthands.set(n.node.id, {
+          name: withHead(n.node.name, given),
+          id: nextId(ids),
+        });
     } else {
       const name = namedOf(n);
       if (name !== undefined) {
@@ -241,7 +302,13 @@ export function withHead(name: string, given: string | undefined): string {
 export function namedOf(n: Ref<AnyNode>): string | undefined {
   if (n.of === "typeNode") {
     const t = n.node;
-    if (t.kind === "ref" || t.kind === "infer" || t.kind === "mapped" || t.kind === "predicate") return t.name;
+    if (
+      t.kind === "ref" ||
+      t.kind === "infer" ||
+      t.kind === "mapped" ||
+      t.kind === "predicate"
+    )
+      return t.name;
     return undefined;
   }
   if (n.of === "expr") {
@@ -252,7 +319,13 @@ export function namedOf(n: Ref<AnyNode>): string | undefined {
   }
   if (n.of === "stmt") {
     const s = n.node;
-    if (s.kind === "function" || s.kind === "enum" || s.kind === "typeAlias" || s.kind === "interface") return s.name;
+    if (
+      s.kind === "function" ||
+      s.kind === "enum" ||
+      s.kind === "typeAlias" ||
+      s.kind === "interface"
+    )
+      return s.name;
     if (s.kind === "class") return s.name;
     return undefined;
   }
@@ -317,12 +390,20 @@ export function typeParamsOf(n: Ref<AnyNode>): Ref<TypeParam[]> | undefined {
 // written out, an argument dropped from a call and the encoding dropped from an options object.
 export class Edits implements Replacements {
   names: Map<usize, string> = new Map<usize, string>();
-  shorthands: Map<usize, { name: string; id: usize }> = new Map<usize, { name: string; id: usize }>();
+  shorthands: Map<usize, { name: string; id: usize }> = new Map<
+    usize,
+    { name: string; id: usize }
+  >();
   dropped: Map<usize, usize> = new Map<usize, usize>();
   unencoded: Set<usize> = new Set<usize>();
 
   isEmpty(): boolean {
-    return this.names.size === 0 && this.shorthands.size === 0 && this.dropped.size === 0 && this.unencoded.size === 0;
+    return (
+      this.names.size === 0 &&
+      this.shorthands.size === 0 &&
+      this.dropped.size === 0 &&
+      this.unencoded.size === 0
+    );
   }
 
   current(node: Expr): Expr {
@@ -385,7 +466,20 @@ export class Edits implements Replacements {
     if (node.kind !== "shorthand") return node;
     const made = this.shorthands.get(node.id);
     if (made === undefined) return node;
-    return { id: node.id, kind: "property", key: node.name, value: { id: made.id, kind: "ident", name: made.name, start: node.start, end: node.end }, start: node.start, end: node.end };
+    return {
+      id: node.id,
+      kind: "property",
+      key: node.name,
+      value: {
+        id: made.id,
+        kind: "ident",
+        name: made.name,
+        start: node.start,
+        end: node.end,
+      },
+      start: node.start,
+      end: node.end,
+    };
   }
 
   currentTypeParam(node: TypeParam): TypeParam {

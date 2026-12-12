@@ -4,7 +4,12 @@
 // the check recorded for it in this instance: its value's type, the local it names, the instance it
 // calls or reads through, the setter it runs, the type its value is coerced to and the statement a
 // `break` or `continue` leaves. The syntax itself stays in the AST.
-import { bodyOf, type Arenas, type InstanceId, type LocalId } from "./arenas.fsh";
+import {
+  bodyOf,
+  type Arenas,
+  type InstanceId,
+  type LocalId,
+} from "./arenas.fsh";
 import { forEachChild, nodeIdOf, type AnyNode } from "./nodes.fsh";
 import type { Type } from "./typing.fsh";
 
@@ -77,7 +82,17 @@ export class Hir {
 
   add(this: Mut<this>, of: string, id: usize): usize {
     const i = this.nodes.length;
-    this.nodes.push({ id, of, type: undefined, local: undefined, call: undefined, setter: undefined, coercion: undefined, jump: undefined, kids: [] });
+    this.nodes.push({
+      id,
+      of,
+      type: undefined,
+      local: undefined,
+      call: undefined,
+      setter: undefined,
+      coercion: undefined,
+      jump: undefined,
+      kids: [],
+    });
     if (id !== 0 && !this.at.has(id)) this.at.set(id, i);
     return i;
   }
@@ -87,6 +102,9 @@ export class Hir {
     const i = this.at.get(id);
     if (i !== undefined) return i!;
     const made = this.add("detached", id);
+    // A list of statements' nodes take no place under id 0, so a fact a table holds under 0 still
+    // reads back here.
+    if (id === 0) this.at.set(0, made);
     this.detached.push(made);
     return made;
   }

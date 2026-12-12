@@ -21,7 +21,11 @@ export type Lowered = { spaces: Spaces; exported: Spaces };
 // A copy of `spaces`.
 export function copied(spaces: Ref<Spaces>): Spaces {
   let out: Spaces = new Map<string, Space>();
-  for (const [path, space] of spaces) out.set(path, { members: new Set<string>([...space.members]), exported: new Set<string>([...space.exported]) });
+  for (const [path, space] of spaces)
+    out.set(path, {
+      members: new Set<string>([...space.members]),
+      exported: new Set<string>([...space.exported]),
+    });
   return out;
 }
 
@@ -36,11 +40,22 @@ export function shownPath(path: string): string {
 }
 
 // The namespace a statement declares with a block, `export` taken off.
-function spaceOf(s: Ref<Stmt>): { name: string; exported: boolean } | undefined {
+function spaceOf(
+  s: Ref<Stmt>,
+): { name: string; exported: boolean } | undefined {
   const inner: Ref<Stmt> = s.kind === "export" ? s.body : s;
-  if (inner.kind !== "namespace" || inner.quoted || inner.global || inner.body === undefined) return undefined;
+  if (
+    inner.kind !== "namespace" ||
+    inner.quoted ||
+    inner.global ||
+    inner.body === undefined
+  )
+    return undefined;
   const dot = inner.name.indexOf(".");
-  return { name: dot < 0 ? inner.name : inner.name.slice(0, dot), exported: s.kind === "export" };
+  return {
+    name: dot < 0 ? inner.name : inner.name.slice(0, dot),
+    exported: s.kind === "export",
+  };
 }
 
 // The statements a namespace's block holds: its body, or for `namespace A.B { }` A's block
@@ -51,8 +66,25 @@ function blockOf(ids: Mut<Ids>, s: Stmt): Stmt[] {
   const body: Stmt[] = s.body !== undefined ? s.body! : [];
   const dot = s.name.indexOf(".");
   if (dot < 0) return body;
-  const inner: Stmt = { id: nextId(ids), kind: "namespace", name: s.name.slice(dot + 1), quoted: false, global: false, body, start: s.start, end: s.end };
-  return [{ id: nextId(ids), kind: "export", body: inner, start: s.start, end: s.end }];
+  const inner: Stmt = {
+    id: nextId(ids),
+    kind: "namespace",
+    name: s.name.slice(dot + 1),
+    quoted: false,
+    global: false,
+    body,
+    start: s.start,
+    end: s.end,
+  };
+  return [
+    {
+      id: nextId(ids),
+      kind: "export",
+      body: inner,
+      start: s.start,
+      end: s.end,
+    },
+  ];
 }
 
 // The names a namespace's declaration adds to it; anything but a declaration is refused, since
@@ -61,18 +93,35 @@ function blockOf(ids: Mut<Ids>, s: Stmt): Stmt[] {
 function declaredIn(s: Ref<Stmt>): string[] {
   const inner: Ref<Stmt> = s.kind === "export" ? s.body : s;
   switch (inner.kind) {
-    case "function": case "class": case "enum": case "typeAlias": case "interface": case "let":
+    case "function":
+    case "class":
+    case "enum":
+    case "typeAlias":
+    case "interface":
+    case "let":
       return namesOf(inner);
     case "empty":
       return [];
     default:
-      throw catalogued("E0801", "namespaces.onlyDeclarations", [], s.start, s.end);
+      throw catalogued(
+        "E0801",
+        "namespaces.onlyDeclarations",
+        [],
+        s.start,
+        s.end,
+      );
   }
 }
 
 // One nested namespace's blocks, each with the block of its parent it was written in and its
 // place among that block's pieces.
-type Nested = { name: string; bodies: Stmt[][]; from: usize[]; at: usize[]; exported: boolean };
+type Nested = {
+  name: string;
+  bodies: Stmt[][];
+  from: usize[];
+  at: usize[];
+  exported: boolean;
+};
 
 // Moves every statement of `from` onto the end of `to`.
 function append(to: Mut<Stmt[]>, from: Stmt[]): void {
@@ -84,7 +133,13 @@ function append(to: Mut<Stmt[]>, from: Stmt[]): void {
 // order written, its nested namespaces' in their place, each named under its path. `exporting`
 // is whether the file exports the namespace, so its exported members stay exported.
 /** @throws {CompileError} */
-function flattened(ids: Mut<Ids>, spaces: Mut<Spaces>, path: string, blocks: Stmt[][], exporting: boolean): Stmt[][] {
+function flattened(
+  ids: Mut<Ids>,
+  spaces: Mut<Spaces>,
+  path: string,
+  blocks: Stmt[][],
+  exporting: boolean,
+): Stmt[][] {
   let members = new Set<string>();
   let exported = new Set<string>();
   let owns: Set<string>[] = [];
@@ -108,7 +163,13 @@ function flattened(ids: Mut<Ids>, spaces: Mut<Spaces>, path: string, blocks: Stm
         if (space.exported) exported.add(space.name);
         if (!nestedAt.has(space.name)) {
           nestedAt.set(space.name, nested.length);
-          nested.push({ name: space.name, bodies: [], from: [], at: [], exported: false });
+          nested.push({
+            name: space.name,
+            bodies: [],
+            from: [],
+            at: [],
+            exported: false,
+          });
         }
         const k = nestedAt.get(space.name)!;
         if (space.exported) nested[k]!.exported = true;
@@ -136,15 +197,28 @@ function flattened(ids: Mut<Ids>, spaces: Mut<Spaces>, path: string, blocks: Stm
   }
   for (let k: usize = 0; k < nested.length; k++) {
     const inner = memberPath(path, nested[k]!.name);
-    let made = flattened(ids, spaces, inner, nested[k]!.bodies.splice(0), exporting && nested[k]!.exported);
-    for (let j: usize = 0; j < made.length; j++) append(pieces[nested[k]!.from[j]!]![nested[k]!.at[j]!]!, made[j]!.splice(0));
+    let made = flattened(
+      ids,
+      spaces,
+      inner,
+      nested[k]!.bodies.splice(0),
+      exporting && nested[k]!.exported,
+    );
+    for (let j: usize = 0; j < made.length; j++)
+      append(
+        pieces[nested[k]!.from[j]!]![nested[k]!.at[j]!]!,
+        made[j]!.splice(0),
+      );
   }
   let out: Stmt[][] = [];
   for (let i: usize = 0; i < pieces.length; i++) {
     let joined: Stmt[] = [];
-    for (let j: usize = 0; j < pieces[i]!.length; j++) append(joined, pieces[i]![j]!.splice(0));
+    for (let j: usize = 0; j < pieces[i]!.length; j++)
+      append(joined, pieces[i]![j]!.splice(0));
     const own: Ref<Set<string>> = owns[i]!;
-    renameIn(ids, joined, (name) => (own.has(name) || exported.has(name) ? memberPath(path, name) : undefined));
+    renameIn(ids, joined, (name) =>
+      own.has(name) || exported.has(name) ? memberPath(path, name) : undefined,
+    );
     out.push(joined);
   }
   spaces.set(path, { members, exported });
@@ -157,7 +231,10 @@ type Group = { name: string; bodies: Stmt[][]; at: usize[]; exported: boolean };
 // Flattens the namespaces a file declares at its top level into the file's own declarations, and
 // rewrites what reaches their members by name. Gives undefined when the file declares none.
 /** @throws {CompileError} */
-export function lowerNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>): Lowered | undefined {
+export function lowerNamespaces(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+): Lowered | undefined {
   if (!statements.some((s) => spaceOf(s) !== undefined)) return undefined;
   let taken = statements.splice(0);
   let kept: Stmt[] = [];
@@ -169,7 +246,8 @@ export function lowerNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>): Lowered
     const s = taken.pop()!;
     const space = spaceOf(s);
     if (space === undefined) {
-      for (const name of namesOf(s.kind === "export" ? s.body : s)) names.add(name);
+      for (const name of namesOf(s.kind === "export" ? s.body : s))
+        names.add(name);
       kept.push(s);
       continue;
     }
@@ -192,10 +270,22 @@ export function lowerNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>): Lowered
     const name = groups[k]!.name;
     if (names.has(name)) {
       const at: Ref<Stmt> = kept[groups[k]!.at[0]!]!;
-      throw catalogued("E0801", "namespaces.sharedName", [name], at.start, at.end);
+      throw catalogued(
+        "E0801",
+        "namespaces.sharedName",
+        [name],
+        at.start,
+        at.end,
+      );
     }
     if (groups[k]!.exported) fileExported.push(name);
-    let blocks = flattened(ids, spaces, name, groups[k]!.bodies.splice(0), groups[k]!.exported);
+    let blocks = flattened(
+      ids,
+      spaces,
+      name,
+      groups[k]!.bodies.splice(0),
+      groups[k]!.exported,
+    );
     for (let j: usize = 0; j < blocks.length; j++) {
       slots.set(groups[k]!.at[j]!, flat.length);
       flat.push(blocks[j]!.splice(0));
@@ -211,7 +301,16 @@ export function lowerNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>): Lowered
   qualify(ids, statements, spaces);
   let exported: Spaces = new Map<string, Space>();
   for (const [path, space] of spaces) {
-    if (fileExported.some((name) => path === name || path.startsWith(`${name}::`)) && reachable(spaces, path)) exported.set(path, { members: new Set<string>([...space.members]), exported: new Set<string>([...space.exported]) });
+    if (
+      fileExported.some(
+        (name) => path === name || path.startsWith(`${name}::`),
+      ) &&
+      reachable(spaces, path)
+    )
+      exported.set(path, {
+        members: new Set<string>([...space.members]),
+        exported: new Set<string>([...space.exported]),
+      });
   }
   return { spaces, exported };
 }
@@ -223,17 +322,32 @@ export const INTL_MEMBERS = ["NumberFormat", "NumberFormatOptions"];
 // unless the file has an Intl of its own, as `spaced` says one of its namespaces is. Gives whether
 // it walked the file.
 /** @throws {CompileError} */
-export function qualifyIntl(ids: Mut<Ids>, statements: Mut<Stmt[]>, spaced: boolean): boolean {
+export function qualifyIntl(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  spaced: boolean,
+): boolean {
   if (spaced || statements.some((s) => declaresIntl(s))) return false;
   let spaces: Spaces = new Map<string, Space>();
-  spaces.set("Intl", { members: new Set<string>([...INTL_MEMBERS]), exported: new Set<string>([...INTL_MEMBERS]) });
+  spaces.set("Intl", {
+    members: new Set<string>([...INTL_MEMBERS]),
+    exported: new Set<string>([...INTL_MEMBERS]),
+  });
   qualify(ids, statements, spaces);
   return true;
 }
 
 function declaresIntl(s: Ref<Stmt>): boolean {
-  if (s.kind === "import") return s.default === "Intl" || s.namespace === "Intl" || (s.named !== undefined && s.named!.some((n) => (n.alias ?? n.name) === "Intl"));
-  return namesOf(s.kind === "export" || s.kind === "declare" ? s.body : s).includes("Intl");
+  if (s.kind === "import")
+    return (
+      s.default === "Intl" ||
+      s.namespace === "Intl" ||
+      (s.named !== undefined &&
+        s.named!.some((n) => (n.alias ?? n.name) === "Intl"))
+    );
+  return namesOf(
+    s.kind === "export" || s.kind === "declare" ? s.body : s,
+  ).includes("Intl");
 }
 
 // Whether each namespace on the way to `path` exports the next.
@@ -252,7 +366,11 @@ function reachable(spaces: Ref<Spaces>, path: string): boolean {
 // imports that namespace's exported members instead, under the name it is imported as, and the
 // file's uses of them are rewritten. `exportsOf` gives what the file an import names exports.
 /** @throws {CompileError} */
-export function importNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>, exportsOf: (s: Ref<Stmt>) => Spaces | undefined): boolean {
+export function importNamespaces(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  exportsOf: (s: Ref<Stmt>) => Spaces | undefined,
+): boolean {
   let spaces: Spaces = new Map<string, Space>();
   for (let i: usize = 0; i < statements.length; i++) {
     const s: Ref<Stmt> = statements[i]!;
@@ -263,7 +381,14 @@ export function importNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>, exports
     let changed = false;
     for (const sp of s.named!) {
       if (!theirs.has(sp.name)) {
-        named.push({ id: sp.id, name: sp.name, alias: sp.alias, typeOnly: sp.typeOnly, start: sp.start, end: sp.end });
+        named.push({
+          id: sp.id,
+          name: sp.name,
+          alias: sp.alias,
+          typeOnly: sp.typeOnly,
+          start: sp.start,
+          end: sp.end,
+        });
         continue;
       }
       changed = true;
@@ -271,10 +396,20 @@ export function importNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>, exports
       for (const [path, space] of theirs) {
         if (path !== sp.name && !path.startsWith(`${sp.name}::`)) continue;
         const here = local + path.slice(sp.name.length as i64);
-        spaces.set(here, { members: new Set<string>([...space.members]), exported: new Set<string>([...space.exported]) });
+        spaces.set(here, {
+          members: new Set<string>([...space.members]),
+          exported: new Set<string>([...space.exported]),
+        });
         for (const m of space.exported) {
           if (theirs.has(memberPath(path, m))) continue;
-          named.push({ id: nextId(ids), name: memberPath(path, m), alias: memberPath(here, m), typeOnly: sp.typeOnly, start: sp.start, end: sp.end });
+          named.push({
+            id: nextId(ids),
+            name: memberPath(path, m),
+            alias: memberPath(here, m),
+            typeOnly: sp.typeOnly,
+            start: sp.start,
+            end: sp.end,
+          });
         }
       }
     }
@@ -290,7 +425,11 @@ export function importNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>, exports
 // Rewrites each name reaching a namespace's member through the namespace, as `Util.slug`,
 // `Util.Inner.x` or the type `Util.Point`, to the member's own name.
 /** @throws {CompileError} */
-function qualify(ids: Mut<Ids>, statements: Mut<Stmt[]>, spaces: Ref<Spaces>): void {
+function qualify(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  spaces: Ref<Spaces>,
+): void {
   let q = new Qualify();
   q.spaces = copied(spaces);
   q.ids = { last: ids.last };
@@ -330,19 +469,50 @@ class Qualify implements Scoping {
   // The member a dotted name reaches through namespaces, as its own name, and how many of the
   // name's parts it took; undefined, with the walk failed, when it reaches a member not
   // exported, or none.
-  resolved(this: Mut<this>, name: string, start: usize, end: usize): { name: string; used: usize } | undefined {
+  resolved(
+    this: Mut<this>,
+    name: string,
+    start: usize,
+    end: usize,
+  ): { name: string; used: usize } | undefined {
     const parts = name.split(".");
     let path = parts[0]!;
     for (let i: usize = 1; i < parts.length; i++) {
       const space = this.spaces.get(path)!;
       const part = parts[i]!;
-      if (!space.members.has(part)) return this.failed(catalogued("E0902", "namespaces.noMember", [shownPath(path), part], start, end));
-      if (!space.exported.has(part)) return this.failed(catalogued("E0902", "namespaces.notExported", [part, shownPath(path)], start, end));
+      if (!space.members.has(part))
+        return this.failed(
+          catalogued(
+            "E0902",
+            "namespaces.noMember",
+            [shownPath(path), part],
+            start,
+            end,
+          ),
+        );
+      if (!space.exported.has(part))
+        return this.failed(
+          catalogued(
+            "E0902",
+            "namespaces.notExported",
+            [part, shownPath(path)],
+            start,
+            end,
+          ),
+        );
       const next = memberPath(path, part);
       if (!this.spaces.has(next)) return { name: next, used: i + 1 };
       path = next;
     }
-    return this.failed(catalogued("E0801", "namespaces.notValueOrType", [shownPath(path)], start, end));
+    return this.failed(
+      catalogued(
+        "E0801",
+        "namespaces.notValueOrType",
+        [shownPath(path)],
+        start,
+        end,
+      ),
+    );
   }
 
   failed(this: Mut<this>, e: CompileError): undefined {
@@ -367,12 +537,14 @@ class Qualify implements Scoping {
     }
     if (x.of === "pattern") {
       const p = x.node;
-      if (p.kind !== "variant" || !this.spaces.has(p.name.split(".")[0]!)) return false;
+      if (p.kind !== "variant" || !this.spaces.has(p.name.split(".")[0]!))
+        return false;
       const r = this.resolved(p.name, p.start, p.end);
       if (r === undefined) return true;
       const rest = p.name.split(".").slice(r.used as i64);
       let made = clonePattern(p);
-      if (made.kind === "variant") made.name = rest.length > 0 ? `${r.name}.${rest.join(".")}` : r.name;
+      if (made.kind === "variant")
+        made.name = rest.length > 0 ? `${r.name}.${rest.join(".")}` : r.name;
       this.rewrites.replacePattern(p, made);
       return false;
     }
@@ -380,7 +552,15 @@ class Qualify implements Scoping {
     const n = x.node;
     if (n.kind === "ident") {
       if (!this.spaces.has(n.name) || hidden.has(n.name)) return false;
-      return this.fail(catalogued("E0801", "namespaces.notValue", [shownPath(n.name)], n.start, n.end));
+      return this.fail(
+        catalogued(
+          "E0801",
+          "namespaces.notValue",
+          [shownPath(n.name)],
+          n.start,
+          n.end,
+        ),
+      );
     }
     if (n.kind !== "member") return false;
     const name = dotted(n);
@@ -391,7 +571,13 @@ class Qualify implements Scoping {
     if (r === undefined) return true;
     // A longer chain, as `Util.Point.origin`, reaches the member on the way and goes on from it.
     if (r.used < name.split(".").length) return false;
-    this.rewrites.replaceAt(n.id, { id: nextId(this.ids), kind: "ident", name: r.name, start: n.start, end: n.end });
+    this.rewrites.replaceAt(n.id, {
+      id: nextId(this.ids),
+      kind: "ident",
+      name: r.name,
+      start: n.start,
+      end: n.end,
+    });
     return true;
   }
 }
@@ -405,7 +591,12 @@ export type Reexported = { names: string[]; spaces: Spaces };
 // re-export names exports, or undefined for one not re-exported this way. `taken` is what else
 // the file exports. Gives the namespaces made, or undefined for none.
 /** @throws {CompileError} */
-export function reexportSpaces(ids: Mut<Ids>, statements: Mut<Stmt[]>, taken: Ref<Set<string>>, exportsOf: (s: Ref<Stmt>) => Reexported | undefined): Spaces | undefined {
+export function reexportSpaces(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  taken: Ref<Set<string>>,
+  exportsOf: (s: Ref<Stmt>) => Reexported | undefined,
+): Spaces | undefined {
   let out: Spaces = new Map<string, Space>();
   for (let i: usize = 0; i < statements.length; i++) {
     const s: Ref<Stmt> = statements[i]!;
@@ -413,16 +604,41 @@ export function reexportSpaces(ids: Mut<Ids>, statements: Mut<Stmt[]>, taken: Re
     const ns = s.alias!;
     const theirs = exportsOf(s);
     if (theirs === undefined) continue;
-    if (out.has(ns) || taken.has(ns)) throw new CompileError("E0907", `'${ns}' is already exported from this file`, s.start, s.end);
+    if (out.has(ns) || taken.has(ns))
+      throw new CompileError(
+        "E0907",
+        `'${ns}' is already exported from this file`,
+        s.start,
+        s.end,
+      );
     let top = new Set<string>();
     let specifiers: Specifier[] = [];
     for (const name of theirs.names) {
       top.add(name.split("::")[0]!);
-      specifiers.push({ id: nextId(ids), name, alias: memberPath(ns, name), typeOnly: false, start: s.start, end: s.end });
+      specifiers.push({
+        id: nextId(ids),
+        name,
+        alias: memberPath(ns, name),
+        typeOnly: false,
+        start: s.start,
+        end: s.end,
+      });
     }
-    for (const [path, space] of theirs.spaces) out.set(memberPath(ns, path), { members: new Set<string>([...space.members]), exported: new Set<string>([...space.exported]) });
+    for (const [path, space] of theirs.spaces)
+      out.set(memberPath(ns, path), {
+        members: new Set<string>([...space.members]),
+        exported: new Set<string>([...space.exported]),
+      });
     out.set(ns, { members: new Set<string>([...top]), exported: top });
-    const made: Stmt = { id: s.id, kind: "exportNamed", typeOnly: s.typeOnly, specifiers, module: s.module, start: s.start, end: s.end };
+    const made: Stmt = {
+      id: s.id,
+      kind: "exportNamed",
+      typeOnly: s.typeOnly,
+      specifiers,
+      module: s.module,
+      start: s.start,
+      end: s.end,
+    };
     statements[i] = made;
   }
   return out.size > 0 ? out : undefined;

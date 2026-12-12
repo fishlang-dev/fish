@@ -2,9 +2,9 @@
 // cursor keys, Ctrl-A, Ctrl-E, Ctrl-U and Ctrl-W, and up and down walking a history kept in
 // `~/.fishc_history`, or the file FISH_HISTORY names, none when it is empty, as Node's
 // NODE_REPL_HISTORY does.
-import { readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "std:fs";
+import { homedir } from "std:os";
+import { join } from "std:path";
 
 // POSIX's, so it links on every target. A termios is opaque here: 256 bytes hold it everywhere.
 declare function isatty(fd: i32): i32;
@@ -18,37 +18,81 @@ const KEPT: usize = 1000;
 
 // A line being edited: its characters, the cursor before `chars[cursor]`, and the history entry
 // shown, `history.length` for the line being typed, which `draft` keeps while another is shown.
-export type Editing = { chars: string[]; cursor: usize; shown: usize; draft: string[] };
+export type Editing = {
+  chars: string[];
+  cursor: usize;
+  shown: usize;
+  draft: string[];
+};
 
 // The key at the start of `bytes` and how many bytes it took, or undefined until more arrive.
 // Escape sequences other than the cursor, Home, End and Delete keys, and other control bytes, are
 // "none".
-export function keyOf(bytes: Ref<u8[]>): { key: string; used: usize } | undefined {
+export function keyOf(
+  bytes: Ref<u8[]>,
+): { key: string; used: usize } | undefined {
   if (bytes.length === 0) return undefined;
   const b = bytes[0]!;
   if (b === 27) {
     if (bytes.length < 2) return undefined;
-    if (bytes[1]! !== 0x5b && bytes[1]! !== 0x4f) return { key: "none", used: 1 };
+    if (bytes[1]! !== 0x5b && bytes[1]! !== 0x4f)
+      return { key: "none", used: 1 };
     let end: usize = 2;
-    while (end < bytes.length && (bytes[end]! < 0x40 || bytes[end]! > 0x7e)) end++;
+    while (end < bytes.length && (bytes[end]! < 0x40 || bytes[end]! > 0x7e))
+      end++;
     if (end === bytes.length) return undefined;
     const body = new TextDecoder().decode(bytes.slice(2, (end + 1) as i64));
-    const named = new Map<string, string>([["A", "up"], ["B", "down"], ["C", "right"], ["D", "left"], ["H", "home"], ["F", "end"], ["1~", "home"], ["7~", "home"], ["4~", "end"], ["8~", "end"], ["3~", "delete"]]);
+    const named = new Map<string, string>([
+      ["A", "up"],
+      ["B", "down"],
+      ["C", "right"],
+      ["D", "left"],
+      ["H", "home"],
+      ["F", "end"],
+      ["1~", "home"],
+      ["7~", "home"],
+      ["4~", "end"],
+      ["8~", "end"],
+      ["3~", "delete"],
+    ]);
     return { key: named.get(body) ?? "none", used: end + 1 };
   }
   if (b < 0x80) {
-    const control = new Map<u8, string>([[1, "home"], [2, "left"], [3, "ctrl-c"], [4, "ctrl-d"], [5, "end"], [6, "right"], [8, "backspace"], [10, "enter"], [13, "enter"], [14, "down"], [16, "up"], [21, "ctrl-u"], [23, "ctrl-w"], [127, "backspace"]]);
-    if (b < 0x20 || b === 127) return { key: control.get(b) ?? "none", used: 1 };
+    const control = new Map<u8, string>([
+      [1, "home"],
+      [2, "left"],
+      [3, "ctrl-c"],
+      [4, "ctrl-d"],
+      [5, "end"],
+      [6, "right"],
+      [8, "backspace"],
+      [10, "enter"],
+      [13, "enter"],
+      [14, "down"],
+      [16, "up"],
+      [21, "ctrl-u"],
+      [23, "ctrl-w"],
+      [127, "backspace"],
+    ]);
+    if (b < 0x20 || b === 127)
+      return { key: control.get(b) ?? "none", used: 1 };
     return { key: String.fromCharCode(b as u16), used: 1 };
   }
   const length: usize = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;
   if (bytes.length < length) return undefined;
-  return { key: new TextDecoder().decode(bytes.slice(0, length as i64)), used: length };
+  return {
+    key: new TextDecoder().decode(bytes.slice(0, length as i64)),
+    used: length,
+  };
 }
 
 // Applies `key` to the line: "done" when it ends the line, "end" when it ends input (Ctrl-D or
 // Ctrl-C on an empty line), "cancel" when Ctrl-C drops the line, and "edit" otherwise.
-export function press(e: Mut<Editing>, history: Ref<string[]>, key: string): "edit" | "done" | "end" | "cancel" {
+export function press(
+  e: Mut<Editing>,
+  history: Ref<string[]>,
+  key: string,
+): "edit" | "done" | "end" | "cancel" {
   if (key === "enter") return "done";
   if (key === "ctrl-c") return e.chars.length === 0 ? "end" : "cancel";
   if (key === "ctrl-d") {
@@ -81,10 +125,15 @@ export function press(e: Mut<Editing>, history: Ref<string[]>, key: string): "ed
     if (key === "down" && e.shown >= history.length) return "edit";
     if (e.shown === history.length) e.draft = [...e.chars];
     e.shown = key === "up" ? e.shown - 1 : e.shown + 1;
-    e.chars = e.shown === history.length ? [...e.draft] : [...history[e.shown]!];
+    e.chars =
+      e.shown === history.length ? [...e.draft] : [...history[e.shown]!];
     e.cursor = e.chars.length;
   } else if (key !== "none") {
-    e.chars = [...e.chars.slice(0, e.cursor as i64), key, ...e.chars.slice(e.cursor as i64)];
+    e.chars = [
+      ...e.chars.slice(0, e.cursor as i64),
+      key,
+      ...e.chars.slice(e.cursor as i64),
+    ];
     e.cursor++;
   }
   return "edit";
@@ -107,7 +156,11 @@ export function historyFile(): string | undefined {
 // The history kept with a line just entered, the newest last: a blank line or one repeating the
 // last isn't kept, and only the newest KEPT lines are.
 export function remembered(history: Ref<string[]>, line: string): string[] {
-  if (line.trim() === "" || (history.length > 0 && history[history.length - 1]! === line)) return [...history];
+  if (
+    line.trim() === "" ||
+    (history.length > 0 && history[history.length - 1]! === line)
+  )
+    return [...history];
   let out = [...history, line];
   if (out.length > KEPT) out = out.slice((out.length - KEPT) as i64);
   return out;
@@ -127,7 +180,8 @@ export class LineReader {
     this.file = terminal ? historyFile() : undefined;
     if (this.file !== undefined) {
       try {
-        for (const line of readFileSync(this.file!, "utf8").split("\n")) this.history = remembered(this.history, line);
+        for (const line of readFileSync(this.file!, "utf8").split("\n"))
+          this.history = remembered(this.history, line);
       } catch (_e) {}
     }
   }
@@ -138,13 +192,22 @@ export class LineReader {
     let saved: u8[] = new Array(256).fill(0 as u8);
     if (unsafe { tcgetattr(0, mutPtrOf(saved[0])) } !== 0) return prompt(label);
     let raw = [...saved];
-    unsafe { cfmakeraw(mutPtrOf(raw[0])) };
-    unsafe { tcsetattr(0, 0, ptrOf(raw[0])) };
+    unsafe {
+      cfmakeraw(mutPtrOf(raw[0]));
+    }
+    unsafe {
+      tcsetattr(0, 0, ptrOf(raw[0]));
+    }
     const line = this.edited(label);
-    unsafe { tcsetattr(0, 0, ptrOf(saved[0])) };
+    unsafe {
+      tcsetattr(0, 0, ptrOf(saved[0]));
+    }
     if (line !== null) {
       const kept = remembered(this.history, line);
-      if (kept.join("\n") !== this.history.join("\n") && this.file !== undefined) {
+      if (
+        kept.join("\n") !== this.history.join("\n") &&
+        this.file !== undefined
+      ) {
         try {
           writeFileSync(this.file!, kept.map((l) => `${l}\n`).join(""));
         } catch (_e) {}
@@ -156,7 +219,12 @@ export class LineReader {
 
   // One line read in raw mode, each key drawn as it is pressed.
   edited(this: Ref<this>, label: string): string | null {
-    let e: Editing = { chars: [], cursor: 0, shown: this.history.length, draft: [] };
+    let e: Editing = {
+      chars: [],
+      cursor: 0,
+      shown: this.history.length,
+      draft: [],
+    };
     process.stdout.write(rendered(label, e));
     let pending: u8[] = [];
     let byte: u8[] = [0];

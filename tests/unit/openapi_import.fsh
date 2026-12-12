@@ -182,25 +182,69 @@ function yaml(text: string): string {
 }
 
 test("YAML's scalars resolve by the core schema: null, booleans, numbers, and quoted text with its escapes", () => {
-  same(yaml("a: 1\nb: -2.5\nc: ~\nd: true\ne: 'it''s'\nf: \"tab\\there \\u00e9\"\ng: 1.2.3\nh: '200'\n"), `{"a":1,"b":-2.5,"c":null,"d":true,"e":"it's","f":"tab\\there é","g":"1.2.3","h":"200"}`, "scalars");
+  same(
+    yaml(
+      "a: 1\nb: -2.5\nc: ~\nd: true\ne: 'it''s'\nf: \"tab\\there \\u00e9\"\ng: 1.2.3\nh: '200'\n",
+    ),
+    `{"a":1,"b":-2.5,"c":null,"d":true,"e":"it's","f":"tab\\there é","g":"1.2.3","h":"200"}`,
+    "scalars",
+  );
 });
 
 test("YAML's block sequences and mappings nest, compact entries and sequences at their key's indent included", () => {
-  same(yaml("- a\n- - b\n  - c\n- k: v\n  j: w\n-\n  x: 1\n"), `["a",["b","c"],{"k":"v","j":"w"},{"x":1}]`, "a sequence of each kind of entry");
-  same(yaml("key:\n- one\n- two # comment\nother: [1, \"two\", {three: 3}]\n"), `{"key":["one","two"],"other":[1,"two",{"three":3}]}`, "a sequence at its key's indent, and flow collections");
-  same(yaml("---\n# doc\n\"quoted key\": {a: [1, 2], b: }\n...\n"), `{"quoted key":{"a":[1,2],"b":null}}`, "a quoted key, an empty flow value and the document markers");
+  same(
+    yaml("- a\n- - b\n  - c\n- k: v\n  j: w\n-\n  x: 1\n"),
+    `["a",["b","c"],{"k":"v","j":"w"},{"x":1}]`,
+    "a sequence of each kind of entry",
+  );
+  same(
+    yaml('key:\n- one\n- two # comment\nother: [1, "two", {three: 3}]\n'),
+    `{"key":["one","two"],"other":[1,"two",{"three":3}]}`,
+    "a sequence at its key's indent, and flow collections",
+  );
+  same(
+    yaml('---\n# doc\n"quoted key": {a: [1, 2], b: }\n...\n'),
+    `{"quoted key":{"a":[1,2],"b":null}}`,
+    "a quoted key, an empty flow value and the document markers",
+  );
 });
 
 test("YAML's block scalars keep or fold their lines, chomped as their header says, and plain and quoted scalars fold", () => {
-  same(yaml("lit: |\n  line one\n    indented\n\n  last\nfold: >\n  a\n  b\n\n  c\nstrip: |-\n  x\n\nkeep: |+\n  y\n\nend: 1\n"), `{"lit":"line one\\n  indented\\n\\nlast\\n","fold":"a b\\nc\\n","strip":"x","keep":"y\\n\\n","end":1}`, "block scalars");
-  same(yaml("plain: this is\n  folded text\n# a comment\nq: \"two\n  lines\"\n"), `{"plain":"this is folded text","q":"two lines"}`, "folded plain and quoted scalars");
+  same(
+    yaml(
+      "lit: |\n  line one\n    indented\n\n  last\nfold: >\n  a\n  b\n\n  c\nstrip: |-\n  x\n\nkeep: |+\n  y\n\nend: 1\n",
+    ),
+    `{"lit":"line one\\n  indented\\n\\nlast\\n","fold":"a b\\nc\\n","strip":"x","keep":"y\\n\\n","end":1}`,
+    "block scalars",
+  );
+  same(
+    yaml('plain: this is\n  folded text\n# a comment\nq: "two\n  lines"\n'),
+    `{"plain":"this is folded text","q":"two lines"}`,
+    "folded plain and quoted scalars",
+  );
 });
 
 test("YAML that isn't read says why and where: anchors, more than one document, tabs and an unclosed sequence", () => {
-  same(yaml("a: &x 1\n"), "error: line 1: anchors, aliases and tags aren't read; write the value out in full", "an anchor");
-  same(yaml("a: 1\n---\nb: 2\n"), "error: line 2: only one document is read; this file holds more", "two documents");
-  same(yaml("a:\n\tb: 1\n"), "error: line 2: YAML indents with spaces, not tabs", "a tab");
-  same(yaml("a: [1, 2\n"), "error: line 1: expected ',' or ']' in this sequence", "an unclosed sequence");
+  same(
+    yaml("a: &x 1\n"),
+    "error: line 1: anchors, aliases and tags aren't read; write the value out in full",
+    "an anchor",
+  );
+  same(
+    yaml("a: 1\n---\nb: 2\n"),
+    "error: line 2: only one document is read; this file holds more",
+    "two documents",
+  );
+  same(
+    yaml("a:\n\tb: 1\n"),
+    "error: line 2: YAML indents with spaces, not tabs",
+    "a tab",
+  );
+  same(
+    yaml("a: [1, 2\n"),
+    "error: line 1: expected ',' or ']' in this sequence",
+    "an unclosed sequence",
+  );
 });
 
 test("an OpenAPI document's stubs: schema and query types, a typed handler per operation, and what the router can't match left out", () => {
@@ -212,18 +256,55 @@ test("an OpenAPI document's stubs: schema and query types, a typed handler per o
   }
 });
 
-test("fishc openapi import writes stubs that check, prints them with no -o, and says why a file isn't a document", () => {
-  const dir = scratch("fish-openapi-import-");
-  write(join(dir, "pets.yaml"), PETS);
-  write(join(dir, "old.json"), `{"swagger":"2.0","paths":{}}`);
-  write(join(dir, "bad.yaml"), "a: [1\n");
-  ran(fishc(dir, ["openapi", "import", "pets.yaml"]), 0, STUBS, "", "the stubs on stdout");
-  ran(fishc(dir, ["openapi", "import", "pets.yaml", "-o", "server.fsh"]), 0, "", "", "the stubs written to a file");
-  same(read(join(dir, "server.fsh")), STUBS, "the file -o wrote");
-  const checked = fishc(dir, ["check", "server.fsh"]);
-  assert(checked.code === 0 && !checked.err.includes("error"), `the stubs check:\ncode ${checked.code}\nstderr:\n${checked.err}`);
-  ran(fishc(dir, ["openapi", "import", "old.json"]), 1, "", "fishc openapi import: 'old.json' is a Swagger 2.0 document; Fish reads OpenAPI 3.0 and 3.1, which converters such as swagger2openapi write\n", "a Swagger document");
-  ran(fishc(dir, ["openapi", "import", "bad.yaml"]), 1, "", "fishc openapi import: 'bad.yaml' isn't YAML Fish reads: line 1: expected ',' or ']' in this sequence\n", "bad YAML");
-  ran(fishc(dir, ["openapi", "import", "pets.yaml", "--pretty"]), 2, "", "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n       fishc openapi import <api.yaml|api.json> [-o <out.fsh>]\n", "a flag it doesn't take");
-  removed(dir);
-}, { timeout: 120_000 });
+test(
+  "fishc openapi import writes stubs that check, prints them with no -o, and says why a file isn't a document",
+  () => {
+    const dir = scratch("fish-openapi-import-");
+    write(join(dir, "pets.yaml"), PETS);
+    write(join(dir, "old.json"), `{"swagger":"2.0","paths":{}}`);
+    write(join(dir, "bad.yaml"), "a: [1\n");
+    ran(
+      fishc(dir, ["openapi", "import", "pets.yaml"]),
+      0,
+      STUBS,
+      "",
+      "the stubs on stdout",
+    );
+    ran(
+      fishc(dir, ["openapi", "import", "pets.yaml", "-o", "server.fsh"]),
+      0,
+      "",
+      "",
+      "the stubs written to a file",
+    );
+    same(read(join(dir, "server.fsh")), STUBS, "the file -o wrote");
+    const checked = fishc(dir, ["check", "server.fsh"]);
+    assert(
+      checked.code === 0 && !checked.err.includes("error"),
+      `the stubs check:\ncode ${checked.code}\nstderr:\n${checked.err}`,
+    );
+    ran(
+      fishc(dir, ["openapi", "import", "old.json"]),
+      1,
+      "",
+      "fishc openapi import: 'old.json' is a Swagger 2.0 document; Fish reads OpenAPI 3.0 and 3.1, which converters such as swagger2openapi write\n",
+      "a Swagger document",
+    );
+    ran(
+      fishc(dir, ["openapi", "import", "bad.yaml"]),
+      1,
+      "",
+      "fishc openapi import: 'bad.yaml' isn't YAML Fish reads: line 1: expected ',' or ']' in this sequence\n",
+      "bad YAML",
+    );
+    ran(
+      fishc(dir, ["openapi", "import", "pets.yaml", "--pretty"]),
+      2,
+      "",
+      "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n       fishc openapi import <api.yaml|api.json> [-o <out.fsh>]\n",
+      "a flag it doesn't take",
+    );
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);

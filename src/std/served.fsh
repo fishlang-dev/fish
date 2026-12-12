@@ -1,4 +1,3 @@
-
 // A request's path, read with the parser's path rules from its URL as the server writes it:
 // "http://" or "https://", a Host header the server checked, and a target starting with '/'.
 function __urlRequestPath(url: string): string {
@@ -13,6 +12,8 @@ function __urlRequestPath(url: string): string {
 }
 
 // A program naming CookieJar gets the URL library's __jarUrl instead, so nothing calls this one.
-function __jarUrl(_url: string): { host: string; path: string; secure: boolean } | null {
+function __jarUrl(
+  _url: string,
+): { host: string; path: string; secure: boolean } | null {
   return null;
 }

@@ -2,19 +2,98 @@ import type { Declarations, Tables } from "./compilation.fsh";
 import { inheritedId, shownName, isLifetime } from "./classes.fsh";
 import type { Members } from "./interfaces.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
-import type { AssignOp, BinaryOp, Expr, Id, ObjectProp, Param, PropertyName, Pattern, Span, Stmt, TypeMember, TypeNode } from "./parser.fsh";
-import { bindings, literalOf, made, type PatternInfo, type PatternTest } from "./match.fsh";
+import type {
+  AssignOp,
+  BinaryOp,
+  Expr,
+  Id,
+  ObjectProp,
+  Param,
+  PropertyName,
+  Pattern,
+  Span,
+  Stmt,
+  TypeMember,
+  TypeNode,
+} from "./parser.fsh";
+import {
+  bindings,
+  literalOf,
+  made,
+  type PatternInfo,
+  type PatternTest,
+} from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
 import { infer } from "./generics.fsh";
-import { EMBEDDED, MAP_METHODS, SET_METHODS, TypeMap, type ParamRecord, type FutureType, type InteriorRecord, TypeSet, integerInfo, isFloat, isInteger, isNumeric, type DynType, type HandleType, type InterfaceType, type Typing, type Hole } from "./typing.fsh";
-import type { Access, ArrayType, FixedType, MapType, LiteralType, VariantType, Bound, Integer, UnionType, ClassType, ClosureType, FunctionType, ObjectType, RefType, RegexType, Type } from "./typing.fsh";
+import {
+  EMBEDDED,
+  MAP_METHODS,
+  SET_METHODS,
+  TypeMap,
+  type ParamRecord,
+  type FutureType,
+  type InteriorRecord,
+  TypeSet,
+  integerInfo,
+  isFloat,
+  isInteger,
+  isNumeric,
+  type DynType,
+  type HandleType,
+  type InterfaceType,
+  type Typing,
+  type Hole,
+} from "./typing.fsh";
+import type {
+  Access,
+  ArrayType,
+  FixedType,
+  MapType,
+  LiteralType,
+  VariantType,
+  Bound,
+  Integer,
+  UnionType,
+  ClassType,
+  ClosureType,
+  FunctionType,
+  ObjectType,
+  RefType,
+  RegexType,
+  Type,
+} from "./typing.fsh";
 import type { EnumInfo, EnumInstance } from "./enums.fsh";
 import { EXPRESSION_FORMS } from "./unsupported.fsh";
 import { isAsyncDisposeKey, isDisposeKey } from "./keys.fsh";
 import { BUFFER_READS, BUFFER_WRITES } from "./std.fsh";
-import type { Arenas, BodyId, ClassId, InstanceId, LocalId, Instance, Body, ClassInfo, DynTable } from "./arenas.fsh";
+import type {
+  Arenas,
+  BodyId,
+  ClassId,
+  InstanceId,
+  LocalId,
+  Instance,
+  Body,
+  ClassInfo,
+  DynTable,
+} from "./arenas.fsh";
 import { literalValue, type Facts, type Guard } from "./narrow.fsh";
-import { forEachChild, nextId, NodeMap, NodeSet, reborrowNode, renumberExpr, respanExpr, Rewrites, someNode, walk, walkWhile, type AnyNode, type Ids, type SiteTable } from "./nodes.fsh";
+import {
+  forEachChild,
+  nextId,
+  NodeMap,
+  NodeSet,
+  reborrowNode,
+  renumberExpr,
+  respanExpr,
+  Rewrites,
+  someNode,
+  walk,
+  walkWhile,
+  type AnyNode,
+  type Ids,
+  type SiteTable,
+} from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneTypeNode } from "./rebuild.fsh";
 
 // What the expression checker's parts share: the context a body's check gives them, with the
@@ -30,11 +109,24 @@ export const ROUTE_METHODS = ["get", "post", "put", "patch", "delete", "all"];
 // What a route's handler says beyond a plain one: what each of its parameters is given, the type it
 // reads the request's body as, what it gives when that isn't a Response, each as the handler wrote
 // it when it is an arrow, whether its call is awaited, and whether it says it throws.
-export type RouteHandler = { roles: HandlerRole[]; body?: TypeNode; reads?: Type; answer?: TypeNode; gives?: Type; awaits: boolean; throws: boolean };
+export type RouteHandler = {
+  roles: HandlerRole[];
+  body?: TypeNode;
+  reads?: Type;
+  answer?: TypeNode;
+  gives?: Type;
+  awaits: boolean;
+  throws: boolean;
+};
 // What one parameter of a route's handler is given: the request, the router's state, the body read
 // as JSON, what a class implementing std's FromRequest makes of the request, or a field of the
 // state found by its type.
-export type HandlerRole = { kind: "req" } | { kind: "state" } | { kind: "body" } | { kind: "from"; name: string; awaits: boolean } | { kind: "field"; name: string; copies: boolean };
+export type HandlerRole =
+  | { kind: "req" }
+  | { kind: "state" }
+  | { kind: "body" }
+  | { kind: "from"; name: string; awaits: boolean }
+  | { kind: "field"; name: string; copies: boolean };
 // What `coerceAs` passes for the message it makes only when the value doesn't fit: this, then the
 // renames `coerceNow` made of the type the message starts with, each "\u0001<from>\u0002<to>" with
 // both types shown, then "\u0000".
@@ -42,7 +134,11 @@ export const MISMATCH = "\u0000mismatch";
 
 // `String.raw`'s text: the parts as written, each value between two, as a template; a literal
 // value is folded into the text, so a template of literals is a constant.
-export function rawTemplate(parts: Ref<string[]>, values: Ref<Expr[]>, at: Span): Expr {
+export function rawTemplate(
+  parts: Ref<string[]>,
+  values: Ref<Expr[]>,
+  at: Span,
+): Expr {
   let quasis: string[] = [parts.length > 0 ? parts[0]! : ""];
   let exprs: Expr[] = [];
   for (let i = 0; i < values.length; i++) {
@@ -58,7 +154,15 @@ export function rawTemplate(parts: Ref<string[]>, values: Ref<Expr[]>, at: Span)
   // Parts with no value between them, which only the call form gives, run together.
   quasis[quasis.length - 1] += parts.slice((values.length + 1) as i64).join("");
   const raw = quasis.slice();
-  return { id: 0, kind: "template", quasis, raw, exprs, start: at.start, end: at.end };
+  return {
+    id: 0,
+    kind: "template",
+    quasis,
+    raw,
+    exprs,
+    start: at.start,
+    end: at.end,
+  };
 }
 
 // The text of a literal as a template would splice it in.
@@ -70,37 +174,114 @@ export function literalText(x: Ref<Expr>): string | undefined {
   return undefined;
 }
 
-export const isConstAssertion = (e: Expr) => e.kind === "as" && e.type.kind === "ref" && e.type.name === "const" && e.type.args.length === 0;
+export const isConstAssertion = (e: Expr) =>
+  e.kind === "as" &&
+  e.type.kind === "ref" &&
+  e.type.name === "const" &&
+  e.type.args.length === 0;
 
 // The operators an expression of only literals may use and still take its type from context.
-export const LITERAL_OPERATORS = new Set<string>(["+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"]);
-export const BITWISE_OPERATORS = new Set<string>(["&", "|", "^", "<<", ">>", ">>>"]);
+export const LITERAL_OPERATORS = new Set<string>([
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "**",
+  "&",
+  "|",
+  "^",
+  "<<",
+  ">>",
+  ">>>",
+]);
+export const BITWISE_OPERATORS = new Set<string>([
+  "&",
+  "|",
+  "^",
+  "<<",
+  ">>",
+  ">>>",
+]);
 
 // The console methods that print their arguments as `console.log` does, and those writing to stdout.
-const CONSOLE_PRINTS = new Set(["log", "error", "warn", "debug", "info", "group", "assert", "trace", "table"]);
+const CONSOLE_PRINTS = new Set([
+  "log",
+  "error",
+  "warn",
+  "debug",
+  "info",
+  "group",
+  "assert",
+  "trace",
+  "table",
+]);
 const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group", "table"]);
 // The console methods taking a label, or nothing: what they print the runtime writes.
 export const CONSOLE_LABELS = new Set(["time", "timeEnd", "count", "groupEnd"]);
 
 // Globals every program has, reached only through their members.
-const MEMBER_GLOBALS = new Set(["console", "process", "JSON", "Number", "Promise", "Math", "Reflect", "Intl", "Symbol", "BigInt", "Atomics"]);
+const MEMBER_GLOBALS = new Set([
+  "console",
+  "process",
+  "JSON",
+  "Number",
+  "Promise",
+  "Math",
+  "Reflect",
+  "Intl",
+  "Symbol",
+  "BigInt",
+  "Atomics",
+]);
 
 // A member a built-in global doesn't have, reported at the member: left alone, reading the global
 // as a value fails first and says the global itself can't be found.
 export function missingMember(e: Ref<Expr>, err: CompileError): CompileError {
-  if (e.kind !== "member" || e.object.kind !== "ident" || err.code !== "E0401" || err.start !== e.object.start || !MEMBER_GLOBALS.has(e.object.name)) return err;
+  if (
+    e.kind !== "member" ||
+    e.object.kind !== "ident" ||
+    err.code !== "E0401" ||
+    err.start !== e.object.start ||
+    !MEMBER_GLOBALS.has(e.object.name)
+  )
+    return err;
   const object = e.object.name;
-  if (object !== "console") return catalogued("E0502", "expr.globalNoMember", [object, e.name], e.start, e.end);
-  return catalogued("E0502", "expr.consoleNoMember", [e.name, [...CONSOLE_PRINTS, ...CONSOLE_LABELS, "dir"].map((m) => `'${m}'`).join(", ")], e.start, e.end);
+  if (object !== "console")
+    return catalogued(
+      "E0502",
+      "expr.globalNoMember",
+      [object, e.name],
+      e.start,
+      e.end,
+    );
+  return catalogued(
+    "E0502",
+    "expr.consoleNoMember",
+    [
+      e.name,
+      [...CONSOLE_PRINTS, ...CONSOLE_LABELS, "dir"]
+        .map((m) => `'${m}'`)
+        .join(", "),
+    ],
+    e.start,
+    e.end,
+  );
 }
 
 export function isPrint(callee: Ref<Expr>): boolean {
   if (callee.kind === "ident") return callee.name === "print";
-  return callee.kind === "member" && CONSOLE_PRINTS.has(callee.name) && callee.object.kind === "ident" && callee.object.name === "console";
+  return (
+    callee.kind === "member" &&
+    CONSOLE_PRINTS.has(callee.name) &&
+    callee.object.kind === "ident" &&
+    callee.object.name === "console"
+  );
 }
 
 // Where a print writes: stdout, or stderr for `console.error`, `warn`, `assert` and `trace`.
-export const printStream = (callee: Ref<Expr>): 1 | 2 => (callee.kind === "member" && !CONSOLE_STDOUT.has(callee.name) ? 2 : 1);
+export const printStream = (callee: Ref<Expr>): 1 | 2 =>
+  callee.kind === "member" && !CONSOLE_STDOUT.has(callee.name) ? 2 : 1;
 
 // The name a place is read through: `a` for `a`, `a.b` and `a[i]`, and `this` for `this.x`.
 export function placeRoot(x: Ref<Expr>): string | undefined {
@@ -111,7 +292,10 @@ export function placeRoot(x: Ref<Expr>): string | undefined {
 }
 
 // The type names of a generic function's scope with those a call binds, the call's winning.
-export function joinedScope(scope: Ref<Map<string, Type>>, bindings: Ref<Map<string, Type>>): Map<string, Type> {
+export function joinedScope(
+  scope: Ref<Map<string, Type>>,
+  bindings: Ref<Map<string, Type>>,
+): Map<string, Type> {
   let out = new Map<string, Type>();
   for (const [k, v] of scope) out.set(k, v);
   for (const [k, v] of bindings) out.set(k, v);
@@ -129,32 +313,82 @@ export const ONABORT = "set onabort";
 
 // How many arguments a std block's method takes, before any AbortSignal, when it has the method;
 // some are the std's own, which only its code calls.
-export function blockArity(which: string, name: string, std: boolean): usize | undefined {
-  if (which === "Semaphore") return name === "acquire" || name === "available" || name === "tryAcquire" ? 0 : name === "acquireMany" || name === "addPermits" ? 1 : undefined;
-  if (which === "Channel") return name === "send" || name === "trySend" || (name === "settle" && std) ? 1 : name === "receive" || name === "tryReceive" || name === "close" ? 0 : undefined;
+export function blockArity(
+  which: string,
+  name: string,
+  std: boolean,
+): usize | undefined {
+  if (which === "Semaphore")
+    return name === "acquire" || name === "available" || name === "tryAcquire"
+      ? 0
+      : name === "acquireMany" || name === "addPermits"
+        ? 1
+        : undefined;
+  if (which === "Channel")
+    return name === "send" || name === "trySend" || (name === "settle" && std)
+      ? 1
+      : name === "receive" || name === "tryReceive" || name === "close"
+        ? 0
+        : undefined;
   if (which === "AbortController") return name === "abort" ? 0 : undefined;
   if (which === "AbortSignal") return name === "throwIfAborted" ? 0 : undefined;
   if (which === "TaskGroup") return name === "spawn" ? 1 : undefined;
-  if (which === "TcpListener" || which === "UnixListener") return name === "accept" ? 0 : (name === "listenTls" || name === "reloadTls") && std ? 2 : undefined;
-  if (which === "TcpStream" || which === "UnixStream") return name === "read" || name === "write" ? 1 : name === "startTls" && std ? 3 : (name === "protocol" || name === "tlsSession") && std ? 0 : undefined;
+  if (which === "TcpListener" || which === "UnixListener")
+    return name === "accept"
+      ? 0
+      : (name === "listenTls" || name === "reloadTls") && std
+        ? 2
+        : undefined;
+  if (which === "TcpStream" || which === "UnixStream")
+    return name === "read" || name === "write"
+      ? 1
+      : name === "startTls" && std
+        ? 3
+        : (name === "protocol" || name === "tlsSession") && std
+          ? 0
+          : undefined;
   return undefined;
 }
 
 // An Atomic's read-modify-write methods besides 'exchange', each giving the value it held before.
-export const ATOMIC_UPDATES = new Set(["add", "sub", "max", "min", "and", "or", "xor"]);
+export const ATOMIC_UPDATES = new Set([
+  "add",
+  "sub",
+  "max",
+  "min",
+  "and",
+  "or",
+  "xor",
+]);
 
 // A UdpSocket's socket options, in the order fsh_rt_udp_option numbers them.
 export const TRIES = ["tryAcquire", "trySend", "tryReceive", "tryLock"];
-export const UDP_OPTIONS = ["setBroadcast", "setMulticastTtl", "setMulticastLoop", "joinMulticast", "leaveMulticast"];
+export const UDP_OPTIONS = [
+  "setBroadcast",
+  "setMulticastTtl",
+  "setMulticastLoop",
+  "joinMulticast",
+  "leaveMulticast",
+];
 // A TcpStream's socket options, in the order fsh_rt_tcp_option numbers them.
-export const TCP_OPTIONS = ["setNoDelay", "setKeepAlive", "setReadTimeout", "setWriteTimeout"];
+export const TCP_OPTIONS = [
+  "setNoDelay",
+  "setKeepAlive",
+  "setReadTimeout",
+  "setWriteTimeout",
+];
 
 // Whether a type holds an Atomic, a Lock, a Semaphore or a JoinHandle, whose state a copy splits.
 export function holdsPinned(typing: Ref<Typing>, t: Type): boolean {
   return typing.holdsPart(t, (u) => {
     if (typeof u === "string") return false;
     const r = typing.rec(u);
-    return (r.kind === "interior" && r.which !== "Cell") || (r.kind === "block" && (r.which === "Semaphore" || r.which === "Permit")) || r.kind === "handle";
+    return (
+      (r.kind === "interior" && r.which !== "Cell") ||
+      (r.kind === "block" &&
+        (r.which === "Semaphore" || r.which === "Permit")) ||
+      r.kind === "handle"
+    );
   });
 }
 
@@ -204,7 +438,14 @@ export class ContextState {
 export interface Context {
   // Infers type arguments from a written type and the argument it meets, as generics' infer does.
   /** @throws {CompileError} */
-  inferArgs(this: Mut<this>, node: Ref<TypeNode>, arg: Type, names: Ref<Set<string>>, bindings: Mut<Map<string, Type>>, at: Ref<Span>): void;
+  inferArgs(
+    this: Mut<this>,
+    node: Ref<TypeNode>,
+    arg: Type,
+    names: Ref<Set<string>>,
+    bindings: Mut<Map<string, Type>>,
+    at: Ref<Span>,
+  ): void;
   // Whether a function is a macro, applied to declarations rather than called.
   macroBody(id: BodyId): boolean;
   // The instance being checked.
@@ -219,7 +460,9 @@ export interface Context {
   held(): Ref<Instance>;
   decls(): Ref<Declarations>;
   types(this: Mut<this>): Mut<SiteTable<Type>>;
-  locals(this: Mut<this>): Mut<NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>>;
+  locals(
+    this: Mut<this>,
+  ): Mut<NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>>;
   coercions(this: Mut<this>): Mut<SiteTable<Type>>;
   calls(this: Mut<this>): Mut<SiteTable<InstanceId>>;
   setters(this: Mut<this>): Mut<NodeMap<Expr, InstanceId>>;
@@ -228,14 +471,29 @@ export interface Context {
   enums(): Ref<Map<string, EnumInfo>>;
   // A C-like enum's member, and its members' names, read once the enum is settled.
   /** @throws {CompileError} */
-  enumMember(this: Mut<this>, name: string, member: string): LiteralType | undefined;
+  enumMember(
+    this: Mut<this>,
+    name: string,
+    member: string,
+  ): LiteralType | undefined;
   /** @throws {CompileError} */
   enumMemberNames(this: Mut<this>, name: string): string[];
   // A data-carrying enum made with these type arguments.
   /** @throws {CompileError} */
-  enumInstance(this: Mut<this>, name: string, args: Type[], at: Ref<Span>): EnumInstance;
+  enumInstance(
+    this: Mut<this>,
+    name: string,
+    args: Type[],
+    at: Ref<Span>,
+  ): EnumInstance;
   /** @throws {CompileError} */
-  construct(this: Mut<this>, name: string, typeArgs: Ref<TypeNode[]>, argTypes: Type[], at: Ref<Span>): ClassId | undefined;
+  construct(
+    this: Mut<this>,
+    name: string,
+    typeArgs: Ref<TypeNode[]>,
+    argTypes: Type[],
+    at: Ref<Span>,
+  ): ClassId | undefined;
   // A generic class's constructor parameters as written.
   templateParams(this: Mut<this>, name: string): Param[] | undefined;
   // A generic class as its definition is checked, whose statics every instance shares.
@@ -249,25 +507,55 @@ export interface Context {
   // What a call returns as the calling body sees it: in terms of the calling instance's own
   // type parameters, where it passed them.
   /** @throws {CompileError} */
-  resultOf(this: Mut<this>, instance: InstanceId, at: Ref<Span & { id: usize }>): Type;
+  resultOf(
+    this: Mut<this>,
+    instance: InstanceId,
+    at: Ref<Span & { id: usize }>,
+  ): Type;
   // What a call's returned reference borrows from, and the record of it for each call.
   /** @throws {CompileError} */
-  sourcesOf(this: Mut<this>, instance: InstanceId, args: Ref<Expr[]>, receiver: Ref<Expr> | undefined, at: Ref<Span>, lent: Ref<boolean[]>): Expr[];
+  sourcesOf(
+    this: Mut<this>,
+    instance: InstanceId,
+    args: Ref<Expr[]>,
+    receiver: Ref<Expr> | undefined,
+    at: Ref<Span>,
+    lent: Ref<boolean[]>,
+  ): Expr[];
   borrowsFrom(this: Mut<this>): Mut<NodeMap<Expr, Expr[]>>;
   /** @throws {CompileError} */
   classOf(this: Mut<this>, t: ClassType): ClassId;
   /** @throws {CompileError} */
-  instanceOf(this: Mut<this>, f: BodyId, bindings: Map<string, Type> | undefined): InstanceId;
+  instanceOf(
+    this: Mut<this>,
+    f: BodyId,
+    bindings: Map<string, Type> | undefined,
+  ): InstanceId;
   /** @throws {CompileError} */
-  instantiate(this: Mut<this>, f: BodyId, typeArgs: Ref<TypeNode[]>, args: Ref<Expr[]>, argTypes: Type[], at: Ref<Span & Id>): InstanceId;
+  instantiate(
+    this: Mut<this>,
+    f: BodyId,
+    typeArgs: Ref<TypeNode[]>,
+    args: Ref<Expr[]>,
+    argTypes: Type[],
+    at: Ref<Span & Id>,
+  ): InstanceId;
   /** @throws {CompileError} */
   paramTypes(this: Mut<this>, instance: InstanceId): Type[];
   // The binding a name refers to; `at`, the use, is where a closure first captures it.
-  lookup(this: Mut<this>, name: string, at: Ref<Expr | ObjectProp> | undefined): LocalId | undefined;
+  lookup(
+    this: Mut<this>,
+    name: string,
+    at: Ref<Expr | ObjectProp> | undefined,
+  ): LocalId | undefined;
   // The binding a name refers to, without capturing it, and this body's binding for a variable
   // of a body around it, captured if need be.
   peek(name: string): LocalId | undefined;
-  reach(this: Mut<this>, l: LocalId, at: Ref<Expr | ObjectProp> | undefined): LocalId;
+  reach(
+    this: Mut<this>,
+    l: LocalId,
+    at: Ref<Expr | ObjectProp> | undefined,
+  ): LocalId;
   // The names a use at `at` reaches, its bindings in scope then top-level values, for suggesting one.
   names(this: Mut<this>, at: usize): string[];
   // The names of the classes, generic ones included, a use at `at` reaches.
@@ -281,7 +569,10 @@ export interface Context {
   noteThis(this: Mut<this>, e: Ref<Expr>): void;
   // A nested function calling itself by name, typed by its own signature.
   /** @throws {CompileError} */
-  selfCall(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } | undefined;
+  selfCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } | undefined;
   // Whether this `this` may be used: a constructor's can't until every field is assigned.
   thisReady(this: Mut<this>, e: Ref<Expr>): boolean;
   // Narrowing: what a condition proves, checking under what was proven, and a variable's
@@ -296,7 +587,11 @@ export interface Context {
   leaveArm(this: Mut<this>): void;
   // Checks a match arm's block, whose `return`s give the arm its value: each value and its type.
   /** @throws {CompileError} */
-  block(this: Mut<this>, arm: Ref<Extract<Stmt, { kind: "block" }>>, wanted: boolean): [Expr, Type][];
+  block(
+    this: Mut<this>,
+    arm: Ref<Extract<Stmt, { kind: "block" }>>,
+    wanted: boolean,
+  ): [Expr, Type][];
   // What each match pattern tests, for codegen.
   patterns(this: Mut<this>): Mut<NodeMap<Pattern, PatternInfo>>;
   copiesOut(this: Mut<this>): Mut<NodeSet<Expr>>;
@@ -321,7 +616,13 @@ export interface Context {
   // Whether a check proved an interface's optional method there on a value.
   present(this: Mut<this>, object: Ref<Expr>, name: string): boolean;
   /** @throws {CompileError} */
-  changesPath(this: Mut<this>, root: LocalId | "this", path: string, action: string, at: Ref<Expr>): void;
+  changesPath(
+    this: Mut<this>,
+    root: LocalId | "this",
+    path: string,
+    action: string,
+    at: Ref<Expr>,
+  ): void;
   // The instance being checked.
   instance(this: Mut<this>): Mut<Instance>;
   // False for a binding declared in another case of a switch, which entering this case skips.
@@ -352,7 +653,14 @@ export interface Context {
   /** @throws {CompileError} */
   yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type;
   /** @throws {CompileError} */
-  changesCapture(this: Mut<this>, l: LocalId | undefined, path: string, action: string, target: Ref<Expr>, throughMut: boolean): void;
+  changesCapture(
+    this: Mut<this>,
+    l: LocalId | undefined,
+    path: string,
+    action: string,
+    target: Ref<Expr>,
+    throughMut: boolean,
+  ): void;
   // Records a whole write through a narrowed mutable reference that may change its member.
   /** @throws {CompileError} */
   rewritten(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
@@ -364,7 +672,13 @@ export interface Context {
   // An arrow function's type, its body checked; and the instance a closure type runs.
   // A closure written inside `unsafe` is checked inside it too.
   /** @throws {CompileError} */
-  closure(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>, expected: FunctionType | undefined, unsafe: boolean | undefined, owning: boolean | undefined): ClosureType;
+  closure(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "arrow" }>>,
+    expected: FunctionType | undefined,
+    unsafe: boolean | undefined,
+    owning: boolean | undefined,
+  ): ClosureType;
   // Whether a function written in a body takes an interface, which makes it generic.
   /** @throws {CompileError} */
   takesInterface(this: Mut<this>, params: Ref<Param[]>): boolean;
@@ -373,7 +687,11 @@ export interface Context {
   liftArrow(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>): Expr;
   // A type node resolved with type parameters bound, as a generic function type's for a call.
   /** @throws {CompileError} */
-  resolveWith(this: Mut<this>, t: Ref<TypeNode>, scope: Map<string, Type>): Type;
+  resolveWith(
+    this: Mut<this>,
+    t: Ref<TypeNode>,
+    scope: Map<string, Type>,
+  ): Type;
   closureBody(this: Mut<this>, t: ClosureType): InstanceId;
   // The bounds of a body's implicit type parameters, by parameter index.
   /** @throws {CompileError} */
@@ -383,16 +701,31 @@ export interface Context {
   writtenParamType(this: Mut<this>, f: BodyId, i: usize): Type;
   // The type an arrow argument of a generic body is checked against, once the others are known.
   /** @throws {CompileError} */
-  callbackType(this: Mut<this>, f: BodyId, typeArgs: Ref<TypeNode[]>, argTypes: (Type | undefined)[], i: usize, at: Ref<Span>): FunctionType | undefined;
+  callbackType(
+    this: Mut<this>,
+    f: BodyId,
+    typeArgs: Ref<TypeNode[]>,
+    argTypes: (Type | undefined)[],
+    i: usize,
+    at: Ref<Span>,
+  ): FunctionType | undefined;
   // Rejects a constructor call lending a value mutably as a type parameter that would let its
   // read-only fields be written.
   /** @throws {CompileError} */
-  constructs(this: Mut<this>, f: BodyId, args: Ref<Expr[]>, argTypes: Type[]): void;
+  constructs(
+    this: Mut<this>,
+    f: BodyId,
+    args: Ref<Expr[]>,
+    argTypes: Type[],
+  ): void;
   // Whether a variable whose type is still open takes `to`, for a use needing it.
   infer(this: Mut<this>, e: Ref<Expr>, to: Type): boolean;
   // Whether `e` names a `let` written with neither a type nor a value, whether its first
   // assignment is still to come, and the type that assignment gave it.
-  untyped(this: Mut<this>, e: Ref<Expr>): { waiting: boolean; type: Type | undefined } | undefined;
+  untyped(
+    this: Mut<this>,
+    e: Ref<Expr>,
+  ): { waiting: boolean; type: Type | undefined } | undefined;
   // Gives such a `let` the type of its first assigned value, for the next pass.
   typedFirst(this: Mut<this>, e: Ref<Expr>, to: Type): void;
   // The expression checker's entry points, which a part of it checking one kind of expression
@@ -425,7 +758,11 @@ export interface Context {
   /** @throws {CompileError} */
   constArg(this: Mut<this>, given: Ref<Expr>): Type;
   /** @throws {CompileError} */
-  cGlobal(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>, writing: boolean): Type;
+  cGlobal(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "ident" }>>,
+    writing: boolean,
+  ): Type;
   // A `subarray` is a copy, so a write to it would be lost where JavaScript's reaches the array
   // it views: it is read, and never bound with 'let', assigned, lent mutably or changed.
   /** @throws {CompileError} */
@@ -435,21 +772,50 @@ export interface Context {
   passesJs(this: Mut<this>, from: Type, to: Type): boolean;
   // `source[Symbol.iterator]()`, when `held` is a class with that method: what iterating it runs.
   /** @throws {CompileError} */
-  iteratorCall(this: Mut<this>, source: Ref<Expr>, held: Type): Expr | undefined;
+  iteratorCall(
+    this: Mut<this>,
+    source: Ref<Expr>,
+    held: Type,
+  ): Expr | undefined;
   // The Map or Set a class extending one embeds, which iterating the class iterates unless the
   // class declares its own `[Symbol.iterator]`.
   /** @throws {CompileError} */
-  embeddedIterated(this: Mut<this>, source: Ref<Expr>, held: Type): Expr | undefined;
+  embeddedIterated(
+    this: Mut<this>,
+    source: Ref<Expr>,
+    held: Type,
+  ): Expr | undefined;
   /** @throws {CompileError} */
-  args(this: Mut<this>, list: Ref<Expr[]>, argTypes: Ref<Type[]>, target: InstanceId, at: Ref<Span>): void;
+  args(
+    this: Mut<this>,
+    list: Ref<Expr[]>,
+    argTypes: Ref<Type[]>,
+    target: InstanceId,
+    at: Ref<Span>,
+  ): void;
   // `coerce` with the catalog's message `key`, its arguments the two types shown then `args`, made
   // only when the value doesn't fit: showing both types on every value checked was much of
   // checking's time.
   /** @throws {CompileError} */
-  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, key: string, args: string[]): void;
+  coerceAs(
+    this: Mut<this>,
+    a: Ref<Expr>,
+    type: Type,
+    to: Type,
+    key: string,
+    args: string[],
+  ): void;
   // `coerceAs`, naming `shown` as the type the value meets.
   /** @throws {CompileError} */
-  coerceShown(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, shown: Type, key: string, args: string[]): void;
+  coerceShown(
+    this: Mut<this>,
+    a: Ref<Expr>,
+    type: Type,
+    to: Type,
+    shown: Type,
+    key: string,
+    args: string[],
+  ): void;
   /** @throws {CompileError} */
   value(this: Mut<this>, given: Ref<Expr>): Type;
   // An object literal with computed keys, as the same literal with each key's name written.
@@ -462,11 +828,20 @@ export interface Context {
   /** @throws {CompileError} */
   typeOf(this: Mut<this>, e: Ref<Expr>): Type;
   /** @throws {CompileError} */
-  conditionalValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "conditional" }>>): Type;
+  conditionalValue(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "conditional" }>>,
+  ): Type;
   // A value meeting a declared type must fit it. A wider one is copied down to it, except
   // that a fresh object literal may not name extra properties, as in TypeScript.
   /** @throws {CompileError} */
-  coerce(this: Mut<this>, given: Ref<Expr>, type: Type, to: Type, message: string): void;
+  coerce(
+    this: Mut<this>,
+    given: Ref<Expr>,
+    type: Type,
+    to: Type,
+    message: string,
+  ): void;
   /** @throws {CompileError} */
   excess(this: Mut<this>, given: Ref<Expr>, to: Type): void;
   // A variable, `this`, or a field inside one: somewhere a value lives, rather than a
@@ -478,14 +853,31 @@ export interface Context {
   // `this: Mut<this>`.
   // A setter changes its whole object, whatever field it is named for: `setter` says one runs.
   /** @throws {CompileError} */
-  changeable(this: Mut<this>, given: Ref<Expr>, action: string, setter: boolean): void;
+  changeable(
+    this: Mut<this>,
+    given: Ref<Expr>,
+    action: string,
+    setter: boolean,
+  ): void;
   // Whether `this` may change here. A closure changing it changes it where it was made.
   /** @throws {CompileError} */
-  exprsChangesThis(this: Mut<this>, path: string, action: string, target: Ref<Expr>): void;
+  exprsChangesThis(
+    this: Mut<this>,
+    path: string,
+    action: string,
+    target: Ref<Expr>,
+  ): void;
   // Whether a variable may change here, at `path` inside it, possibly through a mutable
   // reference. A closure changing what it captures changes the variable where it was made.
   /** @throws {CompileError} */
-  exprsChangesLocal(this: Mut<this>, id: LocalId, path: string, action: string, target: Ref<Expr>, throughMut: boolean): void;
+  exprsChangesLocal(
+    this: Mut<this>,
+    id: LocalId,
+    path: string,
+    action: string,
+    target: Ref<Expr>,
+    throughMut: boolean,
+  ): void;
   // An operator works on a literal's base type, so `1` adds like any i64. A type parameter
   // bounded by a union or primitive is used as its bound at its definition, and in an instance as
   // its argument.
@@ -505,14 +897,32 @@ export interface Context {
 export type Combiner = "all" | "race" | "allSettled" | "any";
 export const COMBINERS: string[] = ["all", "race", "allSettled", "any"];
 // The timer globals, Node's and the browser's, and std's behind `process.nextTick`.
-export const TIMER_CALLS = new Set(["setTimeout", "setInterval", "clearTimeout", "clearInterval", "setImmediate", "clearImmediate", "queueMicrotask", "__nextTick"]);
+export const TIMER_CALLS = new Set([
+  "setTimeout",
+  "setInterval",
+  "clearTimeout",
+  "clearInterval",
+  "setImmediate",
+  "clearImmediate",
+  "queueMicrotask",
+  "__nextTick",
+]);
 export const TIMER_METHODS = new Set(["unref", "ref", "hasRef"]);
 // The timers that schedule a callback, by the runtime's number for their kind.
-export const TIMER_KINDS: string[] = ["setTimeout", "setInterval", "__nextTick", "queueMicrotask", "setImmediate"];
+export const TIMER_KINDS: string[] = [
+  "setTimeout",
+  "setInterval",
+  "__nextTick",
+  "queueMicrotask",
+  "setImmediate",
+];
 
 // What a literal format does with the arguments after it, as the runtime's routine reads it:
 // the specifier each one it takes is given to, and where those left, appended, start.
-export function formatPlan(format: string, count: usize): { specs: string[]; rest: usize } {
+export function formatPlan(
+  format: string,
+  count: usize,
+): { specs: string[]; rest: usize } {
   let specs: string[] = [];
   let taken: usize = 0;
   let last: usize = 0;
@@ -531,14 +941,28 @@ export function formatPlan(format: string, count: usize): { specs: string[]; res
   return { specs, rest: last === 0 ? 0 : taken + 1 };
 }
 // The string methods that may take a regex, and the calls that did, by method.
-export const REGEX_METHODS = new Set(["replace", "replaceAll", "split", "match", "matchAll", "search"]);
+export const REGEX_METHODS = new Set([
+  "replace",
+  "replaceAll",
+  "split",
+  "match",
+  "matchAll",
+  "search",
+]);
 
 // What a string method given a regex gives, from the regex: one whose captures aren't known may
 // have one that takes no part. Each instance of a generic body works it out from its own regex.
-export function regexStringType(typing: Mut<Typing>, name: string, rx: RegexType, unknown: boolean): Type {
+export function regexStringType(
+  typing: Mut<Typing>,
+  name: string,
+  rx: RegexType,
+  unknown: boolean,
+): Type {
   if (name === "search") return "i64";
   if (name === "match") {
-    const each: Type = typing.rec(rx).flags.includes("g") ? typing.arrayType("string") : typing.matchType(rx);
+    const each: Type = typing.rec(rx).flags.includes("g")
+      ? typing.arrayType("string")
+      : typing.matchType(rx);
     return typing.unionType([each, "null"]);
   }
   if (name === "matchAll") {
@@ -546,13 +970,25 @@ export function regexStringType(typing: Mut<Typing>, name: string, rx: RegexType
     return typing.arrayType(each);
   }
   if (name === "split") {
-    const each: Type = typing.rec(rx).captures.some((c) => c.optional) || unknown ? typing.unionType(["string", "null"]) : "string";
+    const each: Type =
+      typing.rec(rx).captures.some((c) => c.optional) || unknown
+        ? typing.unionType(["string", "null"])
+        : "string";
     return typing.arrayType(each);
   }
   return "string";
 }
 // A regex's flag properties, by the flag each reads.
-export const REGEX_FLAGS: Record<string, string> = { hasIndices: "d", global: "g", ignoreCase: "i", multiline: "m", dotAll: "s", unicode: "u", unicodeSets: "v", sticky: "y" };
+export const REGEX_FLAGS: Record<string, string> = {
+  hasIndices: "d",
+  global: "g",
+  ignoreCase: "i",
+  multiline: "m",
+  dotAll: "s",
+  unicode: "u",
+  unicodeSets: "v",
+  sticky: "y",
+};
 // The integer methods named for how they overflow, as Rust's are: `checkedAdd`, `wrappingShl`,
 // `saturatingPow`, `overflowingMul` and the rest, by family then operation.
 export const INTEGER_METHODS: Record<string, string[]> = {
@@ -566,68 +1002,148 @@ export function integerMethod(name: string): [string, string] | undefined {
   for (const family of Object.keys(INTEGER_METHODS)) {
     if (!name.startsWith(family)) continue;
     const operation = name.slice(family.length as i64);
-    return INTEGER_METHODS[family]!.includes(operation) ? [family, operation] : undefined;
+    return INTEGER_METHODS[family]!.includes(operation)
+      ? [family, operation]
+      : undefined;
   }
   return undefined;
 }
 // `Math`'s functions on f64, by how many numbers each takes.
 export const MATH_FLOAT: Record<string, usize> = {
-  floor: 1, ceil: 1, round: 1, trunc: 1, sqrt: 1, cbrt: 1, exp: 1, expm1: 1, log: 1, log1p: 1, log2: 1, log10: 1,
-  sin: 1, cos: 1, tan: 1, asin: 1, acos: 1, atan: 1, sinh: 1, cosh: 1, tanh: 1, asinh: 1, acosh: 1, atanh: 1,
-  fround: 1, pow: 2, atan2: 2, hypot: 2,
+  floor: 1,
+  ceil: 1,
+  round: 1,
+  trunc: 1,
+  sqrt: 1,
+  cbrt: 1,
+  exp: 1,
+  expm1: 1,
+  log: 1,
+  log1p: 1,
+  log2: 1,
+  log10: 1,
+  sin: 1,
+  cos: 1,
+  tan: 1,
+  asin: 1,
+  acos: 1,
+  atan: 1,
+  sinh: 1,
+  cosh: 1,
+  tanh: 1,
+  asinh: 1,
+  acosh: 1,
+  atanh: 1,
+  fround: 1,
+  pow: 2,
+  atan2: 2,
+  hypot: 2,
 };
 // Number's constants, as the literals they stand for: the safe integers adapt to the integer
 // type around them as a written literal does, and the rest are f64.
-export const NUMBER_CONSTANTS = ["MAX_SAFE_INTEGER", "MIN_SAFE_INTEGER", "EPSILON", "MAX_VALUE", "MIN_VALUE", "POSITIVE_INFINITY", "NEGATIVE_INFINITY", "NaN"];
-export function numberConstant(name: string, id: usize, at: Ref<Span>): Expr | undefined {
+export const NUMBER_CONSTANTS = [
+  "MAX_SAFE_INTEGER",
+  "MIN_SAFE_INTEGER",
+  "EPSILON",
+  "MAX_VALUE",
+  "MIN_VALUE",
+  "POSITIVE_INFINITY",
+  "NEGATIVE_INFINITY",
+  "NaN",
+];
+export function numberConstant(
+  name: string,
+  id: usize,
+  at: Ref<Span>,
+): Expr | undefined {
   const { start, end } = at;
-  if (name === "MAX_SAFE_INTEGER") return { id, kind: "int", value: 9007199254740991n, start, end };
-  if (name === "MIN_SAFE_INTEGER") return { id, kind: "int", value: -9007199254740991n, start, end };
-  if (name === "EPSILON") return { id, kind: "float", value: 2.220446049250313e-16, start, end };
-  if (name === "MAX_VALUE") return { id, kind: "float", value: 1.7976931348623157e308, start, end };
-  if (name === "MIN_VALUE") return { id, kind: "float", value: 5e-324, start, end };
-  if (name === "POSITIVE_INFINITY") return { id, kind: "float", value: 1 / 0, start, end };
-  if (name === "NEGATIVE_INFINITY") return { id, kind: "float", value: -1 / 0, start, end };
+  if (name === "MAX_SAFE_INTEGER")
+    return { id, kind: "int", value: 9007199254740991n, start, end };
+  if (name === "MIN_SAFE_INTEGER")
+    return { id, kind: "int", value: -9007199254740991n, start, end };
+  if (name === "EPSILON")
+    return { id, kind: "float", value: 2.220446049250313e-16, start, end };
+  if (name === "MAX_VALUE")
+    return { id, kind: "float", value: 1.7976931348623157e308, start, end };
+  if (name === "MIN_VALUE")
+    return { id, kind: "float", value: 5e-324, start, end };
+  if (name === "POSITIVE_INFINITY")
+    return { id, kind: "float", value: 1 / 0, start, end };
+  if (name === "NEGATIVE_INFINITY")
+    return { id, kind: "float", value: -1 / 0, start, end };
   if (name === "NaN") return { id, kind: "float", value: 0 / 0, start, end };
   return undefined;
 }
 // The sized integer type a name is, if it is one.
 export function integerNamed(name: string): Integer | undefined {
   switch (name) {
-    case "i8": return "i8";
-    case "i16": return "i16";
-    case "i32": return "i32";
-    case "i64": return "i64";
-    case "i128": return "i128";
-    case "isize": return "isize";
-    case "u8": return "u8";
-    case "u16": return "u16";
-    case "u32": return "u32";
-    case "u64": return "u64";
-    case "u128": return "u128";
-    case "usize": return "usize";
+    case "i8":
+      return "i8";
+    case "i16":
+      return "i16";
+    case "i32":
+      return "i32";
+    case "i64":
+      return "i64";
+    case "i128":
+      return "i128";
+    case "isize":
+      return "isize";
+    case "u8":
+      return "u8";
+    case "u16":
+      return "u16";
+    case "u32":
+      return "u32";
+    case "u64":
+      return "u64";
+    case "u128":
+      return "u128";
+    case "usize":
+      return "usize";
   }
   return undefined;
 }
 
 // Number's predicates, each the prelude helper it calls.
-export const NUMBER_PREDICATES: Record<string, string> = { isNaN: "number is nan", isFinite: "number is finite", isInteger: "number is integer", isSafeInteger: "number is safe integer" };
+export const NUMBER_PREDICATES: Record<string, string> = {
+  isNaN: "number is nan",
+  isFinite: "number is finite",
+  isInteger: "number is integer",
+  isSafeInteger: "number is safe integer",
+};
 export const MATH_CONSTANTS: Record<string, f64> = {
-  PI: 3.141592653589793, E: 2.718281828459045, LN2: 0.6931471805599453, LN10: 2.302585092994046, LOG2E: 1.4426950408889634, LOG10E: 0.4342944819032518, SQRT2: 1.4142135623730951, SQRT1_2: 0.7071067811865476,
+  PI: 3.141592653589793,
+  E: 2.718281828459045,
+  LN2: 0.6931471805599453,
+  LN10: 2.302585092994046,
+  LOG2E: 1.4426950408889634,
+  LOG10E: 0.4342944819032518,
+  SQRT2: 1.4142135623730951,
+  SQRT1_2: 0.7071067811865476,
 };
 
 // How a rest tuple's element or its array reads in a message, as written: `t[2]` and `t[1...]`,
 // the tuple read printed before `restSuffix`. Callers test `e` with the same two conditions,
 // `t.rest[0]` reading its base `t` from `e.object.object` and `t.rest` from `e.object`.
-export function restSuffix(restStarts: Ref<Tables["restStarts"]>, e: Ref<Expr>): string {
-  if (e.kind === "index" && e.index.kind === "int") return `[${BigInt(restStarts.get(e.object)!) + e.index.value}]`;
+export function restSuffix(
+  restStarts: Ref<Tables["restStarts"]>,
+  e: Ref<Expr>,
+): string {
+  if (e.kind === "index" && e.index.kind === "int")
+    return `[${BigInt(restStarts.get(e.object)!) + e.index.value}]`;
   return `[${restStarts.get(e)!}...]`;
 }
 
 // A class's static property, `C.x`: a `static readonly` field, the const `C.x`, or a static
 // accessor, the static methods `get x` and `set x`. Reads and writes of one are rewritten in
 // place into a read of that const or a call of those methods, forms the rest of the compiler knows.
-export type Static = { declaring: ClassId; field?: Access; getter?: BodyId; setter?: BodyId };
+export type Static = {
+  declaring: ClassId;
+  field?: Access;
+  getter?: BodyId;
+  setter?: BodyId;
+};
 
 // What checking a body's expressions keeps between uses of its expression checker.
 // Whether a parameter is written as an optional function, `f?: () => void` or `f: (() => void) | undefined`.
@@ -694,14 +1210,25 @@ export class ExpressionsState {
 export function isText(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return t === "string";
   const r = typing.rec(t);
-  return r.kind === "pattern" || (r.kind === "literal" && typeof r.value === "string" && r.owner === undefined) || (r.kind === "brand" && r.base === "string");
+  return (
+    r.kind === "pattern" ||
+    (r.kind === "literal" &&
+      typeof r.value === "string" &&
+      r.owner === undefined) ||
+    (r.kind === "brand" && r.base === "string")
+  );
 }
 
 // A string enum's member, or a union of them, which joins into a string as its value.
 export function enumText(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return false;
   const r = typing.rec(t);
-  if (r.kind !== "union") return r.kind === "literal" && typeof r.value === "string" && r.owner !== undefined;
+  if (r.kind !== "union")
+    return (
+      r.kind === "literal" &&
+      typeof r.value === "string" &&
+      r.owner !== undefined
+    );
   for (const m of r.members) if (!enumText(typing, m)) return false;
   return true;
 }
@@ -718,7 +1245,9 @@ export function stringLike(typing: Ref<Typing>, t: Type): boolean {
 
 // The blocking file calls std:fs is written over: their parameters, what each gives, and
 // whether it throws an IoError.
-export function syncFileSignatures(typing: Mut<Typing>): Record<string, [Type[], Type, boolean]> {
+export function syncFileSignatures(
+  typing: Mut<Typing>,
+): Record<string, [Type[], Type, boolean]> {
   const bytes = typing.arrayType("u8");
   const strings = typing.arrayType("string");
   const stat = typing.tupleType(["i64", "i64", "f64", "i64"]);
@@ -754,14 +1283,20 @@ export function syncFileSignatures(typing: Mut<Typing>): Record<string, [Type[],
     // A command, its arguments, the working directory ("" for this one's), stdin, the runtime's
     // flags and "K=V" environment, giving the pid, exit status (-1 for a signal), signal number,
     // stdout and stderr.
-    processSpawn: [["string", strings, "string", bytes, "i64", strings], spawned, true],
+    processSpawn: [
+      ["string", strings, "string", bytes, "i64", strings],
+      spawned,
+      true,
+    ],
     // A handle processSpawn gave for a child it only started, giving what processSpawn gives.
     processFinish: [["i64"], spawned, true],
   };
 }
 
 // Each string method: its parameters, what it returns, and how many arguments it needs.
-export function stringMethods(typing: Mut<Typing>): Record<string, [Type[], Type, usize]> {
+export function stringMethods(
+  typing: Mut<Typing>,
+): Record<string, [Type[], Type, usize]> {
   const text = typing.unionType(["string", "null"]);
   const point = typing.unionType(["u32", "null"]);
   const strings = typing.arrayType("string");
@@ -798,83 +1333,263 @@ export function stringMethods(typing: Mut<Typing>): Record<string, [Type[], Type
 
 // The methods an array has.
 // A type's name with its article, as `an 'i64'` or `a 'string'`.
-export const article = (name: string) => `${/^[aeiou]/i.test(name) ? "an" : "a"} '${name}'`;
+export const article = (name: string) =>
+  `${/^[aeiou]/i.test(name) ? "an" : "a"} '${name}'`;
 
 // The methods that run a callback on each element.
-export const CALLBACK_METHODS = new Set(["map", "filter", "find", "some", "every", "reduce", "forEach", "flatMap", "findIndex", "findLast", "findLastIndex", "reduceRight"]);
+export const CALLBACK_METHODS = new Set([
+  "map",
+  "filter",
+  "find",
+  "some",
+  "every",
+  "reduce",
+  "forEach",
+  "flatMap",
+  "findIndex",
+  "findLast",
+  "findLastIndex",
+  "reduceRight",
+]);
 // Generators' iterator helpers, and the std function each calls.
 export const GENERATOR_HELPERS: Record<string, string> = {
-  map: "iter map", filter: "iter filter", take: "iter take", drop: "iter drop", flatMap: "iter flat map",
-  reduce: "iter reduce", toArray: "array collect", forEach: "iter for each", some: "iter some", every: "iter every", find: "iter find",
-  zip: "iter zip", chunk: "iter chunk", withIndex: "iter with index",
+  map: "iter map",
+  filter: "iter filter",
+  take: "iter take",
+  drop: "iter drop",
+  flatMap: "iter flat map",
+  reduce: "iter reduce",
+  toArray: "array collect",
+  forEach: "iter for each",
+  some: "iter some",
+  every: "iter every",
+  find: "iter find",
+  zip: "iter zip",
+  chunk: "iter chunk",
+  withIndex: "iter with index",
 };
 // The callback methods whose callback decides yes or no.
-export const PREDICATES = new Set(["filter", "find", "some", "every", "findIndex", "findLast", "findLastIndex"]);
+export const PREDICATES = new Set([
+  "filter",
+  "find",
+  "some",
+  "every",
+  "findIndex",
+  "findLast",
+  "findLastIndex",
+]);
 // The methods that read an array's elements by value.
-export const READING_METHODS = new Set(["includes", "indexOf", "lastIndexOf", "join", "slice", "concat", "flat"]);
+export const READING_METHODS = new Set([
+  "includes",
+  "indexOf",
+  "lastIndexOf",
+  "join",
+  "slice",
+  "concat",
+  "flat",
+]);
 // The methods that change an array in place, beside push, pop and sort.
 // The methods giving a changed copy of the array, leaving it as it is.
-export const COPYING_METHODS = new Set(["toReversed", "toSorted", "toSpliced", "with"]);
-export const CHANGING_METHODS = new Set(["shift", "unshift", "splice", "reverse", "fill", "copyWithin", "reserve", "shrinkToFit"]);
+export const COPYING_METHODS = new Set([
+  "toReversed",
+  "toSorted",
+  "toSpliced",
+  "with",
+]);
+export const CHANGING_METHODS = new Set([
+  "shift",
+  "unshift",
+  "splice",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "reserve",
+  "shrinkToFit",
+]);
 // The methods giving an iterator over an array, as generators in the prelude.
-export const ITERATORS: Record<string, string> = { entries: "array entries", keys: "array keys", values: "array values" };
+export const ITERATORS: Record<string, string> = {
+  entries: "array entries",
+  keys: "array keys",
+  values: "array values",
+};
 // Searches of a sorted array, and the prelude helper each is a call of.
-export const SEARCHES: Record<string, string> = { binarySearch: "array binary search", partitionPoint: "array partition point" };
+export const SEARCHES: Record<string, string> = {
+  binarySearch: "array binary search",
+  partitionPoint: "array partition point",
+};
 // `u8`'s statics decoding text into bytes, and the prelude function each calls.
-export const BYTE_DECODERS: Record<string, string> = { fromBase64: "array from base64", fromHex: "array from hex" };
+export const BYTE_DECODERS: Record<string, string> = {
+  fromBase64: "array from base64",
+  fromHex: "array from hex",
+};
 // The methods encoding a `u8[]` as text, and the prelude function each calls.
-export const BYTE_METHODS: Record<string, string> = { toBase64: "array to base64", toHex: "array to hex", setFromBase64: "array set from base64", setFromHex: "array set from hex" };
+export const BYTE_METHODS: Record<string, string> = {
+  toBase64: "array to base64",
+  toHex: "array to hex",
+  setFromBase64: "array set from base64",
+  setFromHex: "array set from hex",
+};
 // How many arguments each of a Map's and a Set's methods takes, and those changing it.
-export const MAP_ARGUMENTS: Record<string, usize> = { set: 2, add: 1, get: 1, has: 1, delete: 1, clear: 0, update: 2, getOrInsert: 2, getOrInsertComputed: 2, keys: 0, values: 0, entries: 0, forEach: 1 };
-export const MAP_CHANGES = new Set(["set", "add", "delete", "clear", "update", "getOrInsert", "getOrInsertComputed"]);
+export const MAP_ARGUMENTS: Record<string, usize> = {
+  set: 2,
+  add: 1,
+  get: 1,
+  has: 1,
+  delete: 1,
+  clear: 0,
+  update: 2,
+  getOrInsert: 2,
+  getOrInsertComputed: 2,
+  keys: 0,
+  values: 0,
+  entries: 0,
+  forEach: 1,
+};
+export const MAP_CHANGES = new Set([
+  "set",
+  "add",
+  "delete",
+  "clear",
+  "update",
+  "getOrInsert",
+  "getOrInsertComputed",
+]);
 // Converting floats to an integer element with 'as' saturates at its bounds, where a typed array
 // in JavaScript wraps modulo 2 to its bit count; said wherever 'as' is suggested for that.
 export function floatInto(from: Type, to: Type): string {
-  return isFloat(from) && isInteger(to) ? `; from a float, 'as' saturates at the bounds of '${to}', where JavaScript wraps modulo 2^${integerInfo(to).bits}${to === "u8" ? ", so 300.5 becomes 255 rather than 44" : ""}` : "";
+  return isFloat(from) && isInteger(to)
+    ? `; from a float, 'as' saturates at the bounds of '${to}', where JavaScript wraps modulo 2^${integerInfo(to).bits}${to === "u8" ? ", so 300.5 becomes 255 rather than 44" : ""}`
+    : "";
 }
 
 // The array methods that change their array, which a subarray's copy can't take.
-export const SUBARRAY_WRITES = new Set(["push", "pop", "sort", "shift", "unshift", "splice", "reverse", "fill", "copyWithin", "set", "setFromBase64", "setFromHex", "reserve", "shrinkToFit"]);
+export const SUBARRAY_WRITES = new Set([
+  "push",
+  "pop",
+  "sort",
+  "shift",
+  "unshift",
+  "splice",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "set",
+  "setFromBase64",
+  "setFromHex",
+  "reserve",
+  "shrinkToFit",
+]);
 // Node's Buffer methods std has besides its reads.
-export const BUFFER_METHODS = new Set(["toString", "equals", "compare", "write", "copy", "swap16", "swap32", "swap64"]);
-export const BUFFER_WIDTHS = new Map<string, string>(Object.entries(BUFFER_READS));
-export const BUFFER_WRITE_WIDTHS = new Map<string, string>(Object.entries(BUFFER_WRITES));
-export const TYPED_MEMBERS = new Set(["byteLength", "byteOffset", "buffer", "BYTES_PER_ELEMENT"]);
-// The methods an array of references refuses: what each gives back, or is given to keep, would
-// borrow nothing.
-export const REF_ARRAY_REFUSED = new Set(["entries", "values"]);
+export const BUFFER_METHODS = new Set([
+  "toString",
+  "equals",
+  "compare",
+  "write",
+  "copy",
+  "swap16",
+  "swap32",
+  "swap64",
+]);
+export const BUFFER_WIDTHS = new Map<string, string>(
+  Object.entries(BUFFER_READS),
+);
+export const BUFFER_WRITE_WIDTHS = new Map<string, string>(
+  Object.entries(BUFFER_WRITES),
+);
+export const TYPED_MEMBERS = new Set([
+  "byteLength",
+  "byteOffset",
+  "buffer",
+  "BYTES_PER_ELEMENT",
+]);
 export const MUT_ARRAY_ALLOWED = new Set(["push", "pop", "shift", "unshift"]);
 // The array methods a FixedArray has, those that neither change its length nor reorder it in
 // place nor lend it out past the call: each runs on an array of clones of its elements.
-export const FIXED_METHODS = new Set(["at", "toBase64", "toHex", ...Object.keys(SEARCHES), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS]);
-export const ARRAY_METHODS = new Set(["push", "pop", "sort", "at", ...Object.keys(ITERATORS), ...Object.keys(SEARCHES), ...Object.keys(BYTE_METHODS), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS, ...CHANGING_METHODS]);
+export const FIXED_METHODS = new Set([
+  "at",
+  "toBase64",
+  "toHex",
+  ...Object.keys(SEARCHES),
+  ...CALLBACK_METHODS,
+  ...READING_METHODS,
+  ...COPYING_METHODS,
+]);
+export const ARRAY_METHODS = new Set([
+  "push",
+  "pop",
+  "sort",
+  "at",
+  ...Object.keys(ITERATORS),
+  ...Object.keys(SEARCHES),
+  ...Object.keys(BYTE_METHODS),
+  ...CALLBACK_METHODS,
+  ...READING_METHODS,
+  ...COPYING_METHODS,
+  ...CHANGING_METHODS,
+]);
 
 // The properties and methods a string, an array, or a Map or Set has, read from the sets the
 // checks above accept, so the language server's member completion can't offer what doesn't
 // compile; undefined for any other type. A reference is seen through.
-export function builtinMembers(typing: Mut<Typing>, t: Type): { properties: string[]; methods: string[] } | undefined {
+export function builtinMembers(
+  typing: Mut<Typing>,
+  t: Type,
+): { properties: string[]; methods: string[] } | undefined {
   const r = typing.recOf(t);
   const at = typing.unfold(r?.kind === "ref" ? r.to : t);
-  if (stringLike(typing, at)) return { properties: ["length"], methods: [...new Set([...Object.keys(stringMethods(typing)), "concat", ...REGEX_METHODS])] };
+  if (stringLike(typing, at))
+    return {
+      properties: ["length"],
+      methods: [
+        ...new Set([
+          ...Object.keys(stringMethods(typing)),
+          "concat",
+          ...REGEX_METHODS,
+        ]),
+      ],
+    };
   if (typeof at === "string") return undefined;
   const rec = typing.rec(at);
   if (rec.kind === "fixed") return { properties: ["length"], methods: [] };
   if (rec.kind === "array") {
     const bytes = rec.element === "u8";
-    return { properties: rec.typed !== undefined ? ["length", "capacity", ...TYPED_MEMBERS] : ["length", "capacity"], methods: [...ARRAY_METHODS].filter((m) => bytes || BYTE_METHODS[m] === undefined) };
+    return {
+      properties:
+        rec.typed !== undefined
+          ? ["length", "capacity", ...TYPED_MEMBERS]
+          : ["length", "capacity"],
+      methods: [...ARRAY_METHODS].filter(
+        (m) => bytes || BYTE_METHODS[m] === undefined,
+      ),
+    };
   }
-  if (rec.kind === "map" && rec.dict === undefined) return { properties: ["size"], methods: [...(rec.set ? SET_METHODS : MAP_METHODS)] };
+  if (rec.kind === "map" && rec.dict === undefined)
+    return {
+      properties: ["size"],
+      methods: [...(rec.set ? SET_METHODS : MAP_METHODS)],
+    };
   return undefined;
 }
 
 // Whether `name` is a member of the Map or Set a class embeds.
 export function collectionMember(c: Ref<ClassInfo>, name: string): boolean {
-  return name === "size" || (c.embedded === "Set" ? SET_METHODS : MAP_METHODS).has(name);
+  return (
+    name === "size" ||
+    (c.embedded === "Set" ? SET_METHODS : MAP_METHODS).has(name)
+  );
 }
 
 // Whether a class or one of its bases declares a method or an accessor `name`.
-export function declaresMember(arenas: Ref<Arenas>, c: Ref<ClassInfo>, name: string): boolean {
-  return inheritedId(arenas, c, "methods", name) !== undefined || inheritedId(arenas, c, "getters", name) !== undefined || inheritedId(arenas, c, "setters", name) !== undefined;
+export function declaresMember(
+  arenas: Ref<Arenas>,
+  c: Ref<ClassInfo>,
+  name: string,
+): boolean {
+  return (
+    inheritedId(arenas, c, "methods", name) !== undefined ||
+    inheritedId(arenas, c, "getters", name) !== undefined ||
+    inheritedId(arenas, c, "setters", name) !== undefined
+  );
 }
 
 // The name a property of an object literal is written with, a spread's aside.
@@ -895,8 +1610,14 @@ export type PlaceRoot = { kind: string; name: string };
 
 // Whether an expression makes a promise: `new Promise(...)` or a `Promise` static's call.
 export function makesPromise(x: Ref<Expr>): boolean {
-  if (x.kind === "new") return x.callee.kind === "ident" && x.callee.name === "Promise";
-  return x.kind === "call" && x.callee.kind === "member" && x.callee.object.kind === "ident" && x.callee.object.name === "Promise";
+  if (x.kind === "new")
+    return x.callee.kind === "ident" && x.callee.name === "Promise";
+  return (
+    x.kind === "call" &&
+    x.callee.kind === "member" &&
+    x.callee.object.kind === "ident" &&
+    x.callee.object.name === "Promise"
+  );
 }
 
 // A copy of an object literal's property, method or accessor under a key now known.
@@ -924,11 +1645,27 @@ export function ruledOut(facts: Ref<Facts>): boolean {
 }
 
 // A name a pattern binds, or one its defaults read, that is among `names`: the first is found.
-export function declaredIn(p: Ref<Pattern>, names: Ref<Set<string>>, found: Mut<Expr[]>): void {
+export function declaredIn(
+  p: Ref<Pattern>,
+  names: Ref<Set<string>>,
+  found: Mut<Expr[]>,
+): void {
   walkWhile({ of: "pattern", node: p }, (n) => {
     if (found.length > 0) return false;
-    if (n.of === "pattern" && n.node.kind === "ident" && names.has(n.node.name)) found.push({ id: n.node.id, kind: "ident", name: n.node.name, start: n.node.start, end: n.node.end });
-    else if (n.of === "expr" && n.node.kind === "ident" && names.has(n.node.name)) found.push(cloneExpr(n.node));
+    if (n.of === "pattern" && n.node.kind === "ident" && names.has(n.node.name))
+      found.push({
+        id: n.node.id,
+        kind: "ident",
+        name: n.node.name,
+        start: n.node.start,
+        end: n.node.end,
+      });
+    else if (
+      n.of === "expr" &&
+      n.node.kind === "ident" &&
+      names.has(n.node.name)
+    )
+      found.push(cloneExpr(n.node));
     return true;
   });
 }
@@ -939,7 +1676,9 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
     case "any":
       return { type, kind: "any" };
     case "literal":
-      return test.member !== undefined ? { type, kind: "literal", value: test.value, member: test.member } : { type, kind: "literal", value: test.value };
+      return test.member !== undefined
+        ? { type, kind: "literal", value: test.value, member: test.member }
+        : { type, kind: "literal", value: test.value };
     case "variant":
       return { type, kind: "variant", variant: test.variant, args: test.args };
     case "some":
@@ -949,17 +1688,37 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
     case "or":
       return { type, kind: "or", alternatives: test.alternatives };
     case "object":
-      return test.rest !== undefined ? { type, kind: "object", shapes: test.shapes, fields: test.fields, rest: test.rest } : { type, kind: "object", shapes: test.shapes, fields: test.fields };
+      return test.rest !== undefined
+        ? {
+            type,
+            kind: "object",
+            shapes: test.shapes,
+            fields: test.fields,
+            rest: test.rest,
+          }
+        : { type, kind: "object", shapes: test.shapes, fields: test.fields };
     case "array":
       return { type, kind: "array", element: test.element, items: test.items };
     case "range":
-      return { type, kind: "range", member: test.member, low: test.low, high: test.high };
+      return {
+        type,
+        kind: "range",
+        member: test.member,
+        low: test.low,
+        high: test.high,
+      };
     case "template":
       return { type, kind: "template", quasis: test.quasis, holes: test.holes };
     case "regex":
       return { type, kind: "regex", regex: test.regex, holes: test.holes };
     case "typed":
-      return { type, kind: "typed", held: test.held, inner: test.inner, arg: test.arg };
+      return {
+        type,
+        kind: "typed",
+        held: test.held,
+        inner: test.inner,
+        arg: test.arg,
+      };
     case "at":
       return { type, kind: "at", target: test.target, pattern: test.pattern };
   }
@@ -973,7 +1732,9 @@ export function holeText(h: Hole): string {
   if (isFloat(h)) return "number";
   const { bits, signed } = integerInfo(h);
   const least = signed ? -(1n << BigInt(bits - 1)) : 0n;
-  const greatest = signed ? (1n << BigInt(bits - 1)) - 1n : (1n << BigInt(bits)) - 1n;
+  const greatest = signed
+    ? (1n << BigInt(bits - 1)) - 1n
+    : (1n << BigInt(bits)) - 1n;
   return `${least} ${greatest}`;
 }
 
@@ -994,12 +1755,17 @@ export function binaryWith(e: Ref<Expr>, left: Expr, right: Expr): Expr {
   return made;
 }
 
-export function newNode(e: Ref<Extract<Expr, { kind: "new" }>>): Extract<Expr, { kind: "new" }> {
+export function newNode(
+  e: Ref<Extract<Expr, { kind: "new" }>>,
+): Extract<Expr, { kind: "new" }> {
   return { ...e };
 }
 
 // A copy of a call or `new` with other arguments.
-export function withArgs(e: Ref<Extract<Expr, { kind: "call" | "new" }>>, args: Expr[]): Expr {
+export function withArgs(
+  e: Ref<Extract<Expr, { kind: "call" | "new" }>>,
+  args: Expr[],
+): Expr {
   if (e.kind === "call") return { ...e, args };
   return { ...e, args };
 }
@@ -1012,15 +1778,29 @@ export function cloneTypeNodes(list: Ref<TypeNode[]>): TypeNode[] {
 }
 
 // Copies of a tuple type's elements.
-export function cloneElements(list: Ref<Extract<TypeNode, { kind: "tuple" }>["elements"]>): Extract<TypeNode, { kind: "tuple" }>["elements"] {
+export function cloneElements(
+  list: Ref<Extract<TypeNode, { kind: "tuple" }>["elements"]>,
+): Extract<TypeNode, { kind: "tuple" }>["elements"] {
   let out: Extract<TypeNode, { kind: "tuple" }>["elements"] = [];
-  for (const x of list) out.push({ id: x.id, name: x.name, type: cloneTypeNode(x.type), optional: x.optional, rest: x.rest, start: x.start, end: x.end });
+  for (const x of list)
+    out.push({
+      id: x.id,
+      name: x.name,
+      type: cloneTypeNode(x.type),
+      optional: x.optional,
+      rest: x.rest,
+      start: x.start,
+      end: x.end,
+    });
   return out;
 }
 
 // What walking a pipe's right side finds, in order: its `%`s, the trees to walk in their place,
 // and `%`s assigned.
-export function topicEvents(body: Ref<Expr>, rewrites: Ref<Rewrites>): TopicEvent[] {
+export function topicEvents(
+  body: Ref<Expr>,
+  rewrites: Ref<Rewrites>,
+): TopicEvent[] {
   let events: TopicEvent[] = [];
   walkWhile({ of: "expr", node: body }, (item) => {
     if (item.of !== "expr") return true;
@@ -1030,8 +1810,10 @@ export function topicEvents(body: Ref<Expr>, rewrites: Ref<Rewrites>): TopicEven
       return false;
     }
     const n = item.node;
-    if (n.kind === "assign" && n.target.kind === "topic") events.push({ walk: false, node: cloneExpr(n.target), assigned: true });
-    if (n.kind === "update" && n.operand.kind === "topic") events.push({ walk: false, node: cloneExpr(n.operand), assigned: true });
+    if (n.kind === "assign" && n.target.kind === "topic")
+      events.push({ walk: false, node: cloneExpr(n.target), assigned: true });
+    if (n.kind === "update" && n.operand.kind === "topic")
+      events.push({ walk: false, node: cloneExpr(n.operand), assigned: true });
     if (n.kind === "topic") {
       events.push({ walk: false, node: cloneExpr(n), assigned: false });
       return false;
@@ -1058,7 +1840,12 @@ export function rawStrings(first: Ref<Expr>): string[] | undefined {
   return rawProp(first.props[0]!);
 }
 export function rawProp(prop: Ref<ObjectProp>): string[] | undefined {
-  if (prop.kind !== "property" || prop.key !== "raw" || prop.value.kind !== "array") return undefined;
+  if (
+    prop.kind !== "property" ||
+    prop.key !== "raw" ||
+    prop.value.kind !== "array"
+  )
+    return undefined;
   let strings: string[] = [];
   for (const p of prop.value.elements) {
     if (p === undefined || p.kind !== "string") return undefined;
@@ -1070,13 +1857,18 @@ export function rawProp(prop: Ref<ObjectProp>): string[] | undefined {
 // A disposer is the drop's to run, once: a call written out would be a second run. An async
 // one, `awaited`, is the 'await using' declaration's to await.
 export function disposedByHand(at: Ref<Expr>, awaited: boolean): CompileError {
-  if (awaited) return catalogued("E0710", "expr.asyncDisposeByHand", [], at.start, at.end);
+  if (awaited)
+    return catalogued("E0710", "expr.asyncDisposeByHand", [], at.start, at.end);
   return catalogued("E0710", "expr.disposeByHand", [], at.start, at.end);
 }
 
 /** @throws {CompileError} */
 export function notByHand(e: Ref<Expr>): void {
-  if (e.kind === "index" && (isDisposeKey(e.index) || isAsyncDisposeKey(e.index))) throw disposedByHand(e, isAsyncDisposeKey(e.index));
+  if (
+    e.kind === "index" &&
+    (isDisposeKey(e.index) || isAsyncDisposeKey(e.index))
+  )
+    throw disposedByHand(e, isAsyncDisposeKey(e.index));
 }
 
 // A path as a message shows it, the collection a class extending Map or Set embeds left unsaid.
@@ -1084,13 +1876,25 @@ export const shownPath = (path: string) => path.replaceAll(`.${EMBEDDED}`, "");
 
 // How an index reads in a message: a name or a number as written, anything else as `...`.
 export function indexText(e: Ref<Expr>): string {
-  return e.kind === "ident" ? e.name : e.kind === "int" ? String(e.value) : "...";
+  return e.kind === "ident"
+    ? e.name
+    : e.kind === "int"
+      ? String(e.value)
+      : "...";
 }
 
 // Whether a value a timer passes on is a name or a literal, read the same when set and when run.
 export function plainArg(x: Ref<Expr>): boolean {
   if (x.kind === "unary") return x.op === "-" && plainArg(x.operand);
-  return x.kind === "ident" || x.kind === "int" || x.kind === "float" || x.kind === "bigint" || x.kind === "string" || x.kind === "bool" || x.kind === "null";
+  return (
+    x.kind === "ident" ||
+    x.kind === "int" ||
+    x.kind === "float" ||
+    x.kind === "bigint" ||
+    x.kind === "string" ||
+    x.kind === "bool" ||
+    x.kind === "null"
+  );
 }
 
 // The name a parameter's pattern binds, as a signature shows it, or `_`.
@@ -1109,7 +1913,10 @@ export function keyName(key: Ref<PropertyName>): string | undefined {
 }
 
 // Whether a part of an object literal is a property whose value is the literal `value`.
-export function propertyHolds(p: Ref<ObjectProp>, value: string | bigint | boolean): boolean {
+export function propertyHolds(
+  p: Ref<ObjectProp>,
+  value: string | bigint | boolean,
+): boolean {
   return p.kind === "property" && literalValue(p.value) === value;
 }
 
@@ -1117,21 +1924,36 @@ export function propertyHolds(p: Ref<ObjectProp>, value: string | bigint | boole
 // lowered to an `if` as a statement and refused as a value.
 export function assignedWith(op: AssignOp): BinaryOp | "=" | undefined {
   switch (op) {
-    case "=": return "=";
-    case "+=": return "+";
-    case "-=": return "-";
-    case "*=": return "*";
-    case "/=": return "/";
-    case "%=": return "%";
-    case "&=": return "&";
-    case "|=": return "|";
-    case "^=": return "^";
-    case "<<=": return "<<";
-    case ">>=": return ">>";
-    case ">>>=": return ">>>";
-    case "&&=": return "&&";
-    case "||=": return "||";
-    case "**=": return "**";
+    case "=":
+      return "=";
+    case "+=":
+      return "+";
+    case "-=":
+      return "-";
+    case "*=":
+      return "*";
+    case "/=":
+      return "/";
+    case "%=":
+      return "%";
+    case "&=":
+      return "&";
+    case "|=":
+      return "|";
+    case "^=":
+      return "^";
+    case "<<=":
+      return "<<";
+    case ">>=":
+      return ">>";
+    case ">>>=":
+      return ">>>";
+    case "&&=":
+      return "&&";
+    case "||=":
+      return "||";
+    case "**=":
+      return "**";
   }
   return undefined;
 }
@@ -1144,8 +1966,14 @@ export function literalKey(v: string | bigint | boolean): string {
 }
 
 // Whether a value is written as nothing: `null`, or `undefined` where no local of that name is.
-export function writtenEmpty(e: Ref<Expr>, locals: Ref<NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>>): boolean {
-  return e.kind === "null" || (e.kind === "ident" && e.name === "undefined" && !locals.has(e));
+export function writtenEmpty(
+  e: Ref<Expr>,
+  locals: Ref<NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>>,
+): boolean {
+  return (
+    e.kind === "null" ||
+    (e.kind === "ident" && e.name === "undefined" && !locals.has(e))
+  );
 }
 
 // The name an expression reads, when it is a name.
@@ -1155,12 +1983,21 @@ export function identName(x: Ref<Expr>): string | undefined {
 
 // Why a value can't be cloned, the catalog's `key` with `args`; said of an array method `by` that
 // gives clones of elements, it is the key's `Elements` form, naming `by` first.
-export function cloneRefused(key: string, args: string[], at: Ref<Span>, by: string | undefined): CompileError {
-  return by !== undefined ? catalogued("E0213", `${key}Elements`, [by!, ...args], at.start, at.end) : catalogued("E0213", key, args, at.start, at.end);
+export function cloneRefused(
+  key: string,
+  args: string[],
+  at: Ref<Span>,
+  by: string | undefined,
+): CompileError {
+  return by !== undefined
+    ? catalogued("E0213", `${key}Elements`, [by!, ...args], at.start, at.end)
+    : catalogued("E0213", key, args, at.start, at.end);
 }
 
 // How many arguments a call or `new` is written with.
-export function argCount(e: Ref<Extract<Expr, { kind: "call" | "new" }>>): usize {
+export function argCount(
+  e: Ref<Extract<Expr, { kind: "call" | "new" }>>,
+): usize {
   if (e.kind === "call") return e.args.length;
   return e.args === undefined ? 0 : e.args.length;
 }
@@ -1172,7 +2009,13 @@ export function refName(t: Ref<TypeNode>): string | undefined {
 
 // The name an object type's member is written with, unless computed or a signature.
 export function memberName(m: Ref<TypeMember>): string | undefined {
-  if (m.kind !== "property" && m.kind !== "method" && m.kind !== "get" && m.kind !== "set") return undefined;
+  if (
+    m.kind !== "property" &&
+    m.kind !== "method" &&
+    m.kind !== "get" &&
+    m.kind !== "set"
+  )
+    return undefined;
   return nameText(m.name);
 }
 
@@ -1234,11 +2077,17 @@ export function placeName(e: Ref<Expr>): string {
 
 // The type parameter a parameter's type names, written bare.
 export function refParamName(p: Ref<Param>): string | undefined {
-  return p.type !== undefined && p.type.kind === "ref" && p.type.args.length === 0 ? p.type.name : undefined;
+  return p.type !== undefined &&
+    p.type.kind === "ref" &&
+    p.type.args.length === 0
+    ? p.type.name
+    : undefined;
 }
 
 // The interior-mutable type a name names.
-export function interiorNamed(name: string): InteriorRecord["which"] | undefined {
+export function interiorNamed(
+  name: string,
+): InteriorRecord["which"] | undefined {
   switch (name) {
     case "Atomic":
       return "Atomic";
@@ -1261,14 +2110,20 @@ export function constParams(f: Ref<Body>): usize[] {
     if (param.rest || param.type === undefined) continue;
     const t: Ref<TypeNode> = param.type!;
     if (t.kind !== "ref" || t.args.length > 0) continue;
-    for (const p of f.typeParams) if (p.name === t.name && p.modifiers.includes("const")) out.push(i);
+    for (const p of f.typeParams)
+      if (p.name === t.name && p.modifiers.includes("const")) out.push(i);
   }
   return out;
 }
 
 // Whether an expression is written `as const`.
 export function constAssertion(e: Ref<Expr>): boolean {
-  return e.kind === "as" && e.type.kind === "ref" && e.type.name === "const" && e.type.args.length === 0;
+  return (
+    e.kind === "as" &&
+    e.type.kind === "ref" &&
+    e.type.name === "const" &&
+    e.type.args.length === 0
+  );
 }
 
 export function combinerNamed(name: string): Combiner | undefined {
@@ -1285,7 +2140,15 @@ export function lentType(typing: Mut<Typing>, u: Type): Type {
   return typing.isCopy(u) ? u : typing.refType(u, false);
 }
 
-export function socketNamed(name: string): "TcpListener" | "TcpStream" | "UnixListener" | "UnixStream" | "UdpSocket" | undefined {
+export function socketNamed(
+  name: string,
+):
+  | "TcpListener"
+  | "TcpStream"
+  | "UnixListener"
+  | "UnixStream"
+  | "UdpSocket"
+  | undefined {
   if (name === "TcpListener") return "TcpListener";
   if (name === "TcpStream") return "TcpStream";
   if (name === "UnixListener") return "UnixListener";
@@ -1298,11 +2161,15 @@ export function socketNamed(name: string): "TcpListener" | "TcpStream" | "UnixLi
 // it as written.
 export function writtenAs(symbol: string): string {
   const plus = symbol.lastIndexOf("+");
-  return plus < 0 ? symbol : symbol.slice(symbol.lastIndexOf(".", plus) + 1, plus);
+  return plus < 0
+    ? symbol
+    : symbol.slice(symbol.lastIndexOf(".", plus) + 1, plus);
 }
 
 export function recOf<T extends Type>(typing: Ref<Typing>, t: T | undefined) {
-  return t === undefined || typeof t === "string" ? undefined : typing.rec(t as Exclude<T, string>);
+  return t === undefined || typeof t === "string"
+    ? undefined
+    : typing.rec(t as Exclude<T, string>);
 }
 
 export function kindOf(typing: Ref<Typing>, t: Type | undefined) {
@@ -1319,7 +2186,13 @@ export function isArray(typing: Ref<Typing>, t: Type): t is ArrayType {
 
 // Whether a value holds an array of references, growable or fixed.
 export function holdsRefArray(typing: Ref<Typing>, t: Type): boolean {
-  return typing.holdsPart(t, (u) => (isArray(typing, u) && typing.holdsRef(typing.rec(u).element)) || (isFixed(typing, u) && typing.holdsRef(typing.rec(u).element)), true);
+  return typing.holdsPart(
+    t,
+    (u) =>
+      (isArray(typing, u) && typing.holdsRef(typing.rec(u).element)) ||
+      (isFixed(typing, u) && typing.holdsRef(typing.rec(u).element)),
+    true,
+  );
 }
 
 export function isFixed(typing: Ref<Typing>, t: Type): t is FixedType {
@@ -1328,14 +2201,21 @@ export function isFixed(typing: Ref<Typing>, t: Type): t is FixedType {
 
 export function printable(typing: Ref<Typing>, t: Type): boolean {
   const r = recOf(typing, t);
-  return r === undefined || r.kind === "literal" || r.kind === "pattern" || (r.kind === "union" && r.members.every((m) => printable(typing, m)));
+  return (
+    r === undefined ||
+    r.kind === "literal" ||
+    r.kind === "pattern" ||
+    (r.kind === "union" && r.members.every((m) => printable(typing, m)))
+  );
 }
 
 // The function type a type parameter is bounded by, if it is.
 export function boundFunction(typing: Ref<Typing>, t: Type) {
   const r = recOf(typing, t);
   const bound = r?.kind === "param" ? r.bound : undefined;
-  return kindOf(typing, bound) === "function" ? (bound as FunctionType) : undefined;
+  return kindOf(typing, bound) === "function"
+    ? (bound as FunctionType)
+    : undefined;
 }
 
 // A type parameter no instance has given a type yet, as a generic body's definition holds.
@@ -1346,14 +2226,39 @@ export function placeholder(typing: Ref<Typing>, t: Type) {
 
 // A declaration's scope is the closest arrow, match arm, block, loop or `try` around it; it
 // captures the place only where a `%` is inside that scope.
-export function hidesIn(n: AnyNode, scope: AnyNode, names: Ref<Set<string>>, found: Mut<Expr[]>): void {
+export function hidesIn(
+  n: AnyNode,
+  scope: AnyNode,
+  names: Ref<Set<string>>,
+  found: Mut<Expr[]>,
+): void {
   if (found.length > 0) return;
-  const kind = n.of === "stmt" ? n.node.kind : n.of === "expr" ? n.node.kind : "";
-  const opens = n.of === "matchArm" || (n.of === "expr" && kind === "arrow") || (n.of === "stmt" && (kind === "block" || kind === "for" || kind === "forOf" || kind === "forIn" || kind === "try"));
+  const kind =
+    n.of === "stmt" ? n.node.kind : n.of === "expr" ? n.node.kind : "";
+  const opens =
+    n.of === "matchArm" ||
+    (n.of === "expr" && kind === "arrow") ||
+    (n.of === "stmt" &&
+      (kind === "block" ||
+        kind === "for" ||
+        kind === "forOf" ||
+        kind === "forIn" ||
+        kind === "try"));
   const within = opens ? reborrowNode(n) : reborrowNode(scope);
   // Parameters, `let` declarators, match patterns, catch parameters and destructuring declare names.
-  const declares = n.of === "param" || n.of === "matchArm" || n.of === "declarator" || (n.of === "stmt" && kind === "try") || (n.of === "expr" && kind === "destructure");
-  const topical = n.of !== "stmts" && declares && someNode(reborrowNode(within), (c) => c.of === "expr" && c.node.kind === "topic");
+  const declares =
+    n.of === "param" ||
+    n.of === "matchArm" ||
+    n.of === "declarator" ||
+    (n.of === "stmt" && kind === "try") ||
+    (n.of === "expr" && kind === "destructure");
+  const topical =
+    n.of !== "stmts" &&
+    declares &&
+    someNode(
+      reborrowNode(within),
+      (c) => c.of === "expr" && c.node.kind === "topic",
+    );
   forEachChild(reborrowNode(n), (c) => {
     if (declares && c.of === "pattern") {
       if (topical) declaredIn(c.node, names, found);
@@ -1367,20 +2272,33 @@ export function spanned(e: Expr, at: Ref<Expr>): Expr {
 }
 
 // Whether a literal pattern can never match a field of a literal type.
-export function contradicts(typing: Ref<Typing>, x: Ref<Pattern>, field: Type): boolean {
+export function contradicts(
+  typing: Ref<Typing>,
+  x: Ref<Pattern>,
+  field: Type,
+): boolean {
   const r = recOf(typing, field);
   if (r?.kind !== "literal" || x.kind !== "literal") return false;
   return literalOf(x.value) !== r.value;
 }
 
 // The variant among a type's members that a pattern names: `Circle`, or `Shape.Circle`.
-export function variantNamed(typing: Ref<Typing>, members: Ref<Type[]>, name: string): VariantType | undefined {
+export function variantNamed(
+  typing: Ref<Typing>,
+  members: Ref<Type[]>,
+  name: string,
+): VariantType | undefined {
   const parts = name.split(".");
   const member = parts.at(-1)!;
   const owner = parts.length > 1 ? parts.slice(0, -1).join(".") : undefined;
   for (const m of members) {
     const r = recOf(typing, m);
-    if (r?.kind === "variant" && r.member === member && (owner === undefined || r.enum === owner)) return m as VariantType;
+    if (
+      r?.kind === "variant" &&
+      r.member === member &&
+      (owner === undefined || r.enum === owner)
+    )
+      return m as VariantType;
   }
   return undefined;
 }
@@ -1391,12 +2309,30 @@ export function arity(given: usize, params: Ref<Param[]>, at: Ref<Span>) {
   // A rest parameter's array is packed from what follows the others, when they are all given.
   let required: usize = 0;
   for (const p of params) if (!p.optional && !p.rest) required++;
-  if (params.length > 0 && params[params.length - 1]!.rest && given + 1 < params.length) {
-    if (given < required) throw catalogued("E0501", required === 1 ? "expr.atLeastOneArg" : "expr.atLeastArgs", [`${required}`, `${given}`], at.start, at.end);
+  if (
+    params.length > 0 &&
+    params[params.length - 1]!.rest &&
+    given + 1 < params.length
+  ) {
+    if (given < required)
+      throw catalogued(
+        "E0501",
+        required === 1 ? "expr.atLeastOneArg" : "expr.atLeastArgs",
+        [`${required}`, `${given}`],
+        at.start,
+        at.end,
+      );
   }
   if (given >= required && given <= params.length) return;
-  const expected = required === params.length ? `${required}` : `${required}-${params.length}`;
-  throw catalogued("E0501", expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs", [expected, `${given}`], at.start, at.end);
+  const expected =
+    required === params.length ? `${required}` : `${required}-${params.length}`;
+  throw catalogued(
+    "E0501",
+    expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs",
+    [expected, `${given}`],
+    at.start,
+    at.end,
+  );
 }
 
 // Why a string method can't take a 'RegExp' kept where its pattern isn't known.
@@ -1407,9 +2343,11 @@ export function untypedMatches(what: string, at: Ref<Span>): CompileError {
 export function tuplePartsNow(e: Ref<Expr>): (Expr | undefined)[] {
   let out: (Expr | undefined)[] = [];
   if (e.kind === "array") {
-    for (const x of e.elements) out.push(x === undefined ? undefined : cloneExpr(x));
+    for (const x of e.elements)
+      out.push(x === undefined ? undefined : cloneExpr(x));
   } else if (e.kind === "object") {
-    for (const p of e.props) out.push(p.kind === "property" ? cloneExpr(p.value) : undefined);
+    for (const p of e.props)
+      out.push(p.kind === "property" ? cloneExpr(p.value) : undefined);
   }
   return out;
 }
@@ -1418,7 +2356,8 @@ export function tuplePartsNow(e: Ref<Expr>): (Expr | undefined)[] {
 // and line terminators escaped, and an empty one as '(?:)'.
 export function shownSource(pattern: string): string {
   if (pattern === "") return "(?:)";
-  let out = "", inClass = false;
+  let out = "",
+    inClass = false;
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i]!;
     if (c === "\\" && i + 1 < pattern.length) {
@@ -1427,7 +2366,18 @@ export function shownSource(pattern: string): string {
     }
     if (c === "[") inClass = true;
     else if (c === "]") inClass = false;
-    out += c === "/" && !inClass ? "\\/" : c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\u2028" ? "\\u2028" : c === "\u2029" ? "\\u2029" : c;
+    out +=
+      c === "/" && !inClass
+        ? "\\/"
+        : c === "\n"
+          ? "\\n"
+          : c === "\r"
+            ? "\\r"
+            : c === "\u2028"
+              ? "\\u2028"
+              : c === "\u2029"
+                ? "\\u2029"
+                : c;
   }
   return out;
 }
@@ -1440,21 +2390,37 @@ export function typedElement(typing: Ref<Typing>, element: Type): string {
 }
 
 /** @throws {CompileError} */
-export function bufferArity(e: Ref<Call>, least: usize, most: usize, key: string, args: string[] = []): void {
-  if (e.args.length < least || e.args.length > most) throw catalogued("E0504", key, args, e.start, e.end);
+export function bufferArity(
+  e: Ref<Call>,
+  least: usize,
+  most: usize,
+  key: string,
+  args: string[] = [],
+): void {
+  if (e.args.length < least || e.args.length > most)
+    throw catalogued("E0504", key, args, e.start, e.end);
 }
 
 // Literals, and unions of them, are written as their values.
 export function joinable(typing: Ref<Typing>, t: Type): boolean {
   const r = recOf(typing, t);
-  if (isNumeric(t) || t === "boolean" || t === "string" || r?.kind === "literal") return true;
+  if (
+    isNumeric(t) ||
+    t === "boolean" ||
+    t === "string" ||
+    r?.kind === "literal"
+  )
+    return true;
   if (r?.kind !== "union") return false;
   for (const m of r.members) if (!joinable(typing, m)) return false;
   return true;
 }
 
 // The state a StateRouter's handlers take, for a method of one.
-export function routerState(typing: Ref<Typing>, owner: Type): Type | undefined {
+export function routerState(
+  typing: Ref<Typing>,
+  owner: Type,
+): Type | undefined {
   if (typeof owner === "string") return undefined;
   const r = typing.rec(owner);
   if (r.kind !== "class") return undefined;
@@ -1479,8 +2445,16 @@ export function numberLiteral(a: Ref<Expr>): bigint | f64 | undefined {
 }
 
 // A property or method of an `unknown`, which has none until a check says what it holds.
-export function unnarrowed(e: Ref<Extract<Expr, { kind: "member" }>>): CompileError {
-  return catalogued("E0502", "expr.unknownProperty", [shownName(e.name)], e.start, e.end);
+export function unnarrowed(
+  e: Ref<Extract<Expr, { kind: "member" }>>,
+): CompileError {
+  return catalogued(
+    "E0502",
+    "expr.unknownProperty",
+    [shownName(e.name)],
+    e.start,
+    e.end,
+  );
 }
 
 export function isDyn(typing: Ref<Typing>, t: Type): t is DynType {
@@ -1491,13 +2465,17 @@ export function isClassType(typing: Ref<Typing>, t: Type): t is ClassType {
   return kindOf(typing, t) === "class";
 }
 
-export function isFutureOrHandle(typing: Ref<Typing>, t: Type): t is FutureType | HandleType {
+export function isFutureOrHandle(
+  typing: Ref<Typing>,
+  t: Type,
+): t is FutureType | HandleType {
   const kind = kindOf(typing, t);
   return kind === "future" || kind === "handle";
 }
 
 export function chainedNow(e: Ref<Expr>): boolean {
-  if (e.kind === "member" || e.kind === "index") return e.optional || chainedNow(e.object);
+  if (e.kind === "member" || e.kind === "index")
+    return e.optional || chainedNow(e.object);
   if (e.kind === "call") return chainedNow(e.callee);
   return false;
 }
@@ -1512,8 +2490,16 @@ export function notIterable(at: Ref<Span>): CompileError {
 }
 
 // Whether an object literal has a computed key, which `keyed` makes known.
-export function computesKeys(e: Ref<Extract<Expr, { kind: "object" }>>): boolean {
-  for (const p of e.props) if (p.kind !== "shorthand" && p.kind !== "spread" && typeof p.key !== "string") return true;
+export function computesKeys(
+  e: Ref<Extract<Expr, { kind: "object" }>>,
+): boolean {
+  for (const p of e.props)
+    if (
+      p.kind !== "shorthand" &&
+      p.kind !== "spread" &&
+      typeof p.key !== "string"
+    )
+      return true;
   return false;
 }
 
@@ -1531,7 +2517,7 @@ export function isObjectType(typing: Ref<Typing>, t: Type): t is ObjectType {
 // what `Math` gives would lose it.
 export function brandBase(typing: Ref<Typing>, t: Type): Type {
   const r = recOf(typing, t);
-  return r?.kind === "brand" && (r.unit === undefined) ? r.base : t;
+  return r?.kind === "brand" && r.unit === undefined ? r.base : t;
 }
 
 export function membersOf(typing: Ref<Typing>, t: Type): Type[] {
@@ -1559,8 +2545,17 @@ export function isJsValueType(typing: Ref<Typing>, t: Type): boolean {
 export function armReturns(block: Ref<Stmt>): Expr[] {
   let found: Expr[] = [];
   walkWhile({ of: "stmt", node: block }, (n) => {
-    if ((n.of === "expr" && n.node.kind === "arrow") || (n.of === "stmt" && n.node.kind === "function")) return false;
-    if (n.of === "stmt" && n.node.kind === "return" && (n.node.value !== undefined)) found.push(cloneExpr(n.node.value));
+    if (
+      (n.of === "expr" && n.node.kind === "arrow") ||
+      (n.of === "stmt" && n.node.kind === "function")
+    )
+      return false;
+    if (
+      n.of === "stmt" &&
+      n.node.kind === "return" &&
+      n.node.value !== undefined
+    )
+      found.push(cloneExpr(n.node.value));
     return true;
   });
   return found;
@@ -1573,7 +2568,8 @@ export function valueParam(typing: Ref<Typing>, r: Ref<ParamRecord>): boolean {
   if (r.bound !== undefined) return false;
   if (r.within === true) return true;
   const c = recOf(typing, r.concrete);
-  if (c === undefined || c.kind !== "union") return plainValue(typing, r.concrete!);
+  if (c === undefined || c.kind !== "union")
+    return plainValue(typing, r.concrete!);
   for (const m of c.members) if (!plainValue(typing, m)) return false;
   return true;
 }

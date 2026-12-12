@@ -1,4 +1,3 @@
-
 declare function fsh_rt_os_hostname(): Ptr<u8>;
 declare function fsh_rt_signal_name(number: i64): Ptr<u8>;
 declare function fsh_rt_os_tmpdir(): Ptr<u8>;
@@ -38,12 +37,16 @@ class OsConstants {
 function osConstants(): OsConstants {
   let signals: Record<string, i64> = {};
   for (let n: i64 = 1; n < 65; n++) {
-    const name = unsafe { fsh_rt_signal_name(n).isNull() ? "" : fromCString(fsh_rt_signal_name(n)) };
+    const name = unsafe {
+      fsh_rt_signal_name(n).isNull() ? "" : fromCString(fsh_rt_signal_name(n))
+    };
     if (name !== "") signals[name] = n;
   }
   let errno: Record<string, i64> = {};
   for (let i: i64 = 0; unsafe { !fsh_rt_errno_name(i).isNull() }; i++) {
-    errno[unsafe { fromCString(fsh_rt_errno_name(i)) }] = unsafe { fsh_rt_errno_number(i) };
+    errno[unsafe { fromCString(fsh_rt_errno_name(i)) }] = unsafe {
+      fsh_rt_errno_number(i)
+    };
   }
   return new OsConstants(signals, errno);
 }
@@ -109,7 +112,13 @@ export function uptime(): f64 {
   return unsafe { fsh_rt_os_uptime() };
 }
 
-export type UserInfo = { uid: i64; gid: i64; username: string; homedir: string; shell: string };
+export type UserInfo = {
+  uid: i64;
+  gid: i64;
+  username: string;
+  homedir: string;
+  shell: string;
+};
 
 // The effective user, from the password database; its strings are empty when it has no entry.
 export function userInfo(): UserInfo {
@@ -135,7 +144,17 @@ export function cpus(): CpuInfo[] {
   let out: CpuInfo[] = [];
   for (let i: i64 = 0; i < n; i++) {
     const at = (i * 5) as usize;
-    out.push({ model: model.clone(), speed: speed[0], times: { user: times[at], nice: times[at + 1], sys: times[at + 2], idle: times[at + 3], irq: times[at + 4] } });
+    out.push({
+      model: model.clone(),
+      speed: speed[0],
+      times: {
+        user: times[at],
+        nice: times[at + 1],
+        sys: times[at + 2],
+        idle: times[at + 3],
+        irq: times[at + 4],
+      },
+    });
   }
   return out;
 }

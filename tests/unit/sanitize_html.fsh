@@ -1,6 +1,6 @@
 // std:sanitize over hostile inputs: with links and images allowed, no output holds a script or
 // style tag, an event handler or a javascript: URL, and sanitizing the output again changes nothing.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { sanitizeHtml } from "std:sanitize";
@@ -42,11 +42,15 @@ function main() {
 }
 `;
 
-test("sanitizeHtml leaves no script, handler or javascript: URL, and is idempotent", () => {
-  const dir = scratch("fish-sanitize-");
-  const out = built(dir, "main", PROGRAM);
-  const run = spawnSync(out, []);
-  same(text(run.stderr), "", "stderr");
-  same(text(run.stdout), "23 inert\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "sanitizeHtml leaves no script, handler or javascript: URL, and is idempotent",
+  () => {
+    const dir = scratch("fish-sanitize-");
+    const out = built(dir, "main", PROGRAM);
+    const run = spawnSync(out, []);
+    same(text(run.stderr), "", "stderr");
+    same(text(run.stdout), "23 inert\n", "stdout");
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

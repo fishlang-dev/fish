@@ -43,6 +43,7 @@ function main() {
 // expect: api 507
 // expect: api 501
 // expect: api 400
+// spec: errors.from normative
 // case: throws_from_missing
 // An error that neither fits nor wraps needs converting.
 class ApiError { constructor(public status: i64) {} }
@@ -90,6 +91,7 @@ function f() {
 }
 function main() {}
 // error: 'f' must declare 'throws i64' after its return type to throw here
+// spec: errors.throws normative
 // case: throws_propagate
 // A throwing function's error propagates through a function that declares it, and out of main, which prints it and exits 1.
 function parse(n: i64): i64 throws i64 {
@@ -116,6 +118,7 @@ function main() throws i64 | boolean {
 // expect: 18
 // expect: true
 // fails: Error: 7
+// spec: errors.propagate normative
 // case: throws_unhandled_call
 // A call that can throw needs a 'throws' clause or a try/catch.
 function g(): i64 throws i64 { return 1 }
@@ -123,6 +126,7 @@ function main() {
   print(g())
 }
 // error: 'main' must declare 'throws i64' after its return type since 'g' can throw 'i64'
+// spec: errors.unhandled normative
 // case: throws_wrong_type
 // A thrown value must fit the declared error type.
 function g(): i64 throws u8 {

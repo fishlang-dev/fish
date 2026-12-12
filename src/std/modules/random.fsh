@@ -18,13 +18,14 @@ export class Random {
   }
   // An integer in [min, max), as crypto.randomInt takes them, without modulo bias.
   randomInt(this: Mut<this>, min: i64, max: i64): i64 {
-    if (max <= min) panic(`randomInt: max (${max}) must be greater than min (${min})`);
+    if (max <= min)
+      panic(`randomInt: max (${max}) must be greater than min (${min})`);
     const span = (max as u64).wrappingSub(min as u64);
     // The largest multiple of span that fits, so every remainder is equally likely.
-    const limit = 18446744073709551615 - 18446744073709551615 % span;
+    const limit = 18446744073709551615 - (18446744073709551615 % span);
     let x = this.next();
     while (x >= limit) x = this.next();
-    return ((min as u64).wrappingAdd(x % span)) as i64;
+    return (min as u64).wrappingAdd(x % span) as i64;
   }
   // Puts items in a random order in place, each order equally likely: Fisher-Yates, drawing the
   // element for each place from those not yet placed. Elements are moved by pop and splice, since
@@ -34,7 +35,7 @@ export class Random {
     while (items.length > 0) {
       const j = this.randomInt(0, items.length as i64);
       const last = items.pop()!;
-      if (j === items.length as i64) placed.push(last);
+      if (j === (items.length as i64)) placed.push(last);
       else {
         let taken = items.splice(j, 1, last);
         placed.push(taken.pop()!);

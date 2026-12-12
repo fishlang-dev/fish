@@ -1,7 +1,11 @@
-
 type __traceOpen = boolean[];
 
-function __traceFetch(_method: string, _url: string, _host: string, _port: i64): __traceOpen {
+function __traceFetch(
+  _method: string,
+  _url: string,
+  _host: string,
+  _port: i64,
+): __traceOpen {
   return [];
 }
 

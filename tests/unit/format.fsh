@@ -3,14 +3,23 @@
 import { CompileError } from "../../src/diag.fsh";
 import { parse, parseWithComments } from "../../src/parser.fsh";
 import { assertSameProgram, format, programShape } from "../../src/printer.fsh";
-import { linear } from "./support.fsh";
+import { formatRange } from "../../src/fmt.fsh";
+import { linear, same } from "./support.fsh";
 
 function check(failed: Ref<string[]>): void {
   assert(failed.length === 0, failed.join("\n\n"));
 }
 
-function wrong(failed: Mut<string[]>, code: string, what: string, want: string, got: string): void {
-  failed.push(`${JSON.stringify(code)} ${what}:\n--- expected\n${want}\n--- got\n${got}`);
+function wrong(
+  failed: Mut<string[]>,
+  code: string,
+  what: string,
+  want: string,
+  got: string,
+): void {
+  failed.push(
+    `${JSON.stringify(code)} ${what}:\n--- expected\n${want}\n--- got\n${got}`,
+  );
 }
 
 // `code` formatted, or the error formatting it threw, which no expected text holds.
@@ -51,7 +60,10 @@ function agree(cases: string[], _parser: string = "typescript"): void {
 }
 
 // Where Fish prints a form its own way: each row gives the code, our text and the reason.
-function differ(cases: [string, string, string][], _parser: string = "typescript"): void {
+function differ(
+  cases: [string, string, string][],
+  _parser: string = "typescript",
+): void {
   let failed: string[] = [];
   for (let i: usize = 0; i < cases.length; i++) {
     const code = cases[i]![0];
@@ -67,9 +79,17 @@ function roundTrip(cases: string[]): void {
   let failed: string[] = [];
   for (const code of cases) {
     const out = formatted(code);
-    if (shape(out) !== shape(code)) wrong(failed, code, "parses back to another tree", shape(code), shape(out));
+    if (shape(out) !== shape(code))
+      wrong(
+        failed,
+        code,
+        "parses back to another tree",
+        shape(code),
+        shape(out),
+      );
     const again = formatted(out);
-    if (again !== out) wrong(failed, code, "formats differently again", out, again);
+    if (again !== out)
+      wrong(failed, code, "formats differently again", out, again);
   }
   check(failed);
 }
@@ -80,10 +100,25 @@ function keepsComments(cases: string[]): void {
   let failed: string[] = [];
   for (const code of cases) {
     const out = formatted(code);
-    if (texts(out) !== texts(code)) wrong(failed, code, "loses or reorders its comments", texts(code).join("\n"), texts(out).join("\n"));
-    if (shape(out) !== shape(code)) wrong(failed, code, "parses back to another tree", shape(code), shape(out));
+    if (texts(out) !== texts(code))
+      wrong(
+        failed,
+        code,
+        "loses or reorders its comments",
+        texts(code).join("\n"),
+        texts(out).join("\n"),
+      );
+    if (shape(out) !== shape(code))
+      wrong(
+        failed,
+        code,
+        "parses back to another tree",
+        shape(code),
+        shape(out),
+      );
     const again = formatted(out);
-    if (again !== out) wrong(failed, code, "formats differently again", out, again);
+    if (again !== out)
+      wrong(failed, code, "formats differently again", out, again);
   }
   check(failed);
 }
@@ -108,7 +143,8 @@ function golden(cases: [string, string][]): void {
     const got = formatted(c[0]);
     if (got !== c[1]) wrong(failed, c[0], "formats wrongly", c[1], got);
     const again = formatted(c[1]);
-    if (again !== c[1]) wrong(failed, c[1], "doesn't format to itself", c[1], again);
+    if (again !== c[1])
+      wrong(failed, c[1], "doesn't format to itself", c[1], again);
   }
   check(failed);
 }
@@ -611,7 +647,7 @@ test("types, type parameters and type aliases format to text that parses back th
   agree([
     "type A = string;",
     "type A = Foo.Bar.Baz<string, number>;",
-    "type A = -1 | 2 | \"x\" | true | 10n;",
+    'type A = -1 | 2 | "x" | true | 10n;',
     "type A = (string | number)[];",
     "type A = (() => void)[];",
     "type A = (keyof T)[];",
@@ -626,13 +662,13 @@ test("types, type parameters and type aliases format to text that parses back th
     "type A = {\n  a: string };",
     "type A = { a: string, b: number };",
     "type A = {};",
-    "type A = { \"a\": 1; \"b-c\": 2 };",
+    'type A = { "a": 1; "b-c": 2 };',
     "type A = (a: string, b: number) => void;",
     "type A = new (a: string) => A;",
     "type A = abstract new () => object;",
     "type A = <T>(x: T) => T;",
     "type A = (someVeryLongParameterName: string, anotherVeryLongParameterName: number) => Promise<void>;",
-    "type A = \"aaaaaaaaaaaaaaa\" | \"bbbbbbbbbbbbbbbbbb\" | \"cccccccccccccccccc\" | \"dddddddddddddddddd\" | \"e\";",
+    'type A = "aaaaaaaaaaaaaaa" | "bbbbbbbbbbbbbbbbbb" | "cccccccccccccccccc" | "dddddddddddddddddd" | "e";',
     "type A = string | number;",
     "type A = Foo | null;",
     "type A = { a: 1 } | null;",
@@ -647,16 +683,16 @@ test("types, type parameters and type aliases format to text that parses back th
     "type A = keyof (A | B);",
     "type A = keyof typeof x;",
     "type A = T[K];",
-    "type A = T[\"a\"][\"b\"];",
+    'type A = T["a"]["b"];',
     "type A = (A | B)[K];",
     "type A = typeof x;",
     "type A = typeof x.y.z;",
     "type A = typeof f<string>;",
-    "type A = import(\"./module\");",
+    'type A = import("./module");',
     "type A = import('./module').Foo.Bar<string>;",
-    "type A = typeof import(\"./x\");",
-    "type A = T extends string ? \"s\" : \"n\";",
-    "type A = T extends string ? \"string\" : T extends number ? \"number\" : T extends boolean ? \"boolean\" : \"object\";",
+    'type A = typeof import("./x");',
+    'type A = T extends string ? "s" : "n";',
+    'type A = T extends string ? "string" : T extends number ? "number" : T extends boolean ? "boolean" : "object";',
     "type A = T extends (infer U)[] ? U : never;",
     "type A = T extends [infer U extends string] ? U : never;",
     "type A = (T extends string ? 1 : 2) extends 1 ? 3 : 4;",
@@ -769,10 +805,10 @@ test("statements format to text that parses back the same and formats again unch
     ";",
     "for (;;);",
     "if (a); else;",
-    "function f() { \"use strict\"; }",
-    "\"use strict\"; a",
+    'function f() { "use strict"; }',
+    '"use strict"; a',
     "'use strict'",
-    "\"it'\"; \"a\\\"b\"; '\"'; 'plain'",
+    '"it\'"; "a\\"b"; \'"\'; \'plain\'',
     "do ; while (a)",
     "if (a) b; else if (c) d; else e;",
     "for (const x in y) {}",
@@ -798,7 +834,7 @@ test("statements format to text that parses back the same and formats again unch
     "for (i = 0; i < n; i++) x();",
     "for (;;) {}",
     "for (; i < n;) {}",
-    "for (let i = (\"a\" in b); i;) {}",
+    'for (let i = ("a" in b); i;) {}',
     "for (let i = 0; someVeryLongConditionExpression < anotherVeryLongBoundaryValue; i += someStep) {}",
     "for (const someVeryLongVariableName of someVeryLongIterableExpressionName.someProperty.items) {}",
     "for (const [key, value] of Object.entries(obj)) { x(); }",
@@ -819,13 +855,13 @@ test("statements format to text that parses back the same and formats again unch
     "outer: for (const x of y) { for (const z of w) { if (z) continue outer; if (x) break outer; } }",
     "a: b: c();",
     "function f() { debugger; }",
-    "function f() { throw new Error(\"x\"); }",
+    'function f() { throw new Error("x"); }',
     "function f() { return; }",
-    "\"a\"; \"b\"; c(); \"d\";",
+    '"a"; "b"; c(); "d";',
     "function g() { 'use strict'; 'other'; x(); }",
-    "const f = () => { \"use strict\"; };",
-    "{ \"x\"; }",
-    "if (a) \"x\";",
+    'const f = () => { "use strict"; };',
+    '{ "x"; }',
+    'if (a) "x";',
     "for (const x in (a, b)) {}",
     "for (const x of (a, b)) {}",
     "for (let i = 0, someVeryLongVariableName = anotherVeryLongInitialValue; i < someVeryLongLimit; i++) {}",
@@ -851,7 +887,7 @@ test("classes, interfaces and decorators format to text that parses back the sam
     "export default async function f() {}",
     "class A { constructor(@Inject() private readonly foo: Foo) {} }",
     "class A { @(foo.bar[0]) m() {} @(a ? b : c) n() {} }",
-    "class A { \"a\" = 1; \"b\"() {} 'c': string; }",
+    'class A { "a" = 1; "b"() {} \'c\': string; }',
     "class A {}",
     "class A extends B {}",
     "class A extends B.C {}",
@@ -876,7 +912,7 @@ test("classes, interfaces and decorators format to text that parses back the sam
     "new (class {})();",
     "(class {}).name;",
     "class A { set x(value: number) { this._x = value; } get x(): number { return this._x; } }",
-    "class A { 1 = 1; 2.50() {} [Symbol.iterator]() {} \"with-dash\" = 2; }",
+    'class A { 1 = 1; 2.50() {} [Symbol.iterator]() {} "with-dash" = 2; }',
     "interface A { (x: number): string; new (x: number): A; readonly [k: string]: any; m?(): void; get g(): number; set g(v: number); p?: string }",
     "interface A<T> extends B<T> {}",
     "interface A extends B.C {}",
@@ -886,7 +922,7 @@ test("classes, interfaces and decorators format to text that parses back the sam
     "interface SomeVeryLongInterfaceName<TypeParameter> extends SomeBaseInterface<TypeParameter> { a: 1 }",
     "class SomeVeryLongClassName extends SomeVeryLongBaseClassName<WithTypeArguments, AndMore> { x = 1; }",
     "class SomeVeryLongClassName<TypeParameterOne, TypeParameterTwo> implements SomeInterface<TypeParameterOne> {}",
-    "enum Color { Red = \"RED\", Green = \"GREEN\", Blue = \"BLUE\" }",
+    'enum Color { Red = "RED", Green = "GREEN", Blue = "BLUE" }',
     "export default function f() {}",
     "export const { a, b } = c;",
     "@a.b.c() @d class A {}",
@@ -904,13 +940,13 @@ test("classes, interfaces and decorators format to text that parses back the sam
 test("enums, namespaces, declare forms, overloads, imports and exports format to text that parses back the same and formats again unchanged", () => {
   agree([
     "enum A {}",
-    "enum A { B, C = 1, D = \"d\", \"E-F\" = 2, \"G\" = 3 }",
+    'enum A { B, C = 1, D = "d", "E-F" = 2, "G" = 3 }',
     "const enum A { B = 1 << 0, C = B | 2 }",
     "declare enum A { B }",
     "namespace A {}",
     "namespace A.B.C { export const x = 1; }",
     "module A { }",
-    "declare module \"m\" { export function f(): void; }",
+    'declare module "m" { export function f(): void; }',
     "declare module 'm';",
     "declare global { interface Window { x: number } }",
     "declare const x: number;",
@@ -920,23 +956,23 @@ test("enums, namespaces, declare forms, overloads, imports and exports format to
     "declare namespace N { const x: number; }",
     "function f(a: string): void;",
     "function f(a: string): void; function f(a: any) {}",
-    "import a from \"m\";",
-    "import * as ns from \"m\";",
-    "import a, { b, c as d } from \"m\";",
-    "import a, * as ns from \"m\";",
+    'import a from "m";',
+    'import * as ns from "m";',
+    'import a, { b, c as d } from "m";',
+    'import a, * as ns from "m";',
     "import { a } from 'm';",
-    "import { type A, b } from \"m\";",
-    "import type { A } from \"m\";",
-    "import type A from \"m\";",
-    "import \"m\";",
-    "import {} from \"m\";",
-    "import data from \"./data.json\" with { type: \"json\" };",
-    "import x = require(\"m\");",
+    'import { type A, b } from "m";',
+    'import type { A } from "m";',
+    'import type A from "m";',
+    'import "m";',
+    'import {} from "m";',
+    'import data from "./data.json" with { type: "json" };',
+    'import x = require("m");',
     "import x = A.B;",
-    "import type x = require(\"m\");",
-    "import { someVeryLongImportName, anotherVeryLongImportName, yetAnotherImportName } from \"some-module\";",
-    "import { \"a-b\" as ab } from \"m\";",
-    "import defer * as ns from \"m\";",
+    'import type x = require("m");',
+    'import { someVeryLongImportName, anotherVeryLongImportName, yetAnotherImportName } from "some-module";',
+    'import { "a-b" as ab } from "m";',
+    'import defer * as ns from "m";',
     "export const a = 1;",
     "export function f() {}",
     "export class A {}",
@@ -950,15 +986,15 @@ test("enums, namespaces, declare forms, overloads, imports and exports format to
     "export { a as b, c };",
     "export { a };",
     "export {};",
-    "export { a } from \"m\";",
-    "export * from \"m\";",
-    "export * as ns from \"m\";",
-    "export type { A } from \"m\";",
-    "export type * from \"m\";",
+    'export { a } from "m";',
+    'export * from "m";',
+    'export * as ns from "m";',
+    'export type { A } from "m";',
+    'export type * from "m";',
     "export { type A, b };",
     "export = x;",
     "export as namespace X;",
-    "export { someVeryLongExportName, anotherVeryLongExportName, yetAnotherExportName } from \"some-module\";",
+    'export { someVeryLongExportName, anotherVeryLongExportName, yetAnotherExportName } from "some-module";',
     "export abstract class A {}",
     "export default abstract class A {}",
     "export async function f() {}",
@@ -966,69 +1002,165 @@ test("enums, namespaces, declare forms, overloads, imports and exports format to
 });
 
 test("hack-style pipelines format stably", () => {
-  agree([
-    "let result = input |> parse(%) |> validate(%, rules) |> % ?? fallback;",
-    "let squared = 5 |> % * %;",
-    "let chained = value |> f(%) |> g(%) |> h(%);",
-    "let r = someVeryLongInputValueName |> someVeryLongFunctionName(%) |> anotherVeryLongFunction(%, x);",
-    "let nested = list |> map(%, (x) => x |> double(%));",
-    "f(a |> g(%));",
-    "x = (a |> b(%)) + 1;",
-    "let r = someVeryLongInputValueName |> someVeryLongFunctionName(%) |> % ?? someVeryLongFallbackValue;",
-    "f(someVeryLongInputValueName |> someVeryLongFunctionName(%) |> anotherVeryLongFunction(%, x));",
-    "let r = a |> someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, %, argumentNumberThree);",
-    "someVeryLongInputValueName |> someVeryLongFunctionName(%) |> anotherVeryLongFunction(%, xyz);",
-    "const f = (x) => x |> g(%);",
-    "let r = (a |> b(%)) |> c(%);",
-    "let r = a |> (b(%) |> c(%));",
-  ], "babel");
+  agree(
+    [
+      "let result = input |> parse(%) |> validate(%, rules) |> % ?? fallback;",
+      "let squared = 5 |> % * %;",
+      "let chained = value |> f(%) |> g(%) |> h(%);",
+      "let r = someVeryLongInputValueName |> someVeryLongFunctionName(%) |> anotherVeryLongFunction(%, x);",
+      "let nested = list |> map(%, (x) => x |> double(%));",
+      "f(a |> g(%));",
+      "x = (a |> b(%)) + 1;",
+      "let r = someVeryLongInputValueName |> someVeryLongFunctionName(%) |> % ?? someVeryLongFallbackValue;",
+      "f(someVeryLongInputValueName |> someVeryLongFunctionName(%) |> anotherVeryLongFunction(%, x));",
+      "let r = a |> someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, %, argumentNumberThree);",
+      "someVeryLongInputValueName |> someVeryLongFunctionName(%) |> anotherVeryLongFunction(%, xyz);",
+      "const f = (x) => x |> g(%);",
+      "let r = (a |> b(%)) |> c(%);",
+      "let r = a |> (b(%) |> c(%));",
+    ],
+    "babel",
+  );
 });
 
 test("Fish's own syntax prints in the layout of its nearest TypeScript form", () => {
   golden([
-    ["let n = match (value) { case Some(v) => v, case None => 0 };", "let n = match (value) {\n  case Some(v) => v,\n  case None => 0,\n};\n"],
-    ["let size = match (n) { case 0 => \"none\", case 1 | 2 => \"few\", case x if x > 100 => \"many\", case -1 => \"negative\", case _ => \"some\" };", "let size = match (n) {\n  case 0 => \"none\",\n  case 1 | 2 => \"few\",\n  case x if x > 100 => \"many\",\n  case -1 => \"negative\",\n  case _ => \"some\",\n};\n"],
-    ["function f() { return match (response) { case Ok(user) => user.name, case Err(ApiError.NotFound) => \"missing\", case Err(e) => { log(e); return \"error\"; } }; }", "function f() {\n  return match (response) {\n    case Ok(user) => user.name,\n    case Err(ApiError.NotFound) => \"missing\",\n    case Err(e) => {\n      log(e);\n      return \"error\";\n    },\n  };\n}\n"],
-    ["let shape = match (input) { case { kind: \"circle\", radius } => radius * radius, case { kind: \"rect\", size: [w, h] } | { kind: \"square\", size: [w, h] } => w * h, case [first, , ...rest] => first, case Point({ x: 0, y }) => y, case _ => 0 };", "let shape = match (input) {\n  case { kind: \"circle\", radius } => radius * radius,\n  case { kind: \"rect\", size: [w, h] } | { kind: \"square\", size: [w, h] } =>\n    w * h,\n  case [first, , ...rest] => first,\n  case Point({ x: 0, y }) => y,\n  case _ => 0,\n};\n"],
-    ["let r = match (someVeryLongSubjectExpressionName.someProperty.anotherPropertyName.finalOne) { case _ => 0 };", "let r = match (\n  someVeryLongSubjectExpressionName.someProperty.anotherPropertyName.finalOne\n) {\n  case _ => 0,\n};\n"],
-    ["let r = match (x) { case Some(v) => someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, v), case None => ({ a: 1 }), case Other => [1, 2], case A.B(x, y) => x ? someVeryLongConsequentExpressionName : someAlternateValueName };", "let r = match (x) {\n  case Some(v) =>\n    someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, v),\n  case None => ({ a: 1 }),\n  case Other => [1, 2],\n  case A.B(x, y) =>\n    x ? someVeryLongConsequentExpressionName : someAlternateValueName,\n};\n"],
-    ["let r = match (x) { case SomeVeryLongVariantName(someVeryLongBindingName, anotherVeryLongBindingName, third) => 1 };", "let r = match (x) {\n  case SomeVeryLongVariantName(\n    someVeryLongBindingName,\n    anotherVeryLongBindingName,\n    third,\n  ) => 1,\n};\n"],
-    ["let r = match (x) { case Some(v) => someVeryLongConditionNumberOne && someVeryLongConditionNumberTwo && v };", "let r = match (x) {\n  case Some(v) =>\n    someVeryLongConditionNumberOne && someVeryLongConditionNumberTwo && v,\n};\n"],
-    ["let r = match (x) { case 1 => {}, case 2 => (a, b) };", "let r = match (x) {\n  case 1 => {},\n  case 2 => (a, b),\n};\n"],
-    ["match (i) { case 1 => { console.log(i); }, case _ => console.log(i) }", "match (i) {\n  case 1 => {\n    console.log(i);\n  },\n  case _ => console.log(i),\n};\n"],
-    ["let r = \"got \" + match (n) { case 0 => \"zero\", case _ => \"none\" };", "let r =\n  \"got \" +\n  match (n) {\n    case 0 => \"zero\",\n    case _ => \"none\",\n  };\n"],
+    [
+      "let n = match (value) { case Some(v) => v, case None => 0 };",
+      "let n = match (value) {\n  case Some(v) => v,\n  case None => 0,\n};\n",
+    ],
+    [
+      'let size = match (n) { case 0 => "none", case 1 | 2 => "few", case x if x > 100 => "many", case -1 => "negative", case _ => "some" };',
+      'let size = match (n) {\n  case 0 => "none",\n  case 1 | 2 => "few",\n  case x if x > 100 => "many",\n  case -1 => "negative",\n  case _ => "some",\n};\n',
+    ],
+    [
+      'function f() { return match (response) { case Ok(user) => user.name, case Err(ApiError.NotFound) => "missing", case Err(e) => { log(e); return "error"; } }; }',
+      'function f() {\n  return match (response) {\n    case Ok(user) => user.name,\n    case Err(ApiError.NotFound) => "missing",\n    case Err(e) => {\n      log(e);\n      return "error";\n    },\n  };\n}\n',
+    ],
+    [
+      'let shape = match (input) { case { kind: "circle", radius } => radius * radius, case { kind: "rect", size: [w, h] } | { kind: "square", size: [w, h] } => w * h, case [first, , ...rest] => first, case Point({ x: 0, y }) => y, case _ => 0 };',
+      'let shape = match (input) {\n  case { kind: "circle", radius } => radius * radius,\n  case { kind: "rect", size: [w, h] } | { kind: "square", size: [w, h] } =>\n    w * h,\n  case [first, , ...rest] => first,\n  case Point({ x: 0, y }) => y,\n  case _ => 0,\n};\n',
+    ],
+    [
+      "let r = match (someVeryLongSubjectExpressionName.someProperty.anotherPropertyName.finalOne) { case _ => 0 };",
+      "let r = match (\n  someVeryLongSubjectExpressionName.someProperty.anotherPropertyName.finalOne\n) {\n  case _ => 0,\n};\n",
+    ],
+    [
+      "let r = match (x) { case Some(v) => someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, v), case None => ({ a: 1 }), case Other => [1, 2], case A.B(x, y) => x ? someVeryLongConsequentExpressionName : someAlternateValueName };",
+      "let r = match (x) {\n  case Some(v) =>\n    someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, v),\n  case None => ({ a: 1 }),\n  case Other => [1, 2],\n  case A.B(x, y) =>\n    x ? someVeryLongConsequentExpressionName : someAlternateValueName,\n};\n",
+    ],
+    [
+      "let r = match (x) { case SomeVeryLongVariantName(someVeryLongBindingName, anotherVeryLongBindingName, third) => 1 };",
+      "let r = match (x) {\n  case SomeVeryLongVariantName(\n    someVeryLongBindingName,\n    anotherVeryLongBindingName,\n    third,\n  ) => 1,\n};\n",
+    ],
+    [
+      "let r = match (x) { case Some(v) => someVeryLongConditionNumberOne && someVeryLongConditionNumberTwo && v };",
+      "let r = match (x) {\n  case Some(v) =>\n    someVeryLongConditionNumberOne && someVeryLongConditionNumberTwo && v,\n};\n",
+    ],
+    [
+      "let r = match (x) { case 1 => {}, case 2 => (a, b) };",
+      "let r = match (x) {\n  case 1 => {},\n  case 2 => (a, b),\n};\n",
+    ],
+    [
+      "match (i) { case 1 => { console.log(i); }, case _ => console.log(i) }",
+      "match (i) {\n  case 1 => {\n    console.log(i);\n  },\n  case _ => console.log(i),\n};\n",
+    ],
+    [
+      'let r = "got " + match (n) { case 0 => "zero", case _ => "none" };',
+      'let r =\n  "got " +\n  match (n) {\n    case 0 => "zero",\n    case _ => "none",\n  };\n',
+    ],
     ["const x = comptime fib(10);", "const x = comptime fib(10);\n"],
     ["const y = (comptime f()).x;", "const y = (comptime f()).x;\n"],
     ["comptime { const a = 1; }", "comptime {\n  const a = 1;\n}\n"],
     ["comptime {}", "comptime {\n}\n"],
     ["function f(comptime n: i64) {}", "function f(comptime n: i64) {}\n"],
     ["const p = unsafe { deref(ptr) };", "const p = unsafe { deref(ptr) };\n"],
-    ["const p = unsafe { someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, argumentNumber3) };", "const p = unsafe {\n  someVeryLongFunctionName(\n    argumentNumberOne,\n    argumentNumberTwo,\n    argumentNumber3,\n  )\n};\n"],
+    [
+      "const p = unsafe { someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, argumentNumber3) };",
+      "const p = unsafe {\n  someVeryLongFunctionName(\n    argumentNumberOne,\n    argumentNumberTwo,\n    argumentNumber3,\n  )\n};\n",
+    ],
     ["unsafe { free(p); }", "unsafe {\n  free(p);\n}\n"],
-    ["macro function m(a: Ast): Ast { return a; }", "macro function m(a: Ast): Ast {\n  return a;\n}\n"],
-    ["lint function l(a: AstStmt): AstLint[] { return []; }", "lint function l(a: AstStmt): AstLint[] {\n  return [];\n}\n"],
-    ["@derive(Json) type Point = { x: i64; y: i64 };", "@derive(Json) type Point = { x: i64; y: i64 };\n"],
-    ["@derive(Json)\ntype Point = { x: i64; y: i64 };", "@derive(Json)\ntype Point = { x: i64; y: i64 };\n"],
+    [
+      "macro function m(a: Ast): Ast { return a; }",
+      "macro function m(a: Ast): Ast {\n  return a;\n}\n",
+    ],
+    [
+      "lint function l(a: AstStmt): AstLint[] { return []; }",
+      "lint function l(a: AstStmt): AstLint[] {\n  return [];\n}\n",
+    ],
+    [
+      "@derive(Json) type Point = { x: i64; y: i64 };",
+      "@derive(Json) type Point = { x: i64; y: i64 };\n",
+    ],
+    [
+      "@derive(Json)\ntype Point = { x: i64; y: i64 };",
+      "@derive(Json)\ntype Point = { x: i64; y: i64 };\n",
+    ],
     ["@memo function f() {}", "@memo function f() {}\n"],
     ["@a @b\ninterface I { x: i64 }", "@a\n@b\ninterface I {\n  x: i64;\n}\n"],
     ["@derive(Eq) enum E { A, B }", "@derive(Eq)\nenum E {\n  A,\n  B,\n}\n"],
-    ["enum Shape { Circle(f64), Rect(f64, f64), Empty }", "enum Shape {\n  Circle(f64),\n  Rect(f64, f64),\n  Empty,\n}\n"],
-    ["enum Result<T, E> { Ok(T), Err(E) }", "enum Result<T, E> {\n  Ok(T),\n  Err(E),\n}\n"],
-    ["enum E { A(SomeVeryLongTypeNameNumberOne, AnotherVeryLongTypeNameNumberTwo, ThirdTypeName) }", "enum E {\n  A(\n    SomeVeryLongTypeNameNumberOne,\n    AnotherVeryLongTypeNameNumberTwo,\n    ThirdTypeName,\n  ),\n}\n"],
-    ["function f(): i64 throws ParseError { return 1; }", "function f(): i64 throws ParseError {\n  return 1;\n}\n"],
-    ["function someVeryLongFunctionName(argumentNumberOne: string): SomeVeryLongReturnType throws SomeError {}", "function someVeryLongFunctionName(\n  argumentNumberOne: string,\n): SomeVeryLongReturnType throws SomeError {}\n"],
-    ["class A { m(): void throws E {} }", "class A {\n  m(): void throws E {}\n}\n"],
-    ["const f = (s: string): i64 throws E => 1;", "const f = (s: string): i64 throws E => 1;\n"],
-    ["let g: (x: string) => i64 throws E | F;", "let g: (x: string) => i64 throws E | F;\n"],
-    ["function a(): (() => i64) throws A { return f; }", "function a(): (() => i64) throws A {\n  return f;\n}\n"],
-    ["type H = () => (() => i64) throws A;", "type H = () => (() => i64) throws A;\n"],
-    ["type K = () => (() => i64 throws A);", "type K = () => () => i64 throws A;\n"],
+    [
+      "enum Shape { Circle(f64), Rect(f64, f64), Empty }",
+      "enum Shape {\n  Circle(f64),\n  Rect(f64, f64),\n  Empty,\n}\n",
+    ],
+    [
+      "enum Result<T, E> { Ok(T), Err(E) }",
+      "enum Result<T, E> {\n  Ok(T),\n  Err(E),\n}\n",
+    ],
+    [
+      "enum E { A(SomeVeryLongTypeNameNumberOne, AnotherVeryLongTypeNameNumberTwo, ThirdTypeName) }",
+      "enum E {\n  A(\n    SomeVeryLongTypeNameNumberOne,\n    AnotherVeryLongTypeNameNumberTwo,\n    ThirdTypeName,\n  ),\n}\n",
+    ],
+    [
+      "function f(): i64 throws ParseError { return 1; }",
+      "function f(): i64 throws ParseError {\n  return 1;\n}\n",
+    ],
+    [
+      "function someVeryLongFunctionName(argumentNumberOne: string): SomeVeryLongReturnType throws SomeError {}",
+      "function someVeryLongFunctionName(\n  argumentNumberOne: string,\n): SomeVeryLongReturnType throws SomeError {}\n",
+    ],
+    [
+      "class A { m(): void throws E {} }",
+      "class A {\n  m(): void throws E {}\n}\n",
+    ],
+    [
+      "const f = (s: string): i64 throws E => 1;",
+      "const f = (s: string): i64 throws E => 1;\n",
+    ],
+    [
+      "let g: (x: string) => i64 throws E | F;",
+      "let g: (x: string) => i64 throws E | F;\n",
+    ],
+    [
+      "function a(): (() => i64) throws A { return f; }",
+      "function a(): (() => i64) throws A {\n  return f;\n}\n",
+    ],
+    [
+      "type H = () => (() => i64) throws A;",
+      "type H = () => (() => i64) throws A;\n",
+    ],
+    [
+      "type K = () => (() => i64 throws A);",
+      "type K = () => () => i64 throws A;\n",
+    ],
     ["const f = move (x) => x + 1;", "const f = move (x) => x + 1;\n"],
-    ["const f = move () => { await g(); };", "const f = move () => {\n  await g();\n};\n"],
-    ["const x = a ?? throw new Error(\"missing\");", "const x = a ?? (throw new Error(\"missing\"));\n"],
-    ["import defer * as ns from \"m\";", "import defer * as ns from \"m\";\n"],
-    ["let r = match (x) { case { kind: \"rect\", size: [someVeryLongWidthName, someVeryLongHeightName] } | { kind: \"square\" } => 1 };", "let r = match (x) {\n  case { kind: \"rect\", size: [someVeryLongWidthName, someVeryLongHeightName] }\n    | { kind: \"square\" } => 1,\n};\n"],
-    ["let r = match (x) { case Some(A | B) => 1, case [{ a }, [b]] => 2 };", "let r = match (x) {\n  case Some(A | B) => 1,\n  case [{ a }, [b]] => 2,\n};\n"],
+    [
+      "const f = move () => { await g(); };",
+      "const f = move () => {\n  await g();\n};\n",
+    ],
+    [
+      'const x = a ?? throw new Error("missing");',
+      'const x = a ?? (throw new Error("missing"));\n',
+    ],
+    ['import defer * as ns from "m";', 'import defer * as ns from "m";\n'],
+    [
+      'let r = match (x) { case { kind: "rect", size: [someVeryLongWidthName, someVeryLongHeightName] } | { kind: "square" } => 1 };',
+      'let r = match (x) {\n  case { kind: "rect", size: [someVeryLongWidthName, someVeryLongHeightName] }\n    | { kind: "square" } => 1,\n};\n',
+    ],
+    [
+      "let r = match (x) { case Some(A | B) => 1, case [{ a }, [b]] => 2 };",
+      "let r = match (x) {\n  case Some(A | B) => 1,\n  case [{ a }, [b]] => 2,\n};\n",
+    ],
     ["const x = comptime new Foo();", "const x = comptime new Foo();\n"],
     ["let r = a |> f(%);", "let r = a |> f(%);\n"],
   ]);
@@ -1036,15 +1168,42 @@ test("Fish's own syntax prints in the layout of its nearest TypeScript form", ()
 
 test("Fish prints these differently from Prettier, on purpose", () => {
   differ([
-    ["const n=5.", "const n = 5.0;\n", "Fish's floats and integers are different types, and `5` is an integer"],
-    ["x = 5. / 2;", "x = 5.0 / 2;\n", "Fish's floats and integers are different types, and `5` is an integer"],
-    ["x = 1e0;", "x = 1.0;\n", "Fish's floats and integers are different types, and `1` is an integer"],
-    ["for (let i = (a in b) instanceof c; ;) {}", "for (let i = (a in b) instanceof c; ;) {}\n", "Prettier drops the parentheses, and the `in` then ends the head"],
+    [
+      "const n=5.",
+      "const n = 5.0;\n",
+      "Fish's floats and integers are different types, and `5` is an integer",
+    ],
+    [
+      "x = 5. / 2;",
+      "x = 5.0 / 2;\n",
+      "Fish's floats and integers are different types, and `5` is an integer",
+    ],
+    [
+      "x = 1e0;",
+      "x = 1.0;\n",
+      "Fish's floats and integers are different types, and `1` is an integer",
+    ],
+    [
+      "for (let i = (a in b) instanceof c; ;) {}",
+      "for (let i = (a in b) instanceof c; ;) {}\n",
+      "Prettier drops the parentheses, and the `in` then ends the head",
+    ],
   ]);
-  differ([
-    ["x = (n |> isValid(%)) ? 1 : 2;", "x = (n |> isValid(%)) ? 1 : 2;\n", "without them `?:` would bind inside the pipeline's last step"],
-    ["x = a ? (n |> f(%)) : (m |> g(%));", "x = a ? (n |> f(%)) : (m |> g(%));\n", "without them the branches would swallow the rest of the pipeline"],
-  ], "babel");
+  differ(
+    [
+      [
+        "x = (n |> isValid(%)) ? 1 : 2;",
+        "x = (n |> isValid(%)) ? 1 : 2;\n",
+        "without them `?:` would bind inside the pipeline's last step",
+      ],
+      [
+        "x = a ? (n |> f(%)) : (m |> g(%));",
+        "x = a ? (n |> f(%)) : (m |> g(%));\n",
+        "without them the branches would swallow the rest of the pipeline",
+      ],
+    ],
+    "babel",
+  );
 });
 
 test("forms whose parentheses or quotes were once lost print back to the same tree", () => {
@@ -1067,10 +1226,10 @@ test("forms whose parentheses or quotes were once lost print back to the same tr
     "y = (unsafe { p })!;",
     "(unsafe { f })();",
     "(unsafe { x }) + 1;",
-    "import { \"from\" as x } from \"m\";",
-    "export { a as \"a-b\" };",
-    "export * as \"a-b\" from \"m\";",
-    "export { \"a-b\" as \"c-d\" } from \"m\";",
+    'import { "from" as x } from "m";',
+    'export { a as "a-b" };',
+    'export * as "a-b" from "m";',
+    'export { "a-b" as "c-d" } from "m";',
     "new (a?.m)(b);",
     "new (a?.b.c)();",
     "x = new (a?.m`t`)(b);",
@@ -1101,7 +1260,10 @@ test("output the parser can't read back is the formatter's error, not the user's
     format(src);
   } catch (e) {
     if (e instanceof CompileError) caught = `a CompileError: ${e.message}`;
-    else if (e.message.startsWith("the formatter produced output that doesn't parse")) caught = "the formatter's error";
+    else if (
+      e.message.startsWith("the formatter produced output that doesn't parse")
+    )
+      caught = "the formatter's error";
     else caught = `another error: ${e.message}`;
   }
   assert(caught === "the formatter's error", `format threw ${caught}`);
@@ -1128,7 +1290,7 @@ test("comments before, after and between statements, members and declarations fo
     "class A {\n    /**\n       * Doc.\n         * more\n     */\n  m() {}\n  // last\n}",
     "if (a) {\n  // c\n}",
     "/* a */ /* b */ x;",
-    "\"use strict\";\na();",
+    '"use strict";\na();',
     "a; /* one */ /* two */\nb; // x\n// y\nc;",
     "const x = 1; /* trailing block */",
     "if (a) {\n  b; // end\n} // after if",
@@ -1141,7 +1303,7 @@ test("comments before, after and between statements, members and declarations fo
     "try {\n  // trying\n} catch {\n  // caught\n} finally {\n  // done\n}",
     "label: {\n  // in label\n}",
     "class D {\n  // only comment\n}",
-    "declare module \"m\" {\n  // inside\n}",
+    'declare module "m" {\n  // inside\n}',
     "namespace N {\n  // inside\n  export const a = 1;\n}",
   ]);
 });
@@ -1152,12 +1314,12 @@ test("blank lines collapse to one where Prettier keeps them, and CRLF sources re
     "a;\n\n\n\nb;",
     "// leading\nconst a = 1; // trailing\n/* block */\nfunction f() {}\n\n/** Doc for g. */\nexport function g() {}",
     "class A {\n  // before field\n  x = 1; // after field\n\n  /**\n   * Method doc.\n   */\n  m() {}\n\n\n  /* block before */ n() {}\n}",
-    "/**\n * File doc.\n */\n\nimport a from \"a\"; // why\n\n// section\nexport const b = 1;",
+    '/**\n * File doc.\n */\n\nimport a from "a"; // why\n\n// section\nexport const b = 1;',
     "interface I {\n  // first\n  a: string; // a's type\n\n\n  b: number;\n}",
     "enum E {\n  A, // the first\n\n\n  B,\n  // trailing in enum\n}",
     "const o = {\n  a: 1,\n\n\n  b: 2,\n  // last\n};",
     "switch (x) {\n  // before case\n  case 1:\n    a();\n\n\n  case 2: // on case\n    b();\n  default:\n    // in default\n}",
-    "\"use strict\";\n\n\na();",
+    '"use strict";\n\n\na();',
     "a;\n\n\n// lonely\n\n\nb;",
     "function f() {\n\n\n  a;\n\n\n  b;\n\n\n}",
     "type T = {\n  a: string;\n\n  b: number;\n};",
@@ -1197,7 +1359,7 @@ test("comments inside expressions, types, parameters and arguments format to tex
     "const v = // value\n  { a: 1 };",
     "const v = /* value */ 1;",
     "let v = {\n  a: 1, // one\n  // before b\n  b: 2,\n};",
-    "import {\n  a, // the a\n  b,\n} from \"m\";",
+    'import {\n  a, // the a\n  b,\n} from "m";',
     "export {\n  // first\n  a,\n};",
     "function g(): void /* returns */ {}",
     "call(a, b /* last */);",
@@ -1218,7 +1380,7 @@ test("comments inside expressions, types, parameters and arguments format to tex
     "function f<\n  // the type\n  T,\n>(x: T) {}",
     "type M = {\n  readonly [K in keyof T]: T[K]; // each\n};",
     "const o = {\n  // leading key\n  a: 1,\n  b: /* inline */ 2,\n  c: 3, // trailing\n};",
-    "import a, // default\n{ b } from \"m\";",
+    'import a, // default\n{ b } from "m";',
     "export const x = 1; // exported",
     "foo(a, b, c); // done",
     "foo(veryLongArgumentNumberOne, veryLongArgumentNumberTwo, // why\n  three);",
@@ -1239,7 +1401,7 @@ test("comments inside expressions, types, parameters and arguments format to tex
     "const value = someFunction(/* inline */ argument);",
     "a = b /* after b */;",
     "return; // never",
-    "let x: /* type */ string = \"a\";",
+    'let x: /* type */ string = "a";',
     "for (const a of b) /* body */ c();",
     "const fn = (/* nothing */) => 1;",
     "label: // why\nfor (;;) {}",
@@ -1247,39 +1409,84 @@ test("comments inside expressions, types, parameters and arguments format to tex
 });
 
 test("comments around pipeline stages format stably", () => {
-  agree([
-    "let r = input\n  // parse it\n  |> parse(%)\n  |> validate(%); // checked",
-    "let r = input |> parse(%) /* parsed */ |> validate(%);",
-    "let r = input // raw\n  |> parse(%);",
-    "let r = input |> f(%); // done",
-  ], "babel");
+  agree(
+    [
+      "let r = input\n  // parse it\n  |> parse(%)\n  |> validate(%); // checked",
+      "let r = input |> parse(%) /* parsed */ |> validate(%);",
+      "let r = input // raw\n  |> parse(%);",
+      "let r = input |> f(%); // done",
+    ],
+    "babel",
+  );
 });
 
 test("comments in Fish's own syntax print in the place of their nearest TypeScript form", () => {
   golden([
-    ["let n = match (value) {\n  // the present case\n  case Some(v) => v, // just v\n  /* absent */\n  case None => 0,\n};", "let n = match (value) {\n  // the present case\n  case Some(v) => v, // just v\n  /* absent */\n  case None => 0,\n};\n"],
-    ["let n = match (value) {\n  case Some(v) => {\n    // inside the arm\n    return v;\n  },\n  case _ => 0,\n};", "let n = match (value) {\n  case Some(v) => {\n    // inside the arm\n    return v;\n  },\n  case _ => 0,\n};\n"],
-    ["let n = match (value) {\n  case 1 | // one\n    2 => \"few\",\n  case _ => \"some\",\n};", "let n = match (value) {\n  case 1 // one\n    | 2 => \"few\",\n  case _ => \"some\",\n};\n"],
-    ["let n = match (value) {\n  case { kind: \"a\", // the kind\n    x } => x,\n  case _ => 0,\n};", "let n = match (value) {\n  case {\n    kind: \"a\", // the kind\n    x,\n  } => x,\n  case _ => 0,\n};\n"],
-    ["let n = match (value) {\n  case x if x > 0 => // positive\n    x,\n  case _ => 0,\n};", "let n = match (value) {\n  case x if x > 0 =>\n    // positive\n    x,\n  case _ => 0,\n};\n"],
-    ["let n = match (value) {\n  // nothing yet\n};", "let n = match (value) {\n  // nothing yet\n};\n"],
-    ["comptime {\n  // at compile time\n  const a = 1; // one\n}", "comptime {\n  // at compile time\n  const a = 1; // one\n}\n"],
+    [
+      "let n = match (value) {\n  // the present case\n  case Some(v) => v, // just v\n  /* absent */\n  case None => 0,\n};",
+      "let n = match (value) {\n  // the present case\n  case Some(v) => v, // just v\n  /* absent */\n  case None => 0,\n};\n",
+    ],
+    [
+      "let n = match (value) {\n  case Some(v) => {\n    // inside the arm\n    return v;\n  },\n  case _ => 0,\n};",
+      "let n = match (value) {\n  case Some(v) => {\n    // inside the arm\n    return v;\n  },\n  case _ => 0,\n};\n",
+    ],
+    [
+      'let n = match (value) {\n  case 1 | // one\n    2 => "few",\n  case _ => "some",\n};',
+      'let n = match (value) {\n  case 1 // one\n    | 2 => "few",\n  case _ => "some",\n};\n',
+    ],
+    [
+      'let n = match (value) {\n  case { kind: "a", // the kind\n    x } => x,\n  case _ => 0,\n};',
+      'let n = match (value) {\n  case {\n    kind: "a", // the kind\n    x,\n  } => x,\n  case _ => 0,\n};\n',
+    ],
+    [
+      "let n = match (value) {\n  case x if x > 0 => // positive\n    x,\n  case _ => 0,\n};",
+      "let n = match (value) {\n  case x if x > 0 =>\n    // positive\n    x,\n  case _ => 0,\n};\n",
+    ],
+    [
+      "let n = match (value) {\n  // nothing yet\n};",
+      "let n = match (value) {\n  // nothing yet\n};\n",
+    ],
+    [
+      "comptime {\n  // at compile time\n  const a = 1; // one\n}",
+      "comptime {\n  // at compile time\n  const a = 1; // one\n}\n",
+    ],
     ["comptime {\n  // empty\n}", "comptime {\n  // empty\n}\n"],
     ["unsafe {\n  free(p); // freed\n}", "unsafe {\n  free(p); // freed\n}\n"],
-    ["const p = unsafe { /* raw */ deref(ptr) };", "const p = unsafe { /* raw */ deref(ptr) };\n"],
-    ["const x = comptime /* now */ fib(10);", "const x = comptime /* now */ fib(10);\n"],
-    ["// the macro\n@derive(Json) // derived\ntype Point = { x: i64 };", "// the macro\n@derive(Json) // derived\ntype Point = { x: i64 };\n"],
-    ["/** Macro doc. */\nmacro function m(a: Ast): Ast {\n  return a; // as is\n}", "/** Macro doc. */\nmacro function m(a: Ast): Ast {\n  return a; // as is\n}\n"],
-    ["enum Shape {\n  // round\n  Circle(f64), // radius\n  Rect(f64, f64),\n}", "enum Shape {\n  // round\n  Circle(f64), // radius\n  Rect(f64, f64),\n}\n"],
-    ["function f(): i64 throws E /* may fail */ {\n  return 1;\n}", "function f(): i64 throws E /* may fail */ {\n  return 1;\n}\n"],
-    ["const f = move (x) => x; // moved", "const f = move (x) => x; // moved\n"],
+    [
+      "const p = unsafe { /* raw */ deref(ptr) };",
+      "const p = unsafe { /* raw */ deref(ptr) };\n",
+    ],
+    [
+      "const x = comptime /* now */ fib(10);",
+      "const x = comptime /* now */ fib(10);\n",
+    ],
+    [
+      "// the macro\n@derive(Json) // derived\ntype Point = { x: i64 };",
+      "// the macro\n@derive(Json) // derived\ntype Point = { x: i64 };\n",
+    ],
+    [
+      "/** Macro doc. */\nmacro function m(a: Ast): Ast {\n  return a; // as is\n}",
+      "/** Macro doc. */\nmacro function m(a: Ast): Ast {\n  return a; // as is\n}\n",
+    ],
+    [
+      "enum Shape {\n  // round\n  Circle(f64), // radius\n  Rect(f64, f64),\n}",
+      "enum Shape {\n  // round\n  Circle(f64), // radius\n  Rect(f64, f64),\n}\n",
+    ],
+    [
+      "function f(): i64 throws E /* may fail */ {\n  return 1;\n}",
+      "function f(): i64 throws E /* may fail */ {\n  return 1;\n}\n",
+    ],
+    [
+      "const f = move (x) => x; // moved",
+      "const f = move (x) => x; // moved\n",
+    ],
   ]);
 });
 
 test("spreads in object literals and blank lines after parenthesized endings format to text that parses back the same and formats again unchanged", () => {
   agree([
     "x = { ...(a && { b }), ...(c ? d : e), ...(await f), ...g };",
-    "export type A = Span & (\n  | { kind: \"a\" }\n  | { kind: \"b\" }\n);\n\nexport type B = string;",
+    'export type A = Span & (\n  | { kind: "a" }\n  | { kind: "b" }\n);\n\nexport type B = string;',
     "type A = (string);\n\ntype B = number;",
   ]);
 });
@@ -1327,17 +1534,41 @@ test("a comment spanning lines before a token that can't follow a line break wai
 });
 
 test("a one-line comment before such a token stays in place without flushing a pending line comment", () => {
-  agree(["type R = A /* c */[];", "x = a /* c */!;", "x = a /* c */++;", "x = a /* c */ as T;", "type R = A /* c */ extends B ? C : D;"]);
+  agree([
+    "type R = A /* c */[];",
+    "x = a /* c */!;",
+    "x = a /* c */++;",
+    "x = a /* c */ as T;",
+    "type R = A /* c */ extends B ? C : D;",
+  ]);
   // Prettier flushes the line comment here, putting a line break before `[]` and splitting the
   // declaration; the tree is kept at the cost of the comments' order.
   let failed: string[] = [];
-  const codes = ["type R = A[ // c2\n] /* c3 */ [];", "const os: (string | null // c1\n)/** c2 */[] = [null];"];
+  const codes = [
+    "type R = A[ // c2\n] /* c3 */ [];",
+    "const os: (string | null // c1\n)/** c2 */[] = [null];",
+  ];
   for (const code of codes) {
     const out = formatted(code);
-    if (shape(out) !== shape(code)) wrong(failed, code, "parses back to another tree", shape(code), shape(out));
-    if (sortedTexts(out) !== sortedTexts(code)) wrong(failed, code, "loses a comment", sortedTexts(code), sortedTexts(out));
+    if (shape(out) !== shape(code))
+      wrong(
+        failed,
+        code,
+        "parses back to another tree",
+        shape(code),
+        shape(out),
+      );
+    if (sortedTexts(out) !== sortedTexts(code))
+      wrong(
+        failed,
+        code,
+        "loses a comment",
+        sortedTexts(code),
+        sortedTexts(out),
+      );
     const again = formatted(out);
-    if (again !== out) wrong(failed, code, "formats differently again", out, again);
+    if (again !== out)
+      wrong(failed, code, "formats differently again", out, again);
   }
   check(failed);
 });
@@ -1345,7 +1576,10 @@ test("a one-line comment before such a token stays in place without flushing a p
 // What `assertSameProgram` makes of `after` against the tree of `before`: "same", or what it threw.
 function meaningOf(before: string, after: string): string {
   try {
-    assertSameProgram(programShape(parse(before, { last: 0 })), parse(after, { last: 0 }));
+    assertSameProgram(
+      programShape(parse(before, { last: 0 })),
+      parse(after, { last: 0 }),
+    );
     return "same";
   } catch (e) {
     return e.message;
@@ -1354,7 +1588,10 @@ function meaningOf(before: string, after: string): string {
 
 test("output whose tree differs from the source's is refused as a change of meaning", () => {
   const changed = meaningOf("x = a - (b - c);", "x = a - b - c;");
-  assert(changed.includes("the formatter changed the program's meaning"), `a changed meaning gave: ${changed}`);
+  assert(
+    changed.includes("the formatter changed the program's meaning"),
+    `a changed meaning gave: ${changed}`,
+  );
   const kept = meaningOf("x = a - (b - c);", "x = (a - (b - c));");
   assert(kept === "same", `redundant parentheses gave: ${kept}`);
   const regrouped = meaningOf("x = a && (b && c);", "x = a && b && c;");
@@ -1364,7 +1601,8 @@ test("output whose tree differs from the source's is refused as a change of mean
 test("comments that fall back to an enclosing node are moved in time linear in their number", () => {
   linear(1600, (n) => {
     let lines: string[] = [];
-    for (let i: usize = 0; i < n; i++) lines.push(`import /* c${i} */ * as m${i} from "m${i}";`);
+    for (let i: usize = 0; i < n; i++)
+      lines.push(`import /* c${i} */ * as m${i} from "m${i}";`);
     const out = formatted(lines.join("\n"));
     assert(!out.startsWith("<format threw"), out);
   });
@@ -1374,7 +1612,7 @@ test("comments anywhere are kept, in order, with the tree the same and formattin
   keepsComments([
     "print(w!.c /* c2 */ !.next());",
     "@named( /* c1 */ 1) function f(\n// c2\n\n/* c3 */\n) {}",
-    "type Clash = \n// c1\n{ [K in \"a\" | \"b\" as\n// c2\n \"same\"]: // c3\n i64 };",
+    'type Clash = \n// c1\n{ [K in "a" | "b" as\n// c2\n "same"]: // c3\n i64 };',
     "function f() { return (// c\n a); }",
     "function f() { return a\n// c\n.b }",
     "function f() { return (/* a\n b */ x) }",
@@ -1386,9 +1624,9 @@ test("comments anywhere are kept, in order, with the tree the same and formattin
     "for/*c1*/ (let i = 0; i < 1; i++) {}",
     "for (const x of// c1\n xs) {}",
     "for (let i = // c1\n0; i < 50; i++) {}",
-    "import /*c1*/* as fs from \"node:fs\";",
-    "import m = require(\"./other\") /* c1 */ ;",
-    "export * from // c2\n  /* c3 */ \"./doubling\";",
+    'import /*c1*/* as fs from "node:fs";',
+    'import m = require("./other") /* c1 */ ;',
+    'export * from // c2\n  /* c3 */ "./doubling";',
     "export { add, times3 as /*c3*/triple };",
     "class // c1\nDog extends Animal {}",
     "class Dog\n// c1\n extends Animal {}",
@@ -1422,9 +1660,9 @@ test("comments anywhere are kept, in order, with the tree the same and formattin
     "function* g() { yield (// c\n a); }",
     "function f(t: [/* c */]) {}",
     "x = `${a /* c */}`;",
-    "t[0]  // c1\n= \"x\";// c2\nconsole.log(t[ // c3\n1]);",
+    't[0]  // c1\n= "x";// c2\nconsole.log(t[ // c3\n1]);',
     "function deep<T>(x // c1\n:// c2\n T, n: i64) {}",
-    "import React/** c1 */, { useState } from \"react\";\nconst lazy = await import// c2\n(\"./lazy.ts\");",
+    'import React/** c1 */, { useState } from "react";\nconst lazy = await import// c2\n("./lazy.ts");',
   ]);
 });
 
@@ -1432,7 +1670,10 @@ test("a template's CR and CRLF line endings read as LF, as JavaScript reads them
   // The two programs differ only in the template, so comparing their trees compares the templates.
   const cr = shape("x = `a\rb\r\nc`;");
   const lf = shape("x = `a\nb\nc`;");
-  assert(cr === lf, `the template's tree:\n--- expected\n${lf}\n--- got\n${cr}`);
+  assert(
+    cr === lf,
+    `the template's tree:\n--- expected\n${lf}\n--- got\n${cr}`,
+  );
   const out = formatted("x = `a\r\nb${c}\rd`;\r\n");
   assert(out === "x = `a\nb${c}\nd`;\n", `formatted as ${JSON.stringify(out)}`);
 });
@@ -1448,38 +1689,167 @@ test("a long array of numbers fills its lines in time linear in its length", () 
 
 test("@blocking prints on its own line before a function, an exported one and a declare function", () => {
   differ([
-    ["@blocking function f() {}", "@blocking\nfunction f() {}\n", "Fish's mark for a function that blocks its thread"],
-    ["@blocking export function f() {}", "@blocking\nexport function f() {}\n", "Fish's mark for a function that blocks its thread"],
-    ["export @blocking function f() {}", "@blocking\nexport function f() {}\n", "Fish's mark for a function that blocks its thread"],
-    ["@blocking declare function f(): void;", "@blocking\ndeclare function f(): void;\n", "Fish's mark for a function that blocks its thread"],
+    [
+      "@blocking function f() {}",
+      "@blocking\nfunction f() {}\n",
+      "Fish's mark for a function that blocks its thread",
+    ],
+    [
+      "@blocking export function f() {}",
+      "@blocking\nexport function f() {}\n",
+      "Fish's mark for a function that blocks its thread",
+    ],
+    [
+      "export @blocking function f() {}",
+      "@blocking\nexport function f() {}\n",
+      "Fish's mark for a function that blocks its thread",
+    ],
+    [
+      "@blocking declare function f(): void;",
+      "@blocking\ndeclare function f(): void;\n",
+      "Fish's mark for a function that blocks its thread",
+    ],
   ]);
 });
 
 test("@inline and @cold print on their own lines before a function and an exported one", () => {
   differ([
-    ["@inline function f() {}", "@inline\nfunction f() {}\n", "Fish's inlining hint"],
-    ['@inline("always") @cold function f() {}', '@inline("always")\n@cold\nfunction f() {}\n', "Fish's inlining and cold hints"],
-    ['@blocking @inline("never") export function f() {}', '@blocking\n@inline("never")\nexport function f() {}\n', "Fish's marks on an exported function"],
+    [
+      "@inline function f() {}",
+      "@inline\nfunction f() {}\n",
+      "Fish's inlining hint",
+    ],
+    [
+      '@inline("always") @cold function f() {}',
+      '@inline("always")\n@cold\nfunction f() {}\n',
+      "Fish's inlining and cold hints",
+    ],
+    [
+      '@blocking @inline("never") export function f() {}',
+      '@blocking\n@inline("never")\nexport function f() {}\n',
+      "Fish's marks on an exported function",
+    ],
   ]);
 });
 
 test("a declared C function's macros print before declare, its parameters' in place", () => {
   differ([
-    ["@owns declare function f(): MutPtr<T>;", "@owns declare function f(): MutPtr<T>;\n", "std:ffi's annotations on a C declaration"],
-    ["@borrows declare function g(@owns p: MutPtr<T>): i32;", "@borrows declare function g(@owns p: MutPtr<T>): i32;\n", "std:ffi's annotations on a C declaration"],
+    [
+      "@owns declare function f(): MutPtr<T>;",
+      "@owns declare function f(): MutPtr<T>;\n",
+      "std:ffi's annotations on a C declaration",
+    ],
+    [
+      "@borrows declare function g(@owns p: MutPtr<T>): i32;",
+      "@borrows declare function g(@owns p: MutPtr<T>): i32;\n",
+      "std:ffi's annotations on a C declaration",
+    ],
   ]);
+});
+
+// A file mixing formatted and unformatted lines, for range formatting: line 4 is inside `f`.
+function ranged(): string {
+  return "const   a=1\nfunction f(){\nlet x=1\n  let   y=2\nreturn x+y\n}\nconst b=2\n";
+}
+
+// `src` formatted over lines `first` to `last`, or what formatting threw.
+function inRange(src: string, first: i64, last: i64): string {
+  try {
+    return formatRange(src, first, last);
+  } catch (e) {
+    return `<formatRange threw: ${e.message}>`;
+  }
+}
+
+test("a range formats the statements its lines touch and leaves every other line as written", () => {
+  same(
+    inRange(ranged(), 1, 1),
+    "const a = 1;\nfunction f(){\nlet x=1\n  let   y=2\nreturn x+y\n}\nconst b=2\n",
+    "line 1",
+  );
+  same(
+    inRange(ranged(), 2, 6),
+    "const   a=1\nfunction f() {\n  let x = 1;\n  let y = 2;\n  return x + y;\n}\nconst b=2\n",
+    "the whole function",
+  );
+  same(
+    inRange(ranged(), 5, 7),
+    "const   a=1\nfunction f() {\n  let x = 1;\n  let y = 2;\n  return x + y;\n}\nconst b = 2;\n",
+    "the function's end and the next statement",
+  );
+});
+
+test("a range inside a function formats just the statements it touches there, indented as the whole file would be", () => {
+  same(
+    inRange(ranged(), 4, 4),
+    "const   a=1\nfunction f(){\nlet x=1\n  let y = 2;\nreturn x+y\n}\nconst b=2\n",
+    "line 4",
+  );
+  same(
+    inRange(ranged(), 3, 4),
+    "const   a=1\nfunction f(){\n  let x = 1;\n  let y = 2;\nreturn x+y\n}\nconst b=2\n",
+    "lines 3 and 4",
+  );
+});
+
+test("a range touching no statement leaves the file as it is, and a broken file is still an error", () => {
+  same(inRange(ranged(), 40, 50), ranged(), "lines past the end");
+  same(
+    inRange("let a=1\n\n\nlet b=2\n", 2, 3),
+    "let a=1\n\n\nlet b=2\n",
+    "blank lines",
+  );
+  let threw = false;
+  try {
+    formatRange("const = 1\n", 1, 1);
+  } catch (e) {
+    threw = e instanceof CompileError;
+  }
+  assert(threw, "a file that doesn't parse throws its CompileError");
+});
+
+test("a range keeps a file's CRLF line endings, on the lines it formats too", () => {
+  same(
+    inRange("let a=1\r\nlet b=[1,\r\n2]\r\n", 2, 3),
+    "let a=1\r\nlet b = [1, 2];\r\n",
+    "CRLF",
+  );
 });
 
 test("a node a prettier-ignore comment leads prints as written", () => {
   golden([
-    ["// prettier-ignore\nconst  x = [1,2,   3];\nconst y  = 1;", "// prettier-ignore\nconst  x = [1,2,   3];\nconst y = 1;\n"],
-    ["function f() {\n    // prettier-ignore\n    const  x  = 1;\n    const  y  = 2;\n}", "function f() {\n  // prettier-ignore\n  const  x  = 1;\n  const y = 2;\n}\n"],
-    ["// prettier-ignore\nconst m = [\n  1, 0, // first row\n  0, 1,\n];\n", "// prettier-ignore\nconst m = [\n  1, 0, // first row\n  0, 1,\n];\n"],
-    ["class A {\n  // prettier-ignore\n  m = [\n      1,0,\n      0,1 ];\n  n   = 2;\n}", "class A {\n  // prettier-ignore\n  m = [\n      1,0,\n      0,1 ];\n  n = 2;\n}\n"],
-    ["const o = {\n  // prettier-ignore\n  a:   1,\n  b:   2,\n};", "const o = {\n  // prettier-ignore\n  a:   1,\n  b: 2,\n};\n"],
-    ["f(/* prettier-ignore */ a  +  b, c  +  d);", "f(/* prettier-ignore */ a  +  b, c + d);\n"],
-    ["x = a * (/* prettier-ignore */ b  +  c);", "x = a * /* prettier-ignore */ (b  +  c);\n"],
-    ["let x: /* prettier-ignore */ Map<string,   i64> = m;", "let x: /* prettier-ignore */ Map<string,   i64> = m;\n"],
+    [
+      "// prettier-ignore\nconst  x = [1,2,   3];\nconst y  = 1;",
+      "// prettier-ignore\nconst  x = [1,2,   3];\nconst y = 1;\n",
+    ],
+    [
+      "function f() {\n    // prettier-ignore\n    const  x  = 1;\n    const  y  = 2;\n}",
+      "function f() {\n  // prettier-ignore\n  const  x  = 1;\n  const y = 2;\n}\n",
+    ],
+    [
+      "// prettier-ignore\nconst m = [\n  1, 0, // first row\n  0, 1,\n];\n",
+      "// prettier-ignore\nconst m = [\n  1, 0, // first row\n  0, 1,\n];\n",
+    ],
+    [
+      "class A {\n  // prettier-ignore\n  m = [\n      1,0,\n      0,1 ];\n  n   = 2;\n}",
+      "class A {\n  // prettier-ignore\n  m = [\n      1,0,\n      0,1 ];\n  n = 2;\n}\n",
+    ],
+    [
+      "const o = {\n  // prettier-ignore\n  a:   1,\n  b:   2,\n};",
+      "const o = {\n  // prettier-ignore\n  a:   1,\n  b: 2,\n};\n",
+    ],
+    [
+      "f(/* prettier-ignore */ a  +  b, c  +  d);",
+      "f(/* prettier-ignore */ a  +  b, c + d);\n",
+    ],
+    [
+      "x = a * (/* prettier-ignore */ b  +  c);",
+      "x = a * /* prettier-ignore */ (b  +  c);\n",
+    ],
+    [
+      "let x: /* prettier-ignore */ Map<string,   i64> = m;",
+      "let x: /* prettier-ignore */ Map<string,   i64> = m;\n",
+    ],
     ["const  a = 1; // prettier-ignore", "const a = 1; // prettier-ignore\n"],
   ]);
 });

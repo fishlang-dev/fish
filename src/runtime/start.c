@@ -356,3 +356,28 @@ int64_t fsh_rt_set_user(const char *name, int64_t *call) {
   return 0;
 #endif
 }
+
+// FISH_STATS=1: when the program started, read with the variable before main, and what it did,
+// printed to stderr as it exits, a panic's exit included.
+static int64_t fsh_stats_started = 0;
+
+static int64_t fsh_stats_clock(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+__attribute__((constructor)) static void fsh_stats_start(void) {
+  if (fsh_stats_on()) fsh_stats_started = fsh_stats_clock();
+}
+
+__attribute__((destructor)) static void fsh_stats_report(void) {
+  if (__atomic_load_n(&fsh_stats, __ATOMIC_RELAXED) <= 0) return;
+  int64_t ran = fsh_stats_clock() - fsh_stats_started;
+  int64_t tasks = __atomic_load_n(&fsh_tasks_spawned, __ATOMIC_RELAXED) - (fsh_main_task ? 1 : 0);
+  fprintf(stderr, "fish: run time %.3f ms\n", (double)ran / 1e6);
+  fprintf(stderr, "fish: allocations %lld\n", (long long)__atomic_load_n(&fsh_allocated, __ATOMIC_RELAXED));
+  fprintf(stderr, "fish: peak heap %lld bytes\n", (long long)__atomic_load_n(&fsh_heap_peak, __ATOMIC_RELAXED));
+  fprintf(stderr, "fish: tasks spawned %lld\n", (long long)(tasks > 0 ? tasks : 0));
+  fprintf(stderr, "fish: worker threads %lld\n", (long long)fsh_workers);
+}

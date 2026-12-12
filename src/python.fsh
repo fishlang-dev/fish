@@ -4,7 +4,14 @@
 // C half registers, converting every argument from its Python object and the result back, by the
 // shapes `src/addon.fsh` reads from the signatures as written. A `.pyi` stub declares them.
 import type { CompileError } from "./diag.fsh";
-import { exportsOf, fishType, more, type Export, type Host, type Shape } from "./addon.fsh";
+import {
+  exportsOf,
+  fishType,
+  more,
+  type Export,
+  type Host,
+  type Shape,
+} from "./addon.fsh";
 import type { Ids } from "./nodes.fsh";
 import { parse } from "./parser.fsh";
 
@@ -15,10 +22,19 @@ const PYTHON: Host = { key: "Python", async: false };
 
 // The ranges of the integer types narrower than 64 bits, which a Python int may overflow.
 const NARROW: [string, string, string][] = [
-  ["i8", "-128", "127"], ["i16", "-32768", "32767"], ["i32", "-2147483648", "2147483647"], ["u8", "0", "255"], ["u16", "0", "65535"], ["u32", "0", "4294967295"],
+  ["i8", "-128", "127"],
+  ["i16", "-32768", "32767"],
+  ["i32", "-2147483648", "2147483647"],
+  ["u8", "0", "255"],
+  ["u16", "0", "65535"],
+  ["u32", "0", "4294967295"],
 ];
 
-const WIDE: [string, string, string] = ["i64", "-9223372036854775808", "9223372036854775807"];
+const WIDE: [string, string, string] = [
+  "i64",
+  "-9223372036854775808",
+  "9223372036854775807",
+];
 
 function unsigned64(s: Ref<Shape>): boolean {
   return s.kind === "number" && (s.name === "u64" || s.name === "usize");
@@ -47,63 +63,119 @@ class PyConverters {
     switch (s.kind) {
       case "number": {
         if (floating(s)) {
-          more(body, ["  const k = unsafe { fishpy_kind(v) };", `  if (k !== 2 && k !== 3) throw new TypeError(\`\${at} must be a float\`);`, `  if (unsafe { fishpy_fits(v, 2) } === 0) throw new FishPyOverflow(\`\${at} is too large for a float\`);`, `  return unsafe { fishpy_float(v) } as ${s.name};`]);
+          more(body, [
+            "  const k = unsafe { fishpy_kind(v) };",
+            `  if (k !== 2 && k !== 3) throw new TypeError(\`\${at} must be a float\`);`,
+            `  if (unsafe { fishpy_fits(v, 2) } === 0) throw new FishPyOverflow(\`\${at} is too large for a float\`);`,
+            `  return unsafe { fishpy_float(v) } as ${s.name};`,
+          ]);
           break;
         }
-        body.push(`  if (unsafe { fishpy_kind(v) } !== 2) throw new TypeError(\`\${at} must be an int\`);`);
+        body.push(
+          `  if (unsafe { fishpy_kind(v) } !== 2) throw new TypeError(\`\${at} must be an int\`);`,
+        );
         const range = NARROW.find((r) => r[0] === s.name) ?? WIDE;
         const outside = `throw new FishPyOverflow(\`\${at} must be an int from ${range[1]} to ${range[2]}\`);`;
         if (unsigned64(s)) {
-          more(body, [`  if (unsafe { fishpy_fits(v, 1) } === 0) throw new FishPyOverflow(\`\${at} must be an int from 0 to 18446744073709551615\`);`, `  return unsafe { fishpy_ulong(v) } as ${s.name};`]);
+          more(body, [
+            `  if (unsafe { fishpy_fits(v, 1) } === 0) throw new FishPyOverflow(\`\${at} must be an int from 0 to 18446744073709551615\`);`,
+            `  return unsafe { fishpy_ulong(v) } as ${s.name};`,
+          ]);
           break;
         }
-        more(body, [`  if (unsafe { fishpy_fits(v, 0) } === 0) ${outside}`, "  const n = unsafe { fishpy_long(v) };"]);
-        if (range[0] !== "i64") body.push(`  if (!(n >= ${range[1]} && n <= ${range[2]})) ${outside}`);
+        more(body, [
+          `  if (unsafe { fishpy_fits(v, 0) } === 0) ${outside}`,
+          "  const n = unsafe { fishpy_long(v) };",
+        ]);
+        if (range[0] !== "i64")
+          body.push(
+            `  if (!(n >= ${range[1]} && n <= ${range[2]})) ${outside}`,
+          );
         body.push(`  return n as ${s.name};`);
         break;
       }
       case "boolean":
-        more(body, [`  if (unsafe { fishpy_kind(v) } !== 1) throw new TypeError(\`\${at} must be a bool\`);`, "  return unsafe { fishpy_long(v) } !== 0;"]);
+        more(body, [
+          `  if (unsafe { fishpy_kind(v) } !== 1) throw new TypeError(\`\${at} must be a bool\`);`,
+          "  return unsafe { fishpy_long(v) } !== 0;",
+        ]);
         break;
       case "string":
-        more(body, [`  if (unsafe { fishpy_kind(v) } !== 4) throw new TypeError(\`\${at} must be a str\`);`, `  if (unsafe { fishpy_text_size(v) } < 0) throw new TypeError(\`\${at} must be a str of valid Unicode\`);`, "  return _fishpy_text(v);"]);
+        more(body, [
+          `  if (unsafe { fishpy_kind(v) } !== 4) throw new TypeError(\`\${at} must be a str\`);`,
+          `  if (unsafe { fishpy_text_size(v) } < 0) throw new TypeError(\`\${at} must be a str of valid Unicode\`);`,
+          "  return _fishpy_text(v);",
+        ]);
         break;
       case "bigint":
-        more(body, [`  if (unsafe { fishpy_kind(v) } !== 2) throw new TypeError(\`\${at} must be an int\`);`, "  const s = unsafe { fishpy_int_text(v) };", "  const text = _fishpy_text(s);", "  unsafe { fishpy_release(s) };", "  return _fishpy_bigint(text);"]);
+        more(body, [
+          `  if (unsafe { fishpy_kind(v) } !== 2) throw new TypeError(\`\${at} must be an int\`);`,
+          "  const s = unsafe { fishpy_int_text(v) };",
+          "  const text = _fishpy_text(s);",
+          "  unsafe { fishpy_release(s) };",
+          "  return _fishpy_bigint(text);",
+        ]);
         break;
       case "bytes":
-        more(body, [`  if (unsafe { fishpy_kind(v) } !== 5) throw new TypeError(\`\${at} must be bytes\`);`, "  const size = unsafe { fishpy_bytes_size(v) };", "  let out: u8[] = new Array(size).fill(0 as u8);", "  if (size > 0) unsafe { fishpy_bytes_copy(v, mutPtrOf(out[0]), size) };", "  return out;"]);
+        more(body, [
+          `  if (unsafe { fishpy_kind(v) } !== 5) throw new TypeError(\`\${at} must be bytes\`);`,
+          "  const size = unsafe { fishpy_bytes_size(v) };",
+          "  let out: u8[] = new Array(size).fill(0 as u8);",
+          "  if (size > 0) unsafe { fishpy_bytes_copy(v, mutPtrOf(out[0]), size) };",
+          "  return out;",
+        ]);
         break;
       case "array": {
         const of = this.input(s.of);
-        more(body, [`  if (unsafe { fishpy_kind(v) } !== 7) throw new TypeError(\`\${at} must be a list\`);`, `  let out: ${t} = [];`, "  const n = unsafe { fishpy_length(v) };", `  for (let i: i64 = 0; i < n; i++) out.push(${of}(unsafe { fishpy_element(v, i) }, \`\${at}[\${i}]\`));`, "  return out;"]);
+        more(body, [
+          `  if (unsafe { fishpy_kind(v) } !== 7) throw new TypeError(\`\${at} must be a list\`);`,
+          `  let out: ${t} = [];`,
+          "  const n = unsafe { fishpy_length(v) };",
+          `  for (let i: i64 = 0; i < n; i++) out.push(${of}(unsafe { fishpy_element(v, i) }, \`\${at}[\${i}]\`));`,
+          "  return out;",
+        ]);
         break;
       }
       case "object": {
-        body.push(`  if (unsafe { fishpy_kind(v) } !== 6) throw new TypeError(\`\${at} must be a dict\`);`);
+        body.push(
+          `  if (unsafe { fishpy_kind(v) } !== 6) throw new TypeError(\`\${at} must be a dict\`);`,
+        );
         let parts: string[] = [];
-        if (s.kind === "object") for (const f of s.fields) {
-          const read = `unsafe { fishpy_item(v, cString("${f.name}")) }`;
-          if (f.optional) {
-            const of = this.input(f.shape);
-            more(body, [`  const f_${f.name} = ${read};`, `  const k_${f.name} = unsafe { fishpy_kind(f_${f.name}) };`]);
-            parts.push(`${f.name}: k_${f.name} === 0 ? undefined : ${of}(f_${f.name}, \`\${at}['${f.name}']\`)`);
-          } else parts.push(`${f.name}: ${this.input(f.shape)}(${read}, \`\${at}['${f.name}']\`)`);
-        }
+        if (s.kind === "object")
+          for (const f of s.fields) {
+            const read = `unsafe { fishpy_item(v, cString("${f.name}")) }`;
+            if (f.optional) {
+              const of = this.input(f.shape);
+              more(body, [
+                `  const f_${f.name} = ${read};`,
+                `  const k_${f.name} = unsafe { fishpy_kind(f_${f.name}) };`,
+              ]);
+              parts.push(
+                `${f.name}: k_${f.name} === 0 ? undefined : ${of}(f_${f.name}, \`\${at}['${f.name}']\`)`,
+              );
+            } else
+              parts.push(
+                `${f.name}: ${this.input(f.shape)}(${read}, \`\${at}['${f.name}']\`)`,
+              );
+          }
         body.push(`  return { ${parts.join(", ")} };`);
         break;
       }
       case "option": {
         if (s.kind !== "option") break;
         const of = this.input(s.of);
-        more(body, [`  if (unsafe { fishpy_kind(v) } === 0) return ${s.empty};`, `  return ${of}(v, at);`]);
+        more(body, [
+          `  if (unsafe { fishpy_kind(v) } === 0) return ${s.empty};`,
+          `  return ${of}(v, at);`,
+        ]);
         break;
       }
       case "void":
         body.push("  return;");
         break;
     }
-    this.code[slot] = `function ${name}(v: Ptr<u8>, at: string): ${t} throws TypeError | FishPyOverflow {\n${body.join("\n")}\n}\n`;
+    this.code[slot] =
+      `function ${name}(v: Ptr<u8>, at: string): ${t} throws TypeError | FishPyOverflow {\n${body.join("\n")}\n}\n`;
     return name;
   }
 
@@ -119,8 +191,10 @@ class PyConverters {
     let body: string[] = [];
     switch (s.kind) {
       case "number":
-        if (floating(s)) body.push("  return unsafe { fishpy_make_float(x as f64) };");
-        else if (unsigned64(s)) body.push("  return unsafe { fishpy_make_ulong(x as u64) };");
+        if (floating(s))
+          body.push("  return unsafe { fishpy_make_float(x as f64) };");
+        else if (unsigned64(s))
+          body.push("  return unsafe { fishpy_make_ulong(x as u64) };");
         else body.push("  return unsafe { fishpy_make_long(x as i64) };");
         break;
       case "boolean":
@@ -130,38 +204,59 @@ class PyConverters {
         body.push("  return _fishpy_string(x);");
         break;
       case "bigint":
-        more(body, ["  const text = new TextEncoder().encode(x.toString());", "  return unsafe { fishpy_make_int(ptrOf(text[0]), text.length as i64) };"]);
+        more(body, [
+          "  const text = new TextEncoder().encode(x.toString());",
+          "  return unsafe { fishpy_make_int(ptrOf(text[0]), text.length as i64) };",
+        ]);
         break;
       case "bytes":
-        body.push("  return unsafe { fishpy_make_bytes(x.length === 0 ? nullPtr<u8>() : ptrOf(x[0]), x.length as i64) };");
+        body.push(
+          "  return unsafe { fishpy_make_bytes(x.length === 0 ? nullPtr<u8>() : ptrOf(x[0]), x.length as i64) };",
+        );
         break;
       case "array": {
         const of = this.output(s.of);
-        more(body, ["  const out = unsafe { fishpy_make_list() };", `  for (const e of x) unsafe { fishpy_push(out, ${of}(e)) };`, "  return out;"]);
+        more(body, [
+          "  const out = unsafe { fishpy_make_list() };",
+          `  for (const e of x) unsafe { fishpy_push(out, ${of}(e)) };`,
+          "  return out;",
+        ]);
         break;
       }
       case "object": {
         body.push("  const out = unsafe { fishpy_make_dict() };");
-        if (s.kind === "object") for (const f of s.fields) {
-          const set = `unsafe { fishpy_set_item(out, cString("${f.name}"), ${this.output(f.shape)}(`;
-          if (f.optional) more(body, [`  const f_${f.name} = x.${f.name};`, `  if (f_${f.name} !== undefined) ${set}f_${f.name}!)) };`]);
-          else body.push(`  ${set}x.${f.name})) };`);
-        }
+        if (s.kind === "object")
+          for (const f of s.fields) {
+            const set = `unsafe { fishpy_set_item(out, cString("${f.name}"), ${this.output(f.shape)}(`;
+            if (f.optional)
+              more(body, [
+                `  const f_${f.name} = x.${f.name};`,
+                `  if (f_${f.name} !== undefined) ${set}f_${f.name}!)) };`,
+              ]);
+            else body.push(`  ${set}x.${f.name})) };`);
+          }
         body.push("  return out;");
         break;
       }
       case "option": {
         if (s.kind !== "option") break;
         const of = this.output(s.of);
-        more(body, [`  if (x === ${s.empty}) return unsafe { fishpy_none() };`, `  return ${of}(x!);`]);
+        more(body, [
+          `  if (x === ${s.empty}) return unsafe { fishpy_none() };`,
+          `  return ${of}(x!);`,
+        ]);
         break;
       }
       case "void":
         body.push("  return unsafe { fishpy_none() };");
         break;
     }
-    const param = s.kind === "void" ? "" : `x: ${s.kind === "number" || s.kind === "boolean" ? fishType(s) : `Ref<${fishType(s)}>`}`;
-    this.code[slot] = `function ${name}(${param}): Ptr<u8> {\n${body.join("\n")}\n}\n`;
+    const param =
+      s.kind === "void"
+        ? ""
+        : `x: ${s.kind === "number" || s.kind === "boolean" ? fishType(s) : `Ref<${fishType(s)}>`}`;
+    this.code[slot] =
+      `function ${name}(${param}): Ptr<u8> {\n${body.join("\n")}\n}\n`;
     return name;
   }
 }
@@ -231,15 +326,33 @@ function wrapper(e: Ref<Export>, conv: Mut<PyConverters>): string {
   let lines: string[] = [];
   let args: string[] = [];
   for (let i = 0; i < e.params.length; i++) {
-    lines.push(`    const a${i} = ${conv.input(e.params[i]!.shape)}(unsafe { fishpy_arg(args, ${i}) }, "${e.name}() argument '${e.params[i]!.name}'");`);
+    lines.push(
+      `    const a${i} = ${conv.input(e.params[i]!.shape)}(unsafe { fishpy_arg(args, ${i}) }, "${e.name}() argument '${e.params[i]!.name}'");`,
+    );
     args.push(`a${i}`);
   }
   const call = `${e.name}(${args.join(", ")})`;
-  if (e.returns.kind === "void") more(lines, [`    ${call};`, "    return unsafe { fishpy_none() };"]);
-  else more(lines, [`    const r = ${call};`, `    return ${conv.output(e.returns)}(r);`]);
+  if (e.returns.kind === "void")
+    more(lines, [`    ${call};`, "    return unsafe { fishpy_none() };"]);
+  else
+    more(lines, [
+      `    const r = ${call};`,
+      `    return ${conv.output(e.returns)}(r);`,
+    ]);
   const converting = e.params.length > 0;
-  const kind = converting ? "e instanceof TypeError ? 1 : e instanceof FishPyOverflow ? 2 : 0" : "e instanceof TypeError ? 1 : 0";
-  const body = converting || e.throws ? ["  try {", ...lines, "  } catch (e) {", `    return _fishpy_raised(${kind}, e.message);`, "  }"] : lines.map((l) => l.slice(2));
+  const kind = converting
+    ? "e instanceof TypeError ? 1 : e instanceof FishPyOverflow ? 2 : 0"
+    : "e instanceof TypeError ? 1 : 0";
+  const body =
+    converting || e.throws
+      ? [
+          "  try {",
+          ...lines,
+          "  } catch (e) {",
+          `    return _fishpy_raised(${kind}, e.message);`,
+          "  }",
+        ]
+      : lines.map((l) => l.slice(2));
   return `export function fishpy_${e.name}(args: Ptr<u8>): Ptr<u8> {\n${body.join("\n")}\n}\n`;
 }
 
@@ -367,7 +480,9 @@ static PyObject *fishpy_call_${e.name}(PyObject *self, PyObject *args) {
 }
 `);
   }
-  const methods = exports.map((e) => `  {"${e.name}", fishpy_call_${e.name}, METH_VARARGS, NULL},\n`).join("");
+  const methods = exports
+    .map((e) => `  {"${e.name}", fishpy_call_${e.name}, METH_VARARGS, NULL},\n`)
+    .join("");
   return `${GLUE}\n${parts.join("\n")}\nstatic PyMethodDef fishpy_methods[] = {\n${methods}  {NULL, NULL, 0, NULL},\n};\n\nstatic struct PyModuleDef fishpy_module = {PyModuleDef_HEAD_INIT, "${module}", NULL, -1, fishpy_methods};\n\nPyMODINIT_FUNC PyInit_${module}(void) { return PyModule_Create(&fishpy_module); }\n`;
 }
 
@@ -403,13 +518,17 @@ class Stub {
         for (const f of s.fields) {
           const t = this.pyType(f.shape);
           if (f.optional) this.optional = true;
-          fields.push(`${JSON.stringify(f.name)}: ${f.optional ? `NotRequired[${t}]` : t}`);
+          fields.push(
+            `${JSON.stringify(f.name)}: ${f.optional ? `NotRequired[${t}]` : t}`,
+          );
         }
         let name = s.name ?? `_Object${this.keys.length + 1}`;
         while (this.names.includes(name)) name = `${name}_`;
         this.keys.push(key);
         this.names.push(name);
-        this.dicts.push(`${name} = TypedDict(${JSON.stringify(name)}, {${fields.join(", ")}})\n`);
+        this.dicts.push(
+          `${name} = TypedDict(${JSON.stringify(name)}, {${fields.join(", ")}})\n`,
+        );
         return name;
       }
     }
@@ -420,14 +539,24 @@ class Stub {
 function stub(exports: Ref<Export[]>): string {
   let s = new Stub();
   let defs: string[] = [];
-  for (const e of exports) defs.push(`def ${e.name}(${e.params.map((p) => `${p.name}: ${s.pyType(p.shape)}`).join(", ")}) -> ${s.pyType(e.returns)}: ...\n`);
-  const imports = s.dicts.length === 0 ? "" : `from typing import ${s.optional ? "NotRequired, " : ""}TypedDict\n\n`;
+  for (const e of exports)
+    defs.push(
+      `def ${e.name}(${e.params.map((p) => `${p.name}: ${s.pyType(p.shape)}`).join(", ")}) -> ${s.pyType(e.returns)}: ...\n`,
+    );
+  const imports =
+    s.dicts.length === 0
+      ? ""
+      : `from typing import ${s.optional ? "NotRequired, " : ""}TypedDict\n\n`;
   return `${imports}${s.dicts.join("")}${s.dicts.length === 0 ? "" : "\n"}${defs.join("")}`;
 }
 
 // The module `module` for the file `src`, whose generated entry imports it as `specifier`.
 /** @throws {CompileError} */
-export function pythonOf(src: string, specifier: string, module: string): PythonModule {
+export function pythonOf(
+  src: string,
+  specifier: string,
+  module: string,
+): PythonModule {
   let ids: Ids = { last: 0 };
   const program = parse(src, ids);
   const exports = exportsOf(program, PYTHON);

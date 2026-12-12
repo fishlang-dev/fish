@@ -1,8 +1,8 @@
 // The same body built by Fish and run by node, output compared.
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { build } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -40,16 +40,20 @@ function compare(name: string, body: string): void {
     const out = join(dir, name);
     let warnings: string[] = [];
     try {
-      for (const w of build(cachedSession(), program, out)) warnings.push(formatError(w, program, src, "warning"));
+      for (const w of build(cachedSession(), program, out))
+        warnings.push(formatError(w, program, src, "warning"));
     } catch (e) {
-      if (e instanceof CompileError) assert(false, formatError(e, program, src));
+      if (e instanceof CompileError)
+        assert(false, formatError(e, program, src));
       else assert(false, e.message);
     }
     same(warnings.join("\n"), "", "the build's warnings");
     const fish = spawnSync("env", ["FISH_LEAKS=1", out]);
     const script = join(dir, `${name}.ts`);
     writeFileSync(script, body);
-    const node = reference(`bigint-${name}`, body, () => ranFor("node", [script]));
+    const node = reference(`bigint-${name}`, body, () =>
+      ranFor("node", [script]),
+    );
     same(node.stderr, "", "node's stderr");
     same(text(fish.stderr), "", "the program's stderr");
     same(text(fish.stdout), node.stdout, "the output");
@@ -61,9 +65,15 @@ function compare(name: string, body: string): void {
   } catch (_e) {}
 }
 
-test("bigint arithmetic, bitwise operators, shifts and comparisons give node's results", () => {
-  const xs = values(7, 24).map((v) => `${v}n`).join(", ");
-  compare("table", `
+test(
+  "bigint arithmetic, bitwise operators, shifts and comparisons give node's results",
+  () => {
+    const xs = values(7, 24)
+      .map((v) => `${v}n`)
+      .join(", ");
+    compare(
+      "table",
+      `
   const xs: bigint[] = [${xs}];
   for (const a of xs) {
     for (const b of xs) {
@@ -71,5 +81,8 @@ test("bigint arithmetic, bitwise operators, shifts and comparisons give node's r
       if (b !== 0n) console.log(a / b, a % b);
     }
     console.log(-a, ~a, a ** 3n, a << 37n, a >> 37n, a >> 1n, a << 0n, a >> 400n, a >> -3n);
-  }`);
-}, { timeout: 60_000 });
+  }`,
+    );
+  },
+  { timeout: 60_000 },
+);

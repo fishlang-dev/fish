@@ -1,7 +1,7 @@
 // std:markdown against the CommonMark 0.31.2 spec suite: every example rendered with raw HTML
 // allowed, as the spec's examples expect, must give the spec's HTML exactly.
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 import { built, removed, root, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { readFileSync } from "node:fs";
@@ -23,11 +23,17 @@ function main() {
 }
 `;
 
-test("markdownToHtml renders every CommonMark 0.31.2 spec example as the spec does", () => {
-  const dir = scratch("fish-markdown-");
-  const out = built(dir, "main", PROGRAM);
-  const run = spawnSync(out, [join(root(), "tests", "fixtures", "commonmark", "spec-0.31.2.json")]);
-  same(text(run.stderr), "", "stderr");
-  same(text(run.stdout), "652/652 passed\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "markdownToHtml renders every CommonMark 0.31.2 spec example as the spec does",
+  () => {
+    const dir = scratch("fish-markdown-");
+    const out = built(dir, "main", PROGRAM);
+    const run = spawnSync(out, [
+      join(root(), "tests", "fixtures", "commonmark", "spec-0.31.2.json"),
+    ]);
+    same(text(run.stderr), "", "stderr");
+    same(text(run.stdout), "652/652 passed\n", "stdout");
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

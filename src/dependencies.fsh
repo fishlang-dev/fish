@@ -1,16 +1,61 @@
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
+import { spawnSync } from "std:child_process";
+import { createHash, randomUUID } from "std:crypto";
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "std:fs";
+import { dirname, join, relative, resolve } from "std:path";
+import { tmpdir } from "std:os";
+import { fileURLToPath } from "std:url";
+import { gunzipSync } from "std:zlib";
 import { catalogued, CompileError } from "./diag.fsh";
 import { firstLine, git as run } from "./git.fsh";
-import { openIndex, registryUrl, resolveVersions, Unresolved, type Index, type IndexEntry, type Request } from "./registry_index.fsh";
-import { compare, formatVersion, maxSatisfying, parseRange, parseVersion, satisfies, type Range, type Version } from "./semver.fsh";
+import {
+  openIndex,
+  registryUrl,
+  resolveVersions,
+  Unresolved,
+  type Index,
+  type IndexEntry,
+  type Request,
+} from "./registry_index.fsh";
+import {
+  compare,
+  formatVersion,
+  maxSatisfying,
+  parseRange,
+  parseVersion,
+  satisfies,
+  type Range,
+  type Version,
+} from "./semver.fsh";
 import { untar, type TarFile } from "./tar.fsh";
 import type { Locking } from "./program.fsh";
-import { fieldError, findManifest, inManifest, MANIFEST, parseToml, type Dependency, type Manifest, type Table, type TomlValue } from "./manifest.fsh";
+import {
+  fieldError,
+  findManifest,
+  inManifest,
+  MANIFEST,
+  parseToml,
+  type Dependency,
+  type Manifest,
+  type Table,
+  type TomlValue,
+} from "./manifest.fsh";
 import { workspaceOf, loadManifest } from "./workspace.fsh";
 import { cacheDir } from "./target.fsh";
 
@@ -18,7 +63,14 @@ import { cacheDir } from "./target.fsh";
 // name, by the names it imports them under, each by its directory, and for one from git, the
 // commit it was fetched at. `devDeps` is its dev-dependencies the same way, resolved only for the
 // program's own packages, and only its tests import them.
-export type Package = { manifest: Manifest; dir: string; deps: Map<string, string>; devDeps: Map<string, string>; git?: { url: string; commit: string }; registry?: { url: string; version: string; unsafe: boolean } };
+export type Package = {
+  manifest: Manifest;
+  dir: string;
+  deps: Map<string, string>;
+  devDeps: Map<string, string>;
+  git?: { url: string; commit: string };
+  registry?: { url: string; version: string; unsafe: boolean };
+};
 
 // Where in which manifest a dependency is written, for an error about it.
 type Blame = { file: string; start: usize; end: usize };
@@ -26,7 +78,10 @@ type Blame = { file: string; start: usize; end: usize };
 // An error about a dependency, shown against the manifest that lists it.
 /** @throws {IoError} */
 function failure(at: Ref<Blame>, message: string): CompileError {
-  return inManifest(new CompileError("E0906", message, at.start, at.end), at.file);
+  return inManifest(
+    new CompileError("E0906", message, at.start, at.end),
+    at.file,
+  );
 }
 
 // An error about a dependency, the catalog's `key` with `args`, shown against the manifest that
@@ -38,11 +93,24 @@ function refused(at: Ref<Blame>, key: string, args: string[]): CompileError {
 
 // A registry dependency of one of the program's own packages, by the package's place, and where
 // it is written; `dev` when it is a dev-dependency.
-type Wanted = { pkg: usize; name: string; version: string; blame: Blame; dev: boolean };
+type Wanted = {
+  pkg: usize;
+  name: string;
+  version: string;
+  blame: Blame;
+  dev: boolean;
+};
 
 // A registry package resolution chose: from the index, with its listed dependencies, or from the
 // lock and cache, whose own manifest was checked against the index when it was first unpacked.
-type Chosen = { name: string; text: string; deps?: Map<string, string>; unsafe: boolean; dir?: string; entry?: IndexEntry };
+type Chosen = {
+  name: string;
+  text: string;
+  deps?: Map<string, string>;
+  unsafe: boolean;
+  dir?: string;
+  entry?: IndexEntry;
+};
 
 // The packages found so far, the program's own first, each by its directory and by its name.
 class Resolver {
@@ -75,18 +143,32 @@ class Resolver {
   visit(this: Mut<this>, at: usize, path: usize[]): void {
     const dev = this.own.has(this.packages[at]!.dir);
     let deps: [Dependency, boolean][] = [];
-    for (const d of this.packages[at]!.manifest.dependencies) deps.push([d.clone(), false]);
-    const devs: Ref<Dependency[] | undefined> = this.packages[at]!.manifest.devDependencies;
-    if (dev && devs !== undefined) for (const d of devs) deps.push([d.clone(), true]);
+    for (const d of this.packages[at]!.manifest.dependencies)
+      deps.push([d.clone(), false]);
+    const devs: Ref<Dependency[] | undefined> =
+      this.packages[at]!.manifest.devDependencies;
+    if (dev && devs !== undefined)
+      for (const d of devs) deps.push([d.clone(), true]);
     const here = this.packages[at]!.dir;
     const pkgName = this.packages[at]!.manifest.name;
     const fromGit = this.packages[at]!.git !== undefined;
     for (const [dep, isDev] of deps) {
-      const blame: Blame = { file: join(here, MANIFEST), start: dep.start, end: dep.end };
+      const blame: Blame = {
+        file: join(here, MANIFEST),
+        start: dep.start,
+        end: dep.end,
+      };
       // What a commit pins can't reach past it to files on this machine.
-      if (fromGit && "path" in dep) throw refused(blame, "dependencies.gitPath", [pkgName]);
+      if (fromGit && "path" in dep)
+        throw refused(blame, "dependencies.gitPath", [pkgName]);
       if ("version" in dep) {
-        this.wanted.push({ pkg: at, name: dep.name, version: dep.version, blame, dev: isDev });
+        this.wanted.push({
+          pkg: at,
+          name: dep.name,
+          version: dep.version,
+          blame,
+          dev: isDev,
+        });
         continue;
       }
       let dir = "";
@@ -96,38 +178,72 @@ class Resolver {
         const [d, g] = fetched(dep, blame, this.offline);
         dir = d;
         git = g;
-      } else throw new Error(`'${dep.name}' from the workspace reached resolution unreplaced`);
+      } else
+        throw new Error(
+          `'${dep.name}' from the workspace reached resolution unreplaced`,
+        );
       let chain = [...path];
       chain.push(at);
       for (let i: usize = 0; i < chain.length; i++) {
         if (this.packages[chain[i]!]!.dir !== dir) continue;
         let names: string[] = [];
-        for (let k = i; k < chain.length; k++) names.push(this.packages[chain[k]!]!.manifest.name);
-        throw refused(blame, "dependencies.cycle", [dep.name, pkgName, names.join(" -> ")]);
+        for (let k = i; k < chain.length; k++)
+          names.push(this.packages[chain[k]!]!.manifest.name);
+        throw refused(blame, "dependencies.cycle", [
+          dep.name,
+          pkgName,
+          names.join(" -> "),
+        ]);
       }
       // One commit is one package, however much of its hash a manifest wrote.
       let found = this.byDir.get(dir);
       if (found === undefined && git !== undefined) {
         for (let i: usize = 0; i < this.packages.length; i++) {
-          const other: Ref<{ url: string; commit: string } | undefined> = this.packages[i]!.git;
-          if (other !== undefined && other.url === git.url && other.commit === git.commit) {
+          const other: Ref<{ url: string; commit: string } | undefined> =
+            this.packages[i]!.git;
+          if (
+            other !== undefined &&
+            other.url === git.url &&
+            other.commit === git.commit
+          ) {
             found = i;
             break;
           }
         }
       }
       if (found === undefined) {
-        if (git !== undefined && !existsSync(join(dir, MANIFEST))) throw refused(blame, "dependencies.gitNoManifest", [git.url, MANIFEST]);
+        if (git !== undefined && !existsSync(join(dir, MANIFEST)))
+          throw refused(blame, "dependencies.gitNoManifest", [
+            git.url,
+            MANIFEST,
+          ]);
         const manifest = loadManifest(join(dir, MANIFEST), "lib");
         named(manifest.name, dir, dep.name, here, blame);
         const other = this.byName.get(dep.name);
-        if (other !== undefined) throw refused(blame, "dependencies.twoPlaces", [dep.name, relative(here, this.packages[other]!.dir), relative(here, dir)]);
-        const made = this.add({ manifest, dir, deps: new Map<string, string>(), devDeps: new Map<string, string>(), git });
+        if (other !== undefined)
+          throw refused(blame, "dependencies.twoPlaces", [
+            dep.name,
+            relative(here, this.packages[other]!.dir),
+            relative(here, dir),
+          ]);
+        const made = this.add({
+          manifest,
+          dir,
+          deps: new Map<string, string>(),
+          devDeps: new Map<string, string>(),
+          git,
+        });
         this.byName.set(dep.name, made);
         this.visit(made, chain);
         found = made;
       }
-      named(this.packages[found]!.manifest.name, this.packages[found]!.dir, dep.name, here, blame);
+      named(
+        this.packages[found]!.manifest.name,
+        this.packages[found]!.dir,
+        dep.name,
+        here,
+        blame,
+      );
       const target = this.packages[found]!.dir;
       if (isDev) this.packages[at]!.devDeps.set(dep.name, target);
       else this.packages[at]!.deps.set(dep.name, target);
@@ -141,10 +257,19 @@ class Resolver {
     let first = new Map<string, Blame>();
     let roots = new Map<string, Request[]>();
     for (const w of this.wanted) {
-      if (!first.has(w.name)) first.set(w.name, { file: w.blame.file, start: w.blame.start, end: w.blame.end });
+      if (!first.has(w.name))
+        first.set(w.name, {
+          file: w.blame.file,
+          start: w.blame.start,
+          end: w.blame.end,
+        });
       const other = this.byName.get(w.name);
       const asker: Ref<Package> = this.packages[w.pkg]!;
-      if (other !== undefined) throw refused(w.blame, "dependencies.alsoRegistry", [w.name, relative(asker.dir, this.packages[other]!.dir)]);
+      if (other !== undefined)
+        throw refused(w.blame, "dependencies.alsoRegistry", [
+          w.name,
+          relative(asker.dir, this.packages[other]!.dir),
+        ]);
       const had = roots.get(w.name);
       let asked: Request[] = had !== undefined ? had : [];
       asked.push({ range: w.version, by: asker.manifest.name });
@@ -156,12 +281,21 @@ class Resolver {
     let lockedHere = lockedVersions(rootDir, url);
     const update: Ref<Set<string> | "all" | undefined> = locking.update;
     if (update === "all") lockedHere.clear();
-    else if (update !== undefined) for (const name of update) lockedHere.delete(name);
+    else if (update !== undefined)
+      for (const name of update) lockedHere.delete(name);
     let pinned = new Map<string, string>();
     for (const [name, l] of lockedHere) pinned.set(name, l.version);
     // The lock and the cache answer a build on their own whenever they can, so it needs no network.
-    const cached = update !== undefined ? undefined : fromLock(url, roots, lockedHere);
-    if (cached === undefined && this.offline) throw blamed(first, new Error(`${LOCKFILE} and the cache don't hold every registry package this build needs, and --offline keeps fishc from reading the registry; build once without --offline to fetch them`), undefined);
+    const cached =
+      update !== undefined ? undefined : fromLock(url, roots, lockedHere);
+    if (cached === undefined && this.offline)
+      throw blamed(
+        first,
+        new Error(
+          `${LOCKFILE} and the cache don't hold every registry package this build needs, and --offline keeps fishc from reading the registry; build once without --offline to fetch them`,
+        ),
+        undefined,
+      );
     let chosen: Chosen[] = [];
     let index: Index | undefined = undefined;
     if (cached !== undefined) chosen = cached;
@@ -174,7 +308,13 @@ class Resolver {
           const e = picked.get(name)!;
           let deps = new Map<string, string>();
           for (const [k, v] of e.dependencies) deps.set(k, v);
-          chosen.push({ name: e.name, text: e.text, deps, unsafe: e.unsafe, entry: e });
+          chosen.push({
+            name: e.name,
+            text: e.text,
+            deps,
+            unsafe: e.unsafe,
+            entry: e,
+          });
         }
         index = opened;
       } catch (e) {
@@ -186,7 +326,13 @@ class Resolver {
       const other = this.byName.get(entry.name);
       if (other !== undefined) {
         const shown = relative(rootDir, this.packages[other]!.dir);
-        throw blamed(first, new Error(`'${entry.name}' comes from the registry for a registry package's dependency, but already comes from '${shown !== "" ? shown : "."}' in this program`), entry.name);
+        throw blamed(
+          first,
+          new Error(
+            `'${entry.name}' comes from the registry for a registry package's dependency, but already comes from '${shown !== "" ? shown : "."}' in this program`,
+          ),
+          entry.name,
+        );
       }
     }
     let made = new Map<string, usize>();
@@ -196,24 +342,61 @@ class Resolver {
         const known = entry.dir;
         const listed: Ref<IndexEntry | undefined> = entry.entry;
         if (known !== undefined) dir = known;
-        else if (index !== undefined && listed !== undefined) dir = unpacked(index, listed);
+        else if (index !== undefined && listed !== undefined)
+          dir = unpacked(index, listed);
       } catch (e) {
-        throw blamed(first, e instanceof Error ? new Error(`can't use '${entry.name}' ${entry.text} from the registry: ${e.message}`) : e, entry.name);
+        throw blamed(
+          first,
+          e instanceof Error
+            ? new Error(
+                `can't use '${entry.name}' ${entry.text} from the registry: ${e.message}`,
+              )
+            : e,
+          entry.name,
+        );
       }
       const manifest = loadManifest(join(dir, MANIFEST), "lib");
-      if (manifest.name !== entry.name || manifest.version !== entry.text) throw blamed(first, new Error(`the registry's archive of '${entry.name}' ${entry.text} holds '${manifest.name}' ${manifest.version}`), entry.name);
+      if (manifest.name !== entry.name || manifest.version !== entry.text)
+        throw blamed(
+          first,
+          new Error(
+            `the registry's archive of '${entry.name}' ${entry.text} holds '${manifest.name}' ${manifest.version}`,
+          ),
+          entry.name,
+        );
       const outside = manifest.dependencies.find((d) => !("version" in d));
-      if (outside !== undefined) throw blamed(first, new Error(`'${entry.name}' ${entry.text} from the registry depends on '${outside.name}' by path or git; a registry package depends only on the registry`), entry.name);
+      if (outside !== undefined)
+        throw blamed(
+          first,
+          new Error(
+            `'${entry.name}' ${entry.text} from the registry depends on '${outside.name}' by path or git; a registry package depends only on the registry`,
+          ),
+          entry.name,
+        );
       // Resolution followed the index's dependencies, so the archive must declare the same ones.
       let declared = new Map<string, string>();
-      for (const d of manifest.dependencies) if ("version" in d) declared.set(d.name, d.version);
+      for (const d of manifest.dependencies)
+        if ("version" in d) declared.set(d.name, d.version);
       const listed: Ref<Map<string, string> | undefined> = entry.deps;
       if (listed !== undefined) {
         let differ = declared.size !== listed.size;
         for (const [n, r] of listed) if (declared.get(n) !== r) differ = true;
-        if (differ) throw blamed(first, new Error(`the registry lists other dependencies for '${entry.name}' ${entry.text} than its own ${MANIFEST} declares`), entry.name);
+        if (differ)
+          throw blamed(
+            first,
+            new Error(
+              `the registry lists other dependencies for '${entry.name}' ${entry.text} than its own ${MANIFEST} declares`,
+            ),
+            entry.name,
+          );
       }
-      const at = this.add({ manifest, dir, deps: new Map<string, string>(), devDeps: new Map<string, string>(), registry: { url, version: entry.text, unsafe: entry.unsafe } });
+      const at = this.add({
+        manifest,
+        dir,
+        deps: new Map<string, string>(),
+        devDeps: new Map<string, string>(),
+        registry: { url, version: entry.text, unsafe: entry.unsafe },
+      });
       made.set(entry.name, at);
       this.byName.set(entry.name, at);
     }
@@ -236,14 +419,28 @@ class Resolver {
   }
 
   /** @throws {CompileError | IoError} */
-  private cycles(this: Mut<this>, at: usize, visiting: Mut<string[]>, done: Mut<Set<string>>, first: Ref<Map<string, Blame>>): void {
+  private cycles(
+    this: Mut<this>,
+    at: usize,
+    visiting: Mut<string[]>,
+    done: Mut<Set<string>>,
+    first: Ref<Map<string, Blame>>,
+  ): void {
     const name = this.packages[at]!.manifest.name;
     const loop = visiting.indexOf(name);
-    if (loop >= 0) throw blamed(first, new Error(`the registry packages ${[...visiting.slice(loop), name].join(" -> ")} depend on each other in a cycle`), visiting[0]);
+    if (loop >= 0)
+      throw blamed(
+        first,
+        new Error(
+          `the registry packages ${[...visiting.slice(loop), name].join(" -> ")} depend on each other in a cycle`,
+        ),
+        visiting[0],
+      );
     if (done.has(name)) return;
     visiting.push(name);
     const deps = [...this.packages[at]!.deps.values()];
-    for (const dir of deps) this.cycles(this.byDir.get(dir)!, visiting, done, first);
+    for (const dir of deps)
+      this.cycles(this.byDir.get(dir)!, visiting, done, first);
     visiting.pop();
     done.add(name);
   }
@@ -254,7 +451,11 @@ class Resolver {
 // manifest; a package reached twice from the same place is one package. `locking` says how the
 // lockfile may change. Without `dev`, what only the first package's dev-dependencies reach is left out.
 /** @throws {CompileError | Error | IoError} */
-export function resolvePackages(entry: string, locking: Ref<Locking>, dev = true): Package[] | undefined {
+export function resolvePackages(
+  entry: string,
+  locking: Ref<Locking>,
+  dev = true,
+): Package[] | undefined {
   const r = resolved(entry, locking, dev);
   return r === undefined ? undefined : r.packages;
 }
@@ -263,24 +464,34 @@ export function resolvePackages(entry: string, locking: Ref<Locking>, dev = true
 /** @throws {CompileError | Error | IoError} */
 export function updateLock(entry: string, locking: Ref<Locking>): string[] {
   const r = resolved(entry, locking);
-  return r === undefined ? [] : lockChanges(r.lock.file, r.lock.had, r.lock.text);
+  return r === undefined
+    ? []
+    : lockChanges(r.lock.file, r.lock.had, r.lock.text);
 }
 
 // The C libraries a program links: `given`, as `--link` names them, then each package's `links`, in
 // the packages' order, which puts a dependent before what it depends on, as static libraries need.
-export function packageLinks(packages: Ref<Package[] | undefined>, given: Ref<string[]>): string[] {
+export function packageLinks(
+  packages: Ref<Package[] | undefined>,
+  given: Ref<string[]>,
+): string[] {
   let out = [...given];
   if (packages === undefined) return out;
   for (const p of packages) {
     if (p.manifest.links === undefined) continue;
-    for (const l of p.manifest.links!) if (!out.includes(`${l}`)) out.push(`${l}`);
+    for (const l of p.manifest.links!)
+      if (!out.includes(`${l}`)) out.push(`${l}`);
   }
   return out;
 }
 
 // The packages, as resolvePackages gives them, and the lock as it was and as it is now.
 /** @throws {CompileError | Error | IoError} */
-function resolved(entry: string, locking: Ref<Locking>, dev = true): { packages: Package[]; lock: Written } | undefined {
+function resolved(
+  entry: string,
+  locking: Ref<Locking>,
+  dev = true,
+): { packages: Package[]; lock: Written } | undefined {
   const file = findManifest(dirname(resolve(entry)));
   if (file === undefined) return undefined;
   let r = new Resolver();
@@ -288,7 +499,12 @@ function resolved(entry: string, locking: Ref<Locking>, dev = true): { packages:
   const manifest = loadManifest(file);
   const name = manifest.name;
   const dir = realpathSync(dirname(file));
-  const root = r.add({ manifest, dir, deps: new Map<string, string>(), devDeps: new Map<string, string>() });
+  const root = r.add({
+    manifest,
+    dir,
+    deps: new Map<string, string>(),
+    devDeps: new Map<string, string>(),
+  });
   r.byName.set(name, root);
   // Every member of a workspace is resolved with the one being built, so they share one version of
   // each registry package and one lock.
@@ -302,8 +518,23 @@ function resolved(entry: string, locking: Ref<Locking>, dev = true): { packages:
     for (const m of ws.members) {
       if (r.byDir.has(m.dir)) continue;
       const other = r.byName.get(m.name);
-      if (other !== undefined) throw inManifest(catalogued("E0906", "dependencies.memberName", [m.name, relative(ws.dir, r.packages[other]!.dir)], 0, 1), ws.file);
-      const at = r.add({ manifest: loadManifest(join(m.dir, MANIFEST)), dir: m.dir, deps: new Map<string, string>(), devDeps: new Map<string, string>() });
+      if (other !== undefined)
+        throw inManifest(
+          catalogued(
+            "E0906",
+            "dependencies.memberName",
+            [m.name, relative(ws.dir, r.packages[other]!.dir)],
+            0,
+            1,
+          ),
+          ws.file,
+        );
+      const at = r.add({
+        manifest: loadManifest(join(m.dir, MANIFEST)),
+        dir: m.dir,
+        deps: new Map<string, string>(),
+        devDeps: new Map<string, string>(),
+      });
       r.byName.set(m.name, at);
       r.visit(at, []);
     }
@@ -317,7 +548,13 @@ function resolved(entry: string, locking: Ref<Locking>, dev = true): { packages:
   for (const p of packages) {
     const lib = join(p.dir, p.manifest.lib);
     const holder = existsSync(lib) ? packageOf(packages, lib) : undefined;
-    if (holder !== undefined && holder.dir !== p.dir) throw fieldError(join(p.dir, MANIFEST), "lib", "dependencies.libInPackage", [p.manifest.lib, holder.manifest.name]);
+    if (holder !== undefined && holder.dir !== p.dir)
+      throw fieldError(
+        join(p.dir, MANIFEST),
+        "lib",
+        "dependencies.libInPackage",
+        [p.manifest.lib, holder.manifest.name],
+      );
   }
   // A crate's build script and macros run on the machine building, so for now only the package
   // being built chooses its crates.
@@ -327,9 +564,20 @@ function resolved(entry: string, locking: Ref<Locking>, dev = true): { packages:
     const manifestFile = join(p.dir, MANIFEST);
     const src = readFileSync(manifestFile, "utf8");
     const table = parseToml(src).get("rust-dependencies");
-    const start = table !== undefined && !Array.isArray(table) ? table.start : 0;
+    const start =
+      table !== undefined && !Array.isArray(table) ? table.start : 0;
     const end = table !== undefined && !Array.isArray(table) ? table.end : 1;
-    throw inManifest(catalogued("E0906", "dependencies.rustCrates", [p.manifest.name], start, end), manifestFile, src);
+    throw inManifest(
+      catalogued(
+        "E0906",
+        "dependencies.rustCrates",
+        [p.manifest.name],
+        start,
+        end,
+      ),
+      manifestFile,
+      src,
+    );
   }
   const written = lock(locking, all, lockDir, own);
   return { packages, lock: written };
@@ -368,9 +616,15 @@ export const LOCKFILE = "fish.lock";
 // Where a package came from, as fish.lock in `rootDir` writes it.
 export function sourceOf(p: Ref<Package>, rootDir: string): string {
   const git: Ref<{ url: string; commit: string } | undefined> = p.git;
-  const registry: Ref<{ url: string; version: string; unsafe: boolean } | undefined> = p.registry;
+  const registry: Ref<
+    { url: string; version: string; unsafe: boolean } | undefined
+  > = p.registry;
   const near = relative(rootDir, p.dir);
-  return git !== undefined ? `git+${git.url}#${git.commit}` : registry !== undefined ? `registry+${registry.url}` : `path+${near !== "" ? near : "."}`;
+  return git !== undefined
+    ? `git+${git.url}#${git.commit}`
+    : registry !== undefined
+      ? `registry+${registry.url}`
+      : `path+${near !== "" ? near : "."}`;
 }
 
 // A lockfile table's string or boolean at `key`, when it has one of that kind there.
@@ -386,7 +640,13 @@ function trueAt(t: Ref<Table>, key: string): boolean {
   return found !== undefined && found.value.value === true;
 }
 
-type LockEntry = { name: string; source: string; checksum: string | undefined; version: string | undefined; unsafe: boolean };
+type LockEntry = {
+  name: string;
+  source: string;
+  checksum: string | undefined;
+  version: string | undefined;
+  unsafe: boolean;
+};
 
 // A lockfile's path, its text before a build, if it had one, and its text after.
 type Written = { file: string; had: string | undefined; text: string };
@@ -396,39 +656,93 @@ type Written = { file: string; had: string | undefined; text: string };
 // lock recorded. The packages in `own`, the one built and its workspace's members, aren't locked.
 // Gives the lock as it was and as it is, written or, under `dryRun`, as it would be.
 /** @throws {CompileError | IoError} */
-function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, own: Ref<Set<string>>): Written {
+function lock(
+  locking: Ref<Locking>,
+  packages: Ref<Package[]>,
+  rootDir: string,
+  own: Ref<Set<string>>,
+): Written {
   const file = join(rootDir, LOCKFILE);
   const had = existsSync(file) ? readFileSync(file, "utf8") : undefined;
-  if (packages.every((p) => own.has(p.dir)) && had === undefined) return { file, had, text: "" };
-  const recorded = had === undefined ? new Map<string, Table>() : locked(file, had);
+  if (packages.every((p) => own.has(p.dir)) && had === undefined)
+    return { file, had, text: "" };
+  const recorded =
+    had === undefined ? new Map<string, Table>() : locked(file, had);
   let entries: LockEntry[] = [];
   for (let i: usize = 0; i < packages.length; i++) {
     const p: Ref<Package> = packages[i]!;
     if (own.has(p.dir)) continue;
     const git: Ref<{ url: string; commit: string } | undefined> = p.git;
-    const registry: Ref<{ url: string; version: string; unsafe: boolean } | undefined> = p.registry;
+    const registry: Ref<
+      { url: string; version: string; unsafe: boolean } | undefined
+    > = p.registry;
     const source = sourceOf(p, rootDir);
-    const checksum = git !== undefined || registry !== undefined ? `sha256:${checksumOf(p.dir)}` : undefined;
+    const checksum =
+      git !== undefined || registry !== undefined
+        ? `sha256:${checksumOf(p.dir)}`
+        : undefined;
     const before = recorded.get(p.manifest.name);
     // The same source at the same version should be the same files; a new version is just new.
-    const same = before !== undefined && stringAt(before, "source") === source && stringAt(before, "version") === (registry !== undefined ? registry.version : undefined);
-    if (before !== undefined && checksum !== undefined && same && stringAt(before, "checksum") !== checksum) {
-      throw inManifest(catalogued("E0906", "dependencies.checksum", [p.manifest.name, p.dir, LOCKFILE], before.start, before.end), file, had);
+    const same =
+      before !== undefined &&
+      stringAt(before, "source") === source &&
+      stringAt(before, "version") ===
+        (registry !== undefined ? registry.version : undefined);
+    if (
+      before !== undefined &&
+      checksum !== undefined &&
+      same &&
+      stringAt(before, "checksum") !== checksum
+    ) {
+      throw inManifest(
+        catalogued(
+          "E0906",
+          "dependencies.checksum",
+          [p.manifest.name, p.dir, LOCKFILE],
+          before.start,
+          before.end,
+        ),
+        file,
+        had,
+      );
     }
     // The package manager flags a dependency that uses unsafe when it first enters the lock.
-    if (registry !== undefined && registry.unsafe && (before === undefined || !trueAt(before, "unsafe"))) console.error(`note: '${p.manifest.name}' ${registry.version} from the registry uses unsafe`);
-    entries.push({ name: p.manifest.name, source, checksum, version: registry !== undefined ? registry.version : undefined, unsafe: registry !== undefined && registry.unsafe });
+    if (
+      registry !== undefined &&
+      registry.unsafe &&
+      (before === undefined || !trueAt(before, "unsafe"))
+    )
+      console.error(
+        `note: '${p.manifest.name}' ${registry.version} from the registry uses unsafe`,
+      );
+    entries.push({
+      name: p.manifest.name,
+      source,
+      checksum,
+      version: registry !== undefined ? registry.version : undefined,
+      unsafe: registry !== undefined && registry.unsafe,
+    });
   }
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  let lines = ["# Written by fishc build; it records exactly which packages a build used.", "version = 1"];
+  let lines = [
+    "# Written by fishc build; it records exactly which packages a build used.",
+    "version = 1",
+  ];
   for (const e of entries) {
     const version = e.version !== undefined ? `\nversion = "${e.version}"` : "";
     const sum = e.checksum !== undefined ? `\nchecksum = "${e.checksum}"` : "";
-    lines.push(`\n[[package]]\nname = "${e.name}"${version}\nsource = ${JSON.stringify(e.source)}${sum}${e.unsafe ? "\nunsafe = true" : ""}`);
+    lines.push(
+      `\n[[package]]\nname = "${e.name}"${version}\nsource = ${JSON.stringify(e.source)}${sum}${e.unsafe ? "\nunsafe = true" : ""}`,
+    );
   }
   const text = lines.join("\n") + "\n";
   if (text === had || locking.dryRun === true) return { file, had, text };
-  if (locking.locked) throw inManifest(catalogued("E0906", "dependencies.locked", [LOCKFILE, MANIFEST], 0, 1), had === undefined ? join(rootDir, MANIFEST) : file, had);
+  if (locking.locked)
+    throw inManifest(
+      catalogued("E0906", "dependencies.locked", [LOCKFILE, MANIFEST], 0, 1),
+      had === undefined ? join(rootDir, MANIFEST) : file,
+      had,
+    );
   // Written beside it and moved over it, so a build reading it never sees half a lock.
   const next = `${file}.${randomUUID()}.tmp`;
   writeFileSync(next, text);
@@ -440,7 +754,11 @@ function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, 
 // -> <new>`, `added <name> <version>` or `removed <name> <version>`. A registry package is shown by
 // its version, a path or git one, which has none, by its source. A missing or empty lock has none.
 /** @throws {CompileError | IoError} */
-export function lockChanges(file: string, had: string | undefined, text: string): string[] {
+export function lockChanges(
+  file: string,
+  had: string | undefined,
+  text: string,
+): string[] {
   const before = shownVersions(file, had);
   const after = shownVersions(file, text);
   let names = new Set<string>();
@@ -452,65 +770,108 @@ export function lockChanges(file: string, had: string | undefined, text: string)
   for (const n of sorted) {
     const was = before.get(n);
     const now = after.get(n);
-    if (was !== undefined && now !== undefined && was !== now) out.push(`updated ${n} ${was} -> ${now}`);
-    else if (was === undefined && now !== undefined) out.push(`added ${n} ${now}`);
-    else if (was !== undefined && now === undefined) out.push(`removed ${n} ${was}`);
+    if (was !== undefined && now !== undefined && was !== now)
+      out.push(`updated ${n} ${was} -> ${now}`);
+    else if (was === undefined && now !== undefined)
+      out.push(`added ${n} ${now}`);
+    else if (was !== undefined && now === undefined)
+      out.push(`removed ${n} ${was}`);
   }
   return out;
 }
 
 // Each package a lockfile's text records, by name, shown by its version or else its source.
 /** @throws {CompileError | IoError} */
-function shownVersions(file: string, src: string | undefined): Map<string, string> {
+function shownVersions(
+  file: string,
+  src: string | undefined,
+): Map<string, string> {
   let shown = new Map<string, string>();
   if (src === undefined || src === "") return shown;
-  for (const [name, t] of locked(file, src)) shown.set(name, stringAt(t, "version") ?? stringAt(t, "source") ?? "");
+  for (const [name, t] of locked(file, src))
+    shown.set(name, stringAt(t, "version") ?? stringAt(t, "source") ?? "");
   return shown;
 }
 
 // A registry dependency with a version newer than the lock pins: the pinned one, the newest its
 // range allows and the newest released, a missing one shown as `-`.
-export type Outdated = { name: string; current: string; wanted: string; latest: string };
+export type Outdated = {
+  name: string;
+  current: string;
+  wanted: string;
+  latest: string;
+};
 
 // Each registry dependency in `deps` that the index at `url` has a newer version of than fish.lock
 // in `rootDir` pins, within its range or beyond it, by name. The index is refreshed only when some
 // dependency comes from it.
 /** @throws {CompileError | Error | IoError} */
-export function outdatedDependencies(deps: Ref<Dependency[]>, rootDir: string, url: string): Outdated[] {
+export function outdatedDependencies(
+  deps: Ref<Dependency[]>,
+  rootDir: string,
+  url: string,
+): Outdated[] {
   let ranges = new Map<string, string>();
-  for (const dep of deps) if ("version" in dep && !ranges.has(dep.name)) ranges.set(dep.name, dep.version);
+  for (const dep of deps)
+    if ("version" in dep && !ranges.has(dep.name))
+      ranges.set(dep.name, dep.version);
   if (ranges.size === 0) return [];
   const index = openIndex(url, true);
   const pinned = lockedVersions(rootDir, url);
   let out: Outdated[] = [];
   for (const [name, range] of ranges) {
     let versions: Version[] = [];
-    for (const e of index.listed(name)) if (!e.yanked) versions.push({ major: e.version.major, minor: e.version.minor, patch: e.version.patch, pre: [...e.version.pre] });
+    for (const e of index.listed(name))
+      if (!e.yanked)
+        versions.push({
+          major: e.version.major,
+          minor: e.version.minor,
+          patch: e.version.patch,
+          pre: [...e.version.pre],
+        });
     const latest = maxSatisfying(versions, parseRange("*")!);
     if (latest === undefined) continue;
     const fits = parseRange(range);
-    const wanted = fits !== undefined ? maxSatisfying(versions, fits) : undefined;
+    const wanted =
+      fits !== undefined ? maxSatisfying(versions, fits) : undefined;
     const held = pinned.get(name);
     const current = held !== undefined ? parseVersion(held.version) : undefined;
     if (!newer(wanted, current) && !newer(latest, current)) continue;
-    out.push({ name, current: held !== undefined ? held.version : "-", wanted: wanted !== undefined ? formatVersion(wanted) : "-", latest: formatVersion(latest) });
+    out.push({
+      name,
+      current: held !== undefined ? held.version : "-",
+      wanted: wanted !== undefined ? formatVersion(wanted) : "-",
+      latest: formatVersion(latest),
+    });
   }
   out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   return out;
 }
 
 // Whether `v` is a version above `than`, any version being above none.
-function newer(v: Ref<Version | undefined>, than: Ref<Version | undefined>): boolean {
+function newer(
+  v: Ref<Version | undefined>,
+  than: Ref<Version | undefined>,
+): boolean {
   return v !== undefined && (than === undefined || compare(v, than) > 0);
 }
 
 // Resolved packages as `fishc tree` and `fishc why` draw them, each by its directory: how it is
 // shown, the directory of each name, and the packages below it.
-export type Graph = { labels: Map<string, string>; dirs: Map<string, string>; edges: Map<string, string[]> };
+export type Graph = {
+  labels: Map<string, string>;
+  dirs: Map<string, string>;
+  edges: Map<string, string[]>;
+};
 
 // Adds one resolved program's packages to `g`, each package's dependencies below it, or under
 // `inverse` the packages depending on it. A path package is shown relative to `rootDir`.
-export function graphOf(g: Mut<Graph>, packages: Ref<Package[]>, rootDir: string, inverse: boolean): void {
+export function graphOf(
+  g: Mut<Graph>,
+  packages: Ref<Package[]>,
+  rootDir: string,
+  inverse: boolean,
+): void {
   for (const p of packages) {
     if (!g.labels.has(p.dir)) g.labels.set(p.dir, shownPackage(p, rootDir));
     if (!g.dirs.has(p.manifest.name)) g.dirs.set(p.manifest.name, p.dir);
@@ -529,10 +890,13 @@ export function graphOf(g: Mut<Graph>, packages: Ref<Package[]>, rootDir: string
 // registry or `rootDir` itself.
 function shownPackage(p: Ref<Package>, rootDir: string): string {
   const git: Ref<{ url: string; commit: string } | undefined> = p.git;
-  const registry: Ref<{ url: string; version: string; unsafe: boolean } | undefined> = p.registry;
+  const registry: Ref<
+    { url: string; version: string; unsafe: boolean } | undefined
+  > = p.registry;
   if (registry !== undefined) return `${p.manifest.name} ${registry.version}`;
   const shown = `${p.manifest.name} ${p.manifest.version}`;
-  if (git !== undefined) return `${shown} (git ${git.url}#${git.commit.slice(0, 7)})`;
+  if (git !== undefined)
+    return `${shown} (git ${git.url}#${git.commit.slice(0, 7)})`;
   const near = relative(rootDir, p.dir);
   return near === "" ? shown : `${shown} (path ${near})`;
 }
@@ -546,7 +910,13 @@ export function drawTree(g: Ref<Graph>, top: string): string[] {
   return lines;
 }
 
-function drawBelow(g: Ref<Graph>, at: string, indent: string, expanded: Mut<Set<string>>, lines: Mut<string[]>): void {
+function drawBelow(
+  g: Ref<Graph>,
+  at: string,
+  indent: string,
+  expanded: Mut<Set<string>>,
+  lines: Mut<string[]>,
+): void {
   const below = g.edges.get(at);
   if (below === undefined) return;
   let kids: [string, string][] = [];
@@ -558,7 +928,9 @@ function drawBelow(g: Ref<Graph>, at: string, indent: string, expanded: Mut<Set<
     const last = i + 1 === kids.length;
     const more = g.edges.get(dir);
     const again = expanded.has(dir) && more !== undefined && more.length > 0;
-    lines.push(`${indent}${last ? "└── " : "├── "}${label}${again ? " (*)" : ""}`);
+    lines.push(
+      `${indent}${last ? "└── " : "├── "}${label}${again ? " (*)" : ""}`,
+    );
     if (again) continue;
     expanded.add(dir);
     drawBelow(g, dir, indent + (last ? "    " : "│   "), expanded, lines);
@@ -567,8 +939,17 @@ function drawBelow(g: Ref<Graph>, at: string, indent: string, expanded: Mut<Set<
 
 // An error at the program's own request for the package it is about, or its first one.
 /** @throws {IoError} */
-function blamed(first: Ref<Map<string, Blame>>, e: unknown, about: string | undefined): CompileError {
-  const message = e instanceof Error ? e.message : e instanceof IoError ? e.message : "it failed";
+function blamed(
+  first: Ref<Map<string, Blame>>,
+  e: unknown,
+  about: string | undefined,
+): CompileError {
+  const message =
+    e instanceof Error
+      ? e.message
+      : e instanceof IoError
+        ? e.message
+        : "it failed";
   const name = about ?? (e instanceof Unresolved ? e.pkg : undefined);
   const at = first.get(name ?? "");
   if (at !== undefined) return failure(at, message);
@@ -579,14 +960,51 @@ function blamed(first: Ref<Map<string, Blame>>, e: unknown, about: string | unde
 // The registry versions `fish.lock` holds for packages from this index, by name, and the checksum
 // of each one's files.
 /** @throws {CompileError | IoError} */
-function lockedVersions(rootDir: string, url: string): Map<string, { version: string; checksum: string; unsafe: boolean }> {
+function lockedVersions(
+  rootDir: string,
+  url: string,
+): Map<string, { version: string; checksum: string; unsafe: boolean }> {
   const file = join(rootDir, LOCKFILE);
-  let found = new Map<string, { version: string; checksum: string; unsafe: boolean }>();
+  let found = new Map<
+    string,
+    { version: string; checksum: string; unsafe: boolean }
+  >();
   if (!existsSync(file)) return found;
   for (const [name, t] of locked(file, readFileSync(file, "utf8"))) {
     const version = stringAt(t, "version");
     const checksum = stringAt(t, "checksum");
-    if (stringAt(t, "source") === `registry+${url}` && version !== undefined && checksum !== undefined) found.set(name, { version, checksum: checksum.replace(/^sha256:/, ""), unsafe: trueAt(t, "unsafe") });
+    if (
+      stringAt(t, "source") === `registry+${url}` &&
+      version !== undefined &&
+      checksum !== undefined
+    )
+      found.set(name, {
+        version,
+        checksum: checksum.replace(/^sha256:/, ""),
+        unsafe: trueAt(t, "unsafe"),
+      });
+  }
+  return found;
+}
+
+// Every registry package `fish.lock` in `rootDir` records, by name, with its version and the
+// index it came from; none when there is no lock.
+/** @throws {CompileError | IoError} */
+export function lockedRegistry(
+  rootDir: string,
+): { name: string; version: string; url: string }[] {
+  const file = join(rootDir, LOCKFILE);
+  let found: { name: string; version: string; url: string }[] = [];
+  if (!existsSync(file)) return found;
+  for (const [name, t] of locked(file, readFileSync(file, "utf8"))) {
+    const version = stringAt(t, "version");
+    const source = stringAt(t, "source");
+    if (
+      version !== undefined &&
+      source !== undefined &&
+      source.startsWith("registry+")
+    )
+      found.push({ name, version, url: source.slice(9) });
   }
   return found;
 }
@@ -594,10 +1012,17 @@ function lockedVersions(rootDir: string, url: string): Map<string, { version: st
 // The registry packages, straight from the lock and the cache, when the locked versions still fit
 // every range and each is already unpacked; undefined when the index has to be asked.
 /** @throws {CompileError | IoError} */
-function fromLock(url: string, roots: Ref<Map<string, Request[]>>, pinned: Ref<Map<string, { version: string; checksum: string; unsafe: boolean }>>): Chosen[] | undefined {
+function fromLock(
+  url: string,
+  roots: Ref<Map<string, Request[]>>,
+  pinned: Ref<
+    Map<string, { version: string; checksum: string; unsafe: boolean }>
+  >,
+): Chosen[] | undefined {
   let chosen = new Map<string, string>();
   let queue: { name: string; ranges: string[] }[] = [];
-  for (const [name, rs] of roots) queue.push({ name, ranges: rs.map((r) => r.range) });
+  for (const [name, rs] of roots)
+    queue.push({ name, ranges: rs.map((r) => r.range) });
   while (queue.length > 0) {
     const { name, ranges } = queue.pop()!;
     const held = pinned.get(name);
@@ -605,7 +1030,8 @@ function fromLock(url: string, roots: Ref<Map<string, Request[]>>, pinned: Ref<M
     const dir = cachedCopy(url, name, held.version, held.checksum);
     const version = parseVersion(held.version);
     if (dir === undefined || version === undefined) return undefined;
-    for (const r of ranges) if (!satisfies(version, parseRange(r)!)) return undefined;
+    for (const r of ranges)
+      if (!satisfies(version, parseRange(r)!)) return undefined;
     if (chosen.has(name)) continue;
     chosen.set(name, dir);
     const listed = loadManifest(join(dir, MANIFEST)).dependencies;
@@ -625,25 +1051,38 @@ function fromLock(url: string, roots: Ref<Map<string, Request[]>>, pinned: Ref<M
 // Where a registry package's versions are unpacked in the cache, one directory per archive by its
 // sha256, so builds unpacking the same archive at once write the same files to the same place.
 function versionDir(url: string, name: string, version: string): string {
-  return join(cacheDir(), "registry", createHash("sha256").update(url).digest("hex").slice(0, 12), name, version);
+  return join(
+    cacheDir(),
+    "registry",
+    createHash("sha256").update(url).digest("hex").slice(0, 12),
+    name,
+    version,
+  );
 }
 
 // Whether `dir` holds a finished unpack whose files still hash to what its marker recorded.
 /** @throws {IoError} */
 function intact(dir: string): string | undefined {
-  if (!existsSync(`${dir}.files`) || !existsSync(join(dir, MANIFEST))) return undefined;
+  if (!existsSync(`${dir}.files`) || !existsSync(join(dir, MANIFEST)))
+    return undefined;
   const sum = readFileSync(`${dir}.files`, "utf8").trim();
   return sum === checksumOf(dir) ? sum : undefined;
 }
 
 // The unpacked copy of this version whose files hash to `checksum`, as the lock recorded it.
 /** @throws {IoError} */
-function cachedCopy(url: string, name: string, version: string, checksum: string): string | undefined {
+function cachedCopy(
+  url: string,
+  name: string,
+  version: string,
+  checksum: string,
+): string | undefined {
   const parent = versionDir(url, name, version);
   if (!existsSync(parent)) return undefined;
   for (const e of readdirSync(parent)) {
     const dir = join(parent, e);
-    if (/^[0-9a-f]{64}$/.test(e) && intact(dir) === checksum) return realpathSync(dir);
+    if (/^[0-9a-f]{64}$/.test(e) && intact(dir) === checksum)
+      return realpathSync(dir);
   }
   return undefined;
 }
@@ -658,17 +1097,33 @@ export const MAX_UNPACKED = 256 * 1024 * 1024;
 export function unpacked(index: Ref<Index>, entry: Ref<IndexEntry>): string {
   const dir = join(versionDir(index.url, entry.name, entry.text), entry.sha256);
   if (intact(dir) !== undefined) return realpathSync(dir);
-  const url = index.dl.replaceAll("{name}", entry.name).replaceAll("{version}", entry.text);
+  const url = index.dl
+    .replaceAll("{name}", entry.name)
+    .replaceAll("{version}", entry.text);
   const archive = download(url);
-  if (createHash("sha256").update(archive.slice()).digest("hex") !== entry.sha256) throw new Error(`its archive at ${url} doesn't match the sha256 the registry lists`);
+  if (
+    createHash("sha256").update(archive.slice()).digest("hex") !== entry.sha256
+  )
+    throw new Error(
+      `its archive at ${url} doesn't match the sha256 the registry lists`,
+    );
   let files: TarFile[] = [];
   try {
     // Capped while it expands, so a small archive can't blow up into a huge one in memory.
-    const tar = gunzipSync(archive, { maxOutputLength: MAX_UNPACKED + 1024 * 1024 });
+    const tar = gunzipSync(archive, {
+      maxOutputLength: MAX_UNPACKED + 1024 * 1024,
+    });
     files = untar(tar, MAX_UNPACKED as usize);
   } catch (e) {
-    if (e instanceof Error && e.name === "RangeError") throw new Error(`its archive expands past ${MAX_UNPACKED / 1024 / 1024} MiB`);
-    throw new Error(e instanceof Error && e.message.startsWith("its archive") ? e.message : "its archive isn't a gzipped tar");
+    if (e instanceof Error && e.name === "RangeError")
+      throw new Error(
+        `its archive expands past ${MAX_UNPACKED / 1024 / 1024} MiB`,
+      );
+    throw new Error(
+      e instanceof Error && e.message.startsWith("its archive")
+        ? e.message
+        : "its archive isn't a gzipped tar",
+    );
   }
   mkdirSync(join(dir, ".."), { recursive: true });
   const work = mkdtempSync(`${dir}.unpack-`);
@@ -699,7 +1154,10 @@ export function unpacked(index: Ref<Index>, entry: Ref<IndexEntry>): string {
     const next = `${dir}.files.${randomUUID()}.tmp`;
     writeFileSync(next, sum + "\n");
     renameSync(next, `${dir}.files`);
-    if (checksumOf(dir) !== sum) throw new Error("its unpacked files changed while it was being unpacked; build again");
+    if (checksumOf(dir) !== sum)
+      throw new Error(
+        "its unpacked files changed while it was being unpacked; build again",
+      );
   } finally {
     rmSync(work, { recursive: true, force: true });
     rmSync(changed, { recursive: true, force: true });
@@ -723,7 +1181,10 @@ function download(url: string): Uint8Array {
     try {
       const info = fstatSync(fd);
       if (!info.isFile()) throw new Error(`its archive at ${url} isn't a file`);
-      if (info.size > MAX_DOWNLOAD) throw new Error(`its archive at ${url} is larger than ${MAX_DOWNLOAD / 1024 / 1024} MiB`);
+      if (info.size > MAX_DOWNLOAD)
+        throw new Error(
+          `its archive at ${url} is larger than ${MAX_DOWNLOAD / 1024 / 1024} MiB`,
+        );
       let bytes = new Uint8Array(info.size);
       readSync(fd, bytes, 0, info.size, 0);
       return bytes;
@@ -731,23 +1192,60 @@ function download(url: string): Uint8Array {
       closeSync(fd);
     }
   }
-  if (!/^https?:\/\//.test(url)) throw new Error(`its archive's URL ${url} isn't http, https or file`);
-  if (Bun.which("curl") === null) throw new Error("downloading needs the curl command, which isn't on PATH; install curl");
+  if (!/^https?:\/\//.test(url))
+    throw new Error(`its archive's URL ${url} isn't http, https or file`);
+  if (Bun.which("curl") === null)
+    throw new Error(
+      "downloading needs the curl command, which isn't on PATH; install curl",
+    );
   // `-q` first keeps the user's ~/.curlrc out of it, and a time limit keeps a stalled server from
   // holding the build forever.
-  const got = Bun.spawnSync(["curl", "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize", String(MAX_DOWNLOAD), "--max-time", "600", "--", url], { stdout: "pipe", stderr: "pipe" });
-  if (got.exitCode !== 0) {
-    const said = new TextDecoder().decode(got.stderr).trim().replace(/^curl: \(\d+\) /, "");
-    throw new Error(`can't download ${url}: ${said !== "" ? said : "curl failed"}`);
+  const got = spawnSync("curl", [
+    "-q",
+    "--fail",
+    "--silent",
+    "--show-error",
+    "--location",
+    "--proto",
+    "=https,http",
+    "--proto-redir",
+    "=https,http",
+    "--max-filesize",
+    String(MAX_DOWNLOAD),
+    "--max-time",
+    "600",
+    "--",
+    url,
+  ]);
+  if (got.status !== 0) {
+    const said = new TextDecoder()
+      .decode(got.stderr)
+      .trim()
+      .replace(/^curl: \(\d+\) /, "");
+    throw new Error(
+      `can't download ${url}: ${said !== "" ? said : "curl failed"}`,
+    );
   }
   return got.stdout;
 }
 
 // A package is depended on by the name its own manifest gives it, however it was reached.
 /** @throws {CompileError | IoError} */
-function named(own: string, dir: string, name: string, by: string, blame: Ref<Blame>): void {
+function named(
+  own: string,
+  dir: string,
+  name: string,
+  by: string,
+  blame: Ref<Blame>,
+): void {
   const shown = relative(by, dir);
-  if (own !== name) throw refused(blame, "dependencies.namedOtherwise", [shown !== "" ? shown : ".", own, MANIFEST, name]);
+  if (own !== name)
+    throw refused(blame, "dependencies.namedOtherwise", [
+      shown !== "" ? shown : ".",
+      own,
+      MANIFEST,
+      name,
+    ]);
 }
 
 // The packages a lockfile records, by name.
@@ -756,12 +1254,22 @@ function locked(file: string, src: string): Map<string, Table> {
   try {
     const toml = parseToml(src);
     const top = toml.get("");
-    const version = top !== undefined && !Array.isArray(top) ? top.keys.get("version") : undefined;
+    const version =
+      top !== undefined && !Array.isArray(top)
+        ? top.keys.get("version")
+        : undefined;
     if (version === undefined || !isOne(version.value.value)) {
-      throw catalogued("E0906", "dependencies.lockVersion", [LOCKFILE], version !== undefined ? version.value.start : 0, version !== undefined ? version.value.end : 1);
+      throw catalogued(
+        "E0906",
+        "dependencies.lockVersion",
+        [LOCKFILE],
+        version !== undefined ? version.value.start : 0,
+        version !== undefined ? version.value.end : 1,
+      );
     }
     const found = toml.get("package");
-    let tables: Table[] = found === undefined ? [] : Array.isArray(found) ? found : [found];
+    let tables: Table[] =
+      found === undefined ? [] : Array.isArray(found) ? found : [found];
     let byName = new Map<string, Table>();
     while (tables.length > 0) {
       const t = tables.shift()!;
@@ -788,7 +1296,15 @@ function filesUnder(dir: string, at: string, local = false): string[] {
     const path = at !== "" ? `${at}/${name}` : name;
     // A link is hashed as where it points, so adding or changing one changes the sum.
     const isDir = lstatSync(join(dir, path)).isDirectory();
-    if (local && (name.startsWith(".") || (isDir && (name === "target" || name === "node_modules" || existsSync(join(dir, path, MANIFEST)))))) continue;
+    if (
+      local &&
+      (name.startsWith(".") ||
+        (isDir &&
+          (name === "target" ||
+            name === "node_modules" ||
+            existsSync(join(dir, path, MANIFEST)))))
+    )
+      continue;
     if (isDir) out = out.concat(filesUnder(dir, path, local));
     else out.push(path);
   }
@@ -806,7 +1322,11 @@ export function checksumOf(dir: string, local = false): string {
   for (const path of paths) {
     const at = join(dir, path);
     const link = linkTarget(at);
-    hash.update(path).update("\0").update(link === undefined ? readFileSync(at) : `-> ${link}`).update("\0");
+    hash
+      .update(path)
+      .update("\0")
+      .update(link === undefined ? readFileSync(at) : `-> ${link}`)
+      .update("\0");
   }
   return hash.digest("hex");
 }
@@ -835,16 +1355,26 @@ function firstLink(dir: string, at: string = ""): string | undefined {
 
 // The real directory a path dependency names, which must hold a Fish package.
 /** @throws {CompileError | IoError} */
-function located(from: string, dep: Ref<Extract<Dependency, { path: string }>>, blame: Ref<Blame>): string {
+function located(
+  from: string,
+  dep: Ref<Extract<Dependency, { path: string }>>,
+  blame: Ref<Blame>,
+): string {
   const dir = resolve(from, dep.path);
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) throw refused(blame, "dependencies.noDirectory", [dep.path, dep.name]);
-  if (!existsSync(join(dir, MANIFEST))) throw refused(blame, "dependencies.pathNoManifest", [dep.path, MANIFEST]);
+  if (!existsSync(dir) || !statSync(dir).isDirectory())
+    throw refused(blame, "dependencies.noDirectory", [dep.path, dep.name]);
+  if (!existsSync(join(dir, MANIFEST)))
+    throw refused(blame, "dependencies.pathNoManifest", [dep.path, MANIFEST]);
   return realpathSync(dir);
 }
 
 // A git dependency's files at its commit, as `fetchGit` gives them, its failures shown at its entry.
 /** @throws {CompileError | IoError} */
-function fetched(dep: Ref<Extract<Dependency, { git: string }>>, blame: Ref<Blame>, offline: boolean): [string, { url: string; commit: string }] {
+function fetched(
+  dep: Ref<Extract<Dependency, { git: string }>>,
+  blame: Ref<Blame>,
+  offline: boolean,
+): [string, { url: string; commit: string }] {
   try {
     const [dir, commit] = fetchGit(dep.git, dep.rev, offline);
     return [dir, { url: dep.git, commit }];
@@ -859,32 +1389,89 @@ function fetched(dep: Ref<Extract<Dependency, { git: string }>>, blame: Ref<Blam
 // directory of its own. The commit it resolved to is kept beside that directory, outside what the
 // repository put in it. `offline` refuses a fetch rather than making one.
 /** @throws {Error | IoError} */
-export function fetchGit(url: string, rev: string, offline: boolean): [string, string] {
-  const repo = join(cacheDir(), "git", `${url.replace(/^[a-z+]+:\/\//, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-60)}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`);
+export function fetchGit(
+  url: string,
+  rev: string,
+  offline: boolean,
+): [string, string] {
+  const repo = join(
+    cacheDir(),
+    "git",
+    `${url
+      .replace(/^[a-z+]+:\/\//, "")
+      .replace(/[^A-Za-z0-9._-]+/g, "-")
+      .slice(
+        -60,
+      )}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`,
+  );
   const dir = join(repo, rev);
   const marker = `${dir}.commit`;
   if (!existsSync(marker) || !existsSync(dir)) {
-    if (offline) throw new Error(`'${url}' at '${rev}' isn't in the cache, and --offline keeps fishc from fetching it; build once without --offline to fetch it`);
-    if (Bun.which("git") === null) throw new Error(`fetching '${url}' needs the git command, which isn't on PATH; install git`);
+    if (offline)
+      throw new Error(
+        `'${url}' at '${rev}' isn't in the cache, and --offline keeps fishc from fetching it; build once without --offline to fetch it`,
+      );
+    if (Bun.which("git") === null)
+      throw new Error(
+        `fetching '${url}' needs the git command, which isn't on PATH; install git`,
+      );
     mkdirSync(repo, { recursive: true });
     const work = mkdtempSync(join(repo, ".fetch-"));
     const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
     try {
-      const clone = run(work, "clone", "--quiet", "--no-checkout", "--", url, ".");
-      if (clone.exitCode !== 0) throw new Error(`can't fetch '${url}': ${firstLine(text(clone.stderr))}`);
+      const clone = run(
+        work,
+        "clone",
+        "--quiet",
+        "--no-checkout",
+        "--",
+        url,
+        ".",
+      );
+      if (clone.exitCode !== 0)
+        throw new Error(
+          `can't fetch '${url}': ${firstLine(text(clone.stderr))}`,
+        );
       // The commit whose hash starts with rev, never a branch or tag that happens to be named like it.
-      const objects = text(run(work, "rev-parse", "--disambiguate=" + rev).stdout).split("\n").filter((o) => o !== "");
+      const objects = text(
+        run(work, "rev-parse", "--disambiguate=" + rev).stdout,
+      )
+        .split("\n")
+        .filter((o) => o !== "");
       let commits: string[] = [];
-      for (const o of objects) if (text(run(work, "cat-file", "-t", o).stdout).trim() === "commit") commits.push(o);
-      if (commits.length === 0) throw new Error(`'${url}' has no commit '${rev}'`);
-      if (commits.length > 1) throw new Error(`'${rev}' starts the hashes of ${commits.length} commits of '${url}'; give more of its digits`);
+      for (const o of objects)
+        if (text(run(work, "cat-file", "-t", o).stdout).trim() === "commit")
+          commits.push(o);
+      if (commits.length === 0)
+        throw new Error(`'${url}' has no commit '${rev}'`);
+      if (commits.length > 1)
+        throw new Error(
+          `'${rev}' starts the hashes of ${commits.length} commits of '${url}'; give more of its digits`,
+        );
       const commit = commits[0]!;
       // `^{commit}` makes the full hash an object name, so a branch named like it can't stand in.
-      if (run(work, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", `${commit}^{commit}`).exitCode !== 0) throw new Error(`can't check out '${rev}' of '${url}'`);
-      if (text(run(work, "rev-parse", "HEAD").stdout).trim() !== commit) throw new Error(`checking out '${rev}' of '${url}' gave another commit`);
+      if (
+        run(
+          work,
+          "-c",
+          "advice.detachedHead=false",
+          "checkout",
+          "--quiet",
+          "--detach",
+          `${commit}^{commit}`,
+        ).exitCode !== 0
+      )
+        throw new Error(`can't check out '${rev}' of '${url}'`);
+      if (text(run(work, "rev-parse", "HEAD").stdout).trim() !== commit)
+        throw new Error(
+          `checking out '${rev}' of '${url}' gave another commit`,
+        );
       rmSync(join(work, ".git"), { recursive: true, force: true });
       const link = firstLink(work);
-      if (link !== undefined) throw new Error(`'${url}' holds a symbolic link at '${link}'; a package from git can't, since a link reaches files its commit doesn't pin`);
+      if (link !== undefined)
+        throw new Error(
+          `'${url}' holds a symbolic link at '${link}'; a package from git can't, since a link reaches files its commit doesn't pin`,
+        );
       // The commit is recorded first and the files moved into place whole, so a build sees both
       // only once the fetch is done; another build that fetched the same commit first has
       // already put the same files there.
@@ -901,7 +1488,10 @@ export function fetchGit(url: string, rev: string, offline: boolean): [string, s
     }
   }
   const commit = readFileSync(marker, "utf8").trim();
-  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`the cached copy of '${url}' is damaged; delete ${dir} to fetch it again`);
+  if (!/^[0-9a-f]{40}$/.test(commit))
+    throw new Error(
+      `the cached copy of '${url}' is damaged; delete ${dir} to fetch it again`,
+    );
   return [realpathSync(dir), commit];
 }
 
@@ -910,38 +1500,67 @@ export function fetchGit(url: string, rev: string, offline: boolean): [string, s
 // working directory and is written from `into`; `git` is pinned to the full commit `rev` starts,
 // or to the repository's HEAD when no `rev` is given, fetched as a build would fetch it.
 /** @throws {CompileError | Error | IoError} */
-export function localDependency(into: string, name: string | undefined, path: string | undefined, git: string | undefined, rev: string | undefined): { name: string; line: string } {
+export function localDependency(
+  into: string,
+  name: string | undefined,
+  path: string | undefined,
+  git: string | undefined,
+  rev: string | undefined,
+): { name: string; line: string } {
   let dir = "";
   let source = "";
   let shown = "";
   if (path !== undefined) {
     dir = resolve(path);
     shown = path;
-    if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`can't find the directory '${path}'`);
-    if (!existsSync(join(dir, MANIFEST))) throw new Error(`'${path}' has no ${MANIFEST}, so it isn't a Fish package`);
-    if (realpathSync(dir) === realpathSync(into)) throw new Error(`'${path}' is this package, and a package can't depend on itself`);
+    if (!existsSync(dir) || !statSync(dir).isDirectory())
+      throw new Error(`can't find the directory '${path}'`);
+    if (!existsSync(join(dir, MANIFEST)))
+      throw new Error(
+        `'${path}' has no ${MANIFEST}, so it isn't a Fish package`,
+      );
+    if (realpathSync(dir) === realpathSync(into))
+      throw new Error(
+        `'${path}' is this package, and a package can't depend on itself`,
+      );
     const near = relative(into, dir);
     source = `path = ${JSON.stringify(near !== "" ? near : ".")}`;
   } else if (git !== undefined) {
     shown = git;
     if (git.startsWith("-")) throw new Error("a git URL can't start with '-'");
-    if (rev !== undefined && !/^[0-9a-f]{7,40}$/.test(rev)) throw new Error(`'${rev}' isn't a commit; --rev takes a commit's hash, 7 to 40 lowercase hex digits, since branches and tags move`);
+    if (rev !== undefined && !/^[0-9a-f]{7,40}$/.test(rev))
+      throw new Error(
+        `'${rev}' isn't a commit; --rev takes a commit's hash, 7 to 40 lowercase hex digits, since branches and tags move`,
+      );
     let pinned = rev ?? "";
     if (rev === undefined) {
-      if (Bun.which("git") === null) throw new Error(`fetching '${git}' needs the git command, which isn't on PATH; install git`);
+      if (Bun.which("git") === null)
+        throw new Error(
+          `fetching '${git}' needs the git command, which isn't on PATH; install git`,
+        );
       const head = run(tmpdir(), "ls-remote", "--", git, "HEAD");
       const said = new TextDecoder().decode(head.stdout).trim().split(/\s+/)[0];
-      if (head.exitCode !== 0) throw new Error(`can't fetch '${git}': ${firstLine(new TextDecoder().decode(head.stderr))}`);
-      if (!/^[0-9a-f]{40}$/.test(said)) throw new Error(`'${git}' has no HEAD commit; give one with --rev`);
+      if (head.exitCode !== 0)
+        throw new Error(
+          `can't fetch '${git}': ${firstLine(new TextDecoder().decode(head.stderr))}`,
+        );
+      if (!/^[0-9a-f]{40}$/.test(said))
+        throw new Error(`'${git}' has no HEAD commit; give one with --rev`);
       pinned = said;
     }
     const [fetchedDir, commit] = fetchGit(git, pinned, false);
     dir = fetchedDir;
-    if (!existsSync(join(dir, MANIFEST))) throw new Error(`'${git}' has no ${MANIFEST} at its top, so it isn't a Fish package`);
+    if (!existsSync(join(dir, MANIFEST)))
+      throw new Error(
+        `'${git}' has no ${MANIFEST} at its top, so it isn't a Fish package`,
+      );
     source = `git = ${JSON.stringify(git)}, rev = "${commit}"`;
   } else throw new Error("a local dependency comes from --path or --git");
   const own = loadManifest(join(dir, MANIFEST), "lib").name;
-  if (name !== undefined && name !== own) throw new Error(`the package at '${shown}' is named '${own}' in its ${MANIFEST}, not '${name}'; add it by that name`);
+  if (name !== undefined && name !== own)
+    throw new Error(
+      `the package at '${shown}' is named '${own}' in its ${MANIFEST}, not '${name}'; add it by that name`,
+    );
   return { name: own, line: `${own} = { ${source} }` };
 }
 
@@ -974,7 +1593,10 @@ export function cargoRange(req: string): Range | undefined {
 // The newest version a crate's index file lists that isn't yanked and is in `range`; with no
 // range, the newest release, or the newest pre-release when it has no release, as `cargo add`
 // chooses.
-export function newestCrate(index: string, range: Range | undefined): Version | undefined {
+export function newestCrate(
+  index: string,
+  range: Range | undefined,
+): Version | undefined {
   let all: Version[] = [];
   for (const line of index.split("\n")) {
     if (line.trim() === "") continue;
@@ -1000,19 +1622,54 @@ export function newestCrate(index: string, range: Range | undefined): Version | 
 /** @throws {Error | IoError} */
 function crateIndex(crate: string): string | undefined {
   const given = process.env.FISH_CRATES_INDEX;
-  const base = (given !== undefined && given !== "" ? given : CRATES_INDEX).replace(/\/+$/, "");
-  if (base.startsWith("-")) throw new Error(`the crates index '${base}' can't start with '-'`);
-  if (Bun.which("curl") === null) throw new Error(`looking '${crate}' up on crates.io needs the curl command, which isn't on PATH; install curl`);
+  const base = (
+    given !== undefined && given !== "" ? given : CRATES_INDEX
+  ).replace(/\/+$/, "");
+  if (base.startsWith("-"))
+    throw new Error(`the crates index '${base}' can't start with '-'`);
+  if (Bun.which("curl") === null)
+    throw new Error(
+      `looking '${crate}' up on crates.io needs the curl command, which isn't on PATH; install curl`,
+    );
   const work = mkdtempSync(join(tmpdir(), "fishc-crate-"));
   try {
     const file = join(work, "index");
     // A file:// index, as tests give, answers no HTTP status; curl's exit 37 is a file it can't read.
-    const got = Bun.spawnSync(["curl", "-q", "--silent", "--show-error", "--location", "--proto", "=https,http,file", "--proto-redir", "=https,http", "--max-filesize", "67108864", "--max-time", "60", "-o", file, "-w", "%{http_code}", "--", `${base}/${crateIndexPath(crate)}`], { stdout: "pipe", stderr: "pipe" });
+    const got = Bun.spawnSync(
+      [
+        "curl",
+        "-q",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https,http,file",
+        "--proto-redir",
+        "=https,http",
+        "--max-filesize",
+        "67108864",
+        "--max-time",
+        "60",
+        "-o",
+        file,
+        "-w",
+        "%{http_code}",
+        "--",
+        `${base}/${crateIndexPath(crate)}`,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
     const status = new TextDecoder().decode(got.stdout).trim();
-    if (status === "404" || status === "410" || got.exitCode === 37) return undefined;
+    if (status === "404" || status === "410" || got.exitCode === 37)
+      return undefined;
     if (got.exitCode !== 0 || (status !== "200" && status !== "000")) {
-      const said = new TextDecoder().decode(got.stderr).trim().replace(/^curl: \(\d+\) /, "");
-      throw new Error(`can't read the crates index '${base}': ${said !== "" ? said : `it answered ${status}`}`);
+      const said = new TextDecoder()
+        .decode(got.stderr)
+        .trim()
+        .replace(/^curl: \(\d+\) /, "");
+      throw new Error(
+        `can't read the crates index '${base}': ${said !== "" ? said : `it answered ${status}`}`,
+      );
     }
     return readFileSync(file, "utf8");
   } finally {
@@ -1024,13 +1681,24 @@ function crateIndex(crate: string): string | undefined {
 // `req` as given once a version on crates.io fits it, else the newest version, which Cargo reads
 // as a caret requirement.
 /** @throws {Error | IoError} */
-export function rustDependencyLine(crate: string, req: string | undefined): { line: string; written: string } {
+export function rustDependencyLine(
+  crate: string,
+  req: string | undefined,
+): { line: string; written: string } {
   const range = req !== undefined ? cargoRange(req) : undefined;
-  if (req !== undefined && range === undefined) throw new Error(`'${req}' isn't a version requirement; write one as Cargo.toml does, as in 1.0`);
+  if (req !== undefined && range === undefined)
+    throw new Error(
+      `'${req}' isn't a version requirement; write one as Cargo.toml does, as in 1.0`,
+    );
   const index = crateIndex(crate);
   if (index === undefined) throw new Error(`no crate '${crate}' on crates.io`);
   const newest = newestCrate(index!, range);
-  if (newest === undefined) throw new Error(req !== undefined ? `no version of '${crate}' on crates.io fits '${req}'` : `'${crate}' has no version on crates.io that isn't yanked`);
+  if (newest === undefined)
+    throw new Error(
+      req !== undefined
+        ? `no version of '${crate}' on crates.io fits '${req}'`
+        : `'${crate}' has no version on crates.io that isn't yanked`,
+    );
   const written = req ?? formatVersion(newest!);
   return { line: `${crate} = ${JSON.stringify(written)}`, written };
 }
@@ -1038,42 +1706,76 @@ export function rustDependencyLine(crate: string, req: string | undefined): { li
 // The package holding `file`: the one whose directory holds it most closely, so a package nested
 // in another's directory owns its own files.
 /** @throws {IoError} */
-export function packageOf(packages: Ref<Package[]>, file: string): Ref<Package> | undefined {
+export function packageOf(
+  packages: Ref<Package[]>,
+  file: string,
+): Ref<Package> | undefined {
   const real = realpathSync(file);
   let best: usize | undefined = undefined;
   for (let i: usize = 0; i < packages.length; i++) {
     const dir = packages[i]!.dir;
-    if (real.startsWith(dir + "/") && (best === undefined || dir.length > packages[best]!.dir.length)) best = i;
+    if (
+      real.startsWith(dir + "/") &&
+      (best === undefined || dir.length > packages[best]!.dir.length)
+    )
+      best = i;
   }
   return best === undefined ? undefined : packages[best]!;
 }
 
 // The dependency package holding `file`, not the program's own, which may reach further.
 /** @throws {IoError} */
-export function dependencyOf(packages: Ref<Package[]>, file: string): Ref<Package> | undefined {
+export function dependencyOf(
+  packages: Ref<Package[]>,
+  file: string,
+): Ref<Package> | undefined {
   const owner = packageOf(packages, file);
-  return owner !== undefined && owner.dir === packages[0]!.dir ? undefined : owner;
+  return owner !== undefined && owner.dir === packages[0]!.dir
+    ? undefined
+    : owner;
 }
 
 // The library file a bare import names, when the package holding the importing file depends on
 // a Fish package of that name; undefined sends it on to npm's packages. A dev-dependency is named
 // only when `test` says the importing file is a test compiled with its tests.
 /** @throws {CompileError | IoError} */
-export function dependencyLib(packages: Ref<Package[]>, from: string, specifier: string, at: { start: usize; end: usize }, test = false): string | undefined {
+export function dependencyLib(
+  packages: Ref<Package[]>,
+  from: string,
+  specifier: string,
+  at: { start: usize; end: usize },
+  test = false,
+): string | undefined {
   const owner = packageOf(packages, from);
   if (owner === undefined) return undefined;
   const scoped = specifier.startsWith("@");
-  const name = specifier.split("/").slice(0, scoped ? 2 : 1).join("/");
+  const name = specifier
+    .split("/")
+    .slice(0, scoped ? 2 : 1)
+    .join("/");
   let depDir = owner.deps.get(name);
   if (depDir === undefined) {
     depDir = owner.devDeps.get(name);
     if (depDir === undefined) return undefined;
-    if (!test) throw new CompileError("E0903", `'${name}' is a dev-dependency, which only tests import: a file under tests/ or one declaring tests, as fishc test builds it; to import it here, list it under [dependencies] in ${MANIFEST}`, at.start, at.end);
+    if (!test)
+      throw new CompileError(
+        "E0903",
+        `'${name}' is a dev-dependency, which only tests import: a file under tests/ or one declaring tests, as fishc test builds it; to import it here, list it under [dependencies] in ${MANIFEST}`,
+        at.start,
+        at.end,
+      );
   }
   for (const dep of packages) {
     if (dep.dir !== depDir) continue;
     // A package's lib is its public face: its other files' exports are for its own files alone.
-    if (name !== specifier) throw catalogued("E0903", "dependencies.privateFile", [specifier, name, dep.manifest.lib], at.start, at.end);
+    if (name !== specifier)
+      throw catalogued(
+        "E0903",
+        "dependencies.privateFile",
+        [specifier, name, dep.manifest.lib],
+        at.start,
+        at.end,
+      );
     return join(dep.dir, dep.manifest.lib);
   }
   return undefined;

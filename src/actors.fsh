@@ -1,8 +1,27 @@
 import type { Compilation } from "./compilation.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
-import { nextId, renumberParam, renumberTypeNode, respanStmt, Rewrites, walk } from "./nodes.fsh";
-import { parse, type ClassMember, type Expr, type Param, type Stmt, type TypeNode } from "./parser.fsh";
-import { cloneClassMember, cloneParam, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
+import {
+  nextId,
+  renumberParam,
+  renumberTypeNode,
+  respanStmt,
+  Rewrites,
+  walk,
+} from "./nodes.fsh";
+import {
+  parse,
+  type ClassMember,
+  type Expr,
+  type Param,
+  type Stmt,
+  type TypeNode,
+} from "./parser.fsh";
+import {
+  cloneClassMember,
+  cloneParam,
+  cloneTypeNode,
+  rebuiltStmts,
+} from "./rebuild.fsh";
 import { markGenerated } from "./warnings.fsh";
 
 // `@actor class C { ... }`, lowered as its macro round applies it. The class as written becomes
@@ -17,17 +36,41 @@ const RETURN = "__ActorReturn";
 
 // A public method the handle forwards: what its callers await, whether it gives a Promise the job
 // awaits, and its arguments as the job passes them on.
-type Forwarded = { name: string; params: Param[]; doc: string | undefined; gives: TypeNode | undefined; awaited: boolean; args: string };
+type Forwarded = {
+  name: string;
+  params: Param[];
+  doc: string | undefined;
+  gives: TypeNode | undefined;
+  awaited: boolean;
+  args: string;
+};
 
-function actorError(key: string, args: string[], start: usize, end: usize): CompileError {
+function actorError(
+  key: string,
+  args: string[],
+  start: usize,
+  end: usize,
+): CompileError {
   return catalogued("E1104", key, args, start, end);
 }
 
 /** @throws {CompileError | Error} */
-export function actorClasses(compilation: Mut<Compilation>, d: Ref<Stmt>, at: Ref<Expr>): Stmt[] {
-  if (d.kind !== "class" || at.kind === "call") throw actorError("macros.actorTarget", [], at.start, at.end);
+export function actorClasses(
+  compilation: Mut<Compilation>,
+  d: Ref<Stmt>,
+  at: Ref<Expr>,
+): Stmt[] {
+  if (d.kind !== "class" || at.kind === "call")
+    throw actorError("macros.actorTarget", [], at.start, at.end);
   const name = d.name;
-  if (name === undefined || d.typeParams.length > 0 || d.abstract || d.extends !== undefined || d.implements.length > 0) throw actorError("macros.actorShape", [], d.start, d.end);
+  if (
+    name === undefined ||
+    d.typeParams.length > 0 ||
+    d.abstract ||
+    d.extends !== undefined ||
+    d.implements.length > 0
+  )
+    throw actorError("macros.actorShape", [], d.start, d.end);
   const stateName = `${name} state`;
   const none: Expr[] = [];
   let members: ClassMember[] = [];
@@ -35,36 +78,82 @@ export function actorClasses(compilation: Mut<Compilation>, d: Ref<Stmt>, at: Re
   let ctorParams: Param[] = [];
   let ctorArgs = "";
   for (const m of d.members) {
-    if (m.modifiers.includes("static")) throw actorError("macros.actorMember", [], m.start, m.end);
+    if (m.modifiers.includes("static"))
+      throw actorError("macros.actorMember", [], m.start, m.end);
     if (m.kind === "field") members.push(cloneClassMember(m));
     else if (m.kind === "constructor") {
-      if (m.throws !== undefined || m.body === undefined) throw actorError("macros.actorMember", [], m.start, m.end);
+      if (m.throws !== undefined || m.body === undefined)
+        throw actorError("macros.actorMember", [], m.start, m.end);
       ctorArgs = argsOf(m.params);
       ctorParams = handleParams(compilation, m.params);
       members.push(cloneClassMember(m));
     } else if (m.kind === "method") {
-      if (m.generator || m.typeParams.length > 0 || m.throws !== undefined || m.body === undefined || typeof m.name !== "string") throw actorError("macros.actorMember", [], m.start, m.end);
-      const internal = m.name.startsWith("#") || m.modifiers.includes("private") || m.modifiers.includes("protected");
+      if (
+        m.generator ||
+        m.typeParams.length > 0 ||
+        m.throws !== undefined ||
+        m.body === undefined ||
+        typeof m.name !== "string"
+      )
+        throw actorError("macros.actorMember", [], m.start, m.end);
+      const internal =
+        m.name.startsWith("#") ||
+        m.modifiers.includes("private") ||
+        m.modifiers.includes("protected");
       if (!internal) forwarded.push(forward(compilation, m, m.name));
       members.push(mutableThis(compilation, m));
     } else throw actorError("macros.actorMember", [], m.start, m.end);
   }
-  const state: Stmt = { ...d, id: nextId(compilation.ids), name: stateName, decorators: none, members };
-  const handle = handleClass(compilation, d, at, stateName, ctorParams, ctorArgs, forwarded);
+  const state: Stmt = {
+    ...d,
+    id: nextId(compilation.ids),
+    name: stateName,
+    decorators: none,
+    members,
+  };
+  const handle = handleClass(
+    compilation,
+    d,
+    at,
+    stateName,
+    ctorParams,
+    ctorArgs,
+    forwarded,
+  );
   return [state, handle];
 }
 
 // What a public method's callers await, and how its job calls it.
 /** @throws {CompileError | Error} */
-function forward(compilation: Mut<Compilation>, m: Ref<ClassMember>, name: string): Forwarded {
-  if (m.kind !== "method") throw new Error("internal error: an actor forwards only methods");
+function forward(
+  compilation: Mut<Compilation>,
+  m: Ref<ClassMember>,
+  name: string,
+): Forwarded {
+  if (m.kind !== "method")
+    throw new Error("internal error: an actor forwards only methods");
   const written: Ref<TypeNode | undefined> = m.returnType;
-  if (written === undefined) throw actorError("macros.actorReturnType", [name], m.start, m.end);
-  const promised = written.kind === "ref" && written.name === "Promise" && written.args.length === 1;
-  const value: Ref<TypeNode> = promised && written.kind === "ref" ? written.args[0]! : written;
-  const gives = value.kind === "ref" && value.name === "void" ? undefined : cloneTypeNode(value);
+  if (written === undefined)
+    throw actorError("macros.actorReturnType", [name], m.start, m.end);
+  const promised =
+    written.kind === "ref" &&
+    written.name === "Promise" &&
+    written.args.length === 1;
+  const value: Ref<TypeNode> =
+    promised && written.kind === "ref" ? written.args[0]! : written;
+  const gives =
+    value.kind === "ref" && value.name === "void"
+      ? undefined
+      : cloneTypeNode(value);
   const args = argsOf(m.params);
-  return { name, params: handleParams(compilation, m.params), doc: m.doc, gives, awaited: promised, args };
+  return {
+    name,
+    params: handleParams(compilation, m.params),
+    doc: m.doc,
+    gives,
+    awaited: promised,
+    args,
+  };
 }
 
 // The arguments a job passes on for `params`, each a plain name the call was given.
@@ -72,19 +161,28 @@ function forward(compilation: Mut<Compilation>, m: Ref<ClassMember>, name: strin
 function argsOf(params: Ref<Param[]>): string {
   let names: string[] = [];
   for (const p of params) {
-    if (p.pattern.kind !== "ident") throw actorError("macros.actorParam", [], p.start, p.end);
+    if (p.pattern.kind !== "ident")
+      throw actorError("macros.actorParam", [], p.start, p.end);
     const n = p.pattern.name;
     if (n === "this") continue;
     const t: Ref<TypeNode | undefined> = p.type;
     // A borrow can't go with the call to the actor's task, which outlives the caller's frame.
-    if (t !== undefined && t.kind === "ref" && (t.name === "Ref" || t.name === "Mut")) throw actorError("macros.actorBorrow", [t.name], t.start, t.end);
+    if (
+      t !== undefined &&
+      t.kind === "ref" &&
+      (t.name === "Ref" || t.name === "Mut")
+    )
+      throw actorError("macros.actorBorrow", [t.name], t.start, t.end);
     names.push(p.rest ? `...${n}` : n);
   }
   return names.join(", ");
 }
 
 // `params` as the handle takes them: the caller's, without `this` and without making fields.
-function handleParams(compilation: Mut<Compilation>, params: Ref<Param[]>): Param[] {
+function handleParams(
+  compilation: Mut<Compilation>,
+  params: Ref<Param[]>,
+): Param[] {
   let out: Param[] = [];
   for (const p of params) {
     if (p.pattern.kind === "ident" && p.pattern.name === "this") continue;
@@ -97,17 +195,23 @@ function handleParams(compilation: Mut<Compilation>, params: Ref<Param[]>): Para
 // `m` taking `this: Mut<this>` unless it says how it takes `this`: the state is the actor's own,
 // lent to one call at a time.
 /** @throws {CompileError | Error} */
-function mutableThis(compilation: Mut<Compilation>, m: Ref<ClassMember>): ClassMember {
+function mutableThis(
+  compilation: Mut<Compilation>,
+  m: Ref<ClassMember>,
+): ClassMember {
   let copy = cloneClassMember(m);
   if (copy.kind !== "method") return copy;
   if (copy.params.length > 0 && isThis(copy.params[0]!)) return copy;
   let made = parse("class X { m(this: Mut<this>): void {} }", compilation.ids);
   const c = made.shift();
-  if (c === undefined || c.kind !== "class") throw new Error("internal error: an actor's 'this' parameter didn't parse");
+  if (c === undefined || c.kind !== "class")
+    throw new Error("internal error: an actor's 'this' parameter didn't parse");
   const holder = respanStmt(c, { start: m.start, end: m.start });
-  if (holder.kind !== "class") throw new Error("internal error: an actor's 'this' parameter didn't parse");
+  if (holder.kind !== "class")
+    throw new Error("internal error: an actor's 'this' parameter didn't parse");
   const written: Ref<ClassMember> = holder.members[0]!;
-  if (written.kind !== "method") throw new Error("internal error: an actor's 'this' parameter didn't parse");
+  if (written.kind !== "method")
+    throw new Error("internal error: an actor's 'this' parameter didn't parse");
   const self = cloneParam(written.params[0]!);
   markGenerated(compilation.generated, { of: "param", node: self });
   return { ...copy, params: [self, ...copy.params] };
@@ -148,10 +252,20 @@ function forwardSource(f: Ref<Forwarded>, i: usize): string {
 }
 
 /** @throws {CompileError | Error} */
-function handleClass(compilation: Mut<Compilation>, d: Ref<Stmt>, at: Ref<Expr>, stateName: string, ctorParams: Param[], ctorArgs: string, forwarded: Ref<Forwarded[]>): Stmt {
-  if (d.kind !== "class") throw new Error("internal error: an actor's handle is made from a class");
+function handleClass(
+  compilation: Mut<Compilation>,
+  d: Ref<Stmt>,
+  at: Ref<Expr>,
+  stateName: string,
+  ctorParams: Param[],
+  ctorArgs: string,
+  forwarded: Ref<Forwarded[]>,
+): Stmt {
+  if (d.kind !== "class")
+    throw new Error("internal error: an actor's handle is made from a class");
   let methods: string[] = [];
-  for (let i: usize = 0; i < forwarded.length; i++) methods.push(forwardSource(forwarded[i]!, i));
+  for (let i: usize = 0; i < forwarded.length; i++)
+    methods.push(forwardSource(forwarded[i]!, i));
   const text = `class ${d.name ?? ""} {
   __actorJobs: Channel<(state: ${STATE}) => Promise<${STATE}>>;
   constructor() {
@@ -160,24 +274,34 @@ function handleClass(compilation: Mut<Compilation>, d: Ref<Stmt>, at: Ref<Expr>,
   ${methods.join("\n  ")}
 }`;
   let made = parse(text, compilation.ids);
-  if (made.length !== 1 || made[0]!.kind !== "class") throw new Error("internal error: an actor's handle didn't parse");
+  if (made.length !== 1 || made[0]!.kind !== "class")
+    throw new Error("internal error: an actor's handle didn't parse");
   const whole = made.shift()!;
   made.push(respanStmt(whole, { start: at.start, end: at.end }));
   let rewrites = new Rewrites();
   walk({ of: "stmts", node: made }, (n) => {
-    if (n.of === "expr" && n.node.kind === "ident" && n.node.name === STATE) rewrites.replace(n.node, { ...n.node, name: stateName });
+    if (n.of === "expr" && n.node.kind === "ident" && n.node.name === STATE)
+      rewrites.replace(n.node, { ...n.node, name: stateName });
     if (n.of === "typeNode" && n.node.kind === "ref") {
       const t = n.node;
-      if (t.name === STATE) rewrites.replaceTypeNode(t, { ...t, name: stateName });
+      if (t.name === STATE)
+        rewrites.replaceTypeNode(t, { ...t, name: stateName });
       for (let i: usize = 0; i < forwarded.length; i++) {
         const given: Ref<TypeNode | undefined> = forwarded[i]!.gives;
-        if (t.name === `${RETURN}${i}` && given !== undefined) rewrites.replaceTypeNode(t, renumberTypeNode(cloneTypeNode(given), () => nextId(compilation.ids)));
+        if (t.name === `${RETURN}${i}` && given !== undefined)
+          rewrites.replaceTypeNode(
+            t,
+            renumberTypeNode(cloneTypeNode(given), () =>
+              nextId(compilation.ids),
+            ),
+          );
       }
     }
   });
   rebuiltStmts(made, rewrites);
   const parsed = made.shift()!;
-  if (parsed.kind !== "class") throw new Error("internal error: an actor's handle didn't parse");
+  if (parsed.kind !== "class")
+    throw new Error("internal error: an actor's handle didn't parse");
   markGenerated(compilation.generated, { of: "stmt", node: parsed });
   // The parameters are the caller's own, so a mistake in one is shown where it is written.
   let members: ClassMember[] = [];
@@ -185,12 +309,19 @@ function handleClass(compilation: Mut<Compilation>, d: Ref<Stmt>, at: Ref<Expr>,
   let given = ctorParams;
   for (const m of parsed.members) {
     const c = cloneClassMember(m);
-    if (c.kind === "constructor") members.push({ ...c, params: given.splice(0, given.length as i64) });
+    if (c.kind === "constructor")
+      members.push({ ...c, params: given.splice(0, given.length as i64) });
     else if (c.kind === "method") {
       const f: Ref<Forwarded> = forwarded[next]!;
       next++;
       members.push({ ...c, params: f.params.clone(), doc: f.doc });
     } else members.push(c);
   }
-  return { ...parsed, id: nextId(compilation.ids), decorators: d.decorators.slice(0, -1), doc: d.doc, members };
+  return {
+    ...parsed,
+    id: nextId(compilation.ids),
+    decorators: d.decorators.slice(0, -1),
+    doc: d.doc,
+    members,
+  };
 }

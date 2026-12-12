@@ -1,13 +1,23 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { dirname, join, relative, resolve } from "std:path";
 import { analyze } from "./analysis.fsh";
 import { newSession } from "./compilation.fsh";
 import { CompileError, locate, sourceOf } from "./diag.fsh";
 import { fix, MARKER, type Edit } from "./migrate.fsh";
 import { forEachChild, type AnyNode } from "./nodes.fsh";
-import { parse, type ClassMember, type Expr, type Param, type PropertyName, type Stmt, type TypeNode, type TypeParam } from "./parser.fsh";
+import {
+  parse,
+  type ClassMember,
+  type Expr,
+  type Param,
+  type PropertyName,
+  type Stmt,
+  type TypeNode,
+  type TypeParam,
+} from "./parser.fsh";
 import { typedModes } from "./sketch.fsh";
 import { migrateRoutes, ROUTE_METHODS } from "./routes.fsh";
+import { isTestFile, portSuite, type Suite } from "./suites.fsh";
 import { RULES } from "./suppress.fsh";
 import { changedConsts, sources } from "./survey.fsh";
 
@@ -15,14 +25,34 @@ import { changedConsts, sources } from "./survey.fsh";
 // Express and Fastify routes written as Router handlers, the lint's automatic fixes, consts changed later made `let`, and the ownership sketch's borrows on
 // parameters. The files are then checked together as written, and each body the checker refuses
 // becomes `todo()` with the refusal, until every file checks; a refusal outside any body leaves its
-// top-level statement as comments.
+// top-level statement as comments. `fishc port --tests` writes a project's Jest, Vitest and bun:test
+// files the same way, after `portSuite` makes them Fish tests, and keeps the original of each test
+// body it makes `todo()` as comments under it.
 
 // `whole` when the top-level statement was commented out rather than a body replaced.
-export type Stubbed = { line: usize; name: string; refusal: string; whole: boolean };
+export type Stubbed = {
+  line: usize;
+  name: string;
+  refusal: string;
+  whole: boolean;
+};
 // `unchecked` says why the file's check stopped short: an error in std, a package, or a place no
 // replacement reaches.
-export type Skeleton = { file: string; to: string; fixed: usize; stubbed: Stubbed[]; unchecked?: string };
-export type Port = { files: usize; unparsed: string[]; skeletons: Skeleton[] };
+// `guided` counts the `// port:` comments written in a test file.
+export type Skeleton = {
+  file: string;
+  to: string;
+  fixed: usize;
+  guided: usize;
+  stubbed: Stubbed[];
+  unchecked?: string;
+};
+export type Port = {
+  tests: boolean;
+  files: usize;
+  unparsed: string[];
+  skeletons: Skeleton[];
+};
 
 // A body that can become `todo()`: `block` for braces, else an arrow's expression.
 type Holder = { name: string; start: usize; end: usize; block: boolean };
@@ -33,26 +63,54 @@ function fixedRules(): string[] {
   return RULES.filter((r) => r !== "A5" && r !== "A6");
 }
 
-// Writes the skeleton of every TypeScript file under `dir`, beside it or at the same place under
-// `out`. Throws before writing anything when a file it would write is already there.
+// Writes the skeleton of every TypeScript file under `dir` but its tests, beside it or at the same
+// place under `out`. Throws before writing anything when a file it would write is already there.
 /** @throws {Error | IoError} */
 export function skeleton(dir: string, out: string | undefined): Port {
-  let paths = sources(dir);
+  return ported(dir, out, false);
+}
+
+// Writes every test file under `dir` as Fish tests, as `skeleton` writes the rest.
+/** @throws {Error | IoError} */
+export function portTests(dir: string, out: string | undefined): Port {
+  return ported(dir, out, true);
+}
+
+/** @throws {Error | IoError} */
+function ported(dir: string, out: string | undefined, tests: boolean): Port {
+  let paths = sources(dir).filter(
+    (p) => isTestFile(relative(dir, p)) === tests,
+  );
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  let port: Port = { files: paths.length, unparsed: [], skeletons: [] };
+  let port: Port = { tests, files: paths.length, unparsed: [], skeletons: [] };
   let targets: string[] = [];
   for (const path of paths) {
-    const to = resolve(join(out ?? dir, relative(dir, path).replace(/\.(tsx|mts|ts)$/, ".fsh")));
-    if (existsSync(to)) throw new Error(`'${relative(process.cwd(), to)}' is already there; move it, or write the skeleton elsewhere with -o <dir>`);
+    const to = resolve(
+      join(out ?? dir, relative(dir, path).replace(/\.(tsx|mts|ts)$/, ".fsh")),
+    );
+    if (existsSync(to))
+      throw new Error(
+        `'${relative(process.cwd(), to)}' is already there; move it, or write the skeleton elsewhere with -o <dir>`,
+      );
     targets.push(to);
   }
   let texts = new Map<string, string>();
   for (let i: usize = 0; i < paths.length; i++) {
     const file = relative(dir, paths[i]!);
     try {
-      const made = skeletonText(paths[i]!, readFileSync(paths[i]!, "utf8").replace(/^﻿/, ""));
+      const written = readFileSync(paths[i]!, "utf8").replace(/^﻿/, "");
+      const suite: Suite = tests
+        ? portSuite(written)
+        : { text: written, rewritten: 0, guided: 0 };
+      const made = skeletonText(paths[i]!, suite.text);
       texts.set(targets[i]!, made.text);
-      port.skeletons.push({ file, to: targets[i]!, fixed: made.fixed, stubbed: [] });
+      port.skeletons.push({
+        file,
+        to: targets[i]!,
+        fixed: made.fixed + suite.rewritten,
+        guided: suite.guided,
+        stubbed: [],
+      });
     } catch (_e) {
       port.unparsed.push(file);
     }
@@ -68,13 +126,18 @@ export function skeleton(dir: string, out: string | undefined): Port {
 // The file's text with the fixes made: the sketch's borrows and the changed consts first, on the
 // text as written, then the lint's fixes over that. Throws when the file doesn't parse.
 /** @throws {CompileError} */
-function skeletonText(path: string, written: string): { text: string; fixed: usize } {
+function skeletonText(
+  path: string,
+  written: string,
+): { text: string; fixed: usize } {
   let ids: { last: usize } = { last: 0 };
   const routes = migrateRoutes(written, parse(written, ids));
   const src = routes.text;
   const program = parse(src, ids);
   let edits: Edit[] = [];
-  for (const at of changedConsts(path, program)) if (src.slice(at as i64, (at + 5) as i64) === "const") edits.push({ start: at, end: at + 5, text: "let" });
+  for (const at of changedConsts(path, program))
+    if (src.slice(at as i64, (at + 5) as i64) === "const")
+      edits.push({ start: at, end: at + 5, text: "let" });
   let fixed: usize = edits.length + routes.count;
   for (const t of typedModes(src, program)) {
     edits.push({ start: t.start, end: t.start, text: `${t.mode}<` });
@@ -84,7 +147,8 @@ function skeletonText(path: string, written: string): { text: string; fixed: usi
   // Applied from the end, so each edit's offsets still hold.
   edits.sort((a, b) => (a.start > b.start ? -1 : a.start < b.start ? 1 : 0));
   let text = src;
-  for (const e of edits) text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
+  for (const e of edits)
+    text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
   const linted = fix(text, undefined, fixedRules());
   return { text: linted.text, fixed: fixed + linted.fixed };
 }
@@ -99,7 +163,10 @@ function settle(port: Mut<Port>, i: usize, texts: Mut<Map<string, string>>) {
     if (failed === undefined) return;
     const owner = port.skeletons.findIndex((s) => s.to === failed.file);
     const text = texts.get(failed.file);
-    const done = text === undefined ? undefined : stubbed(text!, failed.offset, failed.message);
+    const done =
+      text === undefined
+        ? undefined
+        : stubbed(text!, failed.offset, failed.message, port.tests);
     if (owner < 0 || done === undefined) {
       port.skeletons[i]!.unchecked = failed.message;
       return;
@@ -117,16 +184,31 @@ function failure(entry: string, text: string): Failure | undefined {
     analyze(newSession(), text, entry);
     return undefined;
   } catch (e) {
-    if (!(e instanceof CompileError)) return { file: "", offset: 0, message: `fishc failed checking it: ${e instanceof Error ? e.message : "an internal error"}` };
+    if (!(e instanceof CompileError))
+      return {
+        file: "",
+        offset: 0,
+        message: `fishc failed checking it: ${e instanceof Error ? e.message : "an internal error"}`,
+      };
     const at = sourceOf(text, entry, e.start, e.sources);
     const file = at.file === entry ? entry : resolve(dirname(entry), at.file);
-    return { file, offset: at.offset, message: `${e.code} ${e.message.replace(/\s+/g, " ")}` };
+    return {
+      file,
+      offset: at.offset,
+      message: `${e.code} ${e.message.replace(/\s+/g, " ")}`,
+    };
   }
 }
 
-// `text` with the innermost body holding `offset` made `todo()`, or else the top-level statement
-// holding it commented out; undefined when neither changes anything.
-function stubbed(text: string, offset: usize, message: string): { text: string; stub: Stubbed } | undefined {
+// `text` with the innermost body holding `offset` made `todo()`, the braced body's lines kept under it
+// as comments with `keep`, or else the top-level statement holding it commented out; undefined when
+// neither changes anything.
+function stubbed(
+  text: string,
+  offset: usize,
+  message: string,
+  keep: boolean,
+): { text: string; stub: Stubbed } | undefined {
   let ids: { last: usize } = { last: 0 };
   let program: Stmt[] = [];
   try {
@@ -139,20 +221,64 @@ function stubbed(text: string, offset: usize, message: string): { text: string; 
   // The innermost body holding it that isn't already todo(), so a route handler's refusal stubs the
   // handler, and a refusal its stub doesn't settle stubs the body around it.
   let around = holders.filter((h) => h.start <= offset && offset < h.end);
-  around.sort((x, y) => (x.end - x.start < y.end - y.start ? -1 : x.end - x.start > y.end - y.start ? 1 : 0));
+  around.sort((x, y) =>
+    x.end - x.start < y.end - y.start
+      ? -1
+      : x.end - x.start > y.end - y.start
+        ? 1
+        : 0,
+  );
   for (const inner of around) {
     const line = locate(text, inner.start).line;
-    const indent = /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", inner.start as i64) + 1, inner.start as i64))![0]!;
+    const indent = /^[ \t]*/.exec(
+      text.slice(
+        text.lastIndexOf("\n", inner.start as i64) + 1,
+        inner.start as i64,
+      ),
+    )![0]!;
     const call = `todo(${JSON.stringify(message)})`;
-    const stub = inner.block ? `{\n${indent}  ${call};\n${indent}}` : call;
-    const now = text.slice(0, inner.start as i64) + stub + text.slice(inner.end as i64);
-    if (text.slice(inner.start as i64, inner.end as i64) !== stub && parses(now)) return { text: now, stub: { line, name: inner.name, refusal: message, whole: false } };
+    const was = text.slice(inner.start as i64, inner.end as i64);
+    if (/^(\{\s*)?todo\(/.test(was)) continue;
+    const kept =
+      keep && inner.block
+        ? was
+            .slice(1, -1)
+            .split("\n")
+            .filter((l) => l.trim() !== "")
+            .map(
+              (l) =>
+                `\n${indent}  // ${l.startsWith(`${indent}  `) ? l.slice((indent.length + 2) as i64) : l.trim()}`,
+            )
+            .join("")
+        : "";
+    const stub = inner.block
+      ? `{\n${indent}  ${call};${kept}\n${indent}}`
+      : call;
+    const now =
+      text.slice(0, inner.start as i64) + stub + text.slice(inner.end as i64);
+    if (parses(now))
+      return {
+        text: now,
+        stub: { line, name: inner.name, refusal: message, whole: false },
+      };
   }
   for (const st of program) {
     if (offset < st.start || offset >= st.end) continue;
     const written = text.slice(st.start as i64, st.end as i64);
-    const commented = `// todo: ${message}\n${written.split("\n").map((l) => `// ${l}`).join("\n")}`;
-    return { text: text.slice(0, st.start as i64) + commented + text.slice(st.end as i64), stub: { line: locate(text, st.start).line, name: written.split("\n")[0]!.trim().slice(0, 60), refusal: message, whole: true } };
+    const commented = `// todo: ${message}\n${written
+      .split("\n")
+      .map((l) => `// ${l}`)
+      .join("\n")}`;
+    return {
+      text:
+        text.slice(0, st.start as i64) + commented + text.slice(st.end as i64),
+      stub: {
+        line: locate(text, st.start).line,
+        name: written.split("\n")[0]!.trim().slice(0, 60),
+        refusal: message,
+        whole: true,
+      },
+    };
   }
   return undefined;
 }
@@ -179,17 +305,39 @@ function holdersOf(text: string, st: Ref<Stmt>, out: Mut<Holder[]>): void {
       return;
     case "function":
       if (st.body === undefined) return;
-      braced(text, st.name !== "" ? st.name : "default", signatureEnd(st.start, st.typeParams, st.params, st.returnType), st.end, out);
+      braced(
+        text,
+        st.name !== "" ? st.name : "default",
+        signatureEnd(st.start, st.typeParams, st.params, st.returnType),
+        st.end,
+        out,
+      );
       for (const s of st.body!) handlersOf(text, { of: "stmt", node: s }, out);
       return;
+    case "expr":
+      testHolders(text, st.expr, out);
+      return;
     case "class":
-      for (const m of st.members) member(text, st.name !== undefined ? st.name! : "default", m, out);
+      for (const m of st.members)
+        member(text, st.name !== undefined ? st.name! : "default", m, out);
       return;
     case "let":
       for (const d of st.declarations) {
         const init: Ref<Expr | undefined> = d.init;
         if (d.target.kind !== "ident" || init === undefined) continue;
-        if (init.kind === "function") braced(text, d.target.name, signatureEnd(init.start, init.typeParams, init.params, init.returnType), init.end, out);
+        if (init.kind === "function")
+          braced(
+            text,
+            d.target.name,
+            signatureEnd(
+              init.start,
+              init.typeParams,
+              init.params,
+              init.returnType,
+            ),
+            init.end,
+            out,
+          );
         else arrowHolder(text, d.target.name, init, out);
       }
       return;
@@ -198,14 +346,70 @@ function holdersOf(text: string, st: Ref<Stmt>, out: Mut<Holder[]>): void {
   }
 }
 
+// The bodies of a test file's tests and hooks, those in its groups too, each named by its test.
+function testHolders(text: string, e: Ref<Expr>, out: Mut<Holder[]>): void {
+  if (e.kind !== "call") return;
+  const callee: Ref<Expr> = e.callee;
+  const kind =
+    callee.kind === "ident"
+      ? callee.name
+      : callee.kind === "call"
+        ? "test.each"
+        : "";
+  if (
+    kind !== "test" &&
+    kind !== "it" &&
+    kind !== "describe" &&
+    kind !== "test.each" &&
+    kind !== "beforeAll" &&
+    kind !== "beforeEach" &&
+    kind !== "afterEach" &&
+    kind !== "afterAll"
+  )
+    return;
+  const first: Ref<Expr | undefined> = e.args[0];
+  const name =
+    first !== undefined && first.kind === "string"
+      ? `${kind} ${JSON.stringify(first.value)}`
+      : kind;
+  for (const a of e.args) {
+    if (a.kind === "arrow") {
+      if (kind !== "describe") arrowHolder(text, name, a, out);
+      else if (Array.isArray(a.body))
+        for (const s of a.body)
+          if (s.kind === "expr") testHolders(text, s.expr, out);
+    } else if (a.kind === "function") {
+      if (kind !== "describe")
+        braced(
+          text,
+          name,
+          signatureEnd(a.start, a.typeParams, a.params, a.returnType),
+          a.end,
+          out,
+        );
+      else
+        for (const s of a.body)
+          if (s.kind === "expr") testHolders(text, s.expr, out);
+    }
+  }
+}
+
 // An arrow function's body: braced, or its expression.
-function arrowHolder(text: string, name: string, f: Ref<Expr>, out: Mut<Holder[]>) {
+function arrowHolder(
+  text: string,
+  name: string,
+  f: Ref<Expr>,
+  out: Mut<Holder[]>,
+) {
   if (f.kind !== "arrow") return;
   if (!Array.isArray(f.body)) {
     const body: Ref<Expr> = f.body;
     out.push({ name, start: body.start, end: body.end, block: false });
   } else {
-    const arrow = text.indexOf("=>", signatureEnd(f.start, f.typeParams, f.params, f.returnType) as i64);
+    const arrow = text.indexOf(
+      "=>",
+      signatureEnd(f.start, f.typeParams, f.params, f.returnType) as i64,
+    );
     if (arrow >= 0) braced(text, name, (arrow as usize) + 2, f.end, out);
   }
 }
@@ -217,18 +421,49 @@ function handlersOf(text: string, n: AnyNode, out: Mut<Holder[]>): void {
     if (e.kind === "call" && e.args.length === 2) {
       const callee: Ref<Expr> = e.callee;
       const path: Ref<Expr> = e.args[0]!;
-      if (callee.kind === "member" && ROUTE_METHODS.has(callee.name) && path.kind === "string") arrowHolder(text, `${callee.name} ${path.value}`, e.args[1]!, out);
+      if (
+        callee.kind === "member" &&
+        ROUTE_METHODS.has(callee.name) &&
+        path.kind === "string"
+      )
+        arrowHolder(text, `${callee.name} ${path.value}`, e.args[1]!, out);
     }
   }
   forEachChild(n, (c) => handlersOf(text, c, out));
 }
 
-function member(text: string, owner: string, m: Ref<ClassMember>, out: Mut<Holder[]>) {
+function member(
+  text: string,
+  owner: string,
+  m: Ref<ClassMember>,
+  out: Mut<Holder[]>,
+) {
   let from = m.start;
   for (const d of m.decorators) if (d.end > from) from = d.end;
-  if (m.kind === "method" && m.body !== undefined) braced(text, `${owner}.${nameOf(m.name)}`, signatureEnd(from, m.typeParams, m.params, m.returnType), m.end, out);
-  else if (m.kind === "constructor" && m.body !== undefined) braced(text, `${owner}.constructor`, signatureEnd(from, [], m.params, undefined), m.end, out);
-  else if ((m.kind === "get" || m.kind === "set") && m.body !== undefined) braced(text, `${owner}.${m.kind} ${nameOf(m.name)}`, signatureEnd(from, [], m.params, m.returnType), m.end, out);
+  if (m.kind === "method" && m.body !== undefined)
+    braced(
+      text,
+      `${owner}.${nameOf(m.name)}`,
+      signatureEnd(from, m.typeParams, m.params, m.returnType),
+      m.end,
+      out,
+    );
+  else if (m.kind === "constructor" && m.body !== undefined)
+    braced(
+      text,
+      `${owner}.constructor`,
+      signatureEnd(from, [], m.params, undefined),
+      m.end,
+      out,
+    );
+  else if ((m.kind === "get" || m.kind === "set") && m.body !== undefined)
+    braced(
+      text,
+      `${owner}.${m.kind} ${nameOf(m.name)}`,
+      signatureEnd(from, [], m.params, m.returnType),
+      m.end,
+      out,
+    );
 }
 
 function nameOf(k: Ref<PropertyName>): string {
@@ -236,13 +471,25 @@ function nameOf(k: Ref<PropertyName>): string {
 }
 
 // A braced body: from its first `{` at or after `from`, through `end`.
-function braced(text: string, name: string, from: usize, end: usize, out: Mut<Holder[]>) {
+function braced(
+  text: string,
+  name: string,
+  from: usize,
+  end: usize,
+  out: Mut<Holder[]>,
+) {
   const open = text.indexOf("{", from as i64);
-  if (open >= 0 && (open as usize) < end) out.push({ name, start: open as usize, end, block: true });
+  if (open >= 0 && (open as usize) < end)
+    out.push({ name, start: open as usize, end, block: true });
 }
 
 // Where a function's signature ends, as far as its type parameters, parameters and return type go.
-function signatureEnd(start: usize, typeParams: Ref<TypeParam[]>, params: Ref<Param[]>, returnType: Ref<TypeNode | undefined>): usize {
+function signatureEnd(
+  start: usize,
+  typeParams: Ref<TypeParam[]>,
+  params: Ref<Param[]>,
+  returnType: Ref<TypeNode | undefined>,
+): usize {
   let at = start;
   for (const t of typeParams) if (t.end > at) at = t.end;
   for (const p of params) if (p.end > at) at = p.end;
@@ -258,20 +505,38 @@ export function formatPort(p: Ref<Port>): string {
   let bodies: usize = 0;
   let whole: usize = 0;
   let fixed: usize = 0;
+  let guided: usize = 0;
   for (const s of p.skeletons) {
     fixed += s.fixed;
+    guided += s.guided;
     for (const t of s.stubbed) {
       if (t.whole) whole++;
       else bodies++;
     }
   }
-  let out = [`fishc port --skeleton: wrote ${plural(p.skeletons.length, "file", "files")} with ${plural(fixed, "fix", "fixes")}; ${plural(bodies, "body", "bodies")} left as todo(), ${plural(whole, "statement", "statements")} commented out`];
-  if (p.unparsed.length > 0) out.push(`${plural(p.unparsed.length, "file", "files")} of ${p.files} couldn't be read or parsed, so weren't written: ${p.unparsed.join(", ")}`);
+  const guides = p.tests ? ` and ${plural(guided, "guide", "guides")}` : "";
+  let out = [
+    `fishc port ${p.tests ? "--tests" : "--skeleton"}: wrote ${plural(p.skeletons.length, "file", "files")} with ${plural(fixed, "fix", "fixes")}${guides}; ${plural(bodies, "body", "bodies")} left as todo(), ${plural(whole, "statement", "statements")} commented out`,
+  ];
+  if (p.unparsed.length > 0)
+    out.push(
+      `${plural(p.unparsed.length, "file", "files")} of ${p.files} couldn't be read or parsed, so weren't written: ${p.unparsed.join(", ")}`,
+    );
   for (const s of p.skeletons) {
     const shown = relative(process.cwd(), s.to);
-    for (const t of s.stubbed) out.push(`${shown}:${t.line}: ${t.whole ? "commented out" : "todo()"} ${t.name}: ${t.refusal}`);
-    if (s.unchecked !== undefined) out.push(`${shown}: not checked through: ${s.unchecked!}`);
+    for (const t of s.stubbed)
+      out.push(
+        `${shown}:${t.line}: ${t.whole ? "commented out" : "todo()"} ${t.name}: ${t.refusal}`,
+      );
+    if (s.unchecked !== undefined)
+      out.push(`${shown}: not checked through: ${s.unchecked!}`);
   }
-  out.push(`each borrow the sketch added is marked ${MARKER}; 'fishc lint' lists what is left to change`);
+  if (p.tests)
+    out.push(
+      "each guide is a '// port:' comment saying how Fish writes what the suite mocked or matched; 'fishc test' runs the tests, failing those left as todo()",
+    );
+  out.push(
+    `each borrow the sketch added is marked ${MARKER}; 'fishc lint' lists what is left to change`,
+  );
   return out.join("\n");
 }

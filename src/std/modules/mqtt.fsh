@@ -13,13 +13,31 @@ export class MqttError extends Error {
 
 // protocolVersion is 4 for MQTT 3.1.1 (the default) or 5; keepalive is in seconds, 0 for none;
 // clean starts a new session rather than resuming the one the broker kept for the clientId.
-export type MqttWill = { topic: string; payload: string | u8[]; qos?: i64; retain?: boolean };
-export type MqttOptions = { clientId?: string; username?: string; password?: string; protocolVersion?: i64; keepalive?: i64; clean?: boolean; will?: MqttWill };
+export type MqttWill = {
+  topic: string;
+  payload: string | u8[];
+  qos?: i64;
+  retain?: boolean;
+};
+export type MqttOptions = {
+  clientId?: string;
+  username?: string;
+  password?: string;
+  protocolVersion?: i64;
+  keepalive?: i64;
+  clean?: boolean;
+  will?: MqttWill;
+};
 export type PublishOptions = { qos?: i64; retain?: boolean };
 export type SubscribeOptions = { qos?: i64 };
 // What the broker granted a filter: its QoS, or 128 when it refused it.
 export type Granted = { topic: string; qos: i64 };
-export type MqttMessage = { topic: string; payload: u8[]; qos: i64; retain: boolean };
+export type MqttMessage = {
+  topic: string;
+  payload: u8[];
+  qos: i64;
+  retain: boolean;
+};
 
 const CONNECT = 1;
 const CONNACK = 2;
@@ -34,7 +52,9 @@ const DISCONNECT = 14;
 
 function randomBytes(n: i64): u8[] {
   let out: u8[] = new Array(n).fill(0 as u8);
-  unsafe { fsh_rt_random_fill(mutPtrOf(out[0]), n as usize) };
+  unsafe {
+    fsh_rt_random_fill(mutPtrOf(out[0]), n as usize);
+  }
   return out;
 }
 
@@ -75,13 +95,21 @@ function asBytes(v: Ref<string | u8[]>): u8[] {
 }
 
 function qosOf(qos: i64): i64 throws TypeError {
-  if (qos !== 0 && qos !== 1) throw new TypeError("this client publishes and subscribes at QoS 0 or 1, not " + String(qos));
+  if (qos !== 0 && qos !== 1)
+    throw new TypeError(
+      "this client publishes and subscribes at QoS 0 or 1, not " + String(qos),
+    );
   return qos;
 }
 
 // A topic to publish to: not empty, no wildcards.
 function topicOf(topic: string): string throws TypeError {
-  if (topic.length === 0 || topic.includes("+") || topic.includes("#")) throw new TypeError("an MQTT topic to publish to is a non-empty name without + or #, not '" + topic + "'");
+  if (topic.length === 0 || topic.includes("+") || topic.includes("#"))
+    throw new TypeError(
+      "an MQTT topic to publish to is a non-empty name without + or #, not '" +
+        topic +
+        "'",
+    );
   return topic;
 }
 
@@ -107,7 +135,10 @@ function frame(opcode: i64, data: Ref<u8[]>): u8[] {
   return out;
 }
 
-async function write(link: Ref<Link>, bytes: u8[]): Promise<void> throws IoError | AbortError {
+async function write(
+  link: Ref<Link>,
+  bytes: u8[],
+): Promise<void> throws IoError | AbortError {
   const _permit = await link.gate.acquire();
   if (link.ws) await link.stream.write(frame(2, bytes));
   else await link.stream.write(bytes);
@@ -118,7 +149,10 @@ type Incoming = { stream: TcpStream; raw: u8[]; data: u8[] };
 
 // Reads more of MQTT's bytes; false once the connection has closed. Over WebSockets, whole frames
 // are unwrapped, pings answered and a close frame taken as the end.
-async function more(into: Mut<Incoming>, link: Ref<Link>): Promise<boolean> throws IoError | AbortError {
+async function more(
+  into: Mut<Incoming>,
+  link: Ref<Link>,
+): Promise<boolean> throws IoError | AbortError {
   while (true) {
     const got = await into.stream.read(65536);
     if (got.length === 0) return false;
@@ -141,14 +175,18 @@ async function more(into: Mut<Incoming>, link: Ref<Link>): Promise<boolean> thro
       } else if (n === 127) {
         if (into.raw.length < 10) break;
         n = 0;
-        for (let i = 2; i < 10; i++) n = (n << 8) | (into.raw[i as usize] as i64);
+        for (let i = 2; i < 10; i++)
+          n = (n << 8) | (into.raw[i as usize] as i64);
         at = 10;
       }
       const maskAt = at;
       if (masked) at += 4;
       if ((into.raw.length as i64) < at + n) break;
       let payload = into.raw.slice(at, at + n);
-      if (masked) for (let i: usize = 0; i < payload.length; i++) payload[i] = payload[i] ^ into.raw[(maskAt + ((i as i64) % 4)) as usize];
+      if (masked)
+        for (let i: usize = 0; i < payload.length; i++)
+          payload[i] =
+            payload[i] ^ into.raw[(maskAt + ((i as i64) % 4)) as usize];
       const rest = into.raw.splice(at + n);
       into.raw = rest;
       if (opcode === 8) return false;
@@ -167,22 +205,52 @@ async function more(into: Mut<Incoming>, link: Ref<Link>): Promise<boolean> thro
 // Opens the WebSocket a ws:// URL names, asking for the mqtt subprotocol.
 // ponytail: the server's Sec-WebSocket-Accept isn't checked against the key; a WebSocket client
 // of std's own would check it.
-async function upgrade(stream: Ref<TcpStream>, host: string, path: string, leftover: Mut<u8[]>): Promise<void> throws MqttError | IoError | AbortError {
+async function upgrade(
+  stream: Ref<TcpStream>,
+  host: string,
+  path: string,
+  leftover: Mut<u8[]>,
+): Promise<void> throws MqttError | IoError | AbortError {
   const key = randomBytes(16).toBase64();
-  await stream.write(new TextEncoder().encode("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n"));
+  await stream.write(
+    new TextEncoder().encode(
+      "GET " +
+        path +
+        " HTTP/1.1\r\nHost: " +
+        host +
+        "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " +
+        key +
+        "\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: mqtt\r\n\r\n",
+    ),
+  );
   let head: u8[] = [];
   while (true) {
     for (let i: usize = 3; i < head.length; i++) {
-      if (head[i - 3] === 13 && head[i - 2] === 10 && head[i - 1] === 13 && head[i] === 10) {
+      if (
+        head[i - 3] === 13 &&
+        head[i - 2] === 10 &&
+        head[i - 1] === 13 &&
+        head[i] === 10
+      ) {
         const rest = head.splice((i + 1) as i64);
         for (const b of rest) leftover.push(b);
         const status = new TextDecoder().decode(head).split("\r\n")[0];
-        if (!status.startsWith("HTTP/1.1 101")) throw new MqttError("the server at " + host + path + " refused the WebSocket: " + status);
+        if (!status.startsWith("HTTP/1.1 101"))
+          throw new MqttError(
+            "the server at " +
+              host +
+              path +
+              " refused the WebSocket: " +
+              status,
+          );
         return;
       }
     }
     const got = await stream.read(65536);
-    if (got.length === 0) throw new IoError("the server closed the connection during the WebSocket handshake");
+    if (got.length === 0)
+      throw new IoError(
+        "the server closed the connection during the WebSocket handshake",
+      );
     for (const b of got) head.push(b);
   }
 }
@@ -191,9 +259,20 @@ type Ack = { kind: i64; codes: i64[] };
 // A packet id waiting for its acknowledgement; the reader takes it out of the list to answer it,
 // and is the only sender on its channel.
 type Pending = { id: i64; answer: Channel<Ack> };
-type State = { pending: Lock<Pending[]>; failure: Lock<string[]>; next: Atomic<i64>; version: i64 };
+type State = {
+  pending: Lock<Pending[]>;
+  failure: Lock<string[]>;
+  next: Atomic<i64>;
+  version: i64;
+};
 
-type Target = { host: string; port: i64; tls: boolean; ws: boolean; path: string };
+type Target = {
+  host: string;
+  port: i64;
+  tls: boolean;
+  ws: boolean;
+  path: string;
+};
 
 function target(url: string): Target throws TypeError {
   let u = new URL("mqtt://localhost");
@@ -204,14 +283,33 @@ function target(url: string): Target throws TypeError {
     throw new TypeError("the MQTT URL can't be read as a URL: " + e.message);
   }
   const p = u.protocol;
-  if (p !== "mqtt:" && p !== "mqtts:" && p !== "ws:" && p !== "wss:" && p !== "tcp:") throw new TypeError("an MQTT URL starts with mqtt://, mqtts://, ws:// or wss://, not " + p);
+  if (
+    p !== "mqtt:" &&
+    p !== "mqtts:" &&
+    p !== "ws:" &&
+    p !== "wss:" &&
+    p !== "tcp:"
+  )
+    throw new TypeError(
+      "an MQTT URL starts with mqtt://, mqtts://, ws:// or wss://, not " + p,
+    );
   const tls = p === "mqtts:" || p === "wss:";
   const ws = p === "ws:" || p === "wss:";
-  const fallback = p === "mqtts:" ? 8883 : p === "wss:" ? 443 : p === "ws:" ? 80 : 1883;
-  const port = u.port.length === 0 ? fallback : parseInt(u.port) ?? fallback;
-  const host = u.hostname.startsWith("[") ? u.hostname.slice(1, (u.hostname.length as i64) - 1) : u.hostname;
-  const path = u.pathname.length === 0 || u.pathname === "/" ? "/mqtt" : u.pathname;
-  return { host: host.length === 0 ? "localhost" : host, port: port, tls: tls, ws: ws, path: path };
+  const fallback =
+    p === "mqtts:" ? 8883 : p === "wss:" ? 443 : p === "ws:" ? 80 : 1883;
+  const port = u.port.length === 0 ? fallback : (parseInt(u.port) ?? fallback);
+  const host = u.hostname.startsWith("[")
+    ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
+    : u.hostname;
+  const path =
+    u.pathname.length === 0 || u.pathname === "/" ? "/mqtt" : u.pathname;
+  return {
+    host: host.length === 0 ? "localhost" : host,
+    port: port,
+    tls: tls,
+    ws: ws,
+    path: path,
+  };
 }
 
 function connackReason(code: i64, version: i64): string {
@@ -240,7 +338,12 @@ export class MqttClient {
   private incoming: Channel<MqttMessage>;
   private done: Channel<boolean>;
 
-  constructor(link: Link, state: shared<State>, incoming: Channel<MqttMessage>, done: Channel<boolean>) {
+  constructor(
+    link: Link,
+    state: shared<State>,
+    incoming: Channel<MqttMessage>,
+    done: Channel<boolean>,
+  ) {
     this.link = link;
     this.state = state;
     this.incoming = incoming;
@@ -249,11 +352,16 @@ export class MqttClient {
 
   private open(this: Ref<this>): void throws MqttError {
     const failure = this.state.failure.update((f) => f.join(""));
-    if (failure.length > 0) throw new MqttError("the connection closed: " + failure);
+    if (failure.length > 0)
+      throw new MqttError("the connection closed: " + failure);
   }
 
   // Sends a packet that has an id, and waits for its acknowledgement.
-  private async acked(this: Ref<this>, id: i64, bytes: u8[]): Promise<Ack> throws MqttError | IoError | AbortError {
+  private async acked(
+    this: Ref<this>,
+    id: i64,
+    bytes: u8[],
+  ): Promise<Ack> throws MqttError | IoError | AbortError {
     const answer = new Channel<Ack>(1);
     const p: Pending = { id: id, answer: answer.clone() };
     this.state.pending.update((ps) => ps.push(p));
@@ -261,7 +369,9 @@ export class MqttClient {
     const ack = await answer.receive();
     if (ack === null) {
       this.open();
-      throw new MqttError("the connection closed before the broker acknowledged");
+      throw new MqttError(
+        "the connection closed before the broker acknowledged",
+      );
     }
     return ack;
   }
@@ -271,7 +381,12 @@ export class MqttClient {
   }
 
   // Publishes; at QoS 1 it resolves once the broker has acknowledged the message.
-  async publishAsync(this: Ref<this>, topic: string, message: string | u8[], options: PublishOptions = {}): Promise<void> throws MqttError | TypeError | IoError | AbortError {
+  async publishAsync(
+    this: Ref<this>,
+    topic: string,
+    message: string | u8[],
+    options: PublishOptions = {},
+  ): Promise<void> throws MqttError | TypeError | IoError | AbortError {
     this.open();
     const qos = qosOf(options.qos ?? 0);
     let body: u8[] = [];
@@ -283,30 +398,47 @@ export class MqttClient {
     }
     if (this.state.version === 5) body.push(0);
     for (const b of asBytes(message)) body.push(b);
-    const bytes = packet(PUBLISH, (qos << 1) | (options.retain === true ? 1 : 0), body);
+    const bytes = packet(
+      PUBLISH,
+      (qos << 1) | (options.retain === true ? 1 : 0),
+      body,
+    );
     if (qos === 0) {
       await write(this.link, bytes);
       return;
     }
     const ack = await this.acked(id, bytes);
     const code = ack.codes.length > 0 ? ack.codes[0] : 0;
-    if (code >= 0x80) throw new MqttError("the broker refused the message to '" + topic + "' with reason code " + String(code), code);
+    if (code >= 0x80)
+      throw new MqttError(
+        "the broker refused the message to '" +
+          topic +
+          "' with reason code " +
+          String(code),
+        code,
+      );
   }
 
   // Subscribes to topic filters, wildcards allowed, at most at the QoS given; what the broker
   // granted each, 128 where it refused.
-  async subscribeAsync(this: Ref<this>, topics: string | string[], options: SubscribeOptions = {}): Promise<Granted[]> throws MqttError | TypeError | IoError | AbortError {
+  async subscribeAsync(
+    this: Ref<this>,
+    topics: string | string[],
+    options: SubscribeOptions = {},
+  ): Promise<Granted[]> throws MqttError | TypeError | IoError | AbortError {
     this.open();
     const qos = qosOf(options.qos ?? 0);
     let list: string[] = [];
     if (typeof topics === "string") list.push(topics);
     else for (const t of topics) list.push(t.clone());
-    if (list.length === 0) throw new TypeError("subscribeAsync needs at least one topic filter");
+    if (list.length === 0)
+      throw new TypeError("subscribeAsync needs at least one topic filter");
     const id = this.nextId();
     let body: u8[] = [((id >> 8) & 255) as u8, (id & 255) as u8];
     if (this.state.version === 5) body.push(0);
     for (const t of list) {
-      if (t.length === 0) throw new TypeError("an MQTT topic filter isn't empty");
+      if (t.length === 0)
+        throw new TypeError("an MQTT topic filter isn't empty");
       putString(body, t);
       body.push(qos as u8);
     }
@@ -319,12 +451,16 @@ export class MqttClient {
     return out;
   }
 
-  async unsubscribeAsync(this: Ref<this>, topics: string | string[]): Promise<void> throws MqttError | TypeError | IoError | AbortError {
+  async unsubscribeAsync(
+    this: Ref<this>,
+    topics: string | string[],
+  ): Promise<void> throws MqttError | TypeError | IoError | AbortError {
     this.open();
     let list: string[] = [];
     if (typeof topics === "string") list.push(topics);
     else for (const t of topics) list.push(t.clone());
-    if (list.length === 0) throw new TypeError("unsubscribeAsync needs at least one topic filter");
+    if (list.length === 0)
+      throw new TypeError("unsubscribeAsync needs at least one topic filter");
     const id = this.nextId();
     let body: u8[] = [((id >> 8) & 255) as u8, (id & 255) as u8];
     if (this.state.version === 5) body.push(0);
@@ -352,19 +488,31 @@ export class MqttClient {
 
 // Connects to the broker a URL names, mqtt:// or mqtts:// over TCP and ws:// or wss:// over
 // WebSockets, and waits for its CONNACK.
-export async function connectAsync(url: string, options: MqttOptions = {}): Promise<MqttClient> throws MqttError | TypeError | IoError | AbortError {
+export async function connectAsync(
+  url: string,
+  options: MqttOptions = {},
+): Promise<MqttClient> throws MqttError | TypeError | IoError | AbortError {
   const to = target(url);
   const version = options.protocolVersion ?? 4;
-  if (version !== 4 && version !== 5) throw new TypeError("protocolVersion is 4 for MQTT 3.1.1 or 5 for MQTT 5, not " + String(version));
+  if (version !== 4 && version !== 5)
+    throw new TypeError(
+      "protocolVersion is 4 for MQTT 3.1.1 or 5 for MQTT 5, not " +
+        String(version),
+    );
   const keepalive = options.keepalive ?? 60;
-  if (keepalive < 0 || keepalive > 65535) throw new TypeError("keepalive is a number of seconds from 0 to 65535, not " + String(keepalive));
+  if (keepalive < 0 || keepalive > 65535)
+    throw new TypeError(
+      "keepalive is a number of seconds from 0 to 65535, not " +
+        String(keepalive),
+    );
   const clientId = options.clientId ?? "fish_" + randomBytes(4).toHex();
   let flags: i64 = options.clean === false ? 0 : 2;
   let tail: u8[] = [];
   putString(tail, clientId);
   const will = options.will;
   if (will !== null) {
-    flags = flags | 4 | (qosOf(will.qos ?? 0) << 3) | (will.retain === true ? 32 : 0);
+    flags =
+      flags | 4 | (qosOf(will.qos ?? 0) << 3) | (will.retain === true ? 32 : 0);
     if (version === 5) tail.push(0);
     putString(tail, topicOf(will.topic));
     putBinary(tail, asBytes(will.payload));
@@ -388,28 +536,54 @@ export async function connectAsync(url: string, options: MqttOptions = {}): Prom
   if (version === 5) body.push(0);
   for (const b of tail) body.push(b);
   const stream = await TcpStream.connect(to.host, to.port);
-  if (to.tls) await __tlsClient(stream, to.host, "", new AbortController().signal);
+  if (to.tls)
+    await __tlsClient(stream, to.host, "", new AbortController().signal);
   let leftover: u8[] = [];
   if (to.ws) await upgrade(stream, to.host, to.path, leftover);
-  const link: Link = shared({ gate: new Semaphore(1), stream: stream.clone(), ws: to.ws });
+  const link: Link = shared({
+    gate: new Semaphore(1),
+    stream: stream.clone(),
+    ws: to.ws,
+  });
   await write(link, packet(CONNECT, 0, body));
   let into: Incoming = { stream: stream, raw: leftover, data: [] };
   const first = await next(into, link);
-  if (first === null) throw new IoError("the MQTT broker closed the connection before accepting it");
-  if (first.type !== CONNACK || first.body.length < 2) throw new MqttError("the broker answered CONNECT with packet type " + String(first.type));
+  if (first === null)
+    throw new IoError(
+      "the MQTT broker closed the connection before accepting it",
+    );
+  if (first.type !== CONNACK || first.body.length < 2)
+    throw new MqttError(
+      "the broker answered CONNECT with packet type " + String(first.type),
+    );
   const code = first.body[1] as i64;
-  if (code !== 0) throw new MqttError("the MQTT broker refused the connection: " + connackReason(code, version), code);
+  if (code !== 0)
+    throw new MqttError(
+      "the MQTT broker refused the connection: " + connackReason(code, version),
+      code,
+    );
   const pending: Pending[] = [];
   const failures: string[] = [];
-  const state = shared<State>({ pending: new Lock(pending), failure: new Lock(failures), next: new Atomic<i64>(0), version: version });
+  const state = shared<State>({
+    pending: new Lock(pending),
+    failure: new Lock(failures),
+    next: new Atomic<i64>(0),
+    version: version,
+  });
   const incoming = new Channel<MqttMessage>(256);
   const done = new Channel<boolean>(1);
-  spawn(reading(into, link.clone(), state.clone(), incoming.clone(), done.clone()));
+  spawn(
+    reading(into, link.clone(), state.clone(), incoming.clone(), done.clone()),
+  );
   if (keepalive > 0) spawn(pinging(link.clone(), state.clone(), keepalive));
   return new MqttClient(link, state, incoming, done);
 }
 
-async function pinging(link: Link, state: shared<State>, keepalive: i64): Promise<void> {
+async function pinging(
+  link: Link,
+  state: shared<State>,
+  keepalive: i64,
+): Promise<void> {
   while (true) {
     await sleep(keepalive * 500);
     const failure = state.failure.update((f) => f.length);
@@ -425,7 +599,10 @@ async function pinging(link: Link, state: shared<State>, keepalive: i64): Promis
 type Packet = { type: i64; flags: i64; body: u8[] };
 
 // The next whole packet, or null once the connection has closed.
-async function next(into: Mut<Incoming>, link: Ref<Link>): Promise<Packet | null> throws MqttError | IoError | AbortError {
+async function next(
+  into: Mut<Incoming>,
+  link: Ref<Link>,
+): Promise<Packet | null> throws MqttError | IoError | AbortError {
   while (true) {
     if (into.data.length >= 2) {
       let size: i64 = 0;
@@ -442,7 +619,10 @@ async function next(into: Mut<Incoming>, link: Ref<Link>): Promise<Packet | null
           break;
         }
       }
-      if (!whole && at > 4) throw new MqttError("the broker sent a packet length this client can't read");
+      if (!whole && at > 4)
+        throw new MqttError(
+          "the broker sent a packet length this client can't read",
+        );
       if (whole && (into.data.length as i64) >= at + size) {
         const head = into.data[0] as i64;
         const body = into.data.slice(at, at + size);
@@ -470,7 +650,13 @@ function taken(state: Ref<shared<State>>, id: i64): Channel<Ack> | null {
   });
 }
 
-async function reading(into: Incoming, link: Link, state: shared<State>, incoming: Channel<MqttMessage>, done: Channel<boolean>): Promise<void> {
+async function reading(
+  into: Incoming,
+  link: Link,
+  state: shared<State>,
+  incoming: Channel<MqttMessage>,
+  done: Channel<boolean>,
+): Promise<void> {
   let failure = "closed";
   try {
     failure = await dispatch(into, link, state, incoming);
@@ -489,21 +675,29 @@ async function reading(into: Incoming, link: Link, state: shared<State>, incomin
 }
 
 // Reads the broker's packets until the connection ends; why it ended.
-async function dispatch(into: Mut<Incoming>, link: Ref<Link>, state: Ref<shared<State>>, incoming: Ref<Channel<MqttMessage>>): Promise<string> throws MqttError | IoError | AbortError {
+async function dispatch(
+  into: Mut<Incoming>,
+  link: Ref<Link>,
+  state: Ref<shared<State>>,
+  incoming: Ref<Channel<MqttMessage>>,
+): Promise<string> throws MqttError | IoError | AbortError {
   while (true) {
     const p = await next(into, link);
     if (p === null) return "closed";
     const b = p.body;
     if (p.type === PUBLISH) {
       const qos = (p.flags >> 1) & 3;
-      if (b.length < 2) return "the broker sent a PUBLISH this client can't read";
+      if (b.length < 2)
+        return "the broker sent a PUBLISH this client can't read";
       const tl = ((b[0] as i64) << 8) | (b[1] as i64);
       let at = 2 + tl;
-      if ((b.length as i64) < at) return "the broker sent a PUBLISH this client can't read";
+      if ((b.length as i64) < at)
+        return "the broker sent a PUBLISH this client can't read";
       const topic = new TextDecoder().decode(b.slice(2, at));
       let id: i64 = 0;
       if (qos > 0) {
-        if ((b.length as i64) < at + 2) return "the broker sent a PUBLISH this client can't read";
+        if ((b.length as i64) < at + 2)
+          return "the broker sent a PUBLISH this client can't read";
         id = ((b[at as usize] as i64) << 8) | (b[(at + 1) as usize] as i64);
         at += 2;
       }
@@ -519,15 +713,26 @@ async function dispatch(into: Mut<Incoming>, link: Ref<Link>, state: Ref<shared<
         }
         at += n;
       }
-      if ((b.length as i64) < at) return "the broker sent a PUBLISH this client can't read";
+      if ((b.length as i64) < at)
+        return "the broker sent a PUBLISH this client can't read";
       // ponytail: a full queue stalls the reader until messages() is read; a bounded queue that
       // reports what it drops would keep acknowledgements flowing.
-      await incoming.send({ topic: topic, payload: b.slice(at, b.length as i64), qos: qos, retain: (p.flags & 1) !== 0 });
-      if (qos > 0) await write(link, packet(PUBACK, 0, [((id >> 8) & 255) as u8, (id & 255) as u8]));
+      await incoming.send({
+        topic: topic,
+        payload: b.slice(at, b.length as i64),
+        qos: qos,
+        retain: (p.flags & 1) !== 0,
+      });
+      if (qos > 0)
+        await write(
+          link,
+          packet(PUBACK, 0, [((id >> 8) & 255) as u8, (id & 255) as u8]),
+        );
       continue;
     }
     if (p.type === PUBACK || p.type === SUBACK || p.type === UNSUBACK) {
-      if (b.length < 2) return "the broker sent an acknowledgement this client can't read";
+      if (b.length < 2)
+        return "the broker sent an acknowledgement this client can't read";
       const id = ((b[0] as i64) << 8) | (b[1] as i64);
       let codes: i64[] = [];
       let at: i64 = 2;
@@ -546,14 +751,15 @@ async function dispatch(into: Mut<Incoming>, link: Ref<Link>, state: Ref<shared<
           }
           at += n;
         }
-        for (let i = at; i < (b.length as i64); i++) codes.push(b[i as usize] as i64);
+        for (let i = at; i < (b.length as i64); i++)
+          codes.push(b[i as usize] as i64);
       }
       const answer = taken(state, id);
       if (answer !== null) await answer.send({ kind: p.type, codes: codes });
       continue;
     }
     if (p.type === DISCONNECT) {
-      const reason = b.length > 0 ? b[0] as i64 : 0;
+      const reason = b.length > 0 ? (b[0] as i64) : 0;
       return "the broker disconnected with reason code " + String(reason);
     }
   }

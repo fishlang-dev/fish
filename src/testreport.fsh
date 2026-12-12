@@ -7,10 +7,22 @@ export type TestStatus = "passed" | "failed" | "flaky" | "skipped" | "todo";
 // One reported test. `ms` is how long it ran natively, summed over `--repeat`'s runs; `seed` the
 // simulation seed it ran with; `output` what a failed or flaky test printed; `reason` why it
 // skipped, or how many runs a flaky one failed.
-export type TestRecord = { file: string; name: string; status: TestStatus; ms?: f64; seed?: u64; output?: string; reason?: string };
+export type TestRecord = {
+  file: string;
+  name: string;
+  status: TestStatus;
+  ms?: f64;
+  seed?: u64;
+  output?: string;
+  reason?: string;
+};
 
 // The report of `records`, a run that took `ms` milliseconds.
-export function testReport(format: ReportFormat, records: Ref<TestRecord[]>, ms: f64): string {
+export function testReport(
+  format: ReportFormat,
+  records: Ref<TestRecord[]>,
+  ms: f64,
+): string {
   return format === "junit" ? junit(records, ms) : json(records, ms);
 }
 
@@ -27,8 +39,15 @@ function seconds(ms: f64): string {
 // `text` as XML 1.0 character data or attribute value: markup escaped, and a terminal's colour
 // escapes and the other control characters XML forbids dropped, since a parser rejects them.
 export function xmlText(text: string): string {
-  const plain = text.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
-  return plain.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&apos;");
+  const plain = text
+    .replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+  return plain
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
 }
 
 // A test case's element: a failure holding the output for a failed or flaky test, `skipped` for a
@@ -38,10 +57,10 @@ function testcase(r: Ref<TestRecord>): string {
   const open = `    <testcase name="${xmlText(name)}" classname="${xmlText(r.file)}" time="${seconds(r.ms ?? 0)}"`;
   if (r.status === "passed") return `${open}/>\n`;
   if (r.status === "skipped" || r.status === "todo") {
-    const why = r.status === "todo" ? "todo" : r.reason ?? "";
+    const why = r.status === "todo" ? "todo" : (r.reason ?? "");
     return `${open}>\n      <skipped${why === "" ? "" : ` message="${xmlText(why)}"`}/>\n    </testcase>\n`;
   }
-  const message = r.status === "flaky" ? r.reason ?? "flaky" : "failed";
+  const message = r.status === "flaky" ? (r.reason ?? "flaky") : "failed";
   return `${open}>\n      <failure message="${xmlText(message)}">${xmlText(r.output ?? "")}</failure>\n    </testcase>\n`;
 }
 
@@ -74,8 +93,10 @@ function jsonRecord(r: Ref<TestRecord>): string {
   let out = `{"file":${JSON.stringify(r.file)},"name":${JSON.stringify(r.name)},"status":"${r.status}"`;
   if (r.ms !== undefined) out += `,"durationMs":${Math.round(r.ms!) as i64}`;
   if (r.seed !== undefined) out += `,"seed":"${r.seed!}"`;
-  if (r.output !== undefined && r.output! !== "") out += `,"output":${JSON.stringify(r.output!)}`;
-  if (r.reason !== undefined && r.reason! !== "") out += `,"reason":${JSON.stringify(r.reason!)}`;
+  if (r.output !== undefined && r.output! !== "")
+    out += `,"output":${JSON.stringify(r.output!)}`;
+  if (r.reason !== undefined && r.reason! !== "")
+    out += `,"reason":${JSON.stringify(r.reason!)}`;
   return `${out}}`;
 }
 

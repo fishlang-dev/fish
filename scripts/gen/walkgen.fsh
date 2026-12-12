@@ -4,7 +4,18 @@
 // in place in a tree, updates node ids and spans, and clones AST subtrees by the same fields.
 // `tests/unit/walk.fsh` fails when either file is stale.
 import { type CompileError } from "../../src/diag.fsh";
-import { append, hasWord, indented, nodeTypes, ref, refTo, type Field, type NodeTypes, type Shape, type Ty } from "./ast.fsh";
+import {
+  append,
+  hasWord,
+  indented,
+  nodeTypes,
+  ref,
+  refTo,
+  type Field,
+  type NodeTypes,
+  type Shape,
+  type Ty,
+} from "./ast.fsh";
 
 function method(name: string): string {
   return name.slice(0, 1).toLowerCase() + name.slice(1);
@@ -86,8 +97,10 @@ class Walkgen {
       if (ref(m, "Extract")) return true;
       const f = this.nt.formOf(m);
       if (f.kind === "node") return true;
-      if (f.kind === "array" && this.holdsNodes([f.element.clone()])) return true;
-      if (f.kind === "option" && this.holdsNodes([f.inner.clone()])) return true;
+      if (f.kind === "array" && this.holdsNodes([f.element.clone()]))
+        return true;
+      if (f.kind === "option" && this.holdsNodes([f.inner.clone()]))
+        return true;
       if (f.kind === "union" && this.holdsNodes(f.members)) return true;
       if (f.kind === "object") {
         let types: Ty[] = [];
@@ -99,7 +112,8 @@ class Walkgen {
   }
 
   hasId(name: string): boolean throws Error {
-    for (const s of this.nt.shapes(this.nt.types[this.nt.at(name)]!)) if (!s.fields.some((f) => f.name === "id")) return false;
+    for (const s of this.nt.shapes(this.nt.types[this.nt.at(name)]!))
+      if (!s.fields.some((f) => f.name === "id")) return false;
     return true;
   }
 
@@ -114,16 +128,29 @@ class Walkgen {
       case "each":
         return [`v({ of: ${JSON.stringify(of)}, node: ${val} });`];
       case "named":
-        return [`v(${JSON.stringify(field)}, { of: ${JSON.stringify(of)}, node: ${val} });`];
+        return [
+          `v(${JSON.stringify(field)}, { of: ${JSON.stringify(of)}, node: ${val} });`,
+        ];
       case "collect":
-        return [`collectIdsNode({ of: ${JSON.stringify(of)}, node: ${val} }, seen, order, shared);`];
+        return [
+          `collectIdsNode({ of: ${JSON.stringify(of)}, node: ${val} }, seen, order, shared);`,
+        ];
       default:
-        return [`if (i === k) return visitAt({ of: ${JSON.stringify(of)}, node: ${val} }, steps, d + 1, each);`, `i += 1;`];
+        return [
+          `if (i === k) return visitAt({ of: ${JSON.stringify(of)}, node: ${val} }, steps, d + 1, each);`,
+          `i += 1;`,
+        ];
     }
   }
 
   // Statements visiting the nodes `value`, of type `t`, holds.
-  visits(this: Mut<this>, mode: string, t: Ref<Ty>, value: string, field: string): string[] throws Error {
+  visits(
+    this: Mut<this>,
+    mode: string,
+    t: Ref<Ty>,
+    value: string,
+    field: string,
+  ): string[] throws Error {
     const f = this.nt.formOf(t);
     switch (f.kind) {
       case "node":
@@ -134,7 +161,8 @@ class Walkgen {
         return this.unionVisits(mode, f.members, value, field);
       }
       case "array": {
-        if (ref(f.element, "Stmt")) return this.leaf(mode, "stmts", value, field);
+        if (ref(f.element, "Stmt"))
+          return this.leaf(mode, "stmts", value, field);
         const ef = this.nt.formOf(f.element);
         if (ef.kind === "node" && mode === "step") {
           const of = JSON.stringify(method(ef.name));
@@ -162,11 +190,15 @@ class Walkgen {
         const x = `x${this.walkDepth}`;
         const inner = this.visits(mode, f.element, x, field);
         this.walkDepth -= 1;
-        return inner.length > 0 ? [`for (const ${x} of ${value}) {`, ...indented(inner, "  "), `}`] : [];
+        return inner.length > 0
+          ? [`for (const ${x} of ${value}) {`, ...indented(inner, "  "), `}`]
+          : [];
       }
       case "option": {
         const inner = this.visits(mode, f.inner, `${value}!`, field);
-        return inner.length > 0 ? [`if (${value} !== undefined) {`, ...indented(inner, "  "), `}`] : [];
+        return inner.length > 0
+          ? [`if (${value} !== undefined) {`, ...indented(inner, "  "), `}`]
+          : [];
       }
       case "object":
         return this.fieldVisits(mode, f.fields, value, field);
@@ -175,7 +207,13 @@ class Walkgen {
     }
   }
 
-  unionVisits(this: Mut<this>, mode: string, members: Ref<Ty[]>, u: string, field: string): string[] throws Error {
+  unionVisits(
+    this: Mut<this>,
+    mode: string,
+    members: Ref<Ty[]>,
+    u: string,
+    field: string,
+  ): string[] throws Error {
     const expanded = this.nt.expandAll(members);
     let rest = expanded.filter((m) => !ref(m, "string"));
     const hasString = expanded.some((m) => ref(m, "string"));
@@ -185,7 +223,13 @@ class Walkgen {
       const visited = this.visits(mode, rest[array as usize]!, u, field);
       rest = without(rest, array);
       const leaf = this.leaf(mode, method(owner(rest[0]!)), u, field);
-      append(inner, [`if (Array.isArray(${u})) {`, ...indented(visited, "  "), `} else {`, ...indented(leaf, "  "), `}`]);
+      append(inner, [
+        `if (Array.isArray(${u})) {`,
+        ...indented(visited, "  "),
+        `} else {`,
+        ...indented(leaf, "  "),
+        `}`,
+      ]);
     } else if (rest.length === 1) {
       append(inner, this.leaf(mode, method(owner(rest[0]!)), u, field));
     } else {
@@ -195,33 +239,65 @@ class Walkgen {
         const kinds = freshKinds(this.nt.shapes(m), seen);
         for (const k of kinds) {
           inner.push(`  case ${JSON.stringify(k)}:`);
-          append(inner, indented(this.leaf(mode, method(owner(m)), u, field), "    "));
+          append(
+            inner,
+            indented(this.leaf(mode, method(owner(m)), u, field), "    "),
+          );
           inner.push(`    break;`);
         }
       }
       inner.push(`}`);
     }
-    return hasString ? [`if (typeof ${u} !== "string") {`, ...indented(inner, "  "), `}`] : inner;
+    return hasString
+      ? [`if (typeof ${u} !== "string") {`, ...indented(inner, "  "), `}`]
+      : inner;
   }
 
   // `outer` is the node's field an object of fields sits in, which names its children's field.
-  fieldVisits(this: Mut<this>, mode: string, fields: Ref<Field[]>, value: string, outer: string | undefined): string[] throws Error {
+  fieldVisits(
+    this: Mut<this>,
+    mode: string,
+    fields: Ref<Field[]>,
+    value: string,
+    outer: string | undefined,
+  ): string[] throws Error {
     let out: string[] = [];
     for (const f of fields) {
-      const inner = this.visits(mode, f.type, `${value}.${f.name}${f.optional ? "!" : ""}`, outer ?? f.name);
-      if (f.optional && inner.length > 0) append(out, [`if (${value}.${f.name} !== undefined) {`, ...indented(inner, "  "), `}`]);
+      const inner = this.visits(
+        mode,
+        f.type,
+        `${value}.${f.name}${f.optional ? "!" : ""}`,
+        outer ?? f.name,
+      );
+      if (f.optional && inner.length > 0)
+        append(out, [
+          `if (${value}.${f.name} !== undefined) {`,
+          ...indented(inner, "  "),
+          `}`,
+        ]);
       else append(out, inner);
     }
     return out;
   }
 
-  children(this: Mut<this>, mode: string, name: string, target: string): string[] throws Error {
+  children(
+    this: Mut<this>,
+    mode: string,
+    name: string,
+    target: string,
+  ): string[] throws Error {
     const all = this.aliasShapes(name);
-    if (all.length === 1 && all[0]!.kind === undefined) return this.fieldVisits(mode, all[0]!.fields, target, undefined);
+    if (all.length === 1 && all[0]!.kind === undefined)
+      return this.fieldVisits(mode, all[0]!.fields, target, undefined);
     let out: string[] = [];
     for (const s of uniqueShapes(all, new Set<string>())) {
       const body = this.fieldVisits(mode, s.fields, target, undefined);
-      if (body.length > 0) append(out, [`  case ${JSON.stringify(s.kind!)}:`, ...indented(body, "    "), `    break;`]);
+      if (body.length > 0)
+        append(out, [
+          `  case ${JSON.stringify(s.kind!)}:`,
+          ...indented(body, "    "),
+          `    break;`,
+        ]);
     }
     return out.length > 0 ? [`switch (${target}.kind) {`, ...out, `}`] : [];
   }
@@ -230,20 +306,34 @@ class Walkgen {
   // rebuilt in turn. `get` reads a place holding nodes of type `t`, `set` writes it. `field` names
   // the node field the value is read from, when it is one, as `m.else` for an optional `else` read
   // into a local first.
-  rebuilds(this: Mut<this>, t: Ref<Ty>, get: string, set: string, field: string): string[] throws Error {
+  rebuilds(
+    this: Mut<this>,
+    t: Ref<Ty>,
+    get: string,
+    set: string,
+    field: string,
+  ): string[] throws Error {
     const f = this.nt.formOf(t);
     switch (f.kind) {
       case "node":
         return [`${set} = rebuilt${f.name}(${get}, r);`];
       case "union":
-        return this.holdsNodes(f.members) ? [`${set} = rebuilt${this.unionName(f.members).slice(5)}(${get}, r);`] : [];
+        return this.holdsNodes(f.members)
+          ? [
+              `${set} = rebuilt${this.unionName(f.members).slice(5)}(${get}, r);`,
+            ]
+          : [];
       case "array": {
         if (ref(f.element, "Stmt")) {
           if (!/^\w+\.\w+$/.test(field)) return [`rebuiltStmts(${get}, r);`];
           const dot = field.indexOf(".");
           this.rebuildDepth += 1;
           const l = `l${this.rebuildDepth}`;
-          return [`const ${l} = r.currentList(${field.slice(0, dot)}.id, ${JSON.stringify(field.slice(dot + 1))});`, `if (${l} !== undefined) ${get} = ${l};`, `rebuiltStmts(${get}, r);`];
+          return [
+            `const ${l} = r.currentList(${field.slice(0, dot)}.id, ${JSON.stringify(field.slice(dot + 1))});`,
+            `if (${l} !== undefined) ${get} = ${l};`,
+            `rebuiltStmts(${get}, r);`,
+          ];
         }
         this.rebuildDepth += 1;
         const i = `i${this.rebuildDepth}`;
@@ -287,7 +377,15 @@ class Walkgen {
         this.rebuildDepth += 1;
         const v = `o${this.rebuildDepth}`;
         const inner = this.rebuilds(f.inner, v, v, set);
-        return inner.length > 0 ? [`if (${set} !== undefined) {`, `  let ${v} = ${set}!;`, ...indented(inner, "  "), `  ${set} = ${v};`, `}`] : [];
+        return inner.length > 0
+          ? [
+              `if (${set} !== undefined) {`,
+              `  let ${v} = ${set}!;`,
+              ...indented(inner, "  "),
+              `  ${set} = ${v};`,
+              `}`,
+            ]
+          : [];
       }
       case "object":
         return this.fieldRebuilds(f.fields, get);
@@ -296,14 +394,25 @@ class Walkgen {
     }
   }
 
-  fieldRebuilds(this: Mut<this>, fields: Ref<Field[]>, value: string): string[] throws Error {
+  fieldRebuilds(
+    this: Mut<this>,
+    fields: Ref<Field[]>,
+    value: string,
+  ): string[] throws Error {
     let out: string[] = [];
     for (const f of fields) {
       if (f.optional) {
         this.rebuildDepth += 1;
         const v = `v${this.rebuildDepth}`;
         const inner = this.rebuilds(f.type, v, v, v);
-        if (inner.length > 0) append(out, [`if (${value}.${f.name} !== undefined) {`, `  let ${v} = ${value}.${f.name}!;`, ...indented(inner, "  "), `  ${value}.${f.name} = ${v};`, `}`]);
+        if (inner.length > 0)
+          append(out, [
+            `if (${value}.${f.name} !== undefined) {`,
+            `  let ${v} = ${value}.${f.name}!;`,
+            ...indented(inner, "  "),
+            `  ${value}.${f.name} = ${v};`,
+            `}`,
+          ]);
         continue;
       }
       const place = `${value}.${f.name}`;
@@ -315,11 +424,17 @@ class Walkgen {
   rebuildChildren(this: Mut<this>, name: string): string[] throws Error {
     this.rebuildDepth = 0;
     const all = this.aliasShapes(name);
-    if (all.length === 1 && all[0]!.kind === undefined) return this.fieldRebuilds(all[0]!.fields, "m");
+    if (all.length === 1 && all[0]!.kind === undefined)
+      return this.fieldRebuilds(all[0]!.fields, "m");
     let out: string[] = [];
     for (const s of uniqueShapes(all, new Set<string>())) {
       const body = this.fieldRebuilds(s.fields, "m");
-      if (body.length > 0) append(out, [`  case ${JSON.stringify(s.kind!)}:`, ...indented(body, "    "), `    break;`]);
+      if (body.length > 0)
+        append(out, [
+          `  case ${JSON.stringify(s.kind!)}:`,
+          ...indented(body, "    "),
+          `    break;`,
+        ]);
     }
     return out.length > 0 ? [`switch (m.kind) {`, ...out, `}`] : [];
   }
@@ -331,7 +446,9 @@ class Walkgen {
       case "node":
         return `clone${f.name}(${val})`;
       case "union":
-        return this.holdsNodes(f.members) ? `clone${this.unionName(f.members).slice(5)}(${val})` : val;
+        return this.holdsNodes(f.members)
+          ? `clone${this.unionName(f.members).slice(5)}(${val})`
+          : val;
       case "array": {
         if (ref(f.element, "Stmt")) return `cloneStmts(${val})`;
         this.cloneDepth += 1;
@@ -340,7 +457,10 @@ class Walkgen {
         if (ef.kind === "option") {
           const inner = this.clonedValue(ef.inner, `${x}!`);
           const innerForm = this.nt.formOf(ef.inner);
-          const elemType = innerForm.kind === "node" ? `Extract<${innerForm.name}, { kind: "array" }>["elements"][usize]` : this.nt.show(f.element);
+          const elemType =
+            innerForm.kind === "node"
+              ? `Extract<${innerForm.name}, { kind: "array" }>["elements"][usize]`
+              : this.nt.show(f.element);
           this.cloneDepth -= 1;
           return `${val}.map((${x}): ${elemType} => (${x} !== undefined ? ${inner} : undefined))`;
         }
@@ -350,11 +470,16 @@ class Walkgen {
       }
       case "option": {
         const inner = this.clonedValue(f.inner, `${val}!`);
-        return inner === `${val}!` ? val : `${val} !== undefined ? ${inner} : undefined`;
+        return inner === `${val}!`
+          ? val
+          : `${val} !== undefined ? ${inner} : undefined`;
       }
       case "object": {
         let parts: string[] = [];
-        for (const fld of f.fields) parts.push(`${fld.name}: ${this.clonedField(fld.type, `${val}.${fld.name}`, fld.optional)}`);
+        for (const fld of f.fields)
+          parts.push(
+            `${fld.name}: ${this.clonedField(fld.type, `${val}.${fld.name}`, fld.optional)}`,
+          );
         return `{ ${parts.join(", ")} }`;
       }
       default:
@@ -362,17 +487,28 @@ class Walkgen {
     }
   }
 
-  clonedField(this: Mut<this>, t: Ref<Ty>, val: string, optional: boolean): string throws Error {
+  clonedField(
+    this: Mut<this>,
+    t: Ref<Ty>,
+    val: string,
+    optional: boolean,
+  ): string throws Error {
     if (!optional) return this.clonedValue(t, val);
     const inner = this.clonedValue(t, `${val}!`);
-    return inner === `${val}!` ? val : `${val} !== undefined ? ${inner} : undefined`;
+    return inner === `${val}!`
+      ? val
+      : `${val} !== undefined ? ${inner} : undefined`;
   }
 
   shapeExpr(this: Mut<this>, s: Ref<Shape>): string throws Error {
     let parts: string[] = [];
     const kind = s.kind;
-    if (kind !== undefined) parts.push(`kind: ${JSON.stringify(kind)} as const`);
-    for (const f of s.fields) parts.push(`${f.name}: ${this.clonedField(f.type, `n.${f.name}`, f.optional)}`);
+    if (kind !== undefined)
+      parts.push(`kind: ${JSON.stringify(kind)} as const`);
+    for (const f of s.fields)
+      parts.push(
+        `${f.name}: ${this.clonedField(f.type, `n.${f.name}`, f.optional)}`,
+      );
     return `{ ${parts.join(", ")} }`;
   }
 
@@ -389,7 +525,8 @@ class Walkgen {
   }
 
   rebuildMember(m: Ref<Ty>, k: string | undefined, type: string): string {
-    if (k === "block" && ref(m, "Extract")) return `rebuiltStmts(n.body, r);\n    return n;`;
+    if (k === "block" && ref(m, "Extract"))
+      return `rebuiltStmts(n.body, r);\n    return n;`;
     return `return rebuilt${owner(m)}(n, r) as ${type};`;
   }
 
@@ -398,7 +535,11 @@ class Walkgen {
     const uniq = uniqueShapes(this.aliasShapes(name), new Set<string>());
     let out: string[] = [];
     for (let j: usize = 0; j < uniq.length; j++) {
-      out.push(j === uniq.length - 1 ? `${pad}default:` : `${pad}case ${JSON.stringify(uniq[j]!.kind!)}:`);
+      out.push(
+        j === uniq.length - 1
+          ? `${pad}default:`
+          : `${pad}case ${JSON.stringify(uniq[j]!.kind!)}:`,
+      );
       out.push(`${pad}  ${line}`);
     }
     return out;
@@ -410,12 +551,26 @@ class Walkgen {
       `export interface Replacements {`,
       `  isEmpty(): boolean;`,
     ];
-    for (const name of nodes) if (this.hasId(name)) rebuilt.push(`  ${currentMethod(name)}(node: ${name}): ${name};`);
-    append(rebuilt, [`  // A statement list checking edited, by its owner's id and the field holding it.`, `  currentList(owner: usize, field: string): Stmt[] | undefined;`, `}`, ``]);
+    for (const name of nodes)
+      if (this.hasId(name))
+        rebuilt.push(`  ${currentMethod(name)}(node: ${name}): ${name};`);
+    append(rebuilt, [
+      `  // A statement list checking edited, by its owner's id and the field holding it.`,
+      `  currentList(owner: usize, field: string): Stmt[] | undefined;`,
+      `}`,
+      ``,
+    ]);
     for (const name of nodes) {
       const start = `  let m = ${this.hasId(name) ? `r.${currentMethod(name)}(n)` : "n"};`;
       const body = this.rebuildChildren(name);
-      append(rebuilt, [`export function rebuilt${name}(n: ${name}, r: Ref<Replacements>): ${name} {`, start, ...indented(body, "  "), `  return m;`, `}`, ``]);
+      append(rebuilt, [
+        `export function rebuilt${name}(n: ${name}, r: Ref<Replacements>): ${name} {`,
+        start,
+        ...indented(body, "  "),
+        `  return m;`,
+        `}`,
+        ``,
+      ]);
     }
     append(rebuilt, [
       `export function rebuiltStmts(n: Mut<Stmt[]>, r: Ref<Replacements>): void {`,
@@ -438,11 +593,18 @@ class Walkgen {
       const array = rest.findIndex((m) => m.kind === "array");
       if (array >= 0) {
         const inner = this.rebuilds(rest[array as usize]!, "n", "n", "n");
-        append(body, [`if (Array.isArray(n)) {`, ...indented(inner, "  "), `  return n;`, `}`]);
+        append(body, [
+          `if (Array.isArray(n)) {`,
+          ...indented(inner, "  "),
+          `  return n;`,
+          `}`,
+        ]);
         rest = without(rest, array);
       }
-      if (expanded.some((m) => ref(m, "string"))) body.unshift(`if (typeof n === "string") return n;`);
-      if (rest.length === 1) body.push(this.rebuildMember(rest[0]!, undefined, type));
+      if (expanded.some((m) => ref(m, "string")))
+        body.unshift(`if (typeof n === "string") return n;`);
+      if (rest.length === 1)
+        body.push(this.rebuildMember(rest[0]!, undefined, type));
       else {
         let seen = new Set<string>();
         body.push(`switch (n.kind) {`);
@@ -455,7 +617,13 @@ class Walkgen {
         }
         append(body, [`}`, `return n;`]);
       }
-      append(rebuilt, [`// ${type}`, `export function rebuilt${name.slice(5)}(n: ${type}, r: Ref<Replacements>): ${type} {`, ...indented(body, "  "), `}`, ``]);
+      append(rebuilt, [
+        `// ${type}`,
+        `export function rebuilt${name.slice(5)}(n: ${type}, r: Ref<Replacements>): ${type} {`,
+        ...indented(body, "  "),
+        `}`,
+        ``,
+      ]);
     }
 
     for (const name of nodes) {
@@ -503,7 +671,11 @@ class Walkgen {
       }
       append(casesId, [`    default:`, `      return n;`]);
       const casesGetId = this.byKind(name, "    ", `return n.id;`);
-      const casesMark = this.byKind(name, "    ", `return [n.id, n.start * 1048576 + n.end];`);
+      const casesMark = this.byKind(
+        name,
+        "    ",
+        `return [n.id, n.start * 1048576 + n.end];`,
+      );
       append(rebuilt, [
         `export function withId${name}(n: ${name}, id: usize, by: i64, at?: [usize, usize]): ${name} {`,
         `  switch (n.kind) {`,
@@ -528,9 +700,19 @@ class Walkgen {
 
     for (const name of nodes) {
       const body = this.cloneBody(name);
-      append(rebuilt, [`export function clone${name}(n: Ref<${name}>): ${name} {`, ...indented(body, "  "), `}`, ``]);
+      append(rebuilt, [
+        `export function clone${name}(n: Ref<${name}>): ${name} {`,
+        ...indented(body, "  "),
+        `}`,
+        ``,
+      ]);
     }
-    append(rebuilt, [`export function cloneStmts(n: Ref<Stmt[]>): Stmt[] {`, `  return n.map((s) => cloneStmt(s));`, `}`, ``]);
+    append(rebuilt, [
+      `export function cloneStmts(n: Ref<Stmt[]>): Stmt[] {`,
+      `  return n.map((s) => cloneStmt(s));`,
+      `}`,
+      ``,
+    ]);
     for (let i: usize = 0; i < this.unionNames.length; i++) {
       const name = this.unionNames[i]!;
       const members = this.unionMembers[i]!.clone();
@@ -541,15 +723,20 @@ class Walkgen {
       let rest = expanded.filter((m) => !ref(m, "string"));
       const array = rest.findIndex((m) => m.kind === "array");
       if (array >= 0) {
-        body.push(`if (Array.isArray(n)) return ${this.clonedValue(rest[array as usize]!, "n")};`);
+        body.push(
+          `if (Array.isArray(n)) return ${this.clonedValue(rest[array as usize]!, "n")};`,
+        );
         rest = without(rest, array);
       }
-      if (expanded.some((m) => ref(m, "string"))) body.unshift(`if (typeof n === "string") return n;`);
-      if (rest.length === 1) body.push(`return clone${owner(rest[0]!)}(n) as ${type};`);
+      if (expanded.some((m) => ref(m, "string")))
+        body.unshift(`if (typeof n === "string") return n;`);
+      if (rest.length === 1)
+        body.push(`return clone${owner(rest[0]!)}(n) as ${type};`);
       else {
         let seen = new Set<string>();
         let allShapes: Shape[] = [];
-        for (const m of rest) append2(allShapes, uniqueShapes(this.nt.shapes(m), seen));
+        for (const m of rest)
+          append2(allShapes, uniqueShapes(this.nt.shapes(m), seen));
         body.push(`switch (n.kind) {`);
         for (const s of allShapes) {
           body.push(`  case ${JSON.stringify(s.kind!)}:`);
@@ -557,17 +744,32 @@ class Walkgen {
         }
         append(body, [`  default:`, `    return ${fnName}(n);`, `}`]);
       }
-      append(rebuilt, [`// ${type}`, `export function ${fnName}(n: Ref<${type}>): ${type} {`, ...indented(body, "  "), `}`, ``]);
+      append(rebuilt, [
+        `// ${type}`,
+        `export function ${fnName}(n: Ref<${type}>): ${type} {`,
+        ...indented(body, "  "),
+        `}`,
+        ``,
+      ]);
     }
     return rebuilt;
   }
 
   // The cases of a switch over a tagged node's `of`, each tag's body made by `body`.
-  idCases(tags: Ref<string[]>, types: Ref<string[]>, line: string, none: string): string[] throws Error {
+  idCases(
+    tags: Ref<string[]>,
+    types: Ref<string[]>,
+    line: string,
+    none: string,
+  ): string[] throws Error {
     let out: string[] = [];
     for (let idx: usize = 0; idx < tags.length; idx++) {
       const type = types[idx]!;
-      out.push(idx === tags.length - 1 ? `    default:` : `    case ${JSON.stringify(tags[idx]!)}:`);
+      out.push(
+        idx === tags.length - 1
+          ? `    default:`
+          : `    case ${JSON.stringify(tags[idx]!)}:`,
+      );
       if (type === "Stmt[]" || !this.hasId(type)) {
         out.push(`      return ${none};`);
         continue;
@@ -583,18 +785,28 @@ class Walkgen {
     return out;
   }
 
-  walkCases(this: Mut<this>, mode: string, tags: Ref<string[]>, types: Ref<string[]>, stmts: string[]): string[] throws Error {
+  walkCases(
+    this: Mut<this>,
+    mode: string,
+    tags: Ref<string[]>,
+    types: Ref<string[]>,
+    stmts: string[],
+  ): string[] throws Error {
     let out: string[] = [];
     for (let idx: usize = 0; idx < tags.length; idx++) {
       const type = types[idx]!;
       out.push(`    case ${JSON.stringify(tags[idx]!)}:`);
       if (mode === "step") {
-        let body = type === "Stmt[]" ? stmts.clone() : this.children(mode, type, "n.node");
+        let body =
+          type === "Stmt[]"
+            ? stmts.clone()
+            : this.children(mode, type, "n.node");
         if (type !== "Stmt[]") body.push(`break;`);
         append(out, indented(body, "      "));
         continue;
       }
-      const body = type === "Stmt[]" ? stmts.clone() : this.children(mode, type, "n.node");
+      const body =
+        type === "Stmt[]" ? stmts.clone() : this.children(mode, type, "n.node");
       append(out, indented(body, "      "));
       out.push(`      break;`);
     }
@@ -603,7 +815,8 @@ class Walkgen {
 
   sources(this: Mut<this>): string[] throws Error {
     let nodes: string[] = [];
-    for (const name of this.nt.names) if (this.nt.isNode(name)) nodes.push(name);
+    for (const name of this.nt.names)
+      if (this.nt.isNode(name)) nodes.push(name);
     const rebuilt = this.rebuildSource(nodes);
 
     let tags: string[] = [];
@@ -614,9 +827,21 @@ class Walkgen {
     }
     tags.push("stmts");
     types.push("Stmt[]");
-    const eachCases = this.walkCases("each", tags, types, [`for (const x of n.node) {`, `  v({ of: "stmt", node: x });`, `}`]);
-    const namedCases = this.walkCases("named", tags, types, [`for (const x of n.node) {`, `  v("", { of: "stmt", node: x });`, `}`]);
-    const collectCases = this.walkCases("collect", tags, types, [`for (const x of n.node) {`, `  collectIdsNode({ of: "stmt", node: x }, seen, order, shared);`, `}`]);
+    const eachCases = this.walkCases("each", tags, types, [
+      `for (const x of n.node) {`,
+      `  v({ of: "stmt", node: x });`,
+      `}`,
+    ]);
+    const namedCases = this.walkCases("named", tags, types, [
+      `for (const x of n.node) {`,
+      `  v("", { of: "stmt", node: x });`,
+      `}`,
+    ]);
+    const collectCases = this.walkCases("collect", tags, types, [
+      `for (const x of n.node) {`,
+      `  collectIdsNode({ of: "stmt", node: x }, seen, order, shared);`,
+      `}`,
+    ]);
     // Each tag steps down in a function of its own, so a level of a deep tree takes the frame of
     // its own tag's cases rather than every tag's.
     let dispatch: string[] = [];
@@ -625,25 +850,48 @@ class Walkgen {
     for (let idx: usize = 0; idx < tags.length; idx++) {
       const tag = tags[idx]!;
       const name = `step${tag.slice(0, 1).toUpperCase()}${tag.slice(1)}`;
-      const body = types[idx]! === "Stmt[]" ? [`if (k < node.length) return visitAt({ of: "stmt", node: node[k]! }, steps, d + 1, each);`] : this.children("step", types[idx]!, "node");
-      if (tag === "stmts") listed = `  if (n.of === "stmts") return ${name}(n.node, steps, d, k, each);`;
-      else append(dispatch, [`    case ${JSON.stringify(tag)}:`, `      return ${name}(n.node, steps, d, k, each);`]);
-      steppers.push(`function ${name}(node: Ref<${types[idx]!}>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {`);
-      if (body.length > 0 && tag !== "stmts") steppers.push(`  let i: usize = 0;`);
+      const body =
+        types[idx]! === "Stmt[]"
+          ? [
+              `if (k < node.length) return visitAt({ of: "stmt", node: node[k]! }, steps, d + 1, each);`,
+            ]
+          : this.children("step", types[idx]!, "node");
+      if (tag === "stmts")
+        listed = `  if (n.of === "stmts") return ${name}(n.node, steps, d, k, each);`;
+      else
+        append(dispatch, [
+          `    case ${JSON.stringify(tag)}:`,
+          `      return ${name}(n.node, steps, d, k, each);`,
+        ]);
+      steppers.push(
+        `function ${name}(node: Ref<${types[idx]!}>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {`,
+      );
+      if (body.length > 0 && tag !== "stmts")
+        steppers.push(`  let i: usize = 0;`);
       append(steppers, indented(body, "  "));
       append(steppers, [`  return stepped(steps, d, k);`, `}`, ``]);
     }
     const nodeIdCases = this.idCases(tags, types, "n.node.id as i64", "-1");
-    const spanKeyCases = this.idCases(tags, types, "n.node.start * 1048576 + n.node.end", "0");
+    const spanKeyCases = this.idCases(
+      tags,
+      types,
+      "n.node.start * 1048576 + n.node.end",
+      "0",
+    );
 
     let anyNode: string[] = [];
     let nodeTypes: string[] = [];
     let reborrow: string[] = [];
     for (let i: usize = 0; i < tags.length; i++) {
       const of = JSON.stringify(tags[i]!);
-      anyNode.push(`  | { of: ${of}; node: Ref<${types[i]!}> }${i === tags.length - 1 ? ";" : ""}`);
+      anyNode.push(
+        `  | { of: ${of}; node: Ref<${types[i]!}> }${i === tags.length - 1 ? ";" : ""}`,
+      );
       nodeTypes.push(`  ${tags[i]!}: ${types[i]!};`);
-      if (i < tags.length - 1) reborrow.push(`  if (n.of === ${of}) return { of: ${of}, node: n.node };`);
+      if (i < tags.length - 1)
+        reborrow.push(
+          `  if (n.of === ${of}) return { of: ${of}, node: n.node };`,
+        );
     }
     const visitor = [
       `// A node of any of the parser's types, tagged with which it is, since kinds repeat across them,`,
@@ -746,7 +994,7 @@ class Walkgen {
     const walk = [
       `// Generated from the parser's AST types by \`fishc run scripts/walkgen.fsh\`; a test fails when it is stale.`,
       `// Visits each node a node holds, tagged, in the order its type lists the fields.`,
-      `import assert from "node:assert";`,
+      `import assert from "std:assert";`,
       `import type { ${this.importsOf(both).join(", ")} } from "./parser.fsh";`,
       ``,
       ...visitor,
@@ -813,7 +1061,10 @@ class Readers {
   }
 
   plain(t: Ref<Ty>, v: string): string {
-    if (t.kind === "literal") return t.bool ? `{ kind: "boolean", value: ${v} }` : `{ kind: "int", value: ${v} as i64 }`;
+    if (t.kind === "literal")
+      return t.bool
+        ? `{ kind: "boolean", value: ${v} }`
+        : `{ kind: "int", value: ${v} as i64 }`;
     if (ref(t, "boolean")) return `{ kind: "boolean", value: ${v} }`;
     if (ref(t, "f64")) return `{ kind: "float", value: ${v} }`;
     return `{ kind: "int", value: ${v} as i64 }`;
@@ -833,13 +1084,30 @@ class Readers {
     return [name, fresh as i64];
   }
 
-  written(this: Mut<this>, at: i64, name: string, type: string, body: Ref<string[]>): void {
-    if (at >= 0) this.helperLines[at as usize] = [`function ${name}(n: Ref<${type}>): QuoteValue {`, ...indented(body, "  "), `}`, ``];
+  written(
+    this: Mut<this>,
+    at: i64,
+    name: string,
+    type: string,
+    body: Ref<string[]>,
+  ): void {
+    if (at >= 0)
+      this.helperLines[at as usize] = [
+        `function ${name}(n: Ref<${type}>): QuoteValue {`,
+        ...indented(body, "  "),
+        `}`,
+        ``,
+      ];
   }
 
   // Statements handing `push` the value of `v`, of type `t`. Lists are read in place, as a helper
   // taking an array of a recursive node type isn't checked yet.
-  value(this: Mut<this>, t: Ref<Ty>, v: string, push: Ref<Push>): string[] throws Error {
+  value(
+    this: Mut<this>,
+    t: Ref<Ty>,
+    v: string,
+    push: Ref<Push>,
+  ): string[] throws Error {
     const f = this.nt.formOf(t);
     switch (f.kind) {
       case "json":
@@ -849,7 +1117,12 @@ class Readers {
       case "bigint":
         return [pushed(push, `{ kind: "bigint", value: ${v} }`)];
       case "node":
-        return [pushed(push, `{ kind: "node", of: ${JSON.stringify(method(f.name))}, fields: fieldsOf${f.name}(${v}) }`)];
+        return [
+          pushed(
+            push,
+            `{ kind: "node", of: ${JSON.stringify(method(f.name))}, fields: fieldsOf${f.name}(${v}) }`,
+          ),
+        ];
       case "union": {
         const type = this.nt.showAll(f.members, " | ");
         const [name, at] = this.helper("oneOf", type);
@@ -863,7 +1136,11 @@ class Readers {
         const type = this.nt.show(t);
         const [name, at] = this.helper("recordOf", type);
         if (at >= 0) {
-          const body = ["let out: QuoteField[] = [];", ...this.fields(f.fields, "n"), "return { kind: \"record\", fields: out };"];
+          const body = [
+            "let out: QuoteField[] = [];",
+            ...this.fields(f.fields, "n"),
+            'return { kind: "record", fields: out };',
+          ];
           this.written(at, name, type, body);
         }
         return [pushed(push, `${name}(${v})`)];
@@ -875,8 +1152,17 @@ class Readers {
         const x = `x${n}`;
         const element = this.nt.formOf(f.element);
         const add: Push = { before: `${items}.push(`, after: `);` };
-        const each = element.kind === "option" ? this.optional(element.inner, x, add) : this.value(f.element, x, add);
-        return [`let ${items}: QuoteValue[] = [];`, `for (const ${x} of ${v}) {`, ...indented(each, "  "), `}`, pushed(push, `{ kind: "list", items: ${items} }`)];
+        const each =
+          element.kind === "option"
+            ? this.optional(element.inner, x, add)
+            : this.value(f.element, x, add);
+        return [
+          `let ${items}: QuoteValue[] = [];`,
+          `for (const ${x} of ${v}) {`,
+          ...indented(each, "  "),
+          `}`,
+          pushed(push, `{ kind: "list", items: ${items} }`),
+        ];
       }
       case "option":
         return this.optional(f.inner, v, push);
@@ -885,7 +1171,12 @@ class Readers {
   }
 
   // An Option's value, or none.
-  optional(this: Mut<this>, inner: Ref<Ty>, v: string, push: Ref<Push>): string[] throws Error {
+  optional(
+    this: Mut<this>,
+    inner: Ref<Ty>,
+    v: string,
+    push: Ref<Push>,
+  ): string[] throws Error {
     const first = `if (${v} === undefined) ${pushed(push, `{ kind: "none" }`)}`;
     const rest = this.value(inner, v, push);
     return [first, `else {`, ...indented(rest, "  "), `}`];
@@ -896,10 +1187,20 @@ class Readers {
     for (const f of all) {
       const path = `${v}.${f.name}`;
       const form = this.nt.formOf(f.type);
-      const push: Push = { before: `out.push({ name: ${JSON.stringify(f.name)}, value: `, after: ` });` };
+      const push: Push = {
+        before: `out.push({ name: ${JSON.stringify(f.name)}, value: `,
+        after: ` });`,
+      };
       if (f.optional) {
-        const inner = form.kind === "option" ? this.value(form.inner, path, push) : this.value(f.type, path, push);
-        append(out, [`if (${path} !== undefined) {`, ...indented(inner, "  "), `}`]);
+        const inner =
+          form.kind === "option"
+            ? this.value(form.inner, path, push)
+            : this.value(f.type, path, push);
+        append(out, [
+          `if (${path} !== undefined) {`,
+          ...indented(inner, "  "),
+          `}`,
+        ]);
       } else append(out, this.value(f.type, path, push));
     }
     return out;
@@ -908,14 +1209,18 @@ class Readers {
   // A node's fields, its kind first when it has one.
   shapeFields(this: Mut<this>, s: Ref<Shape>): string[] throws Error {
     let out = ["let out: QuoteField[] = [];"];
-    if (s.kind !== undefined) out.push(`out.push({ name: "kind", value: { kind: "text", value: n.kind } });`);
+    if (s.kind !== undefined)
+      out.push(
+        `out.push({ name: "kind", value: { kind: "text", value: n.kind } });`,
+      );
     append(out, this.fields(s.fields, "n"));
     out.push("return out;");
     return out;
   }
 
   cases(this: Mut<this>, all: Ref<Shape[]>, v: string): string[] throws Error {
-    if (all.length === 1 && all[0]!.kind === undefined) return this.shapeFields(all[0]!);
+    if (all.length === 1 && all[0]!.kind === undefined)
+      return this.shapeFields(all[0]!);
     let out: string[] = [];
     for (const s of uniqueShapes(all, new Set<string>())) {
       const owner = s.owner ?? "undefined";
@@ -924,9 +1229,17 @@ class Readers {
       if (!this.kindIndex.has(name)) {
         const body = this.shapeFields(s);
         this.kindIndex.set(name, this.kindLines.length);
-        this.kindLines.push([`function ${name}(n: Ref<Extract<${owner}, { kind: ${s.kindType ?? "undefined"} }>>): QuoteField[] {`, ...indented(body, "  "), `}`, ``]);
+        this.kindLines.push([
+          `function ${name}(n: Ref<Extract<${owner}, { kind: ${s.kindType ?? "undefined"} }>>): QuoteField[] {`,
+          ...indented(body, "  "),
+          `}`,
+          ``,
+        ]);
       }
-      append(out, [`  case ${JSON.stringify(kind)}:`, `    return ${name}(${v});`]);
+      append(out, [
+        `  case ${JSON.stringify(kind)}:`,
+        `    return ${name}(${v});`,
+      ]);
     }
     return [`switch (${v}.kind) {`, ...out, `}`, `return [];`];
   }
@@ -936,7 +1249,9 @@ class Readers {
     let body: string[] = [];
     let rest = this.nt.expandAll(members);
     if (rest.some((m) => ref(m, "string"))) {
-      body.push("if (typeof n === \"string\") return { kind: \"text\", value: `${n}` };");
+      body.push(
+        'if (typeof n === "string") return { kind: "text", value: `${n}` };',
+      );
       rest = rest.filter((m) => !ref(m, "string"));
     }
     const array = rest.findIndex((m) => m.kind === "array");
@@ -948,17 +1263,24 @@ class Readers {
     }
     if (rest.length === 1 && this.nt.isNode(owner(rest[0]!))) {
       const o = owner(rest[0]!);
-      body.push(`return { kind: "node", of: ${JSON.stringify(method(o))}, fields: fieldsOf${o}(n) };`);
+      body.push(
+        `return { kind: "node", of: ${JSON.stringify(method(o))}, fields: fieldsOf${o}(n) };`,
+      );
       return body;
     }
     let seen = new Set<string>();
     body.push("switch (n.kind) {");
     for (const m of rest) {
       const o = owner(m);
-      if (!this.nt.isNode(o)) throw new Error(`the field readers can't tell apart a union holding '${this.nt.show(m)}'`);
+      if (!this.nt.isNode(o))
+        throw new Error(
+          `the field readers can't tell apart a union holding '${this.nt.show(m)}'`,
+        );
       for (const s of uniqueShapes(this.nt.shapes(m), seen)) {
         body.push(`  case ${JSON.stringify(s.kind!)}:`);
-        body.push(`    return { kind: "node", of: ${JSON.stringify(method(o))}, fields: fieldsOf${o}(n) };`);
+        body.push(
+          `    return { kind: "node", of: ${JSON.stringify(method(o))}, fields: fieldsOf${o}(n) };`,
+        );
       }
     }
     append(body, ["}", `return { kind: "none" };`]);
@@ -972,10 +1294,23 @@ class Readers {
       const name = this.nt.names[i]!;
       if (!this.nt.isNode(name)) continue;
       const of = JSON.stringify(method(name));
-      append(tags, [`    case ${of}:`, `      return { kind: "node", of: ${of}, fields: fieldsOf${name}(n.node) };`]);
-      const all = this.nt.shapes(this.nt.types[i]!).map((s): Shape => ({ kind: s.kind, kindType: s.kindType, owner: s.owner ?? name, fields: s.fields.clone() }));
+      append(tags, [
+        `    case ${of}:`,
+        `      return { kind: "node", of: ${of}, fields: fieldsOf${name}(n.node) };`,
+      ]);
+      const all = this.nt.shapes(this.nt.types[i]!).map((s): Shape => ({
+        kind: s.kind,
+        kindType: s.kindType,
+        owner: s.owner ?? name,
+        fields: s.fields.clone(),
+      }));
       const body = this.cases(all, "n");
-      append(readers, [`function fieldsOf${name}(n: Ref<${name}>): QuoteField[] {`, ...indented(body, "  "), `}`, ``]);
+      append(readers, [
+        `function fieldsOf${name}(n: Ref<${name}>): QuoteField[] {`,
+        ...indented(body, "  "),
+        `}`,
+        ``,
+      ]);
     }
     const stmts: Ty = { kind: "array", element: refTo("Stmt") };
     const ret: Push = { before: "return ", after: ";" };
@@ -1014,7 +1349,9 @@ class Readers {
 }
 
 // The walkers, `src/walk.fsh`, and the rebuild, `src/rebuild.fsh`, from the parser's source.
-export function walkSources(source: string): string[] throws Error | CompileError {
+export function walkSources(
+  source: string,
+): string[] throws Error | CompileError {
   let g = new Walkgen(nodeTypes(source));
   return g.sources();
 }

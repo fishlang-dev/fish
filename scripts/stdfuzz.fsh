@@ -21,7 +21,20 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { environment, ran } from "../tests/harness.fsh";
-import { agree, allowed, bunProgram, type Case, fishProgram, generate, outputs, refusedCase, Rng, rules, SOURCES, templates } from "./fuzzcases.fsh";
+import {
+  agree,
+  allowed,
+  bunProgram,
+  type Case,
+  fishProgram,
+  generate,
+  outputs,
+  refusedCase,
+  Rng,
+  rules,
+  SOURCES,
+  templates,
+} from "./fuzzcases.fsh";
 
 const BUILD_LIMIT = 600000;
 const RUN_LIMIT = 60000;
@@ -31,7 +44,12 @@ type Difference = { call: string; body: string; bun: string; fish: string };
 
 // What fishc's program printed for each case, cutting out and rebuilding past each case it
 // refuses or that panics.
-async function fishOutputs(fishc: string, cases: Ref<Case[]>, dir: string, env: Ref<{ [name: string]: string }>): Promise<Map<i64, string>> throws IoError {
+async function fishOutputs(
+  fishc: string,
+  cases: Ref<Case[]>,
+  dir: string,
+  env: Ref<{ [name: string]: string }>,
+): Promise<Map<i64, string>> throws IoError {
   let got = new Map<i64, string>();
   // The cases still to run, by their place in `cases`.
   let left: i64[] = [];
@@ -40,13 +58,26 @@ async function fishOutputs(fishc: string, cases: Ref<Case[]>, dir: string, env: 
   const binary = join(dir, "main");
   while (left.length > 0) {
     let now: Case[] = [];
-    for (const i of left) now.push({ call: cases[i as usize]!.call, body: cases[i as usize]!.body });
+    for (const i of left)
+      now.push({
+        call: cases[i as usize]!.call,
+        body: cases[i as usize]!.body,
+      });
     const program = fishProgram(now);
     writeFileSync(file, program.text);
-    const built = await ran([fishc, "build", file, "-o", binary], dir, env.clone(), null, BUILD_LIMIT);
+    const built = await ran(
+      [fishc, "build", file, "-o", binary],
+      dir,
+      env.clone(),
+      null,
+      BUILD_LIMIT,
+    );
     if (built.exitCode !== 0 || built.timedOut) {
       const refused = refusedCase(built.stderr + built.stdout, program.lines);
-      if (refused.at < 0) throw new IoError(`fishc failed to build the generated program outside any call:\n${built.stderr}${built.stdout}`);
+      if (refused.at < 0)
+        throw new IoError(
+          `fishc failed to build the generated program outside any call:\n${built.stderr}${built.stdout}`,
+        );
       got.set(left[refused.at as usize]!, `<refused: ${refused.message}>`);
       left.splice(refused.at, 1);
       continue;
@@ -60,7 +91,10 @@ async function fishOutputs(fishc: string, cases: Ref<Case[]>, dir: string, env: 
     }
     if (run.exitCode === 0 && !run.timedOut) break;
     // The last case to start is the one that panicked or ran past its limit.
-    if (last < 0) throw new IoError(`the generated program failed before its first call:\n${run.stderr}`);
+    if (last < 0)
+      throw new IoError(
+        `the generated program failed before its first call:\n${run.stderr}`,
+      );
     const ended = run.timedOut ? "<timed out>" : "<panics>";
     const prior = got.get(left[last as usize]!) ?? "";
     got.set(left[last as usize]!, prior === "" ? ended : `${prior}\n${ended}`);
@@ -80,33 +114,48 @@ async function main(): Promise<void> throws IoError {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--fishc" && i + 1 < args.length) fishc = resolve(args[++i]!);
-    else if (a === "--seed" && i + 1 < args.length) seed = parseInt(args[++i]!) ?? seed;
-    else if (a === "--calls" && i + 1 < args.length) calls = Math.max(1, parseInt(args[++i]!) ?? calls);
+    else if (a === "--seed" && i + 1 < args.length)
+      seed = parseInt(args[++i]!) ?? seed;
+    else if (a === "--calls" && i + 1 < args.length)
+      calls = Math.max(1, parseInt(args[++i]!) ?? calls);
     else if (a === "--json") json = true;
     else areas.push(a);
   }
   if (!existsSync(fishc)) {
-    console.error(`stdfuzz: no fishc at ${fishc}; build one with scripts/build.fsh or name one with --fishc`);
+    console.error(
+      `stdfuzz: no fishc at ${fishc}; build one with scripts/build.fsh or name one with --fishc`,
+    );
     process.exit(2);
   }
   let env = environment("NO_COLOR");
   env["TZ"] = "UTC";
   let version = "";
   try {
-    const asked = await ran(["bun", "--version"], root, env.clone(), null, RUN_LIMIT);
+    const asked = await ran(
+      ["bun", "--version"],
+      root,
+      env.clone(),
+      null,
+      RUN_LIMIT,
+    );
     if (asked.exitCode === 0) version = asked.stdout.trim();
   } catch (_e) {}
   if (version === "") {
-    console.error("stdfuzz: this compares std's answers with Bun's, and 'bun' isn't on PATH");
+    console.error(
+      "stdfuzz: this compares std's answers with Bun's, and 'bun' isn't on PATH",
+    );
     process.exit(2);
   }
   let sources = new Map<string, string>();
-  for (const path of SOURCES) sources.set(path, readFileSync(join(root, path), "utf8"));
+  for (const path of SOURCES)
+    sources.set(path, readFileSync(join(root, path), "utf8"));
   const all = templates(sources);
   let r = new Rng(seed);
   const cases = generate(r, all, areas, calls);
   if (cases.length === 0) {
-    console.error(`stdfuzz: no calls in ${areas.join(", ")}; the areas are string, array, number, json, date, url and searchParams`);
+    console.error(
+      `stdfuzz: no calls in ${areas.join(", ")}; the areas are string, array, number, json, date, url and searchParams`,
+    );
     process.exit(2);
   }
   const list = rules(readFileSync(join(root, "tests", "stdfuzz.txt"), "utf8"));
@@ -114,8 +163,15 @@ async function main(): Promise<void> throws IoError {
   const started = performance.now();
   const ts = join(tmp, "main.ts");
   writeFileSync(ts, bunProgram(cases));
-  const bunRun = await ran(["bun", "run", ts], tmp, env.clone(), null, RUN_LIMIT);
-  if (bunRun.exitCode !== 0 || bunRun.timedOut) throw new IoError(`bun failed on the generated program:\n${bunRun.stderr}`);
+  const bunRun = await ran(
+    ["bun", "run", ts],
+    tmp,
+    env.clone(),
+    null,
+    RUN_LIMIT,
+  );
+  if (bunRun.exitCode !== 0 || bunRun.timedOut)
+    throw new IoError(`bun failed on the generated program:\n${bunRun.stderr}`);
   const bun = outputs(bunRun.stdout);
   const fish = await fishOutputs(fishc, cases, tmp, env);
   let same = 0;
@@ -134,10 +190,27 @@ async function main(): Promise<void> throws IoError {
     }
   }
   const seconds = (performance.now() - started) / 1000;
-  if (json) console.log(JSON.stringify({ bun: version, seed, calls: cases.length, same, differAllowed: allowedCount, unexpected: unexpected.clone(), refused, seconds: Math.round(seconds) }));
+  if (json)
+    console.log(
+      JSON.stringify({
+        bun: version,
+        seed,
+        calls: cases.length,
+        same,
+        differAllowed: allowedCount,
+        unexpected: unexpected.clone(),
+        refused,
+        seconds: Math.round(seconds),
+      }),
+    );
   else {
-    for (const u of unexpected) console.log(`differs ${u.call}\n  ${u.body.replaceAll("\n", "\n  ")}\n  bun:  ${u.bun.replaceAll("\n", "\n        ")}\n  fish: ${u.fish.replaceAll("\n", "\n        ")}\n`);
-    console.log(`bun ${version}, seed ${seed}: ${cases.length} calls, ${same} same, ${allowedCount} differ as allowed, ${unexpected.length} differ unallowed (${refused} refused by fishc), in ${seconds.toFixed(0)}s`);
+    for (const u of unexpected)
+      console.log(
+        `differs ${u.call}\n  ${u.body.replaceAll("\n", "\n  ")}\n  bun:  ${u.bun.replaceAll("\n", "\n        ")}\n  fish: ${u.fish.replaceAll("\n", "\n        ")}\n`,
+      );
+    console.log(
+      `bun ${version}, seed ${seed}: ${cases.length} calls, ${same} same, ${allowedCount} differ as allowed, ${unexpected.length} differ unallowed (${refused} refused by fishc), in ${seconds.toFixed(0)}s`,
+    );
   }
   if (unexpected.length > 0) process.exit(1);
 }

@@ -24,11 +24,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # The unit tests still run Bun for npm bundling and as the fake Postgres server. Pinned to the
-      # version scripts/references.fsh records Bun's answers from.
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
       - name: Libraries fishc links, and what the tests build and run
         if: runner.os == 'Linux'
         # The last is the sanitizer runtimes of the image's clang, named by its version, which the

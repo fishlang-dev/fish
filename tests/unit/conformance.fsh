@@ -1,9 +1,18 @@
 // Reading tsc's conformance baselines and fishc's errors, and comparing the two, as
 // scripts/conformance.fsh does. In process, importing only the logic.
-import { fishCodes, fishLines, matched, tscLines, verdict } from "../../scripts/verdicts.fsh";
+import {
+  fishCodes,
+  fishLines,
+  matched,
+  tscLines,
+  verdict,
+} from "../../scripts/verdicts.fsh";
 
 function same(got: i64[], want: i64[]): void {
-  assert(got.join(",") === want.join(","), `got ${got.join(",")}, want ${want.join(",")}`);
+  assert(
+    got.join(",") === want.join(","),
+    `got ${got.join(",")}, want ${want.join(",")}`,
+  );
 }
 
 test("a baseline's header gives tsc's error lines, once each, in order", () => {
@@ -38,7 +47,10 @@ test("fishc's errors give their lines and codes, warnings and source lines left 
     "error: could not compile due to 3 previous errors",
   ].join("\n");
   same(fishLines(output), [1, 3]);
-  assert(fishCodes(output).join(",") === "E0404,E????,E0101", fishCodes(output).join(","));
+  assert(
+    fishCodes(output).join(",") === "E0404,E????,E0101",
+    fishCodes(output).join(","),
+  );
 });
 
 test("a case's verdict and the error lines both found", () => {

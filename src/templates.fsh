@@ -8,10 +8,19 @@ type TemplateFile = { path: string; text: string };
 const API: TemplateFile[] = [
   { path: "README.md", text: readText("src/templates/api/README.md") },
   { path: ".env.example", text: readText("src/templates/api/env.example") },
-  { path: "migrations/001_users.sql", text: readText("src/templates/api/migrations/001_users.sql") },
+  {
+    path: "migrations/001_users.sql",
+    text: readText("src/templates/api/migrations/001_users.sql"),
+  },
   { path: "src/main.fsh", text: readText("src/templates/api/src/main.fsh") },
-  { path: "src/config.fsh", text: readText("src/templates/api/src/config.fsh") },
-  { path: "src/routes.fsh", text: readText("src/templates/api/src/routes.fsh") },
+  {
+    path: "src/config.fsh",
+    text: readText("src/templates/api/src/config.fsh"),
+  },
+  {
+    path: "src/routes.fsh",
+    text: readText("src/templates/api/src/routes.fsh"),
+  },
   { path: "src/auth.fsh", text: readText("src/templates/api/src/auth.fsh") },
   { path: "src/db.fsh", text: readText("src/templates/api/src/db.fsh") },
   { path: "src/jobs.fsh", text: readText("src/templates/api/src/jobs.fsh") },
@@ -22,9 +31,20 @@ export const TEMPLATES = ["api"];
 
 // The template for a package named `name`, `{{name}}` in its files made that name, or undefined
 // for a template there is none of.
-export function templateFor(template: string, name: string): PackageTemplate | undefined {
+export function templateFor(
+  template: string,
+  name: string,
+): PackageTemplate | undefined {
   if (template !== "api") return undefined;
   let files: TemplateFile[] = [];
-  for (const f of API) files.push({ path: f.path.clone(), text: f.text.split("{{name}}").join(name) });
-  return { files, manifest: `\n[comptime]\nreads = ["migrations/*.sql"]\n`, ignore: "/target\n.env\n*.db\n" };
+  for (const f of API)
+    files.push({
+      path: f.path.clone(),
+      text: f.text.split("{{name}}").join(name),
+    });
+  return {
+    files,
+    manifest: `\n[comptime]\nreads = ["migrations/*.sql"]\n`,
+    ignore: "/target\n.env\n*.db\n",
+  };
 }

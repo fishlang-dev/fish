@@ -11,10 +11,18 @@ async function app(): Promise<StateRouter<App>> throws Error {
   }
 }
 
-async function send(app: Ref<StateRouter<App>>, method: string, path: string, body: string, token: string = ""): Promise<Response> {
+async function send(
+  app: Ref<StateRouter<App>>,
+  method: string,
+  path: string,
+  body: string,
+  token: string = "",
+): Promise<Response> {
   let headers = new Headers();
   if (token !== "") headers.set("authorization", "Bearer " + token);
-  const res = await app.handle(new Request("http://localhost" + path, { method, headers, body }));
+  const res = await app.handle(
+    new Request("http://localhost" + path, { method, headers, body }),
+  );
   return res;
 }
 
@@ -35,7 +43,10 @@ test("the health check answers", async () => {
 
 test("a registered user signs in and reads their own account", async () => {
   const api = await app();
-  const credentials = JSON.stringify({ email: "ann@example.com", password: "correct horse" });
+  const credentials = JSON.stringify({
+    email: "ann@example.com",
+    password: "correct horse",
+  });
   const made = await send(api, "POST", "/users", credentials);
   assert(made.status === 201, `register: ${made.status}`);
   const signedIn = await send(api, "POST", "/sessions", credentials);
@@ -48,8 +59,18 @@ test("a registered user signs in and reads their own account", async () => {
 
 test("a wrong password and a missing token are refused", async () => {
   const api = await app();
-  await send(api, "POST", "/users", JSON.stringify({ email: "bob@example.com", password: "correct horse" }));
-  const wrong = await send(api, "POST", "/sessions", JSON.stringify({ email: "bob@example.com", password: "wrong horse" }));
+  await send(
+    api,
+    "POST",
+    "/users",
+    JSON.stringify({ email: "bob@example.com", password: "correct horse" }),
+  );
+  const wrong = await send(
+    api,
+    "POST",
+    "/sessions",
+    JSON.stringify({ email: "bob@example.com", password: "wrong horse" }),
+  );
   assert(wrong.status === 401, `wrong password: ${wrong.status}`);
   const anonymous = await send(api, "GET", "/me", "");
   assert(anonymous.status === 401, `no token: ${anonymous.status}`);

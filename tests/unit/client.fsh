@@ -1,7 +1,7 @@
 // `fishc client`: a TypeScript client of a program's typed routes, and `.d.ts` declarations of a
 // file's exported types.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { clientOf, typesOf } from "../../src/client.fsh";
 import { leftOutWarning } from "../../src/openapi.fsh";
 import { analyze } from "../../src/main.fsh";
@@ -77,7 +77,8 @@ test(
 test(
   "a typed channel becomes a method opening a Channel of its message types at its version",
   () => {
-    const made = clientText(`type Up = { kind: "say"; text: string } | { kind: "leave" };
+    const made =
+      clientText(`type Up = { kind: "say"; text: string } | { kind: "leave" };
 type Down = { kind: "said"; text: string; at: i64 };
 async function main(): Promise<void> {
   let app = new Router();
@@ -92,7 +93,10 @@ async function main(): Promise<void> {
       '(this.baseUrl.replace(/^http/, "ws").replace(/\\/$/, "") + `/rooms/${encodeURIComponent(id)}`, "fish.v3");\n',
     ])
       assert(made.code.includes(part), `${part}\nin:\n${made.code}`);
-    assert(made.code.includes("export class Channel<Send, Receive> {"), made.code);
+    assert(
+      made.code.includes("export class Channel<Send, Receive> {"),
+      made.code,
+    );
     same(made.left.join("\n"), "", "nothing left out");
   },
   { timeout: 60_000 },
