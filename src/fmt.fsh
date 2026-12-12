@@ -23,9 +23,16 @@ import {
 } from "std:fs";
 import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { CompileError, formatError } from "./diag.fsh";
+import { type Ids } from "./ids.fsh";
+import { type Comment } from "./lexer.fsh";
 import { MANIFEST } from "./manifest.fsh";
-import { forEachChild, type AnyNode, type Ids } from "./nodes.fsh";
-import { parseWithComments, type Span } from "./parser.fsh";
+import { forEachChild, type AnyNode } from "./nodes.fsh";
+import {
+  parseWithComments,
+  type Span,
+  type Specifier,
+  type Stmt,
+} from "./parser.fsh";
 import { assertSameProgram, format, programShape } from "./printer.fsh";
 import { covers } from "./reads.fsh";
 
@@ -102,14 +109,18 @@ export function fishFiles(
 }
 
 // Formats the files `paths` name, a directory standing for its `.fsh` files, rewriting those that
-// change; with `check`, writes nothing and lists them instead. Gives the exit code: 1 when a file
-// isn't formatted under `check` or couldn't be formatted, else 0. A file `skip` excludes is left as
-// it is, named or found.
+// change, at `width` columns; with `check`, writes nothing and lists them instead, and with `diff`
+// prints the changes as a unified diff. Gives the exit code: 1 when a file isn't formatted under
+// `check` or `diff` or couldn't be formatted, else 0. A file `skip` excludes is left as it is,
+// named or found. Given `lines`, only the statements those lines touch are formatted.
 /** @throws {IoError} */
 export function formatPaths(
   paths: string[],
   check: boolean,
   skip: Excluded = { dir: "", globs: [] },
+  width: i64 = 80,
+  diff: boolean = false,
+  sort = false,
   lines?: [i64, i64],
 ): i64 {
   let code = 0;
@@ -147,9 +158,14 @@ export function formatPaths(
     const out =
       text === undefined
         ? undefined
-        : formatted(text, shown(file), problems, lines);
+        : formatted(text, shown(file), problems, width, sort, lines);
     code = reported(problems, code);
     if (out === undefined || out === text) continue;
+    if (diff) {
+      printed(unifiedDiff(text!, out!, shown(file)));
+      code = 1;
+      continue;
+    }
     if (check) {
       console.log(shown(file));
       code = 1;
@@ -165,27 +181,213 @@ export function formatPaths(
   return code;
 }
 
-// Formats standard input to standard output; with `check`, writes nothing and gives 1 when the
-// input isn't formatted.
+// Formats standard input to standard output at `width` columns; with `check`, writes nothing and gives 1 when the
+// input isn't formatted, and with `diff` also prints the changes as a unified diff.
 /** @throws {IoError} */
-export function formatStdin(check: boolean, lines?: [i64, i64]): i64 {
+export function formatStdin(
+  check: boolean,
+  width: i64 = 80,
+  diff: boolean = false,
+  sort = false,
+  lines?: [i64, i64],
+): i64 {
   let problems: string[] = [];
   const text = decoded(readFileSync(0), "<stdin>", problems);
   const out =
     text === undefined
       ? undefined
-      : formatted(text, "<stdin>", problems, lines);
+      : formatted(text, "<stdin>", problems, width, sort, lines);
   const code = reported(problems, 0);
   if (out === undefined) return code;
+  if (diff) {
+    if (out === text) return 0;
+    printed(unifiedDiff(text!, out!, "<stdin>"));
+    return 1;
+  }
   if (check) return out === text ? 0 : 1;
+  return printed(out!) ? 0 : 1;
+}
+
+// Writes `text` to standard output, false when the reader went away, as `| head` does; nothing
+// more can be said to it.
+/** @throws {IoError} */
+export function printed(text: string): boolean {
   try {
-    writeAll(1, Buffer.from(out));
+    writeAll(1, Buffer.from(text));
   } catch (e) {
-    // The reader went away, as `| head` does; nothing more can be said to it.
-    if ((e as IoError).code === "EPIPE") return 1;
+    if ((e as IoError).code === "EPIPE") return false;
     throw e;
   }
-  return 0;
+  return true;
+}
+
+// The lines of `text`, each with its "\n" but a last line that has none, so a newline missing at
+// the end differs from one that is there.
+function linesOf(text: string): string[] {
+  let out: string[] = [];
+  let at: usize = 0;
+  while (at < text.length) {
+    const end = text.indexOf("\n", at as i64);
+    const next = end < 0 ? text.length : (end as usize) + 1;
+    out.push(text.slice(at as i64, next as i64));
+    at = next;
+  }
+  return out;
+}
+
+type Edit = { kind: string; text: string };
+
+// The shortest edit from `a` to `b`, line by line, by Myers' algorithm: kind " " keeps a line,
+// "-" removes one and "+" adds one.
+// Each round's frontier is kept to walk the path back, so memory grows with the square of the
+// changed lines; past `ROUNDS` rounds the lines between the common start and end are replaced
+// whole instead, a longer diff but as good a patch.
+// ponytail: Myers' linear-space variant if minimal diffs of thousands of changed lines matter.
+function edits(a: Ref<string[]>, b: Ref<string[]>): Edit[] {
+  const n = a.length as i64;
+  const m = b.length as i64;
+  const off = n + m + 1;
+  let v: i64[] = [];
+  for (let i: i64 = 0; i < 2 * off + 1; i++) v.push(0);
+  let trace: i64[][] = [];
+  let done = false;
+  for (let d: i64 = 0; d <= n + m && !done; d++) {
+    if (d > ROUNDS) return replaced(a, b);
+    trace.push(v.slice(off - d, off + d + 1));
+    for (let k = -d; k <= d; k += 2) {
+      const down =
+        k === -d ||
+        (k !== d && v[(off + k - 1) as usize]! < v[(off + k + 1) as usize]!);
+      let x = down
+        ? v[(off + k + 1) as usize]!
+        : v[(off + k - 1) as usize]! + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x as usize]! === b[y as usize]!) {
+        x++;
+        y++;
+      }
+      v[(off + k) as usize] = x;
+      if (x >= n && y >= m) {
+        done = true;
+        break;
+      }
+    }
+  }
+  let out: Edit[] = [];
+  let x = n;
+  let y = m;
+  for (let d = (trace.length as i64) - 1; d > 0; d--) {
+    const before = trace.pop()!;
+    const k = x - y;
+    const from =
+      k === -d ||
+      (k !== d && before[(k - 1 + d) as usize]! < before[(k + 1 + d) as usize]!)
+        ? k + 1
+        : k - 1;
+    const fromX = before[(from + d) as usize]!;
+    while (x > fromX && x - k > fromX - from) {
+      x--;
+      y--;
+      out.push({ kind: " ", text: a[x as usize]! });
+    }
+    if (x === fromX) {
+      y--;
+      out.push({ kind: "+", text: b[y as usize]! });
+    } else {
+      x--;
+      out.push({ kind: "-", text: a[x as usize]! });
+    }
+  }
+  while (x > 0) {
+    x--;
+    out.push({ kind: " ", text: a[x as usize]! });
+  }
+  out.reverse();
+  return out;
+}
+
+const ROUNDS: i64 = 2000;
+
+// The lines `a` and `b` share at their start and end kept, and those between removed and added.
+function replaced(a: Ref<string[]>, b: Ref<string[]>): Edit[] {
+  let head: usize = 0;
+  while (head < a.length && head < b.length && a[head]! === b[head]!) head++;
+  let tail: usize = 0;
+  while (
+    tail < a.length - head &&
+    tail < b.length - head &&
+    a[a.length - 1 - tail]! === b[b.length - 1 - tail]!
+  )
+    tail++;
+  let out: Edit[] = [];
+  for (let i: usize = 0; i < head; i++) out.push({ kind: " ", text: a[i]! });
+  for (let i = head; i < a.length - tail; i++)
+    out.push({ kind: "-", text: a[i]! });
+  for (let i = head; i < b.length - tail; i++)
+    out.push({ kind: "+", text: b[i]! });
+  for (let i = a.length - tail; i < a.length; i++)
+    out.push({ kind: " ", text: a[i]! });
+  return out;
+}
+
+// A hunk header's range of `count` lines from line `first`; an empty range names the line before.
+function range(first: usize, count: usize): string {
+  const start = count === 0 ? first - 1 : first;
+  return count === 1 ? `${start}` : `${start},${count}`;
+}
+
+// The changes from `before` to `after` as a unified diff of `name`, or of its move to `to`, with
+// three lines of context, its names prefixed as git prefixes them so `git apply` and `patch -p1`
+// take it; empty when nothing changed.
+export function unifiedDiff(
+  before: string,
+  after: string,
+  name: string,
+  to: string = name,
+): string {
+  const all = edits(linesOf(before), linesOf(after));
+  // Each edit's line in `before` and in `after`, counted from 1.
+  let atA: usize[] = [];
+  let atB: usize[] = [];
+  let lineA: usize = 1;
+  let lineB: usize = 1;
+  for (const e of all) {
+    atA.push(lineA);
+    atB.push(lineB);
+    if (e.kind !== "+") lineA++;
+    if (e.kind !== "-") lineB++;
+  }
+  let out = "";
+  let i: usize = 0;
+  while (i < all.length) {
+    if (all[i]!.kind === " ") {
+      i++;
+      continue;
+    }
+    // A hunk runs on while the next change is within six unchanged lines, so contexts would meet.
+    const start = i > 3 ? i - 3 : 0;
+    let last = i;
+    let j = i;
+    while (j < all.length && j - last <= 7) {
+      if (all[j]!.kind !== " ") last = j;
+      j++;
+    }
+    const end = last + 4 < all.length ? last + 4 : all.length;
+    let countA: usize = 0;
+    let countB: usize = 0;
+    let body = "";
+    for (let h = start; h < end; h++) {
+      const e = all[h]!.clone();
+      if (e.kind !== "+") countA++;
+      if (e.kind !== "-") countB++;
+      body += e.kind + e.text;
+      if (!e.text.endsWith("\n")) body += "\n\\ No newline at end of file\n";
+    }
+    if (out === "") out = `--- a/${name}\n+++ b/${to}\n`;
+    out += `@@ -${range(atA[start]!, countA)} +${range(atB[start]!, countB)} @@\n${body}`;
+    i = end;
+  }
+  return out;
 }
 
 // The text of `bytes`, refused rather than read with replacement characters, which would then be
@@ -205,16 +407,25 @@ function decoded(
   }
 }
 
+// `text` formatted at `width` columns, with its imports sorted when `sort` says so, which formats it
+// again because a sorted import list can need a different layout. Given `lines`, only the
+// statements they touch are formatted.
 function formatted(
   text: string,
   name: string,
   problems: Mut<string[]>,
+  width: i64,
+  sort: boolean,
   lines?: [i64, i64],
 ): string | undefined {
   try {
-    return lines === undefined
-      ? format(text)
-      : formatRange(text, lines[0], lines[1]);
+    // A range is formatted alone: sorting would move imports outside it.
+    if (lines !== undefined)
+      return formatRange(text, lines[0], lines[1], width);
+    const out = format(text, width);
+    if (!sort) return out;
+    const sorted = sortedImports(out);
+    return sorted === out ? out : format(sorted, width);
   } catch (e) {
     if (e instanceof CompileError) problems.push(formatError(e, name, text));
     else
@@ -322,8 +533,13 @@ function past(text: string, end: usize): usize {
 // whole file would format them, and every other byte left as it was. Lines touching no statement
 // leave `src` as it is.
 /** @throws {CompileError | Error} */
-export function formatRange(src: string, first: i64, last: i64): string {
-  const whole = format(src);
+export function formatRange(
+  src: string,
+  first: i64,
+  last: i64,
+  width: i64 = 80,
+): string {
+  const whole = format(src, width);
   let ids: Ids = { last: 0 };
   const before = parseWithComments(src, ids);
   const after = parseWithComments(whole, ids);
@@ -484,4 +700,149 @@ function inPlace(
   } finally {
     closeSync(fd);
   }
+}
+
+type Import = { start: i64; end: i64; module: string; text: string };
+type Named = { name: string; alias: string; text: string };
+type Moved = { module: string; text: string };
+
+// `src`, formatted output with one statement to a line, with each run of imports ordered by module
+// and the names in each import's braces by name, as TypeScript's organize imports orders them. A
+// side-effect import, a blank line or any other statement ends a run, so it keeps its place. The
+// comments on the lines directly above an import, and one after it on its line, move with it;
+// those above a run's first import stay at the top. Where a comment straddles a place a run or a
+// list of names would be cut, that run or list is left in its order.
+/** @throws {CompileError} */
+export function sortedImports(src: string): string {
+  let ids: Ids = { last: 0 };
+  const parsed = parseWithComments(src, ids);
+  let items: (Import | undefined)[] = [];
+  for (const s of parsed.program) items.push(sortable(s, src, parsed.comments));
+  let out = "";
+  let at: i64 = 0;
+  let i: usize = 0;
+  while (i < items.length) {
+    const first: Ref<Import | undefined> = items[i];
+    i++;
+    if (first === undefined) continue;
+    let run: Import[] = [first!.clone()];
+    let cuts: i64[] = [];
+    while (i < items.length) {
+      const next: Ref<Import | undefined> = items[i];
+      if (next === undefined) break;
+      const cut = cutBetween(
+        src,
+        run[run.length - 1]!.end,
+        next!.start,
+        parsed.comments,
+      );
+      if (cut < 0) break;
+      cuts.push(cut);
+      run.push(next!.clone());
+      i++;
+    }
+    const last = run[run.length - 1]!.end;
+    let ending = src.indexOf("\n", last);
+    if (ending < 0) ending = src.length as i64;
+    if (straddles(ending, parsed.comments)) continue;
+    let moved: Moved[] = [];
+    for (let k: usize = 0; k < run.length; k++) {
+      const imp: Ref<Import> = run[k]!;
+      const from = k === 0 ? imp.start : cuts[k - 1]! + 1;
+      const to = k === run.length - 1 ? ending : cuts[k]!;
+      moved.push({
+        module: imp.module,
+        text: src.slice(from, imp.start) + imp.text + src.slice(imp.end, to),
+      });
+    }
+    moved.sort((a, b) => moduleOrder(a.module, b.module));
+    let texts: string[] = [];
+    for (const m of moved) texts.push(m.text);
+    out += src.slice(at, run[0]!.start) + texts.join("\n");
+    at = ending;
+  }
+  return out + src.slice(at);
+}
+
+// The import `s` with the names in its braces sorted, or undefined when it isn't an import or is
+// one only for its side effects.
+function sortable(
+  s: Ref<Stmt>,
+  src: string,
+  comments: Ref<Comment[]>,
+): Import | undefined {
+  if (s.kind !== "import") return undefined;
+  if (
+    s.default === undefined &&
+    s.namespace === undefined &&
+    s.named === undefined
+  )
+    return undefined;
+  const start = s.start as i64;
+  const end = s.end as i64;
+  let text = src.slice(start, end);
+  const named: Ref<Specifier[] | undefined> = s.named;
+  if (named !== undefined && named.length > 1) {
+    const from = named[0]!.start as i64;
+    const to = named[named.length - 1]!.end as i64;
+    let commented = false;
+    for (const c of comments)
+      if ((c.end as i64) > from && (c.start as i64) < to) commented = true;
+    if (!commented) {
+      let names: Named[] = [];
+      for (const n of named)
+        names.push({
+          name: n.name,
+          alias: n.alias === undefined ? "" : n.alias!,
+          text: src.slice(n.start as i64, n.end as i64),
+        });
+      names.sort((a, b) => nameOrder(a, b));
+      let parts: string[] = [];
+      for (const n of names) parts.push(n.text);
+      text = src.slice(start, from) + parts.join(", ") + src.slice(to, end);
+    }
+  }
+  return { start, end, module: s.module, text };
+}
+
+// Where the run may be cut between an import ending at `end` and the next starting at `start`:
+// the end of the first's line, or -1 when they share a line, a blank line parts them, or a comment
+// straddles that place.
+function cutBetween(
+  src: string,
+  end: i64,
+  start: i64,
+  comments: Ref<Comment[]>,
+): i64 {
+  const gap = src.slice(end, start);
+  const newline = gap.indexOf("\n");
+  if (newline < 0 || /\n[ \t]*\n/.test(gap)) return -1;
+  const cut = end + newline;
+  return straddles(cut, comments) ? -1 : cut;
+}
+
+function straddles(at: i64, comments: Ref<Comment[]>): boolean {
+  for (const c of comments)
+    if ((c.start as i64) < at && at < (c.end as i64)) return true;
+  return false;
+}
+
+// Packages and protocol names before relative paths, then by text.
+function moduleOrder(a: string, b: string): i64 {
+  const relativeA = a.startsWith(".");
+  if (relativeA !== b.startsWith(".")) return relativeA ? 1 : -1;
+  return textOrder(a, b);
+}
+
+function nameOrder(a: Ref<Named>, b: Ref<Named>): i64 {
+  const order = textOrder(a.name, b.name);
+  return order !== 0 ? order : textOrder(a.alias, b.alias);
+}
+
+// Ignoring case, then by code unit on a tie, so the order is total.
+function textOrder(a: string, b: string): i64 {
+  const lowerA = a.toLowerCase();
+  const lowerB = b.toLowerCase();
+  if (lowerA !== lowerB) return lowerA < lowerB ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
 }

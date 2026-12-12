@@ -11,7 +11,7 @@ import { parse, type Stmt } from "./parser.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
 
 const SCHEMAS = "#/components/schemas/";
-const VERBS = ["get", "post", "put", "patch", "delete"];
+export const VERBS = ["get", "post", "put", "patch", "delete"];
 // Names the client's own code reads, or std's HTTP library declares, which a schema's type would
 // take from it; such a schema's type is named with `Schema` after.
 const TAKEN = new Set<string>([
@@ -26,6 +26,7 @@ const TAKEN = new Set<string>([
   "Response",
   "Request",
   "Headers",
+  "Blob",
   "File",
   "FormData",
   "Session",
@@ -86,7 +87,7 @@ const KEYWORDS = new Set<string>([
   "query",
 ]);
 
-type Field = { name: string; type: string; optional: boolean };
+export type Field = { name: string; type: string; optional: boolean };
 // One operation's method as written: its name, parameters, and the lines of its body.
 type Operation = {
   name: string;
@@ -99,16 +100,16 @@ type Operation = {
   gives: "json" | "void" | "response";
 };
 
-function text(v: Ref<Json> | undefined): string {
+export function text(v: Ref<Json> | undefined): string {
   return v !== undefined && typeof v === "string" ? `${v}` : "";
 }
 
-function safe(name: string): string {
+export function safe(name: string): string {
   const id = ident(name);
   return KEYWORDS.has(id) ? `${id}_` : id;
 }
 
-function key(name: string): string {
+export function key(name: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : JSON.stringify(name);
 }
 
@@ -126,7 +127,7 @@ function pointer(v: Ref<Json>, path: string): Ref<Json> | undefined {
 // A copy of what a local `$ref` such as `#/components/parameters/limit` points at, followed until
 // it is not one, or of `v` when it is none; undefined for a reference outside the document or one
 // going round.
-function resolved(doc: Ref<Json>, v: Ref<Json>): Json | undefined {
+export function resolved(doc: Ref<Json>, v: Ref<Json>): Json | undefined {
   let ref = text(member(v, "$ref"));
   if (ref === "") return v.clone();
   for (let hops = 0; hops < 32; hops++) {
@@ -151,7 +152,7 @@ function element(t: string): string {
   return t.includes(" | ") ? `(${t})[]` : `${t}[]`;
 }
 
-class Types {
+export class Types {
   doc: Json;
   // Each named schema's type name.
   names = new Map<string, string>();
@@ -301,7 +302,9 @@ class Types {
 
 // The JSON content of a request body or response, by its media type: `application/json` or a
 // `+json` one; undefined when it has none.
-function jsonContent(content: Ref<Json> | undefined): Ref<Json> | undefined {
+export function jsonContent(
+  content: Ref<Json> | undefined,
+): Ref<Json> | undefined {
   if (content === undefined || !(content instanceof Map)) return undefined;
   for (const [kind, c] of content) {
     const plain = kind.split(";")[0]!.trim().toLowerCase();
@@ -310,13 +313,13 @@ function jsonContent(content: Ref<Json> | undefined): Ref<Json> | undefined {
   return undefined;
 }
 
-function hasContent(content: Ref<Json> | undefined): boolean {
+export function hasContent(content: Ref<Json> | undefined): boolean {
   return content !== undefined && content instanceof Map && content!.size > 0;
 }
 
 // What an operation answers with: the first 2xx response, else `default`, read as JSON of its
 // schema's type, nothing when it has no content, or its own response for other content.
-function answerOf(
+export function answerOf(
   types: Ref<Types>,
   op: Ref<Json>,
 ): { answer: string | undefined; gives: "json" | "void" | "response" } {
@@ -348,7 +351,7 @@ function answerOf(
 
 // The parameters an operation takes, its path's first, each overridden by the operation's own of
 // the same name and place.
-function parametersOf(
+export function parametersOf(
   types: Ref<Types>,
   item: Ref<Json>,
   op: Ref<Json>,
@@ -461,28 +464,27 @@ function methodText(o: Ref<Operation>): string {
   return `${head}    const fsh_res = ${sent};\n    try {\n      return await fsh_res.json<${o.answer!}>();\n    } catch (fsh_e) {\n      throw new ClientError(0, "the response isn't the JSON its type reads: " + fsh_e.message);\n    }\n  }\n`;
 }
 
-// The Fish source of the client the document `doc` describes, or why it can't be made, said of the
-// file.
-export function clientSource(
-  doc: Json,
-): { source: string } | { problem: string } {
+// Why `doc` isn't an OpenAPI 3.0 or 3.1 document, said of its file; undefined when it is one.
+export function documentProblem(doc: Ref<Json>): string | undefined {
   if (!(doc instanceof Map))
-    return { problem: "isn't an OpenAPI document: it isn't a JSON object" };
+    return "isn't an OpenAPI document: it isn't a JSON object";
   if (text(member(doc, "swagger")) !== "")
-    return {
-      problem:
-        "is a Swagger 2.0 document; Fish reads OpenAPI 3.0 and 3.1, which converters such as swagger2openapi write",
-    };
+    return "is a Swagger 2.0 document; Fish reads OpenAPI 3.0 and 3.1, which converters such as swagger2openapi write";
   const paths = member(doc, "paths");
   if (
     text(member(doc, "openapi")) === "" ||
     paths === undefined ||
     !(paths instanceof Map)
   )
-    return {
-      problem:
-        "isn't an OpenAPI document: it needs an 'openapi' version and a 'paths' object",
-    };
+    return "isn't an OpenAPI document: it needs an 'openapi' version and a 'paths' object";
+  return undefined;
+}
+
+// The types of a document's named schemas, and their declarations, each exported under its name.
+export function schemaTypes(doc: Ref<Json>): {
+  types: Types;
+  declared: string;
+} {
   let types = new Types(doc.clone());
   const schemas = dig(doc, "components schemas");
   let declared: string[] = [];
@@ -500,7 +502,21 @@ export function clientSource(
         `export type ${types.names.get(name)!} = ${types.of(s, 0)};\n`,
       );
   }
-  let out = declared.join("");
+  return { types, declared: declared.join("") };
+}
+
+// The Fish source of the client the document `doc` describes, or why it can't be made, said of the
+// file.
+export function clientSource(
+  doc: Json,
+): { source: string } | { problem: string } {
+  const problem = documentProblem(doc);
+  const paths = member(doc, "paths");
+  if (problem !== undefined || paths === undefined || !(paths instanceof Map))
+    return { problem: problem ?? "" };
+  const made = schemaTypes(doc);
+  const types = made.types;
+  let out = made.declared;
   out += `export default class Client {\n  base: string;\n  constructor(base: string) {\n    this.base = base;\n  }\n`;
   let names = new Set<string>();
   for (const [path, item] of paths) {

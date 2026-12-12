@@ -28,10 +28,12 @@ import {
   enumValue,
   onPath,
   quoted,
+  shortened,
   typeOwner,
 } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { START_UP } from "./startup.fsh";
+import { cloneParam } from "./rebuild.fsh";
 
 // Async code: polls and suspends, combined and grouped futures, cancellation, and each poll's
 // step.
@@ -209,8 +211,40 @@ export class Futures<H extends CodegenHost> {
     return this.host.cur().returns;
   }
 
+  // An `asserts c` function returns only when c is true, which the narrowing after each of its
+  // calls trusts, so every return checks the value c was given, as a type predicate's answer is.
+  private assertionHeld(this: Mut<this>, name: string): void {
+    const body = this.host.bodyAt(this.host.current);
+    const whole = { start: body.start, end: body.end };
+    const called = shortened(body.name);
+    const param = cloneParam(
+      body.params.find(
+        (p) => p.pattern.kind === "ident" && p.pattern.name === name,
+      )!,
+    );
+    const local = this.host.resolved(param);
+    const holds = `%"${this.host.loc(local).name}.arg"`;
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${holds}, label %${ok}, label %${fail}`);
+    this.host.startBlock(fail);
+    const site = this.host.siteNow();
+    const at = site !== undefined ? site : whole;
+    const said = `panicked at ${this.host.where(at)}:\nthe assertion function '${called}' returned, but '${name}' is false\n`;
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(said)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
+  }
+
   // Leaves the function being emitted with a value, or with none, through any `finally`.
   leave(this: Mut<this>, v: string | undefined): void {
+    const asserted = this.host.bodyAt(this.host.current).returnType;
+    if (
+      asserted?.kind === "predicate" &&
+      asserted.asserts &&
+      asserted.type === undefined
+    )
+      this.assertionHeld(asserted.name);
     const inner = this.host.finallies.length > 0;
     const gives = this.gives();
     // The value returned waits as pending, so a disposer panicking on the way out drops it too.
@@ -466,16 +500,8 @@ export class Futures<H extends CodegenHost> {
     field: usize,
     e: Ref<Expr>,
   ): string | undefined {
-    // A boxed future polls as a future giving what its Promise does, and throws nothing.
-    const shape =
-      this.host.tables.typing.kindOf(inner) === "dyn"
-        ? this.host.tables.typing.handleType(
-            this.host.tables.typing.promiseElement(
-              this.host.tables.typing.rec(inner as DynType).of,
-            )!,
-            undefined,
-          )
-        : (inner as FutureType | HandleType);
+    // A boxed future polls as a future giving and throwing what its Promise does.
+    const shape = this.boxedShape(inner);
     const poll = this.host.label();
     this.host.resumeAt(poll);
     const resumed = this.host.resuming!.resumes.length;
@@ -605,8 +631,7 @@ export class Futures<H extends CodegenHost> {
         this.host.label(),
         this.host.label(),
       ];
-      const fr = this.host.tables.typing.rec(f);
-      const thrown = fr.kind === "dyn" ? undefined : fr.throws;
+      const thrown = this.host.tables.typing.thrownBy(f);
       const valueOf2 = valueOf(this.host, f);
       const outcome = this.host.tables.typing.settledParts(valueOf2, thrown);
       const keep = (cg: Mut<H>, v: string, from: Type) => {
@@ -1586,6 +1611,20 @@ export class Futures<H extends CodegenHost> {
     this.host.takeUp(saved);
   }
 
+  // What a future polls as: a boxed one as a handle giving and throwing what its Promise does.
+  boxedShape(
+    this: Mut<this>,
+    inner: FutureType | HandleType | DynType,
+  ): FutureType | HandleType {
+    if (this.host.tables.typing.kindOf(inner) !== "dyn")
+      return inner as FutureType | HandleType;
+    const of = this.host.tables.typing.rec(inner as DynType).of;
+    return this.host.tables.typing.handleType(
+      this.host.tables.typing.promiseElement(of)!,
+      this.host.tables.typing.promiseThrows(of),
+    );
+  }
+
   // One poll of the future in slot `at`: the blocks it goes on to, waiting, ready or failed,
   // and, called in those blocks, the value it gave and the error it threw. `e` places a panic.
   pollStep(
@@ -1600,15 +1639,7 @@ export class Futures<H extends CodegenHost> {
     value: (cg: Mut<H>) => string | undefined;
     error: (cg: Mut<H>) => string;
   } {
-    const shape =
-      this.host.tables.typing.kindOf(inner) === "dyn"
-        ? this.host.tables.typing.handleType(
-            this.host.tables.typing.promiseElement(
-              this.host.tables.typing.rec(inner as DynType).of,
-            )!,
-            undefined,
-          )
-        : (inner as FutureType | HandleType);
+    const shape = this.boxedShape(inner);
     const [result, tag, waiting, ready, failed] = [
       this.host.temp(),
       this.host.temp(),
@@ -2035,8 +2066,12 @@ export class Futures<H extends CodegenHost> {
       this.host.emit(
         `${tag} = extractvalue ${this.host.pollType(shape)} ${result}, 0`,
       );
+      const fails =
+        this.host.tables.typing.rec(shape).throws !== undefined
+          ? ` i8 2, label %${failed}`
+          : "";
       this.host.emit(
-        `switch i8 ${tag}, label %${waiting} [ i8 1, label %${ready} ]`,
+        `switch i8 ${tag}, label %${waiting} [ i8 1, label %${ready}${fails} ]`,
       );
     } else {
       const fn = this.host.tables.typing.combinedOf.has(inner as FutureType)

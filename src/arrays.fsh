@@ -1,9 +1,12 @@
 import type { Expr } from "./parser.fsh";
+import type { InstanceId } from "./arenas.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   type ClosureType,
+  type DynType,
   type FixedType,
+  type FutureType,
   integerInfo,
   type ArrayType,
   isFloat,
@@ -206,6 +209,33 @@ export class Arrays<H extends CodegenHost> {
     return v;
   }
 
+  // An async callback's call: its future's frame, holding its own copy of the closure, then the
+  // arguments, ready to start.
+  private started(
+    this: Mut<this>,
+    target: InstanceId,
+    env: string,
+    args: Ref<string[]>,
+    machine: FutureType,
+  ): string {
+    const closure = this.host.inst(target).closure!;
+    const held = this.host.temp();
+    this.host.emit(`${held} = load ${this.host.llvm(closure)}, ptr ${env}`);
+    let frame = this.host.temp();
+    const copy = this.host.copied(held, closure);
+    this.host.emit(
+      `${frame} = insertvalue ${this.host.llvm(machine)} zeroinitializer, ${this.host.llvm(closure)} ${copy}, 1`,
+    );
+    for (let i: usize = 0; i < args.length; i++) {
+      const next = this.host.temp();
+      this.host.emit(
+        `${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${args[i]!}, ${i + 2}`,
+      );
+      frame = next;
+    }
+    return frame;
+  }
+
   // Puts `v` at the end of the array at `at`, growing it when it is full.
   appended(this: Mut<this>, at: string, element: Type, v: string) {
     const t = this.host.llvm(element);
@@ -231,6 +261,42 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`store ${t} ${v}, ptr ${slot}`);
     this.host.emit(`${more} = add i64 ${length}, 1`);
     this.host.emit(`store i64 ${more}, ptr ${lengthAt}`);
+  }
+
+  // A callback's type predicate keeps some of a union's members, and a wrong answer would have
+  // the result read a member's payload as another's, so the element's member is checked against
+  // what is kept in every build, as a type predicate's argument is.
+  private keptCheck(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    method: string,
+    v: string,
+    element: Type,
+    kept: Type,
+  ): void {
+    let conversions = new Conversions(this.host);
+    const keeps = conversions.isUnion(kept)
+      ? conversions.membersOf(kept)
+      : [kept];
+    const lost = conversions
+      .membersOf(element)
+      .filter((m) => !keeps.includes(m));
+    if (lost.length === 0) return;
+    const bad = conversions.holds(v, element as UnionType, lost);
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+    this.host.startBlock(fail);
+    const panicPlace = this.host.where({ start: e.start, end: e.end });
+    // `find` keeps what the predicate names, or null.
+    const named =
+      method === "filter"
+        ? kept
+        : this.host.tables.typing.unionType(keeps.filter((m) => m !== "null"));
+    const shown = this.host.tables.typing.show(named);
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate given to '${method}' said an element is a '${shown}', but it isn't\n`)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
   }
 
   // `map`, `filter`, `find`, `some`, `every` and `reduce`: a loop calling the callback with each
@@ -423,16 +489,28 @@ export class Arrays<H extends CodegenHost> {
       0,
       this.host.bodyAt(target).params.length as i64,
     );
-    const gives = this.transfers().invoke(
-      target,
-      env,
-      slice2,
-      exprKey(e),
-      new Hooks<H>(undefined, undefined),
-    );
-    if (method === "map")
-      this.appended(out, this.host.tables.typing.rec(closure).returns, gives!);
-    else if (method === "forEach") {
+    const machine = this.host.inst(target).future;
+    const gives =
+      machine !== undefined
+        ? this.started(target, env, slice2, machine)
+        : this.transfers().invoke(
+            target,
+            env,
+            slice2,
+            exprKey(e),
+            new Hooks<H>(undefined, undefined),
+          );
+    if (method === "map") {
+      // A future is boxed as the `Promise<T>` the array holds.
+      const kept = this.host.tables.typing.rec(result as ArrayType).element;
+      const returns = this.host.tables.typing.rec(closure).returns;
+      const v =
+        this.host.kindOf(returns) === "future" &&
+        isDyn(this.host.tables.typing, kept)
+          ? this.host.box(gives!, returns, kept as DynType)
+          : gives!;
+      this.appended(out, kept, v);
+    } else if (method === "forEach") {
       // What the callback gives is dropped; JavaScript's forEach ignores it.
       if (
         gives !== undefined &&
@@ -466,12 +544,16 @@ export class Arrays<H extends CodegenHost> {
       this.host.startBlock(hit);
       if (method === "filter") {
         const load3 = load(this.host, slot);
+        const kept = this.host.tables.typing.rec(result as ArrayType).element;
+        this.keptCheck(e, written, load3, element, kept);
         const copied3 = this.host.copied(load3, element);
-        this.appended(out, element, copied3);
+        const converted3 = this.host.convert(copied3, element, kept);
+        this.appended(out, kept, converted3);
         this.host.emit(`br label %${next}`);
       } else {
         if (method === "find") {
           const load4 = load(this.host, slot);
+          this.keptCheck(e, written, load4, element, result);
           const copied4 = this.host.copied(load4, element);
           const line9 = `store ${this.host.llvm(result)} ${this.host.convert(copied4, element, result)}, ptr ${out}`;
           this.host.emit(line9);
@@ -1331,14 +1413,17 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
     // Each element of the array at `from`, cloned onto the end of the result.
     if (method === "flat") {
-      const inner = this.host.tables.typing.rec(array).element as ArrayType;
-      const part = this.host.tables.typing.rec(array).element;
-      this.host.cloneAll(
-        out,
-        at,
-        part,
-        this.host.tables.typing.rec(inner).element,
-      );
+      // The checker replaced the depth with the number of levels it flattens.
+      let levels = 1n;
+      for (const a of e.args) if (a.kind === "int") levels = a.value;
+      let chain: Type[] = [this.host.tables.typing.rec(array).element];
+      for (let i = 0n; i < levels; i += 1n) {
+        const nested = this.host.tables.typing.lower(
+          chain[chain.length - 1]!,
+        ) as ArrayType;
+        chain.push(this.host.tables.typing.rec(nested).element);
+      }
+      this.host.cloneAll(out, at, chain[0]!, chain.slice(1));
     } else {
       // The arguments run first, as in JavaScript, before anything is cloned. Snapshot the
       // receiver and any earlier argument when a later argument may mutate them.
@@ -1367,10 +1452,10 @@ export class Arrays<H extends CodegenHost> {
         return snap;
       });
       const part3 = this.host.tables.typing.rec(array).element;
-      this.host.cloneAll(out, baseAt, part3, undefined);
+      this.host.cloneAll(out, baseAt, part3, []);
       for (const from of sources) {
         const part4 = this.host.tables.typing.rec(array).element;
-        this.host.cloneAll(out, from, part4, undefined);
+        this.host.cloneAll(out, from, part4, []);
       }
     }
     const v = this.host.temp();
@@ -2042,7 +2127,7 @@ export class Arrays<H extends CodegenHost> {
       out,
       view,
       this.host.tables.typing.rec(type).element,
-      undefined,
+      [],
     );
     const result = this.host.temp();
     this.host.emit(`${result} = load ${ARRAY}, ptr ${out}`);

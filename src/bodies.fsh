@@ -54,6 +54,7 @@ import { unsupported } from "./unsupported.fsh";
 import {
   hoistLocals,
   lowerClassExpressions,
+  lowerClassFactories,
   lowerObjectMethods,
 } from "./locals.fsh";
 import { localKeys, lowerKeys, topKeys } from "./keys.fsh";
@@ -85,6 +86,7 @@ export interface CheckerHost extends RegistryHost {
   closureBodies: TypeMap<ClosureType, InstanceId>;
   continued: NodeSet<Stmt>;
   demands: NodeMap<Declarator, Integer>;
+  firstTypes: Map<usize, Type>;
   exhaustive: NodeSet<Stmt>;
   tryCallees: [CompileError, BodyId[]][];
 }
@@ -98,6 +100,12 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   outerNarrowed(this: Mut<this>, lId: LocalId): Type | undefined;
   // The body being checked.
   f(): Ref<Body>;
+  // What a call of a function with a type predicate or an assertion proves, as narrowing reads it.
+  /** @throws {CompileError} */
+  predicate(
+    this: Mut<this>,
+    call: Ref<Extract<Expr, { kind: "call" }>>,
+  ): { index: usize; type: Type | undefined; asserts: boolean } | undefined;
   jumps(this: Mut<this>): Mut<Instance["jumps"]>;
   markUnreached(this: Mut<this>, s: Ref<Stmt>): void;
   recordIterator(this: Mut<this>, s: Ref<Stmt>, call: Expr): void;
@@ -151,7 +159,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // `for` head's go in a block around the loop, which scopes them as the head does.
   /** @throws {CompileError} */
   separate(this: Mut<this>, list: Mut<Stmt[]>): void;
-  awaitsApart(this: Mut<this>, list: Mut<Stmt[]>): void;
+  pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void;
   // Checks a list of statements in order. What an `if` that leaves early proves holds for
   // the statements after it, and so does what an assignment sets. Gives the type each binding
   // the list writes has at its end.
@@ -884,10 +892,13 @@ export function timersRunAsync(
 }
 
 // A span's batch is sent by a timer std sets, so what begins one counts as setting a timer: the
-// std:trace module's code calls it.
+// std:trace module's code calls it. `process.nextTick` is std:process's, named so once linked.
 export const TIMER_GLOBALS = new Set([
   "setTimeout",
   "setInterval",
+  "setImmediate",
+  "queueMicrotask",
+  "process:nextTick",
   "__traceBegin",
 ]);
 
@@ -990,6 +1001,12 @@ export function arrowFunction(
   return f;
 }
 
+// Whether an expression is a function JavaScript names after where it is written: a declarator's
+// value, a property's, a class field's or a plain name's assignment.
+function nameable(e: Ref<Expr>): boolean {
+  return e.kind === "arrow" || e.kind === "function";
+}
+
 // Function expressions, lowered before checking into the arrows they amount to, so they capture
 // and are typed as arrows are. A named one calling itself needs a const to hold it: its uses of
 // its name become the const's, and it calls itself as a nested function does.
@@ -1006,6 +1023,37 @@ export function lowerFunctionExpressions(
   for (const s of program) if (s.kind === "let") top.add(s.id);
   walk({ of: "stmts", node: program }, (n) => {
     if (failure !== undefined) return;
+    if (n.of === "stmt" && n.node.kind === "let") {
+      for (const d of n.node.declarations)
+        if (
+          d.target.kind === "ident" &&
+          d.init !== undefined &&
+          nameable(d.init)
+        )
+          tables.arrowNames.setId(d.init.id, d.target.name);
+    } else if (
+      n.of === "objectProp" &&
+      n.node.kind === "property" &&
+      typeof n.node.key === "string" &&
+      nameable(n.node.value)
+    )
+      tables.arrowNames.setId(n.node.value.id, n.node.key);
+    else if (
+      n.of === "classMember" &&
+      n.node.kind === "field" &&
+      typeof n.node.name === "string" &&
+      n.node.init !== undefined &&
+      nameable(n.node.init)
+    )
+      tables.arrowNames.setId(n.node.init.id, n.node.name);
+    else if (
+      n.of === "expr" &&
+      n.node.kind === "assign" &&
+      n.node.op === "=" &&
+      n.node.target.kind === "ident" &&
+      nameable(n.node.value)
+    )
+      tables.arrowNames.setId(n.node.value.id, n.node.target.name);
     if (
       n.of === "stmt" &&
       n.node.kind === "let" &&
@@ -1048,6 +1096,7 @@ export function lowerFunctionExpressions(
           own.end,
         );
       const name = e.name;
+      if (name !== undefined) tables.arrowNames.setId(e.id, name);
       const holder = held.get(e.id);
       const recursive =
         name !== undefined && freeNames(e.params, e.body).has(name);
@@ -1211,6 +1260,7 @@ export function lowered(
 ): Stmt[] {
   let written = given;
   lowerClassExpressions(written);
+  written = lowerClassFactories(tables.ids, written);
   // A macro applies only to a top-level declaration; the top-level ones are expanded already.
   // The first decorator found where no macro reaches, with why.
   let misplaced: { start: usize; end: usize; key: string }[] = [];

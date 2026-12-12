@@ -517,14 +517,14 @@ test(
       fishc(dir, ["openapi"]),
       2,
       "",
-      "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n",
+      "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n       fishc openapi import <api.yaml|api.json> [-o <out.fsh>]\n",
       "no file",
     );
     ran(
       fishc(dir, ["openapi", "main.fsh", "--release"]),
       2,
       "",
-      "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n",
+      "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n       fishc openapi import <api.yaml|api.json> [-o <out.fsh>]\n",
       "a flag it doesn't take",
     );
     removed(dir);

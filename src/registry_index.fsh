@@ -39,6 +39,7 @@ export type IndexEntry = {
   sha256: string;
   yanked: boolean;
   unsafe: boolean;
+  description?: string;
 };
 
 // A registry's index, cloned into the cache: where its archives are, and each package's versions.
@@ -85,6 +86,57 @@ export class Index {
   }
 }
 
+// A package a search found: its newest version not yanked, and that version's description.
+export type Found = { name: string; version: string; description: string };
+
+// The index's packages whose name or description holds every word of `query`, case ignored: an
+// exact name first, then names holding the query, then the rest, each in name order. A package
+// whose every version is yanked isn't found.
+/** @throws {Error | IoError} */
+export function search(index: Ref<Index>, query: string): Found[] {
+  if (sparseBase(index.url) !== undefined)
+    throw new Error(
+      `the registry '${index.url}' is served over HTTP, whose index doesn't list its packages; search it at ${sparseBase(index.url)!.replace(/\/index$/, "")}/api/v1/search?q=<name>`,
+    );
+  const wanted = query.toLowerCase().trim();
+  const words = wanted.split(/\s+/).filter((w) => w !== "");
+  let found: Found[] = [];
+  for (const prefix of readdirSync(index.dir)) {
+    // Packages are filed under their name's first two letters; config.json, .git and archives aren't.
+    if (prefix.length > 2 || !statSync(join(index.dir, prefix)).isDirectory())
+      continue;
+    for (const name of readdirSync(join(index.dir, prefix))) {
+      if (!validName(name) || !name.startsWith(prefix)) continue;
+      const listed = versions(index.url, index.dir, name);
+      let best = listed.length;
+      for (let i: usize = 0; i < listed.length; i++)
+        if (
+          !listed[i]!.yanked &&
+          (best === listed.length ||
+            compare(listed[i]!.version, listed[best]!.version) > 0)
+        )
+          best = i;
+      if (best === listed.length) continue;
+      const description = listed[best]!.description ?? "";
+      const haystack = `${name} ${description.toLowerCase()}`;
+      if (words.every((w) => haystack.includes(w)))
+        found.push({ name, version: listed[best]!.text, description });
+    }
+  }
+  const rank = (f: Ref<Found>): i64 =>
+    f.name === wanted ? 0 : f.name.includes(wanted) ? 1 : 2;
+  found.sort((a, b) =>
+    rank(a) !== rank(b)
+      ? rank(a) - rank(b)
+      : a.name < b.name
+        ? -1
+        : a.name > b.name
+          ? 1
+          : 0,
+  );
+  return found;
+}
+
 // The registry `--registry` named, ahead of every other source, once main has read it.
 const CHOSEN = new Lock<string[]>([]);
 
@@ -97,13 +149,17 @@ export function useRegistry(url: string): void {
 // The index a program uses: --registry, then FISH_REGISTRY, else its own package's [registry],
 // else Fish's.
 export function registryUrl(root: Ref<Manifest>): string {
+  return chosenRegistry(root.registry);
+}
+
+// The same, with `own` the [registry] of the package, if any, a command runs in.
+export function chosenRegistry(own: string | undefined): string {
   const chosen = CHOSEN.update((c): string =>
     c.length > 0 ? c[c.length - 1]! : "",
   );
   if (chosen !== "") return chosen;
   const env = process.env.FISH_REGISTRY;
   if (env !== undefined && env !== "") return env;
-  const own = root.registry;
   if (own !== undefined && own !== "") return own;
   return DEFAULT_REGISTRY;
 }
@@ -280,6 +336,7 @@ type IndexLine = {
   dependencies?: { [name: string]: string };
   yanked?: boolean;
   unsafe?: boolean;
+  description?: string;
 };
 
 const isString = (v: Ref<unknown>): boolean => typeof v === "string";
@@ -367,6 +424,12 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
     const unsafe = raw.unsafe;
     if (unsafe !== undefined && typeof (unsafe as unknown) !== "boolean")
       throw new Error(`${at}: its unsafe isn't true or false`);
+    const description = raw.description;
+    if (
+      description !== undefined &&
+      typeof (description as unknown) !== "string"
+    )
+      throw new Error(`${at}: its description isn't a string`);
     entries.push({
       name,
       version,
@@ -375,6 +438,7 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
       sha256: sum,
       yanked: raw.yanked === true,
       unsafe: unsafe === true,
+      description,
     });
   }
   return entries;
@@ -591,4 +655,72 @@ export function resolveVersions(
   throw new Error(
     "the registry's versions keep changing which others fit; pin one of them to a narrower range",
   );
+}
+
+// What `fishc info` prints for `name`: its newest version not yanked (the newest when every one
+// is) and that version's description, every version newest first with yanked and unsafe marked,
+// and that version's dependencies resolved as a build would, each marked when the version picked
+// uses unsafe, with the indirect ones that do after them. None when the index lacks the package.
+/** @throws {Error | IoError} */
+export function info(index: Ref<Index>, name: string): string[] {
+  let listed = index.listed(name);
+  if (listed.length === 0) return [];
+  listed.sort((a, b) => compare(b.version, a.version));
+  let at: usize = 0;
+  for (let i = listed.length; i > 0; i--)
+    if (!listed[i - 1]!.yanked) at = i - 1;
+  const version = listed[at]!.text;
+  const description = (listed[at]!.description ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  let lines: string[] = [
+    description === ""
+      ? `${name} ${version}`
+      : `${name} ${version}    # ${description}`,
+    "versions:",
+  ];
+  for (const e of listed) {
+    let marks: string[] = [];
+    if (e.yanked) marks.push("yanked");
+    if (e.unsafe) marks.push("uses unsafe");
+    lines.push(
+      marks.length === 0 ? `  ${e.text}` : `  ${e.text} (${marks.join(", ")})`,
+    );
+  }
+  let roots = new Map<string, Request[]>();
+  let direct: string[] = [];
+  for (const [dep, range] of listed[at]!.dependencies) {
+    direct.push(dep);
+    roots.set(dep, [{ range, by: `${name} ${version}` }]);
+  }
+  if (direct.length === 0) {
+    lines.push("dependencies: none");
+    return lines;
+  }
+  direct.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  lines.push(`dependencies of ${version}:`);
+  let picked = new Map<string, IndexEntry>();
+  let unresolved = "";
+  try {
+    picked = resolveVersions(index, roots);
+  } catch (e) {
+    unresolved = messageOf(e);
+  }
+  for (const dep of direct) {
+    const range = roots.get(dep)![0]!.range;
+    const p = picked.get(dep);
+    lines.push(
+      p === undefined
+        ? `  ${dep} = "${range}"`
+        : `  ${dep} = "${range}" -> ${p.text}${p.unsafe ? ", uses unsafe" : ""}`,
+    );
+  }
+  let indirect: string[] = [];
+  for (const [dep, e] of picked)
+    if (!roots.has(dep) && e.unsafe) indirect.push(dep);
+  indirect.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const dep of indirect)
+    lines.push(`  ${dep} ${picked.get(dep)!.text} (indirect), uses unsafe`);
+  if (unresolved !== "") lines.push(`  they don't resolve: ${unresolved}`);
+  return lines;
 }

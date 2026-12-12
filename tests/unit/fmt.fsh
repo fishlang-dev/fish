@@ -23,6 +23,7 @@ import {
   read,
   root,
   same,
+  text,
   type Ran,
 } from "./support.fsh";
 
@@ -141,6 +142,59 @@ test("--check writes nothing, lists the unformatted files and exits 1, and exits
     "the files",
   );
   ran(fmt(dir, ["--check", "b.fsh"]), 0, "", "", "--check on a formatted file");
+  done(top);
+});
+
+test("--diff writes nothing, prints each change as a unified diff git applies, and exits 1, or 0 when all are formatted", () => {
+  const top = fresh();
+  const dir = files(top, "diff", [
+    ["a.fsh", messy()],
+    ["b.fsh", tidy()],
+    ["c.fsh", "let x=[1,2]"],
+  ]);
+  const patch =
+    "--- a/a.fsh\n+++ b/a.fsh\n@@ -1 +1 @@\n-const   a=1\n+const a = 1;\n--- a/c.fsh\n+++ b/c.fsh\n@@ -1 +1 @@\n-let x=[1,2]\n\\ No newline at end of file\n+let x = [1, 2];\n";
+  ran(fmt(dir, ["--diff", "a.fsh", "b.fsh", "c.fsh"]), 1, patch, "", "--diff");
+  ran(
+    fmt(dir, ["a.fsh", "--check", "--diff"]),
+    1,
+    "--- a/a.fsh\n+++ b/a.fsh\n@@ -1 +1 @@\n-const   a=1\n+const a = 1;\n",
+    "",
+    "--diff beside --check",
+  );
+  same(
+    [at(dir, "a.fsh"), at(dir, "c.fsh")].join("|"),
+    [messy(), "let x=[1,2]"].join("|"),
+    "the files",
+  );
+  ran(fmt(dir, ["--diff", "b.fsh"]), 0, "", "", "--diff on a formatted file");
+  files(top, "diff", [["p.diff", patch]]);
+  const applied = spawnSync("git", ["apply", "p.diff"], { cwd: dir });
+  assert(applied.status === 0, `git apply: ${text(applied.stderr)}`);
+  same(
+    [at(dir, "a.fsh"), at(dir, "c.fsh")].join("|"),
+    [tidy(), "let x = [1, 2];\n"].join("|"),
+    "the files once the diff is applied",
+  );
+  done(top);
+});
+
+test("--diff keeps three lines of context, joins changes whose contexts meet, and starts a hunk for those apart", () => {
+  const top = fresh();
+  const dir = files(top, "hunks", []);
+  let written = "";
+  for (let i: i64 = 0; i < 20; i++)
+    written +=
+      i === 1 || i === 7 || i === 18
+        ? `let a${i}=${i}\n`
+        : `let a${i} = ${i};\n`;
+  let want =
+    "--- a/<stdin>\n+++ b/<stdin>\n@@ -1,11 +1,11 @@\n let a0 = 0;\n-let a1=1\n+let a1 = 1;\n";
+  for (let i: i64 = 2; i < 7; i++) want += ` let a${i} = ${i};\n`;
+  want +=
+    "-let a7=7\n+let a7 = 7;\n let a8 = 8;\n let a9 = 9;\n let a10 = 10;\n@@ -16,5 +16,5 @@\n let a15 = 15;\n let a16 = 16;\n let a17 = 17;\n-let a18=18\n+let a18 = 18;\n let a19 = 19;\n";
+  ran(fmt(dir, ["-", "--diff"], written), 1, want, "", "- --diff");
+  ran(fmt(dir, ["-", "--diff"], tidy()), 0, "", "", "- --diff, formatted");
   done(top);
 });
 
@@ -298,13 +352,14 @@ test("a flag fmt doesn't take, or - beside other paths, prints usage and exits 2
   const cases: string[][] = [
     ["--release", "a.fsh"],
     ["-", "a.fsh"],
+    ["--diff=x", "a.fsh"],
   ];
   for (const args of cases) {
     const run = fmt(dir, args.clone());
     assert(
       run.code === 2 &&
         run.err.includes(
-          "usage: fishc fmt [<path>...] [-p <member>] [--check] [--exclude <glob>]...",
+          "usage: fishc fmt [<path>...] [-p <member>] [--check] [--diff] [--exclude <glob>]...",
         ),
       `${args.join(" ")}: exit code ${run.code}, stderr: ${run.err}`,
     );
@@ -452,6 +507,83 @@ test("[fmt] exclude and --exclude leave matching files and directories as they a
         "'exclude' is a list of globs relative to the package",
       ),
     `exclude = "src": exit code ${wrong.code}, stderr: ${wrong.err}`,
+  );
+  done(top);
+});
+
+test("[fmt] sortImports orders each run of imports and the names in them, keeping barriers and comments", () => {
+  const top = fresh();
+  const unsorted = [
+    "// header",
+    'import { readFileSync, existsSync, type Dirent } from "node:fs";',
+    'import { b } from "./b.fsh";',
+    "// about a",
+    'import { z, a as y, A } from "./a.fsh"; // trailing a',
+    'import pkg from "pkg";',
+    'import "./setup.fsh";',
+    'import { d } from "./d.fsh";',
+    'import { c } from "./c.fsh";',
+    "",
+    'import { f } from "./f.fsh";',
+    'import { e } from "./e.fsh";',
+    "const x = 1;",
+    'import { h } from "./h.fsh";',
+    'import { g } from "./g.fsh";',
+    "",
+  ].join("\n");
+  const sorted = [
+    "// header",
+    'import { type Dirent, existsSync, readFileSync } from "node:fs";',
+    'import pkg from "pkg";',
+    "// about a",
+    'import { A, a as y, z } from "./a.fsh"; // trailing a',
+    'import { b } from "./b.fsh";',
+    'import "./setup.fsh";',
+    'import { c } from "./c.fsh";',
+    'import { d } from "./d.fsh";',
+    "",
+    'import { e } from "./e.fsh";',
+    'import { f } from "./f.fsh";',
+    "const x = 1;",
+    'import { g } from "./g.fsh";',
+    'import { h } from "./h.fsh";',
+    "",
+  ].join("\n");
+  const plain = files(top, "plain", [
+    ["fish.toml", '[package]\nname = "app"\nversion = "0.1.0"\n'],
+    ["src/main.fsh", unsorted],
+  ]);
+  ran(fmt(plain, ["--check"]), 0, "", "", "without sortImports");
+  const manifest =
+    '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nsortImports = true\n';
+  const pkg = files(top, "pkg", [
+    ["fish.toml", manifest],
+    ["src/main.fsh", unsorted],
+  ]);
+  ran(fmt(pkg, ["-"], unsorted), 0, sorted, "", "- with sortImports");
+  ran(
+    fmt(pkg, ["--check"]),
+    1,
+    "src/main.fsh\n",
+    "",
+    "--check with sortImports",
+  );
+  ran(fmt(pkg, []), 0, "", "", "fmt with sortImports");
+  same(at(pkg, "src/main.fsh"), sorted, "the sorted file");
+  ran(fmt(pkg, ["--check"]), 0, "", "", "--check once sorted");
+  files(top, "pkg", [
+    [
+      "fish.toml",
+      '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nsortImports = "yes"\n',
+    ],
+  ]);
+  const wrong = fmt(pkg, []);
+  assert(
+    wrong.code === 1 &&
+      wrong.err.includes(
+        "'sortImports' is true or false, as in sortImports = true",
+      ),
+    `sortImports = "yes": exit code ${wrong.code}, stderr: ${wrong.err}`,
   );
   done(top);
 });
@@ -691,3 +823,57 @@ test(
   },
   { timeout: 300_000 },
 );
+
+test("[fmt] width lays lines out to that column, in files and on stdin", () => {
+  const top = fresh();
+  const long =
+    "call(alpha, bravo, charlie, delta, echo, foxtrot, golf, hotel, india, juliet, kilo);\n";
+  const broken =
+    "call(\n  alpha,\n  bravo,\n  charlie,\n  delta,\n  echo,\n  foxtrot,\n  golf,\n  hotel,\n  india,\n  juliet,\n  kilo,\n);\n";
+  const pkg = files(top, "pkg", [
+    [
+      "fish.toml",
+      '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nwidth = 100\n',
+    ],
+    ["src/main.fsh", broken],
+  ]);
+  ran(fmt(pkg, []), 0, "", "", "fmt at width 100");
+  same(
+    at(pkg, "src/main.fsh"),
+    long,
+    "a call under 100 columns joined onto one line",
+  );
+  ran(fmt(pkg, ["-"], broken), 0, long, "", "- at width 100");
+  files(top, "pkg", [
+    [
+      "fish.toml",
+      '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nwidth = 40\n',
+    ],
+  ]);
+  ran(fmt(pkg, ["--check"]), 1, "src/main.fsh\n", "", "--check at width 40");
+  ran(fmt(pkg, []), 0, "", "", "fmt at width 40");
+  same(at(pkg, "src/main.fsh"), broken, "the call broken at 40 columns");
+  const plain = files(top, "plain", [
+    ["fish.toml", '[package]\nname = "app"\nversion = "0.1.0"\n'],
+    ["src/main.fsh", long],
+  ]);
+  ran(fmt(plain, []), 0, "", "", "fmt with no width");
+  same(
+    at(plain, "src/main.fsh"),
+    broken,
+    "the call broken at the default 80 columns",
+  );
+  files(top, "pkg", [
+    [
+      "fish.toml",
+      '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nwidth = "wide"\n',
+    ],
+  ]);
+  const wrong = fmt(pkg, ["-"], long);
+  assert(
+    wrong.code === 1 &&
+      wrong.err.includes("[fmt] width is a whole number of columns"),
+    `width = "wide": exit code ${wrong.code}, stderr: ${wrong.err}`,
+  );
+  done(top);
+});

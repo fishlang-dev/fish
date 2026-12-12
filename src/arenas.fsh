@@ -263,6 +263,17 @@ export function emptyTables(
 
 // One compiled function: a body checked with concrete types, and the tables codegen reads
 // to lower it. `symbol` names it in the IR.
+// What a type predicate's call proves of the argument at `index`. A `this is T` method called
+// in one arm of a union call knows the member its receiver holds: whether it is a T, and how the
+// receiver and the member are written, for the panic a wrong answer raises.
+export type Narrowing = {
+  index: usize;
+  type: Type;
+  yes: boolean;
+  no: boolean;
+  receiver?: { holds: boolean; place: string; held: string };
+};
+
 export type Instance = {
   // Its place in the compilation's arena, which tables of instances key on.
   id: InstanceId;
@@ -313,6 +324,9 @@ export type Instance = {
   // The loops of an async function whose back-edges may stop for other tasks to run, by node id:
   // those where nothing is lent, set by its move check.
   preempts?: Set<usize>;
+  // Where each use that moves a value out of its place starts, set by its move check unless the
+  // build keeps nothing for a later reader.
+  moves?: Set<usize>;
   // Whether the body stores a value holding references into `this`, set by its move check; a
   // call of a method that doesn't can't keep what it lends, so its arguments may be anything.
   keeps?: boolean;
@@ -355,10 +369,7 @@ export type Instance = {
   made?: NodeMap<Expr, { of: InstanceId; env: LocalId[] }[]>;
   // Each call of a type predicate that narrows its argument: the predicate's type, and whether
   // its true and its false answers narrow, which codegen checks against the argument's tag.
-  predicates?: NodeMap<
-    Expr,
-    { index: usize; type: Type; yes: boolean; no: boolean }
-  >;
+  predicates?: NodeMap<Expr, Narrowing>;
   // Each field read a check narrowed, and the type it reads as declared. Narrowed to one member,
   // its place is inside its union's payload; to several, its value is a copy.
   narrowedFields?: NodeMap<Expr, Type>;
@@ -474,6 +485,7 @@ export type Body = Span &
     // `move`: it captures everything by value.
     // A nested function's closure knows its own name, which its body calls itself by.
     // `made`: the checker wrote it around a function given as a value or a timer's callback.
+    // `jsThrows`: given to JS, it throws what its body does, which JS gets as an exception.
     closure?: {
       value?: Expr;
       parent: InstanceId;
@@ -483,13 +495,14 @@ export type Body = Span &
       self?: string;
       made?: true;
       givesRefs?: true;
+      jsThrows?: true;
     };
   };
 
 // A field as declared: its annotation, its initializer, or both give its type.
 // `written` is an optional field's type as written, before `?` made it nullable.
 // `written`: an optional field's type before `?` made it nullable; `undefinedSpelled`: a field
-// written `T | undefined`.
+// written `T | undefined`; `definite`: a field written `name!: T`, held as `T | null` until assigned.
 export type FieldDecl = Span & {
   name: string;
   type: TypeNode | undefined;
@@ -498,16 +511,19 @@ export type FieldDecl = Span & {
   readonly: boolean;
   written?: TypeNode;
   undefinedSpelled?: true;
+  definite?: true;
 };
 
 // A member written `override`, by its name and whether it is static.
 export type Overridden = Span & { name: string; static: boolean };
 
 // A member an abstract class declares without a body, for each concrete class to implement.
+// `field` marks the accessors an abstract field is declared as.
 export type AbstractMember = Span & {
   name: string;
   table: "methods" | "getters" | "setters";
   access: Access;
+  field?: true;
 };
 
 export type ClassInfo = {

@@ -1,4 +1,5 @@
 import {
+  appendFileSync,
   chmodSync,
   copyFileSync,
   cpSync,
@@ -29,6 +30,14 @@ export async function writeFile(
   const bytes =
     typeof data === "string" ? new TextEncoder().encode(data) : data;
   await fileWrite(path, bytes);
+}
+
+// appendFileSync on the blocking pool.
+export async function appendFile(
+  path: string,
+  data: string | u8[],
+): Promise<void> throws IoError {
+  await spawnBlocking(() => appendFileSync(path, data));
 }
 
 // writeFileAtomicSync on the blocking pool.

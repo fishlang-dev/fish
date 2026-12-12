@@ -413,7 +413,8 @@ export class Lines {
 // error, a blank line apart, then a line counting them, as Rust's does, and how many each file
 // has when they span several. Errors with a cause are folded into a line counting them unless
 // `all` asks for them. With `colour`, the location, label, message and caret line are painted
-// for a terminal, as rustc paints them.
+// for a terminal, as rustc paints them. An error whose code `explanations` holds is followed by
+// that text, the first time its code shows.
 export function formatError(
   e: Ref<CompileError>,
   path: string,
@@ -421,8 +422,10 @@ export function formatError(
   kind = "error",
   colour = false,
   all = false,
+  explanations: Map<string, string> = new Map<string, string>(),
 ): string {
   let lines = new Lines();
+  let told = new Set<string>();
   if (e.errors.length > 1) {
     let caused: usize = 0;
     for (const x of e.errors) if (x.causedBy !== undefined) caused++;
@@ -432,7 +435,10 @@ export function formatError(
     let out: string[] = [];
     for (const x of e.errors)
       if (folded === 0 || x.causedBy === undefined)
-        out.push(rendered(x, e, path, program, kind, colour, lines));
+        out.push(
+          rendered(x, e, path, program, kind, colour, lines) +
+            explained(x.code, explanations, told),
+        );
     if (folded > 0)
       out.push(
         `${paint("note", BOLD, colour)}: ${folded === 1 ? message("diag.foldedOne", []) : message("diag.folded", [`${folded}`])}`,
@@ -443,7 +449,22 @@ export function formatError(
       );
     return out.join("\n\n");
   }
-  return rendered(e, e, path, program, kind, colour, lines);
+  return (
+    rendered(e, e, path, program, kind, colour, lines) +
+    explained(e.code, explanations, told)
+  );
+}
+
+// `code`'s explanation after a blank line, or "" when it has none or `told` already holds it.
+function explained(
+  code: string,
+  explanations: Ref<Map<string, string>>,
+  told: Mut<Set<string>>,
+): string {
+  const text = explanations.get(code);
+  if (text === undefined || told.has(code)) return "";
+  told.add(code);
+  return `\n\n${text}`;
 }
 
 // How many of a group's shown errors each file has, in the order the files first appear, as

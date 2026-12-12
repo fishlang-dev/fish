@@ -226,6 +226,90 @@ export class Constants<H extends CodegenHost> {
     return "undef";
   }
 
+  // A value computed while compiling as an LLVM constant, when every part of it is data: numbers,
+  // booleans, strings, bigints, and arrays, objects and instances of them. An array's elements are a
+  // private constant its buffer points at, so the value is never dropped. An Atomic outside an array
+  // is its value, in the global the program changes. A Map or Set hashes with a seed each run picks,
+  // and a union, regex or Lock is put together by instructions, so those give undefined and are
+  // built before main instead.
+  data(
+    this: Mut<this>,
+    tagged: Ref<Value>,
+    type: Type,
+    inArray = false,
+  ): string | undefined {
+    const r = this.host.recOf(type);
+    if (
+      r !== undefined &&
+      (r.kind === "union" || r.kind === "regex" || r.kind === "map")
+    )
+      return undefined;
+    const v = plain(tagged);
+    if (r?.kind === "literal" || v === null) return "zeroinitializer";
+    if (typeof v === "string") return this.host.text(v);
+    if (typeof v === "boolean") return String(v);
+    if (typeof v === "number") return floatConstant(v, type as "f32" | "f64");
+    if (typeof v === "bigint")
+      return type === "bigint" ? this.bigConstant(v) : String(v);
+    if (
+      typeof v === "object" &&
+      v.kind === "interior" &&
+      r?.kind === "interior"
+    ) {
+      if (inArray || isLock(r) || r.which === "Cell") return undefined;
+      return this.host.llvm(type) === "i8"
+        ? v.value === true
+          ? "1"
+          : "0"
+        : this.data(v.value, r.of, inArray);
+    }
+    if (typeof v !== "object" || r === undefined) return undefined;
+    if (
+      v.kind === "array" &&
+      (r.kind === "array" ||
+        (r.kind === "fixed" && r.simd !== true && r.size === v.items.length))
+    ) {
+      const t = this.host.llvm(r.element);
+      let items: string[] = [];
+      for (const item of v.items) {
+        const d = this.data(item, r.element, true);
+        if (d === undefined) return undefined;
+        items.push(`${t} ${d}`);
+      }
+      if (items.length === 0) return "zeroinitializer";
+      if (r.kind === "fixed") return `[${items.join(", ")}]`;
+      const contents = `[${items.length} x ${t}] [${items.join(", ")}]`;
+      const table = `@.data.${this.host.stableId("data", contents, contents)}`;
+      if (!this.host.emittedTables.has(table))
+        this.host.globals.push(
+          `${table} = private unnamed_addr constant ${contents}`,
+        );
+      this.host.emittedTables.add(table);
+      return `{ ptr ${table}, i64 ${items.length}, i64 ${items.length} }`;
+    }
+    if (r.kind !== "object" && r.kind !== "class" && r.kind !== "variant")
+      return undefined;
+    let parts: string[] = [];
+    if (r.kind === "class" && r.base !== undefined) {
+      const base = this.data(v, r.base, inArray);
+      if (base === undefined) return undefined;
+      parts.push(`${this.host.llvm(r.base)} ${base}`);
+    }
+    let i: usize = 0;
+    for (const f of r.fields) {
+      const d =
+        v.kind === "variant"
+          ? this.data(v.args[i], f.type, inArray)
+          : v.kind === "record"
+            ? this.data(v.fields.get(f.name), f.type, inArray)
+            : undefined;
+      i++;
+      if (d === undefined) return undefined;
+      parts.push(`${this.host.llvm(f.type)} ${d}`);
+    }
+    return parts.length === 0 ? "zeroinitializer" : `{ ${parts.join(", ")} }`;
+  }
+
   // A literal's string block: a count below zero, so it is never freed, its length, a pointer
   // to its bytes, no base, its UTF-16 length, and no breadcrumbs.
   // `re.exec(s)`: the runtime writes each group's start and end, and the match is built from

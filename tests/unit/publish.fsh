@@ -8,6 +8,7 @@ import { spawnSync, which } from "std:child_process";
 import { createHash } from "std:crypto";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -65,7 +66,7 @@ function gone(path: string): void {
 }
 
 function defaultToml(name: string): string {
-  return `[package]\nname = "${name}"\nversion = "1.0.0"\n`;
+  return `[package]\nname = "${name}"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n`;
 }
 
 // A package `name` under `root` in its own git repository holding `files`, committed.
@@ -193,7 +194,7 @@ test(
     const loose = join(root, "loose");
     write(
       join(loose, "fish.toml"),
-      `[package]\nname = "loose"\nversion = "1.0.0"\n`,
+      `[package]\nname = "loose"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n`,
     );
     write(join(loose, "src/lib.fsh"), "");
     same(
@@ -220,7 +221,7 @@ test(
       root,
       "pathed",
       [["src/lib.fsh", ""]],
-      `[package]\nname = "pathed"\nversion = "1.0.0"\n[dependencies]\nutil = { path = "../util" }\n`,
+      `[package]\nname = "pathed"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\nutil = { path = "../util" }\n`,
     );
     same(
       fishc(root, pathed, ["publish", "--dry-run"]).err,
@@ -236,6 +237,37 @@ test(
   },
   { timeout: 60_000 },
 );
+
+test("a package with no description or no license is refused before anything is packed", () => {
+  const root = scratch("fish-publish-");
+  const bare = pkg(
+    root,
+    "bare",
+    [["src/lib.fsh", ""]],
+    `[package]\nname = "bare"\nversion = "1.0.0"\n`,
+  );
+  same(
+    fishc(root, bare, ["publish", "--dry-run"]).err,
+    `fishc publish: a published package says what it is and how it is licensed; add description = "what the package does" and license = "MIT", or another SPDX expression under [package] in fish.toml`,
+    "neither",
+  );
+  const unlicensed = pkg(
+    root,
+    "unlicensed",
+    [["src/lib.fsh", ""]],
+    `[package]\nname = "unlicensed"\nversion = "1.0.0"\ndescription = "x"\n`,
+  );
+  same(
+    fishc(root, unlicensed, ["publish", "--dry-run"]).err,
+    `fishc publish: a published package says what it is and how it is licensed; add license = "MIT", or another SPDX expression under [package] in fish.toml`,
+    "no license",
+  );
+  same(
+    existsSync(join(bare, "target")) ? "packed" : "absent",
+    "absent",
+    "nothing packed",
+  );
+});
 
 test(
   "every unsafe block, unsafe expression and C declaration is found with its place",
@@ -326,7 +358,7 @@ test(
           `declare function abs(n: i32): i32;\nexport function a(): i32 { return unsafe { abs(-5) }; }\n`,
         ],
       ],
-      `[package]\nname = "cbind"\nversion = "1.0.0"\n[dependencies]\nffi = { version = "^1.0.0" }\npure = { version = "^1.0.0" }\n`,
+      `[package]\nname = "cbind"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\nffi = { version = "^1.0.0" }\npure = { version = "^1.0.0" }\n`,
     );
     const vars = [
       `FISH_CACHE_DIR=${join(root, "cache-u")}`,
@@ -386,7 +418,7 @@ test(
           `import { m } from "marked";\nfunction main() { console.log(m()); }\n`,
         ],
       ],
-      `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nmarked = { version = "^1.0.0" }\n`,
+      `[package]\nname = "app"\nversion = "0.1.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\nmarked = { version = "^1.0.0" }\n`,
     );
     const vars = [
       `FISH_CACHE_DIR=${join(root, "cache-m")}`,
@@ -519,7 +551,7 @@ test(
           `import { greet } from "greet";\nfunction main() { console.log(greet()); }\n`,
         ],
       ],
-      `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ngreet = { version = "^1.0.0" }\n`,
+      `[package]\nname = "app"\nversion = "0.1.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\ngreet = { version = "^1.0.0" }\n`,
     );
     const b = run(
       app,
@@ -608,7 +640,7 @@ test(
       );
       return { code: r.code, out: r.out, err: r.err.trim() };
     };
-    const kept = "the release is still prepared on publish/sent-1.0.0";
+    const kept = "the change is still prepared on publish/sent-1.0.0";
     same(
       submit(bin(root, "bin-none", log, null), ["--yes"]).err,
       "fishc publish: submitting needs GitHub's gh command, which isn't on PATH; install it, or push the prepared branch and open the pull request yourself",
@@ -780,7 +812,7 @@ test(
   "include and exclude in fish.toml choose the files packed, never fish.toml, and the lib and its imports must stay",
   () => {
     const root = scratch("fish-publish-");
-    const toml = `[package]\nname = "picked"\nversion = "1.0.0"\ninclude = ["src", "README.md"]\nexclude = ["src/**/*.test.fsh"]\n`;
+    const toml = `[package]\nname = "picked"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\ninclude = ["src", "README.md"]\nexclude = ["src/**/*.test.fsh"]\n`;
     const dir = pkg(
       root,
       "picked",
@@ -821,7 +853,7 @@ test(
         ],
         ["src/g.fsh", "export function g(): i64 { return 1; }\n"],
       ],
-      `[package]\nname = "excluded-import"\nversion = "1.0.0"\nexclude = ["src/g.fsh"]\n`,
+      `[package]\nname = "excluded-import"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\nexclude = ["src/g.fsh"]\n`,
     );
     same(
       fishc(root, noimport, ["publish", "--dry-run"]).err,
@@ -832,7 +864,7 @@ test(
       root,
       "excluded-lib",
       [["src/lib.fsh", ""]],
-      `[package]\nname = "excluded-lib"\nversion = "1.0.0"\ninclude = ["README.md"]\n`,
+      `[package]\nname = "excluded-lib"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\ninclude = ["README.md"]\n`,
     );
     same(
       fishc(root, nolib, ["publish", "--dry-run"]).err,
@@ -843,7 +875,7 @@ test(
       root,
       "not-list",
       [["src/lib.fsh", ""]],
-      `[package]\nname = "not-list"\nversion = "1.0.0"\nexclude = "docs"\n`,
+      `[package]\nname = "not-list"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\nexclude = "docs"\n`,
     );
     const said = fishc(root, notList, ["publish", "--dry-run"]).err.split(
       "\n",
@@ -858,7 +890,7 @@ test(
       root,
       "outside",
       [["src/lib.fsh", ""]],
-      `[package]\nname = "outside"\nversion = "1.0.0"\ninclude = ["../x"]\n`,
+      `[package]\nname = "outside"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\ninclude = ["../x"]\n`,
     );
     const reached = fishc(root, outside, ["publish", "--dry-run"]).err.split(
       "\n",
@@ -912,7 +944,7 @@ test(
     write(log, "");
     same(
       submit([]).err,
-      "fishc publish: nothing was pushed; the release is still prepared on publish/forked-1.0.0",
+      "fishc publish: nothing was pushed; the change is still prepared on publish/forked-1.0.0",
       "declining",
     );
     assert(!read(log).includes("fork"), `gh was asked to fork:\n${read(log)}`);
@@ -978,7 +1010,7 @@ test(
     );
     write(
       join(ws, "core", "fish.toml"),
-      `[package]\nname = "core"\nversion = "1.2.0"\n`,
+      `[package]\nname = "core"\nversion = "1.2.0"\ndescription = "a test package"\nlicense = "MIT"\n`,
     );
     write(
       join(ws, "core", "src", "lib.fsh"),
@@ -986,7 +1018,7 @@ test(
     );
     write(
       join(ws, "app", "fish.toml"),
-      `[package]\nname = "app"\nversion = "1.0.0"\n[dependencies]\ncore = { path = "../core" }\n\n[dependencies.pure]\nworkspace = true\n`,
+      `[package]\nname = "app"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\ncore = { path = "../core" }\n\n[dependencies.pure]\nworkspace = true\n`,
     );
     write(
       join(ws, "app", "src", "lib.fsh"),
@@ -1018,7 +1050,7 @@ test(
       )!;
       same(
         new TextDecoder().decode(inside.data.slice()),
-        `[package]\nname = "app"\nversion = "1.0.0"\n[dependencies]\ncore = { version = "^1.2.0" }\n\n[dependencies.pure]\nversion = "^1.0.0"\n`,
+        `[package]\nname = "app"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\ncore = { version = "^1.2.0" }\n\n[dependencies.pure]\nversion = "^1.0.0"\n`,
         "the packed manifest",
       );
     } catch (e) {
@@ -1050,6 +1082,140 @@ test(
 );
 
 test(
+  "yank marks a version yanked on a branch of the index, refuses what it can't yank, and --submit opens a pull request",
+  () => {
+    const root = scratch("fish-publish-");
+    const sha = "a".repeat(64);
+    const indexDir = emptyIndex(
+      root,
+      "yank-index",
+      "file:///nowhere/{name}/{version}.tar.gz",
+    );
+    const first = entry("greet", "1.0.0", sha, null);
+    const bare = `{"name":"greet","version":"1.2.0","sha256":"${sha}"}`;
+    write(
+      join(indexDir, "gr", "greet"),
+      [first, entry("greet", "1.1.0", sha, false), bare].join("\n") + "\n",
+    );
+    gitIn(indexDir, ["add", "."]);
+    gitIn(indexDir, ["commit", "-q", "-m", "greet"]);
+    const fork = join(root, "yank-fork.git");
+    gitIn(root, ["init", "-q", "--bare", fork]);
+    const log = join(root, "gh.log");
+    const path = bin(
+      root,
+      "bin-yank",
+      log,
+      "echo https://github.com/fishlang-dev/registry/pull/9",
+    );
+    const vars = [
+      `PATH=${path}`,
+      `FISH_CACHE_DIR=${join(root, "cache-y")}`,
+      `FISH_REGISTRY=file://${indexDir}`,
+      `HOME=${home(root)}`,
+    ];
+    const yank = (args: string[]): Ran => {
+      const r = run(root, ["yank", ...args], vars, "n\n");
+      return { code: r.code, out: r.out, err: r.err.trim() };
+    };
+    same(
+      yank(["greet"]).err,
+      "fishc yank: name the version to yank as <name>@<version>, as in 'greet@1.0.0'",
+      "no version",
+    );
+    same(
+      yank(["greet@2.0.0"]).err,
+      "fishc yank: the registry has no version 2.0.0 of 'greet'",
+      "a missing version",
+    );
+    same(
+      yank(["nope@1.0.0"]).err,
+      "fishc yank: the registry has no package 'nope'",
+      "a missing package",
+    );
+    same(
+      yank(["greet@1.1.0", "--yes"]).err,
+      "usage: fishc yank <name>@<version> [--submit [--fork <url>] [--yes]]",
+      "--yes without --submit",
+    );
+    const made = yank(["greet@1.1.0"]);
+    assert(
+      made.code === 0 && made.err === "",
+      `yank exited with ${made.code}: ${made.err}`,
+    );
+    const m =
+      /^prepared yank\/greet-1\.1\.0 in (\S+): greet 1\.1\.0 marked yanked in its index line\nrun 'fishc yank greet@1\.1\.0 --submit' to push it to your fork and open a pull request\n$/.exec(
+        made.out,
+      );
+    assert(m !== null, `yank printed:\n${made.out}`);
+    const clone = m![1];
+    same(
+      gitIn(clone, ["log", "-1", "--format=%an %s"]),
+      "Author yank greet 1.1.0",
+      "the commit",
+    );
+    same(
+      read(join(clone, "gr", "greet")),
+      [
+        first,
+        entry("greet", "1.1.0", sha, false).replace(
+          `"yanked":false`,
+          `"yanked":true`,
+        ),
+        bare,
+      ].join("\n") + "\n",
+      "the index file",
+    );
+    const added = yank(["greet@1.2.0"]);
+    assert(
+      added.code === 0,
+      `yanking a line without the field exited with ${added.code}: ${added.err}`,
+    );
+    same(
+      read(join(clone, "gr", "greet")).split("\n")[2],
+      `{"name":"greet","version":"1.2.0","sha256":"${sha}","yanked":true}`,
+      "a line without the field",
+    );
+    same(
+      yank(["greet@1.1.0", "--submit", "--fork", fork]).err,
+      "fishc yank: nothing was pushed; the change is still prepared on yank/greet-1.1.0",
+      "declining",
+    );
+    write(log, "");
+    const sent = yank(["greet@1.1.0", "--submit", "--fork", fork, "--yes"]);
+    assert(
+      sent.code === 0 && sent.err === "",
+      `submitting exited with ${sent.code}: ${sent.err}`,
+    );
+    assert(
+      sent.out.endsWith(
+        "opened https://github.com/fishlang-dev/registry/pull/9\n",
+      ),
+      `submitting printed:\n${sent.out}`,
+    );
+    same(
+      gitIn(fork, ["log", "-1", "--format=%s", "yank/greet-1.1.0"]),
+      "yank greet 1.1.0",
+      "the pushed commit",
+    );
+    same(
+      read(log).split("\n").slice(0, 8).join(" "),
+      "pr create --base main --head yank/greet-1.1.0 --title yank greet 1.1.0",
+      "gh's arguments",
+    );
+    gitIn(indexDir, ["fetch", "-q", fork, "yank/greet-1.1.0"]);
+    gitIn(indexDir, ["merge", "-q", "--ff-only", "FETCH_HEAD"]);
+    same(
+      yank(["greet@1.1.0"]).err,
+      "fishc yank: 'greet' 1.1.0 is already yanked",
+      "yanking again",
+    );
+    removed(root);
+  },
+  { timeout: 60_000 },
+);
+
+test(
   "a release that breaks the public API of the version before it is refused until its major version is raised",
   () => {
     const root = scratch("fish-publish-");
@@ -1062,7 +1228,7 @@ test(
           `export function area(w: i64, h: i64): i64 { return w * h; }\nexport function unit(): i64 { return 1; }\n`,
         ],
       ],
-      `[package]\nname = "shapes"\nversion = "1.2.0"\n`,
+      `[package]\nname = "shapes"\nversion = "1.2.0"\ndescription = "a test package"\nlicense = "MIT"\n`,
     );
     const archive = spawnSync("env", [
       "COPYFILE_DISABLE=1",
@@ -1091,7 +1257,7 @@ test(
           `export function area(w: i64, h: i64, d: i64): i64 { return w * h * d; }\n`,
         ],
       ],
-      `[package]\nname = "shapes"\nversion = "1.3.0"\n`,
+      `[package]\nname = "shapes"\nversion = "1.3.0"\ndescription = "a test package"\nlicense = "MIT"\n`,
     );
     const dry = run(dir, ["publish", "--dry-run"], vars);
     assert(dry.code === 0, `a dry run exited with ${dry.code}: ${dry.err}`);
@@ -1113,7 +1279,7 @@ test(
     );
     write(
       join(dir, "fish.toml"),
-      `[package]\nname = "shapes"\nversion = "2.0.0"\n`,
+      `[package]\nname = "shapes"\nversion = "2.0.0"\ndescription = "a test package"\nlicense = "MIT"\n`,
     );
     write(
       join(dir, "src/lib.fsh"),

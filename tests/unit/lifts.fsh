@@ -43,7 +43,9 @@ function refusals(): Refusals {
     }
     walk({ of: "stmts", node: program }, (n) => {
       if (n.of !== "expr") return;
-      const site = `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`;
+      // A line number counts the text before the node, so it is only counted for a site reported.
+      const at = n.node.start;
+      const site = () => `${f}:${text.slice(0, at as i64).split("\n").length}`;
       if (n.node.kind === "new") {
         const callee: Ref<Expr> = n.node.callee;
         const first: Ref<Expr> | undefined =
@@ -57,7 +59,7 @@ function refusals(): Refusals {
           first.kind === "string" &&
           first.value === "E0801"
         )
-          wrong.push(`${site}: raised in place`);
+          wrong.push(`${site()}: raised in place`);
         return;
       }
       if (n.node.kind !== "call") return;
@@ -75,7 +77,7 @@ function refusals(): Refusals {
       const given = keysIn(n.node.args.length > 1 ? n.node.args[1] : undefined);
       // `unsupported` itself passes on the key its callers give, which are counted at the calls.
       if (given === undefined && f !== "unsupported.fsh")
-        wrong.push(`${site}: a key made elsewhere`);
+        wrong.push(`${site()}: a key made elsewhere`);
       else if (given !== undefined) for (const k of given!) keys.add(k);
     });
   }

@@ -42,7 +42,7 @@ export function lowerStaticEmbeds(
     const at: Span = { start: call.start, end: call.end };
     const flag = embedOption(call)!;
     if (flag.kind !== "bool")
-      throw catalogued("E1111", "embeds.flag", [], flag.start, flag.end);
+      throw catalogued("E1112", "embeds.flag", [], flag.start, flag.end);
     const rest = options.props
       .filter((p) => !(p.kind === "property" && p.key === "embed"))
       .map((p) => cloneProp(p));
@@ -57,7 +57,7 @@ export function lowerStaticEmbeds(
             ? root.quasis[0]!
             : undefined;
       if (written === undefined)
-        throw catalogued("E1111", "embeds.literal", [], root.start, root.end);
+        throw catalogued("E1112", "embeds.literal", [], root.start, root.end);
       const name = `__fshEmbed${added.length}`;
       added.push(
         respanStmt(
@@ -165,7 +165,7 @@ function cloneProp(p: Ref<ObjectProp>): ObjectProp {
       start: p.start,
       end: p.end,
     };
-  throw catalogued("E1111", "embeds.optionKind", [], p.start, p.end);
+  throw catalogued("E1112", "embeds.optionKind", [], p.start, p.end);
 }
 
 // The elements of the constant holding the files under `written`, relative to the directory
@@ -175,13 +175,13 @@ function cloneProp(p: Ref<ObjectProp>): ObjectProp {
 function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
   const reads = readsOf(path);
   if (reads === undefined)
-    throw catalogued("E1111", "embeds.noReads", [written], at.start, at.end);
+    throw catalogued("E1112", "embeds.noReads", [written], at.start, at.end);
   if (written === "" || written.startsWith("/"))
-    throw catalogued("E1111", "reads.notRelative", [written], at.start, at.end);
+    throw catalogued("E1112", "reads.notRelative", [written], at.start, at.end);
   const full = resolve(reads!.dir, written);
   const inside = relative(reads!.dir, full);
   if (inside.startsWith("..") || inside.startsWith(sep))
-    throw catalogued("E1111", "reads.outside", [written], at.start, at.end);
+    throw catalogued("E1112", "reads.outside", [written], at.start, at.end);
   let directory = false;
   try {
     directory = statSync(full).isDirectory();
@@ -190,7 +190,7 @@ function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
   }
   if (!directory)
     throw catalogued(
-      "E1111",
+      "E1112",
       "embeds.notDirectory",
       [written],
       at.start,
@@ -209,12 +209,12 @@ function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
     try {
       bytes = readFileSync(file);
     } catch (_e) {
-      throw catalogued("E1111", "reads.cantRead", [own], at.start, at.end);
+      throw catalogued("E1112", "reads.cantRead", [own], at.start, at.end);
     }
     total += bytes.length;
     if (total > EMBED_LIMIT)
       throw catalogued(
-        "E1111",
+        "E1112",
         "embeds.tooLarge",
         [written, `${EMBED_LIMIT / (1024 * 1024)}`],
         at.start,
@@ -227,7 +227,7 @@ function embeddedFiles(path: string, written: string, at: Ref<Expr>): string {
   }
   if (items.length === 0)
     throw catalogued(
-      "E1111",
+      "E1112",
       "embeds.noFiles",
       [dir === "" ? written : dir.slice(0, -1)],
       at.start,

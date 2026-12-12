@@ -212,7 +212,7 @@ async function publish(req: Request, state: Registry): Promise<Response> throws 
   if (!validName(name)) throw new ApiError(400, "'" + name + "' isn't a package name: lowercase letters, digits and '-', starting with a letter, at most 64 characters");
   if (!validVersion(version)) throw new ApiError(400, "'" + version + "' isn't a semantic version written plainly, as in 1.2.0");
   const who = await owner(req, state);
-  let dependencies: { [name: string]: string } = {};
+  let dependencies: { [name: string]: string };
   try {
     dependencies = JSON.parse<{ [name: string]: string }>(req.headers.get("fish-dependencies") ?? "{}");
   } catch (_e) {

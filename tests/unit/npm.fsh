@@ -525,3 +525,92 @@ test("a package's JSDoc @throws tags don't make its functions throw in Fish", ()
     "the program",
   );
 });
+
+function genericClasses(): string {
+  return `export declare class Cache<K, V> {
+  constructor(capacity?: number);
+  get(key: K): V | undefined;
+  set(key: K, value: V): void;
+  readonly size: number;
+  keys(): K[];
+  static of<T>(value: T): Cache<string, T>;
+}
+export declare class Box<T> {
+  constructor(value: T);
+  value: T;
+  with<U>(other: U): [T, U];
+}
+export declare class Bounded<T extends { id: string }> { constructor(item: T); item: T; }
+export declare class Defaulted<T = string> { constructor(); get(): T; }
+`;
+}
+
+function gChecked(body: string): string {
+  return first(
+    stops([
+      ["node_modules/g/index.d.ts", genericClasses()],
+      [
+        "main.fsh",
+        `import { Cache, Box, Bounded, Defaulted } from "g";\nfunction main() {\n${body}\n}\n`,
+      ],
+    ]),
+  );
+}
+
+test("a package's generic class is made for type arguments written, wanted or inferred", () => {
+  checks(
+    gChecked(`  const a = new Cache<string, f64>(16);
+  a.set("x", 1.5);
+  const v: f64 | null = a.get("x");
+  const n: f64 = a.size;
+  const ks: string[] = a.keys();
+  const b: Cache<string, boolean> = new Cache();
+  b.set("y", true);
+  const box = new Box("s");
+  const s: string = box.value;
+  const pair: [string, boolean] = box.with(true);
+  const bounded = new Bounded({ id: "i" });
+  const id: string = bounded.item.id;
+  const d = new Defaulted();
+  const ds: string = d.get();`),
+    "the program",
+  );
+});
+
+test("a package's class's generic static method is typed for each call", () => {
+  checks(
+    gChecked(`  const c = Cache.of(2.5);
+  const w: f64 | null = c.get("k");
+  const t = Cache.of<boolean>(true);
+  const u: boolean | null = t.get("k");`),
+    "the program",
+  );
+});
+
+test("a package's generic class is refused in TypeScript's terms", () => {
+  has(
+    gChecked(`  const a = new Cache<string, f64>();\n  a.set("x", "no");`),
+    "is not assignable to parameter of type",
+    "a wrong argument for a type argument",
+  );
+  has(
+    gChecked(`  const b = new Box<string>(1.5);`),
+    "is not assignable to parameter of type",
+    "a constructor's wrong argument",
+  );
+  has(
+    gChecked(`  const c = new Cache();`),
+    "can't infer a type for 'K' in 'new Cache(...)'",
+    "an undecidable type parameter",
+  );
+  has(
+    gChecked(`  const d = new Bounded({ name: "x" });`),
+    "does not satisfy the constraint",
+    "a broken constraint",
+  );
+  has(
+    gChecked(`  const e = new Cache<string>();`),
+    "expected 2 type arguments, but got 1",
+    "too few type arguments",
+  );
+});

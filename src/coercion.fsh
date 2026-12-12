@@ -40,6 +40,7 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import {
   compile as compileRegex,
+  knownText,
   parsePattern,
   RegexSyntaxError,
 } from "./regex.fsh";
@@ -173,15 +174,36 @@ export class Coercion<C extends Context> {
   ): Type {
     if (list.length < 1 || list.length > 2)
       throw catalogued("E0508", "expr.regExpArgs", [], e.start, e.end);
-    const known = list.map((a) =>
-      a.kind === "string"
-        ? a.value
-        : a.kind === "template" && a.exprs.length === 0
-          ? a.quasis[0]!
-          : undefined,
-    );
+    const known = list.map((a) => knownText(a));
     if (known.some((k) => k === undefined)) {
       throw catalogued("E0508", "expr.regExpLiterals", [], e.start, e.end);
+    }
+    // Text folded from calls, as `RegExp.escape("a.b")`'s is, stands in their place, so nothing
+    // after the check sees a call it never checked.
+    if (
+      list.some(
+        (a) =>
+          a.kind !== "string" && (a.kind !== "template" || a.exprs.length > 0),
+      )
+    ) {
+      let args: Expr[] = [];
+      for (let i = 0; i < list.length; i++)
+        args.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "string",
+          value: known[i]!,
+          start: list[i]!.start,
+          end: list[i]!.end,
+        });
+      this.ctx.tables().rewrites.replace(e, {
+        id: 0,
+        kind: "new",
+        callee: cloneExpr(e.callee),
+        typeArgs: e.typeArgs.map((t) => cloneTypeNode(t)),
+        args,
+        start: e.start,
+        end: e.end,
+      });
     }
     this.ctx.tables().regexNews.addId(e.id);
     return this.regexLiteral(
@@ -1226,9 +1248,10 @@ export class Coercion<C extends Context> {
     // A generic function value is held as it is, captures nothing, and is called by name.
     const fr = recOf(this.typing(), field.type);
     if (fr?.kind === "closure" && fr.generic !== undefined) return field;
-    // A value for a field the object's type holds a Dyn in is boxed into it.
+    // A value for a field the object's type holds a Dyn in is boxed into it. An array literal's
+    // wanted type is its element's, which its elements are boxed into instead.
     const boxed =
-      p.kind === "property"
+      p.kind === "property" && p.value.kind !== "array"
         ? this.ctx.exprsState.wanted.get(p.value)
         : undefined;
     // `null`, or an Option, already is what an optional Dyn field holds.
@@ -1469,11 +1492,6 @@ export class Coercion<C extends Context> {
         return kept;
       }
       this.ctx.instance().narrowedFields?.delete(place);
-      if (reads && this.ctx.view().jsMembers.has(target))
-        throw unsupported(
-          "unsupported.compoundAssignmentsToPackageProperties",
-          target,
-        );
       return type;
     } finally {
       this.ctx.exprsState.writing = outer;
@@ -1749,6 +1767,7 @@ export class Coercion<C extends Context> {
             "expr.jsFieldIs",
             [field.name],
             { start: target.start, end: target.end },
+            true,
           );
         }
         const hr = recOf(this.typing(), holder);
@@ -1880,6 +1899,18 @@ export class Coercion<C extends Context> {
     this.ctx.setters().set(cloneExpr(target), instance);
     this.ctx.types().set(target, type);
     return type;
+  }
+
+  // A write through a setter that throws raises at the assignment, apart from the read a compound
+  // update makes of the same place, which a getter that throws raises at the place itself.
+  /** @throws {CompileError} */
+  setterRaises(this: Mut<this>, at: Ref<Expr>, target: Ref<Expr>): void {
+    const place = this.expecting().bare(target);
+    const setter = this.ctx.held().setters.get(place);
+    if (setter === undefined || place.kind !== "member") return;
+    const error = this.ctx.errorOf(setter);
+    if (error !== undefined)
+      this.ctx.raise(at, error, `the setter '${place.name}'`);
   }
 
   // Whether the class whose constructor or method this is declares a field of this name.
@@ -2281,16 +2312,18 @@ export class Coercion<C extends Context> {
       : this.interop().unsent(held);
     if (blocker !== undefined) {
       const key =
-        typeof blocker !== "string" &&
-        this.typing().kindOf(blocker) === "interior"
-          ? "expr.crossesUnlocked"
+        rustClassOf(this.ctx.tables().typing, blocker)?.local === true
+          ? "expr.crossesLocal"
           : typeof blocker !== "string" &&
-              this.typing().kindOf(blocker) === "pointer"
-            ? "expr.crossesPointer"
+              this.typing().kindOf(blocker) === "interior"
+            ? "expr.crossesUnlocked"
             : typeof blocker !== "string" &&
-                this.typing().kindOf(blocker) === "shared"
-              ? "expr.crossesCounted"
-              : "expr.crossesBorrow";
+                this.typing().kindOf(blocker) === "pointer"
+              ? "expr.crossesPointer"
+              : typeof blocker !== "string" &&
+                  this.typing().kindOf(blocker) === "shared"
+                ? "expr.crossesCounted"
+                : "expr.crossesBorrow";
       throw catalogued(
         "E0303",
         key,
@@ -2371,6 +2404,20 @@ export class Coercion<C extends Context> {
       this.ctx.coercions().set(e, to);
       return;
     }
+    this.storedFuture(type, to, message, { start: e.start, end: e.end });
+    this.ctx.coercions().set(e, to);
+  }
+
+  // A future boxed as a `Promise<T>` where `at` makes it, as each call of `map`'s async callback does.
+  /** @throws {CompileError} */
+  storedFuture(
+    this: Mut<this>,
+    type: Type,
+    to: DynType,
+    message: string,
+    at: Ref<Span>,
+  ) {
+    const r = recOf(this.typing(), type);
     if (
       r?.kind !== "future" ||
       type === YIELD_NOW ||
@@ -2378,8 +2425,14 @@ export class Coercion<C extends Context> {
       this.ctx.tables().typing.leafOf.has(type as FutureType)
     ) {
       throw r?.kind === "future"
-        ? catalogued("E0101", "expr.storeAsyncCall", [message], e.start, e.end)
-        : new CompileError("E0101", message, e.start, e.end);
+        ? catalogued(
+            "E0101",
+            "expr.storeAsyncCall",
+            [message],
+            at.start,
+            at.end,
+          )
+        : new CompileError("E0101", message, at.start, at.end);
     }
     if (
       this.ctx.tables().typing.lower(r.gives) !==
@@ -2387,14 +2440,18 @@ export class Coercion<C extends Context> {
         .tables()
         .typing.lower(this.typing().promiseElement(this.typing().rec(to).of)!)
     )
-      throw new CompileError("E0101", message, e.start, e.end);
-    if (r.throws !== undefined)
+      throw new CompileError("E0101", message, at.start, at.end);
+    const thrown = this.typing().promiseThrows(to);
+    if (
+      r.throws !== undefined &&
+      !(thrown !== undefined && this.ctx.tables().typing.fits(r.throws, thrown))
+    )
       throw catalogued(
         "E0602",
         "expr.storedFutureThrows",
         [this.typing().show(to), this.typing().show(r.throws)],
-        e.start,
-        e.end,
+        at.start,
+        at.end,
       );
     const blocker = this.interop().unsent(type);
     if (blocker !== undefined)
@@ -2402,18 +2459,17 @@ export class Coercion<C extends Context> {
         "E0303",
         "expr.storedFutureHolds",
         [this.typing().show(to), this.typing().show(blocker)],
-        e.start,
-        e.end,
+        at.start,
+        at.end,
       );
     // Keyed as written and lowered, as codegen finds a `Promise<T>` made in a generic body.
-    for (const at of [to, this.ctx.tables().typing.lower(to)])
+    for (const key of [to, this.ctx.tables().typing.lower(to)])
       this.ctx
         .tables()
         .dynMembers.set(
-          `${this.typing().keyId(type)} ${this.typing().keyId(at)}`,
+          `${this.typing().keyId(type)} ${this.typing().keyId(key)}`,
           { methods: [], fields: [], clone: undefined },
         );
-    this.ctx.coercions().set(e, to);
   }
 
   // A closure stored as a callable: it fits the function type, owns what it captures, changes
@@ -2447,7 +2503,20 @@ export class Coercion<C extends Context> {
       if (c?.kind === "function" || c?.kind === "param") return;
       throw new CompileError("E0101", message, e.start, e.end);
     }
-    if (!this.ctx.tables().typing.fits(type, fn))
+    // One given to JS may throw: JS gets its error as an exception.
+    const f = this.typing().rec(fn);
+    const taking =
+      c.throws !== undefined && this.ctx.tables().jsThrowing.has(e)
+        ? this.ctx
+            .tables()
+            .typing.functionType(
+              f.names.slice(),
+              f.params.slice(),
+              f.returns,
+              c.throws,
+            )
+        : fn;
+    if (!this.ctx.tables().typing.fits(type, taking))
       throw new CompileError("E0101", message, e.start, e.end);
     const body = this.ctx.closureBody(type as ClosureType);
     // A call through a stored callable passes every argument, with no default to fall back on.
@@ -2972,6 +3041,7 @@ export class Coercion<C extends Context> {
       this.storable(c.scope.get("T"), e);
     const made = c.type;
     const madeBody = c.constructor;
+    this.interop().constructorOverload(e, list, made, argTypes.slice());
     const rust = rustClassOf(this.ctx.tables().typing, made);
     const native = this.ctx.view().arenas.bodyOf(madeBody).rust !== undefined;
     if (rust !== undefined && !native)
@@ -3088,7 +3158,13 @@ export class Coercion<C extends Context> {
     const fr = recOf(this.typing(), made);
     if (fr?.kind !== "future")
       throw unsupported("unsupported.dynMethodsGivingPromiseIsntAsync", at);
-    if (fr.throws !== undefined) {
+    const thrown = lent ? undefined : this.typing().promiseThrows(returns);
+    if (
+      fr.throws !== undefined &&
+      !(
+        thrown !== undefined && this.ctx.tables().typing.fits(fr.throws, thrown)
+      )
+    ) {
       const targetBody = this.ctx.view().arenas.instanceOf(target).body;
       const named = this.ctx.view().arenas.bodyOf(targetBody).name;
       throw catalogued(
@@ -3207,6 +3283,16 @@ export class Coercion<C extends Context> {
     }
     if (e.typeArgs.length > 0)
       throw catalogued("E0106", "expr.noTypeArgs", [m.name], e.start, e.end);
+    // A boxed async generator's vtable only polls it, so it has nowhere to put a value.
+    if (
+      m.name === "next" &&
+      e.args.length > 0 &&
+      this.typing().generatorSends(this.typing().rec(t).of) !== undefined
+    )
+      throw unsupported(
+        "unsupported.valuesSentThroughDynAsyncGeneratorNext",
+        e.args[0]!,
+      );
     if (m.rest === true) {
       const packed = this.expecting().packRestOf(e, m.params.length);
       if (

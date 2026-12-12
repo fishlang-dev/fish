@@ -8,7 +8,12 @@
 
 import { resolve, basename, dirname, relative } from "std:path";
 import { movedOffset, type Source } from "./diag.fsh";
+import { readText } from "std:comptime";
 import { quoted as escapedName } from "./emit.fsh";
+
+// lldb's display rules for strings, arrays and unions, which recognize the DWARF `debugType` writes
+// for them; `fishc debug` loads them.
+export const LLDB_RULES = readText("src/runtime/fish_lldb.py");
 
 const FN = /^ {2};fsh\.fn (\d+) \d+$/;
 const AT = /^ {2};fsh\.at (\d+) \d+$/;

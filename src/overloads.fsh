@@ -12,11 +12,14 @@ import {
 import type {
   ClassMember,
   ClassNode,
+  Declarator,
   Expr,
   Func,
   Param,
+  Pattern,
   Span,
   Stmt,
+  TypeMember,
   TypeNode,
 } from "./parser.fsh";
 import {
@@ -24,6 +27,7 @@ import {
   cloneClassNode,
   cloneFunc,
   cloneParam,
+  cloneTypeMember,
   cloneTypeNode,
   rebuiltStmts,
 } from "./rebuild.fsh";
@@ -74,27 +78,16 @@ function takeFunc(s: Stmt): Func {
   return s.body;
 }
 
-/** @throws {CompileError} */
 function replaceStmtFunc(
   rewrites: Mut<Rewrites>,
   s: Ref<Stmt>,
   overloadNames: string[],
 ): void {
   if (s.kind === "function") {
-    if (s.async || s.generator)
-      throw unsupported(
-        "unsupported.overloadsAsyncFunctionsAndGenerators",
-        span(s),
-      );
     let implClone = cloneFunc(s);
     implClone.overloadNames = overloadNames;
     rewrites.replaceFunc(s, implClone);
   } else if (s.kind === "export" && s.body.kind === "function") {
-    if (s.body.async || s.body.generator)
-      throw unsupported(
-        "unsupported.overloadsAsyncFunctionsAndGenerators",
-        span(s.body),
-      );
     let implClone = cloneFunc(s.body);
     implClone.overloadNames = overloadNames;
     rewrites.replaceFunc(s.body, implClone);
@@ -139,8 +132,6 @@ export function lowerOverloads(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
     let run: Func[] = [];
     for (let m: usize = 0; m < k; m++) run.push(takeFunc(rem.pop()!));
     const implStmt = rem.pop()!;
-    // Check async/generator before building wrappers.
-    replaceStmtFunc(rewrites, implStmt, []);
     let wrappers: Func[] = [];
     let overloadNames: string[] = [];
     for (let n: usize = 0; run.length > 0; n++) {
@@ -154,6 +145,7 @@ export function lowerOverloads(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
   }
   holdsClasses(ids, rewrites, out);
   holdsNested(ids, rewrites, out);
+  holdsInterfaces(rewrites, out);
   rebuiltStmts(out, rewrites);
   return out;
 }
@@ -192,14 +184,18 @@ function signatureFunction(
     out.throws !== undefined
       ? out.throws
       : implThrowsClone(ids, implementation);
+  const shape = implShape(implementation);
   const [retType, body] = wrapped(
     ids,
     out.start,
     out.end,
     out.returnType,
     call,
+    shape,
   );
   out.id = nextId(ids);
+  out.async = shape === "async";
+  out.generator = false;
   out.name = `${fname} overload ${n + 1}`;
   out.params = params;
   out.returnType = retType;
@@ -262,11 +258,6 @@ function lowerRuns(ids: Mut<Ids>, rewrites: Mut<Rewrites>, list: Ref<Stmt[]>) {
     }
     const implStmt: Ref<Stmt> = list[j]!;
     let impl = funcCopy(implStmt);
-    if (impl.async || impl.generator)
-      throw unsupported(
-        "unsupported.overloadsAsyncFunctionsAndGenerators",
-        span(impl),
-      );
     let wrappers: Func[] = [];
     let overloadNames: string[] = [];
     for (let n: usize = 0; k + n < j; n++) {
@@ -423,11 +414,7 @@ function lowerMembers(
         mixed.start,
         mixed.end,
       );
-    if (impl.generator || impl.modifiers.includes("async"))
-      throw unsupported(
-        "unsupported.overloadsAsyncMethodsAndGeneratorMethods",
-        span(impl),
-      );
+    const shape = shapeOf(impl.modifiers.includes("async"), impl.generator);
     if (isStatic && c.name === undefined)
       throw unsupported(
         "unsupported.staticMethodOverloadsInUnnamedClasses",
@@ -496,6 +483,7 @@ function lowerMembers(
         sig.end,
         sig.returnType,
         call,
+        shape,
       );
       const overloadName = `${implName} overload ${n + 1}`;
       overloadNames.push(overloadName);
@@ -506,6 +494,9 @@ function lowerMembers(
       sig.body = body;
       sig.signature = true;
       sig.throws = throws;
+      sig.generator = false;
+      sig.modifiers = sig.modifiers.filter((m) => m !== "async");
+      if (shape === "async") sig.modifiers.push("async");
       wrappers.push(sig);
     }
     for (let w = wrappers; w.length > 0;) out.push(w.shift()!);
@@ -515,6 +506,41 @@ function lowerMembers(
     i = j;
   }
   return out;
+}
+
+// An interface's method declared with several signatures has each named apart as a class's
+// overloads are, `<name> overload <n>` in the order declared, so a class satisfies them with its
+// matching overloads by name and a call takes the first its arguments pass for.
+function holdsInterfaces(rewrites: Mut<Rewrites>, program: Ref<Stmt[]>) {
+  walkWhile({ of: "stmts", node: program }, (item) => {
+    if (
+      item.of === "stmt" &&
+      item.node.kind === "interface" &&
+      item.node.js === undefined
+    )
+      nameSignatures(rewrites, item.node.members);
+    return true;
+  });
+}
+
+function nameSignatures(rewrites: Mut<Rewrites>, members: Ref<TypeMember[]>) {
+  let counts = new Map<string, usize>();
+  for (const m of members) {
+    if (m.kind === "method" && m.static !== true && typeof m.name === "string")
+      counts.set(m.name, (counts.get(m.name) ?? 0) + 1);
+  }
+  let seen = new Map<string, usize>();
+  for (const m of members) {
+    if (m.kind !== "method" || m.static === true || typeof m.name !== "string")
+      continue;
+    const name = m.name;
+    if (counts.get(name)! < 2) continue;
+    const n = (seen.get(name) ?? 0) + 1;
+    seen.set(name, n);
+    let named = cloneTypeMember(m);
+    if (named.kind === "method") named.name = `${name} overload ${n}`;
+    rewrites.replaceTypeMember(m, named);
+  }
 }
 
 // A signature's parameters as its function's: a destructured one named, since it is only passed on.
@@ -566,7 +592,29 @@ function argument(ids: Mut<Ids>, p: Ref<Param>): Expr {
     : name;
 }
 
-// The signature's body: the implementation's call, its value given as the signature's type.
+// What a signature's function is, from its implementation: an async implementation's is async
+// and awaits it, a generator's hands on the generator it makes, and any other calls it plainly.
+type Shape = "plain" | "async" | "generator";
+
+function shapeOf(async: boolean, generator: boolean): Shape {
+  return generator ? "generator" : async ? "async" : "plain";
+}
+
+function implShape(s: Ref<Stmt>): Shape {
+  if (s.kind === "function") return shapeOf(s.async, s.generator);
+  if (s.kind === "export" && s.body.kind === "function")
+    return shapeOf(s.body.async, s.body.generator);
+  return "plain";
+}
+
+function isVoid(t: Ref<TypeNode>): boolean {
+  return t.kind === "ref" && t.name === "void" && t.args.length === 0;
+}
+
+// The signature's body: the implementation's call, its value given as the signature's type. An
+// async one's value is the awaited call's, narrowed to its `Promise<T>`'s T. A generator's is the
+// implementation's generator itself, which the signature's type has to fit as written, since
+// what it yields is only known as it runs.
 /** @throws {CompileError} */
 function wrapped(
   ids: Mut<Ids>,
@@ -574,19 +622,91 @@ function wrapped(
   end: usize,
   returnType: TypeNode | undefined,
   call: Expr,
+  shape: Shape,
 ): [TypeNode | undefined, Stmt[]] {
   if (returnType === undefined)
     throw catalogued("E0410", "overloads.needsReturnType", [], start, end);
-  if (
-    returnType.kind === "ref" &&
-    returnType.name === "void" &&
-    returnType.args.length === 0
-  ) {
+  if (shape === "generator")
+    return [
+      returnType,
+      [{ id: nextId(ids), kind: "return", value: call, start, end }],
+    ];
+  if (shape === "async") {
+    if (
+      returnType.kind !== "ref" ||
+      returnType.name !== "Promise" ||
+      returnType.args.length !== 1
+    )
+      throw catalogued(
+        "E0305",
+        "check.asyncReturnType",
+        [],
+        returnType.start,
+        returnType.end,
+      );
+    const awaited: Expr = {
+      id: nextId(ids),
+      kind: "unary",
+      op: "await",
+      operand: call,
+      start,
+      end,
+    };
+    if (isVoid(returnType.args[0]!))
+      return [
+        returnType,
+        [{ id: nextId(ids), kind: "expr", expr: awaited, start, end }],
+      ];
+    const gives = cloneTypeNode(returnType.args[0]!);
+    // Named first, since an await is taken only as a statement's whole value.
+    const result: Expr = {
+      id: nextId(ids),
+      kind: "ident",
+      name: "overload result",
+      start,
+      end,
+    };
+    const target: Pattern = {
+      id: nextId(ids),
+      kind: "ident",
+      name: "overload result",
+      start,
+      end,
+    };
+    const declaration: Declarator = {
+      id: nextId(ids),
+      target,
+      type: undefined,
+      init: awaited,
+      start,
+      end,
+    };
+    const named: Stmt = {
+      id: nextId(ids),
+      kind: "let",
+      keyword: "const",
+      declarations: [declaration],
+      start,
+      end,
+    };
+    const value: Expr = {
+      id: nextId(ids),
+      kind: "nonNull",
+      expr: result,
+      narrows: gives,
+      start,
+      end,
+    };
+    return [
+      returnType,
+      [named, { id: nextId(ids), kind: "return", value, start, end }],
+    ];
+  }
+  if (isVoid(returnType))
     return [
       returnType,
       [{ id: nextId(ids), kind: "expr", expr: call, start, end }],
     ];
-  }
   const [ret1, ret2] = dup(returnType);
   const value: Expr = {
     id: nextId(ids),

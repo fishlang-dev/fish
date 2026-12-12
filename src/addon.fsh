@@ -380,13 +380,13 @@ class Converters {
       case "string":
         more(body, [
           `  if (unsafe { fishaddon_kind(env, v) } !== 4) throw new TypeError(\`\${at} must be a string\`);`,
-          "  return fishaddon_text(env, v);",
+          "  return _fishaddon_text(env, v);",
         ]);
         break;
       case "bigint":
         more(body, [
           `  if (unsafe { fishaddon_kind(env, v) } !== 9) throw new TypeError(\`\${at} must be a bigint\`);`,
-          "  return fishaddon_bigint(fishaddon_text(env, unsafe { fishaddon_bigint_text(env, v) }));",
+          "  return _fishaddon_bigint(_fishaddon_text(env, unsafe { fishaddon_bigint_text(env, v) }));",
         ]);
         break;
       case "bytes":
@@ -471,7 +471,7 @@ class Converters {
         body.push("  return unsafe { fishaddon_make_bool(env, x ? 1 : 0) };");
         break;
       case "string":
-        body.push("  return fishaddon_string(env, x);");
+        body.push("  return _fishaddon_string(env, x);");
         break;
       case "bigint":
         more(body, [
@@ -564,7 +564,7 @@ declare function fishaddon_deferred(env: Ptr<u8>): i64;
 declare function fishaddon_promise(id: i64): Ptr<u8>;
 declare function fishaddon_settle(id: i64, ok: i32, text: Ptr<u8>, size: i64): void;
 
-function fishaddon_text(env: Ptr<u8>, v: Ptr<u8>): string {
+function _fishaddon_text(env: Ptr<u8>, v: Ptr<u8>): string {
   const size = unsafe { fishaddon_string_size(env, v) };
   let bytes: u8[] = new Array(size + 1).fill(0 as u8);
   unsafe { fishaddon_string_copy(env, v, mutPtrOf(bytes[0]), size + 1) };
@@ -573,23 +573,23 @@ function fishaddon_text(env: Ptr<u8>, v: Ptr<u8>): string {
 }
 
 // A bigint from the decimal text JavaScript's String gives one.
-function fishaddon_bigint(text: string): bigint {
+function _fishaddon_bigint(text: string): bigint {
   let n: bigint = 0n;
   for (const c of text) if (c !== "-") n = n * 10n + BigInt(c.charCodeAt(0) - 48);
   return text.startsWith("-") ? -n : n;
 }
 
-function fishaddon_string(env: Ptr<u8>, s: Ref<string>): Ptr<u8> {
+function _fishaddon_string(env: Ptr<u8>, s: Ref<string>): Ptr<u8> {
   const bytes = new TextEncoder().encode(s);
   return unsafe { fishaddon_make_string(env, bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
 }
 
-function fishaddon_thrown(env: Ptr<u8>, type: i32, message: Ref<string>): Ptr<u8> {
+function _fishaddon_thrown(env: Ptr<u8>, type: i32, message: Ref<string>): Ptr<u8> {
   const bytes = new TextEncoder().encode(message);
   return unsafe { fishaddon_throw(env, type, bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
 }
 
-function fishaddon_settled(id: i64, ok: i32, text: Ref<string>): void {
+function _fishaddon_settled(id: i64, ok: i32, text: Ref<string>): void {
   const bytes = new TextEncoder().encode(text);
   unsafe { fishaddon_settle(id, ok, bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
 }
@@ -617,17 +617,17 @@ function wrapper(e: Ref<Export>, conv: Mut<Converters>): string {
       .join("");
     const done =
       e.returns.kind === "void"
-        ? [`    await ${call};`, `    fishaddon_settled(id, 1, "null");`]
+        ? [`    await ${call};`, `    _fishaddon_settled(id, 1, "null");`]
         : [
             `    const r = await ${call};`,
-            "    fishaddon_settled(id, 1, JSON.stringify(r));",
+            "    _fishaddon_settled(id, 1, JSON.stringify(r));",
           ];
     const run = e.throws
       ? [
           "  try {",
           ...done,
           "  } catch (e) {",
-          "    fishaddon_settled(id, 0, e.message);",
+          "    _fishaddon_settled(id, 0, e.message);",
           "  }",
         ]
       : done.map((l) => l.slice(2));
@@ -647,7 +647,7 @@ function wrapper(e: Ref<Export>, conv: Mut<Converters>): string {
         "  try {",
         ...lines,
         "  } catch (e) {",
-        "    return fishaddon_thrown(env, e instanceof TypeError ? 1 : 0, e.message);",
+        "    return _fishaddon_thrown(env, e instanceof TypeError ? 1 : 0, e.message);",
         "  }",
       ]
     : lines.map((l) => l.slice(2));

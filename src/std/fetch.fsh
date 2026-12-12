@@ -30,6 +30,7 @@ async function fetch(
     req.headers.set("accept-encoding", __fetchCodings());
   try {
     let res = await __fetchFollow(req, unix, ca, keep, jar);
+    res.type = "basic";
     __fetchDecode(res);
     if (taping === 2) {
       if (res.__streamed()) {
@@ -150,6 +151,7 @@ function __fetchReplay(method: string, url: string): Response throws IoError {
   });
   res.url = found.final.clone();
   res.redirected = found.final !== found.url;
+  res.type = "basic";
   return res;
 }
 

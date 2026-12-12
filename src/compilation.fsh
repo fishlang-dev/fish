@@ -77,6 +77,7 @@ import {
 // from, and what the project's lints found.
 // `syntax`: when present, a file's syntax errors are kept here as it loads, and the statements
 // around them loaded, so an editor's check reports them with what checking the rest finds.
+// `importWarnings`: the imports linking found unused.
 // `reads`: the files the entry's package lets comptime read.
 // `readsAt`: the reads of the package holding each of the program's files, by the file's base, in
 // order, which comptime reads by.
@@ -84,6 +85,7 @@ import {
 // is, with its text when it could be read. `css`: the stylesheet it names under `[jsx] stylesheet`,
 // the same way. `topology`: the topology file saying which services are linked into the binary
 // and which are reached over HTTP.
+// `tests`: the program is compiled with its tests, so its test files may import dev-dependencies.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session;
@@ -104,11 +106,13 @@ export type Compilation = {
   published?: Set<string>;
   editionWarnings?: CompileError[];
   syntax?: CompileError[];
+  importWarnings?: CompileError[];
   reads?: Reads;
   readsAt?: ReadsAt;
   sql?: SqlSchemaFile;
   css?: SqlSchemaFile;
   topology?: SqlSchemaFile;
+  tests?: boolean;
 };
 export type ReadsAt = { base: usize; reads?: Reads }[];
 
@@ -376,6 +380,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
             path: c.topology!.path,
             text: c.topology!.text,
           },
+    tests: c.tests,
   };
 }
 
@@ -458,6 +463,7 @@ export type Tables = {
   published?: Compilation["published"];
   editionWarnings?: Compilation["editionWarnings"];
   syntax?: Compilation["syntax"];
+  importWarnings?: Compilation["importWarnings"];
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
   looked: string[];
@@ -466,6 +472,7 @@ export type Tables = {
   sql?: SqlSchemaFile;
   css?: SqlSchemaFile;
   topology?: SqlSchemaFile;
+  tests?: boolean;
   // The classes the program's JSX writes as literals, checked against `css`, which
   // `Html.stylesheet()` keeps the rules of.
   cssUsed: Set<string>;
@@ -497,6 +504,11 @@ export type Tables = {
   nestedFunctions: NodeMap<Expr, string>;
   // The bindings nested function declarations make, and closures' captures of them.
   nestedBindings: Set<LocalId>;
+  // Every local a check assigned to, wrote a field of, lent mutably or called a mutating method on,
+  // and the `let`s `const` could declare as they are: one name, a value, and the type `const` gives.
+  // A `let` in the second and not the first warns that it could be a `const`.
+  changed: Set<LocalId>;
+  constable: Set<LocalId>;
   // The generic functions written inside bodies, each lifted to a function of its own, by the
   // statement that declared it, or the generic arrow written as a value.
   liftedFunctions: NodeMap<Stmt | Expr, { name: string; symbol: string }>;
@@ -546,6 +558,10 @@ export type Tables = {
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
+  // By pattern id, the member each typed arm of the match a method call on a union of classes became tests for.
+  unionArms: Map<usize, Type>;
+  // By match id, the T a method call on a union of classes proves, its members' `this is T`.
+  thisPredicates: Map<usize, Type>;
   // The `update` calls a statement changing `m.get(k)!` in place became; a missing key panics, as
   // the `!` would.
   entryUpdates: NodeSet<Expr>;
@@ -586,6 +602,12 @@ export type Tables = {
   // The calls `f.call`, `f.apply` and `f.bind` make of a function with a `this` parameter, the
   // only calls it takes.
   thisCalls: NodeSet<Expr>;
+  // The name JavaScript gives each arrow, from where it is written or the function it stands for,
+  // which `console.log` prints it under.
+  arrowNames: NodeMap<Expr, string>;
+  // The arguments given for a package's callback parameters, which may throw: JS gets the error
+  // as an exception, and the call throws a JsError.
+  jsThrowing: NodeSet<Expr>;
   // The arrows standing for a class named as a value, each constructing it, and the calls `new`
   // makes of such a value, the only calls it takes.
   constructArrows: NodeSet<Expr>;
@@ -609,6 +631,8 @@ export type Tables = {
   // `handle.abort()` calls and `handle.isFinished` reads.
   abortCalls: NodeSet<Expr>;
   finishedReads: NodeSet<Expr>;
+  // Reads of a `!` field's own slot, `T | null`, under the `!` every other read of it became.
+  definiteSlots: NodeSet<Expr>;
   // std:util's `format` calls.
   formatCalls: NodeSet<Expr>;
   // The timer calls written in a program, rewritten into the std's own, and the async arrows
@@ -653,6 +677,8 @@ export type Tables = {
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
+  // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.
+  jsonArgs: NodeSet<Expr>;
   // The `Date.now()`, `performance.now()` and `Math.random()` calls, by which each is: each reads
   // the world outside the program, so none has a value while compiling.
   clocks: NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">;
@@ -728,6 +754,8 @@ export type Tables = {
   timerCalls: NodeMap<Expr, "timerSet" | "timerNext" | "timerClear">;
   // The test hook's `jsEvaluate(source)` calls, each running a JS module.
   jsEvaluations: NodeSet<Expr>;
+  // std's `exitHookSet` calls, which hand a listener to the runtime.
+  exitHooks: NodeSet<Expr>;
   // The `v === null` and `v === undefined` tests of a JsValue: what is tested, and for which.
   jsEmptyTests: NodeMap<Expr, [Expr, "null" | "undefined"]>;
   // The reads of a package's consts, by the export each reads.
@@ -839,12 +867,14 @@ export function newTables({
   published,
   editionWarnings,
   syntax,
+  importWarnings,
   looked,
   reads,
   readsAt,
   sql,
   css,
   topology,
+  tests,
   typing,
   arenas,
   upcasts,
@@ -864,12 +894,14 @@ export function newTables({
     published,
     editionWarnings,
     syntax,
+    importWarnings,
     looked,
     reads,
     readsAt,
     sql,
     css,
     topology,
+    tests,
     cssUsed: new Set<string>(),
     comptimeNotes: [],
     typing,
@@ -887,6 +919,8 @@ export function newTables({
     numberKeys: new Map<LocalId, string>(),
     nestedFunctions: new NodeMap<Expr, string>(),
     nestedBindings: new Set<LocalId>(),
+    changed: new Set<LocalId>(),
+    constable: new Set<LocalId>(),
     liftedFunctions: new NodeMap<
       Stmt | Expr,
       { name: string; symbol: string }
@@ -911,6 +945,8 @@ export function newTables({
       { name: "keys" | "values" | "entries"; object: Expr }
     >(),
     dictCalls: new NodeSet<Expr>(),
+    unionArms: new Map<usize, Type>(),
+    thisPredicates: new Map<usize, Type>(),
     entryUpdates: new NodeSet<Expr>(),
     fills: new NodeSet<Expr>(),
     filling: new NodeSet<Expr>(),
@@ -929,6 +965,8 @@ export function newTables({
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
     thisCalls: new NodeSet<Expr>(),
+    arrowNames: new NodeMap<Expr, string>(),
+    jsThrowing: new NodeSet<Expr>(),
     constructArrows: new NodeSet<Expr>(),
     constructCalls: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),
@@ -941,6 +979,7 @@ export function newTables({
     joinCalls: new NodeSet<Expr>(),
     abortCalls: new NodeSet<Expr>(),
     finishedReads: new NodeSet<Expr>(),
+    definiteSlots: new NodeSet<Expr>(),
     formatCalls: new NodeSet<Expr>(),
     timerSets: new NodeSet<Expr>(),
     timerWrappers: new NodeSet<Expr>(),
@@ -961,6 +1000,7 @@ export function newTables({
     links: [],
     linkCalls: new NodeSet<Expr>(),
     printed: new NodeSet<Expr>(),
+    jsonArgs: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
@@ -998,6 +1038,7 @@ export function newTables({
     jsCalledAt: new Map<BodyId, Expr>(),
     timerCalls: new NodeMap<Expr, "timerSet" | "timerNext" | "timerClear">(),
     jsEvaluations: new NodeSet<Expr>(),
+    exitHooks: new NodeSet<Expr>(),
     jsEmptyTests: new NodeMap<Expr, [Expr, "null" | "undefined"]>(),
     jsExports: new NodeMap<Expr, JsName>(),
     jsCalls: new NodeMap<Expr, JsName>(),
@@ -1565,7 +1606,15 @@ export type Record = {
   quote?: usize;
 };
 
-export type Items = { kind: "array"; items: Value[]; quote?: usize };
+// `storage`, stamped while `fishc test --check-unsafe` runs when a raw pointer is first taken into
+// the array, names its buffer: growing, shrinking or replacing the array leaves it unstamped, so a
+// pointer taken before then is known to dangle.
+export type Items = {
+  kind: "array";
+  items: Value[];
+  quote?: usize;
+  storage?: usize;
+};
 
 // A data-carrying enum's member and its payload.
 export type Variant = { kind: "variant"; type: VariantType; args: Value[] };
@@ -1616,6 +1665,25 @@ export type Place =
       at: Span;
     };
 
+// A raw pointer while `fishc test --check-unsafe` interprets unsafe code: the place it points into,
+// an array's when `inArray` and the value's own otherwise, or none for a null pointer; the element
+// it is at and how many the allocation holds; the serial of the call the place lives in, as a
+// returned call's frame index is used again; the array's storage stamp; and the size and alignment
+// of what it points at, which an address made from it counts bytes by.
+export type PointerAt = {
+  to: Place | undefined;
+  inArray: boolean;
+  index: bigint;
+  length: bigint;
+  serial: usize;
+  storage: usize;
+  size: bigint;
+  align: bigint;
+};
+// Held in a one-element array, so a Value is no larger than its other members: the interpreter's
+// frames hold many, and how deep comptime calls can nest depends on their size.
+export type Pointer = { kind: "pointer"; at: PointerAt[] };
+
 // A value while compiling: an integer as a bigint, a float as a number, a boolean, a string,
 // null for an empty Option, or an aggregate. Objects are values in Fish, moved rather than shared,
 // so a JS reference stands for one.
@@ -1632,9 +1700,10 @@ export type Value =
   | Interior
   | Table
   | Member
-  | Place;
+  | Place
+  | Pointer;
 
-export type Kind = "Map" | "Set" | "Array" | "Promise";
+export type Kind = "Map" | "Set" | "Array" | "Promise" | "Error" | "RawJSON";
 
 // Whether a member of `v` has key `x`, for `"x" in v`: "both" when its `x` is optional, since a
 // value may have left it out.

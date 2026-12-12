@@ -149,10 +149,17 @@ test("R5 finds the arguments object, but not a binding of that name", () => {
 test("R6 finds Symbol, but not a name the file declares", () => {
   list(
     hits(
-      'const s = Symbol("s");\nclass C {\n  *[Symbol.asyncIterator]() {}\n}\nlet t: Symbol;\n',
+      'const s = Symbol("s");\nclass C {\n  *[Symbol.species]() {}\n}\nlet t: Symbol;\n',
     ),
     ["R6 Symbol", "R6 Symbol", "R6 Symbol"],
     "Symbol",
+  );
+  list(
+    hits(
+      "class C {\n  async *[Symbol.asyncIterator]() {}\n}\nconst it = c[Symbol.asyncIterator]();\n",
+    ),
+    [],
+    "Symbol.asyncIterator",
   );
   list(
     hits(

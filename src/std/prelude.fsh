@@ -41,6 +41,160 @@ function __numberIsSafeInteger(x: f64): boolean {
   );
 }
 
+function __absolute(x: f64): f64 {
+  return x < 0.0 ? -x : x;
+}
+// Math.sumPrecise: the exact sum, rounded once, kept as Shewchuk's non-overlapping partials. A sum
+// past f64's range is carried as a count of 2**1024 beside them, as the proposal's reference does.
+function __mathSumPrecise(xs: Iterable<f64>): f64 {
+  const big = 8.98846567431158e307;
+  const halfUlp = 9.9792015476736e291;
+  let partials: f64[] = [];
+  let count: usize = 0;
+  let overflow = 0.0;
+  let special = 0.0;
+  let nonFinite = false;
+  let negativeZeros = true;
+  for (const value of xs) {
+    if (value - value !== 0.0) {
+      special = !nonFinite || value === special ? value : 0.0 / 0.0;
+      nonFinite = true;
+      continue;
+    }
+    if (nonFinite) continue;
+    if (negativeZeros) {
+      if (value === 0.0 && 1.0 / value < 0.0) continue;
+      negativeZeros = false;
+    }
+    let x = value;
+    let used: usize = 0;
+    for (let i: usize = 0; i < count; i++) {
+      let y = partials[i]!;
+      if (__absolute(x) < __absolute(y)) {
+        const t = x;
+        x = y;
+        y = t;
+      }
+      let hi = x + y;
+      let lo = y - (hi - x);
+      if (hi - hi !== 0.0) {
+        const sign = hi > 0.0 ? 1.0 : -1.0;
+        overflow += sign;
+        x = x - sign * big - sign * big;
+        if (__absolute(x) < __absolute(y)) {
+          const t = x;
+          x = y;
+          y = t;
+        }
+        hi = x + y;
+        lo = y - (hi - x);
+      }
+      if (lo !== 0.0) {
+        partials[used] = lo;
+        used++;
+      }
+      x = hi;
+    }
+    count = used;
+    if (x !== 0.0) {
+      if (count < partials.length) partials[count] = x;
+      else partials.push(x);
+      count++;
+    }
+  }
+  if (nonFinite) return special;
+  if (negativeZeros) return -0.0;
+  let m = count;
+  let hi = 0.0;
+  let lo = 0.0;
+  if (overflow !== 0.0) {
+    const next = m > 0 ? partials[m - 1]! : 0.0;
+    if (m > 0) m--;
+    if (
+      overflow > 1.0 ||
+      overflow < -1.0 ||
+      (overflow > 0.0 && next > 0.0) ||
+      (overflow < 0.0 && next < 0.0)
+    )
+      return overflow > 0.0 ? 1.0 / 0.0 : -1.0 / 0.0;
+    const x = overflow * big;
+    const y = next / 2.0;
+    hi = x + y;
+    lo = (y - (hi - x)) * 2.0;
+    // Half an ulp below 2**1024 rounds to infinity unless a smaller partial pulls it back down.
+    if (2.0 * hi - 2.0 * hi !== 0.0) {
+      if (hi > 0.0)
+        return hi === big && lo === -halfUlp && m > 0 && partials[m - 1]! < 0.0
+          ? 1.7976931348623157e308
+          : 1.0 / 0.0;
+      return hi === -big && lo === halfUlp && m > 0 && partials[m - 1]! > 0.0
+        ? -1.7976931348623157e308
+        : -1.0 / 0.0;
+    }
+    if (lo !== 0.0) {
+      if (m < partials.length) partials[m] = lo;
+      else partials.push(lo);
+      m++;
+      lo = 0.0;
+    }
+    hi *= 2.0;
+  }
+  while (m > 0) {
+    const x = hi;
+    const y = partials[m - 1]!;
+    m--;
+    hi = x + y;
+    lo = y - (hi - x);
+    if (lo !== 0.0) break;
+  }
+  // A remainder of exactly half an ulp rounds by the sign of the next partial down.
+  if (
+    m > 0 &&
+    ((lo < 0.0 && partials[m - 1]! < 0.0) ||
+      (lo > 0.0 && partials[m - 1]! > 0.0))
+  ) {
+    const y = lo * 2.0;
+    const x = hi + y;
+    if (y === x - hi) hi = x;
+  }
+  return hi;
+}
+
+// RegExp.escape(s) where s isn't a literal; the checker folds a literal's with src/regex.fsh's
+// regexEscape, which this matches.
+function __regexpEscape(s: string): string {
+  let out = "";
+  for (const c of s) {
+    const p = c.codePointAt(0)!;
+    const alnum =
+      (p >= 0x30 && p <= 0x39) ||
+      (p >= 0x41 && p <= 0x5a) ||
+      (p >= 0x61 && p <= 0x7a);
+    const space =
+      p === 0x20 ||
+      p === 0xa0 ||
+      p === 0x1680 ||
+      (p >= 0x2000 && p <= 0x200a) ||
+      p === 0x2028 ||
+      p === 0x2029 ||
+      p === 0x202f ||
+      p === 0x205f ||
+      p === 0x3000 ||
+      p === 0xfeff;
+    if (out.length === 0 && alnum) out += `\\x${p.toString(16)}`;
+    else if ("^$\\.*+?()[]{}|/".includes(c)) out += `\\${c}`;
+    else if (p >= 0x09 && p <= 0x0d)
+      out += `\\${["t", "n", "v", "f", "r"][(p - 0x09) as usize]!}`;
+    else if (",-=<>#&!%:;@~'`\"".includes(c) || space)
+      out +=
+        p <= 0xff
+          ? `\\x${p.toString(16).padStart(2, "0")}`
+          : `\\u${p.toString(16).padStart(4, "0")}`;
+    else out += c;
+  }
+  return out;
+}
+
 function __arrayChars(s: string): string[] {
   let out: string[] = [];
   for (const c of s) out.push(c);
@@ -49,6 +203,11 @@ function __arrayChars(s: string): string[] {
 function __arrayCollect<T>(g: Generator<T>): T[] {
   let out: T[] = [];
   for (const x of g) out.push(x);
+  return out;
+}
+async function __arrayCollectAsync<T>(g: AsyncGenerator<T>): Promise<T[]> {
+  let out: T[] = [];
+  for await (const x of g) out.push(x);
   return out;
 }
 // What 'Array.from' and a spread make of an 'Iterable' parameter, looped over as 'for...of' loops
@@ -62,6 +221,13 @@ function __arrayFromIterableRef<T>(xs: Ref<Iterable<T>>): T[] {
   let out: T[] = [];
   for (const x of xs) out.push(x.clone());
   return out;
+}
+// Iterator.from(xs): what 'for...of' reads from xs, one value at a time.
+function* __iteratorFrom<T>(xs: Iterable<T>): Generator<T> {
+  for (const x of xs) yield x;
+}
+function* __iteratorFromRef<T>(xs: Ref<Iterable<T>>): Generator<T> {
+  for (const x of xs) yield x.clone();
 }
 function* __iterMap<T, U>(
   g: Generator<T>,
@@ -196,6 +362,41 @@ function __iterFind<T>(
 function __iterCount(n: i64): i64 | null {
   if (n < 0) return null;
   return n;
+}
+// The size 'chunk' was given, or nothing when it is below 1, which panics at the call.
+function __iterSize(n: i64): i64 | null {
+  if (n < 1) return null;
+  return n;
+}
+function* __iterWithIndex<T>(g: Generator<T>): Generator<[i64, T]> {
+  let i = 0;
+  for (const x of g) {
+    yield [i, x];
+    i++;
+  }
+}
+// Ends as soon as either ends; 'b' isn't pulled once 'a' has ended.
+function* __iterZip<T, U>(a: Generator<T>, b: Generator<U>): Generator<[T, U]> {
+  let other = b;
+  for (const x of a) {
+    const y = other.next();
+    if (y.done === true) return;
+    yield [x, y.value];
+  }
+}
+function* __iterChunk<T>(g: Generator<T>, n: i64): Generator<T[]> {
+  let out: T[] = [];
+  let k = 0;
+  for (const x of g) {
+    out.push(x);
+    k++;
+    if (k === n) {
+      yield out;
+      out = [];
+      k = 0;
+    }
+  }
+  if (k > 0) yield out;
 }
 function __arrayRange(n: i64): i64[] {
   let out: i64[] = [];
@@ -567,13 +768,56 @@ interface ErrorLike {
   message: string;
 }
 type ErrorOptions = { cause?: Dyn<ErrorLike> };
+declare function fsh_rt_stack_depth(): i64;
+declare function fsh_rt_stack_fill(out: MutPtr<u64>, count: i64): void;
+declare function fsh_rt_stack_text(
+  frames: Ptr<u64>,
+  count: i64,
+  out: MutPtr<u8>,
+  room: i64,
+): i64;
+// Where an Error is made: the program's innermost frames, at most 10 as V8 keeps, each a pair of
+// the runtime's static site and name, so nothing is formatted until stack is read. A release build
+// keeps no frames, and comptime and a js build, which can't call C, are given none.
+function __stackCapture(): u64[] {
+  const count = unsafe { fsh_rt_stack_depth() };
+  if (count === 0) return [];
+  let out: u64[] = new Array(count * 2).fill(0 as u64);
+  unsafe {
+    fsh_rt_stack_fill(mutPtrOf(out[0]), count);
+  }
+  return out;
+}
+// An Error's stack as V8 writes one: its name and message, then a line per frame.
+function __stackText(
+  name: Ref<string>,
+  message: Ref<string>,
+  frames: Ref<u64[]>,
+): string {
+  const head = message.length === 0 ? name.clone() : name + ": " + message;
+  const count = (frames.length / 2) as i64;
+  if (count === 0) return head;
+  let text: u8[] = [0 as u8];
+  const size = unsafe {
+    fsh_rt_stack_text(ptrOf(frames[0]), count, mutPtrOf(text[0]), 0)
+  };
+  text = new Array(size + 1).fill(0 as u8);
+  unsafe {
+    fsh_rt_stack_text(ptrOf(frames[0]), count, mutPtrOf(text[0]), size + 1);
+  }
+  return head + unsafe { fromCString(ptrOf(text[0])) };
+}
 class Error {
   name: string = "Error";
   message: string;
   cause: Dyn<ErrorLike> | null = null;
+  #frames: u64[] = __stackCapture();
   constructor(message?: string, options?: ErrorOptions) {
     this.message = message ?? "";
     this.cause = options?.cause ?? null;
+  }
+  get stack(): string {
+    return __stackText(this.name, this.message, this.#frames);
   }
 }
 // What JavaScript throws for a value of the wrong kind, as 'new URL' does for one that isn't a URL.
@@ -581,9 +825,13 @@ class TypeError {
   name: string = "TypeError";
   message: string;
   cause: Dyn<ErrorLike> | null = null;
+  #frames: u64[] = __stackCapture();
   constructor(message?: string, options?: ErrorOptions) {
     this.message = message ?? "";
     this.cause = options?.cause ?? null;
+  }
+  get stack(): string {
+    return __stackText(this.name, this.message, this.#frames);
   }
 }
 // Error's fields of its own, printing as an Error does, until a generic class can extend one.
@@ -592,8 +840,12 @@ class AggregateError<E> {
   message: string = "All promises were rejected";
   cause: Dyn<ErrorLike> | null = null;
   errors: E[];
+  #frames: u64[] = __stackCapture();
   constructor(errors: E[]) {
     this.errors = errors;
+  }
+  get stack(): string {
+    return __stackText(this.name, this.message, this.#frames);
   }
 }
 // new Promise(executor): the executor runs now, given callables that settle a one-value cell,
@@ -759,6 +1011,26 @@ async function __timerRun(running: Promise<void>): Promise<void> {
 function __timeoutClear(id: Timeout | null): void {
   if (id !== null) timerClear(id);
 }
+// A timer's unref(), ref() and hasRef(), as Node's Timeout has them: an unref'd timer still runs
+// while the program does, but doesn't keep it running.
+declare function fsh_rt_timeout_unref(id: i64): void;
+declare function fsh_rt_timeout_ref(id: i64): void;
+declare function fsh_rt_timeout_has_ref(id: i64): i32;
+function __timeoutUnref(id: Timeout): Timeout {
+  unsafe {
+    fsh_rt_timeout_unref(id);
+  }
+  return id;
+}
+function __timeoutRef(id: Timeout): Timeout {
+  unsafe {
+    fsh_rt_timeout_ref(id);
+  }
+  return id;
+}
+function __timeoutHasRef(id: Timeout): boolean {
+  return unsafe { fsh_rt_timeout_has_ref(id) } !== 0;
+}
 // Promise.resolve(v) and Promise.reject(e).
 async function __promiseResolve<T>(value: T): Promise<T> {
   return value;
@@ -769,6 +1041,44 @@ async function __promiseReject<T, E>(reason: E): Promise<T> throws E {
 }
 async function __promiseRejectVoid<E>(reason: E): Promise<void> throws E {
   throw reason;
+}
+// Promise.try(f): f runs now, and its promise gives what it gave or throws what it threw.
+function __promiseTry<T, E>(f: () => T throws E) {
+  let outcome: { ok: true; value: T } | { ok: false; reason: E };
+  try {
+    outcome = { ok: true, value: f() };
+  } catch (reason) {
+    outcome = { ok: false, reason };
+  }
+  return __promiseOutcome<T, E>(outcome);
+}
+async function __promiseOutcome<T, E>(
+  outcome: { ok: true; value: T } | { ok: false; reason: E },
+): Promise<T> throws E {
+  if (outcome.ok === true) return outcome.value;
+  throw outcome.reason;
+}
+function __promiseTryVoid<E>(f: () => void throws E) {
+  let outcome: { ok: true } | { ok: false; reason: E };
+  try {
+    f();
+    outcome = { ok: true };
+  } catch (reason) {
+    outcome = { ok: false, reason };
+  }
+  return __promiseOutcomeVoid<E>(outcome);
+}
+async function __promiseOutcomeVoid<E>(
+  outcome: { ok: true } | { ok: false; reason: E },
+): Promise<void> throws E {
+  if (outcome.ok === false) throw outcome.reason;
+}
+function __promiseTrySafe<T>(f: () => T) {
+  return __promiseResolve<T>(f());
+}
+function __promiseTrySafeVoid(f: () => void) {
+  f();
+  return __promiseResolveVoid();
 }
 class ParseArgsError {
   message: string;
@@ -781,6 +1091,28 @@ class ParseArgsError {
 class TextEncoder {
   encode(input: string): u8[] {
     return utf8Encode(input);
+  }
+  // Writes as many whole characters of input's UTF-8 as fit into destination from its start, and
+  // says how many UTF-16 units it read and bytes it wrote; a lone surrogate is U+FFFD, one unit
+  // read for its three bytes, as a four-byte character is two read.
+  encodeInto(
+    input: string,
+    destination: Mut<u8[]>,
+  ): { read: i64; written: i64 } {
+    const bytes = utf8Encode(input);
+    const room = destination.length;
+    let i: usize = 0;
+    let read: i64 = 0;
+    while (i < bytes.length) {
+      const lead = bytes[i];
+      const size: usize =
+        lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+      if (i + size > room) break;
+      for (let k: usize = 0; k < size; k++) destination[i + k] = bytes[i + k];
+      i += size;
+      read += size === 4 ? 2 : 1;
+    }
+    return { read, written: i as i64 };
   }
 }
 // A streaming decode's state: the bytes of a character the last chunk stopped inside, whether the

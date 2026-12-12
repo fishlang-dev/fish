@@ -1,0 +1,12 @@
+{
+  "name": "bun-plugin-fish",
+  "version": "0.1.4",
+  "description": "Import .fsh files from Bun: each is compiled by fishc to a cached native addon",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./preload": "./preload.ts"
+  },
+  "files": ["index.ts", "preload.ts"]
+}

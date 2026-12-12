@@ -22,6 +22,7 @@ import {
   type LiteralType,
   type VariantType,
   type BrandType,
+  type ClosureType,
   type Refinement,
   refinementWants,
   type Type,
@@ -73,14 +74,17 @@ export class Rendering<H extends CodegenHost> {
   }
 
   // An argument's description: its kind and value, and for a value with parts its String(x) when
-  // `need.text` and its inspect tree, cut at `need.depth`, when that isn't -1. A union is
-  // described by its member.
+  // `need.text`, its inspect tree, cut at `need.depth`, when that isn't -1, and its JSON when
+  // `need.json`. A union is
+  // described by its member. `start`, when given, is the depth the tree starts at, worked out
+  // while running.
   describe(
     this: Mut<this>,
     at: string,
     v: string,
     type: Type,
-    need: Ref<{ text: boolean; depth: i64 }>,
+    need: Ref<{ text: boolean; depth: i64; json: boolean }>,
+    start: string,
   ): void {
     const t = this.host.tables.typing.lower(type);
     const r = this.host.recOf(t);
@@ -108,7 +112,7 @@ export class Rendering<H extends CodegenHost> {
         iAt++;
         this.host.startBlock(cases[i as usize]!);
         const convert2 = this.host.convert(v, t, m);
-        this.describe(at, convert2, members[i as usize]!, need);
+        this.describe(at, convert2, members[i as usize]!, need, start);
         this.host.emit(`br label %${end}`);
       }
       this.host.startBlock(end);
@@ -181,9 +185,15 @@ export class Rendering<H extends CodegenHost> {
       put(this.host, 3, "ptr", chosen);
       const chosen2 =
         need.depth >= 0
-          ? this.inspectTree(v, type, String(2 - need.depth))
+          ? this.inspectTree(
+              v,
+              type,
+              start !== "" ? start : String(2 - need.depth),
+            )
           : "null";
       put(this.host, 4, "ptr", chosen2);
+      const json = need.json ? this.glueCode().jsonText(v, type) : "null";
+      put(this.host, 5, "ptr", json);
     }
   }
 
@@ -484,6 +494,14 @@ export class Rendering<H extends CodegenHost> {
     return node;
   }
 
+  // A function's tree: its label in brackets, anonymous when it has none.
+  functionTree(this: Mut<this>, label: string | undefined): string {
+    const node = this.host.temp();
+    const line = `${node} = call ptr @fsh_rt_insp_text(ptr ${this.host.cString(`[${label ?? "Function (anonymous)"}]`)})`;
+    this.host.emit(line);
+    return node;
+  }
+
   inspectScalar(this: Mut<this>, v: string, t: Type): string {
     const node = this.host.temp();
     const literal = this.host.recOf(t);
@@ -565,6 +583,24 @@ export class Rendering<H extends CodegenHost> {
         }) ?? to;
       return this.inspectTree(held, part, "%d");
     }
+    // A function prints as Node prints one, `[Function: f]`, at any depth; a stored callable as
+    // the function its vtable's slot after its call inspects.
+    if (r.kind === "closure")
+      return this.functionTree(
+        this.host.tables.typing.functionLabels.get(t as ClosureType),
+      );
+    if (r.kind === "dyn" && this.host.tables.typing.callableOf.has(r.of)) {
+      const [data, table, node] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(`${data} = extractvalue ${DYN} ${v}, 0`);
+      this.host.emit(`${table} = extractvalue ${DYN} ${v}, 1`);
+      const line0 = `${node} = call ptr ${this.dynamic().vslot(table, 1)}(ptr ${data}, i64 %d)`;
+      this.host.emit(line0);
+      return node;
+    }
     // A typed array prints as an array under its name, an ArrayBuffer and a Buffer as their bytes
     // in hex.
     const typed = this.host.tables.typing.typedName(written);
@@ -633,11 +669,12 @@ export class Rendering<H extends CodegenHost> {
     this.host.emit(`${next} = add i64 %d, 1`);
     if (r.kind === "array" || r.kind === "fixed") {
       const part2 =
-        this.glueCode().writtenPart(
-          written,
-          t,
-          (cg, x) => cg.tables.typing.rec(x as ArrayType).element,
-        ) ?? r.element;
+        this.glueCode().writtenPart(written, t, (cg, x) => {
+          const held = cg.tables.typing.rec(x);
+          return held.kind === "array" || held.kind === "fixed"
+            ? held.element
+            : undefined;
+        }) ?? r.element;
       const inspectElements2 = this.inspectElements(
         v,
         t as ArrayType | FixedType,
@@ -1500,6 +1537,8 @@ export class Rendering<H extends CodegenHost> {
         : this.readMember(r, t as Exclude<Type, string> as UnionType);
     if (c.kind === "variant")
       return this.readVariant(r, t as Exclude<Type, string> as VariantType);
+    if (c.kind === "fixed")
+      return this.readFixed(r, t as Exclude<Type, string> as FixedType);
     if (c.kind === "object" && this.host.tables.typing.isTuple(t))
       return this.readTuple(r, t as Exclude<Type, string> as ObjectType);
     let fields: JsonField[] = [];
@@ -1761,6 +1800,111 @@ export class Rendering<H extends CodegenHost> {
       agg = next;
     }
     return agg;
+  }
+
+  // A fixed array's elements, read in place; any other length fails as a tuple's does.
+  readFixed(this: Mut<this>, r: string, t: FixedType): string {
+    const element = this.host.tables.typing.rec(t).element;
+    const size = this.host.tables.typing.rec(t).size;
+    const lowered = this.host.tables.typing.lower(element);
+    const [whole, item] = [this.host.llvm(t), this.host.llvm(lowered)];
+    const [slot, count] = [this.host.alloca(whole), this.host.alloca("i64")];
+    this.host.emit(`store i64 0, ptr ${count}`);
+    const what = `an array of ${size}`;
+    // Drops the elements read so far, in a loop of its own.
+    const undo = (cg: Mut<H>) => {
+      if (!cg.needsDrop(element)) return;
+      const index = cg.alloca("i64");
+      cg.emit(`store i64 0, ptr ${index}`);
+      const [head, body, done] = [cg.label(), cg.label(), cg.label()];
+      cg.emit(`br label %${head}`);
+      cg.startBlock(head);
+      const [i, n, more, at, v, next] = [
+        cg.temp(),
+        cg.temp(),
+        cg.temp(),
+        cg.temp(),
+        cg.temp(),
+        cg.temp(),
+      ];
+      cg.emit(`${i} = load i64, ptr ${index}`);
+      cg.emit(`${n} = load i64, ptr ${count}`);
+      cg.emit(`${more} = icmp ult i64 ${i}, ${n}`);
+      cg.emit(`br i1 ${more}, label %${body}, label %${done}`);
+      cg.startBlock(body);
+      cg.emit(`${at} = getelementptr ${whole}, ptr ${slot}, i64 0, i64 ${i}`);
+      cg.emit(`${v} = load ${item}, ptr ${at}`);
+      cg.dispose(v, element);
+      cg.emit(`${next} = add i64 ${i}, 1`);
+      cg.emit(`store i64 ${next}, ptr ${index}`);
+      cg.emit(`br label %${head}`);
+      cg.startBlock(done);
+    };
+    const opened = this.host.temp();
+    const line = `${opened} = call i32 @fsh_rt_json_open(ptr ${r}, i32 91, ptr ${this.host.cString("array")})`;
+    this.host.emit(line);
+    this.jsonGuard(opened, "i32", (_cg: Mut<H>) => {});
+    const [head, ended, next, short, long, done, read] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, first, wide, more, readable, end, full] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`${i} = load i64, ptr ${count}`);
+    this.host.emit(`${first} = icmp eq i64 ${i}, 0`);
+    this.host.emit(`${wide} = zext i1 ${first} to i32`);
+    this.host.emit(
+      `${more} = call i32 @fsh_rt_json_more(ptr ${r}, i32 93, i32 ${wide})`,
+    );
+    this.host.emit(`${readable} = icmp sge i32 ${more}, 0`);
+    this.jsonGuard(readable, "i1", undo);
+    this.host.emit(`${end} = icmp eq i32 ${more}, 0`);
+    this.host.emit(`${full} = icmp eq i64 ${i}, ${size}`);
+    this.host.emit(`br i1 ${end}, label %${ended}, label %${next}`);
+    this.host.startBlock(ended);
+    this.host.emit(`br i1 ${full}, label %${done}, label %${short}`);
+    this.host.startBlock(short);
+    this.jsonExpected(r, what, undo);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(next);
+    this.host.emit(`br i1 ${full}, label %${long}, label %${read}`);
+    this.host.startBlock(long);
+    this.jsonExpected(r, what, undo);
+    this.host.emit(`br label %${read}`);
+    this.host.startBlock(read);
+    const mark = this.host.temp();
+    this.host.emit(
+      `${mark} = call i64 @fsh_rt_json_index_path(ptr ${r}, i64 ${i})`,
+    );
+    const [ok, v] = this.jsonRead(r, element);
+    this.jsonGuard(ok, "i1", undo);
+    this.host.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${mark})`);
+    const [at, step] = [this.host.temp(), this.host.temp()];
+    this.host.emit(
+      `${at} = getelementptr ${whole}, ptr ${slot}, i64 0, i64 ${i}`,
+    );
+    this.host.emit(`store ${item} ${v}, ptr ${at}`);
+    this.host.emit(`${step} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${step}, ptr ${count}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+    const result = this.host.temp();
+    this.host.emit(`${result} = load ${whole}, ptr ${slot}`);
+    return result;
   }
 
   // A value read out of a tuple element's slot.

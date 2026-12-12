@@ -9,6 +9,7 @@ import {
   type AnyNode,
 } from "./nodes.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
+import { INTL_MEMBERS, lowerNamespaces, memberPath } from "./namespaces.fsh";
 import {
   parseRange,
   type Pattern,
@@ -75,6 +76,9 @@ const URL_CORE = readText("src/std/url-core.fsh");
 // The URL Standard's parser and URL.
 const URL_LIB = readText("src/std/url-lib.fsh");
 
+// URLPattern, which parses its string inputs with the URL library.
+const URL_PATTERN = readText("src/std/urlpattern.fsh");
+
 const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
 const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
@@ -91,6 +95,7 @@ const STREAM_NAMES = [
 // std's names a program may declare its own of, which std's own code then reaches under another.
 const HIDDEN_NAMES = [
   ...URL_NAMES,
+  "RawJSON",
   "WebSocket",
   "EventSource",
   "MessageEvent",
@@ -98,12 +103,21 @@ const HIDDEN_NAMES = [
   "Date",
   "RangeError",
   "Html",
+  "Blob",
   "File",
   "FormData",
   "lastError",
   "Session",
   "ClientError",
   "ident",
+  "URIError",
+  "SyntaxError",
+  "ReferenceError",
+  "EvalError",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "encodeURI",
+  "decodeURI",
 ];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
@@ -147,6 +161,7 @@ const HTTP_NAMES = [
   "RequestInit",
   "ResponseInit",
   "FormData",
+  "Blob",
   "File",
   "FormDataEntryValue",
   "CookieJar",
@@ -155,7 +170,11 @@ const HTTP_NAMES = [
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
-  return name === "__openapiDocument" || name === "__docsPage";
+  return (
+    name === "__openapiDocument" ||
+    name === "__docsPage" ||
+    name === "__panicTestsPlace"
+  );
 }
 
 // The std source sits past every program's files in offsets, so a position says which it is in.
@@ -326,6 +345,18 @@ const DATE = readText("src/std/date.fsh");
 const DATE_ZONES = readText("src/std/date-zones.fsh");
 const DATE_ZONES_NONE = readText("src/std/date-zones-none.fsh");
 const ATOB = readText("src/std/atob.fsh");
+// encodeURIComponent, decodeURIComponent, encodeURI and decodeURI.
+const URI = readText("src/std/uri.fsh");
+// RangeError, SyntaxError, ReferenceError, URIError and EvalError, in a program naming one, or
+// using Buffer or the URI functions, which throw them.
+const ERROR_CLASSES = readText("src/std/error-classes.fsh");
+const ERROR_CLASS_NAMES = [
+  "RangeError",
+  "SyntaxError",
+  "ReferenceError",
+  "URIError",
+  "EvalError",
+];
 
 // Standard input, in a program that names readLine or the stdin module: each read runs on the
 // runtime's blocking pool, so other tasks keep running while it waits.
@@ -386,8 +417,8 @@ export const STD_MODULES: Record<string, string> = {
   // The typed Messages catalog, made per program by the loader from the locale files fish.toml
   // names under [i18n].
   i18n: "",
-  // Node's assert and assert.ok, whose calls the checker gives the global assert's meaning, so
-  // they panic where they are made.
+  // Node's assert, its ok, comparisons and throws, whose calls the checker turns into the global
+  // assert's meaning, so they panic where they are made.
   assert: readText("src/std/modules/assert.fsh"),
   // Rust's std::mem: take, replace and swap, which move values through the places they lend.
   mem: readText("src/std/modules/mem.fsh"),
@@ -414,6 +445,9 @@ export const STD_MODULES: Record<string, string> = {
     readText("src/std/modules/fs.fsh") +
     FILES +
     readText("src/std/modules/fs-end.fsh"),
+  // Host names looked up on the blocking pool, as node:dns/promises' lookup. A call naming
+  // all: true is linked to lookupAll, which gives every address.
+  "dns/promises": readText("src/std/modules/dns-promises.fsh"),
   // Whole-buffer compression and decompression over the system zlib, which links into a program
   // only when it calls these. The async forms run the sync ones on the blocking pool.
   zlib: readText("src/std/modules/zlib.fsh"),
@@ -422,6 +456,8 @@ export const STD_MODULES: Record<string, string> = {
   compress: readText("src/std/modules/compress.fsh"),
   // CORS for a Router, imported as std:cors, as Hono's cors middleware.
   cors: readText("src/std/modules/cors.fsh"),
+  // Request logging for a Router, imported as std:logger, as Hono's logger middleware.
+  logger: readText("src/std/modules/logger.fsh"),
   // Rate limiting for a Router, imported as std:ratelimit: token buckets per key in process memory.
   ratelimit: readText("src/std/modules/ratelimit.fsh"),
   // An in-process cache, imported as std:cache: LRU eviction, TTLs and one load per missing key.
@@ -439,6 +475,10 @@ export const STD_MODULES: Record<string, string> = {
   // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
   // memory and replayed.
   idempotency: readText("src/std/modules/idempotency.fsh"),
+  // node:http's createServer, its requests answered by serve.
+  http: readText("src/std/modules/http.fsh"),
+  // node:timers/promises: setTimeout and setInterval as a promise and an async iterator over sleep.
+  "timers/promises": readText("src/std/modules/timers-promises.fsh"),
   // Request deadlines for a Router, imported as std:timeout: the request's signal aborted and 503 answered.
   timeout: readText("src/std/modules/timeout.fsh"),
   // Fault injection for a Router, imported as std:faults: latency, errors and dropped connections
@@ -454,6 +494,9 @@ export const STD_MODULES: Record<string, string> = {
   etag: readText("src/std/modules/etag.fsh"),
   // RFC 9457 problem details for a Router's errors, imported as std:problem.
   problem: readText("src/std/modules/problem.fsh"),
+  // Zod's schemas as Fish types, imported as "zod" or std:zod: `ZodType` and `ZodInfer`, which
+  // src/zod.fsh lowers a file's `z` schemas to.
+  zod: readText("src/std/modules/zod.fsh"),
   // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider;
   // and webhooks sent, signed as Standard Webhooks signs them, retried and recorded.
   webhook: readText("src/std/modules/webhook.fsh"),
@@ -520,6 +563,8 @@ export const STD_MODULES: Record<string, string> = {
   child_process: readText("src/std/modules/child_process.fsh"),
   // Node's AsyncLocalStorage, over the runtime's per-task contexts.
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
+  // Fish code run in a child process with a typed channel to it, imported as std:worker.
+  worker: readText("src/std/modules/worker.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),
@@ -660,13 +705,18 @@ export const STD_MODULES: Record<string, string> = {
   // lines, without history or cursor control.
   readline: readText("src/std/modules/readline.fsh"),
   process: readText("src/std/modules/process.fsh"),
+  // node:querystring's parse and stringify, with Node's escaping and its custom separators.
+  querystring: readText("src/std/modules/querystring.fsh"),
   // node:url's file URL functions, for POSIX paths. URL and URLSearchParams are globals.
   url: readText("src/std/modules/url.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
-  // sleepSync, which, spawn, spawnSync, serve, version and hash's crc32, xxHash32 and xxHash64,
-  // each as Bun 1.4.3 gives it for the shapes here. Bun.build isn't here. spawnSync's stdout and
-  // stderr are u8[], empty when not piped, where Bun gives a Buffer, or undefined.
+  // sleepSync, which, spawn, spawnSync, serve, version, hash's crc32, xxHash32 and xxHash64, and
+  // CryptoHasher over SHA-1, SHA-256, SHA-384 and SHA-512, each as Bun 1.4.3 gives it for the
+  // shapes here. Bun.build isn't here. spawnSync's stdout and stderr are u8[], empty when not
+  // piped, where Bun gives a Buffer, or undefined.
   Bun: readText("src/std/modules/bun.fsh"),
+  // Bun's synchronous SQLite API over std:sqlite's binding, reached only as bun:sqlite.
+  "bun:sqlite": readText("src/std/modules/bun-sqlite.fsh"),
 };
 
 // Members of a std module read as values, each through a function of its: `argv` as
@@ -676,6 +726,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
   process: {
     argv: "value",
     env: "table",
+    exitCode: "value",
     shutdown: "value",
     platform: "value",
     arch: "value",
@@ -708,6 +759,7 @@ export const STD_ONLY = new Set<string>([
   "build",
   "compress",
   "cors",
+  "logger",
   "ratelimit",
   "cache",
   "httpcache",
@@ -717,6 +769,7 @@ export const STD_ONLY = new Set<string>([
   "timeout",
   "etag",
   "problem",
+  "zod",
   "webhook",
   "smtp",
   "session",
@@ -784,6 +837,7 @@ export const STD_ONLY = new Set<string>([
   "intl",
   "i18n",
   "wasm",
+  "worker",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only
@@ -791,12 +845,13 @@ export const STD_ONLY = new Set<string>([
 export const STD_NAME_ONLY = new Set<string>(["child_process.which"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
-// for code ported from Node, as `bun` names Bun's module.
+// for code ported from Node, as `bun` names Bun's module and `bun:sqlite` its SQLite one.
 export function stdModule(specifier: string): string | undefined {
   if (specifier.startsWith("std:")) {
     const own = specifier.slice("std:".length as i64);
-    return STD_MODULES[own] !== undefined && own !== "Bun" ? own : undefined;
+    return STD_MODULES[own] !== undefined && !bunOnly(own) ? own : undefined;
   }
+  if (specifier.startsWith("node:bun:")) return undefined;
   const bare = specifier.startsWith("node:")
     ? specifier.slice("node:".length as i64)
     : specifier;
@@ -807,11 +862,16 @@ export function stdModule(specifier: string): string | undefined {
     : undefined;
 }
 
+// Bun's modules, reached by Bun's names and never through `std:`.
+export function bunOnly(name: string): boolean {
+  return name === "Bun" || name.startsWith("bun:");
+}
+
 // The names `std:` reaches, as an error lists them.
 export function stdModuleNames(): string[] {
   let names: string[] = [];
   for (const name of Object.keys(STD_MODULES))
-    if (name !== "Bun") names.push(name);
+    if (!bunOnly(name)) names.push(name);
   names.sort();
   return names;
 }
@@ -864,10 +924,21 @@ const BROADCAST = readText("src/std/broadcast.fsh");
 const NOTIFY = readText("src/std/notify.fsh");
 // WaitGroup, in a program that names it: a count awaited until it reaches zero.
 const WAIT_GROUP = readText("src/std/wait-group.fsh");
+// The mailbox task an @actor class's lowering starts, in a program with one.
+const ACTOR = readText("src/std/actor.fsh");
 // skip and expectType, in a program that names one and doesn't declare it.
 const SKIP = readText("src/std/skip.fsh");
 // blackBox, in a program that names it and doesn't declare it.
 const BLACK_BOX = readText("src/std/black-box.fsh");
+// setPanicHook, in a program that names it and doesn't declare it.
+const PANIC_HOOK = readText("src/std/panic-hook.fsh");
+// range, in a program that names it and doesn't declare its own.
+const RANGE = readText("src/std/range.fsh");
+// performance's marks and measures, in a program that names performance other than to call now().
+const PERFORMANCE = readText("src/std/performance.fsh");
+// Intl.NumberFormat, in a program that names it; its namespace is lowered as it loads, and a file
+// reaches it through the global Intl its modules give every file.
+const INTL = readText("src/std/intl.fsh");
 // parallel, in a program that names it and doesn't declare it: a map split over the worker pool.
 const PARALLEL = readText("src/std/parallel.fsh");
 // trusted, in a program that names it and doesn't declare it: a value request data may reach a sink through.
@@ -931,6 +1002,7 @@ export const STD_SOURCE =
   SERVED +
   URL_CORE +
   URL_LIB +
+  URL_PATTERN +
   JSON_VALUE +
   JSON_NAME +
   AST +
@@ -942,6 +1014,8 @@ export const STD_SOURCE =
   BUFFER +
   BTOA +
   ATOB +
+  URI +
+  ERROR_CLASSES +
   DATE +
   DATE_ZONES +
   DATE_ZONES_NONE +
@@ -957,6 +1031,7 @@ export const STD_SOURCE =
   BROADCAST +
   NOTIFY +
   WAIT_GROUP +
+  ACTOR +
   SUPERVISE +
   SCHEDULE +
   PLATFORM_SOCKET +
@@ -966,6 +1041,7 @@ export const STD_SOURCE =
   DEV_HOST +
   SKIP +
   BLACK_BOX +
+  PANIC_HOOK +
   PARALLEL +
   TRUSTED +
   FUZZ_ROUTES +
@@ -977,7 +1053,10 @@ export const STD_SOURCE =
   TRANSFORMS +
   ZLIB_RUN +
   WS_DEFLATE +
-  WS_DEFLATE_NONE;
+  WS_DEFLATE_NONE +
+  RANGE +
+  PERFORMANCE +
+  INTL;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -1017,6 +1096,7 @@ export function stdFor(
     SERVED,
     URL_CORE,
     URL_LIB,
+    URL_PATTERN,
     JSON_VALUE,
     JSON_NAME,
     AST + AST_HELPERS,
@@ -1027,6 +1107,8 @@ export function stdFor(
     BUFFER,
     BTOA,
     ATOB,
+    URI,
+    ERROR_CLASSES,
     DATE,
     DATE_ZONES,
     DATE_ZONES_NONE,
@@ -1042,6 +1124,7 @@ export function stdFor(
     BROADCAST,
     NOTIFY,
     WAIT_GROUP,
+    ACTOR,
     SUPERVISE,
     SCHEDULE,
     PLATFORM_SOCKET,
@@ -1051,6 +1134,7 @@ export function stdFor(
     DEV_HOST,
     SKIP,
     BLACK_BOX,
+    PANIC_HOOK,
     PARALLEL,
     TRUSTED,
     FUZZ_ROUTES,
@@ -1063,6 +1147,9 @@ export function stdFor(
     ZLIB_RUN,
     WS_DEFLATE,
     WS_DEFLATE_NONE,
+    RANGE,
+    PERFORMANCE,
+    INTL,
   ]) {
     sections.push({
       index: sections.length,
@@ -1088,6 +1175,7 @@ export function stdFor(
   let served = sections.shift()!;
   let core = sections.shift()!;
   let url = sections.shift()!;
+  let urlPatterns = sections.shift()!;
   let json = sections.shift()!;
   let jsonName = sections.shift()!;
   let ast = sections.shift()!;
@@ -1098,6 +1186,8 @@ export function stdFor(
   let buffer = sections.shift()!;
   let btoa = sections.shift()!;
   let atob = sections.shift()!;
+  let uri = sections.shift()!;
+  let errorClasses = sections.shift()!;
   let dates = sections.shift()!;
   let zones = sections.shift()!;
   let noZones = sections.shift()!;
@@ -1113,6 +1203,7 @@ export function stdFor(
   let broadcasting = sections.shift()!;
   let notifying = sections.shift()!;
   let waitGroups = sections.shift()!;
+  let actors = sections.shift()!;
   let supervising = sections.shift()!;
   let scheduling = sections.shift()!;
   let sockets = sections.shift()!;
@@ -1122,6 +1213,7 @@ export function stdFor(
   let devHost = sections.shift()!;
   let skipping = sections.shift()!;
   let blackBoxes = sections.shift()!;
+  let panicHooks = sections.shift()!;
   let parallels = sections.shift()!;
   let trusting = sections.shift()!;
   let fuzzing = sections.shift()!;
@@ -1134,6 +1226,9 @@ export function stdFor(
   let zlibRun = sections.shift()!;
   let wsDeflate = sections.shift()!;
   let noWsDeflate = sections.shift()!;
+  let ranges = sections.shift()!;
+  let performances = sections.shift()!;
+  let intl = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -1212,13 +1307,16 @@ export function stdFor(
         "__logOn",
         "__logWrite",
       ]));
+  const urlPatternUsed = uses(compilation, seen, urlPatterns, ["URLPattern"]);
   const urlWanted =
     fetchUsed ||
+    urlPatternUsed ||
     wants(seen, URL_NAMES) ||
     seen.names.has("__idnToAscii") ||
     seen.names.has("__idnToUnicode") ||
     (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
-  // The libraries a program gets by naming them; JsError also comes with any package.
+  // The libraries a program gets by naming them; JsError also comes with any package, and with
+  // any JsValue, whose call throws one.
   // The fuzzer reads the OpenAPI document as a JSON value, under the name the json section gives it.
   const fuzzed =
     httpUsed &&
@@ -1235,7 +1333,8 @@ export function stdFor(
     "quote",
     "quoteType",
   ]);
-  const jsUsed = uses(compilation, seen, js, ["JsError"]) || packages;
+  const jsUsed =
+    uses(compilation, seen, js, ["JsError", "JsValue"]) || packages;
   const dataViewUsed = uses(compilation, seen, dataView, ["DataView"]);
   const bufferUsed =
     seen.names.has("Buffer") || seen.names.has("BufferEncoding");
@@ -1308,6 +1407,7 @@ export function stdFor(
   if (httpUsed && !urlWanted) take(compilation, chosen, served);
   if (httpUsed || urlWanted) take(compilation, chosen, core);
   if (urlWanted) take(compilation, chosen, url);
+  if (urlPatternUsed) take(compilation, chosen, urlPatterns);
   if (jsonUsed) take(compilation, chosen, json);
   if (jsonNameUsed) take(compilation, chosen, jsonName);
   if (astUsed) take(compilation, chosen, ast);
@@ -1316,6 +1416,19 @@ export function stdFor(
   if (bufferUsed) take(compilation, chosen, buffer);
   if (btoaUsed) take(compilation, chosen, btoa);
   if (atobUsed) take(compilation, chosen, atob);
+  const uriUsed = uses(compilation, seen, uri, [
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "encodeURI",
+    "decodeURI",
+  ]);
+  if (uriUsed) take(compilation, chosen, uri);
+  if (
+    bufferUsed ||
+    uriUsed ||
+    uses(compilation, seen, errorClasses, ERROR_CLASS_NAMES)
+  )
+    take(compilation, chosen, errorClasses);
   if (readingUsed) take(compilation, chosen, reading);
   if (encoding) take(compilation, chosen, bytes);
   if (typing) take(compilation, chosen, typed);
@@ -1356,18 +1469,35 @@ export function stdFor(
     take(compilation, chosen, notifying);
   if (uses(compilation, seen, waitGroups, ["WaitGroup"]))
     take(compilation, chosen, waitGroups);
+  if (uses(compilation, seen, actors, ["__actorStart"]))
+    take(compilation, chosen, actors);
   if (uses(compilation, seen, supervising, ["supervise"]))
     take(compilation, chosen, supervising);
   if (uses(compilation, seen, skipping, ["skip", "expectType"]))
     take(compilation, chosen, skipping);
   if (uses(compilation, seen, blackBoxes, ["blackBox"]))
     take(compilation, chosen, blackBoxes);
+  if (uses(compilation, seen, panicHooks, ["setPanicHook"]))
+    take(compilation, chosen, panicHooks);
   if (uses(compilation, seen, parallels, ["parallel", "Parallel"]))
     take(compilation, chosen, parallels);
   if (uses(compilation, seen, trusting, ["trusted"]))
     take(compilation, chosen, trusting);
   if (uses(compilation, seen, weaks, ["WeakMap", "WeakSet"]))
     take(compilation, chosen, weaks);
+  if (uses(compilation, seen, ranges, ["range"]))
+    take(compilation, chosen, ranges);
+  if (seen.timing && uses(compilation, seen, performances, ["performance"]))
+    take(compilation, chosen, performances);
+  if (
+    uses(
+      compilation,
+      seen,
+      intl,
+      INTL_MEMBERS.map((m) => memberPath("Intl", m)),
+    )
+  )
+    take(compilation, chosen, intl);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);
@@ -1402,7 +1532,7 @@ function renameOf(
     (kind === "function" || kind === "ident") &&
     name.startsWith("__json")
   )
-    return `json ${name.slice(6).toLowerCase()}`;
+    return spaced(name);
   if (renaming.kind === "json")
     return (kind === "ref" || kind === "typeAlias") && name === "JsonValue"
       ? JSON_VALUE_NAME
@@ -1425,11 +1555,16 @@ function renameOf(
     kind === "member";
   if (
     !helper ||
-    !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell|collection|dbg)/.test(
+    !/^__(array|iter|promise|timer|timeout|router|url|date|number|math|cell|collection|json|regexp|dbg)/.test(
       name,
     )
   )
     return undefined;
+  return spaced(name);
+}
+
+// A helper's `__camelCase` name as the words it is renamed to, `camel case`.
+function spaced(name: string): string {
   let out = "";
   for (const c of name.slice(2))
     out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
@@ -1503,6 +1638,7 @@ type Seen = {
   typedArray: boolean;
   zoned: boolean;
   sockets: boolean;
+  timing: boolean;
   declared: Set<string>;
   foreign: Map<string, string>;
 };
@@ -1513,14 +1649,24 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   let pattern = false;
   let zoned = false;
   let sockets = false;
+  // performance's names against its now() calls, which the checker reads as the clock without std.
+  let performances = 0;
+  let clocks = 0;
   walk({ of: "stmts", node: written }, (n) => {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
+    if (name === "performance") performances++;
     if (propertyOf(n) === "timeZone") zoned = true;
     if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
       if (m.name === "ws" || m.name === "channel") sockets = true;
+      if (
+        m.name === "now" &&
+        m.object.kind === "ident" &&
+        m.object.name === "performance"
+      )
+        clocks++;
       if (
         BYTE_METHODS.includes(m.name) ||
         (BYTE_STATICS.includes(m.name) &&
@@ -1541,6 +1687,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     typedArray,
     zoned,
     sockets,
+    timing: performances > clocks,
     declared,
     foreign: foreignShapes(written),
   };
@@ -1632,6 +1779,7 @@ function load(compilation: Mut<Compilation>, part: Mut<Part>): void {
   compilation.session.std.parses++;
   let ids = { last: compilation.session.std.last };
   part.statements = parseRange(STD_SOURCE, ids, part.start, end);
+  lowerNamespaces(ids, part.statements);
   compilation.session.std.last = ids.last;
   if (compilation.session.std.times[i]! > 1)
     compilation.session.std.kept[i] = part.statements.clone();

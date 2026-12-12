@@ -426,7 +426,7 @@ int32_t fsh_rt_group_wait(fsh_group *g, fsh_task *waiter, void *out, const char 
     int n = snprintf(reason, sizeof reason, "a task this awaited panicked: %.*s", (int)text->length, text->bytes);
     fsh_rt_str_release(panic);
     fsh_panic_at(at);
-    fputs(reason, stderr);
+    fsh_panic_write(reason, strlen(reason));
     fsh_panic_reason(reason, n < (int)sizeof reason ? (size_t)n : sizeof reason - 1);
     fsh_rt_panic("\ncatch what can fail inside the group's tasks, or 'spawn' one and await 'handle.join()' to catch its panic\n");
   }

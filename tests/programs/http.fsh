@@ -1116,6 +1116,7 @@ async function main(): Promise<void> throws IoError {
 // expect:   },
 // expect:   url: '',
 // expect:   redirected: false,
+// expect:   type: 'default',
 // expect:   cookies: CookieMap {}
 // expect: }
 // expect: true
@@ -1133,12 +1134,76 @@ async function main() {
   console.log(inspect(streamed) === inspect(new Response("", { status: 201 })));
 }
 // case: http_response_clone_streamed
-// panic: a Response with a streamed body can't be cloned, since its generator runs once; read it with 'await res.text()' and make each copy from that text
-async function* one(): AsyncGenerator<string> { yield "x"; }
+// expect: streamed streamed
+// expect: text/plain;charset=UTF-8
+// expect: [ 1, 2 ] [ 1, 2 ]
+// A streamed body, of text pieces or bytes, is teed, so the response and its clone each read all of it.
+async function* pieces(): AsyncGenerator<string> {
+  yield "str";
+  yield "eamed";
+}
+async function* chunks(): AsyncGenerator<u8[]> {
+  const a: u8[] = [1];
+  yield a;
+  const b: u8[] = [2];
+  yield b;
+}
 
 async function main() {
-  const res = new Response(one());
+  const res = new Response(pieces());
   const copy = res.clone();
+  const copied = await copy.text();
+  const kept = await res.text();
+  console.log(copied, kept);
+  console.log(copy.headers.get("content-type"));
+  const raw = new Response(ReadableStream.from(chunks()));
+  const rawCopy = raw.clone();
+  const x = await rawCopy.bytes();
+  const y = await raw.bytes();
+  console.log(x, y);
+}
+// case: http_body_used
+// expect: false false default
+// expect: true false
+// expect: none false
+// expect: got body false
+// expect: pulled true
+// expect: streamed false true
+// expect: request false true
+// expect: request stream false true
+// expect: error 0
+// A body is used once read, through text() or bytes() or a chunk pulled from body, and a
+// response or request with no body never is; a clone starts unread. A response the program builds
+// is of type "default", Response.error()'s "error".
+async function* one(): AsyncGenerator<string> { yield "x"; }
+async function* bytes(): AsyncGenerator<u8[]> { yield [120]; }
+
+async function main() {
+  const res = new Response("hi");
+  const copy = res.clone();
+  console.log(res.bodyUsed, copy.bodyUsed, res.type);
+  await res.text();
+  console.log(res.bodyUsed, copy.bodyUsed);
+  const empty = new Response(null);
+  await empty.text();
+  console.log("none", empty.bodyUsed);
+  const body = copy.body;
+  console.log("got body", copy.bodyUsed);
+  if (body !== null) for await (const chunk of body) console.log("pulled", copy.bodyUsed);
+  const streamed = new Response(one());
+  const before = streamed.bodyUsed;
+  await streamed.bytes();
+  console.log("streamed", before, streamed.bodyUsed);
+  const req = new Request("http://example.test/", { method: "POST", body: "q" });
+  const unread = req.bodyUsed;
+  await req.text();
+  console.log("request", unread, req.bodyUsed);
+  const sent = new Request("http://example.test/", { method: "POST", body: ReadableStream.from(bytes()) });
+  const was = sent.bodyUsed;
+  await sent.bytes();
+  console.log("request stream", was, sent.bodyUsed);
+  const failed = Response.error();
+  console.log(failed.type, failed.status);
 }
 // case: http_sse_lines
 // expect: data: a|data: b||data: c|data: d|data: e||event: xdata: injected|id: 12|data: z||

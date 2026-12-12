@@ -5,7 +5,12 @@ import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
-import { infoOf, openapiOf, toolSchemaOf } from "./openapi.fsh";
+import {
+  infoOf,
+  openapiOf,
+  panicTestsPlace,
+  toolSchemaOf,
+} from "./openapi.fsh";
 import { stdModuleAt } from "./program.fsh";
 import {
   integerInfo,
@@ -447,13 +452,14 @@ export class StdCalls<H extends CodegenHost> {
   }
 
   // Each element of the array at `from` cloned onto the array at `out`; with `inner`, each element
-  // is an array whose elements, of type `inner`, are cloned instead, as `flat` does.
+  // is an array whose elements, of type `inner[0]`, are cloned in turn the same way, one level of
+  // nesting per entry, as `flat` does.
   cloneAll(
     this: Mut<this>,
     out: string,
     from: string,
     element: Type,
-    inner: Type | undefined,
+    inner: Type[],
   ): void {
     const [lengthAt, dataAt, length, data, index] = [
       this.host.temp(),
@@ -491,7 +497,7 @@ export class StdCalls<H extends CodegenHost> {
     this.host.emit(
       `${slot} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`,
     );
-    if (inner !== undefined) this.cloneAll(out, slot, inner, undefined);
+    if (inner.length > 0) this.cloneAll(out, slot, inner[0]!, inner.slice(1));
     else {
       const v = this.host.temp();
       this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${slot}`);
@@ -591,6 +597,18 @@ export class StdCalls<H extends CodegenHost> {
     }
     if (
       e.callee.kind === "ident" &&
+      e.callee.name === "__panicTestsText" &&
+      e.start >= STD_BASE
+    ) {
+      const entry = this.host.tables.files.find((f) => f.base === 0);
+      return this.host.text(
+        this.host.release || entry === undefined
+          ? ""
+          : panicTestsPlace(this.host.file, entry.src),
+      );
+    }
+    if (
+      e.callee.kind === "ident" &&
       e.callee.name === "__docsText" &&
       e.start >= STD_BASE
     ) {
@@ -651,22 +669,8 @@ export class StdCalls<H extends CodegenHost> {
     if (target === undefined) {
       if (this.host.tables.formatCalls.has(e))
         return this.glueCode().formatted(e);
-      if (this.host.tables.inspectCalls.has(e)) {
-        const a: Ref<Expr> = e.args[0]!;
-        const [slot, result] = [this.host.alloca(FARG), this.host.temp()];
-        const chosen =
-          a.kind === "string"
-            ? this.host.text(a.value)
-            : this.host.value(a, false);
-        this.host.describe(slot, chosen, this.host.printedType(a), {
-          text: false,
-          depth: 2,
-        });
-        this.host.emit(`${result} = call ptr @fsh_rt_inspect(ptr ${slot})`);
-        if (!this.host.typed(e))
-          this.host.pending.push({ v: result, type: "string" });
-        return result;
-      }
+      if (this.host.tables.inspectCalls.has(e))
+        return this.glueCode().inspectCall(e);
       if (this.host.tables.printCalls.has(e)) {
         this.glueCode().printing(e);
         return undefined;
@@ -775,6 +779,22 @@ export class StdCalls<H extends CodegenHost> {
         this.transfers().unwinding(line3, made);
         return made;
       }
+      if (this.host.tables.exitHooks.has(e)) {
+        const callable = this.transfers().owned(e.args[0]!);
+        const before = this.host.value(e.args[1]!, false);
+        const [block, table, kind] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
+        this.host.emit(`${block} = extractvalue ${DYN} ${callable}, 0`);
+        this.host.emit(`${table} = extractvalue ${DYN} ${callable}, 1`);
+        this.host.emit(`${kind} = zext i1 ${before} to i32`);
+        this.host.emit(
+          `call void @fsh_rt_exit_hook(ptr ${block}, ptr ${table}, i32 ${kind})`,
+        );
+        return undefined;
+      }
       // The std's timers. A timer's callable goes to the runtime, the timer task started with
       // the first; the next one due is waited for as a leaf future holding only its state.
       const timer = this.host.tables.timerCalls.get(e);
@@ -792,13 +812,13 @@ export class StdCalls<H extends CodegenHost> {
       }
       if (timer === "timerSet") {
         const callable = this.transfers().owned(e.args[0]!);
-        const [ms, repeats] = [
+        const [ms, kind] = [
           this.host.value(e.args[1]!, false),
           this.host.value(e.args[2]!, false),
         ];
         const loop = this.host.valueType(e.args[3]!) as FutureType;
         const held = this.transfers().owned(e.args[3]!);
-        const [block, table, repeat, claimed, id, start, skip, done] = [
+        const [block, table, narrow, claimed, id, start, skip, done] = [
           this.host.temp(),
           this.host.temp(),
           this.host.temp(),
@@ -832,9 +852,9 @@ export class StdCalls<H extends CodegenHost> {
         this.host.startBlock(done);
         this.host.emit(`${block} = extractvalue ${DYN} ${callable}, 0`);
         this.host.emit(`${table} = extractvalue ${DYN} ${callable}, 1`);
-        this.host.emit(`${repeat} = zext i1 ${repeats} to i32`);
+        this.host.emit(`${narrow} = trunc i64 ${kind} to i32`);
         this.host.emit(
-          `${id} = call i64 @fsh_rt_timeout_set(ptr ${block}, ptr ${table}, i64 ${ms}, i32 ${repeat})`,
+          `${id} = call i64 @fsh_rt_timeout_set(ptr ${block}, ptr ${table}, i64 ${ms}, i32 ${narrow})`,
         );
         return id;
       }
@@ -1476,7 +1496,18 @@ export class StdCalls<H extends CodegenHost> {
       ) {
         const made = this.host.temp();
         const get10 = this.host.typeAt(e)!;
-        const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${this.host.receiver(e.callee.object, false)}, 1`;
+        const sent =
+          receiver.sends !== undefined && e.args.length > 0
+            ? this.transfers().owned(e.args[0]!)
+            : undefined;
+        const at = this.host.receiver(e.callee.object, false);
+        if (receiver.sends !== undefined)
+          this.statements().sendInto(
+            this.host.valueType(e.callee.object) as GeneratorType,
+            at,
+            sent,
+          );
+        const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${at}, 1`;
         this.host.emit(line22);
         return made;
       }
@@ -2079,6 +2110,16 @@ export class StdCalls<H extends CodegenHost> {
         const clusters = this.host.tables.typing.arrayType("string");
         return given(this.host, result, clusters);
       }
+      // Fish has no collation tables, so this orders by UTF-16 code units, as '<' does, the
+      // same in every locale.
+      case "localeCompare": {
+        const order = this.host.temp();
+        this.host.emit(
+          `${order} = call i32 @fsh_rt_str_compare(ptr ${s}, ptr ${args[0]!})`,
+        );
+        this.host.emit(`${result} = sext i32 ${order} to i64`);
+        return given(this.host, result, "i64");
+      }
       case "toWellFormed":
         this.host.emit(
           `${result} = call ptr @fsh_rt_str_to_well_formed(ptr ${s})`,
@@ -2115,6 +2156,34 @@ export class StdCalls<H extends CodegenHost> {
     return this.host.cString(`panicked at ${panicPlace}:\n`);
   }
 
+  // A `this is T` method called in one arm of a union call: the arm's member is a T or it isn't,
+  // so only one answer can be wrong, and only if the condition narrows on it.
+  private receiverCheck(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    answer: string,
+    type: Type,
+    receiver: Ref<{ holds: boolean; place: string; held: string }>,
+    yes: boolean,
+    no: boolean,
+  ) {
+    if (receiver.holds ? !no : !yes) return;
+    const bad = this.host.temp();
+    this.host.emit(
+      `${bad} = icmp eq i1 ${answer}, ${receiver.holds ? "false" : "true"}`,
+    );
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+    this.host.startBlock(fail);
+    const name = shortened(this.host.bodyAt(this.host.callOf(e)!).name);
+    const is = receiver.holds ? "is not" : "is";
+    const panicPlace = this.host.where({ start: e.start, end: e.end });
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate '${name}' said '${receiver.place}' ${is} '${brief(this.host.tables.typing.show(type))}', but it holds a '${brief(receiver.held)}'\n`)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
+  }
+
   // A type predicate's answer narrows its argument, and a wrong one would have the narrowed code
   // read the union's payload as a member it doesn't hold, so its tag is checked against the
   // answer in every build, as an index is against the length.
@@ -2125,6 +2194,10 @@ export class StdCalls<H extends CodegenHost> {
   ) {
     const predicate = this.host.cur().predicates!.get(e)!;
     const { index, type, yes, no } = predicate;
+    if (predicate.receiver !== undefined) {
+      this.receiverCheck(e, answer, type, predicate.receiver, yes, no);
+      return;
+    }
     // Only a variable or a field is narrowed by a predicate's answer, so only one needs its answer
     // checked. A field is read again, which runs nothing: a field read through a getter isn't one
     // a check narrows. One moved into the call is gone, and nothing reads it after.

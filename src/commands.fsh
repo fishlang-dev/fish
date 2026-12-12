@@ -1,3 +1,5 @@
+import { nearest } from "./suggest.fsh";
+
 // fishc's version and its commands: what `--version`, `fishc help` and every usage error print.
 // scripts/release.fsh sets VERSION to fish.toml's version when it cuts a release.
 export const VERSION = "0.1.4";
@@ -11,8 +13,9 @@ export const COMMANDS: Command[] = [
     summary:
       "compile a program, a library, a Node addon, a Python module or a mobile module",
     usage: [
-      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks] [--timings] [--error-format human|github] [--emit-llvm | --emit-asm | --emit-obj] [--sbom] [--json] [--profile] [--heap-profile] [--trace-runtime] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>...] [--linker system|lld|mold] [--backend native|llvm] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]...",
+      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks] [--timings] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj] [--sbom] [--json] [--deny-warnings] [--profile] [--heap-profile] [--trace-runtime] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>...] [--linker system|lld|mold] [--backend native|llvm] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
       "fishc build --addon <file.fsh> [-o <out.node>] [--release] [-g]",
+      "fishc build --addon <file.fsh> --cache [--release]",
       "fishc build --python <file.fsh> [-o <name.abi3.so>] [--release] [-g]",
       "fishc build --emit-ast|--emit-types <file.fsh>",
       "fishc build --mobile ios|android|react-native <file.fsh> [-o <dir>] [--release] [-g] [--sysroot <ndk>]",
@@ -29,10 +32,19 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "run",
-    summary: "build a program and run it",
+    summary: "build a program and run it, or run a script fish.toml names",
     usage: [
       "fishc run [<file.fsh>] [--release] [--overflow-checks] [-g] [--offline] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--linker system|lld|mold] [--backend native|llvm] [--timings] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]... [-- <args>...]",
       "fishc run -e '<code>' [-- <args>...]",
+      "fishc run <script> [<args>...]",
+    ],
+  },
+  {
+    name: "debug",
+    summary:
+      "build a program with debug info and open it in lldb, showing Fish values",
+    usage: [
+      "fishc debug [<file.fsh>] [--release] [--offline] [--locked] [-- <args>...]",
     ],
   },
   {
@@ -63,27 +75,65 @@ export const COMMANDS: Command[] = [
   {
     name: "new",
     summary: "make a package in a new directory",
-    usage: ["fishc new <name> [--template api]"],
+    usage: ["fishc new <name> [--lib] [--template api]"],
   },
   {
     name: "init",
     summary: "make a package in this directory",
-    usage: ["fishc init [<name>] [--template api]"],
+    usage: ["fishc init [<name>] [--lib] [--template api]"],
   },
   {
     name: "add",
-    summary: "add a dependency from the registry, a path or git",
+    summary:
+      "add a dependency from the registry, a path or git, or a Rust crate from crates.io",
     usage: [
       "fishc add <name>[@<range>] [-p <member>]",
+      "fishc add --rust <crate>[@<version>] [-p <member>]",
       "fishc add [<name>] --path <dir> [-p <member>]",
       "fishc add [<name>] --git <url> [--rev <commit>] [-p <member>]",
     ],
+  },
+  {
+    name: "remove",
+    summary: "remove a dependency from the manifest and the lockfile",
+    usage: ["fishc remove <name> [-p <member>]"],
   },
   {
     name: "update",
     summary:
       "move dependencies to the newest versions their ranges allow, saying what changed",
     usage: ["fishc update [<name>] [--dry-run]"],
+  },
+  {
+    name: "search",
+    summary: "find registry packages by name and description",
+    usage: ["fishc search <query>... [--limit <n>]"],
+  },
+  {
+    name: "info",
+    summary: "show a package's versions, its dependencies and which use unsafe",
+    usage: ["fishc info <name>"],
+  },
+  {
+    name: "outdated",
+    summary:
+      "list dependencies with newer versions, within their range and beyond it",
+    usage: ["fishc outdated"],
+  },
+  {
+    name: "tree",
+    summary: "print the resolved dependency graph",
+    usage: ["fishc tree"],
+  },
+  {
+    name: "why",
+    summary: "show which packages bring a dependency into the graph",
+    usage: ["fishc why <name>"],
+  },
+  {
+    name: "yank",
+    summary: "mark a published version yanked, so new resolutions pass it by",
+    usage: ["fishc yank <name>@<version> [--submit [--fork <url>] [--yes]]"],
   },
   {
     name: "audit",
@@ -113,11 +163,17 @@ export const COMMANDS: Command[] = [
     ],
   },
   {
+    name: "dist",
+    summary:
+      "build release binaries for the targets fish.toml lists, each packed as a .tar.gz with its sha256",
+    usage: ["fishc dist [-p <member>] [-o <dir>] [--locked] [--offline]"],
+  },
+  {
     name: "fmt",
     summary: "format Fish source",
     usage: [
-      "fishc fmt [<path>...] [-p <member>] [--check] [--exclude <glob>]...",
-      "fishc fmt - [--check]",
+      "fishc fmt [<path>...] [-p <member>] [--check] [--diff] [--exclude <glob>]...",
+      "fishc fmt - [--check] [--diff]",
       "fishc fmt <file>|- --range <start>:<end> [--check]",
     ],
   },
@@ -125,7 +181,11 @@ export const COMMANDS: Command[] = [
     name: "lint",
     summary:
       "report TypeScript habits that mean something else in Fish, and needless clones and borrows",
-    usage: ["fishc lint [<path>...] [--fix] [--rule <id>]... [--json]"],
+    usage: [
+      "fishc lint [<path>...] [--fix [--diff]] [--rule <id>]... [--json]",
+      "fishc lint --list",
+      "fishc lint --explain <rule>",
+    ],
   },
   {
     name: "fix",
@@ -134,11 +194,18 @@ export const COMMANDS: Command[] = [
     usage: ["fishc fix [<file.fsh>] [--dry-run] [--check]"],
   },
   {
+    name: "reduce",
+    summary:
+      "shrink a program that makes fishc fail inside itself to a small test program failing the same way",
+    usage: ["fishc reduce <file.fsh> [-o <out.fsh>]"],
+  },
+  {
     name: "test",
     summary: "run a package's test blocks",
     usage: [
-      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [-u | --update] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--comptime-steps <n>] [--comptime-depth <n>] [--watch | --interpret | --coverage [--coverage-reporter text|lcov] | --mutate]",
+      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [--bail] [--shuffle] [-u | --update] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--reporter junit|json] [--comptime-steps <n>] [--comptime-depth <n>] [--target <triple> [--sysroot <dir>]] [--watch | --interpret | --check-unsafe | --coverage [--coverage-reporter text|lcov] | --mutate]",
       "fishc test [<file> | <filter>] -g -o <out> [--release]",
+      "fishc test [<file> | <filter>] --list [--shard <i>/<n>] [--no-doc]",
     ],
   },
   {
@@ -159,12 +226,13 @@ export const COMMANDS: Command[] = [
     name: "survey",
     summary: "grade how much of a TypeScript project ports to Fish",
     usage: [
-      "fishc survey <dir> [--compare <old.json> [--fail-on-worse]] [--format text|md|json] [--json]",
+      "fishc survey <dir> [--compare <old.json> [--fail-on-worse]] [--format text|md|json] [--json] [--exclude <glob>]...",
       "fishc survey --compare <old.json> <new.json> [--fail-on-worse] [--format text|md|json] [--json]",
-      "fishc survey <dir> --files [--json]",
+      "fishc survey <dir> --files [--json] [--exclude <glob>]...",
+      "fishc survey [<dir>] --profile <cpu.cpuprofile> [--json]",
       "fishc survey <dir> --try [--json]",
       "fishc survey <dir> --ownership [--json]",
-      "fishc survey --rank <dir>... [--try] [--self <dir>] [--plan <build-plan.md>] [--json]",
+      "fishc survey --rank <dir>... [--try] [--self <dir>] [--plan <build-plan.md>] [--json] [--exclude <glob>]...",
       "fishc survey --node-std [<dir>] [--module <name>]... [--all] [--json]",
       "fishc survey --deps [<dir>] [--all] [--json]",
       "fishc survey --check-rules --plan <build-plan.md> [--json]",
@@ -196,7 +264,15 @@ export const COMMANDS: Command[] = [
   {
     name: "explain",
     summary: "explain an error code",
-    usage: ["fishc explain <code>"],
+    usage: ["fishc explain [<code>]"],
+  },
+  {
+    name: "explore",
+    summary:
+      "serve a page linking a file's source, LLVM IR and assembly, with moves, loans and drops marked",
+    usage: [
+      "fishc explore <file.fsh> [--port <n>] [--release] [--out <page.html>]",
+    ],
   },
   {
     name: "ownership-diff",
@@ -223,9 +299,11 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "openapi",
-    summary: "write the OpenAPI document of a program's routes",
+    summary:
+      "write the OpenAPI document of a program's routes, or a server's stubs from one",
     usage: [
       "fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]",
+      "fishc openapi import <api.yaml|api.json> [-o <out.fsh>]",
     ],
   },
   {
@@ -365,6 +443,12 @@ export const COMMANDS: Command[] = [
     usage: ["fishc expand <file.fsh>"],
   },
   {
+    name: "codemod",
+    summary:
+      "rewrite files with a macro function over each file's syntax tree, keeping comments",
+    usage: ["fishc codemod <transform.fsh> <path>... [--dry-run]"],
+  },
+  {
     name: "type",
     summary: "print the type and declaration site at a position in a file",
     usage: ["fishc type <file.fsh>:<line>:<col>"],
@@ -392,6 +476,11 @@ export const COMMANDS: Command[] = [
     usage: ["fishc daemon"],
   },
   {
+    name: "cache",
+    summary: "show the object cache's size, or clean its objects",
+    usage: ["fishc cache [clean]"],
+  },
+  {
     name: "upgrade",
     summary:
       "install the latest fishc release, or the one named, as install.sh does",
@@ -417,6 +506,32 @@ export const COMMANDS: Command[] = [
 
 export function commandNamed(name: string): Command | undefined {
   return COMMANDS.find((c) => c.name === name);
+}
+
+// What fishc says of a word given as a command that isn't one, after `prefix`, as "fishc:".
+export function notACommand(prefix: string, name: string): string {
+  const near = nearest(
+    name,
+    COMMANDS.map((c) => c.name),
+  );
+  return near !== undefined
+    ? `${prefix} '${name}' isn't a command; did you mean '${near}'?`
+    : `${prefix} '${name}' isn't a command; run 'fishc help' for the list`;
+}
+
+// The flag closest to `given`, an option fishc doesn't know, among `command`'s own flags or, with no
+// command or one fishc doesn't have, every command's.
+export function flagSuggestion(
+  given: string,
+  command: string | undefined,
+): string | undefined {
+  const flag = given.split("=")[0]!;
+  if (command !== undefined && commandNamed(command!) !== undefined)
+    return nearest(flag, flagsOf(command!));
+  let all: string[] = [];
+  for (const c of COMMANDS)
+    for (const f of flagsOf(c.name)) if (!all.includes(f)) all.push(f);
+  return nearest(flag, all);
 }
 
 // The usage text a command prints when it is given arguments it doesn't take.

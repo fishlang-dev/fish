@@ -58,6 +58,7 @@ import { Invocation } from "./invocation.fsh";
 import { Glue } from "./glue.fsh";
 import { Constants } from "./constants.fsh";
 import { StdCalls } from "./stdcalls.fsh";
+import { STD_BASE } from "./std.fsh";
 
 // Expressions as values: the evaluator, object spreads and properties, stores and the
 // addresses of places.
@@ -383,10 +384,19 @@ export class Evaluation<H extends CodegenHost> {
         // A top-level const: a scalar or string baked where it is read, an aggregate read through
         // a pointer to its global.
         const read = this.host.callOf(e);
+        // A const comptime couldn't compute is read as a lazy one, its value lent as any name's is.
+        // Whether a const is made then or while building may change from one build to the next,
+        // so a function reading one is never taken from the last build; std's consts are fixed in
+        // the compiler, so how each is made can't change.
+        const constant =
+          read !== undefined && this.host.bodyAt(read).comptime === "const";
+        if (constant && this.host.bodyAt(read!).start < STD_BASE)
+          this.host.ranComptime.add(this.host.current);
         if (
           read !== undefined &&
-          this.host.bodyAt(read).name.startsWith("lazy ") &&
-          this.host.bodyAt(read).comptime === undefined
+          ((this.host.bodyAt(read).name.startsWith("lazy ") &&
+            this.host.bodyAt(read).comptime === undefined) ||
+            this.host.runtimeConsts.has(read))
         ) {
           const at = this.host.lazyRead(read);
           const get18 = this.host.typeAt(e)!;
@@ -395,7 +405,7 @@ export class Evaluation<H extends CodegenHost> {
           this.host.emit(`${v} = load ${this.host.llvm(get18)}, ptr ${at}`);
           return v;
         }
-        if (read !== undefined && this.host.bodyAt(read).comptime === "const") {
+        if (read !== undefined && constant) {
           const get17 = this.host.typeAt(e)!;
           if (this.host.isRef(get17)) return this.host.constantGlobal(read);
           // Made at start-up: read from its global, as a local is, the global keeping it.
@@ -407,7 +417,6 @@ export class Evaluation<H extends CodegenHost> {
             return held;
           }
           try {
-            this.host.ranComptime.add(this.host.current);
             const baked = comptimeBody(this.host, read);
             const get7 = this.host.typeAt(e)!;
             return this.constants().bake(baked, get7);
@@ -583,6 +592,7 @@ export class Evaluation<H extends CodegenHost> {
             this.jsValues().jsArgv(
               e.args !== undefined ? e.args : none,
               this.host.optionalAt(e),
+              0,
             ),
             this.host.temp(),
           ];
@@ -752,7 +762,36 @@ export class Evaluation<H extends CodegenHost> {
         return this.host.value(e.expr, true);
       case "pipe":
         return this.statements().lowerPipe(e, true)!;
-      case "update":
+      case "update": {
+        const operand = bare(e.operand);
+        // A handle's property is read from JS and the new value written back.
+        if (
+          operand.kind === "member" &&
+          this.host.tables.jsMembers.has(operand)
+        ) {
+          const [handle, old] = this.invocation().jsRead(operand);
+          const type = this.host.typeAt(e)!;
+          const one =
+            type === "bigint"
+              ? new Constants(this.host).bigConstant(1n)
+              : isFloat(type)
+                ? floatConstant(1, type)
+                : "1";
+          const result = this.numbers().numeric(
+            e.op === "++" ? "+" : "-",
+            old,
+            one,
+            { start: e.start, end: e.end },
+            type,
+          );
+          if (this.host.needsDrop(type))
+            this.host.pending.push({ v: result, type });
+          this.invocation().jsWrite(handle, operand, result, type, {
+            start: e.start,
+            end: e.end,
+          });
+          return e.prefix ? result : old;
+        }
         return this.invocation().fixing(e.operand, (cg) => {
           const old = cg.value(e.operand, false);
           const type = cg.typeAt(e)!;
@@ -764,11 +803,11 @@ export class Evaluation<H extends CodegenHost> {
               bigConstant2,
               { start: e.start, end: e.end },
             );
-            if (e.prefix) return cg.store(e.operand, result);
+            if (e.prefix) return cg.store(e.operand, result, exprKey(e));
             // The old value outlives the store that releases the place's hold on it.
             const kept = cg.copied(old, type);
             cg.pending.push({ v: kept, type });
-            cg.store(e.operand, result);
+            cg.store(e.operand, result, exprKey(e));
             return kept;
           }
           const result = new Numbers(cg).numeric(
@@ -778,9 +817,10 @@ export class Evaluation<H extends CodegenHost> {
             { start: e.start, end: e.end },
             type,
           );
-          cg.store(e.operand, result);
+          cg.store(e.operand, result, exprKey(e));
           return e.prefix ? result : old;
         });
+      }
       case "conditional": {
         const cond = this.host.value(e.cond, false);
         const get20 = this.host.typeAt(e)!;
@@ -1091,8 +1131,14 @@ export class Evaluation<H extends CodegenHost> {
   }
 
   // Writes a value to a place, giving the assignment's value: what was written, or, for a setter,
-  // which keeps what it is given, a copy of its own released when the statement ends.
-  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
+  // which keeps what it is given, a copy of its own released when the statement ends. `at` is the
+  // assignment or update, where a setter that throws raises its error.
+  store(
+    this: Mut<this>,
+    targetGiven: Ref<Expr>,
+    result: string,
+    at?: Expr,
+  ): string {
     const target = bare(targetGiven);
     if (
       target.kind === "member" &&
@@ -1122,9 +1168,12 @@ export class Evaluation<H extends CodegenHost> {
           target.object,
         );
         this.letGo(result, held);
-        this.transfers().invoke(setter, thisPointer2, [
-          `${this.host.llvm(type)} ${result}`,
-        ]);
+        this.transfers().invoke(
+          setter,
+          thisPointer2,
+          [`${this.host.llvm(type)} ${result}`],
+          at,
+        );
         return result;
       }
       const held2 = this.holding(result, type);
@@ -1132,9 +1181,12 @@ export class Evaluation<H extends CodegenHost> {
       if (this.host.needsDrop(type)) this.host.pending.push({ v: kept, type });
       const thisPointer3 = this.invocation().thisPointer(setter, target.object);
       this.letGo(result, held2);
-      this.transfers().invoke(setter, thisPointer3, [
-        `${this.host.llvm(type)} ${result}`,
-      ]);
+      this.transfers().invoke(
+        setter,
+        thisPointer3,
+        [`${this.host.llvm(type)} ${result}`],
+        at,
+      );
       return kept;
     }
     // A whole value written through a mutable reference goes where it points.

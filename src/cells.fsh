@@ -368,7 +368,8 @@ export class Cells<H extends CodegenHost> {
     return made;
   }
 
-  // `c.signal`, another handle to a controller's signal, and `signal.aborted`.
+  // `c.signal`, another handle to a controller's signal, `signal.aborted`, and a channel's
+  // `length`, `capacity` and `isClosed`.
   blockProperty(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "member" }>>,
@@ -399,6 +400,16 @@ export class Cells<H extends CodegenHost> {
       const port = this.host.temp();
       this.host.emit(`${port} = call i64 @fsh_rt_tcp_port(ptr ${handle})`);
       return port;
+    }
+    if (e.name === "length" || e.name === "capacity" || e.name === "isClosed") {
+      const got = this.host.temp();
+      this.host.emit(
+        `${got} = call i64 @fsh_rt_channel_inspect(ptr ${handle}, i32 ${["length", "capacity", "isClosed"].indexOf(e.name)})`,
+      );
+      if (e.name !== "isClosed") return got;
+      const closed = this.host.temp();
+      this.host.emit(`${closed} = icmp ne i64 ${got}, 0`);
+      return closed;
     }
     if (e.name === "reason") {
       const [raw, none, made] = [
@@ -805,13 +816,15 @@ export class Cells<H extends CodegenHost> {
 
   // Puts an owned key, and for a Map its owned value, into the table: a key already there keeps
   // its first copy and its place in the order, as JavaScript's does, and its old value is dropped.
+  // With `keep`, a key already there keeps its value and `v` is dropped. Gives the entry.
   inserted(
     this: Mut<this>,
     t: MapType,
     map: string,
     key: string,
     v: string | undefined,
-  ) {
+    keep: boolean = false,
+  ): string {
     const entry = this.host.entryType(t);
     const [kt, vt] = [
       this.host.llvm(this.host.tables.typing.rec(t).key),
@@ -838,7 +851,9 @@ export class Cells<H extends CodegenHost> {
     this.host.emit(`br i1 ${there}, label %${replace}, label %${fresh}`);
     this.host.startBlock(replace);
     this.host.dispose(key, this.host.tables.typing.rec(t).key);
-    if (v !== undefined) {
+    if (v !== undefined && keep)
+      this.host.dispose(v, this.host.tables.typing.rec(t).value);
+    else if (v !== undefined) {
       const [slot, old] = [valueAt(this.host, at), this.host.temp()];
       this.host.emit(`${old} = load ${vt}, ptr ${slot}`);
       this.host.emit(`store ${vt} ${v}, ptr ${slot}`);
@@ -858,6 +873,7 @@ export class Cells<H extends CodegenHost> {
     }
     this.host.emit(`br label %${done}`);
     this.host.startBlock(done);
+    return at;
   }
 
   // A copy of the map in %v: the table copied whole, then each live entry's value and key copied
@@ -990,6 +1006,8 @@ export class Cells<H extends CodegenHost> {
       e.args.length > 0 &&
       name !== "set" &&
       name !== "add" &&
+      name !== "getOrInsert" &&
+      name !== "getOrInsertComputed" &&
       !this.host.fresh(e.args[0]!) &&
       this.counted(this.host.valueType(e.args[0]!)) &&
       this.counted(this.host.tables.typing.rec(t).key);
@@ -1002,7 +1020,8 @@ export class Cells<H extends CodegenHost> {
               owned2,
               cg.tables.typing.rec(t).key,
             );
-            if (name !== "set") return [hand2, undefined];
+            if (name !== "set" && name !== "getOrInsert")
+              return [hand2, undefined];
             const owned3 = new Transfers(cg).owned(e.args[1]!);
             return [
               hand2,
@@ -1015,6 +1034,12 @@ export class Cells<H extends CodegenHost> {
       this.inserted(t, map, key, given);
       return at;
     }
+    // `getOrInsert(k, v)`: the entry's value, `v` going in only when `k` wasn't there.
+    if (name === "getOrInsert") {
+      const kept = this.inserted(t, map, key, given, true);
+      return part(this.host, kept, 4);
+    }
+    if (name === "getOrInsertComputed") return this.computed(e, t, map, key);
     const bits = this.keyBits(key, this.host.tables.typing.rec(t).key);
     if (name === "delete") {
       const [gone, removed, drop, done] = [
@@ -1128,6 +1153,87 @@ export class Cells<H extends CodegenHost> {
     if (!this.host.typed(e) && this.host.needsDrop(option))
       this.host.pending.push({ v, type: option });
     return v;
+  }
+
+  // `getOrInsertComputed(k, f)`: the entry's value, `f` called with the key only when it is
+  // missing and what it gives inserted. A throw from `f` drops the key and the closure.
+  private computed(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    t: MapType,
+    map: string,
+    key: string,
+  ): string {
+    const entry = this.host.entryType(t);
+    const keyType = this.host.tables.typing.rec(t).key;
+    const valueType = this.host.tables.typing.rec(t).value;
+    const kt = this.host.llvm(keyType);
+    const callback: Ref<Expr> = e.args[1]!;
+    const closure = this.host.typeAt(callback) as ClosureType;
+    const env = this.host.alloca(this.host.llvm(closure));
+    const line = `store ${this.host.llvm(closure)} ${this.transfers().owned(callback)}, ptr ${env}`;
+    this.host.emit(line);
+    const [i, there, out] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.alloca("ptr"),
+    ];
+    const [hit, miss, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    const bits = this.keyBits(key, keyType);
+    this.host.emit(`${i} = call i64 @fsh_rt_map_find(ptr ${map}, i64 ${bits})`);
+    this.host.emit(`${there} = icmp sge i64 ${i}, 0`);
+    this.host.emit(`br i1 ${there}, label %${hit}, label %${miss}`);
+    this.host.startBlock(hit);
+    this.host.dispose(key, keyType);
+    const [found, slot] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${found} = call ptr @fsh_rt_map_at(ptr ${map}, i64 ${i})`);
+    this.host.emit(
+      `${slot} = getelementptr ${entry}, ptr ${found}, i64 0, i32 4`,
+    );
+    this.host.emit(`store ptr ${slot}, ptr ${out}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(miss);
+    const target = this.host.callOf(callback)!;
+    const given = this.host.tables.typing.rec(closure).params;
+    let passed: string[] = [];
+    if (given.length > 0 && this.host.isRef(given[0]!)) {
+      const held = this.host.alloca(kt);
+      this.host.emit(`store ${kt} ${key}, ptr ${held}`);
+      passed.push(`ptr ${held}`);
+    } else if (given.length > 0)
+      passed.push(
+        `${this.host.llvm(given[0]!)} ${this.host.convert(key, keyType, given[0]!)}`,
+      );
+    const hooks = new Hooks<H>(undefined, move (cg: Mut<H>) => {
+      cg.dispose(key, keyType);
+      new Dynamic(cg).dropStashed(env, closure);
+    });
+    const returns = this.host.tables.typing.rec(closure).returns;
+    const args = passed.slice(0, this.host.bodyAt(target).params.length as i64);
+    const gives = this.transfers().invoke(
+      target,
+      env,
+      args,
+      exprKey(e),
+      hooks,
+    )!;
+    const v = this.host.convert(gives, returns, valueType);
+    const fresh = this.inserted(t, map, key, v, true);
+    const madeSlot = this.host.temp();
+    this.host.emit(
+      `${madeSlot} = getelementptr ${entry}, ptr ${fresh}, i64 0, i32 4`,
+    );
+    this.host.emit(`store ptr ${madeSlot}, ptr ${out}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    this.dynamic().dropStashed(env, closure);
+    const v2 = this.host.temp();
+    this.host.emit(`${v2} = load ptr, ptr ${out}`);
+    return v2;
   }
 
   // `for...of` over a Map's entries or a Set's members, in insertion order. The table's pointer

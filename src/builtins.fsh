@@ -30,6 +30,7 @@ import {
 } from "./typing.fsh";
 import type {
   ArrayType,
+  UnionType,
   FixedType,
   MapType,
   PointerType,
@@ -120,6 +121,117 @@ export class Builtins<C extends Context> {
     };
   }
 
+  // `Error.isError(v)`: whether v holds an Error, decided by its type or a union's tag, which
+  // narrows a union to its Error members as `Array.isArray` does to its arrays.
+  /** @throws {CompileError} */
+  errorIsError(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): { type: Type; what: string } {
+    if (callee.optional || e.optional)
+      throw catalogued(
+        "E0505",
+        "expr.alwaysThere",
+        ["Error.isError"],
+        e.start,
+        e.end,
+      );
+    if (
+      e.typeArgs.length > 0 ||
+      e.args.length !== 1 ||
+      e.args[0]!.kind === "spread"
+    )
+      throw catalogued("E0504", "expr.errorIsErrorArgs", [], e.start, e.end);
+    const v: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.read(v);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const r = recOf(this.typing(), held);
+    if (r?.kind === "dyn" || this.typing().holdsPlainJs(held))
+      throw catalogued(
+        "E0109",
+        "expr.errorIsErrorUnknown",
+        [this.typing().show(held)],
+        v.start,
+        v.end,
+      );
+    if (held !== t && r?.kind === "union")
+      throw unsupported("unsupported.errorIsErrorThroughReferences", v);
+    this.ctx.tables().kindTests.setId(e.id, "Error");
+    return { type: "boolean", what: "'Error.isError'" };
+  }
+
+  // `Iterator.from(xs)`: a generator over what `for...of` reads from xs. A named array is lent, as
+  // its `values()` is; a reference is read through, each value cloned; anything else moves in.
+  /** @throws {CompileError} */
+  iteratorFrom(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): { type: Type; what: string } {
+    if (callee.optional || e.optional)
+      throw catalogued(
+        "E0505",
+        "expr.alwaysThere",
+        ["Iterator.from"],
+        e.start,
+        e.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw catalogued(
+        "E0106",
+        "expr.noTypeArgs",
+        ["Iterator.from"],
+        e.start,
+        e.end,
+      );
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued("E0504", "expr.iteratorFromArgs", [], e.start, e.end);
+    const source: Ref<Expr> = e.args[0]!;
+    const at = { start: e.start, end: e.end };
+    const t = this.ctx.value(source);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const ref = held !== t;
+    if (
+      this.ctx.tables().typing.iteratedBy(held) === undefined &&
+      recOf(this.typing(), held)?.kind !== "class"
+    )
+      throw catalogued(
+        "E0119",
+        "expr.iteratorFromSource",
+        [this.typing().show(t)],
+        source.start,
+        source.end,
+      );
+    let made: Expr;
+    if (isArray(this.typing(), held) && namedPlace(source))
+      made = {
+        id: nextId(this.ctx.tables().ids),
+        kind: "call",
+        callee: {
+          id: nextId(this.ctx.tables().ids),
+          kind: "member",
+          object: cloneExpr(source),
+          name: "values",
+          optional: false,
+          ...at,
+        },
+        args: [],
+        typeArgs: [],
+        optional: false,
+        ...at,
+      };
+    else
+      made = this.interop().stdHelper(
+        "Iterator.from",
+        ref ? "iterator from ref" : "iterator from",
+        [cloneExpr(source)],
+        at,
+      );
+    const replaced = this.ctx.tables().rewrites.replace(e, made);
+    return this.receivers().callMade(replaced);
+  }
+
   /** @throws {CompileError} */
   arrayStatic(
     this: Mut<this>,
@@ -152,6 +264,7 @@ export class Builtins<C extends Context> {
       this.ctx.tables().kindTests.setId(e.id, "Array");
       return { type: "boolean", what: "'Array.isArray'" };
     }
+    if (callee.name === "fromAsync") return this.fromAsync(e, at);
     if (callee.name !== "from")
       throw catalogued(
         "E0502",
@@ -298,6 +411,97 @@ export class Builtins<C extends Context> {
     return this.receivers().callMade(replaced);
   }
 
+  // `Array.fromAsync(xs)`: an async generator collected in order by the prelude's helper, or an
+  // array of promises, which already run, awaited together as `Promise.all` of it.
+  /** @throws {CompileError} */
+  private fromAsync(
+    this: Mut<this>,
+    e: Ref<Call>,
+    at: Ref<Span>,
+  ): { type: Type; what: string } {
+    if (e.typeArgs.length > 0)
+      throw catalogued(
+        "E0106",
+        "expr.noTypeArgs",
+        ["Array.fromAsync"],
+        e.start,
+        e.end,
+      );
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued("E0504", "expr.arrayFromAsyncArgs", [], e.start, e.end);
+    const source: Ref<Expr> = e.args[0]!;
+    let promises = source.kind === "array";
+    if (!promises) {
+      const t = this.ctx.value(source);
+      const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      const r = recOf(this.typing(), held);
+      const er = isArray(this.typing(), held)
+        ? recOf(this.typing(), this.typing().rec(held as ArrayType).element)
+        : undefined;
+      promises =
+        er !== undefined &&
+        er.kind === "dyn" &&
+        this.typing().promiseElement(er.of) !== undefined;
+      if (
+        !promises &&
+        (r === undefined ||
+          r.kind === "dyn" ||
+          this.typing().yieldsOf(held, true) === undefined)
+      )
+        throw catalogued(
+          "E0119",
+          "expr.arrayFromAsyncSource",
+          [this.typing().show(t)],
+          source.start,
+          source.end,
+        );
+    }
+    let callee: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ident",
+      name: "array collect async",
+      start: at.start,
+      end: at.end,
+    };
+    if (promises) {
+      if (!this.ctx.view().awaitedNow.has(e))
+        throw catalogued(
+          "E0305",
+          "expr.arrayFromAsyncAwaited",
+          [],
+          e.start,
+          e.end,
+        );
+      const promise: Expr = {
+        id: nextId(this.ctx.tables().ids),
+        kind: "ident",
+        name: "Promise",
+        start: at.start,
+        end: at.end,
+      };
+      callee = {
+        id: nextId(this.ctx.tables().ids),
+        kind: "member",
+        object: promise,
+        name: "all",
+        optional: false,
+        start: at.start,
+        end: at.end,
+      };
+    }
+    const made = this.ctx.tables().rewrites.replace(e, {
+      id: 0,
+      kind: "call",
+      callee,
+      args: [cloneExpr(source)],
+      typeArgs: [],
+      optional: false,
+      start: e.start,
+      end: e.end,
+    });
+    return this.receivers().callMade(made);
+  }
+
   // `Array.from(fixed)` clones a fixed array's elements onto a new array; with a function, it is
   // that array mapped.
   /** @throws {CompileError} */
@@ -384,6 +588,7 @@ export class Builtins<C extends Context> {
       name !== "keys" &&
       name !== "values" &&
       name !== "entries" &&
+      name !== "fromEntries" &&
       name !== "is" &&
       name !== "hasOwn"
     )
@@ -412,11 +617,157 @@ export class Builtins<C extends Context> {
       );
     if (name === "is") return this.objectIs(e);
     if (name === "hasOwn") return this.objectHasOwn(e);
+    if (name === "fromEntries") return this.fromEntries(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread")
       throw catalogued("E0504", "expr.objectReadArgs", [name], e.start, e.end);
     const listed = this.enumListed(e, name, e.args[0]!);
     if (listed !== undefined) return listed;
     return this.objectStaticOf(e, name, e.args[0]!);
+  }
+
+  // `Object.fromEntries(pairs)`: an object literal when every key is a string written in place
+  // and none is written twice, otherwise, or where a dictionary is expected, the dictionary the
+  // pairs make, a repeated key keeping its first place and last value.
+  /** @throws {CompileError} */
+  private fromEntries(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    const what = "'Object.fromEntries'";
+    const shape = `${what} takes an array of key and value pairs or a Map, as in 'Object.fromEntries([["a", 1]])'`;
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw new CompileError("E0504", shape, e.start, e.end);
+    const pairs: Ref<Expr> = e.args[0]!;
+    const at = { start: e.start, end: e.end };
+    let wanted = this.expecting().dictOf(
+      this.ctx.exprsState.wanted.get(e) ?? "null",
+    );
+    if (wanted === undefined) {
+      const props = this.knownEntries(pairs);
+      if (props !== undefined) {
+        const object = this.ctx
+          .tables()
+          .rewrites.replace(e, { id: 0, kind: "object", props, ...at });
+        return { type: this.ctx.value(object), what };
+      }
+    }
+    // The pairs are read once on their own to learn their types, as `new Map(pairs)` would.
+    const probe = this.spannedCopy(pairs);
+    if (probe.kind === "array")
+      for (const x of probe.elements)
+        if (x !== undefined && x.kind === "array" && x.elements.length === 2)
+          this.ctx.tables().pairs.addId(x.id);
+    const t = this.ctx.value(probe);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const isMap =
+      kindOf(this.typing(), held) === "map" &&
+      this.typing().rec(held as MapType).set !== true &&
+      this.typing().rec(held as MapType).dict === undefined;
+    let pair: Type[] | undefined = undefined;
+    if (isMap)
+      pair = [
+        this.typing().rec(held as MapType).key,
+        this.typing().rec(held as MapType).value,
+      ];
+    else if (isArray(this.typing(), held)) {
+      const element = this.ctx
+        .tables()
+        .typing.lower(this.typing().rec(held as ArrayType).element);
+      if (this.typing().isTuple(element)) {
+        const r = this.typing().rec(element as ObjectType);
+        if (
+          r.fields.length === 2 &&
+          r.rest === undefined &&
+          r.required === undefined
+        )
+          pair = this.typing().elementsOf(element as ObjectType);
+      }
+    }
+    if (pair === undefined)
+      throw new CompileError(
+        "E0504",
+        `${shape}, not '${this.typing().show(t)}'`,
+        pairs.start,
+        pairs.end,
+      );
+    if (this.typing().widenLet(pair[0]!) !== "string")
+      throw new CompileError(
+        "E0504",
+        `${what} makes an object, whose keys are strings, not '${this.typing().show(pair[0]!)}'; make each key one with 'String(k)'`,
+        pairs.start,
+        pairs.end,
+      );
+    if (wanted === undefined)
+      wanted = this.ctx
+        .tables()
+        .typing.mapType(
+          "string",
+          this.typing().widenLet(pair[1]!),
+          false,
+          true,
+        );
+    let source: Expr = cloneExpr(pairs);
+    if (isMap) {
+      const entries: Expr = {
+        id: nextId(this.ctx.tables().ids),
+        kind: "member",
+        object: source,
+        name: "entries",
+        optional: false,
+        ...at,
+      };
+      source = this.callOf(entries, [], at);
+    }
+    const mapName: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ident",
+      name: "Map",
+      ...at,
+    };
+    const map = this.ctx.tables().rewrites.replace(e, {
+      id: 0,
+      kind: "new",
+      callee: mapName,
+      args: [source],
+      typeArgs: [],
+      ...at,
+    });
+    this.ctx.exprsState.wanted.setId(map.id, wanted);
+    return { type: this.ctx.value(map), what };
+  }
+
+  // An object literal's properties for pairs written in place with string keys, none twice.
+  private knownEntries(
+    this: Mut<this>,
+    pairs: Ref<Expr>,
+  ): ObjectProp[] | undefined {
+    if (pairs.kind !== "array") return undefined;
+    let seen = new Set<string>();
+    let props: ObjectProp[] = [];
+    for (const x of pairs.elements) {
+      if (x === undefined || x.kind !== "array" || x.elements.length !== 2)
+        return undefined;
+      const key: Ref<Expr | undefined> = x.elements[0];
+      const value: Ref<Expr | undefined> = x.elements[1];
+      if (
+        key === undefined ||
+        value === undefined ||
+        key.kind !== "string" ||
+        value.kind === "spread" ||
+        seen.has(key.value)
+      )
+        return undefined;
+      seen.add(key.value);
+      props.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "property",
+        key: key.value,
+        value: cloneExpr(value),
+        start: x.start,
+        end: x.end,
+      });
+    }
+    return props;
   }
 
   // `Object.keys(E)` and `Object.values(E)` over a C-like enum: its members' names, or its
@@ -1580,18 +1931,27 @@ export class Builtins<C extends Context> {
     e: Ref<Extract<Expr, { kind: "call" | "new" }>>,
     args: Ref<Expr[]>,
   ): Expr | undefined {
+    const parts = this.tupleSpreadParts(args);
+    if (parts === undefined) return undefined;
+    return this.ctx.tables().rewrites.replace({ id: e.id }, withArgs(e, parts));
+  }
+
+  // A list of arguments or elements with each spread of a tuple named by a variable replaced by
+  // the tuple's elements, or undefined when no spread reads a tuple.
+  /** @throws {CompileError} */
+  tupleSpreadParts(this: Mut<this>, list: Ref<Expr[]>): Expr[] | undefined {
     let tuples: (ObjectType | undefined)[] = [];
     let any = false;
-    for (const a of args) {
+    for (const a of list) {
       const t = a.kind === "spread" ? this.spreadTuple(a.value) : undefined;
       if (t !== undefined) any = true;
       tuples.push(t);
     }
     if (!any) return undefined;
     let parts: Expr[] = [];
-    for (let i: usize = 0; i < args.length; i++)
-      this.spreadParts(args[i]!, tuples[i], parts);
-    return this.ctx.tables().rewrites.replace({ id: e.id }, withArgs(e, parts));
+    for (let i: usize = 0; i < list.length; i++)
+      this.spreadParts(list[i]!, tuples[i], parts);
+    return parts;
   }
 
   // An argument as `spreadTuples` passes it: itself, or a tuple's elements read from its variable.
@@ -1752,27 +2112,7 @@ export class Builtins<C extends Context> {
       }
       return { type: array, what: "'concat'" };
     }
-    if (name === "flat") {
-      if (e.args.length > 0)
-        throw catalogued(
-          "E0504",
-          "expr.flatDepth",
-          [],
-          e.args[0]!.start,
-          e.args[0]!.end,
-        );
-      const arg4463_1 = this.typing().rec(array).element;
-      const inner = this.ctx.tables().typing.lower(arg4463_1);
-      if (typeof inner === "string" || this.typing().kindOf(inner) !== "array")
-        throw catalogued(
-          "E0504",
-          "expr.flatArrays",
-          [this.typing().show(array)],
-          callee.start,
-          callee.end,
-        );
-      return { type: inner, what: "'flat'" };
-    }
+    if (name === "flat") return this.flatCall(e, callee, array);
     const finds =
       name === "includes" || name === "indexOf" || name === "lastIndexOf";
     const most: usize = name === "join" && !finds ? 1 : 2;
@@ -1854,6 +2194,87 @@ export class Builtins<C extends Context> {
     if (e.args.length > 1) this.argument(e.args[1]!, "i64");
     const gives: Type = name === "includes" ? "boolean" : "i64";
     return { type: gives, what: `'${name}'` };
+  }
+
+  // `flat(depth)`: the depth, a whole number or `Infinity` as written, decides the result's type,
+  // so it must be known while compiling. It flattens as many levels as it names and the arrays
+  // hold, and is replaced by that count, which codegen reads.
+  /** @throws {CompileError} */
+  flatCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+    array: ArrayType,
+  ): { type: Type; what: string } {
+    if (e.args.length > 1)
+      throw catalogued(
+        "E0504",
+        "expr.flatDepth",
+        [],
+        e.args[1]!.start,
+        e.args[1]!.end,
+      );
+    const given: Ref<Expr> | undefined =
+      e.args.length > 0 ? e.args[0]! : undefined;
+    let depth: bigint = 1n;
+    if (given !== undefined) {
+      if (given.kind === "int") depth = given.value;
+      else if (
+        given.kind === "ident" &&
+        given.name === "Infinity" &&
+        this.ctx.peek("Infinity") === undefined
+      )
+        depth = -1n;
+      else
+        throw catalogued("E0504", "expr.flatDepth", [], given.start, given.end);
+    }
+    let result = array;
+    let levels: bigint = 0n;
+    while (depth < 0n || levels < depth) {
+      const element = this.typing().rec(result).element;
+      const inner = this.ctx.tables().typing.lower(element);
+      if (isArray(this.typing(), inner)) {
+        result = inner as ArrayType;
+        levels += 1n;
+        continue;
+      }
+      // JavaScript flattens only the elements that are arrays, which a union can't tell apart
+      // while compiling.
+      let mixed = false;
+      const members: Type[] =
+        typeof inner !== "string" && this.typing().kindOf(inner) === "union"
+          ? [...this.typing().rec(inner as UnionType).members]
+          : [];
+      for (const m of members) {
+        const lowered = this.ctx.tables().typing.lower(m);
+        if (isArray(this.typing(), lowered)) mixed = true;
+      }
+      if (levels === 0n || mixed)
+        throw catalogued(
+          "E0504",
+          "expr.flatArrays",
+          [this.typing().show(result)],
+          callee.start,
+          callee.end,
+        );
+      break;
+    }
+    this.receivers().clonable(
+      this.typing().rec(result).element,
+      callee,
+      "flat",
+    );
+    if (given !== undefined) {
+      const count = this.ctx.tables().rewrites.replaceAt(given.id, {
+        id: given.id,
+        kind: "int",
+        value: levels,
+        start: given.start,
+        end: given.end,
+      });
+      this.argument(count, "i64");
+    }
+    return { type: result, what: "'flat'" };
   }
 
   // An argument checked as a `want`, converted to it where it fits.
@@ -2456,6 +2877,15 @@ export class Builtins<C extends Context> {
           type: this.ctx.tables().typing.refType(t, true),
           what: `'${name}'`,
         };
+      case "getOrInsert":
+        this.interop().argumentTo(e.args[1]!, this.typing().rec(t).value);
+        this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
+        return {
+          type: this.ctx
+            .tables()
+            .typing.refType(this.typing().rec(t).value, true),
+          what: "'getOrInsert'",
+        };
       case "get":
         const arg4710_1 = this.typing().rec(t).value;
         this.receivers().clonable(arg4710_1, callee, undefined, true);
@@ -2510,10 +2940,13 @@ export class Builtins<C extends Context> {
           what: "'entries'",
         };
     }
-    // `update(k, f)` and `forEach(f)` call an arrow written in place: `update`'s gets the value
-    // to change, once, and `forEach`'s each value and its key in turn, borrowed or copied.
-    const callback: Ref<Expr> = e.args[name === "update" ? 1 : 0]!;
-    this.interop().namedFunction(callback);
+    // `update(k, f)`, `getOrInsertComputed(k, f)` and `forEach(f)` call an arrow written in place:
+    // `update`'s gets the value to change, once, `getOrInsertComputed`'s the missing key, borrowed
+    // or copied, and gives the value to insert, and `forEach`'s each value and its key in turn.
+    const computed = name === "getOrInsertComputed";
+    const given: Ref<Expr> = e.args[name === "forEach" ? 0 : 1]!;
+    const made = this.interop().namedFunction(given);
+    const callback: Ref<Expr> = made !== undefined ? made : given;
     if (callback.kind !== "arrow")
       throw catalogued(
         "E0506",
@@ -2529,16 +2962,17 @@ export class Builtins<C extends Context> {
     let params: Type[] = [];
     if (name === "update")
       params.push(this.ctx.tables().typing.refType(entry, true));
+    else if (computed) params.push(lentType(this.ctx.tables().typing, key));
     else {
       params.push(lentType(this.ctx.tables().typing, set ? key : entry));
       params.push(lentType(this.ctx.tables().typing, key));
     }
     let names: string[] = [];
     for (let i: usize = 0; i < params.length; i++)
-      names.push(i === 0 ? "value" : "key");
+      names.push(i === 0 && !computed ? "value" : "key");
     const signature = this.ctx
       .tables()
-      .typing.functionType(names, [...params], "void");
+      .typing.functionType(names, [...params], computed ? entry : "void");
     this.ctx.tables().typing.openThrows.add(signature);
     this.ctx.expect(callback, signature);
     const called = this.ctx.value(callback);
@@ -2548,9 +2982,11 @@ export class Builtins<C extends Context> {
         "E0506",
         name === "update"
           ? "expr.mapUpdatePasses"
-          : set
-            ? "expr.setForEachPasses"
-            : "expr.mapForEachPasses",
+          : computed
+            ? "expr.mapComputedPasses"
+            : set
+              ? "expr.setForEachPasses"
+              : "expr.mapForEachPasses",
         [name],
         callback.start,
         callback.end,
@@ -2589,7 +3025,22 @@ export class Builtins<C extends Context> {
         callback.start,
         callback.end,
       );
+    if (computed && !this.ctx.tables().typing.fits(c.returns, entry))
+      throw catalogued(
+        "E0506",
+        "expr.computedGives",
+        [this.typing().show(entry), this.typing().show(c.returns)],
+        callback.start,
+        callback.end,
+      );
     if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);
+    if (computed) {
+      this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
+      return {
+        type: this.ctx.tables().typing.refType(entry, true),
+        what: "'getOrInsertComputed'",
+      };
+    }
     const type: Type = name === "update" ? "boolean" : "void";
     return { type, what: `'${name}'` };
   }

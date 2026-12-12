@@ -169,9 +169,9 @@ function main() {
 function seed(): f64 { return Math.random(); }
 function main() { console.log(comptime seed()); }
 // case: math_unknown
-// error: 'Math' has no 'clz32' in Fish yet
+// error: 'Math' has no 'f16round' in Fish yet
 function main() {
-  console.log(Math.clz32(1));
+  console.log(Math.f16round(1));
 }
 // case: math_strings
 // error: 'Math.max' takes numbers, not '"a"'
@@ -192,6 +192,55 @@ function main() {
 // error: 'Math.pow' takes two numbers
 function main() {
   console.log(Math.pow(2));
+}
+// case: math_imul
+// expect: 12 -60 -5 -2 0
+// expect: -635787485
+// expect: 6 0 3 -7 1661992960
+// expect: 4294967294 -44 15 4294967293
+// A hash written as JavaScript writes it: each product wraps to 32 bits, then the next character
+// adds on top.
+function main() {
+  console.log(Math.imul(3, 4), Math.imul(-5, 12), Math.imul(0xffffffff, 5), Math.imul(0x7fffffff, 2), Math.imul(65536, 65536));
+  let h = 0;
+  for (const c of [104, 101, 108, 108, 111, 0x7fff, 0xffff, 123456789]) h = Math.imul(h, 31) + c;
+  console.log(h);
+  const f = 2.5;
+  const nan = 0.0 / 0.0;
+  console.log(Math.imul(f, 3.9), Math.imul(nan, 5), Math.imul(4294967297.0, 3), Math.imul(-1.5, 7), Math.imul(1e20, 1));
+  const a: u32 = 0xffffffff;
+  const b: u32 = 2;
+  const c: i8 = -3;
+  const d: i8 = 100;
+  const big: u64 = 4294967299;
+  const three: u64 = 3;
+  console.log(Math.imul(a, b), Math.imul(c, d), Math.imul(big, 5), Math.imul(three, 0xffffffff));
+}
+// case: math_clz32
+// expect: 31 32 0 0 32 16
+// expect: 30 32 32 31
+function main() {
+  console.log(Math.clz32(1), Math.clz32(0), Math.clz32(-1), Math.clz32(2147483648), Math.clz32(4294967296), Math.clz32(65535));
+  const nan = 0.0 / 0.0;
+  const e: u8 = 1;
+  console.log(Math.clz32(3.7), Math.clz32(nan), Math.clz32(-0.5), Math.clz32(e));
+}
+// case: math_fround
+// expect: 5.5 5.050000190734863 0.10000000149011612 Infinity NaN -Infinity
+function main() {
+  const nan = 0.0 / 0.0;
+  console.log(Math.fround(5.5), Math.fround(5.05), Math.fround(0.1), Math.fround(1e40), Math.fround(nan), 1 / Math.fround(-0.0));
+}
+// case: math_imul_arity
+// error: 'Math.imul' takes two numbers
+function main() {
+  console.log(Math.imul(1));
+}
+// case: math_fround_int
+// error: 'Math.fround' takes a 'number', an f64, not 'i64'; convert it with 'as', as in 'n as f64'
+function main() {
+  const n = 4;
+  console.log(Math.fround(n));
 }
 // case: parse_like_javascript
 // expect: 0 42 66 NaN 146
@@ -486,4 +535,48 @@ function main() {
 function main() {
   const n = Number("4");
   if (n !== null) console.log(Number.isNaN(n));
+}
+// case: math_sum_precise
+// expect: 0.6 0.1 6 1e+308 1
+// expect: Infinity -Infinity 1.7976931348623157e+308 Infinity
+// expect: -0 -0 0 NaN Infinity NaN
+// expect: 4 0.75 3
+function* halves(): Generator<f64> {
+  yield 0.5;
+  yield 0.25;
+}
+
+class Pair {
+  a: f64;
+  b: f64;
+  constructor(a: f64, b: f64) {
+    this.a = a;
+    this.b = b;
+  }
+  *[Symbol.iterator](): Generator<f64> {
+    yield this.a;
+    yield this.b;
+  }
+}
+
+function main() {
+  const tenths: f64[] = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1];
+  console.log(Math.sumPrecise([0.1, 0.2, 0.3]), Math.sumPrecise([1e20, 0.1, -1e20]), Math.sumPrecise([1, 2, 3]), Math.sumPrecise([1e308, 1e308, -1e308]), Math.sumPrecise(tenths));
+  const big = Math.pow(2, 1023);
+  const halfUlp = Math.pow(2, 970);
+  console.log(Math.sumPrecise([1e308, 1e308]), Math.sumPrecise([-1e308, -1e308]), Math.sumPrecise([big, big, -halfUlp, -1e-300]), Math.sumPrecise([big, big, -halfUlp]));
+  const inf = Number.POSITIVE_INFINITY;
+  console.log(Math.sumPrecise([]), Math.sumPrecise([-0.0, -0.0]), Math.sumPrecise([-0.0, 0.0]), Math.sumPrecise([inf, -inf]), Math.sumPrecise([inf, 1, inf]), Math.sumPrecise([Number.NaN, 1]));
+  console.log(Math.sumPrecise(new Set([1.5, 2.5])), Math.sumPrecise(halves()), Math.sumPrecise(new Pair(1, 2)));
+}
+// case: math_sum_precise_arity
+// error: 'Math.sumPrecise' takes one iterable of numbers
+function main() {
+  console.log(Math.sumPrecise([1.0], [2.0]));
+}
+// case: math_sum_precise_integers
+// error: is not assignable to parameter of type 'Iterable<number>'
+function main() {
+  const xs: i64[] = [1, 2];
+  console.log(Math.sumPrecise(xs));
 }

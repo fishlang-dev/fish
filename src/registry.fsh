@@ -26,7 +26,7 @@ import {
 } from "./parser.fsh";
 import { CLASS_ASKER, type InstancingState } from "./generics.fsh";
 import { cloneTypeNode } from "./rebuild.fsh";
-import { storable } from "./resolve.fsh";
+import { type ResolverState, storable } from "./resolve.fsh";
 import {
   EMBEDDED,
   type Field,
@@ -65,6 +65,7 @@ export interface RegistryHost {
   templates: Map<string, ClassNode & { name: string }>;
   members(this: Mut<this>): Members;
   registryState: RegistryState;
+  resolverState: ResolverState;
   // A type written in a scope of type parameters, or in none.
   /** @throws {CompileError} */
   resolveIn(
@@ -515,15 +516,21 @@ export class Registry<H extends RegistryHost> {
     for (const [n, t] of this.host.tables.arenas.classOf(c).scope)
       scope.set(n, t);
     const refId = nextId(this.host.tables.ids);
-    const type = this.host.resolveIn(scope, {
-      id: refId,
-      kind: "ref",
-      name,
-      args,
-      start: at.start,
-      end: at.end,
-    }) as ClassType;
-    return this.host.registryState.infoOf.get(type)!;
+    // An abstract base is embedded, not a value's type, so its instance may be named here.
+    this.host.resolverState.base = refId;
+    try {
+      const type = this.host.resolveIn(scope, {
+        id: refId,
+        kind: "ref",
+        name,
+        args,
+        start: at.start,
+        end: at.end,
+      }) as ClassType;
+      return this.host.registryState.infoOf.get(type)!;
+    } finally {
+      this.host.resolverState.base = undefined;
+    }
   }
 
   // Resolves a class's field types. An unannotated field takes its initializer's type, which
@@ -724,6 +731,23 @@ export class Registry<H extends RegistryHost> {
         ).optional;
         if (optional !== undefined) field.optional = optional;
       } else if (f.undefinedSpelled === true) field.optional = "undefined";
+      if (f.definite === true) {
+        // Its `null` is the flag saying it isn't assigned yet, so its own type can't hold one.
+        const own =
+          f.type.kind === "union"
+            ? this.host.resolveIn(scope, f.type.types[0]!)
+            : resolved;
+        if (own === "null" || this.host.tables.typing.isOption(own)) {
+          const bare = this.host.tables.typing.withoutNull(own);
+          throw new CompileError(
+            "E0703",
+            `'${f.name}' is declared with '!', so its type can't hold 'null'; declare it '${f.name}?: ${this.host.tables.typing.show(bare)}' instead`,
+            f.start,
+            f.end,
+          );
+        }
+        field.definite = true;
+      }
       return field;
     }
     const init = f.init!;

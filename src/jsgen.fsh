@@ -1094,6 +1094,16 @@ class JsEmitter {
       return `${this.expr(callee)}(...${this.expr(e.args[0]!)})`;
     this.refuseNative(e);
     const target = this.hir(this.current).callOf(e.id);
+    // An Error's frames are the native runtime's, so a js build records none and its stack is the
+    // header alone.
+    if (target !== undefined && this.bodyAt(target!).start >= STD_BASE) {
+      const named = this.bodyAt(target!).name;
+      if (named === "__stackCapture") return "[]";
+      if (named === "__stackText") {
+        const [name, message] = [this.expr(e.args[0]!), this.expr(e.args[1]!)];
+        return `(${message} === "" ? ${name} : ${name} + ": " + ${message})`;
+      }
+    }
     const args = this.args(e.args);
     const open = e.optional ? "?.(" : "(";
     if (target === undefined) {

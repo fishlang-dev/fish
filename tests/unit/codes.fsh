@@ -2,7 +2,7 @@
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "std:fs";
 import { tmpdir } from "std:os";
 import { join } from "std:path";
-import { CODES, explain } from "../../src/codes.fsh";
+import { CODES, explain, explainAll } from "../../src/codes.fsh";
 import { ENGLISH } from "../../src/messages.fsh";
 import { newSession } from "../../src/compilation.fsh";
 import { CompileError } from "../../src/diag.fsh";
@@ -378,4 +378,15 @@ test("explain gives a code's explanation, its title alone when it has none, and 
     "a code with no explanation",
   );
   assert(explain("E9999") === undefined, "an unknown code");
+});
+
+test("explain with no code lists every code with its title, in order", () => {
+  const lines = explainAll().split("\n");
+  same(`${lines.length}`, `${Object.keys(CODES).length}`, "one line per code");
+  same(lines[0]!, "E0001: syntax error", "the first code");
+  assert(lines.includes("E0201: use of a moved value"), "an ownership code");
+  assert(lines[lines.length - 1]!.startsWith("W"), "warnings last");
+  let sorted = [...lines];
+  sorted.sort();
+  same(lines.join("\n"), sorted.join("\n"), "sorted");
 });

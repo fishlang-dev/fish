@@ -7,17 +7,6 @@ type BufferEncoding =
   | "latin1"
   | "binary"
   | "ascii";
-// What a Buffer's read throws for an offset outside it, with Node's code and message.
-class RangeError {
-  name: string = "RangeError";
-  message: string;
-  code: string = "";
-  cause: Dyn<ErrorLike> | null = null;
-  constructor(message?: string, options?: ErrorOptions) {
-    this.message = message ?? "";
-    this.cause = options?.cause ?? null;
-  }
-}
 // Node decodes leniently: hex up to the first pair that isn't hex, and base64 in either alphabet,
 // skipping what isn't in it and stopping at padding.
 function __arrayBufferFrom(s: string, encoding: BufferEncoding): u8[] {

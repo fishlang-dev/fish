@@ -1,5 +1,5 @@
 // The registry server in registry/, built with the native fishc and driven from one shell: a token,
-// publishing, the index fishc reads, search, info, downloads with counts, yanking, and `fishc add`
+// publishing, the index fishc reads, search, info, downloads with counts, `fishc yank`, and `fishc add`
 // resolving through `--registry`. Each step prints one line the test compares.
 import { spawnSync } from "std:child_process";
 import { join } from "std:path";
@@ -34,7 +34,8 @@ echo "bad source $(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "authorizati
 echo "config $(curl -s "$base/index/config.json")"
 curl -s "$base/index/gr/greet" | sed 's/"sha256":"[0-9a-f]*"/"sha256":"-"/'
 echo "download $(curl -s "$base/api/v1/packages/greet/1.0.0/download" | gunzip)"
-echo "yank $(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $token" "$base/api/v1/packages/greet/1.1.0/yank")"
+echo "yank by bob $(FISH_REGISTRY_TOKEN="$other" "$fishc" yank greet@1.1.0 --registry "sparse+$base/index" 2>&1)"
+FISH_REGISTRY_TOKEN="$token" "$fishc" yank greet@1.1.0 --registry "sparse+$base/index"
 echo "info $(curl -s "$base/api/v1/packages/greet" | sed 's/"published":"[^"]*"/"published":"-"/g')"
 echo "search $(curl -s "$base/api/v1/search?q=ree")"
 echo "missing $(curl -s -w ' %{http_code}' "$base/api/v1/packages/nothing")"
@@ -67,7 +68,8 @@ test(
         `{"name":"greet","version":"1.0.0","dependencies":{},"sha256":"-","yanked":false,"unsafe":false}`,
         `{"name":"greet","version":"1.1.0","dependencies":{},"sha256":"-","yanked":false,"unsafe":false}`,
         "download greet archive",
-        "yank 200",
+        `yank by bob fishc yank: the registry refused yanking greet 1.1.0: {"error":"'greet' belongs to another owner"}`,
+        `yanked greet 1.1.0 at http://127.0.0.1:${port}/api/v1/packages/greet`,
         `info {"name":"greet","owner":"ann","downloads":1,"versions":[{"version":"1.0.0","yanked":false,"downloads":1,"published":"-","verification":"unverified","repository":null,"commit":null,"detail":null},{"version":"1.1.0","yanked":true,"downloads":0,"published":"-","verification":"unverified","repository":null,"commit":null,"detail":null}]}`,
         `search {"packages":[{"name":"greet","downloads":1,"latest":"1.0.0"}]}`,
         `missing {"error":"no package 'nothing'"} 404`,
@@ -96,7 +98,7 @@ g() { git -c user.name=t -c user.email=t@t "$@"; }
 git init -q --bare remote.git
 remote="$PWD/remote.git"
 mkdir -p greet/src && cd greet && git init -q
-printf '[package]\nname = "greet"\nversion = "1.0.0"\n\n[registry]\nurl = "sparse+%s/index"\n' "$base" > fish.toml
+printf '[package]\nname = "greet"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n\n[registry]\nurl = "sparse+%s/index"\n' "$base" > fish.toml
 printf 'export function hi(): string {\n  return "hi";\n}\n' > src/lib.fsh
 bump() { sed "s/^version = .*/version = \"$1\"/" fish.toml > fish.new && mv fish.new fish.toml && g commit -qam "$1"; }
 g add -A && g commit -qm 1.0.0 && git remote add origin "$remote" && git push -q origin HEAD

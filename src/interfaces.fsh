@@ -25,6 +25,9 @@ export type Members = {
   returnOf(f: BodyId, at: Span): Type;
   /** @throws {CompileError} */
   throwsOf(f: BodyId): Type | undefined;
+  // The T a method's `this is T` names.
+  /** @throws {CompileError} */
+  thisPredicateOf(f: BodyId): Type | undefined;
   // A method's parameter types, resolved with its class's type arguments.
   /** @throws {CompileError} */
   paramTypesOf(f: BodyId): Type[];
@@ -180,7 +183,8 @@ function implicitBound(typing: Ref<Typing>, t: Type): Type {
     : t;
 }
 
-function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
+// Whether two types are the same, function types compared by their parts.
+export function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
   const left = implicitBound(typing, a);
   const right = implicitBound(typing, b);
   const x = typeof left === "string" ? undefined : typing.rec(left);
@@ -298,10 +302,20 @@ function check(
       own === undefined && c !== undefined
         ? inheritedId(arenas, arenas.classOf(c), "getters", f.name)
         : undefined;
+    const setter =
+      getter !== undefined && f.readonly !== true
+        ? inheritedId(arenas, arenas.classOf(c!), "setters", f.name)
+        : undefined;
     if (
       getter !== undefined &&
       members.arenas().bodyOf(getter).access === "public"
     ) {
+      if (
+        members.arenas().bodyOf(getter).throws !== undefined ||
+        (setter !== undefined &&
+          members.arenas().bodyOf(setter).throws !== undefined)
+      )
+        return `property '${f.name}' has an accessor that can throw, and a property of '${members.typingView().show(trait)}' can't declare errors`;
       const gets = members.returnOf(getter, { start: at.start, end: at.end });
       if (!members.typing().fits(gets, f.type))
         return `types of property '${f.name}' are incompatible`;
@@ -407,7 +421,9 @@ function check(
         members.typing(),
         type,
         trait,
-        "interfaces.missingMethod",
+        m.name.includes(" overload ")
+          ? "interfaces.missingOverload"
+          : "interfaces.missingMethod",
         m.name,
       );
     if (
@@ -591,6 +607,7 @@ function returnsFit(
 }
 
 // The catalog's message `key`: the member `name` of `trait` is missing in `type`.
+// An overload, named `<name> overload <n>`, is named as written with its place.
 function missing(
   typing: Mut<Typing>,
   type: Type,
@@ -598,6 +615,14 @@ function missing(
   key: string,
   name: string,
 ): string {
+  const at = name.indexOf(" overload ");
+  if (at >= 0)
+    return message(key, [
+      name.slice(0, at),
+      typing.show(type),
+      typing.rec(trait).name,
+      name.slice(at + 10),
+    ]);
   return message(key, [name, typing.show(type), typing.rec(trait).name]);
 }
 

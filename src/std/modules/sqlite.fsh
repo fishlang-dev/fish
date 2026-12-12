@@ -1133,3 +1133,14 @@ export class SqliteQueue {
     return out.changes > 0;
   }
 }
+
+// What bun:sqlite's synchronous Database and Statement run on, called on the caller's thread.
+export {
+  connect as __connect,
+  work as __work,
+  compile as __compile,
+  script as __script,
+  disconnect as __disconnect,
+  finalize as __finalize,
+  rowsAs as __rowsAs,
+};

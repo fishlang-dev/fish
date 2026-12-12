@@ -3,8 +3,15 @@ import { availableParallelism } from "std:os";
 import type { Subprocess } from "bun";
 import { dirname, join, relative } from "std:path";
 import type { Reporter } from "./coverage.fsh";
+import {
+  testReport,
+  type ReportFormat,
+  type TestRecord,
+  type TestStatus,
+} from "./testreport.fsh";
 import type { Compilation } from "./compilation.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
+import type { Target, TestImage } from "./target.fsh";
 import { aliasedSpecifier, type PathAlias } from "./manifest.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
 import {
@@ -55,6 +62,8 @@ type Body = Extract<Expr, { kind: "arrow" | "function" }>;
 // `leaks` is whether its end is checked for live allocations, running tasks and open files, which
 // its options turn off with `leaks: false`.
 // A doc example's `expect` holds the stdout lines it must print, when it names any.
+// `mark` is `skip` for a `test.skip`, or a test its file's `test.only` leaves out, and `todo` for a
+// `test.todo`: such a test is reported, never run.
 export type Test = {
   name: string;
   module: { file: string; path: string };
@@ -63,11 +72,13 @@ export type Test = {
   timeout: usize | undefined;
   leaks: boolean;
   expect?: string[];
+  mark?: string;
 };
 
 // A top-level statement's test: its name, where the name is, whether its body is async, and the
 // limit its options give it.
-// `names` holds every test the statement declares: one, or one per case of a `test.each`.
+// `names` holds every test the statement declares: one, or one per case of a `test.each`. `mark` is
+// `skip`, `only` or `todo` for `test.skip`, `test.only` and `test.todo`.
 type Found = {
   name: string;
   names: string[];
@@ -78,7 +89,12 @@ type Found = {
   leaks: boolean;
   property: boolean;
   each: boolean;
+  mark?: string;
 };
+
+const TODO_SHAPE = `a test still to write is 'test.todo("name")', its name a string literal and nothing else`;
+
+const MARKS = ["skip", "only", "todo"];
 
 const HOOKS = ["beforeAll", "beforeEach", "afterEach", "afterAll"];
 
@@ -134,17 +150,26 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
       s.expr.callee.callee.object.name === "it")
   )
     return eachOf(s);
+  if (s.kind !== "expr" || s.expr.kind !== "call") return undefined;
+  const callee: Ref<Expr> = s.expr.callee;
+  const marked =
+    callee.kind === "member" &&
+    !callee.optional &&
+    callee.object.kind === "ident" &&
+    (callee.object.name === "test" || callee.object.name === "it") &&
+    MARKS.includes(callee.name);
   if (
-    s.kind !== "expr" ||
-    s.expr.kind !== "call" ||
-    s.expr.callee.kind !== "ident" ||
-    (s.expr.callee.name !== "test" &&
-      s.expr.callee.name !== "it" &&
-      s.expr.callee.name !== "property")
+    !marked &&
+    (callee.kind !== "ident" ||
+      (callee.name !== "test" &&
+        callee.name !== "it" &&
+        callee.name !== "property"))
   )
     return undefined;
-  const property = s.expr.callee.name === "property";
+  const mark = callee.kind === "member" ? callee.name : undefined;
+  const property = callee.kind === "ident" && callee.name === "property";
   const args: Ref<Expr[]> = s.expr.args;
+  if (mark === "todo") return todoOf(s);
   const shaped =
     (args.length === 2 || args.length === 3) &&
     s.expr.typeArgs.length === 0 &&
@@ -185,6 +210,33 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
     leaks: options.leaks,
     property,
     each: false,
+    mark,
+  };
+}
+
+// A `test.todo("name")` statement's test, which has no body to run.
+/** @throws {CompileError} */
+function todoOf(s: Ref<Stmt>): Found | undefined {
+  if (s.kind !== "expr" || s.expr.kind !== "call") return undefined;
+  const args: Ref<Expr[]> = s.expr.args;
+  if (args.length !== 1 || s.expr.typeArgs.length > 0 || s.expr.optional)
+    throw new CompileError("E1106", TODO_SHAPE, s.expr.start, s.expr.end);
+  const name: Ref<Expr> = args[0]!;
+  if (name.kind !== "string")
+    throw new CompileError("E1106", TODO_SHAPE, s.expr.start, s.expr.end);
+  if (/[\n\r]/.test(name.value))
+    throw catalogued("E1106", "tests.nameLine", [], name.start, name.end);
+  return {
+    name: name.value,
+    names: [name.value],
+    start: name.start,
+    end: name.end,
+    async: false,
+    timeout: undefined,
+    leaks: false,
+    property: false,
+    each: false,
+    mark: "todo",
   };
 }
 
@@ -770,6 +822,27 @@ export function testNamesIn(path: string): string[] | undefined {
   return names;
 }
 
+// The names of the tests `src`, the file shown as `file`, declares, from its parse alone as
+// `liftTests` names them, doc examples included with `docs`, so nothing is built to list them.
+/** @throws {CompileError} */
+export function testsListedIn(
+  src: string,
+  file: string,
+  docs: boolean,
+): string[] {
+  let ids: Ids = { last: 0 };
+  const parsed = parseWithComments(src, ids);
+  let names: string[] = [];
+  for (const s of parsed.program) {
+    const found = testOf(s);
+    if (found !== undefined) for (const name of found.names) names.push(name);
+  }
+  if (docs)
+    for (const e of examplesIn(src, parsed.comments))
+      names.push(`doc example at ${file}:${e.line}`);
+  return names;
+}
+
 // The files `path` imports or re-exports from by a relative path, or through `aliases`, the
 // `[paths]` of the package at `dir`, as real paths: none when it can't be read or doesn't parse, and
 // none for an import that names no file.
@@ -857,6 +930,7 @@ export function stripTests(loaded: Mut<Loaded>) {
       if (!tests[i]!) kept.push(s);
     }
     m.statements = kept;
+    m.stripped = true;
   }
 }
 
@@ -891,6 +965,7 @@ export function liftTests(
     let properties: boolean[] = [];
     let eaches: boolean[] = [];
     let asyncs: boolean[] = [];
+    let todos: boolean[] = [];
     // A statement's hook function, or "" when it isn't a hook.
     let hookSymbols: string[] = [];
     let hooks: Hook[] = [];
@@ -907,6 +982,7 @@ export function liftTests(
       properties.push(found !== undefined && found.property);
       eaches.push(found !== undefined && found.each);
       asyncs.push(found !== undefined && found.async);
+      todos.push(found !== undefined && found.mark === "todo");
       if (hook !== undefined) {
         const symbol = `hook ${hook.kind} ${hooks.length}`;
         compilation.names.madeUp.set(symbol, `the '${hook.kind}' hook`);
@@ -931,6 +1007,7 @@ export function liftTests(
             async: found.async,
             timeout: found.timeout,
             leaks: found.leaks,
+            mark: found.mark,
           });
           testGroups.push(group);
           const symbol = testSymbol(name);
@@ -946,6 +1023,15 @@ export function liftTests(
       for (const h of hooks)
         if (h.async && tested.startsWith(h.group)) tests[k]!.async = true;
     }
+    // As Jest and Vitest focus, a file with a `test.only` runs only those; its other tests are skipped.
+    let focused = false;
+    for (let k = first; k < tests.length; k++)
+      if (tests[k]!.mark === "only") focused = true;
+    for (let k = first; k < tests.length; k++) {
+      const mark = tests[k]!.mark;
+      if (mark === "only") tests[k]!.mark = undefined;
+      else if (focused && mark === undefined) tests[k]!.mark = "skip";
+    }
     const aliases = aliasesOf(module.statements);
     let statements: Stmt[] = [];
     let i: usize = 0;
@@ -956,6 +1042,7 @@ export function liftTests(
       const each = eaches[i]!;
       const hookSymbol = hookSymbols[i]!;
       const innerAsync = asyncs[i]!;
+      const todo = todos[i]!;
       const group = groups[i]!;
       i++;
       const span: Span = { start: s.start, end: s.end };
@@ -974,6 +1061,10 @@ export function liftTests(
       if (hookSymbol !== "")
         statements.push(liftedTest(compilation.ids, hookSymbol, s));
       else if (made.length === 0) statements.push(s);
+      else if (todo)
+        statements.push(
+          liftedBody(compilation.ids, inner[0]!, false, [], span),
+        );
       else if (each) {
         let cases = liftedCases(compilation.ids, inner, s);
         while (cases.length > 0) statements.push(cases.shift()!);
@@ -1591,7 +1682,8 @@ export const LIMIT: usize = 10_000;
 // deterministic simulation mode is enabled with its starting seed and seed count.
 // `propSeed`, given with `--seed` and no `--sim`, is the seed every property draws its inputs from.
 // `docs` runs the examples in doc comments as tests too. With `interpret`, tests are tried in the
-// comptime interpreter before their native build. With `showOutput`, a passing test's output is shown
+// comptime interpreter before their native build, and with `checkUnsafe` too, their `unsafe` code
+// run there with every raw pointer checked. With `showOutput`, a passing test's output is shown
 // too, each test started natively says how long it ran, and the counts how long the run took. With
 // `coverage`, each test's run leaves its counts beside the build, where `profilesOf` says, and the
 // run reports them that way. `shard`, from `--shard <index>/<count>`, picks the slice of the test
@@ -1600,7 +1692,12 @@ export const LIMIT: usize = 10_000;
 // the tests that failed when they last ran, as the package's test cache keeps them. With
 // `failOnSkip`, from `--fail-on-skip`, a test that skipped itself fails the run, so a CI job missing
 // a tool its tests need can't pass. With `update`, from `--update`, each snapshot a test matches is
-// stored as it received it rather than compared. With `quiet` nothing is printed, as for a mutant's run.
+// stored as it received it rather than compared. With `bail`, from `--bail`, the run stops at the
+// first test reported failing, ending those still running. `shuffle`, from `--shuffle`, is the seed
+// the tests' order is drawn from. With `quiet` nothing is printed, as for a mutant's run. `target`,
+// from `--target`, is what the tests are built for, and `image` the Docker image they run in when
+// this machine can't run them itself. `reporter`, from `--reporter`, writes the run as one JUnit or
+// JSON document on stdout in place of its lines and counts.
 export type RunOptions = {
   timeout: usize;
   jobs: usize;
@@ -1610,14 +1707,20 @@ export type RunOptions = {
   propSeed?: u64;
   docs: boolean;
   interpret: boolean;
+  checkUnsafe: boolean;
   showOutput: boolean;
   coverage?: Reporter;
   repeat: usize;
   failed: boolean;
   failOnSkip: boolean;
   update: boolean;
+  bail: boolean;
+  shuffle?: u64;
   shard?: { index: usize; count: usize };
+  target?: Target;
+  image?: TestImage;
   quiet?: boolean;
+  reporter?: ReportFormat;
 };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
@@ -1679,24 +1782,33 @@ function started(
   propSeed: u64 | undefined,
   counted: boolean,
   update: boolean,
+  image: Ref<TestImage | undefined>,
 ): Running {
   let env: { [name: string]: string } = {};
+  // What the runner tells the test, which a container is given on its own.
+  let own: { [name: string]: string } = {};
   // A run inside a test run doesn't update its snapshots unless told to itself.
   for (const [k, v] of Object.entries(process.env))
     if (k !== "FISH_SNAPSHOT_UPDATE") env[k] = v;
-  env["FISH_SNAPSHOT_DIR"] = join(snapshotsOf(binary), String(test.index));
-  if (update) env["FISH_SNAPSHOT_UPDATE"] = "1";
+  own["FISH_SNAPSHOT_DIR"] = join(snapshotsOf(binary), String(test.index));
+  if (update) own["FISH_SNAPSHOT_UPDATE"] = "1";
   // A failing test is reported by the runner, not by a crash report.
-  env["FISH_CRASH_REPORTS"] = "0";
-  if (seed !== undefined) env["FISH_SIM_SEED"] = String(seed!);
-  if (propSeed !== undefined) env["FISH_PROP_SEED"] = String(propSeed!);
+  own["FISH_CRASH_REPORTS"] = "0";
+  if (seed !== undefined) own["FISH_SIM_SEED"] = String(seed!);
+  if (propSeed !== undefined) own["FISH_PROP_SEED"] = String(propSeed!);
   // Clang's profile runtime writes the counts where this says, `%p` its process id.
   if (counted)
-    env["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
+    own["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
   // The runtime reports what the test left behind at its end, and takes this out of its own
   // environment so a program the test runs isn't checked as the test is.
-  if (test.leaks) env["FISH_LEAK_CHECK"] = "1";
-  const child = Bun.spawn([binary, String(test.index)], {
+  if (test.leaks) own["FISH_LEAK_CHECK"] = "1";
+  for (const [k, v] of Object.entries(own)) env[k] = v;
+  const limit = test.timeout ?? timeout;
+  const command =
+    image === undefined
+      ? [binary, String(test.index)]
+      : inContainer(image!, binary, cwd, own, limit, String(test.index));
+  const child = Bun.spawn(command, {
     cwd,
     env,
     stdin: "ignore",
@@ -1710,7 +1822,6 @@ function started(
     new Response(child.stdout),
     new Response(child.stderr),
   );
-  const limit = test.timeout ?? timeout;
   const began = performance.now();
   return {
     at,
@@ -1722,6 +1833,53 @@ function started(
     deadline: began + (limit as f64),
     late: false,
   };
+}
+
+// `docker run` running the test `index` of `binary` in `image`, with the build's and the package's
+// directories mounted at their own paths so every path the runner names reads the same inside.
+// Killing the docker client leaves its container running, so the test is killed in the container
+// too, a few seconds after the runner's own limit.
+export function inContainer(
+  image: Ref<TestImage>,
+  binary: string,
+  cwd: string,
+  vars: Ref<{ [name: string]: string }>,
+  limit: usize,
+  index: string,
+): string[] {
+  let command = [
+    "docker",
+    "run",
+    "--rm",
+    "--platform",
+    image.platform,
+    "-v",
+    `${dirname(binary)}:${dirname(binary)}`,
+    "-v",
+    `${cwd}:${cwd}`,
+    "-w",
+    cwd,
+  ];
+  if (image.user !== undefined) {
+    command.push("--user");
+    command.push(image.user!);
+  }
+  for (const [k, v] of Object.entries(vars)) {
+    command.push("-e");
+    command.push(`${k}=${v}`);
+  }
+  const seconds = (Math.ceil((limit as f64) / 1000) as i64) + 5;
+  for (const a of [
+    image.image,
+    "timeout",
+    "-s",
+    "KILL",
+    String(seconds),
+    binary,
+    index,
+  ])
+    command.push(a);
+  return command;
 }
 
 async function outputOf(
@@ -1794,12 +1952,31 @@ export function runDefaults(): RunOptions {
     seeds: 1,
     docs: true,
     interpret: false,
+    checkUnsafe: false,
     showOutput: false,
     repeat: 1,
     failed: false,
     failOnSkip: false,
     update: false,
+    bail: false,
   };
+}
+
+// Puts `order` in the order `seed` draws with SplitMix64, as property tests draw, so a seed gives the
+// same order on every machine: Fisher-Yates from the last place down.
+export function shuffled(order: Mut<usize[]>, seed: u64) {
+  let state = seed;
+  for (let i = order.length; i > 1; i--) {
+    state = state.wrappingAdd(0x9e3779b97f4a7c15);
+    let z = state;
+    z = (z ^ (z >> 30)).wrappingMul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrappingMul(0x94d049bb133111eb);
+    z = z ^ (z >> 31);
+    const j = (z % (i as u64)) as usize;
+    const last = order[i - 1]!;
+    order[i - 1] = order[j]!;
+    order[j] = last;
+  }
 }
 
 // The exit status of a test that called `skip(reason)`, as Automake's test drivers read it.
@@ -1848,7 +2025,7 @@ function outcome(
 }
 
 // Runs each of `tests` in the program `binary`, as many at once as `options.jobs`, starting them in
-// `order`, every test's index in `tests` once, and reports them in their own order: `ok`, `FAIL` or
+// `first`, every test's index in `tests` once, and reports them in their own order: `ok`, `FAIL` or
 // `skip`, the file and the name, a failed test's output or a skipped test's reason, then the counts; with `options.repeat` above 1, one line per test after all its runs,
 // `flaky` with how many failed when some did and some didn't, and noting
 // each test's process group in `running` while it runs. A test past its own limit, or the run's, has
@@ -1857,12 +2034,15 @@ function outcome(
 // its index already ran in the interpreter and isn't started, outside simulation; with
 // `options.interpret` each line says which way its test ran. `times` gets how long each file's tests
 // started natively ran together, by the file's path, and `failing` the index of each test that failed
-// in any run. Gives the exit code, 1 when any failed, or with `options.failOnSkip` when any skipped.
+// in any run. With `options.shuffle` the tests run and are reported in the order its seed draws, the
+// seed printed first so the order can be had again; with `options.bail` the run stops at the first
+// failing or flaky test reported, counting the tests it never reported as not run.
+// Gives the exit code, 1 when any failed, or with `options.failOnSkip` when any skipped.
 export async function runTests(
   running: Mut<Set<i32>>,
   binary: string,
   tests: Ref<Test[]>,
-  order: Ref<usize[]>,
+  first: Ref<usize[]>,
   cwd: string,
   options: Ref<RunOptions>,
   known: Ref<Map<usize, Outcome>>,
@@ -1870,23 +2050,48 @@ export async function runTests(
   failing: Mut<Set<usize>>,
 ): Promise<i64> {
   const begun = performance.now();
+  let order: usize[] = [];
+  for (let ti: usize = 0; ti < tests.length; ti++) order.push(ti);
+  if (options.shuffle !== undefined) {
+    shuffled(order, options.shuffle!);
+    if (options.quiet !== true)
+      console.log(`shuffled with seed ${options.shuffle!}`);
+  }
   let cases: RunCase[] = [];
   if (options.sim) {
-    for (let ti: usize = 0; ti < tests.length; ti++) {
-      for (let k: usize = 0; k < options.seeds; k++) {
-        cases.push({ testAt: ti, seed: options.seed + (k as u64) });
-      }
+    for (const ti of order) {
+      // A test that isn't run is reported once, not once per seed.
+      if (tests[ti]!.mark !== undefined)
+        cases.push({ testAt: ti, seed: undefined });
+      else
+        for (let k: usize = 0; k < options.seeds; k++)
+          cases.push({ testAt: ti, seed: options.seed + (k as u64) });
     }
   } else {
-    for (let ti: usize = 0; ti < tests.length; ti++)
-      for (let k: usize = 0; k < options.repeat; k++)
+    for (const ti of order)
+      for (
+        let k: usize = 0;
+        k < (tests[ti]!.mark !== undefined ? 1 : options.repeat);
+        k++
+      )
         cases.push({ testAt: ti, seed: undefined });
   }
-  // A test's cases sit together in `cases`, `each` of them.
-  const each: usize = options.sim ? options.seeds : options.repeat;
+  // A test's cases sit together in `cases`, from `caseAt` by its index, a marked test's one alone.
+  let caseAt: usize[] = [];
+  for (let ti: usize = 0; ti < tests.length; ti++) caseAt.push(0);
+  for (let at = cases.length; at > 0; at--)
+    caseAt[cases[at - 1]!.testAt] = at - 1;
+  // Shuffled, tests start in the order drawn; otherwise in `first`, reported in their own order.
+  const begin: usize[] =
+    options.shuffle !== undefined ? [...order] : [...first];
   let starts: usize[] = [];
-  for (const ti of order)
-    for (let k: usize = 0; k < each; k++) starts.push(ti * each + k);
+  for (const ti of begin)
+    for (
+      let at = caseAt[ti]!;
+      at < cases.length && cases[at]!.testAt === ti;
+      at++
+    )
+      starts.push(at);
   const width = Math.min(options.jobs as i64, cases.length as i64);
   let flight: Running[] = [];
   let done: (Outcome | undefined)[] = [];
@@ -1894,20 +2099,28 @@ export async function runTests(
   let took: (f64 | undefined)[] = [];
   for (let at: usize = 0; at < cases.length; at++) {
     took.push(undefined);
-    const o =
-      cases[at]!.seed === undefined
-        ? known.get(tests[cases[at]!.testAt]!.index)
-        : undefined;
-    done.push(
-      o === undefined ? undefined : { passed: o.passed, output: o.output },
-    );
+    const test: Ref<Test> = tests[cases[at]!.testAt]!;
+    const o = cases[at]!.seed === undefined ? known.get(test.index) : undefined;
+    // A skipped or todo test is never started.
+    if (test.mark !== undefined) done.push({ passed: true, output: "" });
+    else
+      done.push(
+        o === undefined ? undefined : { passed: o.passed, output: o.output },
+      );
   }
   let next: usize = 0;
   let shown: usize = 0;
   let failed = 0;
   let skipped = 0;
+  // Skips a test chose for itself, which `--fail-on-skip` counts, apart from those written in source.
+  let ownSkips = 0;
+  const reporting = options.reporter !== undefined;
+  let records: TestRecord[] = [];
+  let todo = 0;
   let flaky = 0;
-  // With `--repeat`, a test's runs sit together in `cases` and are reported as one line.
+  let bailed = false;
+  // With `--repeat`, a test's runs sit together in `cases` and are reported as one line, a marked
+  // test's one case on a line of its own.
   const per: usize = options.sim ? 1 : options.repeat;
   while (true) {
     while (next < starts.length && (flight.length as i64) < width) {
@@ -1928,6 +2141,7 @@ export async function runTests(
           options.propSeed,
           options.coverage !== undefined,
           options.update,
+          options.image,
         );
         flight.push(r);
       } catch (e) {
@@ -1937,14 +2151,29 @@ export async function runTests(
         };
       }
     }
-    while (shown < cases.length && per > 1) {
+    while (!bailed && shown < cases.length) {
+      const marked: Ref<Test> = tests[cases[shown]!.testAt]!;
+      if (marked.mark === undefined) break;
+      if (marked.mark === "todo") todo++;
+      else skipped++;
+      const status: TestStatus = marked.mark === "todo" ? "todo" : "skipped";
+      if (reporting)
+        records.push({ file: marked.module.file, name: marked.name, status });
+      else
+        process.stdout.write(
+          `${marked.mark!} ${marked.module.file} > ${marked.name}\n`,
+        );
+      shown++;
+    }
+    while (!bailed && shown < cases.length && per > 1) {
+      const test: Ref<Test> = tests[cases[shown]!.testAt]!;
+      if (test.mark !== undefined) break;
       if (
         !done
           .slice(shown as i64, (shown + per) as i64)
           .every((d) => d !== undefined)
       )
         break;
-      const test: Ref<Test> = tests[cases[shown]!.testAt]!;
       let fails: usize = 0;
       let first = "";
       for (let k = shown; k < shown + per; k++) {
@@ -1955,8 +2184,10 @@ export async function runTests(
       }
       if (fails > 0) failing.add(test.index);
       const why = fails === 0 ? done[shown]!.skip : undefined;
-      if (why !== undefined) skipped++;
-      else if (fails === per) failed++;
+      if (why !== undefined) {
+        skipped++;
+        ownSkips++;
+      } else if (fails === per) failed++;
       else if (fails > 0) flaky++;
       const verdict =
         why !== undefined
@@ -1968,27 +2199,55 @@ export async function runTests(
               : "flaky";
       const counted =
         why !== undefined
-          ? `: ${why}`
+          ? why === ""
+            ? ""
+            : `: ${why}`
           : fails > 0 && fails < per
             ? `: failed ${fails} of ${per} runs`
             : ` (${per} runs)`;
-      if (options.quiet !== true)
+      if (reporting) {
+        let ms: f64 = 0;
+        for (let k = shown; k < shown + per; k++) ms += took[k] ?? 0;
+        const status: TestStatus =
+          why !== undefined
+            ? "skipped"
+            : fails === 0
+              ? "passed"
+              : fails === per
+                ? "failed"
+                : "flaky";
+        records.push({
+          file: test.module.file,
+          name: test.name,
+          status,
+          ms,
+          output: fails > 0 ? first : undefined,
+          reason:
+            why ??
+            (status === "flaky" ? `failed ${fails} of ${per} runs` : undefined),
+        });
+      } else if (options.quiet !== true)
         process.stdout.write(
           `${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`,
         );
       shown += per;
+      bailed = options.bail && fails > 0;
     }
-    while (shown < cases.length && per === 1) {
+    while (!bailed && shown < cases.length && per === 1) {
       const o: Ref<Outcome | undefined> = done[shown];
       if (o === undefined) break;
       const c: Ref<RunCase> = cases[shown]!;
       const test: Ref<Test> = tests[c.testAt]!;
+      if (test.mark !== undefined) break;
       if (!o.passed) {
         failed++;
         failing.add(test.index);
       }
       const why = o.skip;
-      if (why !== undefined) skipped++;
+      if (why !== undefined) {
+        skipped++;
+        ownSkips++;
+      }
       const seedTag = c.seed !== undefined ? ` (seed ${c.seed!})` : "";
       const way = !options.interpret
         ? ""
@@ -2008,13 +2267,32 @@ export async function runTests(
           : o.output.endsWith("\n")
             ? o.output
             : `${o.output}\n`;
-      if (options.quiet !== true)
+      const status: TestStatus =
+        why !== undefined ? "skipped" : o.passed ? "passed" : "failed";
+      if (reporting)
+        records.push({
+          file: test.module.file,
+          name: test.name,
+          status,
+          ms,
+          seed: c.seed,
+          output: o.passed ? undefined : o.output,
+          reason: why,
+        });
+      else if (options.quiet !== true)
         process.stdout.write(
-          `${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined ? `: ${why}` : ""}\n${output}`,
+          `${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined && why !== "" ? `: ${why}` : ""}\n${output}`,
         );
       shown++;
+      bailed = options.bail && !o.passed;
+    }
+    if (bailed) {
+      for (const r of flight) ended(running, r.group);
+      break;
     }
     if (shown === cases.length) break;
+    // A marked test is next to report once the loops above stopped at it.
+    if (tests[cases[shown]!.testAt]!.mark !== undefined) continue;
     const event = await nextEvent(flight);
     if (event.kind === "timeout") {
       for (let i: usize = 0; i < flight.length; i++) {
@@ -2061,10 +2339,25 @@ export async function runTests(
   const total = options.showOutput
     ? ` in ${Math.round(performance.now() - begun) as i64} ms`
     : "";
-  const reported = cases.length / per;
-  if (options.quiet !== true)
-    console.log(
-      `${reported - failed - skipped - flaky} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${total}`,
+  // A marked test has one case, any other `per`; those past `shown` were never reported.
+  let marks: usize = 0;
+  let marksShown: usize = 0;
+  for (let i: usize = 0; i < cases.length; i++) {
+    if (tests[cases[i]!.testAt]!.mark === undefined) continue;
+    marks++;
+    if (i < shown) marksShown++;
+  }
+  const reported = (shown - marksShown) / per + marksShown;
+  const unrun = (cases.length - marks) / per + marks - reported;
+  if (reporting)
+    process.stdout.write(
+      testReport(options.reporter!, records, performance.now() - begun),
     );
-  return failed > 0 || flaky > 0 || (options.failOnSkip && skipped > 0) ? 1 : 0;
+  else if (options.quiet !== true)
+    console.log(
+      `${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${todo > 0 ? `, ${todo} todo` : ""}${unrun > 0 ? `, ${unrun} not run` : ""}${total}`,
+    );
+  return failed > 0 || flaky > 0 || (options.failOnSkip && ownSkips > 0)
+    ? 1
+    : 0;
 }

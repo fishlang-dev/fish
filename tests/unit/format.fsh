@@ -1815,3 +1815,41 @@ test("a range keeps a file's CRLF line endings, on the lines it formats too", ()
     "CRLF",
   );
 });
+
+test("a node a prettier-ignore comment leads prints as written", () => {
+  golden([
+    [
+      "// prettier-ignore\nconst  x = [1,2,   3];\nconst y  = 1;",
+      "// prettier-ignore\nconst  x = [1,2,   3];\nconst y = 1;\n",
+    ],
+    [
+      "function f() {\n    // prettier-ignore\n    const  x  = 1;\n    const  y  = 2;\n}",
+      "function f() {\n  // prettier-ignore\n  const  x  = 1;\n  const y = 2;\n}\n",
+    ],
+    [
+      "// prettier-ignore\nconst m = [\n  1, 0, // first row\n  0, 1,\n];\n",
+      "// prettier-ignore\nconst m = [\n  1, 0, // first row\n  0, 1,\n];\n",
+    ],
+    [
+      "class A {\n  // prettier-ignore\n  m = [\n      1,0,\n      0,1 ];\n  n   = 2;\n}",
+      "class A {\n  // prettier-ignore\n  m = [\n      1,0,\n      0,1 ];\n  n = 2;\n}\n",
+    ],
+    [
+      "const o = {\n  // prettier-ignore\n  a:   1,\n  b:   2,\n};",
+      "const o = {\n  // prettier-ignore\n  a:   1,\n  b: 2,\n};\n",
+    ],
+    [
+      "f(/* prettier-ignore */ a  +  b, c  +  d);",
+      "f(/* prettier-ignore */ a  +  b, c + d);\n",
+    ],
+    [
+      "x = a * (/* prettier-ignore */ b  +  c);",
+      "x = a * /* prettier-ignore */ (b  +  c);\n",
+    ],
+    [
+      "let x: /* prettier-ignore */ Map<string,   i64> = m;",
+      "let x: /* prettier-ignore */ Map<string,   i64> = m;\n",
+    ],
+    ["const  a = 1; // prettier-ignore", "const a = 1; // prettier-ignore\n"],
+  ]);
+});

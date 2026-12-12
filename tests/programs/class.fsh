@@ -398,3 +398,96 @@ function main() {}
 // error: property 'y' has no initializer and is not definitely assigned in the constructor
 // error:   y: i64
 // error:   ^^^^^^
+// case: class_definite_field
+class Conn {
+  host!: string
+  port!: i64
+  tags!: string[]
+
+  open(this: Mut<this>, host: string, port: i64) {
+    this.host = host
+    this.port = port
+    this.tags = []
+  }
+}
+
+function main() {
+  let c = new Conn()
+  c.open("localhost", 8080)
+  c.tags = [...c.tags, "db"]
+  c.port = c.port + 1
+  print(`${c.host}:${c.port} ${c.tags.length}`)
+}
+// expect: localhost:8081 1
+// case: class_definite_field_unassigned
+class Lazy {
+  value!: i64
+}
+
+function main() {
+  const l = new Lazy()
+  print(l.value)
+}
+// panic: field `value` read before assignment
+// case: class_definite_field_drop
+class Res {
+  name: string
+  constructor(name: string) {
+    this.name = name
+  }
+  [Symbol.dispose]() {
+    print(`closed ${this.name}`)
+  }
+}
+
+class Holder {
+  first!: Res
+  second!: Res
+}
+
+function main() {
+  {
+    let h = new Holder()
+    h.second = new Res("b")
+  }
+  print("done")
+}
+// expect: closed b
+// expect: done
+// case: class_definite_field_initializer
+class A {
+  n!: i64 = 1
+}
+
+function main() {}
+// error: 'n' has an initializer, so it is assigned already; remove the '!'
+// case: class_definite_field_untyped
+class A {
+  n!
+}
+
+function main() {}
+// error: a field declared with '!' needs its type written, as in 'n!: T'
+// case: class_definite_field_nullable
+class A {
+  n!: i64 | null
+}
+
+function main() {
+  const a = new A()
+}
+// error: 'n' is declared with '!', so its type can't hold 'null'; declare it 'n?: i64' instead
+// case: class_definite_field_update
+class A {
+  n!: i64
+  bump(this: Mut<this>) {
+    this.n += 1
+  }
+}
+
+function main() {
+  let a = new A()
+  a.n = 1
+  a.bump()
+}
+// error: updating a field declared with '!' in place is not supported yet

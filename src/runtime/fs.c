@@ -1330,3 +1330,28 @@ static ssize_t fsh_drain(int fd, fsh_array *into) {
   return n;
 }
 
+
+// A dev build's test for a request whose handler panicked under serve: <root>/tests/panics/<name>,
+// its directories made as needed. Created exclusively, so a panic already written keeps its file.
+// 1 when written, 0 when the file was there, -1 when it couldn't be.
+int64_t fsh_rt_panic_test_write(const char *root, const char *name, const uint8_t *text, int64_t length) {
+  size_t n = strlen(root) + strlen(name) + 16;
+  char *path = fsh_rt_alloc(n);
+  snprintf(path, n, "%s/tests", root);
+  mkdir(path, 0777);
+  snprintf(path, n, "%s/tests/panics", root);
+  mkdir(path, 0777);
+  snprintf(path, n, "%s/tests/panics/%s", root, name);
+  int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+  int failure = errno;
+  fsh_rt_free(path);
+  if (fd < 0) return failure == EEXIST ? 0 : -1;
+  int64_t done = 0;
+  while (done < length) {
+    ssize_t w = write(fd, text + done, (size_t)(length - done));
+    if (w <= 0) break;
+    done += w;
+  }
+  close(fd);
+  return done == length ? 1 : -1;
+}

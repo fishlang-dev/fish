@@ -51,6 +51,7 @@ export const ENGLISH: Record<string, string> = {
   "parser.parenthesisePower": "parenthesise the left side of '**'",
   "parser.rangeLiteral": "expected a literal after '..='",
   "parser.template": "expected a template",
+  "parser.regex": "expected a regex",
   "parser.jsxName": "expected a tag's or an attribute's name",
   "parser.jsxValue": "expected an attribute's value, a string or '{...}'",
   "parser.jsxClose": "expected '</{0}>' to close '<{0}>', found '</{1}>'",
@@ -138,6 +139,12 @@ export const ENGLISH: Record<string, string> = {
   "expr.arrayFillArgs": "'{0}' takes a value and an optional start and end",
   "expr.arrayFlatMapCallback":
     "'flatMap''s callback gives an array for each element, whose elements make up the result; this one gives '{0}'",
+  "expr.arrayFromAsyncArgs":
+    "'Array.fromAsync' takes what to collect; map the array it gives, as in '(await Array.fromAsync(g)).map(f)'",
+  "expr.arrayFromAsyncAwaited":
+    "'Array.fromAsync' over Promises is awaited where it is called, as in 'await Array.fromAsync([a(), b()])'",
+  "expr.arrayFromAsyncSource":
+    "'Array.fromAsync' collects an async generator or an array of Promises, not '{0}'; use 'Array.from' for the values already there",
   "expr.arrayFromArgs":
     "'Array.from' takes what to make the array from, and an optional function mapping each value",
   "expr.arrayFromLength":
@@ -260,6 +267,8 @@ export const ENGLISH: Record<string, string> = {
     "the C global '{0}' can't be a '{1}'; a C global is a number, a boolean or a raw pointer like 'Ptr<u8>'",
   "expr.cStringArg": "'cString' takes a string, not '{0}'",
   "expr.cStringArgs": "'cString' takes 1 argument",
+  "expr.cStringPauses":
+    "in an async function or a generator, 'cString' is given straight to a C function, as in 'unsafe { strlen(cString(s)) }': its buffer is freed as that statement ends, before any 'await' or 'yield', so its pointer can't be kept",
   "expr.cVariadicArg":
     "a C function's variadic argument can't be a '{0}'; C takes numbers, booleans and raw pointers like 'Ptr<u8>' there",
   "expr.callIntegerType":
@@ -438,6 +447,8 @@ export const ENGLISH: Record<string, string> = {
     "condition must be a boolean, not '{0}'; compare explicitly, e.g. 'n !== 0'",
   "expr.conditionOption":
     "condition must be a boolean, not the Option '{0}'; check it with '!== null'",
+  "expr.consoleTableArgs":
+    "'console.table' takes the one value it prints; choosing its columns is not supported yet",
   "expr.consoleAssertArgs":
     "'console.assert' takes a condition, then what to print when it fails",
   "expr.consoleGroupEndArgs": "'console.groupEnd' takes no arguments",
@@ -491,6 +502,8 @@ export const ENGLISH: Record<string, string> = {
     "a destructuring assignment can only be a statement of its own, as in '[a, b] = [b, a];', since its value can't be used here",
   "expr.dictionaryEntryUpdate":
     "a dictionary's entry is read as an Option, so it isn't updated in place; read it, then write it back, as in '{0} = ({0} ?? 0) + 1'",
+  "expr.definiteUpdate":
+    "updating a field declared with '!' in place is not supported yet; read it and assign the new value with '=' instead",
   "expr.dictionaryKey": "a dictionary's keys are strings, not '{0}'",
   "expr.dictionaryLoop":
     "a dictionary can't be looped over or spread, as a plain object can't; use 'Object.keys', 'Object.values' or 'Object.entries'",
@@ -550,6 +563,13 @@ export const ENGLISH: Record<string, string> = {
   "expr.enumValue": "an enum can't be used as a value; name one of its members",
   "expr.equalsShape":
     "'{0}.equals' is what '===' compares instances with, so it takes 'other: Ref<this>' and returns a boolean",
+  "expr.errorIsErrorArgs": "'Error.isError' takes the value to test",
+  "expr.errorIsErrorUnknown":
+    "a '{0}' keeps no record of its value's class, so 'Error.isError' can't test it",
+  "expr.jsonRawArgs": "'JSON.rawJSON' takes the JSON text to hold",
+  "expr.jsonIsRawArgs": "'JSON.isRawJSON' takes the value to test",
+  "expr.jsonIsRawUnknown":
+    "a '{0}' keeps no record of its value's class, so 'JSON.isRawJSON' can't test it",
   "expr.executorAsync":
     "an executor runs at once, so it can't be async; call an async function that awaits and then calls 'resolve' instead",
   "expr.expectedArgs": "expected {0} arguments, but got {1}",
@@ -580,7 +600,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.fixedSpreadVariable":
     "a fixed array or tuple spreads into a fixed array from a variable, since each element reads it again; name it first, as in 'const t = pair(); [...t]'",
   "expr.flatArrays": "'flat' flattens an array of arrays, not '{0}'",
-  "expr.flatDepth": "'flat' flattens one level so far, so it takes no depth",
+  "expr.flatDepth":
+    "'flat' takes one depth, written as a whole number or 'Infinity', since the depth decides the result's type",
   "expr.flatMapCallback":
     "'flatMap''s callback gives a generator or an array for each value, whose values make up the result; this one gives '{0}'",
   "expr.forOfMutPlace":
@@ -658,14 +679,20 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' works on the '{1}' where it lives, so call it on a variable or a field; narrow the Option with a check like 'if (x !== null)' instead of '!'",
   "expr.inPlaceUnion":
     "'{0}' works on the '{1}' where it lives, so call it on a variable or a field; narrow a union to one member first",
-  "expr.inReflection":
-    "'{0} in' can't be used: Fish has no run-time reflection, and a value's class is known while compiling",
+  "expr.brandCheckOutside":
+    "'{0} in' checks whether a value is an instance of the class declaring '{0}', so it can only be written inside the class that declares '{0}'",
   "expr.inferTypeArg":
     "can't infer a type for '{0}' in this call of {1}; pass it, as in '{2}<i64>(...)'",
   "expr.inferVariantTypeArg":
     "can't tell what '{0}' is for '{1}.{2}'; give it a declared type, like 'const x: {1}<{3}> = ...' with real types",
   "expr.inspectOptions":
     "'inspect' takes the value alone; its options aren't supported yet",
+  "expr.inspectOptionsPlace":
+    "{0} takes its options written in place, as in '{ depth: 4 }'; options held elsewhere aren't supported yet",
+  "expr.inspectOption":
+    "the inspect option '{0}' isn't supported yet; {1} takes 'depth', 'compact' and 'breakLength'",
+  "expr.inspectOptionShape":
+    "{0} takes its options as 'name: value', of 'depth', 'compact' and 'breakLength'",
   "expr.integerOpArg": "{0} takes one '{1}'",
   "expr.integerOpType":
     "{0} on '{1}' takes a '{2}', not '{3}'; convert it with 'as', as in 'n as {2}'",
@@ -680,6 +707,9 @@ export const ENGLISH: Record<string, string> = {
   "expr.interiorNewArgs":
     "'{0}' takes the value it starts with, as in 'new {0}(0)'",
   "expr.isDeepStrictEqualArgs": "'isDeepStrictEqual' takes 2 arguments",
+  "expr.iteratorFromArgs": "'Iterator.from' takes the iterable to read",
+  "expr.iteratorFromSource":
+    "'Iterator.from' reads an array, a string, a Set, a Map, a generator or an iterable class, not '{0}'",
   "expr.joinArgs": "'{0}' takes an optional separator",
   "expr.joinBorrowed":
     "'join' takes the handle over, so it needs the handle itself, not a borrow of it",
@@ -704,8 +734,6 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' of '{1}' is given a '{2}', which can't cross between Fish and JS yet: {3}",
   "expr.jsGives":
     "'{0}' of '{1}' gives a '{2}', which can't cross between Fish and JS yet: {3}",
-  "expr.jsKeptInside":
-    "a callback or a Promise inside another value isn't supported yet; give it to JS on its own",
   "expr.jsKeptOwned":
     "JS keeps a callback or a Promise given to it, so it is given owned, not borrowed; give it a clone, or take it owned",
   "expr.jsMethodValue": "'{0}' is a method of '{1}'; call it, as in '{2}(...)'",
@@ -745,7 +773,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.jsValueMethod":
     "'{0}' is a method of a 'JsValue'; call it, as in '{1}(...)'",
   "expr.jsValueNoMethod":
-    "a 'JsValue' has no method '{0}': its own are 'get', 'at', 'has', 'set' and 'setAt', and it is narrowed with 'typeof' to read it",
+    "a 'JsValue' has no method '{0}': its own are 'get', 'at', 'has', 'set', 'setAt', 'call' and 'invoke', and it is narrowed with 'typeof' to read it",
   "expr.jsValueNoStatic":
     "'JsValue' has no static '{0}': 'JsValue.from(value)' turns a Fish value into one",
   "expr.jsValueProperty":
@@ -771,6 +799,8 @@ export const ENGLISH: Record<string, string> = {
     "a class with a '[Symbol.dispose]' method can't be read from JSON, which would make one without running its constructor; read its fields and make it with 'new'",
   "expr.jsonParsePrivate":
     "a class with '#private' fields can't be read from JSON, since JSON doesn't hold them",
+  "expr.jsonParseRaw":
+    "a 'RawJSON' can't be read from JSON, which would make one without checking its text; make it with 'JSON.rawJSON'",
   "expr.jsonParseRefs":
     "'JSON.parse' makes owned values, so '{0}' can't hold references",
   "expr.jsonParseString": "'JSON.parse' reads a string, not '{0}'",
@@ -978,7 +1008,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.objectIsIdentity":
     "'Object.is' compares by identity, which Fish's values don't have; compare '{0}' by value with '==='",
   "expr.objectNoStatic":
-    "'Object' has no '{0}' yet; it has 'keys', 'values', 'entries', 'assign', 'is', 'hasOwn' and 'groupBy'",
+    "'Object' has no '{0}' yet; it has 'keys', 'values', 'entries', 'fromEntries', 'assign', 'is', 'hasOwn' and 'groupBy'",
   "expr.objectReadArgs": "'Object.{0}' takes the object to read",
   "expr.objectReadEmpty":
     "'{0}' has no fields, so 'Object.{1}' would give an array of nothing",
@@ -1057,6 +1087,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.powerOperands":
     "operator '**' cannot be applied to types '{0}' and '{1}'",
   "expr.printFunction": "printing a function isn't supported yet",
+  "expr.formatFunction":
+    "a function formatted with '%{0}' isn't printed as JavaScript prints it; use '%O', or pass it on its own",
   "expr.printRust":
     "printing a '{0}' isn't supported, since it holds a Rust value; print what its methods give",
   "expr.printType": "printing a '{0}' isn't supported yet",
@@ -1136,7 +1168,7 @@ export const ENGLISH: Record<string, string> = {
     "{0} matches once from the position it is given, so it takes a regex without the 'g' flag; use 'matchAll' to go through every match",
   "expr.regexCallOptional": "{0} with a regex is called without '?.'",
   "expr.regexFromString":
-    "'{0}' takes a regex, like '{0}(/x/{1})'; Fish doesn't turn a string into one",
+    "'{0}' takes a regex, like '{0}(/x/{1})', or a string literal read as one; a regex is compiled while compiling, so Fish doesn't turn a string known only at run time into one",
   "expr.regexLastIndexExec":
     "a Fish regex keeps no 'lastIndex', so {0} on a regex with the 'g' flag would start at 0 every time; use 'matchAll' to go through every match, or drop the flag",
   "expr.regexLastIndexExecSticky":
@@ -1188,6 +1220,10 @@ export const ENGLISH: Record<string, string> = {
     "type '{0}' is not assignable to return type '{1}'",
   "expr.returnNotAssignableInherited":
     "type '{0}' is not assignable to return type '{1}': '{2}' inherits this method, and its 'this' return type is the receiver's own class, so return 'this'",
+  "expr.routePatternMethod":
+    "a route parameter's pattern is taken by 'get', 'post', 'put', 'patch', 'delete' and 'all'; add this route with one of them",
+  "expr.routePatternSlash":
+    "the pattern of ':{0}' matches within one segment of the path, so it can't hold '/'",
   "expr.runtimeKeeps": "'{0}' is read-only: the runtime keeps it",
   "expr.rustNoConstructor":
     "the Rust type '{0}' declares no constructor; declare one, as in 'constructor(x: i64);', or make it with a static function",
@@ -1413,6 +1449,8 @@ export const ENGLISH: Record<string, string> = {
     "strings can't be changed; build a new one instead, joining parts with '+'",
   "expr.subarrayCopies":
     "subarray copies in Fish, so writes would not reach {0}; use 'slice()' for a copy you'll change, or write through {0} at an offset",
+  "expr.sumPreciseArgs":
+    "'Math.sumPrecise' takes one iterable of numbers, such as an array of them",
   "expr.superAbstract":
     "'{0}' is abstract in '{1}', so 'super.{0}()' has nothing to run",
   "expr.superBeforeFields":
@@ -1430,9 +1468,9 @@ export const ENGLISH: Record<string, string> = {
   "expr.tagFunction":
     "a tag has to be the name of a top-level function; methods, closures and other values as tags aren't supported yet",
   "expr.tagShape":
-    "'{0}' can't be a tag: a tag takes 'comptime strings: TemplateStringsArray, ...values: T[]'",
+    "'{0}' can't be a tag: a tag takes 'strings: TemplateStringsArray, ...values: T[]'",
   "expr.tagStrings":
-    "'{0}' can't be a tag: its first parameter has to be 'comptime strings: TemplateStringsArray', so the template's text is known while compiling; tags that run on the text at run time aren't supported yet",
+    "'{0}' can't be a tag: its first parameter has to be the template's strings, 'strings: TemplateStringsArray', or 'comptime strings: TemplateStringsArray' to read them while compiling",
   "expr.tagTemplate": "a tag is followed by a template literal",
   "expr.takeArgs": "'take' takes the place to empty",
   "expr.takeNoEmpty":
@@ -1474,6 +1512,8 @@ export const ENGLISH: Record<string, string> = {
     "'{2}' takes the milliseconds a wait may take as an 'i64', or 0 for no limit, not '{0}'",
   "expr.tcpTimeoutArgs":
     "'{0}' takes the milliseconds a wait may take as an 'i64', or 0 for no limit",
+  "expr.regexPatternGroups":
+    "a regex pattern's group names are written plainly, as in `(?<user>\\w+)`, so each binds that name",
   "expr.templatePatternHoles":
     "two holes in a template pattern need text between them, to know where one ends",
   "expr.thisBeforeFields": "'this' can't be used until every field is assigned",
@@ -1640,6 +1680,8 @@ export const ENGLISH: Record<string, string> = {
     "'write' takes the bytes to send as a 'u8[]', like 'new TextEncoder().encode(text)', not '{0}'",
   "expr.writeThroughDyn":
     "writing a field through a Dyn isn't supported yet; change it through a method",
+  "expr.yieldHere":
+    "'yield' isn't supported here yet: past a '&&', '||', '??', '?:' or '?.', in a loop's condition or a match, or after a call or an assignment in the same statement; give its value a name first, as in 'const x = yield ...;'",
   "expr.yieldNowArgs": "'yieldNow' takes no arguments",
   "expr.yieldOutsideGenerator": "'yield' can only be used inside a 'function*'",
   "expr.jsonSecret":
@@ -1699,6 +1741,16 @@ export const ENGLISH: Record<string, string> = {
     "'void' here would drop a value that does something; run it as a statement of its own, as in 'void f();', or 'return void f();' to return nothing",
   "expr.jsonStringifyKeys":
     "'JSON.stringify' takes a list of keys, so '{0}' is not assignable to '{1}'",
+  "expr.crossesLocal":
+    "a '{0}' may cross to another thread, so it can't hold a '{1}', which is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it",
+  "expr.mapComputedPasses": "'{0}' passes its callback the missing key",
+  "expr.computedGives":
+    "'getOrInsertComputed''s callback gives the value to insert, a '{0}', not '{1}'",
+  "expr.timerKind": "a timer's kind is an 'i64'",
+  "expr.spawnFunctionLocal":
+    "'{0}' runs this function on another thread, so it must own everything it uses; it holds a '{1}', which is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it",
+  "expr.spawnPromiseLocal":
+    "'{0}' runs this Promise on another thread, so it must own everything it uses; it holds a '{1}', which is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it",
   "check.abstractCanOnlyThrow":
     "'{0}' can only throw '{2}', as '{1}' declares it abstract",
   "check.abstractCantBeAsync":
@@ -1722,6 +1774,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' must return '{2}', not '{3}', as '{1}' declares it abstract",
   "check.abstractMustTake":
     "'{0}' must take ({2}), as '{1}' declares it abstract",
+  "check.abstractTypeParams":
+    "'{0}' must take {2} type parameter(s), as '{1}' declares it abstract",
   "check.abstractReach":
     "a value of the abstract class '{0}' can't reach '{1}' here yet; pass a subclass's value instead, or give '{2}' to each subclass",
   "check.abstractReachCompare":
@@ -1741,6 +1795,8 @@ export const ENGLISH: Record<string, string> = {
     "this async arrow changes '{0}', which it captured, but each call's future works on its own copy, so the change would be lost; keep that state in an 'Atomic' or a 'Lock'",
   "check.asyncClosureThrows":
     "this async closure throws '{0}', but it is given as '{1}', whose Promise throws nothing; catch it inside the closure with try/catch",
+  "check.asyncClosureThrowsOther":
+    "this async closure throws '{0}', but it is given as '{1}', whose Promise throws '{2}'; catch it inside the closure with try/catch",
   "check.asyncGeneratorReturnType":
     "an async generator function's return type is '{0}<T>', the type of what it yields",
   "check.asyncNestedCopy":
@@ -1883,8 +1939,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' needs its value where it is declared, since a generic function type describes the generic function it holds",
   "check.letInterface":
     "'{0}' needs its value where it is declared, since an interface describes a value of some concrete type",
-  "check.letNeedsType":
-    "'{0}' needs a type to be declared without a value, like 'let {0}: string'; Fish doesn't work it out from later assignments",
+  "check.letNeverAssigned":
+    "'{0}' is never assigned, so nothing gives it a type; declare it with one, like 'let {0}: string'",
   "check.letVoid": "'{0}' can't be of type 'void', which no value has",
   "check.libraryNoExports":
     "a library has nothing for C to call; mark functions with 'export'",
@@ -1963,6 +2019,8 @@ export const ENGLISH: Record<string, string> = {
     "the Rust function '{0}' can't be a generator; it returns when the Rust function does",
   "check.rustReturnType":
     "the Rust function '{0}' needs its return type written, 'void' if it returns nothing",
+  "check.rustTypeArgument":
+    "the Rust function '{0}' can't take '{1}' as a type argument: {2}",
   "check.rustThrows":
     "the Rust function '{0}' throws a Rust 'Err' as Fish's 'Error', made from its Display text, or as a Rust type declared in a 'rust:' block, not as a '{1}'",
   "check.selfCallReturnType":
@@ -1970,7 +2028,7 @@ export const ENGLISH: Record<string, string> = {
   "check.sharedUpdateCapture":
     "a closure inside a shared value's 'update' can't capture '{0}': other tasks borrow its interior-mutable parts without the lock",
   "check.tagStrings":
-    "'{0}' can't be a tag: its first parameter has to be 'comptime strings: TemplateStringsArray', so the template's text is known while compiling; tags that run on the text at run time aren't supported yet",
+    "'{0}' can't be a tag: its first parameter has to be 'comptime strings: TemplateStringsArray', so the template's text is known while compiling",
   "check.taskThrows":
     "this task can throw '{0}', but the group's closure declares it throws '{1}'; declare the task's error too, or leave the 'throws' clause out so it is inferred",
   "check.taskThrowsNothing":
@@ -2151,7 +2209,7 @@ export const ENGLISH: Record<string, string> = {
   "resolve.interfaceOneTypeArg":
     "interface '{0}' expects {1} type argument, but got {2}",
   "resolve.interfaceOverloads":
-    "'{0}' is declared twice in interface '{1}'; method overloads in interfaces aren't supported yet, so give each signature its own name",
+    "'{0}' is declared twice in interface '{1}'; declare all of a method's overloads in one interface declaration",
   "resolve.interfaceTypeArgs":
     "interface '{0}' expects {1} type arguments, but got {2}",
   "resolve.intersectionClasses":
@@ -2259,6 +2317,10 @@ export const ENGLISH: Record<string, string> = {
   "resolve.tupleTwoRests": "a tuple type has at most one rest element",
   "resolve.tupleOptionalAfterRest":
     "an element after a rest element can't be optional; move it before the rest element",
+  "resolve.sharedLocal":
+    "a 'shared' value is used from many threads at once, so it can't hold a '{0}', which is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it",
+  "resolve.channelLocal":
+    "a 'Channel' carries values to other tasks, so it can't carry a '{0}', which is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it",
   "typefns.arrayIndex":
     "an array type is indexed by 'number', which gives its element type, here '{0}'",
   "typefns.closureOwnType":
@@ -2345,7 +2407,7 @@ export const ENGLISH: Record<string, string> = {
     "a 'for await' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'",
   "control.forAwaitIn": "'for await' loops over values with 'of', not 'in'",
   "control.forAwaitIterable":
-    "'for await' loops over an async generator, a Channel or a ReadableStream, not '{0}'",
+    "'for await' loops over an async generator, a class with a '[Symbol.asyncIterator]' method, a Channel or a ReadableStream, not '{0}'",
   "control.forAwaitOutsideAsync":
     "'for await' can only be used inside an 'async' function",
   "control.forInAnnotation":
@@ -2430,6 +2492,10 @@ export const ENGLISH: Record<string, string> = {
     "a default past a tuple's fixed elements would take a '{0}' out of the tuple's rest when it is there, leaving a hole; destructure without the default, or index it and clone",
   "classes.abstractBody":
     "'{0}' can't have a body because it is marked abstract",
+  "classes.abstractFieldType":
+    "'{0}' needs its type written, since it is abstract and has no initializer to infer it from",
+  "classes.abstractInitializer":
+    "'{0}' can't have an initializer because it is marked abstract",
   "classes.abstractOutsideAbstractClass":
     "abstract members can only appear in an abstract class",
   "classes.abstractPrivate":
@@ -2514,6 +2580,8 @@ export const ENGLISH: Record<string, string> = {
   "classes.staticAccessorThis": "a static accessor has no 'this'",
   "classes.staticFieldReadonly":
     "a static field that isn't 'readonly' would be a global that changes; declare it 'static readonly {0}', whose value is computed while compiling, or hold an Atomic or a Lock in one",
+  "classes.staticMemberTypeParam":
+    "a static member can't use the class's type parameter '{0}': every instance of the class shares 'static {1}'",
   "classes.staticMethodTypeParam":
     "a static method can't use the class's type parameter '{0}'; give the method its own, as in 'static {1}<{0}>(...)'",
   "classes.staticReadonlyNeedsValue":
@@ -2754,6 +2822,8 @@ export const ENGLISH: Record<string, string> = {
   "comptime.needsItself": "'{0}' needs its own value to compute its value{1}",
   "comptime.panicked": "this comptime code panicked: {0}",
   "comptime.panickedHere": "it panicked here",
+  "comptime.queryObject":
+    "'query<T>()' reads the query string into an object or class type's fields, and '{0}' has none",
   "comptime.randomCrypto":
     "'crypto.{0}' can't run while compiling; its value would be fixed into the program",
   "comptime.randomMath":
@@ -2763,6 +2833,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' reads only files fish.toml lists, and this package lists none; add them under [comptime], as in reads = [\"{1}\"]",
   "comptime.reflectConcrete":
     "'{0}' needs a concrete type, which a generic function's type parameter isn't until it is instantiated",
+  "comptime.refusedAddress":
+    "the address {0} came from no pointer, so what it points at can't be checked while interpreting unsafe code",
   "comptime.refusedAsync":
     "an async function can't run while compiling: comptime code only computes values",
   "comptime.refusedAwait":
@@ -2775,6 +2847,10 @@ export const ENGLISH: Record<string, string> = {
     "'new {0}' can't run while compiling: comptime code only computes values",
   "comptime.refusedPackage":
     "'{0}' from the package '{1}' can't run while compiling: comptime code only computes values",
+  "comptime.refusedPrint":
+    "'console.{0}' in a top-level const prints as the program starts, so the const's value isn't known while compiling",
+  "comptime.refusedPointerCast":
+    "reading memory as '{0}' through a cast pointer can't be checked while interpreting unsafe code",
   "comptime.refusedRust":
     "the Rust function '{0}' can't run while compiling: comptime code only computes values",
   "comptime.refusedThisCall":
@@ -2823,6 +2899,8 @@ export const ENGLISH: Record<string, string> = {
   "comptime.unsupportedOperatorOnFloats":
     "'{0}' on floats isn't supported in comptime code yet",
   "comptime.unsupportedPipe": "'|>' isn't supported in comptime code yet",
+  "comptime.unsupportedPointerTarget":
+    "a raw pointer to this isn't supported in comptime code yet",
   "comptime.unsupportedReading":
     "reading '{0}' here isn't supported in comptime code yet",
   "comptime.unsupportedSetMethod":
@@ -2842,6 +2920,8 @@ export const ENGLISH: Record<string, string> = {
     "'yield' here isn't supported in comptime code yet",
   "comptime.variantsOfEnum": "'variantsOf' takes an enum, and '{0}' isn't one",
   "comptime.whileRunning": "while running this comptime code",
+  "comptime.regexPattern":
+    "regex patterns in a match aren't supported in comptime code yet",
   "comptime.unsupportedWithRegex":
     "'{0}' with a regex isn't supported in comptime code yet",
   "keys.computedMember":
@@ -2866,6 +2946,12 @@ export const ENGLISH: Record<string, string> = {
     "a computed key has to be known while compiling, and a class's or a type's member name can only read a top-level const or enum; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time",
   "overloads.needsReturnType":
     "an overload signature needs its return type, as in 'function f(x: string): string;'",
+  "overloads.constructorAfter":
+    "a constructor overload signature comes before the implementation, not after it",
+  "overloads.constructorMissing":
+    "constructor overload signatures need an implementation after them, as in 'constructor(x: string); constructor(x: string | i64) { ... }'",
+  "overloads.constructorProperty":
+    "a parameter property belongs in the constructor's implementation, not an overload signature",
   "overloads.noDefault":
     "an overload signature can't give a parameter a default; give it in the implementation",
   "overloads.staticMismatch":
@@ -2909,6 +2995,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' has a message '{1}' that '{2}' doesn't, so nothing shows it",
   "interfaces.missingMethod":
     "method '{0}' is missing in type '{1}' but required in type '{2}'",
+  "interfaces.missingOverload":
+    "overload {3} of method '{0}' is missing in type '{1}' but required in type '{2}'; a class satisfies an interface's overloads with overload signatures of the same types, in the same order",
   "interfaces.missingMethodObject":
     "method '{0}' is missing in type '{1}' but required in type '{2}'; an object can't supply a method yet, so use a class",
   "interfaces.missingStaticMethod":
@@ -3204,6 +3292,18 @@ export const ENGLISH: Record<string, string> = {
     "the client '{0}' describes is larger than the 16 MiB a source file may be",
   "modules.declaredTwice":
     "'{0}' declares '{1}' in two places Fish would bring together; import from its own file instead",
+  "modules.dynamicPath":
+    "a dynamic import's path must be a string literal, as in 'await import(\"./m\")', since Fish loads every module while compiling",
+  "modules.wholeModuleType":
+    "a module isn't a type; name one of its exports, as in 'import(\"{0}\").Name'",
+  "modules.typeofWholeModule":
+    "a module isn't a value in Fish, so 'typeof' reads one of its exports, as in 'typeof import(\"{0}\").name'",
+  "modules.workerPath":
+    "'spawnWorker' takes its module's path as a string literal, as in 'spawnWorker<Send, Receive>(\"./worker.fsh\")', since the module is compiled into the program",
+  "modules.workerMain":
+    "a program that spawns workers runs them from its 'main', so 'main' must be async; write 'async function main()'",
+  "modules.dynamicUnbound":
+    "a dynamic import is awaited and bound by a declaration, as in 'const m = await import(\"{0}\")' or 'const { name } = await import(\"{0}\")'",
   "modules.encodingLiteral":
     '\'{0}\' takes its encoding as a literal, like "utf8" or { encoding: "utf8" }, so its type is known while compiling',
   "modules.encodingOptionLiteral":
@@ -3306,7 +3406,7 @@ export const ENGLISH: Record<string, string> = {
   "modules.rustPathArg":
     '@rust takes the item\'s path in the crate as a string literal, as in @rust("util::mul")',
   "modules.rustTypeDecorator":
-    "a Rust type takes only '@rust(\"path::to::Type\")'",
+    "a Rust type takes only '@rust(\"path::to::Type\")' and '@rust.local'",
   "modules.rustTypeName":
     "a Rust type is a named class, its name letters, digits and '_'",
   "modules.rustUndeclared":
@@ -3330,6 +3430,7 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' can't be an alias: relative paths and 'node:', 'std:' and 'rust:' names always mean what they say",
   "manifest.aliasStars":
     'an alias has at most one \'*\', standing for the rest of the specifier, as in "@/*" = "src/*"',
+  "manifest.boolean": "'{0}' is true or false, as in {0} = true",
   "manifest.capabilityForm":
     "'capabilities' is a list of {0}, as in capabilities = [\"net\"]",
   "manifest.crateName":
@@ -3372,7 +3473,7 @@ export const ENGLISH: Record<string, string> = {
   "manifest.lintLevel":
     'a lint rule\'s level is "off", "warn" or "error"; write it as in \'{0} = "warn"\'',
   "manifest.noTable":
-    "a manifest has no table [{0}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [lint], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace] and [workspace.dependencies]",
+    "a manifest has no table [{0}]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [lint], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace], [workspace.dependencies], [dist] and [scripts]",
   "manifest.notCapability":
     "'{0}' isn't a capability; 'capabilities' is a list of {1}, as in capabilities = [\"net\"]",
   "manifest.notPackageName":
@@ -3418,6 +3519,17 @@ export const ENGLISH: Record<string, string> = {
     "a dependency from the workspace takes where it comes from there; '{0}' doesn't go with workspace = true",
   "manifest.workspaceTrue":
     "'workspace' is true, taking the dependency from the workspace's [workspace.dependencies]",
+  "manifest.linksForm":
+    "'links' is a list of the C libraries the package links, each a name as '--link' takes it, as in links = [\"sqlite3\"]",
+  "manifest.distForm":
+    '\'targets\' is a list of the targets fishc dist builds, as in targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]',
+  "manifest.distGlibc":
+    "'{0}' links glibc when it runs, and fishc dist builds static binaries; list '{1}' instead",
+  "manifest.distTarget":
+    "fishc dist doesn't build for '{0}'; it builds for {1}",
+  "manifest.distTwice": "'{0}' is listed twice",
+  "manifest.scriptForm":
+    "a script is the shell command 'fishc run <name>' runs, as in test = \"fishc test\"",
   "manifest.unstableForm":
     "'unstable' is a list of the features the package uses unstable APIs of, as in unstable = [\"fast-io\"]",
   "workspace.fieldMissing":
@@ -3687,7 +3799,7 @@ export const ENGLISH: Record<string, string> = {
     "Rust functions are not supported on the js target yet",
   "jsgen.rustTypes": "Rust types are not supported on the js target yet",
   "jsgen.sameValue":
-    "'isDeepStrictEqual' and 'Object.is' are not supported on the js target yet",
+    "'isDeepStrictEqual', 'Object.is' and node:assert's strict comparisons are not supported on the js target yet",
   "jsgen.simd": "SIMD lanes are not supported on the js target yet",
   "jsgen.statementKind":
     "'{0}' statements here are not supported on the js target yet",
@@ -3743,37 +3855,37 @@ export const ENGLISH: Record<string, string> = {
   "capabilities.undeclaredUnsafeExpressionThrough":
     "the package '{0}' uses {1} here, through its dependency '{4}', by an unsafe expression, which its fish.toml doesn't state; a package lists what it uses under [package], as in capabilities = [{3}]",
   "capabilities.ungrantedCFunction":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by a C function's declaration; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by a C function's declaration; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedCFunctionThrough":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by a C function's declaration; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by a C function's declaration; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedCStruct":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by a @c struct; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by a @c struct; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedCStructThrough":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by a @c struct; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by a @c struct; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedImport":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by importing '{2}'; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by importing '{2}'; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedImportCrate":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by importing '{2}', a Rust crate; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by importing '{2}', a Rust crate; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedImportCrateThrough":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by importing '{2}', a Rust crate; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by importing '{2}', a Rust crate; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedImportNpm":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by importing '{2}', an npm package; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by importing '{2}', an npm package; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedImportNpmThrough":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by importing '{2}', an npm package; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by importing '{2}', an npm package; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedImportThrough":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by importing '{2}'; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by importing '{2}'; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedName":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by '{2}'; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by '{2}'; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedNameThrough":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by '{2}'; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by '{2}'; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedUnsafeBlock":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by an unsafe block; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by an unsafe block; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedUnsafeBlockThrough":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by an unsafe block; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by an unsafe block; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedUnsafeExpression":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by an unsafe expression; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, by an unsafe expression; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedUnsafeExpressionThrough":
-    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by an unsafe expression; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+    "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by an unsafe expression; grant it in fish.toml with capabilities = [{3}] under [{5}.{0}], or depend on something that doesn't need it",
   "capabilities.unlisted":
     "the package '{0}' uses {1} here, by {2}, and its fish.toml states no capabilities list; add one under [package] naming what it uses, as in capabilities = [{3}]",
   "capabilities.unlistedThrough":
@@ -4063,6 +4175,18 @@ export const ENGLISH: Record<string, string> = {
     "this query reads every row of '{0}' to filter on {1}, and no index starts with the filtered columns",
   "sql.filterScanIndex":
     "this query reads every row of '{0}' to filter on {1}, and no index starts with {2}; an index such as CREATE INDEX ON {0} ({3}) would let Postgres find the rows instead",
+  "macros.actorBorrow":
+    "an '@actor' method takes its arguments owned, not as a '{0}': they go with the call to the actor's task, which a borrow can't reach",
+  "macros.actorMember":
+    "an '@actor' class holds fields, a constructor and methods it runs on its task; static members, accessors, and generic, generator, throwing or overloaded methods aren't supported in one yet",
+  "macros.actorParam":
+    "an '@actor' method's parameters are plain names, as in 'amount: i64': each call's arguments are sent to the actor's task",
+  "macros.actorReturnType":
+    "write what '{0}' gives, as in '{0}(): i64': its callers await it as a 'Promise' of that type",
+  "macros.actorShape":
+    "an '@actor' class is a named class without type parameters, a base class or interfaces yet: callers reach it only through its handle, whose methods give promises",
+  "macros.actorTarget":
+    "'@actor' takes no arguments and applies to a class, whose calls it runs one at a time on a task of its own",
   "macros.argumentDependsOnExpansion":
     "this argument uses '{0}', which a macro makes or changes; a macro can't depend on an expansion",
   "macros.argumentDependsOnExpansionVia":
@@ -4178,6 +4302,8 @@ export const ENGLISH: Record<string, string> = {
     "macros gave declarations using macros {0} rounds deep; does a macro give back what it was applied to, with its decorator?",
   "macros.tookAway":
     "a macro took away what these decorators were waiting to apply to",
+  "macros.methodParamGaveNone":
+    "a macro on a method's parameter gives the class back, changed as it likes, but '{0}' gave none",
   "quote.count":
     "a quote holds one expression, statement or declaration, not {0}",
   "quote.fieldHolds": "internal error: an Ast field of type '{0}' holds a {1}",
@@ -4304,6 +4430,19 @@ export const ENGLISH: Record<string, string> = {
     "unused parameter '{0}'; if it's intentional, name it '_{0}'",
   "warnings.unusedVariable":
     "unused variable '{0}'; if it's intentional, name it '_{0}'",
+  "warnings.regexNested":
+    "this regex nests a repeat inside a repeat that can match the same text, as '(a+)+' does, so a failing match can backtrack exponentially; match each character one way",
+  "warnings.regexOverlap":
+    "this regex has quantifiers whose characters overlap, as '(\\w|\\d)+' or '\\d+\\d+' do, so a failing match can backtrack through every way of splitting the text; match each character one way",
+  "warnings.deadStore":
+    "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
+  "warnings.couldBeConst":
+    "'{0}' is never reassigned or changed; declare it with 'const'",
+  "warnings.unusedDeclaration":
+    "{0} '{1}' is never used; remove it, export it, or name it '_{1}'",
+  "warnings.unusedPrivateField": "private field '{0}' is never read; remove it",
+  "warnings.unusedPrivateMethod":
+    "private method '{0}' is never used; remove it",
   "warnings.cancelHazard":
     "cancelling at this await leaves '{0}' with what was written to it before and not what is written after; make both changes on one side of the await, or undo the first with a 'using' guard",
   "warnings.shadows":
@@ -4586,7 +4725,7 @@ export const ENGLISH: Record<string, string> = {
   "migrate.rejectR5":
     "the arguments object isn't in Fish; take the arguments as a rest parameter, as in '...args: T[]'",
   "migrate.rejectR6":
-    "Symbol is runtime reflection, which Fish doesn't have beyond a '[Symbol.iterator]' method and a class's '[Symbol.dispose]' and '[Symbol.asyncDispose]' methods; use a string or an enum for a key, and an interface for a protocol",
+    "Symbol is runtime reflection, which Fish doesn't have beyond '[Symbol.iterator]' and '[Symbol.asyncIterator]' methods and a class's '[Symbol.dispose]' and '[Symbol.asyncDispose]' methods; use a string or an enum for a key, and an interface for a protocol",
   "migrate.rejectR7":
     "declaration merging and module augmentation reopen a type after it is declared, and Fish types are closed; give everything in one declaration, or a new name",
   "migrate.strictBooleans": "'{0}' becomes '{0}=', as both sides are booleans",
@@ -4638,7 +4777,6 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, fixed arrays, Maps, Sets, objects, instances, unions and enums of them",
   "codegen.notComputableIn":
     "'{0}' (in '{1}') can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, fixed arrays, Maps, Sets, objects, instances, unions and enums of them",
-  "unsupported.abstractFields": "abstract fields are not supported yet",
   "unsupported.abstractMembers": "abstract members are not supported yet",
   "unsupported.abstractConstructorTypes":
     "abstract constructor types are not supported yet",
@@ -4684,10 +4822,6 @@ export const ENGLISH: Record<string, string> = {
     "brand tags holding type parameters are not supported yet",
   "unsupported.cFunctionsAsValues":
     "C functions used as values are not supported yet",
-  "unsupported.cStringInsideAsyncFunctions":
-    "'cString' inside async functions are not supported yet",
-  "unsupported.cStringInsideGenerators":
-    "'cString' inside generators are not supported yet",
   "unsupported.callSignatures": "call signatures are not supported yet",
   "unsupported.callbacksByName":
     "callbacks passed to '{0}' by name; write the arrow function in place are not supported yet",
@@ -4718,6 +4852,8 @@ export const ENGLISH: Record<string, string> = {
     "closures that point captured references elsewhere are not supported yet",
   "unsupported.closuresReturningReferences":
     "closures returning references are not supported yet",
+  "unsupported.combinersOverThrowingPromiseArrays":
+    "calls of 'Promise.{0}' over an array of Promises that throw, other than one written as an array literal, are not supported yet",
   "unsupported.commaExpressionsUsedAsValues":
     "comma expressions used as values are not supported yet",
   "unsupported.comparisonsObjects":
@@ -4736,8 +4872,6 @@ export const ENGLISH: Record<string, string> = {
     "computed property names are not supported yet",
   "unsupported.constructSignatures":
     "construct signatures are not supported yet",
-  "unsupported.constructorOverloads":
-    "constructor overloads are not supported yet",
   "unsupported.constructorTypes": "constructor types are not supported yet",
   "unsupported.debuggerStatements":
     "'debugger' statements are not supported yet",
@@ -4754,8 +4888,6 @@ export const ENGLISH: Record<string, string> = {
     "destructuring patterns are not supported yet",
   "unsupported.destructuringPatternsHere":
     "destructuring patterns here are not supported yet",
-  "unsupported.destructuringTopLevelConsts":
-    "destructuring top-level consts are not supported yet",
   "unsupported.disposablesInDyn":
     "values with a '[Symbol.dispose]' method held in a Dyn are not supported yet",
   "unsupported.dynMethodsGivingPromiseIsntAsync":
@@ -4768,8 +4900,6 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.exports": "exports are not supported yet",
   "unsupported.fixedArraysMutableReferences":
     "fixed arrays of mutable references are not supported yet",
-  "unsupported.fixedSizeArraysInJsonParse":
-    "fixed-size arrays in 'JSON.parse' are not supported yet",
   "unsupported.forAwaitLoopsInTryWith":
     "'for await' loops in a 'try' with a 'finally' are not supported yet",
   "unsupported.forAwaitLoopsInsideMatchArms":
@@ -4784,8 +4914,6 @@ export const ENGLISH: Record<string, string> = {
     "'for...of' loops over a variable declared outside them are not supported yet",
   "unsupported.functionExpressions":
     "function expressions are not supported yet",
-  "unsupported.functionTypesGivingPromiseThrow":
-    "function types giving a Promise that throw are not supported yet",
   "unsupported.functionsReturnedWithoutFunctionReturnType":
     "functions returned without a function return type are not supported yet",
   "unsupported.functionsStoredInFields":
@@ -4794,8 +4922,6 @@ export const ENGLISH: Record<string, string> = {
     "functions stored in objects are not supported yet",
   "unsupported.functionsTakingFunctionsUsedValues":
     "functions taking functions used as values are not supported yet",
-  "unsupported.functionsThrowUsedValues":
-    "functions that throw used as values are not supported yet",
   "unsupported.functionsWithComptimeParametersAsValues":
     "functions with comptime parameters used as values are not supported yet",
   "unsupported.functionsWithDefaultsAsValues":
@@ -4808,10 +4934,6 @@ export const ENGLISH: Record<string, string> = {
     "generators returning references are not supported yet",
   "unsupported.generatorsYieldingReferences":
     "generators yielding references are not supported yet",
-  "unsupported.genericAbstractClasses":
-    "generic abstract classes are not supported yet",
-  "unsupported.genericAbstractMethods":
-    "generic abstract methods are not supported yet",
   "unsupported.genericCFunctions": "generic C functions are not supported yet",
   "unsupported.genericClassesPackage":
     "generic classes of a package are not supported yet",
@@ -4837,8 +4959,6 @@ export const ENGLISH: Record<string, string> = {
     "generic methods used as values are not supported yet",
   "unsupported.genericNestedFunctions":
     "generic nested functions are not supported yet",
-  "unsupported.genericRustFunctions":
-    "generic Rust functions are not supported yet",
   "unsupported.genericStaticMembersInInterfaces":
     "generic static members in interfaces are not supported yet",
   "unsupported.holesInArrayLiterals":
@@ -5036,6 +5156,10 @@ export const ENGLISH: Record<string, string> = {
     "optional chains reading a dictionary are not supported yet",
   "unsupported.optionalChainsReadingIsFinished":
     "optional chains reading 'isFinished' are not supported yet",
+  "unsupported.errorIsErrorThroughReferences":
+    "'Error.isError' calls on a reference to a union, rather than on the value, are not supported yet",
+  "unsupported.isRawJsonThroughReferences":
+    "'JSON.isRawJSON' calls on a reference to a union, rather than on the value, are not supported yet",
   "unsupported.optionalChainsReadingTypedArrayProperties":
     "optional chains reading a typed array's properties are not supported yet",
   "unsupported.optionalChainsThroughDyn":
@@ -5046,19 +5170,15 @@ export const ENGLISH: Record<string, string> = {
     "optional chains through shared values are not supported yet",
   "unsupported.optionalIndexExpressions":
     "optional index expressions are not supported yet",
+  "unsupported.optionalAbstractFields":
+    "optional abstract fields are not supported yet",
   "unsupported.optionalIndexExpressionsOnFixedArrays":
     "optional index expressions on fixed arrays are not supported yet",
   "unsupported.optionalMethods": "optional methods are not supported yet",
-  "unsupported.optionalStaticFields":
-    "optional static fields are not supported yet",
   "unsupported.optionalStaticMembersInInterfaces":
     "optional static members in interfaces are not supported yet",
   "unsupported.optionsHoldingReferences":
     "Options holding references are not supported yet",
-  "unsupported.overloadsAsyncFunctionsAndGenerators":
-    "overloads of async functions and generators are not supported yet",
-  "unsupported.overloadsAsyncMethodsAndGeneratorMethods":
-    "overloads of async methods and generator methods are not supported yet",
   "unsupported.parameterProperties":
     "parameter properties are not supported yet",
   "unsupported.patternsOfKind": "{0} patterns are not supported yet",
@@ -5123,11 +5243,7 @@ export const ENGLISH: Record<string, string> = {
     "spreads of owned values into arrays of references are not supported yet",
   "unsupported.spreadsValuesHoldingReferences":
     "spreads of values holding references are not supported yet",
-  "unsupported.staticAccessorsInGenericClasses":
-    "static accessors in generic classes are not supported yet",
   "unsupported.staticBlocks": "static blocks are not supported yet",
-  "unsupported.staticFieldsInGenericClasses":
-    "static fields in generic classes are not supported yet",
   "unsupported.staticMethodOverloadsInUnnamedClasses":
     "static method overloads in unnamed classes are not supported yet",
   "unsupported.superExpressions": "'super' expressions are not supported yet",
@@ -5191,10 +5307,8 @@ export const ENGLISH: Record<string, string> = {
     "unions holding 'infer' are not supported yet",
   "unsupported.unionsHoldingPromises":
     "unions holding promises are not supported yet",
-  "unsupported.valuesSentIntoAsyncGeneratorNext":
-    "values sent into an async generator's 'next' are not supported yet",
-  "unsupported.yieldInsideExpressions":
-    "'yield' inside expressions are not supported yet",
+  "unsupported.valuesSentThroughDynAsyncGeneratorNext":
+    "values sent through a 'Dyn' async generator's 'next' are not supported yet",
   "unsupported.yieldInsideMatchArms":
     "'yield' inside match arms are not supported yet",
   "unsupported.yieldStar": "'yield*' are not supported yet",
@@ -5222,6 +5336,22 @@ export const ENGLISH: Record<string, string> = {
     "'structuredClone' options are not supported yet",
   "unsupported.namedClassExpressions":
     "class expressions with a name of their own are not supported yet",
+  "unsupported.assertsThisTypePredicates":
+    "'asserts this' type predicates are not supported yet",
+  "unsupported.restParametersOnCFunctions":
+    "rest parameters on C functions are not supported yet",
+  "unsupported.optionalAndDefaultParametersOnRustMethods":
+    "optional and default parameters on Rust methods are not supported yet",
+  "unsupported.restAndComptimeParametersOnRustFunctions":
+    "rest and comptime parameters on Rust functions are not supported yet",
+  "unsupported.predicateKeepsNonMembers":
+    "type predicates on a callback keeping elements other than some of the members of their union, as '{0}' is of '{1}', are not supported yet",
+  "unsupported.optionalChainsReadingDefiniteField":
+    "optional chains reading a field declared with '!' are not supported yet",
+  "unsupported.genericMethodsOnUnion":
+    "generic methods called on a union, as '{0}', are not supported yet",
+  "unsupported.changingMethodsOnUnion":
+    "methods changing or taking over 'this' called on a union, as '{0}', are not supported yet",
   "needless.clone":
     "'{0}' isn't needed after this, or the copy is only read, so the clone is needless; use '{0}' itself, as 'fishc lint --fix' does",
   "needless.loopClone":

@@ -559,15 +559,20 @@ class Http2 {
   }
 
   // Writes what a connection's streams queue, in order, so frames never interleave. A write that
-  // fails ends the writing, though what is queued is still taken so no sender waits.
-  static async writer(conn: TcpStream, out: Channel<u8[]>): Promise<void> {
+  // fails, or takes the client longer than serve's writeTimeout to read, ends the writing, though
+  // what is queued is still taken so no sender waits.
+  static async writer(
+    conn: TcpStream,
+    out: Channel<u8[]>,
+    wait: i64,
+  ): Promise<void> {
     let failed = false;
     while (true) {
       const frame = await out.receive();
       if (frame === null) return;
       if (failed) continue;
       try {
-        await conn.write(frame, AbortSignal.timeout(30000));
+        await Http1.writeWithin(conn, frame, wait);
       } catch (e) {
         failed = true;
       }
@@ -769,7 +774,9 @@ class Http2 {
     if (!Http2.prefaceSoFar(buffer)) return;
     buffer = buffer.splice(24);
     const out = new Channel<u8[]>(64);
-    const writing = spawn(Http2.writer(conn.clone(), out.clone()));
+    const writing = spawn(
+      Http2.writer(conn.clone(), out.clone(), limits.writeTimeout),
+    );
     let windows = new Map<i64, i64>();
     windows.set(0, 65535);
     const state = shared<__h2State>({
@@ -1130,13 +1137,14 @@ class Http2 {
         limits.trace,
         limits.server,
         limits.serverTiming,
+        limits.error.clone(),
       ),
     );
   }
 
-  // Runs a stream's handler on a task of its own, so a panic answers only its stream with a 500,
-  // then sends the response within the windows. A streamed body stops when the client resets the
-  // stream or the connection goes.
+  // Runs a stream's handler on a task of its own, so a panic answers only its stream, with serve's
+  // error response or a 500, then sends the response within the windows. A streamed body stops
+  // when the client resets the stream or the connection goes.
   static async respond(
     handler: ServeHandler,
     req: Request,
@@ -1147,6 +1155,7 @@ class Http2 {
     trace: boolean,
     server: string,
     timing: boolean,
+    error: __serveError,
   ): Promise<void> {
     const head = req.method === "HEAD";
     const range = req.method === "GET" ? req.headers.get("range") : null;
@@ -1175,7 +1184,7 @@ class Http2 {
       res = await running.join();
     } catch (e) {
       __errorsPanicked(e.message.clone(), method, path);
-      res = new Response("", { status: 500 });
+      res = await Http1.panicked(error, e);
     }
     unsafe {
       fsh_rt_budget_release(budget);

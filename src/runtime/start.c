@@ -1,7 +1,19 @@
+// An async main's top-level consts with effects, run by fsh_rt_run once its executor exists and
+// main is queued, before any worker polls: run earlier, a timer or task they start would start a
+// second runtime; main queued first runs ahead of what they spawn, as a module's top level does.
+static void (*fsh_start_hook)(void);
+void fsh_rt_on_start(void (*hook)(void)) {
+  fsh_start_hook = hook;
+}
+static void fsh_run_start_hook(void) {
+  if (fsh_start_hook) fsh_start_hook();
+}
+
 // Single-threaded deterministic simulation executor: no worker, timer, reactor, or pool threads.
 static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, void *out, const char *name, const char *site) {
   fsh_sim_stopping = 0;
   fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
+  fsh_run_start_hook();
   for (int phase = 0; phase < 2; phase++) {
     if (phase == 1) {
       if (fsh_panicked || fsh_main_task->outcome == 2) break;
@@ -136,6 +148,7 @@ static void fsh_background_start(void) {
   fsh_workers = fsh_worker_count();
   fsh_queue *queues = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
+  fsh_homes = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_queues = queues;
   fsh_io_start();
   fsh_task_dump_start();
@@ -162,10 +175,12 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   if (fsh_sim_active) return fsh_sim_run(poll, drop, drop_output, frame, frame_size, output_size, out, name, site);
   fsh_workers = fsh_worker_count();
   fsh_queues = calloc(fsh_workers, sizeof(fsh_queue));
+  fsh_homes = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
-  fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
   // The reactor is ready before any task can wait on a socket.
   fsh_io_start();
+  fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
+  fsh_run_start_hook();
   fsh_inspector_start();
   fsh_task_dump_start();
   // Workers get 64 MiB stacks, since main's calls run on them: deep recursion, as a compiler's
@@ -250,7 +265,9 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
     }
     if (!t) break;
     fsh_tasks_left++;
-    t->drop(t->memory);
+    // A kept task's frame may hold a value only its own worker, now gone, may touch, so it is
+    // left to the process's end rather than dropped on this thread.
+    if (t->home < 0) t->drop(t->memory);
     if (t->joiner) fsh_task_release(t->joiner);
     t->joiner = NULL;
     fsh_task_release(t);
@@ -267,7 +284,16 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   if (fsh_timeouts_waiter) fsh_task_release(fsh_timeouts_waiter);
   if (fsh_timeouts_task) fsh_task_release(fsh_timeouts_task);
   fsh_timeouts_waiter = fsh_timeouts_task = NULL;
-  for (int64_t i = 0; i < fsh_workers; i++) free(fsh_queues[i].ring);
+  for (int64_t i = 0; i < fsh_workers; i++) {
+    free(fsh_queues[i].ring);
+    fsh_queue_lock(&fsh_homes[i]);
+    free(fsh_homes[i].ring);
+    fsh_homes[i].ring = NULL;
+    fsh_homes[i].head = fsh_homes[i].count = fsh_homes[i].capacity = 0;
+    fsh_queue_unlock(&fsh_homes[i]);
+  }
+  // fsh_homes itself is kept: a waker still running locks a home queue before its stopping
+  // check refuses the push.
   fsh_queue_lock(&fsh_injected);
   free(fsh_injected.ring);
   fsh_injected.ring = NULL;
@@ -275,6 +301,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   fsh_queue_unlock(&fsh_injected);
   free(fsh_queues);
   free(fsh_threads);
+
   if (fsh_panicked) {
     fsh_task_release(fsh_main_task);
     exit(101);

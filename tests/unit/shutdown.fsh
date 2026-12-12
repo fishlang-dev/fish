@@ -26,11 +26,11 @@ function prelude(): string {
 
 type Facts = Map<string, string>;
 
-function pid(): i64 {
+export function pid(): i64 {
   return parseInt(process.argv[2]) ?? 0;
 }
 
-function stderr(): string {
+export function stderr(): string {
   try {
     return readFileSync(process.argv[3], "utf8");
   } catch (_e) {
@@ -38,7 +38,7 @@ function stderr(): string {
   }
 }
 
-function alive(): boolean {
+export function alive(): boolean {
   try {
     return process.kill(pid(), 0);
   } catch (_e) {
@@ -47,14 +47,14 @@ function alive(): boolean {
 }
 
 // The first whole stderr line that is text, or starts with it when prefix is set.
-function seen(err: string, text: string, prefix: boolean): string | null {
+export function seen(err: string, text: string, prefix: boolean): string | null {
   let lines = err.split("\n");
   lines.pop();
   for (const l of lines) if (prefix ? l.startsWith(text) : l === text) return l;
   return null;
 }
 
-async function waited(text: string, prefix: boolean): Promise<string> throws Error | IoError {
+export async function waited(text: string, prefix: boolean): Promise<string> throws Error | IoError {
   const deadline = Date.now() + 10000;
   while (true) {
     const err = await spawnBlocking(() => stderr());
@@ -69,18 +69,18 @@ async function waited(text: string, prefix: boolean): Promise<string> throws Err
   }
 }
 
-async function line(text: string): Promise<void> throws Error | IoError {
+export async function line(text: string): Promise<void> throws Error | IoError {
   await waited(text, false);
 }
 
-async function port(): Promise<i64> throws Error | IoError {
+export async function port(): Promise<i64> throws Error | IoError {
   const l = await waited("listening ", true);
   const p = parseInt(l.slice(10));
   if (p === null) throw new Error("not a port: " + l);
   return p!;
 }
 
-async function exited(): Promise<void> throws Error | IoError {
+export async function exited(): Promise<void> throws Error | IoError {
   const deadline = Date.now() + 10000;
   while (alive()) {
     if (Date.now() > deadline) {
@@ -91,18 +91,18 @@ async function exited(): Promise<void> throws Error | IoError {
   }
 }
 
-function url(p: i64, path: string): string {
+export function url(p: i64, path: string): string {
   return "http://127.0.0.1:" + String(p) + path;
 }
 
 // A GET's status and body, as JSON's [status, body].
-async function got(p: i64, path: string): Promise<string> throws IoError | AbortError | TypeError {
+export async function got(p: i64, path: string): Promise<string> throws IoError | AbortError | TypeError {
   const res = await fetch(url(p, path));
   const body = await res.text();
   return "[" + String(res.status) + "," + JSON.stringify(body) + "]";
 }
 
-async function request(p: i64, head: string): Promise<TcpStream> throws IoError | AbortError {
+export async function request(p: i64, head: string): Promise<TcpStream> throws IoError | AbortError {
   const socket = await TcpStream.connect("127.0.0.1", p);
   await socket.write(new TextEncoder().encode(head));
   return socket;
@@ -110,7 +110,7 @@ async function request(p: i64, head: string): Promise<TcpStream> throws IoError 
 
 // Reads until the connection ends, it fails, or ms pass, giving which of "end", "error" and
 // "timeout" it was, and everything read.
-async function drained(socket: Ref<TcpStream>, ms: i64): Promise<[string, u8[]]> {
+export async function drained(socket: Ref<TcpStream>, ms: i64): Promise<[string, u8[]]> {
   const signal = AbortSignal.timeout(ms);
   let all: u8[] = [];
   try {

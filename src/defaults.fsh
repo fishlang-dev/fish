@@ -1,7 +1,7 @@
 import type { Tables } from "./compilation.fsh";
 import { nextId, Rewrites, walk, type Ids } from "./nodes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
-import type { Expr, Param, Stmt, TypeNode } from "./parser.fsh";
+import type { Expr, Param, Span, Stmt, TypeNode } from "./parser.fsh";
 import {
   cloneExpr,
   cloneParam,
@@ -158,14 +158,6 @@ function lowered(
       continue;
     }
     if (p.default === undefined) continue;
-    if (p.pattern.kind !== "ident")
-      throw catalogued(
-        "E0801",
-        "defaults.destructuredDefault",
-        [],
-        p.start,
-        p.end,
-      );
     for (let j = i + 1; j < params.length; j++) {
       const q: Ref<Param> = params[j]!;
       if (q.default === undefined && !q.optional && !q.rest)
@@ -175,17 +167,34 @@ function lowered(
       throw catalogued("E0408", "defaults.optionalDefault", [], p.start, p.end);
     if (kind === "set")
       throw catalogued("E0408", "defaults.setterDefault", [], p.start, p.end);
-    if (p.modifiers.length > 0)
-      throw catalogued("E0801", "defaults.propertyDefault", [], p.start, p.end);
     if (p.rest)
       throw catalogued("E0408", "defaults.restDefault", [], p.start, p.end);
-    if (p.comptime)
-      throw catalogued("E0801", "defaults.comptimeDefault", [], p.start, p.end);
+    // A comptime parameter's default is given in place of the argument at each call leaving it
+    // out, which checks and runs it there, so it is a literal naming nothing the caller can't see.
+    if (p.comptime) {
+      if (!comptimeLiteral(p.default))
+        throw new CompileError(
+          "E0408",
+          "a comptime parameter's default is given in place of the argument at each call leaving it out, so it is a literal: an integer, a boolean, a string or an array of strings, as in '= 3'",
+          p.default.start,
+          p.default.end,
+        );
+      continue;
+    }
     const type =
       p.type !== undefined
         ? cloneTypeNode(p.type)
         : literalType(tables.ids, p.default);
-    const name = p.pattern.name;
+    // A destructured parameter with a default is a defaulted one under a hidden name, destructured next.
+    const destructured = p.pattern.kind !== "ident";
+    const name = p.pattern.kind === "ident" ? p.pattern.name : `argument ${i}`;
+    if (type === undefined && destructured)
+      throw new CompileError(
+        "E0408",
+        "a destructured parameter with a default needs its type written, as in '{ a, b }: T = ...'",
+        p.start,
+        p.end,
+      );
     if (type === undefined)
       throw catalogued("E0408", "defaults.needsType", [name], p.start, p.end);
     const empty =
@@ -226,14 +235,42 @@ function lowered(
     };
     tables.prologues.add(cloneStmt(binding));
     firsts.push(binding);
+    if (destructured) {
+      const parts: Stmt = {
+        id: nextId(tables.ids),
+        kind: "let",
+        keyword: "let",
+        declarations: [
+          {
+            id: nextId(tables.ids),
+            target: clonePattern(p.pattern),
+            type: undefined,
+            init: { id: nextId(tables.ids), kind: "ident", name, ...at },
+            ...at,
+          },
+        ],
+        ...at,
+      };
+      tables.prologues.add(cloneStmt(parts));
+      firsts.push(parts);
+    }
     rewrites.replaceParam(p, {
       ...p,
-      pattern: { ...p.pattern, id: nextId(tables.ids), name: hidden },
+      pattern: {
+        id: nextId(tables.ids),
+        kind: "ident",
+        name: hidden,
+        start: p.pattern.start,
+        end: p.pattern.end,
+      },
       type,
       optional: true,
       default: undefined,
     });
-    tables.defaulted.set(cloneParam(p), { name, empty });
+    tables.defaulted.set(cloneParam(p), {
+      name: destructured ? "_" : name,
+      empty,
+    });
   }
   if (firsts.length === 0) return undefined;
   if (Array.isArray(value)) {
@@ -249,6 +286,18 @@ function lowered(
     });
   }
   return firsts;
+}
+
+function comptimeLiteral(e: Ref<Expr>): boolean {
+  if (e.kind === "unary" && e.op === "-") return e.operand.kind === "int";
+  if (e.kind === "array")
+    return e.elements.every((x) => x !== undefined && x.kind === "string");
+  return (
+    e.kind === "int" ||
+    e.kind === "bool" ||
+    e.kind === "string" ||
+    (e.kind === "template" && e.exprs.length === 0)
+  );
 }
 
 // The type a literal default says: `1` an i64, `1.5` an f64, `"a"` a string, `true` a boolean.
@@ -295,4 +344,52 @@ export function holdsNull(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return t === "null";
   const r = typing.rec(t);
   return r.kind === "union" && r.members.includes("null");
+}
+
+// A C or Rust function's defaults, which each call leaving them out is given in its place: so
+// each is a literal, naming nothing the caller might not see, on a trailing parameter.
+/** @throws {CompileError} */
+export function foreignDefaults(params: Ref<Param[]>, rust: boolean): void {
+  let defaulted: Span | undefined = undefined;
+  for (const p of params) {
+    if (p.default === undefined) {
+      if (defaulted !== undefined && !p.optional && !p.rest)
+        throw new CompileError(
+          "E0408",
+          "a parameter with a default has to come after the required ones, since Fish calls leave out only trailing arguments",
+          defaulted!.start,
+          defaulted!.end,
+        );
+      continue;
+    }
+    defaulted = { start: p.start, end: p.end };
+    if (p.optional)
+      throw new CompileError(
+        "E0408",
+        "a parameter can't be both optional and have a default; the default already lets callers leave it out",
+        p.start,
+        p.end,
+      );
+    if (p.rest)
+      throw new CompileError(
+        "E0408",
+        "a rest parameter can't have a default; it is an empty array when nothing is passed",
+        p.start,
+        p.end,
+      );
+    const d: Ref<Expr> = p.default;
+    const x: Ref<Expr> = d.kind === "unary" && d.op === "-" ? d.operand : d;
+    const literal =
+      x.kind === "int" ||
+      x.kind === "float" ||
+      (d === x &&
+        (x.kind === "bool" || x.kind === "string" || x.kind === "null"));
+    if (!literal)
+      throw new CompileError(
+        rust ? "E1004" : "E1002",
+        `a ${rust ? "Rust" : "C"} function's default is given in place of the argument at each call leaving it out, so it is a literal, as in '= 0'`,
+        d.start,
+        d.end,
+      );
+  }
 }

@@ -113,7 +113,7 @@ const beforeMembers = new Set([
   "implements",
 ]);
 
-function spanOf(n: Ref<AnyNode>): [usize, usize] {
+export function spanOf(n: Ref<AnyNode>): [usize, usize] {
   switch (n.of) {
     case "typeNode":
       return [n.node.start, n.node.end];

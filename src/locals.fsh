@@ -19,6 +19,7 @@ import {
   nextId,
   nodeIdOf,
   reborrowNode,
+  renumberStmt,
   Rewrites,
   someNode,
   walk,
@@ -35,6 +36,7 @@ import {
   cloneStmts,
   cloneTypeNode,
   cloneTypeParam,
+  idOfExpr,
   rebuiltClassMember,
   rebuiltStmt,
   rebuiltStmts,
@@ -1128,9 +1130,10 @@ export class ObjectClasses {
           start: at.start,
           end: at.end,
         });
-        args.push(
-          p.kind === "property" ? cloneExpr(p.value) : this.ident(p.name, at),
-        );
+        // The object stores its fields, so an arrow written as one owns what it captures.
+        const given =
+          p.kind === "property" ? cloneExpr(p.value) : this.ident(p.name, at);
+        args.push(given.kind === "arrow" ? { ...given, move: true } : given);
         continue;
       }
       if (p.kind !== "method" && p.kind !== "get" && p.kind !== "set") continue;
@@ -1385,4 +1388,186 @@ export function lowerClassExpressions(program: Mut<Stmt[]>): void {
   });
   if (failed !== undefined) throw failed!;
   rebuiltStmts(program, rewrites);
+}
+
+// A class factory: a top-level function whose whole body is `return class ... ;`, with plain
+// parameters. A class extending a call of one extends the class the call makes, made while
+// compiling, as Fish has no class values to make at run time.
+type Factory = { name: string; params: string[]; made: Expr };
+
+function factoryOf(s: Ref<Stmt>): Factory | undefined {
+  const f: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  if (
+    f.kind !== "function" ||
+    f.async ||
+    f.generator ||
+    f.macro ||
+    f.body === undefined ||
+    f.body!.length !== 1
+  )
+    return undefined;
+  const r: Ref<Stmt> = f.body![0]!;
+  if (r.kind !== "return" || r.value === undefined || r.value!.kind !== "class")
+    return undefined;
+  let params: string[] = [];
+  for (const p of f.params) {
+    if (
+      p.pattern.kind !== "ident" ||
+      p.optional ||
+      p.rest ||
+      p.default !== undefined
+    )
+      return undefined;
+    params.push(p.pattern.name);
+  }
+  return { name: f.name, params, made: cloneExpr(r.value!) };
+}
+
+// A top-level class extending a call, as `class A extends Mixin(Base)`.
+function extendsCall(s: Ref<Stmt>): boolean {
+  const c: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  return (
+    c.kind === "class" && c.extends !== undefined && c.extends!.kind === "call"
+  );
+}
+
+// Whether the program declares or applies a class factory, whose classes depend on more than
+// the file applying it.
+export function holdsClassFactory(program: Ref<Stmt[]>): boolean {
+  return program.some((s) => extendsCall(s) || factoryOf(s) !== undefined);
+}
+
+type Applying = {
+  factories: Map<string, Factory>;
+  made: Stmt[];
+  named: Set<string>;
+  used: Set<string>;
+};
+
+// The name of the class `e` amounts to as a base: a class's own, or the class an application of a
+// factory makes, named as written and made once; undefined for anything else.
+function applied(
+  ids: Mut<Ids>,
+  a: Mut<Applying>,
+  e: Ref<Expr>,
+): string | undefined {
+  if (e.kind === "ident") return e.name;
+  if (e.kind !== "call" || e.callee.kind !== "ident") return undefined;
+  const callee = e.callee.name;
+  const f = a.factories.get(callee);
+  if (f === undefined || f!.params.length !== e.args.length) return undefined;
+  let args: string[] = [];
+  for (const x of e.args) {
+    const n = applied(ids, a, x);
+    if (n === undefined) return undefined;
+    args.push(n!);
+  }
+  const name = `${callee}(${args.join(",")})`;
+  a.used.add(callee);
+  if (a.named.has(name)) return name;
+  a.named.add(name);
+  const made = cloneExpr(f!.made);
+  if (made.kind !== "class") return undefined;
+  let by = new Map<string, string>();
+  for (let i = 0; i < args.length; i++) by.set(f!.params[i]!, args[i]!);
+  const c: Stmt = { ...made, kind: "class", name };
+  let rewrites = new Rewrites();
+  walk({ of: "stmt", node: c }, (n) => {
+    if (n.of !== "expr" || n.node.kind !== "ident") return;
+    const to = by.get(n.node.name);
+    if (to !== undefined)
+      rewrites.replace(n.node, {
+        id: 0,
+        kind: "ident",
+        name: to!,
+        start: n.node.start,
+        end: n.node.end,
+      });
+  });
+  a.made.push(renumberStmt(rebuiltStmt(c, rewrites), () => nextId(ids)));
+  return name;
+}
+
+// Whether `program` names `name` as a value, or as a type.
+function named(
+  program: Ref<Stmt[]>,
+  name: string,
+  of: "expr" | "type",
+): boolean {
+  return someNode(
+    { of: "stmts", node: program },
+    (n) =>
+      (of === "expr" &&
+        n.of === "expr" &&
+        n.node.kind === "ident" &&
+        n.node.name === name) ||
+      (of === "type" &&
+        n.of === "typeNode" &&
+        n.node.kind === "ref" &&
+        n.node.name === name),
+  );
+}
+
+// `s` with the call it extends replaced by the class named `base`.
+function withBase(s: Ref<Stmt>, base: string): Stmt {
+  let rewrites = new Rewrites();
+  const c: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  if (c.kind === "class" && c.extends !== undefined) {
+    const e: Ref<Expr> = c.extends!;
+    rewrites.replaceAt(idOfExpr(e), {
+      id: 0,
+      kind: "ident",
+      name: base,
+      start: e.start,
+      end: e.end,
+    });
+  }
+  return rebuiltStmt(cloneStmt(s), rewrites);
+}
+
+// Each class extending an application of a factory extends the class it makes, declared just
+// before the first class extending it. A factory applied and named nowhere else is dropped, and
+// with it a constructor-type alias, as `Constructor` in TypeScript's mixins, no type names any
+// more: both are types only once the factory is gone.
+export function lowerClassFactories(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
+  let factories = new Map<string, Factory>();
+  for (const s of program) {
+    const f = factoryOf(s);
+    if (f !== undefined) factories.set(f!.name, f!);
+  }
+  if (factories.size === 0) return program;
+  let a: Applying = {
+    factories,
+    made: [],
+    named: new Set<string>(),
+    used: new Set<string>(),
+  };
+  let out: Stmt[] = [];
+  for (const s of program) {
+    const c: Ref<Stmt> = s.kind === "export" ? s.body : s;
+    const base =
+      extendsCall(s) && c.kind === "class"
+        ? applied(ids, a, c.extends!)
+        : undefined;
+    let made = a.made.splice(0);
+    while (made.length > 0) out.push(made.shift()!);
+    out.push(base === undefined ? cloneStmt(s) : withBase(s, base!));
+  }
+  if (a.used.size === 0) return out;
+  let dropped = new Set<string>();
+  for (const name of a.used) if (!named(out, name, "expr")) dropped.add(name);
+  if (dropped.size === 0) return out;
+  const kept = out.filter((s) => {
+    const f = factoryOf(s);
+    return f === undefined || !dropped.has(f!.name);
+  });
+  return kept.filter((s) => {
+    const t: Ref<Stmt> = s.kind === "export" ? s.body : s;
+    return (
+      t.kind !== "typeAlias" ||
+      t.type.kind !== "function" ||
+      !t.type.construct ||
+      named(kept, t.name, "type")
+    );
+  });
 }

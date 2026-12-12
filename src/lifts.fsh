@@ -136,6 +136,7 @@ export const LIFTS: Lift[] = [
       "unsupported.optionalChainsThroughDyn",
       "unsupported.optionalChainsThroughNamedValues",
       "unsupported.optionalChainsThroughSharedValues",
+      "unsupported.optionalChainsReadingDefiniteField",
       "unsupported.optionalIndexExpressions",
       "unsupported.optionalIndexExpressionsOnFixedArrays",
     ],
@@ -161,7 +162,6 @@ export const LIFTS: Lift[] = [
       "pass an arrow that calls the function by its name, as in '(x) => f(x)'",
     keys: [
       "unsupported.functionsTakingFunctionsUsedValues",
-      "unsupported.functionsThrowUsedValues",
       "unsupported.functionsWithComptimeParametersAsValues",
       "unsupported.functionsWithDefaultsAsValues",
       "unsupported.functionsWithRestParametersAsValues",
@@ -258,22 +258,10 @@ export const LIFTS: Lift[] = [
     keys: ["resolve.holdsAbstract"],
   },
   {
-    feature: "Generic abstract classes",
-    today: "declare a generic interface and implement it in each class",
-    keys: [
-      "unsupported.genericAbstractClasses",
-      "unsupported.genericAbstractMethods",
-    ],
-  },
-  {
     feature: "Static members of generic classes",
     today:
       "keep the shared state in a top-level const beside the class, and a top-level function for a static accessor",
-    keys: [
-      "unsupported.staticAccessorsInGenericClasses",
-      "unsupported.staticBlocksInGenericClasses",
-      "unsupported.staticFieldsInGenericClasses",
-    ],
+    keys: ["unsupported.staticBlocksInGenericClasses"],
   },
   {
     feature: "Generics across packages and foreign code",
@@ -283,7 +271,6 @@ export const LIFTS: Lift[] = [
       "unsupported.genericClassesPackage",
       "unsupported.genericMethodsPackageTypes",
       "unsupported.genericCFunctions",
-      "unsupported.genericRustFunctions",
     ],
   },
   {
@@ -295,9 +282,10 @@ export const LIFTS: Lift[] = [
       "unsupported.rustFunctionsAsValues",
       "unsupported.restOptionalAndDefaultParametersOn",
       "unsupported.restOptionalDefaultAndComptimeParameters",
-      "unsupported.cStringInsideAsyncFunctions",
-      "unsupported.cStringInsideGenerators",
       "unsupported.rawReadsAndWrites",
+      "unsupported.restParametersOnCFunctions",
+      "unsupported.optionalAndDefaultParametersOnRustMethods",
+      "unsupported.restAndComptimeParametersOnRustFunctions",
     ],
   },
   {
@@ -381,11 +369,11 @@ export const LIFTS: Lift[] = [
       "give the awaited or yielded value a name of its own first, as in 'const x = await f();', then use 'x'",
     keys: [
       "expr.awaitHere",
+      "expr.yieldHere",
       "control.awaitAssign",
       "control.yieldAssign",
       "control.pausingMatch",
       "unsupported.awaitInsideMatchArms",
-      "unsupported.yieldInsideExpressions",
       "unsupported.yieldInsideMatchArms",
       "unsupported.forAwaitLoopsInsideMatchArms",
     ],
@@ -407,7 +395,7 @@ export const LIFTS: Lift[] = [
       "yield the final value as the last item, and send values to the generator through a Channel",
     keys: [
       "unsupported.asyncGeneratorReturnValues",
-      "unsupported.valuesSentIntoAsyncGeneratorNext",
+      "unsupported.valuesSentThroughDynAsyncGeneratorNext",
     ],
   },
   {
@@ -423,6 +411,7 @@ export const LIFTS: Lift[] = [
       "expr.arrayCallbackPromise",
       "expr.callbackPromise",
       "unsupported.awaitsPromiseTParameters",
+      "unsupported.combinersOverThrowingPromiseArrays",
     ],
   },
   {
@@ -440,7 +429,6 @@ export const LIFTS: Lift[] = [
       "catch the error inside and give a union of the value and the error, or make it a method that throws",
     keys: [
       "unsupported.interfaceMethodsGivingPromiseThrow",
-      "unsupported.functionTypesGivingPromiseThrow",
       "unsupported.accessorsThrow",
       "expr.throwingInitializer",
     ],
@@ -449,12 +437,7 @@ export const LIFTS: Lift[] = [
     feature: "Overloads of every function kind",
     today:
       "give each signature a function of its own name, or take a union parameter and narrow it in the body",
-    keys: [
-      "unsupported.overloadsAsyncFunctionsAndGenerators",
-      "unsupported.overloadsAsyncMethodsAndGeneratorMethods",
-      "unsupported.constructorOverloads",
-      "unsupported.staticMethodOverloadsInUnnamedClasses",
-    ],
+    keys: ["unsupported.staticMethodOverloadsInUnnamedClasses"],
   },
   {
     feature: "Call and construct signatures",
@@ -523,7 +506,6 @@ export const LIFTS: Lift[] = [
     keys: [
       "unsupported.destructuringPatterns",
       "unsupported.destructuringPatternsHere",
-      "unsupported.destructuringTopLevelConsts",
       "unsupported.nestedDestructuringPatterns",
       "unsupported.defaultsInDestructuringPatterns",
       "unsupported.defaultsInArrayPatternsOverBorrowed",
@@ -569,7 +551,6 @@ export const LIFTS: Lift[] = [
       "unsupported.tupleTypes",
       "unsupported.tupleTypesWithBothOptionalAnd",
       "unsupported.tuplesWithElementsAfterRestInJsonParse",
-      "unsupported.fixedSizeArraysInJsonParse",
       "unsupported.spreadElementsInTupleLiterals",
       "unsupported.spreadInTupleLiterals",
       "unsupported.spreadElementsInFixedArrayLiterals",
@@ -603,8 +584,8 @@ export const LIFTS: Lift[] = [
     feature: "Abstract members",
     today: "declare the members in an interface each class implements",
     keys: [
-      "unsupported.abstractFields",
       "unsupported.abstractMembers",
+      "unsupported.optionalAbstractFields",
       "unsupported.accessorsWithoutBody",
     ],
   },
@@ -618,7 +599,7 @@ export const LIFTS: Lift[] = [
       "unsupported.modifiers",
       "unsupported.staticBlocks",
       "unsupported.privateNames",
-      "unsupported.optionalStaticFields",
+      "expr.definiteUpdate",
     ],
   },
   {
@@ -644,6 +625,8 @@ export const LIFTS: Lift[] = [
       "unsupported.typePredicates",
       "unsupported.assertionSignatures",
       "unsupported.thisTypePredicates",
+      "unsupported.assertsThisTypePredicates",
+      "unsupported.predicateKeepsNonMembers",
     ],
   },
   {
@@ -807,6 +790,9 @@ export const LIFTS: Lift[] = [
       "expr.inspectOptions",
       "parseargs.strictFalse",
       "parseargs.tokens",
+      "expr.inspectOptionsPlace",
+      "expr.inspectOption",
+      "expr.inspectOptionShape",
     ],
   },
   {
@@ -819,6 +805,24 @@ export const LIFTS: Lift[] = [
       "expr.clockUnsupported",
       "expr.mathNoFunction",
       "modules.streamMember",
+    ],
+  },
+  {
+    feature: "Method calls on unions in full",
+    today:
+      "narrow the value to one member with 'instanceof' first, then call the method on the narrowed value",
+    keys: [
+      "unsupported.genericMethodsOnUnion",
+      "unsupported.changingMethodsOnUnion",
+    ],
+  },
+  {
+    feature: "Built-in checks through references",
+    today:
+      "call it on the value itself where it is held, or on a '.clone()' of it",
+    keys: [
+      "unsupported.errorIsErrorThroughReferences",
+      "unsupported.isRawJsonThroughReferences",
     ],
   },
   {
@@ -846,6 +850,12 @@ export const LIFTS: Lift[] = [
       "expr.dictionaryEntryUpdate",
       "expr.dictionaryWriteStatement",
       "expr.lengthWriteStatement",
+      "modules.dynamicPath",
+      "modules.dynamicUnbound",
+      "modules.wholeModuleType",
+      "modules.typeofWholeModule",
+      "modules.workerPath",
+      "modules.workerMain",
     ],
   },
 ];

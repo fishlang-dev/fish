@@ -51,11 +51,11 @@ export type Workspace = {
 
 const PACKAGE_JSON = "package.json";
 
-// Reads the workspace whose root manifest is `file`, finding and checking every member. Errors
-// render against the manifest they are about.
+// Reads the workspace whose root manifest is `file`, or `given` as its text, finding and checking
+// every member. Errors render against the manifest they are about.
 /** @throws {CompileError | IoError} */
-export function readWorkspace(file: string): Workspace {
-  const src = readFileSync(file, "utf8");
+export function readWorkspace(file: string, given?: string): Workspace {
+  const src = given ?? readFileSync(file, "utf8");
   const root = realpathSync(dirname(file));
   try {
     const tables = parseToml(src);
@@ -403,14 +403,35 @@ export function workspaceOf(dir: string): Workspace | undefined {
     : undefined;
 }
 
-// `manifest` with each `{ workspace = true }` dependency replaced by its workspace's entry, a path
-// rewritten to lead from the member, and the member's capabilities kept when it gives them.
+// `manifest` with each `{ workspace = true }` dependency, dev-dependencies included, replaced by
+// its workspace's entry, a path rewritten to lead from the member, and the member's capabilities
+// kept when it gives them.
 /** @throws {CompileError | IoError} */
 export function inherited(manifest: Manifest): Manifest {
-  if (!manifest.dependencies.some((d) => "workspace" in d)) return manifest;
+  const dev: Dependency[] | undefined = manifest.devDependencies.clone();
+  if (
+    !manifest.dependencies.some((d) => "workspace" in d) &&
+    (dev === undefined || !dev.some((d) => "workspace" in d))
+  )
+    return manifest;
   const ws = workspaceOf(manifest.dir);
+  const deps = fromWorkspace(manifest.dir, ws, [...manifest.dependencies]);
+  const devDeps =
+    dev !== undefined ? fromWorkspace(manifest.dir, ws, dev) : undefined;
+  let out = manifest;
+  out.dependencies = deps;
+  if (devDeps !== undefined) out.devDependencies = devDeps;
+  return out;
+}
+
+/** @throws {CompileError | IoError} */
+function fromWorkspace(
+  dir: string,
+  ws: Ref<Workspace | undefined>,
+  listed: Dependency[],
+): Dependency[] {
   let deps: Dependency[] = [];
-  for (const d of [...manifest.dependencies]) {
+  for (const d of listed) {
     if (!("workspace" in d)) {
       deps.push(d.clone());
       continue;
@@ -449,10 +470,7 @@ export function inherited(manifest: Manifest): Manifest {
         version: shared.version,
       });
     else if ("path" in shared) {
-      const near = relative(
-        realpathSync(manifest.dir),
-        resolve(ws.dir, shared.path),
-      );
+      const near = relative(realpathSync(dir), resolve(ws.dir, shared.path));
       deps.push({
         name: d.name,
         start: d.start,
@@ -470,9 +488,22 @@ export function inherited(manifest: Manifest): Manifest {
         rev: shared.rev,
       });
   }
-  let out = manifest;
-  out.dependencies = deps;
-  return out;
+  return deps;
+}
+
+// Checks `text` as the manifest at `file`, as a build would read it: its workspace, its package
+// and the workspace dependencies it inherits. Errors render against the manifest they are about.
+/** @throws {CompileError | IoError} */
+export function checkManifest(file: string, text: string) {
+  try {
+    const tables = parseToml(text);
+    if (tables.has("workspace")) readWorkspace(file, text);
+    if (tables.has("package") || !tables.has("workspace"))
+      inherited(readManifest(text, dirname(file)));
+  } catch (e) {
+    if (e instanceof CompileError) throw inManifest(e, file, text);
+    throw e;
+  }
 }
 
 // Reads and checks the manifest at `file`, whose entry, or lib, must exist when `needs` says so.

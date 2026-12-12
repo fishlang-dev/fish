@@ -55,6 +55,7 @@ import type {
   AbstractMember,
 } from "./arenas.fsh";
 import { deprecation, unstability } from "./docs.fsh";
+import { writtenName } from "./defaults.fsh";
 import {
   forEachChild,
   nextId,
@@ -122,13 +123,6 @@ export function declareClass(
       start: node.decorators[0]!.start,
       end: node.decorators[0]!.end,
     });
-  // A template is copied into each concrete class by the abstract class's one declaration, which a
-  // generic class doesn't have.
-  if (node.abstract && node.typeParams.length > 0)
-    throw unsupported("unsupported.genericAbstractClasses", {
-      start: node.start,
-      end: node.end,
-    });
   if (
     node.extends !== undefined &&
     node.extends.kind !== "ident" &&
@@ -142,33 +136,7 @@ export function declareClass(
       end: node.extends.end,
     });
   }
-  let constructors: Extract<ClassMember, { kind: "constructor" }>[] = [];
-  for (const m of node.members)
-    if (m.kind === "constructor") constructors.push({ ...m });
-  const count = constructors.length;
-  const second =
-    count > 1
-      ? { start: constructors[1]!.start, end: constructors[1]!.end }
-      : undefined;
-  const ctor = constructors.shift();
-  if (ctor !== undefined && ctor.body === undefined && count > 1)
-    throw unsupported("unsupported.constructorOverloads", {
-      start: ctor.start,
-      end: ctor.end,
-    });
-  if (second !== undefined)
-    throw catalogued(
-      "E0703",
-      "classes.oneConstructor",
-      [],
-      second.start,
-      second.end,
-    );
-  if (ctor !== undefined && ctor.body === undefined)
-    throw unsupported("unsupported.constructorOverloads", {
-      start: ctor.start,
-      end: ctor.end,
-    });
+  const ctor = implementation(node.members);
 
   const type = tables.typing.classType(
     name,
@@ -199,6 +167,15 @@ export function declareClass(
   if (node.derives !== undefined && node.derives.includes("Hash")) {
     let r = tables.typing.rec(type);
     r.hash = true;
+    tables.typing.setRec(type, r);
+  }
+  // std's RawJSON, whose text JSON writes as it is; a program's own class of the name isn't it.
+  if (
+    node.start >= STD_BASE &&
+    (node.name === "RawJSON" || node.name === "std RawJSON")
+  ) {
+    let r = tables.typing.rec(type);
+    r.raw = true;
     tables.typing.setRec(type, r);
   }
   // A generic class's statics can't use its type parameters, so every instance shares one set.
@@ -252,11 +229,20 @@ export function declareClass(
       { start: m.start, end: m.end },
       m.name,
     );
-    if (m.definite)
-      throw unsupported("unsupported.definiteAssignmentAssertions", {
-        start: m.start,
-        end: m.end,
-      });
+    if (m.definite && m.init !== undefined)
+      throw new CompileError(
+        "E0703",
+        `'${m.name}' has an initializer, so it is assigned already; remove the '!'`,
+        m.start,
+        m.end,
+      );
+    if (m.definite && m.type === undefined)
+      throw new CompileError(
+        "E0104",
+        `a field declared with '!' needs its type written, as in '${m.name}!: T'`,
+        m.start,
+        m.end,
+      );
     if (m.type === undefined && m.init === undefined)
       throw catalogued(
         "E0104",
@@ -265,11 +251,11 @@ export function declareClass(
         m.start,
         m.end,
       );
-    // An optional field is an Option, empty until assigned.
+    // An optional field is an Option, empty until assigned, and so is a `!` field.
     const init: Expr | undefined =
       m.init !== undefined
         ? cloneExpr(m.init)
-        : m.optional
+        : m.optional || m.definite
           ? { id: nextId(tables.ids), kind: "null", start: m.start, end: m.end }
           : undefined;
     add(
@@ -283,6 +269,7 @@ export function declareClass(
         access,
         m.modifiers.includes("readonly"),
         { start: m.start, end: m.end },
+        m.definite,
       ),
     );
   }
@@ -315,17 +302,19 @@ export function declareClass(
           start: p.pattern.start,
           end: p.pattern.end,
         });
+      // A defaulted one is lowered to an optional parameter under a hidden name; its field isn't.
+      const field = writtenName(tables, p);
       const access = modifiers(
         p.modifiers,
         { start: p.start, end: p.end },
-        p.pattern.name,
+        field,
       );
       // An optional parameter property is an Option, as the parameter is.
       const f = fieldOf(
         tables.ids,
-        p.pattern.name,
+        field,
         p.type !== undefined ? cloneTypeNode(p.type) : undefined,
-        p.optional,
+        p.optional && !tables.defaulted.has(p),
         undefined,
         access,
         p.modifiers.includes("readonly"),
@@ -427,9 +416,22 @@ export function declareClass(
     prelude.push(assignField(tables.ids, f.name, value, f));
   }
   for (const s of initializers) prelude.push(cloneStmt(s));
-  let body: Stmt[] = prelude.map((s) => cloneStmt(s));
+  // A class extending nothing binds its parameters' defaults first, since the prelude may read
+  // them; a derived one moves its prelude after `super(...)` when it is linked.
+  let body: Stmt[] = [];
+  let from: usize = 0;
+  if (
+    node.extends === undefined &&
+    ctor !== undefined &&
+    ctor.body !== undefined
+  ) {
+    while (from < ctor.body.length && tables.prologues.has(ctor.body[from]!))
+      body.push(cloneStmt(ctor.body[from++]!));
+  }
+  for (const s of prelude) body.push(cloneStmt(s));
   if (ctor !== undefined && ctor.body !== undefined)
-    for (const s of ctor.body) body.push(cloneStmt(s));
+    for (let i = from; i < ctor.body.length; i++)
+      body.push(cloneStmt(ctor.body[i]!));
   const at =
     ctor !== undefined
       ? { start: ctor.start, end: ctor.end }
@@ -484,7 +486,7 @@ export function declareClass(
     for (const p of ctor.params)
       if (p.modifiers.includes("override") && p.pattern.kind === "ident")
         overrides.push({
-          name: p.pattern.name,
+          name: writtenName(tables, p),
           static: false,
           start: p.start,
           end: p.end,
@@ -512,6 +514,62 @@ export function declareClass(
     node: cloneClassNode(node),
     wraps: [],
   }).classId;
+}
+
+// The constructor a class runs: the one written with a body. Bodyless ones before it are its
+// overload signatures, which each `new` is checked against.
+/** @throws {CompileError} */
+function implementation(
+  members: Ref<ClassMember[]>,
+): Extract<ClassMember, { kind: "constructor" }> | undefined {
+  let ctor: Extract<ClassMember, { kind: "constructor" }> | undefined =
+    undefined;
+  let signature: Span | undefined = undefined;
+  for (const m of members) {
+    if (m.kind !== "constructor") continue;
+    if (m.body !== undefined) {
+      if (ctor !== undefined)
+        throw catalogued("E0703", "classes.oneConstructor", [], m.start, m.end);
+      ctor = { ...m };
+      continue;
+    }
+    if (ctor !== undefined)
+      throw catalogued(
+        "E0410",
+        "overloads.constructorAfter",
+        [],
+        m.start,
+        m.end,
+      );
+    for (const p of m.params) {
+      if (p.default !== undefined)
+        throw catalogued(
+          "E0410",
+          "overloads.noDefault",
+          [],
+          p.default.start,
+          p.default.end,
+        );
+      if (p.modifiers.length > 0)
+        throw catalogued(
+          "E0410",
+          "overloads.constructorProperty",
+          [],
+          p.start,
+          p.end,
+        );
+    }
+    signature = { start: m.start, end: m.end };
+  }
+  if (signature !== undefined && ctor === undefined)
+    throw catalogued(
+      "E0410",
+      "overloads.constructorMissing",
+      [],
+      signature.start,
+      signature.end,
+    );
+  return ctor;
 }
 
 // A field as declared, from a field or a parameter property: an optional one is an Option.
@@ -585,12 +643,13 @@ function fieldOf(
   access: Access,
   readonly: boolean,
   at: Ref<Span>,
+  definite: boolean = false,
 ): FieldDecl {
   const span = { start: at.start, end: at.end };
   const type: TypeNode | undefined =
     written === undefined
       ? undefined
-      : optional
+      : optional || definite
         ? {
             id: nextId(ids),
             kind: "union",
@@ -611,8 +670,14 @@ function fieldOf(
     end: span.end,
   };
   if (optional && written !== undefined) f.written = cloneTypeNode(written);
-  if (!optional && written !== undefined && spellsUndefined(written))
+  if (
+    !optional &&
+    !definite &&
+    written !== undefined &&
+    spellsUndefined(written)
+  )
     f.undefinedSpelled = true;
+  if (definite) f.definite = true;
   return f;
 }
 
@@ -628,6 +693,7 @@ export function cloneFieldDecl(f: Ref<FieldDecl>): FieldDecl {
   };
   if (f.written !== undefined) out.written = cloneTypeNode(f.written);
   if (f.undefinedSpelled !== undefined) out.undefinedSpelled = true;
+  if (f.definite !== undefined) out.definite = true;
   return out;
 }
 
@@ -641,8 +707,6 @@ function staticField(
   field: string,
 ) {
   const at = { start: m.start, end: m.end };
-  if (node.typeParams.length > 0)
-    throw unsupported("unsupported.staticFieldsInGenericClasses", at);
   if (!m.modifiers.includes("readonly"))
     throw catalogued(
       "E0706",
@@ -651,11 +715,19 @@ function staticField(
       m.start,
       m.end,
     );
-  if (m.optional) throw unsupported("unsupported.optionalStaticFields", at);
   if (m.definite)
     throw unsupported("unsupported.definiteAssignmentAssertions", at);
+  if (node.typeParams.length > 0) classParamIn(node, m, field);
   const blocks = node.members.some((x) => x.kind === "staticBlock");
-  if (m.init === undefined && !blocks)
+  if (m.optional && m.init === undefined && m.type === undefined)
+    throw catalogued(
+      "E0104",
+      "resolve.propertyImplicitAny",
+      [field],
+      m.start,
+      m.end,
+    );
+  if (m.init === undefined && !blocks && !m.optional)
     throw catalogued(
       "E0706",
       "classes.staticReadonlyNeedsValue",
@@ -684,28 +756,52 @@ function staticField(
       m.start,
       m.end,
     );
-  // A field a static block assigns reads its value from what the blocks give.
+  // An optional field is an Option, empty unless given a value; any other a static block assigns
+  // reads its value from what the blocks give.
   const init: Expr =
     m.init !== undefined
       ? cloneExpr(m.init)
-      : {
-          id: nextId(tables.ids),
-          kind: "member",
-          object: {
+      : m.optional
+        ? { id: nextId(tables.ids), kind: "null", start: m.start, end: m.end }
+        : {
             id: nextId(tables.ids),
-            kind: "ident",
-            name: staticBlockConst(node.name!),
+            kind: "member",
+            object: {
+              id: nextId(tables.ids),
+              kind: "ident",
+              name: staticBlockConst(node.name!),
+              start: m.start,
+              end: m.end,
+            },
+            name: field,
+            optional: false,
             start: m.start,
             end: m.end,
-          },
-          name: field,
-          optional: false,
+          };
+  const written = m.type !== undefined ? cloneTypeNode(m.type) : undefined;
+  const type: TypeNode | undefined =
+    written !== undefined && m.optional
+      ? {
+          id: nextId(tables.ids),
+          kind: "union",
+          types: [
+            written,
+            {
+              id: nextId(tables.ids),
+              kind: "ref",
+              name: "null",
+              args: [],
+              start: m.start,
+              end: m.end,
+            },
+          ],
           start: m.start,
           end: m.end,
-        };
+        }
+      : written;
   d.staticFields.set(field, {
     name: field,
-    type: m.type !== undefined ? cloneTypeNode(m.type) : undefined,
+    type,
     init,
     access,
     readonly: true,
@@ -714,8 +810,8 @@ function staticField(
   });
 }
 
-// TypeScript's rules: only an abstract class has abstract members, which are methods or
-// accessors without a body, never private or static.
+// TypeScript's rules: only an abstract class has abstract members, which are fields, or methods
+// or accessors without a body, never private or static.
 /** @throws {CompileError} */
 function abstractMember(
   tables: Mut<Tables>,
@@ -732,7 +828,10 @@ function abstractMember(
       m.start,
       m.end,
     );
-  if (m.kind === "field") throw unsupported("unsupported.abstractFields", at);
+  if (m.kind === "field") {
+    abstractField(tables, node, d, m);
+    return;
+  }
   if (m.kind !== "method" && m.kind !== "get" && m.kind !== "set")
     throw unsupported(
       m.kind === "index" || m.kind === "staticBlock"
@@ -749,8 +848,6 @@ function abstractMember(
     throw catalogued("E0701", "classes.abstractBody", [name], m.start, m.end);
   if (m.kind === "method" && m.optional)
     throw unsupported("unsupported.optionalMethods", at);
-  if (m.kind === "method" && m.typeParams.length > 0)
-    throw unsupported("unsupported.genericAbstractMethods", at);
   if (m.kind !== "set" && m.returnType === undefined)
     throw catalogued(
       "E0701",
@@ -778,6 +875,114 @@ function abstractMember(
   d.abstracts.push({ name, table, access, start: m.start, end: m.end });
 }
 
+// An abstract field has no storage of its own: it is an abstract getter, and unless it is
+// `readonly` an abstract setter, which each concrete class supplies with a field or accessors.
+/** @throws {CompileError} */
+function abstractField(
+  tables: Mut<Tables>,
+  node: Ref<ClassNode>,
+  d: Mut<Declaring>,
+  m: Ref<Extract<ClassMember, { kind: "field" }>>,
+) {
+  if (typeof m.name !== "string") throw symbolKey(m.name);
+  const name = m.name;
+  if (m.modifiers.includes("static"))
+    throw catalogued("E0701", "classes.staticAbstract", [], m.start, m.end);
+  if (m.modifiers.includes("private") || name.startsWith("#"))
+    throw catalogued("E0701", "classes.abstractPrivate", [], m.start, m.end);
+  if (m.init !== undefined)
+    throw catalogued(
+      "E0701",
+      "classes.abstractInitializer",
+      [name],
+      m.start,
+      m.end,
+    );
+  if (m.optional)
+    throw unsupported("unsupported.optionalAbstractFields", {
+      start: m.start,
+      end: m.end,
+    });
+  if (m.type === undefined)
+    throw catalogued(
+      "E0701",
+      "classes.abstractFieldType",
+      [name],
+      m.start,
+      m.end,
+    );
+  const type: Ref<TypeNode> = m.type;
+  const kept = m.modifiers.filter((x) => x !== "abstract" && x !== "readonly");
+  const access = modifiers(kept, { start: m.start, end: m.end }, name);
+  const get: Extract<ClassMember, { kind: "get" | "set" }> = {
+    id: m.id,
+    kind: "get",
+    name,
+    params: [],
+    returnType: cloneTypeNode(type),
+    body: [],
+    modifiers: kept.clone(),
+    decorators: [],
+    start: m.start,
+    end: m.end,
+  };
+  const getterId = accessor(tables, node, d, get);
+  let getter = tables.arenas.bodyMut(getterId);
+  getter.abstract = true;
+  d.abstracts.push({
+    name,
+    table: "getters",
+    access,
+    field: true,
+    start: m.start,
+    end: m.end,
+  });
+  if (m.modifiers.includes("readonly")) return;
+  const pattern: Pattern = {
+    id: nextId(tables.ids),
+    kind: "ident",
+    name: "value",
+    start: m.start,
+    end: m.end,
+  };
+  const param: Param = {
+    id: nextId(tables.ids),
+    pattern,
+    type: cloneTypeNode(type),
+    optional: false,
+    rest: false,
+    default: undefined,
+    modifiers: [],
+    decorators: [],
+    comptime: false,
+    start: m.start,
+    end: m.end,
+  };
+  const set: Extract<ClassMember, { kind: "get" | "set" }> = {
+    id: nextId(tables.ids),
+    kind: "set",
+    name,
+    params: [param],
+    returnType: undefined,
+    body: [],
+    modifiers: kept,
+    decorators: [],
+    start: m.start,
+    end: m.end,
+  };
+  const setterId = accessor(tables, node, d, set);
+  let setter = tables.arenas.bodyMut(setterId);
+  setter.abstract = true;
+  d.abstracts.push({
+    name,
+    table: "setters",
+    access,
+    field: true,
+    start: m.start,
+    end: m.end,
+  });
+}
+
 /** @throws {CompileError} */
 function accessor(
   tables: Mut<Tables>,
@@ -787,10 +992,12 @@ function accessor(
 ): BodyId {
   const isStatic = m.modifiers.includes("static");
   const at = { start: m.start, end: m.end };
-  if (isStatic && node.typeParams.length > 0)
-    throw unsupported("unsupported.staticAccessorsInGenericClasses", at);
   if (typeof m.name !== "string") throw symbolKey(m.name);
   const name = m.name;
+  // A generic class's instances share its static accessors, as they do its static methods.
+  if (isStatic && d.shared) return d.statics.get(`${m.kind} ${name}`)!;
+  const generic = isStatic && node.typeParams.length > 0;
+  if (generic) classParamIn(node, m, name);
   const access = modifiers(
     m.modifiers.filter((x) => x !== "static"),
     { start: m.start, end: m.end },
@@ -806,12 +1013,6 @@ function accessor(
     );
   if (m.body === undefined)
     throw unsupported("unsupported.accessorsWithoutBody", at);
-  // Only a JSDoc `@throws` gives an accessor an error type: reading a property can't fail yet.
-  if (m.throws !== undefined)
-    throw unsupported("unsupported.accessorsThrow", {
-      start: m.throws.start,
-      end: m.throws.end,
-    });
   const key = isStatic ? `${m.kind} ${name}` : name;
   const taken = isStatic
     ? d.statics.has(key)
@@ -852,8 +1053,9 @@ function accessor(
     );
   const made = tables.arenas.addBody({
     id: nextId(tables.ids),
-    name: `${d.name}.${isStatic ? "static " : ""}${m.kind} ${name}`,
-    scope: copyScope(d.scope),
+    // A generic class's static accessor belongs to the class, not to the instance declaring it first.
+    name: `${generic ? node.name! : d.name}.${isStatic ? "static " : ""}${m.kind} ${name}`,
+    scope: generic ? new Map<string, Type>() : copyScope(d.scope),
     params: m.params.map((p) => cloneParam(p)),
     body: m.body.map((s) => cloneStmt(s)),
     returnType:
@@ -871,6 +1073,7 @@ function accessor(
       constructor: false,
       mutable: m.kind === "set",
     };
+  if (m.throws !== undefined) added.throws = cloneTypeNode(m.throws);
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) added.deprecated = deprecated;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
@@ -951,7 +1154,7 @@ function method(
       rebuilt.push(rebuiltParam(params.shift()!, rewrites));
     params = rebuilt;
   }
-  if (isStatic) classParamIn(node, m);
+  if (isStatic) classParamIn(node, m, name);
   // A disposer gives nothing, written or not, so its body can't return a value a drop would lose.
   const nothing: TypeNode | undefined =
     name === DISPOSE
@@ -1110,10 +1313,7 @@ function disposerShape(
 
 // As in TypeScript, a static member can't name the class's type parameters, only its own.
 /** @throws {CompileError} */
-function classParamIn(
-  node: Ref<ClassNode>,
-  m: Ref<Extract<ClassMember, { kind: "method" }>>,
-) {
+function classParamIn(node: Ref<ClassNode>, m: Ref<ClassMember>, name: string) {
   let outer = new Set<string>();
   for (const p of node.typeParams) outer.add(p.name);
   const used = classParamUse(
@@ -1121,14 +1321,22 @@ function classParamIn(
     outer,
     new Set<string>(),
   );
-  if (used !== undefined)
+  if (used === undefined) return;
+  if (m.kind !== "method")
     throw catalogued(
       "E0706",
-      "classes.staticMethodTypeParam",
-      [used.name, typeof m.name === "string" ? m.name : ""],
+      "classes.staticMemberTypeParam",
+      [used.name, name],
       used.start,
       used.end,
     );
+  throw catalogued(
+    "E0706",
+    "classes.staticMethodTypeParam",
+    [used.name, name],
+    used.start,
+    used.end,
+  );
 }
 
 // Where a node names one of `outer` that isn't `hidden`. A function inside declaring its own type
@@ -2094,7 +2302,7 @@ function checkAbstracts(
           if (arenas.classOf(at).fields.some((f) => f.name === a.name))
             field = true;
       if (field) continue;
-      const named = `${memberKind(a.table)} '${a.name}' of '${typing.rec(b.type).name}'`;
+      const named = `${a.field === true ? "field" : memberKind(a.table)} '${a.name}' of '${typing.rec(b.type).name}'`;
       if (!missing.includes(named)) missing.push(named);
     }
   }
@@ -2723,7 +2931,8 @@ function blockAssigned(
     if (
       m.kind !== "field" ||
       !m.modifiers.includes("static") ||
-      m.init !== undefined
+      m.init !== undefined ||
+      m.optional
     )
       continue;
     const name: Ref<PropertyName> = m.name;

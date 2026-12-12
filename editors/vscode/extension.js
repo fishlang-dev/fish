@@ -104,6 +104,25 @@ async function explainBorrows(file, name) {
   await vscode.window.showTextDocument(pane, { viewColumn: vscode.ViewColumn.Beside, preview: true, preserveFocus: true });
 }
 
+// The read-only documents `fsh.explain` opens beside the code: what `fishc explain` prints for a
+// diagnostic's code, which the server's "Explain" code action passes.
+const EXPLAIN_SCHEME = 'fsh-explain';
+
+async function explainCode(code) {
+  let text;
+  try {
+    ({ text } = await client.sendRequest('fish/explain', { code }));
+  } catch (e) {
+    vscode.window.showErrorMessage(`fishc couldn't explain ${code}: ${e.message}`);
+    return;
+  }
+  const shown = vscode.Uri.from({ scheme: EXPLAIN_SCHEME, path: `/${code}` });
+  explanations.set(shown.toString(), text);
+  explained.fire(shown);
+  const pane = await vscode.workspace.openTextDocument(shown);
+  await vscode.window.showTextDocument(pane, { viewColumn: vscode.ViewColumn.Beside, preview: true, preserveFocus: true });
+}
+
 // The server gives an "Explain borrows" lens above every function; they show only when
 // `fsh.explainBorrows.codeLens` is on.
 async function codeLenses(document, token, next) {
@@ -129,6 +148,14 @@ function configurationChanged(e) {
   client.sendNotification('workspace/didChangeConfiguration', { settings: { fsh: { inlayHints: { enabled: inlayHints }, codeLens: { enabled: codeLens }, lsp: { logPath } } } });
 }
 
+// The documents the server reads: Fish source, manifests, and the TypeScript files being ported
+// unless `fsh.migrationHints.enabled` is off.
+function documents() {
+  const selector = [{ language: 'fsh' }, { scheme: 'file', pattern: '**/fish.toml' }];
+  if (vscode.workspace.getConfiguration('fsh').get('migrationHints.enabled', true)) selector.push({ scheme: 'file', language: 'typescript', pattern: '**/*.ts' });
+  return selector;
+}
+
 function activate(context) {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(configurationChanged),
@@ -136,13 +163,15 @@ function activate(context) {
     ...lensCommands(),
     vscode.workspace.registerTextDocumentContentProvider(SCHEME, explanationsProvider),
     vscode.commands.registerCommand('fsh.explainBorrows', explainBorrows),
+    vscode.workspace.registerTextDocumentContentProvider(EXPLAIN_SCHEME, explanationsProvider),
+    vscode.commands.registerCommand('fsh.explain', explainCode),
     ...debugging(fishc, packageDir),
   );
   client = new LanguageClient(
     'fsh',
     'Fish Lang',
     { command: fishc(), args: ['lsp'] },
-    { documentSelector: [{ language: 'fsh' }], initializationOptions: serverOptions(), middleware: { provideCodeLenses: codeLenses } },
+    { documentSelector: documents(), initializationOptions: serverOptions(), middleware: { provideCodeLenses: codeLenses } },
   );
   return client.start();
 }

@@ -55,8 +55,10 @@ import {
   type Tables,
   type Timings,
 } from "./compilation.fsh";
+import { codemodPaths } from "./codemod.fsh";
 import { expandFile } from "./expand.fsh";
 import { cachedSession, scriptedSession } from "./mathlib.fsh";
+import { reduceProgram } from "./reduce.fsh";
 import {
   catalogued,
   CompileError,
@@ -72,10 +74,18 @@ import {
 } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import {
+  drawTree,
+  graphOf,
   localDependency,
+  outdatedDependencies,
+  packageLinks,
+  resolvePackages,
+  rustDependencyLine,
   updateLock,
+  type Graph,
   type Package as FishPackage,
 } from "./dependencies.fsh";
+import { validCrate } from "./rust.fsh";
 import {
   auditLoaded,
   auditReport,
@@ -108,13 +118,19 @@ import {
   checkCompatible,
   pack,
   prepare,
+  prepareYank,
   submit,
   unsafeDependencies,
   upload,
+  yankOnServer,
 } from "./publish.fsh";
+import { dist } from "./dist.fsh";
 import {
+  chosenRegistry,
+  info,
   openIndex,
   registryUrl,
+  search,
   sparseBase,
   useRegistry,
 } from "./registry_index.fsh";
@@ -140,14 +156,20 @@ import {
   MANIFEST,
   NAME_RULE,
   type BuildProfile,
+  parseToml,
   type PathAlias,
   pinnedToolchain,
   readManifest,
   type RustDependency,
+  type Script,
+  scriptsIn,
   vacant,
   validName,
   versionForm,
   withDependency,
+  withoutDependency,
+  type Dependency,
+  type Manifest,
 } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
@@ -219,6 +241,7 @@ import {
   sizeTarget,
   cpuTarget,
   staticTarget,
+  testImage,
   threading,
   withFlags,
   type Container,
@@ -231,7 +254,9 @@ import {
   fishFiles,
   formatPaths,
   formatStdin,
+  printed,
   rewrite,
+  unifiedDiff,
 } from "./fmt.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
 import {
@@ -247,7 +272,9 @@ import { planAll, queriesOf, type PlannedQuery } from "./dbcheck.fsh";
 import {
   commandNamed,
   completionScript,
+  flagSuggestion,
   helpOf,
+  notACommand,
   overview,
   usageOf,
   VERSION,
@@ -286,18 +313,16 @@ import { createHash } from "std:crypto";
 import {
   directive,
   fix,
+  importsOf,
   migrations,
+  unsuppressedHits,
   type Hit,
   type Imported,
   type TsOptions,
 } from "./migrate.fsh";
 import { tsOptions } from "./tsconfig.fsh";
-import {
-  allowsOf,
-  commentSuppressions,
-  RULES,
-  suppressed,
-} from "./suppress.fsh";
+import { RULES } from "./suppress.fsh";
+import { explainRule, ruleList } from "./lintrules.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import {
   keepFailed,
@@ -325,10 +350,12 @@ import {
   testNamesIn,
   withoutExpected,
   type ExpectedError,
+  testsListedIn,
   type Outcome,
   type RunOptions,
   type Test,
 } from "./tests.fsh";
+import { testReport } from "./testreport.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import {
   checkRules,
@@ -349,9 +376,11 @@ import {
   compare,
   formatComparison,
   formatComparisonMarkdown,
+  formatProfile,
   formatReadiness,
   formatReport,
   formatReportMarkdown,
+  profileRanking,
   readiness,
   readReport,
   ruleFeatures,
@@ -360,12 +389,14 @@ import {
   worse,
   type Report as SurveyReport,
 } from "./survey.fsh";
-import { explain } from "./codes.fsh";
+import { explain, explainAll } from "./codes.fsh";
 import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { fishDeclarations } from "./dts.fsh";
 import { breakingChanges } from "./breaking.fsh";
 import { replaysOf, testFile, type Replay } from "./tracetest.fsh";
+import { stubsSource } from "./apistubs.fsh";
+import { parseYaml } from "./yaml.fsh";
 import {
   infoOf,
   jsonSchemaOf,
@@ -375,6 +406,14 @@ import {
   type LeftOut,
 } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
+import {
+  exploredAsm,
+  exploredIr,
+  explorePage,
+  explorePagePath,
+  exploreServer,
+  type Explored,
+} from "./explore.fsh";
 import { scenarioOf, unrunnable, writeLoadProgram } from "./load.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader, type Bound } from "./bindc.fsh";
@@ -384,6 +423,7 @@ import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { toolchainBinary, upgrade } from "./upgrade.fsh";
+import { cacheUsage, cleanObjects, sizeText } from "./objectcache.fsh";
 import {
   command,
   COMMANDS,
@@ -452,7 +492,7 @@ import {
   readBloat,
   type Sized,
 } from "./bloat.fsh";
-import { withDebugInfo } from "./debuginfo.fsh";
+import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
 import { coverageReport, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
@@ -513,6 +553,7 @@ import {
   type DaemonRequest,
   type Served,
 } from "./daemon.fsh";
+import { startTrace, traceJson, traceTree } from "./comptrace.fsh";
 import {
   checkPath,
   compilerDigest,
@@ -543,6 +584,8 @@ const HINTED = new Atomic(false);
 const GITHUB = new Atomic(false);
 // Whether a build shows the errors that follow from others, as `--all-errors` asks.
 const ALL_ERRORS = new Atomic(false);
+// Whether each error is followed by its code's explanation, as `fishc build --explain` asks.
+const EXPLAIN = new Atomic(false);
 
 // `formatError` for stderr, painted on a terminal unless NO_COLOR is set, or whenever FORCE_COLOR is.
 // The first error a run shows ends with a line naming `fishc explain` for its code, apart from the
@@ -554,6 +597,8 @@ function painted(
   kind = "error",
 ): string {
   if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
+  if (kind === "error" && EXPLAIN.load())
+    return `${formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load(), explanationsOf(e))}${liftHints(e)}`;
   const shown = formatError(
     e,
     path,
@@ -582,6 +627,17 @@ function liftHints(e: Ref<CompileError>): string {
   if (e.errors.length > 0 || e.code !== "E0801") return out;
   const help = liftHelp(e.key);
   return help === undefined ? "" : `\n\n${help}`;
+}
+
+// What `fishc explain` says of each code among `e`'s errors, by code.
+function explanationsOf(e: Ref<CompileError>): Map<string, string> {
+  let out = new Map<string, string>();
+  const codes = e.errors.length > 0 ? e.errors.map((x) => x.code) : [e.code];
+  for (const code of codes) {
+    const text = explain(code);
+    if (text !== undefined) out.set(code, text);
+  }
+  return out;
 }
 
 // The line naming `fishc explain` for an error's first code, or "" for a code it doesn't know.
@@ -1177,7 +1233,7 @@ export function runtimeNames(): Set<string> {
 }
 
 // Builds `file` into a library at `out`'s directory, `lib<name>.a` or a shared one, with
-// `<name>.h` declaring its exports beside it. Gives the warnings.
+// `<name>.h` declaring its exports beside it. Gives the warnings and the files the build read.
 /** @throws {CompileError | Error | IoError | JsonError} */
 // `glue` is C compiled into the library, a Node addon's, a Python module's or a mobile module's,
 // with `glueFlags` such as its include paths, whose caller writes any header itself. A shared library with glue is built at `out` itself, finding what the glue
@@ -1194,7 +1250,7 @@ export function buildLibrary(
   debug = false,
   glue?: string,
   glueFlags: string[] = [],
-): CompileError[] {
+): { warnings: CompileError[]; looked: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, target.triple, release);
@@ -1215,6 +1271,7 @@ export function buildLibrary(
   const checked: Ref<Checked> = made.checked;
   const shim = rustShim(made.loaded.rust, checked);
   if (shim !== undefined) refuseForeignRust(target);
+  const wanted = packageLinks(made.loaded.fish, links);
   if (!existsSync(dirname(out)))
     throw new Error(
       `can't write the library: the directory '${dirname(out)}' doesn't exist`,
@@ -1284,7 +1341,7 @@ export function buildLibrary(
           optimize,
           ...g,
           "-lm",
-          ...links.map((l) => `-l${l}`),
+          ...wanted.map((l) => `-l${l}`),
           ...runtimeLinks(pieces, target),
           ...(shim !== undefined ? [shim.lib, ...shim.links] : none),
         ],
@@ -1378,7 +1435,7 @@ export function buildLibrary(
       const libs = [
         "-lm",
         ...threading(target),
-        ...links.map((l) => `-l${l}`),
+        ...wanted.map((l) => `-l${l}`),
         ...runtimeLinks(pieces, target),
         ...(shim !== undefined ? shim.links : none),
       ];
@@ -1394,7 +1451,7 @@ export function buildLibrary(
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  return made.checked.warnings;
+  return { warnings: made.checked.warnings, looked };
 }
 
 // `fishc dev`'s builds: with `handlers`, the program as a shared library its host loads, its serve
@@ -1850,6 +1907,7 @@ function built(
 } {
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, target.triple, release);
+  let libs = links;
   let ready = readied(
     core,
     caches,
@@ -1859,6 +1917,7 @@ function built(
     leaks,
     debug,
     looked,
+    libs,
     target,
     profile,
   );
@@ -1869,7 +1928,7 @@ function built(
     ready.split,
     out,
     release,
-    links,
+    libs,
     ready.shim,
     target,
     leaks,
@@ -1898,6 +1957,7 @@ function readied(
   leaks: boolean,
   debug: boolean,
   looked: Mut<string[]>,
+  links: Mut<string[]>,
   target: Ref<Target>,
   profile: Profiling = false,
 ): {
@@ -1916,6 +1976,9 @@ function readied(
   // Whether arithmetic overflow panics: a profile or a flag can set it either way, else only a dev build checks.
   const checks = given.build?.overflowChecks ?? !release;
   let prepared = queries.prepared(given, looked);
+  // The C libraries its packages declare are read before the output cache, so a kept build links them.
+  for (const l of packageLinks(prepared.loaded.fish, []))
+    if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key =
     prepared.key === ""
@@ -2141,7 +2204,7 @@ export function builtKept(
     split,
     out,
     release,
-    links,
+    packageLinks(loaded.fish, links),
     shim,
     target,
     leaks,
@@ -3034,6 +3097,7 @@ export async function buildAsync(
     host,
   );
   const shim = rustShim(made.loaded.rust, made.checked);
+  const wanted = packageLinks(made.loaded.fish, links);
   let building = together(made.checked.tables.session, caches);
   // ponytail: each object in turn, as Fish can't map to promises yet; Promise.all over them once it can.
   let objects: string[] = [];
@@ -3053,7 +3117,7 @@ export async function buildAsync(
       ...clangArgs(
         out,
         release,
-        links,
+        wanted,
         objects,
         shim,
         copyTarget(host),
@@ -3079,8 +3143,9 @@ export type BuiltTests = { tests: Test[]; ran: Map<usize, Outcome> };
 // harness, whose `main` runs one test by its index. With `interpret`, the tests whose name holds
 // `wanted`, or all of them, first run in the comptime interpreter, and the program is linked only
 // when one of them does what comptime code can't. With `coverage` the program is counted for
-// `fishc test --coverage`, built as one module, as the counters' mapping lives in one. `read` gives
-// a file's text before the disk does, as a mutant's is.
+// `fishc test --coverage`, built as one module, as the counters' mapping lives in one. `target` is
+// what the program is built for, the host by default. `read` gives a file's text before the disk
+// does, as a mutant's is.
 /** @throws {CompileError | Error | IoError | JsonError} */
 export function buildTests(
   session: BuildSession,
@@ -3093,14 +3158,19 @@ export function buildTests(
   docs = false,
   coverage = false,
   debug = false,
+  target: Target = hostTarget(),
   read?: (path: string) => string | undefined,
+  checkUnsafe = false,
 ): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
   const entry = join(dir, MANIFEST);
   const src = harnessImports(dir, [...files]);
   let { core, caches } = apart(session);
+  if (target.triple !== "")
+    core.build = buildFor(core.build, target.triple, release);
   let compilation = newCompilation(core);
+  compilation.tests = true;
   const texts = expectingTexts(files, read);
   const given = read;
   // The lines `// fish-expect-error` comments expect errors on are checked apart, by `expectedErrors`.
@@ -3135,12 +3205,20 @@ export function buildTests(
   ).checked;
   if (interpret) {
     let host = new ReplHost(checked.tables);
-    ran = interpreted(host, checked.instances, tests, functions, wanted, {
-      src,
-      file: relative(process.cwd(), entry),
-      names,
-      sources: loaded.sources,
-    });
+    ran = interpreted(
+      host,
+      checked.instances,
+      tests,
+      functions,
+      wanted,
+      {
+        src,
+        file: relative(process.cwd(), entry),
+        names,
+        sources: loaded.sources,
+      },
+      checkUnsafe,
+    );
     const instances = checked.instances;
     const warnings = checked.warnings;
     checked = { instances, tables: host.tables, warnings };
@@ -3165,7 +3243,8 @@ export function buildTests(
     coverage,
   });
   const shim = rustShim(made.loaded.rust, made.checked);
-  const host = hostTarget();
+  const libs = packageLinks(made.loaded.fish, []);
+  if (shim !== undefined) refuseForeignRust(target);
   let halves: { cached: Unit[]; program: string } = { cached: [], program: "" };
   if (coverage) halves.program = made.ir.join("\n");
   else {
@@ -3173,22 +3252,23 @@ export function buildTests(
       made.ir,
       partSymbols(made.ir, made.checked, release, debug),
       release,
-      host,
+      target,
       debug,
     );
     halves = { cached: split.cached, program: split.program };
   }
   let building = together(made.checked.tables.session, caches);
+  if (target.cc !== undefined) building.cc = target.cc;
   let known = new Map<string, string[]>();
   linked(
     building,
-    nativesOf(made.ir, release, host, false),
+    nativesOf(made.ir, release, target, false),
     halves,
     out,
     release,
-    [],
+    libs,
     shim,
-    coverage ? withFlags(host, ["-fprofile-instr-generate"]) : host,
+    coverage ? withFlags(target, ["-fprofile-instr-generate"]) : target,
     false,
     debug,
     known,
@@ -3379,7 +3459,8 @@ type Rendering = {
 // Runs each of `tests` whose name holds `wanted`, or every one, in the comptime interpreter,
 // `functions` naming the function each is linked as: one that returns passes; one that panics,
 // fails an assert or throws fails with where it did; one doing what comptime code can't, such as
-// I/O, has no outcome, left for its native build.
+// I/O, has no outcome, left for its native build. With `checkUnsafe` its `unsafe` code runs with
+// raw pointers checked, and a test left for its native build is named as not checked, with why.
 function interpreted(
   host: Mut<ReplHost>,
   instances: Ref<InstanceId[]>,
@@ -3387,20 +3468,27 @@ function interpreted(
   functions: Ref<string[]>,
   wanted: string | undefined,
   shown: Ref<Rendering>,
+  checkUnsafe: boolean,
 ): Map<usize, Outcome> {
   let ids = new Map<string, InstanceId>();
   for (const id of instances)
     ids.set(host.tables.arenas.instanceOf(id).symbol, id);
   let ran = new Map<usize, Outcome>();
   for (const t of tests) {
-    if (wanted !== undefined && !t.name.includes(wanted)) continue;
+    if (
+      t.mark !== undefined ||
+      (wanted !== undefined && !t.name.includes(wanted))
+    )
+      continue;
     // Linking keeps a test function's spelling, as no other file can write it.
     const id = ids.get(functions[t.index]!.replace(/-fsh\d+$/, ""));
     if (id === undefined) continue;
     const body = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(id));
     const site: Span = { start: body.start, end: body.end };
-    const run = comptimeTest(host, id, site);
+    const run = comptimeTest(host, id, site, checkUnsafe);
     if (run.kind === "passed") ran.set(t.index, { passed: true, output: "" });
+    else if (run.kind === "refused" && checkUnsafe)
+      console.error(`not checked: ${t.name} runs natively, as ${run.reason}`);
     else if (run.kind === "failed")
       ran.set(t.index, {
         passed: false,
@@ -3552,6 +3640,7 @@ async function mutantRun(
     options.docs,
     false,
     false,
+    hostTarget(),
     read,
   );
   const chosen =
@@ -3611,6 +3700,61 @@ async function testPackage(
   }
   rmSync(dirname(out), { recursive: true, force: true });
   return code;
+}
+
+// `fishc test --list`: the tests a run of the package at `dir` with `arg` and `shard` would run,
+// each printed as `<file> > <name>` in run order, named from the files' parse and nothing built.
+/** @throws {IoError} */
+function listTests(
+  dir: string,
+  arg: string | undefined,
+  shard: { index: usize; count: usize } | undefined,
+  docs: boolean,
+): i64 {
+  let problems: string[] = [];
+  const all = fishFiles(dir, problems);
+  for (const message of problems)
+    console.error(message.replace(/^fishc fmt/, "fishc test"));
+  const picked = testFilesFor(all, arg);
+  if (typeof picked === "string") {
+    console.error(picked);
+    return 1;
+  }
+  const files =
+    shard === undefined
+      ? picked.files.clone()
+      : shardFiles(dir, picked.files, shard!.index, shard!.count);
+  const wanted = picked.filter;
+  let found = 0;
+  let shown = 0;
+  for (const f of files) {
+    const file = relative(dir, f);
+    const src = readFileSync(f, "utf8");
+    let names: string[] = [];
+    try {
+      names = testsListedIn(src, file, docs);
+    } catch (e) {
+      console.error(painted(e, relative(process.cwd(), f), src));
+      return 1;
+    }
+    found += names.length;
+    for (const name of names) {
+      if (wanted !== undefined && !name.includes(wanted!)) continue;
+      console.log(`${file} > ${name}`);
+      shown++;
+    }
+  }
+  if (found === 0)
+    console.log(
+      shard === undefined
+        ? "no tests found"
+        : `shard ${shard!.index}/${shard!.count} has no test files`,
+    );
+  else if (shown === 0) {
+    console.error(`fishc test: no test's name contains '${wanted ?? ""}'`);
+    return 1;
+  }
+  return 0;
 }
 
 // A whole number above 0 written in decimal, as `--timeout` and `--jobs` take, or undefined.
@@ -3685,7 +3829,7 @@ async function testsIn(
   if (options.failed) {
     const last = readFailed(dir);
     if (last.length === 0) {
-      console.log("no test failed in the last run");
+      nothingRan(options, "no test failed in the last run");
       return 0;
     }
     let named = new Set<string>();
@@ -3704,6 +3848,7 @@ async function testsIn(
         options,
       );
     goneFrom(dir, last);
+    nothingRan(options, undefined);
     return 0;
   }
   if (options.shard === undefined)
@@ -3719,7 +3864,10 @@ async function testsIn(
   const shard = options.shard!.clone();
   const sliced = shardFiles(dir, picked.files, shard.index, shard.count);
   if (sliced.length === 0) {
-    console.log(`shard ${shard.index}/${shard.count} has no test files`);
+    nothingRan(
+      options,
+      `shard ${shard.index}/${shard.count} has no test files`,
+    );
     return 0;
   }
   return await testFiles(
@@ -3806,10 +3954,14 @@ async function testsBuilt(
       wanted,
       options.docs,
       options.coverage !== undefined,
+      false,
+      options.target === undefined ? hostTarget() : copyTarget(options.target!),
+      undefined,
+      options.checkUnsafe,
     );
     const tests = built.tests;
     if (tests.length === 0) {
-      if (!expecting) console.log("no tests found");
+      nothingRan(options, expecting ? undefined : "no tests found");
       return 0;
     }
     let chosen =
@@ -3836,6 +3988,7 @@ async function testsBuilt(
       if (chosen.length === 0) {
         let none: TestKey[] = [];
         keepFailed(dir, none);
+        nothingRan(options, undefined);
         return 0;
       }
     }
@@ -3865,14 +4018,26 @@ async function testsBuilt(
         const saved = savedLine(
           saveSnapshots(snapshotsOf(out), chosen, failing, options.update),
         );
-        if (saved !== undefined) console.log(saved);
+        if (saved !== undefined) testNote(options, saved!);
       }
+      // A run that bailed knows only of the tests that failed, so the rest of the list is kept.
       if (code < 2)
-        keepFailed(dir, failedAfter(dir, chosen, failing, options.failed));
+        keepFailed(
+          dir,
+          options.bail && code === 1
+            ? failedAfter(
+                dir,
+                chosen.filter((t) => failing.has(t.index)),
+                failing,
+                false,
+              )
+            : failedAfter(dir, chosen, failing, options.failed),
+        );
       // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
       // so the shards after it in the same cache slice the files as it did.
       if (
         code < 2 &&
+        !(options.bail && code === 1) &&
         wanted === undefined &&
         options.shard === undefined &&
         !options.interpret &&
@@ -3905,6 +4070,19 @@ function startOrder(dir: string, chosen: Ref<Test[]>): usize[] {
   let keys: string[] = [];
   for (const t of chosen) keys.push(packageKey(dir, t.module.path));
   return slowestFirst(keys, readTimes(dir));
+}
+
+// A note on the test run: on stdout, or on stderr when stdout carries a `--reporter` report.
+function testNote(options: Ref<RunOptions>, text: string) {
+  if (options.reporter === undefined) console.log(text);
+  else console.error(text);
+}
+
+// A run that ran no test, with `note` saying why: a reporter's stdout still gets its empty report.
+function nothingRan(options: Ref<RunOptions>, note: string | undefined) {
+  if (note !== undefined) testNote(options, note!);
+  if (options.reporter !== undefined)
+    process.stdout.write(testReport(options.reporter!, [], 0));
 }
 
 // `times` keyed by each file's path relative to the package at `dir`.
@@ -4246,6 +4424,7 @@ function discoverFuzz(
     if (scratchDir !== undefined) writeFileSync(entry, src);
     let { core } = apart(session);
     let compilation = newCompilation(core);
+    compilation.tests = true;
     let loaded = load(compilation, entry, src);
     try {
       const targets = liftFuzz(compilation, loaded.modules, paths);
@@ -4302,6 +4481,7 @@ function buildFuzzTarget(
     if (scratchDir !== undefined) writeFileSync(entry, src);
     let { core, caches } = apart(session);
     let compilation = newCompilation(core);
+    compilation.tests = true;
     let loaded = load(compilation, entry, src);
     let program: Stmt[] = [];
     try {
@@ -4341,6 +4521,7 @@ function buildFuzzTarget(
       debug: false,
     });
     const shim = rustShim(made.loaded.rust, made.checked);
+    const wanted = packageLinks(made.loaded.fish, []);
     const platform = fuzzerTarget(asan);
     const ir = instrumentedPieces(made.ir, platform);
     const halves = parts(
@@ -4360,7 +4541,7 @@ function buildFuzzTarget(
       halves,
       out,
       release,
-      [],
+      wanted,
       shim,
       platform,
       false,
@@ -4762,6 +4943,7 @@ function buildBenches(
       debug: false,
     });
     const shim = rustShim(made.loaded.rust, made.checked);
+    const wanted = packageLinks(made.loaded.fish, []);
     const host = hostTarget();
     const split = parts(
       made.ir,
@@ -4778,7 +4960,7 @@ function buildBenches(
       { cached: split.cached, program: split.program },
       out,
       true,
-      [],
+      wanted,
       shim,
       host,
       false,
@@ -4886,17 +5068,20 @@ function rangeOf(range: string, paths: Ref<string[]>): [i64, i64] {
 // neither reported nor fixed in its files, or "warn", reported without failing; every other rule
 // is at "error". `rules`, when given, are the only rules reported and fixed, and a `.ts`
 // file moves only when A10, whose fix that is, is among them. With `json`, the hits are printed as
-// one JSON object and every other line goes to stderr.
+// one JSON object and every other line goes to stderr. With `diff`, the fixes are printed as a
+// unified diff `git apply` takes, a move included, instead of written, and every other line goes to
+// stderr.
 /** @throws {IoError} */
 function lintPaths(
   paths: string[],
   fixing: boolean,
   rules: string[] | undefined,
   json: boolean,
+  diff: boolean,
 ): i64 {
   let code = 0;
   const say = (line: string) => {
-    if (json) console.error(line);
+    if (json || diff) console.error(line);
     else console.log(line);
   };
   const renaming = rules === undefined || rules.includes("A10");
@@ -4982,6 +5167,8 @@ function lintPaths(
   let failing = 0;
   // A file a fix left unparsable, which fixedText has reported.
   let unfixable = false;
+  // Whether a diff was printed.
+  let patched = false;
   for (const { path, named } of files) {
     let at = path;
     let shown = fromHere(path);
@@ -5030,7 +5217,11 @@ function lintPaths(
         );
         // A guided hit, as C1's, has no edit and stays reported.
         const fixable = found.filter((h) => h.edits !== undefined).length;
-        if (fixing && fixable > 0) {
+        if (fixing && fixable > 0 && diff) {
+          printed(unifiedDiff(src, withEdits(src, found), shown));
+          patched = true;
+          found = found.filter((h) => h.edits === undefined);
+        } else if (fixing && fixable > 0) {
           const failed = rewrite(path, withEdits(src, found), Buffer.from(src));
           if (failed !== undefined) {
             problem(`fishc lint: can't write '${shown}': ${failed}`);
@@ -5063,7 +5254,13 @@ function lintPaths(
             unfixable = true;
             continue;
           }
-          if (text !== src || to !== undefined) {
+          if (diff && (text !== src || to !== undefined)) {
+            const moved = to === undefined ? shown : fromHere(to);
+            printed(
+              `${to === undefined ? "" : `diff --git a/${shown} b/${moved}\nrename from ${shown}\nrename to ${moved}\n`}${unifiedDiff(src, text, shown, moved)}`,
+            );
+            patched = true;
+          } else if (text !== src || to !== undefined) {
             const failed = rewrite(path, text, Buffer.from(src), to);
             if (failed !== undefined) {
               const target = resolve(path);
@@ -5084,11 +5281,11 @@ function lintPaths(
               ...(importers.get(target) ?? [...noFiles]),
               to !== undefined ? fromHere(to) : shown,
             ]);
-          if (fixed > 0) say(`fixed ${fixed} in ${shown}`);
+          if (fixed > 0 && !diff) say(`fixed ${fixed} in ${shown}`);
           if (to !== undefined) {
             at = to;
             shown = fromHere(to);
-            say(`renamed ${fromHere(path)} to ${shown}`);
+            if (!diff) say(`renamed ${fromHere(path)} to ${shown}`);
           }
           src = text;
         }
@@ -5133,7 +5330,7 @@ function lintPaths(
         const level = levelOf(hit.rule) === "warn" ? "warn" : "error";
         if (level === "error") failing++;
         if (!json) {
-          console.log(
+          say(
             formatError(
               raised,
               shown,
@@ -5174,11 +5371,8 @@ function lintPaths(
   }
   if (json)
     console.log(indented(JSON.stringify({ hits: reported, files: changed })));
-  else
-    console.log(
-      `${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`,
-    );
-  return failing > 0 || unfixable ? 1 : code;
+  else say(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
+  return failing > 0 || unfixable || patched ? 1 : code;
 }
 
 // What the tsconfig.json over the TS-compat file at `path` decides for the lint, its path shown
@@ -5198,52 +5392,6 @@ function configOf(path: string, src: string): TsOptions | undefined {
       0,
     );
   }
-}
-
-// The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
-// each rule id a suppression gives that turned nothing off. A warning's name is the build's to judge,
-// and a rule's that `ran`, when given, leaves out isn't this run's.
-/** @throws {CompileError} */
-function unsuppressedHits(
-  src: string,
-  found: Hit[],
-  ran: Ref<string[] | undefined>,
-): Hit[] {
-  let sups = commentSuppressions(src, 0);
-  if (!src.includes("allow") && sups.length === 0) return found;
-  let allows = allowsOf(parseWithComments(src, { last: 0 }).program, "allow");
-  while (allows.length > 0) sups.push(allows.pop()!);
-  const { kept, unused } = suppressed(
-    found,
-    (h) => h.rule,
-    sups,
-    (n) => RULES.includes(n) && (ran === undefined || ran!.includes(n)),
-  );
-  let out = kept;
-  for (const w of unused)
-    out.push({
-      rule: "W0009",
-      action: "guided",
-      start: w.start,
-      end: w.end,
-      key: w.key,
-      args: [...w.args],
-    });
-  return out;
-}
-
-// What a fix does to each relative `.ts` import of the file at `path`: renamed when its `.fsh` file
-// will be there, being one of `settled`, or is and the `.ts` file isn't; with both there, which is
-// meant is for a person to say. It keeps its own copy of `settled`, which changes as files are written.
-function importsOf(path: string, settled: Ref<Set<string>>): Imported {
-  let known = new Set<string>();
-  for (const t of settled) known.add(t);
-  return (specifier): "rename" | "ambiguous" | undefined => {
-    const target = resolve(dirname(path), specifier);
-    if (known.has(target)) return "rename";
-    if (!existsSync(`${target.slice(0, -3)}.fsh`)) return undefined;
-    return existsSync(target) ? "ambiguous" : "rename";
-  };
 }
 
 // The files of `settled` that the file at `path`, with text `src`, imports by a relative path,
@@ -7009,7 +7157,15 @@ function stem(file: string): string {
 
 // The commands that run in every member at a workspace's root, and those `-p` can aim.
 const ACROSS = new Set(["build", "check", "test", "fmt"]);
-const AIMED = new Set(["build", "check", "test", "fmt", "add", "publish"]);
+const AIMED = new Set([
+  "build",
+  "check",
+  "test",
+  "fmt",
+  "add",
+  "remove",
+  "publish",
+]);
 
 // fishc's own arguments without the `-p <name>` they were given in any of its spellings, and with
 // `-p <member>` first, for fishc run again in that member's directory.
@@ -7075,7 +7231,7 @@ function throughWorkspace(
   const shown = command ?? "";
   if (chosen !== undefined && !(command !== undefined && AIMED.has(command!)))
     fail(
-      `fishc ${shown}: '-p' chooses a workspace member for build, check, test, fmt, add and publish`,
+      `fishc ${shown}: '-p' chooses a workspace member for build, check, test, fmt, add, remove and publish`,
     );
   if (chosen !== undefined && given)
     fail(
@@ -7293,6 +7449,123 @@ function ownershipDiff(
   return process.exit(0);
 }
 
+// `fishc explore`'s code for `file`: the IR codegen makes with its `-g` marks, and the host
+// assembly clang makes of it with its line tables, both kept to the file's own functions.
+/** @throws {CompileError | Error | IoError | JsonError} */
+function exploredCode(file: string, src: string, release: boolean): Explored {
+  let compilation = newCompilation(plain(sessionWith(false, false)));
+  compilation.session.build = buildFor(
+    compilation.session.build,
+    undefined,
+    release,
+  );
+  let looked: string[] = [];
+  let made = checkedSource(compilation, file, src, false, looked);
+  const sources = [...made.loaded.sources];
+  const names = copyNames(made.checked.tables.names);
+  const done = codegenSourced(
+    made.checked,
+    { src, file, release, panic: "unwind", sources: [...sources], debug: true },
+    names,
+    made.loaded.sources,
+  );
+  const marked = bundled(done.ir, made.loaded).join("\n");
+  const platform = resolveTarget(undefined, undefined);
+  const lined = withDebugInfo(marked, src, file, sources, release);
+  const ran = Bun.spawnSync(
+    [
+      platform.cc ?? "clang",
+      ...platform.compile,
+      "-S",
+      "-x",
+      "ir",
+      "-",
+      "-o",
+      "-",
+      "-g",
+      "-funwind-tables",
+      ...optimization(release, platform),
+    ],
+    { stdin: new TextEncoder().encode(lined), stdout: "pipe", stderr: "pipe" },
+  );
+  if (ran.exitCode !== 0)
+    throw new Error(`clang failed:\n${new TextDecoder().decode(ran.stderr)}`);
+  const ir = exploredIr(marked, src.length as usize);
+  return {
+    ir: ir.lines,
+    drops: ir.drops,
+    asm: exploredAsm(
+      new TextDecoder().decode(ran.stdout),
+      file,
+      src,
+      ir.symbols,
+    ),
+  };
+}
+
+// `fishc explore`: `file`'s page, written to `out` or served on `port`. A program with ownership
+// errors gets its page with them marked and no code; any other error is printed as `fishc check`
+// prints it.
+/** @throws {Error | IoError} */
+function exploreFile(
+  file: string,
+  port: string,
+  out: string | undefined,
+  release: boolean,
+): never {
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(
+      `fishc explore: can't read '${file}': ${(e as { message: string }).message}`,
+    );
+  }
+  let borrows = "";
+  try {
+    const made = explainChecked(
+      sessionWith(false, false, true),
+      file,
+      file,
+      src,
+      new Map<string, string>(),
+      undefined,
+      "json",
+    );
+    if (made.error !== undefined) {
+      console.error(painted(made.error!, file, src));
+      process.exit(1);
+    }
+    borrows = made.text;
+  } catch (e) {
+    console.error((e as { message: string }).message);
+    process.exit(1);
+  }
+  let code: Explored = { ir: [], asm: [], drops: [] };
+  let note = "";
+  try {
+    code = exploredCode(file, src, release);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else fail(`fishc explore: ${(e as { message: string }).message}`);
+    note = "no code: the program has ownership errors, marked on the source";
+  }
+  const page = explorePage(src, file, borrows, code, note);
+  if (out !== undefined) {
+    try {
+      writeFileSync(out!, page);
+    } catch (e) {
+      fail(
+        `fishc explore: can't write '${out!}': ${(e as { message: string }).message}`,
+      );
+    }
+    return process.exit(0);
+  }
+  return process.exit(
+    runScript(exploreServer(), [explorePagePath(page), port]),
+  );
+}
+
 // `fishc bind c`: a header's bindings written to `out`, or printed, and what was left out listed
 // on stderr.
 function bindFile(
@@ -7494,6 +7767,44 @@ function openapiFile(
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error((e as { message: string }).message);
     process.exit(1);
+  }
+  return process.exit(0);
+}
+
+// `fishc openapi import`: the server stubs of the OpenAPI document at `file`, YAML unless its name
+// ends in `.json`, printed or written to `out`.
+function openapiImport(file: string, out: string | undefined): never {
+  let raw = "";
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(
+      `fishc openapi import: can't read '${file}': ${(e as { message: string }).message}`,
+    );
+  }
+  let doc: Json = null;
+  try {
+    doc = /\.json$/i.test(file) ? JSON.parse(raw) : parseYaml(raw);
+  } catch (e) {
+    console.error(
+      `fishc openapi import: '${file}' isn't ${/\.json$/i.test(file) ? "JSON" : "YAML"} Fish reads: ${e.message}`,
+    );
+    process.exit(1);
+  }
+  const made = stubsSource(doc, basename(file));
+  if ("problem" in made) {
+    console.error(`fishc openapi import: '${file}' ${made.problem}`);
+    return process.exit(1);
+  }
+  if (out === undefined) process.stdout.write(made.source);
+  else {
+    try {
+      writeFileSync(out!, made.source);
+    } catch (e) {
+      fail(
+        `fishc openapi import: can't write '${out!}': ${(e as { message: string }).message}`,
+      );
+    }
   }
   return process.exit(0);
 }
@@ -7899,6 +8210,28 @@ function layoutTypes(file: string, named: string, json: boolean): never {
   return process.exit(0);
 }
 
+// `fishc codemod`: the transform in `transform` run over the files `paths` name.
+function codemodReport(
+  transform: string,
+  paths: string[],
+  dryRun: boolean,
+): never {
+  if (!transform.endsWith(".fsh"))
+    fail(`fishc codemod: '${transform}' isn't a .fsh file`);
+  if (!existsSync(transform))
+    fail(`fishc codemod: '${transform}' doesn't exist`);
+  let src = "";
+  try {
+    src = readFileSync(transform, "utf8");
+    process.exit(codemodPaths(cachedSession(), transform, paths, dryRun));
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, transform, src));
+    else console.error(`fishc codemod: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(1);
+}
+
 // `fishc expand`: `file` printed with its macros, decorators and derives expanded.
 function expandReport(file: string): never {
   if (!file.endsWith(".fsh")) fail(`fishc expand: '${file}' isn't a .fsh file`);
@@ -8240,6 +8573,7 @@ function savedSurvey(path: string, role: string): SurveyReport {
 function checkProject(
   dir: string,
   fish: boolean = false,
+  exclude: string[] = [],
   command: string = "survey",
 ) {
   if (!existsSync(dir)) fail(`fishc ${command}: '${dir}' doesn't exist`);
@@ -8254,9 +8588,10 @@ function checkProject(
       `fishc ${command}: '${dir}' can't be read: ${(e as { message: string }).message}`,
     );
   }
-  if (sources(dir, fish).length === 0)
+  const excluding = exclude.length > 0;
+  if (sources(dir, fish, exclude).length === 0)
     fail(
-      `fishc ${command}: '${dir}' holds no TypeScript ${fish ? "or Fish " : ""}files (.ts, .tsx or .mts${fish ? ", or .fsh" : ""}, outside node_modules)`,
+      `fishc ${command}: '${dir}' holds no TypeScript ${fish ? "or Fish " : ""}files (.ts, .tsx or .mts${fish ? ", or .fsh" : ""}, outside node_modules${excluding ? " and what --exclude leaves out" : ""})`,
     );
 }
 
@@ -8531,7 +8866,10 @@ function docSite(file: string | undefined, out: string | undefined): i64 {
 }
 
 // `fishc build --addon`: the file's exports as a Node and Bun addon, `<name>.node` beside it unless
-// `out` says where, with the `.d.ts` declaring them beside that. Gives the exit code.
+// `out` says where, with the `.d.ts` declaring them beside that. With `cache`, as a Bun plugin
+// importing the file runs it: the addon is kept in fishc's cache and built only when something it
+// was built from changed, its path is printed on stdout, and the declarations go beside the file as
+// `<name>.d.fsh.ts`, where TypeScript looks for those of an import of `<name>.fsh`. Gives the exit code.
 /** @throws {IoError} */
 function buildAddon(
   session: BuildSession,
@@ -8539,17 +8877,36 @@ function buildAddon(
   out: string | undefined,
   release: boolean,
   debug: boolean,
+  cache: boolean,
 ): i64 {
   const src = readFileSync(file, "utf8");
-  const output = out ?? join(dirname(file), `${stem(file)}.node`);
+  const kind = `addons/${release ? "release" : "dev"}`;
   const dir = mkdtempSync(join(tmpdir(), "fishc-addon-"));
   const entry = join(dir, "addon.fsh");
+  let output = out ?? join(dirname(file), `${stem(file)}.node`);
+  let building = "";
   try {
     const from = relative(dir, resolve(file));
     const made = addonOf(src, from.startsWith(".") ? from : `./${from}`);
+    if (cache) {
+      const declared = join(
+        dirname(file),
+        `${basename(file, ".fsh")}.d.fsh.ts`,
+      );
+      // Written only when changed, so a watcher on the project doesn't see every import touch it.
+      if (!existsSync(declared) || readFileSync(declared, "utf8") !== made.dts)
+        writeFileSync(declared, made.dts);
+      const kept = cachedScript(file, kind, "addon.node");
+      if (kept !== undefined) {
+        console.log(kept);
+        return 0;
+      }
+      building = scriptBuildPath(file, kind, "addon.node");
+      output = building;
+    }
     writeFileSync(entry, made.fish);
     writeFileSync(join(dir, "glue.c"), made.glue);
-    const warnings = buildLibrary(
+    const built = buildLibrary(
       session,
       entry,
       resolve(output),
@@ -8561,8 +8918,16 @@ function buildAddon(
       debug,
       join(dir, "glue.c"),
     );
-    for (const w of warnings) console.error(painted(w, file, src, "warning"));
-    writeFileSync(`${output.replace(/\.node$/, "")}.d.ts`, made.dts);
+    for (const w of built.warnings)
+      console.error(painted(w, file, src, "warning"));
+    if (cache) {
+      // The generated entry is gone once this returns, so the record leaves it out.
+      const real = realpathSync(dir);
+      const read = built.looked.filter(
+        (p) => !p.startsWith(dir) && !p.startsWith(real),
+      );
+      console.log(keepScript(file, building, read, kind, "addon.node"));
+    } else writeFileSync(`${output.replace(/\.node$/, "")}.d.ts`, made.dts);
     return 0;
   } catch (e) {
     // An error in the generated entry is shown against it; every other names its own file.
@@ -8576,6 +8941,7 @@ function buildAddon(
     return 1;
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    if (building !== "") rmSync(building, { force: true });
   }
 }
 
@@ -8624,7 +8990,7 @@ function buildPython(
       debug,
       join(dir, "glue.c"),
       [...includes, "-DPy_LIMITED_API=0x030A0000"],
-    );
+    ).warnings;
     for (const w of warnings) console.error(painted(w, file, src, "warning"));
     writeFileSync(join(dirname(output), `${module}.pyi`), made.pyi);
     return 0;
@@ -8938,7 +9304,7 @@ function buildIos(
       target,
       debug,
       glue,
-    );
+    ).warnings;
   }
   mkdirSync(join(dir, "sim"));
   run([
@@ -9067,7 +9433,7 @@ function buildAndroid(
       target,
       debug,
       glue,
-    );
+    ).warnings;
   }
   writeFileSync(join(output, `${typeName(made.name)}.kt`), made.kotlin);
   return warnings;
@@ -9076,8 +9442,13 @@ function buildAndroid(
 // Runs `binary` with `args` on this process's standard streams, giving its exit code, or 128 plus
 // the signal's number when a signal ended it, as a shell reports it.
 /** @throws {IoError} */
-function ranProgram(binary: string, args: Ref<string[]>): i64 {
+function ranProgram(
+  binary: string,
+  args: Ref<string[]>,
+  cwd: string = process.cwd(),
+): i64 {
   const ran = Bun.spawnSync([binary, ...args], {
+    cwd,
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",
@@ -9088,6 +9459,41 @@ function ranProgram(binary: string, args: Ref<string[]>): i64 {
       ? undefined
       : Object.entries(constants.signals).find(([name]) => name === signal);
   return ran.exitCode ?? 128 + (found === undefined ? 0 : found[1]);
+}
+
+// The `[scripts]` entry called `name` in the manifest at or above the working directory, with the
+// directory it runs in. Only the TOML is read, so a workspace root with no [package] has scripts too.
+/** @throws {IoError} */
+function scriptCalled(
+  name: string,
+): { script: Script; dir: string } | undefined {
+  const found = findManifest(process.cwd());
+  if (found === undefined) return undefined;
+  const src = readFileSync(found!, "utf8");
+  try {
+    const script = scriptsIn(parseToml(src)).find((s) => s.name === name);
+    return script === undefined
+      ? undefined
+      : { script: script!.clone(), dir: dirname(found!) };
+  } catch (e) {
+    console.error(painted(e, relative(process.cwd(), found!), src));
+    return process.exit(1);
+  }
+}
+
+// Runs a script as npm does: by the shell, in the package's directory, with `args` appended, each
+// passed as one word through "$@" rather than quoted into the command.
+/** @throws {IoError} */
+function ranScript(
+  called: Ref<{ script: Script; dir: string }>,
+  args: Ref<string[]>,
+): i64 {
+  console.error(`$ ${called.script.command}`);
+  return ranProgram(
+    "sh",
+    ["-c", `${called.script.command} "$@"`, "sh", ...args],
+    called.dir,
+  );
 }
 
 // The cached binary for `script` when the script, what it imports and fishc are all as they were
@@ -9492,18 +9898,18 @@ async function main(): Promise<void> {
       if (!own[0]!.startsWith("-")) name = own[0];
     } else if (own.length > 1) name = own[1]!.startsWith("-") ? "help" : own[1];
     if (name === undefined) console.log(overview());
-    else
-      console.log(
-        helpOf(name!) ??
-          fail(
-            `fishc help: '${name!}' isn't a command; run 'fishc help' for the list`,
-          ),
-      );
+    else console.log(helpOf(name!) ?? fail(notACommand("fishc help:", name!)));
     process.exit(0);
   }
   // A bare `--lib` builds the default kind, a static library; `--release=size` is a release build
-  // tuned for size.
+  // tuned for size. `fmt`'s and `lint`'s `--diff` take no value, unlike `bloat`'s and `allocs`', so
+  // it is given as empty.
   const given = watchPaths(Bun.argv.slice(2));
+  const formatting = ["fmt", "lint"].includes(
+    given.find((a) => !a.startsWith("-")) ?? "",
+  );
+  // lint's --explain names a rule while build's takes no value, and one options table serves both.
+  const linting = given.find((a) => !a.startsWith("-")) === "lint";
   const releaseProfile = given.find(
     (a) => a.startsWith("--release=") && a !== "--release=size",
   );
@@ -9519,7 +9925,11 @@ async function main(): Promise<void> {
             ? ["--lib=static"]
             : a === "--release=size"
               ? ["--release", "--release-size"]
-              : [a],
+              : formatting && a === "--diff"
+                ? ["--diff="]
+                : !linting && a === "--explain"
+                  ? ["--explain-errors"]
+                  : [a],
         ),
         allowPositionals: true,
         options: {
@@ -9545,6 +9955,7 @@ async function main(): Promise<void> {
           expose: { type: "string", multiple: true },
           "ca-certs": { type: "boolean" },
           addon: { type: "boolean" },
+          cache: { type: "boolean" },
           python: { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
@@ -9578,6 +9989,7 @@ async function main(): Promise<void> {
           path: { type: "string" },
           git: { type: "string" },
           rev: { type: "string" },
+          rust: { type: "boolean" },
           "dry-run": { type: "boolean" },
           dialect: { type: "string" },
           since: { type: "string" },
@@ -9600,14 +10012,20 @@ async function main(): Promise<void> {
           "error-format": { type: "string" },
           "all-errors": { type: "boolean" },
           portable: { type: "boolean" },
+          "explain-errors": { type: "boolean" },
+          "deny-warnings": { type: "boolean" },
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
+          "trace-comptime": { type: "boolean" },
+          "trace-format": { type: "string" },
+          "trace-filter": { type: "string" },
           fallback: { type: "string" },
           shadow: { type: "boolean" },
           sanitize: { type: "string", multiple: true },
           allocator: { type: "string" },
           rule: { type: "string", multiple: true },
+          explain: { type: "string" },
           "pgo-instrument": { type: "boolean" },
           pgo: { type: "string", multiple: true },
           timeout: { type: "string" },
@@ -9616,6 +10034,8 @@ async function main(): Promise<void> {
           repeat: { type: "string" },
           failed: { type: "boolean" },
           "fail-on-skip": { type: "boolean" },
+          bail: { type: "boolean" },
+          shuffle: { type: "boolean" },
           update: { type: "boolean", short: "u" },
           watch: { type: "boolean" },
           "watch-path": { type: "string", multiple: true },
@@ -9623,9 +10043,11 @@ async function main(): Promise<void> {
           debounce: { type: "string" },
           verify: { type: "boolean" },
           interpret: { type: "boolean" },
+          "check-unsafe": { type: "boolean" },
           fn: { type: "string" },
           line: { type: "string" },
           top: { type: "string" },
+          limit: { type: "string" },
           names: { type: "string" },
           linker: { type: "string" },
           backend: { type: "string" },
@@ -9644,6 +10066,7 @@ async function main(): Promise<void> {
           coverage: { type: "boolean" },
           mutate: { type: "boolean" },
           "coverage-reporter": { type: "string" },
+          reporter: { type: "string" },
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
           package: { type: "string", short: "p" },
@@ -9656,7 +10079,20 @@ async function main(): Promise<void> {
         },
       });
     } catch (e) {
-      return fail(`fishc: ${(e as { message: string }).message}`);
+      const message = (e as { message: string }).message;
+      const unknown = /^Unknown option '([^']*)'/.exec(message);
+      const near =
+        unknown === null
+          ? undefined
+          : flagSuggestion(
+              unknown[1]!,
+              given.find((a) => !a.startsWith("-")),
+            );
+      return fail(
+        near !== undefined
+          ? `fishc: unknown option '${unknown![1]!}'; did you mean '${near}'?`
+          : `fishc: ${message}`,
+      );
     }
   })();
   // The options given, as Node's parseArgs keys them: those on the command line and `panic`'s default.
@@ -9702,16 +10138,30 @@ async function main(): Promise<void> {
           fail(
             `fishc: --comptime-depth takes a whole number of calls above 0, not '${depth}'`,
           )) as i64);
-  // `fishc run` and `fishc watch` take the program's arguments after the file, or all of them with no file.
   const command = positionals.length > 0 ? positionals[0] : undefined;
   const named = positionals.length > 1 ? positionals[1] : undefined;
-  const file =
-    (command === "run" || command === "watch") &&
+  // `fishc run <name>`, the name before any `--`, runs the manifest's script of that name, unless
+  // `<name>.fsh` is here to run instead.
+  const dashes = given.indexOf("--");
+  const called =
+    command === "run" &&
     named !== undefined &&
     !named.endsWith(".fsh") &&
-    !named.endsWith(".ts")
-      ? undefined
-      : named;
+    !named.endsWith(".ts") &&
+    (dashes === -1 || given.indexOf(named!) < dashes)
+      ? scriptCalled(named!)
+      : undefined;
+  // `fishc run`, `fishc watch` and `fishc debug` take the program's arguments after the file, or
+  // all of them with no file.
+  const file =
+    called !== undefined && existsSync(`${named!}.fsh`)
+      ? `${named!}.fsh`
+      : (command === "run" || command === "watch" || command === "debug") &&
+          named !== undefined &&
+          !named.endsWith(".fsh") &&
+          !named.endsWith(".ts")
+        ? undefined
+        : named;
   const programArgs = positionals.slice(file === undefined ? 1 : 2);
   // A build of the package around the working directory takes its [profile.dev] or [profile.release].
   const profiled =
@@ -9726,6 +10176,8 @@ async function main(): Promise<void> {
       : undefined;
   const overflowChecks =
     values["overflow-checks"] === true ? true : profiled?.overflowChecks;
+  const tracing = values["trace-comptime"] === true;
+  const traceFormat = values["trace-format"] ?? "tree";
   const sessionFor = (): BuildSession => {
     let made = sessionWith(
       locked,
@@ -9741,6 +10193,8 @@ async function main(): Promise<void> {
     // A check made under other limits may have ended otherwise, so none is read or kept.
     if (comptimeSteps !== undefined || comptimeDepth !== undefined)
       made.checkCache = false;
+    // A check or a build read from the cache runs no comptime code to trace.
+    if (tracing) made.checkCache = false;
     // Debug builds check overflow unless a profile says not to; the flag keeps the checks in a release build.
     if (overflowChecks !== undefined)
       made.build = {
@@ -9769,6 +10223,23 @@ async function main(): Promise<void> {
       );
     process.exit(runEval(values.eval!, programArgs));
   }
+  if (
+    !tracing &&
+    (values["trace-format"] !== undefined ||
+      values["trace-filter"] !== undefined)
+  )
+    fail(
+      "fishc: '--trace-format' and '--trace-filter' shape what '--trace-comptime' prints; give '--trace-comptime' too",
+    );
+  if (tracing && command !== "build")
+    fail(
+      "fishc: '--trace-comptime' traces what 'fishc build' runs while compiling; use it with build",
+    );
+  if (traceFormat !== "tree" && traceFormat !== "json")
+    fail(`fishc build: '--trace-format' is tree or json, not '${traceFormat}'`);
+  if (tracing) startTrace(values["trace-filter"] ?? "");
+  if (called !== undefined && file === undefined)
+    process.exit(ranScript(called!, positionals.slice(2)));
   if (
     json !== undefined &&
     command !== "build" &&
@@ -9801,6 +10272,13 @@ async function main(): Promise<void> {
     fail(
       `fishc ${command ?? ""}: '--portable' checks that a package runs under Bun as well as natively; run it as 'fishc check --portable'`,
     );
+  if (values["explain-errors"] === true) {
+    if (command !== "build")
+      fail(
+        `fishc: '--explain' follows each of a build's errors with its explanation; 'fishc ${command ?? ""}' takes no '--explain', and 'fishc explain <code>' explains one code`,
+      );
+    EXPLAIN.store(true);
+  }
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1)
       fail("usage: fishc native-object -o <out.o> < <unit.ll>");
@@ -9897,13 +10375,39 @@ async function main(): Promise<void> {
     }
     process.exit(0);
   }
+  if (command === "cache") {
+    if (
+      positionals.length > 2 ||
+      (named !== undefined && named !== "clean") ||
+      flags.some((k) => k !== "panic")
+    )
+      fail(usageOf("cache"));
+    try {
+      if (named === "clean") {
+        const was = cleanObjects();
+        console.log(`removed ${was.objects} objects, ${sizeText(was.bytes)}`);
+      } else {
+        const now = cacheUsage();
+        console.log(
+          `${now.dir}: ${now.objects} objects, ${sizeText(now.bytes)}`,
+        );
+      }
+    } catch (e) {
+      fail(`fishc cache: ${e.message}`);
+    }
+    process.exit(0);
+  }
   if (command === "explain") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic"))
+    if (positionals.length > 2 || flags.some((k) => k !== "panic"))
       fail(usageOf("explain"));
+    if (named === undefined) {
+      console.log(explainAll());
+      process.exit(0);
+    }
     const text = explain(named!);
     if (text === undefined)
       fail(
-        `fishc explain: '${named ?? ""}' isn't an error code; a code looks like E0201 or W0001, as an error shows it`,
+        `fishc explain: '${named!}' isn't an error code; a code looks like E0201 or W0001, as an error shows it`,
       );
     console.log(text);
     process.exit(0);
@@ -9983,6 +10487,21 @@ async function main(): Promise<void> {
       values.json === true,
     );
   }
+  if (command === "explore") {
+    if (
+      positionals.length !== 2 ||
+      flags.some(
+        (k) => k !== "panic" && k !== "port" && k !== "release" && k !== "out",
+      )
+    )
+      fail(usageOf("explore"));
+    const port = values.port ?? "4020";
+    if (!/^\d{1,5}$/.test(port) || (parseInt(port) ?? 0) > 65535)
+      fail(
+        `fishc explore: '--port ${port}' isn't a port; give one from 0 to 65535, 0 for any free one`,
+      );
+    exploreFile(named!, port, values.out, values.release === true);
+  }
   if (command === "proxy") {
     if (
       positionals.length > 2 ||
@@ -10055,6 +10574,17 @@ async function main(): Promise<void> {
     if (values.types === true) typesFile(named!, values.out);
     openapiFile(named!, values.out, true);
   }
+  if (command === "reduce") {
+    if (
+      positionals.length !== 2 ||
+      flags.some((k) => k !== "panic" && k !== "out") ||
+      values.panic !== "unwind"
+    )
+      fail(usageOf("reduce"));
+    if (!existsSync(named!) || !statSync(named!).isFile())
+      fail(`fishc reduce: can't find file '${named!}'`);
+    process.exit(reduceProgram(named!, values.out));
+  }
   if (command === "doc") {
     if (
       positionals.length > 2 ||
@@ -10062,6 +10592,18 @@ async function main(): Promise<void> {
     )
       fail(usageOf("doc"));
     process.exit(docSite(file, values.out));
+  }
+  if (
+    command === "openapi" &&
+    positionals.length > 1 &&
+    positionals[1] === "import"
+  ) {
+    if (
+      positionals.length !== 3 ||
+      flags.some((k) => k !== "panic" && k !== "out")
+    )
+      fail(usageOf("openapi"));
+    openapiImport(positionals[2]!, values.out);
   }
   if (command === "openapi") {
     if (
@@ -10209,6 +10751,18 @@ async function main(): Promise<void> {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic"))
       fail(usageOf("expand"));
     expandReport(named!);
+  }
+  if (command === "codemod") {
+    if (
+      positionals.length < 3 ||
+      flags.some((k) => k !== "panic" && k !== "dry-run")
+    )
+      fail(usageOf("codemod"));
+    codemodReport(
+      positionals[1]!,
+      positionals.slice(2),
+      values["dry-run"] === true,
+    );
   }
   if (command === "type") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic"))
@@ -10394,8 +10948,31 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   if (command === "survey") {
-    const dirs = positionals.slice(1);
+    let dirs = positionals.slice(1);
     const usage = usageOf("survey");
+    // `--profile` is build's boolean flag, so the profile is the argument naming a file; the
+    // project, a directory, defaults to the current one.
+    let profile: string | undefined = undefined;
+    if (values.profile === true) {
+      const given = dirs.filter(
+        (d) => existsSync(d) && !statSync(d).isDirectory(),
+      );
+      if (given.length !== 1)
+        fail(
+          "fishc survey: --profile reads one CPU profile; give its file, as in 'fishc survey <dir> --profile cpu.cpuprofile'",
+        );
+      profile = given[0]!;
+      dirs = dirs.filter((d) => d !== profile);
+      if (dirs.length === 0) dirs = ["."];
+      if (
+        values.rank === true ||
+        values.compare !== undefined ||
+        values.files === true
+      )
+        fail(
+          "fishc survey: --profile ranks one project's files by a profile; leave out --rank, --compare and --files",
+        );
+    }
     const extra = values.self !== undefined || values.plan !== undefined;
     if (
       dirs.length === 0 ||
@@ -10430,6 +11007,15 @@ async function main(): Promise<void> {
       );
     if (values.files === true && format === "md")
       fail("fishc survey: --files prints as text or json, not md");
+    if (profile !== undefined && format === "md")
+      fail("fishc survey: --profile prints as text or json, not md");
+    const exclude: string[] =
+      values.exclude === undefined ? [] : [...values.exclude];
+    for (const g of exclude)
+      if (g === "" || g.startsWith("/") || g.split("/").includes(".."))
+        fail(
+          `fishc survey: '--exclude ${g}' reaches outside the project; a glob is relative to the directory surveyed, with no '..'`,
+        );
     if (
       values["try"] === true &&
       (values.compare !== undefined || values.files === true || format === "md")
@@ -10454,7 +11040,8 @@ async function main(): Promise<void> {
       dirs.length === 1 &&
       existsSync(dirs[0]!) &&
       statSync(dirs[0]!).isFile();
-    if (!saved) for (const dir of dirs) checkProject(dir);
+    if (!saved)
+      for (const dir of dirs) checkProject(dir, false, exclude.clone());
     if (values.self !== undefined) checkProject(values.self, true);
     // A directory given twice, or inside another given, would count its files twice.
     const real = dirs.map((d) => realpathSync(d));
@@ -10475,12 +11062,42 @@ async function main(): Promise<void> {
         );
       }
       const planned = plan !== undefined;
-      const ranking = rank(dirs, values.self, plan, values["try"] === true);
+      const ranking = rank(
+        dirs,
+        values.self,
+        plan,
+        exclude,
+        values["try"] === true,
+      );
       console.log(
         format === "json"
           ? indented(JSON.stringify(ranking))
           : formatRanking(ranking, planned),
       );
+    } else if (profile !== undefined) {
+      let text = "";
+      try {
+        // A profile of a long run is tens of megabytes; far larger isn't one worth reading.
+        if (statSync(profile).size > 1024 * 1024 * 1024)
+          throw new Error("it is too large to read");
+        text = readFileSync(profile, "utf8");
+      } catch (e) {
+        fail(
+          `fishc survey: the profile '${profile}' can't be read: ${(e as { message: string }).message}`,
+        );
+      }
+      try {
+        const ranking = profileRanking(dirs[0]!, text);
+        console.log(
+          format === "json"
+            ? indented(JSON.stringify(ranking))
+            : formatProfile(ranking),
+        );
+      } catch (e) {
+        fail(
+          `fishc survey: the profile '${profile}' can't be ranked: ${(e as { message: string }).message}`,
+        );
+      }
     } else if (values.ownership === true) {
       const o = sketch(file!);
       console.log(
@@ -10492,7 +11109,7 @@ async function main(): Promise<void> {
         format === "json" ? indented(JSON.stringify(t)) : formatTrial(t),
       );
     } else if (values.files === true) {
-      const files = readiness(file!);
+      const files = readiness(file!, exclude);
       console.log(
         format === "json"
           ? indented(JSON.stringify({ files }))
@@ -10502,7 +11119,7 @@ async function main(): Promise<void> {
       const then = savedSurvey(values.compare, "baseline");
       const c = compare(
         then,
-        saved ? savedSurvey(file!, "report") : survey(file!),
+        saved ? savedSurvey(file!, "report") : survey(file!, exclude),
       );
       console.log(
         format === "json"
@@ -10518,7 +11135,7 @@ async function main(): Promise<void> {
         if (why.length > 0) process.exit(1);
       }
     } else {
-      const report = survey(file!);
+      const report = survey(file!, exclude);
       console.log(
         format === "json"
           ? indented(JSON.stringify(report))
@@ -10555,7 +11172,7 @@ async function main(): Promise<void> {
     )
       fail(usageOf("port"));
     const dir = positionals[1]!;
-    checkProject(dir, false, "port");
+    checkProject(dir, false, [], "port");
     try {
       if (values.skeleton === true)
         console.log(formatPort(skeleton(dir, values.out)));
@@ -10572,17 +11189,38 @@ async function main(): Promise<void> {
     if (
       flags.some(
         (k) =>
-          k !== "check" && k !== "panic" && k !== "exclude" && k !== "range",
+          k !== "check" &&
+          k !== "panic" &&
+          k !== "exclude" &&
+          k !== "diff" &&
+          k !== "range",
       ) ||
-      (paths.includes("-") && paths.length > 1)
+      (paths.includes("-") && paths.length > 1) ||
+      (values.diff !== undefined && values.diff !== "")
     )
       fail(usage);
     const check = values.check === true;
+    const diff = values.diff === "";
     const lines =
       values.range === undefined ? undefined : rangeOf(values.range!, paths);
-    if (paths.length > 0 && paths[0] === "-")
-      process.exit(formatStdin(check, lines));
     const found = findManifest(process.cwd());
+    let width: i64 = 80;
+    let listed: string[] = [];
+    let sort = false;
+    if (found !== undefined) {
+      try {
+        const manifest = loadManifest(found!);
+        if (manifest.fmtWidth !== undefined) width = manifest.fmtWidth!;
+        if (manifest.fmtExclude !== undefined) listed = manifest.fmtExclude!;
+        sort = manifest.fmtSortImports === true;
+      } catch (e) {
+        if (!(e instanceof CompileError)) throw e;
+        console.error(painted(e, relative(process.cwd(), found!), ""));
+        process.exit(1);
+      }
+    }
+    if (paths.length > 0 && paths[0] === "-")
+      process.exit(formatStdin(check, width, diff, sort, lines));
     if (paths.length === 0) {
       if (found === undefined)
         fail(
@@ -10601,25 +11239,44 @@ async function main(): Promise<void> {
         fail(
           `fishc fmt: '--exclude ${g}' reaches outside the package; a glob is relative to the directory holding ${MANIFEST}, with no '..'`,
         );
-    if (found !== undefined) {
-      try {
-        const listed = loadManifest(found!).fmtExclude;
-        if (listed !== undefined) for (const g of listed!) skip.globs.push(g);
-      } catch (e) {
-        if (!(e instanceof CompileError)) throw e;
-        console.error(painted(e, relative(process.cwd(), found!), ""));
-        process.exit(1);
-      }
-    }
-    process.exit(formatPaths(paths, check, skip, lines));
+    for (const g of listed) skip.globs.push(g);
+    process.exit(formatPaths(paths, check, skip, width, diff, sort, lines));
   }
   if (command === "lint") {
     let paths = positionals.slice(1);
+    if (values.panic !== "unwind") fail(usageOf("lint"));
+    if (values.list === true || values.explain !== undefined) {
+      if (
+        paths.length > 0 ||
+        flags.some((k) => k !== "panic" && k !== "list" && k !== "explain") ||
+        (values.list === true && values.explain !== undefined)
+      )
+        fail(usageOf("lint"));
+      if (values.list === true) console.log(ruleList());
+      else
+        console.log(
+          explainRule(values.explain!) ??
+            fail(
+              `fishc lint: '${values.explain!}' isn't a rule; the rules are ${RULES.join(", ")}`,
+            ),
+        );
+      process.exit(0);
+    }
     if (
       flags.some(
-        (k) => k !== "panic" && k !== "fix" && k !== "rule" && k !== "json",
-      ) ||
-      values.panic !== "unwind"
+        (k) =>
+          k !== "panic" &&
+          k !== "fix" &&
+          k !== "rule" &&
+          k !== "json" &&
+          k !== "diff",
+      )
+    )
+      fail(usageOf("lint"));
+    const diff = values.diff !== undefined;
+    if (
+      diff &&
+      (values.diff !== "" || values.fix !== true || values.json === true)
     )
       fail(usageOf("lint"));
     const rules = values.rule === undefined ? undefined : [...values.rule];
@@ -10638,7 +11295,7 @@ async function main(): Promise<void> {
       paths.push(dirname(found!));
     }
     process.exit(
-      lintPaths(paths, values.fix === true, rules, values.json === true),
+      lintPaths(paths, values.fix === true, rules, values.json === true, diff),
     );
   }
   if (command === "fix") {
@@ -10759,6 +11416,12 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
+    // Checking unsafe code is interpreting the tests with raw pointers followed, so it is refused
+    // beside whatever --interpret is.
+    const interpreting =
+      values.interpret === true || values["check-unsafe"] === true;
+    if (values.interpret === true && values["check-unsafe"] === true)
+      fail(usage);
     if (
       positionals.length > 2 ||
       flags.some(
@@ -10774,9 +11437,11 @@ async function main(): Promise<void> {
           k !== "flag" &&
           k !== "watch" &&
           k !== "interpret" &&
+          k !== "check-unsafe" &&
           k !== "coverage" &&
           k !== "coverage-reporter" &&
           k !== "mutate" &&
+          k !== "reporter" &&
           k !== "debug" &&
           k !== "out" &&
           k !== "show-output" &&
@@ -10785,15 +11450,45 @@ async function main(): Promise<void> {
           k !== "repeat" &&
           k !== "failed" &&
           k !== "fail-on-skip" &&
+          k !== "bail" &&
+          k !== "shuffle" &&
           k !== "update" &&
           k !== "comptime-steps" &&
-          k !== "comptime-depth",
+          k !== "comptime-depth" &&
+          k !== "target" &&
+          k !== "sysroot" &&
+          k !== "list",
       ) ||
       values.panic !== "unwind" ||
-      (values.watch === true &&
-        (values.interpret === true || values.shard !== undefined))
+      (values.watch === true && (interpreting || values.shard !== undefined))
     )
       fail(usage);
+    if (values.list === true) {
+      if (
+        flags.some(
+          (k) =>
+            k !== "panic" && k !== "list" && k !== "shard" && k !== "no-doc",
+        )
+      )
+        fail(
+          "fishc test: --list names the tests from their files without building them; it takes a file or a filter, --shard and --no-doc",
+        );
+      const shard =
+        values.shard === undefined
+          ? undefined
+          : (parseShard(values.shard) ??
+            fail(
+              `fishc test: --shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${values.shard}'`,
+            ));
+      const found =
+        findManifest(process.cwd()) ??
+        fail(
+          `fishc test: no ${MANIFEST} here or in any directory above; tests run inside a package`,
+        );
+      process.exit(
+        listTests(dirname(found!), file, shard, values["no-doc"] !== true),
+      );
+    }
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (
@@ -10821,20 +11516,30 @@ async function main(): Promise<void> {
       fail(
         `fishc test: --coverage-reporter is 'text' or 'lcov', not '${reporter}'`,
       );
-    if (
-      values.coverage === true &&
-      (values.watch === true || values.interpret === true)
-    )
+    if (values.coverage === true && (values.watch === true || interpreting))
       fail(
         "fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret",
       );
     if (values.coverage === true)
       options.coverage = reporter === "lcov" ? "lcov" : "text";
+    const format = values.reporter;
+    if (format !== undefined && format !== "junit" && format !== "json")
+      fail(`fishc test: --reporter is 'junit' or 'json', not '${format}'`);
+    if (
+      format !== undefined &&
+      (values.watch === true || values.coverage === true)
+    )
+      fail(
+        "fishc test: --reporter writes one report on stdout; it can't be given with --watch or --coverage",
+      );
+    if (format !== undefined)
+      options.reporter = format === "junit" ? "junit" : "json";
     // Each mutant is a fresh native build of the same tests, so modes that change which tests run or
     // how are refused rather than half applied.
     const alone = [
       "watch",
       "interpret",
+      "check-unsafe",
       "coverage",
       "sim",
       "repeat",
@@ -10846,7 +11551,7 @@ async function main(): Promise<void> {
     ];
     if (values.mutate === true && flags.some((k) => alone.includes(k)))
       fail(
-        "fishc test: --mutate runs the tests against each mutant of the code; it can't be given with --watch, --interpret, --coverage, --sim, --repeat, --failed, --shard, --update or -g",
+        "fishc test: --mutate runs the tests against each mutant of the code; it can't be given with --watch, --interpret, --check-unsafe, --coverage, --sim, --repeat, --failed, --shard, --update or -g",
       );
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined)
@@ -10867,10 +11572,7 @@ async function main(): Promise<void> {
         fail(
           `fishc test: --repeat takes a whole number of runs above 0, not '${values.repeat}'`,
         );
-    if (
-      values.repeat !== undefined &&
-      (values.sim === true || values.interpret === true)
-    )
+    if (values.repeat !== undefined && (values.sim === true || interpreting))
       fail(
         "fishc test: --repeat runs each native test again to find one that fails only sometimes; it can't be given with --sim or --interpret",
       );
@@ -10886,13 +11588,20 @@ async function main(): Promise<void> {
     options.failed = values.failed === true;
     options.failOnSkip = values["fail-on-skip"] === true;
     options.update = values.update === true;
+    // A run stopped early leaves its later tests' snapshots unreceived, which --update would delete.
+    if (values.bail === true && options.update)
+      fail(
+        "fishc test: --bail stops before every test has run, so it can't be given with --update",
+      );
+    options.bail = values.bail === true;
     if (values.shard !== undefined)
       options.shard =
         parseShard(values.shard) ??
         fail(
           `fishc test: --shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${values.shard}'`,
         );
-    options.interpret = values.interpret === true;
+    options.interpret = interpreting;
+    options.checkUnsafe = values["check-unsafe"] === true;
     options.showOutput = values["show-output"] === true;
     if (values.sim === true) {
       options.sim = true;
@@ -10922,6 +11631,57 @@ async function main(): Promise<void> {
           `fishc test: --seed takes an unsigned 64-bit integer, not '${values.seed}'`,
         );
     }
+    // The order's seed is the run's when one is given, so `--shuffle --seed <n>` repeats a run.
+    if (values.shuffle === true)
+      options.shuffle =
+        values.seed !== undefined
+          ? parseSimSeed(values.seed)!
+          : (Math.floor(Math.random() * 4294967296) as u64);
+    if (values.target !== undefined) {
+      const triple = values.target!;
+      if (
+        debugging ||
+        values.watch === true ||
+        values.interpret === true ||
+        values.coverage === true
+      )
+        fail(
+          "fishc test: --target builds the tests for another target and runs them there; it can't be given with -g, --watch, --interpret or --coverage",
+        );
+      // FISH_SYSROOT is for building for another target, never the host's own.
+      const fromEnv = process.env.FISH_SYSROOT ?? "";
+      const sysroot =
+        values.sysroot ??
+        (triple !== hostTriple() && fromEnv !== "" ? fromEnv : undefined);
+      try {
+        let image = testImage(triple);
+        if (image !== undefined && process.platform !== "darwin") {
+          const id = (flag: string) =>
+            new TextDecoder().decode(Bun.spawnSync(["id", flag]).stdout).trim();
+          image!.user = `${id("-u")}:${id("-g")}`;
+        }
+        if (image !== undefined && Bun.which("docker") === null)
+          fail(
+            `fishc test: tests built for ${triple} run in Docker, and 'docker' isn't on PATH; install Docker, or test on a ${triple} machine`,
+          );
+        const resolved = resolveTarget(triple, sysroot);
+        // A musl build links statically, so its tests need nothing from the image's libraries.
+        options.target = triple.endsWith("-musl")
+          ? staticTarget(resolved)
+          : resolved;
+        options.image = image;
+      } catch (e) {
+        fail(
+          (e as { message: string }).message.replace(
+            /^fishc build:/,
+            "fishc test:",
+          ),
+        );
+      }
+    } else if (values.sysroot !== undefined)
+      fail(
+        "fishc test: --sysroot names the libraries a --target build links against; give --target too",
+      );
     const found =
       findManifest(process.cwd()) ??
       fail(
@@ -11187,8 +11947,10 @@ async function main(): Promise<void> {
           const confirm = (question: string) =>
             values.yes === true ||
             /^y(es)?$/i.test((prompt(question) ?? "").trim());
+          const { name, version } = packed.manifest;
+          const body = `Publishes ${name} ${version}: its archive and index line, prepared by fishc publish.\n\n${prepared.line}`;
           console.log(
-            `opened ${submit(prepared, packed.manifest, values.fork, confirm)}`,
+            `opened ${submit(prepared, registryUrl(packed.manifest), `${name} ${version}`, body, values.fork, confirm)}`,
           );
         }
       }
@@ -11252,6 +12014,56 @@ async function main(): Promise<void> {
       fail(`fishc audit: ${(e as { message: string }).message}`);
     }
     process.exit(affected ? 1 : 0);
+  }
+  if (command === "dist") {
+    if (
+      positionals.length > 1 ||
+      flags.some(
+        (k) =>
+          k !== "panic" && k !== "out" && k !== "locked" && k !== "offline",
+      )
+    )
+      fail(usageOf("dist"));
+    const found =
+      findManifest(process.cwd()) ??
+      fail(
+        `fishc dist: no ${MANIFEST} here or in any directory above; dist runs inside a package`,
+      );
+    let code: i64 = 0;
+    try {
+      const manifest = loadManifest(found, "entry");
+      const targets: string[] =
+        manifest.distTargets === undefined ? [] : [...manifest.distTargets];
+      if (targets.length === 0)
+        fail(
+          `fishc dist: ${relative(process.cwd(), found)} lists no targets; add them as [dist] targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]`,
+        );
+      let passed: string[] = [];
+      if (locked) passed.push("--locked");
+      if (offline) passed.push("--offline");
+      const out =
+        values.out !== undefined
+          ? resolve(values.out)
+          : join(manifest.dir, "target", "dist");
+      code = dist(process.execPath, manifest, targets, out, passed, (w) =>
+        console.log(
+          `wrote ${relative(process.cwd(), w.file)}, sha256 ${w.sha256}`,
+        ),
+      );
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(
+          painted(
+            e,
+            relative(process.cwd(), found),
+            readFileSync(found, "utf8"),
+          ),
+        );
+        process.exit(1);
+      }
+      fail(`fishc dist: ${(e as { message: string }).message}`);
+    }
+    process.exit(code);
   }
   if (command === "audit-unsafe") {
     if (
@@ -11371,7 +12183,7 @@ async function main(): Promise<void> {
     const local =
       command === "add" &&
       (values.path !== undefined || values.git !== undefined);
-    const localFlags = ["path", "git", "rev"];
+    const localFlags = ["path", "git", "rev", "rust"];
     if (
       positionals.length > 2 ||
       (command === "add" && file === undefined && !local) ||
@@ -11383,6 +12195,15 @@ async function main(): Promise<void> {
       )
     )
       fail(usage);
+    if (
+      values.rust === true &&
+      (values.path !== undefined ||
+        values.git !== undefined ||
+        values.rev !== undefined)
+    )
+      fail(
+        `fishc add: '--rust' adds a crate from crates.io; write one from a path or git into [rust-dependencies] by hand`,
+      );
     if (values.rev !== undefined && values.git === undefined)
       fail(
         `fishc add: '--rev' pins a git dependency; give it with '--git <url>'`,
@@ -11417,7 +12238,35 @@ async function main(): Promise<void> {
       const manifest = loadManifest(
         bare ? join(around!.members[0]!.dir, MANIFEST) : found,
       );
-      if (local) {
+      if (values.rust === true) {
+        const at = file!.indexOf("@");
+        const crate = at >= 0 ? file!.slice(0, at) : file!;
+        const req = at >= 0 ? file!.slice(at + 1) : undefined;
+        if (!validCrate(crate))
+          fail(
+            `fishc add: '${crate}' isn't a crate name: a letter or '_', then letters, digits, '_' and '-', at most 64 in all`,
+          );
+        if (
+          manifest.rustDependencies !== undefined &&
+          manifest.rustDependencies!.some((d) => d.name === crate)
+        )
+          fail(
+            `fishc add: '${crate}' is already a Rust dependency in ${MANIFEST}`,
+          );
+        const added = rustDependencyLine(crate, req);
+        const edited = withDependency(
+          readFileSync(found, "utf8"),
+          added.line,
+          "rust-dependencies",
+        );
+        const read = readManifest(edited, manifest.dir).rustDependencies;
+        if (read === undefined || !read!.some((d) => d.name === crate))
+          fail(
+            `fishc add: couldn't add '${crate}' to ${MANIFEST}; add it by hand`,
+          );
+        writeFileSync(found, edited);
+        console.log(`added ${crate} ${added.written}`);
+      } else if (local) {
         if (file !== undefined && !validName(file!))
           fail(`fishc add: '${file!}' isn't a package name: ${NAME_RULE}`);
         const added = localDependency(
@@ -11537,12 +12386,370 @@ async function main(): Promise<void> {
     }
     process.exit(0);
   }
+  if (command === "remove") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic"))
+      fail(usageOf(command!));
+    const found =
+      findManifest(process.cwd()) ??
+      fail(`fishc remove: no ${MANIFEST} here or in any directory above`);
+    try {
+      const around = workspaceAbove(dirname(found!));
+      if (
+        around !== undefined &&
+        around!.file === realpathSync(found!) &&
+        !around!.members.some((m) => m.dir === around!.dir)
+      )
+        fail(
+          `fishc remove: the workspace's root holds no package; remove from a member with -p <name>`,
+        );
+      const manifest = loadManifest(found);
+      const dep =
+        manifest.dependencies.find((d) => d.name === file) ??
+        fail(`fishc remove: '${file ?? ""}' isn't a dependency in ${MANIFEST}`);
+      const edited = withoutDependency(readFileSync(found, "utf8"), dep);
+      // Written only once the result reads as the manifest with just that dependency gone.
+      const left = readManifest(edited, manifest.dir).dependencies;
+      if (
+        left.length + 1 !== manifest.dependencies.length ||
+        left.some((d) => d.name === file)
+      )
+        fail(
+          `fishc remove: couldn't remove '${file ?? ""}' from ${MANIFEST}; remove it by hand`,
+        );
+      writeFileSync(found, edited);
+      console.log(`removed ${file ?? ""} from ${MANIFEST}`);
+      // The lock keeps every other package where it was pinned, from the lock and the cache as a
+      // build would, and drops what nothing reaches any more.
+      const shared = workspaceOf(manifest.dir);
+      if (
+        existsSync(
+          join(shared !== undefined ? shared!.dir : manifest.dir, "fish.lock"),
+        )
+      ) {
+        let relocking = cachedSession();
+        for (const c of updateLock(
+          join(manifest.dir, manifest.entry),
+          relocking.locking,
+        ))
+          console.log(c);
+      }
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(
+          painted(
+            e,
+            relative(process.cwd(), found),
+            readFileSync(found, "utf8"),
+          ),
+        );
+        process.exit(1);
+      }
+      fail(`fishc remove: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "tree" || command === "why") {
+    const why = command === "why";
+    if (
+      positionals.length !== (why ? 2 : 1) ||
+      flags.some((k) => k !== "panic")
+    )
+      fail(usageOf(command!));
+    const found =
+      findManifest(process.cwd()) ??
+      fail(
+        `fishc ${command ?? ""}: no ${MANIFEST} here or in any directory above`,
+      );
+    try {
+      // A workspace's root with no package of its own draws every member's graph.
+      const around = workspaceAbove(dirname(found!));
+      const bare =
+        around !== undefined &&
+        around!.file === realpathSync(found!) &&
+        !around!.members.some((m) => m.dir === around!.dir);
+      let manifests: Manifest[] = [];
+      if (bare)
+        for (const m of around!.members)
+          manifests.push(loadManifest(join(m.dir, MANIFEST)));
+      else manifests.push(loadManifest(found));
+      if (manifests.length === 0)
+        fail(`fishc ${command ?? ""}: the workspace has no members`);
+      const here = realpathSync(dirname(found!));
+      let graph: Graph = {
+        labels: new Map<string, string>(),
+        dirs: new Map<string, string>(),
+        edges: new Map<string, string[]>(),
+      };
+      let roots: string[] = [];
+      for (const m of manifests) {
+        // Resolved as a build would, from the lock and the cache, without writing the lock.
+        let session = cachedSession();
+        session.locking.dryRun = true;
+        const packages = resolvePackages(join(m.dir, m.entry), session.locking);
+        if (packages === undefined || packages!.length === 0) continue;
+        roots.push(packages![0]!.dir);
+        graphOf(graph, packages!, here, why);
+      }
+      if (why) {
+        const dir =
+          graph.dirs.get(file!) ??
+          fail(`fishc why: '${file ?? ""}' isn't in the dependency graph`);
+        for (const line of drawTree(graph, dir!)) console.log(line);
+      } else {
+        for (let i: usize = 0; i < roots.length; i++) {
+          if (i > 0) console.log("");
+          for (const line of drawTree(graph, roots[i]!)) console.log(line);
+        }
+      }
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(
+          painted(
+            e,
+            relative(process.cwd(), found),
+            readFileSync(found, "utf8"),
+          ),
+        );
+        process.exit(1);
+      }
+      fail(`fishc ${command ?? ""}: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "search") {
+    if (
+      positionals.length < 2 ||
+      flags.some((k) => k !== "panic" && k !== "limit")
+    )
+      fail(usageOf(command!));
+    const asked = values.limit ?? "10";
+    if (!/^[1-9]\d{0,8}$/.test(asked))
+      fail(`fishc search: --limit takes a number of packages, 1 or more`);
+    const limit = parseInt(asked) ?? 10;
+    const query = positionals.slice(1).join(" ");
+    try {
+      // Inside a package, its own [registry] is searched unless --registry or FISH_REGISTRY names another.
+      const found = findManifest(process.cwd());
+      const results = search(
+        openIndex(
+          chosenRegistry(
+            found !== undefined ? loadManifest(found).registry : undefined,
+          ),
+          true,
+        ),
+        query,
+      );
+      if (results.length === 0)
+        console.log(`no package in the registry matches '${query}'`);
+      const shown = results.slice(0, limit);
+      let width: usize = 0;
+      for (const r of shown)
+        width = Math.max(width, r.name.length + r.version.length + 5);
+      for (const r of shown) {
+        const head = `${r.name} = "${r.version}"`;
+        console.log(
+          r.description === ""
+            ? head
+            : `${head.padEnd(width)}    # ${r.description.replace(/\s+/g, " ")}`,
+        );
+      }
+      if (results.length > shown.length)
+        console.log(
+          `... and ${results.length - shown.length} more; show them with --limit ${results.length}`,
+        );
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const found = findManifest(process.cwd())!;
+        console.error(
+          painted(
+            e,
+            relative(process.cwd(), found),
+            readFileSync(found, "utf8"),
+          ),
+        );
+        process.exit(1);
+      }
+      fail(`fishc search: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "info") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic"))
+      fail(usageOf(command!));
+    const name = positionals[1]!;
+    if (!validName(name))
+      fail(`fishc info: '${name}' isn't a package name: ${NAME_RULE}`);
+    try {
+      // Inside a package, its own [registry] is read unless --registry or FISH_REGISTRY names another.
+      const found = findManifest(process.cwd());
+      const index = openIndex(
+        chosenRegistry(
+          found !== undefined ? loadManifest(found).registry : undefined,
+        ),
+        true,
+      );
+      const lines = info(index, name);
+      if (lines.length === 0)
+        fail(
+          `fishc info: the registry '${index.url}' has no package '${name}'`,
+        );
+      for (const l of lines) console.log(l);
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const found = findManifest(process.cwd())!;
+        console.error(
+          painted(
+            e,
+            relative(process.cwd(), found),
+            readFileSync(found, "utf8"),
+          ),
+        );
+        process.exit(1);
+      }
+      fail(`fishc info: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "yank") {
+    const usage = usageOf("yank");
+    const allowed = new Set(["panic", "submit", "fork", "yes"]);
+    const submitting = values.submit === true;
+    if (
+      positionals.length !== 2 ||
+      flags.some((k) => !allowed.has(k)) ||
+      ((values.fork !== undefined || values.yes === true) && !submitting)
+    )
+      fail(usage);
+    const asked = positionals[1]!;
+    const at = asked.indexOf("@");
+    if (at < 1 || at === (asked.length as i64) - 1)
+      fail(
+        `fishc yank: name the version to yank as <name>@<version>, as in 'greet@1.0.0'`,
+      );
+    const name = asked.slice(0, at);
+    const version = asked.slice(at + 1);
+    if (!validName(name))
+      fail(`fishc yank: '${name}' isn't a package name: ${NAME_RULE}`);
+    try {
+      // Inside a package, its own [registry] is used unless --registry or FISH_REGISTRY names another.
+      const found = findManifest(process.cwd());
+      const url = chosenRegistry(
+        found !== undefined ? loadManifest(found).registry : undefined,
+      );
+      if (sparseBase(url) !== undefined) {
+        if (submitting)
+          fail(
+            "fishc yank: --submit opens a pull request against a git index; a registry server yanks the version itself",
+          );
+        console.log(
+          `yanked ${name} ${version} at ${yankOnServer(url, name, version)}`,
+        );
+      } else {
+        const prepared = prepareYank(url, name, version);
+        console.log(
+          `prepared ${prepared.branch} in ${prepared.clone}: ${name} ${version} marked yanked in its index line`,
+        );
+        if (!submitting)
+          console.log(
+            `run 'fishc yank ${name}@${version} --submit' to push it to your fork and open a pull request`,
+          );
+        else {
+          // Pushing and opening a pull request reach outside this machine, so they're asked for.
+          const confirm = (question: string) =>
+            values.yes === true ||
+            /^y(es)?$/i.test((prompt(question) ?? "").trim());
+          const body = `Yanks ${name} ${version}: its index line marked yanked, prepared by fishc yank. Builds that locked it keep it; new resolutions pass it by.\n\n${prepared.line}`;
+          console.log(
+            `opened ${submit(prepared, url, `yank ${name} ${version}`, body, values.fork, confirm)}`,
+          );
+        }
+      }
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const found = findManifest(process.cwd())!;
+        console.error(
+          painted(
+            e,
+            relative(process.cwd(), found),
+            readFileSync(found, "utf8"),
+          ),
+        );
+        process.exit(1);
+      }
+      fail(`fishc yank: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "outdated") {
+    if (positionals.length !== 1 || flags.some((k) => k !== "panic"))
+      fail(usageOf(command!));
+    const found =
+      findManifest(process.cwd()) ??
+      fail(`fishc outdated: no ${MANIFEST} here or in any directory above`);
+    try {
+      // A workspace's root with no package of its own lists every member's dependencies.
+      const around = workspaceAbove(dirname(found!));
+      const bare =
+        around !== undefined &&
+        around!.file === realpathSync(found!) &&
+        !around!.members.some((m) => m.dir === around!.dir);
+      let manifests: Manifest[] = [];
+      if (bare)
+        for (const m of around!.members)
+          manifests.push(loadManifest(join(m.dir, MANIFEST)));
+      else manifests.push(loadManifest(found));
+      if (manifests.length === 0)
+        fail(`fishc outdated: the workspace has no members`);
+      let deps: Dependency[] = [];
+      for (const m of manifests)
+        for (const d of m.dependencies) deps.push(d.clone());
+      const shared = workspaceOf(manifests[0]!.dir);
+      const rows = outdatedDependencies(
+        deps,
+        shared !== undefined ? shared!.dir : manifests[0]!.dir,
+        registryUrl(manifests[0]!),
+      );
+      if (rows.length === 0)
+        console.log("every dependency from the registry is up to date");
+      else {
+        let table = [["name", "current", "wanted", "latest"]];
+        for (const r of rows)
+          table.push([r.name, r.current, r.wanted, r.latest]);
+        let widths: usize[] = [0, 0, 0];
+        for (const row of table)
+          for (let i: usize = 0; i < 3; i++)
+            widths[i] = Math.max(widths[i]!, row[i]!.length);
+        for (const row of table)
+          console.log(
+            `${row[0]!.padEnd(widths[0]! + 2)}${row[1]!.padEnd(widths[1]! + 2)}${row[2]!.padEnd(widths[2]! + 2)}${row[3]!}`,
+          );
+      }
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(
+          painted(
+            e,
+            relative(process.cwd(), found),
+            readFileSync(found, "utf8"),
+          ),
+        );
+        process.exit(1);
+      }
+      fail(`fishc outdated: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
   if (command === "new" || command === "init") {
     const usage = usageOf(command!);
-    const extra = flags.some((k) => k !== "panic" && k !== "template");
+    // `--lib` arrives as `--lib=static`; only the bare flag asks for a library package.
+    const lib = given.includes("--lib");
+    const extra = flags.some(
+      (k) => k !== "panic" && k !== "template" && !(lib && k === "lib"),
+    );
     if (
       positionals.length > 2 ||
       extra ||
+      given.some((a) => a.startsWith("--lib=")) ||
       (command === "new" && file === undefined)
     )
       fail(usage);
@@ -11578,10 +12785,11 @@ async function main(): Promise<void> {
       );
     // Beside a package.json, its name, version and dependencies carry over.
     const npm = command === "init" ? npmDependencies(dir) : undefined;
+    const kind = lib ? "library " : "";
     if (npm === undefined) {
-      createPackage(dir, name, template);
+      createPackage(dir, name, lib, template);
       console.log(
-        `created the package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`,
+        `created the ${kind}package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`,
       );
     } else {
       const version = packageIdentity(join(dir, "package.json")).version;
@@ -11595,11 +12803,14 @@ async function main(): Promise<void> {
       createPackage(
         dir,
         name,
+        lib,
         template,
         kept,
         notes.lines.map((l) => `${l}\n`).join(""),
       );
-      console.log(`created the package '${name}' ${kept} from package.json`);
+      console.log(
+        `created the ${kind}package '${name}' ${kept} from package.json`,
+      );
       const problem = npm.problem;
       if (problem !== undefined && problem !== "")
         console.error(`note: ${problem}`);
@@ -11724,7 +12935,8 @@ async function main(): Promise<void> {
       command === "check" ||
       command === "run" ||
       command === "watch" ||
-      command === "dev") &&
+      command === "dev" ||
+      command === "debug") &&
     file === undefined &&
     lib === undefined
   ) {
@@ -11807,7 +13019,35 @@ async function main(): Promise<void> {
     fail(
       "fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands",
     );
+  const deny = values["deny-warnings"] === true;
+  if (deny && command !== "build")
+    fail(
+      `fishc ${command ?? ""}: '--deny-warnings' fails a build that reports a warning; build with 'fishc build --deny-warnings'`,
+    );
+  if (deny && (values.mobile !== undefined || values.addon === true))
+    fail(
+      "fishc build: '--deny-warnings' fails a build that reports a warning, and mobile and addon builds don't report through it yet; leave it out",
+    );
   const asm = values["emit-asm"] === true;
+  if (
+    tracing &&
+    (asm ||
+      values["emit-obj"] === true ||
+      values["emit-ast"] === true ||
+      values["emit-types"] === true ||
+      values.mobile !== undefined ||
+      values.addon === true ||
+      values.python === true ||
+      values.target === "js" ||
+      values.target === "wasm32-wasip2")
+  )
+    fail(
+      "fishc build: '--trace-comptime' traces a build of a binary, a library or its IR; leave it out of other builds",
+    );
+  if (tracing && traceFormat === "json" && (asJson || llvm))
+    fail(
+      "fishc build: '--trace-format json' prints the trace on stdout, which '--json' and '--emit-llvm' print to already; leave one out",
+    );
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
     const special =
@@ -12018,6 +13258,64 @@ async function main(): Promise<void> {
     }
     process.exit(code);
   }
+  if (command === "debug" && target !== undefined) {
+    if (
+      values.out !== undefined ||
+      flags.some(
+        (k) =>
+          k !== "panic" &&
+          k !== "debug" &&
+          k !== "release" &&
+          k !== "offline" &&
+          k !== "locked",
+      )
+    )
+      fail(usageOf("debug"));
+    const lldb =
+      Bun.which("lldb") ??
+      fail(
+        "fishc debug: no lldb on PATH; install LLVM's lldb, or on macOS the Xcode command line tools",
+      );
+    // The display rules, and a lone file's binary, go in a scratch directory removed once lldb exits.
+    const scratch = mkdtempSync(join(tmpdir(), "fishc-debug-"));
+    const binary = out ?? join(scratch, basename(target, ".fsh"));
+    const rules = join(scratch, "fish_lldb.py");
+    let code = 1;
+    try {
+      writeFileSync(rules, LLDB_RULES);
+      let looked: string[] = [];
+      const made = built(
+        sessionFor(),
+        target,
+        binary,
+        release,
+        panic,
+        [...links],
+        linking({ ...hostTarget(), package: dirname(resolve(target)) }),
+        false,
+        true,
+        looked,
+      );
+      for (const w of made.warnings)
+        console.error(
+          painted(w, target, readFileSync(target, "utf8"), "warning"),
+        );
+      code = ranProgram(lldb, [
+        "-o",
+        `command script import ${JSON.stringify(rules)}`,
+        "--",
+        binary,
+        ...programArgs,
+      ]);
+    } catch (e) {
+      if (e instanceof CompileError)
+        console.error(painted(e, target, readFileSync(target, "utf8")));
+      else console.error((e as { message: string }).message);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    process.exit(code);
+  }
   if (
     command === "watch" &&
     values.check === true &&
@@ -12185,6 +13483,14 @@ async function main(): Promise<void> {
       buildPython(sessionFor(), file!, values.out, release, debugInfo),
     );
   }
+  if (
+    values.cache === true &&
+    (command !== "build" ||
+      values.addon !== true ||
+      values.out !== undefined ||
+      values.debug === true)
+  )
+    fail(usageOf("build"));
   if (command === "build" && values.addon === true) {
     if (
       file === undefined ||
@@ -12202,7 +13508,15 @@ async function main(): Promise<void> {
     )
       fail(usageOf("build"));
     process.exit(
-      buildAddon(sessionFor(), file!, values.out, release, debugInfo),
+      buildAddon(
+        sessionFor(),
+        file!,
+        values.out,
+        release,
+        // The cache keeps an addon by build mode alone, so a cached one is built without debug info.
+        debugInfo && values.cache !== true,
+        values.cache === true,
+      ),
     );
   }
   if (
@@ -12223,9 +13537,7 @@ async function main(): Promise<void> {
     if (command !== undefined && command!.endsWith(".fsh"))
       fail(`fishc: can't find '${command!}'`);
     if (command !== undefined && commandNamed(command!) === undefined)
-      fail(
-        `fishc: '${command!}' isn't a command; run 'fishc help' for the list`,
-      );
+      fail(notACommand("fishc:", command!));
     fail(command === undefined ? overview() : usageOf(command!));
   }
   // A library keeps no frames to name sites with, and its host's exit isn't the library's to report.
@@ -12335,17 +13647,12 @@ async function main(): Promise<void> {
       );
     }
     try {
-      const warnings = buildJs(
-        sessionFor(),
+      reportWarnings(
+        buildJs(sessionFor(), target!, out, release, lib !== undefined),
         target!,
-        out,
-        release,
-        lib !== undefined,
+        false,
+        deny,
       );
-      for (const w of warnings)
-        console.error(
-          painted(w, target!, readFileSync(target!, "utf8"), "warning"),
-        );
     } catch (e) {
       if (e instanceof CompileError)
         console.error(painted(e, target!, readFileSync(target!, "utf8")));
@@ -12495,7 +13802,10 @@ async function main(): Promise<void> {
         [...FRONT_END, "codegen"],
         start,
       );
+      // The IR is written only when the build passes, and a plain one has never printed its warnings.
+      if (deny) reportWarnings(made.checked.warnings, target!, false, true);
       writePieces(made.ir);
+      if (tracing) printTrace(traceFormat);
     } else {
       // FISH_SYSROOT is for building for another target, never the host's own plain builds.
       const fromEnv = process.env.FISH_SYSROOT ?? "";
@@ -12573,7 +13883,7 @@ async function main(): Promise<void> {
             [...links],
             copyTarget(platform),
             debug,
-          );
+          ).warnings;
         else if (bare)
           warnings = buildBareMetal(
             sessionFor(),
@@ -12627,22 +13937,11 @@ async function main(): Promise<void> {
             `${named}.cdx.json`,
             `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH, npm))}\n`,
           );
-        if (asJson)
-          console.log(
-            diagnosticsJson(
-              warnings,
-              "warning",
-              target!,
-              readFileSync(target!, "utf8"),
-            ),
-          );
-        else
-          for (const w of warnings)
-            console.error(
-              painted(w, target!, readFileSync(target!, "utf8"), "warning"),
-            );
-        for (const w of advisoryWarnings(target!)) console.error(w);
-        for (const w of npmAdvisoryWarnings(npm)) console.error(w);
+        reportWarnings(warnings, target!, asJson, deny, [
+          ...advisoryWarnings(target!),
+          ...npmAdvisoryWarnings(npm),
+        ]);
+        if (tracing) printTrace(traceFormat);
       } catch (e) {
         // A missing header or library for another target is most often a missing or partial sysroot.
         if (
@@ -12664,6 +13963,8 @@ async function main(): Promise<void> {
     else if (e instanceof CompileError)
       console.error(painted(e, target!, readFileSync(target!, "utf8")));
     else console.error((e as { message: string }).message);
+    // What ran before comptime code failed is what a trace is for.
+    if (tracing) printTrace(traceFormat);
     process.exit(1);
   }
 }
@@ -12682,6 +13983,35 @@ function packageProfile(release: boolean): BuildProfile | undefined {
   } catch (_e) {
     return undefined;
   }
+}
+
+// The comptime trace: a tree on stderr, or one JSON document on stdout.
+function printTrace(format: string): void {
+  if (format === "json") process.stdout.write(`${traceJson()}\n`);
+  else process.stderr.write(traceTree());
+}
+
+// A build's warnings on stderr, or as JSON on stdout, then `notes`, its advisories' lines, on
+// stderr. With `--deny-warnings` each warning is shown as an error and any one fails the build, for
+// CI; what the build wrote is left in place.
+function reportWarnings(
+  warnings: Ref<CompileError[]>,
+  file: string,
+  asJson: boolean,
+  deny: boolean,
+  notes: string[] = [],
+): void throws IoError {
+  const src = readFileSync(file, "utf8");
+  const kind = deny ? "error" : "warning";
+  if (asJson) console.log(diagnosticsJson(warnings, kind, file, src));
+  else for (const w of warnings) console.error(painted(w, file, src, kind));
+  for (const n of notes) console.error(n);
+  if (!deny || warnings.length === 0) return;
+  if (!asJson)
+    console.error(
+      `fishc build: ${warnings.length} warning${warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'`,
+    );
+  process.exit(1);
 }
 
 if (import.meta.main) main();

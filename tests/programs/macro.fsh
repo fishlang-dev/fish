@@ -561,7 +561,75 @@ class A {
 }
 function main() {}
 // case: macro_method_parameter
-// error: decorators on method and constructor parameters aren't supported yet
+// expect: 0 6
+// expect: 8
+macro function nonNegative(input: AstStmt, member: usize, param: usize): AstStmt {
+  let c = input;
+  if (c.kind === "class") {
+    let m = c.members[member].clone();
+    if (m.kind === "method") {
+      const p = m.params[param].pattern.clone();
+      const body = m.body.clone();
+      if (p.kind === "ident" && body !== null) {
+        let guarded: AstStmt[] = [quote`if (${ident(p.name)} < 0) return 0;`];
+        for (const s of body) guarded.push(s.clone());
+        m.body = guarded;
+      }
+    }
+    c.members[member] = m;
+  }
+  return c;
+}
+class Doubler {
+  twice(@nonNegative n: i64): i64 {
+    return n * 2;
+  }
+}
+function main() {
+  const d = new Doubler();
+  console.log(d.twice(-3), d.twice(3));
+  console.log(d.twice(4));
+}
+// case: macro_method_parameter_order
+// expect: first=a second=b third=n
+// expect: member=method
+// a member's parameters' decorators apply before the member's own, and each one still to apply
+// goes back on the class the macro gave
+function nameOf(p: AstPattern): string {
+  if (p.kind === "ident") return p.name;
+  return "?";
+}
+function paramName(c: AstStmt, member: usize, param: usize): string {
+  if (c.kind !== "class") return "?";
+  const m = c.members[member].clone();
+  if (m.kind === "method") return nameOf(m.params[param].pattern.clone());
+  if (m.kind === "constructor") return nameOf(m.params[param].pattern.clone());
+  return "?";
+}
+function memberKind(c: AstStmt, member: usize): string {
+  if (c.kind !== "class") return "?";
+  const m = c.members[member].clone();
+  return m.kind;
+}
+macro function tag(input: AstStmt, member: usize, param: usize, label: string): Ast[] {
+  const lit: AstExpr = { kind: "string", value: paramName(input.clone(), member, param), start: 0, end: 0 };
+  return [input, quote`function ${ident(label)}(): string { return ${lit}; }`];
+}
+macro function note(input: AstStmt, member: usize, label: string): Ast[] {
+  const lit: AstExpr = { kind: "string", value: memberKind(input.clone(), member), start: 0, end: 0 };
+  return [input, quote`function ${ident(label)}(): string { return ${lit}; }`];
+}
+class Pair {
+  n: i64;
+  constructor(@tag("third") n: i64) { this.n = n; }
+  @note("member") add(@tag("first") a: i64, @tag("second") b: i64): i64 { return a + b + this.n; }
+}
+function main() {
+  console.log(`first=${first()} second=${second()} third=${third()}`);
+  console.log(`member=${member()}`);
+}
+// case: macro_method_parameter_without_indexes
+// error: a macro on a method's or constructor's parameter takes the class, the member's index and the parameter's index
 macro function keep(input: AstStmt, param: i64): Ast {
   return input;
 }

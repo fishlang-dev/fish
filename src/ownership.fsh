@@ -108,6 +108,7 @@ const ARRAY_READS = new Set([
   "indexOf",
   "lastIndexOf",
   "join",
+  "toString",
 ]);
 const ARRAY_CHANGES = new Set([
   "push",

@@ -246,6 +246,7 @@ function singlePattern(c: Mut<Cursor>): Pattern {
   if (c.at("{")) return matchObject(c);
   if (t.kind === "template" || t.kind === "templateHead")
     return templatePattern(c);
+  if (c.at("/") || c.at("/=")) return regexPattern(c);
   if (c.at("[")) return matchArray(c);
   const literal = literalValue(c);
   if (literal !== undefined) {
@@ -371,6 +372,58 @@ function templatePattern(c: Mut<Cursor>): Pattern {
     start: e.start,
     end: e.end,
   };
+}
+
+// A regex literal, each named group a name the arm binds, spanning the name in the literal.
+/** @throws {CompileError} */
+function regexPattern(c: Mut<Cursor>): Pattern {
+  const e = primary(c);
+  if (e.kind !== "regex") throw c.error("parser.regex", []);
+  let holes: Pattern[] = [];
+  for (const [name, at] of groupNames(e.pattern)) {
+    const start = e.start + 1 + (at as usize);
+    holes.push({
+      id: nextId(c.ids),
+      kind: "ident",
+      name,
+      start,
+      end: start + name.length,
+    });
+  }
+  const start: usize = e.start;
+  const end: usize = e.end;
+  return { id: nextId(c.ids), kind: "regex", value: e, holes, start, end };
+}
+
+// Each name a `(?<name>` group gives in a regex's source, once, with where it starts. Escapes and
+// character classes are stepped over, so `\(?<a>` and `[(?<a>]` name nothing.
+export function groupNames(source: string): [string, i64][] {
+  let out: [string, i64][] = [];
+  let inClass = false;
+  let i: usize = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (ch === "\\") i += 2;
+    else if (inClass) {
+      if (ch === "]") inClass = false;
+      i++;
+    } else if (ch === "[") {
+      inClass = true;
+      i++;
+    } else if (
+      source.startsWith("(?<", i as i64) &&
+      source[i + 3] !== "=" &&
+      source[i + 3] !== "!"
+    ) {
+      const from = (i + 3) as i64;
+      const close = source.indexOf(">", from);
+      if (close < 0) break;
+      const name = source.slice(from, close);
+      if (!out.some(([n]) => n === name)) out.push([name, from]);
+      i = (close + 1) as usize;
+    } else i++;
+  }
+  return out;
 }
 
 // A literal a pattern can test against: a string, number, bigint, boolean or null, or a negated

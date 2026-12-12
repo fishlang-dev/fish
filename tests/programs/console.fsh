@@ -162,3 +162,107 @@ function main() {
 function main() {
   console.log(nowhere.nope());
 }
+// case: console_table_rows
+// expect: ┌─────────┬─────┬─────┬──────────┐
+// expect: │ (index) │ a   │ b   │ c        │
+// expect: ├─────────┼─────┼─────┼──────────┤
+// expect: │ 0       │ 1   │ 'Y' │          │
+// expect: │ 1       │ 'Z' │     │ { x: 1 } │
+// expect: └─────────┴─────┴─────┴──────────┘
+// expect: ┌─────────┬───┬───┐
+// expect: │ (index) │ 0 │ 1 │
+// expect: ├─────────┼───┼───┤
+// expect: │ 0       │ 1 │ 2 │
+// expect: │ 1       │ 3 │   │
+// expect: └─────────┴───┴───┘
+// expect: ┌─────────┬────────┐
+// expect: │ (index) │ Values │
+// expect: ├─────────┼────────┤
+// expect: │ 0       │ 1      │
+// expect: │ 1       │ 'x'    │
+// expect: └─────────┴────────┘
+// expect: ┌─────────┐
+// expect: │ (index) │
+// expect: ├─────────┤
+// expect: └─────────┘
+function main() {
+  const rows: ({ a: i64; b: string } | { a: string; c: { x: i64 } })[] = [{ a: 1, b: "Y" }, { a: "Z", c: { x: 1 } }];
+  console.table(rows);
+  const grid: i64[][] = [[1, 2], [3]];
+  console.table(grid);
+  const mixed: (i64 | string)[] = [1, "x"];
+  console.table(mixed);
+  const none: { a: i64 }[] = [];
+  console.table(none);
+}
+// case: console_table_collections
+// expect: ┌───────────────────┬─────┬───────────┐
+// expect: │ (iteration index) │ Key │ Values    │
+// expect: ├───────────────────┼─────┼───────────┤
+// expect: │ 0                 │ 'k' │ { a: 1 }  │
+// expect: │ 1                 │ 'j' │ { a: 22 } │
+// expect: └───────────────────┴─────┴───────────┘
+// expect: ┌───────────────────┬────────┐
+// expect: │ (iteration index) │ Values │
+// expect: ├───────────────────┼────────┤
+// expect: │ 0                 │ 'a'    │
+// expect: │ 1                 │ 'b'    │
+// expect: └───────────────────┴────────┘
+// expect: ┌─────────┬───┐
+// expect: │ (index) │ n │
+// expect: ├─────────┼───┤
+// expect: │ first   │ 1 │
+// expect: │ second  │ 2 │
+// expect: └─────────┴───┘
+// expect: 5
+function main() {
+  console.table(new Map([["k", { a: 1 }], ["j", { a: 22 }]]));
+  console.table(new Set(["a", "b"]));
+  console.table({ first: { n: 1 }, second: { n: 2 } });
+  console.table(5);
+}
+// case: console_table_cells
+// expect: ┌─────────┬──────────┬─────────────────┬───────────────────────────────┐
+// expect: │ (index) │ big      │ deep            │ list                          │
+// expect: ├─────────┼──────────┼─────────────────┼───────────────────────────────┤
+// expect: │ 0       │ [Object] │ { o: [Object] } │ [ 1, 2, 3, ... 2 more items ] │
+// expect: └─────────┴──────────┴─────────────────┴───────────────────────────────┘
+// expect: g
+// expect:   ┌─────────┬───┐
+// expect:   │ (index) │ a │
+// expect:   ├─────────┼───┤
+// expect:   │ 0       │ 1 │
+// expect:   └─────────┴───┘
+function main() {
+  console.table([{ big: { p: 1, q: 2, r: 3 }, deep: { o: { i: 1 } }, list: [1, 2, 3, 4, 5] }]);
+  console.group("g");
+  console.table([{ a: 1 }]);
+  console.groupEnd();
+}
+// case: console_table_columns
+// error: 'console.table' takes the one value it prints; choosing its columns is not supported yet
+function main() {
+  console.table([{ a: 1 }], ["a"]);
+}
+// case: console_dir
+// expect: 'hi'
+// expect: { a: { b: { c: [Object] } }, n: 5 }
+// expect: { a: [Object], n: 5 }
+// expect: g
+// expect:   { a: 1 }
+// expect: 42
+function main() {
+  const v = { a: { b: { c: { d: 1 } } }, n: 5 };
+  console.dir("hi");
+  console.dir(v);
+  console.dir(v, { depth: 0 });
+  console.group("g");
+  console.dir({ a: 1 });
+  console.groupEnd();
+  console.dir(42);
+}
+// case: console_dir_arguments
+// error: 'console.dir' takes a value, then its options, as in 'console.dir(x, { depth: 4 })'
+function main() {
+  console.dir();
+}

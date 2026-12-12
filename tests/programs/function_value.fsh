@@ -57,9 +57,18 @@ function main(): void {
   console.log(f(2), f("b"));
 }
 // case: function_value_throws
-// error: functions that throw used as values are not supported yet
+// expect: 0
+// expect: caught 3
 function t(n: i64): i64 throws i64 { if (n > 0) throw n; return 0; }
-function main(): void { const f = t; }
+function main(): void {
+  const f = t;
+  try {
+    console.log(f(0));
+    console.log(f(3));
+  } catch (e) {
+    console.log("caught", e);
+  }
+}
 // case: function_value_rest
 // error: functions with rest parameters used as values are not supported yet
 function s(...xs: i64[]): i64 { return 0; }
@@ -115,7 +124,8 @@ function cmp(a: Point, b: Point): i64 { return a.x - b.x; }
 function main() { let ps: Point[] = [{ x: 2, y: 0 }, { x: 1, y: 0 }]; ps.sort(cmp); }
 // case: function_value_local_by_name
 // error: a local function passed by name isn't supported yet; write an arrow calling it, as in '(x) => helper(x)'
-function main() { function helper(x: i64): i64 { return x + 1; } console.log([1, 2].map(helper)); }
+function each(xs: i64[], helper: (x: i64) => i64): i64[] { return xs.map(helper); }
+function main() { console.log(each([1, 2], (x) => x + 1).length); }
 // case: function_value_type_shown
 // error: type '(s: string) => i64' is not assignable to type '(x: i64) => i64'
 function take(s: string): i64 { return 0; }

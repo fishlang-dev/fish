@@ -27,6 +27,17 @@ export function rustClassOf(
   return r?.kind === "class" ? r.rust : undefined;
 }
 
+// Why a `@rust.local` value can't cross to another thread.
+export const KEPT_LOCAL =
+  "is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it";
+
+// The first part of a type that is a `@rust.local` Rust type.
+export function localRustIn(typing: Ref<Typing>, t: Type): Type | undefined {
+  for (const u of typing.partsOf(t))
+    if (rustClassOf(typing, u)?.local === true) return u;
+  return undefined;
+}
+
 export const RUST_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // A crate's name as Cargo takes it.
@@ -49,6 +60,24 @@ export function trusted(name: Ref<RustName>): RustName {
     `internal error: a Rust function's name isn't one a declaration gives: ${JSON.stringify(name)}`,
   );
   return { crate, path, symbol };
+}
+
+// The shim symbol of one instance of a Rust function, named `instance`: a generic one's, named
+// `f#<digest>`, is its function's symbol with `_g` and the digest after it, which no plain
+// function's symbol can be, since each part of those is spelled after its length.
+export function rustInstanceSymbol(
+  name: Ref<RustName>,
+  instance: string,
+): string {
+  const own = trusted(name).symbol;
+  const at = instance.indexOf("#");
+  if (at < 0) return own;
+  const suffix = instance.slice(at + 1).replace(/\./g, "_");
+  assert(
+    /^[A-Za-z0-9_]+$/.test(suffix),
+    `internal error: a generic Rust function's instance has no digest: ${instance}`,
+  );
+  return `${own}_g${suffix}`;
 }
 
 // The symbol of the shim function that drops a Rust type's boxed value. No member's symbol ends
@@ -87,6 +116,9 @@ export function crossingOf(
   const rust = rustClassOf(typing, t);
   if (rust !== undefined) return { kind: "handle", of: rust };
   const r = typing.rec(t);
+  // A type parameter of an instance crosses as what it stands for.
+  if (r.kind === "param" && r.concrete !== undefined)
+    return crossingOf(typing, r.concrete, giving);
   if (r.kind === "ref") {
     if (giving)
       return "a borrow's lifetime can't cross from Rust yet; give the value itself";

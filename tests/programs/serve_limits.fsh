@@ -171,3 +171,70 @@ async function main(): Promise<void> throws IoError | AbortError {
     console.log(e.message);
   }
 }
+// case: serve_limits_header_size
+// expect: small|HTTP/1.1 200 OK|hi
+// expect: large|HTTP/1.1 431 Request Header Fields Too Large
+// expect: serve's maxHeaderSize is 0, but it must be positive; give it in bytes
+// expect: serve's writeTimeout is -1, but it can't be negative; give it in milliseconds, or 0 for no timeout
+// A request head past maxHeaderSize is answered 431 and the connection closed.
+async function ask(port: i64, raw: string): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode(raw));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  return new TextDecoder().decode(all);
+}
+
+async function attempt(options: ServeOptions): Promise<void> {
+  try {
+    await serve(options, async (req: Request) => new Response("hi"));
+    console.log("served");
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", maxHeaderSize: 1024, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => new Response("hi")));
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  const small = await ask(port, "GET / HTTP/1.1\r\nHost: h\r\nX-Pad: " + "a".repeat(500) + "\r\nConnection: close\r\n\r\n");
+  console.log("small|" + small.split("\r\n")[0] + "|" + small.split("\r\n\r\n")[1]);
+  const large = await ask(port, "GET / HTTP/1.1\r\nHost: h\r\nX-Pad: " + "a".repeat(2000) + "\r\nConnection: close\r\n\r\n");
+  console.log("large|" + large.split("\r\n")[0]);
+  await attempt({ maxHeaderSize: 0 });
+  await attempt({ writeTimeout: -1 });
+}
+// case: serve_limits_write_timeout
+// expect: cut short true
+// A client that stops reading a large response has its connection closed after writeTimeout, with
+// what the socket buffers held all it gets.
+async function main(): Promise<void> throws IoError | AbortError {
+  const size: i64 = 67108864;
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", writeTimeout: 200, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
+    let body: u8[] = [];
+    for (let i: i64 = 0; i < size; i++) body.push(120);
+    return new Response(body);
+  }));
+  while (found.port.load() === 0) await sleep(1);
+  const conn = await TcpStream.connect("127.0.0.1", found.port.load());
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"));
+  await sleep(1500);
+  let total: i64 = 0;
+  try {
+    while (true) {
+      const got = await conn.read(65536, AbortSignal.timeout(5000));
+      if (got.length === 0) break;
+      total += got.length as i64;
+    }
+  } catch (e) {}
+  console.log("cut short " + String(total < size));
+}

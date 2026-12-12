@@ -1017,6 +1017,419 @@ test(
   { timeout: 30_000 },
 );
 
+test(
+  "fishc remove drops a dependency from fish.toml and fish.lock, inline or as a table of its own",
+  () => {
+    const root = scratch("fish-registry-");
+    publish(
+      root,
+      "reg-r",
+      "aa",
+      "1.0.0",
+      `export function a(): i64 { return 1; }\n`,
+    );
+    const url = publish(
+      root,
+      "reg-r",
+      "bb",
+      "1.0.0",
+      `export function b(): i64 { return 2; }\n`,
+    );
+    const cache = join(root, "cache-r");
+    const dir = app(
+      root,
+      "r",
+      [
+        ["aa", "^1.0.0"],
+        ["bb", "^1.0.0"],
+      ],
+      `import { b } from "bb";`,
+      "b()",
+    );
+    built(build(dir, url, cache), "the first build");
+    const gone = fishc(dir, url, cache, ["remove", "aa"]);
+    assert(
+      gone.code === 0 &&
+        gone.out === "removed aa from fish.toml\nremoved aa 1.0.0\n" &&
+        gone.err === "",
+      `fishc remove aa: ${gone.code} ${gone.out} ${gone.err}`,
+    );
+    same(
+      read(join(dir, "fish.toml")),
+      `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nbb = { version = "^1.0.0" }\n`,
+      "the manifest",
+    );
+    const lock = read(join(dir, "fish.lock"));
+    assert(
+      !lock.includes(`name = "aa"`) &&
+        lock.includes(`name = "bb"\nversion = "1.0.0"`),
+      `the lock:\n${lock}`,
+    );
+    same(
+      fishc(dir, url, cache, ["remove", "aa"]).err,
+      "fishc remove: 'aa' isn't a dependency in fish.toml",
+      "removing it again",
+    );
+    built(build(dir, url, cache), "the build after removing");
+    const table = join(root, "apps", "t");
+    write(
+      join(root, "apps", "util", "fish.toml"),
+      `[package]\nname = "util"\nversion = "0.1.0"\n`,
+    );
+    write(
+      join(table, "fish.toml"),
+      `[package]\nname = "t"\nversion = "0.1.0"\n\n[dependencies.util]\n# kept local\npath = "../util"\n\n[registry]\nurl = "${url}"\n`,
+    );
+    same(
+      fishc(table, url, cache, ["remove", "util"]).out,
+      "removed util from fish.toml\n",
+      "fishc remove util",
+    );
+    same(
+      read(join(table, "fish.toml")),
+      `[package]\nname = "t"\nversion = "0.1.0"\n\n\n[registry]\nurl = "${url}"\n`,
+      "the manifest without its table",
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);
+
+// An index line for `name` at `version` carrying a description.
+function described(
+  name: string,
+  version: string,
+  description: string,
+  yanked: boolean = false,
+): string {
+  return `{"name":${JSON.stringify(name)},"version":${JSON.stringify(version)},"dependencies":{},"sha256":${JSON.stringify(SHA)},"yanked":${yanked},"description":${JSON.stringify(description)}}`;
+}
+
+test(
+  "fishc search finds packages by name and description, exact names first, passing over yanked ones",
+  () => {
+    const root = scratch("fish-registry-");
+    const url = index(root, "reg-s", [
+      [
+        "json",
+        [
+          described("json", "1.0.0", "Parse and print JSON"),
+          described("json", "1.1.0", "Broken", true),
+        ],
+      ],
+      [
+        "jsonl",
+        [described("jsonl", "2.0.0", "JSON lines, one value per line")],
+      ],
+      ["yaml", [described("yaml", "1.0.0", "YAML, a superset of JSON")]],
+      ["toml", [described("toml", "1.0.0", "TOML files")]],
+      ["gone", [described("gone", "1.0.0", "json, yanked", true)]],
+      ["bare", [line("bare", "1.0.0")]],
+    ]);
+    const cache = join(root, "cache-s");
+    const all = fishc(root, url, cache, ["search", "JSON"]);
+    assert(
+      all.code === 0 && all.err === "",
+      `fishc search: ${all.code} ${all.err}`,
+    );
+    same(
+      all.out,
+      `json = "1.0.0"     # Parse and print JSON\njsonl = "2.0.0"    # JSON lines, one value per line\nyaml = "1.0.0"     # YAML, a superset of JSON\n`,
+      "every match",
+    );
+    same(
+      fishc(root, url, cache, ["search", "json", "--limit", "1"]).out,
+      `json = "1.0.0"    # Parse and print JSON\n... and 2 more; show them with --limit 3\n`,
+      "a limit",
+    );
+    same(
+      fishc(root, url, cache, ["search", "json", "lines"]).out,
+      `jsonl = "2.0.0"    # JSON lines, one value per line\n`,
+      "every word",
+    );
+    same(
+      fishc(root, url, cache, ["search", "bare"]).out,
+      `bare = "1.0.0"\n`,
+      "no description",
+    );
+    same(
+      fishc(root, url, cache, ["search", "zzz"]).out,
+      "no package in the registry matches 'zzz'\n",
+      "no match",
+    );
+    same(
+      fishc(root, url, cache, ["search"]).err,
+      "usage: fishc search <query>... [--limit <n>]",
+      "no query",
+    );
+    same(
+      fishc(root, url, cache, ["search", "json", "--limit", "0"]).err,
+      "fishc search: --limit takes a number of packages, 1 or more",
+      "a bad limit",
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);
+
+// An index line for `name` at `version` publish marked as using unsafe.
+function unsafeLine(
+  name: string,
+  version: string,
+  deps: [string, string][] = [],
+): string {
+  return `{"name":${JSON.stringify(name)},"version":${JSON.stringify(version)},"dependencies":${depsJson(deps)},"sha256":${JSON.stringify(SHA)},"yanked":false,"unsafe":true}`;
+}
+
+test(
+  "fishc info shows a package's versions and dependencies, marking yanked versions and unsafe",
+  () => {
+    const root = scratch("fish-registry-");
+    const url = index(root, "reg-i", [
+      [
+        "json",
+        [
+          described("json", "1.0.0", "Parse and print JSON"),
+          line("json", "1.2.0", [
+            ["fast", "^1.0.0"],
+            ["text", "^2.0.0"],
+          ]),
+          described("json", "1.3.0", "Broken", true),
+        ],
+      ],
+      [
+        "fast",
+        [
+          line("fast", "1.0.0"),
+          unsafeLine("fast", "1.1.0", [["cbits", "^0.1.0"]]),
+        ],
+      ],
+      ["cbits", [unsafeLine("cbits", "0.1.0")]],
+      ["text", [line("text", "2.0.0")]],
+      ["gone", [line("gone", "1.0.0", [], true)]],
+      ["lost", [line("lost", "1.0.0", [["nowhere", "^1.0.0"]])]],
+    ]);
+    const cache = join(root, "cache-i");
+    const json = fishc(root, url, cache, ["info", "json"]);
+    assert(
+      json.code === 0 && json.err === "",
+      `fishc info: ${json.code} ${json.err}`,
+    );
+    same(
+      json.out,
+      `json 1.2.0\nversions:\n  1.3.0 (yanked)\n  1.2.0\n  1.0.0\ndependencies of 1.2.0:\n  fast = "^1.0.0" -> 1.1.0, uses unsafe\n  text = "^2.0.0" -> 2.0.0\n  cbits 0.1.0 (indirect), uses unsafe\n`,
+      "a package with dependencies",
+    );
+    same(
+      fishc(root, url, cache, ["info", "cbits"]).out,
+      `cbits 0.1.0\nversions:\n  0.1.0 (uses unsafe)\ndependencies: none\n`,
+      "no dependencies",
+    );
+    same(
+      fishc(root, url, cache, ["info", "gone"]).out,
+      `gone 1.0.0\nversions:\n  1.0.0 (yanked)\ndependencies: none\n`,
+      "every version yanked",
+    );
+    const lost = fishc(root, url, cache, ["info", "lost"]).out;
+    assert(
+      lost.startsWith(
+        `lost 1.0.0\nversions:\n  1.0.0\ndependencies of 1.0.0:\n  nowhere = "^1.0.0"\n  they don't resolve: `,
+      ),
+      `a graph that doesn't resolve: ${lost}`,
+    );
+    same(
+      fishc(root, url, cache, ["info", "nope"]).err,
+      `fishc info: the registry '${url}' has no package 'nope'`,
+      "a package the registry lacks",
+    );
+    same(
+      fishc(root, url, cache, ["info"]).err,
+      "usage: fishc info <name>",
+      "no name",
+    );
+    assert(
+      fishc(root, url, cache, ["info", "Bad!"]).err.startsWith(
+        "fishc info: 'Bad!' isn't a package name: ",
+      ),
+      "a bad name",
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);
+
+test(
+  "fishc outdated lists dependencies with newer versions, within their range and beyond it",
+  () => {
+    const root = scratch("fish-registry-");
+    publish(
+      root,
+      "reg-o",
+      "aa",
+      "1.0.0",
+      `export function a(): i64 { return 1; }\n`,
+    );
+    publish(
+      root,
+      "reg-o",
+      "bb",
+      "1.0.0",
+      `export function b(): i64 { return 2; }\n`,
+    );
+    const url = publish(
+      root,
+      "reg-o",
+      "cc",
+      "1.0.0",
+      `export function c(): i64 { return 3; }\n`,
+    );
+    const cache = join(root, "cache-o");
+    const dir = app(
+      root,
+      "o",
+      [
+        ["aa", "^1.0.0"],
+        ["bb", "^1.0.0"],
+        ["cc", "^1.0.0"],
+      ],
+      `import { a } from "aa";`,
+      "a()",
+    );
+    built(build(dir, url, cache), "the first build");
+    same(
+      fishc(dir, url, cache, ["outdated"]).out,
+      "every dependency from the registry is up to date\n",
+      "nothing newer",
+    );
+    publish(
+      root,
+      "reg-o",
+      "aa",
+      "1.1.0",
+      `export function a(): i64 { return 11; }\n`,
+    );
+    publish(
+      root,
+      "reg-o",
+      "aa",
+      "2.0.0",
+      `export function a(): i64 { return 20; }\n`,
+    );
+    publish(
+      root,
+      "reg-o",
+      "bb",
+      "2.0.0",
+      `export function b(): i64 { return 20; }\n`,
+    );
+    publish(
+      root,
+      "reg-o",
+      "cc",
+      "1.0.1-beta.1",
+      `export function c(): i64 { return 4; }\n`,
+    );
+    const lock = read(join(dir, "fish.lock"));
+    const listed = fishc(dir, url, cache, ["outdated"]);
+    assert(
+      listed.code === 0 &&
+        listed.out ===
+          "name  current  wanted  latest\naa    1.0.0    1.1.0   2.0.0\nbb    1.0.0    1.0.0   2.0.0\n" &&
+        listed.err === "",
+      `fishc outdated: ${listed.code} ${listed.out} ${listed.err}`,
+    );
+    same(read(join(dir, "fish.lock")), lock, "the lock after fishc outdated");
+    same(
+      fishc(dir, url, cache, ["outdated", "aa"]).err,
+      "usage: fishc outdated",
+      "an extra argument",
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);
+
+test(
+  "fishc tree prints the resolved graph and fishc why the packages bringing one in",
+  () => {
+    const root = scratch("fish-registry-");
+    publish(
+      root,
+      "reg-t",
+      "cc",
+      "1.0.0",
+      `export function c(): i64 { return 3; }\n`,
+    );
+    publish(
+      root,
+      "reg-t",
+      "aa",
+      "1.1.0",
+      `import { c } from "cc";\nexport function a(): i64 { return c(); }\n`,
+      [["cc", "^1.0.0"]],
+    );
+    const url = publish(
+      root,
+      "reg-t",
+      "bb",
+      "1.0.0",
+      `import { c } from "cc";\nexport function b(): i64 { return c(); }\n`,
+      [["cc", "^1.0.0"]],
+    );
+    const cache = join(root, "cache-t");
+    const dir = app(
+      root,
+      "t",
+      [
+        ["aa", "^1.0.0"],
+        ["bb", "^1.0.0"],
+      ],
+      `import { a } from "aa";`,
+      "a()",
+    );
+    built(build(dir, url, cache), "the first build");
+    const lock = read(join(dir, "fish.lock"));
+    const tree = fishc(dir, url, cache, ["tree"]);
+    assert(
+      tree.code === 0 &&
+        tree.out ===
+          "app 0.1.0\n├── aa 1.1.0\n│   └── cc 1.0.0\n└── bb 1.0.0\n    └── cc 1.0.0\n" &&
+        tree.err === "",
+      `fishc tree: ${tree.code} ${tree.out} ${tree.err}`,
+    );
+    const why = fishc(dir, url, cache, ["why", "cc"]);
+    assert(
+      why.code === 0 &&
+        why.out ===
+          "cc 1.0.0\n├── aa 1.1.0\n│   └── app 0.1.0\n└── bb 1.0.0\n    └── app 0.1.0\n" &&
+        why.err === "",
+      `fishc why: ${why.code} ${why.out} ${why.err}`,
+    );
+    same(
+      read(join(dir, "fish.lock")),
+      lock,
+      "the lock after fishc tree and fishc why",
+    );
+    same(
+      fishc(dir, url, cache, ["why", "zz"]).err,
+      "fishc why: 'zz' isn't in the dependency graph",
+      "a package not in the graph",
+    );
+    same(
+      fishc(dir, url, cache, ["why"]).err,
+      "usage: fishc why <name>",
+      "no name",
+    );
+    same(
+      fishc(dir, url, cache, ["tree", "aa"]).err,
+      "usage: fishc tree",
+      "an extra argument",
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);
+
 test("lock changes are listed by name: updated, added and removed, a path package by its source", () => {
   const head = "version = 1\n";
   const entry = (name: string, rest: string): string =>

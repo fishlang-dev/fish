@@ -123,7 +123,7 @@ function main() {
 // case: startup_const_computed
 // A const comptime computes stays computed while compiling.
 // mode: llvm
-// ir-not: fsh.const.doubled.state
+// ir-not: fsh.lazy.doubled
 function twice(n: i64): i64 {
   return n * 2;
 }
@@ -132,10 +132,11 @@ function main() {
   console.log(doubled);
 }
 // case: startup_const_read_early
-// A read in start-up code before the const is made is refused.
+// A read in start-up code before a const made at start-up is made is refused; one that only reads
+// and computes is made on its first read instead.
 // error: 'late' is read here before the start-up code makes it
 console.log(late);
-const late: string = process.env.LATE ?? "none";
+const late: string = (process.env.LATE ?? "none").trim();
 function main() {}
 // case: startup_const_read_early_call
 // error: 'later' is read here before the start-up code makes it
@@ -143,5 +144,5 @@ function show() {
   console.log(later);
 }
 show();
-const later: string = process.env.LATER ?? "none";
+const later: string = (process.env.LATER ?? "none").trim();
 function main() {}

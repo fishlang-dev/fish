@@ -28,14 +28,36 @@ function main() {
 // case: ffi_c_string_in_generator
 declare function strlen(s: Ptr<u8>): usize;
 
-function* lengths(): Generator<usize> {
+function* lengths(words: string[]): Generator<usize> {
   yield unsafe { strlen(cString("abc")) };
+  for (const w of words) {
+    const n = unsafe { strlen(cString(w + "!")) };
+    yield n;
+    yield unsafe { strlen(cString(w)) } * 10;
+  }
+}
+
+function main() {
+  for (const n of lengths(["a", "bcd"])) console.log(n);
+}
+// expect: 3
+// expect: 2
+// expect: 10
+// expect: 4
+// expect: 30
+// case: ffi_c_string_in_generator_kept
+declare function strlen(s: Ptr<u8>): usize;
+
+function* lengths(): Generator<usize> {
+  const p = cString("abc");
+  yield 1;
+  yield unsafe { strlen(p) };
 }
 
 function main() {
   for (const n of lengths()) console.log(n);
 }
-// error: 'cString' inside generators are not supported yet
+// error: in an async function or a generator, 'cString' is given straight to a C function
 // case: ffi_c_string_loop_exits
 declare function strlen(s: Ptr<u8>): usize;
 
@@ -228,6 +250,47 @@ declare function printf(format: Ptr<u8>, ...rest: i64[]): i32;
 
 function main() {}
 // error: a C function's variadic arguments are written last, as '...args: CVarArgs'
+// case: ffi_default_parameters
+declare function ldexp(x: f64, exp: i32 = 1): f64;
+declare function abs(n: i32 = -5): i32;
+declare function strtol(s: Ptr<u8>, end: usize = 0, base: i32 = 10): i64;
+
+function main() {
+  console.log(unsafe { ldexp(3.0) }, unsafe { ldexp(3.0, 3) });
+  console.log(unsafe { abs() }, unsafe { abs(-2) });
+  console.log(unsafe { strtol(cString("42")) }, unsafe { strtol(cString("ff"), 0, 16) });
+}
+// expect: 6 24
+// expect: 5 2
+// expect: 42 255
+// case: ffi_default_not_literal
+const BASE: i32 = 10;
+declare function strtol(s: Ptr<u8>, end: usize, base: i32 = BASE): i64;
+
+function main() {}
+// error: a C function's default is given in place of the argument at each call leaving it out, so it is a literal, as in '= 0'
+// case: ffi_default_before_required
+declare function ldexp(x: f64 = 1.0, exp: i32): f64;
+
+function main() {}
+// error: a parameter with a default has to come after the required ones
+// case: ffi_default_wrong_type
+declare function abs(n: i32 = true): i32;
+
+function main() {
+  console.log(unsafe { abs() });
+}
+// error: boolean
+// case: ffi_default_variadic
+declare function printf(format: Ptr<u8>, width: i32 = 0, ...args: CVarArgs): i32;
+
+function main() {}
+// error: a variadic C function's parameters can't have defaults
+// case: ffi_optional_parameter
+declare function abs(n?: i32): i32;
+
+function main() {}
+// error: a C function's parameter can't be optional, since C has no empty value to pass; give it a default, as in 'flags: i32 = 0'
 // case: ffi_string_parameter
 declare function puts(s: string): i32;
 

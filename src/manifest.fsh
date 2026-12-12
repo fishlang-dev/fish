@@ -50,6 +50,7 @@ export type Dependency = {
 // `edition`: "ts-compat" marks TypeScript not yet migrated, which a build refuses and `fishc lint`
 // reads; "rc" holds objects reference-counted, as `src/refcounted.fsh` lowers them.
 // `rustDependencies` is the `[rust-dependencies]` table, when the manifest has one.
+// `devDependencies` is the `[dev-dependencies]` table, when it has one: packages only its tests import.
 // `capabilities` is what the package says it uses of what a dependency must be granted, and
 // `capabilitiesStated` says it gives that list: a dependency without one is refused once it uses any.
 // `reads`: the globs `[comptime] reads` lists, the package's files comptime may read.
@@ -64,6 +65,8 @@ export type Dependency = {
 // `devProfile` and `releaseProfile`: what `[profile.dev]` and `[profile.release]` set for a build
 // without and with `--release`, each flag given on the command line overriding its key.
 // `lint`: the level `[lint]` gives each `fishc lint` rule it names, by rule id.
+// `description`, `license` (an SPDX expression), `repository` and `authors` describe the package
+// to the registry; `fishc publish` needs the first two.
 export type Manifest = {
   name: string;
   version: string;
@@ -73,12 +76,15 @@ export type Manifest = {
   capabilities: Capability[];
   capabilitiesStated?: true;
   dependencies: Dependency[];
+  devDependencies?: Dependency[];
   rustDependencies?: RustDependency[];
   registry?: string;
   reads?: string[];
   include?: string[];
   exclude?: string[];
   fmtExclude?: string[];
+  fmtWidth?: i64;
+  fmtSortImports?: boolean;
   sqlSchema?: string;
   stylesheet?: string;
   i18nSource?: string;
@@ -89,6 +95,13 @@ export type Manifest = {
   devProfile?: BuildProfile;
   releaseProfile?: BuildProfile;
   lint?: LintLevel[];
+  description?: string;
+  license?: string;
+  repository?: string;
+  authors?: string[];
+  distTargets?: string[];
+  scripts?: Script[];
+  links?: string[];
   dir: string;
 };
 // A `fishc lint` rule's level in `[lint]`: `off` neither reports nor fixes it, `warn` reports it
@@ -102,6 +115,9 @@ export type BuildProfile = {
   overflowChecks?: boolean;
   panic?: "unwind" | "abort";
 };
+
+// A `[scripts]` entry: a name `fishc run <name>` runs, and the shell command it stands for.
+export type Script = { name: string; command: string };
 // An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
 // if it has one standing for any text, and `targets` the paths inside the package it stands for,
 // tried in order, each taking that text in place of its own `*`.
@@ -203,14 +219,20 @@ export function readManifest(src: string, dir: string): Manifest {
         "exclude",
         "unstable",
         "toolchain",
+        "description",
+        "license",
+        "repository",
+        "authors",
+        "links",
       ],
     ],
     ["dependencies", []],
+    ["dev-dependencies", []],
     ["rust-dependencies", []],
     ["registry", ["url"]],
     ["comptime", ["reads"]],
     ["sql", ["schema"]],
-    ["fmt", ["exclude"]],
+    ["fmt", ["exclude", "width", "sortImports"]],
     ["lint", []],
     ["jsx", ["stylesheet"]],
     ["i18n", ["source"]],
@@ -220,6 +242,8 @@ export function readManifest(src: string, dir: string): Manifest {
     ["profile", []],
     ["profile.dev", PROFILE_KEYS.clone()],
     ["profile.release", PROFILE_KEYS.clone()],
+    ["dist", ["targets"]],
+    ["scripts", []],
   ]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
@@ -228,7 +252,10 @@ export function readManifest(src: string, dir: string): Manifest {
       name.startsWith("workspace.dependencies.")
     )
       continue;
-    if (name.startsWith("dependencies.")) {
+    if (
+      name.startsWith("dependencies.") ||
+      name.startsWith("dev-dependencies.")
+    ) {
       if (Array.isArray(found))
         throw catalogued(
           "E0905",
@@ -259,9 +286,11 @@ export function readManifest(src: string, dir: string): Manifest {
     for (const { key } of found.keys.values()) {
       if (
         name !== "dependencies" &&
+        name !== "dev-dependencies" &&
         name !== "rust-dependencies" &&
         name !== "paths" &&
         name !== "lint" &&
+        name !== "scripts" &&
         !keys.includes(key.value)
       ) {
         if (name === "profile")
@@ -329,6 +358,21 @@ export function readManifest(src: string, dir: string): Manifest {
     );
   const chosen: Edition = named;
   const dependencies = dependenciesIn(tables, "dependencies");
+  const dev =
+    tables.has("dev-dependencies") ||
+    [...tables.keys()].some((t) => t.startsWith("dev-dependencies."))
+      ? dependenciesIn(tables, "dev-dependencies")
+      : undefined;
+  if (dev !== undefined) {
+    for (const d of dev)
+      if (dependencies.some((o) => o.name === d.name))
+        throw new CompileError(
+          "E0905",
+          `'${d.name}' is under [dependencies] already, which tests can import too; list it once`,
+          d.start,
+          d.end,
+        );
+  }
   const capabilities = capabilityList(pkg.keys.get("capabilities"));
   let rustDependencies: RustDependency[] | undefined = undefined;
   const crates = tables.get("rust-dependencies");
@@ -381,6 +425,12 @@ export function readManifest(src: string, dir: string): Manifest {
     fmt === undefined || Array.isArray(fmt)
       ? undefined
       : globList(fmt.keys, "exclude");
+  const sortImports =
+    fmt === undefined || Array.isArray(fmt)
+      ? undefined
+      : flagIn(fmt.keys, "sortImports");
+  const fmtWidth =
+    fmt === undefined || Array.isArray(fmt) ? undefined : columnsIn(fmt.keys);
   let made: Manifest = {
     name: name.value,
     version: version.value,
@@ -394,6 +444,7 @@ export function readManifest(src: string, dir: string): Manifest {
     dir,
   };
   if (pkg.keys.has("capabilities")) made.capabilitiesStated = true;
+  if (dev !== undefined) made.devDependencies = dev;
   if (reads !== undefined) made.reads = reads;
   const schema = packagePath(tables.get("sql"), "schema");
   if (schema !== undefined) made.sqlSchema = schema;
@@ -421,17 +472,193 @@ export function readManifest(src: string, dir: string): Manifest {
   if (include !== undefined) made.include = include;
   if (exclude !== undefined) made.exclude = exclude;
   if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
+  if (sortImports !== undefined) made.fmtSortImports = sortImports;
+  if (fmtWidth !== undefined) made.fmtWidth = fmtWidth;
   const unstable = featureList(pkg.keys);
   if (unstable !== undefined) made.unstable = unstable;
   const toolchain = toolchainIn(pkg);
   if (toolchain !== undefined) made.toolchain = toolchain;
-  const dev = profileIn(tables.get("profile.dev"));
-  if (dev !== undefined) made.devProfile = dev;
+  const devProfile = profileIn(tables.get("profile.dev"));
+  if (devProfile !== undefined) made.devProfile = devProfile;
   const release = profileIn(tables.get("profile.release"));
   if (release !== undefined) made.releaseProfile = release;
   const lint = lintLevels(tables.get("lint"));
   if (lint !== undefined) made.lint = lint;
+  const links = linkList(pkg.keys);
+  if (links !== undefined) made.links = links;
+  const dist = tables.get("dist");
+  const distTargets =
+    dist === undefined || Array.isArray(dist)
+      ? undefined
+      : targetList(dist.keys);
+  if (distTargets !== undefined) made.distTargets = distTargets;
+  const scripts = scriptsIn(tables);
+  if (scripts.length > 0) made.scripts = scripts;
+  const description = textIn(pkg.keys, "description", true);
+  if (description !== undefined) {
+    if (description.value.trim() === "")
+      throw new CompileError(
+        "E0905",
+        "the description is empty; say in a sentence what the package does",
+        description.start,
+        description.end,
+      );
+    made.description = description.value;
+  }
+  const license = textIn(pkg.keys, "license", true);
+  if (license !== undefined) {
+    if (!spdxExpression(license.value))
+      throw new CompileError(
+        "E0905",
+        `'${license.value}' isn't an SPDX license expression, such as "MIT", "Apache-2.0 OR MIT" or "GPL-2.0-or-later WITH Classpath-exception-2.0"`,
+        license.start,
+        license.end,
+      );
+    made.license = license.value;
+  }
+  const repository = textIn(pkg.keys, "repository", true);
+  if (repository !== undefined) {
+    if (!/^[a-z][a-z0-9+.-]*:\/\/[^\s/]+\S*$/i.test(repository.value))
+      throw new CompileError(
+        "E0905",
+        `'${repository.value}' isn't a URL; name the repository as in repository = "https://github.com/owner/name"`,
+        repository.start,
+        repository.end,
+      );
+    made.repository = repository.value;
+  }
+  const authors = authorList(pkg.keys);
+  if (authors !== undefined) made.authors = authors;
   return made;
+}
+
+// `[scripts]`, as in `test = "fishc test"`: each a shell command, as package.json's scripts are.
+/** @throws {CompileError} */
+export function scriptsIn(tables: Ref<Map<string, Table | Table[]>>): Script[] {
+  const table = tables.get("scripts");
+  if (table === undefined || Array.isArray(table)) return [];
+  let out: Script[] = [];
+  for (const e of table.keys.values()) {
+    const command: Ref<TomlValue> = e.value.value;
+    if (typeof command !== "string" || command.trim() === "")
+      throw catalogued(
+        "E0905",
+        "manifest.scriptForm",
+        [],
+        e.value.start,
+        e.value.end,
+      );
+    out.push({ name: e.key.value, command: `${command}` });
+  }
+  return out;
+}
+
+// The targets `fishc dist` builds a self-contained binary for: macOS links only the system's own
+// libraries, having no static libc, and Linux links musl in statically.
+export const DIST_TARGETS = [
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "aarch64-unknown-linux-musl",
+  "x86_64-unknown-linux-musl",
+];
+
+// `targets = ["aarch64-apple-darwin", ...]` under [dist].
+/** @throws {CompileError} */
+function targetList(keys: Ref<Entries>): string[] | undefined {
+  const found = keys.get("targets");
+  if (found === undefined) return undefined;
+  const list = found.value.value;
+  if (!Array.isArray(list))
+    throw catalogued(
+      "E0905",
+      "manifest.distForm",
+      [],
+      found.value.start,
+      found.value.end,
+    );
+  let out: string[] = [];
+  for (const t of list) {
+    const triple: Ref<TomlValue> = t.value;
+    if (typeof triple !== "string")
+      throw catalogued("E0905", "manifest.distForm", [], t.start, t.end);
+    if (triple.endsWith("-unknown-linux-gnu"))
+      throw catalogued(
+        "E0905",
+        "manifest.distGlibc",
+        [triple, triple.replace(/-gnu$/, "-musl")],
+        t.start,
+        t.end,
+      );
+    if (!DIST_TARGETS.some((d) => d === triple))
+      throw catalogued(
+        "E0905",
+        "manifest.distTarget",
+        [triple, DIST_TARGETS.join(", ")],
+        t.start,
+        t.end,
+      );
+    if (out.some((d) => d === triple))
+      throw catalogued("E0905", "manifest.distTwice", [triple], t.start, t.end);
+    out.push(triple);
+  }
+  return out;
+}
+
+// `authors = ["Ada <ada@example.com>", ...]` under [package].
+/** @throws {CompileError} */
+function authorList(keys: Ref<Entries>): string[] | undefined {
+  const found = keys.get("authors");
+  if (found === undefined) return undefined;
+  const form = `'authors' is a list of names, each with an optional email, as in authors = ["Ada Lovelace <ada@example.com>"]`;
+  const list = found.value.value;
+  if (!Array.isArray(list))
+    throw new CompileError("E0905", form, found.value.start, found.value.end);
+  let out: string[] = [];
+  for (const a of list) {
+    const author: Ref<TomlValue> = a.value;
+    if (typeof author !== "string" || author.trim() === "")
+      throw new CompileError("E0905", form, a.start, a.end);
+    out.push(author);
+  }
+  return out;
+}
+
+// Whether `text` is an SPDX license expression by its grammar: license ids (`MIT`, `GPL-2.0+`,
+// `LicenseRef-x`) joined by AND and OR, an id optionally followed by WITH and an exception, and
+// parentheses. The ids aren't checked against SPDX's list.
+export function spdxExpression(text: string): boolean {
+  const tokens = text.match(/\(|\)|[^\s()]+/g);
+  if (tokens === null) return false;
+  const id = /^[A-Za-z0-9][A-Za-z0-9.-]*\+?$/;
+  // Whether a term has just ended, so an operator or ')' may follow; whether that term is a bare
+  // license id, which alone takes WITH; and how many '(' are open.
+  let ended = false;
+  let bare = false;
+  let depth = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    const named = t !== "AND" && t !== "OR" && t !== "WITH" && id.test(t);
+    if (!ended && t === "(") depth++;
+    else if (!ended && named) bare = true;
+    else if (ended && t === ")" && depth > 0) {
+      depth--;
+      bare = false;
+    } else if (ended && (t === "AND" || t === "OR")) {
+      ended = false;
+      continue;
+    } else if (
+      ended &&
+      bare &&
+      t === "WITH" &&
+      i + 1 < tokens.length &&
+      id.test(tokens[i + 1]!)
+    ) {
+      i++;
+      bare = false;
+    } else return false;
+    ended = t !== "(";
+  }
+  return ended && depth === 0;
 }
 
 // `[lint]`, as in `R3 = "off"` or `A1 = "error"`: each key a `fishc lint` rule's id, each value its level.
@@ -590,6 +817,31 @@ function featureList(keys: Ref<Entries>): string[] | undefined {
     if (typeof feature !== "string" || !/^[\w.-]+$/.test(feature))
       throw catalogued("E0905", "manifest.unstableForm", [], f.start, f.end);
     out.push(feature);
+  }
+  return out;
+}
+
+// `links = ["sqlite3", ...]` under [package]: the C libraries every program built from the package
+// links, as `--link` names them. A dependency's manifest writes these, so none may be a flag or a path.
+/** @throws {CompileError} */
+function linkList(keys: Ref<Entries>): string[] | undefined {
+  const found = keys.get("links");
+  if (found === undefined) return undefined;
+  const list = found.value.value;
+  if (!Array.isArray(list))
+    throw catalogued(
+      "E0905",
+      "manifest.linksForm",
+      [],
+      found.value.start,
+      found.value.end,
+    );
+  let out: string[] = [];
+  for (const l of list) {
+    const name: Ref<TomlValue> = l.value;
+    if (typeof name !== "string" || !/^\w[\w.+-]*$/.test(name))
+      throw catalogued("E0905", "manifest.linksForm", [], l.start, l.end);
+    if (!out.includes(`${name}`)) out.push(`${name}`);
   }
   return out;
 }
@@ -784,6 +1036,22 @@ function globList(keys: Ref<Entries>, key: string): string[] | undefined {
   return out;
 }
 
+// `width = 100` under [fmt]: the column the formatter lays lines out to.
+/** @throws {CompileError} */
+function columnsIn(keys: Ref<Entries>): i64 | undefined {
+  const found = keys.get("width");
+  if (found === undefined) return undefined;
+  const written = found.value.value;
+  if (typeof written !== "number" || written < 1)
+    throw new CompileError(
+      "E0905",
+      "[fmt] width is a whole number of columns, as in width = 100",
+      found.value.start,
+      found.value.end,
+    );
+  return written;
+}
+
 // The dependencies under the table `table`, written inline in it or each as `[<table>.<name>]`.
 /** @throws {CompileError} */
 export function dependenciesIn(
@@ -884,6 +1152,23 @@ function textIn(
       found.value.end,
     );
   return { value: written, start: found.value.start, end: found.value.end };
+}
+
+// The boolean at `field` in `keys`, if it is there; anything else there is refused.
+/** @throws {CompileError} */
+function flagIn(keys: Ref<Entries>, field: string): boolean | undefined {
+  const found = keys.get(field);
+  if (found === undefined) return undefined;
+  const written = found.value.value;
+  if (typeof written !== "boolean")
+    throw catalogued(
+      "E0905",
+      "manifest.boolean",
+      [field],
+      found.value.start,
+      found.value.end,
+    );
+  return written;
 }
 
 /** @throws {CompileError} */
@@ -1383,12 +1668,13 @@ export type PackageTemplate = {
 };
 
 // A new package named `name` in `dir`: its manifest, with `notes` under its [dependencies], and
-// the template's files, or else a greeting entry, and a `.gitignore`, each only where there is
-// none, so a directory already holding code keeps it.
+// the template's files, or else a greeting entry, or for a library a `lib` with an example test,
+// and a `.gitignore`, each only where there is none, so a directory already holding code keeps it.
 /** @throws {IoError} */
 export function createPackage(
   dir: string,
   name: string,
+  lib = false,
   template?: PackageTemplate,
   version: string = "0.1.0",
   notes: string = "",
@@ -1397,7 +1683,7 @@ export function createPackage(
   const tables = template !== undefined ? template.manifest : "";
   writeFileSync(
     join(dir, MANIFEST),
-    `[package]\nname = "${name}"\nversion = "${version}"\n${tables}\n[dependencies]\n${notes}`,
+    `[package]\nname = "${name}"\nversion = "${version}"\n${lib ? `lib = "src/lib.fsh"\n` : ""}${tables}\n[dependencies]\n${notes}`,
   );
   if (template !== undefined) {
     for (const f of template.files) {
@@ -1407,11 +1693,13 @@ export function createPackage(
       writeFileSync(at, f.text);
     }
   }
-  const entry = join(dir, "src", "main.fsh");
+  const entry = join(dir, "src", lib ? "lib.fsh" : "main.fsh");
   if (!existsSync(entry))
     writeFileSync(
       entry,
-      `function main() {\n  console.log("Hello from ${name}!");\n}\n`,
+      lib
+        ? LIB_TEMPLATE
+        : `function main() {\n  console.log("Hello from ${name}!");\n}\n`,
     );
   const ignore = join(dir, ".gitignore");
   if (!existsSync(ignore))
@@ -1421,25 +1709,37 @@ export function createPackage(
     );
 }
 
+const LIB_TEMPLATE = `export function add(a: i64, b: i64): i64 {
+  return a + b;
+}
+
+test("add sums two numbers", () => {
+  assert(add(2, 3) === 5);
+});
+`;
+
 // Whether `dir` is missing or holds nothing, so a new package can be made there.
 /** @throws {IoError} */
 export function vacant(dir: string): boolean {
   return !existsSync(dir) || readdirSync(dir).length === 0;
 }
 
-// `fish.toml`'s text with `line` added to its [dependencies], after the last entry there or a new
-// table at the end, every other byte as it was.
-export function withDependency(src: string, line: string): string {
+// `fish.toml`'s text with `line` added to its `table`, [dependencies] or [rust-dependencies], after
+// the last entry there or a new table at the end, every other byte as it was.
+export function withDependency(
+  src: string,
+  line: string,
+  table: string = "dependencies",
+): string {
   // A file written with CRLF line ends keeps them.
   const eol = src.includes("\r\n") ? "\r\n" : "\n";
   let lines = src.split("\n");
+  const headers = [`[${table}]`, `["${table}"]`, `['${table}']`];
   const header = lines.findIndex((l) =>
-    /^\s*\[\s*("dependencies"|'dependencies'|dependencies)\s*\]\s*(#.*)?\r?$/.test(
-      l,
-    ),
+    headers.includes(l.replace(/#.*$/, "").replace(/\s+/g, "")),
   );
   if (header < 0)
-    return `${src}${src === "" || src.endsWith("\n") ? "" : eol}${eol}[dependencies]${eol}${line}${eol}`;
+    return `${src}${src === "" || src.endsWith("\n") ? "" : eol}${eol}[${table}]${eol}${line}${eol}`;
   let at = header as usize;
   for (let i = at + 1; i < lines.length && !/^\s*\[/.test(lines[i]!); i++)
     if (/^\s*[^\s#]/.test(lines[i]!)) at = i;
@@ -1449,5 +1749,19 @@ export function withDependency(src: string, line: string): string {
   if (last) lines[at] += eol === "\r\n" ? "\r" : "";
   else if (eol === "\r\n") line += "\r";
   lines.splice((at + 1) as i64, 0, line);
+  return lines.join("\n");
+}
+
+// `fish.toml`'s text without the dependency `dep`: the lines its entry is written over, or a
+// `[dependencies.<name>]` table from its header through its last entry, every other byte as it was.
+export function withoutDependency(src: string, dep: Ref<Dependency>): string {
+  let lines = src.split("\n");
+  const first = src.slice(0, dep.start as i64).split("\n").length - 1;
+  let last = src.slice(0, (dep.end - 1) as i64).split("\n").length - 1;
+  if (src.slice(dep.start as i64, (dep.start + 1) as i64) === "[") {
+    for (let i = first + 1; i < lines.length && !/^\s*\[/.test(lines[i]!); i++)
+      if (/^\s*[^\s#]/.test(lines[i]!)) last = i;
+  }
+  lines.splice(first as i64, (last - first + 1) as i64);
   return lines.join("\n");
 }

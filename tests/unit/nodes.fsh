@@ -521,6 +521,9 @@ function inPlace(): string[] {
     // reads the edit, which the node owns there;
     "check.fsh: m.body = cloneStmts(statements);",
     "check.fsh: s.body = cloneStmts(statements);",
+    // a file's statements just parsed, before any tree holds them, its CommonJS forms read as ES
+    // ones under the ids they had;
+    "modules.fsh: if (lowered !== undefined) statements[i] = lowered;",
     // a file's statements lent to linking and put back where they were;
     "modules.fsh: let taken = m.statements.splice(0);",
     // a package's function just made, given the overloads it lists before any tree holds it;

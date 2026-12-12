@@ -214,8 +214,9 @@ const CONSOLE_PRINTS = new Set([
   "group",
   "assert",
   "trace",
+  "table",
 ]);
-const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group"]);
+const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group", "table"]);
 // The console methods taking a label, or nothing: what they print the runtime writes.
 export const CONSOLE_LABELS = new Set(["time", "timeEnd", "count", "groupEnd"]);
 
@@ -259,7 +260,9 @@ export function missingMember(e: Ref<Expr>, err: CompileError): CompileError {
     "expr.consoleNoMember",
     [
       e.name,
-      [...CONSOLE_PRINTS, ...CONSOLE_LABELS].map((m) => `'${m}'`).join(", "),
+      [...CONSOLE_PRINTS, ...CONSOLE_LABELS, "dir"]
+        .map((m) => `'${m}'`)
+        .join(", "),
     ],
     e.start,
     e.end,
@@ -428,6 +431,8 @@ export class ContextState {
   matching: boolean[] = [];
   // Whether the body is a closure written inside `unsafe`.
   unsafe: boolean = false;
+  // The `cString(...)` calls written straight as a C function's arguments.
+  cArgs: NodeSet<Expr> = new NodeSet<Expr>();
 }
 
 export interface Context {
@@ -674,6 +679,9 @@ export interface Context {
     unsafe: boolean | undefined,
     owning: boolean | undefined,
   ): ClosureType;
+  // Whether a function written in a body takes an interface, which makes it generic.
+  /** @throws {CompileError} */
+  takesInterface(this: Mut<this>, params: Ref<Param[]>): boolean;
   // Makes a generic arrow written as a value a generic function of its own, the arrow its name.
   /** @throws {CompileError} */
   liftArrow(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>): Expr;
@@ -688,6 +696,9 @@ export interface Context {
   // The bounds of a body's implicit type parameters, by parameter index.
   /** @throws {CompileError} */
   implicitOf(this: Mut<this>, f: BodyId): Map<usize, Bound>;
+  // A parameter's type as written, read in its function's own sight and with no type parameters.
+  /** @throws {CompileError} */
+  writtenParamType(this: Mut<this>, f: BodyId, i: usize): Type;
   // The type an arrow argument of a generic body is checked against, once the others are known.
   /** @throws {CompileError} */
   callbackType(
@@ -709,6 +720,14 @@ export interface Context {
   ): void;
   // Whether a variable whose type is still open takes `to`, for a use needing it.
   infer(this: Mut<this>, e: Ref<Expr>, to: Type): boolean;
+  // Whether `e` names a `let` written with neither a type nor a value, whether its first
+  // assignment is still to come, and the type that assignment gave it.
+  untyped(
+    this: Mut<this>,
+    e: Ref<Expr>,
+  ): { waiting: boolean; type: Type | undefined } | undefined;
+  // Gives such a `let` the type of its first assigned value, for the next pass.
+  typedFirst(this: Mut<this>, e: Ref<Expr>, to: Type): void;
   // The expression checker's entry points, which a part of it checking one kind of expression
   // re-enters through, since checking an expression nests others of every kind.
   // An expression of only number literals and operators takes the number type it meets where
@@ -877,13 +896,26 @@ export interface Context {
 // The ways several Promises are awaited at once.
 export type Combiner = "all" | "race" | "allSettled" | "any";
 export const COMBINERS: string[] = ["all", "race", "allSettled", "any"];
-// The timer globals, Node's and the browser's.
+// The timer globals, Node's and the browser's, and std's behind `process.nextTick`.
 export const TIMER_CALLS = new Set([
   "setTimeout",
   "setInterval",
   "clearTimeout",
   "clearInterval",
+  "setImmediate",
+  "clearImmediate",
+  "queueMicrotask",
+  "__nextTick",
 ]);
+export const TIMER_METHODS = new Set(["unref", "ref", "hasRef"]);
+// The timers that schedule a callback, by the runtime's number for their kind.
+export const TIMER_KINDS: string[] = [
+  "setTimeout",
+  "setInterval",
+  "__nextTick",
+  "queueMicrotask",
+  "setImmediate",
+];
 
 // What a literal format does with the arguments after it, as the runtime's routine reads it:
 // the specifier each one it takes is given to, and where those left, appended, start.
@@ -1002,6 +1034,7 @@ export const MATH_FLOAT: Record<string, usize> = {
   asinh: 1,
   acosh: 1,
   atanh: 1,
+  fround: 1,
   pow: 2,
   atan2: 2,
   hypot: 2,
@@ -1128,6 +1161,9 @@ export class ExpressionsState {
   wanted = new NodeMap<Expr, Type>();
   // The T a `new Promise` or `Promise.resolve` is awaited where a T is wanted for.
   awaitedAs = new NodeMap<Expr, Type>();
+  // What the Promise of a function-typed parameter's call throws when awaited, as its type says,
+  // though the closure an instance was given may throw less.
+  promisedThrows = new NodeMap<Expr, Type>();
   // The pairs of JS shapes being compared, each taken to fit while it is.
   comparing = new TypeMap<Type, TypeSet<Type>>();
   // The pairs `passesJs` is comparing, by their ids, which a type referring to itself meets again.
@@ -1291,6 +1327,7 @@ export function stringMethods(
     isWellFormed: [[], "boolean", 0],
     toWellFormed: [[], "string", 0],
     graphemes: [[], strings, 0],
+    localeCompare: [["string"], "i64", 1],
   };
 }
 
@@ -1327,6 +1364,9 @@ export const GENERATOR_HELPERS: Record<string, string> = {
   some: "iter some",
   every: "iter every",
   find: "iter find",
+  zip: "iter zip",
+  chunk: "iter chunk",
+  withIndex: "iter with index",
 };
 // The callback methods whose callback decides yes or no.
 export const PREDICATES = new Set([
@@ -1398,12 +1438,22 @@ export const MAP_ARGUMENTS: Record<string, usize> = {
   delete: 1,
   clear: 0,
   update: 2,
+  getOrInsert: 2,
+  getOrInsertComputed: 2,
   keys: 0,
   values: 0,
   entries: 0,
   forEach: 1,
 };
-export const MAP_CHANGES = new Set(["set", "add", "delete", "clear", "update"]);
+export const MAP_CHANGES = new Set([
+  "set",
+  "add",
+  "delete",
+  "clear",
+  "update",
+  "getOrInsert",
+  "getOrInsertComputed",
+]);
 // Converting floats to an integer element with 'as' saturates at its bounds, where a typed array
 // in JavaScript wraps modulo 2 to its bit count; said wherever 'as' is suggested for that.
 export function floatInto(from: Type, to: Type): string {
@@ -1659,6 +1709,8 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
       };
     case "template":
       return { type, kind: "template", quasis: test.quasis, holes: test.holes };
+    case "regex":
+      return { type, kind: "regex", regex: test.regex, holes: test.holes };
     case "typed":
       return {
         type,
@@ -2020,7 +2072,7 @@ export function expressionForm(kind: string): string {
 
 // The name a place written in JS has, as a message shows it.
 export function placeName(e: Ref<Expr>): string {
-  return e.kind === "member" ? e.name : "undefined";
+  return e.kind === "member" || e.kind === "ident" ? e.name : "undefined";
 }
 
 // The type parameter a parameter's type names, written bare.
@@ -2072,17 +2124,6 @@ export function constAssertion(e: Ref<Expr>): boolean {
     e.type.name === "const" &&
     e.type.args.length === 0
   );
-}
-
-// Refuses `%j` in a literal format, where it would take an argument.
-/** @throws {CompileError} */
-export function unformattableFormat(first: Ref<Expr>, count: usize): void {
-  if (
-    first.kind !== "string" ||
-    !formatPlan(first.value, count).specs.includes("j")
-  )
-    return;
-  throw catalogued("E0801", "expr.formatJson", [], first.start, first.end);
 }
 
 export function combinerNamed(name: string): Combiner | undefined {
@@ -2482,13 +2523,6 @@ export function brandBase(typing: Ref<Typing>, t: Type): Type {
 export function membersOf(typing: Ref<Typing>, t: Type): Type[] {
   const r = recOf(typing, t);
   return r !== undefined && r.kind === "union" ? r.members.slice() : [t];
-}
-
-// `%j`, JSON, in a literal format, where it would take an argument.
-/** @throws {CompileError} */
-export function unformattable(args: Ref<Expr[]>, from: usize = 0): void {
-  if (args.length < from + 2) return;
-  unformattableFormat(args[from]!, args.length - from);
 }
 
 // Whether a union holds `t` as one of its members.

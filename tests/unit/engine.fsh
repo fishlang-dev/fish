@@ -329,6 +329,68 @@ test(
   { timeout: 30_000 },
 );
 
+function calling(): string {
+  return `import { evaluate } from "std:engine";
+
+const SOURCE = "export default { n: 1, add(a, b) { return this.n + a + b; }, twice: (s) => s + s, boom() { throw new RangeError('too far'); }, raw() { throw 'plain'; } };";
+
+function run(): void throws JsError {
+  const o = evaluate(SOURCE);
+  const s = o.get("twice").call("ab");
+  if (typeof s === "string") console.log(s);
+  const n = o.invoke("add", 2, 3.5);
+  if (typeof n === "number") console.log(n);
+  const m = o.invoke("add", o.get("n"), [1, 2].length);
+  if (typeof m === "number") console.log(m);
+}
+
+function main() {
+  try {
+    run();
+  } catch (e) {
+    console.log("unexpected", e.message);
+  }
+  const o = evaluate(SOURCE);
+  try {
+    o.invoke("boom");
+  } catch (e) {
+    console.log(e.name, e.message);
+  }
+  try {
+    o.invoke("raw");
+  } catch (e) {
+    console.log(e.message);
+  }
+  try {
+    o.invoke("missing", 1);
+  } catch (e) {
+    console.log(e.message);
+  }
+  try {
+    o.get("n").call();
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+`;
+}
+
+// `call` calls a JsValue and `invoke` its method with it as this, each argument a new JS value;
+// what JS throws, or calling what isn't a function, is a JsError, and nothing leaks.
+test(
+  "JsValues are called, and their methods invoked",
+  () => {
+    const dir = scratch("fish-engine-");
+    sameRun(
+      sanitized(join(dir, "calling.fsh"), calling()),
+      "abab\n6.5\n4\nJsError too far\nplain\nnot a function\nnot a function\n",
+      "calling",
+    );
+    removed(dir);
+  },
+  { timeout: 30_000 },
+);
+
 // Builds `src` as `file` within a session allowing the test hook, into `file`.out.
 async function hookBuilt(file: string, src: string): Promise<void> {
   write(file, src);
@@ -389,7 +451,23 @@ test(
       ],
       [
         "const v = evaluate(''); v.push(1);",
-        "a 'JsValue' has no method 'push': its own are 'get', 'at', 'has', 'set' and 'setAt', and it is narrowed with 'typeof' to read it",
+        "a 'JsValue' has no method 'push': its own are 'get', 'at', 'has', 'set', 'setAt', 'call' and 'invoke', and it is narrowed with 'typeof' to read it",
+      ],
+      [
+        "const v = evaluate(''); try { v.invoke(); } catch (e) {}",
+        "'invoke' takes the method's name, as a 'string', then its arguments, as in 'v.invoke(\"push\", 1)'",
+      ],
+      [
+        "const v = evaluate(''); try { v.invoke(1); } catch (e) {}",
+        "'invoke' takes the method's name, as a 'string', not 'i64'",
+      ],
+      [
+        "const v = evaluate(''); const x = v.call(1);",
+        "must declare 'throws JsError'",
+      ],
+      [
+        "const v = evaluate(''); const f = v.invoke;",
+        "'invoke' is a method of a 'JsValue'; call it, as in 'v.invoke(...)'",
       ],
       [
         "const v = evaluate(''); const x = v.get(1);",

@@ -165,6 +165,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_semaphore_try_acquire(ptr)",
   "declare void @fsh_rt_permit_drop(ptr)",
   "declare ptr @fsh_rt_channel_new(i64, i64, ptr)",
+  "declare i64 @fsh_rt_channel_inspect(ptr, i32)",
   "declare void @fsh_rt_channel_release(ptr)",
   "declare i32 @fsh_rt_channel_send(ptr, ptr, ptr, ptr)",
   "declare i32 @fsh_rt_channel_receive(ptr, ptr, ptr, ptr)",
@@ -202,6 +203,12 @@ export const RUNTIME = [
   "declare i32 @fsh_rt_js_has(ptr, ptr, ptr)",
   "declare ptr @fsh_rt_js_export(ptr, i64, ptr, ptr)",
   "declare ptr @fsh_rt_js_call(ptr, ptr, i64, ptr, ptr)",
+  "declare ptr @fsh_rt_js_try_call(ptr, ptr, i64, ptr, ptr, ptr)",
+  "declare void @fsh_rt_js_raise(ptr)",
+  "declare i32 @fsh_rt_js_raising()",
+  "declare ptr @fsh_rt_js_error(ptr, ptr)",
+  "declare ptr @fsh_rt_js_apply(ptr, i64, ptr, ptr, ptr)",
+  "declare ptr @fsh_rt_js_invoke(ptr, ptr, i64, ptr, ptr, ptr)",
   "declare ptr @fsh_rt_js_of_string(ptr)",
   "declare ptr @fsh_rt_js_of_number(double)",
   "declare ptr @fsh_rt_js_of_boolean(i32)",
@@ -307,6 +314,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_spawn_now(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr)",
   "declare ptr @fsh_rt_spawn_blocking(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr)",
   "declare i32 @fsh_rt_run(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr, ptr)",
+  "declare void @fsh_rt_on_start(ptr)",
   "declare ptr @fsh_rt_str_from_cstring(ptr)",
   "declare ptr @fsh_rt_str_from_u64(i64)",
   "declare ptr @fsh_rt_str_from_i128(i128)",
@@ -341,6 +349,7 @@ export const RUNTIME = [
   "declare void @fsh_rt_json_u64(ptr, i64)",
   "declare void @fsh_rt_json_f64(ptr, double, i32)",
   "declare void @fsh_rt_json_string(ptr, ptr)",
+  "declare void @fsh_rt_json_write_raw(ptr, ptr)",
   "declare ptr @fsh_rt_json_done(ptr)",
   "declare ptr @fsh_rt_json_shape(ptr, ptr, i64, i64, ptr, i64)",
   "declare ptr @fsh_rt_json_shape_gap(ptr, ptr, i64, i64, ptr)",
@@ -390,6 +399,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_insp_buffer(ptr, i64)",
   "declare ptr @fsh_rt_insp_node_buffer(ptr, i64)",
   "declare ptr @fsh_rt_insp_done(ptr)",
+  "declare ptr @fsh_rt_console_table(ptr)",
   "declare void @fsh_rt_sleep_cancel(ptr, ptr)",
   "declare ptr @fsh_rt_array_zeroed(i64)",
   "declare ptr @fsh_rt_text_new()",
@@ -403,8 +413,11 @@ export const RUNTIME = [
   "declare void @fsh_rt_text_f32(ptr, float)",
   "declare ptr @fsh_rt_text_done(ptr)",
   "declare ptr @fsh_rt_format(ptr, i64, ptr)",
-  "declare ptr @fsh_rt_inspect(ptr)",
+  "declare ptr @fsh_rt_inspect_with(ptr, i64, double, i32, double)",
+  "declare i64 @fsh_rt_insp_start(double)",
   "declare void @fsh_rt_args(i32, ptr)",
+  "declare i32 @fsh_rt_exiting(i32, i32)",
+  "declare void @fsh_rt_exit_hook(ptr, ptr, i32)",
   "declare i64 @fsh_rt_date_now()",
   "declare i32 @fsh_rt_file_poll(ptr, ptr, ptr, i32, ptr, ptr, ptr)",
   "declare void @fsh_rt_file_job_release(ptr)",
@@ -681,7 +694,7 @@ const escape = (text: string) => text.replaceAll("%", "%%");
 
 // Whether a value prints as text folded into the format: a primitive, a literal, a pattern, or
 // a union of those.
-function plain(typing: Ref<Typing>, t: Type): boolean {
+export function plain(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return true;
   const r = typing.rec(t);
   if (r.kind === "literal" || r.kind === "pattern") return true;

@@ -75,6 +75,10 @@ function equivalents(): Map<string, Equivalent> {
     ["url-parse", "whatwg-url", "query-string", "querystringify"],
     IN_STD("URL and URLSearchParams"),
   );
+  m.set(
+    "urlpattern-polyfill",
+    IN_STD("URLPattern, for pathnames and hostnames"),
+  );
   add(
     m,
     ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"],
@@ -302,6 +306,12 @@ function equivalents(): Map<string, Equivalent> {
     ),
   );
   m.set("mongodb", IN_STD("std:mongodb's MongoClient"));
+  m.set(
+    "mongoose",
+    IN_STD(
+      "std:mongodb's MongoClient, its collections typed as Fish types rather than through schemas",
+    ),
+  );
   m.set("amqplib", IN_STD("std:amqp's connect"));
   add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
   m.set("fs-extra", PLANNED("Directory operations"));
@@ -330,6 +340,8 @@ function equivalents(): Map<string, Equivalent> {
     IN_STD("httpsRedirect, served on port 80 beside the HTTPS server"),
   );
   m.set("cors", IN_STD("std:cors's cors"));
+  m.set("morgan", IN_STD("std:logger's logger"));
+  m.set("body-parser", IN_STD("req.json, req.text and req.formData"));
   m.set(
     "server-timing",
     IN_STD("res.timing, which serve sends unless NODE_ENV is production"),
@@ -338,6 +350,12 @@ function equivalents(): Map<string, Equivalent> {
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   m.set("etag", IN_STD("std:etag's etagOf"));
   add(m, ["apicache", "@fastify/caching"], IN_STD("std:httpcache's cache"));
+  m.set(
+    "zod",
+    IN_STD(
+      "zod's schemas lowered to Fish types while compiling, read by JSON.parse",
+    ),
+  );
   add(
     m,
     ["@pollyjs/core", "nock-record"],
@@ -743,6 +761,14 @@ function equivalents(): Map<string, Equivalent> {
     ),
   );
   return m;
+}
+
+// What a file importing the package waits on before it ports: the planned feature replacing it,
+// nothing when std does, or the package itself when nothing is mapped.
+export function waitOf(name: string): string | undefined {
+  const e = EQUIVALENTS.get(name);
+  if (e === undefined) return `package ${name}`;
+  return e.planned ? e.name : undefined;
 }
 
 function add(

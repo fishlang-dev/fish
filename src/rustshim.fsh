@@ -22,12 +22,14 @@ import {
   crossed,
   dropSymbol,
   rustClassOf,
+  rustInstanceSymbol,
   rustSymbol,
   trusted,
   type Crossing,
   type RustName,
 } from "./rust.fsh";
 import { cacheDir } from "./target.fsh";
+import { typeParamsOf } from "./generics.fsh";
 
 // Rust functions reach Fish through a shim crate fishc generates: one `extern "C"` function per
 // Rust function the program declares, which catches a panic and hands its message back to the
@@ -52,12 +54,11 @@ export function rustShim(
   // The first declaration of each, as code generation declares it; the checker makes the rest agree.
   let seen = new Map<string, InstanceId>();
   for (const id of checked.instances) {
-    const rust: Ref<RustName | undefined> = bodyOf(
-      tables.arenas,
-      tables.arenas.instanceOf(id),
-    ).rust;
-    if (rust !== undefined && !seen.has(trusted(rust).symbol))
-      seen.set(rust.symbol, id);
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (b.rust === undefined) continue;
+    const symbol = rustInstanceSymbol(b.rust, i.symbol);
+    if (!seen.has(symbol)) seen.set(symbol, id);
   }
   const called = [...seen.values()];
   if (called.length === 0) return undefined;
@@ -280,6 +281,25 @@ function typePath(c: Ref<RustClass>): string {
   return `::${c.crate.replace(/-/g, "_")}::${c.path}`;
 }
 
+// The Rust type a value crossing as `c` is given to Rust as, for a generic function's type argument:
+// a string as a `String` and an array as a `Vec`, as Rust owns them.
+function rustType(c: Ref<Crossing>): string {
+  switch (c.kind) {
+    case "plain":
+      return plainType(c);
+    case "handle":
+    case "lent":
+      return typePath(c.of);
+    case "string":
+      return "String";
+    case "array":
+      return `Vec<${rustType(c.element)}>`;
+    case "option":
+      return `Option<${rustType(c.of)}>`;
+  }
+  return "";
+}
+
 // The C parameters of the shim a crossing value takes, as Rust declares them.
 function rustParams(c: Ref<Crossing>, name: string): string[] {
   if (c.kind === "plain") return [`${name}: ${plainType(c)}`];
@@ -438,7 +458,15 @@ function wrapper(
     throw new Error(
       "internal error: a Rust shim for a function that isn't Rust",
     );
-  const { crate, path, symbol } = trusted(rust);
+  const { crate, path } = trusted(rust);
+  const symbol = rustInstanceSymbol(rust, i.symbol);
+  // A generic one's type arguments, in the declaration's order, as the Rust types they are.
+  let typeArgs: string[] = [];
+  for (const p of typeParamsOf(b)) {
+    const c = crossed(tables.typing, i.bindings.get(p.name)!, true);
+    for (const k of classesIn(c)) types.set(typePath(k), { ...k });
+    typeArgs.push(rustType(c));
+  }
   const bowner = b.owner;
   const owner =
     bowner !== undefined ? rustClassOf(tables.typing, bowner) : undefined;
@@ -493,7 +521,7 @@ function wrapper(
   if (out !== undefined) params.push(out);
   if (throws !== undefined) params.push(`err: *mut *mut u8`);
   params.push("panicked: *mut *mut c_char");
-  const call = `::${crate.replace(/-/g, "_")}::${path}(${args.join(", ")})`;
+  const call = `::${crate.replace(/-/g, "_")}::${path}${typeArgs.length > 0 ? `::<${typeArgs.join(", ")}>` : ""}(${args.join(", ")})`;
   const failed =
     error !== undefined
       ? `handle::<${typePath(error)}>(e) as *mut u8`
@@ -504,6 +532,14 @@ function wrapper(
       : given(gives, call);
   // Every reference made from a pointer Fish gave lives only as long as \`scope\`, the call.
   holders.unshift("let scope = ();");
+  // A value of a type that isn't Send keeps the task making it on this thread from now on.
+  let made: RustClass[] = gives !== undefined ? classesIn(gives) : [];
+  if (error !== undefined) made.push({ ...error });
+  const local = made.find((k) => k.local);
+  if (local !== undefined)
+    holders.unshift(
+      `if fsh_rt_task_pin() == 0 {\n            panic!("a '${typePath(local)}' is kept on the thread that made it, and this task isn't run by the runtime's workers");\n        }`,
+    );
   holders.push(fallible);
   const body = holders.join("\n        ");
   return `#[no_mangle]\npub extern "C" fn ${symbol}(${params.join(", ")})${returns} {\n    caught(panicked, || unsafe {\n        ${body}\n    })\n}\n`;
@@ -511,7 +547,7 @@ function wrapper(
 
 // The shim's source: each function calls its Rust function inside `caught`, its parameters
 // converted to what Rust's inference picks among the forms each crossing allows; each Rust type
-// gets a drop function and an assertion that it is Send.
+// gets a drop function and, unless it is `@rust.local`, an assertion that it is Send.
 /** @throws {Error} */
 function source(tables: Ref<Tables>, called: Ref<InstanceId[]>): string {
   let types = new Map<string, RustClass>();
@@ -520,7 +556,9 @@ function source(tables: Ref<Tables>, called: Ref<InstanceId[]>): string {
   const drops = [...types.values()].map((c) => {
     const named = dropSymbol({ ...c });
     const at = typePath(c);
-    const send = `const _: fn() = || {\n    fn send<T: Send + 'static>() {}\n    send::<${at}>();\n};\n\n`;
+    const send = c.local
+      ? ""
+      : `const _: fn() = || {\n    fn send<T: Send + 'static>() {}\n    send::<${at}>();\n};\n\n`;
     return `${send}#[no_mangle]\npub extern "C" fn ${named}(this: *mut ${at}, panicked: *mut *mut c_char) {\n    if !this.is_null() {\n        caught(panicked, || unsafe { drop(Box::from_raw(this)) })\n    }\n}\n`;
   });
   return `${PRELUDE}\n${[...wrappers, ...drops].join("\n")}`;
@@ -551,6 +589,7 @@ extern "C" {
     fn fsh_rt_rust_str_bytes(s: *const FishStr, length: *mut i64) -> *const u8;
     fn fsh_rt_rust_str(bytes: *const u8, length: i64) -> *mut FishStr;
     fn fsh_rt_alloc(size: i64) -> *mut u8;
+    fn fsh_rt_task_pin() -> i32;
 }
 
 // Runs f, a panic in it handed to the runtime for the call to raise as a Fish panic, and zero

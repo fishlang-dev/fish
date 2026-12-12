@@ -186,7 +186,7 @@ function member(m: Ref<ClassMember>, shape: Mut<Shape>): void {
       written: mode !== "none",
     });
   }
-  if (m.kind === "constructor") {
+  if (m.kind === "constructor" && m.body !== undefined) {
     for (const p of m.params) {
       shape.ctor.push(cloneParam(p));
       if (

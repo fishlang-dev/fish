@@ -1,11 +1,11 @@
 // Requests sent to a Router in process through its handle, with no socket: its middleware, routes
-// and notFound answer as they would under serve, for tests. The client owns the router, since a
-// Router can't be cloned.
+// and notFound answer as they would under serve, for tests. The client owns the router, as its
+// handler, since a Router can't be cloned and a request run on a task of its own takes a clone.
 export class TestClient {
-  private router: Router;
+  private handler: ServeHandler;
 
   constructor(router: Router) {
-    this.router = router;
+    this.handler = router.handler();
   }
 
   // A path is sent to http://localhost; a full URL or a Request is sent as it is.
@@ -16,6 +16,21 @@ export class TestClient {
         : new Request(TestClient.url(input), init);
     const res = await this.run(req);
     return res;
+  }
+
+  // The message of the panic the request ends in, or "" when the router answers it. The request
+  // runs on a task of its own, as under serve, so its panic ends only that task.
+  async panicOf(input: string | Request, init?: RequestInit): Promise<string> {
+    const req =
+      input instanceof Request
+        ? input
+        : new Request(TestClient.url(input), init);
+    try {
+      await spawn(__testClientSend(this.handler.clone(), req)).join();
+      return "";
+    } catch (e) {
+      return e.message.clone();
+    }
   }
 
   async get(path: string, init?: RequestInit): Promise<Response> {
@@ -64,7 +79,7 @@ export class TestClient {
       outer = __traceWords();
       traced.push(__traceRequest(req));
     }
-    const res = await this.router.handle(req);
+    const res = await __testClientSend(this.handler.clone(), req);
     if (traced.length > 0) {
       __traceEnter(outer);
       __traceServed(traced, res.status);
@@ -75,6 +90,14 @@ export class TestClient {
   private static url(input: string): string {
     return input.startsWith("/") ? "http://localhost" + input : input;
   }
+}
+
+async function __testClientSend(
+  handler: ServeHandler,
+  req: Request,
+): Promise<Response> {
+  const res = await handler(req);
+  return res;
 }
 
 export function testClient(router: Router): TestClient {

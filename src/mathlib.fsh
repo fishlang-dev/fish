@@ -19,6 +19,7 @@ import { basename, dirname, join } from "std:path";
 import { runBuildScript } from "./buildscript.fsh";
 import { newSession, type Session } from "./compilation.fsh";
 import { scalarUses } from "./layout.fsh";
+import { joinBuilds } from "./objectcache.fsh";
 import { cacheDir } from "./target.fsh";
 
 // The runtime's `Math` functions: src/runtime/math.cpp over LLVM libc's correctly rounded ones,
@@ -135,6 +136,7 @@ export type BuildSession = Session & {
   digests: Map<string, string>;
   mathUnits?: Unit[];
   backend?: string;
+  joined?: boolean;
 };
 
 // `session` given the caches building needs, keeping any it already has.
@@ -193,6 +195,10 @@ function digestOf(session: Mut<BuildSession>, path: string): string {
 // text, so a change to any of them is a new object rather than a stale one.
 /** @throws {Error | IoError} */
 export function objectPath(session: Mut<BuildSession>, u: Ref<Unit>): string {
+  if (session.joined !== true) {
+    joinBuilds();
+    session.joined = true;
+  }
   const version = clangVersion(session);
   let hash = createHash("sha256");
   hash

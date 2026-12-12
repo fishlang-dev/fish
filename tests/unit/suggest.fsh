@@ -5,7 +5,7 @@ import { join } from "std:path";
 import { CompileError } from "../../src/diag.fsh";
 import { analyze } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
-import { didYouMean, suggestion } from "../../src/suggest.fsh";
+import { didYouMean, nearest, suggestion } from "../../src/suggest.fsh";
 import { same } from "./support.fsh";
 
 function suggests(
@@ -26,6 +26,20 @@ test("the closest candidate within tsc's limits", () => {
   suggests("helpr", ["helper", "help"], "helper");
   suggests("abcdef", ["uvwxyz"], undefined);
   suggests("name", ["name"], undefined);
+});
+
+test("words that aren't identifiers: commands, flags and file names", () => {
+  assert(nearest("buidl", ["build", "check", "run"]) === "build", "a command");
+  assert(nearest("--relase", ["--release", "--out"]) === "--release", "a flag");
+  assert(
+    nearest("my-utlis", ["my-utils", "main"]) === "my-utils",
+    "a file name with a dash",
+  );
+  assert(
+    suggestion("my-utlis", ["my-utils"]) === undefined,
+    "an identifier's suggestion skips it",
+  );
+  assert(nearest("zzzz", ["build"]) === undefined, "nothing near");
 });
 
 test("a change of case beats any other edit", () => {

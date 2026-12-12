@@ -21,6 +21,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { componentMark, importPackage, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
+import { actorClasses } from "./actors.fsh";
 import { CBOR, MESSAGE_PACK, packedClass } from "./packing.fsh";
 import { flatten, type Loaded, type Module } from "./modules.fsh";
 import {
@@ -65,6 +66,13 @@ import {
   rebuiltStmts,
 } from "./rebuild.fsh";
 import { unquoteStmt } from "./unquote.fsh";
+import {
+  traceAt,
+  traceEnter,
+  traceExit,
+  traceOn,
+  traceResult,
+} from "./comptrace.fsh";
 import { markGenerated } from "./warnings.fsh";
 
 // Macros on declarations: `@name` before a top-level declaration runs `macro function name` on
@@ -558,7 +566,7 @@ type Prepared = { linked: Expr; args: Argument[]; builtin: boolean };
 
 // The checked macro code, as the host comptime runs the macros in: every function in it is
 // checked already.
-class MacroHost implements ComptimeHost {
+export class MacroHost implements ComptimeHost {
   tables: Tables;
   instances: InstanceId[];
 
@@ -572,8 +580,8 @@ class MacroHost implements ComptimeHost {
   }
 }
 
-// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@binary`, `@component.export` or
-// `.import`, or one of `@json.rename`, `@json.skip` and `@json.default`, which the compiler gives
+// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@actor`, `@binary`, `@component.export`
+// or `.import`, or one of `@json.rename`, `@json.skip` and `@json.default`, which the compiler gives
 // unless the program has its own.
 function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
   if (componentMark(d) !== undefined) return !macros.has("component");
@@ -584,7 +592,8 @@ function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
     (callee.name === "derive" ||
       callee.name === "binary" ||
       ((callee.name === "c" || callee.name === "durable") &&
-        d.kind === "ident")) &&
+        d.kind === "ident") ||
+      callee.name === "actor") &&
     !macros.has(callee.name)
   );
 }
@@ -608,6 +617,9 @@ function derived(
     return cStruct(compilation, d, exported, pending);
   if (at.kind === "ident" && at.name === "durable")
     return durable(compilation, d, exported, pending);
+  const named: Ref<Expr> = at.kind === "call" ? at.callee : at;
+  if (named.kind === "ident" && named.name === "actor")
+    return actor(compilation, d, exported, pending);
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
   if (callee.kind === "ident" && callee.name === "binary")
     return binaryField(compilation, d, exported, pending);
@@ -907,6 +919,33 @@ function durable(
   return [
     { id: nextId(compilation.ids), kind: "export", body: decl, start, end },
   ];
+}
+
+// `@actor`: a class whose calls run one at a time on a task of its own, lowered in `src/actors.fsh`
+// into its state and the handle callers hold.
+/** @throws {CompileError | Error} */
+function actor(
+  compilation: Mut<Compilation>,
+  d: Ref<Stmt>,
+  exported: boolean,
+  pending: Ref<Pending>,
+): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (pending.where !== "own")
+    throw catalogued("E1104", "macros.actorTarget", [], at.start, at.end);
+  let out = actorClasses(compilation, d, at);
+  if (!exported) return out;
+  const handle = out.pop()!;
+  const start = handle.start;
+  const end = handle.end;
+  out.push({
+    id: nextId(compilation.ids),
+    kind: "export",
+    body: handle,
+    start,
+    end,
+  });
+  return out;
 }
 
 // `@binary(...)` on a field of a class deriving Binary: the field's byte order and length prefixes,
@@ -1544,7 +1583,7 @@ function memberParams(m: Ref<ClassMember>): Ref<Param[]> | undefined {
   return undefined;
 }
 
-type Where = "own" | "member" | "param";
+type Where = "own" | "member" | "param" | "memberParam";
 type Placed = { decorator: Expr; where: Where };
 
 // Each decorator a declaration holds, with where it is written: its own, its members' and their
@@ -1562,7 +1601,7 @@ function placed(d: Ref<Stmt>): Placed[] {
       if (params !== undefined)
         for (const p of params)
           for (const x of p.decorators)
-            out.push({ decorator: cloneExpr(x), where: "param" });
+            out.push({ decorator: cloneExpr(x), where: "memberParam" });
     }
   }
   const params = paramsOf(d);
@@ -1740,32 +1779,34 @@ function decorated(loaded: Ref<Loaded>): Site[] {
   return sites;
 }
 
-// The decorator that applies next: a member's or a parameter's, nearest first, before the
-// declaration's own.
-type Pending = { where: Where; index: usize; decorator: Expr };
-/** @throws {CompileError | Error} */
+// The decorator that applies next: a member's parameter's, then the member's, then a
+// parameter's, nearest first, before the declaration's own. `index` is the member's or the
+// parameter's place, and `param` a member's parameter's.
+type Pending = { where: Where; index: usize; param: usize; decorator: Expr };
+/** @throws {Error} */
 function pendingOf(d: Ref<Stmt>): Pending {
   if (d.kind === "class") {
-    for (const m of d.members) {
-      const params = memberParams(m);
-      if (params === undefined) continue;
-      for (const p of params) {
-        if (p.decorators.length > 0)
-          throw catalogued(
-            "E0801",
-            "macros.memberParamDecorators",
-            [],
-            p.decorators[0]!.start,
-            p.decorators[0]!.end,
-          );
-      }
-    }
     for (let index: usize = 0; index < d.members.length; index++) {
-      const decorators: Ref<Expr[]> = d.members[index]!.decorators;
+      const m: Ref<ClassMember> = d.members[index]!;
+      const params = memberParams(m);
+      if (params !== undefined) {
+        for (let param: usize = 0; param < params.length; param++) {
+          const decorators: Ref<Expr[]> = params[param]!.decorators;
+          if (decorators.length > 0)
+            return {
+              where: "memberParam",
+              index,
+              param,
+              decorator: cloneExpr(decorators[decorators.length - 1]!),
+            };
+        }
+      }
+      const decorators: Ref<Expr[]> = m.decorators;
       if (decorators.length > 0)
         return {
           where: "member",
           index,
+          param: 0,
           decorator: cloneExpr(decorators[decorators.length - 1]!),
         };
     }
@@ -1778,6 +1819,7 @@ function pendingOf(d: Ref<Stmt>): Pending {
         return {
           where: "param",
           index,
+          param: 0,
           decorator: cloneExpr(decorators[decorators.length - 1]!),
         };
     }
@@ -1787,10 +1829,22 @@ function pendingOf(d: Ref<Stmt>): Pending {
     throw new Error(
       "internal error: a declaration with no decorator left to apply",
     );
-  return { where: "own", index: 0, decorator: cloneExpr(own[own.length - 1]!) };
+  return {
+    where: "own",
+    index: 0,
+    param: 0,
+    decorator: cloneExpr(own[own.length - 1]!),
+  };
 }
 
-function macroFunctions(program: Ref<Stmt[]>): Map<string, Func> {
+// How many values a macro takes before a decorator's arguments: what it is applied to, then the
+// member's index or the parameter's, or both for a member's parameter.
+function leading(where: Where): usize {
+  if (where === "own") return 1;
+  return where === "memberParam" ? 3 : 2;
+}
+
+export function macroFunctions(program: Ref<Stmt[]>): Map<string, Func> {
   let found = new Map<string, Func>();
   for (const s of program) {
     const d = declOf(s);
@@ -1815,7 +1869,7 @@ function macroOf(d: Ref<Expr>, macros: Ref<Map<string, Func>>): Func {
       written(callee.name),
       [...macros.keys()]
         .map(written)
-        .concat(["derive", "durable", "blocking", "noPanic", "probe"]),
+        .concat(["derive", "durable", "actor", "blocking", "noPanic", "probe"]),
     );
     throw hint !== ""
       ? catalogued(
@@ -1865,8 +1919,19 @@ function argumentsOf(
   constants: Mut<Stmt[]>,
 ): Argument[] {
   const macro = macroOf(d, macros);
-  const before: usize = where === "own" ? 1 : 2;
+  const before = leading(where);
   const indexed = macro.params.length > 1 && isIndex(macro.params[1]!.type);
+  if (
+    where === "memberParam" &&
+    !(indexed && macro.params.length > 2 && isIndex(macro.params[2]!.type))
+  ) {
+    throw new CompileError(
+      "E1103",
+      "a macro on a method's or constructor's parameter takes the class, the member's index and the parameter's index, as in 'macro function check(input: Ast, member: i64, param: i64): Ast'",
+      d.start,
+      d.end,
+    );
+  }
   if (before === 2 && !indexed) {
     throw catalogued(
       "E1103",
@@ -2161,7 +2226,7 @@ type Visit = { at: usize; via: string | undefined };
 // The std library, the macros, and every declaration they use, found by name, then the
 // arguments' constants.
 /** @throws {CompileError} */
-function macroProgram(
+export function macroProgram(
   program: Stmt[],
   macros: Ref<Map<string, Func>>,
   sites: Ref<Set<usize>>,
@@ -2329,7 +2394,7 @@ function run(
 ): Ran {
   const nearest: Ref<Expr> = ready.linked;
   const macro = macroOf(nearest, macros);
-  const before: usize = pending.where === "own" ? 1 : 2;
+  const before = leading(pending.where);
   const id = macroInstance(host, macro);
   // A parameter of an object or interface type makes a function generic, with no instance until
   // it is called.
@@ -2342,6 +2407,14 @@ function run(
       macro.end,
     );
   const param: Ref<Param> = macro.params[0]!;
+  if (param.type?.kind === "array")
+    throw catalogued(
+      "E1103",
+      "macros.parameterType",
+      [],
+      param.start,
+      param.end,
+    );
   const returns = host.tables.arenas.instanceOf(id).returns;
   if (
     typeof returns === "string" ||
@@ -2395,9 +2468,18 @@ function run(
   host.tables.hygienes.push(hygiene);
   let back: Hygiene | undefined = undefined;
   let result: Value = null;
+  const entry = traceOn()
+    ? traceEnter(
+        "macro",
+        [`@${macro.name}`, macro.name],
+        traceAt(host.tables.files, nearest.start),
+        [firstName(decl) ?? decl.kind],
+      )
+    : -1;
   try {
     let args: Value[] = [value];
-    if (before === 2) args.push(BigInt(pending.index));
+    if (before >= 2) args.push(BigInt(pending.index));
+    if (before === 3) args.push(BigInt(pending.param));
     for (let i: usize = 0; i < ready.args.length; i++)
       args.push(
         argumentValue(host, ready.args[i]!, pending.decorator, i, types[i]!),
@@ -2406,6 +2488,10 @@ function run(
       start: nearest.start,
       end: nearest.end,
     });
+    traceExit(entry, "");
+  } catch (e) {
+    traceExit(entry, undefined);
+    throw e;
   } finally {
     const h = host.tables.hygienes.pop();
     // An error the expansion throws names them as written too.
@@ -2478,11 +2564,18 @@ function run(
       "E1103",
       pending.where === "member"
         ? "macros.memberGaveNone"
-        : "macros.parameterGaveNone",
+        : pending.where === "memberParam"
+          ? "macros.methodParamGaveNone"
+          : "macros.parameterGaveNone",
       [written(macro.name)],
       nearest.start,
       nearest.end,
     );
+  }
+  if (entry >= 0) {
+    let gave: string[] = [];
+    for (const d of made) for (const n of namesOf(d)) gave.push(n);
+    traceResult(entry, gave.join(", "));
   }
   let rewrites = new Rewrites();
   restore(strip, decl, pending, made, rewrites);
@@ -2514,7 +2607,7 @@ function run(
 }
 
 // The instance the checked macro code compiles a macro to, found by where it is written.
-function macroInstance(
+export function macroInstance(
   host: Ref<MacroHost>,
   macro: Ref<Func>,
 ): InstanceId | undefined {
@@ -2644,7 +2737,12 @@ function constantInstance(host: Ref<MacroHost>, name: string): InstanceId {
 
 // A declaration without its decorators, and the decorators still to apply, to go back on what a
 // macro gives in its place: its own, and each member's or parameter's.
-type Strip = { own: Expr[]; members: Expr[][]; params: Expr[][] };
+type Strip = {
+  own: Expr[];
+  members: Expr[][];
+  memberParams: Expr[][][];
+  params: Expr[][];
+};
 
 function stripped(
   ids: Mut<Ids>,
@@ -2659,10 +2757,28 @@ function stripped(
         ? all.slice(0, -1)
         : [...all];
   let members: Expr[][] = [];
+  let ofMembers: Expr[][][] = [];
   let params: Expr[][] = [];
-  if (decl.kind === "class")
-    for (let i: usize = 0; i < decl.members.length; i++)
+  if (decl.kind === "class") {
+    for (let i: usize = 0; i < decl.members.length; i++) {
       members.push(later(decl.members[i]!.decorators, i, "member", pending));
+      let lists: Expr[][] = [];
+      const mine = memberParams(decl.members[i]!);
+      if (mine !== undefined) {
+        for (let k: usize = 0; k < mine.length; k++) {
+          const decorators: Ref<Expr[]> = mine[k]!.decorators;
+          lists.push(
+            pending.where === "memberParam" &&
+              pending.index === i &&
+              pending.param === k
+              ? decorators.slice(0, -1)
+              : [...decorators],
+          );
+        }
+      }
+      ofMembers.push(lists);
+    }
+  }
   const declParams = paramsOf(decl);
   if (declParams !== undefined)
     for (let i: usize = 0; i < declParams.length; i++)
@@ -2674,7 +2790,7 @@ function stripped(
       ...decl,
       id: nextId(ids),
       decorators: none,
-      members: decl.members.map((m) => withDecorators(m, [])),
+      members: decl.members.map((m) => bareMember(m)),
     };
   else if (decl.kind === "function")
     bare = {
@@ -2698,7 +2814,29 @@ function stripped(
     };
     bare = { ...decl, id: nextId(ids), body: fn };
   } else bare = cloneStmt(decl);
-  return [bare, { own, members, params }];
+  return [bare, { own, members, memberParams: ofMembers, params }];
+}
+
+// A class member without its decorators or its parameters'.
+function bareMember(m: Ref<ClassMember>): ClassMember {
+  const params = memberParams(m);
+  const kept =
+    params === undefined
+      ? cloneClassMember(m)
+      : withParams(
+          m,
+          params.map((p) => bareParam(p)),
+        );
+  return withDecorators(kept, []);
+}
+
+// A class member holding `params` in place of its own, for the kinds that have them.
+function withParams(m: Ref<ClassMember>, params: Param[]): ClassMember {
+  if (m.kind === "method") return { ...m, params };
+  if (m.kind === "constructor") return { ...m, params };
+  if (m.kind === "get" || m.kind === "set") return { ...m, params };
+  if (m.kind === "index") return { ...m, params };
+  return cloneClassMember(m);
 }
 
 // A parameter without its decorators.
@@ -2759,7 +2897,10 @@ function restore(
           : -1;
   // Decorators of members or parameters need their container back to go on.
   if (named < 0) {
-    for (const list of [...strip.members, ...strip.params]) {
+    let lists: Expr[][] = [...strip.members, ...strip.params];
+    for (const m of strip.memberParams)
+      for (const list of m) lists.push([...list]);
+    for (const list of lists) {
       if (list.length > 0)
         throw catalogued(
           "E1104",
@@ -2792,7 +2933,13 @@ function restore(
   // Each goes back to the member of the same kind and name, or the same kind when it has none,
   // or else the same place, a member taking one member's decorators.
   if (same.kind === "class" && decl.kind === "class")
-    restoreMembers(same.members, decl.members, strip.members, rewrites);
+    restoreMembers(
+      same.members,
+      decl.members,
+      strip.members,
+      strip.memberParams,
+      rewrites,
+    );
   const sameParams = paramsOf(same);
   const declParams = paramsOf(decl);
   if (
@@ -2813,17 +2960,24 @@ function memberKey(m: Ref<ClassMember>): string {
   return `${m.kind} ${m.modifiers.includes("static") ? "static " : ""}${memberName(m)}`;
 }
 
+// A member's own decorators and its parameters' go back in one replacement of the member.
 /** @throws {CompileError} */
 function restoreMembers(
   list: Ref<ClassMember[]>,
   before: Ref<ClassMember[]>,
   saved: Ref<Expr[][]>,
+  savedParams: Ref<Expr[][][]>,
   rewrites: Mut<Rewrites>,
 ) {
   let taken = new Set<usize>();
   for (let i: usize = 0; i < saved.length; i++) {
     const decorators: Ref<Expr[]> = saved[i]!;
-    if (decorators.length === 0) continue;
+    const paramLists: Ref<Expr[][]> = savedParams[i]!;
+    let first: Expr | undefined =
+      decorators.length > 0 ? cloneExpr(decorators[0]!) : undefined;
+    for (const l of paramLists)
+      if (first === undefined && l.length > 0) first = cloneExpr(l[0]!);
+    if (first === undefined) continue;
     const want = memberKey(before[i]!);
     let at = -1;
     for (let k: usize = 0; k < list.length && at < 0; k++)
@@ -2836,19 +2990,31 @@ function restoreMembers(
     )
       at = i as i64;
     if (at < 0)
-      throw catalogued(
-        "E1104",
-        "macros.tookAway",
-        [],
-        decorators[0]!.start,
-        decorators[0]!.end,
-      );
+      throw catalogued("E1104", "macros.tookAway", [], first.start, first.end);
     taken.add(at as usize);
     const target: Ref<ClassMember> = list[at as usize]!;
-    rewrites.replaceClassMember(
-      { id: target.id },
-      withDecorators(target, [...decorators, ...target.decorators]),
-    );
+    const member = withDecorators(target, [
+      ...decorators,
+      ...target.decorators,
+    ]);
+    const targetParams = memberParams(target);
+    const beforeParams = memberParams(before[i]!);
+    if (targetParams === undefined || beforeParams === undefined) {
+      rewrites.replaceClassMember({ id: target.id }, member);
+      continue;
+    }
+    const places = paramTargets(targetParams, beforeParams, paramLists);
+    let params: Param[] = [];
+    for (let k: usize = 0; k < targetParams.length; k++) {
+      const p: Ref<Param> = targetParams[k]!;
+      let back: Expr[] = [];
+      for (let s: usize = 0; s < places.length; s++)
+        if (places[s]! === (k as i64))
+          for (const x of paramLists[s]!) back.push(cloneExpr(x));
+      for (const x of p.decorators) back.push(cloneExpr(x));
+      params.push({ ...p, decorators: back });
+    }
+    rewrites.replaceClassMember({ id: target.id }, withParams(member, params));
   }
 }
 
@@ -2862,10 +3028,34 @@ function restoreParams(
   saved: Ref<Expr[][]>,
   rewrites: Mut<Rewrites>,
 ) {
+  const places = paramTargets(list, before, saved);
+  for (let i: usize = 0; i < places.length; i++) {
+    const at = places[i]!;
+    if (at < 0) continue;
+    const target: Ref<Param> = list[at as usize]!;
+    rewrites.replaceParam(target, {
+      ...target,
+      decorators: [...saved[i]!, ...target.decorators],
+    });
+  }
+}
+
+// Where each list of saved decorators goes back among `list`, by its place in `before`: -1 for
+// an empty one.
+/** @throws {CompileError} */
+function paramTargets(
+  list: Ref<Param[]>,
+  before: Ref<Param[]>,
+  saved: Ref<Expr[][]>,
+): i64[] {
   let taken = new Set<usize>();
+  let out: i64[] = [];
   for (let i: usize = 0; i < saved.length; i++) {
     const decorators: Ref<Expr[]> = saved[i]!;
-    if (decorators.length === 0) continue;
+    if (decorators.length === 0) {
+      out.push(-1);
+      continue;
+    }
     const pattern: Ref<Pattern> = before[i]!.pattern;
     const want = pattern.kind === "ident" ? pattern.name : `#${i}`;
     let at = -1;
@@ -2884,12 +3074,9 @@ function restoreParams(
         decorators[0]!.end,
       );
     taken.add(at as usize);
-    const target: Ref<Param> = list[at as usize]!;
-    rewrites.replaceParam(target, {
-      ...target,
-      decorators: [...decorators, ...target.decorators],
-    });
+    out.push(at);
   }
+  return out;
 }
 
 const EXPORTABLE = new Set([
@@ -2919,7 +3106,7 @@ function givenChecked(v: Ref<Value>): void {
 }
 
 // What a macro gave, one value each: an array's elements, or the one value.
-function givenValues(v: Value): Value[] {
+export function givenValues(v: Value): Value[] {
   if (v !== null && typeof v === "object" && v.kind === "member")
     return givenValues(v.value);
   if (v !== null && typeof v === "object" && v.kind === "array") return v.items;

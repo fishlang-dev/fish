@@ -1,5 +1,5 @@
 import { stdModuleAt } from "./program.fsh";
-import { inherited, instantiated } from "./classes.fsh";
+import { inherited, instantiated, isLifetime, shownName } from "./classes.fsh";
 import { openParam, collection } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, noted, withFixes } from "./diag.fsh";
@@ -9,6 +9,7 @@ import type { BinaryOp, Expr, ObjectProp, Span, TypeNode } from "./parser.fsh";
 import { bindings, made } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
 import {
+  ASYNC_ITERATOR,
   EMBEDDED,
   ITERATOR,
   type ParamType,
@@ -44,10 +45,10 @@ import {
   unsupported,
 } from "./unsupported.fsh";
 import { keyParts, leafOf } from "./keys.fsh";
-import { parsePattern } from "./regex.fsh";
+import { isRegexEscape, parsePattern } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef } from "./ownership.fsh";
-import type { BodyId, InstanceId, LocalId } from "./arenas.fsh";
+import type { BodyId, ClassId, InstanceId, LocalId } from "./arenas.fsh";
 import { category, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import {
   bothSides,
@@ -82,6 +83,7 @@ import {
   MISMATCH,
   NUMBER_PREDICATES,
   TIMER_CALLS,
+  TIMER_METHODS,
   arity,
   binaryWith,
   cloneTypeNodes,
@@ -103,6 +105,7 @@ import {
   isRefType,
   missingMember,
   isUnionType,
+  joinedScope,
   kindOf,
   paramBound,
   recOf,
@@ -113,7 +116,6 @@ import {
   stringLike,
   syncFileSignatures,
   templateWith,
-  unformattable,
   unionHolds,
   withArgs,
   withKey,
@@ -298,6 +300,14 @@ export class Expressions<C extends Context> implements Union<C> {
       const constructor = base.constructor;
       const baseType = base.type;
       this.ctx.types().set(callee, baseType);
+      // A class with no constructor of its own passes the implementation's parameters on; its
+      // `new` was already checked against the base's signatures.
+      if (
+        this.expecting()
+          .cls(this.ctx.st.self!.type)
+          .node.members.some((m) => m.kind === "constructor")
+      )
+        this.interop().constructorOverload(e, e.args, baseType, undefined);
       const params = this.ctx.view().arenas.bodyOf(constructor).params;
       if (params.length > 0 && params[params.length - 1]!.rest) {
         const packed = this.builtins().packRest(e, e.args, params);
@@ -347,6 +357,12 @@ export class Expressions<C extends Context> implements Union<C> {
             e.end,
           );
       }
+      if (
+        callee.kind === "member" &&
+        callee.name === "table" &&
+        (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      )
+        throw catalogued("E0504", "expr.consoleTableArgs", [], e.start, e.end);
       // A spread prints its elements in turn, as arguments of their own, from the array literal
       // it is made into.
       if (e.args.some((a) => a.kind === "spread")) {
@@ -374,7 +390,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (callee.kind === "member" && callee.name === "group")
         this.ctx.tables().consoleGroups.addId(e.id);
       this.calls().shown(e.args, asserting ? 1 : 0);
-      unformattable(e.args, asserting ? 1 : 0);
+      this.calls().jsonFormatted(e.args, asserting ? 1 : 0);
       return { type: "void", what: "printing" };
     }
     if (
@@ -394,13 +410,23 @@ export class Expressions<C extends Context> implements Union<C> {
       callee.kind === "member" &&
       callee.object.kind === "ident" &&
       callee.object.name === "console" &&
-      CONSOLE_LABELS.has(callee.name) &&
+      (CONSOLE_LABELS.has(callee.name) || callee.name === "dir") &&
       this.ctx.lookup("console", undefined) === undefined &&
       !this.ctx.classes().has("console") &&
       !this.ctx.byName().has("console") &&
       !this.ctx.byName().has("const console")
     ) {
-      return this.consoleCall(e, callee.name);
+      if (callee.name !== "dir") return this.consoleCall(e, callee.name);
+      if (e.optional || callee.optional || e.typeArgs.length > 0)
+        throw new CompileError(
+          "E0504",
+          "'console.dir' is called plainly, as in 'console.dir(x, { depth: 4 })'",
+          e.start,
+          e.end,
+        );
+      this.calls().inspected(e.args, { start: e.start, end: e.end }, "dir");
+      this.ctx.tables().inspectCalls.addId(e.id);
+      return { type: "void", what: "'console.dir'" };
     }
     if (
       callee.kind === "member" &&
@@ -434,7 +460,16 @@ export class Expressions<C extends Context> implements Union<C> {
       let generic: boolean[] = [];
       for (const x of found)
         if (x.kind === "method") {
-          signatures.push(this.interop().jsParams(x.params));
+          // A generic signature is chosen by its arity alone, so its type parameters read as JsValue.
+          let open = new Map<string, Type>();
+          for (const tp of x.typeParams)
+            open.set(tp.name, this.ctx.tables().typing.blockType("JsValue"));
+          signatures.push(
+            this.interop().jsParams(
+              x.params,
+              x.typeParams.length > 0 ? open : undefined,
+            ),
+          );
           generic.push(x.typeParams.length > 0);
         }
       const k =
@@ -456,15 +491,32 @@ export class Expressions<C extends Context> implements Union<C> {
           callee.start,
           callee.end,
         );
-      if (m.typeParams.length > 0)
-        throw unsupported("unsupported.genericMethodsPackageTypes", callee);
-      const params = this.interop().jsParams(m.params);
+      // A generic one is typed for the call's type arguments, written or inferred.
+      const scope =
+        m.typeParams.length > 0
+          ? this.interop().jsTypeArgs(
+              m.typeParams,
+              m.params,
+              e.typeArgs,
+              e.args,
+              new Map<string, Type>(),
+              `${jsClass.name}.${callee.name}`,
+              e,
+            )
+          : undefined;
+      const params = this.interop().jsParams(
+        m.params,
+        scope !== undefined
+          ? joinedScope(scope, new Map<string, Type>())
+          : undefined,
+      );
       params.forEach((p) =>
         this.interop().crossing(
           p,
           "expr.jsStaticTakes",
           [`${jsClass.name}.${callee.name}`],
           e,
+          true,
         ),
       );
       this.interop().jsArgs(
@@ -473,9 +525,11 @@ export class Expressions<C extends Context> implements Union<C> {
         m.params.map((p) => p.optional),
       );
       const returns =
-        m.returns !== undefined
-          ? this.ctx.resolveType(m.returns)
-          : this.ctx.tables().typing.blockType("JsValue");
+        m.returns === undefined
+          ? this.ctx.tables().typing.blockType("JsValue")
+          : scope !== undefined
+            ? this.ctx.resolveWith(m.returns, scope)
+            : this.ctx.resolveType(m.returns);
       const viewed =
         returns === "void" ? "void" : this.ctx.tables().typing.jsView(returns);
       return {
@@ -522,6 +576,23 @@ export class Expressions<C extends Context> implements Union<C> {
           : this.interop().promiseSettled(e, "reject");
       return this.call(settled);
     }
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
+      callee.object.name === "Promise" &&
+      callee.name === "try" &&
+      this.ctx.lookup("Promise", undefined) === undefined &&
+      !this.ctx.classes().has("Promise")
+    ) {
+      const ran = this.interop().promiseTry(e);
+      return this.call(ran);
+    }
+    if (
+      isRegexEscape(callee) &&
+      this.ctx.lookup("RegExp", undefined) === undefined &&
+      !this.ctx.classes().has("RegExp")
+    )
+      return this.library().regexEscape(e);
     // `T.default()` on a type parameter, and the `default of<T>()` that `@derive(Default)` writes.
     if (
       callee.kind === "ident" &&
@@ -624,6 +695,22 @@ export class Expressions<C extends Context> implements Union<C> {
       !this.ctx.byName().has("JsValue")
     )
       return this.interop().jsFrom(e, callee);
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
+      callee.object.name === "Error" &&
+      callee.name === "isError" &&
+      this.ctx.lookup("Error", undefined) === undefined
+    )
+      return this.builtins().errorIsError(e, callee);
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
+      callee.object.name === "Iterator" &&
+      callee.name === "from" &&
+      this.library().unhidden("Iterator")
+    )
+      return this.builtins().iteratorFrom(e, callee);
     if (callee.kind === "member" && callee.object.kind === "ident") {
       const typed = typedNamed(callee.object.name);
       if (
@@ -795,6 +882,8 @@ export class Expressions<C extends Context> implements Union<C> {
       throw catalogued("E0505", "expr.jsonAlwaysThere", [], e.start, e.end);
     if (json === "stringify") return this.library().stringify(e);
     if (json === "parse") return this.library().jsonParse(e);
+    if (json === "rawJSON") return this.library().rawJson(e);
+    if (json === "isRawJSON") return this.library().isRawJson(e);
     if (
       callee.kind === "member" &&
       callee.object.kind === "ident" &&
@@ -933,6 +1022,24 @@ export class Expressions<C extends Context> implements Union<C> {
     ) {
       const through = this.receivers().throughEmbedded(callee);
       const made = this.expecting().become(e, { ...e, callee: through });
+      return this.receivers().callMade(made);
+    }
+    // An interface's method with several signatures is called as the one its arguments take.
+    const overload =
+      callee.kind === "member" && receiver !== undefined
+        ? this.interop().interfaceOverload(e, callee, receiver)
+        : undefined;
+    if (callee.kind === "member" && overload !== undefined) {
+      const named: Expr = {
+        id: callee.id,
+        kind: "member",
+        object: cloneExpr(callee.object),
+        name: overload,
+        optional: callee.optional,
+        start: callee.start,
+        end: callee.end,
+      };
+      const made = this.expecting().become(e, { ...e, callee: named });
       return this.receivers().callMade(made);
     }
     if (
@@ -1088,6 +1195,20 @@ export class Expressions<C extends Context> implements Union<C> {
         e,
         callee.name === "toPrecision" ? "toPrecision" : "toExponential",
       );
+    // A timer's id is an i64, and TypeScript's number has none of Node's Timeout methods, so on
+    // an i64 they are the timer's.
+    if (
+      callee.kind === "member" &&
+      TIMER_METHODS.has(callee.name) &&
+      e.args.length === 0 &&
+      e.typeArgs.length === 0 &&
+      !this.receivers().linked(callee) &&
+      receiver !== undefined &&
+      this.ctx.tables().typing.lower(receiver) === "i64"
+    ) {
+      const timer = this.interop().timerMethod(e, callee);
+      return this.call(timer);
+    }
     if (callee.kind === "member" && receiver !== undefined) {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined)
@@ -1644,7 +1765,7 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.tables().syncFileCalls.setId(e.id, name);
       return { type: returns, what: `'${name}'` };
     }
-    // The std's timers: `timerSet(callback, ms, repeat, loop)` hands a callable to the runtime,
+    // The std's timers: `timerSet(callback, ms, kind, loop)` hands a callable to the runtime,
     // starting the timer task `loop` once; `timerNext()` waits for the next one due, and
     // `timerClear(id)` drops one.
     if (
@@ -1678,9 +1799,41 @@ export class Expressions<C extends Context> implements Union<C> {
       this.builtins().coerceValue(e.args[0]!, callback, "expr.timerRunsAsync");
       const delay = this.value(e.args[1]!);
       this.coerceAs(e.args[1]!, delay, "i64", "expr.delayMillis", []);
-      this.builtins().coerceValue(e.args[2]!, "boolean", "expr.timerRepeats");
+      this.builtins().coerceValue(e.args[2]!, "i64", "expr.timerKind");
       this.value(e.args[3]!);
       return { type: "i64", what: "'timerSet'" };
+    }
+    // std's `exitHookSet(listener, before)`: the runtime keeps a `process.on("exit")` or
+    // "beforeExit" listener, owning what it captures, until it runs at a normal exit.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "exitHookSet" &&
+      (inStd || stdModuleAt(this.ctx.tables().files, e.start) === "std:process")
+    ) {
+      if (e.args.length !== 2)
+        throw new CompileError(
+          "E0504",
+          "'exitHookSet' takes the listener and whether it runs before exit",
+          e.start,
+          e.end,
+        );
+      const fn = this.ctx
+        .tables()
+        .typing.functionType(["code"], ["i64"], "void");
+      const listener = this.ctx.tables().typing.callableType(fn);
+      this.expect(e.args[0]!, listener);
+      this.builtins().coerceValue(
+        e.args[0]!,
+        listener,
+        "an exit listener takes the exit code",
+      );
+      this.builtins().coerceValue(
+        e.args[1]!,
+        "boolean",
+        "whether the listener runs before exit is a 'boolean'",
+      );
+      this.ctx.tables().exitHooks.addId(e.id);
+      return { type: "void", what: "'exitHookSet'" };
     }
     if (
       callee.kind === "ident" &&
@@ -1709,7 +1862,8 @@ export class Expressions<C extends Context> implements Union<C> {
       return { type: YIELD_NOW, what: "'yieldNow'" };
     }
     // `cString(s)`: a pointer to a NUL-terminated copy of `s` for C, which the enclosing block
-    // owns and frees when it ends.
+    // owns and frees when it ends. In an async function or a generator the statement owns it
+    // instead, freeing it before the statement pauses, so only a C call may be given it there.
     if (
       callee.kind === "ident" &&
       callee.name === "cString" &&
@@ -1717,16 +1871,11 @@ export class Expressions<C extends Context> implements Union<C> {
     ) {
       if (e.args.length !== 1)
         throw catalogued("E1006", "expr.cStringArgs", [], e.start, e.end);
-      if (this.ctx.st.generator)
-        throw unsupported("unsupported.cStringInsideGenerators", {
-          start: callee.start,
-          end: callee.end,
-        });
-      if (this.ctx.st.async)
-        throw unsupported("unsupported.cStringInsideAsyncFunctions", {
-          start: callee.start,
-          end: callee.end,
-        });
+      if (
+        (this.ctx.st.generator || this.ctx.st.async) &&
+        !this.ctx.st.cArgs.has(e)
+      )
+        throw catalogued("E1006", "expr.cStringPauses", [], e.start, e.end);
       const t = this.value(e.args[0]!);
       this.coerceAs(e.args[0]!, t, "string", "expr.cStringArg", []);
       return {
@@ -2004,6 +2153,8 @@ export class Expressions<C extends Context> implements Union<C> {
         .arenas.bodyOf(this.ctx.byName().get(callee.name));
       if (named !== undefined) foundId = named.bodyId;
     } else if (foundId === undefined && callee.kind === "member") {
+      const onUnion = this.receivers().unionCall(e, callee, receiver);
+      if (onUnion !== undefined) return onUnion;
       foundId = this.receivers().method(callee, receiver).bodyId;
       const routed = this.interop().routeArgs(e, foundId);
       if (routed !== undefined) {
@@ -2110,6 +2261,29 @@ export class Expressions<C extends Context> implements Union<C> {
     source: Ref<Expr>,
     held: Type,
   ): Expr | undefined {
+    return this.keyedCall(source, held, ITERATOR);
+  }
+
+  // `source[Symbol.asyncIterator]()`, when `held` is a class with that method: what `for await`
+  // over it runs.
+  /** @throws {CompileError} */
+  asyncIteratorCall(
+    this: Mut<this>,
+    source: Ref<Expr>,
+    held: Type,
+  ): Expr | undefined {
+    return this.keyedCall(source, held, ASYNC_ITERATOR);
+  }
+
+  // A call of the method `name` on `source`, when `held` is a class with it or a parameter of an
+  // interface declaring it.
+  /** @throws {CompileError} */
+  private keyedCall(
+    this: Mut<this>,
+    source: Ref<Expr>,
+    held: Type,
+    name: string,
+  ): Expr | undefined {
     const t = this.ctx.tables().typing.lower(held);
     const r = recOf(this.typing(), t);
     // A parameter of an interface declaring the method has it in every instance.
@@ -2121,16 +2295,16 @@ export class Expressions<C extends Context> implements Union<C> {
         : undefined;
     let has = false;
     if (isClassType(this.typing(), t))
-      has = this.expecting().inheritedOf(t, "methods", ITERATOR) !== undefined;
+      has = this.expecting().inheritedOf(t, "methods", name) !== undefined;
     else if (bound !== undefined && bound.kind === "interface")
-      for (const m of bound.methods) if (m.name === ITERATOR) has = true;
+      for (const m of bound.methods) if (m.name === name) has = true;
     if (!has) return undefined;
     const id = nextId(this.ctx.tables().ids);
     const callee: Expr = {
       id: nextId(this.ctx.tables().ids),
       kind: "member",
       object: cloneExpr(source),
-      name: ITERATOR,
+      name,
       optional: false,
       start: source.start,
       end: source.end,
@@ -2569,9 +2743,9 @@ export class Expressions<C extends Context> implements Union<C> {
       case "array":
         return this.operations().arrayValue(e);
       case "arrow":
-        // A generic arrow, or one taking a comptime parameter, is a family of functions: a
-        // generic function value, named by the function it is lifted to.
-        if (instantiated(e)) {
+        // A generic arrow, one taking a comptime parameter, or one taking an interface, is a family
+        // of functions: a generic function value, named by the function it is lifted to.
+        if (instantiated(e) || this.ctx.takesInterface(e.params)) {
           const lifted = this.ctx.liftArrow(e);
           return this.typeOf(lifted);
         }
@@ -2659,7 +2833,7 @@ export class Expressions<C extends Context> implements Union<C> {
         if (this.ctx.st.generator && this.ctx.st.yieldable.has(e))
           return this.ctx.yielding(e);
         if (this.ctx.st.generator)
-          throw unsupported("unsupported.yieldInsideExpressions", e);
+          throw catalogued("E0801", "expr.yieldHere", [], e.start, e.end);
         throw catalogued(
           "E0606",
           "expr.yieldOutsideGenerator",
@@ -2787,6 +2961,7 @@ export class Expressions<C extends Context> implements Union<C> {
         const entry = this.receivers().dictEntry(e.operand);
         if (entry !== undefined) throw this.receivers().dictWrite(entry.place);
         const target = this.coercion().assignable(e.operand, true);
+        this.coercion().setterRaises(e, e.operand);
         // A loose brand takes back the base `++` gives; a strict one or a unit only through `as`.
         const brand = recOf(this.typing(), target);
         if (brand?.kind === "brand" && isNumeric(brand.base)) {
@@ -2918,7 +3093,15 @@ export class Expressions<C extends Context> implements Union<C> {
     if (typing.isPlainJs(held)) return [...JS_TYPEOF];
     const r = recOf(typing, held);
     if (r?.kind === "param")
-      return ["number", "string", "boolean", "bigint", "undefined", "object"];
+      return [
+        "number",
+        "string",
+        "boolean",
+        "bigint",
+        "undefined",
+        "object",
+        "function",
+      ];
     if (r?.kind === "closure" || r?.kind === "function") return ["function"];
     if (r?.kind !== "union") return [category(typing, held)];
     let out: string[] = [];
@@ -3105,15 +3288,8 @@ export class Expressions<C extends Context> implements Union<C> {
       return this.operations().power(e.left, left, e.right, right, e);
     }
     if (e.op === "??") return this.operations().orElse(e);
-    if (e.op === "in" && e.left.kind === "privateName") {
-      throw catalogued(
-        "E0802",
-        "expr.inReflection",
-        [e.left.name],
-        e.start,
-        e.end,
-      );
-    }
+    if (e.op === "in" && e.left.kind === "privateName")
+      return this.brandCheck(e, e.left.name);
     if (e.op === "in") {
       if (e.right.kind === "ident") this.ctx.exprsState.objects.add(e.right.id);
       const tested = this.value(e.right);
@@ -3620,7 +3796,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (
         shape !== undefined
           ? this.interop().takesShape(type, shape)
-          : this.typing().uncrossable(type) === undefined
+          : this.typing().uncrossable(type, true) === undefined
       ) {
         this.ctx.coercions().set(e, to);
         return;
@@ -4101,6 +4277,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     this.ctx.changesPath(id, path, action, target);
     const tables = this.ctx.tables();
+    tables.changed.add(id);
     if (tables.session.ownership !== undefined)
       tables.session.ownership.changed.add(id);
     if (this.ctx.captured(id)) {
@@ -4199,6 +4376,55 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // The class a name declares, unless a variable shadows it.
+  // `#x in o` is TypeScript's brand check: whether `o` is an instance of the class declaring `#x`,
+  // a subclass's included, so it is `o instanceof` that class.
+  /** @throws {CompileError} */
+  brandCheck(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "binary" }>>,
+    name: string,
+  ): Type {
+    const owner = this.ctx.st.owner;
+    const arenas = this.ctx.tables().arenas;
+    let at: ClassId | undefined =
+      owner !== undefined ? this.ctx.classOf(owner) : undefined;
+    while (at !== undefined) {
+      const c = arenas.classOf(at);
+      if (
+        c.fields.some((f) => f.name === name) ||
+        c.methods.has(name) ||
+        c.getters.has(name) ||
+        c.setters.has(name)
+      )
+        break;
+      at = c.base;
+    }
+    if (at === undefined)
+      throw catalogued(
+        "E0709",
+        "expr.brandCheckOutside",
+        [shownName(name)],
+        e.left.start,
+        e.left.end,
+      );
+    const r = this.ctx.tables().typing.rec(arenas.classOf(at).type);
+    const declaring = r.generic !== undefined ? r.generic.name : r.name;
+    const right: Expr = {
+      id: e.left.id,
+      kind: "ident",
+      name: declaring,
+      start: e.left.start,
+      end: e.left.end,
+    };
+    const made = this.ctx.tables().rewrites.replace(e, {
+      ...e,
+      op: "instanceof",
+      left: cloneExpr(e.right),
+      right,
+    });
+    return this.value(made);
+  }
+
   classNamed(this: Mut<this>, name: string): ClassType | undefined {
     return this.ctx.lookup(name, undefined) !== undefined
       ? undefined

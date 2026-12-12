@@ -29,6 +29,47 @@ export function randomBytes(size: i64): Buffer {
   return out;
 }
 
+// Node's randomInt: an integer in [min, max), or [0, max) given one bound, each equally likely.
+// As in Node, the bounds are safe integers less than 2^48 apart, and 48-bit draws past the last
+// whole multiple of the range are drawn again, so no value is favoured.
+export function randomInt(min: i64, max?: i64): i64 {
+  const lo = max === undefined ? 0 : min;
+  const hi = max ?? min;
+  const safe = 9007199254740991;
+  assert(
+    lo >= -safe && lo <= safe && hi >= -safe && hi <= safe,
+    "RangeError: randomInt takes safe integers, not " +
+      String(lo) +
+      " and " +
+      String(hi),
+  );
+  assert(
+    hi > lo,
+    "RangeError: randomInt's max must be greater than its min, not " +
+      String(hi) +
+      " with min " +
+      String(lo),
+  );
+  const range = hi - lo;
+  const whole = 281474976710656;
+  assert(
+    range < whole,
+    "RangeError: randomInt's max - min must be less than 2^48, not " +
+      String(range),
+  );
+  const limit = whole - (whole % range);
+  let bytes: u8[] = [0, 0, 0, 0, 0, 0];
+  let x = limit;
+  while (x >= limit) {
+    unsafe {
+      fsh_rt_random_fill(mutPtrOf(bytes[0]), 6);
+    }
+    x = 0;
+    for (const b of bytes) x = (x << 8) | (b as i64);
+  }
+  return lo + (x % range);
+}
+
 // A version 4 UUID, RFC 9562's: 122 random bits, then the version and variant in lowercase hex.
 export function randomUUID(): string {
   let b = randomBytes(16);

@@ -17,12 +17,14 @@ import {
 } from "./diag.fsh";
 import { expandMacros, runLints } from "./macros.fsh";
 import { sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
-import { flatten, load, type Loaded } from "./modules.fsh";
+import { flatten, load, type Loaded, type Module } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";
 import { liftBenches, stripBenches } from "./benches.fsh";
 import { liftFuzz, stripFuzz } from "./fuzz.fsh";
 import { liftTests, stripTests } from "./tests.fsh";
 import { topologyFileOf } from "./topology.fsh";
+import { noUses, unusedIn, usesIn, type Uses } from "./deadcode.fsh";
+import { blowupsIn } from "./redos.fsh";
 
 // Checks the program whose entry is `file`, with text `src`, without building it, its package's
 // tests included. The file may be one another imports, so it needs no `main`. `read` reads the
@@ -38,6 +40,7 @@ export function analyze(
   compilation.sql = sqlSchemaOf(file);
   compilation.css = stylesheetOf(file);
   compilation.topology = topologyFileOf(file);
+  compilation.tests = true;
   let loaded = load(compilation, file, src, read);
   let program: Stmt[] = [];
   try {
@@ -74,6 +77,14 @@ export function expanded(
   library: boolean,
 ): Stmt[] {
   let started = stageStart(compilation.session);
+  // What the program's own files name, tests included, before tests are left out of a build.
+  let uses: Uses[] = [];
+  for (const m of loaded.modules) {
+    let u = noUses();
+    if (own(loaded, m))
+      usesIn({ of: "stmts", node: m.statements }, compilation.generated, u);
+    uses.push(u);
+  }
   stripTests(loaded);
   stripFuzz(loaded);
   stripBenches(loaded);
@@ -94,11 +105,47 @@ export function expanded(
   }
   // After macros, so what a dependency's own macros write is held to its capabilities too.
   checkCapabilities(loaded);
+  deadCode(compilation, loaded, uses);
   stageEnd(compilation.session, "macros", started);
   started = stageStart(compilation.session);
   const program = flatten(compilation, loaded, library);
   stageEnd(compilation.session, "check", started);
   return program;
+}
+
+// Whether a file is the program's own: in the entry's package, and none of std's, a JS package's
+// or a Rust crate's.
+function own(loaded: Ref<Loaded>, m: Ref<Module>): boolean {
+  return (
+    m.pkg === loaded.modules[0]!.pkg &&
+    !m.path.startsWith("std:") &&
+    !m.path.startsWith("pkg:") &&
+    !m.path.startsWith("rust:") &&
+    m.owner === undefined
+  );
+}
+
+// Warns about the program's own declarations nothing names, adding to what its files named before
+// macros ran what they name after, and about its regex literals that can backtrack without end.
+function deadCode(
+  compilation: Mut<Compilation>,
+  loaded: Ref<Loaded>,
+  before: Mut<Uses[]>,
+): void {
+  let all: CompileError[] =
+    compilation.editionWarnings !== undefined
+      ? compilation.editionWarnings!.map((w) => w.clone())
+      : [];
+  const count = all.length;
+  for (let i: usize = 0; i < loaded.modules.length; i++) {
+    const m: Ref<Module> = loaded.modules[i]!;
+    if (i >= before.length || !own(loaded, m)) continue;
+    let u: Mut<Uses> = before[i]!;
+    usesIn({ of: "stmts", node: m.statements }, compilation.generated, u);
+    for (const w of unusedIn(m, compilation.generated, u)) all.push(w.clone());
+    for (const w of blowupsIn(m, compilation.regex)) all.push(w.clone());
+  }
+  if (all.length > count) compilation.editionWarnings = all;
 }
 
 // A compile error given the program's other files to render against, and, when it was thrown

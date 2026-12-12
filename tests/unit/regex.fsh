@@ -13,7 +13,11 @@ import {
   UNICODE_PROPERTIES,
   UNICODE_PROPERTIES_VERSION,
 } from "../../src/uniprops.fsh";
-import { propertyScript, type Recorded } from "../../scripts/proptables.fsh";
+import {
+  emojiScript,
+  propertyScript,
+  type Recorded,
+} from "../../scripts/proptables.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { ranFor, reference, same } from "./support.fsh";
 
@@ -265,6 +269,77 @@ test("property escapes match what JavaScript's do", () => {
       refused = true;
     }
     assert(refused, `\\p{${body}} is accepted`);
+  }
+});
+
+type Emoji = { name: string; ranges: u32[][]; matched: i64[] };
+
+// Bun's answer for each property of strings: its code points, and which of the sequences
+// \p{RGI_Emoji} holds it matches.
+function emojiAnswer(candidates: Ref<string[]>): Emoji[] {
+  const listed = JSON.stringify(candidates);
+  const dir = temp();
+  const asked = reference("regex-emoji", `${emojiScript()}\n${listed}`, () => {
+    try {
+      writeFileSync(join(dir, "emoji.js"), emojiScript());
+      writeFileSync(join(dir, "candidates.json"), listed);
+    } catch (e) {
+      assert(false, e.message);
+    }
+    return ranFor("bun", [join(dir, "emoji.js"), join(dir, "candidates.json")]);
+  });
+  remove(dir);
+  same(asked.stderr, "", "recording the emoji properties");
+  try {
+    return JSON.parse<Emoji[]>(asked.stdout);
+  } catch (e) {
+    assert(false, `the recorded emoji properties don't parse: ${e.message}`);
+    return [];
+  }
+}
+
+test("properties of strings match what JavaScript's do", () => {
+  let t = tables();
+  let candidates: string[] = [];
+  try {
+    const tree = parsePattern("\\p{RGI_Emoji}", "v", t).tree;
+    if (tree.kind === "set") candidates = [...tree.strings];
+  } catch (e) {
+    assert(false, `\\p{RGI_Emoji} is refused: ${e.message}`);
+  }
+  const answers = emojiAnswer(candidates);
+  assert(answers.length === 7, `bun answered for ${answers.length} properties`);
+  let wrong: string[] = [];
+  for (const a of answers) {
+    let got = "refused";
+    try {
+      const tree = parsePattern(`\\p{${a.name}}`, "v", t).tree;
+      if (tree.kind === "set")
+        got = `${JSON.stringify(tree.ranges)} ${JSON.stringify(tree.strings.toSorted())}`;
+    } catch (_e) {}
+    const want = `${JSON.stringify(a.ranges)} ${JSON.stringify(a.matched.map((i) => candidates[i as usize]!).toSorted())}`;
+    if (got !== want) wrong.push(a.name);
+  }
+  assert(
+    wrong.length === 0,
+    `properties of strings differ from JavaScript's; regenerate them with \`fishc run scripts/emoji.fsh\`: ${wrong.join(", ")}`,
+  );
+  const verdicts: [string, string, boolean][] = [
+    ["\\P{RGI_Emoji}", "v", false],
+    ["\\p{RGI_Emoji}", "u", false],
+    ["[^\\p{RGI_Emoji}]", "v", false],
+    ["[^\\q{ab}--\\q{ab}]", "v", false],
+    ["[^a&&\\p{RGI_Emoji}]", "v", true],
+    ["[^\\q{a|b}]", "v", true],
+  ];
+  for (const [p, f, accepted] of verdicts) {
+    let fish = true;
+    try {
+      parsePattern(p, f, t);
+    } catch (_e) {
+      fish = false;
+    }
+    assert(fish === accepted, `/${p}/${f} is ${fish ? "accepted" : "refused"}`);
   }
 });
 

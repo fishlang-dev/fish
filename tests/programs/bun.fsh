@@ -27,7 +27,7 @@ function main(): void throws IoError {
   console.log(new TextDecoder().decode(r.stdout), r.exitCode, r.success);
 }
 // case: bun_unknown_member
-// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'randomUUIDv7', 'version', 'which', 'spawnSync', '$', 'sleep', 'serve', 'spawn', 'hash'
+// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'randomUUIDv7', 'version', 'which', 'spawnSync', '$', 'sleep', 'serve', 'spawn', 'hash', 'CryptoHasher'
 function main() {
   Bun.build(["true"]);
 }
@@ -207,4 +207,37 @@ async function main(): Promise<void> throws IoError {
   } catch (e) {
     console.log(e.code);
   }
+}
+// case: bun_crypto_hasher
+// expect: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9 sha256 32
+// expect: true true
+// expect: a9993e364706816aba3e25717850c26c9cd0d89d 64
+// expect: f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+// expect: ywB1P0WjXou1oD1pmsZQBycsMqsO3tFjGotgWkP_W-2AhgcroefMI1i67KE0yCWn
+// expect: 20
+function main() {
+  let h = new Bun.CryptoHasher("sha256");
+  h.update("hello ").update("world");
+  console.log(h.digest("hex"), h.algorithm, h.byteLength);
+  let c = h.copy();
+  c.update("!");
+  console.log(
+    c.digest("hex") === Bun.CryptoHasher.hash("sha256", "hello world!", "hex"),
+    h.digest("hex") === Bun.CryptoHasher.hash("sha256", "hello world", "hex"),
+  );
+  console.log(
+    Bun.CryptoHasher.hash("sha1", "abc", "hex"),
+    Bun.CryptoHasher.hash("sha512", "").length,
+  );
+  const mac = new Bun.CryptoHasher("sha256", "key")
+    .update("The quick brown fox jumps over the lazy dog")
+    .digest("hex");
+  console.log(mac);
+  console.log(
+    new Bun.CryptoHasher("sha384")
+      .update(new TextEncoder().encode("abc"))
+      .digest("base64url"),
+  );
+  const bytes: Buffer = new Bun.CryptoHasher("sha1").digest();
+  console.log(bytes.length);
 }

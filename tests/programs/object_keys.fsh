@@ -152,7 +152,7 @@ function main() {
   console.log(Object.values(e));
 }
 // case: object_keys_other_static
-// error: 'Object' has no 'seal' yet; it has 'keys', 'values', 'entries', 'assign', 'is', 'hasOwn' and 'groupBy'
+// error: 'Object' has no 'seal' yet; it has 'keys', 'values', 'entries', 'fromEntries', 'assign', 'is', 'hasOwn' and 'groupBy'
 function main() {
   const o = { a: 1 };
   console.log(Object.seal(o));

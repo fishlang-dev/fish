@@ -83,7 +83,7 @@ export function expandFile(
 // The text to print `statements` against: `src`, then the text of each literal a macro made. Such
 // a literal is spanned at its decorator, while the printer prints a literal as written, so each
 // is given a span over its own text past the file's.
-function respanned(statements: Mut<Stmt[]>, src: string): string {
+export function respanned(statements: Mut<Stmt[]>, src: string): string {
   let rewrites = new Rewrites();
   let extra = "";
   walk({ of: "stmts", node: statements }, (n) => {

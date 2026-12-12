@@ -313,3 +313,163 @@ function main() {
 }
 // expect: [ 1, 2 ]
 // expect: [ 'a1', 'b' ]
+// case: iterator_from
+// expect: [ 10, 20, 30 ] [ 1, 2, 3 ]
+// expect: [ 'b', 'c' ]
+// expect: [ 'h', 'é' ]
+// expect: [ 2, 4 ]
+// expect: [ [ 'k', 1 ] ]
+// expect: [ 1, 2 ]
+// expect: [ 2, 3 ]
+// expect: [ 'x!', 'y!' ] [ 'x', 'y' ]
+class Range {
+  lo: i64;
+  hi: i64;
+  constructor(lo: i64, hi: i64) {
+    this.lo = lo;
+    this.hi = hi;
+  }
+  *[Symbol.iterator](): Generator<i64> {
+    for (let i = this.lo; i < this.hi; i++) yield i;
+  }
+}
+
+function* count(n: i64): Generator<i64> {
+  for (let i = 1; i <= n; i++) yield i;
+}
+
+function shout(words: Ref<string[]>): string[] {
+  return Iterator.from(words).map((w) => w + "!").toArray();
+}
+
+function main() {
+  const xs = [1, 2, 3];
+  console.log(Iterator.from(xs).map((x) => x * 10).toArray(), xs);
+  console.log(Iterator.from(["a", "b", "c"]).drop(1).toArray());
+  console.log(Iterator.from("héllo").take(2).toArray());
+  console.log(Iterator.from(new Set([1, 2, 3, 4])).filter((x) => x % 2 === 0).toArray());
+  console.log(Iterator.from(new Map([["k", 1]])).toArray());
+  console.log(Iterator.from(count(2)).toArray());
+  console.log(Iterator.from(new Range(2, 4)).toArray());
+  const words = ["x", "y"];
+  console.log(shout(words), words);
+}
+// case: iterator_from_number
+// error: 'Iterator.from' reads an array, a string, a Set, a Map, a generator or an iterable class, not 'i64'
+function main() {
+  console.log(Iterator.from(5).toArray());
+}
+// case: iterator_zip_chunk_index
+function* count(n: i64): Generator<i64> {
+  for (let i = 0; i < n; i++) yield i;
+}
+
+function* words(): Generator<string> {
+  yield "a" + 1;
+  yield "bb";
+  yield "c" + 2;
+}
+
+function main() {
+  console.log(words().withIndex().toArray());
+  for (const [i, w] of words().withIndex()) console.log(i, w);
+  console.log(count(10).zip(words()).toArray());
+  console.log(words().zip(count(2)).map(([w, n]) => w + n).toArray());
+  console.log(count(7).chunk(3).toArray(), words().chunk(1).toArray(), count(0).chunk(2).toArray());
+  console.log(count(5).chunk(2).withIndex().map(([i, xs]) => i * 100 + (xs.length as i64)).toArray());
+}
+// expect: [ [ 0, 'a1' ], [ 1, 'bb' ], [ 2, 'c2' ] ]
+// expect: 0 a1
+// expect: 1 bb
+// expect: 2 c2
+// expect: [ [ 0, 'a1' ], [ 1, 'bb' ], [ 2, 'c2' ] ]
+// expect: [ 'a10', 'bb1' ]
+// expect: [ [ 0, 1, 2 ], [ 3, 4, 5 ], [ 6 ] ] [ [ 'a1' ], [ 'bb' ], [ 'c2' ] ] []
+// expect: [ 2, 102, 201 ]
+// case: iterator_zip_lazy
+function* naturals(tag: string): Generator<i64> {
+  let i = 0;
+  while (true) {
+    console.log("pull", tag, i);
+    yield i;
+    i++;
+  }
+}
+
+function main() {
+  const pairs = naturals("a").zip(naturals("b")).take(2);
+  console.log("built");
+  for (const [a, b] of pairs) console.log(a + b);
+}
+// expect: built
+// expect: pull a 0
+// expect: pull b 0
+// expect: 0
+// expect: pull a 1
+// expect: pull b 1
+// expect: 2
+// case: iterator_range
+function main() {
+  console.log(range(0, 5).toArray(), range(5, 0).toArray(), range(0, 10, 3).toArray());
+  console.log(range(10, 0, -4).toArray(), range(0, 5, -1).toArray(), range(3, 3, 0).toArray());
+  let total = 0;
+  for (const i of range(1, 4)) total += i;
+  console.log(total, range(0, 1_000_000_000).filter((x) => x % 7 === 3).take(2).toArray());
+}
+// expect: [ 0, 1, 2, 3, 4 ] [ 5, 4, 3, 2, 1 ] [ 0, 3, 6, 9 ]
+// expect: [ 10, 6, 2 ] [] []
+// expect: 6 [ 3, 10 ]
+// case: iterator_range_own
+function* range(from: i64, to: i64): Generator<i64> {
+  yield from * 100 + to;
+}
+
+function main() {
+  console.log(range(1, 2).toArray());
+}
+// expect: [ 102 ]
+// case: iterator_range_zero_step
+function main() {
+  console.log(range(1, 2, 0).toArray());
+}
+// panic: range's step can't be zero
+// case: iterator_chunk_size
+function* count(n: i64): Generator<i64> {
+  for (let i = 0; i < n; i++) yield i;
+}
+
+function main() {
+  const n = 1 - 1;
+  console.log(count(3).chunk(n).toArray());
+}
+// panic: iterator_chunk_size.fsh:7:15:
+// panic: 'chunk''s size has to be at least 1
+// case: iterator_zip_arguments
+function* count(n: i64): Generator<i64> {
+  for (let i = 0; i < n; i++) yield i;
+}
+
+function main() {
+  console.log(count(3).zip().toArray());
+}
+// error: 'zip' takes 1 argument, the generator to pair with
+// case: iterator_with_index_arguments
+function* count(n: i64): Generator<i64> {
+  for (let i = 0; i < n; i++) yield i;
+}
+
+function main() {
+  console.log(count(3).withIndex(1).toArray());
+}
+// error: 'withIndex' takes no arguments
+// case: iterator_zip_moves_other
+function* count(n: i64): Generator<i64> {
+  for (let i = 0; i < n; i++) yield i;
+}
+
+function main() {
+  const b = count(2);
+  console.log(count(3).zip(b).toArray());
+  console.log(b.toArray());
+}
+// error: 'b' was moved, so it can't be used here

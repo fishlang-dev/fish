@@ -36,7 +36,7 @@ export function sbomOf(
   npm: Ref<NpmPart[]>,
 ): string {
   const locking: Locking = { locked: true, offline: true };
-  const packages = resolvePackages(entry, locking);
+  const packages = resolvePackages(entry, locking, false);
   let parts: Part[] = [];
   if (packages === undefined) {
     const name = basename(entry, ".fsh");

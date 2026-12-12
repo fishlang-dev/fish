@@ -23,7 +23,7 @@ export const presentKey = (root: string, name: string): string =>
   `${root}.${name}()`;
 
 // What `typeof` says for a value of each type. Every sized number is "number", as in
-// TypeScript, and every object and instance "object".
+// TypeScript, every function or stored callable "function", and every object and instance "object".
 export function category(typing: Ref<Typing>, t: Type): string {
   if (isNumeric(t)) return "number";
   if (t === "null") return "undefined";
@@ -37,6 +37,12 @@ export function category(typing: Ref<Typing>, t: Type): string {
         ? "boolean"
         : "number";
   if (r.kind === "pattern") return "string";
+  if (
+    r.kind === "closure" ||
+    r.kind === "function" ||
+    (r.kind === "dyn" && typing.callableOf.has(r.of))
+  )
+    return "function";
   return "object";
 }
 
@@ -46,9 +52,35 @@ export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
   const r = typing.rec(held);
   if (kind === "Promise")
     return r.kind === "dyn" && typing.promiseElement(r.of) !== undefined;
+  if (kind === "Error")
+    return r.kind === "ref" ? isError(typing, r.to) : isError(typing, held);
+  if (kind === "RawJSON") {
+    const c = r.kind === "ref" ? typing.unfold(r.to) : held;
+    if (typeof c === "string") return false;
+    const rc = typing.rec(c);
+    return rc.kind === "class" && rc.raw === true;
+  }
   return kind === "Array"
     ? r.kind === "array"
     : r.kind === "map" && r.set === (kind === "Set");
+}
+
+// Whether a type is one `Error.isError` holds for: std's Error, TypeError or AggregateError, or
+// a class extending one, as std's other Error classes do.
+function isError(typing: Ref<Typing>, t: Type): boolean {
+  let c: Type | undefined = t;
+  while (c !== undefined && typeof c !== "string") {
+    const r = typing.rec(c);
+    if (r.kind !== "class") return false;
+    if (
+      r.generic !== undefined
+        ? r.generic.name === "AggregateError"
+        : r.name === "Error" || r.name === "TypeError"
+    )
+      return true;
+    c = r.base;
+  }
+  return false;
 }
 
 // The names a `typeof` comparison can check for, and for a JsValue, all JS gives.
@@ -58,6 +90,7 @@ export const TYPEOF = new Set([
   "string",
   "bigint",
   "object",
+  "function",
   "undefined",
 ]);
 export const JS_TYPEOF = new Set([
@@ -124,17 +157,26 @@ export interface GuardHost {
   narrowable(this: Mut<this>, l: Ref<Local>): boolean;
   /** @throws {CompileError} */
   pathKey(this: Mut<this>, e: Ref<Expr>): string | undefined;
-  // What a call of a function with a type predicate proves: which argument is narrowed, and to what.
+  // What a call of a function with a type predicate proves: which argument is narrowed, and to
+  // what, or for `asserts c`, which argument holds; and whether it is an assertion.
   /** @throws {CompileError} */
   predicate(
     this: Mut<this>,
     call: Ref<Extract<Expr, { kind: "call" }>>,
-  ): { index: usize; type: Type } | undefined;
+  ): { index: usize; type: Type | undefined; asserts: boolean } | undefined;
   // Notes whether a type predicate's true and false answers narrow, which codegen then checks.
   predicateNarrows(
     this: Mut<this>,
     call: Ref<Extract<Expr, { kind: "call" }>>,
     index: usize,
+    type: Type,
+    yes: boolean,
+    no: boolean,
+  ): void;
+  // The same for a `this is T` method called on a union of classes, noted on each arm's call.
+  receiverNarrows(
+    this: Mut<this>,
+    call: Ref<Extract<Expr, { kind: "match" }>>,
     type: Type,
     yes: boolean,
     no: boolean,
@@ -156,20 +198,38 @@ export function guard<H extends GuardHost>(
     e.kind === "call" &&
     proved.index < e.args.length
   ) {
+    // An assertion's call returns only when it holds, so it proves nothing for "no".
+    if (proved.type === undefined)
+      return { yes: guard(host, e.args[proved.index]!).yes, no: new Map() };
     const facts = split(
       host,
       e.args[proved.index]!,
-      { kind: "fits", type: proved.type },
+      { kind: "fits", type: proved.type! },
       true,
-      proved.type,
+      proved.type!,
     );
     host.predicateNarrows(
       e,
       proved.index,
-      proved.type,
+      proved.type!,
       facts.yes.size > 0,
-      facts.no.size > 0,
+      !proved.asserts && facts.no.size > 0,
     );
+    return proved.asserts ? { yes: facts.yes, no: new Map() } : facts;
+  }
+  // `pet.isFish()` on a union of classes whose methods say `this is Fish` is a match on pet, and
+  // narrows it as `isFish(pet)` would.
+  const onThis =
+    e.kind === "match" ? host.tables().thisPredicates.get(e.id) : undefined;
+  if (onThis !== undefined && e.kind === "match") {
+    const facts = split(
+      host,
+      e.subject,
+      { kind: "fits", type: onThis },
+      true,
+      onThis,
+    );
+    host.receiverNarrows(e, onThis, facts.yes.size > 0, facts.no.size > 0);
     return facts;
   }
   // `s matches T` leaves s's members that are a T, a plain string becoming one, and when false the

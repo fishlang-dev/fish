@@ -39,15 +39,16 @@ import { servicePlaces } from "./topology.fsh";
 
 const VERBS = ["get", "post", "put", "patch", "delete"];
 
-// A route's path as OpenAPI writes it, `:id` as `{id}`, and the parameters it names.
+// A route's path as OpenAPI writes it, `:id` and `:id{pattern}` as `{id}`, and the parameters it names.
 export function templated(path: string): { path: string; params: string[] } {
   let params: string[] = [];
   let segments: string[] = [];
   for (const s of path.split("/")) {
     if (s === "") continue;
     if (s.startsWith(":")) {
-      params.push(s.slice(1));
-      segments.push(`{${s.slice(1)}}`);
+      const name = s.includes("{") ? s.slice(1, s.indexOf("{")) : s.slice(1);
+      params.push(name);
+      segments.push(`{${name}}`);
     } else segments.push(s);
   }
   return { path: `/${segments.join("/")}`, params };
@@ -772,13 +773,31 @@ function restOf(s: Ref<string[]>): boolean {
   return s.length > 1 && s[s.length - 1]! === "*";
 }
 
-// Whether every segment `b` matches, `a` matches: a ':param' matches any segment but an empty one.
+// Whether a segment is a ':name{pattern}', which matches only what its pattern does.
+function patterned(s: string): boolean {
+  return s.startsWith(":") && s.includes("{");
+}
+
+// Whether every segment `b` matches, `a` matches: a ':param' matches any segment but an empty one,
+// and a ':param{pattern}' those of the same pattern.
 function segmentCovers(a: string, b: string): boolean {
+  if (patterned(a))
+    return patterned(b) && a.slice(a.indexOf("{")) === b.slice(b.indexOf("{"));
   if (a.startsWith(":")) return b.startsWith(":") || b !== "";
   return !b.startsWith(":") && a === b;
 }
 
+// ponytail: a pattern is taken to meet no literal segment and no other pattern, since telling
+// would mean running the regex here; a route it does meet is then decided by order, as in Hono.
 function segmentsMeet(a: string, b: string): boolean {
+  if (patterned(a) || patterned(b))
+    return (
+      a.startsWith(":") &&
+      b.startsWith(":") &&
+      (!patterned(a) ||
+        !patterned(b) ||
+        a.slice(a.indexOf("{")) === b.slice(b.indexOf("{")))
+    );
   if (a.startsWith(":")) return b.startsWith(":") || b !== "";
   if (b.startsWith(":")) return a !== "";
   return a === b;

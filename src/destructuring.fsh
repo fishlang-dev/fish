@@ -11,7 +11,7 @@ import type {
   TypeNode,
 } from "./parser.fsh";
 import { nextId, renumberExpr } from "./nodes.fsh";
-import { awaitsBefore } from "./awaits.fsh";
+import { pausesBefore } from "./awaits.fsh";
 import {
   cloneDeclarator,
   cloneExpr,
@@ -32,6 +32,7 @@ import {
 import { unsupported } from "./unsupported.fsh";
 import { Expressions } from "./values.fsh";
 import { type LocalId } from "./arenas.fsh";
+import { inheritedId } from "./classes.fsh";
 import { kindOf, recOf, isRefType } from "./context.fsh";
 import {
   type BodyHost,
@@ -541,20 +542,22 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     }
   }
 
-  // In an async function, an await inside a statement's expression that can run first is awaited
-  // as a statement of its own just before it, into a constant the expression then reads, which the
-  // coroutine's frame keeps across the pause as it keeps any variable.
-  awaitsApart(this: Mut<this>, list: Mut<Stmt[]>): void {
-    if (this.host.f().async !== true) return;
+  // In an async function or a generator, an await or yield inside a statement's expression that can
+  // run first runs as a statement of its own just before it, into a constant the expression then
+  // reads, which the frame keeps across the pause as it keeps any variable.
+  pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void {
+    const awaits = this.host.f().async === true;
+    const yields = this.host.f().generator === true;
+    if (!awaits && !yields) return;
     for (let k = list.length; k > 0; k--) {
       const i = k - 1;
       const peeked = this.host.cx.tables.rewrites.getStmt(list[i]!.id);
       const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
       let parts: Stmt[] = [];
-      for (const a of awaitsBefore(s)) {
+      for (const a of pausesBefore(s, awaits, yields)) {
         if (this.host.cx.tables.rewrites.rewritten(a) !== undefined) continue;
         const at = { start: a.start, end: a.end };
-        const name = `awaited ${a.id}`;
+        const name = `${a.kind === "yield" ? "yielded" : "awaited"} ${a.id}`;
         const init = withIdExpr(
           cloneExpr(a),
           nextId(this.host.cx.tables.ids),
@@ -687,6 +690,27 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     return demanded !== undefined ? demanded : this.partType(s);
   }
 
+  // The result of the getter a class or a base it embeds gives as `key`, if any.
+  /** @throws {CompileError} */
+  private getterResult(
+    this: Mut<this>,
+    t: Type,
+    key: string,
+    at: Ref<Span>,
+  ): Type | undefined {
+    if (kindOf(this.host.cx.tables.typing, t) !== "class") return undefined;
+    const classId = this.host.classOf(t as ClassType);
+    const getter = inheritedId(
+      this.host.cx.tables.arenas,
+      this.host.cx.tables.arenas.classOf(classId),
+      "getters",
+      key,
+    );
+    if (getter === undefined) return undefined;
+    const instance = this.host.instanceOf(getter, undefined);
+    return this.host.returnOf(instance, at);
+  }
+
   // Whether a path reads a getter on the way, which runs each time the path is read.
   private computedRead(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind === "member" && this.host.calls().has(e)) return true;
@@ -771,6 +795,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         : lowered;
     const w = recOf(this.host.cx.tables.typing, whole);
     let parts: [Pattern, Expr, Type][] = [];
+    // Parts a getter makes, which are values of their own rather than parts of the whole.
+    let computed = new Set<usize>();
     const source: Ref<Expr> | undefined = inPlace ? init : undefined;
     if (pattern.kind === "object") {
       // A union of objects, as `as const` rows give, is read field by field, each field the union
@@ -810,7 +836,11 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
             p.start,
             p.end,
           );
-        if (found.some((f) => f === undefined))
+        const gets =
+          members.length === 1 && found[0] === undefined
+            ? this.getterResult(whole, key, p)
+            : undefined;
+        if (gets === undefined && found.some((f) => f === undefined))
           throw catalogued(
             "E0502",
             "expr.noProperty",
@@ -830,10 +860,11 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           start: p.start,
           end: p.end,
         });
-        const fieldType = this.host.cx.tables.typing.unionType(
-          found.map((f) => f!.type),
-        );
+        const fieldType =
+          gets ??
+          this.host.cx.tables.typing.unionType(found.map((f) => f!.type));
         const partId = nextId(this.host.cx.tables.ids);
+        if (gets !== undefined) computed.add(partId);
         this.addPart(
           parts,
           p.value,
@@ -1209,7 +1240,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const lent =
         borrowed &&
         target.kind === "ident" &&
-        (partInit.kind === "member" ||
+        ((partInit.kind === "member" && !computed.has(partInit.id)) ||
           (partInit.kind === "index" &&
             (this.host.cx.tables.typing.isTuple(whole) ||
               (w?.kind === "array" &&

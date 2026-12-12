@@ -8,7 +8,11 @@ import {
   type Body,
 } from "./arenas.fsh";
 import { type Checked } from "./check.fsh";
-import { crossed as rustCrossing, trusted, type Crossing } from "./rust.fsh";
+import {
+  crossed as rustCrossing,
+  rustInstanceSymbol,
+  type Crossing,
+} from "./rust.fsh";
 import { CompileError, type Source } from "./diag.fsh";
 import { isMember } from "./comptime.fsh";
 import { RUNTIME, type PrintHost } from "./runtime.fsh";
@@ -26,6 +30,7 @@ import { ARRAY, atNamesIn, llvmOf, nameAt } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   idOf,
+  type ArrayType,
   type RecordOf,
   type Typing,
   TypeMap,
@@ -159,6 +164,7 @@ export interface CodegenHost extends PrintHost {
   cancelled: Set<InstanceId>;
   stringers: TypeMap<Type, string>;
   constantGlobals: Map<InstanceId, string>;
+  runtimeConsts: Set<InstanceId>;
   uncopyable: Set<string>;
   settledOutput: boolean;
   elementDrops: TypeMap<Type, string>;
@@ -290,6 +296,12 @@ export interface CodegenHost extends PrintHost {
   // so the slot drops what it holds first. C would read only up to a NUL inside, so a string
   // holding one can't cross, as Rust's `CString` refuses it.
   forC(this: Mut<this>, s: string, at: Ref<Expr>): string;
+  // Checks that the argument a type predicate's call narrows holds what `answer` says it does.
+  predicateCheck(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    answer: string,
+  ): void;
   // A map's entry: its state, hash and key bits for the runtime, then its key and value.
   entryType(t: MapType): string;
   // Which parameters of the method, constructor or static a call takes are written with `?`.
@@ -442,6 +454,14 @@ export interface CodegenHost extends PrintHost {
     what: string,
     at: Ref<Expr>,
   ): string | undefined;
+  // `v.call(...)` or `v.invoke("m", ...)` on the JsValue box `handle`, raising a JsError when JS
+  // throws.
+  jsInvoke(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    handle: string,
+    invoking: boolean,
+  ): string;
   // A JsValue read as the type its declaration gives it, checked, giving up its box: `what` says
   // what gave it, as "'f' from 'pkg' gave". A union takes the first member the JS value is.
   fromJs(
@@ -451,6 +471,10 @@ export interface CodegenHost extends PrintHost {
     what: string,
     at: Ref<Span>,
   ): string;
+  // A Fish callback's error as the JS value JS throws for it, in a box of its own.
+  thrownToJs(this: Mut<this>, v: string, type: Type): string;
+  // JavaScript's String(x) of a value, a new string.
+  jsText(this: Mut<this>, v: string, type: Type): string;
   // A value moved into a new Dyn's block, with the vtable of its type for the Dyn's interface.
   box(this: Mut<this>, v: string, type: Type, to: DynType): string;
   // A slot of a socket task's frame, and a name for what is read from it.
@@ -487,7 +511,8 @@ export interface CodegenHost extends PrintHost {
     at: string,
     v: string,
     type: Type,
-    need: Ref<{ text: boolean; depth: i64 }>,
+    need: Ref<{ text: boolean; depth: i64; json: boolean }>,
+    start: string,
   ): void;
   // A value's tree for the runtime's layout, through the function made for its type when it
   // has parts. The type as written is kept beside the lowered one, for how fields were spelled.
@@ -535,7 +560,7 @@ export interface CodegenHost extends PrintHost {
     out: string,
     from: string,
     element: Type,
-    inner: Type | undefined,
+    inner: Type[],
   ): void;
   // `String.fromCharCode` and `String.fromCodePoint` over their gathered array, a temporary the
   // statement releases.
@@ -596,6 +621,7 @@ export interface CodegenHost extends PrintHost {
   // its value (`{}` for none) and its error.
   resultType(this: Mut<this>, i: InstanceId): string;
   lazyRead(this: Mut<this>, c: InstanceId): string;
+  pureInitializer(c: InstanceId): boolean;
   stylesheet(this: Mut<this>): string;
   cParams(this: Mut<this>, i: InstanceId): string;
   answer(
@@ -610,7 +636,12 @@ export interface CodegenHost extends PrintHost {
   raised(this: Mut<this>, at: Ref<Expr | Stmt>, error: string): void;
   // Writes a value to a place, giving the assignment's value: what was written, or, for a setter,
   // which keeps what it is given, a copy of its own released when the statement ends.
-  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string;
+  store(
+    this: Mut<this>,
+    targetGiven: Ref<Expr>,
+    result: string,
+    at?: Expr,
+  ): string;
   // Keeps a value being assigned pending while its target's path runs, which may panic. Gives
   // whether it waits, for `letGo`.
   holding(this: Mut<this>, v: string, type: Type): boolean;
@@ -685,8 +716,8 @@ export function floatArithmetic(op: BinaryOp): string {
 export const UNWINDS = "uwtable personality ptr @__gcc_personality_v0";
 
 // An argument described for the runtime's util.format routine: its kind, an integer's or a
-// boolean's value, a float's, a string or String(x), and an inspect tree.
-export const FARG = "{ i32, i64, double, ptr, ptr }";
+// boolean's value, a float's, a string or String(x), an inspect tree, and JSON text.
+export const FARG = "{ i32, i64, double, ptr, ptr, ptr }";
 
 export const FARG_KINDS: {
   string: i32;
@@ -816,13 +847,85 @@ export function debugType(typing: Ref<Typing>, t: Type, depth: usize): string {
     return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: 8, encoding: DW_ATE_boolean))`;
   const kind = typeof t === "string" ? undefined : typing.kindOf(t);
   let members: string[] = [];
-  if ((kind === "object" || kind === "class") && depth < 3) {
+  // A string's, an array's and a union's parts are named as no field can be: the lldb display
+  // rules `fishc debug` loads, in src/runtime/fish_lldb.py, recognize them by those names.
+  if (t === "string")
+    members.push(
+      debugMember(
+        "(text)",
+        `!DIBasicType(name: "u64", size: 64, encoding: DW_ATE_unsigned)`,
+        8,
+        0,
+      ),
+    );
+  else if (kind === "array" && depth < 3) {
+    const element = debugType(
+      typing,
+      typing.rec(t as ArrayType).element,
+      depth + 1,
+    );
+    const count = `!DIBasicType(name: "usize", size: 64, encoding: DW_ATE_unsigned)`;
+    members.push(
+      debugMember(
+        "(buffer)",
+        `!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ${element}, size: 64)`,
+        8,
+        0,
+      ),
+    );
+    members.push(debugMember("(length)", count, 8, 8));
+    members.push(debugMember("(capacity)", count, 8, 16));
+  } else if (kind === "union" && depth < 3) {
+    // Each member sits at the payload's start, in the order its tag numbers it.
+    let held: string[] = [];
+    const holds = typing.rec(t as UnionType).members;
+    for (const m of holds)
+      held.push(
+        debugMember(
+          typing.show(m),
+          debugType(typing, m, depth + 1),
+          sizeOf(typing, m)[0],
+          0,
+        ),
+      );
+    members.push(
+      debugMember(
+        "(tag)",
+        `!DIBasicType(name: "u32", size: 32, encoding: DW_ATE_unsigned)`,
+        4,
+        0,
+      ),
+    );
+    members.push(
+      debugMember(
+        "(payload)",
+        `!DICompositeType(tag: DW_TAG_union_type, size: ${(bytes - 8) * 8}, elements: !{${held.join(", ")}})`,
+        bytes - 8,
+        8,
+      ),
+    );
+  } else if ((kind === "object" || kind === "class") && depth < 3) {
     for (const p of placedParts(typing, t))
       members.push(
-        `!DIDerivedType(tag: DW_TAG_member, name: "${quoted(p.name)}", baseType: ${debugType(typing, p.type, depth + 1)}, size: ${p.size * 8}, offset: ${p.offset * 8})`,
+        debugMember(
+          p.name,
+          debugType(typing, p.type, depth + 1),
+          p.size,
+          p.offset,
+        ),
       );
   }
   return `!DICompositeType(tag: DW_TAG_structure_type, name: ${name}, size: ${bytes * 8}, align: ${align * 8}, elements: !{${members.join(", ")}})`;
+}
+
+// A structure's part as DWARF describes it, with its size and offset in bytes.
+function debugMember(
+  name: string,
+  type: string,
+  bytes: usize,
+  offset: usize,
+): string {
+  return `!DIDerivedType(tag: DW_TAG_member, name: "${quoted(name)}", baseType: ${type}, size: ${bytes * 8}, offset: ${offset * 8})`;
 }
 
 // Bytes as the inside of an LLVM `c"..."` string: printable ASCII as itself, the rest escaped.
@@ -953,7 +1056,7 @@ export const symbolIn = (
 ) => {
   const b = bodyOf(arenas, i);
   return b.rust !== undefined
-    ? `@"${trusted(b.rust).symbol}"`
+    ? `@"${rustInstanceSymbol(b.rust, i.symbol)}"`
     : b.foreign === true
       ? `@"${quoted(b.name)}"`
       : `@"fsh.${quoted(names.get(i.id) ?? shortened(i.symbol))}"`;

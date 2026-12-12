@@ -2183,7 +2183,7 @@ export class Transfers<H extends CodegenHost> {
   }
 
   // A Rust `Err` the shim handed back, raised at the call: the Rust value itself, or Fish's
-  // `Error` with the Rust error's text as its message.
+  // `Error` with the Rust error's text as its message and no frames.
   rustErr(
     this: Mut<this>,
     err: string,
@@ -2218,7 +2218,9 @@ export class Transfers<H extends CodegenHost> {
               ? error
               : f.name === "cause"
                 ? this.host.convert("zeroinitializer", "null", f.type)
-                : undefined;
+                : f.name === "#frames"
+                  ? "zeroinitializer"
+                  : undefined;
         assert(
           v !== undefined,
           `internal error: Error has a field '${f.name}' a Rust error doesn't fill`,

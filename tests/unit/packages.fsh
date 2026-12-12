@@ -55,10 +55,19 @@ export function keep(f) { kept = f; }
 export function fire(s) { return kept === null ? "none" : kept(s); }
 export function forget() { kept = null; }
 export function misuse(f) { return f("not a number"); }
+export function guarded(f) { try { return f("x"); } catch (e) { return "caught " + e.name + ": " + e.message; } }
 export async function plusOne(p) { const v = await p; return v + 1; }
 export function ignore(p) { return "ignored"; }
 export function never() { return new Promise(() => {}); }
 export function withOpts(o) { return o.cb(1); }
+export function both(o) { return o.cbs.map((f) => f(2)).join(","); }
+export function maybeCb(f) { return f === undefined || f === null ? "none" : f("x"); }
+export function pick(h) { return typeof h === "string" ? h : h("v"); }
+export async function fromObj(o) { return (await o.p) + 1; }
+let held = null;
+export function hold(o) { held = o; }
+export function fireHeld(s) { return held === null ? "none" : held.on(s) + held.tag; }
+export function dropHeld() { held = null; }
 export function deep(o) { return o.inner.v; }
 export function listed(o) { return o.list.length; }
 export function optional() { try { return require("not-installed-anywhere").x; } catch { return "caught"; } }
@@ -77,7 +86,7 @@ export function mode() { return "slow"; }
 export function badColor() { return 7; }
 let made = 0;
 export class Box {
-  constructor(size, name) { this.size = size; this.id = (name ?? "box") + (++made); }
+  constructor(size, name) { this.size = size; this.open = true; this.id = (name ?? "box") + (++made); }
   grow(by) { this.size += by; return this.size; }
   describe() { return this.id + ":" + this.size; }
   static make() { return new Box(1, "made"); }
@@ -130,10 +139,18 @@ export declare function keep(f: (s: string) => string): void;
 export declare function fire(s: string): string;
 export declare function forget(): void;
 export declare function misuse(f: (n: number) => number): number;
+export declare function guarded(f: (s: string) => string): string;
 export declare function plusOne(p: Promise<number>): Promise<number>;
 export declare function ignore(p: Promise<void>): string;
 export declare function never(): Promise<string>;
 export declare function withOpts(o: { cb: (x: number) => number }): number;
+export declare function both(o: { cbs: ((x: number) => number)[] }): string;
+export declare function maybeCb(f?: (s: string) => string): string;
+export declare function pick(h: string | ((s: string) => string)): string;
+export declare function fromObj(o: { p: Promise<number> }): Promise<number>;
+export declare function hold(o: { on: (s: string) => string; tag: string }): void;
+export declare function fireHeld(s: string): string;
+export declare function dropHeld(): void;
 export declare function deep(o: { inner: { v: number } }): number;
 export declare function listed(o: { list: string[] }): number;
 export declare function optional(): string;
@@ -161,6 +178,7 @@ export declare class Store {
 export declare class Box {
   constructor(size: number, name?: string);
   size: number;
+  open: boolean;
   readonly id: string;
   grow(by: number): number;
   describe(): string;
@@ -179,6 +197,11 @@ export declare class Vanished { constructor(); }
     [
       "node_modules/cjs/lib.d.ts",
       "export declare const n: number;\nexport declare const name: string;\n",
+    ],
+    ["node_modules/plain/package.json", '{"name":"plain","main":"i.js"}'],
+    [
+      "node_modules/plain/i.js",
+      "exports.greet = (who) => 'hi ' + who;\nexports.counter = { n: 0, bump(by) { this.n += by; return this.n; } };\nexports.boom = () => { throw new RangeError('too far'); };\n",
     ],
     [
       "node_modules/needsfs/package.json",
@@ -348,6 +371,38 @@ function sanitized(dir: string, main: string): Out {
 function ok(stdout: string): Out {
   return { stdout, stderr: "", exitCode: 0 };
 }
+
+test(
+  "a package with no declarations imports as JsValues, called and invoked, a throw caught as a JsError",
+  () => {
+    const root = scratch("fish-packages-");
+    const main = `import { greet, counter, boom } from "plain";
+import * as plain from "plain";
+function main() {
+  try {
+    const g = greet.call("fish");
+    if (typeof g === "string") console.log(g);
+    const again = plain.greet.call("again");
+    if (typeof again === "string") console.log(again);
+    counter.invoke("bump", 2);
+    const n = counter.invoke("bump", 3);
+    if (typeof n === "number") console.log(n);
+    boom.call();
+    console.log("not reached");
+  } catch (e) {
+    console.log(e.name, e.message);
+  }
+}
+`;
+    sameOut(
+      sanitized(project(root, "p", main), main),
+      ok("hi fish\nhi again\n5\nJsError too far\n"),
+      "the program",
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);
 
 test(
   "a package's consts are read from its JS, ESM and CommonJS alike",
@@ -525,7 +580,7 @@ test(
       {
         stdout: "",
         stderr:
-          "panicked at main.fsh:3:15:\n'gone' from 'esm' is undefined, where its declaration at node_modules/esm/index.d.ts:77:1 says it is a function\nstack backtrace:\n   0: main at main.fsh:3:15\n",
+          "panicked at main.fsh:3:15:\n'gone' from 'esm' is undefined, where its declaration at node_modules/esm/index.d.ts:86:1 says it is a function\nstack backtrace:\n   0: main at main.fsh:3:15\n",
         exitCode: 101,
       },
       "a missing function",
@@ -536,7 +591,7 @@ test(
         "p1",
         `import { Vanished } from "esm";\nfunction main() {\n  const v = new Vanished();\n}\n`,
       ),
-      "panicked at main.fsh:3:13:\n'Vanished' from 'esm' is undefined, where its declaration at node_modules/esm/index.d.ts:78:1 says it is a class\n",
+      "panicked at main.fsh:3:13:\n'Vanished' from 'esm' is undefined, where its declaration at node_modules/esm/index.d.ts:87:1 says it is a class\n",
       "a missing class",
     );
     // A release build leaves the check to the engine, and names no declaration.
@@ -701,16 +756,52 @@ function main() {
 );
 
 test(
-  "a compound assignment to a handle's property waits",
+  "compound assignments and updates read a handle's property from JS and write it back",
+  () => {
+    const root = scratch("fish-packages-");
+    const main = `import { Box, make } from "esm";
+function main() {
+  const b = new Box(3);
+  b.size += 2;
+  b.size -= 1;
+  b.size *= 3;
+  b.size /= 4;
+  console.log(b.size, b.size++, ++b.size, b.size--, b.size);
+  const grown = (b.size += 6);
+  console.log(grown, b.describe());
+  b.open &&= false;
+  const was = b.open;
+  b.open ||= true;
+  console.log(was, b.open);
+  const r = make(5);
+  r.label += "!";
+  r.label += r.count;
+  r.count %= 3;
+  r.count **= 3;
+  console.log(r.label, r.count);
+}
+`;
+    sameOut(
+      sanitized(project(root, "p", main), main),
+      ok("3 3 5 5 4\n10 box1:10\nfalse true\nmade!5 8\n"),
+      "the program",
+    );
+    removed(root);
+  },
+  { timeout: 90_000 },
+);
+
+test(
+  "a compound assignment to a read-only property of a package's object is refused",
   () => {
     const root = scratch("fish-packages-");
     same(
       refusal(
         root,
         "p",
-        `import { Box } from "esm";\nfunction main() {\n  const b = new Box(1);\n  b.size += 1;\n}\n`,
+        `import { Box } from "esm";\nfunction main() {\n  const b = new Box(1);\n  b.id += "x";\n}\n`,
       ),
-      "main.fsh:4:3: error[E0801]: compound assignments to a package's properties are not supported yet",
+      "main.fsh:4:3: error[E0208]: 'id' is read-only in its declaration",
       "the refusal",
     );
     removed(root);
@@ -924,6 +1015,58 @@ function main() {
 );
 
 test(
+  "export * from a package re-exports every name it declares, its types and classes included",
+  () => {
+    const root = scratch("fish-packages-");
+    const main = `import { shout, add, Box, COUNT, type Result, make } from "./lib.fsh";
+function main() {
+  const r: Result = make(2);
+  const b = new Box(3);
+  console.log(shout("hi"), add(1, 2), b.grow(1), COUNT, r.label);
+}
+`;
+    const dir = project(root, "p", main, [
+      ["lib.fsh", `export * from "esm";\n`],
+    ]);
+    sameOut(sanitized(dir, main), ok("HI! 3 4 2.5 made\n"), "the program");
+    removed(root);
+  },
+  { timeout: 90_000 },
+);
+
+test(
+  "export * from a package with no declarations, or of a name it lacks, is refused",
+  () => {
+    const root = scratch("fish-packages-");
+    const untyped = project(
+      root,
+      "p0",
+      `import { greet } from "./lib.fsh";\nfunction main() {}\n`,
+      [["lib.fsh", `export * from "plain";\n`]],
+    );
+    const b = fishc(untyped, ["build", "main.fsh", "-o", "main"]);
+    same(
+      b.err.split("\n")[0].replaceAll(`${untyped}/`, ""),
+      `lib.fsh:1:1: error[E0902]: 'plain' has no declarations, so the names it has are known only once its JS runs; re-export the ones you use by name, as in 'export { a, b } from "plain"'`,
+      "an untyped package",
+    );
+    const lacking = project(
+      root,
+      "p1",
+      `import { absent } from "./lib.fsh";\nfunction main() {}\n`,
+      [["lib.fsh", `export * from "cjs";\n`]],
+    );
+    const c = fishc(lacking, ["build", "main.fsh", "-o", "main"]);
+    assert(
+      c.code !== 0 && c.err.includes("has no export named 'absent'"),
+      `a name the package lacks:\n${c.err}`,
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);
+
+test(
   "a Fish type holding itself has no JS form yet",
   () => {
     const root = scratch("fish-packages-");
@@ -1091,6 +1234,56 @@ test(
       ),
       "panicked at main.fsh:3:22:\na callback was given a string, where its declaration says 'number'\n",
       "a misused callback",
+    );
+    removed(root);
+  },
+  { timeout: 30_000 },
+);
+
+test(
+  "a callback that throws raises a JS exception, which JS catches or lets out as the call's JsError",
+  () => {
+    const root = scratch("fish-packages-");
+    const main = `import { guarded, mapped } from "esm";
+class TooLong extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TooLong";
+  }
+}
+function short(s: string): string throws TooLong {
+  if (s.length > 0) throw new TooLong(\`'\${s}' is too long\`);
+  return s;
+}
+function main(): void throws JsError {
+  console.log(guarded((s) => { throw new TooLong(s + "!"); }));
+  console.log(guarded(short));
+  console.log(guarded((s) => { if (s === "x") throw "plain"; return s; }));
+  try {
+    const got = mapped(["a", "b"], (s) => { if (s === "b") throw new TooLong(s); return s; });
+    console.log(got);
+  } catch (e) {
+    console.log(e.name, e.message);
+  }
+}
+`;
+    sameOut(
+      sanitized(project(root, "p", main), main),
+      ok(
+        "caught TooLong: x!\ncaught TooLong: 'x' is too long\ncaught undefined: undefined\nJsError b\n",
+      ),
+      "the program",
+    );
+    const undeclared = refusal(
+      root,
+      "p1",
+      `import { mapped } from "esm";\nfunction main() {\n  mapped(["a"], (s) => { throw new Error(s); });\n}\n`,
+    );
+    assert(
+      undeclared.startsWith(
+        "main.fsh:3:3: error[E0602]: 'main' must declare 'throws JsError'",
+      ),
+      `a call not declaring the JsError: ${undeclared}`,
     );
     removed(root);
   },
@@ -1292,17 +1485,51 @@ function main() {
 );
 
 test(
-  "a callback inside an object given to JS waits",
+  "callbacks and Promises inside objects, arrays and unions go to JS, freed with the JS value holding them",
   () => {
     const root = scratch("fish-packages-");
-    const got = refusal(
+    const main = `import { withOpts, both, maybeCb, pick, fromObj, hold, fireHeld, dropHeld } from "esm";
+async function seven(): Promise<f64> {
+  await sleep(5);
+  return 7;
+}
+async function main(): Promise<void> throws JsError {
+  const tail = "!";
+  console.log(withOpts({ cb: (x) => x + 1 }));
+  console.log(both({ cbs: [(x) => x * 10, (x) => x + 1] }));
+  console.log(maybeCb((s) => s + tail), maybeCb());
+  console.log(pick("plain"), pick((s) => s + "?"));
+  const opts: { on: (s: string) => string; tag: string } = { on: (s) => s.toUpperCase() + tail, tag: "t" };
+  hold(opts);
+  console.log(fireHeld("a"));
+  dropHeld();
+  console.log(fireHeld("b"));
+  console.log(await fromObj({ p: seven() }));
+}
+`;
+    sameOut(
+      sanitized(project(root, "p0", main), main),
+      ok("2\n20,3\nx! none\nplain v?\nA!t\nnone\n8\n"),
+      "the program",
+    );
+    const moved = refusal(
       root,
-      "p",
-      `import { withOpts } from "esm";\nfunction main() {\n  console.log(withOpts({ cb: (x) => x + 1 }));\n}\n`,
+      "p1",
+      `import { hold } from "esm";\nfunction main() {\n  const opts: { on: (s: string) => string; tag: string } = { on: (s) => s, tag: "t" };\n  hold(opts);\n  hold(opts);\n}\n`,
     );
     assert(
-      got.startsWith("node_modules/esm/index.d.ts:"),
-      `the refusal: ${got}`,
+      moved.startsWith("main.fsh:5:8: error") &&
+        moved.includes("'opts' was moved"),
+      `a value holding a callback given twice: ${moved}`,
+    );
+    same(
+      refusal(
+        root,
+        "p2",
+        `import { fromObj } from "esm";\nasync function seven(): Promise<f64> {\n  return 7;\n}\nfunction main() {\n  fromObj({ p: seven() });\n}\n`,
+      ),
+      "main.fsh:6:11: error[E1005]: a Promise given to JS starts running as a task when it is given, so it is given only inside an 'async' function",
+      "a Promise inside an object outside async code",
     );
     removed(root);
   },

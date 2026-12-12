@@ -55,7 +55,7 @@ function ran(binary: string, args: string[]): string {
 
 // Connects to the URL it's given and prints a row, or the error that stopped it.
 function auth(): string {
-  return `import { Pool, PostgresError, RowError } from "postgres";
+  return `import { Pool, PostgresError } from "postgres";
 
 async function main(): Promise<void> {
   try {

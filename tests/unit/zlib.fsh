@@ -25,25 +25,25 @@ import {
 
 function fishHelpers(): string {
   return `
-function show(b: Ref<u8[]>): string {
+export function show(b: Ref<u8[]>): string {
   return b.join(",");
 }
 
-function same(a: Ref<u8[]>, b: Ref<u8[]>): boolean {
+export function same(a: Ref<u8[]>, b: Ref<u8[]>): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
 }
 
-function errnoOf(e: Ref<ZlibError>): string {
+export function errnoOf(e: Ref<ZlibError>): string {
   return e.errno === null ? "none" : String(e.errno);
 }
 
-function utf8(s: string): u8[] {
+export function utf8(s: string): u8[] {
   return new TextEncoder().encode(s);
 }
 
-function text(b: Ref<u8[]>): string {
+export function text(b: Ref<u8[]>): string {
   return new TextDecoder().decode(b);
 }
 `;

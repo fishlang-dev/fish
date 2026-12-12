@@ -67,6 +67,31 @@ function main() {
   for (const [path, glob] of cases) out.push(String(matchesGlob(path, glob)));
   console.log(out.join(" "));
 }
+// case: path_posix_member
+// expect: a/c b.txt / :
+// expect: /x/y
+import path from "node:path";
+function main() {
+  console.log(
+    path.posix.join("a", "b", "..", "c"),
+    path.posix.basename("/d/b.txt"),
+    path.posix.sep,
+    path.posix.delimiter,
+  );
+  console.log(path.posix.resolve("/x", "y"));
+}
+// case: path_posix_named
+// expect: a/b .txt
+import { posix } from "node:path";
+import { posix as p } from "path";
+function main() {
+  console.log(posix.join("a", "b"), p.extname("c.txt"));
+}
+// case: path_posix_global
+// expect: /a/b
+function main() {
+  console.log(path.posix.normalize("/a//b"));
+}
 // case: path_win32
 // expect: C:\a\c\d.txt \ ;
 // expect: \\server\share\y C:\a b

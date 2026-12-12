@@ -71,7 +71,7 @@ function main() {
   console.log(twice(5, 0), o.v, add(0), shapes[0].area(9), new Big().size(2));
 }
 export function twice(n: i64, unusedButExported: i64): i64 { return n * 2; }
-function ignored(_n: i64): i64 { return 0; }
+function _ignored(_n: i64): i64 { return 0; }
 interface Shape { area(scale: i64): i64; }
 class Sq implements Shape {
   side: i64;
@@ -116,11 +116,11 @@ function f(n: i64): i64 {
   }
   return 0;
 }
-function fail(): void throws string {
+function _fail(): void throws string {
   throw "no";
   console.log("thrown");
 }
-function stop(): void {
+function _stop(): void {
   process.exit(0);
   console.log("exited");
 }
@@ -198,7 +198,7 @@ function name(n: i64): string {
   }
   console.log("after switch");
 }
-function spin(): void {
+function _spin(): void {
   while (true) {
     process.exit(0);
   }
@@ -377,9 +377,20 @@ function quiet(x: i64): i64 {
   return 0;
 }
 // fish-ignore-next-line nosuch
-function other() {}
+function _other() {}
 @mustUse
 function keep(): i64 { return 1; }
+
+// case: warn_suppression_in_string
+// expect: // fish-ignore-next-line unused
+// warning: warn_suppression_in_string.fsh:7:9: warning[W0001]: unused variable 'spare'
+// A suppression's text inside a string or a template is no comment, so it turns nothing off.
+function main() {
+  const text = `
+// fish-ignore-next-line unused`;
+  const spare = 0;
+  console.log(text.trim());
+}
 
 // case: warn_shadow
 // expect: 5
@@ -438,4 +449,206 @@ function unmarked(): i64 {
 function main() {
   console.log(marked());
   console.log(unmarked());
+}
+
+// case: warn_could_be_const
+// expect: 3 4 hi 2 1 5 7
+// warning: warn_could_be_const.fsh:16:7: warning[W0014]: 'total' is never reassigned or changed; declare it with 'const'
+// Where the file turns it on, a 'let' nothing assigns, writes a field of, lends mutably or changes
+// through a method warns; one 'const' would give a narrower type, as a string literal, doesn't.
+// fish-warn prefer-const
+class Counter {
+  n: i64 = 0;
+  bump(this: Mut<this>): void {
+    this.n++;
+  }
+}
+function grow(xs: Mut<i64[]>): void {
+  xs.push(4);
+}
+function main() {
+  let total = 1 + 2;
+  let reassigned = 1;
+  reassigned = reassigned + 3;
+  let word = "hi";
+  let xs = [1];
+  grow(xs);
+  let c = new Counter();
+  c.bump();
+  let p = { x: 1 };
+  p.x = 5;
+  // fish-ignore-next-line prefer-const
+  let kept = 7;
+  console.log(total, reassigned, word, xs.length, c.n, p.x, kept);
+}
+
+// case: warn_could_be_const_off
+// expect: 3
+// warning: warn_could_be_const_off.fsh:6:7: warning[W0001]: unused variable 'spare'
+// A 'let' that could be a 'const' doesn't warn where nothing turns it on.
+function main() {
+  let total = 1 + 2;
+  let spare = 0;
+  console.log(total);
+}
+
+// case: warn_dead_code
+// expect: 3
+// warning: warn_dead_code.fsh:13:10: warning[W0015]: function 'helper' is never used; remove it, export it, or name it '_helper'
+// warning: function 'countdown' is never used
+// warning: class 'Spare' is never used
+// warning: type 'Unused' is never used
+// warning: interface 'Shape' is never used
+// warning: private field '#hidden' is never read; remove it
+// warning: private field 'stale' is never read
+// warning: private method 'secret' is never used; remove it
+// A file-local function, class or type nothing names outside itself warns, and so does a private
+// field nothing reads and a private method nothing calls; what is exported, used or named with a
+// leading '_' doesn't.
+function helper(): i64 {
+  return 1;
+}
+function countdown(n: i64): i64 {
+  return n <= 0 ? 0 : countdown(n - 1);
+}
+class Spare {}
+type Unused = { x: i64 };
+interface Shape {
+  area(): f64;
+}
+type Point = { x: i64; y: i64 };
+class Box {
+  #hidden: i64 = 1;
+  #shown: i64 = 2;
+  private stale: i64;
+  constructor(private kept: i64) {
+    this.stale = 0;
+  }
+  private secret(): i64 {
+    return 0;
+  }
+  private used(): i64 {
+    return this.#shown + this.kept;
+  }
+  total(): i64 {
+    return this.used();
+  }
+}
+function _meant(): void {}
+export function shared(): i64 {
+  return 0;
+}
+function main() {
+  const p: Point = { x: 1, y: 2 };
+  const b = new Box(0);
+  console.log(b.total() + p.x);
+}
+
+// case: warn_dead_code_quiet
+// expect: true 1
+// warning: function 'loud' is never used
+// What a test names, what a derive reads and a suppressed declaration don't warn.
+@derive(Eq)
+class Pair {
+  private left: i64;
+  constructor(left: i64) {
+    this.left = left;
+  }
+}
+function tested(): i64 {
+  return 1;
+}
+test("uses the helper", () => {
+  assert(tested() === 1);
+});
+// fish-ignore-next-line dead-code
+function kept(): void {}
+function loud(): void {}
+function main() {
+  console.log(new Pair(1) === new Pair(1), 1);
+}
+
+// case: warn_dead_store
+// expect: 2
+// expect: 1
+// expect: 3 7 1 3 5 2
+// warning: warn_dead_store.fsh:14:7: warning[W0016]: the value assigned to 'a' here is overwritten before anything reads it
+// warning: warn_dead_store.fsh:18:3: warning[W0016]: the value assigned to 'b' here is overwritten before anything reads it
+// warning: warn_dead_store.fsh:29:9: warning[W0016]: the value assigned to 't' here is overwritten before anything reads it
+// A value every path assigns again before reading it warns; one some path reads, one still unread
+// at the end and a suppressed one don't.
+function pick(c: boolean): i64 {
+  return c ? 1 : 2;
+}
+function main() {
+  const flag = pick(true) === 1;
+  let a = 0;
+  a = 1 + 2;
+  let b = pick(false);
+  console.log(b);
+  b = 4;
+  if (flag) b = 7;
+  else b = 8;
+  let c = 1;
+  if (!flag) c = 2;
+  let d = 0;
+  for (let k = 0; k < 3; k++) d = d + k;
+  let e = 1;
+  console.log(e);
+  let m = 0;
+  while (m < 2) {
+    let t = 0;
+    t = m;
+    m = t + 1;
+  }
+  // fish-ignore-next-line dead-store
+  let h = 0;
+  h = 5;
+  console.log(a, b, c, d, h, m);
+  e = 9;
+}
+
+// case: warn_regex_blowup
+// expect: false
+// expect: false
+// expect: true true true true
+// expect: ^(b+)+$ ^a+$ 8 7
+// warning: warn_regex_blowup.fsh:10:24: warning[W0017]: this regex nests a repeat inside a repeat
+// warning: warn_regex_blowup.fsh:18:16: warning[W0017]: this regex has quantifiers whose characters overlap
+// Fish runs its own regexes in linear time, so they don't warn; a pattern leaving its engine, as
+// a string a file exports or a regex's '.source', does, unless each character matches one way or
+// it is suppressed.
+export const PATTERN = "^(b+)+$";
+export const PLAIN = "^a+$";
+function main() {
+  const nested = /^(a+)+$/;
+  const options = /^(\w|\d)+$/;
+  const adjacent = /^\d+\d+$/;
+  const split = /^(ab+)*$/;
+  const distinct = /^(a|b)+\s*\d+$/;
+  const sent = /^\d+\d+$/;
+  // fish-ignore-next-line regex-blowup
+  const allowed = /^(x+)+$/;
+  console.log(nested.test("aaab"));
+  console.log(options.test("ab1!"));
+  console.log(adjacent.test("12"), split.test("abbab"), distinct.test("ab 12"), allowed.test("xx"));
+  console.log(PATTERN, PLAIN, sent.source.length, allowed.source.length);
+}
+
+// case: warn_unused_import
+// expect: a.txt /tmp true
+// warning: warn_unused_import.fsh:6:29: warning[W0013]: unused import 'join'; remove it
+// warning: warn_unused_import.fsh:7:10: warning[W0013]: unused import 'arch'
+// An imported name nothing in the file uses warns at its specifier; a type-only import, a name
+// used only in a type and an import a comment turns off don't.
+import { basename, dirname, join } from "node:path";
+import { arch, hostname } from "node:os";
+import type { FormatInputPathObject } from "node:path";
+import { type ParsedPath } from "node:path";
+// fish-ignore-next-line unused-import
+import { platform } from "node:os";
+function show(p: ParsedPath): string { return p.dir; }
+function main() {
+  const p: ParsedPath = { root: "/", dir: "/tmp", base: "a.txt", ext: ".txt", name: "a" };
+  console.log(basename("/tmp/a.txt"), dirname(show(p) + "/x"), hostname().length > 0);
 }

@@ -18,6 +18,7 @@ import type {
   TypeNode,
 } from "./parser.fsh";
 import { cloneExpr, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
+import { boundNames } from "./scoping.fsh";
 
 // A program's top-level statements that do something rather than declare, gathered while its
 // files are linked into one function `main` runs first: each file's after those of the files it
@@ -65,7 +66,8 @@ export function callsMain(s: Ref<Stmt>): boolean {
 // What a top-level `const` whose value comptime may refuse to compute is made by at start-up, in its
 // place among its file's statements: a declaration of the const's own body name, `const <name>`,
 // which no program can write. Codegen stores its value in the const's global when comptime
-// refuses it, and leaves it out when comptime computed it. A const holding a function, a
+// refuses it, and leaves it out when comptime computed it. A destructuring const's making reads
+// the const holding its parts, `{ a, b }`, which makes it there. A const holding a function, a
 // `lazy(...)` one, and one of literals alone have none.
 export function makings(ids: Mut<Ids>, s: Ref<Stmt>): Stmt[] {
   const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
@@ -73,23 +75,33 @@ export function makings(ids: Mut<Ids>, s: Ref<Stmt>): Stmt[] {
   let out: Stmt[] = [];
   for (const one of d.declarations) {
     const init: Ref<Expr | undefined> = one.init;
-    if (
-      one.target.kind !== "ident" ||
-      init === undefined ||
-      !madeAtStartUp(init)
-    )
-      continue;
+    if (init === undefined || !madeAtStartUp(init)) continue;
+    let bound: { name: string; start: usize; end: usize }[] = [];
+    boundNames(one.target, bound);
+    const whole = `{ ${bound.map((b) => b.name).join(", ")} }`;
+    const destructures = one.target.kind !== "ident";
+    const target: Pattern = {
+      id: 0,
+      kind: "ident",
+      name: `const ${destructures ? whole : bound[0]!.name}`,
+      start: one.target.start,
+      end: one.target.end,
+    };
+    const parts: Expr = {
+      id: 0,
+      kind: "ident",
+      name: whole,
+      start: one.target.start,
+      end: one.target.end,
+    };
+    let type: TypeNode | undefined = undefined;
+    if (one.type !== undefined && !destructures)
+      type = cloneTypeNode(one.type!);
     const declared: Declarator = {
       id: 0,
-      target: {
-        id: 0,
-        kind: "ident",
-        name: `const ${one.target.name}`,
-        start: one.target.start,
-        end: one.target.end,
-      },
-      type: one.type === undefined ? undefined : cloneTypeNode(one.type!),
-      init: cloneExpr(init),
+      target,
+      type,
+      init: destructures ? parts : cloneExpr(init),
       start: one.start,
       end: one.end,
     };
@@ -113,10 +125,7 @@ export function makesAny(s: Ref<Stmt>): boolean {
     d.kind === "let" &&
     d.keyword === "const" &&
     d.declarations.some(
-      (one) =>
-        one.target.kind === "ident" &&
-        one.init !== undefined &&
-        madeAtStartUp(one.init!),
+      (one) => one.init !== undefined && madeAtStartUp(one.init!),
     )
   );
 }

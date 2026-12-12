@@ -369,9 +369,33 @@ function main() {
   console.log("a1".replace(/\d/, (m) => 1));
 }
 // case: regex_method_match_string
-// error: 'match' takes a regex, like 'match(/x/)'; Fish doesn't turn a string into one
+// error: 'match' takes a regex, like 'match(/x/)', or a string literal read as one; a regex is compiled while compiling, so Fish doesn't turn a string known only at run time into one
 function main() {
-  console.log("a".match("a"));
+  const p = "a" + "b";
+  console.log("ab".match(p));
+}
+// case: regex_method_string_literal
+// expect: 2 -1 2
+// expect: a1 1 1
+// expect: true
+// expect: 1:a1 3:b22
+// expect: a.b
+function main() {
+  const s = "xa1b22";
+  console.log(s.search("\\d"), s.search("z"), s.search(`1`));
+  const m = s.match("([a-z])(\\d)");
+  if (m !== null) console.log(m[0], m[2], m.index);
+  console.log("abc".match(".z") === null);
+  let found: string[] = [];
+  for (const x of s.matchAll("[ab]\\d+")) found.push(`${x.index}:${x[0]}`);
+  console.log(found.join(" "));
+  const dot = "a.b".match("a.b");
+  if (dot !== null) console.log(dot[0]);
+}
+// case: regex_method_string_literal_invalid
+// error: invalid regular expression: missing )
+function main() {
+  console.log("a".match("("));
 }
 // case: regex_method_unknown
 // error: 'matchAll' types its matches from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter
@@ -518,4 +542,61 @@ function main() {
 // error: drop the flag, or call 'testAt' with the position to match at
 function main() {
   console.log(/a/y.test("a"));
+}
+// case: regex_emoji_properties
+// expect: 👍🏽 🇫🇷 1️⃣ 👨‍👩‍👧
+// expect: true false true false
+// expect: a_b true true false
+// expect: ABC true
+function main() {
+  const emoji = "x👍🏽y🇫🇷1️⃣z👨‍👩‍👧".match(/\p{RGI_Emoji}/gv);
+  console.log(emoji === null ? "none" : emoji.join(" "));
+  console.log(/^\p{RGI_Emoji_Flag_Sequence}+$/v.test("🇫🇷🇩🇪"), /^[\p{RGI_Emoji}--\q{🇫🇷}]$/v.test("🇫🇷"), /^\p{Emoji_Keycap_Sequence}$/v.test("#️⃣"), /\p{RGI_Emoji_Tag_Sequence}/v.test("🏴"));
+  console.log("a👨‍💻b".replace(/\p{RGI_Emoji_ZWJ_Sequence}/v, "_"), /^\p{Basic_Emoji}$/v.test("😀"), /^\p{RGI_Emoji_Modifier_Sequence}$/v.test("👍🏿"), /^[\p{Basic_Emoji}&&\p{Emoji_Presentation}]$/v.test("☺️"));
+  const q = /[\q{ab|Abc}]/vi.exec("xABC");
+  console.log(q === null ? "none" : q[0], /[^a&&\p{RGI_Emoji}]/v.test("a"));
+}
+// case: regex_emoji_property_negated
+// error: invalid property expression
+function main() {
+  console.log(/\P{RGI_Emoji}/v.test("a"));
+}
+// case: regex_emoji_property_in_negated_class
+// error: negated class set may contain strings
+function main() {
+  console.log(/[^\p{RGI_Emoji_Flag_Sequence}&&\p{RGI_Emoji}]/v.test("a"));
+}
+// case: regex_escape
+// expect: \x66oo\.bar \(1\+1\) \x61\x20b\x2cc\x2dd \/path
+// expect: \t\n é\x20 \u3000x
+// expect: \x31\.5 \^\$\\\.\*\+\?\(\)\[\]\{\}\| \x3d\x3c\x3e\x23\x26\x21\x25
+// expect: \x31\+1 true false
+// expect: true false
+function main() {
+  console.log(RegExp.escape("foo.bar"), RegExp.escape("(1+1)"), RegExp.escape("a b,c-d"), RegExp.escape("/path"));
+  console.log(RegExp.escape("\t\n"), RegExp.escape("é "), RegExp.escape("　x"));
+  const s = "1.5";
+  const t = "^$\\.*+?()[]{}|";
+  console.log(RegExp.escape(s), RegExp.escape(t), RegExp.escape(["=<>", "#&!%"].join("")));
+  const sum = new RegExp(RegExp.escape("1+1"));
+  console.log(sum.source, sum.test("1+1"), sum.test("11"));
+  const exact = new RegExp(`^${RegExp.escape("a.b")}$`, "i");
+  console.log(exact.test("A.B"), exact.test("axb"));
+}
+// case: regex_escape_folded
+// mode: llvm
+// ir-not: regexpEscape
+function main() {
+  console.log(RegExp.escape("a.b"));
+}
+// case: regex_escape_not_string
+// error: is not assignable to parameter of type 'string'
+function main() {
+  console.log(RegExp.escape(5));
+}
+// case: regex_escape_runtime_pattern
+// error: a regex is compiled while compiling, so 'new RegExp' takes its pattern and flags as string literals
+function main() {
+  const p = "a+";
+  const re = new RegExp(RegExp.escape(p));
 }

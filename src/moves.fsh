@@ -292,6 +292,7 @@ export function checkMoves<
   consumes: Set<usize>;
   keeps: boolean;
   preempts: Set<usize>;
+  moves: Set<usize>;
 } {
   let cx = new MoveCx<T, B, I>(tables, f, instance);
   let checker = new MoveChecker<T, B, I>(cx, origins);
@@ -302,6 +303,7 @@ export function checkMoves<
     consumes: checker.consumed,
     keeps: checker.keepsInThis,
     preempts: checker.preempts,
+    moves: checker.moveStarts,
   };
 }
 
@@ -364,6 +366,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // whose values are moved out, by node id.
   movedOut = new Set<LocalId>();
   consumed = new Set<usize>();
+  // Where each use that moves a value out of its place starts, copied or not.
+  moveStarts = new Set<usize>();
   // What handing a value over does to each expression it is read through, by node id: the place
   // it leaves empty, and those it copies out of, which stay whole.
   emptying = new Set<usize>();
@@ -1382,6 +1386,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     discarded = false,
   ): void {
     this.exprIn(cx, e, consume, discarded);
+    // A getter or a setter that throws raises where it is read or written.
+    if (
+      (e.kind === "member" || e.kind === "assign" || e.kind === "update") &&
+      cx.instance.raises.has(e)
+    )
+      this.raising(cx);
     if (this.bases.has(e.id) && !this.afterBase.has(e.id))
       this.afterBase.set(e.id, join(this.state, null));
   }
@@ -2304,9 +2314,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // What crosses into JS is copied there, so it is only read here; a callback is kept by JS,
     // so it is handed over.
     if (cx.tables.jsCrossings.has(call)) {
+      const kept = (t: Type) =>
+        cx.tables.typing.holdsPart(t, (u) => cx.tables.typing.keptByJs(u));
       const keptByJs =
-        cx.tables.typing.keptByJs(this.coercions.get(a.id) ?? "void") ||
-        cx.tables.typing.keptByJs(cx.instance.types.get(a)!);
+        kept(this.coercions.get(a.id) ?? "void") ||
+        kept(cx.instance.types.get(a)!);
       this.expr(
         cx,
         a,
@@ -2567,12 +2579,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray`, `assert`, std:math's bit
     // operations, the explicit panics, and the copies between fixed arrays and arrays read their
     // arguments.
+    // An inspect's options are a literal the checker never typed as a whole: only their values are read.
+    if (cx.tables.inspectCalls.has(e)) {
+      this.expr(cx, e.args[0]!);
+      const options: Ref<Expr> = e.args[e.args.length - 1]!;
+      if (e.args.length > 1 && options.kind === "object")
+        for (const p of options.props)
+          if (p.kind === "property") this.expr(cx, p.value);
+      return;
+    }
     if (
       cx.tables.asserts.has(e) ||
       cx.tables.panics.has(e) ||
       cx.tables.printCalls.has(e) ||
       cx.tables.formatCalls.has(e) ||
-      cx.tables.inspectCalls.has(e) ||
       cx.tables.bitCalls.has(e) ||
       cx.tables.jsonCalls.get(e) === "stringify" ||
       cx.tables.kindTests.has(e) ||
@@ -3464,6 +3484,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         end: e.end,
         text: note === "" ? "" : moveNote(note, e.start, e.end).message,
       });
+    this.moveStarts.add(e.start);
     if (this.state !== null)
       this.state.moves.set(place, {
         start: e.start,
@@ -6470,6 +6491,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             end: c.at.end,
             text: message("moves.movedIntoClosure", [name]),
           });
+        this.moveStarts.add(c.at.start);
         if (this.state !== null)
           this.state.moves.set(c.place, {
             start: c.at.start,

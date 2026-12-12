@@ -41,13 +41,24 @@ async function main() {
   await p;
 }
 // case: lock_callback_by_name
-// error: callbacks passed to 'update' by name
+// error: a local function passed by name isn't supported yet
 function main() {
   const n = new Lock(0);
   const bump = (v: Mut<i64>) => {
     v += 1;
   };
   n.update(bump);
+}
+// case: lock_callback_declared_by_name
+// expect: 2 true
+function bump(v: Mut<i64>) {
+  v += 1;
+}
+function main() {
+  const n = new Lock(0);
+  n.update(bump);
+  const ran = n.tryLock(bump);
+  console.log(n.update((v) => v + 0), ran);
 }
 // case: lock_callback_moves_capture
 // expect: 2

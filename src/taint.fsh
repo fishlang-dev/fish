@@ -511,6 +511,7 @@ function pattern(
       pattern(tables, st, p.pattern, t);
       return;
     case "template":
+    case "regex":
       for (const h of p.holes) pattern(tables, st, h, t);
       return;
     case "variant":

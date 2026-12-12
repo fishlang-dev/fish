@@ -1,4 +1,5 @@
 import { readFileSync } from "std:fs";
+import { waitOf } from "./deps.fsh";
 import { roleOf, roles, targeted } from "./roles.fsh";
 import {
   featureOf,
@@ -10,7 +11,7 @@ import {
 import { trial, type Tried } from "./trial.fsh";
 
 // `fishc survey --rank`: which Fish features to build first. A file is portable once every
-// feature it waits on exists; the curve picks, one at a time, the feature that makes the most
+// feature it waits on exists, the features replacing the npm packages it imports included; the curve picks, one at a time, the feature that makes the most
 // lines portable, so its order is the order to build in and its shares say how fast that goes.
 
 export type Share = { files: usize; lines: usize; share: f64 };
@@ -63,6 +64,7 @@ export function rank(
   dirs: Ref<string[]>,
   self?: string,
   plan?: Plan,
+  exclude: string[] = [],
   tried: boolean = false,
 ): Ranking {
   let repos: Repo[] = [];
@@ -102,7 +104,7 @@ export function rank(
     return ranking;
   }
   for (const dir of dirs) {
-    let scans = scanFiles(dir);
+    let scans = scanFiles(dir, false, exclude.clone());
     let read: { files: usize; lines: usize } = { files: 0, lines: 0 };
     let unread: { files: usize; lines: usize } = { files: 0, lines: 0 };
     let apart: { files: usize; lines: usize } = { files: 0, lines: 0 };
@@ -144,10 +146,17 @@ function triedUnit(f: Ref<Tried>): Unit {
 function unit(f: Ref<FileScan>): Unit {
   let rules: [string, string][] = [];
   for (const [id, example] of f.findings) {
-    const feature = featureOf(id, example.module);
+    const feature = featureOf(id, example.module, example.member);
     rules.push([id, feature !== undefined ? feature : ""]);
   }
-  return { lines: f.lines, waits: new Set(featuresOf(f)), rules };
+  let waits = new Set(featuresOf(f));
+  for (const name of f.packages) {
+    const wait = waitOf(name);
+    if (wait === undefined) continue;
+    waits.add(wait);
+    rules.push(["packages", wait]);
+  }
+  return { lines: f.lines, waits, rules };
 }
 
 function curveOf(scans: Ref<FileScan[]>, plan: Ref<Plan | undefined>): Curve {

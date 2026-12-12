@@ -155,9 +155,9 @@ class A {
 }
 
 function main() {
-  print(A.n)
+  print(A.n > 0)
 }
-// error: 'now' can't run while compiling: comptime code only computes values
+// expect: true
 // case: static_protected
 class Base {
   protected static readonly secret = 4
@@ -420,6 +420,7 @@ function main() {
   console.log(Loud.n);
   console.log(Loud.n + 1);
 }
+// expect: computing n
 // expect: 1
 // expect: 2
 // case: static_block_generic
@@ -432,3 +433,100 @@ function main() {
   const b = new Box<i64>();
 }
 // error: static blocks in generic classes are not supported yet
+// case: static_optional
+class Settings {
+  static readonly proxy?: string
+  static readonly port?: i64 = 8080
+}
+
+function main() {
+  print(Settings.proxy ?? "none", Settings.port ?? 0)
+}
+// expect: none 8080
+// case: generic_static_fields
+class Box<T> {
+  static readonly limit = 3
+  static readonly label: string = "box"
+  private static readonly hidden = Box.limit * 2
+  static readonly note?: string
+  static readonly named?: string = "n"
+
+  constructor(public value: T) {}
+
+  fits(n: i64): boolean {
+    return n <= Box.limit
+  }
+
+  static twice(): i64 {
+    return Box.hidden
+  }
+}
+
+function main() {
+  print(Box.limit, Box.label, Box.twice())
+  print(new Box(1).fits(4), new Box("s").fits(2))
+  print(Box.note ?? "none", Box.named ?? "none")
+}
+// expect: 3 box 6
+// expect: false true
+// expect: none n
+// case: generic_static_accessors
+const stored = new Atomic(0)
+
+class Pool<T> {
+  items: T[] = []
+
+  static get size(): i64 {
+    return stored.load()
+  }
+
+  static set size(n: i64) {
+    stored.store(n)
+  }
+
+  add(this: Mut<this>, item: T) {
+    this.items.push(item)
+    Pool.size += 1
+  }
+}
+
+function main() {
+  let a = new Pool<i64>()
+  let b = new Pool<string>()
+  a.add(1)
+  b.add("x")
+  Pool.size += 10
+  print(Pool.size, a.items.length, b.items.length)
+}
+// expect: 12 1 1
+// case: generic_static_inherited
+class Base<T> {
+  static readonly limit = 10
+
+  static get doubled(): i64 {
+    return Base.limit * 2
+  }
+}
+
+class Ints extends Base<i64> {}
+
+function main() {
+  print(Ints.limit, Ints.doubled)
+}
+// expect: 10 20
+// case: generic_static_field_type_param
+class Box<T> {
+  static readonly empty: T[] = []
+}
+
+function main() {}
+// error: a static member can't use the class's type parameter 'T': every instance of the class shares 'static empty'
+// case: generic_static_accessor_type_param
+class Box<T> {
+  static get first(): T | null {
+    return null
+  }
+}
+
+function main() {}
+// error: a static member can't use the class's type parameter 'T': every instance of the class shares 'static first'

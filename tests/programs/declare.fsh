@@ -193,10 +193,50 @@ function main() {
   p.a = 1;
 }
 // case: deferred_notype
-// error: 'x' needs a type to be declared without a value, like 'let x: string'; Fish doesn't work it out from later assignments
+// error: 'x' is never assigned, so nothing gives it a type; declare it with one, like 'let x: string'
 function main() {
   let x;
+}
+// case: deferred_first_assignment
+// expect: 2
+// expect: big
+function main() {
+  let n;
+  n = 1;
+  n = n + 1;
+  console.log(n);
+  let label;
+  if (n > 1) label = "big";
+  else label = "small";
+  console.log(label);
+}
+// case: deferred_first_object
+// expect: 3 4
+function main() {
+  let p;
+  p = { x: 1, y: 2 };
+  p = { x: 3, y: 4 };
+  console.log(p.x, p.y);
+}
+// case: deferred_first_disagree
+// error: type 'string' is not assignable to type 'i64', which 'x' took from its first assignment; to hold both, declare it as 'let x: i64 | string'
+function main(): void {
+  let x;
+  if ([1].length > 0) x = 1;
+  else x = "one";
+}
+// case: deferred_first_read
+// error: 'x' is read before its first assignment, which gives it its type
+function main() {
+  let x;
+  console.log(x);
   x = 1;
+}
+// case: deferred_first_empty
+// error: an empty array needs a type to say what it will hold, like 'let xs: string[]'
+function main() {
+  let xs;
+  xs = [];
 }
 // case: deferred_destructuring
 // error: a destructuring declaration needs its value where it is declared

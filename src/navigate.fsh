@@ -16,7 +16,14 @@ import { movedOffset, type Source } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
 import { walk, type Callee, type Site } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
-import type { Expr, Interface, Param, Stmt, TypeNode } from "./parser.fsh";
+import type {
+  Expr,
+  Interface,
+  Param,
+  Pattern,
+  Stmt,
+  TypeNode,
+} from "./parser.fsh";
 import {
   TypeMap,
   idOf,
@@ -71,6 +78,9 @@ export class Index {
   // The declaration of each class the program declares, and of each type it spells by a name it
   // declares, by the type's id.
   typeDecls: Map<usize, Declared>;
+  // Where each shorthand property or destructured name, as in `{ x }`, starts: its key and its
+  // value are one name, so renaming one keeps the other by writing `x: y`.
+  shorthands: Set<usize>;
 
   constructor(
     checked: Ref<Checked>,
@@ -85,6 +95,7 @@ export class Index {
     this.calls = [];
     this.links = [];
     this.typeDecls = new Map<usize, Declared>();
+    this.shorthands = new Set<usize>();
     for (const f of sources)
       this.files.push({ base: f.base, src: f.src, file: f.file });
     this.read(checked, modules, sources);
@@ -198,6 +209,22 @@ export class Index {
     for (const m of modules) {
       this.imports(seen, modules, sources, m);
       this.types(seen, modules, sources, m);
+      if (m.path.startsWith("std:")) continue;
+      let found: usize[] = [];
+      for (const s of m.statements) {
+        walk({ of: "stmt", node: s }, (n) => {
+          if (n.of === "objectProp" && n.node.kind === "shorthand")
+            found.push(n.node.start);
+          if (n.of !== "patternProp" || typeof n.node.key !== "string") return;
+          const value: Ref<Pattern> =
+            n.node.value.kind === "default"
+              ? n.node.value.target
+              : n.node.value;
+          if (value.kind === "ident" && value.start === n.node.start)
+            found.push(value.start);
+        });
+      }
+      for (const at of found) this.shorthands.add(here(sources, at));
     }
     this.implementations(checked, modules, sources, classes);
     this.typeNames(checked, modules, sources);
@@ -1141,7 +1168,7 @@ function heritage(
 
 // What `name` names in module `m`: its own top-level declaration, or the declaration of the name it
 // imports as `name`.
-function declaredFor(
+export function declaredFor(
   modules: Ref<Module[]>,
   sources: Ref<Source[]>,
   m: Ref<Module>,

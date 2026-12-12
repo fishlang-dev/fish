@@ -24,6 +24,7 @@ import {
   type ParamType,
   type RecursiveType,
   type RefType,
+  type RegexType,
   type Type,
   type VariantType,
   type Typing,
@@ -63,6 +64,8 @@ export type PatternTest =
   // A string with these pieces around its holes: each hole but the last ends where the next
   // piece is first found, and the last ends where the final piece starts the string's end.
   | { kind: "template"; quasis: string[]; holes: Pattern[] }
+  // A string `regex` finds a match in, each hole a name binding the named group it names.
+  | { kind: "regex"; regex: RegexType; holes: Pattern[] }
   // The members of a union that are a written type, `held`, as one value of type `inner`, which
   // `arg`, a name or `_`, binds.
   | { kind: "typed"; held: Type[]; inner: Type; arg: Pattern }
@@ -146,6 +149,8 @@ export function lowerPattern(
       arg: clonePattern(info.arg),
     };
   if (info.kind === "template")
+    return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
+  if (info.kind === "regex")
     return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
   if (info.kind === "none") return { kind: "none", type };
   return { kind: "any", type };
@@ -298,6 +303,7 @@ export function bindings(
         e !== undefined ? bindings(e) : [],
       );
     case "template":
+    case "regex":
       return p.holes.flatMap((h) => bindings(h));
     case "typed":
       return bindings(p.target);
@@ -676,6 +682,16 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
         ? `${typing.rec(c.variant).name}(${fields.join(", ")})`
         : typing.rec(c.variant).name;
     case "object": {
+      // A tuple reads as its elements in order, its fields' names being their positions.
+      if (typing.isTuple(c.type)) {
+        const own = objectFields(typing, c.type);
+        let shown: string[] = [];
+        for (let k: usize = 0; k < own.length; k++)
+          shown.push(
+            fields[own.findIndex((f) => f.name === String(k)) as usize]!,
+          );
+        return shown.every((s) => s === "_") ? "_" : `[${shown.join(", ")}]`;
+      }
       // A field left out of an object pattern matches anything, so only the telling ones show.
       const shown = objectFields(typing, c.type).flatMap((f, i): string[] =>
         fields[i as usize] === "_" ? [] : [`${f.name}: ${fields[i as usize]}`],

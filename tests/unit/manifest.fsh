@@ -9,6 +9,7 @@ import {
   parseToml,
   pinnedToolchain,
   readManifest,
+  spdxExpression,
   type Dependency,
   type Manifest,
   type PathAlias,
@@ -244,7 +245,7 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   );
   is(
     refused(`[package]\nnmae = "a"\n`),
-    "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, toolchain",
+    "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, toolchain, description, license, repository, authors, links",
     "a misspelled key",
   );
   is(
@@ -259,7 +260,7 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   );
   is(
     refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`),
-    "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [lint], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace] and [workspace.dependencies]",
+    "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [lint], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace], [workspace.dependencies], [dist] and [scripts]",
     "an unknown table",
   );
   is(
@@ -491,7 +492,7 @@ test("TOML a manifest doesn't use is refused where it starts", () => {
   );
   is(
     refused(`[[package]]\n`),
-    "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [lint], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace] and [workspace.dependencies]",
+    "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [lint], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace], [workspace.dependencies], [dist] and [scripts]",
     "an array of packages",
   );
   is(
@@ -765,6 +766,123 @@ test("a dependency is given by dotted keys or a [dependencies.x] header, in one 
   );
 });
 
+test("description, license, repository and authors describe the package, each checked where it is written", () => {
+  const pkg = `[package]\nname = "a"\nversion = "1.0.0"\n`;
+  const m = manifest(
+    pkg +
+      `description = "Parses things"\nlicense = "Apache-2.0 OR MIT"\nrepository = "https://github.com/o/a"\nauthors = ["Ada <ada@example.com>", "Grace"]\n`,
+  );
+  is(
+    `${m.description ?? "-"}|${m.license ?? "-"}|${m.repository ?? "-"}|${m.authors !== undefined ? m.authors.join(",") : "-"}`,
+    "Parses things|Apache-2.0 OR MIT|https://github.com/o/a|Ada <ada@example.com>,Grace",
+    "the metadata",
+  );
+  const none = manifest(pkg);
+  is(
+    none.description === undefined &&
+      none.license === undefined &&
+      none.repository === undefined &&
+      none.authors === undefined
+      ? "none"
+      : "some",
+    "none",
+    "no metadata",
+  );
+  is(
+    refused(pkg + `description = " "\n`),
+    "fish.toml:4:15: error[E0905]: the description is empty; say in a sentence what the package does",
+    "an empty description",
+  );
+  is(
+    refused(pkg + `license = "MIT AND"\n`),
+    `fish.toml:4:11: error[E0905]: 'MIT AND' isn't an SPDX license expression, such as "MIT", "Apache-2.0 OR MIT" or "GPL-2.0-or-later WITH Classpath-exception-2.0"`,
+    "a dangling operator",
+  );
+  is(
+    refused(pkg + `repository = "github.com/o/a"\n`),
+    `fish.toml:4:14: error[E0905]: 'github.com/o/a' isn't a URL; name the repository as in repository = "https://github.com/owner/name"`,
+    "a URL with no scheme",
+  );
+  is(
+    refused(pkg + `authors = "Ada"\n`),
+    `fish.toml:4:11: error[E0905]: 'authors' is a list of names, each with an optional email, as in authors = ["Ada Lovelace <ada@example.com>"]`,
+    "authors not a list",
+  );
+  has(
+    refused(pkg + `authors = ["Ada", 1]\n`),
+    "fish.toml:4:19: error[E0905]: 'authors' is a list of names",
+    "an author not a string",
+  );
+  is(
+    refused(pkg + `license = 1\n`),
+    `fish.toml:4:11: error[E0905]: 'license' is a string, as in license = "..."`,
+    "a number license",
+  );
+});
+
+test("an SPDX license expression is read by its grammar", () => {
+  for (const ok of [
+    "MIT",
+    "GPL-2.0+",
+    "LicenseRef-Mine",
+    "MIT OR Apache-2.0",
+    "(MIT OR Apache-2.0) AND BSD-3-Clause",
+    "GPL-2.0-or-later WITH Classpath-exception-2.0",
+    "((MIT))",
+    "Apache-2.0 AND (MIT WITH x OR ISC)",
+  ])
+    assert(spdxExpression(ok), `${ok} is read`);
+  for (const bad of [
+    "",
+    "MIT AND",
+    "OR MIT",
+    "MIT MIT",
+    "(MIT",
+    "MIT)",
+    "()",
+    "MIT WITH",
+    "(MIT) WITH x",
+    "MIT WITH x WITH y",
+    "MIT / Apache-2.0",
+    "MIT,",
+    "WITH",
+  ])
+    assert(!spdxExpression(bad), `${bad} is refused`);
+});
+
+test("[dev-dependencies] takes every form [dependencies] does, and a name in both is refused", () => {
+  const pkg = `[package]\nname = "app"\nversion = "0.1.0"\n`;
+  const m = manifest(
+    pkg +
+      `[dependencies]\nutil = { path = "../util" }\n[dev-dependencies]\nmock = { path = "../mock" }\nassert-more = "^1.0.0"\n[dev-dependencies.fake]\ngit = "https://example.com/fake.git"\nrev = "3f2a9c1"\n`,
+  );
+  is(deps(m), `[{"name":"util","path":"../util"}]`, "the dependencies");
+  const dev: Ref<Dependency[] | undefined> = m.devDependencies;
+  is(
+    dev === undefined ? "none" : `[${dev.map((d) => dep(d)).join(",")}]`,
+    `[{"name":"mock","path":"../mock"},{"name":"assert-more","version":"^1.0.0"},{"name":"fake","git":"https://example.com/fake.git","rev":"3f2a9c1"}]`,
+    "the dev-dependencies",
+  );
+  is(
+    manifest(pkg).devDependencies === undefined ? "none" : "some",
+    "none",
+    "no table, no dev-dependencies",
+  );
+  is(
+    refused(
+      pkg +
+        `[dependencies]\nutil = { path = "../util" }\n[dev-dependencies]\nutil = { path = "../util" }\n`,
+    ),
+    "fish.toml:7:1: error[E0905]: 'util' is under [dependencies] already, which tests can import too; list it once",
+    "a name in both tables",
+  );
+  is(
+    refused(pkg + `[dev-dependencies]\nmock = { pth = "x" }\n`),
+    "fish.toml:5:10: error[E0905]: a dependency has no key 'pth'; it has version, path, or git and rev, workspace, and capabilities",
+    "a misspelled key",
+  );
+});
+
 test("arrays are read over several lines, with comments and a trailing comma", () => {
   const t = table(
     toml(`[t]\na = ["x", 'y']\nb = [\n  1, # one\n  2,\n]\nc = []\n`),
@@ -1009,6 +1127,26 @@ test("a dependency can come from the workspace, alone or with capabilities, and 
   );
 });
 
+test("[fmt] width is a whole number of columns, at least 1", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n[fmt]\n`;
+  is(`${manifest(head + "width = 100\n").fmtWidth!}`, "100", "width = 100");
+  is(
+    manifest(head).fmtWidth === undefined ? "undefined" : "some",
+    "undefined",
+    "no width",
+  );
+  const form =
+    "error[E0905]: [fmt] width is a whole number of columns, as in width = 100";
+  is(refused(head + `width = "100"\n`), `fish.toml:5:9: ${form}`, "a string");
+  is(refused(head + "width = 0\n"), `fish.toml:5:9: ${form}`, "zero");
+  is(refused(head + "width = 80.5\n"), `fish.toml:5:9: ${form}`, "a float");
+  is(
+    refused(head + "wdth = 80\n"),
+    "fish.toml:5:1: error[E0905]: [fmt] has no key 'wdth'; it has exclude, width, sortImports",
+    "a misspelled key",
+  );
+});
+
 // The paths an alias gives `specifier`, space-separated, or "" when none matches.
 function targets(aliases: Ref<PathAlias[]>, specifier: string): string {
   const found = aliasTargets(aliases, specifier);
@@ -1138,4 +1276,109 @@ test("a toolchain pins one exact fishc release", () => {
   } catch (e) {
     assert(false, `the pin was refused: ${e.message}`);
   }
+});
+
+test("[dist] targets lists the static targets fishc dist builds, and refuses others where they are", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n[dist]\n`;
+  is(
+    manifest(
+      `${head}targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]\n`,
+    ).distTargets!.join(","),
+    "aarch64-apple-darwin,x86_64-unknown-linux-musl",
+    "two targets",
+  );
+  is(
+    `${manifest(`[package]\nname = "a"\nversion = "1.0.0"\n`).distTargets === undefined}`,
+    "true",
+    "no [dist]",
+  );
+  is(
+    refused(`${head}targets = ["x86_64-unknown-linux-gnu"]\n`),
+    "fish.toml:5:12: error[E0905]: 'x86_64-unknown-linux-gnu' links glibc when it runs, and fishc dist builds static binaries; list 'x86_64-unknown-linux-musl' instead",
+    "a glibc target",
+  );
+  is(
+    refused(`${head}targets = ["wasm32-wasip1"]\n`),
+    "fish.toml:5:12: error[E0905]: fishc dist doesn't build for 'wasm32-wasip1'; it builds for aarch64-apple-darwin, x86_64-apple-darwin, aarch64-unknown-linux-musl, x86_64-unknown-linux-musl",
+    "an unsupported target",
+  );
+  is(
+    refused(
+      `${head}targets = ["x86_64-apple-darwin", "x86_64-apple-darwin"]\n`,
+    ),
+    "fish.toml:5:35: error[E0905]: 'x86_64-apple-darwin' is listed twice",
+    "a target twice",
+  );
+  has(
+    refused(`${head}targets = "x86_64-apple-darwin"\n`),
+    "'targets' is a list of the targets fishc dist builds",
+    "a string",
+  );
+  has(
+    refused(`${head}target = []\n`),
+    "[dist] has no key 'target'; it has targets",
+    "a misspelled key",
+  );
+});
+
+test("[scripts] maps names to shell commands, and refuses a script that isn't one where it is", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n[scripts]\n`;
+  const scripts = manifest(
+    `${head}test = "fishc test"\n"db:reset" = 'sh scripts/reset.sh --yes'\n`,
+  ).scripts!;
+  is(
+    scripts.map((s) => `${s.name}=${s.command}`).join("|"),
+    "test=fishc test|db:reset=sh scripts/reset.sh --yes",
+    "two scripts, in order",
+  );
+  is(
+    `${manifest(`[package]\nname = "a"\nversion = "1.0.0"\n`).scripts === undefined}`,
+    "true",
+    "no [scripts]",
+  );
+  is(
+    refused(`${head}test = 1\n`),
+    "fish.toml:5:8: error[E0905]: a script is the shell command 'fishc run <name>' runs, as in test = \"fishc test\"",
+    "a number",
+  );
+  has(
+    refused(`${head}test = "  "\n`),
+    "a script is the shell command",
+    "a blank command",
+  );
+  has(
+    refused(`${head}test = ["fishc", "test"]\n`),
+    "a script is the shell command",
+    "a list",
+  );
+});
+
+test("[package] links lists C libraries by name, each once, and refuses a flag or a path where it is", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n`;
+  is(
+    manifest(`${head}links = ["sqlite3", "z", "sqlite3"]\n`).links!.join(","),
+    "sqlite3,z",
+    "two libraries, the repeat dropped",
+  );
+  is(`${manifest(head).links === undefined}`, "true", "no links");
+  is(
+    refused(`${head}links = ["-Wl,-rpath,/tmp"]\n`),
+    "fish.toml:4:10: error[E0905]: 'links' is a list of the C libraries the package links, each a name as '--link' takes it, as in links = [\"sqlite3\"]",
+    "a flag",
+  );
+  has(
+    refused(`${head}links = ["../lib/x"]\n`),
+    "'links' is a list of the C libraries",
+    "a path",
+  );
+  has(
+    refused(`${head}links = "sqlite3"\n`),
+    "'links' is a list of the C libraries",
+    "a string",
+  );
+  has(
+    refused(`${head}links = [3]\n`),
+    "'links' is a list of the C libraries",
+    "a number",
+  );
 });

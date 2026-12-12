@@ -14,7 +14,7 @@ import {
   cloneTypeMember,
   rebuiltStmts,
 } from "./rebuild.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR } from "./typing.fsh";
+import { ASYNC_DISPOSE, ASYNC_ITERATOR, DISPOSE, ITERATOR } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 
 // Computed property names, `[key]`, whose key is known while compiling: an object or class has a
@@ -124,6 +124,13 @@ export function numberKey(e: Ref<Expr>): string | undefined {
 export const isIteratorKey = (key: Ref<Expr>): boolean =>
   key.kind === "member" &&
   key.name === "iterator" &&
+  key.object.kind === "ident" &&
+  key.object.name === "Symbol";
+
+// Whether `key` is `Symbol.asyncIterator`.
+export const isAsyncIteratorKey = (key: Ref<Expr>): boolean =>
+  key.kind === "member" &&
+  key.name === "asyncIterator" &&
   key.object.kind === "ident" &&
   key.object.name === "Symbol";
 
@@ -269,14 +276,14 @@ function readLeaf(
 }
 
 // The names only a `Symbol` key gives a member, which a quoted or computed name can't take.
-const FIXED_NAMES = [ITERATOR, DISPOSE, ASYNC_DISPOSE];
+const FIXED_NAMES = [ITERATOR, ASYNC_ITERATOR, DISPOSE, ASYNC_DISPOSE];
 
 // Gives every class member and type member with a computed name the name its key gives. Their
 // layouts are settled before any body is checked, so a key there is a literal, a top-level const
 // holding one, a member of a top-level enum, or a template of those. A method keyed
-// `Symbol.iterator` is named `ITERATOR`, and a class's keyed `Symbol.dispose` or
-// `Symbol.asyncDispose` is named `DISPOSE` or `ASYNC_DISPOSE`; any other `Symbol` key is left for
-// the checker to refuse.
+// `Symbol.iterator` is named `ITERATOR`, one keyed `Symbol.asyncIterator` `ASYNC_ITERATOR`, and a
+// class's keyed `Symbol.dispose` or `Symbol.asyncDispose` is named `DISPOSE` or `ASYNC_DISPOSE`;
+// any other `Symbol` key is left for the checker to refuse.
 /** @throws {CompileError} */
 export function lowerKeys(program: Mut<Stmt[]>) {
   const leaf = topKeys(program);
@@ -301,11 +308,13 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
       const quoted =
         typeof m.name === "string" && m.name === ITERATOR
           ? ITERATOR
-          : typeof m.name === "string" && m.name === DISPOSE
-            ? DISPOSE
-            : typeof m.name === "string" && m.name === ASYNC_DISPOSE
-              ? ASYNC_DISPOSE
-              : undefined;
+          : typeof m.name === "string" && m.name === ASYNC_ITERATOR
+            ? ASYNC_ITERATOR
+            : typeof m.name === "string" && m.name === DISPOSE
+              ? DISPOSE
+              : typeof m.name === "string" && m.name === ASYNC_DISPOSE
+                ? ASYNC_DISPOSE
+                : undefined;
       if (quoted !== undefined) {
         failure = catalogued(
           "E0120",
@@ -320,6 +329,10 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
       if (typeof key === "string") return;
       if (isIteratorKey(key) && m.kind === "method") {
         rewrites.replaceClassMember(m, { ...m, name: ITERATOR });
+        return;
+      }
+      if (isAsyncIteratorKey(key) && m.kind === "method") {
+        rewrites.replaceClassMember(m, { ...m, name: ASYNC_ITERATOR });
         return;
       }
       if (isDisposeKey(key) && m.kind === "method") {
@@ -363,11 +376,13 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
         const quoted =
           typeof m.name === "string" && m.name === ITERATOR
             ? ITERATOR
-            : typeof m.name === "string" && m.name === DISPOSE
-              ? DISPOSE
-              : typeof m.name === "string" && m.name === ASYNC_DISPOSE
-                ? ASYNC_DISPOSE
-                : undefined;
+            : typeof m.name === "string" && m.name === ASYNC_ITERATOR
+              ? ASYNC_ITERATOR
+              : typeof m.name === "string" && m.name === DISPOSE
+                ? DISPOSE
+                : typeof m.name === "string" && m.name === ASYNC_DISPOSE
+                  ? ASYNC_DISPOSE
+                  : undefined;
         if (quoted !== undefined) {
           failure = catalogued(
             "E0120",
@@ -382,6 +397,13 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
         if (typeof key === "string") return;
         if (isIteratorKey(key) && m.kind === "method") {
           rewrites.replaceTypeMember({ id: m.id }, { ...m, name: ITERATOR });
+          return;
+        }
+        if (isAsyncIteratorKey(key) && m.kind === "method") {
+          rewrites.replaceTypeMember(
+            { id: m.id },
+            { ...m, name: ASYNC_ITERATOR },
+          );
           return;
         }
         if (

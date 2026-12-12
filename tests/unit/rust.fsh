@@ -9,13 +9,21 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "std:fs";
 import { dirname, join } from "std:path";
 import { argv } from "std:process";
+import {
+  cargoRange,
+  crateIndexPath,
+  newestCrate,
+} from "../../src/dependencies.fsh";
+import { withDependency } from "../../src/manifest.fsh";
 import { rustSymbol, trusted } from "../../src/rust.fsh";
+import { formatVersion } from "../../src/semver.fsh";
 import { manifest as cargoToml } from "../../src/rustshim.fsh";
 import type { RustCrate } from "../../src/modules.fsh";
 import {
@@ -356,6 +364,98 @@ test(
     same(run.err, "", "the build's stderr");
     assert(run.code === 0, `the build exited with ${run.code}`);
     same(built(dir), "42 2.5 1.5 true false -128 15 2 42\n", "the program");
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
+
+// Declarations of the fixture's generic functions and a generic method, and `main`.
+function generic(main: string): [string, string][] {
+  return [
+    [
+      "src/rust.fsh",
+      `declare module "rust:demo" {
+  export function largest<T>(xs: Ref<T[]>): T;
+  export function widen<T, U>(x: T): U;
+  export function keep<T>(x: T): T;
+  export class Counter {
+    constructor(start: i64);
+    get(): i64;
+    plus<T>(n: T): i64;
+  }
+}
+`,
+    ],
+    ["src/main.fsh", main],
+  ];
+}
+
+test(
+  "a generic Rust function gets a shim per set of type arguments it is called with",
+  () => {
+    const root = scratch("fish-rust-");
+    const dir = pkg(
+      root,
+      generic(`import { largest, widen, keep, Counter } from "rust:demo";
+
+function biggest<T>(xs: Ref<T[]>): T {
+  return largest(xs);
+}
+
+function main() {
+  const xs: i64[] = [3, 9, 4];
+  const fs: f64[] = [1.5, 0.5];
+  const c = new Counter(5);
+  console.log(largest(xs), largest(fs), biggest(xs), widen<i32, i64>(7), keep<string>("hi"), keep(new Counter(2)).get(), c.plus<i32>(3), c.plus<u8>(4));
+}
+`),
+    );
+    const code = ir(dir);
+    for (const declared of [
+      /declare i64 @"fsh_rust_4demo7largest_g[A-Za-z0-9_]+"\(ptr, i64, ptr\)/,
+      /declare double @"fsh_rust_4demo7largest_g[A-Za-z0-9_]+"\(ptr, i64, ptr\)/,
+      /declare i64 @"fsh_rust_4demo5widen_g[A-Za-z0-9_]+"\(i32, ptr\)/,
+    ]) {
+      assert(
+        declared.test(code),
+        `the IR lacks a generic function's declaration:\n${code}`,
+      );
+    }
+    same(
+      String(
+        code.match(/declare i64 @"fsh_rust_4demo7Counter4plus_g/g)?.length ?? 0,
+      ),
+      "2",
+      "the generic method's instances",
+    );
+    const run = fishc(dir, ["build"]);
+    same(run.err, "", "the build's stderr");
+    assert(run.code === 0, `the build exited with ${run.code}`);
+    sameOut(checked(dir), 0, "9 1.5 9 7 hi 2 8 9\n", "", "the program");
+    removed(root);
+  },
+  { timeout: 180_000 },
+);
+
+test(
+  "a generic Rust function's type argument is refused where it can't be a Rust type",
+  () => {
+    const root = scratch("fish-rust-");
+    const dir = pkg(
+      root,
+      generic(`import { keep, Counter } from "rust:demo";
+
+function main() {
+  const c = new Counter(1);
+  keep<Ref<Counter>>(c);
+}
+`),
+    );
+    has(
+      refused(dir),
+      "rust.fsh:4:24: error[E1004]: the Rust function 'keep' can't take 'Ref<Counter>' as a type argument: ",
+      "a borrow",
+    );
     removed(root);
   },
   { timeout: 120_000 },
@@ -931,7 +1031,28 @@ function handlesD(): string {
 `;
 }
 
-// A package declaring the fixture's Rust types, its entry the imports and then `program`.
+// Whether `program` names `name` as a whole word.
+function mentions(program: string, name: string): boolean {
+  const word = /[A-Za-z0-9_$]/;
+  let at = program.indexOf(name);
+  while (at >= 0) {
+    const end = (at as usize) + name.length;
+    const before = at > 0 ? program[(at - 1) as usize]! : " ";
+    const after = end < program.length ? program[end]! : " ";
+    if (!word.test(before) && !word.test(after)) return true;
+    at = program.indexOf(name, at + 1);
+  }
+  return false;
+}
+
+// The import line of the names `program` uses, so none is warned of as unused. A program using
+// none still imports them all, so the build reads the declarations it is checking.
+function imports(names: string[], program: string): string {
+  const used = names.filter((n) => mentions(program, n));
+  return `import { ${(used.length > 0 ? used : names).join(", ")} } from "rust:demo";\n`;
+}
+
+// A package declaring the fixture's Rust types, its entry the imports it uses and then `program`.
 function handles(
   root: string,
   program: string,
@@ -941,8 +1062,18 @@ function handles(
     ["src/rust.fsh", decls],
     [
       "src/main.fsh",
-      `import { Counter, Bare, Racy, total, consume, drops, bump_counter } from "rust:demo";\n` +
+      imports(
+        [
+          "Counter",
+          "Bare",
+          "Racy",
+          "total",
+          "consume",
+          "drops",
+          "bump_counter",
+        ],
         program,
+      ) + program,
     ],
   ]);
 }
@@ -1070,11 +1201,7 @@ test(
       ],
       [
         `  @rust.other export class A {}`,
-        `rust.fsh:2:4: error[E1004]: a Rust type takes only '@rust("path::to::Type")'`,
-      ],
-      [
-        `  @rust.local export class A {}`,
-        "rust.fsh:2:4: error[E1004]: Rust types that aren't Send aren't supported yet: Fish moves values between threads, so a Rust type must be Send",
+        `rust.fsh:2:4: error[E1004]: a Rust type takes only '@rust("path::to::Type")' and '@rust.local'`,
       ],
       [
         `  export class A {\n    @rust("a::b") get(): i64;\n  }`,
@@ -1185,6 +1312,128 @@ test(
     assert(run.code === 1, `the build exited with ${run.code}`);
     has(run.err, "cannot be sent between threads safely", "the build's stderr");
     has(run.err, "Send", "the build's stderr");
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
+
+// The fixture's `Pinned`, which isn't Send, declared `@rust.local`, with `main` importing it.
+function pinned(root: string, main: string): string {
+  const decls = handlesD().replace(
+    "  export function total",
+    "  @rust.local export class Pinned {\n    constructor();\n    same(): boolean;\n  }\n  export function total",
+  );
+  return pkg(root, [
+    ["src/rust.fsh", decls],
+    ["src/main.fsh", `import { Pinned } from "rust:demo";\n${main}`],
+  ]);
+}
+
+test(
+  "a '@rust.local' Rust type stays on the thread that made it, beside tasks other workers steal",
+  () => {
+    const root = scratch("fish-rust-");
+    const dir = pinned(
+      root,
+      `
+async function busy(n: i64): Promise<i64> {
+  let s = 0;
+  for (let i = 0; i < 300; i++) {
+    s += n;
+    await yieldNow();
+  }
+  return s;
+}
+
+async function holder(): Promise<boolean> {
+  const p = new Pinned();
+  let same = true;
+  for (let i = 0; i < 500; i++) {
+    await yieldNow();
+    if (!p.same()) same = false;
+  }
+  await sleep(1);
+  return same && p.same();
+}
+
+async function main() {
+  const p = new Pinned();
+  let busies: JoinHandle<i64>[] = [];
+  for (let i = 0; i < 32; i++) busies.push(spawn(busy(i)));
+  let holders: JoinHandle<boolean>[] = [];
+  for (let i = 0; i < 4; i++) holders.push(spawn(holder()));
+  let same = true;
+  for (let i = 0; i < 500; i++) {
+    await yieldNow();
+    if (!p.same()) same = false;
+  }
+  await sleep(1);
+  let kept = 0;
+  while (holders.length > 0) {
+    const h = await holders.pop()!;
+    if (h) kept++;
+  }
+  let total = 0;
+  while (busies.length > 0) {
+    const n = await busies.pop()!;
+    total += n;
+  }
+  console.log(same && p.same(), kept, total);
+}
+`,
+    );
+    clean(fishc(dir, ["build"]), "the build");
+    sameOut(
+      program(dir, [], ["FISH_WORKERS=4"]),
+      0,
+      "true 4 148800\n",
+      "",
+      "the program",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a '@rust.local' Rust value can't cross to another task",
+  () => {
+    const root = scratch("fish-rust-");
+    const local =
+      "which is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it";
+    const cases: [string, string][] = [
+      [
+        `async function use(p: Pinned): Promise<boolean> {\n  return p.same();\n}\nasync function main() {\n  const t = spawn(use(new Pinned()));\n  const same = await t;\n  console.log(same);\n}\n`,
+        `error[E0303]: 'spawn' runs this Promise on another thread, so it must own everything it uses; it holds a 'Pinned', ${local}`,
+      ],
+      [
+        `async function make(): Promise<Pinned> {\n  return new Pinned();\n}\nasync function main() {\n  const t = spawn(make());\n  const p = await t;\n  console.log(p.same());\n}\n`,
+        `error[E0303]: 'spawn' gives its result to whoever awaits it, on any thread, so it can't give a 'Pinned', ${local}`,
+      ],
+      [
+        `async function main() {\n  const p = await spawnBlocking(() => new Pinned());\n  console.log(p.same());\n}\n`,
+        `error[E0303]: 'spawnBlocking' gives its result to whoever awaits it, on any thread, so it can't give a 'Pinned', ${local}`,
+      ],
+      [
+        `function main() {\n  const c = new Channel<Pinned>(1);\n}\n`,
+        `error[E0303]: a 'Channel' carries values to other tasks, so it can't carry a 'Pinned', ${local}`,
+      ],
+      [
+        `function main() {\n  const s = shared({ p: new Pinned() });\n}\n`,
+        `error[E0303]: a 'shared' value is used from many threads at once, so it can't hold a 'Pinned', ${local}`,
+      ],
+      [
+        `interface Named { name(): string }\nclass Tag {\n  p: Pinned;\n  constructor(p: Pinned) { this.p = p; }\n  name(): string { return "tag"; }\n}\nfunction main() {\n  const d: Dyn<Named> = new Tag(new Pinned());\n  console.log(d.name());\n}\n`,
+        `may cross to another thread, so it can't hold a 'Pinned', ${local}`,
+      ],
+    ];
+    let wrong: string[] = [];
+    for (const [program, error] of cases) {
+      const got = refused(pinned(root, program));
+      if (!got.includes(error))
+        wrong.push(`--- expected it to contain\n${error}\n--- got\n${got}`);
+    }
+    assert(wrong.length === 0, wrong.join("\n"));
     removed(root);
   },
   { timeout: 120_000 },
@@ -1755,6 +2004,73 @@ function main() {
   { timeout: 120_000 },
 );
 
+test(
+  "a Rust function's defaults and optional parameters are filled in where a call leaves them out",
+  () => {
+    const root = scratch("fish-rust-");
+    const dir = pkg(root, [
+      [
+        "src/rust.fsh",
+        `declare module "rust:demo" {
+  @rust("add") export function addTo(a: i64, b: i64 = 10): i64;
+  @rust("text::halve") export function halveOr(n?: i64): i64 | null;
+  @rust("text::greet") export function greet(name: string = "world"): string;
+}
+`,
+      ],
+      [
+        "src/main.fsh",
+        `import { addTo, halveOr, greet } from "rust:demo";
+
+function main() {
+  console.log(addTo(1), addTo(1, 2), halveOr(), halveOr(8), greet(), greet("fish"));
+}
+`,
+      ],
+    ]);
+    clean(fishc(dir, ["build"]), "the build");
+    sameOut(
+      checked(dir),
+      0,
+      "11 3 null 4 hello, world hello, fish\n",
+      "",
+      "the program",
+    );
+    const method = pkg(root, [
+      [
+        "src/rust.fsh",
+        `declare module "rust:demo" {\n  export class Counter {\n    constructor(start: i64);\n    get(by: i64 = 1): i64;\n  }\n}\n`,
+      ],
+      [
+        "src/main.fsh",
+        `import { Counter } from "rust:demo";\nfunction main() {\n  const c = new Counter(1);\n  console.log(c.get(2));\n}\n`,
+      ],
+    ]);
+    has(
+      refused(method),
+      "optional and default parameters on Rust methods are not supported yet",
+      "a default on a method",
+    );
+    const named = pkg(root, [
+      [
+        "src/rust.fsh",
+        `const TEN: i64 = 10;\ndeclare module "rust:demo" {\n  @rust("add") export function addTo(a: i64, b: i64 = TEN): i64;\n}\n`,
+      ],
+      [
+        "src/main.fsh",
+        `import { addTo } from "rust:demo";\nfunction main() {\n  addTo(1);\n}\n`,
+      ],
+    ]);
+    has(
+      refused(named),
+      "a Rust function's default is given in place of the argument at each call leaving it out, so it is a literal",
+      "a default naming a constant",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
+
 // The first line of the error declaring `body` in the demo crate's module gives.
 function declaredF(
   root: string,
@@ -1981,7 +2297,7 @@ test(
       ["src/rust.fsh", vectorsD()],
       [
         "src/main.fsh",
-        `import { Counter, sum, lenVec, doubled, flags, words, statics, joined, ownedJoin, counters, totalAll, maybeList, countOpt, drops } from "rust:demo";
+        `import { sum, lenVec, doubled, flags, words, statics, joined, ownedJoin, counters, totalAll, maybeList, countOpt, drops } from "rust:demo";
 
 function main() {
   const xs: i64[] = [1, 2, 3];
@@ -2225,7 +2541,7 @@ test(
       ],
       [
         "src/main.fsh",
-        `import { Owner, owned, ownedErr } from "rust:demo";\nfunction main() {\n  const hs = owned("abc" + "def");\n  const junk = "zzzzzz" + "yyyyyy";\n  try {\n    console.log(ownedErr("e" + "rr"));\n  } catch (e) {\n    console.log(hs[0].get(), e.get(), junk);\n  }\n}\n`,
+        `import { owned, ownedErr } from "rust:demo";\nfunction main() {\n  const hs = owned("abc" + "def");\n  const junk = "zzzzzz" + "yyyyyy";\n  try {\n    console.log(ownedErr("e" + "rr"));\n  } catch (e) {\n    console.log(hs[0].get(), e.get(), junk);\n  }\n}\n`,
       ],
     ]);
     clean(fishc(dir, ["build"]), "the build");
@@ -2269,7 +2585,8 @@ function borrowBuild(
     ["src/rust.fsh", borrowD(member, looks)],
     [
       "src/main.fsh",
-      `import { Counter, Peek, Look, Item, Bag${looks ? ", looks" : ""} } from "rust:demo";\nfunction main() {\n  ${use}\n}\n`,
+      imports(["Counter", "Peek", "Look", "Item", "Bag", "looks"], use) +
+        `function main() {\n  ${use}\n}\n`,
     ],
   ]);
   return [dir, fishc(dir, ["build"])];
@@ -2328,4 +2645,167 @@ test("a renamed crate is listed under its alias with Cargo's package key", () =>
     toml.includes(`\n"json" = { package = "serde_json", version = "1" }\n`),
     toml,
   );
+});
+
+test("a crate's file in the sparse index is where Cargo puts it", () => {
+  same(crateIndexPath("a"), "1/a", "one letter");
+  same(crateIndexPath("cc"), "2/cc", "two letters");
+  same(crateIndexPath("Syn"), "3/s/syn", "three letters, lowercased");
+  same(crateIndexPath("serde_json"), "se/rd/serde_json", "longer");
+});
+
+test("a Cargo requirement reads as the range Cargo means, and anything else is refused", () => {
+  const index = [
+    `{"name":"x","vers":"0.9.0","yanked":false}`,
+    `{"name":"x","vers":"1.0.3","yanked":false}`,
+    `{"name":"x","vers":"1.2.0","yanked":false}`,
+    `{"name":"x","vers":"1.3.0","yanked":true}`,
+    `{"name":"x","vers":"2.0.0-rc.1","yanked":false}`,
+  ].join("\n");
+  const newest = (req: string | undefined): string => {
+    const range = req !== undefined ? cargoRange(req) : undefined;
+    assert(
+      req === undefined || range !== undefined,
+      `'${req ?? ""}' isn't read as a requirement`,
+    );
+    const v = newestCrate(index, range);
+    return v !== undefined ? formatVersion(v!) : "none";
+  };
+  same(
+    newest(undefined),
+    "1.2.0",
+    "the newest release, not the yanked one or the pre-release",
+  );
+  same(newest("1.0"), "1.2.0", "a bare version is a caret one");
+  same(newest("=1.0.3"), "1.0.3", "an exact one");
+  same(newest(">= 0.9, < 1.1"), "1.0.3", "comparators separated by commas");
+  same(newest("~0.9"), "0.9.0", "a tilde one");
+  same(newest("3"), "none", "nothing fits");
+  same(
+    formatVersion(
+      newestCrate(`{"vers":"0.1.0-alpha","yanked":false}`, undefined)!,
+    ),
+    "0.1.0-alpha",
+    "a pre-release when there is nothing else",
+  );
+  for (const bad of ["", "1.0 2.0", "1.0 || 2.0", "one", '1.0"', "1.0,"])
+    assert(cargoRange(bad) === undefined, `'${bad}' was read as a requirement`);
+});
+
+test("a Rust dependency goes in [rust-dependencies], made when there is none", () => {
+  same(
+    withDependency(
+      `[package]\nname = "app"\n`,
+      `serde = "1.0.200"`,
+      "rust-dependencies",
+    ),
+    `[package]\nname = "app"\n\n[rust-dependencies]\nserde = "1.0.200"\n`,
+    "a new table",
+  );
+  same(
+    withDependency(
+      `[rust-dependencies] # crates\nlibc = "0.2"\n\n[dependencies]\n`,
+      `serde = "1"`,
+      "rust-dependencies",
+    ),
+    `[rust-dependencies] # crates\nlibc = "0.2"\nserde = "1"\n\n[dependencies]\n`,
+    "after the last entry",
+  );
+});
+
+test("fishc add --rust writes the crate's newest version, or the requirement given, into fish.toml", () => {
+  const root = scratch("fish-add-rust-");
+  const index = join(root, "index");
+  write(
+    join(index, "se", "rd", "serde"),
+    [
+      `{"name":"serde","vers":"1.0.199","yanked":false}`,
+      `{"name":"serde","vers":"1.0.200","yanked":false}`,
+      `{"name":"serde","vers":"1.0.201","yanked":true}`,
+    ].join("\n") + "\n",
+  );
+  write(
+    join(index, "3", "l", "log"),
+    `{"name":"log","vers":"0.4.22","yanked":false}\n`,
+  );
+  const dir = join(root, "app");
+  write(join(dir, "fish.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n`);
+  const add = (args: string[]): Ran => {
+    const run = spawnSync(
+      "env",
+      [
+        `FISH_CRATES_INDEX=file://${index}`,
+        fishcPath(),
+        "add",
+        "--rust",
+        ...args,
+      ],
+      { cwd: dir },
+    );
+    return {
+      code: run.status ?? -1,
+      out: text(run.stdout),
+      err: text(run.stderr),
+    };
+  };
+  const toml = (): string => {
+    try {
+      return readFileSync(join(dir, "fish.toml"), "utf8");
+    } catch (e) {
+      assert(false, `can't read fish.toml: ${e.message}`);
+      return "";
+    }
+  };
+  ran(add(["serde"]), 0, "added serde 1.0.200\n", "", "the newest version");
+  ran(add(["log@0.4"]), 0, "added log 0.4\n", "", "a requirement given");
+  same(
+    toml(),
+    `[package]\nname = "app"\nversion = "0.1.0"\n\n[rust-dependencies]\nserde = "1.0.200"\nlog = "0.4"\n`,
+    "fish.toml",
+  );
+  has(
+    add(["serde"]).err,
+    "fishc add: 'serde' is already a Rust dependency in fish.toml",
+    "added again",
+  );
+  has(
+    add(["nope"]).err,
+    "fishc add: no crate 'nope' on crates.io",
+    "no such crate",
+  );
+  has(
+    add(["libc@^9"]).err,
+    "fishc add: no crate 'libc' on crates.io",
+    "no such crate with a requirement",
+  );
+  write(
+    join(index, "li", "bc", "libc"),
+    `{"name":"libc","vers":"0.2.150","yanked":false}\n`,
+  );
+  has(
+    add(["libc@^9"]).err,
+    "fishc add: no version of 'libc' on crates.io fits '^9'",
+    "nothing fits",
+  );
+  has(
+    add(["libc@one"]).err,
+    "fishc add: 'one' isn't a version requirement",
+    "not a requirement",
+  );
+  has(
+    add(["9lives"]).err,
+    "fishc add: '9lives' isn't a crate name",
+    "not a crate name",
+  );
+  has(
+    add(["libc", "--path", "../x"]).err,
+    "fishc add: '--rust' adds a crate from crates.io",
+    "with --path",
+  );
+  same(
+    toml(),
+    `[package]\nname = "app"\nversion = "0.1.0"\n\n[rust-dependencies]\nserde = "1.0.200"\nlog = "0.4"\n`,
+    "fish.toml after the refusals",
+  );
+  removed(root);
 });

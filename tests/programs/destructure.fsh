@@ -31,6 +31,57 @@ function main() {
   const { q, ...left } = v;
   console.log(q, left.r, left.s);
 }
+// case: destructure_holes
+// expect: got 2
+// expect: drop 2
+// expect: drop 1
+// expect: drop 3
+// expect: got 5
+// expect: drop 5
+// expect: drop 4
+// expect: drop 6
+// expect: drop 7
+// expect: got 3
+// expect: drop 1
+// expect: drop 2
+// expect: drop 3
+// expect: 1 3 4
+// expect: 1
+// expect: 12 34
+// Holes skip elements; a skipped element that doesn't copy is dropped with what it was read
+// from: a temporary's at the end of the scope, a named tuple's with the tuple.
+class Res {
+  id: i64;
+  constructor(id: i64) { this.id = id; }
+  [Symbol.dispose]() { console.log("drop", this.id); }
+}
+function three(): [Res, Res, Res] { return [new Res(1), new Res(2), new Res(3)]; }
+function main() {
+  {
+    const [, b] = three();
+    console.log("got", b.id);
+  }
+  {
+    const t: [Res, Res, Res] = [new Res(4), new Res(5), new Res(6)];
+    const [, e] = t;
+    console.log("got", e.id);
+  }
+  {
+    let a = new Res(7);
+    [, , a] = three();
+    console.log("got", a.id);
+  }
+  const xs = [1, 2, 3];
+  const [first, , third = 9, fourth = 4] = xs;
+  console.log(first, third, fourth);
+  const [only, ,] = xs;
+  console.log(only);
+  const m = /(\d+)-(\d+)/.exec("12-34");
+  if (m !== null) {
+    const [, y, mo] = m;
+    console.log(y, mo);
+  }
+}
 // case: destructure_index_once
 // expect: 1 2 1
 // expect: f
@@ -79,8 +130,28 @@ function main() {
 // error: '{ ... }' destructures an object or an instance, not 'i64'
 function main() { const { a } = 5; }
 // case: destructure_param_default
-// error: a destructured parameter can't have a default yet; give the default to the parts
-type Point = { x: i64 }; function f({ x }: Point = { x: 1 }): i64 { return x; } function main() {}
+// expect: 1 2
+// expect: 5 6
+// expect: 7 0
+// expect: 3 a
+// expect: 9
+// A destructured parameter's default runs when the argument is left out, after the parameters
+// before it, and the parts are bound from whichever value it gets.
+type Point = { x: i64; y: i64 };
+function f({ x, y }: Point = { x: 1, y: 2 }): string { return `${x} ${y}`; }
+function g(n: i64, { x, y = 0 }: { x: i64; y?: i64 } = { x: n }): string { return `${x} ${y}`; }
+function h([a, b]: [i64, string] = [3, "a"]): string { return `${a} ${b}`; }
+class C { sum({ x, y }: Point = { x: 4, y: 5 }): i64 { return x + y; } }
+function main() {
+  console.log(f());
+  console.log(f({ x: 5, y: 6 }));
+  console.log(g(7));
+  console.log(h());
+  console.log(new C().sum());
+}
+// case: destructure_param_default_untyped
+// error: a destructured parameter with a default needs its type written, as in '{ a, b }: T = ...'
+function f({ x } = { x: 1 }): i64 { return x; } function main() {}
 // case: destructure_params
 // expect: 25 a1
 // expect: 2 7 2
@@ -631,6 +702,62 @@ function main() {
   [[a], n] = [[xs[0]!], clear(xs)];
   console.log(a, n);
 }
+// case: destructure_getter
+class Shape {
+  label: string;
+  constructor(label: string) {
+    this.label = label;
+  }
+  get title(): string {
+    return `a ${this.label}`;
+  }
+}
+
+class Circle extends Shape {
+  r: i64;
+  constructor(r: i64) {
+    super("circle");
+    this.r = r;
+  }
+  get area(): i64 {
+    console.log("area");
+    return this.r * this.r * 3;
+  }
+  get hole(): i64 | null {
+    return null;
+  }
+}
+
+function describe({ area, title }: Circle): string {
+  return `${title}: ${area}`;
+}
+
+function lent(c: Ref<Circle>): string {
+  const { title, r } = c;
+  return `${title} ${r}`;
+}
+
+function main() {
+  const circle = new Circle(2);
+  const { area } = circle;
+  console.log(area);
+  const { r, area: size, title, hole = 7 } = circle;
+  console.log(r, size, title, hole);
+  console.log(describe(new Circle(1)));
+  console.log(lent(circle));
+  let a: i64 = 0;
+  ({ area: a } = circle);
+  console.log(a);
+}
+// expect: area
+// expect: 12
+// expect: area
+// expect: 2 12 a circle 7
+// expect: area
+// expect: a circle: 3
+// expect: a circle 2
+// expect: area
+// expect: 12
 // case: destructure_array_loop_rows
 // expect: a=1
 // expect: b=2
