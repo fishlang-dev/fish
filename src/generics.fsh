@@ -2937,6 +2937,9 @@ export class GenericClassesState {
   ready = false;
   // Each generic class as its definition is checked, which holds the statics every instance shares.
   defined = new Map<string, ClassId>();
+  // Each instance by its class's name and the type arguments a lookup gave, so finding one already
+  // made doesn't copy the class's declaration.
+  byArgs = new Map<string, ClassId>();
 }
 
 // Generic classes: each set of type arguments declares the class again, on first use.
@@ -3002,7 +3005,13 @@ export class GenericClasses<H extends GenericClassesHost> {
     const given = derived
       ? args
       : rcKeyed(this.host.tables.typing, template, args, at);
+    let keys: string[] = [];
+    for (const t of given) keys.push(this.host.tables.typing.keyId(t));
+    const known = `${name}|${derived}|${keys.join(",")}`;
+    const made = this.host.genericClassesState.byArgs.get(known);
+    if (made !== undefined) return this.host.tables.arenas.classOf(made).type;
     const id = this.classInstance(named(template), given, at, derived);
+    this.host.genericClassesState.byArgs.set(known, id);
     return this.host.tables.arenas.classOf(id).type;
   }
 

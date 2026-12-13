@@ -100,7 +100,7 @@ import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
-import type { InstanceId } from "./arenas.fsh";
+import type { Arenas, InstanceId } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
 export const PANICS: Record<string, string> = {
@@ -1335,7 +1335,7 @@ export class Library<C extends Context> {
     this: Mut<this>,
     innerId: InstanceId,
   ): { type: TypeNode; scope: Map<string, Type> } | undefined {
-    const arenas = this.ctx.view().arenas;
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
     const inner = arenas.instanceOf(innerId);
     const body = arenas.bodyOf(inner.body);
     if (body.params.length === 0) return undefined;
