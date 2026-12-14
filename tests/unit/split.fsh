@@ -1,12 +1,7 @@
 // A file's part of the IR is divided once its functions' text passes a limit: each part defines
 // its share, in the IR's order, and declares what it calls of the others'.
 import { scalarUses } from "../../src/layout.fsh";
-import {
-  definition,
-  split,
-  syncUnwind,
-  type Item,
-} from "../../src/split.fsh";
+import { definition, split, syncUnwind, type Item } from "../../src/split.fsh";
 
 function ir(): string {
   const lines = [
@@ -309,7 +304,14 @@ function made(pieces: Ref<string[]>): Map<string, Item> {
   return out;
 }
 
-function shown(halves: Ref<{ std: string[]; groups: Map<string, string>; program: string; rest: string[] }>): string {
+function shown(
+  halves: Ref<{
+    std: string[];
+    groups: Map<string, string>;
+    program: string;
+    rest: string[];
+  }>,
+): string {
   let out: string[] = [...halves.std, halves.program, ...halves.rest];
   for (const [g, text] of halves.groups) out.push(`${g}:\n${text}`);
   return out.join("\n---\n");
@@ -321,10 +323,18 @@ test("the items codegen made give the parts reading the IR gives, unwound or not
   const limits: usize[] = [0, 1];
   for (const limit of limits) {
     const read = shown(split(packed(), [], [...own], groups, limit));
-    const given = shown(split(packed(), [], [...own], groups, limit, made(packed())));
+    const given = shown(
+      split(packed(), [], [...own], groups, limit, made(packed())),
+    );
     assert(given === read, `${given}\nnot\n${read}`);
     const unwound = shown(
-      split(packed().map((p) => syncUnwind(p)), [], [...own], groups, limit),
+      split(
+        packed().map((p) => syncUnwind(p)),
+        [],
+        [...own],
+        groups,
+        limit,
+      ),
     );
     const both = shown(
       split(packed(), [], [...own], groups, limit, made(packed()), true),
