@@ -3113,7 +3113,7 @@ export class Library<C extends Context> {
       declared !== undefined &&
       !(
         owner === "Date" &&
-        this.ctx.view().arenas.classOf(declared).node.start >= STD_BASE
+        this.ctx.view().arenas.classNodeOf(declared).start >= STD_BASE
       );
     const constant = this.ctx.byName().get(`const ${owner}`);
     const ownConstant =

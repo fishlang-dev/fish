@@ -1104,7 +1104,6 @@ function tableCounts(checked: Ref<Checked>): string {
     coercions.entries += x.coercions.size;
     for (const [k] of x.coercions.entries()) coercions.keys += k.end - k.start;
     jumps.entries += x.jumps.size;
-    for (const [k] of x.jumps.entries()) jumps.keys += k.end - k.start;
     for (const v of x.jumps.values()) jumps.values += v.end - v.start;
     borrowsFrom.entries += x.borrowsFrom.size;
     for (const [k] of x.borrowsFrom.entries())
@@ -2824,8 +2823,9 @@ class Checker
         ids.push(id);
       } else {
         for (let c: usize = 1; c <= this.tables.arenas.classCount(); c++) {
+          if (this.tables.arenas.classNodeOf(c as ClassId).name !== r.owner)
+            continue;
           const info = this.tables.arenas.classOf(c as ClassId);
-          if (info.node.name !== r.owner) continue;
           const id = memberBody(info, r.name);
           if (id !== undefined && !ids.includes(id)) ids.push(id);
         }
@@ -2893,11 +2893,13 @@ class Checker
       }
       // A generic class's later instances are declared from its node, so it reads the new body.
       if (r.owner !== undefined) {
-        for (let c: usize = 1; c <= this.tables.arenas.classCount(); c++) {
-          if (this.tables.arenas.classOf(c as ClassId).node.name !== r.owner)
-            continue;
-          let info = this.tables.arenas.classMut(c as ClassId);
-          memberWithBody(info.node, r.name, r.statements);
+        for (
+          let at: usize = 1;
+          at <= this.tables.arenas.classNodeCount();
+          at++
+        ) {
+          let node = this.tables.arenas.classNodeMut(at);
+          if (node.name === r.owner) memberWithBody(node, r.name, r.statements);
         }
         const template = this.templates.get(r.owner!);
         if (template !== undefined) {
@@ -3566,7 +3568,8 @@ class Checker
         at.end,
       );
     const c = this.tables.arenas.classOf(this.classes.get(name)!);
-    const abstract = c.node.abstract === true;
+    const abstract =
+      this.tables.arenas.classNodeOf(c.classId).abstract === true;
     const made = c.type;
     const ctorId = c.constructor;
     if (abstract)
@@ -3686,9 +3689,9 @@ class Checker
     if (f.scope === undefined || f.scope.size === 0 || f.owner === undefined)
       return out;
     // The class's node is there before it is laid out, which reading its type parameters doesn't need.
-    for (const p of this.tables.arenas.classOf(
+    for (const p of this.tables.arenas.classNodeOf(
       this.registryState.infoOf.get(f.owner)!,
-    ).node.typeParams)
+    ).typeParams)
       out.push(cloneTypeParam(p));
     return out;
   }
@@ -4030,7 +4033,7 @@ class Checker
     if (this.instancing().generic(f)) return false;
     const info = this.tables.arenas.classOf(c);
     if (this.tables.typing.rec(info.type).generic === undefined) return false;
-    if (!this.inStd(info.node.start)) return false;
+    if (!this.inStd(this.tables.arenas.classNodeOf(c).start)) return false;
     return (
       f !== info.constructor &&
       info.methods.get(DISPOSE) !== f &&
@@ -4312,7 +4315,10 @@ class Checker
     let mustUse = new TypeMap<Type, string>();
     for (let k: usize = 1; k <= this.tables.arenas.classCount(); k++) {
       const info = this.tables.arenas.classOf(k as ClassId);
-      const note = markNote(info.node.marks, "mustUse");
+      const note = markNote(
+        this.tables.arenas.classNodeOf(k as ClassId).marks,
+        "mustUse",
+      );
       if (note !== undefined) mustUse.set(info.type, note);
     }
     let found = warnings(
@@ -4640,7 +4646,8 @@ class Checker
           return true;
       return false;
     }
-    const derives = this.registry().classOf(t as ClassType).node.derives;
+    const declared = this.registry().classOf(t as ClassType).classId;
+    const derives = this.tables.arenas.classNodeOf(declared).derives;
     return derives !== undefined && derives.includes("Json");
   }
 
@@ -7458,10 +7465,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         : undefined;
     let viewed: ClassType | undefined = undefined;
     if (genericName !== undefined) {
-      const names = this.cx
-        .registry()
-        .classOf(selfType!)
-        .node.typeParams.map((p) => p.name);
+      const declared = this.cx.registry().classOf(selfType!).classId;
+      const names = this.cx.tables.arenas
+        .classNodeOf(declared)
+        .typeParams.map((p) => p.name);
       const start = this.f().start;
       let args: Type[] = [];
       for (const name of names) {

@@ -1784,9 +1784,10 @@ function methodSignatures(
     if (arenas.classOf(c as ClassId).type === at) id = c as ClassId;
   while (id !== undefined) {
     const info: Ref<ClassInfo> = arenas.classOf(id!);
-    const src = textAt(loaded, info.node.start);
-    if (info.node.name !== undefined && src !== undefined) {
-      const found = signaturesIn(src!, info.node.name!, name, false);
+    const node = arenas.classNodeOf(id!);
+    const src = textAt(loaded, node.start);
+    if (node.name !== undefined && src !== undefined) {
+      const found = signaturesIn(src!, node.name!, name, false);
       if (found.length > 0) return found;
     }
     id = info.base;

@@ -304,8 +304,8 @@ export class Expressions<C extends Context> implements Union<C> {
       // `new` was already checked against the base's signatures.
       if (
         this.expecting()
-          .cls(this.ctx.st.self!.type)
-          .node.members.some((m) => m.kind === "constructor")
+          .clsNode(this.ctx.st.self!.type)
+          .members.some((m) => m.kind === "constructor")
       )
         this.interop().constructorOverload(e, e.args, baseType, undefined);
       const params = this.ctx.view().arenas.bodyOf(constructor).params;

@@ -14,6 +14,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
+import { cloneClassNode } from "./rebuild.fsh";
 import type { RustName } from "./rust.fsh";
 import type { Deprecation, Unstable } from "./docs.fsh";
 import type {
@@ -48,6 +49,10 @@ export class Arenas {
   private lowered: Body[][] = [];
   private locals: Local[] = [];
   private classes: ClassInfo[] = [];
+  // Each class's syntax, kept once however many classes are declared from it, as a generic
+  // class's instances are, and where it is kept by the node's id.
+  private classNodes: ClassNode[] = [];
+  private classNodeAt = new Map<usize, usize>();
 
   // How many instances there are; their ids run from 1 to this.
   instanceCount(): usize {
@@ -174,12 +179,38 @@ export class Arenas {
     return this.locals[this.locals.length - 1]!;
   }
 
-  addClass(this: Mut<this>, info: Omit<ClassInfo, "classId">): Mut<ClassInfo> {
+  // A class declared from `node`, which is kept only if no class was declared from it before.
+  addClass(
+    this: Mut<this>,
+    info: Omit<ClassInfo, "classId" | "nodeAt">,
+    node: Ref<ClassNode>,
+  ): Mut<ClassInfo> {
+    let nodeAt = this.classNodeAt.get(node.id);
+    if (nodeAt === undefined) {
+      this.classNodes.push(cloneClassNode(node));
+      nodeAt = this.classNodes.length;
+      this.classNodeAt.set(node.id, nodeAt!);
+    }
     this.classes.push({
       ...info,
       classId: (this.classes.length + 1) as ClassId,
+      nodeAt: nodeAt!,
     } as ClassInfo);
     return this.classes[this.classes.length - 1]!;
+  }
+
+  // The syntax the class `id` was declared from.
+  classNodeOf(id: ClassId): Ref<ClassNode> {
+    return this.classNodes[this.classes[id - 1]!.nodeAt - 1]!;
+  }
+
+  // The syntax classes were declared from, each once, to change in place.
+  classNodeCount(): usize {
+    return this.classNodes.length;
+  }
+
+  classNodeMut(this: Mut<this>, at: usize): Mut<ClassNode> {
+    return this.classNodes[at - 1]!;
   }
 
   // A body is often a function declaration the parser made, met again by every check that reaches
@@ -568,9 +599,11 @@ export type ClassInfo = {
   base?: ClassId;
   // The initializers and parameter properties a derived constructor runs after `super(...)`.
   prelude: Stmt[];
+  // Where the syntax it was declared from is kept, which `classNodeOf` reads; a generic class's
+  // instances share their template's.
+  nodeAt: usize;
   // For each `From<X>` it implements, X, the static `from` that wraps one, and its parameter's type.
   wraps: [Type, BodyId, Type][];
-  node: ClassNode;
   // For an instance of a generic class: what its type parameters stand for.
   scope: Map<string, Type>;
   // For a class that extends another: the program's types its own type parameters hide.
