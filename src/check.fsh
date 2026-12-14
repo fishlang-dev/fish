@@ -233,7 +233,7 @@ import {
   emptyTables,
 } from "./arenas.fsh";
 import { byteSize } from "./sizes.fsh";
-import { callbacksOnlyCalled } from "./callbacks.fsh";
+import { callbacksOnlyCalled, type Uses } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
 import {
   type BodyHost,
@@ -2467,6 +2467,9 @@ class Checker
   // than copying every one recorded before.
   lenders: Map<BodyId, usize[][]>;
   lentBy: Map<string, InstanceId>;
+  // Instances that couldn't yet say what they only call, for a function they hand a closure to was
+  // still being checked: asked again before a later instance of their function looks for a lender.
+  waitingLenders: Map<BodyId, InstanceId[]>;
   // Set by FISH_VERIFY_SHARED_CHECKS=1: an instance that would take another's check is checked
   // from the start as well, and the build stops where the two differ.
   verifyLent: boolean;
@@ -2546,6 +2549,7 @@ class Checker
     this.closureBodies = new TypeMap<ClosureType, InstanceId>();
     this.lenders = new Map<BodyId, usize[][]>();
     this.lentBy = new Map<string, InstanceId>();
+    this.waitingLenders = new Map<BodyId, InstanceId[]>();
     this.verifyLent = (process.env.FISH_VERIFY_SHARED_CHECKS ?? "") === "1";
   }
 
@@ -6633,9 +6637,24 @@ class Checker
       if (this.tables.typing.kindOf(held) === "closure") callbacks = true;
     }
     if (!callbacks) return;
-    let at = [
-      ...callbacksOnlyCalled(this.tables.arenas, this.tables.typing, id),
-    ];
+    let known = new Map<string, Uses>();
+    const only = callbacksOnlyCalled(
+      this.tables.arenas,
+      this.tables.typing,
+      id,
+      (j) => j === id || this.done.has(j),
+      known,
+    );
+    if (only.waiting) {
+      let waiting: InstanceId[] = this.waitingLenders.has(body)
+        ? [...this.waitingLenders.get(body)!]
+        : [];
+      if (waiting.length < 2) {
+        waiting.push(id);
+        this.waitingLenders.set(body, waiting);
+      }
+    }
+    let at = [...only.at];
     if (at.length === 0) return;
     at.sort((a, b) => (a < b ? -1 : 1));
     const key = this.lendKey(bindings, at);
@@ -6658,6 +6677,12 @@ class Checker
     this: Mut<this>,
     id: InstanceId,
   ): { from: InstanceId; at: usize[] } | undefined {
+    const waitedOn = this.tables.arenas.instanceOf(id).body;
+    if (this.waitingLenders.has(waitedOn)) {
+      const waiting = [...this.waitingLenders.get(waitedOn)!];
+      this.waitingLenders.delete(waitedOn);
+      for (const w of waiting) if (this.done.has(w)) this.lends(w);
+    }
     const instance = this.tables.arenas.instanceOf(id);
     if (!instance.concrete || instance.bindings.size === 0) return undefined;
     const body = instance.body;
@@ -6678,8 +6703,8 @@ class Checker
 
   // `id`'s record as a copy of the check of `from`, which differs from it only in the closures at
   // `at`: a call of itself runs `id`, a call through one of those parameters runs `id`'s own
-  // closure, and a call of the same function with other type arguments runs that function's
-  // instance for `id`'s closures.
+  // closure, and a call of the same function with other type arguments, or of a function those
+  // closures are handed to, runs that function's instance for `id`'s closures.
   /** @throws {CompileError} */
   private lent(
     this: Mut<this>,
@@ -6726,7 +6751,13 @@ class Checker
         copy.calls.setValueById(site, mine);
         continue;
       }
-      if (this.tables.arenas.instanceOf(target).body !== body) continue;
+      // A function the closures are handed to runs its instance for `id`'s closures.
+      const called = this.tables.arenas.instanceOf(target).body;
+      const handedOn =
+        this.tables.arenas.bodyOf(called).self === undefined &&
+        this.tables.arenas.bodyOf(called).closure === undefined &&
+        this.tables.arenas.bodyOf(called).copyOf === undefined;
+      if (called !== body && !handedOn) continue;
       let bound = new Map<string, Type>();
       let swapped = false;
       for (const [name, t] of [
@@ -6737,7 +6768,7 @@ class Checker
         bound.set(name, j >= 0 ? ours[j as usize]! : t);
       }
       if (!swapped) continue;
-      const f = cloneSignature(this.tables.arenas.bodyOf(body));
+      const f = cloneSignature(this.tables.arenas.bodyOf(called));
       const made = this.instancing().instanceOf(f, bound).id;
       copy.calls.setValueById(site, made);
     }
