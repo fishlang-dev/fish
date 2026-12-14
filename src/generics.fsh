@@ -3140,7 +3140,8 @@ export class GenericClasses<H extends GenericClassesHost> {
       let scope = new Map<string, Type>();
       for (const [n, t] of c.scope) scope.set(n, t);
       let params: TypeParam[] = [];
-      for (const p of c.node.typeParams) params.push(cloneTypeParam(p));
+      for (const p of this.host.tables.arenas.classNodeOf(id).typeParams)
+        params.push(cloneTypeParam(p));
       for (const p of params) {
         if (p.constraint === undefined) continue;
         const bound = this.host.resolveIn(scope, p.constraint);

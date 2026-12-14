@@ -244,14 +244,9 @@ export class Index {
     const arenas: Ref<Arenas> = checked.tables.arenas;
     for (let c: usize = 1; c <= arenas.classCount(); c++) {
       const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
-      if (info.node.name === undefined) continue;
-      const decl = named(
-        modules,
-        sources,
-        info.node.start,
-        info.node.end,
-        info.node.name!,
-      );
+      const node = arenas.classNodeOf(c as ClassId);
+      if (node.name === undefined) continue;
+      const decl = named(modules, sources, node.start, node.end, node.name!);
       if (decl.start < STD_BASE) this.nameType(info.type, decl);
     }
     let written = new Map<usize, Declared>();
@@ -375,18 +370,13 @@ export class Index {
     let done = new Set<usize>();
     for (let c: usize = 1; c <= arenas.classCount(); c++) {
       const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
-      if (info.node.name === undefined) continue;
-      const decl = named(
-        modules,
-        sources,
-        info.node.start,
-        info.node.end,
-        info.node.name!,
-      );
+      const node = arenas.classNodeOf(c as ClassId);
+      if (node.name === undefined) continue;
+      const decl = named(modules, sources, node.start, node.end, node.name!);
       if (decl.start >= STD_BASE || done.has(decl.start)) continue;
       done.add(decl.start);
       let claimed = new Set<string>();
-      for (const t of info.node.implements)
+      for (const t of node.implements)
         if (t.kind === "ref") claimed.add(t.name);
       for (const shape of shapes) {
         const members = membersWanted(shapes, shape.name, 0);
@@ -401,7 +391,7 @@ export class Index {
           } else found.push([w.decl.clone(), at!]);
         }
         if (!fits && !explicit) continue;
-        const isUsed = used.has(`${shape.name} ${info.node.id}`);
+        const isUsed = used.has(`${shape.name} ${node.id}`);
         this.links.push({
           from: shape.decl.clone(),
           to: decl.clone(),
@@ -889,7 +879,7 @@ function mark(
   const id =
     typing.kindOf(at) === "class" ? classes.get(at as ClassType) : undefined;
   if (id === undefined) return;
-  out.add(`${i.generic?.name ?? i.name} ${arenas.classOf(id!).node.id}`);
+  out.add(`${i.generic?.name ?? i.name} ${arenas.classNodeOf(id!).id}`);
 }
 
 // A method's, accessor's or static's own name, from the name its body is registered under.
@@ -1342,7 +1332,7 @@ export function membersOf(
       if (arenas.classOf(c as ClassId).type === at) id = c as ClassId;
     while (id !== undefined) {
       const info: Ref<ClassInfo> = arenas.classOf(id!);
-      const inside = within(checked, offset, info.node.id);
+      const inside = within(checked, offset, arenas.classNodeOf(id!).id);
       const fields = typing.fieldsOf(info.type);
       for (const f of info.fields) {
         if (!offered(f.name, f.access, inside)) continue;
@@ -1392,8 +1382,8 @@ export function staticsOf(
   let out: Member[] = [];
   for (let c: usize = 1; c <= arenas.classCount(); c++) {
     const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
-    if (info.node.name !== name) continue;
-    const inside = within(checked, offset, info.node.id);
+    if (arenas.classNodeOf(c as ClassId).name !== name) continue;
+    const inside = within(checked, offset, arenas.classNodeOf(c as ClassId).id);
     for (const [key, body] of info.statics) {
       const accessor = key.startsWith("get ") || key.startsWith("set ");
       const shown = accessor ? key.slice(4) : key;
@@ -1429,7 +1419,11 @@ function within(checked: Ref<Checked>, offset: usize, node: usize): boolean {
       continue;
     for (let c: usize = 1; c <= arenas.classCount(); c++) {
       const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
-      if (info.type === body.owner! && info.node.id === node) return true;
+      if (
+        info.type === body.owner! &&
+        arenas.classNodeOf(c as ClassId).id === node
+      )
+        return true;
     }
   }
   return false;

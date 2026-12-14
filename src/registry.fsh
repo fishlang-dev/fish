@@ -155,7 +155,7 @@ export class Registry<H extends RegistryHost> {
     const type = this.host.tables.arenas.classOf(c).type;
     if (this.host.registryState.linked.has(type)) return;
     const baseName = this.host.tables.arenas.classOf(c).baseName;
-    const node = this.host.tables.arenas.classOf(c).node;
+    const node = this.host.tables.arenas.classNodeOf(c);
     const at = { start: node.start, end: node.end };
     if (baseName === undefined) {
       checkOverrideModifiers(
@@ -252,7 +252,7 @@ export class Registry<H extends RegistryHost> {
   }
 
   private extendsSpan(c: ClassId): Span {
-    const node = this.host.tables.arenas.classOf(c).node;
+    const node = this.host.tables.arenas.classNodeOf(c);
     return node.extends !== undefined
       ? { start: node.extends.start, end: node.extends.end }
       : { start: node.start, end: node.end };
@@ -503,7 +503,7 @@ export class Registry<H extends RegistryHost> {
         at.start,
         at.end,
       );
-    const written = this.host.tables.arenas.classOf(c).node.extends;
+    const written = this.host.tables.arenas.classNodeOf(c).extends;
     let args: TypeNode[] = [];
     const instantiated =
       written !== undefined && written.kind === "instantiation";
@@ -665,7 +665,7 @@ export class Registry<H extends RegistryHost> {
   ) {
     const base = this.host.tables.typing.rec(type).base;
     if (base !== undefined && !this.host.tables.typing.isCopy(base)) {
-      const at = this.host.tables.arenas.classOf(c).node.extends!;
+      const at = this.host.tables.arenas.classNodeOf(c).extends!;
       throw catalogued(
         "E1104",
         "registry.copyBase",
@@ -794,10 +794,8 @@ export class Registry<H extends RegistryHost> {
     this.claims(c);
     if (
       this.host.tables.arenas
-        .classOf(c)
-        .node.implements.some(
-          (node) => node.kind === "ref" && node.name === "From",
-        )
+        .classNodeOf(c)
+        .implements.some((node) => node.kind === "ref" && node.name === "From")
     )
       this.wrapsOf(c);
   }
@@ -805,7 +803,7 @@ export class Registry<H extends RegistryHost> {
   // The interfaces and types a class says it implements, as written.
   private implementsOf(c: ClassId): TypeNode[] {
     let out: TypeNode[] = [];
-    for (const node of this.host.tables.arenas.classOf(c).node.implements)
+    for (const node of this.host.tables.arenas.classNodeOf(c).implements)
       out.push(cloneTypeNode(node));
     return out;
   }
@@ -1017,6 +1015,13 @@ export class Registry<H extends RegistryHost> {
   classOf(this: Mut<this>, t: ClassType): Ref<ClassInfo> {
     const c = this.classIdOf(t);
     return this.host.tables.arenas.classOf(c);
+  }
+
+  // The syntax the class `t` is an instance of was declared from.
+  /** @throws {CompileError} */
+  nodeOf(this: Mut<this>, t: ClassType): Ref<ClassNode> {
+    const c = this.classIdOf(t);
+    return this.host.tables.arenas.classNodeOf(c);
   }
 
   // The class `t` is an instance of, laid out.
