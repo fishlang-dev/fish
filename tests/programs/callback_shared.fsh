@@ -259,3 +259,29 @@ function main() {
   const s = "ab" + "c";
   console.log(walk(2, (x) => x + k), walk(2, (x) => x * (s.length as i64)));
 }
+// case: callback_shared_handed_between_functions
+// expect: 6 3
+// expect: x3,x2,x1
+// expect: 2
+function visit(n: i64, each: (x: i64) => boolean): i64 {
+  if (n === 0) return 0;
+  return (each(n) ? n : 0) + step(n, each);
+}
+function step(n: i64, each: (x: i64) => boolean): i64 {
+  return n % 2 === 0 ? visit(n - 1, each) : stepOdd(n, each);
+}
+function stepOdd(n: i64, each: (x: i64) => boolean): i64 {
+  return visit(n - 1, each);
+}
+function only(n: i64, each: (x: i64) => boolean): i64 {
+  return visit(n, each);
+}
+function main() {
+  let floor = 0;
+  let seen: string[] = [];
+  const tag = "x";
+  console.log(visit(3, (x) => x > floor), only(3, (x) => { seen.push(`${tag}${x}`); return x < 3; }));
+  console.log(seen.join(","));
+  const word = "ab";
+  console.log(only(2, (x) => (word.length as i64) === x));
+}
