@@ -540,16 +540,16 @@ test("a generic arrow const with a written type", () => {
   );
 });
 
-test("values() on an array of mutable references", () => {
+test("slice() on an array of mutable references", () => {
   const src =
-    "class B {}\nfunction main() {\n  let b = new B();\n  let ms: Mut<B>[] = [b];\n  for (const m of ms.values()) {}\n}";
-  const start = src.indexOf("ms.values");
+    "class B {}\nfunction main() {\n  let b = new B();\n  let ms: Mut<B>[] = [b];\n  const c = ms.slice(0);\n}";
+  const start = src.indexOf("ms.slice");
   refuses(
-    "values() on an array of mutable references",
+    "slice() on an array of mutable references",
     src,
-    "calls to 'values' on arrays of mutable references are not supported yet",
+    "calls to 'slice' on arrays of mutable references are not supported yet",
     start,
-    start + len("ms.values"),
+    start + len("ms.slice"),
   );
 });
 

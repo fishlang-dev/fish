@@ -335,7 +335,7 @@ export const LIFTS: Lift[] = [
   {
     feature: "Arrays of mutable references in full",
     today:
-      "loop over the indexes with a counting 'for' and read 'xs[i]' in the body",
+      "loop over 'xs.values()' or 'xs.entries()', or over the indexes with a counting 'for' reading 'xs[i]'",
     keys: [
       "unsupported.callsOnArraysOfMutableReferences",
       "unsupported.forLoopsOverArraysMutableReferences",

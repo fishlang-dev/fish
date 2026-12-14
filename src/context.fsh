@@ -1412,6 +1412,11 @@ export const ITERATORS: Record<string, string> = {
   keys: "array keys",
   values: "array values",
 };
+// The iterators an array of mutable references has, lending its elements rather than cloning them.
+export const MUT_ITERATORS: Record<string, string> = {
+  entries: "array entries mut",
+  values: "array values mut",
+};
 // Searches of a sorted array, and the prelude helper each is a call of.
 export const SEARCHES: Record<string, string> = {
   binarySearch: "array binary search",
