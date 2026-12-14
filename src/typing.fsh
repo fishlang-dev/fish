@@ -5869,11 +5869,15 @@ export class Typing {
     if (
       !this.fieldOrders.has(t) &&
       fields.some((f, i) => f.name !== sorted[i as usize]!.name)
-    )
+    ) {
       this.fieldOrders.set(
         t,
         fields.map((f) => f.name),
       );
+      let at = new Map<string, i64>();
+      for (let i = 0; i < fields.length; i++) at.set(fields[i]!.name, i as i64);
+      this.fieldIndexes.set(t, at);
+    }
     return t;
   }
 
@@ -5882,6 +5886,8 @@ export class Typing {
   // ponytail: one order per interned shape, the first unsorted spelling; two types spelling one
   // shape in different orders both write the first's. Key orders by spelling if that matters.
   private fieldOrders = new TypeMap<ObjectType, string[]>();
+  // Each name's place in `fieldOrders`' order, so sorting by it doesn't search the order.
+  private fieldIndexes = new TypeMap<ObjectType, Map<string, i64>>();
 
   declaredOrder(t: Type): string[] | undefined {
     if (this.kindOf(t) !== "object") return undefined;
@@ -5892,11 +5898,12 @@ export class Typing {
   // Fields mapped from `t`'s, put in the order `t`'s were declared, so a type derived from it
   // keeps that order.
   inDeclaredOrder(t: Type, fields: Field[]): Field[] {
-    const order = this.declaredOrder(t);
-    return order === undefined
+    if (this.kindOf(t) !== "object") return fields;
+    const at = this.fieldIndexes.get(t as ObjectType);
+    return at === undefined
       ? fields
       : fields.toSorted(
-          (a, b) => order.indexOf(a.name) - order.indexOf(b.name),
+          (a, b) => (at.get(a.name) ?? -1) - (at.get(b.name) ?? -1),
         );
   }
 
