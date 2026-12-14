@@ -10,7 +10,9 @@ import {
   type Instance,
   type Local,
   type Body,
+  type Raise,
 } from "./arenas.fsh";
+import { definition, type Item as Defined } from "./split.fsh";
 import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, type Crossing } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
@@ -70,7 +72,7 @@ import {
   type Type,
   type TypeRecord,
 } from "./typing.fsh";
-import { NodeMap, walk, walkWhile } from "./nodes.fsh";
+import { NodeMap, NodeSet, walk, walkWhile } from "./nodes.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
 import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -232,6 +234,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   heapProfile: boolean;
   // Whether the check is kept for the next build, as `fishc watch` keeps it.
   keepsCheck: boolean;
+  // Each function packed, as the split reads it, by its key, when `records` asks for them.
+  records: boolean;
+  defines: Map<string, Defined>;
   debug: boolean;
   failed: string[];
   // Whether an instance that fails is recorded in `failed` and the rest still compiled.
@@ -408,6 +413,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.profile = options.profile === true;
     this.heapProfile = options.profile === "heap";
     this.keepsCheck = options.keep === true;
+    this.records = options.records === true;
+    this.defines = new Map<string, Defined>();
     this.debug = options.debug ?? false;
     this.collecting = options.failed !== undefined;
     const none: string[] = [];
@@ -771,6 +778,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       cpuStart: 0,
     };
     let turnAt: usize = 0;
+    // The instance emitted last, whose tables only its own emission reads go as the next is entered.
+    // The last of all keeps them until every table goes: it is still the current instance while
+    // what follows the functions is made.
+    let entered: InstanceId | undefined = undefined;
     for (const instance of [...this.instances]) {
       fileEnd(this.tables.session, turnAt, "codegen", turn, true);
       turn = fileStart(this.tables.session);
@@ -849,7 +860,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         if (prior !== undefined && this.stdCalls().reused(prior!, instance))
           continue;
         this.reemitted++;
+        if (entered !== undefined && prior === undefined && !this.keepsCheck)
+          this.releaseEmitted(entered!);
         this.enter(instance);
+        entered = instance;
         this.self = this.bodyAt(instance).self?.type;
         this.allocas = [];
         this.body = [];
@@ -1337,11 +1351,28 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       chunk.push(line);
       if (line === "}") {
-        this.out.push(chunk.join("\n"));
+        const text = chunk.join("\n");
+        if (this.records) {
+          const made = definition(text.clone());
+          const k = made.key.clone();
+          this.defines.set(k, made);
+        }
+        this.out.push(text);
         chunk = [];
       }
     }
     if (chunk.length > 0) this.out.push(chunk.join("\n"));
+  }
+
+  // Empties the tables of an emitted instance that only its own emission reads, which the comptime
+  // interpreter never does, so they go once its function is written rather than with the rest.
+  releaseEmitted(this: Mut<this>, i: InstanceId) {
+    let x = this.tables.arenas.instanceMut(i);
+    x.borrowsFrom = new NodeMap<Expr, Expr[]>();
+    x.raises = new NodeMap<Expr | Stmt, Raise>();
+    x.caught = new NodeMap<Stmt, Type>();
+    x.consumes = new Set<usize>();
+    x.copiesOut = new NodeSet<Expr>();
   }
 
   // Empties each instance's tables of expressions. `locals` stays: a library's header reads its
@@ -4098,6 +4129,7 @@ export function codegenChecked(
   checked: Checked;
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
+  defines: Map<string, Defined>;
 } {
   let { instances, tables, warnings } = checked;
   const naming = partStart(tables.session);
@@ -4127,6 +4159,7 @@ export function codegenChecked(
       },
       emitted: undefined,
       helpers: generator.helperTypes,
+      defines: generator.defines,
     };
   const keeping = partStart(generator.tables.session);
   let made = new Map<InstanceId, Made>();
@@ -4193,5 +4226,6 @@ export function codegenChecked(
     },
     emitted,
     helpers: generator.helperTypes,
+    defines: generator.defines,
   };
 }

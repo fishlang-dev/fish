@@ -465,7 +465,7 @@ import {
   type Typing,
 } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
-import { split, syncUnwind } from "./split.fsh";
+import { split, type Item } from "./split.fsh";
 import {
   allocators,
   allocs,
@@ -744,6 +744,7 @@ type Compiled = {
   loaded: Loaded;
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
+  defines: Map<string, Item>;
 };
 
 // A build session apart: what a compilation takes, and the caches only building objects reads.
@@ -1030,6 +1031,7 @@ function codegenSourced(
   checked: Checked;
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
+  defines: Map<string, Item>;
 } {
   try {
     return codegenChecked(checked, options);
@@ -1072,12 +1074,14 @@ function generated(
   partEnd(done.checked.tables.session, "codegen bundle", bundling);
   stageEnd(done.checked.tables.session, "codegen", started);
   stopAfter(done.checked.tables.session, "codegen");
+  // Debug info and coverage rewrite every function, so what codegen made of each is stale.
   return {
     ir,
     checked: done.checked,
     loaded,
     emitted: done.emitted,
     helpers: done.helpers,
+    defines: coverage || debug ? new Map<string, Item>() : done.defines,
   };
 }
 
@@ -2031,7 +2035,7 @@ function readied(
   // The checked program and the loaded files are dropped here, so the split's copies of the IR
   // take the memory they held.
   let session = sessionOf(made.kept);
-  const split = parts(ir, symbols, release, target, debug);
+  const split = parts(ir, symbols, release, target, debug, made.defines);
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined)
     for (const [name, ms] of split.times) session.timings!.ms.set(name, ms);
@@ -2177,6 +2181,7 @@ export function builtKept(
     release,
     target,
     debug,
+    made.defines,
   );
   const names = namesTable(made.kept.checked, made.helpers);
   stageEnd(made.kept.checked.tables.session, "split", splitting);
@@ -2248,6 +2253,7 @@ export function compiledKept(
   warnings: CompileError[];
   kept: Kept;
   helpers: Map<string, string>;
+  defines: Map<string, Item>;
 } {
   const reusing = kept !== undefined;
   // Reading the files again and putting the changed ones back, apart from the check it times itself.
@@ -2301,6 +2307,7 @@ function generatedKept(
   warnings: CompileError[];
   kept: Kept;
   helpers: Map<string, string>;
+  defines: Map<string, Item>;
 } {
   const failed = start.checked.tables.session.failed;
   start.checked.tables.session.failed = undefined;
@@ -2320,6 +2327,7 @@ function generatedKept(
     prior: debug ? undefined : start.emitted,
     rechecked: start.rechecked,
     keep,
+    records: true,
   });
   let warnings = [...made.checked.warnings];
   // A clean check gives its warnings in the order they are written in, which a kept one's
@@ -2345,6 +2353,7 @@ function generatedKept(
       units: start.units,
     },
     helpers: made.helpers,
+    defines: made.defines,
   };
 }
 
@@ -2642,12 +2651,15 @@ function namesTable(
 // part, with std's part and each of the program's files a unit of its own that the cache keeps by
 // its text, so a rebuild compiles only the files whose code changed. A `-g` build keeps its files
 // in the program's part, which holds the debug metadata their functions refer to.
+// `defines` is what codegen made of each function as it emitted it, which the split takes in place
+// of reading the functions again, unless the IR was instrumented since.
 function parts(
   pieces: Ref<string[]>,
   symbols: PartSymbols,
   release: boolean,
   target: Ref<Target>,
   debug = false,
+  defines: Map<string, Item> = new Map<string, Item>(),
 ): { cached: Unit[]; program: string; times: [string, f64][] } {
   if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH)
     return { cached: [], program: pieces.join("\n"), times: [] };
@@ -2656,15 +2668,15 @@ function parts(
   // the code after it unwinds as if its frame were gone. A synchronous table says nothing at a
   // return, and a panic unwinds only from calls.
   const limit = debug ? 0 : UNIT_LENGTH;
-  const halves = withoutGlobalIsel(release, target)
-    ? split(
-        pieces.map((p) => syncUnwind(p)),
-        symbols.std,
-        symbols.own,
-        symbols.byFile,
-        limit,
-      )
-    : split(pieces, symbols.std, symbols.own, symbols.byFile, limit);
+  const halves = split(
+    pieces,
+    symbols.std,
+    symbols.own,
+    symbols.byFile,
+    limit,
+    instruments(target) ? new Map<string, Item>() : defines,
+    withoutGlobalIsel(release, target),
+  );
   const args = [
     ...target.compile,
     "-x",
@@ -5818,9 +5830,13 @@ function lengthOf(pieces: Ref<string[]>): usize {
 
 // The IR in pieces as a sanitizer build gives clang it, each function marked for its sanitizer.
 function instrumentedPieces(pieces: string[], target: Ref<Target>): string[] {
-  if (target.sanitize === undefined && !isWindows(target.triple)) return pieces;
+  if (!instruments(target)) return pieces;
   return pieces.map((p) => forTarget(instrumented(p, target), target));
 }
+
+// Whether the IR codegen gives is rewritten for `target` before it is split.
+const instruments = (target: Ref<Target>) =>
+  target.sanitize !== undefined || isWindows(target.triple);
 
 export const callsEngine = (ir: Ref<string[]>) =>
   linesWith(ir, "@fsh_rt_js_").some((l) =>
