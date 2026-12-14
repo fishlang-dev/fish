@@ -21,6 +21,14 @@ function* __arrayKeys<T>(xs: Ref<T[]>): Generator<i64> {
 function* __arrayValues<T>(xs: Ref<T[]>): Generator<T> {
   for (const x of xs) yield x.clone();
 }
+// Over an array of mutable references, each element lent on, which keeps the array mutably
+// borrowed while the generator or anything it gave lives: a clone would be a second copy.
+function* __arrayEntriesMut<T>(xs: Mut<Mut<T>[]>): Generator<[i64, Mut<T>]> {
+  for (let i: usize = 0; i < xs.length; i++) yield [i as i64, xs[i]];
+}
+function* __arrayValuesMut<T>(xs: Mut<Mut<T>[]>): Generator<Mut<T>> {
+  for (let i: usize = 0; i < xs.length; i++) yield xs[i];
+}
 // Number.isNaN and its siblings, given the number as an f64. They leave Math alone, which a
 // program may declare a Math of its own over.
 function __numberIsNan(x: f64): boolean {
