@@ -14,6 +14,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
+import { cloneClassNode } from "./rebuild.fsh";
 import type { RustName } from "./rust.fsh";
 import type { Deprecation, Unstable } from "./docs.fsh";
 import type {
@@ -40,13 +41,18 @@ export function bodyOf<A extends Lifetime>(
 }
 
 // A compilation's instances, bodies, locals and classes, each kept where it is made and named by
-// its id, which is how the others refer to it.
+// its id, which is how the others refer to it. Each instance and body sits alone in a slot of its
+// own, so one can be taken out and put back without moving the rest of its arena.
 export class Arenas {
-  private instances: Instance[] = [];
-  private bodies: Body[] = [];
-  private lowered: Body[] = [];
+  private instances: Instance[][] = [];
+  private bodies: Body[][] = [];
+  private lowered: Body[][] = [];
   private locals: Local[] = [];
   private classes: ClassInfo[] = [];
+  // Each class's syntax, kept once however many classes are declared from it, as a generic
+  // class's instances are, and where it is kept by the node's id.
+  private classNodes: ClassNode[] = [];
+  private classNodeAt = new Map<usize, usize>();
 
   // How many instances there are; their ids run from 1 to this.
   instanceCount(): usize {
@@ -64,40 +70,46 @@ export class Arenas {
   instanceOf(id: InstanceId): Ref<Instance>;
   instanceOf(id: InstanceId | undefined): Ref<Instance> | undefined;
   instanceOf(id: InstanceId | undefined): Ref<Instance> | undefined {
-    return id === undefined ? undefined : this.instances[id - 1];
+    return id === undefined || id > this.instances.length
+      ? undefined
+      : this.instances[id - 1]![0];
   }
 
   bodyOf(id: BodyId): Ref<Body>;
   bodyOf(id: BodyId | undefined): Ref<Body> | undefined;
   bodyOf(id: BodyId | undefined): Ref<Body> | undefined {
-    return id === undefined ? undefined : this.bodies[id - 1];
+    return id === undefined || id > this.bodies.length
+      ? undefined
+      : this.bodies[id - 1]![0];
   }
 
   // Takes an instance or a body out, leaving `by` in its place, so it can be lent beside the
   // arena it was kept in; giving it back the same way puts it in place again.
   swapInstance(this: Mut<this>, id: InstanceId, by: Instance): Instance {
-    let out = this.instances.splice((id - 1) as i64, 1, by);
-    return out.pop()!;
+    const out = this.instances[id - 1]!.pop()!;
+    this.instances[id - 1]!.push(by);
+    return out;
   }
 
   swapBody(this: Mut<this>, id: BodyId, by: Body): Body {
-    let out = this.bodies.splice((id - 1) as i64, 1, by);
-    return out.pop()!;
+    const out = this.bodies[id - 1]!.pop()!;
+    this.bodies[id - 1]!.push(by);
+    return out;
   }
 
   // A body as one instance's check lowered it, kept apart from the body every other instance
   // reads: where it is kept, counted from 1. It carries the body's own ids.
   addLowered(this: Mut<this>, body: Body): usize {
-    this.lowered.push(body);
+    this.lowered.push([body]);
     return this.lowered.length;
   }
 
   loweredOf(at: usize): Ref<Body> {
-    return this.lowered[at - 1]!;
+    return this.lowered[at - 1]![0]!;
   }
 
   loweredMut(this: Mut<this>, at: usize): Mut<Body> {
-    return this.lowered[at - 1]!;
+    return this.lowered[at - 1]![0]!;
   }
 
   loweredCount(): usize {
@@ -105,23 +117,24 @@ export class Arenas {
   }
 
   swapLowered(this: Mut<this>, at: usize, by: Body): Body {
-    let out = this.lowered.splice((at - 1) as i64, 1, by);
-    return out.pop()!;
+    const out = this.lowered[at - 1]!.pop()!;
+    this.lowered[at - 1]!.push(by);
+    return out;
   }
 
   // Empties one, when its instance is checked again or is never compiled.
   dropLowered(this: Mut<this>, at: usize): void {
-    this.lowered[at - 1]!.body = [];
+    this.lowered[at - 1]![0]!.body = [];
   }
 
   // An instance, a body, a local or a class to change in place.
   instanceMut(this: Mut<this>, id: InstanceId): Mut<Instance> {
-    return this.instances[id - 1]!;
+    return this.instances[id - 1]![0]!;
   }
 
   // An instance's record replaced whole, as when it takes another instance's check.
   putInstance(this: Mut<this>, record: Instance): void {
-    this.instances[record.id - 1] = record;
+    this.instances[record.id - 1]![0] = record;
   }
 
   localMut(this: Mut<this>, id: LocalId): Mut<Local> {
@@ -129,7 +142,7 @@ export class Arenas {
   }
 
   bodyMut(this: Mut<this>, id: BodyId): Mut<Body> {
-    return this.bodies[id - 1]!;
+    return this.bodies[id - 1]![0]!;
   }
 
   classMut(this: Mut<this>, id: ClassId): Mut<ClassInfo> {
@@ -149,11 +162,13 @@ export class Arenas {
   }
 
   addInstance(this: Mut<this>, instance: Omit<Instance, "id">): Mut<Instance> {
-    this.instances.push({
-      id: (this.instances.length + 1) as InstanceId,
-      ...instance,
-    } as Instance);
-    return this.instances[this.instances.length - 1]!;
+    this.instances.push([
+      {
+        id: (this.instances.length + 1) as InstanceId,
+        ...instance,
+      } as Instance,
+    ]);
+    return this.instances[this.instances.length - 1]![0]!;
   }
 
   addLocal(this: Mut<this>, local: Omit<Local, "localId">): Mut<Local> {
@@ -164,12 +179,38 @@ export class Arenas {
     return this.locals[this.locals.length - 1]!;
   }
 
-  addClass(this: Mut<this>, info: Omit<ClassInfo, "classId">): Mut<ClassInfo> {
+  // A class declared from `node`, which is kept only if no class was declared from it before.
+  addClass(
+    this: Mut<this>,
+    info: Omit<ClassInfo, "classId" | "nodeAt">,
+    node: Ref<ClassNode>,
+  ): Mut<ClassInfo> {
+    let nodeAt = this.classNodeAt.get(node.id);
+    if (nodeAt === undefined) {
+      this.classNodes.push(cloneClassNode(node));
+      nodeAt = this.classNodes.length;
+      this.classNodeAt.set(node.id, nodeAt!);
+    }
     this.classes.push({
       ...info,
       classId: (this.classes.length + 1) as ClassId,
+      nodeAt: nodeAt!,
     } as ClassInfo);
     return this.classes[this.classes.length - 1]!;
+  }
+
+  // The syntax the class `id` was declared from.
+  classNodeOf(id: ClassId): Ref<ClassNode> {
+    return this.classNodes[this.classes[id - 1]!.nodeAt - 1]!;
+  }
+
+  // The syntax classes were declared from, each once, to change in place.
+  classNodeCount(): usize {
+    return this.classNodes.length;
+  }
+
+  classNodeMut(this: Mut<this>, at: usize): Mut<ClassNode> {
+    return this.classNodes[at - 1]!;
   }
 
   // A body is often a function declaration the parser made, met again by every check that reaches
@@ -184,13 +225,13 @@ export class Arenas {
     if (
       at !== undefined &&
       at <= this.bodies.length &&
-      this.bodies[at - 1]!.id === body.id
+      this.bodies[at - 1]![0]!.id === body.id
     )
-      return this.bodies[at - 1]!;
+      return this.bodies[at - 1]![0]!;
     const bodyId = (this.bodies.length + 1) as BodyId;
     body.bodyId = bodyId;
-    this.bodies.push({ ...body, bodyId });
-    return this.bodies[this.bodies.length - 1]!;
+    this.bodies.push([{ ...body, bodyId }]);
+    return this.bodies[this.bodies.length - 1]![0]!;
   }
 }
 
@@ -558,9 +599,11 @@ export type ClassInfo = {
   base?: ClassId;
   // The initializers and parameter properties a derived constructor runs after `super(...)`.
   prelude: Stmt[];
+  // Where the syntax it was declared from is kept, which `classNodeOf` reads; a generic class's
+  // instances share their template's.
+  nodeAt: usize;
   // For each `From<X>` it implements, X, the static `from` that wraps one, and its parameter's type.
   wraps: [Type, BodyId, Type][];
-  node: ClassNode;
   // For an instance of a generic class: what its type parameters stand for.
   scope: Map<string, Type>;
   // For a class that extends another: the program's types its own type parameters hide.

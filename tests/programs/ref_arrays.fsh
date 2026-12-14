@@ -236,14 +236,45 @@ function main() {
   if (e.done === false) console.log(e.value[1].s);
 }
 // error: cannot change 'rs' while 'e' borrows 'rs' and is used later
-// case: ref_arrays_mut_values_refused
+// case: ref_arrays_mut_values
+// 'values()' and 'entries()' on an array of mutable references lend each one on.
 class B { s: string; constructor(s: string) { this.s = s; } }
 function main() {
   let b1 = new B("a");
-  let ms: Mut<B>[] = [b1];
-  for (const m of ms.values()) console.log(m.s);
+  let b2 = new B("b");
+  {
+    let ms: Mut<B>[] = [b1, b2];
+    for (const m of ms.values()) m.s = m.s + "!";
+    for (const [i, m] of ms.entries()) {
+      m.s = m.s + i;
+      console.log(i, m.s);
+    }
+    let g = ms.values();
+    const first = g.next();
+    const second = g.next();
+    if (first.done === false && second.done === false) console.log(first.value.s, second.value.s);
+    console.log(ms.length, ms[0].s);
+  }
+  console.log(b1.s, b2.s);
 }
-// error: calls to 'values' on arrays of mutable references are not supported yet
+// expect: 0 a!0
+// expect: 1 b!1
+// expect: a!0 b!1
+// expect: 2 a!0
+// expect: a!0 b!1
+// case: ref_arrays_mut_values_keep_array
+// A mutable reference 'values()' gave keeps the array borrowed while it is used.
+class B { s: string; constructor(s: string) { this.s = s; } }
+function main() {
+  let b1 = new B("a");
+  let b2 = new B("b");
+  let ms: Mut<B>[] = [b1];
+  let g = ms.values();
+  const a = g.next();
+  ms.push(b2);
+  if (a.done === false) console.log(a.value.s);
+}
+// error: while 'a' borrows 'ms'
 // case: ref_arrays_compare
 class B { s: string; constructor(s: string) { this.s = s; } }
 function main() {

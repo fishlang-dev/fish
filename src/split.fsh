@@ -17,7 +17,7 @@ import { atNamesIn, firstNameIn, typeNamesIn } from "./layout.fsh";
 // `name` as the IR spells it, and `key` without the quotes it may have, so `@"f"` and `@f` meet.
 // `refs` is what it refers to, and `copied` whether it is a private constant each part holds its
 // own copy of, both read once.
-type Item = {
+export type Item = {
   kind: "define" | "declare" | "global";
   name: string;
   key: string;
@@ -32,10 +32,15 @@ const key = (name: string) =>
     : name;
 
 // The IR's items, its named structs' definitions by name, and its debug metadata, read from its
-// pieces, whose text joined by newlines is the module's. A piece holding one function whole, as
-// codegen gives most, is that function's text as it is; any other is read a line at a time, a
-// function running on to the line closing it.
-function items(pieces: Ref<string[]>): {
+// pieces, whose text joined by newlines is the module's, each made `uwtable(sync)` first when
+// `unwind` asks. A piece holding one function whole, as codegen gives most, is that function's
+// text as it is, its item the one codegen made of it in `defines` when there is one; any other is
+// read a line at a time, a function running on to the line closing it.
+function items(
+  pieces: Ref<string[]>,
+  defines: Mut<Map<string, Item>>,
+  unwind: boolean,
+): {
   found: Item[];
   types: Map<string, string>;
   metadata: string;
@@ -44,16 +49,17 @@ function items(pieces: Ref<string[]>): {
   let types = new Map<string, string>();
   let metadata: string[] = [];
   let open: string[] = [];
-  for (const piece of pieces) {
+  for (const given of pieces) {
+    const piece = unwind ? syncUnwind(given) : given.clone();
     if (open.length === 0 && whole(piece)) {
-      found.push(defined(piece));
+      found.push(emitted(piece, defines));
       continue;
     }
     for (const line of piece.split("\n")) {
       if (open.length > 0) {
         open.push(line);
         if (line !== "}") continue;
-        found.push(defined(open.join("\n")));
+        found.push(definition(open.join("\n")));
         open = [];
         continue;
       }
@@ -76,13 +82,32 @@ function items(pieces: Ref<string[]>): {
   return { found, types, metadata: metadata.join("") };
 }
 
+// A whole function's item, taken from `defines` when codegen made it there, which it leaves, so
+// its references aren't read from the text again: `uwtable(sync)` changes no name. Two functions of
+// one name would both be read.
+function emitted(text: string, defines: Mut<Map<string, Item>>): Item {
+  const k = key(firstNameIn(text) ?? "");
+  const known = defines.get(k);
+  if (known === undefined) return definition(text);
+  defines.delete(k);
+  return {
+    kind: "define",
+    name: known.name,
+    key: known.key,
+    text,
+    refs: known.refs,
+    copied: false,
+  };
+}
+
 // Whether a piece is one function, from its `define` line to the line closing it and no further.
 const whole = (piece: string) =>
   piece.startsWith("define ") &&
   piece.endsWith("\n}") &&
   piece.indexOf("\n}\n") < 0;
 
-const defined = (text: string) => item("define", text, false);
+// A function's item, from its text, as codegen makes it while it emits the function.
+export const definition = (text: string) => item("define", text, false);
 
 function item(
   kind: "define" | "declare" | "global",
@@ -139,18 +164,29 @@ const typeAt = (text: string) =>
     ? text.slice(0, (closing(text, 0) + 1) as i64)
     : text.split(" ")[0]!;
 
-function exposed(item: Ref<Item>): string {
-  if (item.kind === "define")
-    return item.text.startsWith("define internal ")
-      ? `define ${item.text.slice("define internal ".length as i64)}`
-      : item.text.clone();
+// A definition as the part holding it gives it, without `internal` or `private`, put into `out` as
+// pieces of its text, which are joined once with the rest of the part rather than copied here.
+function exposed(item: Ref<Item>, out: Mut<string[]>): void {
+  if (item.kind === "define") {
+    if (!item.text.startsWith("define internal ")) out.push(item.text.clone());
+    else {
+      out.push("define ");
+      out.push(item.text.slice("define internal ".length as i64));
+    }
+    return;
+  }
   const internal = item.text.indexOf(" = internal ");
   const hidden = item.text.indexOf(" = private ");
   const at =
     internal < 0 || (hidden >= 0 && hidden < internal) ? hidden : internal;
-  if (at < 0) return item.text.clone();
+  if (at < 0) {
+    out.push(item.text.clone());
+    return;
+  }
   const word = at === hidden ? " = private " : " = internal ";
-  return `${item.text.slice(0, at)} = ${item.text.slice(at + (word.length as i64))}`;
+  out.push(item.text.slice(0, at));
+  out.push(" = ");
+  out.push(item.text.slice(at + (word.length as i64)));
 }
 
 // A function's symbol without what tells its instances apart: each instance's hash, and a generic
@@ -273,9 +309,14 @@ function shared(found: Item[], own: Ref<Set<string>>): Item[] {
       lists[t] = moved;
     }
   }
+  // Taken off the end in reverse, so each item moves to `left` rather than being copied.
+  const count = all.length;
+  all.reverse();
   let left: Item[] = [];
-  for (let i: usize = 0; i < all.length; i++)
-    if (!gone.has(i)) left.push(all[i]!.clone());
+  for (let i: usize = 0; i < count; i++) {
+    const item = all.pop()!;
+    if (!gone.has(i)) left.push(item);
+  }
   return left;
 }
 
@@ -334,6 +375,8 @@ function unwindAt(line: string): i64 {
 // divided the same way, its parts in `std` in order, and so is the program's, whose first part,
 // holding its globals and debug metadata, is `program` and the rest `rest`. A `-g` build's
 // functions all refer to that metadata, so it is split with no limit.
+// `defines` holds the items codegen made of its functions as it emitted them, by key, and `unwind`
+// makes each `uwtable` attribute `uwtable(sync)` first.
 // `times` is how long its reading, reaching and writing took, for `--timings`.
 export function split(
   ir: Ref<string[]>,
@@ -341,6 +384,8 @@ export function split(
   ownSymbols: string[],
   groups: Ref<Map<string, string[]>>,
   limit: usize = 0,
+  defines: Map<string, Item> = new Map<string, Item>(),
+  unwind = false,
 ): {
   std: string[];
   groups: Map<string, string>;
@@ -352,7 +397,8 @@ export function split(
   const std = keysOf(stdSymbols);
   const own = keysOf(ownSymbols);
   // Each named struct's definition, by its name, for the parts that use it.
-  let { found, types, metadata } = items(ir);
+  let given = defines;
+  let { found, types, metadata } = items(ir, given, unwind);
   const all = shared(found, own);
   const read = performance.now();
   // Where each key's item sits in `all`; of two items with one key, the later.
@@ -455,24 +501,21 @@ export function split(
   }
   let out = new Map<string, string>();
   for (const group of groups.keys()) {
-    out.set(group, typed(types, part(all, byName, where, reading, group)));
+    out.set(group, part(all, byName, where, types, reading, group));
     const n = divided.get(group) ?? 1;
     for (let more: i64 = 2; more <= n; more++)
       out.set(
         `${group}#${more}`,
-        typed(types, part(all, byName, where, reading, `${group}#${more}`)),
+        part(all, byName, where, types, reading, `${group}#${more}`),
       );
   }
-  let stdParts = [typed(types, part(all, byName, where, reading, STD))];
+  let stdParts = [part(all, byName, where, types, reading, STD)];
   for (let more: i64 = 2; more <= (divided.get(STD) ?? 1); more++)
-    stdParts.push(
-      typed(types, part(all, byName, where, reading, `${STD}#${more}`)),
-    );
-  const programPart =
-    typed(types, part(all, byName, where, reading, "")) + metadata;
+    stdParts.push(part(all, byName, where, types, reading, `${STD}#${more}`));
+  const programPart = part(all, byName, where, types, reading, "", metadata);
   let rest: string[] = [];
   for (let more: i64 = 2; more <= (divided.get("") ?? 1); more++)
-    rest.push(typed(types, part(all, byName, where, reading, `#${more}`)));
+    rest.push(part(all, byName, where, types, reading, `#${more}`));
   const done = performance.now();
   return {
     std: stdParts,
@@ -508,12 +551,19 @@ function owns(
   return (where.get(item.key) ?? "") === at;
 }
 
-// A part's text after the definitions of the named structs it uses, and those theirs use: a type
-// can't be declared across modules, and std's part must read the same whatever the program's
-// types are.
-function typed(types: Ref<Map<string, string>>, text: string): string {
+// A part's text, from the pieces of its lines, after the definitions of the named structs it uses,
+// and those theirs use: a type can't be declared across modules, and std's part must read the
+// same whatever the program's types are. `tail` follows, read for no type. Everything is joined
+// once, so the part's text is the only copy made of it.
+function typed(
+  types: Ref<Map<string, string>>,
+  pieces: Ref<string[]>,
+  tail: string,
+): string {
   let used = new Set<string>();
-  let pending = typeNamesIn(text);
+  let pending: string[] = [];
+  for (const piece of pieces)
+    for (const n of typeNamesIn(piece)) pending.push(n);
   while (pending.length > 0) {
     const n = pending.pop()!;
     if (used.has(n)) continue;
@@ -522,12 +572,16 @@ function typed(types: Ref<Map<string, string>>, text: string): string {
     if (line !== undefined)
       for (const m of typeNamesIn(line.slice(n.length as i64))) pending.push(m);
   }
-  let lines: string[] = [];
+  let out: string[] = [];
   for (const n of [...used].toSorted()) {
     const line = types.get(n);
-    if (line !== undefined) lines.push(line);
+    if (line === undefined) continue;
+    out.push(line);
+    out.push("\n");
   }
-  return lines.length === 0 ? text : `${lines.join("\n")}\n${text}`;
+  for (const piece of pieces) out.push(piece.clone());
+  out.push(tail);
+  return out.join("");
 }
 
 // Where each name's list is in `lists`, a new empty one when it has none.
@@ -553,13 +607,15 @@ type Reading = {
   declared: Map<usize, string>;
 };
 
-// One part's text: what it owns and what that refers to, the rest declared.
+// One part's text: what it owns and what that refers to, the rest declared, `tail` after it.
 function part(
   all: Ref<Item[]>,
   byName: Ref<Map<string, usize>>,
   where: Ref<Map<string, string>>,
+  types: Ref<Map<string, string>>,
   read: Mut<Reading>,
   label: string,
+  tail = "",
 ): string {
   let used = new Set<string>();
   let pending: string[] = [];
@@ -585,20 +641,23 @@ function part(
     if (k !== undefined) for (const i of read.earlier[k]!) places.push(i);
   }
   places.sort((a, b) => (a as i64) - (b as i64));
-  let lines: string[] = [];
+  // Each line's pieces, a newline between lines and after the last.
+  let pieces: string[] = [];
   for (const i of places) {
+    if (pieces.length > 0) pieces.push("\n");
     const item: Ref<Item> = all[i]!;
-    if (copied(item) || item.kind === "declare") lines.push(item.text.clone());
-    else if (owns(item, where, label)) lines.push(exposed(item));
+    if (copied(item) || item.kind === "declare") pieces.push(item.text.clone());
+    else if (owns(item, where, label)) exposed(item, pieces);
     else {
       const had = read.declared.get(i);
-      if (had !== undefined) lines.push(had);
+      if (had !== undefined) pieces.push(had);
       else {
         const made = declaration(item);
         read.declared.set(i, made.clone());
-        lines.push(made);
+        pieces.push(made);
       }
     }
   }
-  return `${lines.join("\n")}\n`;
+  pieces.push("\n");
+  return typed(types, pieces, tail);
 }

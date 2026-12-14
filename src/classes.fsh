@@ -17,7 +17,6 @@ import type {
 } from "./parser.fsh";
 import { markNote } from "./parser.fsh";
 import {
-  cloneClassNode,
   cloneExpr,
   cloneJsName,
   cloneParam,
@@ -291,7 +290,7 @@ export function declareClass(
   if (node.typeParams.length > 0 && !d.shared) {
     let statics = new Map<string, BodyId>();
     for (const [n, id] of d.statics) statics.set(n, id);
-    tables.genericStatics.set(cloneClassNode(node), statics);
+    tables.genericStatics.setId(node.id, statics);
   }
   let properties: FieldDecl[] = [];
   if (ctor !== undefined) {
@@ -494,26 +493,28 @@ export function declareClass(
   }
   const baseName =
     node.extends !== undefined ? extendedName(node.extends) : undefined;
-  return tables.arenas.addClass({
-    type,
-    abstracts: d.abstracts,
-    copies: new Map<BodyId, BodyId>(),
-    fields: d.fields,
-    constructor,
-    required,
-    initializers: new NodeSet(initializers),
-    scope,
-    overrides,
-    methods: d.methods,
-    statics: d.statics,
-    staticFields: d.staticFields,
-    getters: d.getters,
-    setters: d.setters,
-    baseName,
-    prelude,
-    node: cloneClassNode(node),
-    wraps: [],
-  }).classId;
+  return tables.arenas.addClass(
+    {
+      type,
+      abstracts: d.abstracts,
+      copies: new Map<BodyId, BodyId>(),
+      fields: d.fields,
+      constructor,
+      required,
+      initializers: new NodeSet(initializers),
+      scope,
+      overrides,
+      methods: d.methods,
+      statics: d.statics,
+      staticFields: d.staticFields,
+      getters: d.getters,
+      setters: d.setters,
+      baseName,
+      prelude,
+      wraps: [],
+    },
+    node,
+  ).classId;
 }
 
 // The constructor a class runs: the one written with a body. Bodyless ones before it are its
@@ -1572,7 +1573,11 @@ export function extend(
   }
   const ctorId = c.constructor;
   const preludeLength = c.prelude.length;
-  if (c.node.members.some((m) => m.kind === "constructor")) {
+  if (
+    tables.arenas
+      .classNodeOf(classId)
+      .members.some((m) => m.kind === "constructor")
+  ) {
     // Its parameters' defaults are bound first, since `super(...)` may read them.
     const defaults = superAt(tables, ctorId, preludeLength);
     let ctor = tables.arenas.bodyMut(ctorId);
@@ -1770,7 +1775,10 @@ export function markLive(tables: Mut<Tables>, classId: ClassId): void {
     tables.typing.disposable(tables.arenas.classOf(c.base).type)
   )
     return;
-  const at = { start: c.node.start, end: c.node.end };
+  const at = {
+    start: tables.arenas.classNodeOf(classId).start,
+    end: tables.arenas.classNodeOf(classId).end,
+  };
   const field: FieldDecl = {
     name: LIVE,
     type: {
@@ -1799,17 +1807,18 @@ export function embed(
   kind: "Map" | "Set",
 ): void {
   const c = tables.arenas.classOf(classId);
+  const node = tables.arenas.classNodeOf(classId);
   assert(
-    c.node.extends !== undefined,
+    node.extends !== undefined,
     "internal error: embedding a class that extends nothing",
   );
-  const at = { start: c.node.extends.start, end: c.node.extends.end };
+  const at = { start: node.extends.start, end: node.extends.end };
   let typeArgs: TypeNode[] = [];
-  if (c.node.extends.kind === "instantiation")
-    for (const t of c.node.extends.typeArgs) typeArgs.push(cloneTypeNode(t));
+  if (node.extends.kind === "instantiation")
+    for (const t of node.extends.typeArgs) typeArgs.push(cloneTypeNode(t));
   const ctorId = c.constructor;
   const preludeLength = c.prelude.length;
-  const explicit = c.node.members.some((m) => m.kind === "constructor");
+  const explicit = node.members.some((m) => m.kind === "constructor");
   // JavaScript's constructor adds each entry through `this.set` or `this.add`, so an override of
   // it sees them; that runs once the fields are assigned, before the rest of the constructor.
   const adder = kind === "Set" ? "add" : "set";
@@ -2158,7 +2167,7 @@ export function checkOverrides(
       let via: string | undefined = undefined;
       for (const n of through) {
         if (via !== undefined) break;
-        for (const member of info.node.members) {
+        for (const member of arenas.classNodeOf(info.classId).members) {
           if (hasBody(member) && bodies.has(`${member.start}:${member.end}`))
             continue;
           if (usesOnThisIn({ of: "classMember", node: member }, n, false)) {
@@ -2274,9 +2283,9 @@ export function implementAbstracts(
 ): void {
   const chain = chainFrom(tables.arenas, classId);
   for (let i = chain.length; i > 0; i--)
-    if (tables.arenas.classOf(chain[i - 1]!).node.abstract)
+    if (tables.arenas.classNodeOf(chain[i - 1]!).abstract)
       markTemplates(tables, chain[i - 1]!);
-  if (tables.arenas.classOf(classId).node.abstract) return;
+  if (tables.arenas.classNodeOf(classId).abstract) return;
   checkAbstracts(tables.arenas, tables.typing, classId, chain);
   copyInherited(tables, classId, chain, true);
 }
@@ -2311,8 +2320,8 @@ function checkAbstracts(
       "E0701",
       "classes.missingAbstract",
       [typing.rec(c.type).name, missing.join(", ")],
-      c.node.start,
-      c.node.end,
+      arenas.classNodeOf(classId).start,
+      arenas.classNodeOf(classId).end,
     );
   for (let i: usize = 1; i < chain.length; i++) {
     const b = arenas.classOf(chain[i]!);
@@ -2340,7 +2349,7 @@ function checkAbstracts(
 // A member whose return type names `this` gives the receiver's own class, so a subclass that
 // doesn't override it gets its own copy, checked with `this` as the subclass.
 export function copySelfTyped(tables: Mut<Tables>, classId: ClassId): void {
-  if (tables.arenas.classOf(classId).node.abstract) return;
+  if (tables.arenas.classNodeOf(classId).abstract) return;
   const chain = chainFrom(tables.arenas, classId);
   copyInherited(tables, classId, chain, false);
 }
@@ -2356,7 +2365,7 @@ function copyInherited(
   let wanted: [Table, string, BodyId][] = [];
   for (let i: usize = 1; i < chain.length; i++) {
     const b = tables.arenas.classOf(chain[i]!);
-    if (templates && !b.node.abstract) continue;
+    if (templates && !tables.arenas.classNodeOf(chain[i]!).abstract) continue;
     for (const table of TABLES) {
       for (const [name, f] of tableOf(b, table)) {
         const nearest = inherited(

@@ -9,6 +9,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type {
   BinaryOp,
+  ClassNode,
   Expr,
   MatchArm,
   ObjectProp,
@@ -328,6 +329,13 @@ export class Expecting<C extends Context> {
   cls(this: Mut<this>, t: ClassType): Ref<ClassInfo> {
     const id = this.ctx.classOf(t);
     return this.ctx.view().arenas.classOf(id);
+  }
+
+  // The syntax a class was declared from, its record made first if it hasn't been.
+  /** @throws {CompileError} */
+  clsNode(this: Mut<this>, t: ClassType): Ref<ClassNode> {
+    const id = this.ctx.classOf(t);
+    return this.ctx.view().arenas.classNodeOf(id);
   }
 
   className(this: Mut<this>, id: ClassId): string {

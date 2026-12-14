@@ -1553,8 +1553,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           (o.name === "ServerWebSocket" ||
             o.name === "WebSocket" ||
             o.name === "EventSource") &&
-          new Registry<X>(this.host.cx).classOf(object as ClassType).node
-            .start >= STD_BASE
+          new Registry<X>(this.host.cx).nodeOf(object as ClassType).start >=
+            STD_BASE
         ) {
           const at = { start: s.right.start, end: s.right.end };
           const callee: Expr = {
@@ -1584,8 +1584,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // node:readline's Interface gives the lines of standard input.
         const declaredAt =
           o?.kind === "class"
-            ? new Registry<X>(this.host.cx).classOf(object as ClassType).node
-                .start
+            ? new Registry<X>(this.host.cx).nodeOf(object as ClassType).start
             : 0;
         if (
           s.await &&
@@ -1621,8 +1620,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           s.await &&
           o?.kind === "class" &&
           (o.generic?.name ?? o.name) === "ReadableStream" &&
-          new Registry<X>(this.host.cx).classOf(object as ClassType).node
-            .start >= STD_BASE
+          new Registry<X>(this.host.cx).nodeOf(object as ClassType).start >=
+            STD_BASE
         ) {
           const at = { start: s.right.start, end: s.right.end };
           const callee: Expr = {
@@ -2073,18 +2072,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             s.end,
           );
         }
-        if (this.host.cx.tables.session.plain === true)
-          this.host.jumps().setId(s.id, {
-            id: target.id,
-            start: target.start,
-            end: target.end,
-          });
-        else
-          this.host.jumps().set(cloneStmt(s), {
-            id: target.id,
-            start: target.start,
-            end: target.end,
-          });
+        this.host.jumps().setId(s.id, {
+          id: target.id,
+          start: target.start,
+          end: target.end,
+        });
         if (s.kind === "break") this.host.cx.broken.add(target);
         else this.host.cx.continued.add(target);
         return undefined;
@@ -2319,14 +2311,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const armId = this.host.state.targets[armAt as usize]!.stmt.id;
           const armStart = this.host.state.targets[armAt as usize]!.stmt.start;
           const armEnd = this.host.state.targets[armAt as usize]!.stmt.end;
-          if (this.host.cx.tables.session.plain === true)
-            this.host
-              .jumps()
-              .setId(s.id, { id: armId, start: armStart, end: armEnd });
-          else
-            this.host
-              .jumps()
-              .set(cloneStmt(s), { id: armId, start: armStart, end: armEnd });
+          this.host
+            .jumps()
+            .setId(s.id, { id: armId, start: armStart, end: armEnd });
           if (wanted && s.value === undefined)
             throw catalogued(
               "E0605",

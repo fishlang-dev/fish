@@ -2927,7 +2927,9 @@ export class Coercion<C extends Context> {
         ? this.ctx.classes().get(e.callee.name)
         : undefined;
     const named = this.ctx.view().arenas.classOf(namedId);
-    const abstract = named !== undefined && named.node.abstract === true;
+    const abstract =
+      namedId !== undefined &&
+      this.ctx.view().arenas.classNodeOf(namedId!).abstract === true;
     const namedType = named !== undefined ? named.type : undefined;
     const ctorId = named !== undefined ? named.constructor : undefined;
     if (abstract)
@@ -3035,9 +3037,8 @@ export class Coercion<C extends Context> {
         e.callee.start,
         e.callee.end,
       );
-    if (
-      stdModuleAt(this.ctx.tables().files, c.node.start) === "std:async_hooks"
-    )
+    const declaredAt = this.ctx.view().arenas.classNodeOf(constructed!).start;
+    if (stdModuleAt(this.ctx.tables().files, declaredAt) === "std:async_hooks")
       this.storable(c.scope.get("T"), e);
     const made = c.type;
     const madeBody = c.constructor;

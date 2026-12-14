@@ -1431,7 +1431,7 @@ export const pointerSymbol = (symbol: string): string =>
 
 // `prior` is what the last build's codegen made, and `rechecked` the instances checked again since,
 // which `fishc watch` gives so a function nothing changed takes its last define; `keep` asks for
-// what this build made, for the next.
+// what this build made, for the next; `records` for the split's item of each function emitted.
 export type Options = {
   src: string;
   file: string;
@@ -1449,6 +1449,7 @@ export type Options = {
   prior?: Emitted;
   rechecked?: Set<InstanceId>;
   keep?: boolean;
+  records?: boolean;
 };
 
 // The owner a generated symbol is made for, when that is a type.

@@ -233,7 +233,7 @@ import {
   emptyTables,
 } from "./arenas.fsh";
 import { byteSize } from "./sizes.fsh";
-import { callbacksOnlyCalled } from "./callbacks.fsh";
+import { callbacksOnlyCalled, type Uses } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
 import {
   type BodyHost,
@@ -1104,7 +1104,6 @@ function tableCounts(checked: Ref<Checked>): string {
     coercions.entries += x.coercions.size;
     for (const [k] of x.coercions.entries()) coercions.keys += k.end - k.start;
     jumps.entries += x.jumps.size;
-    for (const [k] of x.jumps.entries()) jumps.keys += k.end - k.start;
     for (const v of x.jumps.values()) jumps.values += v.end - v.start;
     borrowsFrom.entries += x.borrowsFrom.size;
     for (const [k] of x.borrowsFrom.entries())
@@ -2467,6 +2466,9 @@ class Checker
   // than copying every one recorded before.
   lenders: Map<BodyId, usize[][]>;
   lentBy: Map<string, InstanceId>;
+  // Instances that couldn't yet say what they only call, for a function they hand a closure to was
+  // still being checked: asked again before a later instance of their function looks for a lender.
+  waitingLenders: Map<BodyId, InstanceId[]>;
   // Set by FISH_VERIFY_SHARED_CHECKS=1: an instance that would take another's check is checked
   // from the start as well, and the build stops where the two differ.
   verifyLent: boolean;
@@ -2546,6 +2548,7 @@ class Checker
     this.closureBodies = new TypeMap<ClosureType, InstanceId>();
     this.lenders = new Map<BodyId, usize[][]>();
     this.lentBy = new Map<string, InstanceId>();
+    this.waitingLenders = new Map<BodyId, InstanceId[]>();
     this.verifyLent = (process.env.FISH_VERIFY_SHARED_CHECKS ?? "") === "1";
   }
 
@@ -2820,8 +2823,9 @@ class Checker
         ids.push(id);
       } else {
         for (let c: usize = 1; c <= this.tables.arenas.classCount(); c++) {
+          if (this.tables.arenas.classNodeOf(c as ClassId).name !== r.owner)
+            continue;
           const info = this.tables.arenas.classOf(c as ClassId);
-          if (info.node.name !== r.owner) continue;
           const id = memberBody(info, r.name);
           if (id !== undefined && !ids.includes(id)) ids.push(id);
         }
@@ -2889,11 +2893,13 @@ class Checker
       }
       // A generic class's later instances are declared from its node, so it reads the new body.
       if (r.owner !== undefined) {
-        for (let c: usize = 1; c <= this.tables.arenas.classCount(); c++) {
-          if (this.tables.arenas.classOf(c as ClassId).node.name !== r.owner)
-            continue;
-          let info = this.tables.arenas.classMut(c as ClassId);
-          memberWithBody(info.node, r.name, r.statements);
+        for (
+          let at: usize = 1;
+          at <= this.tables.arenas.classNodeCount();
+          at++
+        ) {
+          let node = this.tables.arenas.classNodeMut(at);
+          if (node.name === r.owner) memberWithBody(node, r.name, r.statements);
         }
         const template = this.templates.get(r.owner!);
         if (template !== undefined) {
@@ -3562,7 +3568,8 @@ class Checker
         at.end,
       );
     const c = this.tables.arenas.classOf(this.classes.get(name)!);
-    const abstract = c.node.abstract === true;
+    const abstract =
+      this.tables.arenas.classNodeOf(c.classId).abstract === true;
     const made = c.type;
     const ctorId = c.constructor;
     if (abstract)
@@ -3682,9 +3689,9 @@ class Checker
     if (f.scope === undefined || f.scope.size === 0 || f.owner === undefined)
       return out;
     // The class's node is there before it is laid out, which reading its type parameters doesn't need.
-    for (const p of this.tables.arenas.classOf(
+    for (const p of this.tables.arenas.classNodeOf(
       this.registryState.infoOf.get(f.owner)!,
-    ).node.typeParams)
+    ).typeParams)
       out.push(cloneTypeParam(p));
     return out;
   }
@@ -4026,7 +4033,7 @@ class Checker
     if (this.instancing().generic(f)) return false;
     const info = this.tables.arenas.classOf(c);
     if (this.tables.typing.rec(info.type).generic === undefined) return false;
-    if (!this.inStd(info.node.start)) return false;
+    if (!this.inStd(this.tables.arenas.classNodeOf(c).start)) return false;
     return (
       f !== info.constructor &&
       info.methods.get(DISPOSE) !== f &&
@@ -4308,7 +4315,10 @@ class Checker
     let mustUse = new TypeMap<Type, string>();
     for (let k: usize = 1; k <= this.tables.arenas.classCount(); k++) {
       const info = this.tables.arenas.classOf(k as ClassId);
-      const note = markNote(info.node.marks, "mustUse");
+      const note = markNote(
+        this.tables.arenas.classNodeOf(k as ClassId).marks,
+        "mustUse",
+      );
       if (note !== undefined) mustUse.set(info.type, note);
     }
     let found = warnings(
@@ -4636,7 +4646,8 @@ class Checker
           return true;
       return false;
     }
-    const derives = this.registry().classOf(t as ClassType).node.derives;
+    const declared = this.registry().classOf(t as ClassType).classId;
+    const derives = this.tables.arenas.classNodeOf(declared).derives;
     return derives !== undefined && derives.includes("Json");
   }
 
@@ -6633,9 +6644,24 @@ class Checker
       if (this.tables.typing.kindOf(held) === "closure") callbacks = true;
     }
     if (!callbacks) return;
-    let at = [
-      ...callbacksOnlyCalled(this.tables.arenas, this.tables.typing, id),
-    ];
+    let known = new Map<string, Uses>();
+    const only = callbacksOnlyCalled(
+      this.tables.arenas,
+      this.tables.typing,
+      id,
+      (j) => j === id || this.done.has(j),
+      known,
+    );
+    if (only.waiting) {
+      let waiting: InstanceId[] = this.waitingLenders.has(body)
+        ? [...this.waitingLenders.get(body)!]
+        : [];
+      if (waiting.length < 2) {
+        waiting.push(id);
+        this.waitingLenders.set(body, waiting);
+      }
+    }
+    let at = [...only.at];
     if (at.length === 0) return;
     at.sort((a, b) => (a < b ? -1 : 1));
     const key = this.lendKey(bindings, at);
@@ -6658,6 +6684,12 @@ class Checker
     this: Mut<this>,
     id: InstanceId,
   ): { from: InstanceId; at: usize[] } | undefined {
+    const waitedOn = this.tables.arenas.instanceOf(id).body;
+    if (this.waitingLenders.has(waitedOn)) {
+      const waiting = [...this.waitingLenders.get(waitedOn)!];
+      this.waitingLenders.delete(waitedOn);
+      for (const w of waiting) if (this.done.has(w)) this.lends(w);
+    }
     const instance = this.tables.arenas.instanceOf(id);
     if (!instance.concrete || instance.bindings.size === 0) return undefined;
     const body = instance.body;
@@ -6678,8 +6710,8 @@ class Checker
 
   // `id`'s record as a copy of the check of `from`, which differs from it only in the closures at
   // `at`: a call of itself runs `id`, a call through one of those parameters runs `id`'s own
-  // closure, and a call of the same function with other type arguments runs that function's
-  // instance for `id`'s closures.
+  // closure, and a call of the same function with other type arguments, or of a function those
+  // closures are handed to, runs that function's instance for `id`'s closures.
   /** @throws {CompileError} */
   private lent(
     this: Mut<this>,
@@ -6726,7 +6758,13 @@ class Checker
         copy.calls.setValueById(site, mine);
         continue;
       }
-      if (this.tables.arenas.instanceOf(target).body !== body) continue;
+      // A function the closures are handed to runs its instance for `id`'s closures.
+      const called = this.tables.arenas.instanceOf(target).body;
+      const handedOn =
+        this.tables.arenas.bodyOf(called).self === undefined &&
+        this.tables.arenas.bodyOf(called).closure === undefined &&
+        this.tables.arenas.bodyOf(called).copyOf === undefined;
+      if (called !== body && !handedOn) continue;
       let bound = new Map<string, Type>();
       let swapped = false;
       for (const [name, t] of [
@@ -6737,7 +6775,7 @@ class Checker
         bound.set(name, j >= 0 ? ours[j as usize]! : t);
       }
       if (!swapped) continue;
-      const f = cloneSignature(this.tables.arenas.bodyOf(body));
+      const f = cloneSignature(this.tables.arenas.bodyOf(called));
       const made = this.instancing().instanceOf(f, bound).id;
       copy.calls.setValueById(site, made);
     }
@@ -7427,10 +7465,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         : undefined;
     let viewed: ClassType | undefined = undefined;
     if (genericName !== undefined) {
-      const names = this.cx
-        .registry()
-        .classOf(selfType!)
-        .node.typeParams.map((p) => p.name);
+      const declared = this.cx.registry().classOf(selfType!).classId;
+      const names = this.cx.tables.arenas
+        .classNodeOf(declared)
+        .typeParams.map((p) => p.name);
       const start = this.f().start;
       let args: Type[] = [];
       for (const name of names) {

@@ -60,6 +60,7 @@ import {
   type Elements,
   I64_MAX,
   ITERATORS,
+  MUT_ITERATORS,
   MATH_FLOAT,
   MUT_ARRAY_ALLOWED,
   NUMBER_PREDICATES,
@@ -720,9 +721,16 @@ export class Library<C extends Context> {
         callee.start,
         callee.end,
       );
+    // `entries()` and `values()` over `Mut<T>[]` lend each element on, borrowing the array.
+    const each = this.typing().rec(array).element;
+    const lends =
+      MUT_ITERATORS[callee.name] !== undefined &&
+      isRefType(this.typing(), each) &&
+      this.typing().rec(each).mutable;
     // Any other method would hand out a second copy of a mutable reference the array keeps.
     if (
       !MUT_ARRAY_ALLOWED.has(callee.name) &&
+      !lends &&
       this.typing().holdsMut(this.typing().rec(array).element)
     )
       throw unsupported(
@@ -760,7 +768,8 @@ export class Library<C extends Context> {
       );
     // Methods giving clones of the elements refuse elements that can't be cloned.
     if (
-      [
+      !lends &&
+      ([
         "at",
         "find",
         "findLast",
@@ -773,8 +782,8 @@ export class Library<C extends Context> {
         "copyWithin",
         ...COPYING_METHODS,
       ].includes(callee.name) ||
-      ((callee.name === "reduce" || callee.name === "reduceRight") &&
-        e.args.length === 1)
+        ((callee.name === "reduce" || callee.name === "reduceRight") &&
+          e.args.length === 1))
     )
       this.receivers().clonable(
         this.typing().rec(array).element,
@@ -783,14 +792,15 @@ export class Library<C extends Context> {
       );
     // `entries()`, `keys()` and `values()` call the prelude's generators, which borrow the array
     // while they live and give `[i, element]` pairs, indexes and elements, each element a clone:
-    // over an array of references, the reference itself, borrowing what the array does.
+    // over an array of references, the reference itself, borrowing what the array does; over an
+    // array of mutable references, the reference lent on, borrowing the array mutably.
     if (Object.keys(ITERATORS).includes(callee.name)) {
       if (e.args.length > 0)
         throw catalogued("E0504", "expr.noArgs", [callee.name], e.start, e.end);
       const helper: Expr = {
         id: nextId(this.ctx.tables().ids),
         kind: "ident",
-        name: ITERATORS[callee.name]!,
+        name: lends ? MUT_ITERATORS[callee.name]! : ITERATORS[callee.name]!,
         start: callee.start,
         end: callee.end,
       };
@@ -3103,7 +3113,7 @@ export class Library<C extends Context> {
       declared !== undefined &&
       !(
         owner === "Date" &&
-        this.ctx.view().arenas.classOf(declared).node.start >= STD_BASE
+        this.ctx.view().arenas.classNodeOf(declared).start >= STD_BASE
       );
     const constant = this.ctx.byName().get(`const ${owner}`);
     const ownConstant =

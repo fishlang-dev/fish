@@ -1,7 +1,7 @@
 // A file's part of the IR is divided once its functions' text passes a limit: each part defines
 // its share, in the IR's order, and declares what it calls of the others'.
 import { scalarUses } from "../../src/layout.fsh";
-import { split, syncUnwind } from "../../src/split.fsh";
+import { definition, split, syncUnwind, type Item } from "../../src/split.fsh";
 
 function ir(): string {
   const lines = [
@@ -278,5 +278,68 @@ test("a synchronous unwind table is asked for on each define line as the regex i
       "$1 uwtable(sync)$2",
     );
     assert(syncUnwind(p) === want, `for ${p}: ${syncUnwind(p)}, not ${want}`);
+  }
+});
+
+// The IR as codegen gives it: a piece per function, and the rest a line at a time.
+function packed(): string[] {
+  return [
+    '%"<s>" = type { i64, ptr }\n@g = internal global i64 0\n@.str = private unnamed_addr constant [2 x i8] c"@x"\ndeclare void @puts(ptr)\n',
+    'define internal void @"fsh.a#aaaaaa"(%"<s>" %v) uwtable {\nentry:\n  call void @"fsh.b"()\n  call void @puts(ptr @.str)\n  ret void\n}',
+    'define internal void @"fsh.a#bbbbbb"(%"<s>" %v) uwtable {\nentry:\n  call void @"fsh.b"()\n  call void @puts(ptr @.str)\n  ret void\n}',
+    'define internal void @"fsh.b"() uwtable {\nentry:\n  %x = load i64, ptr @g\n  ret void\n}',
+    'define internal void @"fsh.main"() uwtable {\nentry:\n  call void @"fsh.a#bbbbbb"(%"<s>" zeroinitializer)\n  ret void\n}',
+    "",
+  ];
+}
+
+function made(pieces: Ref<string[]>): Map<string, Item> {
+  let out = new Map<string, Item>();
+  for (const p of pieces)
+    if (p.startsWith("define ")) {
+      const item = definition(p.clone());
+      const k = item.key.clone();
+      out.set(k, item);
+    }
+  return out;
+}
+
+function shown(
+  halves: Ref<{
+    std: string[];
+    groups: Map<string, string>;
+    program: string;
+    rest: string[];
+  }>,
+): string {
+  let out: string[] = [...halves.std, halves.program, ...halves.rest];
+  for (const [g, text] of halves.groups) out.push(`${g}:\n${text}`);
+  return out.join("\n---\n");
+}
+
+test("the items codegen made give the parts reading the IR gives, unwound or not", () => {
+  const groups = new Map<string, string[]>([["f.fsh", ['@"fsh.b"']]]);
+  const own = ['@"fsh.a#aaaaaa"', '@"fsh.a#bbbbbb"', '@"fsh.b"', '@"fsh.main"'];
+  const limits: usize[] = [0, 1];
+  for (const limit of limits) {
+    const read = shown(split(packed(), [], [...own], groups, limit));
+    const given = shown(
+      split(packed(), [], [...own], groups, limit, made(packed())),
+    );
+    assert(given === read, `${given}\nnot\n${read}`);
+    const unwound = shown(
+      split(
+        packed().map((p) => syncUnwind(p)),
+        [],
+        [...own],
+        groups,
+        limit,
+      ),
+    );
+    const both = shown(
+      split(packed(), [], [...own], groups, limit, made(packed()), true),
+    );
+    assert(both === unwound, `${both}\nnot\n${unwound}`);
+    assert(unwound.includes("uwtable(sync)"), unwound);
   }
 });

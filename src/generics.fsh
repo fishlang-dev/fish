@@ -2937,8 +2937,8 @@ export class GenericClassesState {
   ready = false;
   // Each generic class as its definition is checked, which holds the statics every instance shares.
   defined = new Map<string, ClassId>();
-  // Each instance by its class's name and the type arguments a lookup gave, so finding one already
-  // made doesn't copy the class's declaration.
+  // Each instance by its class's name and the type arguments a lookup gave, before any are rc-keyed,
+  // so finding one already made doesn't copy the class's declaration.
   byArgs = new Map<string, ClassId>();
 }
 
@@ -3000,17 +3000,17 @@ export class GenericClasses<H extends GenericClassesHost> {
     if (c !== undefined && args.length > 0)
       throw catalogued("E0106", "resolve.notGeneric", [name], at.start, at.end);
     if (c !== undefined) return c.type;
+    let keys: string[] = [];
+    for (const t of args) keys.push(this.host.tables.typing.keyId(t));
+    const known = `${name}|${derived}|${keys.join(",")}`;
+    const made = this.host.genericClassesState.byArgs.get(known);
+    if (made !== undefined) return this.host.tables.arenas.classOf(made).type;
     const template = this.host.templates.get(name);
     if (template === undefined) return undefined;
     const given = derived
       ? args
       : rcKeyed(this.host.tables.typing, template, args, at);
-    let keys: string[] = [];
-    for (const t of given) keys.push(this.host.tables.typing.keyId(t));
-    const known = `${name}|${derived}|${keys.join(",")}`;
-    const made = this.host.genericClassesState.byArgs.get(known);
-    if (made !== undefined) return this.host.tables.arenas.classOf(made).type;
-    const id = this.classInstance(named(template), given, at, derived);
+    const id = this.classInstance(template, given, at, derived);
     this.host.genericClassesState.byArgs.set(known, id);
     return this.host.tables.arenas.classOf(id).type;
   }
@@ -3140,7 +3140,8 @@ export class GenericClasses<H extends GenericClassesHost> {
       let scope = new Map<string, Type>();
       for (const [n, t] of c.scope) scope.set(n, t);
       let params: TypeParam[] = [];
-      for (const p of c.node.typeParams) params.push(cloneTypeParam(p));
+      for (const p of this.host.tables.arenas.classNodeOf(id).typeParams)
+        params.push(cloneTypeParam(p));
       for (const p of params) {
         if (p.constraint === undefined) continue;
         const bound = this.host.resolveIn(scope, p.constraint);

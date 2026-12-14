@@ -430,7 +430,7 @@ export class Interop<C extends Context> {
     classId: ClassId,
   ): Expr | undefined {
     const abstract =
-      this.ctx.view().arenas.classOf(classId).node.abstract === true;
+      this.ctx.view().arenas.classNodeOf(classId).abstract === true;
     const ctor = this.ctx.view().arenas.classOf(classId).constructor;
     if (abstract)
       throw new CompileError(
@@ -1042,7 +1042,7 @@ export class Interop<C extends Context> {
     const r = recOf(this.typing(), part);
     const declared =
       r !== undefined && r.kind === "class"
-        ? this.expecting().cls(part as ClassType).node.start
+        ? this.expecting().clsNode(part as ClassType).start
         : 0;
     const secret =
       r !== undefined &&
@@ -1124,7 +1124,7 @@ export class Interop<C extends Context> {
           return true;
       return false;
     }
-    const derives = this.expecting().cls(t as ClassType).node.derives;
+    const derives = this.expecting().clsNode(t as ClassType).derives;
     return derives !== undefined && derives.includes("Json");
   }
 
@@ -4434,9 +4434,9 @@ export class Interop<C extends Context> {
     let scope = new Map<string, Type>();
     let name = "";
     while (t !== undefined) {
-      const c = this.expecting().cls(t!);
+      const declared = this.expecting().cls(t!).classId;
       let own = false;
-      for (const m of c.node.members) {
+      for (const m of this.ctx.view().arenas.classNodeOf(declared).members) {
         if (m.kind !== "constructor") continue;
         own = true;
         if (m.body !== undefined) continue;
@@ -4444,7 +4444,10 @@ export class Interop<C extends Context> {
         for (const p of m.params) params.push(cloneParam(p));
         signatures.push(params);
       }
-      scope = joinedScope(c.scope, new Map<string, Type>());
+      scope = joinedScope(
+        this.ctx.view().arenas.classOf(declared).scope,
+        new Map<string, Type>(),
+      );
       name = this.typing().rec(t!).name;
       t = own ? undefined : this.typing().rec(t!).base;
     }
