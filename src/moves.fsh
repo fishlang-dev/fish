@@ -285,6 +285,7 @@ export function checkMoves<
 >(
   tables: Mut<T>,
   f: Ref<B>,
+  statements: Ref<Stmt[]>,
   instance: Ref<I>,
   origins: Origin[],
 ): {
@@ -294,7 +295,7 @@ export function checkMoves<
   preempts: Set<usize>;
   moves: Set<usize>;
 } {
-  let cx = new MoveCx<T, B, I>(tables, f, instance);
+  let cx = new MoveCx<T, B, I>(tables, f, statements, instance);
   let checker = new MoveChecker<T, B, I>(cx, origins);
   checker.run(cx);
   if (checker.placeFaults.first !== undefined) throw checker.placeFaults.first;
@@ -314,11 +315,19 @@ export function checkMoves<
 class MoveCx<T extends Tables, B extends Body, I extends Instance> {
   tables: Mut<T>;
   f: Ref<B>;
+  // The body's statements, which the arena keeps apart from it.
+  statements: Ref<Stmt[]>;
   instance: Ref<I>;
 
-  constructor(tables: Mut<T>, f: Ref<B>, instance: Ref<I>) {
+  constructor(
+    tables: Mut<T>,
+    f: Ref<B>,
+    statements: Ref<Stmt[]>,
+    instance: Ref<I>,
+  ) {
     this.tables = tables;
     this.f = f;
+    this.statements = statements;
     this.instance = instance;
   }
 }
@@ -405,7 +414,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       coercions.set(at, given);
     }
     const f = cx.f;
-    let last = lastUses(cx.tables, f.body, instance);
+    let last = lastUses(cx.tables, cx.statements, instance);
     const kept = cx.tables.arenas.addLocal({
       name: "this",
       type: "void",
@@ -442,7 +451,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         holders: new Set([id]),
       });
     }
-    this.statements(cx, f.body);
+    const statements = cx.statements;
+    this.statements(cx, statements);
     this.mutParams(cx);
   }
 

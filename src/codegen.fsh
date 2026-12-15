@@ -4,6 +4,7 @@ import assert from "std:assert";
 import { madeConst, readBeforeMade, START_UP } from "./startup.fsh";
 import {
   bodyOf,
+  statementsOf,
   type InstanceId,
   type LocalId,
   emptyTables,
@@ -686,6 +687,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)!);
   }
 
+  statementsAt(id: InstanceId): Ref<Stmt[]> {
+    return statementsOf(this.tables.arenas, this.tables.arenas.instanceOf(id)!);
+  }
+
   // A comptime block, run while compiling.
   comptimeAt(
     this: Mut<this>,
@@ -731,7 +736,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       if (
         this.bodyAt(instance).comptime === "const" &&
         making.has(this.bodyAt(instance).name) &&
-        this.bodyAt(instance).body.length === 1 &&
+        this.statementsAt(instance).length === 1 &&
         !this.pureInitializer(instance) &&
         this.refused(instance)
       ) {
@@ -1102,23 +1107,17 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           this.self = selfOf(this.tables.arenas, this.bodyAt(instance))?.type;
         // The statements are taken out of the body while they are lowered, so reading them doesn't
         // hold the generator they change.
-        const bodyId = this.inst(instance).body;
-        const apart = this.inst(instance).lowered;
-        let unsteady = this.mutLent(instance, this.bodyAt(instance).body);
-        for (const name of closureAssigned(this.bodyAt(instance).body))
+        const tree = this.bodyAt(instance).tree;
+        let unsteady = this.mutLent(instance, this.statementsAt(instance));
+        for (const name of closureAssigned(this.statementsAt(instance)))
           unsteady.add(name);
         this.unsteady = unsteady;
-        const statements =
-          apart !== undefined
-            ? this.tables.arenas.loweredMut(apart).body.splice(0)
-            : this.tables.arenas.bodyMut(bodyId).body.splice(0);
+        const statements = this.tables.arenas.takeTree(tree);
         try {
           this.statements().closedHere();
           for (const each of statements) this.statements().statement(each);
         } finally {
-          if (apart !== undefined)
-            this.tables.arenas.loweredMut(apart).body = statements;
-          else this.tables.arenas.bodyMut(bodyId).body = statements;
+          this.tables.arenas.setTree(tree, statements);
         }
         this.numbers().raise();
         // Falling off the end drops what the body holds there, at its closing brace.
@@ -1582,8 +1581,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const b = this.bodyAt(i);
     const x = this.inst(i);
     if (!may) return b.params.map(() => false);
-    const assigned = assignedNames(b.body);
-    const lentMut = this.mutLent(i, b.body);
+    const assigned = assignedNames(this.statementsAt(i));
+    const lentMut = this.mutLent(i, this.statementsAt(i));
     return b.params.map((p) => {
       if (p.comptime || p.rest || p.pattern.kind !== "ident") return false;
       const local = this.loc(x.locals.get(p)!);
@@ -2121,7 +2120,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     let out = new Set<string>();
     const at = this.startUpInstance();
     if (at === undefined) return out;
-    for (const s of this.bodyAt(at!).body) {
+    for (const s of this.statementsAt(at!)) {
       const name = madeConst(s);
       if (name !== undefined) out.add(name);
     }
@@ -2181,7 +2180,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.inst(c).raisedAt !== undefined
     )
       return false;
-    const given = this.bodyAt(c).body.at(0);
+    const given = this.statementsAt(c).at(0);
     if (
       given !== undefined &&
       given.kind === "return" &&
@@ -2200,7 +2199,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // fields and elements read through no getter, operators, std's reads of the process, and arrays,
   // objects and templates of those. Anything else, another call included, may have an effect.
   pureInitializer(c: InstanceId): boolean {
-    const body = this.bodyAt(c).body;
+    const body = this.statementsAt(c);
     const given = body.at(0);
     if (
       body.length !== 1 ||

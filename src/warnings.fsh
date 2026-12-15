@@ -1,5 +1,6 @@
 import {
   bodyOf,
+  statementsOf,
   type Arenas,
   type InstanceId,
   type LocalId,
@@ -157,7 +158,7 @@ export function warnings(
     if (!inStd(tables, b.start) && !tables.generated.has(b))
       unreachableIn(
         tables,
-        b.body,
+        statementsOf(tables.arenas, i),
         i,
         broken,
         continued,
@@ -794,7 +795,7 @@ function unusedResults(
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
     if (inStd(tables, b.start) || tables.generated.has(b)) continue;
-    walk({ of: "stmts", node: b.body }, (n) => {
+    walk({ of: "stmts", node: statementsOf(tables.arenas, i) }, (n) => {
       if (
         n.of !== "stmt" ||
         n.node.kind !== "expr" ||
@@ -904,7 +905,14 @@ function queriesInLoops(
     queriesIn(tables, queries, id, b.start, b.end, made);
     if (made.length === 0) continue;
     const rows = rowLocals(tables, id, made);
-    loopsIn(tables, id, made, rows, { of: "stmts", node: b.body }, out);
+    loopsIn(
+      tables,
+      id,
+      made,
+      rows,
+      { of: "stmts", node: statementsOf(tables.arenas, i) },
+      out,
+    );
   }
   return [...out.values()];
 }

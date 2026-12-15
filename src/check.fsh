@@ -1,7 +1,6 @@
 import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
 import {
-  cloneBody,
   cloneSignature,
   declareClass,
   inherited,
@@ -220,6 +219,7 @@ import { checkMoves, type Origin } from "./moves.fsh";
 import { Expressions } from "./values.fsh";
 import {
   bodyOf,
+  statementsOf,
   type Arenas,
   type BodyId,
   type ClassId,
@@ -609,7 +609,7 @@ function frameOf(
   walkWhile(
     {
       of: "stmts",
-      node: bodyOf(tables.arenas, tables.arenas.instanceOf(id)).body,
+      node: statementsOf(tables.arenas, tables.arenas.instanceOf(id)),
     },
     (n) => {
       if (n.of === "expr" && n.node.kind === "arrow") return false;
@@ -692,7 +692,7 @@ function frameOf(
   walkWhile(
     {
       of: "stmts",
-      node: bodyOf(tables.arenas, tables.arenas.instanceOf(id)).body,
+      node: statementsOf(tables.arenas, tables.arenas.instanceOf(id)),
     },
     (n) => {
       if (
@@ -2921,7 +2921,8 @@ class Checker
         body.returnType = f.returnType;
         body.throws = f.throws;
         if (body.typeParams !== undefined) body.typeParams = f.typeParams;
-        if (f.body !== undefined) body.body = f.body!;
+        const tree = body.tree;
+        if (f.body !== undefined) this.tables.arenas.setTree(tree, f.body!);
         this.failed.delete(id);
         named.add(r.name);
         for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++)
@@ -2930,8 +2931,8 @@ class Checker
         continue;
       }
       for (const id of ids) {
-        let body = this.tables.arenas.bodyMut(id);
-        body.body = cloneStmts(r.statements);
+        const tree = this.tables.arenas.bodyOf(id).tree;
+        this.tables.arenas.setTree(tree, cloneStmts(r.statements));
         this.failed.delete(id);
         for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++)
           if (this.tables.arenas.instanceOf(i as InstanceId).body === id)
@@ -2962,7 +2963,7 @@ class Checker
         const b = this.tables.arenas.bodyOf(x.body);
         if (
           !holdsNode(
-            { of: "stmts", node: b.body },
+            { of: "stmts", node: this.tables.arenas.treeOf(b.tree) },
             (n) =>
               n.of === "expr" &&
               n.node.kind === "ident" &&
@@ -6496,12 +6497,12 @@ class Checker
       return;
     let waiting: InstanceId[] = [id];
     let apart: usize[] = [];
-    let bodies: BodyId[] = [];
+    let closures: BodyId[] = [];
     while (waiting.length > 0) {
       let emptied = this.tables.arenas.instanceMut(waiting.pop()!);
       if (emptied.inner !== undefined)
         for (const c of emptied.inner!) waiting.push(c);
-      if (emptied.id !== id) bodies.push(emptied.body);
+      if (emptied.id !== id) closures.push(emptied.body);
       if (emptied.lowered !== undefined) apart.push(emptied.lowered!);
       let fresh = emptyTables(this.tables.session.plain === true);
       emptied.types = fresh.types;
@@ -6516,7 +6517,13 @@ class Checker
       emptied.patterns = fresh.patterns;
     }
     for (const at of apart) this.tables.arenas.dropLowered(at);
-    for (const body of bodies) this.tables.arenas.bodyMut(body).body = [];
+    for (const body of closures) this.dropStatementsOf(body);
+  }
+
+  // A closure's body is its own, so nothing else reads the statements of one no longer used.
+  private dropStatementsOf(this: Mut<this>, id: BodyId): void {
+    const tree = this.tables.arenas.bodyOf(id).tree;
+    this.tables.arenas.setTree(tree, []);
   }
 
   // Checks an instance with its type arguments in scope.
@@ -6562,7 +6569,7 @@ class Checker
           const scope = this.instancing().scopeOf(id);
           const outerScope = this.resolver().enterScope(scope);
           this.tables.rewrites.startCheck(
-            this.tables.arenas.instanceOf(id).body,
+            bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)).tree,
           );
           try {
             this.checkInstance(id, undefined, undefined, undefined);
@@ -6971,7 +6978,7 @@ class Checker
     for (const c of retired) {
       this.tables.arenas.instanceMut(c).retired = true;
       const body = this.tables.arenas.instanceOf(c).body;
-      this.tables.arenas.bodyMut(body).body = [];
+      this.dropStatementsOf(body);
     }
     if (apart !== undefined) this.tables.arenas.dropLowered(apart);
     this.views.delete(id);
@@ -7219,6 +7226,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.cx.tables.arenas.bodyOf(
       this.cx.tables.arenas.instanceOf(this.state.instanceId).body,
     );
+  }
+
+  // The statements of the body being checked.
+  private statementsHere(): Ref<Stmt[]> {
+    return this.cx.tables.arenas.treeOf(this.f().tree);
   }
 
   // The instance being checked, and its tables, read from the arena.
@@ -7483,9 +7495,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.state.comptimeDepth = 0;
     this.state.floors = [];
     this.state.changed = [];
-    this.state.assigned = assignedNames(this.f().body);
+    this.state.assigned = assignedNames(this.statementsHere());
     this.state.written = [];
-    this.state.closureAssigned = closureAssigned(this.f().body);
+    this.state.closureAssigned = closureAssigned(this.statementsHere());
     this.state.nestedLent = new Set();
     this.state.closureChanged = new Set();
     this.state.narrowReads = [];
@@ -7504,7 +7516,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.f().self?.constructor === true &&
       this.cx.tables.typing.rec(this.f().self!.type).base !== undefined
         ? (
-            this.f().body.find(
+            this.statementsHere().find(
               (s) => !this.cx.tables.prologues.has(s),
             ) as Extract<Stmt, { kind: "expr" }>
           ).expr
@@ -7705,7 +7717,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         undefined,
         undefined,
       );
-      if (assignsOwn(this.f().body, paramName(p))) {
+      if (assignsOwn(this.statementsHere(), paramName(p))) {
         const id = this.locals().get(p)!;
         this.state.assignedParams.add(id);
       }
@@ -8410,7 +8422,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       return undefined;
     if (
       !alwaysReturns(
-        this.f().body,
+        this.statementsHere(),
         this.cx.broken,
         this.cx.continued,
         this.cx.exhaustive,
@@ -8434,9 +8446,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   /** @throws {CompileError} */
   check(this: Mut<this>) {
-    const topId = this.f().id;
-    const top = this.f().body.slice();
-    this.statements(topId, "body", top, true);
+    const top = this.statementsHere().slice();
+    // Named apart from the body, as the bodies sharing these statements share their edited list.
+    this.statements(0, "top", top, true);
     this.exprs().finish();
     const stale = this.state.copiedParams.find((c) =>
       this.st.changedParams.has(c.local.localId),
@@ -8609,7 +8621,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         ? gives !== "void"
         : this.state.returned !== undefined) &&
       !alwaysReturns(
-        this.f().body,
+        this.statementsHere(),
         this.cx.broken,
         this.cx.continued,
         this.cx.exhaustive,
@@ -8628,23 +8640,24 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // place once, by the first check of the body to finish; an instance whose check replaces
     // more after that reads a copy of its own, and the body's tree is never written again.
     const bodyId = this.f().bodyId;
-    if (this.cx.tables.rewrites.lowered(bodyId)) this.lowerApart(bodyId);
-    else {
-      const edited = this.cx.tables.rewrites.listIn(
-        bodyId,
-        this.f().id,
-        "body",
-      );
+    const tree = this.f().tree;
+    if (this.f().paramsRebuilt !== true) {
       let body = this.cx.tables.arenas.bodyMut(bodyId);
-      if (edited !== undefined) body.body = edited;
+      body.paramsRebuilt = true;
       let written = body.params.splice(0);
       while (written.length > 0)
         body.params.push(
           rebuiltParam(written.shift()!, this.cx.tables.rewrites),
         );
-      this.cx.tables.rewrites.startRebuild(bodyId);
-      rebuiltStmts(body.body, this.cx.tables.rewrites);
-      this.cx.tables.rewrites.refresh(body.body);
+    }
+    if (this.cx.tables.rewrites.lowered(tree)) this.lowerApart(bodyId);
+    else {
+      const edited = this.cx.tables.rewrites.listIn(tree, 0, "top");
+      if (edited !== undefined) this.cx.tables.arenas.setTree(tree, edited);
+      let statements = this.cx.tables.arenas.treeMut(tree);
+      this.cx.tables.rewrites.startRebuild(tree);
+      rebuiltStmts(statements, this.cx.tables.rewrites);
+      this.cx.tables.rewrites.refresh(statements);
       this.cx.tables.rewrites.endRebuild();
     }
     // A method this body calls on an object holding references is checked first, so the move
@@ -9492,7 +9505,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     d: Ref<Declarator>,
     name: string,
   ): undefined {
-    const assigned = this.f().body.some((b) =>
+    const assigned = this.statementsHere().some((b) =>
       someNode(
         { of: "stmt", node: b },
         (n) =>
@@ -10619,7 +10632,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // Names are added one by one: a call spread into a literal in this generic method is left
     // untyped, and codegen can't compile it.
     let around = new Set<string>();
-    for (const n of declaredIn(this.f())) around.add(n);
+    for (const n of declaredIn(this.f(), this.statementsHere())) around.add(n);
     for (const n of this.scopeNames()) around.add(n);
     for (const scope of this.scopeList())
       for (const n of scope.keys()) around.add(n);
@@ -10627,7 +10640,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     let siblings = new Map<string, { symbol: string; env: string[] }>();
     // A name it declares in an inner block, a loop's variable say, may still mean a local in
     // sight elsewhere in it, so only one with none in sight is its own.
-    const ownNames = declaredIn(fn);
+    const ownNames = declaredIn(fn, fn.body);
     let uses: string[] = [];
     for (const n of freeNames(fn.params, fn.body)) uses.push(n);
     for (let k: usize = 0; k < uses.length; k++) {
@@ -11138,16 +11151,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // when the check read the tree as it stands.
   private lowerApart(this: Mut<this>, bodyId: BodyId): void {
     if (!this.cx.tables.rewrites.sawLate()) return;
-    let own = cloneBody(this.cx.tables.arenas.bodyOf(bodyId));
-    const edited = this.cx.tables.rewrites.listIn(bodyId, this.f().id, "body");
-    if (edited !== undefined) own.body = edited;
+    let own = cloneSignature(this.cx.tables.arenas.bodyOf(bodyId));
+    const edited = this.cx.tables.rewrites.listIn(own.tree, 0, "top");
+    let statements =
+      edited !== undefined
+        ? edited
+        : cloneStmts(this.cx.tables.arenas.treeOf(own.tree));
     let written = own.params.splice(0);
     while (written.length > 0)
       own.params.push(rebuiltParam(written.shift()!, this.cx.tables.rewrites));
-    this.cx.tables.rewrites.startRebuild(bodyId);
-    rebuiltStmts(own.body, this.cx.tables.rewrites);
+    this.cx.tables.rewrites.startRebuild(own.tree);
+    rebuiltStmts(statements, this.cx.tables.rewrites);
     this.cx.tables.rewrites.endApart();
-    const at = this.cx.tables.arenas.addLowered(own);
+    const at = this.cx.tables.arenas.addLowered(own, statements);
     this.cx.tables.arenas.instanceMut(this.state.instanceId).lowered = at;
   }
 
@@ -11176,9 +11192,12 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       apart !== undefined
         ? this.cx.tables.arenas.swapLowered(apart, signature)
         : this.cx.tables.arenas.swapBody(bodyId, signature);
+    const tree = body.tree;
+    const statements = this.cx.tables.arenas.takeTree(tree);
     try {
-      return checkMoves(this.cx.tables, body, instance, origins);
+      return checkMoves(this.cx.tables, body, statements, instance, origins);
     } finally {
+      this.cx.tables.arenas.setTree(tree, statements);
       if (apart !== undefined) this.cx.tables.arenas.swapLowered(apart, body);
       else this.cx.tables.arenas.swapBody(bodyId, body);
       this.cx.tables.arenas.swapInstance(instanceId, instance);

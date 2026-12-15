@@ -79,6 +79,7 @@ import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type, Typing } from "./typing.fsh";
 import {
   bodyOf,
+  statementsOf,
   type Arenas,
   type ClassId,
   type ClassInfo,
@@ -653,7 +654,8 @@ export function hints(
     const definition = !instance.concrete;
     const body = bodyOf(arenas, instance);
     // A body an edit checked again isn't in the module as first loaded, only in the arena.
-    if (here(sources, body.end) <= text.length) unannotated(body.body, names);
+    if (here(sources, body.end) <= text.length)
+      unannotated(statementsOf(arenas, instance), names);
     if (body.comptime === "const" && body.name.startsWith("const "))
       settle(
         typed,

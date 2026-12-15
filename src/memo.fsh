@@ -3,7 +3,7 @@
 // with the file's own. The body is compiled as a function of its own, which the checker then
 // holds to depending on its arguments alone: it may not do I/O, read the clock or randomness, or
 // use state other code shares, directly or through what it calls.
-import { bodyOf, type InstanceId } from "./arenas.fsh";
+import { bodyOf, statementsOf, type InstanceId } from "./arenas.fsh";
 import type { Compilation, Tables } from "./compilation.fsh";
 import { recOf } from "./context.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
@@ -344,7 +344,10 @@ function ownEffect(
     };
   // An async function's call only makes its future, which a plain function can't await.
   if (b.async === true) return undefined;
-  const written = walkEffect(tables, id, { of: "stmts", node: b.body });
+  const written = walkEffect(tables, id, {
+    of: "stmts",
+    node: statementsOf(tables.arenas, i),
+  });
   if (written !== undefined) return written;
   if (b.closure !== undefined && b.closure.value !== undefined) {
     const valued = walkEffect(tables, id, {

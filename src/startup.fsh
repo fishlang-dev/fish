@@ -1,4 +1,4 @@
-import { bodyOf, type Arenas } from "./arenas.fsh";
+import { bodyOf, statementsOf, type Arenas } from "./arenas.fsh";
 import { catalogued, noted, type CompileError } from "./diag.fsh";
 import type { InstanceId } from "./ids.fsh";
 import {
@@ -198,7 +198,7 @@ export function readBeforeMade(
   const body = bodyOf(arenas, inst);
   let pending = new Set<InstanceId>();
   for (const c of made.values()) pending.add(c);
-  for (const s of body.body) {
+  for (const s of statementsOf(arenas, inst)) {
     const making = madeConst(s);
     const own = making !== undefined ? made.get(making) : undefined;
     let found: CompileError | undefined = undefined;
