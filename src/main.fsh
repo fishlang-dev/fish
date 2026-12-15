@@ -2100,7 +2100,7 @@ function linkedFrom(
 
 // The IR's lines `nativesOf` chooses the runtime's units and libraries from: every line of C and
 // every npm package the module carries, and for each runtime function one line calling it, or the
-// first naming it when none does. The compiler's own IR calls them on millions of lines.
+// first naming it when none does. The compiler's own IR calls them on about 470,000 lines.
 export function runtimeMarks(ir: Ref<string[]>): string {
   let out: string[] = [];
   for (const name of ["fsh_rt_", "fsh_uni_", "fsh_build_"])
