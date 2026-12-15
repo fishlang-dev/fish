@@ -231,6 +231,20 @@ function variable(
   return d.target;
 }
 
+// What the warnings read of the node a binding is declared by, for a build that keeps nothing else
+// of it: a parameter, or a `let` without its initializers. A loop, a `try` or a nested function
+// names no variable here and would hold its whole body.
+export function declaringName(
+  node: Stmt | Param | Expr,
+): Stmt | Param | undefined {
+  if (!("kind" in node)) return node;
+  if (node.kind !== "let" || variable(node) === undefined) return undefined;
+  let kept = node;
+  for (let i: usize = 0; i < kept.declarations.length; i++)
+    kept.declarations[i]!.init = undefined;
+  return kept;
+}
+
 // Reports the first statement after one control never passes, once per such run, in these
 // statements and the blocks inside them.
 function unreachableIn(
@@ -1026,12 +1040,16 @@ function rowLocals(
   let grew = true;
   while (grew) {
     grew = false;
-    for (const [node, lid] of i.locals) {
-      if (!rows.has(lid) && letFromRows(tables, id, made, rows, node)) {
+    // From the body, since a plain build's table holds no initializers.
+    walk({ of: "stmts", node: statementsOf(tables.arenas, i) }, (n) => {
+      if (n.of !== "stmt") return;
+      const lid = i.locals.getById(n.node.id);
+      if (lid === undefined || rows.has(lid)) return;
+      if (letFromRows(tables, id, made, rows, n.node)) {
         rows.add(lid);
         grew = true;
       }
-    }
+    });
   }
   return rows;
 }
