@@ -81,7 +81,7 @@ export function partsOf(
   let out: [Type, usize][] =
     r.kind === "class" && r.base !== undefined ? [[r.base, 0]] : [];
   const offset = out.length;
-  const held =
+  const held: Ref<Field[]> =
     r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
   for (let i: usize = 0; i < held.length; i++)
     out.push([held[i]!.type, i + offset]);

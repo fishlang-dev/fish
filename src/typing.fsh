@@ -1,3 +1,4 @@
+import assert from "std:assert";
 import type { CompileError } from "./diag.fsh";
 import type { Expr, Param, TypeNode, TypeParam } from "./parser.fsh";
 import { NodeMap, type Id } from "./nodes.fsh";
@@ -1407,19 +1408,19 @@ export class Typing {
   // `recRef` for a type whose kind its brand says, so its fields read without a test of the kind.
   recClass(this: Ref<this>, t: ClassType): Ref<ClassRecord> {
     const r = this.recRef(t);
-    if (r.kind !== "class") return unreachable();
+    assert(r.kind === "class");
     return r;
   }
 
   recUnion(this: Ref<this>, t: UnionType): Ref<UnionRecord> {
     const r = this.recRef(t);
-    if (r.kind !== "union") return unreachable();
+    assert(r.kind === "union");
     return r;
   }
 
   recLiteral(this: Ref<this>, t: LiteralType): Ref<LiteralRecord> {
     const r = this.recRef(t);
-    if (r.kind !== "literal") return unreachable();
+    assert(r.kind === "literal");
     return r;
   }
 
@@ -1821,8 +1822,7 @@ export class Typing {
         if (typeof u === "string") return false;
         const r = this.recRef(u);
         return (
-          r.kind === "class" &&
-          (r.rust !== undefined || this.disposable(u))
+          r.kind === "class" && (r.rust !== undefined || this.disposable(u))
         );
       },
       false,
