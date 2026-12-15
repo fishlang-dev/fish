@@ -933,7 +933,7 @@ export class Cells<H extends CodegenHost> {
         held.kind !== "interior" &&
         held.kind !== "pattern"
       ) {
-        const line = `call ${vt} ${this.host.helper("copy", this.host.tables.typing.rec(t).value as Exclude<Type, string>)}(${this.statements().glueArgument(this.host.tables.typing.rec(t).value, v)})`;
+        const line = `call ${vt} ${this.host.helper("copy", this.host.tables.typing.rec(t).value as Exclude<Type, string>)}(${this.statements().glueArgument("copy", this.host.tables.typing.rec(t).value, v)})`;
         this.transfers().unwinding(line, made, (cg: Mut<H>) =>
           cg.emit(`call void @fsh_rt_map_free(ptr ${copy})`),
         );

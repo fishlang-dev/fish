@@ -176,11 +176,12 @@ export class Transfers<H extends CodegenHost> {
     hooks.after?.(this.host);
     hooks.unwound?.(this.host);
     for (let i = held.length; i > 0; i--) {
+      const slot = held[i - 1]!.slot;
+      const type = held[i - 1]!.type;
+      if (this.host.cleared(slot, type)) continue;
       const v = this.host.temp();
-      this.host.emit(
-        `${v} = load ${this.host.llvm(held[i - 1]!.type)}, ptr ${held[i - 1]!.slot}`,
-      );
-      this.host.dispose(v, held[i - 1]!.type);
+      this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${slot}`);
+      this.host.dispose(v, type);
     }
     this.drop(0);
     this.host.padding = padding;
@@ -1667,6 +1668,7 @@ export class Transfers<H extends CodegenHost> {
       let held = [...scope.held];
       held.reverse();
       for (const { slot, type } of held) {
+        if (this.host.cleared(slot, type)) continue;
         const v = this.host.temp();
         this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${slot}`);
         this.host.emit(

@@ -131,6 +131,7 @@ function continues(text: string, at: i64): boolean {
 // What each family of helpers made for a type does, as its Fish name says it.
 const HELPERS = new Map<string, string>([
   ["drop", "drop"],
+  ["clear", "clear"],
   ["copy", "copy"],
   ["element.drop", "dropElements"],
   ["eq", "equals"],

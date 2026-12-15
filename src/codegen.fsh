@@ -96,6 +96,7 @@ import { isDyn } from "./context.fsh";
 import {
   BUILT_IN,
   BY_POINTER,
+  DROP_BY_POINTER,
   type CodegenHost,
   DECLARED,
   Emission,
@@ -2700,14 +2701,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return partsOf(this.tables.typing, type);
   }
 
-  // A value larger than BY_POINTER reaches its drop or copy through the address of a slot holding
-  // it: WebAssembly splits an aggregate parameter into one parameter per scalar, and wasmtime
-  // refuses a function taking more than 1000, as an async function's frame can.
-  byPointerGlue(type: Type): boolean {
-    return (
-      isWasm(this.tables.session.build?.triple ?? "") &&
-      byteSize(this.tables.typing, type) > BY_POINTER
-    );
+  // Clang and WebAssembly split an aggregate argument into one per scalar, which for an async
+  // function's frame can be thousands: clang takes minutes and gigabytes over them, and wasmtime
+  // refuses a function taking more than 1000.
+  byPointerGlue(kind: "drop" | "copy", type: Type): boolean {
+    const size = byteSize(this.tables.typing, type);
+    return isWasm(this.tables.session.build?.triple ?? "")
+      ? size > BY_POINTER
+      : kind === "drop" && size > DROP_BY_POINTER;
   }
 
   // The parts of a value with them: an array's elements, an object's fields by name, an
@@ -3207,7 +3208,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           ? `  %r = call ${type} ${this.symbol(this.futureOf.get(future)!)}(ptr %frame, ptr %task)`
           : `  %r = invoke ${type} ${this.symbol(this.futureOf.get(future)!)}(ptr %frame, ptr %task) to label %polled unwind label %pad`;
       const dropFrame = this.helperBody((cg, v) =>
-        cg.statements().dispose(v, future),
+        cg.statements().droppedAt("%frame", v, future),
       );
       const dropOutput = this.outputDrop(future);
       const line = `define internal i32 ${name(this, "poll")}(ptr %task, ptr %frame) ${this.unwinds} {`;
@@ -3232,7 +3233,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.out.push("");
       this.out.push(line2);
       this.out.push("entry:");
-      this.out.push(`  %v = load ${frame}, ptr %frame`);
       for (const pushed of dropFrame) this.out.push(pushed);
       this.out.push("  ret void");
       this.out.push("}");
@@ -3888,12 +3888,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.statements().dispose(v, type);
   }
 
+  cleared(this: Mut<this>, at: string, type: Type): boolean {
+    return this.statements().cleared(at, type);
+  }
+
   helper(
     this: Mut<this>,
     kind: "drop" | "copy",
     type: Exclude<Type, string>,
   ): string {
     return this.glueCode().helper(kind, type);
+  }
+
+  clearer(this: Mut<this>, type: Exclude<Type, string>): string {
+    return this.glueCode().clearer(type);
   }
 
   describe(

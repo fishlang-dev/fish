@@ -83,12 +83,16 @@ function shapeOf(typing: Ref<Typing>, t: Type): Shape {
       inner: [],
     };
   if (r.kind === "interior") return { text: `${r.which}<>`, inner: [r.of] };
-  // Any other type is laid out as what it holds, as `layoutOf` reads it, so it is colored by that.
-  const held: Ref<Field[]> =
-    r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
+  // Any other type is laid out as what it holds, as `layoutOf` reads it, so it is colored by that. A
+  // frame's fields are named after its locals' numbers, which every edit to a program moves.
+  if (r.kind === "generator" || r.kind === "future")
+    return {
+      text: `${r.kind}(${r.frame.length})`,
+      inner: r.frame.map((f) => f.type),
+    };
   return {
-    text: `${r.kind}(${held.map((f) => f.name).join(",")})`,
-    inner: held.map((f) => f.type),
+    text: `${r.kind}(${r.fields.map((f) => f.name).join(",")})`,
+    inner: r.fields.map((f) => f.type),
   };
 }
 
@@ -531,7 +535,7 @@ function nameFrom(
   const r = typing.rec(t as Exclude<Type, string>);
   const color = colorText(colors, t);
   if (r.kind !== "class")
-    return `%"<${r.kind === "union" ? "u" : "o"}.${color}>"`;
+    return `%"<${r.kind === "union" ? "u" : r.kind === "object" ? "o" : "f"}.${color}>"`;
   // A type argument is shown by its name when it has one a reader knows, else by its color.
   const shown = (a: Type): string => {
     if (typeof a === "string") return a;
@@ -550,7 +554,8 @@ function nameFrom(
     : `%"<c.${color}>"`;
 }
 
-// Whether a value of `t` is held as a named struct: a class with a field, an object with one, or a union.
+// Whether a value of `t` is held as a named struct: a class with a field, an object with one, a
+// generator or future with a frame, whose frame holds those of what it awaits, or a union.
 function nameable(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return false;
   const r = typing.recRef(t);
@@ -559,6 +564,7 @@ function nameable(typing: Ref<Typing>, t: Type): boolean {
       (r.base !== undefined || r.fields.length > 0) &&
       rustClassOf(typing, t) === undefined) ||
     (r.kind === "object" && r.fields.length > 0) ||
+    ((r.kind === "generator" || r.kind === "future") && r.frame.length > 0) ||
     r.kind === "union"
   );
 }
@@ -634,11 +640,11 @@ export function typeNamesIn(text: string): string[] {
   return out;
 }
 
-// How many scalars the named struct types `text` uses add up to, each use counted on its own: a
-// load, store or phi of a large struct is one line of IR that clang expands into one operation
-// per scalar, so this is a better measure of what compiling a part costs than its length. The
+// What the struct values in `text` cost clang: the square of each named struct's scalars, at every
+// use but a stack slot and an address computation, which cost nothing. Clang takes a value apart a
+// scalar at a time, and each part it puts in or takes out goes through all of them again. The
 // part's own type definitions, which `typed` puts first, give each struct's scalars.
-export function scalarUses(text: string): i64 {
+export function structCost(text: string): i64 {
   let defined = new Map<string, string>();
   let at: i64 = 0;
   while (text.startsWith('%"<', at)) {
@@ -656,8 +662,15 @@ export function scalarUses(text: string): i64 {
     if (start < 0) break;
     const close = text.indexOf('"', start + 3);
     if (close < 0) break;
-    total += scalarsOf(text.slice(start, close + 1), defined, counted);
     at = close + 1;
+    if (
+      text.startsWith("getelementptr ", start - 14) ||
+      text.startsWith("getelementptr (", start - 15) ||
+      text.startsWith("alloca ", start - 7)
+    )
+      continue;
+    const scalars = scalarsOf(text.slice(start, at), defined, counted);
+    total += scalars * scalars;
   }
   return total;
 }

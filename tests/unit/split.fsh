@@ -1,6 +1,6 @@
 // A file's part of the IR is divided once its functions' text passes a limit: each part defines
 // its share, in the IR's order, and declares what it calls of the others'.
-import { scalarUses } from "../../src/layout.fsh";
+import { structCost } from "../../src/layout.fsh";
 import { definition, split, syncUnwind, type Item } from "../../src/split.fsh";
 
 function ir(): string {
@@ -247,11 +247,13 @@ test("a merged function's part declares the one kept, wherever its callers are",
   );
 });
 
-test("a part's scalar uses count each named struct's scalars at every use", () => {
+test("a part's struct cost is the square of each struct's scalars at every use of a value", () => {
   const text = [
     '%"<a>" = type { i64, [3 x i64] }',
     '%"<b>" = type { %"<a>", ptr }',
     "define void @f(ptr %p) {",
+    '  %s = alloca %"<b>"',
+    '  %q = getelementptr %"<b>", ptr %p, i32 0, i32 1',
     '  %x = load %"<a>", ptr %p',
     '  %y = load %"<b>", ptr %p',
     '  store %"<b>" %y, ptr %p',
@@ -259,8 +261,8 @@ test("a part's scalar uses count each named struct's scalars at every use", () =
     "}",
     "",
   ].join("\n");
-  assert(scalarUses(text) === 14, `${scalarUses(text)}`);
-  assert(scalarUses("define void @f() {\n  ret void\n}\n") === 0, "no structs");
+  assert(structCost(text) === 66, `${structCost(text)}`);
+  assert(structCost("define void @f() {\n  ret void\n}\n") === 0, "no structs");
 });
 
 test("a synchronous unwind table is asked for on each define line as the regex it replaces did", () => {

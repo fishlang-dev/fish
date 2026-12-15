@@ -536,6 +536,7 @@ export class Futures<H extends CodegenHost> {
     const line = `ret ${resultType2} ${this.polled(pollOf2, 0)}`;
     this.host.emit(line);
     const finish = (cg: Mut<H>) => {
+      if (cg.cleared(at, inner)) return;
       const old = cg.temp();
       cg.emit(`${old} = load ${cg.llvm(inner)}, ptr ${at}`);
       cg.emit(`store ${cg.llvm(inner)} zeroinitializer, ptr ${at}`);
@@ -601,6 +602,7 @@ export class Futures<H extends CodegenHost> {
       cg.emit(line2);
     };
     const finished = (cg: Mut<H>, at: string, f: Type) => {
+      if (cg.cleared(at, f)) return;
       const old = cg.temp();
       cg.emit(`${old} = load ${cg.llvm(f)}, ptr ${at}`);
       cg.emit(`store ${cg.llvm(f)} zeroinitializer, ptr ${at}`);
