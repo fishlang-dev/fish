@@ -2193,9 +2193,14 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             s.start + 3,
           );
           let callees: BodyId[] = [];
-          for (const [x, i] of this.host.instance().calls.entries())
-            if (x.start >= s.start && x.end <= s.end)
-              callees.push(this.host.cx.tables.arenas.instanceOf(i).body);
+          const calls = this.host.instance().calls;
+          for (const at of calls.ids()) {
+            const x = calls.spanById(at);
+            if (x !== undefined && x.start >= s.start && x.end <= s.end)
+              callees.push(
+                this.host.cx.tables.arenas.instanceOf(calls.getById(at)!).body,
+              );
+          }
           this.host.cx.tryCallees.push([never.clone(), callees]);
           throw never;
         }
