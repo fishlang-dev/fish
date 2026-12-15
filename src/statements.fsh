@@ -1580,7 +1580,7 @@ export class Statements<H extends CodegenHost> {
     const array = this.host.loc(loop.xs).type;
     const held = this.host.referent(array);
     if (!natural || this.host.recOf(held)?.kind !== "array") return;
-    if (captured(this.host.bodyAt(this.host.current).body, loop.name)) return;
+    if (captured(this.host.statementsAt(this.host.current), loop.name)) return;
     const found = proven(s, this.host.tree(), loop);
     for (const id of found) this.host.proven.add(id);
   }

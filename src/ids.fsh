@@ -21,3 +21,5 @@ export type InstanceId = Brand<usize, "instance">;
 export type BodyId = Brand<usize, "body">;
 export type LocalId = Brand<usize, "local">;
 export type ClassId = Brand<usize, "class">;
+// And a body's statements, which bodies may share.
+export type TreeId = Brand<usize, "tree">;

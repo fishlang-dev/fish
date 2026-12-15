@@ -106,8 +106,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   ): Facts {
     // A list is checked as a copy, edited where checking splits, moves or adds statements, and
     // recorded for the rebuild; a list checked again starts from its edited form.
-    const bodyId = this.host.f().bodyId;
-    const edited = this.host.cx.tables.rewrites.listIn(bodyId, owner, field);
+    const tree = this.host.f().tree;
+    const edited = this.host.cx.tables.rewrites.listIn(tree, owner, field);
     let list: Stmt[] = edited !== undefined ? edited.slice() : given.slice();
     this.host.separate(list);
     this.host.pausesApart(list);
@@ -119,7 +119,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       list.some((x, i) => x.id !== given[i as usize]!.id)
     )
       this.host.cx.tables.rewrites.replaceList(
-        bodyId,
+        tree,
         owner,
         field,
         list.slice(),
@@ -161,7 +161,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       list.length !== given.length ||
       list.some((x, i) => x.id !== given[i as usize]!.id)
     )
-      this.host.cx.tables.rewrites.replaceList(bodyId, owner, field, list);
+      this.host.cx.tables.rewrites.replaceList(tree, owner, field, list);
     let ends: Facts = new Map<string, Type>();
     for (const { local } of this.host.state.written.slice(writes as i64)) {
       // A field path written is forgotten wherever it was narrowed, so it is joined as declared;
@@ -2162,9 +2162,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // The scope of an `await using` binding with nothing in it to throw needs no handler, and
         // is the block it would have been.
         if (sites.length === 0 && (awaited || routed)) {
-          const bodyId = this.host.f().bodyId;
+          const tree = this.host.f().tree;
           const edited = this.host.cx.tables.rewrites.listIn(
-            bodyId,
+            tree,
             s.id,
             "block",
           );
@@ -2177,7 +2177,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           });
           if (edited !== undefined)
             this.host.cx.tables.rewrites.replaceList(
-              bodyId,
+              tree,
               s.id,
               "body",
               edited.slice(),

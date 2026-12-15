@@ -3,6 +3,7 @@
 // one function to codegen and one check to the checker, so both decide it here.
 import {
   bodyOf,
+  statementsOf,
   type Arenas,
   type InstanceId,
   type LocalId,
@@ -143,7 +144,7 @@ function usesOf(
   // A generic function value runs another instance for each type it is called with.
   let runs = new Set<InstanceId>();
   // A nested arrow is checked as a closure of its own, which uses the parameter by capturing it.
-  for (const st of b.body) {
+  for (const st of statementsOf(arenas, arenas.instanceOf(i))) {
     walkWhile({ of: "stmt", node: st }, (n) => {
       if (
         n.of === "objectProp" &&
@@ -264,7 +265,7 @@ export function calledThrough(
     if (seen.has(key)) continue;
     seen.add(key);
     let found: InstanceId | undefined = undefined;
-    for (const st of bodyOf(arenas, arenas.instanceOf(at)).body) {
+    for (const st of statementsOf(arenas, arenas.instanceOf(at))) {
       walkWhile({ of: "stmt", node: st }, (n) => {
         if (found !== undefined) return false;
         if (n.of !== "expr" || n.node.kind !== "call") return true;

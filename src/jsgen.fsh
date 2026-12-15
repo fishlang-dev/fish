@@ -539,19 +539,13 @@ class JsEmitter {
   // A body's statements, taken out while they are emitted, so reading them borrows nothing of the
   // emitter that the emitting changes.
   takeBody(this: Mut<this>, id: InstanceId): Stmt[] {
-    const bodyId = this.inst(id).body;
-    const apart = this.inst(id).lowered;
-    return apart !== undefined
-      ? this.checked.tables.arenas.loweredMut(apart).body.splice(0)
-      : this.checked.tables.arenas.bodyMut(bodyId).body.splice(0);
+    const tree = this.bodyAt(id).tree;
+    return this.checked.tables.arenas.takeTree(tree);
   }
 
   putBody(this: Mut<this>, id: InstanceId, statements: Stmt[]): void {
-    const bodyId = this.inst(id).body;
-    const apart = this.inst(id).lowered;
-    if (apart !== undefined)
-      this.checked.tables.arenas.loweredMut(apart).body = statements;
-    else this.checked.tables.arenas.bodyMut(bodyId).body = statements;
+    const tree = this.bodyAt(id).tree;
+    this.checked.tables.arenas.setTree(tree, statements);
   }
 
   /** @throws {CompileError} */
