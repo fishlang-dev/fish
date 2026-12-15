@@ -10,6 +10,8 @@ import {
 import { unreached } from "../../src/check.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { compile } from "../../src/main.fsh";
+import { newCompilation } from "../../src/compilation.fsh";
+import { checkedSource } from "../../src/queries.fsh";
 import type { Expr } from "../../src/parser.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import {
@@ -346,4 +348,41 @@ test("instance symbols are stable and tell type arguments apart", () => {
 test("a long type argument list is hashed whole, past the angle brackets its text holds", () => {
   const name = `C<{ op: ">=" | "<"; f: () => ${"x".repeat(200)} }>.m`;
   assert(/^C<#\w+>\.m$/.test(shortened(name)), shortened(name));
+});
+
+// How many statements the arena holds for `named` once a program's check has ended.
+function statementsOf(named: string, plain: boolean): usize {
+  const src = `
+function unused<T>(x: T): T { return x; }
+function used<T>(x: T): T { return x; }
+function main() { console.log(used(1)); }`;
+  let session = cachedSession();
+  if (plain) session.plain = true;
+  let looked: string[] = [];
+  let count: usize = 0;
+  try {
+    const { checked } = checkedSource(
+      newCompilation(session),
+      "main.fsh",
+      src,
+      false,
+      looked,
+    );
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    for (let b: usize = 1; b <= arenas.bodyCount(); b++) {
+      const body = arenas.bodyOf(b as BodyId);
+      if (body.name === named) count += body.body.length;
+    }
+  } catch (e) {
+    assert(false, (e as { message: string }).message);
+  }
+  return count;
+}
+
+// A build that checks once lets go of the bodies it never compiles; one checked again keeps them.
+test("a plain check keeps only the bodies it compiles", () => {
+  assert(statementsOf("main", true) === 1, "main lost its body");
+  assert(statementsOf("used", true) === 1, "a called generic lost its body");
+  assert(statementsOf("unused", true) === 0, "an uncalled generic is held");
+  assert(statementsOf("unused", false) === 1, "a kept check lost a body");
 });

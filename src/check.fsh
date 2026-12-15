@@ -94,6 +94,7 @@ import {
   nextId,
   NodeMap,
   NodeSet,
+  Rewrites,
   walk,
   walkWhile,
   type AnyNode,
@@ -1044,7 +1045,7 @@ export function checkKeeping(
   exportsToC: Set<string> | false,
   macros: boolean,
   module: boolean,
-): { checked: Checked; parts: CheckerParts } {
+): { checked: Checked; parts: CheckerParts | undefined } {
   let { checked, parts } = checkAll(
     compilation,
     written,
@@ -1065,7 +1066,19 @@ export function checkKeeping(
       named(checked.warnings.shift()!, copyNames(checked.tables.names)),
     );
   while (renamed.length > 0) checked.warnings.push(renamed.shift()!);
+  if (!macros && checked.tables.session.plain === true) {
+    dropTrees(checked.tables);
+    return { checked, parts: undefined };
+  }
   return { checked, parts };
+}
+
+// Drops the syntax only checking reads, for a build that checks the program once: each rewritten
+// body holds its replacements by now, and codegen reads the bodies it compiles and no class node.
+function dropTrees(tables: Mut<Tables>): void {
+  tables.rewrites = new Rewrites();
+  tables.arenas.dropUncompiled();
+  tables.arenas.dropClassNodes();
 }
 
 // How many entries a per-instance table holds across every instance, and how much source the
@@ -1169,6 +1182,27 @@ function memberWithBody(
   statements: Ref<Stmt[]>,
 ): void {
   membersWith(node.members, key, statements);
+}
+
+// Leaves each member's statements out.
+function withoutBodies(members: Mut<ClassMember[]>): void {
+  for (let i: usize = 0; i < members.length; i++) {
+    let m: Mut<ClassMember> = members[i]!;
+    switch (m.kind) {
+      case "constructor":
+        m.body = undefined;
+        break;
+      case "method":
+        m.body = undefined;
+        break;
+      case "get":
+        m.body = undefined;
+        break;
+      case "set":
+        m.body = undefined;
+        break;
+    }
+  }
 }
 
 function membersWith(
@@ -2630,6 +2664,17 @@ class Checker
     this.instancingState.borrowCandidates = found;
   }
 
+  // Empties the bodies of the program as written, once they are declared and nothing is to be
+  // checked again: the arena holds each function's and member's own. A library's exports, still
+  // wrapped as such, are few and keep theirs.
+  private dropWritten(this: Mut<this>): void {
+    for (let i: usize = 0; i < this.program.length; i++) {
+      let s: Mut<Stmt> = this.program[i]!;
+      if (s.kind === "function") s.body = undefined;
+      if (s.kind === "class") withoutBodies(s.members);
+    }
+  }
+
   // A function's parameters ownership inference may decide, with their types as written; none
   // for a function whose signature already holds a reference, or one a check has already met.
   /** @throws {CompileError} */
@@ -3763,6 +3808,7 @@ class Checker
       }
     }
     this.inferBorrows();
+    if (this.tables.session.plain === true) this.dropWritten();
     for (const id of [...this.funcs]) {
       const reported = this.errors.length;
       try {
@@ -6448,10 +6494,12 @@ class Checker
       return;
     let waiting: InstanceId[] = [id];
     let apart: usize[] = [];
+    let bodies: BodyId[] = [];
     while (waiting.length > 0) {
       let emptied = this.tables.arenas.instanceMut(waiting.pop()!);
       if (emptied.inner !== undefined)
         for (const c of emptied.inner!) waiting.push(c);
+      if (emptied.id !== id) bodies.push(emptied.body);
       if (emptied.lowered !== undefined) apart.push(emptied.lowered!);
       let fresh = emptyTables(this.tables.session.plain === true);
       emptied.types = fresh.types;
@@ -6466,6 +6514,7 @@ class Checker
       emptied.patterns = fresh.patterns;
     }
     for (const at of apart) this.tables.arenas.dropLowered(at);
+    for (const body of bodies) this.tables.arenas.bodyMut(body).body = [];
   }
 
   // Checks an instance with its type arguments in scope.
@@ -6917,7 +6966,11 @@ class Checker
       else if (c !== id) retired.push(c);
     }
     this.closures = kept;
-    for (const c of retired) this.tables.arenas.instanceMut(c).retired = true;
+    for (const c of retired) {
+      this.tables.arenas.instanceMut(c).retired = true;
+      const body = this.tables.arenas.instanceOf(c).body;
+      this.tables.arenas.bodyMut(body).body = [];
+    }
     if (apart !== undefined) this.tables.arenas.dropLowered(apart);
     this.views.delete(id);
     this.done.delete(id);
