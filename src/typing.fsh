@@ -2584,7 +2584,8 @@ export class Typing {
   }
 
   // The members of a package's shapes Fish can't type, each with why: refused only where used.
-  jsUntyped = new TypeMap<InterfaceType, Map<string, CompileError>>();
+  // A plain Map, whose reads share an error; TypeMap's clone what they give, which an Error can't be.
+  jsUntyped = new Map<InterfaceType, Map<string, CompileError>>();
   // The members held aside that are optional, which a value may leave out, by shape.
   jsOptional = new TypeMap<InterfaceType, Set<string>>();
   // The same for a package's function a program imports but doesn't call.
