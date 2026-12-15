@@ -7,7 +7,7 @@ test("an id map agrees with Map through sets, replacements and deletes", () => {
   let x: i64 = 7;
   for (let i = 0; i < 20000; i++) {
     x = (x * 1103515245 + 12345) % 2147483648;
-    const id = ((x >> 8) % 900 + 1) as usize;
+    const id = (((x >> 8) % 900) + 1) as usize;
     if (x % 5 === 0) assert(mine.delete(id) === map.delete(id));
     else {
       mine.set(id, x);
