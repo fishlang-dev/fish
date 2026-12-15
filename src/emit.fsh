@@ -78,6 +78,7 @@ export interface CodegenHost extends PrintHost {
   leaks: boolean;
   profile: boolean;
   heapProfile: boolean;
+  copies: boolean;
   keepsCheck: boolean;
   debug: boolean;
   failed: string[];
@@ -492,6 +493,8 @@ export interface CodegenHost extends PrintHost {
   effect(this: Mut<this>, e: Ref<Expr>): void;
   // A copy of a value, holding its own reference to each string in it.
   copied(this: Mut<this>, v: string, type: Type): string;
+  // In a `--copies` build, counts `count` values of `type` a clone puts in a block of its own.
+  cloned(this: Mut<this>, type: Type, count: string): void;
   // Gives up a value: releases a reference to everything it owns. Outside a landing pad, a
   // disposer or a Rust drop that panics in it unwinds through what is live here.
   dispose(this: Mut<this>, v: string, type: Type): void;
@@ -766,6 +769,23 @@ export function floatConstant(value: f64, type: "f32" | "f64"): string {
 
 // The callee of a call or invoke line, as `/^(?:%\S+ = )?(?:call|invoke) [^@%]*([@%][^(]*)\(/`
 // reads it. String tests, not a regex: it runs on every line a framed build emits.
+// The type a line stores when it stores a struct or an array, which copies it, rather than empties
+// the place it is in.
+export function structStored(line: string): string | undefined {
+  if (!line.startsWith("store {") && !line.startsWith("store ["))
+    return undefined;
+  let depth = 0;
+  for (let i: usize = 6; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if (c === 0x7b || c === 0x5b) depth++;
+    else if ((c === 0x7d || c === 0x5d) && --depth === 0)
+      return line.startsWith(" %", (i + 1) as i64)
+        ? line.slice(6, (i + 1) as i64)
+        : undefined;
+  }
+  return undefined;
+}
+
 export function calleeOf(line: string): string | undefined {
   let at: i64 = 0;
   if (line.startsWith("%")) {
@@ -1442,7 +1462,7 @@ export type Options = {
   sources?: Source[];
   harness?: boolean;
   leaks?: boolean;
-  profile?: boolean | "heap" | "trace";
+  profile?: boolean | "heap" | "trace" | "copies";
   debug?: boolean;
   coverage?: boolean;
   failed?: string[];

@@ -78,6 +78,7 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(
       `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).of)}, ptr %v`,
     );
+    this.host.cloned(this.host.tables.typing.rec(type).of, "1");
     const copied2 = this.host.copied(v, this.host.tables.typing.rec(type).of);
     const copy = this.host.convert(
       copied2,
@@ -127,6 +128,7 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${length} = extractvalue ${ARRAY} %v, 1`);
     const line = `${copy} = call ptr @fsh_rt_array_alloc(i64 ${this.bytes(this.host.tables.typing.rec(type).element, length)})`;
     this.host.emit(line);
+    this.host.cloned(this.host.tables.typing.rec(type).element, length);
     const t = this.host.llvm(this.host.tables.typing.rec(type).element);
     const element = this.host.tables.typing.rec(type).element;
     const held = this.host.recOf(element);

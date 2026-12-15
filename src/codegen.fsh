@@ -110,6 +110,7 @@ import {
   Placed,
   Pointers,
   QUIET,
+  structStored,
   Recording,
   Region,
   RustGiven,
@@ -232,6 +233,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   leaks: boolean;
   profile: boolean;
   heapProfile: boolean;
+  copies: boolean;
   // Whether the check is kept for the next build, as `fishc watch` keeps it.
   keepsCheck: boolean;
   // Each function packed, as the split reads it, by its key, when `records` asks for them.
@@ -412,6 +414,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.leaks = options.leaks ?? false;
     this.profile = options.profile === true;
     this.heapProfile = options.profile === "heap";
+    this.copies = options.profile === "copies";
     this.keepsCheck = options.keep === true;
     this.records = options.records === true;
     this.defines = new Map<string, Defined>();
@@ -2463,6 +2466,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.body.push(`  ;fsh.at ${this.site.start} ${this.site.end}`);
       this.marked = { start: this.site.start, end: this.site.end };
     }
+    if (this.copies && this.framingOn) {
+      const type = structStored(line);
+      if (type !== undefined) {
+        this.intrinsics.add("declare void @fsh_rt_copied(i64)");
+        this.emit(
+          `call void @fsh_rt_copied(i64 ptrtoint (ptr getelementptr (${type}, ptr null, i64 1) to i64))`,
+        );
+      }
+    }
     const called =
       this.framingOn && this.site !== undefined ? calleeOf(line) : undefined;
     if (
@@ -3863,6 +3875,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   copied(this: Mut<this>, v: string, type: Type): string {
     return this.statements().copied(v, type);
+  }
+
+  cloned(this: Mut<this>, type: Type, count: string): void {
+    if (!this.copies) return;
+    this.intrinsics.add("declare void @fsh_rt_cloned(i64)");
+    const bytes = this.arrays().bytes(type, count);
+    this.emit(`call void @fsh_rt_cloned(i64 ${bytes})`);
   }
 
   dispose(this: Mut<this>, v: string, type: Type): void {
