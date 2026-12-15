@@ -39,7 +39,6 @@ import {
   files,
   mathObjectsAsync,
   objectAsync,
-  unitText,
   type Unit,
 } from "../../src/mathlib.fsh";
 import {
@@ -636,20 +635,16 @@ test(
       const copy = join(root, "engine-copy");
       const copied = spawnSync("cp", ["-R", engineDir(), copy]);
       assert(copied.status === 0, `cp failed: ${text(copied.stderr)}`);
-      const before = cachedObject(session, {
+      const probe = (): Unit => ({
         name: "header",
         args: ["-x", "c", "-", "-I", copy],
         stdin: `#include "quickjs.h"\nint fsh_probe;\n`,
         inputs: files(copy),
       });
+      const before = cachedObject(session, probe());
       const header = join(copy, "cutils.h");
       writeFileSync(header, `${readFileSync(header, "utf8")}\n/* edited */\n`);
-      const after = cachedObject(session, {
-        name: "header",
-        args: ["-x", "c", "-", "-I", copy],
-        stdin: `#include "quickjs.h"\nint fsh_probe;\n`,
-        inputs: files(copy),
-      });
+      const after = cachedObject(session, probe());
       assert(
         after !== before,
         `the edited header gave the same object ${after}`,
@@ -1452,8 +1447,8 @@ test(
     const got: Ref<Output> = back!;
     assert(
       got.units.length === 2 &&
-        unitText(got.units[0]!) === std &&
-        unitText(got.units[1]!).includes("@a()"),
+        read(got.units[0]!.kept!) === std &&
+        read(got.units[1]!.kept!).includes("@a()"),
       "the units didn't survive",
     );
     assert(
