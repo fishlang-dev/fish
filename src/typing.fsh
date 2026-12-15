@@ -1404,6 +1404,25 @@ export class Typing {
     return this.arena[(t as usize) - FIRST_ID]!;
   }
 
+  // `recRef` for a type whose kind its brand says, so its fields read without a test of the kind.
+  recClass(this: Ref<this>, t: ClassType): Ref<ClassRecord> {
+    const r = this.recRef(t);
+    if (r.kind !== "class") return unreachable();
+    return r;
+  }
+
+  recUnion(this: Ref<this>, t: UnionType): Ref<UnionRecord> {
+    const r = this.recRef(t);
+    if (r.kind !== "union") return unreachable();
+    return r;
+  }
+
+  recLiteral(this: Ref<this>, t: LiteralType): Ref<LiteralRecord> {
+    const r = this.recRef(t);
+    if (r.kind !== "literal") return unreachable();
+    return r;
+  }
+
   // Gives a generator's or a future's type the fields its frame holds, once its body is checked.
   setFrame(
     this: Mut<this>,
@@ -1501,19 +1520,17 @@ export class Typing {
 
   // Whether a type is an Option: a union one of whose members is the empty value.
   isOption(t: Type): t is UnionType {
-    const r = this.recOf(t);
-    return r?.kind === "union" && r.members.includes("null");
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return r.kind === "union" && r.members.includes("null");
   }
 
   // The reference a `Ref<T> | null` holds when it isn't empty.
   optionRef(t: Type | undefined): RefType | undefined {
-    if (
-      t === undefined ||
-      !this.isOption(t) ||
-      this.rec(t).members.length !== 2
-    )
-      return undefined;
-    const ref = this.rec(t).members.find((m) => m !== "null")!;
+    if (t === undefined || !this.isOption(t)) return undefined;
+    const r = this.recUnion(t);
+    if (r.members.length !== 2) return undefined;
+    const ref = r.members.find((m) => m !== "null")!;
     return this.kindOf(ref) === "ref" ? (ref as RefType) : undefined;
   }
 
@@ -1726,8 +1743,9 @@ export class Typing {
 
   // The type a recursive type stands for, or the type itself.
   unfold(t: Type): Type {
-    const r = this.recOf(t);
-    return r?.kind === "recursive" ? r.of : t;
+    if (typeof t === "string") return t;
+    const r = this.recRef(t);
+    return r.kind === "recursive" ? r.of : t;
   }
 
   // An enum's member widens to its enum where TypeScript widens it: a `let`, a field, a type
@@ -1776,7 +1794,7 @@ export class Typing {
       this.kindOf(t) === "class" ? (t as ClassType) : undefined;
     while (x !== undefined) {
       if (x === c) return true;
-      x = this.rec(x).base;
+      x = this.recClass(x).base;
     }
     return false;
   }
@@ -1787,7 +1805,7 @@ export class Typing {
     let x: ClassType | undefined =
       this.kindOf(t) === "class" ? (t as ClassType) : undefined;
     while (x !== undefined) {
-      const r = this.rec(x);
+      const r = this.recClass(x);
       if (r.disposes === true) return true;
       x = r.base;
     }
@@ -1800,9 +1818,9 @@ export class Typing {
     return this.holdsPart(
       t,
       (u) => {
-        const r = this.recOf(u);
+        if (typeof u === "string") return false;
+        const r = this.recRef(u);
         return (
-          r !== undefined &&
           r.kind === "class" &&
           (r.rust !== undefined || this.disposable(u))
         );
@@ -1916,8 +1934,9 @@ export class Typing {
     if (r.kind === "ref") return r.mutable;
     if (r.kind === "recursive")
       return this.holdsPart(r.of, (u) => {
-        const v = this.recOf(u);
-        return v?.kind === "ref" && v.mutable;
+        if (typeof u === "string") return false;
+        const v = this.recRef(u);
+        return v.kind === "ref" && v.mutable;
       });
     if (r.kind === "param")
       return r.concrete !== undefined
@@ -2030,13 +2049,13 @@ export class Typing {
   // copy one more count, so an `update` may replace it.
   interiorMutable(t: Type) {
     return this.holdsPart(t, (u) => {
-      const r = this.recOf(u);
+      if (typeof u === "string") return false;
+      const r = this.recRef(u);
       return (
-        r !== undefined &&
-        ((r.kind === "shared" && r.which === "shared") ||
-          r.kind === "dyn" ||
-          r.kind === "interior" ||
-          (r.kind === "block" && r.which !== "Permit"))
+        (r.kind === "shared" && r.which === "shared") ||
+        r.kind === "dyn" ||
+        r.kind === "interior" ||
+        (r.kind === "block" && r.which !== "Permit")
       );
     });
   }
@@ -2165,13 +2184,16 @@ export class Typing {
   // A field of an object, or of an instance or the bases it embeds.
   field(t: Exclude<Type, string>, name: string): Field | undefined {
     const r = this.recRef(t);
-    const own = this.fieldsOf(t).find((f) => f.name === name);
-    return (
-      own ??
-      (r.kind === "class" && r.base !== undefined
-        ? this.field(r.base, name)
-        : undefined)
-    );
+    if (r.kind === "param") {
+      if (r.bound === undefined) return undefined;
+      const bound = this.recRef(r.bound);
+      for (const f of bound.fields) if (f.name === name) return { ...f };
+      return undefined;
+    }
+    for (const f of r.fields) if (f.name === name) return { ...f };
+    return r.kind === "class" && r.base !== undefined
+      ? this.field(r.base, name)
+      : undefined;
   }
 
   // The indices that reach a field inside a value of `t`, through any embedded bases.
@@ -2701,8 +2723,9 @@ export class Typing {
   // Whether two stored callables take and give the same types, so either holds the other's value.
   sameCallable(this: Mut<this>, a: Type, b: Type): boolean {
     const fnOf = (t: Type): FunctionRecord | undefined => {
-      const r = this.recOf(t);
-      const fn = r?.kind === "dyn" ? this.callableOf.get(r.of) : undefined;
+      if (typeof t === "string") return undefined;
+      const r = this.recRef(t);
+      const fn = r.kind === "dyn" ? this.callableOf.get(r.of) : undefined;
       return fn !== undefined ? this.rec(fn) : undefined;
     };
     const f = fnOf(a);
@@ -3556,8 +3579,9 @@ export class Typing {
     return (
       this.ties.has(bound) ||
       this.holdsPart(bound, (u) => {
-        const v = this.recOf(u);
-        return v?.kind === "recursive" && v.of === lowered;
+        if (typeof u === "string") return false;
+        const v = this.recRef(u);
+        return v.kind === "recursive" && v.of === lowered;
       })
     );
   }
@@ -3664,6 +3688,9 @@ export class Typing {
   // What reading a place of `t` gives: a recursive type, or a union's recursive members, as the
   // types they stand for, held in a value of their own rather than in a block.
   unfolded(this: Mut<this>, t: Type): Type {
+    if (this.kindOf(t) !== "union") return this.unfold(t);
+    if (!this.membersOf(t).some((m) => this.kindOf(m) === "recursive"))
+      return t;
     const r = this.recOf(t);
     if (
       r?.kind === "union" &&
@@ -4397,8 +4424,9 @@ export class Typing {
     const fitting = members.filter((m) => this.fits(type, m));
     // A JS value goes into the union's JS value, whichever declared shape each has.
     const js = (t: Type) => {
-      const r = this.recOf(t);
-      return r?.kind === "block" && r.which === "JsValue";
+      if (typeof t === "string") return false;
+      const r = this.recRef(t);
+      return r.kind === "block" && r.which === "JsValue";
     };
     return fitting.length > 0 || !js(type)
       ? fitting
@@ -4874,6 +4902,18 @@ export class Typing {
       this.lowersCached(t)
     )
       return known;
+    // These lower to themselves, whatever their records hold.
+    const kind = this.kindOf(t);
+    if (
+      kind === "unknown" ||
+      kind === "literal" ||
+      kind === "closure" ||
+      kind === "function" ||
+      kind === "generator" ||
+      kind === "future" ||
+      kind === "regex"
+    )
+      return t;
     const r = this.rec(t);
     if (
       r.kind === "interface" &&
@@ -4903,16 +4943,9 @@ export class Typing {
       if (r.shown !== undefined) return this.dynType(r.of);
     }
     if (
-      r.kind === "unknown" ||
       (r.kind === "union" && r.unknown === true) ||
-      r.kind === "literal" ||
       r.kind === "interface" ||
-      r.kind === "closure" ||
-      r.kind === "function" ||
-      r.kind === "generator" ||
-      r.kind === "future" ||
-      r.kind === "dyn" ||
-      r.kind === "regex"
+      r.kind === "dyn"
     )
       return t;
     if (r.kind === "param")
