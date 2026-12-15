@@ -499,6 +499,7 @@ function checkerReaches(): string[] {
     "expressions",
     "flow",
     "generics",
+    "idmap",
     "ids",
     "interfaces",
     "interop",
