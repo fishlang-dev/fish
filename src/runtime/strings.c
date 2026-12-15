@@ -578,3 +578,59 @@ static int fsh_by_site(const void *x, const void *y) {
   return c ? c : fsh_text_order(a->site, b->site);
 }
 
+#ifdef FSH_COPY_SITES
+// A --copies build's count of what each place copies, a place being what fsh_site charges a block
+// to: `bytes` in all, `cloned` of them into the blocks a clone makes, the rest structs stored.
+typedef struct { const char *site; const char *name; int64_t count, bytes, cloned; int32_t used; } fsh_copy;
+// ponytail: a fixed table, so a program with more places than this ends; grow it if one has them.
+#define FSH_COPIES (1 << 20)
+static fsh_copy fsh_copies[FSH_COPIES];
+static int64_t fsh_copies_used = 0;
+static pthread_mutex_t fsh_copies_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int fsh_copy_by_site(const void *x, const void *y) {
+  const fsh_copy *a = x, *b = y;
+  int c = fsh_text_order(a->name, b->name);
+  return c ? c : fsh_text_order(a->site, b->site);
+}
+
+// This place's row. Places hash by address; one whose text has two addresses has two rows, which
+// the report sums.
+static fsh_copy *fsh_copy_row(void) {
+  static _Thread_local fsh_copy *last = NULL;
+  fsh_frame *f = fsh_rt_frames;
+  const char *site = f ? f->site : NULL, *name = f ? f->name : NULL;
+  if (last && last->site == site && last->name == name) return last;
+  uint64_t h = ((uint64_t)(uintptr_t)site * 0x9e3779b97f4a7c15ULL) ^ ((uint64_t)(uintptr_t)name * 0xc2b2ae3d27d4eb4fULL);
+  h ^= h >> 32;
+  pthread_mutex_lock(&fsh_copies_lock);
+  fsh_copy *r;
+  for (;; h++) {
+    r = &fsh_copies[h & (FSH_COPIES - 1)];
+    if (r->used && r->site == site && r->name == name) break;
+    if (r->used) continue;
+    if (++fsh_copies_used == FSH_COPIES) {
+      fputs("fish: more places copy than a --copies build counts\n", stderr);
+      abort();
+    }
+    r->site = site;
+    r->name = name;
+    r->used = 1;
+    break;
+  }
+  pthread_mutex_unlock(&fsh_copies_lock);
+  return last = r;
+}
+
+void fsh_rt_copied(int64_t bytes) {
+  fsh_copy *r = fsh_copy_row();
+  __atomic_fetch_add(&r->count, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&r->bytes, bytes, __ATOMIC_RELAXED);
+}
+
+void fsh_rt_cloned(int64_t bytes) {
+  fsh_rt_copied(bytes);
+  __atomic_fetch_add(&fsh_copy_row()->cloned, bytes, __ATOMIC_RELAXED);
+}
+#endif
+

@@ -1111,6 +1111,9 @@ static void (*fsh_exit_hooks_end)(void) = NULL;
 #ifdef FSH_LEAK_SITES
 static void fsh_leak_report(void);
 #endif
+#ifdef FSH_COPY_SITES
+static void fsh_copy_report(void);
+#endif
 
 __attribute__((destructor)) static void fsh_leaks(void) {
   const char *allocs = getenv("FISH_ALLOCS");
@@ -1130,6 +1133,9 @@ __attribute__((destructor)) static void fsh_leaks(void) {
   if (live != 0 && !fsh_abandoned && !held) fsh_leak_report();
 #else
   if (check && live != 0 && !fsh_abandoned && !held) fprintf(stderr, "fish: leaked %lld allocations\n", (long long)live);
+#endif
+#ifdef FSH_COPY_SITES
+  fsh_copy_report();
 #endif
   if (fsh_test_checks && !fsh_abandoned && !fsh_panic_began) fsh_left_report();
 }

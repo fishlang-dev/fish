@@ -499,6 +499,10 @@ export class StdCalls<H extends CodegenHost> {
     );
     if (inner.length > 0) this.cloneAll(out, slot, inner[0]!, inner.slice(1));
     else {
+      const t = this.host.llvm(element);
+      // A struct put in the array is counted as it is stored.
+      if (!t.startsWith("{") && !t.startsWith("["))
+        this.host.cloned(element, "1");
       const v = this.host.temp();
       this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${slot}`);
       const copied2 = this.host.copied(v, element);
