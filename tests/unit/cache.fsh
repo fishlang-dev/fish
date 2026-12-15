@@ -38,6 +38,7 @@ import {
   files,
   mathObjectsAsync,
   objectAsync,
+  unitText,
   type Unit,
 } from "../../src/mathlib.fsh";
 import {
@@ -1450,8 +1451,8 @@ test(
     const got: Ref<Output> = back!;
     assert(
       got.units.length === 2 &&
-        got.units[0]!.stdin === std &&
-        got.units[1]!.stdin!.includes("@a()"),
+        unitText(got.units[0]!) === std &&
+        unitText(got.units[1]!).includes("@a()"),
       "the units didn't survive",
     );
     assert(

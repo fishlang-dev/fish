@@ -208,6 +208,7 @@ import {
   objectAsync,
   objectPath,
   sourceRoot,
+  unitText,
   type BuildSession,
   type Unit,
 } from "./mathlib.fsh";
@@ -465,7 +466,7 @@ import {
   type Typing,
 } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
-import { split, type Item } from "./split.fsh";
+import { Functions, split } from "./split.fsh";
 import {
   allocators,
   allocs,
@@ -557,6 +558,7 @@ import { startTrace, traceJson, traceTree } from "./comptrace.fsh";
 import {
   checkPath,
   compilerDigest,
+  keptUnit,
   outputKey,
   readCheck,
   readOutput,
@@ -746,7 +748,7 @@ type Compiled = {
   loaded: Loaded;
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
-  defines: Map<string, Item>;
+  defines: Functions;
 };
 
 // A build session apart: what a compilation takes, and the caches only building objects reads.
@@ -1033,7 +1035,7 @@ function codegenSourced(
   checked: Checked;
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
-  defines: Map<string, Item>;
+  defines: Functions;
 } {
   try {
     return codegenChecked(checked, options);
@@ -1058,7 +1060,7 @@ function generated(
   const started = stageStart(checked.tables.session);
   let done = codegenSourced(checked, options, names, loaded.sources);
   const bundling = partStart(done.checked.tables.session);
-  let ir = bundled(done.ir, loaded);
+  let ir = bundled(done.ir, done.defines.marks, loaded);
   if (coverage)
     ir = [
       withCoverage(
@@ -1083,7 +1085,7 @@ function generated(
     loaded,
     emitted: done.emitted,
     helpers: done.helpers,
-    defines: coverage || debug ? new Map<string, Item>() : done.defines,
+    defines: coverage || debug ? new Functions(0) : done.defines,
   };
 }
 
@@ -1136,10 +1138,19 @@ function buildJs(
 }
 
 // The IR with the program's packages bundled into it, those its code reaches, when it reaches any.
+// `marks` is the lines kept of the functions the IR holds only the first line of.
 /** @throws {CompileError | Error | IoError | JsonError} */
-function bundled(ir: string[], loaded: Ref<Loaded>): string[] {
+function bundled(
+  ir: string[],
+  marks: Ref<string[]>,
+  loaded: Ref<Loaded>,
+): string[] {
   let seen = new Set<usize>();
-  for (const line of linesWith(ir, "@fsh_rt_js_export(ptr @fsh.js.bundle")) {
+  const exporting = "@fsh_rt_js_export(ptr @fsh.js.bundle";
+  for (const line of [
+    ...linesWith(ir, exporting),
+    ...linesWith(marks, exporting),
+  ]) {
     const m =
       /^\s+(?:%\S+ = )?(?:call|invoke) ptr @fsh_rt_js_export\(ptr @fsh\.js\.bundle, i64 (\d+)/.exec(
         line,
@@ -2025,6 +2036,9 @@ function readied(
     false,
     false,
     profile,
+    // Debug info and a sanitizer rewrite the whole text. Any smaller program is held whole, which a
+    // release build takes as one module.
+    debug || instruments(target) ? 0 : RELEASE_MODULE_LENGTH,
   );
   const instrumenting = stageStart(made.kept.checked.tables.session);
   const ir = instrumentedPieces(made.ir, target);
@@ -2037,23 +2051,33 @@ function readied(
   // The checked program and the loaded files are dropped here, so the split's copies of the IR
   // take the memory they held.
   let session = sessionOf(made.kept);
-  const split = parts(ir, symbols, release, target, debug, made.defines);
+  const whole = [...ir, ...filedLines(ir, made.defines)];
+  // A build calling Rust keeps nothing: its shim's library lives outside this cache.
+  const keeping = key !== "" && shim === undefined;
+  const split = parts(
+    ir,
+    symbols,
+    release,
+    target,
+    debug,
+    made.defines,
+    keeping,
+  );
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined)
     for (const [name, ms] of split.times) session.timings!.ms.set(name, ms);
-  // A build calling Rust keeps nothing: its shim's library lives outside this cache.
-  if (key !== "" && shim === undefined)
+  if (keeping)
     writeOutput(
       key,
       split.cached,
       split.program,
-      runtimeMarks(ir),
+      runtimeMarks(whole),
       names,
       made.warnings,
     );
   const building = together(session, caches);
   return {
-    natives: nativesOf(ir, release, target, leaks, profile),
+    natives: nativesOf(whole, release, target, leaks, profile),
     split,
     shim,
     warnings: made.warnings,
@@ -2061,6 +2085,16 @@ function readied(
     names,
     npm: npmPartsIn(linesWith(ir, NPM_MARK)),
   };
+}
+
+// What stands for the functions the IR has only the first lines of, for what reads the whole IR:
+// the runtime functions they call, and their text's digest for process.build's hash.
+/** @throws {IoError} */
+function filedLines(ir: Ref<string[]>, functions: Ref<Functions>): string[] {
+  let out = functions.marks.clone();
+  if (functions.end > 0 && (callsIdentity(ir) || callsIdentity(out)))
+    out.push(`; ${functions.digest()}`);
+  return out;
 }
 
 // What `readied` gives, from a build's kept output: the runtime's units are chosen again from the
@@ -2255,7 +2289,7 @@ export function compiledKept(
   warnings: CompileError[];
   kept: Kept;
   helpers: Map<string, string>;
-  defines: Map<string, Item>;
+  defines: Functions;
 } {
   const reusing = kept !== undefined;
   // Reading the files again and putting the changed ones back, apart from the check it times itself.
@@ -2293,6 +2327,8 @@ export function compiledKept(
 }
 
 // The IR of a program checked as `compiledKept` checks one, with its warnings and what to keep.
+// Once its functions' text comes to `holds`, unless that is 0, the rest are in the file of `defines`
+// and the IR has only their first lines.
 /** @throws {CompileError | Error | IoError | JsonError} */
 function generatedKept(
   start: Kept,
@@ -2304,12 +2340,13 @@ function generatedKept(
   reusing: boolean,
   keep: boolean,
   profile: Profiling,
+  holds: usize = 0,
 ): {
   ir: string[];
   warnings: CompileError[];
   kept: Kept;
   helpers: Map<string, string>;
-  defines: Map<string, Item>;
+  defines: Functions;
 } {
   const failed = start.checked.tables.session.failed;
   start.checked.tables.session.failed = undefined;
@@ -2330,6 +2367,7 @@ function generatedKept(
     rechecked: start.rechecked,
     keep,
     records: true,
+    holds,
   });
   let warnings = [...made.checked.warnings];
   // A clean check gives its warnings in the order they are written in, which a kept one's
@@ -2654,14 +2692,17 @@ function namesTable(
 // its text, so a rebuild compiles only the files whose code changed. A `-g` build keeps its files
 // in the program's part, which holds the debug metadata their functions refer to.
 // `defines` is what codegen made of each function as it emitted it, which the split takes in place
-// of reading the functions again, unless the IR was instrumented since.
+// of reading the functions again, unless the IR was instrumented since. `keeping` puts each unit's text
+// in the output cache's store as soon as it is made, so the units are never all held at once.
+/** @throws {IoError} */
 function parts(
   pieces: Ref<string[]>,
   symbols: PartSymbols,
   release: boolean,
   target: Ref<Target>,
   debug = false,
-  defines: Map<string, Item> = new Map<string, Item>(),
+  defines: Functions = new Functions(0),
+  keeping = false,
 ): { cached: Unit[]; program: string; times: [string, f64][] } {
   if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH)
     return { cached: [], program: pieces.join("\n"), times: [] };
@@ -2676,8 +2717,9 @@ function parts(
     symbols.own,
     symbols.byFile,
     limit,
-    instruments(target) ? new Map<string, Item>() : defines,
+    instruments(target) ? new Functions(0) : defines,
     withoutGlobalIsel(release, target),
+    (text) => (keeping ? keptUnit(text) : text),
   );
   const args = [
     ...target.compile,
@@ -2687,28 +2729,17 @@ function parts(
     ...optimization(release, target),
     "-funwind-tables",
   ];
+  const unit = (name: string, text: string): Unit =>
+    keeping
+      ? { name, args: [...args], kept: text, inputs: [] }
+      : { name, args: [...args], stdin: text, inputs: [] };
   let cached: Unit[] = [];
   for (let i: usize = 0; i < halves.std.length; i++)
-    cached.push({
-      name: i === 0 ? "std" : `std-${i + 1}`,
-      args: [...args],
-      stdin: halves.std[i]!,
-      inputs: [],
-    });
+    cached.push(unit(i === 0 ? "std" : `std-${i + 1}`, halves.std[i]!));
   for (let i: usize = 0; i < halves.rest.length; i++)
-    cached.push({
-      name: `program-${i + 2}`,
-      args: [...args],
-      stdin: halves.rest[i]!,
-      inputs: [],
-    });
+    cached.push(unit(`program-${i + 2}`, halves.rest[i]!));
   for (const [file, text] of halves.groups)
-    cached.push({
-      name: `file-${file.replace(/[^\w.-]/g, "_")}`,
-      args: [...args],
-      stdin: text,
-      inputs: [],
-    });
+    cached.push(unit(`file-${file.replace(/[^\w.-]/g, "_")}`, text));
   return {
     cached,
     program: halves.program,
@@ -2990,7 +3021,13 @@ function nativeObjects(
   for (const u of units)
     native.push(
       isIr(u)
-        ? { name: u.name, args: [NATIVE_UNIT], stdin: u.stdin, inputs: [] }
+        ? {
+            name: u.name,
+            args: [NATIVE_UNIT],
+            stdin: u.stdin,
+            kept: u.kept,
+            inputs: [],
+          }
         : u.clone(),
     );
   try {
@@ -3044,7 +3081,7 @@ function knownObjects(
     if (
       u.inputs.length === 0 &&
       was !== undefined &&
-      was[0]! === (u.stdin ?? "") &&
+      was[0]! === unitText(u) &&
       existsSync(was[1]!)
     ) {
       if (session.timings !== undefined) session.timings!.objects.cached++;
@@ -3063,7 +3100,7 @@ function knownObjects(
       u.args.length === 1 && u.args[0]! === NATIVE_UNIT
         ? `${u.name}.native`
         : u.name,
-      [u.stdin ?? "", made[k]!],
+      [unitText(u), made[k]!],
     );
   }
   return objects;
@@ -7489,7 +7526,7 @@ function exploredCode(file: string, src: string, release: boolean): Explored {
     names,
     made.loaded.sources,
   );
-  const marked = bundled(done.ir, made.loaded).join("\n");
+  const marked = bundled(done.ir, done.defines.marks, made.loaded).join("\n");
   const platform = resolveTarget(undefined, undefined);
   const lined = withDebugInfo(marked, src, file, sources, release);
   const ran = Bun.spawnSync(
