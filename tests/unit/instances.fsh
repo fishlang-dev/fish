@@ -363,7 +363,7 @@ function main() { console.log(used(1)); }`;
   try {
     const { checked } = checkedSource(
       newCompilation(session),
-      "main.fsh",
+      program("class.fsh"),
       src,
       false,
       looked,
@@ -380,7 +380,7 @@ function main() { console.log(used(1)); }`;
 }
 
 // A build that checks once lets go of the bodies it never compiles; one checked again keeps them.
-test("a plain check keeps only the bodies it compiles", () => {
+test("a plain check keeps the statements of only the bodies it compiles", () => {
   assert(statementsOf("main", true) === 1, "main lost its body");
   assert(statementsOf("used", true) === 1, "a called generic lost its body");
   assert(statementsOf("unused", true) === 0, "an uncalled generic is held");
