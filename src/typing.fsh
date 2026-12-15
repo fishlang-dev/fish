@@ -1,6 +1,7 @@
 import type { CompileError } from "./diag.fsh";
 import type { Expr, Param, TypeNode, TypeParam } from "./parser.fsh";
 import { NodeMap, type Id } from "./nodes.fsh";
+import { IdMap } from "./idmap.fsh";
 import { cloneParam, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
 
 // The checker's types: a primitive's name, or the id of a record in its program's arena, read
@@ -969,7 +970,7 @@ const typeAt = (id: usize): Type =>
 
 // A `Map` from types, keyed by their ids.
 export class TypeMap<K extends Type, V> {
-  private table = new Map<usize, V>();
+  private table = new IdMap<V>();
 
   constructor(entries?: (readonly [K, V])[]) {
     if (entries !== undefined) {
@@ -1004,7 +1005,7 @@ export class TypeMap<K extends Type, V> {
   }
 
   clear(this: Mut<this>): void {
-    this.table.clear();
+    this.table = new IdMap<V>();
   }
 
   *keys(): IterableIterator<K> {
@@ -1032,7 +1033,7 @@ export class TypeMap<K extends Type, V> {
 
 // A `Set` of types, keyed by their ids.
 export class TypeSet<K extends Type> {
-  private table = new Set<usize>();
+  private table = new IdMap<boolean>();
 
   constructor(types?: K[]) {
     if (types !== undefined) {
@@ -1051,7 +1052,7 @@ export class TypeSet<K extends Type> {
   }
 
   add(this: Mut<this>, type: K): Mut<this> {
-    this.table.add(idOf(type));
+    this.table.set(idOf(type), true);
     return this;
   }
 
@@ -1060,11 +1061,11 @@ export class TypeSet<K extends Type> {
   }
 
   clear(this: Mut<this>): void {
-    this.table.clear();
+    this.table = new IdMap<boolean>();
   }
 
   *values(): IterableIterator<K> {
-    for (const id of this.table) yield typeAt(id) as K;
+    for (const id of this.table.keys()) yield typeAt(id) as K;
   }
 
   [Symbol.iterator](): IterableIterator<K> {
@@ -1072,7 +1073,7 @@ export class TypeSet<K extends Type> {
   }
 
   forEach(each: (type: K) => void): void {
-    for (const id of this.table) each(typeAt(id) as K);
+    for (const id of this.table.keys()) each(typeAt(id) as K);
   }
 }
 

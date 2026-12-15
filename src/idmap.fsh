@@ -1,4 +1,4 @@
-// The table the compiler's per-node tables keep their values in.
+// The table behind the compiler's tables keyed by node or by type.
 
 // Where an id's search starts in an index of `slots`, a power of two. The ids of one body run
 // together, so the multiplication spreads neighbours apart.
@@ -9,7 +9,7 @@ function slotOf(id: usize, slots: usize): usize {
 // At most this many entries are searched in order, with no index.
 const UNINDEXED: usize = 8;
 
-// A `Map` from node ids, or any ids from 1 that fit 32 bits, giving its entries in the order they
+// A `Map` from node or type ids, from 1 and within 32 bits, giving its entries in the order they
 // were first stored, as `Map` does. A build holds millions of entries: each costs a `Map` about 64
 // bytes before what its arrays keep spare, and this 8 to 16 and the value's own size.
 export class IdMap<V> {
