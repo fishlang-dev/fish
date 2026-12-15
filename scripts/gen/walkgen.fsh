@@ -856,6 +856,15 @@ class Walkgen {
               `if (k < node.length) return visitAt({ of: "stmt", node: node[k]! }, steps, d + 1, each);`,
             ]
           : this.children("step", types[idx]!, "node");
+      // Every step calls `each` or hands it on: one that didn't would keep the others' checks
+      // and code from being shared by the closures `each` can be.
+      if (body.length === 0) {
+        append(dispatch, [
+          `    case ${JSON.stringify(tag)}:`,
+          `      return stepped(steps, d, k);`,
+        ]);
+        continue;
+      }
       if (tag === "stmts")
         listed = `  if (n.of === "stmts") return ${name}(n.node, steps, d, k, each);`;
       else
@@ -866,8 +875,7 @@ class Walkgen {
       steppers.push(
         `function ${name}(node: Ref<${types[idx]!}>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {`,
       );
-      if (body.length > 0 && tag !== "stmts")
-        steppers.push(`  let i: usize = 0;`);
+      if (tag !== "stmts") steppers.push(`  let i: usize = 0;`);
       append(steppers, indented(body, "  "));
       append(steppers, [`  return stepped(steps, d, k);`, `}`, ``]);
     }
