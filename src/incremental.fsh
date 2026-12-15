@@ -15,12 +15,13 @@ import type { Emitted } from "./emit.fsh";
 // besides its tables, the files it was loaded from, and each file a build of it reads or looked
 // for with its text then, undefined for one that was missing; and how many builds in a row have
 // started from what an earlier one kept, 0 for one checked afresh.
+// `parts` is absent after a check whose build keeps nothing, which no rebuild starts from.
 // `emitted` is what the last build's codegen made, absent while only a check has run,
 // `rechecked` the instances checked again since it, and `units` each unit's last text and the
 // object built from it, by the unit's name.
 export type Kept = {
   checked: Checked;
-  parts: CheckerParts;
+  parts: CheckerParts | undefined;
   loaded: Loaded;
   contents: Map<string, string | undefined>;
   carried: usize;
