@@ -46,7 +46,7 @@ function primitive(t: string): string {
 // type.
 function settled(typing: Ref<Typing>, t: Type): Type {
   if (typeof t === "string") return t;
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   if (r.kind === "brand") return r.base;
   if (r.kind === "pattern") return "string";
   if (r.kind === "param" && r.concrete !== undefined && r.within !== true)
@@ -59,7 +59,7 @@ type Shape = { text: string; inner: Type[] };
 
 function shapeOf(typing: Ref<Typing>, t: Type): Shape {
   if (typeof t === "string") return { text: t, inner: [] };
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   if (r.kind === "class")
     return r.generic !== undefined
       ? { text: `class ${r.generic.name}<>`, inner: [...r.generic.args] }
@@ -406,7 +406,7 @@ function unbranded(typing: Ref<Typing>, given: Type): Type {
   let t = given;
   for (;;) {
     if (typeof t === "string") return t;
-    const r = typing.rec(t);
+    const r = typing.recRef(t);
     if (r.kind === "pattern") return "string";
     if (r.kind !== "brand") return t;
     t = r.base;
@@ -553,7 +553,7 @@ function nameFrom(
 // Whether a value of `t` is held as a named struct: a class with a field, an object with one, or a union.
 function nameable(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return false;
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   return (
     (r.kind === "class" &&
       (r.base !== undefined || r.fields.length > 0) &&
@@ -852,7 +852,7 @@ export function llvmOf(typing: Ref<Typing>, t: Type): string {
 // words for its largest member.
 export function layoutOf(typing: Ref<Typing>, t: Type): string {
   if (typeof t === "string") return primitive(t);
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   if (r.kind === "brand") return llvmOf(typing, r.base);
   if (r.kind === "pattern") return primitive("string");
   // A Rust type's handle is the pointer to its boxed value, the one field its class has.
@@ -966,7 +966,7 @@ function leavesInto(
     return true;
   }
   if (typeof t === "string") return false;
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   if (r.kind === "brand") return leavesInto(typing, r.base, at, path, out);
   if (r.kind === "pattern") return leavesInto(typing, "string", at, path, out);
   if (r.kind === "union") {
@@ -1459,8 +1459,8 @@ export class Conversions<H extends Slots> {
 
   // Whether two literal types hold one value.
   sameLiteral(a: Type, b: Type): boolean {
-    const x = this.host.tables.typing.rec(a as LiteralType);
-    const y = this.host.tables.typing.rec(b as LiteralType);
+    const x = this.host.tables.typing.recLiteral(a as LiteralType);
+    const y = this.host.tables.typing.recLiteral(b as LiteralType);
     return x.value === y.value;
   }
 

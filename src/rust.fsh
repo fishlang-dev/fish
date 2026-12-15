@@ -23,8 +23,9 @@ export function rustClassOf(
   typing: Ref<Typing>,
   t: Type,
 ): RustClass | undefined {
-  const r = typeof t === "string" ? undefined : typing.rec(t);
-  return r?.kind === "class" ? r.rust : undefined;
+  if (typeof t === "string") return undefined;
+  const r = typing.recRef(t);
+  return r.kind === "class" && r.rust !== undefined ? { ...r.rust } : undefined;
 }
 
 // Why a `@rust.local` value can't cross to another thread.

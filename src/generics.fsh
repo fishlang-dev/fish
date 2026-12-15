@@ -91,10 +91,10 @@ function holdsPlaceholder(typing: Ref<Typing>, given: Type, t: Type): boolean {
     given,
     (u) => {
       if (u === t) return true;
-      const r = typeof u === "string" ? undefined : typing.rec(u);
+      const r = typeof u === "string" ? undefined : typing.recRef(u);
       if (r === undefined || r.kind !== "param" || r.bound === undefined)
         return false;
-      const bound = typing.rec(r.bound);
+      const bound = typing.recRef(r.bound);
       if (bound.kind !== "function") return false;
       for (const b of bound.params)
         if (holdsPlaceholder(typing, b, t)) return true;

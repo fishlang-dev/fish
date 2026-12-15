@@ -96,7 +96,7 @@ export function lendable(typing: Ref<Typing>, t: Type): boolean {
     typing.holdsMoveOnly(t)
   )
     return false;
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   if (r.kind === "object") return r.tuple !== true;
   return r.kind === "class" || r.kind === "array";
 }

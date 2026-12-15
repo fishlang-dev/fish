@@ -168,8 +168,8 @@ export class Operations<C extends Context> {
     const owner = this.ctx.st.owner;
     if (
       owner !== undefined &&
-      recOf(this.typing(), owner)?.abstract !== undefined &&
       type === owner &&
+      recOf(this.typing(), owner)?.abstract !== undefined &&
       e.kind !== "this" &&
       e.kind !== "super"
     ) {
