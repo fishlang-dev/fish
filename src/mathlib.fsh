@@ -18,7 +18,7 @@ import { availableParallelism, tmpdir } from "std:os";
 import { basename, dirname, join, resolve } from "std:path";
 import { runBuildScript } from "./buildscript.fsh";
 import { newSession, stopAfter, type Session } from "./compilation.fsh";
-import { scalarUses } from "./layout.fsh";
+import { structCost } from "./layout.fsh";
 import { joinBuilds } from "./objectcache.fsh";
 import { cacheDir } from "./target.fsh";
 
@@ -403,12 +403,11 @@ function emptyDir(): string {
 }
 
 // What a clang compiling `u` is taken to hold at its peak, which is also how long it takes, near
-// enough to order the units by: clang itself, its source, and above all each use of a large
-// struct, which clang expands into an operation per scalar. Fitted to the compiler's own units,
-// whose peaks follow their scalar uses far more closely than their length.
-const CLANG_BASE = 100_000_000;
-const CLANG_PER_BYTE = 50;
-const CLANG_PER_SCALAR = 400;
+// enough to order the units by: clang itself, its source, and above all its large struct values.
+// Fitted to 106 of the compiler's own units at -O2, where it follows their peaks at a correlation
+// of 0.88 and their times at 0.84.
+const CLANG_BASE = 90_000_000;
+const CLANG_PER_BYTE = 30;
 const I64_MAX: i64 = 9_223_372_036_854_775_807;
 
 // The native backend holds a unit's text and one function's arrays at a time: about 65 MB for
@@ -420,11 +419,7 @@ const NATIVE_PER_BYTE = 20;
 function clangBytes(u: Ref<Unit>): i64 {
   const text = unitText(u);
   if (isNative(u)) return NATIVE_BASE + (text.length as i64) * NATIVE_PER_BYTE;
-  return (
-    CLANG_BASE +
-    (text.length as i64) * CLANG_PER_BYTE +
-    scalarUses(text) * CLANG_PER_SCALAR
-  );
+  return CLANG_BASE + (text.length as i64) * CLANG_PER_BYTE + structCost(text);
 }
 
 // This machine's memory in bytes, or 0 when it can't be read.

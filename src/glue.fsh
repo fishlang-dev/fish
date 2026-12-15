@@ -72,6 +72,46 @@ export class Glue<H extends CodegenHost> {
     return new Invocation(this.host);
   }
 
+  // The function that empties the place at an address, then drops what it held, so a disposer that
+  // panics leaves nothing there to drop again.
+  clearer(this: Mut<this>, type: Exclude<Type, string>): string {
+    const drop = this.helper("drop", type);
+    const known = this.host.glueByShape.get(`clear ${drop}`);
+    if (known !== undefined) return known;
+    const described = this.host.tables.typing.described(type);
+    const name = `@fsh.clear.${this.host.stableId("clear", described, drop)}`;
+    this.host.glueByShape.set(`clear ${drop}`, name);
+    const t = this.host.llvm(type);
+    let body: string[] = [];
+    if (this.host.byPointerGlue("drop", type)) {
+      const size = `i64 ${this.host.sizeOf(t)}`;
+      this.host.intrinsics.add(
+        "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+      );
+      this.host.intrinsics.add(
+        "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)",
+      );
+      body = [
+        `  %v = alloca ${t}`,
+        `  call void @llvm.memcpy.p0.p0.i64(ptr %v, ptr %at, ${size}, i1 false)`,
+        `  call void @llvm.memset.p0.i64(ptr %at, i8 0, ${size}, i1 false)`,
+        `  call void ${drop}(ptr %v)`,
+      ];
+    } else
+      body = [
+        `  %v = load ${t}, ptr %at`,
+        `  store ${t} zeroinitializer, ptr %at`,
+        `  call void ${drop}(${t} %v)`,
+      ];
+    this.host.out.push(
+      `define internal void ${name}(ptr %at) noinline ${this.host.unwinds} {`,
+    );
+    this.host.out.push("entry:");
+    for (const line of body) this.host.out.push(line);
+    for (const line of ["  ret void", "}", ""]) this.host.out.push(line);
+    return name;
+  }
+
   // The function that drops what a value of an aggregate type owns, or returns a copy of it,
   // part by part, or for a union, in the member it holds. It is named before it is made, so a
   // type holding itself calls it.
@@ -127,6 +167,9 @@ export class Glue<H extends CodegenHost> {
       if (track) cg.pending.push({ v: made, type: part });
       return made;
     };
+    const indirect = this.host.byPointerGlue(kind, type);
+    // Whether the parts are dropped where they are, with the whole value never read.
+    let inPlace = false;
     let result = "%v";
     if (r.kind === "array") {
       result =
@@ -268,9 +311,18 @@ export class Glue<H extends CodegenHost> {
           : closes
             ? this.statements().closeDropped(type as GeneratorType)
             : "%v";
+      inPlace = indirect && kind === "drop" && whole === "%v";
       for (const [part, i] of this.host.parts(type)) {
         if (!this.host.needsDrop(part)) continue;
         const v = this.host.temp();
+        if (inPlace) {
+          const at = this.host.temp();
+          this.host.emit(
+            `${at} = getelementptr ${t}, ptr %v.at, i32 0, i32 ${i}`,
+          );
+          this.statements().droppedAt(at, v, part);
+          continue;
+        }
         this.host.emit(`${v} = extractvalue ${t} ${whole}, ${i}`);
         const made = each(this.host, v, part);
         if (kind === "drop") continue;
@@ -282,12 +334,11 @@ export class Glue<H extends CodegenHost> {
       }
     }
     this.host.emit(kind === "drop" ? "ret void" : `ret ${t} ${result}`);
-    const indirect = this.host.byPointerGlue(type);
     this.host.out.push(
       `define internal ${kind === "drop" ? "void" : t} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) ${this.host.unwinds} {`,
     );
     this.host.out.push("entry:");
-    if (indirect) this.host.out.push(`  %v = load ${t}, ptr %v.at`);
+    if (indirect && !inPlace) this.host.out.push(`  %v = load ${t}, ptr %v.at`);
     for (const pushed of this.host.allocas) this.host.out.push(pushed);
     for (const pushed of this.host.body) this.host.out.push(pushed);
     this.host.out.push("}");

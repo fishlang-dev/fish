@@ -805,6 +805,9 @@ function sampled(folder: string): Program[] {
   made(folder);
   let chosen: Program[] = [];
   for (let i: usize = 0; i < cases.length; i += 10) {
+    // Programs nested as deep as fishc takes overflow the stack of one built without optimizing,
+    // as these tests are.
+    if (cases[i].file.startsWith("nesting-")) continue;
     const file = join(folder, `${cases[i].file}.fsh`);
     write(file, cases[i].src);
     chosen.push({ file, src: cases[i].src });

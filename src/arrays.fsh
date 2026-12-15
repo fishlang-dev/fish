@@ -149,7 +149,7 @@ export class Arrays<H extends CodegenHost> {
       }
       // An element's copy may panic: the elements copied so far, and the buffer, go with it.
       const made = cg.temp();
-      const line3 = `call ${t} ${cg.helper("copy", element as Exclude<Type, string>)}(${new Statements(cg).glueArgument(element, v)})`;
+      const line3 = `call ${t} ${cg.helper("copy", element as Exclude<Type, string>)}(${new Statements(cg).glueArgument("copy", element, v)})`;
       new Transfers(cg).unwinding(line3, made, (cg: Mut<H>) => {
         const built2 = new Arrays(cg).built(copy, i, i);
         cg.dispose(built2, type);
