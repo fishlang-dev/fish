@@ -476,7 +476,7 @@ test(
     assert(bad.code === 2, `exited with ${bad.code}`);
     assert(
       bad.err.includes(
-        "[--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks] [--timings] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj]",
+        "[--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--timings] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj]",
       ),
       `stderr:\n${bad.err}`,
     );

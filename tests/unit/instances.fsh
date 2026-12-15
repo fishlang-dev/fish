@@ -11,7 +11,7 @@ import { unreached } from "../../src/check.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { compile } from "../../src/main.fsh";
 import { newCompilation } from "../../src/compilation.fsh";
-import { checkedSource } from "../../src/queries.fsh";
+import { checkedSource, checkedSourceKeeping } from "../../src/queries.fsh";
 import type { Expr } from "../../src/parser.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import {
@@ -420,4 +420,53 @@ function main() { console.log(new Box(1).get(), new Box("a").get()); }`;
   } catch (e) {
     assert(false, (e as { message: string }).message);
   }
+});
+
+// The program as written loses its bodies before any body is checked in a build that checks once.
+// What still reads it, its marks and its classes' lifetimes, reads the same, and nothing a rebuild
+// could start from is given back.
+test("a plain check warns as a kept one does, and gives no parts to check again from", () => {
+  const src = `
+@allow("unused")
+function quiet(): void { const spare = 1; }
+function loud(): void { const heard = 1; }
+class View<A extends Lifetime> {
+  text: Ref<string, A>;
+  constructor(text: Ref<string, A>) { this.text = text; }
+  @allow("unused")
+  size(): usize { const spare = 1; return this.text.length; }
+  count(): usize { const heard = 1; return this.text.length; }
+}
+function main() {
+  quiet();
+  loud();
+  const text = "abc";
+  const view = new View(text);
+  console.log(view.size() + view.count());
+}`;
+  let warned: string[][] = [];
+  for (const plain of [false, true]) {
+    let session = cachedSession();
+    if (plain) session.plain = true;
+    let looked: string[] = [];
+    try {
+      const { checked, parts } = checkedSourceKeeping(
+        newCompilation(session),
+        program("class.fsh"),
+        src,
+        false,
+        looked,
+        new Map<string, string>(),
+        false,
+      );
+      assert((parts === undefined) === plain, "the parts kept");
+      warned.push(checked.warnings.map((w) => `${w.start}: ${w.message}`));
+    } catch (e) {
+      assert(false, (e as { message: string }).message);
+    }
+  }
+  assert(
+    warned[0].length === 2 && warned[0].join("\n") === warned[1].join("\n"),
+    `kept:\n${warned[0].join("\n")}\n--- plain\n${warned[1].join("\n")}`,
+  );
 });
