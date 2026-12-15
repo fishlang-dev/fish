@@ -36,7 +36,7 @@ function openParamIn(
   // A type holding itself is looked into once.
   if (typeof t === "string" || seen.has(t)) return undefined;
   seen.add(t);
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   if (r.kind === "param")
     return r.concrete !== undefined && !(r.within === true && typing.openWithin)
       ? openParamIn(typing, r.concrete, deep, seen)

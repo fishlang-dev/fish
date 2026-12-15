@@ -1552,14 +1552,16 @@ export class Typing {
 
   // A JsValue a program holds without knowing its type, not a package's handle of a known shape.
   isPlainJs(t: Type) {
-    const r = this.recOf(t);
-    return r?.kind === "block" && r.which === "JsValue" && r.of === "void";
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return r.kind === "block" && r.which === "JsValue" && r.of === "void";
   }
 
   // The same, or a reference to one.
   holdsPlainJs(t: Type) {
-    const r = this.recOf(t);
-    return this.isPlainJs(r?.kind === "ref" ? r.to : t);
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return this.isPlainJs(r.kind === "ref" ? r.to : t);
   }
 
   thrownBy(f: FutureType | HandleType | DynType): Type | undefined {
@@ -4419,7 +4421,7 @@ export class Typing {
   // The members of `union` a value of `type` can go into: the one it is, or else every one it
   // fits. The checker allows exactly one.
   membersFor(this: Mut<this>, type: Type, union: UnionType): Type[] {
-    const { members } = this.rec(union);
+    const members = this.recUnion(union).members.slice();
     if (members.includes(type)) return [type];
     const fitting = members.filter((m) => this.fits(type, m));
     // A JS value goes into the union's JS value, whichever declared shape each has.
@@ -4445,8 +4447,9 @@ export class Typing {
   }
 
   isUnknown(t: Type | undefined): boolean {
-    const r = this.recOf(t);
-    return r?.kind === "unknown" || (r?.kind === "union" && r.unknown === true);
+    if (t === undefined || typeof t === "string") return false;
+    const r = this.recRef(t);
+    return r.kind === "unknown" || (r.kind === "union" && r.unknown === true);
   }
 
   // Whether a value of `from` can be held by an `unknown`, noting the type it is held as. A type

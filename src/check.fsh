@@ -11475,7 +11475,7 @@ function abstractPart(typing: Ref<Typing>, t: Type): ClassType | undefined {
     t,
     (u) => {
       if (typeof u === "string") return false;
-      const r = typing.rec(u);
+      const r = typing.recRef(u);
       if (r.kind !== "class") return false;
       if (r.base !== undefined) bases.add(r.base);
       if (r.abstract === true && !bases.has(u)) found = u as ClassType;
@@ -11546,7 +11546,7 @@ function heldThrough(typing: Ref<Typing>, t: Type): Type {
 // Whether a type is a JsValue.
 function isJs(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return false;
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   return r.kind === "block" && r.which === "JsValue";
 }
 

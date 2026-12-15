@@ -581,7 +581,7 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
       const r =
         kind === undefined || typeof kind === "string"
           ? undefined
-          : typing.rec(kind);
+          : typing.recRef(kind);
       // A `kind` that is one of several literals is that literal only when it is among them.
       if (
         r !== undefined &&
@@ -607,7 +607,7 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
       // A nullable field may be either, and so may a JsValue or a field whose type isn't known yet.
       if (typing.holdsPlainJs(found.type)) return "both";
       if (typeof found.type === "string") return "no";
-      const r = typing.rec(found.type);
+      const r = typing.recRef(found.type);
       if (r.kind === "union") return r.members.includes("null") ? "both" : "no";
       return r.kind === "param" || r.kind === "unknown" || r.kind === "ref"
         ? "both"
