@@ -1,4 +1,9 @@
-import { bodyOf, type InstanceId, type LocalId } from "./arenas.fsh";
+import {
+  bodyOf,
+  statementsOf,
+  type InstanceId,
+  type LocalId,
+} from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
 import {
   catalogued,
@@ -192,7 +197,7 @@ function summarize(tables: Ref<Tables>, st: Mut<State>, id: InstanceId): void {
       }
     }
   }
-  statements(tables, st, b.body);
+  statements(tables, st, statementsOf(tables.arenas, i));
   st.summaries.set(id, st.sum.clone());
 }
 

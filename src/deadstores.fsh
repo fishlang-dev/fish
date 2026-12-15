@@ -1,5 +1,6 @@
 import {
   bodyOf,
+  statementsOf,
   type Instance,
   type InstanceId,
   type LocalId,
@@ -84,7 +85,7 @@ export function deadStores(
       caught: none(),
       stores: new Map(),
     };
-    stmts(tables, i, p, b.body, none());
+    stmts(tables, i, p, statementsOf(tables.arenas, i), none());
     for (const s of p.stores.values()) {
       const seen = found.get(s.start);
       found.set(s.start, {
