@@ -2039,10 +2039,8 @@ function readied(
   if (key !== "" && shim === undefined)
     writeOutput(key, split.cached, split.program, marks, names, made.warnings);
   const building = together(session, caches);
-  // The marks choose as the whole IR would, unless a unit's source is made from the IR itself.
-  const chosenBy = callsIdentity(ir) ? ir : [marks];
   return {
-    natives: nativesOf(chosenBy, release, target, leaks, profile),
+    natives: nativesOf(chosenBy(marks, split), release, target, leaks, profile),
     split,
     shim,
     warnings: made.warnings,
@@ -2077,19 +2075,26 @@ function linkedFrom(
   let session = compilation.session;
   if (session.timings !== undefined)
     session.timings!.notes.set("check", "output cache hit");
-  const marks = [found.marks];
+  const npm = npmPartsIn(linesWith([found.marks], NPM_MARK));
   const times: [string, f64][] = [];
+  const split = { cached: found.units, program: found.program, times };
   let warnings = found.warnings;
   for (let i: usize = 0; i < warnings.length; i++)
     warnings[i]!.sources = [...prepared.loaded.sources];
   return {
-    natives: nativesOf(marks, release, target, leaks, profile),
-    split: { cached: found.units, program: found.program, times },
+    natives: nativesOf(
+      chosenBy(found.marks, split),
+      release,
+      target,
+      leaks,
+      profile,
+    ),
+    split,
     shim: undefined,
     warnings,
     building: together(session, caches),
     names: found.names,
-    npm: npmPartsIn(linesWith(marks, NPM_MARK)),
+    npm,
   };
 }
 
@@ -2104,6 +2109,23 @@ export function runtimeMarks(ir: Ref<string[]>): string {
     for (const line of linesWith(ir, mark))
       if (line.startsWith(mark)) out.push(line);
   return out.join("\n");
+}
+
+// What `nativesOf` reads for a split build: its marks, and when the program reads process.build, a
+// digest of each unit, which its hash is made of. A build from a kept output so gives the hash the
+// build that kept it gave, and the whole IR is never hashed at once, which stage 0's `Hash` holds
+// in memory until the digest.
+function chosenBy(
+  marks: string,
+  split: Ref<{ cached: Unit[]; program: string }>,
+): string[] {
+  let out = [marks];
+  if (!callsIdentity([marks])) return out;
+  const digest = (text: string) =>
+    `; ${createHash("sha256").update(text).digest("hex")}`;
+  out.push(digest(split.program));
+  for (const u of split.cached) out.push(digest(u.stdin ?? ""));
+  return out;
 }
 
 // For each symbol starting with `prefix` the IR names outside its comments, the first line calling
@@ -2227,7 +2249,13 @@ export function builtKept(
   if (units !== undefined) known = units;
   linked(
     building,
-    nativesOf(ir, release, target, leaks, profile),
+    nativesOf(
+      chosenBy(runtimeMarks(ir), split),
+      release,
+      target,
+      leaks,
+      profile,
+    ),
     split,
     out,
     release,
