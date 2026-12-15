@@ -214,3 +214,82 @@ export function changes(before: Ref<Row[]>, after: Ref<Row[]>): Change[] {
   });
   return changed;
 }
+
+// What one place copied, as a `--copies` build counts it: `cloned` of its `bytes` into the blocks a
+// clone makes, the rest structs stored; and the bytes allocated there still live, from the leak report.
+export type Copied = {
+  site: string;
+  name: string;
+  count: usize;
+  bytes: usize;
+  cloned: usize;
+  live: usize;
+};
+
+const COPIED = /^fish: copied (\d+) times \((\d+) bytes\)$/;
+
+// The copies in `text`, a `--copies` build's whole stderr, most bytes first, and that text without
+// them, which is a `--leaks` build's.
+export function copies(text: string): {
+  before: string;
+  bytes: usize;
+  rows: Copied[];
+} throws Error {
+  const lines = text.split("\n");
+  const at = lines.findIndex((l) => COPIED.test(l));
+  if (at < 0)
+    throw new Error(
+      "no report of copies: a '--copies' build prints one at exit",
+    );
+  const before = lines.slice(0, at).join("\n");
+  const bytes = int(COPIED.exec(lines[at as usize]!)![2]!);
+  let live = new Map<string, usize>();
+  const left = sites(before);
+  for (const r of left.rows) live.set(`${r.name} ${r.site}`, r.bytes);
+  let rows: Copied[] = [];
+  for (const line of lines.slice(at + 1)) {
+    if (line === "") continue;
+    const row = /^  (\d+) copies, (\d+) bytes, (\d+) cloned, (.+)$/.exec(line);
+    if (row === null) throw new Error(`can't read the report's row '${line}'`);
+    const r = placed(row[4]!, int(row[1]!), int(row[2]!));
+    rows.push({
+      site: r.site,
+      name: r.name,
+      count: r.count,
+      bytes: r.bytes,
+      cloned: int(row[3]!),
+      live: live.get(`${r.name} ${r.site}`) ?? 0,
+    });
+  }
+  return { before, bytes, rows: mostCopied(rows) };
+}
+
+// The places summed per function, a function's as one, most bytes first.
+export function copiedByFunction(rows: Ref<Copied[]>): Copied[] {
+  let at = new Map<string, usize>();
+  let out: Copied[] = [];
+  for (const r of rows) {
+    const known = at.get(r.name);
+    if (known === undefined) {
+      at.set(r.name, out.length);
+      out.push({ ...r, site: "" });
+      continue;
+    }
+    out[known!]!.count += r.count;
+    out[known!]!.bytes += r.bytes;
+    out[known!]!.cloned += r.cloned;
+    out[known!]!.live += r.live;
+  }
+  return mostCopied(out);
+}
+
+function mostCopied(rows: Copied[]): Copied[] {
+  let sorted = rows;
+  sorted.sort((a, b) => {
+    if (a.bytes !== b.bytes) return a.bytes > b.bytes ? -1 : 1;
+    const x = `${a.name} ${a.site}`;
+    const y = `${b.name} ${b.site}`;
+    return x < y ? -1 : x > y ? 1 : 0;
+  });
+  return sorted;
+}
