@@ -526,7 +526,11 @@ export class Expecting<C extends Context> {
     }
     // A generic function value meeting a function type that isn't generic is the one instance
     // that type gives it: an arrow calling it, its parameters typed from there.
-    const r = recOf(this.typing(), t);
+    const kind = this.typing().kindOf(t);
+    const r =
+      kind === "function" || kind === "dyn"
+        ? recOf(this.typing(), t)
+        : undefined;
     let instance = r?.kind === "function" && r.generic === undefined;
     if (r?.kind === "dyn" && this.isCallable(t)) {
       const callable = recOf(this.typing(), this.typing().callableOf.get(r.of));
@@ -2505,6 +2509,7 @@ export class Expecting<C extends Context> {
   // Option, as an optional field's.
   boxedIn(this: Mut<this>, t: Type): DynType | undefined {
     if (this.boxesInto(t)) return t as DynType;
+    if (this.typing().kindOf(t) !== "union") return undefined;
     const r = recOf(this.typing(), t);
     if (
       r?.kind === "union" &&
@@ -2520,6 +2525,7 @@ export class Expecting<C extends Context> {
   // Whether a value meeting `u` is boxed into it: a Dyn of an interface, not of a function or a
   // promise.
   private boxesInto(this: Mut<this>, u: Type): boolean {
+    if (this.typing().kindOf(u) !== "dyn") return false;
     const r = recOf(this.typing(), u);
     if (r?.kind !== "dyn") return false;
     const of = r.of;
