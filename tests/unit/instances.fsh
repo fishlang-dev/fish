@@ -401,7 +401,7 @@ function main() { console.log(new Box(1).get(), new Box("a").get()); }`;
   try {
     const { checked } = checkedSource(
       newCompilation(cachedSession()),
-      "main.fsh",
+      program("class.fsh"),
       src,
       false,
       looked,
