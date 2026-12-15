@@ -722,15 +722,17 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
 // A library C can call: an archive to link, or a shared library to load.
 export type Library = "static" | "shared";
 // What a build is profiled for: stack samples (true), live memory by allocation site ("heap"), the
-// async runtime's timeline ("trace"), or nothing.
-export type Profiling = boolean | "heap" | "trace";
+// async runtime's timeline ("trace"), the bytes each place copies ("copies"), or nothing.
+export type Profiling = boolean | "heap" | "trace" | "copies";
 
 function profilingFlag(profile: Profiling): string {
   return profile === "heap"
     ? "--heap-profile"
     : profile === "trace"
       ? "--trace-runtime"
-      : "--profile";
+      : profile === "copies"
+        ? "--copies"
+        : "--profile";
 }
 
 export { analyze } from "./analysis.fsh";
@@ -1990,7 +1992,7 @@ function readied(
           panic,
           leaks,
           debug,
-          profile === "heap" || profile === "trace"
+          profile === "heap" || profile === "trace" || profile === "copies"
             ? profile
             : profile
               ? "cpu"
@@ -6196,7 +6198,9 @@ export function runtimeUnits(
           ? ["-DFSH_HEAP_PROFILE"]
           : profile === "trace"
             ? ["-DFSH_TRACE_RUNTIME"]
-            : none),
+            : profile === "copies"
+              ? ["-DFSH_COPY_SITES"]
+              : none),
     ],
     stdin: source,
     inputs: js ? files(engineDir()) : none,
@@ -10068,6 +10072,7 @@ async function main(): Promise<void> {
           range: { type: "string" },
           fix: { type: "boolean" },
           leaks: { type: "boolean" },
+          copies: { type: "boolean" },
           profile: { type: "boolean" },
           "heap-profile": { type: "boolean" },
           "trace-runtime": { type: "boolean" },
@@ -12904,7 +12909,8 @@ async function main(): Promise<void> {
         : "static";
   const release = values.release === true;
   const size = values["release-size"] === true;
-  const leaks = values.leaks === true;
+  // A `--copies` build reports what is live at each place beside what it copies there.
+  const leaks = values.leaks === true || values.copies === true;
   if (values.opt !== undefined && command !== "build")
     fail(
       `fishc ${command ?? ""}: '--opt' sets a build's optimization level; build with 'fishc build --opt=<level>'`,
@@ -12936,14 +12942,29 @@ async function main(): Promise<void> {
     fail(
       `fishc ${command ?? ""}: '--trace-runtime' and '${values.profile === true ? "--profile" : "--heap-profile"}' each instrument the program on their own; build with one of them`,
     );
+  if (values.copies === true && command !== "build")
+    fail(
+      `fishc ${command ?? ""}: '--copies' counts what a program copies; build it with 'fishc build --copies' and run that`,
+    );
+  if (
+    values.copies === true &&
+    (values.profile === true ||
+      values["heap-profile"] === true ||
+      values["trace-runtime"] === true)
+  )
+    fail(
+      "fishc build: '--copies' instruments the program on its own; leave out '--profile', '--heap-profile' and '--trace-runtime'",
+    );
   const profile: Profiling =
-    values.profile === true
-      ? true
-      : values["heap-profile"] === true
-        ? "heap"
-        : values["trace-runtime"] === true
-          ? "trace"
-          : false;
+    values.copies === true
+      ? "copies"
+      : values.profile === true
+        ? true
+        : values["heap-profile"] === true
+          ? "heap"
+          : values["trace-runtime"] === true
+            ? "trace"
+            : false;
   if (
     (values["pgo-instrument"] === true || values.pgo !== undefined) &&
     command !== "build"

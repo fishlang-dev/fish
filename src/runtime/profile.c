@@ -42,6 +42,39 @@ static void fsh_leak_report(void) {
 }
 #endif
 
+#ifdef FSH_COPY_SITES
+// What each place copied, a place met twice, as a name kept in two units is, summed as one.
+static void fsh_copy_report(void) {
+  pthread_mutex_lock(&fsh_copies_lock);
+  fsh_copy *all = malloc(FSH_COPIES * sizeof(fsh_copy));
+  if (!all) abort();
+  int64_t n = 0, count = 0, bytes = 0;
+  for (int64_t i = 0; i < FSH_COPIES; i++) if (fsh_copies[i].used) all[n++] = fsh_copies[i];
+  pthread_mutex_unlock(&fsh_copies_lock);
+  qsort(all, n, sizeof(fsh_copy), fsh_copy_by_site);
+  int64_t groups = 0;
+  for (int64_t i = 0; i < n; i++) {
+    count += all[i].count;
+    bytes += all[i].bytes;
+    if (groups > 0 && fsh_copy_by_site(&all[groups - 1], &all[i]) == 0) {
+      all[groups - 1].count += all[i].count;
+      all[groups - 1].bytes += all[i].bytes;
+      all[groups - 1].cloned += all[i].cloned;
+    } else all[groups++] = all[i];
+  }
+  fflush(NULL);
+  fprintf(stderr, "fish: copied %lld times (%lld bytes)\n", (long long)count, (long long)bytes);
+  for (int64_t i = 0; i < groups; i++) {
+    fsh_copy *g = &all[i];
+    fprintf(stderr, "  %lld copies, %lld bytes, %lld cloned, ", (long long)g->count, (long long)g->bytes, (long long)g->cloned);
+    if (!g->name) fputs("at <runtime>\n", stderr);
+    else if (g->site) fprintf(stderr, "at %s in %s\n", g->site, g->name);
+    else fprintf(stderr, "in %s\n", g->name);
+  }
+  free(all);
+}
+#endif
+
 #ifdef FSH_HEAP_PROFILE
 // The heap profiler: about one allocation in each 512 KiB allocated is sampled, by a countdown of
 // bytes each thread draws from an exponential distribution, as Go's and tcmalloc's are, so a

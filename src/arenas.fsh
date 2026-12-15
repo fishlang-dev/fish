@@ -127,6 +127,25 @@ export class Arenas {
     this.lowered[at - 1]![0]!.body = [];
   }
 
+  // Empties each body no concrete instance is of, once nothing checks it again: a generic body
+  // is compiled only through its instances, and a class's member only when something calls it.
+  // Signatures stay, as a call is compiled from them.
+  dropUncompiled(this: Mut<this>): void {
+    let kept = new Set<BodyId>();
+    for (let at: usize = 0; at < this.instances.length; at++) {
+      const i: Ref<Instance> = this.instances[at]![0]!;
+      if (i.concrete && i.retired !== true) kept.add(i.body);
+    }
+    for (let at: usize = 0; at < this.bodies.length; at++)
+      if (!kept.has((at + 1) as BodyId)) this.bodies[at]![0]!.body = [];
+  }
+
+  // Forgets the syntax classes were declared from, once checking has ended.
+  dropClassNodes(this: Mut<this>): void {
+    this.classNodes = [];
+    this.classNodeAt = new Map<usize, usize>();
+  }
+
   // An instance, a body, a local or a class to change in place.
   instanceMut(this: Mut<this>, id: InstanceId): Mut<Instance> {
     return this.instances[id - 1]![0]!;

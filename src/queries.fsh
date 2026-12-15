@@ -419,8 +419,9 @@ function rechecked(
     k.loaded.sources[s]!.moves = moves;
     k.contents.set(k.loaded.modules[index]!.path, now);
   }
+  if (k.parts === undefined) return spent(k);
   let { checked, parts, loaded, contents } = k;
-  let done = recheckedSourced(checked, parts, bodies, loaded.sources);
+  let done = recheckedSourced(checked, parts!, bodies, loaded.sources);
   if (done.fallback !== undefined) {
     let { tables } = done.checked;
     return { done: undefined, session: tables.session };
@@ -494,7 +495,7 @@ export function checkedSourceKeeping(
   looked: Mut<string[]>,
   open: Ref<Map<string, string>>,
   editing: boolean,
-): { checked: Checked; loaded: Loaded; parts: CheckerParts } {
+): { checked: Checked; loaded: Loaded; parts: CheckerParts | undefined } {
   let program = compilation;
   let modules = loadedFrom(program, file, src, looked, open);
   stopAfter(program.session, "parse");
@@ -509,7 +510,7 @@ export function checkedLoaded(
   loaded: Loaded,
   taken: Set<string> | false,
   editing: boolean,
-): { checked: Checked; loaded: Loaded; parts: CheckerParts } {
+): { checked: Checked; loaded: Loaded; parts: CheckerParts | undefined } {
   let program = compilation;
   let modules = loaded;
   const library = taken !== false;
@@ -613,7 +614,7 @@ function checkedSourced(
   sources: Ref<Source[]>,
   module: boolean,
   syntax: CompileError[],
-): { checked: Checked; parts: CheckerParts } {
+): { checked: Checked; parts: CheckerParts | undefined } {
   const clean = syntax.length === 0;
   try {
     if (clean) return checkKeeping(compilation, program, taken, false, module);
@@ -674,7 +675,7 @@ export function checkedProgram(
   sources: Ref<Source[]>,
   module = false,
   syntax: CompileError[] = [],
-): { checked: Checked; parts: CheckerParts } {
+): { checked: Checked; parts: CheckerParts | undefined } {
   const started = stageStart(compilation.session);
   let done = checkedSourced(
     compilation,

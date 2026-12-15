@@ -474,6 +474,9 @@ fsh_map *fsh_rt_map_copy(fsh_map *m) {
     memcpy(c->index, m->index, m->slots * sizeof(int64_t));
   }
   for (int64_t i = 0; i < c->used; i++) if (fsh_map_entry(c, i)->state == 1) fsh_map_entry(c, i)->state = 3;
+#ifdef FSH_COPY_SITES
+  fsh_rt_cloned(sizeof(fsh_map) + (m->cap ? m->used * m->size + m->slots * (int64_t)sizeof(int64_t) : 0));
+#endif
   return c;
 }
 

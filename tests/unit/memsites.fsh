@@ -7,12 +7,15 @@ import { join } from "std:path";
 import {
   byFunction,
   changes,
+  copiedByFunction,
+  copies,
   largest,
   readSnapshot,
   sites,
   snapshot,
   snapshotJson,
   total,
+  type Copied,
   type Report,
   type Snapshot,
 } from "../../scripts/sites.fsh";
@@ -227,6 +230,81 @@ test(
         `${stage}: exited with ${ran.status ?? -1}:\n${err}`,
       );
     }
+    removed(root);
+  },
+  { timeout: 60_000 },
+);
+
+test("a --copies report is read beside what each place left live, most bytes first", () => {
+  const text = `${report()}fish: copied 7 times (900 bytes)
+  4 copies, 200 bytes, 0 cloned, at src/a.fsh:1:2 in f
+  2 copies, 600 bytes, 500 cloned, at src/rebuild.fsh:4300:3 in cloneExpr
+  1 copies, 100 bytes, 100 cloned, at src/rebuild.fsh:9:9 in cloneExpr
+`;
+  try {
+    const got = copies(text);
+    assert(
+      got.before === report().trimEnd() && got.bytes === 900,
+      `what came before, and the total: ${got.bytes}`,
+    );
+    const first: Ref<Copied> = got.rows[0]!;
+    assert(
+      first.site === "src/rebuild.fsh:4300:3" &&
+        first.cloned === 500 &&
+        first.live === 1000,
+      `the most copied, with what is live there: ${JSON.stringify(first)}`,
+    );
+    const functions = copiedByFunction(got.rows);
+    assert(
+      functions.length === 2 &&
+        functions[0]!.name === "cloneExpr" &&
+        functions[0]!.bytes === 700 &&
+        functions[0]!.count === 3,
+      "cloneExpr's two places as one",
+    );
+  } catch (e) {
+    assert(false, (e as { message: string }).message);
+  }
+});
+
+test(
+  "a --copies build counts the blocks its clones fill and the structs it stores, by place",
+  () => {
+    const root = scratch("fish-copies-");
+    const file = join(root, "main.fsh");
+    const src = `type P = { a: i64; b: i64; tags: i64[] };
+
+function twice(p: Ref<P>): P {
+  return p.clone();
+}
+
+function main() {
+  const p: P = { a: 1, b: 2, tags: [1, 2, 3, 4] };
+  for (let i = 0; i < 10; i++) blackBox(twice(p));
+}
+`;
+    try {
+      writeFileSync(file, src);
+    } catch (e) {
+      assert(false, `can't write ${file}: ${e.message}`);
+    }
+    const out = join(root, "main");
+    const built = spawnSync(fishcPath(), [
+      "build",
+      file,
+      "--copies",
+      "-o",
+      out,
+    ]);
+    assert(built.status === 0, `building:\n${text(built.stderr)}`);
+    const ran = spawnSync(out, []);
+    const err = text(ran.stderr);
+    // Ten clones of a four-element i64 array.
+    assert(
+      ran.status === 0 &&
+        / 320 cloned, at \S*main\.fsh:4:\d+ in twice/.test(err),
+      `the report:\n${err}`,
+    );
     removed(root);
   },
   { timeout: 60_000 },
