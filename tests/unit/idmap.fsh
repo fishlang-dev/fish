@@ -1,4 +1,4 @@
-// The compact id-keyed table behind the per-node tables, checked against `Map`.
+// The compact tables keyed by id, checked against `Map`.
 import { IdMap } from "../../src/idmap.fsh";
 
 test("an id map agrees with Map through sets, replacements and deletes", () => {
@@ -16,8 +16,8 @@ test("an id map agrees with Map through sets, replacements and deletes", () => {
     assert(mine.get(id) === map.get(id) && mine.has(id) === map.has(id));
     assert(mine.size === map.size);
   }
-  assert([...mine.keys()].join() === [...map.keys()].join());
-  assert([...mine.values()].join() === [...map.values()].join());
+  const values = mine.ids().map((id) => mine.get(id)!);
+  assert(values.join() === [...map.values()].join());
   assert(mine.ids().join() === [...map.keys()].join());
 });
 
