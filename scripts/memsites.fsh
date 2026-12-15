@@ -3,9 +3,11 @@
 // report its runtime prints at exit. Bytes are what was asked for: a `--leaks` build adds a header
 // to each block, so the process is resident at more than the total here.
 //   fishc run scripts/build.fsh -- --leaks -o build/fishc-leaks
+// The stages are FISH_MEM_STOP's: `moves` is when the last body has been move-checked, `split` just
+// before clang starts, which needs a `build` with objects to make, as with a FISH_CACHE_DIR of its own.
 // `--json <path>` also writes every row to a snapshot, and `--diff` compares two snapshots, runs no
 // fishc, and prints what changed by function and by site, the largest change first.
-//   fishc run scripts/memsites.fsh -- <parse|check|codegen> [--fishc <path>] [--top <n>] [--json <path>] <fishc arguments>
+//   fishc run scripts/memsites.fsh -- <parse|moves|check|codegen|split> [--fishc <path>] [--top <n>] [--json <path>] <fishc arguments>
 //   fishc run scripts/memsites.fsh -- --diff <before.json> <after.json> [--top <n>]
 // as in `fishc run scripts/memsites.fsh -- check check src/main.fsh`.
 import { existsSync, readFileSync, writeFileSync } from "std:fs";
@@ -24,8 +26,9 @@ import {
 } from "./sites.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
+const STAGES = ["parse", "moves", "check", "codegen", "split"];
 const USAGE =
-  "usage: fishc run scripts/memsites.fsh -- <parse|check|codegen> [--fishc <path>] [--top <n>] [--json <path>] <fishc arguments>\n       fishc run scripts/memsites.fsh -- --diff <before.json> <after.json> [--top <n>]";
+  "usage: fishc run scripts/memsites.fsh -- <parse|moves|check|codegen|split> [--fishc <path>] [--top <n>] [--json <path>] <fishc arguments>\n       fishc run scripts/memsites.fsh -- --diff <before.json> <after.json> [--top <n>]";
 
 function fail(message: string): never {
   console.error(`memsites: ${message}`);
@@ -100,8 +103,7 @@ function main(): void throws IoError {
   const args = process.argv.slice(2);
   const stage = args.length > 0 ? args[0]! : "";
   const diffing = stage === "--diff";
-  if (!diffing && stage !== "parse" && stage !== "check" && stage !== "codegen")
-    fail(USAGE);
+  if (!diffing && !STAGES.includes(stage)) fail(USAGE);
   let fishc = join(ROOT, "build", "fishc-leaks");
   let top: usize = 30;
   let json = "";

@@ -19,6 +19,7 @@ import {
   fileStart,
   newDeclarations,
   newTables,
+  stopAfter,
   timingEnd,
   tookNotes,
   timingStart,
@@ -3899,6 +3900,7 @@ class Checker
       }
     }
     this.drain();
+    stopAfter(this.tables.session, "moves");
     // What follows reads every body's results.
     return this.finish();
   }
