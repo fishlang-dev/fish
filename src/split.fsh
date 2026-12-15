@@ -135,18 +135,6 @@ export class Functions {
     }
   }
 
-  // The SHA-256 of the file's text, in hex.
-  digest(): string throws IoError {
-    let hash = createHash("sha256");
-    let at: i64 = 0;
-    while (at < this.end) {
-      const n = Math.min(this.end - at, 1 << 20);
-      hash.update(this.read(at, n));
-      at += n;
-    }
-    return hash.digest("hex");
-  }
-
   // The file's `length` bytes from `at`.
   private read(at: i64, length: i64): u8[] throws IoError {
     let bytes: u8[] = new Array(length as usize).fill(0 as u8);
