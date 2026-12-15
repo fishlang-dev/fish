@@ -4369,8 +4369,9 @@ class Checker
         let swap = new TypeMap<Type, Type>();
         const concrete = this.tables.arenas.instanceOf(id).concrete;
         let calls: [usize, InstanceId][] = [];
-        for (const [e, target] of this.tables.arenas.instanceOf(id).calls)
-          calls.push([e.id, target]);
+        const called = this.tables.arenas.instanceOf(id).calls;
+        for (const site of called.ids())
+          calls.push([site, called.getById(site)!]);
         for (const [site, target] of calls) {
           const had = this.tables.arenas.instanceOf(id).types.getById(site);
           const callee = this.tables.arenas.instanceOf(target);
