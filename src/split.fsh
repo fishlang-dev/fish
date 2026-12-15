@@ -463,18 +463,26 @@ export function split(
   let divided = new Map<string, i64>();
   if (limit > 0) {
     let filled = new Map<string, usize>();
+    // A std part over half full ends after a function whose own length says so, so one more
+    // function a program uses moves the end of its part only, not of every part after it.
+    let ends = false;
     for (const item of all) {
       if (item.kind !== "define") continue;
       const group = where.get(item.key) ?? "";
       if (group !== "" && group !== STD && !groups.has(group)) continue;
       let n = divided.get(group) ?? 1;
       let size = filled.get(group) ?? 0;
-      if (size > 0 && size + item.text.length > limit) {
+      if (
+        size > 0 &&
+        (size + item.text.length > limit ||
+          (group === STD && ends && size > limit / 2))
+      ) {
         n++;
         size = 0;
         divided.set(group, n);
       }
       filled.set(group, size + item.text.length);
+      if (group === STD) ends = item.text.length % 16 === 0;
       if (n > 1) where.set(item.key, `${group}#${n}`);
     }
   }
