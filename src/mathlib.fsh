@@ -17,7 +17,7 @@ import {
 import { availableParallelism, tmpdir } from "std:os";
 import { basename, dirname, join } from "std:path";
 import { runBuildScript } from "./buildscript.fsh";
-import { newSession, type Session } from "./compilation.fsh";
+import { newSession, stopAfter, type Session } from "./compilation.fsh";
 import { scalarUses } from "./layout.fsh";
 import { joinBuilds } from "./objectcache.fsh";
 import { cacheDir } from "./target.fsh";
@@ -574,6 +574,7 @@ export function cachedObjects(
     costs.push(cost);
   }
   const half = machineMemory() / 2;
+  stopAfter(session, "split");
   compiledTogether(
     session.cc ?? "clang",
     units,

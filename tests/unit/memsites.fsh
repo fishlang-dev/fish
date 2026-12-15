@@ -1,5 +1,9 @@
 // The report a `--leaks` build prints at exit, read by scripts/sites.fsh: its rows, the sums per
-// function, and what a row that can't be read does. In process, importing only the script.
+// function, and what a row that can't be read does, in process; and the stages a build can be
+// stopped after for it, by the fishc FISHC names.
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import {
   byFunction,
   changes,
@@ -12,6 +16,7 @@ import {
   type Report,
   type Snapshot,
 } from "../../scripts/sites.fsh";
+import { fishcPath, removed, scratch, text } from "./support.fsh";
 
 // A function, not a top-level const: comptime would have to run `join` to bake one.
 function report(): string {
@@ -195,3 +200,34 @@ test("changes count a row in one snapshot only as 0 in the other, and sort by th
     "a row only before, a shrink sorted by its size",
   );
 });
+
+test(
+  "FISH_MEM_STOP ends a build after each stage it names, before clang makes anything",
+  () => {
+    const root = scratch("fish-memstop-");
+    const file = join(root, "main.fsh");
+    try {
+      writeFileSync(file, 'function main() {\n  console.log("ran");\n}\n');
+    } catch (e) {
+      assert(false, `can't write ${file}: ${e.message}`);
+    }
+    for (const stage of ["parse", "moves", "check", "codegen", "split"]) {
+      const ran = spawnSync("env", [
+        `FISH_CACHE_DIR=${join(root, "cache")}`,
+        `FISH_MEM_STOP=${stage}`,
+        fishcPath(),
+        "build",
+        file,
+        "-o",
+        join(root, "main"),
+      ]);
+      const err = text(ran.stderr);
+      assert(
+        ran.status === 0 && err.includes(`fishc: stopped after ${stage}, as`),
+        `${stage}: exited with ${ran.status ?? -1}:\n${err}`,
+      );
+    }
+    removed(root);
+  },
+  { timeout: 60_000 },
+);
