@@ -1748,7 +1748,7 @@ test("a module's marks name each runtime function once and choose the units the 
     `the marks hold each call:\n${marks}`,
   );
   try {
-    const named = (given: string[]) =>
+    const named = (given: Ref<string[]>) =>
       runtimeUnits(given, false)
         .map((u) => u.name)
         .join(" ");
