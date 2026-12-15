@@ -382,7 +382,7 @@ export const TCP_OPTIONS = [
 export function holdsPinned(typing: Ref<Typing>, t: Type): boolean {
   return typing.holdsPart(t, (u) => {
     if (typeof u === "string") return false;
-    const r = typing.rec(u);
+    const r = typing.recRef(u);
     return (
       (r.kind === "interior" && r.which !== "Cell") ||
       (r.kind === "block" &&

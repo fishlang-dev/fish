@@ -15,6 +15,7 @@ import {
   snapshot,
   snapshotJson,
   total,
+  type Copied,
   type Report,
   type Snapshot,
 } from "../../scripts/sites.fsh";
@@ -246,12 +247,12 @@ test("a --copies report is read beside what each place left live, most bytes fir
       got.before === report().trimEnd() && got.bytes === 900,
       `what came before, and the total: ${got.bytes}`,
     );
-    const first = got.rows[0]!;
+    const first: Ref<Copied> = got.rows[0]!;
     assert(
       first.site === "src/rebuild.fsh:4300:3" &&
         first.cloned === 500 &&
         first.live === 1000,
-      `the most copied, with what is live there: ${first}`,
+      `the most copied, with what is live there: ${JSON.stringify(first)}`,
     );
     const functions = copiedByFunction(got.rows);
     assert(
