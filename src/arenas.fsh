@@ -1,4 +1,4 @@
-import type { BodyId, ClassId, InstanceId, LocalId } from "./ids.fsh";
+import type { BodyId, ClassId, InstanceId, LocalId, TreeId } from "./ids.fsh";
 import type { PatternInfo } from "./match.fsh";
 import { NodeMap, NodeSet, SiteTable } from "./nodes.fsh";
 import type {
@@ -27,7 +27,7 @@ import type {
   Type,
 } from "./typing.fsh";
 
-export type { BodyId, ClassId, InstanceId, LocalId } from "./ids.fsh";
+export type { BodyId, ClassId, InstanceId, LocalId, TreeId } from "./ids.fsh";
 
 // The body an instance checks, from its compilation's arena.
 export function bodyOf<A extends Lifetime>(
@@ -40,6 +40,14 @@ export function bodyOf<A extends Lifetime>(
     : arenas.bodyOf(instance.body);
 }
 
+// The statements of the body an instance checks.
+export function statementsOf<A extends Lifetime>(
+  arenas: Ref<Arenas, A>,
+  instance: Ref<Instance>,
+): Ref<Stmt[], A> {
+  return arenas.treeOf(bodyOf(arenas, instance).tree);
+}
+
 // A compilation's instances, bodies, locals and classes, each kept where it is made and named by
 // its id, which is how the others refer to it. Each instance and body sits alone in a slot of its
 // own, so one can be taken out and put back without moving the rest of its arena.
@@ -47,6 +55,10 @@ export class Arenas {
   private instances: Instance[][] = [];
   private bodies: Body[][] = [];
   private lowered: Body[][] = [];
+  // Each body's statements, which a generic class's instances share member by member, and where
+  // a shared member's are by the member's node id.
+  private trees: Stmt[][] = [];
+  private treeAt = new Map<usize, TreeId>();
   private locals: Local[] = [];
   private classes: ClassInfo[] = [];
   // Each class's syntax, kept once however many classes are declared from it, as a generic
@@ -97,18 +109,44 @@ export class Arenas {
     return out;
   }
 
+  treeOf(id: TreeId): Ref<Stmt[]> {
+    return this.trees[id - 1]!;
+  }
+
+  treeMut(this: Mut<this>, id: TreeId): Mut<Stmt[]> {
+    return this.trees[id - 1]!;
+  }
+
+  setTree(this: Mut<this>, id: TreeId, statements: Stmt[]): void {
+    this.trees[id - 1] = statements;
+  }
+
+  // Takes a body's statements out, leaving none, so they can be read while the arena changes;
+  // `setTree` puts them back.
+  takeTree(this: Mut<this>, id: TreeId): Stmt[] {
+    return this.trees[id - 1]!.splice(0);
+  }
+
+  // Whether a class member's statements are kept, for the next class declared from its node.
+  holdsMember(member: usize): boolean {
+    return this.treeAt.has(member);
+  }
+
+  private addTree(this: Mut<this>, statements: Stmt[]): TreeId {
+    this.trees.push(statements);
+    return this.trees.length as TreeId;
+  }
+
   // A body as one instance's check lowered it, kept apart from the body every other instance
   // reads: where it is kept, counted from 1. It carries the body's own ids.
-  addLowered(this: Mut<this>, body: Body): usize {
-    this.lowered.push([body]);
+  addLowered(this: Mut<this>, body: Body, statements: Stmt[]): usize {
+    let own = body;
+    own.tree = this.addTree(statements);
+    this.lowered.push([own]);
     return this.lowered.length;
   }
 
   loweredOf(at: usize): Ref<Body> {
-    return this.lowered[at - 1]![0]!;
-  }
-
-  loweredMut(this: Mut<this>, at: usize): Mut<Body> {
     return this.lowered[at - 1]![0]!;
   }
 
@@ -124,20 +162,20 @@ export class Arenas {
 
   // Empties one, when its instance is checked again or is never compiled.
   dropLowered(this: Mut<this>, at: usize): void {
-    this.lowered[at - 1]![0]!.body = [];
+    this.setTree(this.lowered[at - 1]![0]!.tree, []);
   }
 
-  // Empties each body no concrete instance is of, once nothing checks it again: a generic body
-  // is compiled only through its instances, and a class's member only when something calls it.
-  // Signatures stay, as a call is compiled from them.
+  // Empties each tree no concrete instance is compiled from, once nothing checks one again: a
+  // generic body is compiled only through its instances, and a class's member only when something
+  // calls it. Signatures stay, as a call is compiled from them.
   dropUncompiled(this: Mut<this>): void {
-    let kept = new Set<BodyId>();
+    let kept = new Set<TreeId>();
     for (let at: usize = 0; at < this.instances.length; at++) {
       const i: Ref<Instance> = this.instances[at]![0]!;
-      if (i.concrete && i.retired !== true) kept.add(i.body);
+      if (i.concrete && i.retired !== true) kept.add(bodyOf(this, i).tree);
     }
-    for (let at: usize = 0; at < this.bodies.length; at++)
-      if (!kept.has((at + 1) as BodyId)) this.bodies[at]![0]!.body = [];
+    for (let at: usize = 0; at < this.trees.length; at++)
+      if (!kept.has((at + 1) as TreeId)) this.trees[at] = [];
   }
 
   // Forgets the syntax classes were declared from, once checking has ended.
@@ -228,6 +266,10 @@ export class Arenas {
     return this.classNodes.length;
   }
 
+  classNodeAtPlace(at: usize): Ref<ClassNode> {
+    return this.classNodes[at - 1]!;
+  }
+
   classNodeMut(this: Mut<this>, at: usize): Mut<ClassNode> {
     return this.classNodes[at - 1]!;
   }
@@ -236,9 +278,12 @@ export class Arenas {
   // it, or a copy of one carrying the copied body's id, so it is added the first time it is met as
   // itself: a copy has a node id of its own. The arena keeps its own copy, and the body given is
   // numbered too, so meeting it again finds that copy.
+  // `member` is the node id of the generic class's member it is of, whose statements are kept once:
+  // those given are taken only when none are kept yet.
   addBody(
     this: Mut<this>,
-    body: Omit<Body, "bodyId"> & { bodyId?: BodyId },
+    body: Omit<Body, "bodyId" | "tree"> & { bodyId?: BodyId; body: Stmt[] },
+    member?: usize,
   ): Mut<Body> {
     const at = body.bodyId;
     if (
@@ -249,7 +294,12 @@ export class Arenas {
       return this.bodies[at - 1]![0]!;
     const bodyId = (this.bodies.length + 1) as BodyId;
     body.bodyId = bodyId;
-    this.bodies.push([{ ...body, bodyId }]);
+    let tree = member === undefined ? undefined : this.treeAt.get(member);
+    if (tree === undefined) {
+      tree = this.addTree(body.body.splice(0));
+      if (member !== undefined) this.treeAt.set(member, tree);
+    }
+    this.bodies.push([{ ...body, bodyId, tree, member }]);
     return this.bodies[this.bodies.length - 1]![0]!;
   }
 }
@@ -464,7 +514,13 @@ export type Body = Span &
     bodyId: BodyId;
     name: string;
     params: Param[];
-    body: Stmt[];
+    // Where the arena keeps its statements, and the node id of the generic class's member whose
+    // instances share them, if it is one.
+    tree: TreeId;
+    member?: usize;
+    // Whether its parameters' replacements are in place, as its tree's are put once for every body
+    // sharing it.
+    paramsRebuilt?: true;
     returnType: TypeNode | undefined;
     // The error type a `throws` clause declares.
     throws?: TypeNode;

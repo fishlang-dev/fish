@@ -207,6 +207,7 @@ export interface CodegenHost extends PrintHost {
   // An instance by its id, and the one being emitted.
   inst(id: InstanceId): Ref<Instance>;
   bodyAt(id: InstanceId): Ref<Body>;
+  statementsAt(id: InstanceId): Ref<Stmt[]>;
   cur(): Ref<Instance>;
   resumeAt(label: string): void;
   comptimeAt(

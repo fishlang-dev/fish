@@ -6,6 +6,7 @@
 // `break` or `continue` leaves. The syntax itself stays in the AST.
 import {
   bodyOf,
+  statementsOf,
   type Arenas,
   type InstanceId,
   type LocalId,
@@ -119,7 +120,7 @@ export function lowerInstance(arenas: Ref<Arenas>, id: InstanceId): Hir {
     const at = lowerNode({ of: "param", node: p }, hir);
     hir.roots.push(at);
   }
-  for (const s of body.body) {
+  for (const s of statementsOf(arenas, instance)) {
     const at = lowerNode({ of: "stmt", node: s }, hir);
     hir.roots.push(at);
   }

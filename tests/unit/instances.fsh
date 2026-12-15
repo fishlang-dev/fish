@@ -371,7 +371,7 @@ function main() { console.log(used(1)); }`;
     const arenas: Ref<Arenas> = checked.tables.arenas;
     for (let b: usize = 1; b <= arenas.bodyCount(); b++) {
       const body = arenas.bodyOf(b as BodyId);
-      if (body.name === named) count += body.body.length;
+      if (body.name === named) count += arenas.treeOf(body.tree).length;
     }
   } catch (e) {
     assert(false, (e as { message: string }).message);
@@ -385,4 +385,39 @@ test("a plain check keeps the statements of only the bodies it compiles", () => 
   assert(statementsOf("used", true) === 1, "a called generic lost its body");
   assert(statementsOf("unused", true) === 0, "an uncalled generic is held");
   assert(statementsOf("unused", false) === 1, "a kept check lost a body");
+});
+
+// A generic class's instances read the statements of its definition, each body with its own
+// signature.
+test("a generic class's instances share its members' statements", () => {
+  const src = `
+class Box<T> {
+  item: T;
+  constructor(item: T) { this.item = item; }
+  get(): Ref<T> { return this.item; }
+}
+function main() { console.log(new Box(1).get(), new Box("a").get()); }`;
+  let looked: string[] = [];
+  try {
+    const { checked } = checkedSource(
+      newCompilation(cachedSession()),
+      program("class.fsh"),
+      src,
+      false,
+      looked,
+    );
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    let bodies = 0;
+    let trees = new Set<usize>();
+    for (let b: usize = 1; b <= arenas.bodyCount(); b++) {
+      const body = arenas.bodyOf(b as BodyId);
+      if (!body.name.startsWith("Box") || !body.name.endsWith(".get")) continue;
+      bodies++;
+      trees.add(body.tree);
+    }
+    assert(bodies > 2, `${bodies} bodies of get`);
+    assert(trees.size === 1, `${trees.size} copies of its statements`);
+  } catch (e) {
+    assert(false, (e as { message: string }).message);
+  }
 });

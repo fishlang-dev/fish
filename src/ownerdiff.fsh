@@ -3,7 +3,7 @@
 // parameter's or `this`'s borrow mode changed (written or inferred), `.clone()` calls added, and a
 // place a function now moves where it only lent it before. Functions are matched by file and
 // name, places by their text, never by offsets, so code that only moved around stays quiet.
-import { bodyOf } from "./arenas.fsh";
+import { bodyOf, statementsOf } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
 import type { BorrowEvent } from "./diag.fsh";
 import type { Kept } from "./incremental.fsh";
@@ -116,7 +116,7 @@ export function ownershipOf(kept: Ref<Kept>): Map<string, Owned> {
       start: body.start,
       end: body.end,
       modes,
-      clones: clonesOf(body.body),
+      clones: clonesOf(statementsOf(tables.arenas, instance)),
       moved: new Set<string>(),
       lent: new Set<string>(),
     });
