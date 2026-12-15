@@ -1925,27 +1925,22 @@ function built(
     target,
     profile,
   );
-  let known = new Map<string, string[]>();
+  let { natives, split, shim, warnings, building, names, npm } = ready;
   linked(
-    ready.building,
-    ready.natives,
-    ready.split,
+    building,
+    natives,
+    split,
     out,
     release,
     libs,
-    ready.shim,
+    shim,
     target,
     leaks,
     debug,
-    known,
+    undefined,
   );
-  writeFileSync(`${out}.fshnames`, ready.names);
-  return {
-    warnings: ready.warnings,
-    session: ready.building,
-    tls: ready.natives.tls,
-    npm: ready.npm,
-  };
+  writeFileSync(`${out}.fshnames`, names);
+  return { warnings, session: building, tls: natives.tls, npm };
 }
 
 // A build up to its IR and how clang takes it, which is all linking reads. A function of its own
@@ -2039,25 +2034,21 @@ function readied(
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined)
     for (const [name, ms] of split.times) session.timings!.ms.set(name, ms);
+  const marks = runtimeMarks(ir);
   // A build calling Rust keeps nothing: its shim's library lives outside this cache.
   if (key !== "" && shim === undefined)
-    writeOutput(
-      key,
-      split.cached,
-      split.program,
-      runtimeMarks(ir),
-      names,
-      made.warnings,
-    );
+    writeOutput(key, split.cached, split.program, marks, names, made.warnings);
   const building = together(session, caches);
+  // The marks choose as the whole IR would, unless a unit's source is made from the IR itself.
+  const chosenBy = callsIdentity(ir) ? ir : [marks];
   return {
-    natives: nativesOf(ir, release, target, leaks, profile),
+    natives: nativesOf(chosenBy, release, target, leaks, profile),
     split,
     shim,
     warnings: made.warnings,
     building,
     names,
-    npm: npmPartsIn(linesWith(ir, NPM_MARK)),
+    npm: npmPartsIn(linesWith([marks], NPM_MARK)),
   };
 }
 
@@ -2102,25 +2093,56 @@ function linkedFrom(
   };
 }
 
-// The IR's lines `nativesOf` chooses the runtime's units and libraries from, each once.
-function runtimeMarks(ir: Ref<string[]>): string {
-  const shim = linesWith(ir, "; fsh.c ").filter((l) =>
-    l.startsWith("; fsh.c "),
-  );
-  const rest = [
-    ...linesWith(ir, "fsh_uni_"),
-    ...linesWith(ir, "fsh_build_"),
-  ].filter((l) => !l.startsWith("; fsh.c "));
-  const npm = linesWith(ir, NPM_MARK).filter((l) => l.startsWith(NPM_MARK));
-  return [
-    ...linesWith(ir, "fsh_rt_").filter(
-      (l) => !l.startsWith("; fsh.c ") && !l.startsWith(NPM_MARK),
-    ),
-    ...rest.filter((l) => !l.startsWith(NPM_MARK)),
-    ...shim,
-    ...npm,
-  ].join("\n");
+// The IR's lines `nativesOf` chooses the runtime's units and libraries from: every line of C and
+// every npm package the module carries, and for each runtime function one line calling it, or the
+// first naming it when none does. The compiler's own IR calls them on millions of lines.
+export function runtimeMarks(ir: Ref<string[]>): string {
+  let out: string[] = [];
+  for (const name of ["fsh_rt_", "fsh_uni_", "fsh_build_"])
+    for (const line of firstUses(ir, name)) out.push(line);
+  for (const mark of ["; fsh.c ", NPM_MARK])
+    for (const line of linesWith(ir, mark))
+      if (line.startsWith(mark)) out.push(line);
+  return out.join("\n");
 }
+
+// For each symbol starting with `prefix` the IR names outside its comments, the first line calling
+// it, after the first naming it when that one is no call.
+function firstUses(pieces: Ref<string[]>, prefix: string): string[] {
+  let out: string[] = [];
+  let named = new Set<string>();
+  let called = new Set<string>();
+  for (const ir of pieces) {
+    let at = ir.indexOf(prefix);
+    while (at >= 0) {
+      let end = (at as usize) + prefix.length;
+      while (end < ir.length && wordCode(ir.charCodeAt(end))) end++;
+      const symbol = ir.slice(at, end as i64);
+      if (!called.has(symbol)) {
+        const start = ir.lastIndexOf("\n", at) + 1;
+        let close = ir.indexOf("\n", at);
+        if (close < 0) close = ir.length as i64;
+        const line = ir.slice(start, close);
+        const calls = /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?$/.test(
+          ir.slice(start, at),
+        );
+        if (!line.startsWith(";") && (calls || !named.has(symbol))) {
+          out.push(line);
+          named.add(symbol);
+        }
+        if (calls) called.add(symbol);
+      }
+      at = ir.indexOf(prefix, end as i64);
+    }
+  }
+  return out;
+}
+
+const wordCode = (c: u16) =>
+  c === 95 ||
+  (c >= 48 && c <= 57) ||
+  (c >= 65 && c <= 90) ||
+  (c >= 97 && c <= 122);
 
 // The session a check's tables hold, the rest of what was kept dropped as this returns.
 function sessionOf(kept: Kept): Session {
@@ -2785,13 +2807,14 @@ function nativesOf(
 }
 
 // Builds the program, split into `halves`, into the executable `out`.
-/** @throws {Error | IoError} */
 // `known` is each unit's text and object from the build before, kept by `fishc watch`, so a unit
-// whose text is the same takes its object without hashing the text again.
+// whose text is the same takes its object without hashing the text again; a build that isn't
+// followed by another gives none, and holds no unit's text while clang runs.
+/** @throws {Error | IoError} */
 function linked(
   session: Mut<BuildSession>,
   natives: Ref<Natives>,
-  halves: Ref<{ cached: Unit[]; program: string }>,
+  halves: { cached: Unit[]; program: string },
   out: string,
   release: boolean,
   links: string[],
@@ -2799,25 +2822,22 @@ function linked(
   target: Ref<Target>,
   leaks: boolean,
   debug: boolean,
-  known: Mut<Map<string, string[]>>,
+  known: Mut<Map<string, string[]>> | undefined,
 ) {
   const started = stageStart(session);
   const none: string[] = [];
   // A split program's own part is a unit beside the others, so every unit is compiled in one batch
   // and the link compiles nothing; a `-g` build's stays in the link, which gathers its debug info.
-  const alongside = !debug && halves.cached.length > 0;
-  let units: Unit[] = alongside
-    ? [
-        {
-          name: "program",
-          args: [...halves.cached[0]!.args],
-          stdin: halves.program,
-          inputs: [],
-        },
-      ]
-    : [];
+  let { cached, program } = halves;
+  const alongside = !debug && cached.length > 0;
+  let units: Unit[] = [];
+  if (alongside) {
+    const args = [...cached[0]!.args];
+    units.push({ name: "program", args, stdin: program, inputs: [] });
+    program = "";
+  }
   for (const u of natives.units) units.push(u.clone());
-  for (const u of halves.cached) units.push(u.clone());
+  units = units.concat(cached);
   for (const u of mathUnits(session, [...target.compile]))
     units.push(u.clone());
   let objects =
@@ -2863,7 +2883,7 @@ function linked(
         ),
         ...tls,
       ],
-      halves.program,
+      program,
     );
     return;
   }
@@ -2887,7 +2907,7 @@ function linked(
         ...optimization(release, target),
         ...g,
       ],
-      halves.program,
+      program,
     );
     stageEnd(session, "compile", compiling);
     const linking = stageStart(session);
@@ -2982,7 +3002,7 @@ function nativeBuild(
 function nativeObjects(
   session: Mut<BuildSession>,
   units: Ref<Unit[]>,
-  known: Mut<Map<string, string[]>>,
+  known: Mut<Map<string, string[]>> | undefined,
 ): string[] {
   let native: Unit[] = [];
   for (const u of units)
@@ -2992,7 +3012,7 @@ function nativeObjects(
         : u.clone(),
     );
   try {
-    return knownObjects(session, native, known);
+    return knownObjects(session, [...native], known);
   } catch (e) {
     if (
       !(e instanceof Error) ||
@@ -3025,9 +3045,10 @@ function isIr(u: Ref<Unit>): boolean {
 /** @throws {Error | IoError} */
 function knownObjects(
   session: Mut<BuildSession>,
-  units: Ref<Unit[]>,
-  known: Mut<Map<string, string[]>>,
+  units: Unit[],
+  known: Mut<Map<string, string[]>> | undefined,
 ): string[] {
+  if (known === undefined) return cachedObjects(session, units);
   let objects: string[] = [];
   let fresh: Unit[] = [];
   let places: usize[] = [];
@@ -3053,7 +3074,7 @@ function knownObjects(
     fresh.push(u.clone());
     places.push(i);
   }
-  const made = cachedObjects(session, fresh);
+  const made = cachedObjects(session, [...fresh]);
   for (let k: usize = 0; k < fresh.length; k++) {
     objects[places[k]!] = made[k]!;
     const u: Ref<Unit> = fresh[k]!;

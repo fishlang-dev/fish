@@ -29,6 +29,7 @@ import {
   compile,
   engineDir,
   runtimeLinks,
+  runtimeMarks,
   runtimeUnits,
 } from "../../src/main.fsh";
 import {
@@ -1731,4 +1732,45 @@ test("sizes read in powers of 1024", () => {
   same(sizeText(1023), "1023 B", "under a KiB");
   same(sizeText(1536), "1.5 KiB", "a KiB and a half");
   same(sizeText(3 * 1024 * 1024 * 1024), "3.0 GiB", "3 GiB");
+});
+
+test("a module's marks name each runtime function once and choose the units the module does", () => {
+  const drops = "  call void @fsh_rt_str_release(ptr %a)\n".repeat(1000);
+  const ir = [
+    "; fsh.c int twice(int n) { return n * 2; }",
+    'declare void @fsh_rt_zlib_deflate(ptr)\n@s = constant [12 x i8] c"fsh_rt_sqlite_x"',
+    `define void @"fsh.a"() {\n${drops}  ret void\n}`,
+    'define void @"fsh.b"() {\n  %r = invoke i64 @"fsh_uni_lower"(i64 1)\n  call void @fsh_rt_zlib_deflate(ptr %r)\n  call void @fsh_rt_zlib_deflate(ptr %r)\n  ret void\n}',
+  ];
+  const marks = runtimeMarks(ir);
+  assert(
+    marks.split("\n").filter((l) => l.includes("str_release")).length === 1,
+    `the marks hold each call:\n${marks}`,
+  );
+  try {
+    const named = (given: string[]) =>
+      runtimeUnits(given, false)
+        .map((u) => u.name)
+        .join(" ");
+    const whole = named(ir);
+    assert(
+      whole.includes("zlib") &&
+        whole.includes("unicode") &&
+        whole.includes("cshim") &&
+        !whole.includes("sqlite"),
+      `the module chose ${whole}`,
+    );
+    assert(
+      named([marks]) === whole,
+      `the marks chose ${named([marks])}, the module ${whole}`,
+    );
+    const target = hostTarget();
+    assert(
+      runtimeLinks([marks], target).join(" ") ===
+        runtimeLinks(ir, target).join(" "),
+      "the marks link other libraries",
+    );
+  } catch (e) {
+    assert(false, failure(e));
+  }
 });

@@ -462,12 +462,13 @@ wait
 
 // The units at `wanted` compiled into their places in `outs`, in that order, as many at a time as
 // `SCHEDULER` lets `budget` and `cores` hold: a shell script for each gives clang the unit's
-// source and keeps its errors and exit code in files of the unit's own. Throws the first failure
-// once every object that did compile is in the cache.
+// source and keeps its errors and exit code in files of the unit's own. A unit's text is dropped
+// once it is written, so none is held while clang runs. Throws the first failure once every object
+// that did compile is in the cache.
 /** @throws {Error | IoError} */
 function compiledTogether(
   cc: string,
-  units: Ref<Unit[]>,
+  units: Mut<Unit[]>,
   outs: Ref<string[]>,
   wanted: Ref<usize[]>,
   costs: Ref<i64[]>,
@@ -492,6 +493,7 @@ function compiledTogether(
       }
       let words: string[] = [];
       for (const word of command(cc, u, temp)) words.push(quoted(word));
+      units[wanted[k]!]!.stdin = undefined;
       writeFileSync(
         `${at}.sh`,
         `cd ${quoted(cwd)} && ${words.join(" ")} < ${quoted(from)} 2> ${quoted(`${at}.err`)}\necho $? > ${quoted(`${at}.code.part`)} && mv ${quoted(`${at}.code.part`)} ${quoted(`${at}.code`)}\n`,
@@ -540,8 +542,9 @@ const CLANG_MEMORY: i64 = 4_000_000_000;
 /** @throws {Error | IoError} */
 export function cachedObjects(
   session: Mut<BuildSession>,
-  units: Ref<Unit[]>,
+  given: Unit[],
 ): string[] {
+  let units = given;
   let outs: string[] = [];
   let missing: usize[] = [];
   let shared: Shared = "miss";
