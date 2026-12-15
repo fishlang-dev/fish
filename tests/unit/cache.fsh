@@ -1773,3 +1773,33 @@ test("a module's marks name each runtime function once and choose the units the 
     assert(false, failure(e));
   }
 });
+
+test("a line naming several runtime functions is one mark, and the marks choose the same units", () => {
+  const source =
+    '@c = constant [52 x i8] c"fsh_rt_sqlite_x(); fsh_rt_tls_y(); fsh_rt_sqlite_z()"';
+  const ir = [
+    "declare void @fsh_rt_zlib_deflate(ptr)",
+    `${source}\ndefine void @"fsh.a"() {\n  call void @fsh_rt_zlib_deflate(ptr null)\n  ret void\n}`,
+  ];
+  const marks = runtimeMarks(ir);
+  same(
+    marks,
+    `declare void @fsh_rt_zlib_deflate(ptr)\n${source}\n  call void @fsh_rt_zlib_deflate(ptr null)`,
+    "the marks",
+  );
+  try {
+    const named = (given: Ref<string[]>) =>
+      runtimeUnits(given, false)
+        .map((u) => u.name)
+        .join(" ");
+    same(named([marks]), named(ir), "the units chosen");
+    const target = hostTarget();
+    same(
+      runtimeLinks([marks], target).join(" "),
+      runtimeLinks(ir, target).join(" "),
+      "the libraries linked",
+    );
+  } catch (e) {
+    assert(false, failure(e));
+  }
+});
