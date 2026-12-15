@@ -2455,7 +2455,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (this.fault === undefined) this.fault = e;
   }
 
-  emit(this: Mut<this>, line: string) {
+  emit(this: Mut<this>, line: string): void {
     if (
       this.debuggingOn &&
       this.site !== undefined &&
