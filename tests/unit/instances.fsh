@@ -394,7 +394,7 @@ test("a generic class's instances share its members' statements", () => {
 class Box<T> {
   item: T;
   constructor(item: T) { this.item = item; }
-  get(): T { return this.item; }
+  get(): Ref<T> { return this.item; }
 }
 function main() { console.log(new Box(1).get(), new Box("a").get()); }`;
   let looked: string[] = [];
