@@ -147,6 +147,14 @@ export class Functions {
     return bytes;
   }
 
+  // Whether a piece of the IR is the first line of a function in the file, rather than of one codegen
+  // gave a line at a time.
+  filed(piece: string): boolean {
+    if (!piece.startsWith("define ") || piece.includes("\n")) return false;
+    const item = this.items.get(key(firstNameIn(piece) ?? ""));
+    return item !== undefined && item.at >= 0;
+  }
+
   // Gives the file's space back, once no function is read from it again.
   close(this: Mut<this>): void throws IoError {
     if (this.fd >= 0) closeSync(this.fd);
@@ -195,8 +203,8 @@ const key = (name: string) =>
 // pieces, whose text joined by newlines is the module's, each made `uwtable(sync)` first when
 // `unwind` asks. A piece holding one function whole, as codegen gives most, is that function's
 // text as it is, its item the one codegen made of it in `defines` when there is one; a piece that is
-// a function's first line alone stands for one codegen put in a file; any other is read a line
-// at a time, a function running on to the line closing it.
+// a function's first line alone stands for one codegen put in a file, if it did; any other is read a
+// line at a time, a function running on to the line closing it.
 function items(
   pieces: Ref<string[]>,
   defines: Mut<Functions>,
@@ -212,7 +220,7 @@ function items(
   let open: string[] = [];
   for (const given of pieces) {
     const piece = unwind ? syncUnwind(given) : given.clone();
-    if (open.length === 0 && (whole(piece) || spilled(piece))) {
+    if (open.length === 0 && (whole(piece) || defines.filed(piece))) {
       found.push(emitted(piece, defines));
       continue;
     }
@@ -255,7 +263,6 @@ function emitted(text: string, defines: Mut<Functions>): Item {
   const k = key(firstNameIn(text) ?? "");
   let known = defines.items.get(k);
   if (known === undefined) {
-    assert(!spilled(text), `the function '${k}' was put in a file twice`);
     return definition(text, defines.names);
   }
   defines.items.delete(k);
@@ -263,12 +270,6 @@ function emitted(text: string, defines: Mut<Functions>): Item {
   known.text = text;
   return known;
 }
-
-// Whether a piece is the first line of a function whose text codegen put in a file.
-const spilled = (piece: string) =>
-  piece.startsWith("define ") &&
-  piece.endsWith(" {") &&
-  piece.indexOf("\n") < 0;
 
 // Whether a piece is one function, from its `define` line to the line closing it and no further.
 const whole = (piece: string) =>

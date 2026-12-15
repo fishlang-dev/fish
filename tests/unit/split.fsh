@@ -319,6 +319,12 @@ function packed(): string[] {
     'define internal void @"fsh.a#bbbbbb"(%"<s>" %v) uwtable {\nentry:\n  call void @"fsh.b"()\n  call void @puts(ptr @.str)\n  ret void\n}',
     'define internal void @"fsh.b"() uwtable {\nentry:\n  %x = load i64, ptr @g\n  ret void\n}',
     'define internal void @"fsh.main"() uwtable {\nentry:\n  call void @"fsh.a#bbbbbb"(%"<s>" zeroinitializer)\n  ret void\n}',
+    // Some glue comes a line at a time, after the functions codegen packs.
+    'define internal void @"fsh.late"() uwtable {',
+    "entry:",
+    '  call void @"fsh.b"()',
+    "  ret void",
+    "}",
     "",
   ];
 }
@@ -328,7 +334,9 @@ function made(holds: usize): { pieces: string[]; functions: Functions } {
   let functions = new Functions(holds);
   let pieces: string[] = [];
   for (const p of packed())
-    pieces.push(p.startsWith("define ") ? functions.add(p) : p);
+    pieces.push(
+      p.startsWith("define ") && p.endsWith("}") ? functions.add(p) : p,
+    );
   return { pieces, functions };
 }
 
@@ -393,6 +401,7 @@ test("functions kept in a file give the parts those held give, merged and unwoun
           split(pieces, [], [...own], groups, limit, functions, unwind),
         );
         assert(read === held, `${read}\nnot\n${held}`);
+        assert(read.includes('@"fsh.late"'), read);
         assert(!read.includes("bbbbbb"), read);
       }
 });
