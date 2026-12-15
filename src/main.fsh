@@ -2176,7 +2176,8 @@ function firstUses(pieces: Ref<string[]>, prefix: string): string[] {
           ir.slice(start, at),
         );
         if (!line.startsWith(";") && (calls || !named.has(symbol))) {
-          out.push(line);
+          // One line can name hundreds, as a C source held in a constant does.
+          if (out.length === 0 || out[out.length - 1]! !== line) out.push(line);
           named.add(symbol);
         }
         if (calls) called.add(symbol);
