@@ -41,7 +41,7 @@ import {
   type Fix,
 } from "./diag.fsh";
 import { taint } from "./taint.fsh";
-import { refuseUnstable, warnings } from "./warnings.fsh";
+import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
 import { checkMemos } from "./memo.fsh";
 import { STD_BASE, STD_INTERNAL } from "./std.fsh";
@@ -10284,7 +10284,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.state.depths.set(localId, depth);
     this.innerScope().set(name, localId);
     this.cx.tables.declarations.add(node.id);
-    this.locals().set(node, localId);
+    if (this.cx.tables.session.plain !== true) this.locals().set(node, localId);
+    else {
+      const id = node.id;
+      const kept = declaringName(node);
+      if (kept === undefined) this.locals().setId(id, localId);
+      else this.locals().set(kept, localId);
+    }
   }
 
   lookup(
