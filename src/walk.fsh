@@ -3120,7 +3120,7 @@ export function visitAt(n: AnyNode, steps: Mut<usize[]>, d: usize, each: (n: Any
     case "patternProp":
       return stepPatternProp(n.node, steps, d, k, each);
     case "specifier":
-      return stepSpecifier(n.node, steps, d, k, each);
+      return stepped(steps, d, k);
     case "enumMember":
       return stepEnumMember(n.node, steps, d, k, each);
     case "switchCase":
@@ -4753,10 +4753,6 @@ function stepPatternProp(node: Ref<PatternProp>, steps: Mut<usize[]>, d: usize, 
   }
   if (i === k) return visitAt({ of: "pattern", node: node.value }, steps, d + 1, each);
   i += 1;
-  return stepped(steps, d, k);
-}
-
-function stepSpecifier(node: Ref<Specifier>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
   return stepped(steps, d, k);
 }
 
