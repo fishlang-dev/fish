@@ -100,7 +100,6 @@ import {
   type AnyNode,
   type Generated,
   type Ids,
-  type Site,
   holdsNode,
   someNode,
 } from "./nodes.fsh";
@@ -1094,10 +1093,8 @@ function tableCounts(checked: Ref<Checked>): string {
     types.entries += x.types.size;
     locals.entries += x.locals.size;
     for (const [k] of x.locals.entries()) locals.keys += k.end - k.start;
-    for (const [k] of x.calls.entries()) {
-      calls.entries++;
-      calls.keys += k.end - k.start;
-    }
+    calls.entries += x.calls.size;
+    for (const [k] of x.calls.entries()) calls.keys += k.end - k.start;
     for (const [k] of x.setters.entries()) {
       setters.entries++;
       setters.keys += k.end - k.start;
@@ -4374,8 +4371,9 @@ class Checker
         let swap = new TypeMap<Type, Type>();
         const concrete = this.tables.arenas.instanceOf(id).concrete;
         let calls: [usize, InstanceId][] = [];
-        for (const [e, target] of this.tables.arenas.instanceOf(id).calls)
-          calls.push([e.id, target]);
+        const called = this.tables.arenas.instanceOf(id).calls;
+        for (const site of called.ids())
+          calls.push([site, called.getById(site)!]);
         for (const [site, target] of calls) {
           const had = this.tables.arenas.instanceOf(id).types.getById(site);
           const callee = this.tables.arenas.instanceOf(target);
@@ -4430,10 +4428,8 @@ class Checker
     swap: Ref<TypeMap<Type, Type>>,
     ids: Mut<InstanceId[]>,
   ): void {
-    let calls: [Site, InstanceId][] = [];
-    for (const [e, target] of this.tables.arenas.instanceOf(id).calls)
-      calls.push([{ ...e }, target]);
-    for (const [e, target] of calls) {
+    for (const at of this.tables.arenas.instanceOf(id).calls.ids()) {
+      const target = this.tables.arenas.instanceOf(id).calls.getById(at)!;
       const callee = this.tables.arenas.instanceOf(target);
       if (callee.concrete) continue;
       let stale = false;
@@ -4452,7 +4448,7 @@ class Checker
       this.checkBody(remade);
       if (!ids.includes(remade)) ids.push(remade);
       let instance = this.tables.arenas.instanceMut(id);
-      instance.calls.setSite({ ...e }, remade);
+      instance.calls.setValueById(at, remade);
     }
   }
 
@@ -5460,11 +5456,12 @@ class Checker
       let binding = this.tables.arenas.localMut(l);
       binding.type = lowered;
     }
-    let calls: [Site, InstanceId][] = [];
-    const callsOf = this.tables.arenas.instanceOf(id).calls;
-    for (const [e, target] of callsOf) calls.push([{ ...e }, target]);
-    for (let i: usize = 0; i < calls.length; i++)
-      calls[i]![1] = this.counterpart(calls[i]![1]);
+    for (const at of this.tables.arenas.instanceOf(id).calls.ids()) {
+      const target = this.tables.arenas.instanceOf(id).calls.getById(at)!;
+      const run = this.counterpart(target);
+      let instance = this.tables.arenas.instanceMut(id);
+      if (run !== target) instance.calls.setValueById(at, run);
+    }
     let setters: [Expr, InstanceId][] = [];
     const settersOf = this.tables.arenas.instanceOf(id).setters;
     for (const [e, target] of settersOf) setters.push([cloneExpr(e), target]);
@@ -5473,10 +5470,6 @@ class Checker
     const unlowered = this.tables.arenas.instanceOf(id).returns;
     const returns = this.lowerMade(unlowered, made);
     let instance = this.tables.arenas.instanceMut(id);
-    while (calls.length > 0) {
-      const [e, target] = calls.shift()!;
-      instance.calls.setSite(e, target);
-    }
     while (setters.length > 0) {
       const [e, target] = setters.shift()!;
       instance.setters.set(e, target);
@@ -11475,7 +11468,7 @@ function abstractPart(typing: Ref<Typing>, t: Type): ClassType | undefined {
     t,
     (u) => {
       if (typeof u === "string") return false;
-      const r = typing.rec(u);
+      const r = typing.recRef(u);
       if (r.kind !== "class") return false;
       if (r.base !== undefined) bases.add(r.base);
       if (r.abstract === true && !bases.has(u)) found = u as ClassType;
@@ -11546,7 +11539,7 @@ function heldThrough(typing: Ref<Typing>, t: Type): Type {
 // Whether a type is a JsValue.
 function isJs(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return false;
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   return r.kind === "block" && r.which === "JsValue";
 }
 
@@ -11599,6 +11592,17 @@ function calledName(callee: Ref<Expr>): string | undefined {
   return undefined;
 }
 
+// The name the call of id `id` in `b` is written with.
+function calleeNamed(b: Ref<Body>, id: usize): string | undefined {
+  let name: string | undefined = undefined;
+  walk({ of: "stmts", node: b.body }, (n) => {
+    if (n.of !== "expr" || n.node.id !== id) return;
+    if (n.node.kind === "call" || n.node.kind === "new")
+      name = calledName(n.node.callee);
+  });
+  return name;
+}
+
 /** @throws {CompileError} */
 export function unreached(
   typing: Ref<Typing>,
@@ -11610,15 +11614,19 @@ export function unreached(
   for (const each of compiled) {
     const i = arenas.instanceOf(each);
     let hit: Reach | undefined = undefined;
-    for (const [at, target] of i.calls)
-      if (hit === undefined && dropped(arenas.instanceOf(target)))
+    for (const at of i.calls.ids()) {
+      const target = i.calls.getById(at)!;
+      if (hit === undefined && dropped(arenas.instanceOf(target))) {
+        const span = i.calls.spanById(at)!;
         hit = {
-          start: at.start,
-          end: at.end,
-          named: at.callee?.name,
+          start: span.start,
+          end: span.end,
+          named: calleeNamed(bodyOf(arenas, i), at),
           target,
           through: "check.abstractReach",
         };
+      }
+    }
     for (const [at, target] of i.setters)
       if (hit === undefined && dropped(arenas.instanceOf(target)))
         hit = reachAt(at, target, "check.abstractReach");

@@ -41,7 +41,7 @@ export class PlaceFaults {
 // A union's members, or the one type that isn't one.
 export function membersOf(typing: Ref<Typing>, t: Type): Type[] {
   if (typeof t === "string") return [t];
-  const r = typing.rec(t);
+  const r = typing.recRef(t);
   return r.kind === "union" ? [...r.members] : [t];
 }
 
@@ -66,7 +66,7 @@ export function partsOf(
   typing: Ref<Typing>,
   type: Exclude<Type, string>,
 ): [Type, usize][] {
-  const r = typing.rec(type);
+  const r = typing.recRef(type);
   // A lock is its word, then what it holds.
   if (r.kind === "interior") return isLock(r) ? [[r.of, 1]] : [];
   if (
@@ -81,7 +81,7 @@ export function partsOf(
   let out: [Type, usize][] =
     r.kind === "class" && r.base !== undefined ? [[r.base, 0]] : [];
   const offset = out.length;
-  const held =
+  const held: Ref<Field[]> =
     r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
   for (let i: usize = 0; i < held.length; i++)
     out.push([held[i]!.type, i + offset]);
@@ -101,7 +101,7 @@ export function needsDrop(
   )
     return true;
   if (type === undefined || typeof type === "string") return false;
-  const r = typing.rec(type);
+  const r = typing.recRef(type);
   // A pattern is a string, owned as one.
   if (r.kind === "handle" || r.kind === "pattern") return true;
   if (r.kind === "union") return r.members.some((m) => needsDrop(typing, m));
@@ -226,8 +226,9 @@ export function sharedPlace(
   union: Type,
   name: string,
 ): Type | undefined {
-  const r = typing.recOf(union);
-  if (r?.kind !== "union") return undefined;
+  if (typeof union === "string") return undefined;
+  const r = typing.recRef(union);
+  if (r.kind !== "union") return undefined;
   const members: Type[] = [...r.members];
   let found: Type | undefined = undefined;
   for (const m of members) {
