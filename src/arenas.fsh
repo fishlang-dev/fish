@@ -287,7 +287,7 @@ export type Raise = {
 
 // The tables a new instance starts with, each empty.
 // `plain` says the build keeps nothing for a later reader, so `types` keeps only the sites its
-// own passes look at, and `coercions` only where each is written.
+// own passes look at, and `calls` and `coercions` only where each is written.
 export function emptyTables(
   plain: boolean,
 ): Pick<
@@ -308,7 +308,7 @@ export function emptyTables(
   return {
     types: new SiteTable<Type>(plain ? "read" : "all"),
     locals: new NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>(),
-    calls: new SiteTable<InstanceId>(),
+    calls: new SiteTable<InstanceId>(plain ? "spans" : "all"),
     setters: new NodeMap<Expr, InstanceId>(),
     coercions: new SiteTable<Type>(plain ? "spans" : "all"),
     jumps: new NodeMap<Stmt, JumpTarget>(),

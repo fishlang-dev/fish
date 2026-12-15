@@ -3,6 +3,7 @@
 
 import assert from "std:assert";
 import type { Id } from "./ids.fsh";
+import { IdMap } from "./idmap.fsh";
 import type {
   ClassMember,
   ClassNode,
@@ -775,10 +776,10 @@ function idOf(node: Ref<Id>): usize {
 // every read by node or id finds it.
 export class NodeMap<K extends Id, V> {
   // Each node and its value under the node's id, apart so a value can change while the node
-  // stored for it stays. Each map is made on its first write: an instance holds many of these
-  // tables and fills few.
+  // stored for it stays. Each is made on its first write, the values' in an array of one: an
+  // instance holds many of these tables and fills few.
   private nodes: Map<usize, K> | undefined = undefined;
-  private nodeValues: Map<usize, V> | undefined = undefined;
+  private nodeValues: IdMap<V>[] = [];
 
   constructor(entries?: [K, V][]) {
     if (entries !== undefined) {
@@ -792,22 +793,21 @@ export class NodeMap<K extends Id, V> {
   }
 
   get size(): usize {
-    return this.nodeValues !== undefined ? this.nodeValues.size : 0;
+    return this.nodeValues.length > 0 ? this.nodeValues[0]!.size : 0;
   }
 
   get(node: Ref<K>): V | undefined {
-    return this.nodeValues !== undefined
-      ? this.nodeValues.get(idOf(node))
-      : undefined;
+    return this.getById(idOf(node));
   }
 
   has(node: Ref<K>): boolean {
-    return this.nodeValues !== undefined && this.nodeValues.has(idOf(node));
+    return this.nodeValues.length > 0 && this.nodeValues[0]!.has(idOf(node));
   }
 
   // The value for a node by its id, for a reader holding a node of a wider type than `K`.
   getById(id: usize): V | undefined {
-    return this.nodeValues !== undefined ? this.nodeValues.get(id) : undefined;
+    if (this.nodeValues.length === 0) return undefined;
+    return this.nodeValues[0]!.get(id);
   }
 
   set(this: Mut<this>, node: K, value: V): Mut<this> {
@@ -820,33 +820,30 @@ export class NodeMap<K extends Id, V> {
 
   // A value under a node's id, with no copy of the node kept.
   setId(this: Mut<this>, id: usize, value: V): void {
-    if (this.nodeValues === undefined) this.nodeValues = new Map<usize, V>();
-    if (this.nodeValues !== undefined) this.nodeValues.set(id, value);
+    if (this.nodeValues.length === 0) this.nodeValues = [new IdMap<V>()];
+    this.nodeValues[0]!.set(id, value);
   }
 
   // The ids held, in the order they were first stored.
   ids(): usize[] {
-    let out: usize[] = [];
-    if (this.nodeValues !== undefined)
-      for (const id of this.nodeValues.keys()) out.push(id);
-    return out;
+    return this.nodeValues.length > 0 ? this.nodeValues[0]!.ids() : [];
   }
 
   // Gives the id `id`, if it is held, a new value, keeping the node stored for it.
   setValueById(this: Mut<this>, id: usize, value: V): void {
-    if (this.nodeValues !== undefined && this.nodeValues.has(id))
-      this.nodeValues.set(id, value);
+    if (this.nodeValues.length > 0 && this.nodeValues[0]!.has(id))
+      this.nodeValues[0]!.set(id, value);
   }
 
   delete(this: Mut<this>, node: Ref<K>): boolean {
     const id = idOf(node);
     if (this.nodes !== undefined) this.nodes.delete(id);
-    return this.nodeValues !== undefined ? this.nodeValues.delete(id) : false;
+    return this.nodeValues.length > 0 && this.nodeValues[0]!.delete(id);
   }
 
   clear(this: Mut<this>): void {
     this.nodes = undefined;
-    this.nodeValues = undefined;
+    this.nodeValues = [];
   }
 
   *keys(): IterableIterator<K> {
@@ -855,14 +852,13 @@ export class NodeMap<K extends Id, V> {
   }
 
   *values(): IterableIterator<V> {
-    if (this.nodeValues !== undefined)
-      for (const k of this.nodeValues.keys()) yield this.nodeValues.get(k)!;
+    for (const id of this.ids()) yield this.getById(id)!;
   }
 
   *entries(): IterableIterator<[K, V]> {
     if (this.nodes !== undefined)
       for (const k of this.nodes.keys())
-        yield [this.nodes.get(k)!, this.nodeValues!.get(k)!];
+        yield [this.nodes.get(k)!, this.getById(k)!];
   }
 
   [Symbol.iterator](): IterableIterator<[K, V]> {
@@ -872,7 +868,7 @@ export class NodeMap<K extends Id, V> {
   forEach(each: (value: V, node: K) => void): void {
     if (this.nodes !== undefined)
       for (const k of this.nodes.keys())
-        each(this.nodeValues!.get(k)!, this.nodes.get(k)!);
+        each(this.getById(k)!, this.nodes.get(k)!);
   }
 
   copy(): NodeMap<K, V> {
@@ -881,7 +877,7 @@ export class NodeMap<K extends Id, V> {
     let pairs: [K, V][] = [];
     if (this.nodes !== undefined)
       for (const k of this.nodes.keys())
-        pairs.push([this.nodes.get(k)!, this.nodeValues!.get(k)!]);
+        pairs.push([this.nodes.get(k)!, this.getById(k)!]);
     return new NodeMap<K, V>(pairs);
   }
 }
@@ -1679,10 +1675,10 @@ export type SitesKept = "all" | "read" | "spans";
 // and `coercions`. A site is the largest thing an entry holds, so a build that keeps nothing for
 // a later reader keeps fewer: `keys`, `entries` and iteration give the entries that hold one.
 export class SiteTable<V> {
-  // Each map is made on its first write.
+  // The sites and spans are made on their first write.
   private sites: Map<usize, Site> | undefined = undefined;
-  private siteValues: Map<usize, V> | undefined = undefined;
-  private spans: Map<usize, Span> | undefined = undefined;
+  private siteValues = new IdMap<V>();
+  private spans: IdMap<Span>[] = [];
   private keep: SitesKept;
 
   constructor(keep: SitesKept = "all") {
@@ -1690,28 +1686,27 @@ export class SiteTable<V> {
   }
 
   get size(): usize {
-    return this.siteValues !== undefined ? this.siteValues.size : 0;
+    return this.siteValues.size;
   }
 
   get(node: Ref<Expr>): V | undefined {
-    return this.siteValues !== undefined
-      ? this.siteValues.get(node.id)
-      : undefined;
+    return this.siteValues.get(node.id);
   }
 
   has(node: Ref<Expr>): boolean {
-    return this.siteValues !== undefined && this.siteValues.has(node.id);
+    return this.siteValues.has(node.id);
   }
 
   getById(id: usize): V | undefined {
-    return this.siteValues !== undefined ? this.siteValues.get(id) : undefined;
+    return this.siteValues.get(id);
   }
 
   // Where the expression of id `id` is written, in a table keeping every site or spans.
   spanById(id: usize): Span | undefined {
     const site = this.sites !== undefined ? this.sites.get(id) : undefined;
     if (site !== undefined) return { start: site.start, end: site.end };
-    return this.spans !== undefined ? this.spans.get(id) : undefined;
+    if (this.spans.length === 0) return undefined;
+    return this.spans[0]!.get(id);
   }
 
   set(this: Mut<this>, node: Ref<Expr>, value: V): Mut<this> {
@@ -1721,52 +1716,33 @@ export class SiteTable<V> {
       if (this.sites !== undefined && !this.sites.has(id))
         this.sites.set(id, siteOf(node));
     } else if (this.keep === "spans") {
-      if (this.spans === undefined) this.spans = new Map<usize, Span>();
-      if (this.spans !== undefined && !this.spans.has(id))
-        this.spans.set(id, { start: node.start, end: node.end });
+      if (this.spans.length === 0) this.spans = [new IdMap<Span>()];
+      if (!this.spans[0]!.has(id))
+        this.spans[0]!.set(id, { start: node.start, end: node.end });
     }
-    this.put(id, value);
+    this.siteValues.set(id, value);
     return this;
-  }
-
-  // A value for an expression known by its site, as when a table is rewritten from another.
-  setSite(this: Mut<this>, site: Site, value: V): Mut<this> {
-    const id = site.id;
-    if (this.sites === undefined) this.sites = new Map<usize, Site>();
-    if (this.sites !== undefined && !this.sites.has(id))
-      this.sites.set(id, site);
-    this.put(id, value);
-    return this;
-  }
-
-  private put(this: Mut<this>, id: usize, value: V): void {
-    if (this.siteValues === undefined) this.siteValues = new Map<usize, V>();
-    if (this.siteValues !== undefined) this.siteValues.set(id, value);
   }
 
   ids(): usize[] {
-    let out: usize[] = [];
-    if (this.siteValues !== undefined)
-      for (const id of this.siteValues.keys()) out.push(id);
-    return out;
+    return this.siteValues.ids();
   }
 
   setValueById(this: Mut<this>, id: usize, value: V): void {
-    if (this.siteValues !== undefined && this.siteValues.has(id))
-      this.siteValues.set(id, value);
+    if (this.siteValues.has(id)) this.siteValues.set(id, value);
   }
 
   delete(this: Mut<this>, node: Ref<Expr>): boolean {
     const id = node.id;
     if (this.sites !== undefined) this.sites.delete(id);
-    if (this.spans !== undefined) this.spans.delete(id);
-    return this.siteValues !== undefined ? this.siteValues.delete(id) : false;
+    if (this.spans.length > 0) this.spans[0]!.delete(id);
+    return this.siteValues.delete(id);
   }
 
   clear(this: Mut<this>): void {
     this.sites = undefined;
-    this.siteValues = undefined;
-    this.spans = undefined;
+    this.siteValues = new IdMap<V>();
+    this.spans = [];
   }
 
   *keys(): IterableIterator<Site> {
@@ -1775,14 +1751,13 @@ export class SiteTable<V> {
   }
 
   *values(): IterableIterator<V> {
-    if (this.siteValues !== undefined)
-      for (const k of this.siteValues.keys()) yield this.siteValues.get(k)!;
+    for (const id of this.ids()) yield this.siteValues.get(id)!;
   }
 
   *entries(): IterableIterator<[Site, V]> {
     if (this.sites !== undefined)
       for (const k of this.sites.keys())
-        yield [this.sites.get(k)!, this.siteValues!.get(k)!];
+        yield [this.sites.get(k)!, this.siteValues.get(k)!];
   }
 
   [Symbol.iterator](): IterableIterator<[Site, V]> {
