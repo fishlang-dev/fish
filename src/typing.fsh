@@ -1,6 +1,7 @@
 import type { CompileError } from "./diag.fsh";
 import type { Expr, Param, TypeNode, TypeParam } from "./parser.fsh";
 import { NodeMap, type Id } from "./nodes.fsh";
+import { IdSet } from "./idmap.fsh";
 import { cloneParam, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
 
 // The checker's types: a primitive's name, or the id of a record in its program's arena, read
@@ -969,7 +970,8 @@ const typeAt = (id: usize): Type =>
 
 // A `Map` from types, keyed by their ids.
 export class TypeMap<K extends Type, V> {
-  private table = new Map<usize, V>();
+  private keyed = new IdSet();
+  private held: V[] = [];
 
   constructor(entries?: (readonly [K, V])[]) {
     if (entries !== undefined) {
@@ -983,41 +985,50 @@ export class TypeMap<K extends Type, V> {
   }
 
   get size(): usize {
-    return this.table.size;
+    return this.keyed.size;
   }
 
   get(type: K): V | undefined {
-    return this.table.get(idOf(type));
+    const place = this.keyed.find(idOf(type));
+    if (place === 0) return undefined;
+    return this.held[place - 1]!.clone() as V;
   }
 
   has(type: K): boolean {
-    return this.table.has(idOf(type));
+    return this.keyed.has(idOf(type));
   }
 
   set(this: Mut<this>, type: K, value: V): Mut<this> {
-    this.table.set(idOf(type), value);
+    const place = this.keyed.add(idOf(type));
+    if (place > this.held.length) this.held.push(value);
+    else this.held[place - 1] = value;
     return this;
   }
 
   delete(this: Mut<this>, type: K): boolean {
-    return this.table.delete(idOf(type));
+    const place = this.keyed.remove(idOf(type));
+    if (place > 0) this.held.splice((place - 1) as i64, 1);
+    return place > 0;
   }
 
   clear(this: Mut<this>): void {
-    this.table.clear();
+    this.keyed = new IdSet();
+    this.held = [];
   }
 
   *keys(): IterableIterator<K> {
-    for (const id of this.table.keys()) yield typeAt(id) as K;
+    for (let i: usize = 0; i < this.held.length; i++)
+      yield typeAt(this.keyed.at(i + 1)) as K;
   }
 
   *values(): IterableIterator<V> {
-    for (const id of this.table.keys()) yield this.table.get(id)!;
+    for (let i: usize = 0; i < this.held.length; i++)
+      yield this.held[i]!.clone() as V;
   }
 
   *entries(): IterableIterator<[K, V]> {
-    for (const id of this.table.keys())
-      yield [typeAt(id) as K, this.table.get(id)!];
+    for (let i: usize = 0; i < this.held.length; i++)
+      yield [typeAt(this.keyed.at(i + 1)) as K, this.held[i]!.clone() as V];
   }
 
   [Symbol.iterator](): IterableIterator<[K, V]> {
@@ -1025,14 +1036,14 @@ export class TypeMap<K extends Type, V> {
   }
 
   forEach(each: (value: V, type: K) => void): void {
-    for (const id of this.table.keys())
-      each(this.table.get(id)!, typeAt(id) as K);
+    for (let i: usize = 0; i < this.held.length; i++)
+      each(this.held[i]!.clone() as V, typeAt(this.keyed.at(i + 1)) as K);
   }
 }
 
 // A `Set` of types, keyed by their ids.
 export class TypeSet<K extends Type> {
-  private table = new Set<usize>();
+  private table = new IdSet();
 
   constructor(types?: K[]) {
     if (types !== undefined) {
@@ -1056,15 +1067,15 @@ export class TypeSet<K extends Type> {
   }
 
   delete(this: Mut<this>, type: K): boolean {
-    return this.table.delete(idOf(type));
+    return this.table.remove(idOf(type)) > 0;
   }
 
   clear(this: Mut<this>): void {
-    this.table.clear();
+    this.table = new IdSet();
   }
 
   *values(): IterableIterator<K> {
-    for (const id of this.table) yield typeAt(id) as K;
+    for (const id of this.table.ids()) yield typeAt(id) as K;
   }
 
   [Symbol.iterator](): IterableIterator<K> {
@@ -1072,7 +1083,7 @@ export class TypeSet<K extends Type> {
   }
 
   forEach(each: (type: K) => void): void {
-    for (const id of this.table) each(typeAt(id) as K);
+    for (const id of this.table.ids()) each(typeAt(id) as K);
   }
 }
 
@@ -2573,7 +2584,8 @@ export class Typing {
   }
 
   // The members of a package's shapes Fish can't type, each with why: refused only where used.
-  jsUntyped = new TypeMap<InterfaceType, Map<string, CompileError>>();
+  // A plain Map, whose reads share an error; TypeMap's clone what they give, which an Error can't be.
+  jsUntyped = new Map<InterfaceType, Map<string, CompileError>>();
   // The members held aside that are optional, which a value may leave out, by shape.
   jsOptional = new TypeMap<InterfaceType, Set<string>>();
   // The same for a package's function a program imports but doesn't call.
