@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "std:fs";
 import { availableParallelism, tmpdir } from "std:os";
-import { basename, dirname, join } from "std:path";
+import { basename, dirname, join, resolve } from "std:path";
 import { runBuildScript } from "./buildscript.fsh";
 import { newSession, stopAfter, type Session } from "./compilation.fsh";
 import { structCost } from "./layout.fsh";
@@ -109,13 +109,20 @@ export function files(dir: string): string[] {
 }
 
 // One object clang compiles and the cache keeps: `args` are its flags and input, `stdin` its source
-// when the input is `-`, and `inputs` the other files its text depends on, such as headers.
+// when the input is `-`, and `inputs` the other files its text depends on, such as headers. `kept`
+// is a file holding the source in place of `stdin`, so no unit's text is held while clang runs.
 export type Unit = {
   name: string;
   args: string[];
   stdin?: string;
+  kept?: string;
   inputs: string[];
 };
+
+// The source clang is given for a unit, empty when it reads a file its args name.
+/** @throws {IoError} */
+export const unitText = (u: Ref<Unit>): string =>
+  u.kept === undefined ? (u.stdin ?? "") : readFileSync(u.kept!, "utf8");
 
 // A unit whose args are this alone is IR for the native backend, `fishc native-object`, rather
 // than for clang.
@@ -205,7 +212,7 @@ export function objectPath(session: Mut<BuildSession>, u: Ref<Unit>): string {
     .update(version)
     .update(u.args.join("\0"))
     .update("\0")
-    .update(u.stdin ?? "")
+    .update(unitText(u))
     .update("\0");
   // A native object is this fishc's, so a fishc built again makes its objects again.
   if (isNative(u)) {
@@ -382,8 +389,11 @@ const command = (cc: string, u: Ref<Unit>, temp: string): string[] =>
   isNative(u)
     ? [process.execPath, "native-object", "-o", temp]
     : [cc, ...u.args, "-c", "-o", temp];
+/** @throws {IoError} */
 const input = (u: Ref<Unit>): Uint8Array | undefined =>
-  u.stdin === undefined ? undefined : new TextEncoder().encode(u.stdin);
+  u.stdin === undefined && u.kept === undefined
+    ? undefined
+    : new TextEncoder().encode(unitText(u));
 
 // Clang runs in an empty directory of its own, since a quoted include in source read from stdin
 // is looked for in the working directory, which no key covers.
@@ -405,8 +415,9 @@ const I64_MAX: i64 = 9_223_372_036_854_775_807;
 const NATIVE_BASE = 20_000_000;
 const NATIVE_PER_BYTE = 20;
 
+/** @throws {IoError} */
 function clangBytes(u: Ref<Unit>): i64 {
-  const text = u.stdin ?? "";
+  const text = unitText(u);
   if (isNative(u)) return NATIVE_BASE + (text.length as i64) * NATIVE_PER_BYTE;
   return CLANG_BASE + (text.length as i64) * CLANG_PER_BYTE + structCost(text);
 }
@@ -482,7 +493,8 @@ function compiledTogether(
       temps.push(temp);
       const at = join(work, `${k}`);
       let from = "/dev/null";
-      if (u.stdin !== undefined) {
+      if (u.kept !== undefined) from = resolve(u.kept!);
+      else if (u.stdin !== undefined) {
         from = `${at}.in`;
         writeFileSync(from, u.stdin!);
       }
@@ -559,7 +571,13 @@ export function cachedObjects(
   let costed: [i64, i64, usize][] = [];
   for (const i of missing) {
     const cost = clangBytes(units[i]!);
-    costed.push([units[i]!.stdin === undefined ? I64_MAX : cost, cost, i]);
+    costed.push([
+      units[i]!.stdin === undefined && units[i]!.kept === undefined
+        ? I64_MAX
+        : cost,
+      cost,
+      i,
+    ]);
   }
   costed.sort((a, b) => (b[0] > a[0] ? 1 : b[0] < a[0] ? -1 : 0));
   let wanted: usize[] = [];

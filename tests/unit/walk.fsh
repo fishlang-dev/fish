@@ -139,6 +139,19 @@ test("the walkers and the rebuild are generated from the parser's current AST ty
   }
 });
 
+// A step that took `each` and did nothing with it would have every walker checked and compiled
+// again for each closure one is given.
+test("each step of a walk hands its callback on", () => {
+  const steps = read(join(root(), "src", "walk.fsh")).split("\nfunction step");
+  assert(steps.length > 2);
+  for (const step of steps.slice(1)) {
+    const name = step.slice(0, step.indexOf("("));
+    if (name === "ped") continue;
+    const body = step.slice(step.indexOf("{\n"), step.indexOf("\n}\n"));
+    assert(body.includes("each)"), `step${name} does not use 'each'`);
+  }
+});
+
 test("the Ast reader macros' results go through is generated from the parser's current AST types; run 'fishc run scripts/unquotegen.fsh' when it isn't", () => {
   try {
     same(

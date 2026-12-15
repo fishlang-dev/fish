@@ -13,7 +13,7 @@ import {
   type Body,
   type Raise,
 } from "./arenas.fsh";
-import { definition, type Item as Defined } from "./split.fsh";
+import { Functions } from "./split.fsh";
 import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, type Crossing } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
@@ -240,7 +240,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   keepsCheck: boolean;
   // Each function packed, as the split reads it, by its key, when `records` asks for them.
   records: boolean;
-  defines: Map<string, Defined>;
+  defines: Functions;
   debug: boolean;
   failed: string[];
   // Whether an instance that fails is recorded in `failed` and the rest still compiled.
@@ -419,7 +419,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.copies = options.profile === "copies";
     this.keepsCheck = options.keep === true;
     this.records = options.records === true;
-    this.defines = new Map<string, Defined>();
+    this.defines = new Functions(options.holds ?? 0);
     this.debug = options.debug ?? false;
     this.collecting = options.failed !== undefined;
     const none: string[] = [];
@@ -1334,7 +1334,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       "",
     ];
     // Each named struct the module uses, defined once ahead of everything.
-    const whole = [...typeDefinitions(this.tables.typing, module), ...module];
+    const whole = [
+      ...typeDefinitions(this.tables.typing, [
+        ...module,
+        ...this.defines.types.keys(),
+      ]),
+      ...module,
+    ];
     this.out = [];
     partEnd(this.tables.session, "codegen assembly", timer);
     return whole;
@@ -1355,12 +1361,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       chunk.push(line);
       if (line === "}") {
         const text = chunk.join("\n");
-        if (this.records) {
-          const made = definition(text.clone());
-          const k = made.key.clone();
-          this.defines.set(k, made);
-        }
-        this.out.push(text);
+        this.out.push(this.records ? this.defines.add(text) : text);
         chunk = [];
       }
     }
@@ -4155,7 +4156,7 @@ export function codegenChecked(
   checked: Checked;
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
-  defines: Map<string, Defined>;
+  defines: Functions;
 } {
   let { instances, tables, warnings } = checked;
   const naming = partStart(tables.session);

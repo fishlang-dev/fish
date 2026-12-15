@@ -1,7 +1,37 @@
 // A file's part of the IR is divided once its functions' text passes a limit: each part defines
 // its share, in the IR's order, and declares what it calls of the others'.
 import { structCost } from "../../src/layout.fsh";
-import { definition, split, syncUnwind, type Item } from "../../src/split.fsh";
+import { Functions, split as divided, syncUnwind } from "../../src/split.fsh";
+
+type Halves = {
+  std: string[];
+  groups: Map<string, string>;
+  program: string;
+  rest: string[];
+};
+
+function split(
+  ir: string[],
+  std: string[],
+  own: string[],
+  groups: Ref<Map<string, string[]>>,
+  limit: usize = 0,
+  defines: Functions = new Functions(0),
+  unwind = false,
+): Halves {
+  try {
+    const {
+      std: s,
+      groups: g,
+      program,
+      rest,
+    } = divided(ir, std, own, groups, limit, defines, unwind, (text) => text);
+    return { std: s, groups: g, program, rest };
+  } catch (e) {
+    assert(false, e.message);
+  }
+  return { std: [], groups: new Map<string, string>(), program: "", rest: [] };
+}
 
 function ir(): string {
   const lines = [
@@ -291,29 +321,28 @@ function packed(): string[] {
     'define internal void @"fsh.a#bbbbbb"(%"<s>" %v) uwtable {\nentry:\n  call void @"fsh.b"()\n  call void @puts(ptr @.str)\n  ret void\n}',
     'define internal void @"fsh.b"() uwtable {\nentry:\n  %x = load i64, ptr @g\n  ret void\n}',
     'define internal void @"fsh.main"() uwtable {\nentry:\n  call void @"fsh.a#bbbbbb"(%"<s>" zeroinitializer)\n  ret void\n}',
+    // Some glue comes a line at a time, after the functions codegen packs.
+    'define internal void @"fsh.late"() uwtable {',
+    "entry:",
+    '  call void @"fsh.b"()',
+    "  ret void",
+    "}",
     "",
   ];
 }
 
-function made(pieces: Ref<string[]>): Map<string, Item> {
-  let out = new Map<string, Item>();
-  for (const p of pieces)
-    if (p.startsWith("define ")) {
-      const item = definition(p.clone());
-      const k = item.key.clone();
-      out.set(k, item);
-    }
-  return out;
+// `packed` as codegen gives it, its functions past the first `holds` characters put in a file.
+function made(holds: usize): { pieces: string[]; functions: Functions } {
+  let functions = new Functions(holds);
+  let pieces: string[] = [];
+  for (const p of packed())
+    pieces.push(
+      p.startsWith("define ") && p.endsWith("}") ? functions.add(p) : p,
+    );
+  return { pieces, functions };
 }
 
-function shown(
-  halves: Ref<{
-    std: string[];
-    groups: Map<string, string>;
-    program: string;
-    rest: string[];
-  }>,
-): string {
+function shown(halves: Ref<Halves>): string {
   let out: string[] = [...halves.std, halves.program, ...halves.rest];
   for (const [g, text] of halves.groups) out.push(`${g}:\n${text}`);
   return out.join("\n---\n");
@@ -326,7 +355,7 @@ test("the items codegen made give the parts reading the IR gives, unwound or not
   for (const limit of limits) {
     const read = shown(split(packed(), [], [...own], groups, limit));
     const given = shown(
-      split(packed(), [], [...own], groups, limit, made(packed())),
+      split(packed(), [], [...own], groups, limit, made(0).functions),
     );
     assert(given === read, `${given}\nnot\n${read}`);
     const unwound = shown(
@@ -339,9 +368,42 @@ test("the items codegen made give the parts reading the IR gives, unwound or not
       ),
     );
     const both = shown(
-      split(packed(), [], [...own], groups, limit, made(packed()), true),
+      split(packed(), [], [...own], groups, limit, made(0).functions, true),
     );
     assert(both === unwound, `${both}\nnot\n${unwound}`);
     assert(unwound.includes("uwtable(sync)"), unwound);
   }
+});
+
+test("functions kept in a file give the parts those held give, merged and unwound alike", () => {
+  const groups = new Map<string, string[]>([["f.fsh", ['@"fsh.b"']]]);
+  const own = ['@"fsh.a#aaaaaa"', '@"fsh.a#bbbbbb"', '@"fsh.b"', '@"fsh.main"'];
+  const limits: usize[] = [0, 1, 200];
+  const holding: usize[] = [1, 200];
+  for (const holds of holding)
+    for (const limit of limits)
+      for (const unwind of [false, true]) {
+        const held = shown(
+          split(
+            packed(),
+            [],
+            [...own],
+            groups,
+            limit,
+            made(0).functions,
+            unwind,
+          ),
+        );
+        const { pieces, functions } = made(holds);
+        assert(
+          pieces.some((p) => p.startsWith("define ") && !p.includes("\n")),
+          "no function was put in the file",
+        );
+        const read = shown(
+          split(pieces, [], [...own], groups, limit, functions, unwind),
+        );
+        assert(read === held, `${read}\nnot\n${held}`);
+        assert(read.includes('@"fsh.late"'), read);
+        assert(!read.includes("bbbbbb"), read);
+      }
 });
