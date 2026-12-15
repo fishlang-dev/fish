@@ -581,7 +581,7 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
       const r =
         kind === undefined || typeof kind === "string"
           ? undefined
-          : typing.recRef(kind);
+          : typing.rec(kind);
       // A `kind` that is one of several literals is that literal only when it is among them.
       if (
         r !== undefined &&
