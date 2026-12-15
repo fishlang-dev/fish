@@ -1925,7 +1925,7 @@ test(
       ["fish.toml", `[package]\nname = "ident"\nversion = "2.3.4"\n`],
       [
         "src/main.fsh",
-        `function main() {\n  const b = process.build;\n  console.log(b.version, b.commit === "", b.hash.length, b.time ?? "none");\n}\n`,
+        `function main() {\n  const b = process.build;\n  console.log(b.version, b.commit === "", b.hash.length, b.time ?? "none");\n  console.error(b.hash);\n}\n`,
       ],
     ]);
     ran(fishcIn(p, ["build", "-o", "plain"]), 0, "", "", "the plain build");
@@ -1934,6 +1934,11 @@ test(
       "2.3.4 true 64 none\n",
       "the plain build's identity",
     );
+    // The second build of the same code links what the first kept, and the hash is the code's.
+    ran(fishcIn(p, ["build", "-o", "again"]), 0, "", "", "the build again");
+    const hash = (exe: string) =>
+      new TextDecoder().decode(spawnSync(join(p, exe), []).stderr).trim();
+    same(hash("again"), hash("plain"), "the hash of a kept build");
     ran(
       fishcIn(p, ["build", "-o", "dated"], ["SOURCE_DATE_EPOCH=86400"]),
       0,
