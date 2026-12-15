@@ -11664,10 +11664,10 @@ function calledName(callee: Ref<Expr>): string | undefined {
   return undefined;
 }
 
-// The name the call of id `id` in `b` is written with.
-function calleeNamed(b: Ref<Body>, id: usize): string | undefined {
+// The name the call of id `id` in `body` is written with.
+function calleeNamed(body: Ref<Stmt[]>, id: usize): string | undefined {
   let name: string | undefined = undefined;
-  walk({ of: "stmts", node: b.body }, (n) => {
+  walk({ of: "stmts", node: body }, (n) => {
     if (n.of !== "expr" || n.node.id !== id) return;
     if (n.node.kind === "call" || n.node.kind === "new")
       name = calledName(n.node.callee);
@@ -11693,7 +11693,7 @@ export function unreached(
         hit = {
           start: span.start,
           end: span.end,
-          named: calleeNamed(bodyOf(arenas, i), at),
+          named: calleeNamed(statementsOf(arenas, i), at),
           target,
           through: "check.abstractReach",
         };
