@@ -10,6 +10,8 @@ import {
 import { unreached } from "../../src/check.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { compile } from "../../src/main.fsh";
+import { newCompilation } from "../../src/compilation.fsh";
+import { checkedSource, checkedSourceKeeping } from "../../src/queries.fsh";
 import type { Expr } from "../../src/parser.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import {
@@ -346,4 +348,125 @@ test("instance symbols are stable and tell type arguments apart", () => {
 test("a long type argument list is hashed whole, past the angle brackets its text holds", () => {
   const name = `C<{ op: ">=" | "<"; f: () => ${"x".repeat(200)} }>.m`;
   assert(/^C<#\w+>\.m$/.test(shortened(name)), shortened(name));
+});
+
+// How many statements the arena holds for `named` once a program's check has ended.
+function statementsOf(named: string, plain: boolean): usize {
+  const src = `
+function unused<T>(x: T): T { return x; }
+function used<T>(x: T): T { return x; }
+function main() { console.log(used(1)); }`;
+  let session = cachedSession();
+  if (plain) session.plain = true;
+  let looked: string[] = [];
+  let count: usize = 0;
+  try {
+    const { checked } = checkedSource(
+      newCompilation(session),
+      program("class.fsh"),
+      src,
+      false,
+      looked,
+    );
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    for (let b: usize = 1; b <= arenas.bodyCount(); b++) {
+      const body = arenas.bodyOf(b as BodyId);
+      if (body.name === named) count += arenas.treeOf(body.tree).length;
+    }
+  } catch (e) {
+    assert(false, (e as { message: string }).message);
+  }
+  return count;
+}
+
+// A build that checks once lets go of the bodies it never compiles; one checked again keeps them.
+test("a plain check keeps the statements of only the bodies it compiles", () => {
+  assert(statementsOf("main", true) === 1, "main lost its body");
+  assert(statementsOf("used", true) === 1, "a called generic lost its body");
+  assert(statementsOf("unused", true) === 0, "an uncalled generic is held");
+  assert(statementsOf("unused", false) === 1, "a kept check lost a body");
+});
+
+// A generic class's instances read the statements of its definition, each body with its own
+// signature.
+test("a generic class's instances share its members' statements", () => {
+  const src = `
+class Box<T> {
+  item: T;
+  constructor(item: T) { this.item = item; }
+  get(): Ref<T> { return this.item; }
+}
+function main() { console.log(new Box(1).get(), new Box("a").get()); }`;
+  let looked: string[] = [];
+  try {
+    const { checked } = checkedSource(
+      newCompilation(cachedSession()),
+      program("class.fsh"),
+      src,
+      false,
+      looked,
+    );
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    let bodies = 0;
+    let trees = new Set<usize>();
+    for (let b: usize = 1; b <= arenas.bodyCount(); b++) {
+      const body = arenas.bodyOf(b as BodyId);
+      if (!body.name.startsWith("Box") || !body.name.endsWith(".get")) continue;
+      bodies++;
+      trees.add(body.tree);
+    }
+    assert(bodies > 2, `${bodies} bodies of get`);
+    assert(trees.size === 1, `${trees.size} copies of its statements`);
+  } catch (e) {
+    assert(false, (e as { message: string }).message);
+  }
+});
+
+// The program as written loses its bodies before any body is checked in a build that checks once.
+// What still reads it, its marks and its classes' lifetimes, reads the same, and nothing a rebuild
+// could start from is given back.
+test("a plain check warns as a kept one does, and gives no parts to check again from", () => {
+  const src = `
+@allow("unused")
+function quiet(): void { const spare = 1; }
+function loud(): void { const heard = 1; }
+class View<A extends Lifetime> {
+  text: Ref<string, A>;
+  constructor(text: Ref<string, A>) { this.text = text; }
+  @allow("unused")
+  size(): usize { const spare = 1; return this.text.length; }
+  count(): usize { const heard = 1; return this.text.length; }
+}
+function main() {
+  quiet();
+  loud();
+  const text = "abc";
+  const view = new View(text);
+  console.log(view.size() + view.count());
+}`;
+  let warned: string[][] = [];
+  for (const plain of [false, true]) {
+    let session = cachedSession();
+    if (plain) session.plain = true;
+    let looked: string[] = [];
+    try {
+      const { checked, parts } = checkedSourceKeeping(
+        newCompilation(session),
+        program("class.fsh"),
+        src,
+        false,
+        looked,
+        new Map<string, string>(),
+        false,
+      );
+      assert((parts === undefined) === plain, "the parts kept");
+      warned.push(checked.warnings.map((w) => `${w.start}: ${w.message}`));
+    } catch (e) {
+      assert(false, (e as { message: string }).message);
+    }
+  }
+  assert(
+    warned[0].length === 2 && warned[0].join("\n") === warned[1].join("\n"),
+    `kept:\n${warned[0].join("\n")}\n--- plain\n${warned[1].join("\n")}`,
+  );
 });

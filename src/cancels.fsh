@@ -1,5 +1,6 @@
 import {
   bodyOf,
+  statementsOf,
   type Body,
   type Instance,
   type InstanceId,
@@ -70,7 +71,8 @@ export function cancelHazards(
     const roots = rootsOf(tables, i, b);
     if (roots.size === 0 && !thisOutlives(b)) continue;
     let w: Walk = { roots, self: thisOutlives(b), awaited: [], found: [] };
-    for (const s of b.body) events(i, w, { of: "stmt", node: s });
+    for (const s of statementsOf(tables.arenas, i))
+      events(i, w, { of: "stmt", node: s });
     for (const e of hazards(w.found))
       if (!tables.generated.has(e.at))
         out.set(e.at.start, warning(e.at, e.root));

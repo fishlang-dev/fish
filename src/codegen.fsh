@@ -4,6 +4,7 @@ import assert from "std:assert";
 import { madeConst, readBeforeMade, START_UP } from "./startup.fsh";
 import {
   bodyOf,
+  statementsOf,
   type InstanceId,
   type LocalId,
   emptyTables,
@@ -12,7 +13,7 @@ import {
   type Body,
   type Raise,
 } from "./arenas.fsh";
-import { definition, type Item as Defined } from "./split.fsh";
+import { Functions } from "./split.fsh";
 import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, type Crossing } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
@@ -96,6 +97,7 @@ import { isDyn } from "./context.fsh";
 import {
   BUILT_IN,
   BY_POINTER,
+  DROP_BY_POINTER,
   type CodegenHost,
   DECLARED,
   Emission,
@@ -110,6 +112,7 @@ import {
   Placed,
   Pointers,
   QUIET,
+  structStored,
   Recording,
   Region,
   RustGiven,
@@ -232,11 +235,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   leaks: boolean;
   profile: boolean;
   heapProfile: boolean;
+  copies: boolean;
   // Whether the check is kept for the next build, as `fishc watch` keeps it.
   keepsCheck: boolean;
   // Each function packed, as the split reads it, by its key, when `records` asks for them.
   records: boolean;
-  defines: Map<string, Defined>;
+  defines: Functions;
   debug: boolean;
   failed: string[];
   // Whether an instance that fails is recorded in `failed` and the rest still compiled.
@@ -412,9 +416,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.leaks = options.leaks ?? false;
     this.profile = options.profile === true;
     this.heapProfile = options.profile === "heap";
+    this.copies = options.profile === "copies";
     this.keepsCheck = options.keep === true;
     this.records = options.records === true;
-    this.defines = new Map<string, Defined>();
+    this.defines = new Functions(options.holds ?? 0);
     this.debug = options.debug ?? false;
     this.collecting = options.failed !== undefined;
     const none: string[] = [];
@@ -686,6 +691,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)!);
   }
 
+  statementsAt(id: InstanceId): Ref<Stmt[]> {
+    return statementsOf(this.tables.arenas, this.tables.arenas.instanceOf(id)!);
+  }
+
   // A comptime block, run while compiling.
   comptimeAt(
     this: Mut<this>,
@@ -731,7 +740,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       if (
         this.bodyAt(instance).comptime === "const" &&
         making.has(this.bodyAt(instance).name) &&
-        this.bodyAt(instance).body.length === 1 &&
+        this.statementsAt(instance).length === 1 &&
         !this.pureInitializer(instance) &&
         this.refused(instance)
       ) {
@@ -1102,23 +1111,17 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           this.self = selfOf(this.tables.arenas, this.bodyAt(instance))?.type;
         // The statements are taken out of the body while they are lowered, so reading them doesn't
         // hold the generator they change.
-        const bodyId = this.inst(instance).body;
-        const apart = this.inst(instance).lowered;
-        let unsteady = this.mutLent(instance, this.bodyAt(instance).body);
-        for (const name of closureAssigned(this.bodyAt(instance).body))
+        const tree = this.bodyAt(instance).tree;
+        let unsteady = this.mutLent(instance, this.statementsAt(instance));
+        for (const name of closureAssigned(this.statementsAt(instance)))
           unsteady.add(name);
         this.unsteady = unsteady;
-        const statements =
-          apart !== undefined
-            ? this.tables.arenas.loweredMut(apart).body.splice(0)
-            : this.tables.arenas.bodyMut(bodyId).body.splice(0);
+        const statements = this.tables.arenas.takeTree(tree);
         try {
           this.statements().closedHere();
           for (const each of statements) this.statements().statement(each);
         } finally {
-          if (apart !== undefined)
-            this.tables.arenas.loweredMut(apart).body = statements;
-          else this.tables.arenas.bodyMut(bodyId).body = statements;
+          this.tables.arenas.setTree(tree, statements);
         }
         this.numbers().raise();
         // Falling off the end drops what the body holds there, at its closing brace.
@@ -1331,7 +1334,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       "",
     ];
     // Each named struct the module uses, defined once ahead of everything.
-    const whole = [...typeDefinitions(this.tables.typing, module), ...module];
+    const whole = [
+      ...typeDefinitions(this.tables.typing, [
+        ...module,
+        ...this.defines.types.keys(),
+      ]),
+      ...module,
+    ];
     this.out = [];
     partEnd(this.tables.session, "codegen assembly", timer);
     return whole;
@@ -1352,12 +1361,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       chunk.push(line);
       if (line === "}") {
         const text = chunk.join("\n");
-        if (this.records) {
-          const made = definition(text.clone());
-          const k = made.key.clone();
-          this.defines.set(k, made);
-        }
-        this.out.push(text);
+        this.out.push(this.records ? this.defines.add(text) : text);
         chunk = [];
       }
     }
@@ -1582,8 +1586,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const b = this.bodyAt(i);
     const x = this.inst(i);
     if (!may) return b.params.map(() => false);
-    const assigned = assignedNames(b.body);
-    const lentMut = this.mutLent(i, b.body);
+    const assigned = assignedNames(this.statementsAt(i));
+    const lentMut = this.mutLent(i, this.statementsAt(i));
     return b.params.map((p) => {
       if (p.comptime || p.rest || p.pattern.kind !== "ident") return false;
       const local = this.loc(x.locals.get(p)!);
@@ -2121,7 +2125,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     let out = new Set<string>();
     const at = this.startUpInstance();
     if (at === undefined) return out;
-    for (const s of this.bodyAt(at!).body) {
+    for (const s of this.statementsAt(at!)) {
       const name = madeConst(s);
       if (name !== undefined) out.add(name);
     }
@@ -2181,7 +2185,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.inst(c).raisedAt !== undefined
     )
       return false;
-    const given = this.bodyAt(c).body.at(0);
+    const given = this.statementsAt(c).at(0);
     if (
       given !== undefined &&
       given.kind === "return" &&
@@ -2200,7 +2204,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // fields and elements read through no getter, operators, std's reads of the process, and arrays,
   // objects and templates of those. Anything else, another call included, may have an effect.
   pureInitializer(c: InstanceId): boolean {
-    const body = this.bodyAt(c).body;
+    const body = this.statementsAt(c);
     const given = body.at(0);
     if (
       body.length !== 1 ||
@@ -2452,7 +2456,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (this.fault === undefined) this.fault = e;
   }
 
-  emit(this: Mut<this>, line: string) {
+  emit(this: Mut<this>, line: string): void {
     if (
       this.debuggingOn &&
       this.site !== undefined &&
@@ -2462,6 +2466,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     ) {
       this.body.push(`  ;fsh.at ${this.site.start} ${this.site.end}`);
       this.marked = { start: this.site.start, end: this.site.end };
+    }
+    if (this.copies && this.framingOn) {
+      const type = structStored(line);
+      if (type !== undefined) {
+        this.intrinsics.add("declare void @fsh_rt_copied(i64)");
+        this.emit(
+          `call void @fsh_rt_copied(i64 ptrtoint (ptr getelementptr (${type}, ptr null, i64 1) to i64))`,
+        );
+      }
     }
     const called =
       this.framingOn && this.site !== undefined ? calleeOf(line) : undefined;
@@ -2688,14 +2701,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return partsOf(this.tables.typing, type);
   }
 
-  // A value larger than BY_POINTER reaches its drop or copy through the address of a slot holding
-  // it: WebAssembly splits an aggregate parameter into one parameter per scalar, and wasmtime
-  // refuses a function taking more than 1000, as an async function's frame can.
-  byPointerGlue(type: Type): boolean {
-    return (
-      isWasm(this.tables.session.build?.triple ?? "") &&
-      byteSize(this.tables.typing, type) > BY_POINTER
-    );
+  // Clang and WebAssembly split an aggregate argument into one per scalar, which for an async
+  // function's frame can be thousands: clang takes minutes and gigabytes over them, and wasmtime
+  // refuses a function taking more than 1000.
+  byPointerGlue(kind: "drop" | "copy", type: Type): boolean {
+    const size = byteSize(this.tables.typing, type);
+    return isWasm(this.tables.session.build?.triple ?? "")
+      ? size > BY_POINTER
+      : kind === "drop" && size > DROP_BY_POINTER;
   }
 
   // The parts of a value with them: an array's elements, an object's fields by name, an
@@ -3195,7 +3208,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           ? `  %r = call ${type} ${this.symbol(this.futureOf.get(future)!)}(ptr %frame, ptr %task)`
           : `  %r = invoke ${type} ${this.symbol(this.futureOf.get(future)!)}(ptr %frame, ptr %task) to label %polled unwind label %pad`;
       const dropFrame = this.helperBody((cg, v) =>
-        cg.statements().dispose(v, future),
+        cg.statements().droppedAt("%frame", v, future),
       );
       const dropOutput = this.outputDrop(future);
       const line = `define internal i32 ${name(this, "poll")}(ptr %task, ptr %frame) ${this.unwinds} {`;
@@ -3220,7 +3233,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.out.push("");
       this.out.push(line2);
       this.out.push("entry:");
-      this.out.push(`  %v = load ${frame}, ptr %frame`);
       for (const pushed of dropFrame) this.out.push(pushed);
       this.out.push("  ret void");
       this.out.push("}");
@@ -3520,10 +3532,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const lent = copying ? this.copied(made, get2) : made;
     const converted = this.convert(lent, get2, to);
     if (copying) {
-      this.allocas.push(
-        `  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`,
-      );
-      this.pending.push({ v: converted, type: to, slot, home: true });
+      this.transfers().own(slot, to);
+      const last = this.temp();
+      this.emit(`${last} = load ${this.llvm(to)}, ptr ${slot}`);
+      this.dispose(last, to);
     }
     // A temporary lent as it is lives on in its slot, where a `Mut` borrower may change it, as
     // by taking its elements out, so it is released from there rather than as it was made.
@@ -3865,8 +3877,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.statements().copied(v, type);
   }
 
+  cloned(this: Mut<this>, type: Type, count: string): void {
+    if (!this.copies) return;
+    this.intrinsics.add("declare void @fsh_rt_cloned(i64)");
+    const bytes = this.arrays().bytes(type, count);
+    this.emit(`call void @fsh_rt_cloned(i64 ${bytes})`);
+  }
+
   dispose(this: Mut<this>, v: string, type: Type): void {
     this.statements().dispose(v, type);
+  }
+
+  cleared(this: Mut<this>, at: string, type: Type): boolean {
+    return this.statements().cleared(at, type);
   }
 
   helper(
@@ -3875,6 +3898,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     type: Exclude<Type, string>,
   ): string {
     return this.glueCode().helper(kind, type);
+  }
+
+  clearer(this: Mut<this>, type: Exclude<Type, string>): string {
+    return this.glueCode().clearer(type);
   }
 
   describe(
@@ -4129,7 +4156,7 @@ export function codegenChecked(
   checked: Checked;
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
-  defines: Map<string, Defined>;
+  defines: Functions;
 } {
   let { instances, tables, warnings } = checked;
   const naming = partStart(tables.session);

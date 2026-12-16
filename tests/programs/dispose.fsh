@@ -6008,3 +6008,260 @@ function main() {
   let o: Outer = { w: { d: { hosts: ["a"], port: 5 }, k: "k" }, t: "t" };
   console.log(clear(o));
 }
+
+// case: dispose_large_async_frame
+// A frame holding large values and the frames it awaits drops each once, last made first, however
+// the function ends.
+// expect: dropped first.y
+// expect: dropped first.x
+// expect: dropped second.y
+// expect: dropped second.x
+// expect: dropped outer.moved
+// expect: dropped outer.a
+// expect: 12
+// expect: dropped first.y
+// expect: dropped first.x
+// expect: dropped second.y
+// expect: dropped second.x
+// expect: dropped outer.moved
+// expect: dropped outer.a
+// expect: second failed
+class Guard {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    console.log(`dropped ${this.name}`);
+  }
+}
+
+type Row = {
+  a: Guard;
+  b: string[];
+  c: f64;
+  d: f64;
+  e: f64;
+  f: f64;
+  g: f64;
+  h: f64;
+  i: f64;
+  j: f64;
+  k: f64;
+  l: f64;
+  m: f64;
+  n: f64;
+  o: f64;
+};
+
+const row = (name: string): Row => ({
+  a: new Guard(name),
+  b: [name, name],
+  c: 1,
+  d: 2,
+  e: 3,
+  f: 4,
+  g: 5,
+  h: 6,
+  i: 7,
+  j: 8,
+  k: 9,
+  l: 10,
+  m: 11,
+  n: 12,
+  o: 13,
+});
+
+async function inner(name: string, fail: boolean): Promise<i64> throws Error {
+  const x = row(`${name}.x`);
+  const y = row(`${name}.y`);
+  await sleep(1);
+  if (fail) throw new Error(`${name} failed`);
+  return (x.b.length + y.b.length) as i64;
+}
+
+async function outer(fail: boolean): Promise<i64> throws Error {
+  const a = row("outer.a");
+  let moved = row("outer.moved");
+  const n = await inner("first", false);
+  const taken = moved;
+  const m = await inner("second", fail);
+  return n + m + (a.b.length as i64) + (taken.b.length as i64);
+}
+
+async function main() {
+  for (const fail of [false, true]) {
+    try {
+      const n = await outer(fail);
+      console.log(n);
+    } catch (e) {
+      console.log(e.message);
+    }
+  }
+}
+
+
+// case: dispose_large_async_frame_panics
+// A disposer that panics as a large frame is dropped leaves nothing to drop twice.
+// expect: dropped first.y
+// expect: dropped first.x
+// expect: dropped second.y
+// expect: dropped second.x
+// expect: dropped outer.moved
+// expect: dropped outer.a
+// panic: index out of bounds: the len is 0 but the index is 0
+class Guard {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    console.log(`dropped ${this.name}`);
+    if (this.name === "outer.moved") {
+      const none: i64[] = [];
+      console.log(none[0]!);
+    }
+  }
+}
+
+type Row = {
+  z: Guard;
+  b: string[];
+  c: f64;
+  d: f64;
+  e: f64;
+  f: f64;
+  g: f64;
+  h: f64;
+  i: f64;
+  j: f64;
+  k: f64;
+  l: f64;
+  m: f64;
+  n: f64;
+  o: f64;
+};
+
+const row = (name: string): Row => ({
+  z: new Guard(name),
+  b: [name, name],
+  c: 1,
+  d: 2,
+  e: 3,
+  f: 4,
+  g: 5,
+  h: 6,
+  i: 7,
+  j: 8,
+  k: 9,
+  l: 10,
+  m: 11,
+  n: 12,
+  o: 13,
+});
+
+async function inner(name: string, fail: boolean): Promise<i64> throws Error {
+  const x = row(`${name}.x`);
+  const y = row(`${name}.y`);
+  await sleep(1);
+  if (fail) throw new Error(`${name} failed`);
+  return (x.b.length + y.b.length) as i64;
+}
+
+async function outer(fail: boolean): Promise<i64> throws Error {
+  const a = row("outer.a");
+  let moved = row("outer.moved");
+  const n = await inner("first", false);
+  const taken = moved;
+  const m = await inner("second", fail);
+  return n + m + (a.b.length as i64) + (taken.b.length as i64);
+}
+
+async function main() {
+  try {
+    const n = await outer(false);
+    console.log(n);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: dispose_large_async_frame_ir
+// Each way out of an async function empties a large place by one call, and its frame's type is
+// named, so the IR doesn't grow with the frame's size at each.
+// mode: llvm
+// ir: call void @fsh.clear.
+// ir: %"<f.
+class Guard {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    console.log(`dropped ${this.name}`);
+  }
+}
+
+type Row = {
+  a: Guard;
+  b: string[];
+  c: f64;
+  d: f64;
+  e: f64;
+  f: f64;
+  g: f64;
+  h: f64;
+  i: f64;
+  j: f64;
+  k: f64;
+  l: f64;
+  m: f64;
+  n: f64;
+  o: f64;
+};
+
+const row = (name: string): Row => ({
+  a: new Guard(name),
+  b: [name, name],
+  c: 1,
+  d: 2,
+  e: 3,
+  f: 4,
+  g: 5,
+  h: 6,
+  i: 7,
+  j: 8,
+  k: 9,
+  l: 10,
+  m: 11,
+  n: 12,
+  o: 13,
+});
+
+async function inner(name: string, fail: boolean): Promise<i64> throws Error {
+  const x = row(`${name}.x`);
+  const y = row(`${name}.y`);
+  await sleep(1);
+  if (fail) throw new Error(`${name} failed`);
+  return (x.b.length + y.b.length) as i64;
+}
+
+async function outer(fail: boolean): Promise<i64> throws Error {
+  const a = row("outer.a");
+  let moved = row("outer.moved");
+  const n = await inner("first", false);
+  const taken = moved;
+  const m = await inner("second", fail);
+  return n + m + (a.b.length as i64) + (taken.b.length as i64);
+}
+
+async function main() {
+  for (const fail of [false, true]) {
+    try {
+      const n = await outer(fail);
+      console.log(n);
+    } catch (e) {
+      console.log(e.message);
+    }
+  }
+}

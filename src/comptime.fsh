@@ -1,6 +1,7 @@
 import assert from "std:assert";
 import {
   bodyOf,
+  statementsOf,
   type Arenas,
   type InstanceId,
   type LocalId,
@@ -1393,7 +1394,12 @@ class Interpreter<H extends ComptimeHost> {
         frame.locals.set(instance.locals.get(params[i]!)!, v);
       }
       // The body runs as a copy of it, as checking another function may change where it lives.
-      const code = cloneStmts(this.body(callee).body);
+      const code = cloneStmts(
+        statementsOf(
+          this.host.tables.arenas,
+          this.host.tables.arenas.instanceOf(callee),
+        ),
+      );
       const f = this.enter(frame);
       // ponytail: a generator runs to its end, and its call gives every value it yielded, before
       // anything iterates it; a lazy one, resumed per value, if comptime needs endless generators.

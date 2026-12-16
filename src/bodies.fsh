@@ -905,39 +905,39 @@ export const TIMER_GLOBALS = new Set([
 // Every name the body of a function declares anywhere, as a variable, a function, a class or a
 // parameter, and the type parameters it is generic over.
 export function declaredIn(
-  f: Ref<{ params: Param[]; body?: Stmt[]; typeParams?: TypeParam[] }>,
+  f: Ref<{ params: Param[]; typeParams?: TypeParam[] }>,
+  body: Ref<Stmt[]>,
 ): Set<string> {
   let names = new Set<string>();
   for (const p of f.params)
     for (const x of patternNames(p.pattern)) names.add(x);
   if (f.typeParams !== undefined)
     for (const p of f.typeParams) names.add(p.name);
-  if (f.body !== undefined)
-    holdsNode({ of: "stmts", node: f.body }, (n) => {
-      if (n.of === "stmt") {
-        const s = n.node;
-        if (s.kind === "let")
-          for (const d of s.declarations)
-            for (const x of patternNames(d.target)) names.add(x);
-        if (s.kind === "function") names.add(s.name);
-        if (s.kind === "class" && s.name !== undefined) names.add(s.name);
-        if (s.kind === "function") {
-          for (const p of s.params)
-            for (const x of patternNames(p.pattern)) names.add(x);
-          for (const p of s.typeParams) names.add(p.name);
-        }
-      } else if (n.of === "expr") {
-        const e = n.node;
-        if (e.kind === "function" && e.name !== undefined) names.add(e.name);
-        if (e.kind === "class" && e.name !== undefined) names.add(e.name);
-        if (e.kind === "arrow" || e.kind === "function") {
-          for (const p of e.params)
-            for (const x of patternNames(p.pattern)) names.add(x);
-          for (const p of e.typeParams) names.add(p.name);
-        }
+  holdsNode({ of: "stmts", node: body }, (n) => {
+    if (n.of === "stmt") {
+      const s = n.node;
+      if (s.kind === "let")
+        for (const d of s.declarations)
+          for (const x of patternNames(d.target)) names.add(x);
+      if (s.kind === "function") names.add(s.name);
+      if (s.kind === "class" && s.name !== undefined) names.add(s.name);
+      if (s.kind === "function") {
+        for (const p of s.params)
+          for (const x of patternNames(p.pattern)) names.add(x);
+        for (const p of s.typeParams) names.add(p.name);
       }
-      return false;
-    });
+    } else if (n.of === "expr") {
+      const e = n.node;
+      if (e.kind === "function" && e.name !== undefined) names.add(e.name);
+      if (e.kind === "class" && e.name !== undefined) names.add(e.name);
+      if (e.kind === "arrow" || e.kind === "function") {
+        for (const p of e.params)
+          for (const x of patternNames(p.pattern)) names.add(x);
+        for (const p of e.typeParams) names.add(p.name);
+      }
+    }
+    return false;
+  });
   return names;
 }
 
@@ -1106,7 +1106,7 @@ export function lowerFunctionExpressions(
           e,
         );
       if (recursive) {
-        const declared = declaredIn(e);
+        const declared = declaredIn(e, e.body);
         if (declared.has(name!) || declared.has(holder!))
           throw unsupported(
             "unsupported.namedFunctionExpressionsWhoseBodyDeclares",

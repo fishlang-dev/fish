@@ -3,29 +3,41 @@
 // report its runtime prints at exit. Bytes are what was asked for: a `--leaks` build adds a header
 // to each block, so the process is resident at more than the total here.
 //   fishc run scripts/build.fsh -- --leaks -o build/fishc-leaks
+// The stages are FISH_MEM_STOP's: `moves` is when the last body has been move-checked, `split` just
+// before clang starts, which needs a `build` with objects to make, as with a FISH_CACHE_DIR of its own.
 // `--json <path>` also writes every row to a snapshot, and `--diff` compares two snapshots, runs no
 // fishc, and prints what changed by function and by site, the largest change first.
-//   fishc run scripts/memsites.fsh -- <parse|check|codegen> [--fishc <path>] [--top <n>] [--json <path>] <fishc arguments>
+//   fishc run scripts/memsites.fsh -- <parse|moves|check|codegen|split> [--fishc <path>] [--top <n>] [--json <path>] <fishc arguments>
 //   fishc run scripts/memsites.fsh -- --diff <before.json> <after.json> [--top <n>]
 // as in `fishc run scripts/memsites.fsh -- check check src/main.fsh`.
+// `--copies` ranks what each place copied by the stage's end instead, beside what it left live, from
+// a `--copies` build, which a fishc of this source makes, as stage 0 has no such flag. Copies are the
+// blocks clones fill and the structs the program's own functions store, moves included, before
+// clang drops any it can do without; a string shared by a clone isn't one.
+//   build/fishc build src/main.fsh --release --copies -o build/fishc-copies
+//   fishc run scripts/memsites.fsh -- --copies <stage> [--fishc <path>] [--top <n>] <fishc arguments>
 import { existsSync, readFileSync, writeFileSync } from "std:fs";
 import { join, resolve } from "std:path";
 import {
   changes,
+  copiedByFunction,
+  copies,
   readSnapshot,
   sites,
   snapshot,
   snapshotJson,
   total,
   type Change,
+  type Copied,
   type Report,
   type Row,
   type Snapshot,
 } from "./sites.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
+const STAGES = ["parse", "moves", "check", "codegen", "split"];
 const USAGE =
-  "usage: fishc run scripts/memsites.fsh -- <parse|check|codegen> [--fishc <path>] [--top <n>] [--json <path>] <fishc arguments>\n       fishc run scripts/memsites.fsh -- --diff <before.json> <after.json> [--top <n>]";
+  "usage: fishc run scripts/memsites.fsh -- <parse|moves|check|codegen|split> [--fishc <path>] [--top <n>] [--json <path>] <fishc arguments>\n       fishc run scripts/memsites.fsh -- --copies <stage> [--fishc <path>] [--top <n>] <fishc arguments>\n       fishc run scripts/memsites.fsh -- --diff <before.json> <after.json> [--top <n>]";
 
 function fail(message: string): never {
   console.error(`memsites: ${message}`);
@@ -46,6 +58,19 @@ function table(title: string, rows: Ref<Row[]>, top: usize): string {
   }
   if (rows.length > top)
     out += `${"".padStart(25)}  and ${rows.length - top} more\n`;
+  return out;
+}
+
+// The first `top` of `rows`, one per line under `title`: what each copied, and what it left live.
+function copiesTable(title: string, rows: Ref<Copied[]>, top: usize): string {
+  let out = `\n${title}\n${"copied".padStart(16)}${"of it cloned".padStart(16)}${"copies".padStart(14)}${"live".padStart(14)}  where\n`;
+  for (let i: usize = 0; i < rows.length && i < top; i++) {
+    const r: Ref<Copied> = rows[i]!;
+    const where = r.site === "" ? r.name : `${r.site} in ${r.name}`;
+    out += `${`${r.bytes}`.padStart(16)}${`${r.cloned}`.padStart(16)}${`${r.count}`.padStart(14)}${`${r.live}`.padStart(14)}  ${where}\n`;
+  }
+  if (rows.length > top)
+    out += `${"".padStart(60)}  and ${rows.length - top} more\n`;
   return out;
 }
 
@@ -97,12 +122,14 @@ function diff(before: string, after: string, top: usize): void throws IoError {
 }
 
 function main(): void throws IoError {
-  const args = process.argv.slice(2);
+  const given = process.argv.slice(2);
+  const copying = given.length > 0 && given[0]! === "--copies";
+  const args = copying ? given.slice(1) : given;
   const stage = args.length > 0 ? args[0]! : "";
   const diffing = stage === "--diff";
-  if (!diffing && stage !== "parse" && stage !== "check" && stage !== "codegen")
-    fail(USAGE);
-  let fishc = join(ROOT, "build", "fishc-leaks");
+  if (diffing ? copying : !STAGES.includes(stage)) fail(USAGE);
+  const flag = copying ? "--copies" : "--leaks";
+  let fishc = join(ROOT, "build", copying ? "fishc-copies" : "fishc-leaks");
   let top: usize = 30;
   let json = "";
   let at: usize = diffing ? 3 : 1;
@@ -128,10 +155,10 @@ function main(): void throws IoError {
     return;
   }
   const rest = args.slice(at as i64);
-  if (rest.length === 0) fail(USAGE);
+  if (rest.length === 0 || (copying && json !== "")) fail(USAGE);
   if (!existsSync(fishc))
     fail(
-      `no ${fishc}; build it with 'fishc run scripts/build.fsh -- --leaks -o build/fishc-leaks'`,
+      `no ${fishc}; build it with '${copying ? "build/fishc build src/main.fsh --release --copies -o build/fishc-copies" : "fishc run scripts/build.fsh -- --leaks -o build/fishc-leaks"}'`,
     );
 
   // `env` adds the one variable to this process's environment, which fishc needs the rest of.
@@ -141,11 +168,23 @@ function main(): void throws IoError {
   const text = new TextDecoder().decode(ran.stderr);
   let report: Report | undefined = undefined;
   try {
+    if (copying) {
+      const copied = copies(text);
+      process.stderr.write(`${sites(copied.before).before}\n`);
+      console.log(
+        `copied by the end of ${stage}: ${copied.bytes} bytes (${mib(copied.bytes)}), at ${copied.rows.length} sites`,
+      );
+      process.stdout.write(
+        copiesTable("by function", copiedByFunction(copied.rows), top),
+      );
+      process.stdout.write(copiesTable("by site", copied.rows, top));
+      return;
+    }
     report = sites(text);
   } catch (e) {
     process.stderr.write(text);
     fail(
-      `${(e as { message: string }).message}; is ${fishc} a '--leaks' build, and does '${rest.join(" ")}' reach the ${stage} stage?`,
+      `${(e as { message: string }).message}; is ${fishc} a '${flag}' build, and does '${rest.join(" ")}' reach the ${stage} stage?`,
     );
   }
   const read = report!;

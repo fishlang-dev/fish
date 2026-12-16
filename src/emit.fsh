@@ -78,6 +78,7 @@ export interface CodegenHost extends PrintHost {
   leaks: boolean;
   profile: boolean;
   heapProfile: boolean;
+  copies: boolean;
   keepsCheck: boolean;
   debug: boolean;
   failed: string[];
@@ -206,6 +207,7 @@ export interface CodegenHost extends PrintHost {
   // An instance by its id, and the one being emitted.
   inst(id: InstanceId): Ref<Instance>;
   bodyAt(id: InstanceId): Ref<Body>;
+  statementsAt(id: InstanceId): Ref<Stmt[]>;
   cur(): Ref<Instance>;
   resumeAt(label: string): void;
   comptimeAt(
@@ -324,10 +326,10 @@ export interface CodegenHost extends PrintHost {
   // The parts of an aggregate value, each with its index: an instance's embedded base, then its
   // fields; an object's or a closure's fields.
   parts(type: Exclude<Type, string>): [Type, usize][];
-  // A value larger than BY_POINTER reaches its drop or copy through the address of a slot holding
-  // it: WebAssembly splits an aggregate parameter into one parameter per scalar, and wasmtime
-  // refuses a function taking more than 1000, as an async function's frame can.
-  byPointerGlue(type: Type): boolean;
+  // The helper emptying the place at an address and dropping what it held.
+  clearer(this: Mut<this>, type: Exclude<Type, string>): string;
+  // Whether a drop, or a copy, of `type` takes it through the address of a slot holding it.
+  byPointerGlue(kind: "drop" | "copy", type: Type): boolean;
   // The parts of a value with them: an array's elements, an object's fields by name, an
   // instance's fields as declared, a base's first, a union's member, an enum's member tagged by
   // its name as serde writes it.
@@ -492,9 +494,14 @@ export interface CodegenHost extends PrintHost {
   effect(this: Mut<this>, e: Ref<Expr>): void;
   // A copy of a value, holding its own reference to each string in it.
   copied(this: Mut<this>, v: string, type: Type): string;
+  // In a `--copies` build, counts `count` values of `type` a clone puts in a block of its own.
+  cloned(this: Mut<this>, type: Type, count: string): void;
   // Gives up a value: releases a reference to everything it owns. Outside a landing pad, a
   // disposer or a Rust drop that panics in it unwinds through what is live here.
   dispose(this: Mut<this>, v: string, type: Type): void;
+  // Empties a large place and drops what it held, giving whether it did; any other is left to its
+  // caller.
+  cleared(this: Mut<this>, at: string, type: Type): boolean;
   // The function that drops what a value of an aggregate type owns, or returns a copy of it,
   // part by part, or for a union, in the member it holds. It is named before it is made, so a
   // type holding itself calls it.
@@ -766,6 +773,23 @@ export function floatConstant(value: f64, type: "f32" | "f64"): string {
 
 // The callee of a call or invoke line, as `/^(?:%\S+ = )?(?:call|invoke) [^@%]*([@%][^(]*)\(/`
 // reads it. String tests, not a regex: it runs on every line a framed build emits.
+// The type a line stores when it stores a struct or an array, which copies it, rather than empties
+// the place it is in.
+export function structStored(line: string): string | undefined {
+  if (!line.startsWith("store {") && !line.startsWith("store ["))
+    return undefined;
+  let depth = 0;
+  for (let i: usize = 6; i < line.length; i++) {
+    const c = line.charCodeAt(i);
+    if (c === 0x7b || c === 0x5b) depth++;
+    else if ((c === 0x7d || c === 0x5d) && --depth === 0)
+      return line.startsWith(" %", (i + 1) as i64)
+        ? line.slice(6, (i + 1) as i64)
+        : undefined;
+  }
+  return undefined;
+}
+
 export function calleeOf(line: string): string | undefined {
   let at: i64 = 0;
   if (line.startsWith("%")) {
@@ -803,6 +827,7 @@ export const QUIET = new Set<string>([
 // The helper families made for one type, which `fishc demangle` names by that type.
 export const TYPED_HELPERS = new Set<string>([
   "drop",
+  "clear",
   "copy",
   "element.drop",
   "eq",
@@ -1413,6 +1438,8 @@ export const PAIR = "{ ptr, ptr }";
 // -O2 time by about a tenth and left -O0 and the compiled code's speed as they were, and 128 grew
 // the binary least, since passing fewer values by pointer leaves LLVM's inlining most as it was.
 export const BY_POINTER: usize = 128;
+// The size in bytes over which a value reaches its drop by pointer.
+export const DROP_BY_POINTER: usize = 1024;
 
 // Which parameters of a function, by place among its body's, and whether its result, go through
 // pointers, as the LLVM types they have as values; "" for a parameter passed as a value. `lent`:
@@ -1432,6 +1459,7 @@ export const pointerSymbol = (symbol: string): string =>
 // `prior` is what the last build's codegen made, and `rechecked` the instances checked again since,
 // which `fishc watch` gives so a function nothing changed takes its last define; `keep` asks for
 // what this build made, for the next; `records` for the split's item of each function emitted.
+// `holds`: how much of the functions' text `records` keeps in memory, the rest going to a file, or 0 for all of it.
 export type Options = {
   src: string;
   file: string;
@@ -1442,7 +1470,7 @@ export type Options = {
   sources?: Source[];
   harness?: boolean;
   leaks?: boolean;
-  profile?: boolean | "heap" | "trace";
+  profile?: boolean | "heap" | "trace" | "copies";
   debug?: boolean;
   coverage?: boolean;
   failed?: string[];
@@ -1450,6 +1478,7 @@ export type Options = {
   rechecked?: Set<InstanceId>;
   keep?: boolean;
   records?: boolean;
+  holds?: usize;
 };
 
 // The owner a generated symbol is made for, when that is a type.

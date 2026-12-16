@@ -30,7 +30,9 @@ import {
   type Type,
 } from "./typing.fsh";
 import {
+  BY_POINTER,
   CLOSING,
+  DROP_BY_POINTER,
   THROWING,
   type CodegenHost,
   Hooks,
@@ -41,6 +43,7 @@ import {
   quoted,
   stmtKey,
 } from "./emit.fsh";
+import { byteSize } from "./sizes.fsh";
 import { madeConst } from "./startup.fsh";
 import { Transfers } from "./transfers.fsh";
 import { captured, counting, proven } from "./bounds.fsh";
@@ -1577,7 +1580,7 @@ export class Statements<H extends CodegenHost> {
     const array = this.host.loc(loop.xs).type;
     const held = this.host.referent(array);
     if (!natural || this.host.recOf(held)?.kind !== "array") return;
-    if (captured(this.host.bodyAt(this.host.current).body, loop.name)) return;
+    if (captured(this.host.statementsAt(this.host.current), loop.name)) return;
     const found = proven(s, this.host.tree(), loop);
     for (const id of found) this.host.proven.add(id);
   }
@@ -2745,7 +2748,7 @@ export class Statements<H extends CodegenHost> {
     }
     // A copy may panic part way, on a Dyn whose value can't be copied.
     const result = this.host.temp();
-    const line = `call ${this.host.llvm(type)} ${this.host.helper("copy", type as Exclude<Type, string>)}(${this.glueArgument(type, v)})`;
+    const line = `call ${this.host.llvm(type)} ${this.host.helper("copy", type as Exclude<Type, string>)}(${this.glueArgument("copy", type, v)})`;
     this.transfers().unwinding(line, result);
     return result;
   }
@@ -2793,10 +2796,50 @@ export class Statements<H extends CodegenHost> {
     // A helper made now is a function of its own, whose pads aren't the ones `drop` shares.
     const sharing = this.host.padSharing;
     this.host.padSharing = false;
-    const line2 = `call void ${this.host.helper("drop", type as Exclude<Type, string>)}(${this.glueArgument(type, v)})`;
+    const line2 = `call void ${this.host.helper("drop", type as Exclude<Type, string>)}(${this.glueArgument("drop", type, v)})`;
     this.host.padSharing = sharing;
     if (this.host.moveOnly(type)) this.disposing(line2, v);
     else this.host.emit(line2);
+  }
+
+  // Empties a large place and drops what it held through a helper made once for the type, giving
+  // whether it did. Every way out of a function drops each place it holds, and clang takes a large
+  // value read, emptied and dropped apart a scalar at a time: at the 1,600 exits of one async
+  // function that was 16 GB and 22 minutes. A place on the stack that isn't so large is left to
+  // the optimizer, which finds most of them empty.
+  cleared(this: Mut<this>, at: string, type: Type): boolean {
+    if (!this.host.needsDrop(type)) return false;
+    const size = byteSize(this.host.tables.typing, type);
+    if (size <= (this.host.framed.has(at) ? BY_POINTER : DROP_BY_POINTER))
+      return false;
+    const held = this.glued(type);
+    const sharing = this.host.padSharing;
+    this.host.padSharing = false;
+    const line = `call void ${this.host.clearer(held)}(ptr ${at})`;
+    this.host.padSharing = sharing;
+    if (this.host.moveOnly(type)) this.disposing(line, "");
+    else this.host.emit(line);
+    return true;
+  }
+
+  // Drops the part of a value at `at`, read into `v` when its drop takes it as a value.
+  droppedAt(this: Mut<this>, at: string, v: string, type: Type): void {
+    if (!this.host.needsDrop(type) || !this.host.byPointerGlue("drop", type)) {
+      this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${at}`);
+      this.dispose(v, type);
+      return;
+    }
+    const line = `call void ${this.host.helper("drop", this.glued(type))}(ptr ${at})`;
+    if (this.host.moveOnly(type)) this.disposing(line, "");
+    else this.host.emit(line);
+  }
+
+  // The type whose drop helper drops a large `type`: what a cell holds, for one.
+  glued(type: Type): Exclude<Type, string> {
+    const r = this.host.recOf(type);
+    return r?.kind === "interior" && !isLock(r)
+      ? this.glued(r.of)
+      : (type as Exclude<Type, string>);
   }
 
   // A drop of `v` that may panic: outside a pad it unwinds, and a pad never drops `v` again.
@@ -2895,9 +2938,14 @@ export class Statements<H extends CodegenHost> {
   }
 
   // The argument a drop or copy helper takes `v` of `type` as.
-  glueArgument(this: Mut<this>, type: Type, v: string): string {
+  glueArgument(
+    this: Mut<this>,
+    kind: "drop" | "copy",
+    type: Type,
+    v: string,
+  ): string {
     const t = this.host.llvm(type);
-    if (!this.host.byPointerGlue(type)) return `${t} ${v}`;
+    if (!this.host.byPointerGlue(kind, type)) return `${t} ${v}`;
     const slot = this.host.alloca(t);
     this.host.emit(`store ${t} ${v}, ptr ${slot}`);
     return `ptr ${slot}`;

@@ -1,5 +1,6 @@
 import {
   bodyOf,
+  statementsOf,
   type Instance,
   type InstanceId,
   type LocalId,
@@ -73,7 +74,7 @@ export function checkNoPanic(
       labels: [],
     };
     const start: State = { facts: [], lengths: [] };
-    run(p, tables, i, start, b.body);
+    run(p, tables, i, start, statementsOf(tables.arenas, i));
     if (
       p.refusal !== undefined &&
       (first === undefined || p.refusal!.start < first!.start)

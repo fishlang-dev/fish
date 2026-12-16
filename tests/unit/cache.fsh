@@ -29,6 +29,7 @@ import {
   compile,
   engineDir,
   runtimeLinks,
+  runtimeMarks,
   runtimeUnits,
 } from "../../src/main.fsh";
 import {
@@ -634,20 +635,16 @@ test(
       const copy = join(root, "engine-copy");
       const copied = spawnSync("cp", ["-R", engineDir(), copy]);
       assert(copied.status === 0, `cp failed: ${text(copied.stderr)}`);
-      const before = cachedObject(session, {
+      const probe = (): Unit => ({
         name: "header",
         args: ["-x", "c", "-", "-I", copy],
         stdin: `#include "quickjs.h"\nint fsh_probe;\n`,
         inputs: files(copy),
       });
+      const before = cachedObject(session, probe());
       const header = join(copy, "cutils.h");
       writeFileSync(header, `${readFileSync(header, "utf8")}\n/* edited */\n`);
-      const after = cachedObject(session, {
-        name: "header",
-        args: ["-x", "c", "-", "-I", copy],
-        stdin: `#include "quickjs.h"\nint fsh_probe;\n`,
-        inputs: files(copy),
-      });
+      const after = cachedObject(session, probe());
       assert(
         after !== before,
         `the edited header gave the same object ${after}`,
@@ -808,6 +805,9 @@ function sampled(folder: string): Program[] {
   made(folder);
   let chosen: Program[] = [];
   for (let i: usize = 0; i < cases.length; i += 10) {
+    // Programs nested as deep as fishc takes overflow the stack of one built without optimizing,
+    // as these tests are.
+    if (cases[i].file.startsWith("nesting-")) continue;
     const file = join(folder, `${cases[i].file}.fsh`);
     write(file, cases[i].src);
     chosen.push({ file, src: cases[i].src });
@@ -1450,8 +1450,8 @@ test(
     const got: Ref<Output> = back!;
     assert(
       got.units.length === 2 &&
-        got.units[0]!.stdin === std &&
-        got.units[1]!.stdin!.includes("@a()"),
+        read(got.units[0]!.kept!) === std &&
+        read(got.units[1]!.kept!).includes("@a()"),
       "the units didn't survive",
     );
     assert(
@@ -1731,4 +1731,75 @@ test("sizes read in powers of 1024", () => {
   same(sizeText(1023), "1023 B", "under a KiB");
   same(sizeText(1536), "1.5 KiB", "a KiB and a half");
   same(sizeText(3 * 1024 * 1024 * 1024), "3.0 GiB", "3 GiB");
+});
+
+test("a module's marks name each runtime function once and choose the units the module does", () => {
+  const drops = "  call void @fsh_rt_str_release(ptr %a)\n".repeat(1000);
+  const ir = [
+    "; fsh.c int twice(int n) { return n * 2; }",
+    'declare void @fsh_rt_zlib_deflate(ptr)\n@s = constant [12 x i8] c"fsh_rt_sqlite_x"',
+    `define void @"fsh.a"() {\n${drops}  ret void\n}`,
+    'define void @"fsh.b"() {\n  %r = invoke i64 @"fsh_uni_lower"(i64 1)\n  call void @fsh_rt_zlib_deflate(ptr %r)\n  call void @fsh_rt_zlib_deflate(ptr %r)\n  ret void\n}',
+  ];
+  const marks = runtimeMarks(ir);
+  assert(
+    marks.split("\n").filter((l) => l.includes("str_release")).length === 1,
+    `the marks hold each call:\n${marks}`,
+  );
+  try {
+    const named = (given: Ref<string[]>) =>
+      runtimeUnits(given, false)
+        .map((u) => u.name)
+        .join(" ");
+    const whole = named(ir);
+    assert(
+      whole.includes("zlib") &&
+        whole.includes("unicode") &&
+        whole.includes("cshim") &&
+        !whole.includes("sqlite"),
+      `the module chose ${whole}`,
+    );
+    assert(
+      named([marks]) === whole,
+      `the marks chose ${named([marks])}, the module ${whole}`,
+    );
+    const target = hostTarget();
+    assert(
+      runtimeLinks([marks], target).join(" ") ===
+        runtimeLinks(ir, target).join(" "),
+      "the marks link other libraries",
+    );
+  } catch (e) {
+    assert(false, failure(e));
+  }
+});
+
+test("a line naming several runtime functions is one mark, and the marks choose the same units", () => {
+  const source =
+    '@c = constant [52 x i8] c"fsh_rt_sqlite_x(); fsh_rt_tls_y(); fsh_rt_sqlite_z()"';
+  const ir = [
+    "declare void @fsh_rt_zlib_deflate(ptr)",
+    `${source}\ndefine void @"fsh.a"() {\n  call void @fsh_rt_zlib_deflate(ptr null)\n  ret void\n}`,
+  ];
+  const marks = runtimeMarks(ir);
+  same(
+    marks,
+    `declare void @fsh_rt_zlib_deflate(ptr)\n${source}\n  call void @fsh_rt_zlib_deflate(ptr null)`,
+    "the marks",
+  );
+  try {
+    const named = (given: Ref<string[]>) =>
+      runtimeUnits(given, false)
+        .map((u) => u.name)
+        .join(" ");
+    same(named([marks]), named(ir), "the units chosen");
+    const target = hostTarget();
+    same(
+      runtimeLinks([marks], target).join(" "),
+      runtimeLinks(ir, target).join(" "),
+      "the libraries linked",
+    );
+  } catch (e) {
+    assert(false, failure(e));
+  }
 });

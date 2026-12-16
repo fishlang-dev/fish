@@ -521,6 +521,11 @@ function inPlace(): string[] {
     // reads the edit, which the node owns there;
     "check.fsh: m.body = cloneStmts(statements);",
     "check.fsh: s.body = cloneStmts(statements);",
+    // the program as written losing its bodies in a build that checks once, after the last read of
+    // them: the arena holds each function's and member's own, later passes read only the marks and
+    // type parameters, and such a check keeps no parts a rebuild could start from;
+    "check.fsh: m.body = undefined;",
+    'check.fsh: if (s.kind === "function") s.body = undefined;',
     // a file's statements just parsed, before any tree holds them, its CommonJS forms read as ES
     // ones under the ids they had;
     "modules.fsh: if (lowered !== undefined) statements[i] = lowered;",

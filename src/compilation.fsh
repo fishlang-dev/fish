@@ -1218,9 +1218,11 @@ function reading(): Reading {
 }
 
 export const FRONT_END = ["parse", "macros", "check", "moves", "comptime"];
-// The stages FISH_MEM_STOP can name: those that end once in a build. `moves` and `comptime` end
-// once per body inside `check`, and flattening ends a stage named `check` before the check starts.
-export const STOP_STAGES = ["parse", "check", "codegen"];
+// The stages FISH_MEM_STOP can name, in the order a build ends them. A body is move-checked as it is
+// checked, so `moves` is when the last one has been, with the checker still live. `split` is just
+// before clang starts, so a build with every object cached never reaches it. `comptime` runs inside
+// the others, and flattening ends a stage named `check` before the check starts.
+export const STOP_STAGES = ["parse", "moves", "check", "codegen", "split"];
 // In the order a build runs them: the runtime and cached units, then the program, then the link.
 export const NATIVE_STAGES = ["runtime", "compile", "link"];
 
@@ -1524,7 +1526,7 @@ export function stopAfter(session: Ref<Session>, stage: string): void {
   if (session.timings === undefined || session.timings.stop !== stage) return;
   if (session.timings.memory !== undefined)
     process.stderr.write(
-      formatMemory(session.timings.memory!, [...FRONT_END, "codegen"]),
+      formatMemory(session.timings.memory!, [...FRONT_END, "codegen", "split"]),
     );
   if (session.timings.tables !== undefined)
     process.stderr.write(session.timings.tables!);

@@ -10,7 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "std:fs";
-import { join } from "std:path";
+import { basename, join } from "std:path";
 import { partial, type Unit } from "./mathlib.fsh";
 import { cacheDir } from "./target.fsh";
 import { CompileError, shown, type Names } from "./diag.fsh";
@@ -210,6 +210,18 @@ function whole(path: string, text: string): boolean {
   }
 }
 
+// Puts a unit's text in the store, giving the file it is in.
+/** @throws {IoError} */
+export function keptUnit(text: string): string {
+  const path = unitPath(unitName(text));
+  if (!existsSync(path)) {
+    const temp = partial(path);
+    writeFileSync(temp, text);
+    renameSync(temp, path);
+  }
+  return path;
+}
+
 const field = (text: string) => `${text.length}\n${text}`;
 
 // Writes `output` for `key`, each unit's text to the unit store first so an entry never names a
@@ -230,10 +242,14 @@ export function writeOutput(
     field(`${units.length}`),
   ];
   for (const u of units) {
-    const text = u.stdin ?? "";
-    const name = unitName(text);
-    const path = unitPath(name);
-    if (!existsSync(path) && !whole(path, text)) return false;
+    let name = "";
+    if (u.kept !== undefined) name = basename(u.kept!);
+    else {
+      const text = u.stdin ?? "";
+      name = unitName(text);
+      const path = unitPath(name);
+      if (!existsSync(path) && !whole(path, text)) return false;
+    }
     fields.push(`${field(u.name)}${field(u.args.join("\0"))}${field(name)}`);
   }
   return whole(
@@ -294,15 +310,11 @@ export function readOutput(key: string): Output | undefined {
     const stored = nextField(c);
     if (name === undefined || args === undefined || stored === undefined)
       return undefined;
-    let stdin = "";
-    try {
-      stdin = readFileSync(unitPath(stored!), "utf8");
-    } catch (_e) {
-      return undefined;
-    }
+    const kept = unitPath(stored!);
+    if (!existsSync(kept)) return undefined;
     const inputs: string[] = [];
     const list: string[] = args! === "" ? [] : args!.split("\0");
-    units.push({ name: name!, args: list, stdin, inputs });
+    units.push({ name: name!, args: list, kept, inputs });
   }
   if (c.at !== text.length) return undefined;
   return {

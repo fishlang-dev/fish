@@ -297,6 +297,7 @@ const SOURCES: string[] = [
   "src/heap.fsh",
   "src/hir.fsh",
   "src/i18n.fsh",
+  "src/idmap.fsh",
   "src/ids.fsh",
   "src/incremental.fsh",
   "src/interfaces.fsh",
@@ -880,6 +881,8 @@ test("src/hir.fsh formats keeping its comments, parses back to the same tree and
   roundTrips("src/hir.fsh"));
 test("src/i18n.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/i18n.fsh"));
+test("src/idmap.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
+  roundTrips("src/idmap.fsh"));
 test("src/ids.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/ids.fsh"));
 test("src/incremental.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>

@@ -78,6 +78,7 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(
       `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).of)}, ptr %v`,
     );
+    this.host.cloned(this.host.tables.typing.rec(type).of, "1");
     const copied2 = this.host.copied(v, this.host.tables.typing.rec(type).of);
     const copy = this.host.convert(
       copied2,
@@ -127,6 +128,7 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${length} = extractvalue ${ARRAY} %v, 1`);
     const line = `${copy} = call ptr @fsh_rt_array_alloc(i64 ${this.bytes(this.host.tables.typing.rec(type).element, length)})`;
     this.host.emit(line);
+    this.host.cloned(this.host.tables.typing.rec(type).element, length);
     const t = this.host.llvm(this.host.tables.typing.rec(type).element);
     const element = this.host.tables.typing.rec(type).element;
     const held = this.host.recOf(element);
@@ -147,7 +149,7 @@ export class Arrays<H extends CodegenHost> {
       }
       // An element's copy may panic: the elements copied so far, and the buffer, go with it.
       const made = cg.temp();
-      const line3 = `call ${t} ${cg.helper("copy", element as Exclude<Type, string>)}(${new Statements(cg).glueArgument(element, v)})`;
+      const line3 = `call ${t} ${cg.helper("copy", element as Exclude<Type, string>)}(${new Statements(cg).glueArgument("copy", element, v)})`;
       new Transfers(cg).unwinding(line3, made, (cg: Mut<H>) => {
         const built2 = new Arrays(cg).built(copy, i, i);
         cg.dispose(built2, type);

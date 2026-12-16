@@ -29,6 +29,7 @@ import type {
   Param,
   Span,
   TypeMember,
+  Stmt,
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
@@ -91,10 +92,10 @@ function holdsPlaceholder(typing: Ref<Typing>, given: Type, t: Type): boolean {
     given,
     (u) => {
       if (u === t) return true;
-      const r = typeof u === "string" ? undefined : typing.rec(u);
+      const r = typeof u === "string" ? undefined : typing.recRef(u);
       if (r === undefined || r.kind !== "param" || r.bound === undefined)
         return false;
-      const bound = typing.rec(r.bound);
+      const bound = typing.recRef(r.bound);
       if (bound.kind !== "function") return false;
       for (const b of bound.params)
         if (holdsPlaceholder(typing, b, t)) return true;
@@ -1726,7 +1727,7 @@ export class Instancing<H extends InstancingHost> {
     // The statements are read from the arena, since `f` may be a copy of the signature alone.
     const signature = {
       start: f.start,
-      end: firstStatementAt(this.host.tables.arenas.bodyOf(f.bodyId)),
+      end: firstStatementAt(this.host.tables.arenas, f),
     };
     if (
       failed !== undefined &&
@@ -1887,7 +1888,7 @@ export class Instancing<H extends InstancingHost> {
       // T in a type argument, which holds the boxed callable, as a written function type is.
       if (
         (r?.kind === "closure" || r?.kind === "function") &&
-        heldInArgument(this.host.tables.arenas.bodyOf(f.bodyId), p.name)
+        heldInArgument(this.host.tables.arenas, f, p.name)
       )
         bindings.set(p.name, this.host.tables.typing.heldArgument(type));
     }
@@ -2031,10 +2032,7 @@ export class Instancing<H extends InstancingHost> {
         r.kind === "closure" &&
         r.once !== undefined &&
         r.once !== "" &&
-        repeats(
-          this.host.tables.arenas.bodyOf(f.bodyId),
-          paramName(f.params[i]!),
-        )
+        repeats(this.host.tables.arenas.treeOf(f.tree), paramName(f.params[i]!))
       ) {
         throw catalogued(
           "E0210",
@@ -2521,13 +2519,14 @@ function lacks(
 // twice, or in a loop or a closure, which may run again, or uses it any other way, as passing
 // it on. A name shadowing the parameter counts too, which only errs towards caution.
 // Where a body's first statement starts, or its end when it has none.
-function firstStatementAt(f: Ref<Body>): usize {
-  return f.body.length > 0 ? f.body[0]!.start : f.end;
+function firstStatementAt(arenas: Ref<Arenas>, f: Ref<Body>): usize {
+  const body = arenas.treeOf(f.tree);
+  return body.length > 0 ? body[0]!.start : f.end;
 }
 
-function repeats(f: Ref<Body>, name: string): boolean {
+function repeats(body: Ref<Stmt[]>, name: string): boolean {
   let count: Calls = { calls: 0, again: false };
-  for (const s of f.body) callsIn({ of: "stmt", node: s }, name, false, count);
+  for (const s of body) callsIn({ of: "stmt", node: s }, name, false, count);
   return count.again || count.calls > 1;
 }
 
@@ -2620,7 +2619,11 @@ function unlent(node: Ref<TypeNode>): Ref<TypeNode> {
 
 // Whether a body's signature or code writes its type parameter `name` inside a type argument, as
 // in `Box<T>`, `Lock<T>` or `T[]`; a reference, a pointer or an Option to T doesn't hold one.
-function heldInArgument(f: Ref<Body>, name: string): boolean {
+function heldInArgument(
+  arenas: Ref<Arenas>,
+  f: Ref<Body>,
+  name: string,
+): boolean {
   const isT = (n: AnyNode) =>
     n.of === "typeNode" &&
     n.node.kind === "ref" &&
@@ -2646,7 +2649,7 @@ function heldInArgument(f: Ref<Body>, name: string): boolean {
     ) ||
     (f.returnType !== undefined &&
       holdsNode({ of: "typeNode", node: f.returnType }, holds)) ||
-    holdsNode({ of: "stmts", node: f.body }, holds)
+    holdsNode({ of: "stmts", node: arenas.treeOf(f.tree) }, holds)
   );
 }
 

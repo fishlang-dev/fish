@@ -21,6 +21,7 @@ import {
   cloneJsName,
   cloneParam,
   cloneStmt,
+  cloneStmts,
   cloneTypeNode,
   cloneTypeParam,
   rebuiltParam,
@@ -984,6 +985,17 @@ function abstractField(
   });
 }
 
+// A member's statements for its body, or none when those of a generic class's member are already
+// kept for another of its instances.
+function memberStatements(
+  arenas: Ref<Arenas>,
+  member: usize,
+  body: Ref<Stmt[]>,
+): Stmt[] {
+  if (arenas.holdsMember(member)) return [];
+  return cloneStmts(body);
+}
+
 /** @throws {CompileError} */
 function accessor(
   tables: Mut<Tables>,
@@ -1052,21 +1064,24 @@ function accessor(
       first.start,
       first.end,
     );
-  const made = tables.arenas.addBody({
-    id: nextId(tables.ids),
-    // A generic class's static accessor belongs to the class, not to the instance declaring it first.
-    name: `${generic ? node.name! : d.name}.${isStatic ? "static " : ""}${m.kind} ${name}`,
-    scope: generic ? new Map<string, Type>() : copyScope(d.scope),
-    params: m.params.map((p) => cloneParam(p)),
-    body: m.body.map((s) => cloneStmt(s)),
-    returnType:
-      m.returnType !== undefined ? cloneTypeNode(m.returnType) : undefined,
-    accessor: true,
-    owner: d.type,
-    access,
-    start: m.start,
-    end: m.end,
-  }).bodyId;
+  const made = tables.arenas.addBody(
+    {
+      id: nextId(tables.ids),
+      // A generic class's static accessor belongs to the class, not to the instance declaring it first.
+      name: `${generic ? node.name! : d.name}.${isStatic ? "static " : ""}${m.kind} ${name}`,
+      scope: generic ? new Map<string, Type>() : copyScope(d.scope),
+      params: m.params.map((p) => cloneParam(p)),
+      body: memberStatements(tables.arenas, m.id, m.body),
+      returnType:
+        m.returnType !== undefined ? cloneTypeNode(m.returnType) : undefined,
+      accessor: true,
+      owner: d.type,
+      access,
+      start: m.start,
+      end: m.end,
+    },
+    node.typeParams.length > 0 ? m.id : undefined,
+  ).bodyId;
   let added = tables.arenas.bodyMut(made);
   if (!isStatic)
     added.self = {
@@ -1206,22 +1221,25 @@ function method(
     selfInfo.explicit = true;
     if (selfRefAt !== undefined) selfInfo.refAt = selfRefAt;
   }
-  const body = tables.arenas.addBody({
-    id: nextId(tables.ids),
-    // A static method has its own symbol, since an instance method may share its name.
-    name: `${isStatic ? node.name! : d.name}.${isStatic ? "static " : ""}${name}`,
-    scope: isStatic ? new Map<string, Type>() : copyScope(d.scope),
-    params,
-    body: m.body.map((s) => cloneStmt(s)),
-    returnType:
-      m.returnType !== undefined ? cloneTypeNode(m.returnType) : nothing,
-    typeParams: m.typeParams.map((p) => cloneTypeParam(p)),
-    self: selfInfo,
-    owner: d.type,
-    access,
-    start: m.start,
-    end: m.end,
-  });
+  const body = tables.arenas.addBody(
+    {
+      id: nextId(tables.ids),
+      // A static method has its own symbol, since an instance method may share its name.
+      name: `${isStatic ? node.name! : d.name}.${isStatic ? "static " : ""}${name}`,
+      scope: isStatic ? new Map<string, Type>() : copyScope(d.scope),
+      params,
+      body: memberStatements(tables.arenas, m.id, m.body),
+      returnType:
+        m.returnType !== undefined ? cloneTypeNode(m.returnType) : nothing,
+      typeParams: m.typeParams.map((p) => cloneTypeParam(p)),
+      self: selfInfo,
+      owner: d.type,
+      access,
+      start: m.start,
+      end: m.end,
+    },
+    node.typeParams.length > 0 ? m.id : undefined,
+  );
   if (m.throws !== undefined) body.throws = cloneTypeNode(m.throws);
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) body.deprecated = deprecated;
@@ -1580,14 +1598,14 @@ export function extend(
   ) {
     // Its parameters' defaults are bound first, since `super(...)` may read them.
     const defaults = superAt(tables, ctorId, preludeLength);
-    let ctor = tables.arenas.bodyMut(ctorId);
-    let tail = ctor.body.splice(preludeLength as i64);
-    let prelude = ctor.body.splice(0);
+    const tree = tables.arenas.bodyOf(ctorId).tree;
+    let prelude = tables.arenas.takeTree(tree);
+    let tail = prelude.splice(preludeLength as i64);
     let body = tail.splice(0, defaults as i64);
     body.push(tail.shift()!);
     append(body, prelude);
     append(body, tail);
-    ctor.body = body;
+    tables.arenas.setTree(tree, body);
     return;
   }
   inheritConstructor(tables, classId, baseId, failed);
@@ -1712,7 +1730,8 @@ function inheritConstructor(
   let ctor = tables.arenas.bodyMut(ctorId);
   if (scope !== undefined) ctor.scope = scope;
   ctor.params = params;
-  ctor.body = body;
+  const tree = ctor.tree;
+  tables.arenas.setTree(tree, body);
 }
 
 // Where a derived constructor's `super(...)` is, after the prelude and the parameters' defaults:
@@ -1724,9 +1743,10 @@ function superAt(
   preludeLength: usize,
 ): usize {
   const ctor = tables.arenas.bodyOf(ctorId);
+  const body = tables.arenas.treeOf(ctor.tree);
   let at = preludeLength;
-  while (at < ctor.body.length && tables.prologues.has(ctor.body[at]!)) at++;
-  if (at >= ctor.body.length || !callsSuper(ctor.body[at]!)) {
+  while (at < body.length && tables.prologues.has(body[at]!)) at++;
+  if (at >= body.length || !callsSuper(body[at]!)) {
     throw catalogued("E0703", "classes.superFirst", [], ctor.start, ctor.end);
   }
   return at - preludeLength;
@@ -1842,16 +1862,15 @@ export function embed(
   info.embedded = kind;
   info.fields.unshift(field);
   info.required.add(EMBEDDED);
+  const tree = tables.arenas.bodyOf(ctorId).tree;
+  let prelude = tables.arenas.takeTree(tree);
+  let tail = prelude.splice(preludeLength as i64);
   if (!explicit) {
     let body: Stmt[] = [made(tables.ids, kind, typeArgs, [], at, at)];
-    let ctor = tables.arenas.bodyMut(ctorId);
-    append(body, ctor.body.splice(0, preludeLength as i64));
-    ctor.body = body;
+    append(body, prelude);
+    tables.arenas.setTree(tree, body);
     return;
   }
-  let ctor = tables.arenas.bodyMut(ctorId);
-  let tail = ctor.body.splice(preludeLength as i64);
-  let prelude = ctor.body.splice(0);
   let body = tail.splice(0, defaults as i64);
   let first = tail.shift()!;
   const s = { start: first.start, end: first.end };
@@ -1863,8 +1882,7 @@ export function embed(
     body.push(made(tables.ids, kind, typeArgs, args, at, s));
     append(body, prelude);
     append(body, tail);
-    let done = tables.arenas.bodyMut(ctorId);
-    done.body = body;
+    tables.arenas.setTree(tree, body);
     return;
   }
   const loop = entriesLoop(tables.ids, kind, args.shift()!, s);
@@ -1872,8 +1890,7 @@ export function embed(
   append(body, prelude);
   body.push(loop);
   append(body, tail);
-  let done = tables.arenas.bodyMut(ctorId);
-  done.body = body;
+  tables.arenas.setTree(tree, body);
 }
 
 // `for (const [key, value] of given) this.set(key, value)`, or `this.add(member)` for a Set.
@@ -2150,7 +2167,7 @@ export function checkOverrides(
           const f = arenas.bodyOf(t[1]);
           let reaches = false;
           for (const n of through)
-            if (usesOnThis(f.body, n, false)) reaches = true;
+            if (usesOnThis(arenas.treeOf(f.tree), n, false)) reaches = true;
           if (!reaches) continue;
           through.add(t[0]);
           grew = true;
@@ -2430,7 +2447,7 @@ export function copyFor(
   if (f.returnType !== undefined)
     refNames({ of: "typeNode", node: f.returnType }, used);
   for (const p of f.params) refNames({ of: "param", node: p }, used);
-  refNames({ of: "stmts", node: f.body }, used);
+  refNames({ of: "stmts", node: tables.arenas.treeOf(f.tree) }, used);
   const ownerName = tables.typing.rec(f.owner).name;
   let names = new Map<string, string>();
   for (const n of used) {
@@ -2449,7 +2466,10 @@ export function copyFor(
     const there = f.scope !== undefined ? f.scope.get(n) : undefined;
     scope.set(to, there !== undefined ? there : c.globals!.get(n)!);
   }
-  let copy = cloneBody(f);
+  let copy = {
+    ...cloneSignature(f),
+    body: writtenStatements(tables.arenas, f),
+  };
   copy.name = `${tables.typing.rec(c.type).name}.${f.name}`;
   copy.self = receiverFor(f.self, c.type);
   copy.owner = c.type;
@@ -2473,10 +2493,11 @@ function renumbered(
   defaulted: Mut<Tables["defaulted"]>,
   prologues: Mut<Tables["prologues"]>,
   f: Ref<Body>,
-  copy: Mut<Body>,
+  copy: Mut<Body & { body: Stmt[] }>,
   names: Ref<Map<string, string>>,
 ): void {
-  copy.body = apartStmts(ids, f.body, names);
+  const written = copy.body.splice(0);
+  copy.body = apartStmts(ids, written, names);
   let params: Param[] = [];
   for (const p of f.params) params.push(apartParam(ids, p, names));
   copy.params = params;
@@ -2490,8 +2511,8 @@ function renumbered(
         empty: declared.empty,
       });
   }
-  for (let i: usize = 0; i < f.body.length; i++)
-    if (prologues.has(f.body[i]!)) prologues.add(cloneStmt(copy.body[i]!));
+  for (let i: usize = 0; i < written.length; i++)
+    if (prologues.has(written[i]!)) prologues.add(cloneStmt(copy.body[i]!));
 }
 
 // A generic function's body for one instance alone, with nodes of its own, so what the instance's
@@ -2499,7 +2520,10 @@ function renumbered(
 // apart from theirs.
 export function instanceCopy(tables: Mut<Tables>, bodyId: BodyId): BodyId {
   const f = tables.arenas.bodyOf(bodyId);
-  let copy = cloneBody(f);
+  let copy = {
+    ...cloneSignature(f),
+    body: writtenStatements(tables.arenas, f),
+  };
   copy.copyOf = bodyId;
   copy.id = nextId(tables.ids);
   renumbered(
@@ -2513,9 +2537,21 @@ export function instanceCopy(tables: Mut<Tables>, bodyId: BodyId): BodyId {
   return tables.arenas.addBody(copy).bodyId;
 }
 
-// A copy of a body as written, keeping its nodes' ids.
-export function cloneBody(f: Ref<Body>): Body {
-  return copied(f, true);
+// A copy of a body's statements, keeping their nodes' ids, for a copy of the body. Those a generic
+// class's instances share may hold what the first to be checked lowered, so a copy of them is made
+// from the class as written.
+function writtenStatements(arenas: Ref<Arenas>, f: Ref<Body>): Stmt[] {
+  if (f.member !== undefined)
+    for (let at: usize = 1; at <= arenas.classNodeCount(); at++)
+      for (const m of arenas.classNodeAtPlace(at).members)
+        if (
+          m.id === f.member &&
+          (m.kind === "method" || m.kind === "get" || m.kind === "set")
+        ) {
+          const body: Ref<Stmt[] | undefined> = m.body;
+          if (body !== undefined) return cloneStmts(body);
+        }
+  return cloneStmts(arenas.treeOf(f.tree));
 }
 
 // A body's receiver as a body of `type` has it.
@@ -2537,14 +2573,8 @@ function receiverFor(
 
 // A copy of a body's signature, its statements left out, for reading while its arena changes.
 export function cloneSignature(f: Ref<Body>): Body {
-  return copied(f, false);
-}
-
-function copied(f: Ref<Body>, statements: boolean): Body {
   let params: Param[] = [];
   for (const p of f.params) params.push(cloneParam(p));
-  let body: Stmt[] = [];
-  if (statements) for (const st of f.body) body.push(cloneStmt(st));
   let out: Body = {
     id: f.id,
     start: f.start,
@@ -2552,7 +2582,7 @@ function copied(f: Ref<Body>, statements: boolean): Body {
     bodyId: f.bodyId,
     name: f.name,
     params,
-    body,
+    tree: f.tree,
     returnType:
       f.returnType !== undefined ? cloneTypeNode(f.returnType) : undefined,
   };
@@ -2640,8 +2670,9 @@ function markTemplates(tables: Mut<Tables>, classId: ClassId): void {
         // checking a template or a signature, and none is compiled.
         if (f.template === true) continue;
         let reaches = false;
-        for (const n of names) if (usesOnThis(f.body, n, true)) reaches = true;
-        if (!reaches && !thisEscapes(f.body)) continue;
+        const body = tables.arenas.treeOf(f.tree);
+        for (const n of names) if (usesOnThis(body, n, true)) reaches = true;
+        if (!reaches && !thisEscapes(body)) continue;
         marked.push([name, id]);
       }
       for (const m of marked) {
@@ -2656,9 +2687,10 @@ function markTemplates(tables: Mut<Tables>, classId: ClassId): void {
   // constructor has no copies, so `this` there would be the abstract class's own value.
   const c = tables.arenas.classOf(classId);
   const constructor = tables.arenas.bodyOf(c.constructor);
+  const built = tables.arenas.treeOf(constructor.tree);
   let early: string | undefined = undefined;
   for (const n of names)
-    if (early === undefined && usesOnThis(constructor.body, n, true)) early = n;
+    if (early === undefined && usesOnThis(built, n, true)) early = n;
   if (early !== undefined) {
     throw catalogued(
       "E0701",
@@ -2668,7 +2700,7 @@ function markTemplates(tables: Mut<Tables>, classId: ClassId): void {
       constructor.end,
     );
   }
-  if (thisEscapes(constructor.body)) {
+  if (thisEscapes(built)) {
     throw catalogued(
       "E0701",
       "classes.abstractThisInConstructor",
