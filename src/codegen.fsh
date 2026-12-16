@@ -3532,10 +3532,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const lent = copying ? this.copied(made, get2) : made;
     const converted = this.convert(lent, get2, to);
     if (copying) {
-      this.allocas.push(
-        `  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`,
-      );
-      this.pending.push({ v: converted, type: to, slot, home: true });
+      this.transfers().own(slot, to);
+      const last = this.temp();
+      this.emit(`${last} = load ${this.llvm(to)}, ptr ${slot}`);
+      this.dispose(last, to);
     }
     // A temporary lent as it is lives on in its slot, where a `Mut` borrower may change it, as
     // by taking its elements out, so it is released from there rather than as it was made.
