@@ -3531,8 +3531,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const copying = !fresh && this.needsDrop(get2) && this.boxes(get2, to);
     const lent = copying ? this.copied(made, get2) : made;
     const converted = this.convert(lent, get2, to);
+    // A reference kept by a variable of an outer block reads the copy after this one ends, so the
+    // whole body owns it, and lending again drops the last one.
     if (copying) {
-      this.transfers().own(slot, to);
+      this.transfers().own(slot, to, true, 0);
       const last = this.temp();
       this.emit(`${last} = load ${this.llvm(to)}, ptr ${slot}`);
       this.dispose(last, to);

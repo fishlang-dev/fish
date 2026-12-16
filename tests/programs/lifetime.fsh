@@ -1004,3 +1004,96 @@ function main() {
   for (const n of gen(o)) console.log(n);
 }
 // error: is used after the 'yield' below, which doesn't keep the copy
+
+// case: lifetime_converted_copy_kept_past_loop
+// A place stored as a narrower type than the one borrowed is lent as a converted copy, which each
+// pass makes again in one place, so a reference to it can't be kept past the pass.
+type A = { kind: "a"; g: string; next: T };
+type B = { kind: "b"; g: string; next: T };
+type T = A | B | undefined;
+type Box = { b: A | B };
+function main() {
+  const xs: Box[] = [
+    { b: { kind: "a", g: "1", next: undefined } },
+    { b: { kind: "b", g: "2", next: undefined } },
+  ];
+  let refs: Ref<T>[] = [];
+  for (const x of xs) refs.push(x.b);
+  for (const r of refs) console.log(r === undefined ? "none" : r.g);
+}
+// error: 'refs' would keep a reference to the copy this converts to the type borrowed
+
+// case: lifetime_converted_number_kept_past_loop
+type P = { n: i64 };
+function main() {
+  const xs: P[] = [{ n: 1 }, { n: 2 }];
+  let refs: Ref<i64 | undefined>[] = [];
+  for (const x of xs) refs.push(x.n);
+  for (const r of refs) console.log(r === undefined ? 0 : r);
+}
+// error: 'refs' would keep a reference to the copy this converts to the type borrowed
+
+// case: lifetime_converted_object_kept_past_loop
+// An object lent as one with fewer fields is a copy of those.
+type Wide = { a: string; b: string };
+type Narrow = { a: string };
+function main() {
+  const xs: Wide[] = [{ a: "1", b: "x" }, { a: "2", b: "y" }];
+  let refs: Ref<Narrow>[] = [];
+  for (const x of xs) refs.push(x);
+  for (const r of refs) console.log(r.a);
+}
+// error: 'refs' would keep a reference to the copy this converts to the type borrowed
+
+// case: lifetime_converted_copy_across_yield
+type P = { n: i64 };
+function* g(p: Ref<P>): Generator<i64> {
+  const r: Ref<i64 | undefined> = p.n;
+  yield 0;
+  yield r === undefined ? 0 : r;
+}
+function main() {
+  const p: P = { n: 1 };
+  for (const n of g(p)) console.log(n);
+}
+// error: a reference to the copy this converts to the type borrowed is used after the 'yield' below
+
+// case: lifetime_converted_copy_used_in_pass
+// Used within the pass that made it, it may be kept, and one made in a block outlives the block.
+type A = { kind: "a"; g: string; next: T };
+type B = { kind: "b"; g: string; next: T };
+type T = A | B | undefined;
+type Box = { b: A | B };
+function show(r: Ref<T>): string {
+  return r === undefined ? "none" : r.kind + r.g;
+}
+function* shown(xs: Ref<Box[]>): Generator<string> {
+  for (const x of xs) {
+    const r: Ref<T> = x.b;
+    const text = show(r);
+    yield text;
+  }
+}
+function main() {
+  const xs: Box[] = [
+    { b: { kind: "a", g: "1", next: undefined } },
+    { b: { kind: "b", g: "2", next: undefined } },
+  ];
+  for (const x of xs) {
+    const r: Ref<T> = x.b;
+    console.log(show(r));
+  }
+  for (const s of shown(xs)) console.log(s);
+  let refs: Ref<T>[] = [];
+  if (xs.length > 1) {
+    refs.push(xs[0]!.b);
+    refs.push(xs[1]!.b);
+  }
+  for (const r of refs) console.log(show(r));
+}
+// expect: a1
+// expect: b2
+// expect: a1
+// expect: b2
+// expect: a1
+// expect: b2

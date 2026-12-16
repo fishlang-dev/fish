@@ -246,6 +246,8 @@ const TEMPORARY = "temporary";
 // Prefix for the slot a reference into a copy of what an Option or union holds points at, by
 // where the copy is made.
 const COPY = "copy ";
+// The same for a copy made because the reference is to a wider type than the place is stored as.
+const CONVERTED = "copy converted ";
 // Prefix for a fresh match subject's synthetic place: a borrowing binding of it can't outlive the match.
 const MATCH_TEMP = "match ";
 
@@ -4258,10 +4260,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // A holder of a reference to a temporary or a copy holds that. A copy of what a place's
-  // Option or union holds lives in a slot each run of its expression fills again, which a
-  // suspended frame doesn't keep: a reference into it is held as a loan on that slot, which may
-  // not be made again, or cross an `await` or `yield`, while the reference is still used. A
-  // `for...of` loop over such a copy holds it only while the loop runs.
+  // Option or union holds, or of a place converted to the type borrowed, lives in a slot each run
+  // of its expression fills again, which a suspended frame doesn't keep: a reference into it is
+  // held as a loan on that slot, which may not be made again, or cross an `await` or `yield`,
+  // while the reference is still used. A `for...of` loop over such a copy holds it only while the
+  // loop runs.
   /** @throws {CompileError} */
   keptCopy(
     this: Mut<this>,
@@ -4271,9 +4274,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): void {
     const id = cx.tables.arenas.localOf(holder).id;
     const copy =
-      this.key(cx, e) !== undefined &&
-      this.throughUnion(cx, e) &&
-      !(id >= SYNTHETIC && id < SYNTHETIC * 2);
+      this.key(cx, e) !== undefined && !(id >= SYNTHETIC && id < SYNTHETIC * 2);
+    const read = this.throughUnion(cx, e);
     if (copy && this.state !== null) {
       const key = (e.start as f64) + 0.75;
       const had = this.state.loans.get(key);
@@ -4284,14 +4286,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             name = cx.tables.arenas.localOf(h).name;
         throw catalogued(
           "E0204",
-          "moves.copyKeptAcrossRuns",
+          read ? "moves.copyKeptAcrossRuns" : "moves.convertedKeptAcrossRuns",
           [name],
           e.start,
           e.end,
         );
       }
       this.state.loans.set(key, {
-        place: `${COPY}${e.start}`,
+        place: `${read ? COPY : CONVERTED}${e.start}`,
         mutable: false,
         start: e.start,
         end: e.end,
@@ -4310,7 +4312,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (!loan.place.startsWith(COPY) || !this.live(cx, loan, e.end)) continue;
       throw catalogued(
         "E0204",
-        "moves.copyAfterSuspend",
+        loan.place.startsWith(CONVERTED)
+          ? "moves.convertedAfterSuspend"
+          : "moves.copyAfterSuspend",
         [what],
         loan.start,
         loan.end,

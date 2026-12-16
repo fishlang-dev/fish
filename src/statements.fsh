@@ -103,6 +103,7 @@ export class Statements<H extends CodegenHost> {
     this.host.resumeAt(going);
     const resumed = this.host.resuming!.resumes.length;
     this.host.emit("call void @fsh_rt_wake(ptr %cx)");
+    this.transfers().dropUnframed();
     this.host.emit(`store i32 ${resumed}, ptr %state`);
     const resultType = this.futures().resultType(this.host.current);
     const poll = this.futures().pollOf(this.host.current);
@@ -606,6 +607,7 @@ export class Statements<H extends CodegenHost> {
       this.host.resuming!.type as GeneratorType,
     );
     const result = this.answer(v, resumedBy.yields, resumedBy.returns);
+    this.transfers().dropUnframed();
     const at = this.host.label();
     this.host.resumeAt(at);
     this.host.emit(

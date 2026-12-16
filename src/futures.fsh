@@ -530,6 +530,7 @@ export class Futures<H extends CodegenHost> {
     this.host.startBlock(step.waiting);
     // `yieldNow` asks to be polled again at once, behind whatever else is waiting.
     if (inner === YIELD_NOW) this.host.emit("call void @fsh_rt_wake(ptr %cx)");
+    this.transfers().dropUnframed();
     this.host.emit(`store i32 ${resumed}, ptr %state`);
     const resultType2 = this.resultType(this.host.current);
     const pollOf2 = this.pollOf(this.host.current);

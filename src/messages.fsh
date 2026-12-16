@@ -3043,6 +3043,10 @@ export const ENGLISH: Record<string, string> = {
     "cannot {0} '{1}' while the new object being built borrows '{2}' mutably",
   "moves.conflictSwitch":
     "cannot {0} '{1}' while the 'switch' is reading '{2}'",
+  "moves.convertedAfterSuspend":
+    "a reference to the copy this converts to the type borrowed is used after the '{0}' below, which doesn't keep the copy; borrow it as the type it is stored as, or keep an owned copy",
+  "moves.convertedKeptAcrossRuns":
+    "'{0}' would keep a reference to the copy this converts to the type borrowed while an earlier run's is still used, and the copy is made anew in one place each run; borrow it as the type it is stored as, or keep an owned copy",
   "moves.copyAfterSuspend":
     "a reference to the copy this reads out of an Option or a union is used after the '{0}' below, which doesn't keep the copy; check it with '!== undefined' and borrow the narrowed place, or keep an owned copy",
   "moves.copyKeptAcrossRuns":

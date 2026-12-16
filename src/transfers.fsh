@@ -1640,18 +1640,40 @@ export class Transfers<H extends CodegenHost> {
     }
   }
 
-  // A variable the innermost scope owns. Its slot starts empty, so dropping it before it is set,
-  // or again after, does nothing.
-  own(this: Mut<this>, at: string, type: Type, empty = true) {
+  // A variable the innermost scope owns, or the one at `depth`. Its slot starts empty, so dropping
+  // it before it is set, or again after, does nothing.
+  own(
+    this: Mut<this>,
+    at: string,
+    type: Type,
+    empty = true,
+    depth: usize = this.host.scopes.length - 1,
+  ) {
     if (!this.host.needsDrop(type)) return;
     if (empty && !this.host.framed.has(at))
       this.host.allocas.push(
         `  store ${this.host.llvm(type)} zeroinitializer, ptr ${at}`,
       );
-    this.host.scopes[this.host.scopes.length - 1]!.held.push({
-      slot: at,
-      type,
-    });
+    this.host.scopes[depth]!.held.push({ slot: at, type });
+  }
+
+  // Drops what a generator or future about to stop owns outside its frame, which the stop doesn't
+  // keep: the move check lets nothing refer to it afterwards.
+  dropUnframed(this: Mut<this>): void {
+    let lost: { slot: string; type: Type }[] = [];
+    for (const scope of this.host.scopes)
+      for (const h of scope.held)
+        if (!this.host.framed.has(h.slot))
+          lost.push({ slot: h.slot, type: h.type });
+    lost.reverse();
+    for (const { slot, type } of lost) {
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${slot}`);
+      this.host.emit(
+        `store ${this.host.llvm(type)} zeroinitializer, ptr ${slot}`,
+      );
+      this.host.dispose(v, type);
+    }
   }
 
   // Drops what the scopes from `depth` inward own, innermost and newest first, emptying each.
