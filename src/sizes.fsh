@@ -8,6 +8,7 @@ import {
   type UnionType,
   type Typing,
 } from "./typing.fsh";
+import { needsDrop } from "./places.fsh";
 
 type Sizes = TypeMap<Type, [usize, usize]>;
 
@@ -34,9 +35,65 @@ export function allWords(typing: Ref<Typing>): TypeMap<UnionType, usize> {
 function wordsOf(typing: Ref<Typing>, t: UnionType, memo: Mut<Sizes>): usize {
   let max: usize = 0;
   const members = typing.rec(t).members;
-  for (const m of members)
-    max = Math.max(max as f64, size(typing, m, memo)[0] as f64) as usize;
+  const large = largeMembers(typing, t, memo);
+  for (const m of members) {
+    const bytes: usize = large.includes(m) ? 8 : size(typing, m, memo)[0];
+    max = Math.max(max as f64, bytes as f64) as usize;
+  }
   return Math.ceil((max as f64) / 8) as usize;
+}
+
+// The most bytes an object takes in a union's payload: with the tag, a cache line.
+const INLINE_BYTES: usize = 56;
+
+// The members a union keeps behind a pointer to a block of their own, so that a tree's nodes take
+// what most of them hold rather than what the largest does: each object over INLINE_BYTES that owns
+// something, in a union that leads back to itself, as a tree's does. One owning nothing is copied
+// freely, which a block can't be. Nothing about the union's other members counts: what narrowing
+// reads a union as has fewer members, or a recursive one's in its place, and must hold the same
+// member the same way, since reading makes no block.
+function largeMembers(
+  typing: Ref<Typing>,
+  t: UnionType,
+  memo: Mut<Sizes>,
+): Type[] {
+  const r = typing.recUnion(t);
+  if (r.unknown === true) return [];
+  let large: Type[] = [];
+  for (const m of r.members) {
+    const held = typing.unboxed(m);
+    if (typeof held === "string") continue;
+    const o = typing.recRef(held);
+    if (o.kind !== "object" || o.tuple === true || o.match === true) continue;
+    if (size(typing, held, memo)[0] > INLINE_BYTES && needsDrop(typing, held))
+      large.push(m);
+  }
+  const recursive = (p: Type) => typing.kindOf(p) === "recursive";
+  return large.length > 0 && typing.holdsPart(t, recursive) ? large : [];
+}
+
+// Has each union hold its large members as pointers to them, as every later look at its members
+// lays them out, until `unboxMembers`. For codegen alone: the checker sees every member as it is
+// written.
+export function boxMembers(typing: Mut<Typing>): void {
+  let memo = new TypeMap<Type, [usize, usize]>();
+  // Lowering a member may make a union, which is held the same way.
+  let seen: usize = 0;
+  for (;;) {
+    const all = typing.unionTypes();
+    if (seen === all.length) break;
+    for (const t of all.slice(seen as i64)) {
+      const large = largeMembers(typing, t, memo);
+      if (large.length > 0) typing.boxIn(t, large);
+    }
+    seen = all.length;
+  }
+  typing.boxing = true;
+}
+
+export function unboxMembers(typing: Mut<Typing>): void {
+  typing.boxing = false;
+  for (const t of typing.unionTypes()) typing.unboxIn(t);
 }
 
 // A type's size and alignment in bytes, as LLVM lays out its IR type on the 64-bit targets

@@ -32,7 +32,14 @@ import {
   semaphore,
   stapsdtCall,
 } from "./probes.fsh";
-import { innerOf, keepsAll, keepsPart, unboxes } from "./places.fsh";
+import {
+  crossesBlock,
+  innerOf,
+  keepsAll,
+  keepsPart,
+  opened,
+  unboxes,
+} from "./places.fsh";
 import { isDyn } from "./context.fsh";
 import {
   C_TYPES,
@@ -257,7 +264,7 @@ export class Transfers<H extends CodegenHost> {
     if (
       to !== undefined &&
       !this.host.isRef(to) &&
-      this.unboxes(this.host.typeAt(e)!, to)
+      this.givesUpBlocks(this.host.typeAt(e)!, to)
     ) {
       const type = this.host.typeAt(e)!;
       const taken = this.host.fresh(e)
@@ -265,9 +272,10 @@ export class Transfers<H extends CodegenHost> {
         : this.takenFromTemporary(e, bare(e), true);
       const v = taken ?? this.host.known.get(e) ?? this.host.evaluate(e);
       const out = this.host.convert(v, type, to);
-      if (taken !== undefined || this.host.fresh(e)) this.freeBlocks(v, type);
+      if (taken !== undefined || this.host.fresh(e))
+        this.freeBlocks(v, type, to);
       else if (this.movesOut(e, e)) {
-        this.freeBlocks(v, type);
+        this.freeBlocks(v, type, to);
         const placeType2 = this.placeType(e);
         const line2 = `store ${this.host.llvm(placeType2)} zeroinitializer, ptr ${this.host.address(e)}`;
         this.host.emit(line2);
@@ -369,14 +377,14 @@ export class Transfers<H extends CodegenHost> {
     // A move-only value moved out of a variable, or out of the place `!` or a narrowing `as`
     // reads once its tag is checked, leaves the whole place empty.
     if (rust) {
-      if (at.kind === "nonNull" && this.emptied(at.expr)) return v;
+      if (at.kind === "nonNull" && this.emptied(at.expr, get2)) return v;
       if (
         at.kind === "as" &&
         this.host.narrowsUnion(at) &&
-        this.emptied(at.expr)
+        this.emptied(at.expr, get2)
       )
         return v;
-      if (this.emptied(at)) return v;
+      if (this.emptied(at, get2)) return v;
     }
     return e.kind === "string"
       ? v
@@ -468,7 +476,7 @@ export class Transfers<H extends CodegenHost> {
       this.host.emit(
         `${held} = extractvalue ${this.host.llvm(type)} ${raw}, ${path.join(", ")}`,
       );
-      this.freeBlocks(held, field);
+      this.freeBlocks(held, field, placeType);
     }
     const left = this.host.temp();
     this.host.emit(
@@ -604,10 +612,10 @@ export class Transfers<H extends CodegenHost> {
 
   // Empties a place a move-only value was moved out of, if the move is recorded on it; whether
   // it did. A variable narrowed to part of its union is emptied at the type it is declared with.
-  emptied(this: Mut<this>, e: Ref<Expr>): boolean {
+  emptied(this: Mut<this>, e: Ref<Expr>, read: Type): boolean {
     if (!this.host.cur().consumes.has(e.id)) return false;
     if (this.host.lendable(e, false)) {
-      this.take(e);
+      this.take(e, read);
       return true;
     }
     // So is a field narrowed to part of its union, in a place the field's own type is stored in.
@@ -618,6 +626,7 @@ export class Transfers<H extends CodegenHost> {
     ) {
       const field = this.host.stored(e);
       const at = this.host.address(e);
+      this.emptyBlocks(at, field, read);
       const line = `store ${this.host.llvm(field)} zeroinitializer, ptr ${at}`;
       this.host.emit(line);
       return true;
@@ -626,20 +635,23 @@ export class Transfers<H extends CodegenHost> {
     if (local === undefined) return false;
     const declared = this.host.loc(local).type;
     const slot = this.host.slot(local);
+    this.emptyBlocks(slot, declared, read);
     const line = `store ${this.host.llvm(declared)} zeroinitializer, ptr ${slot}`;
     this.host.emit(line);
     return true;
   }
 
-  // Leaves a place empty once its value is moved out. A value read out of a recursive type's
-  // block leaves the block behind, which is freed.
-  take(this: Mut<this>, e: Ref<Expr>) {
+  // Leaves a place empty once its value is moved out, as a `given` when narrowing read it as that.
+  // A value read out of a recursive type's block leaves the block behind, which is freed.
+  take(this: Mut<this>, e: Ref<Expr>, given?: Type) {
     const at = this.host.address(e);
     const place = this.placeType(e);
-    if (place !== this.host.typeAt(e)) {
+    if (place === this.host.typeAt(e)) {
+      if (given !== undefined) this.emptyBlocks(at, place, given);
+    } else {
       const held = this.host.temp();
       this.host.emit(`${held} = load ${this.host.llvm(place)}, ptr ${at}`);
-      this.freeBlocks(held, place);
+      this.freeBlocks(held, place, given ?? this.host.typeAt(e)!);
       // A field read through a type parameter has its bound's type, which may have no field for
       // some of what the place holds: that part stays behind, and is dropped here.
       const read = this.host.typeAt(e)!;
@@ -661,15 +673,25 @@ export class Transfers<H extends CodegenHost> {
     return this.host.places().placeType(e);
   }
 
-  // Frees a value's own recursive block, or the one its union holds, without what is in it.
-  freeBlocks(this: Mut<this>, v: string, type: Type) {
+  // Frees the blocks of a place at `at` holding a `place`, about to be emptied, whose value was
+  // read out of them as a `read`.
+  emptyBlocks(this: Mut<this>, at: string, place: Type, read: Type): void {
+    if (!this.unboxes(place, read)) return;
+    const held = this.host.temp();
+    this.host.emit(`${held} = load ${this.host.llvm(place)}, ptr ${at}`);
+    this.freeBlocks(held, place, read);
+  }
+
+  // Frees a value's own recursive block, or the one its union holds, without what is in it, once
+  // it was read as a `read`, which may hold some of its blocks still.
+  freeBlocks(this: Mut<this>, v: string, type: Type, read: Type) {
     const r = this.host.recOf(type);
     if (r?.kind === "recursive") {
       this.host.emit(`call void @fsh_rt_free(ptr ${v})`);
       return;
     }
     if (r?.kind !== "union") return;
-    const blocks = r.members.filter((m) => this.host.kindOf(m) === "recursive");
+    const blocks = opened(this.host.tables.typing, type, read);
     if (blocks.length === 0) return;
     const tag = this.host.temp();
     this.host.emit(`${tag} = extractvalue ${this.host.llvm(type)} ${v}, 0`);
@@ -693,6 +715,17 @@ export class Transfers<H extends CodegenHost> {
   // Whether converting a value reads some of it out of a recursive type's block.
   unboxes(this: Mut<this>, from: Type, to: Type): boolean {
     return unboxes(this.host.tables.typing, from, to);
+  }
+
+  // Whether a value given up to that conversion leaves only its blocks to be freed. One that
+  // also leaves fields in a block codegen made is dropped whole instead, what is kept being a copy,
+  // as it would be with the member in place.
+  givesUpBlocks(this: Mut<this>, from: Type, to: Type): boolean {
+    return (
+      this.unboxes(from, to) &&
+      (this.keepsAll(from, to) ||
+        crossesBlock(this.host.tables.typing, from, to, false))
+    );
   }
 
   // Whether converting a value from one type to another keeps all it owns: putting it in a
@@ -863,7 +896,12 @@ export class Transfers<H extends CodegenHost> {
   ): boolean {
     const lowFrom = this.host.tables.typing.lower(from);
     const lowTo = this.host.tables.typing.lower(to);
-    if (from === to || lowFrom === lowTo) return false;
+    if (
+      from === to ||
+      lowFrom === lowTo ||
+      this.host.tables.typing.sameBlock(from, to)
+    )
+      return false;
     const key = `${idOf(from)},${idOf(to)}`;
     if (seen.has(key)) return false;
     seen.add(key);

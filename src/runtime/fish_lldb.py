@@ -92,10 +92,12 @@ class ArrayChildren:
         return self.valobj.CreateValueFromAddress("[%d]" % i, self.at + i * self.element.GetByteSize(), self.element)
 
 
-# The member a union holds: the payload's part its tag numbers.
+# The member a union holds: the payload's part its tag numbers, or what that points to, as a large
+# member of a recursive union is kept behind a pointer.
 def _held(valobj):
     tag = _part(valobj, "(tag)").GetValueAsUnsigned(0)
-    return _part(valobj, "(payload)").GetChildAtIndex(tag)
+    held = _part(valobj, "(payload)").GetChildAtIndex(tag)
+    return held.Dereference() if held.GetType().IsPointerType() else held
 
 
 # The held member's value or summary, or its type's name for one with neither, as `null` is.
@@ -103,7 +105,7 @@ def union_summary(valobj, _dict):
     held = _held(valobj)
     if not held.IsValid():
         return None
-    return held.GetSummary() or held.GetValue() or held.GetName()
+    return held.GetSummary() or held.GetValue() or held.GetName().lstrip("*")
 
 
 class UnionChildren:

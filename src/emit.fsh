@@ -351,7 +351,7 @@ export interface CodegenHost extends PrintHost {
   // An object's fields in the order its written type spells them, when that type has as many.
   spelledFields(written: Type, object: ObjectType): Field[];
   // Whether converting a value moves some of it into a recursive type's block.
-  boxes(from: Type, to: Type): boolean;
+  boxes(this: Mut<this>, from: Type, to: Type): boolean;
   // Whether running an expression might change a place: it assigns, updates or calls.
   writes(e: Ref<Expr>): boolean;
   // The slot of a parameter taken as a closure's address and code that `e` names.
@@ -904,15 +904,20 @@ export function debugType(typing: Ref<Typing>, t: Type, depth: usize): string {
     // Each member sits at the payload's start, in the order its tag numbers it.
     let held: string[] = [];
     const holds = typing.rec(t as UnionType).members;
-    for (const m of holds)
+    for (const m of holds) {
+      const inner = typing.unboxed(m);
+      const type = debugType(typing, inner, depth + 1);
       held.push(
         debugMember(
           typing.show(m),
-          debugType(typing, m, depth + 1),
+          inner === m
+            ? type
+            : `!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ${type}, size: 64)`,
           sizeOf(typing, m)[0],
           0,
         ),
       );
+    }
     members.push(
       debugMember(
         "(tag)",
