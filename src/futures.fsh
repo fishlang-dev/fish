@@ -1,7 +1,7 @@
 import { type InstanceId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
-import { ARRAY, DYN, Conversions } from "./layout.fsh";
+import { ARRAY, DYN } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   cEnumMembers,
@@ -1973,17 +1973,18 @@ export class Futures<H extends CodegenHost> {
           `${outcome} = call i32 @fsh_rt_channel_receive(ptr ${handle}, ptr ${buffer}, ptr %cx, ptr ${at})`,
         );
         // What it gives is an Option: the value, or empty once the channel is closed and drained.
-        const [got, read] = [this.host.temp(), this.host.temp()];
+        const [got, read, option] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
         this.host.emit(`${got} = icmp eq i32 ${outcome}, 1`);
         this.host.emit(
           `${read} = load ${this.host.llvm(leaf.of)}, ptr ${buffer}`,
         );
-        given = new Conversions(this.host).optionWhere(
-          got,
-          read,
-          leaf.of,
-          this.host.tables.typing.rec(shape).gives,
-        );
+        const line3 = `${option} = select i1 ${got}, ${this.host.llvm(this.host.tables.typing.rec(shape).gives)} ${this.host.convert(read, leaf.of, this.host.tables.typing.rec(shape).gives)}, ${this.host.llvm(this.host.tables.typing.rec(shape).gives)} ${this.host.convert("zeroinitializer", "null", this.host.tables.typing.rec(shape).gives)}`;
+        this.host.emit(line3);
+        given = option;
       }
       this.host.emit(`${tag} = trunc i32 ${outcome} to i8`);
       if (signal === undefined)

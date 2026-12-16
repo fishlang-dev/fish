@@ -265,12 +265,7 @@ export class JsValues<H extends CodegenHost> {
     }
     const r = this.host.recOf(type)!;
     if (r.kind === "param") this.leftover(v, r.concrete!);
-    else if (r.kind === "recursive" && r.boxed === true) {
-      const held = this.host.temp();
-      this.host.emit(`${held} = load ${this.host.llvm(r.of)}, ptr ${v}`);
-      this.leftover(held, r.of);
-      this.host.emit(`call void @fsh_rt_free(ptr ${v})`);
-    } else if (r.kind === "union") {
+    else if (r.kind === "union") {
       let b = new Conversions(this.host).branch(
         v,
         type as UnionType,
@@ -647,11 +642,6 @@ export class JsValues<H extends CodegenHost> {
   thrownToJs(this: Mut<this>, v: string, type: Type): string {
     const r = this.host.recOf(type);
     if (r?.kind === "param") return this.thrownToJs(v, r.concrete!);
-    if (r?.kind === "recursive" && r.boxed === true) {
-      const held = this.host.temp();
-      this.host.emit(`${held} = load ${this.host.llvm(r.of)}, ptr ${v}`);
-      return this.thrownToJs(held, r.of);
-    }
     if (r?.kind === "union" && !this.host.tables.typing.jsConverts(type)) {
       const box = this.host.tables.typing.blockType("JsValue");
       let b = new Conversions(this.host).branch(v, type as UnionType, box);
@@ -705,7 +695,7 @@ export class JsValues<H extends CodegenHost> {
     const r = this.host.tables.typing.rec(t);
     if (r.kind === "union")
       return r.members
-        .map((t) => this.jsShapeOf(this.host.tables.typing.unboxed(t)))
+        .map((t) => this.jsShapeOf(t))
         .find((s) => s !== undefined);
     return (
       this.host.tables.typing.jsShape(t) ??
@@ -725,11 +715,6 @@ export class JsValues<H extends CodegenHost> {
   ): string {
     const r = this.host.recOf(type);
     if (r?.kind === "param") return this.toJs(v, r.concrete!, empty, declared);
-    if (r?.kind === "recursive" && r.boxed === true) {
-      const held = this.host.temp();
-      this.host.emit(`${held} = load ${this.host.llvm(r.of)}, ptr ${v}`);
-      return this.toJs(held, r.of, empty, declared);
-    }
     const box = this.host.temp();
     if (this.host.isRef(type)) {
       const loaded = this.host.temp();
@@ -1066,9 +1051,7 @@ export class JsValues<H extends CodegenHost> {
   ): string {
     const rank = (cg: Mut<H>, m: Type) =>
       cg.kindOf(m) === "literal" ? 0 : cg.tables.typing.isPlainJs(m) ? 2 : 1;
-    let order = this.host.tables.typing
-      .rec(type)
-      .members.map((m) => this.host.tables.typing.unboxed(m));
+    let order = [...this.host.tables.typing.rec(type).members];
     order.sort((a, b) => rank(this.host, a) - rank(this.host, b));
     const [slot, done] = [
       this.host.alloca(this.host.llvm(type)),
@@ -1120,7 +1103,7 @@ export class JsValues<H extends CodegenHost> {
     if (r.kind === "param") return this.jsMatches(box, r.concrete!);
     if (r.kind === "union") {
       // Any member, the rest tried only while none has matched.
-      const members = r.members.map((m) => this.host.tables.typing.unboxed(m));
+      const members = [...r.members];
       let any = this.jsMatches(box, members[0]!);
       for (let i: usize = 1; i < members.length; i++) {
         const member = members[i]!;

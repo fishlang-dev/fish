@@ -13,14 +13,7 @@ const PROGRAM = `type Shape = { kind: "circle"; r: f64 } | { kind: "rect"; w: f6
 interface Area { area(): f64 }
 class Point { x: f64; y: u8; z: i64; constructor() { this.x = 1; this.y = 2; this.z = 3; } }
 class Box<T> { v: T; constructor(v: T) { this.v = v; } }
-type Call = { kind: "call"; to: Node; args: Node[]; name: string; file: string; line: i64 };
-type Node = Call | { kind: "num"; n: i64 };
-@c class Frame { a: i64 = 0; b: i64 = 0; c: i64 = 0; d: i64 = 0; e: i64 = 0; f: i64 = 0; g: i64 = 0; h: i64 = 0; }
-type Held = Frame | { kind: "more"; next: Held };
 function main() {
-  const n: Node = { kind: "num", n: 1 };
-  const h: Held = new Frame();
-  console.log(n.kind, h instanceof Frame);
   const s: Shape = { kind: "circle", r: 1 };
   const p = new Point();
   const b = new Box<i64>(1);
@@ -89,13 +82,6 @@ test("a union's tag, payload words and members", () => {
     .toSorted()
     .join(" ");
   assert(words === "0:1 1:3" || words === "0:3 1:1", words);
-});
-
-test("a recursive union's large member is a pointer, and a C struct stays in place", () => {
-  const node = layouts("Node");
-  assert(node[0]!.body === "{ i32, [1 x i64] }", node[0]!.body);
-  const held = layouts("Held");
-  assert(held[0]!.body === "{ i32, [8 x i64] }", held[0]!.body);
 });
 
 test("a generic instance, and every instance of a generic class named alone", () => {

@@ -126,94 +126,30 @@ export function needsDrop(
 
 // Whether converting a value reads some of it out of a recursive type's block.
 export function unboxes(typing: Mut<Typing>, from: Type, to: Type): boolean {
-  return opened(typing, from, to).length > 0;
-}
-
-// The members whose blocks converting a value of `from` to `to` reads it out of, or only those the
-// program writes as recursive.
-export function opened(
-  typing: Mut<Typing>,
-  from: Type,
-  to: Type,
-  written: boolean = false,
-): Type[] {
-  if (from === to) return [];
+  if (from === to) return false;
+  const fromAll = membersOf(typing, from);
   // A recursive type's block holds its unfolded members as they are, so a value boxed into one
   // keeps the blocks its members own.
   const held = typing.kindOf(to) === "recursive" ? typing.unfolded(to) : to;
-  const all = (t: Type): Type[] =>
-    written ? writtenMembers(typing, t) : membersOf(typing, t);
-  const fromAll = all(from);
-  const toAll = all(held);
-  return fromAll.filter(
-    (m) =>
-      typing.kindOf(m) === "recursive" &&
-      !toAll.some(
-        (t) => typing.sameBlock(m, t) || (!written && handsBlock(typing, m, t)),
-      ),
+  const toAll = membersOf(typing, held);
+  return fromAll.some(
+    (m) => typing.kindOf(m) === "recursive" && !toAll.includes(m),
   );
 }
 
-// Whether a value moving from `m` into the block of a recursive `to` hands that block its own as
-// it is, a member of the union held there. What converts the value and what frees its blocks ask.
-export function handsBlock(typing: Mut<Typing>, m: Type, to: Type): boolean {
-  if (typing.kindOf(to) !== "recursive") return false;
-  const held = membersOf(typing, typing.unfold(to));
-  return holdsBlock(typing, held, m);
-}
-
-// Whether converting a value moves some of it into a recursive type's block. A recursive member
-// whose block holds only what the target does is read out of it, and goes into no other.
-export function boxes(typing: Mut<Typing>, from: Type, to: Type): boolean {
+// Whether converting a value moves some of it into a recursive type's block.
+export function boxes(typing: Ref<Typing>, from: Type, to: Type): boolean {
   if (from === to) return false;
   const pointed = typing.recOf(from);
-  const given = pointed?.kind === "ref" ? pointed.to : from;
+  const fromAll = membersOf(
+    typing,
+    pointed?.kind === "ref" ? pointed.to : from,
+  );
   const toAll = membersOf(typing, to);
-  if (!toAll.some((m) => typing.kindOf(m) === "recursive")) return false;
-  for (const m of membersOf(typing, given)) {
-    if (holdsBlock(typing, toAll, m)) continue;
-    const held = typing.unfold(m);
-    if (typing.kindOf(held) !== "union") return true;
-    for (const h of membersOf(typing, held))
-      if (!holdsBlock(typing, toAll, h)) return true;
-  }
-  return false;
-}
-
-// Whether `m` is one of `members`, or points at what one of them does.
-function holdsBlock(
-  typing: Mut<Typing>,
-  members: Ref<Type[]>,
-  m: Type,
-): boolean {
-  return members.some((t) => typing.sameBlock(m, t));
-}
-
-// Whether a conversion moves some of a value into or out of the block of a type that is recursive
-// as it is written. The move check asks this before codegen keeps large members behind pointers,
-// and codegen while it does, and both must get one answer.
-export function crossesBlock(
-  typing: Mut<Typing>,
-  from: Type,
-  to: Type,
-  lent: boolean,
-): boolean {
-  if (from === to) return false;
-  const pointed = typing.recOf(from);
-  const given = pointed?.kind === "ref" ? pointed.to : from;
-  const fromAll = writtenMembers(typing, given);
-  const toAll = writtenMembers(typing, to);
-  if (
+  return (
     toAll.some((m) => typing.kindOf(m) === "recursive") &&
     fromAll.some((m) => !toAll.includes(m))
-  )
-    return true;
-  return !lent && opened(typing, from, to, true).length > 0;
-}
-
-// A type's members as the checker knows them, whichever of them codegen keeps behind a pointer.
-function writtenMembers(typing: Ref<Typing>, t: Type): Type[] {
-  return membersOf(typing, t).map((m) => typing.unboxed(m));
+  );
 }
 
 // Whether converting a value from one type to another keeps all it owns: putting it in a
@@ -225,7 +161,7 @@ export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
     typing.lower(from) === typing.lower(to)
   )
     return true;
-  const fromAll = writtenMembers(typing, from);
+  const fromAll = membersOf(typing, from);
   // Until every body is checked an `unknown` has no members to look among. It will hold each
   // type stored in it as it is, but a literal as its base type and an enum's member as its enum.
   if (typing.kindOf(to) === "unknown") {
@@ -236,7 +172,7 @@ export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
       );
     });
   }
-  const toAll = writtenMembers(typing, to);
+  const toAll = membersOf(typing, to);
   if (fromAll.every((m) => toAll.includes(m)) || fromAll.includes(to))
     return true;
   for (const m of fromAll) {
@@ -291,9 +227,9 @@ export function sharedPlace(
   name: string,
 ): Type | undefined {
   if (typeof union === "string") return undefined;
-  const r = typing.rec(union);
+  const r = typing.recRef(union);
   if (r.kind !== "union") return undefined;
-  const members: Type[] = r.members.map((m) => typing.unboxed(m));
+  const members: Type[] = [...r.members];
   let found: Type | undefined = undefined;
   for (const m of members) {
     const kind = typing.kindOf(m);
@@ -460,7 +396,8 @@ export class Places<I extends Instance> {
       const blocked =
         (dyn !== undefined &&
           (this.typing.kindOf(type) !== "dyn" || this.relays(type, dyn))) ||
-        crossesBlock(this.typing, type, to, lent);
+        (!lent && unboxes(this.typing, type, to)) ||
+        boxes(this.typing, type, to);
       if (blocked)
         return at.id === e.id && this.lendable(e, false, false) ? e : undefined;
       if (!keepsAll(this.typing, type, to)) return undefined;
