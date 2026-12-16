@@ -385,13 +385,13 @@ export class Dynamic<H extends CodegenHost> {
     );
     this.host.emit(`${got} = icmp ne i32 ${outcome}, 0`);
     this.host.emit(`${read} = load ${this.host.llvm(of)}, ptr ${slot}`);
-    const some = this.host.convert(read, of, option);
-    const [first, second] =
-      callee.name === "trySend" ? [none, some] : [some, none];
-    this.host.emit(
-      `${result} = select i1 ${got}, ${this.host.llvm(option)} ${first}, ${this.host.llvm(option)} ${second}`,
+    return new Conversions(this.host).optionWhere(
+      got,
+      read,
+      of,
+      option,
+      callee.name === "trySend",
     );
-    return result;
   }
 
   // A semaphore's slots, which can't be negative.

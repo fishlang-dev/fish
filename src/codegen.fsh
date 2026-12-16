@@ -90,7 +90,7 @@ import {
   type Value,
 } from "./compilation.fsh";
 import { readStylesheet, shaken } from "./css.fsh";
-import { allWords, byteSize } from "./sizes.fsh";
+import { allWords, boxMembers, byteSize, unboxMembers } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import { dtraceSymbols, probeKind, semaphoreGlobal } from "./probes.fsh";
 import { isDyn } from "./context.fsh";
@@ -324,6 +324,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   sameComparers: TypeMap<Type, string>;
   // Set while an `Object.is` or `isDeepStrictEqual` compares: floats compare as SameValue does.
   sameValue: boolean;
+  lending = false;
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;
@@ -2412,7 +2413,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       // A type holding itself isn't built into the program.
       if (cg.tables.typing.tiedBy(t) !== undefined) return t;
       let parts: Type[] = [];
-      if (r.kind === "union") parts = [...r.members];
+      if (r.kind === "union")
+        parts = r.members.map((m) => cg.tables.typing.unboxed(m));
       else if (r.kind === "array" || r.kind === "fixed") parts = [r.element];
       else if (r.kind === "object" || r.kind === "variant")
         parts = r.fields.map((f) => f.type);
@@ -2822,7 +2824,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   // Whether converting a value moves some of it into a recursive type's block.
-  boxes(from: Type, to: Type): boolean {
+  boxes(this: Mut<this>, from: Type, to: Type): boolean {
     return boxes(this.tables.typing, from, to);
   }
 
@@ -3299,12 +3301,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const held = this.coercionAt(object)!;
       if (
         this.evaluation().lendable(object) &&
-        this.tables.typing.rec(option).members.includes(held)
+        this.tables.typing
+          .rec(option)
+          .members.some((m) => this.tables.typing.unboxed(m) === held)
       ) {
-        const at = this.temp();
-        const line = `${at} = getelementptr ${this.llvm(option)}, ptr ${this.evaluation().address(object)}, i32 0, i32 1`;
-        this.emit(line);
-        return at;
+        const at = this.evaluation().address(object);
+        return this.statements().memberAt(option, at, held);
       }
       // A variable narrowed to fewer members still holds its value in its own union's payload.
       const local = object.kind === "ident" ? this.localAt(object) : undefined;
@@ -3313,13 +3315,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       if (
         local !== undefined &&
         union?.kind === "union" &&
-        union.members.includes(held)
+        union.members.some((m) => this.tables.typing.unboxed(m) === held)
       ) {
-        const at = this.temp();
-        const part2 = this.loc(local).type;
-        const line2 = `${at} = getelementptr ${this.llvm(part2)}, ptr ${this.statements().slot(local)}, i32 0, i32 1`;
-        this.emit(line2);
-        return at;
+        const at = this.statements().slot(local);
+        return this.statements().memberAt(whole!, at, held);
       }
       const copy = this.alloca(this.llvm(held));
       const read = this.value(object, false);
@@ -3462,12 +3461,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       consume &&
       to !== undefined &&
       !this.isRef(to) &&
-      this.transfers().unboxes(type, to) &&
+      this.transfers().givesUpBlocks(type, to) &&
       this.arrays().fresh(e) &&
       !this.known.has(e)
     ) {
       const out = this.convert(result, type, to);
-      this.transfers().freeBlocks(result, type);
+      this.transfers().freeBlocks(result, type, to);
       return out;
     }
     if (!consume && this.arrays().fresh(e) && !this.known.has(e))
@@ -3522,23 +3521,32 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const stored2 = this.evaluation().stored(e);
       return this.transfers().blockOf(address2, stored2);
     }
+    const get2 = this.typeAt(e)!;
+    // A large member of `to`, lent from where it lives, is the pointer `to` keeps it as.
+    if (
+      this.kindOf(get2) === "object" &&
+      this.kindOf(to) === "union" &&
+      this.evaluation().lendable(e, true) &&
+      this.evaluation().stored(e) === get2
+    ) {
+      if (this.conversions().boxHolding(to as UnionType, get2) !== undefined) {
+        const place = this.evaluation().address(e);
+        return this.conversions().lend(place, get2, to);
+      }
+    }
     const slot = this.alloca(this.llvm(to));
     const made = this.evaluate(e);
-    const get2 = this.typeAt(e)!;
     const fresh = this.arrays().fresh(e);
-    // A place's value that the conversion boxes into a recursive type's blocks, as an element lent
-    // as `vs[i]!`, is copied first, so the blocks it makes belong to a copy released after the loan.
-    const copying = !fresh && this.needsDrop(get2) && this.boxes(get2, to);
-    const lent = copying ? this.copied(made, get2) : made;
-    const converted = this.convert(lent, get2, to);
-    // A reference kept by a variable of an outer block reads the copy after this one ends, so the
-    // whole body owns it, and lending again drops the last one.
-    if (copying) {
-      this.transfers().own(slot, to, true, 0);
-      const last = this.temp();
-      this.emit(`${last} = load ${this.llvm(to)}, ptr ${slot}`);
-      this.dispose(last, to);
-    }
+    // Released as what it was made as, a temporary leaves the blocks this makes to the frame.
+    const whole =
+      fresh &&
+      this.tables.typing.holdsPart(to, (t) => this.kindOf(t) === "recursive") &&
+      this.transfers().keepsAll(get2, to);
+    const converted = !fresh
+      ? this.lentCopy(made, get2, to, slot)
+      : whole
+        ? this.convert(made, get2, to)
+        : this.lentConvert(made, get2, to);
     // A temporary lent as it is lives on in its slot, where a `Mut` borrower may change it, as
     // by taking its elements out, so it is released from there rather than as it was made.
     if (fresh) {
@@ -3547,13 +3555,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           `  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`,
         );
         this.pending.push({ v: made, type: get2, slot, home: true });
-      } else if (
-        this.tables.typing.holdsPart(
-          to,
-          (t) => this.kindOf(t) === "recursive",
-        ) &&
-        this.transfers().keepsAll(get2, to)
-      ) {
+      } else if (whole) {
         // Converted whole into a type with a recursive type's block inside, as `{ parent: Up }`
         // lent as `{ parent: Up | undefined }`, it may have moved parts into blocks made for them,
         // so it is released as what it became, those blocks with it, from its slot as above.
@@ -3566,6 +3568,39 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const line = `store ${this.llvm(to)} ${converted}, ptr ${slot}`;
     this.emit(line);
     return slot;
+  }
+
+  // `v`, a `from` some place holds, as the `to` that `slot` is about to lend it as. When that makes
+  // blocks for a type written as recursive, as for an element lent as `vs[i]!`, they hold copies of
+  // what `to` keeps. A reference kept by a variable of an outer block reads them after this one
+  // ends, so the whole body owns them, and lending again drops the last ones.
+  lentCopy(
+    this: Mut<this>,
+    v: string,
+    from: Type,
+    to: Type,
+    slot: string,
+  ): string {
+    if (
+      this.scopes.length === 0 ||
+      this.moveOnly(from) ||
+      !this.transfers().allocatesBlock(from, to, new Set<string>(), true)
+    )
+      return this.lentConvert(v, from, to);
+    const converted = this.transfers().copyInto(v, from, to);
+    this.transfers().own(slot, to, true, 0);
+    const last = this.temp();
+    this.emit(`${last} = load ${this.llvm(to)}, ptr ${slot}`);
+    this.dispose(last, to);
+    return converted;
+  }
+
+  // `v` as a `to` nothing will drop, so the blocks codegen alone makes for it are in the frame.
+  lentConvert(this: Mut<this>, v: string, from: Type, to: Type): string {
+    this.lending = true;
+    const lent = this.convert(v, from, to);
+    this.lending = false;
+    return lent;
   }
 
   // The calls an expression makes are made from its site, once its operands' own calls are done.
@@ -4120,6 +4155,7 @@ function refusal(k: string): boolean {
 // The LLVM IR of a checked program.
 /** @throws {CompileError} */
 export function codegen(checked: Checked, options: Options): string {
+  boxMembers(checked.tables.typing);
   const named = structNames(checked.tables.typing);
   checked.tables.typing.structNames = named.names;
   checked.tables.typing.structColors = named.colors;
@@ -4162,6 +4198,7 @@ export function codegenChecked(
 } {
   let { instances, tables, warnings } = checked;
   const naming = partStart(tables.session);
+  boxMembers(tables.typing);
   const measured = allWords(tables.typing);
   tables.typing.unionWords = measured;
   const named = structNames(tables.typing);
@@ -4178,6 +4215,7 @@ export function codegenChecked(
   const ir =
     prior !== undefined ? generator.module(prior!) : generator.module();
   tookNotes(generator.tables, warnings);
+  unboxMembers(generator.tables.typing);
   if (!keep)
     return {
       ir,

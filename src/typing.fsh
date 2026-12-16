@@ -1277,6 +1277,8 @@ export type RecursiveRecord = {
   args: Type[];
   of: Type;
   fields: Field[];
+  // Set on the pointer a union's large member is laid out as, which only codegen meets.
+  boxed?: true;
 };
 export type RecursiveType = Brand<usize, "recursive">;
 
@@ -4379,8 +4381,8 @@ export class Typing {
     for (const p of parts) {
       const r = typeof p === "string" ? undefined : this.recRef(p);
       if (r !== undefined && r.kind === "union")
-        for (const m of r.members) flattened.push(m);
-      else flattened.push(p);
+        for (const m of r.members) flattened.push(this.unboxed(m));
+      else flattened.push(this.unboxed(p));
     }
     const allNever = flattened.every((q) => q === "never");
     let flat: Type[] = flattened.filter((p) => p !== "never" || allNever);
@@ -4427,6 +4429,17 @@ export class Typing {
         true,
       );
       this.unions.set(key, t);
+      // One codegen makes holds each member as every other union does.
+      if (this.boxing) {
+        let large: Type[] = [];
+        for (const m of this.membersOf(t)) {
+          const low = this.lower(m);
+          if (this.boxedLowered.has(low)) large.push(m);
+        }
+        const recursive = (p: Type) => this.kindOf(p) === "recursive";
+        if (large.length > 0 && this.holdsPart(t, recursive))
+          this.boxIn(t as UnionType, large);
+      }
     }
     return t;
   }
@@ -4436,6 +4449,11 @@ export class Typing {
   membersFor(this: Mut<this>, type: Type, union: UnionType): Type[] {
     const members = this.recUnion(union).members.slice();
     if (members.includes(type)) return [type];
+    if (this.boxing) {
+      const own = this.unboxed(type);
+      const held = members.find((m) => this.unboxed(m) === own);
+      if (held !== undefined) return [held];
+    }
     const fitting = members.filter((m) => this.fits(type, m));
     // A JS value goes into the union's JS value, whichever declared shape each has.
     const js = (t: Type) => {
@@ -4605,6 +4623,73 @@ export class Typing {
   }
 
   private refs = new Map<string, RefType>();
+
+  // The pointer a union's large member is laid out as, one per type pointed to.
+  boxOf(this: Mut<this>, of: Exclude<Type, string>): RecursiveType {
+    let t = this.boxes.get(of);
+    if (t === undefined) {
+      t = this.made<RecursiveType>(
+        { kind: "recursive", name: "", args: [], of, fields: [], boxed: true },
+        `box ${this.part(of)}`,
+        true,
+      );
+      this.boxes.set(of, t);
+    }
+    return t;
+  }
+
+  private boxes = new TypeMap<Exclude<Type, string>, RecursiveType>();
+  // Each type `boxIn` has made a pointer, lowered.
+  private boxedLowered = new TypeSet<Type>();
+
+  // What a union's member is: what a pointer codegen lays a large one out as points to, or itself.
+  unboxed(m: Type): Type {
+    if (typeof m === "string") return m;
+    const r = this.recRef(m);
+    return r.kind === "recursive" && r.boxed === true ? r.of : m;
+  }
+
+  // Whether unions hold their large members as `boxOf` gives them, as they do while codegen runs.
+  boxing = false;
+
+  // Has a union hold the members `large` as pointers to them.
+  boxIn(this: Mut<this>, t: UnionType, large: Ref<Type[]>): void {
+    let r = this.rec(t);
+    let members: Type[] = [];
+    for (const m of r.members) {
+      if (typeof m === "string" || !large.includes(m)) {
+        members.push(m);
+        continue;
+      }
+      const low = this.lower(m);
+      this.boxedLowered.add(low);
+      members.push(this.boxOf(m));
+    }
+    r.members = members;
+    this.setRec(t, r);
+  }
+
+  // Has a union hold its members as they are written again.
+  unboxIn(this: Mut<this>, t: UnionType): void {
+    if (!this.recUnion(t).members.some((m) => this.unboxed(m) !== m)) return;
+    let r = this.rec(t);
+    r.members = r.members.map((m) => this.unboxed(m));
+    this.setRec(t, r);
+  }
+
+  // Whether two recursive types point at blocks holding the same type, so either's pointer is the
+  // other's: a member codegen keeps behind a pointer, and one whose own name makes it one.
+  sameBlock(this: Mut<this>, a: Type, b: Type): boolean {
+    if (a === b) return true;
+    const x = this.recOf(a);
+    const y = this.recOf(b);
+    return (
+      x?.kind === "recursive" &&
+      y?.kind === "recursive" &&
+      (x.boxed === true || y.boxed === true) &&
+      this.lower(x.of) === this.lower(y.of)
+    );
+  }
 
   fixedType(
     this: Mut<this>,
@@ -5061,7 +5146,7 @@ export class Typing {
         const tail = this.tailOf(t as ObjectType).map((u) => this.lower(u));
         found = this.retuple(t as ObjectType, elements, rest, tail);
       } else if (r.kind === "union") {
-        const members = r.members.map((t) => this.lower(t));
+        const members = r.members.map((t) => this.lower(this.unboxed(t)));
         found = this.unionType(members, r.name);
       } else {
         const fields = r.fields.map(({ optional: _, ...f }): Field => ({
@@ -5157,7 +5242,8 @@ export class Typing {
     for (const [u] of this.ties) group.add(u);
     for (let at: usize = 0; at < this.arena.length; at++) {
       const r: Ref<TypeRecord> = this.arena[at]!;
-      if (r.kind !== "recursive" || typeof r.of === "string") continue;
+      if (r.kind !== "recursive" || r.boxed === true) continue;
+      if (typeof r.of === "string") continue;
       group.add(r.of);
       const of = this.rec(r.of);
       if (of.kind === "union")
@@ -6670,6 +6756,8 @@ export class Typing {
         (this.callableOf.has(r.of) || this.promised.has(r.of))
         ? (r.shown ?? this.rec(r.of).name)
         : `Dyn<${this.rec(r.of).name}>`;
+    if (r.kind === "recursive" && r.boxed === true)
+      return `${this.describing ? "boxed " : ""}${this.show(r.of)}`;
     if (r.kind === "recursive" && this.describing) return `recursive ${r.name}`;
     if (r.kind === "handle")
       return `${r.joined !== undefined ? "Promise" : "JoinHandle"}<${this.show(r.gives)}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}`;

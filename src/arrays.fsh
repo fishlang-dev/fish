@@ -2,6 +2,7 @@ import type { Expr } from "./parser.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
+import { membersOf } from "./places.fsh";
 import {
   type ClosureType,
   type DynType,
@@ -15,6 +16,7 @@ import {
   type UnionType,
   type RecursiveType,
   type Type,
+  type Typing,
 } from "./typing.fsh";
 import { isDyn } from "./context.fsh";
 import { type CodegenHost, exprKey, unwrappedConsume, Hooks } from "./emit.fsh";
@@ -276,15 +278,14 @@ export class Arrays<H extends CodegenHost> {
     element: Type,
     kept: Type,
   ): void {
-    let conversions = new Conversions(this.host);
-    const keeps = conversions.isUnion(kept)
-      ? conversions.membersOf(kept)
-      : [kept];
-    const lost = conversions
-      .membersOf(element)
-      .filter((m) => !keeps.includes(m));
+    if (this.host.kindOf(element) !== "union") return;
+    const typing: Ref<Typing> = this.host.tables.typing;
+    const keeps = membersOf(typing, kept).map((m) => typing.unboxed(m));
+    const lost = membersOf(typing, element).filter(
+      (m) => !keeps.includes(typing.unboxed(m)),
+    );
     if (lost.length === 0) return;
-    const bad = conversions.holds(v, element as UnionType, lost);
+    const bad = new Conversions(this.host).holds(v, element as UnionType, lost);
     const [fail, ok] = [this.host.label(), this.host.label()];
     this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
     this.host.startBlock(fail);
@@ -550,6 +551,7 @@ export class Arrays<H extends CodegenHost> {
         this.keptCheck(e, written, load3, element, kept);
         const copied3 = this.host.copied(load3, element);
         const converted3 = this.host.convert(copied3, element, kept);
+        this.transfers().freeBlocks(copied3, element, kept);
         this.appended(out, kept, converted3);
         this.host.emit(`br label %${next}`);
       } else {
@@ -559,6 +561,7 @@ export class Arrays<H extends CodegenHost> {
           const copied4 = this.host.copied(load4, element);
           const line9 = `store ${this.host.llvm(result)} ${this.host.convert(copied4, element, result)}, ptr ${out}`;
           this.host.emit(line9);
+          this.transfers().freeBlocks(copied4, element, result);
         } else if (method === "findIndex")
           this.host.emit(`store i64 ${i}, ptr ${out}`);
         else this.host.emit(`store i1 ${method === "some"}, ptr ${out}`);
@@ -1544,7 +1547,7 @@ export class Arrays<H extends CodegenHost> {
               const llInner = this.host.llvm(innerType);
               const held = this.host.temp();
               this.host.emit(`${held} = load ${llInner}, ptr ${addr}`);
-              this.transfers().freeBlocks(held, innerType);
+              this.transfers().freeBlocks(held, innerType, atype);
             }
             this.transfers().take(inner);
             if (this.host.needsDrop(atype))
