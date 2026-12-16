@@ -6,7 +6,7 @@ import { isConcrete } from "./generics.fsh";
 import { layoutOf, llvmOf, structNames } from "./layout.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { checkedSource } from "./queries.fsh";
-import { allWords, placedParts, sizeOf, words } from "./sizes.fsh";
+import { allWords, boxMembers, placedParts, sizeOf, words } from "./sizes.fsh";
 import type { Type, Typing, UnionType } from "./typing.fsh";
 
 // A part of a struct as `fishc layout` reports it, its types spelled.
@@ -105,6 +105,7 @@ export function laidOutCheck(file: string, src: string): Checked {
   session.plain = true;
   let made = checkedSource(newCompilation(session), file, src, false, looked);
   let checked = made.checked;
+  boxMembers(checked.tables.typing);
   const measured = allWords(checked.tables.typing);
   checked.tables.typing.unionWords = measured;
   const named = structNames(checked.tables.typing);

@@ -807,7 +807,9 @@ export class Glue<H extends CodegenHost> {
       for (const s of written2) as.push(s);
     }
     let out: Type[] = [];
-    const lowered = this.host.tables.typing.rec(t).members;
+    const lowered = this.host.tables.typing
+      .rec(t)
+      .members.map((m) => this.host.tables.typing.unboxed(m));
     for (const m of lowered) {
       let found: Type | undefined = undefined;
       for (const s of as)

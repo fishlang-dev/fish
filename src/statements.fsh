@@ -336,6 +336,7 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(
         `${gave} = extractvalue ${this.host.llvm(finished)} ${shapedDone}, 1`,
       );
+      this.transfers().freeBlocks(result, nextResult2, finished);
       this.dispose(gave, returns!);
       this.host.emit(`br label %${end}`);
     }
@@ -363,6 +364,7 @@ export class Statements<H extends CodegenHost> {
       this.host.temp(),
     ];
     this.host.emit(`${v} = extractvalue ${this.host.llvm(more)} ${shaped}, 1`);
+    this.transfers().freeBlocks(result, nextResult3, more);
     const part2 = this.host.loc(local).type;
     const line4 = `store ${this.host.llvm(part2)} ${v}, ptr ${this.slot(local)}`;
     this.host.emit(line4);
@@ -475,6 +477,7 @@ export class Statements<H extends CodegenHost> {
       this.host.startBlock(loop);
       const part = this.host.loc(local).type;
       v = this.host.convert(result, gives, part);
+      this.transfers().freeBlocks(result, gives, part);
     } else {
       const part2 = this.host.loc(local).type;
       const [finished, more] = this.nextShapes(part2);
@@ -484,6 +487,7 @@ export class Statements<H extends CodegenHost> {
       v = this.host.temp();
       const line9 = `${v} = extractvalue ${this.host.llvm(more)} ${this.host.convert(result, gives, more)}, 1`;
       this.host.emit(line9);
+      this.transfers().freeBlocks(result, gives, more);
     }
     this.host.exits.set(stmtKey(s), {
       exit: end,
@@ -519,7 +523,7 @@ export class Statements<H extends CodegenHost> {
     ) as UnionType;
     const members = this.host.tables.typing
       .rec(nextResult2)
-      .members.map((m) => m as ObjectType);
+      .members.map((m) => this.host.tables.typing.unboxed(m) as ObjectType);
     const trueType = this.host.tables.typing.literalType(true);
     const finished = members.find((m) =>
       this.host.tables.typing
@@ -2193,7 +2197,7 @@ export class Statements<H extends CodegenHost> {
       const holderAt =
         at !== undefined && at !== "" && single !== undefined
           ? union
-            ? this.partAt(this.host.llvm(info.type), at, 1)
+            ? this.memberAt(info.type, at, holder)
             : at
           : undefined;
       for (const [key, sub, type] of info.fields) {
@@ -2244,7 +2248,7 @@ export class Statements<H extends CodegenHost> {
       if (info.held.length === 1) {
         const innerAt =
           at !== undefined && at !== ""
-            ? this.partAt(this.host.llvm(info.type), at, 1)
+            ? this.memberAt(info.type, at, info.inner)
             : undefined;
         this.bindAll(
           info.arg,
@@ -2264,6 +2268,7 @@ export class Statements<H extends CodegenHost> {
         this.host.emit(
           `store ${this.host.llvm(info.inner)} ${converted}, ptr ${innerAt}`,
         );
+        this.transfers().emptyBlocks(at, info.type, info.inner);
         this.host.emit(
           `store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`,
         );
@@ -2320,7 +2325,7 @@ export class Statements<H extends CodegenHost> {
       if (alone) {
         const innerAt =
           at !== undefined && at !== ""
-            ? this.partAt(this.host.llvm(info.type), at, 1)
+            ? this.memberAt(info.type, at, info.inner)
             : undefined;
         this.bindAll(
           info.arg,
@@ -2340,6 +2345,7 @@ export class Statements<H extends CodegenHost> {
         this.host.emit(
           `store ${this.host.llvm(info.inner)} ${convert2}, ptr ${innerAt}`,
         );
+        this.transfers().emptyBlocks(at, info.type, info.inner);
         this.host.emit(
           `store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`,
         );
@@ -2653,6 +2659,17 @@ export class Statements<H extends CodegenHost> {
     );
     this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
     return { v, at };
+  }
+
+  // Where a union at `at` keeps its member `member`: its payload, or the block that points to.
+  memberAt(this: Mut<this>, union: Type, at: string, member: Type): string {
+    const payload = this.partAt(this.host.llvm(union), at, 1);
+    const conversions = new Conversions(this.host);
+    if (conversions.boxHolding(union as UnionType, member) === undefined)
+      return payload;
+    const block = this.host.temp();
+    this.host.emit(`${block} = load ptr, ptr ${payload}`);
+    return block;
   }
 
   // A pointer to part `i` of an aggregate in memory.

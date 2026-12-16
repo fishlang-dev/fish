@@ -184,7 +184,7 @@ export class Evaluation<H extends CodegenHost> {
             { start: e.start, end: e.end },
           );
           this.letGo(v, held);
-          return this.host.convert(v, union, to);
+          return this.narrowed(e.expr, v, union, to);
         }
         if (from === "bigint") {
           const operand2 = this.host.value(e.expr, false);
@@ -344,7 +344,11 @@ export class Evaluation<H extends CodegenHost> {
             union,
             this.host.tables.typing
               .rec(union)
-              .members.filter((m) => !kept.includes(m)),
+              .members.filter(
+                (m) =>
+                  !kept.includes(m) &&
+                  !kept.includes(this.host.tables.typing.unboxed(m)),
+              ),
           );
           new Lowering(this.host).panicIf(
             holds3,
@@ -352,7 +356,7 @@ export class Evaluation<H extends CodegenHost> {
             { start: e.start, end: e.end },
           );
           this.letGo(v, held);
-          return this.host.convert(v, union, to);
+          return this.narrowed(e.expr, v, union, to);
         }
         if (redundantBang(e)) return this.host.value(e.expr, false);
         // An optional interface parameter a call left out is only ever empty.
@@ -378,7 +382,7 @@ export class Evaluation<H extends CodegenHost> {
           { start: e.start, end: e.end },
         );
         const get6 = this.host.typeAt(e)!;
-        return this.host.convert(v, option, get6);
+        return this.narrowed(e.expr, v, option, get6);
       }
       case "ident": {
         // A top-level const: a scalar or string baked where it is read, an aggregate read through
@@ -1284,7 +1288,9 @@ export class Evaluation<H extends CodegenHost> {
       if (block?.kind !== "recursive") return false;
       const of = this.host.recOf(block.of);
       return (
-        block.of === want || (of?.kind === "union" && of.members.includes(want))
+        block.of === want ||
+        (of?.kind === "union" &&
+          of.members.some((m) => this.host.tables.typing.unboxed(m) === want))
       );
     });
     if (holder !== undefined) return holder;
@@ -1325,7 +1331,8 @@ export class Evaluation<H extends CodegenHost> {
 
   // Whether every member of a union is an object or an instance with the field.
   allHold(this: Mut<this>, union: Type, name: string): boolean {
-    return membersOf(this.host.tables.typing, union).every((m) => {
+    return membersOf(this.host.tables.typing, union).every((member) => {
+      const m = this.host.tables.typing.unboxed(member);
       const kind = this.host.kindOf(m);
       return (
         (kind === "object" || kind === "class") &&
@@ -1345,7 +1352,10 @@ export class Evaluation<H extends CodegenHost> {
     name: string,
   ): string {
     const all = [...this.host.tables.typing.rec(whole as UnionType).members];
-    const members = [...this.host.tables.typing.rec(read as UnionType).members];
+    const members = this.host.tables.typing
+      .rec(read as UnionType)
+      .members.map((m) => this.host.tables.typing.unboxed(m));
+    const held = all.map((m) => this.host.tables.typing.unboxed(m));
     const tag = this.host.temp();
     this.host.emit(`${tag} = load i32, ptr ${at}`);
     const payload = this.host.temp();
@@ -1360,19 +1370,26 @@ export class Evaluation<H extends CodegenHost> {
         .map((n) => `i32 ${n}`)
         .join(", ");
       const p = this.host.temp();
+      const index = held.indexOf(members[i]!);
+      assert(
+        index >= 0,
+        "internal error: a narrowed union's member isn't in the union it was narrowed from",
+      );
+      // A member kept behind a pointer is in the block that points to. It is read whichever member
+      // the union holds, as only the address its tag chooses is used.
+      let base = payload;
+      if (all[index as usize]! !== members[i]!) {
+        base = this.host.temp();
+        this.host.emit(`${base} = load ptr, ptr ${payload}`);
+      }
       this.host.emit(
-        `${p} = getelementptr ${this.host.llvm(m)}, ptr ${payload}, i32 0, ${path}`,
+        `${p} = getelementptr ${this.host.llvm(m)}, ptr ${base}, i32 0, ${path}`,
       );
       if (result === "") {
         result = p;
         continue;
       }
       const is = this.host.temp();
-      const index = all.indexOf(members[i]!);
-      assert(
-        index >= 0,
-        "internal error: a narrowed union's member isn't in the union it was narrowed from",
-      );
       this.host.emit(`${is} = icmp eq i32 ${tag}, ${index}`);
       const chosen = this.host.temp();
       this.host.emit(`${chosen} = select i1 ${is}, ptr ${p}, ptr ${result}`);
@@ -1613,6 +1630,21 @@ export class Evaluation<H extends CodegenHost> {
     return this.host.places().stored(eGiven);
   }
 
+  // `v`, what `e` gives, as a `to` some of its union's members make. A temporary's value is taken
+  // out of the block its member is kept in, which is freed.
+  narrowed(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    v: string,
+    from: UnionType,
+    to: Type,
+  ): string {
+    const out = this.host.convert(v, from, to);
+    if (this.host.fresh(e) && !this.host.known.has(e))
+      this.transfers().freeBlocks(v, from, to);
+    return out;
+  }
+
   // The right side runs only when the left side does not already decide the result.
   // What the left Option holds, or the right side, run only when the left is empty.
   orElse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
@@ -1648,6 +1680,7 @@ export class Evaluation<H extends CodegenHost> {
     let kept: string;
     if (ownedLeft) {
       kept = this.host.convert(v, option, type);
+      this.transfers().freeBlocks(v, option, type);
     } else {
       const inner = this.host.convert(v, option, nonNullType);
       // A reference beside a fallback of another type gives the value it points to.
