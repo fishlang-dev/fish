@@ -111,11 +111,7 @@ export class Rendering<H extends CodegenHost> {
         const i = iAt;
         iAt++;
         this.host.startBlock(cases[i as usize]!);
-        const convert2 = this.host.convert(
-          v,
-          t,
-          this.host.tables.typing.unboxed(m),
-        );
+        const convert2 = this.host.convert(v, t, m);
         this.describe(at, convert2, members[i as usize]!, need, start);
         this.host.emit(`br label %${end}`);
       }
@@ -282,9 +278,8 @@ export class Rendering<H extends CodegenHost> {
         const i = iAt;
         iAt++;
         this.host.startBlock(cases[i as usize]!);
-        const inner = this.host.tables.typing.unboxed(m);
-        const convert2 = this.host.convert(v, t, inner);
-        this.jsTextInto(b, convert2, inner);
+        const convert2 = this.host.convert(v, t, m);
+        this.jsTextInto(b, convert2, m);
         this.host.emit(`br label %${end}`);
       }
       this.host.startBlock(end);
@@ -715,9 +710,7 @@ export class Rendering<H extends CodegenHost> {
         this.host.startBlock(cases[i as usize]!);
         const member = this.host.tables.typing.lower(m);
         let x = "zeroinitializer";
-        const inner = this.host.tables.typing.unboxed(m);
-        if (inner !== m) x = this.host.convert(v, t, inner);
-        else if (this.host.kindOf(member) !== "literal" && member !== "null") {
+        if (this.host.kindOf(member) !== "literal" && member !== "null") {
           const slot = this.host.alloca(this.host.llvm(t));
           this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${slot}`);
           const at = this.host.temp();
@@ -2149,9 +2142,7 @@ export class Rendering<H extends CodegenHost> {
     // Each member in order, an enum's members together where its first one is.
     let groups = new Map<string, Type[]>();
     let parts: { member: Type; group: string }[] = [];
-    const members2 = this.host.tables.typing
-      .rec(t)
-      .members.map((m) => this.host.tables.typing.unboxed(m));
+    const members2 = [...this.host.tables.typing.rec(t).members];
     for (const m of members2) {
       const variant = this.host.recOf(m);
       if (variant === undefined || variant.kind !== "variant") {
@@ -2515,10 +2506,7 @@ export class Rendering<H extends CodegenHost> {
         this.glueCode().jsonRaw(w, "null");
       else if (this.host.kindOf(member) === "literal")
         this.glueCode().jsonScalar(w, "", member);
-      else if (this.host.tables.typing.unboxed(m) !== m) {
-        const x = this.host.convert(v, t, this.host.tables.typing.unboxed(m));
-        this.glueCode().jsonWrite(w, x, written[i as usize]!);
-      } else {
+      else {
         const slot = this.host.alloca(this.host.llvm(t));
         this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${slot}`);
         const [at, x] = [this.host.temp(), this.host.temp()];

@@ -4,7 +4,6 @@ import { category, ofKind, typeofTest } from "./narrow.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { byteSize, placedParts, sizeOf, words } from "./sizes.fsh";
-import { handsBlock } from "./places.fsh";
 import { isWasm } from "./target.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
 import {
@@ -932,14 +931,6 @@ export interface Slots extends Builder {
     guarded: boolean,
   ): string;
   valueType(this: Mut<this>, e: Ref<Expr>): Type;
-  // `v`, a `from` some place holds, as the `to` that `slot` is about to lend it as.
-  lentCopy(
-    this: Mut<this>,
-    v: string,
-    from: Type,
-    to: Type,
-    slot: string,
-  ): string;
 }
 
 // A scalar part of a value: the indices that reach it, for `extractvalue` and `insertvalue`, its
@@ -1139,9 +1130,7 @@ export class Conversions<H extends Slots> {
   }
 
   verdict(test: usize, m: Type): Verdict {
-    return this.host.tables.keyTests
-      .getById(test)!
-      .get(this.host.tables.typing.unboxed(m))!;
+    return this.host.tables.keyTests.getById(test)!.get(m)!;
   }
 
   wants(this: Mut<this>, w: Ref<Wanted>, m: Type): boolean {
@@ -1563,23 +1552,6 @@ export class Conversions<H extends Slots> {
     // A member holding the union again keeps its value in a block.
     const of = this.blockOf(member);
     if (of !== undefined) {
-      if (this.host.tables.typing.unboxed(member) === of) {
-        const at = this.host.temp();
-        const read = this.host.temp();
-        const path = this.host.tables.typing
-          .fieldPath(of as ObjectType, name)
-          .map((i) => `i32 ${i}`)
-          .join(", ");
-        const type = this.host.tables.typing.field(
-          of as ObjectType,
-          name,
-        )!.type;
-        this.host.emit(
-          `${at} = getelementptr ${this.ll(of)}, ptr ${part}, i32 0, ${path}`,
-        );
-        this.host.emit(`${read} = load ${this.ll(type)}, ptr ${at}`);
-        return this.convert(read, type, to);
-      }
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(of)}, ptr ${part}`);
       if (this.isUnion(of))
@@ -1803,15 +1775,11 @@ export class Conversions<H extends Slots> {
     const tag = this.host.temp();
     this.host.emit(`${tag} = extractvalue ${this.ll(union)} ${v}, 0`);
     let result = "false";
-    const all = this.membersOf(union).map((m) =>
-      this.host.tables.typing.unboxed(m),
-    );
+    const all = this.membersOf(union);
     for (const m of members) {
       const is = this.host.temp();
       const next = this.host.temp();
-      this.host.emit(
-        `${is} = icmp eq i32 ${tag}, ${all.indexOf(this.host.tables.typing.unboxed(m))}`,
-      );
+      this.host.emit(`${is} = icmp eq i32 ${tag}, ${all.indexOf(m)}`);
       this.host.emit(`${next} = or i1 ${result}, ${is}`);
       result = next;
     }
@@ -1869,16 +1837,13 @@ export class Conversions<H extends Slots> {
     // A recursive type's value lives in its block: read where another type is wanted, it is
     // loaded, and a value meeting one moves into a new block.
     // A union holding the block itself takes it, or gives it, as is.
-    if (this.host.tables.typing.sameBlock(from, to)) return v;
     const fromBlock = this.blockOf(from);
-    const toBlock = this.blockOf(to);
-    // So does a union in a block of its own.
-    const handed = handsBlock(this.host.tables.typing, from, to);
-    if (fromBlock !== undefined && !handed && !this.within(from, to)) {
+    if (fromBlock !== undefined && !this.within(from, to)) {
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(fromBlock)}, ptr ${v}`);
       return this.convert(loaded, fromBlock, to);
     }
+    const toBlock = this.blockOf(to);
     if (toBlock !== undefined && !this.within(to, from)) {
       const block = this.host.temp();
       this.host.emit(
@@ -1946,11 +1911,6 @@ export class Conversions<H extends Slots> {
     }
     if (fk === "union") {
       if (this.within(to, from)) return this.payload(v, from as UnionType, to);
-      const box = this.boxHolding(from as UnionType, to);
-      if (box !== undefined) {
-        const block = this.payload(v, from as UnionType, box);
-        return this.convert(block, box, to);
-      }
       let b = this.branch(v, from as UnionType, to);
       for (let i: usize = 0; i < b.members.length; i++) {
         const member = b.members[i]!;
@@ -2058,24 +2018,12 @@ export class Conversions<H extends Slots> {
       this.host.emit(
         `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
       );
-      if (this.boxHolding(from as UnionType, to) === undefined) return at;
-      const block = this.host.temp();
-      this.host.emit(`${block} = load ptr, ptr ${at}`);
-      return block;
+      return at;
     }
+    const loaded = this.host.temp();
+    this.host.emit(`${loaded} = load ${this.ll(from)}, ptr ${v}`);
     const slot = this.host.alloca(this.ll(to));
-    // A member the union `to` keeps behind a pointer is lent as that pointer, to where it is.
-    const box =
-      this.isUnion(to) && !this.isUnion(from)
-        ? this.boxHolding(to as UnionType, from)
-        : undefined;
-    let made: string;
-    if (box !== undefined) made = this.convert(v, box, to);
-    else {
-      const loaded = this.host.temp();
-      this.host.emit(`${loaded} = load ${this.ll(from)}, ptr ${v}`);
-      made = this.host.lentCopy(loaded, from, to, slot);
-    }
+    const made = this.convert(loaded, from, to);
     this.host.emit(`store ${this.ll(to)} ${made}, ptr ${slot}`);
     return slot;
   }
@@ -2083,8 +2031,7 @@ export class Conversions<H extends Slots> {
   // Whether a union's payload is already a `to`: it holds `to`, or an object laid out alike,
   // and isn't an unknown holding another member that gives one.
   lendsPayload(this: Mut<this>, from: UnionType, to: Type): boolean {
-    const typing: Ref<Typing> = this.host.tables.typing;
-    const members = this.membersOf(from).map((m) => typing.unboxed(m));
+    const members = this.membersOf(from);
     let holds = false;
     for (const m of members) {
       if (
@@ -2101,55 +2048,6 @@ export class Conversions<H extends Slots> {
     for (const m of members)
       if (m !== to && this.host.tables.typing.unknownGives(m, to)) return false;
     return true;
-  }
-
-  // `v`, an `of`, as an Option holding it where `got` is true, or where it is false with `unless`,
-  // and empty elsewhere. A value the Option keeps in a block is put in one only where it is there.
-  optionWhere(
-    this: Mut<this>,
-    got: string,
-    v: string,
-    of: Type,
-    option: Type,
-    unless = false,
-  ): string {
-    const none = this.convert("zeroinitializer", "null", option);
-    const result = this.host.temp();
-    const ll = this.ll(option);
-    if (this.boxHolding(option as UnionType, of) === undefined) {
-      const some = this.convert(v, of, option);
-      const [first, second] = unless ? [none, some] : [some, none];
-      this.host.emit(
-        `${result} = select i1 ${got}, ${ll} ${first}, ${ll} ${second}`,
-      );
-      return result;
-    }
-    const [there, end] = [this.host.label(), this.host.label()];
-    const before = this.host.block;
-    const [yes, no] = unless ? [end, there] : [there, end];
-    this.host.emit(`br i1 ${got}, label %${yes}, label %${no}`);
-    this.host.startBlock(there);
-    const some = this.convert(v, of, option);
-    const after = this.host.block;
-    this.host.emit(`br label %${end}`);
-    this.host.startBlock(end);
-    this.host.emit(
-      `${result} = phi ${ll} [ ${none}, %${before} ], [ ${some}, %${after} ]`,
-    );
-    return result;
-  }
-
-  // The pointer a union holds its member `to` as, when that member is kept behind one.
-  boxHolding(from: UnionType, to: Type): Type | undefined {
-    const typing: Ref<Typing> = this.host.tables.typing;
-    const members = this.membersOf(from);
-    const boxes = members.filter((m) => typing.unboxed(m) !== m);
-    return (
-      boxes.find((m) => typing.unboxed(m) === to) ??
-      boxes.find((m) =>
-        this.alike(typing.unboxed(m), to, new Map<string, boolean>()),
-      )
-    );
   }
 
   // Whether two types are laid out alike: a union holding itself keeps its own records for
