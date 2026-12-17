@@ -26,6 +26,7 @@ import {
   type Refinement,
   refinementWants,
   type Type,
+  shortened,
 } from "./typing.fsh";
 import {
   type CodegenHost,
@@ -636,8 +637,10 @@ export class Rendering<H extends CodegenHost> {
         ? this.host.instances.find((i) => {
             const at = this.host.bodyAt(i).start;
             return (
-              (this.host.bodyAt(i).name === `${r.name}.toISOString` ||
-                this.host.bodyAt(i).name === `${r.name}.__inspect`) &&
+              (this.host.bodyAt(i).name ===
+                `${shortened(r.name)}.toISOString` ||
+                this.host.bodyAt(i).name ===
+                  `${shortened(r.name)}.__inspect`) &&
               inStd(this.host.src, this.host.file, this.host.sources, at)
             );
           })

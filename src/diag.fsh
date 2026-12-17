@@ -5,14 +5,16 @@ import { CATALOGS, message, translated, translatedFound } from "./messages.fsh";
 // 'helper@m0', each shown as written; `madeUp` maps a name like a test's function, `test "x"`, to
 // how it reads, as the test it is. Only names recorded here are rewritten, so text a user wrote,
 // like a string "user@1", is left alone.
+// It also maps a generic class's name with its long arguments hashed, `Box<#k3j2h1>`, which its
+// members are named by, to the whole name.
 export type Names = { local: Set<string>; madeUp: Map<string, string> };
 
 // How a message reads: without the suffix a top-level name takes to tell it apart from another
 // file's (`helper-fsh2`), and with made-up names shown as the user knows them.
 export function shown(text: string, names: Ref<Names>): string {
-  let out = text;
+  let out = spelledOut(text, names);
   for (const [name, display] of names.madeUp)
-    out = quotedAs(out, name, display);
+    if (!isClass(name)) out = quotedAs(out, name, display);
   return out.replace(/(?<=[\w$])-fsh\d+\b/g, "");
 }
 
@@ -46,6 +48,20 @@ function quotedAs(text: string, name: string, display: string): string {
     from = end + 1;
   }
   return out + text.slice(from as i64);
+}
+
+// Whether a made-up name is a class's hashed one.
+function isClass(name: string): boolean {
+  return name.includes("<#") && name.endsWith(">");
+}
+
+// `text` with each generic class in it named whole.
+function spelledOut(text: string, names: Ref<Names>): string {
+  if (!text.includes("<#")) return text;
+  let out = text;
+  for (const [short, whole] of names.madeUp)
+    if (isClass(short)) out = out.replaceAll(short, whole);
+  return out;
 }
 
 // `text` with the hoisted names in it as they were written.
@@ -321,7 +337,10 @@ export function named(e: CompileError, names: Names): CompileError {
   let out = e;
   rename(out, names);
   for (let i = 0; i < out.errors.length; i++) rename(out.errors[i]!, names);
-  out.names = names;
+  // Its classes are named whole already, so it keeps no copy of every class's name.
+  let madeUp = new Map<string, string>();
+  for (const [k, v] of names.madeUp) if (!isClass(k)) madeUp.set(k, v);
+  out.names = { local: names.local, madeUp };
   return out;
 }
 
@@ -335,9 +354,16 @@ export function copyNames(names: Ref<Names>): Names {
 
 // `e`'s messages with the hoisted names in them as written.
 function rename(e: Mut<CompileError>, names: Ref<Names>): void {
-  e.message = written(e.message, names);
-  for (let i: usize = 0; i < e.notes.length; i++)
-    e.notes[i]!.message = written(e.notes[i]!.message, names);
+  e.message = written(spelledOut(e.message, names), names);
+  e.args = e.args.map((a) => spelledOut(a, names));
+  for (let i: usize = 0; i < e.notes.length; i++) {
+    e.notes[i]!.message = written(
+      spelledOut(e.notes[i]!.message, names),
+      names,
+    );
+    if (e.notes[i]!.args !== undefined)
+      e.notes[i]!.args = e.notes[i]!.args!.map((a) => spelledOut(a, names));
+  }
 }
 
 // Which source an offset is in: the entry file's, or another file's from `sources`, which ends

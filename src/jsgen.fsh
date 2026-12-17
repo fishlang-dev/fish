@@ -40,6 +40,7 @@ import {
   type Integer,
   type Type,
   type Typing,
+  undigested,
 } from "./typing.fsh";
 import { jsRuntime } from "./jsruntime.fsh";
 import { printStream } from "./context.fsh";
@@ -286,7 +287,7 @@ class JsEmitter {
     const wanted =
       this.bodyAt(id).comptime === "const"
         ? `${this.bodyAt(id).name}$const`
-        : this.inst(id).symbol.replace(/#.*$/, "");
+        : undigested(this.inst(id).symbol);
     const name = this.fresh(wanted);
     this.names.set(id, name);
     return name;

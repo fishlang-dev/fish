@@ -7,6 +7,7 @@ import {
   extend,
   implementAbstracts,
   markLive,
+  memberStem,
 } from "./classes.fsh";
 import type { Tables } from "./compilation.fsh";
 import { nextId } from "./nodes.fsh";
@@ -752,7 +753,7 @@ export class Registry<H extends RegistryHost> {
     }
     const init = f.init!;
     const arrow = init.kind === "arrow";
-    const name = `${this.host.tables.typing.rec(type).name}.${f.name} initializer`;
+    const name = `${memberStem(this.host.tables.names, this.host.tables.typing.rec(type).name)}.${f.name} initializer`;
     let bodyScope = new Map<string, Type>();
     for (const [n, t] of scope) bodyScope.set(n, t);
     const id = nextId(this.host.tables.ids);

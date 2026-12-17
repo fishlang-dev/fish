@@ -203,6 +203,8 @@ import {
   type VariantType,
   type Bound,
   type LiteralType,
+  shortened,
+  undigested,
 } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import {
@@ -6265,7 +6267,11 @@ class Checker
       catalogued(
         "E0701",
         key,
-        [declared.name.slice((base.length + 1) as i64), base, ...args],
+        [
+          declared.name.slice((shortened(base).length + 1) as i64),
+          base,
+          ...args,
+        ],
         f.start,
         f.end,
       );
@@ -6286,7 +6292,8 @@ class Checker
         "check.abstractRest",
         [
           f.name.slice(
-            (this.tables.typing.rec(f.owner!).name.length + 1) as i64,
+            (shortened(this.tables.typing.rec(f.owner!).name).length +
+              1) as i64,
           ),
           base,
         ],
@@ -11776,12 +11783,13 @@ export function unreached(
     const root = bodyOf(arenas, arenas.instanceOf(closureRoot(arenas, i.id)));
     const member = (
       root.owner !== undefined
-        ? root.name.slice((typing.rec(root.owner).name.length + 1) as i64)
+        ? root.name.slice(
+            (shortened(typing.rec(root.owner).name).length + 1) as i64,
+          )
         : root.name
     ).replace(/#.*$/, "");
     // The name the call wrote, rather than the prelude function it may run.
-    const named =
-      hit.named !== undefined ? hit.named : body.name.replace(/#.*$/, "");
+    const named = hit.named !== undefined ? hit.named : undigested(body.name);
     throw catalogued(
       "E0701",
       hit.through,

@@ -14,7 +14,7 @@ import {
 import type { Expr, ObjectProp, Pattern, Span, Stmt } from "./parser.fsh";
 import { stdModuleAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
-import type { Type } from "./typing.fsh";
+import { undigested, type Type } from "./typing.fsh";
 
 // Request data reaching the text of an SQL query, a shell command or 'Html.raw' is refused while
 // compiling. A value's taint is a mask of where it may come from, two bits for each origin: the
@@ -86,10 +86,10 @@ export function isQueryCall(tables: Ref<Tables>, callee: InstanceId): boolean {
 
 // A std function's name as its symbol gives it, without an instance's number or a module's suffix.
 function stdName(tables: Ref<Tables>, callee: InstanceId): string {
-  return tables.arenas
-    .instanceOf(callee)
-    .symbol.replace(/#.*$/, "")
-    .replace(/-fsh\d+/g, "");
+  return undigested(tables.arenas.instanceOf(callee).symbol).replace(
+    /-fsh\d+/g,
+    "",
+  );
 }
 
 // What escapes text for HTML, which clears it for 'Html.raw' alone.

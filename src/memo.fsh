@@ -18,7 +18,7 @@ import {
   type Stmt,
   type TypeNode,
 } from "./parser.fsh";
-import type { Type } from "./typing.fsh";
+import { undigested, type Type } from "./typing.fsh";
 import type { AnyNode } from "./walk.fsh";
 import { markGenerated } from "./warnings.fsh";
 
@@ -338,7 +338,7 @@ function ownEffect(
   const span: Span = { start: b.start, end: b.end };
   if (b.foreign === true || b.js !== undefined || b.rust !== undefined)
     return {
-      what: message("memo.outside", [i.symbol.replace(/#.*$/, "")]),
+      what: message("memo.outside", [undigested(i.symbol)]),
       at: span,
       via: undefined,
     };
@@ -378,7 +378,7 @@ function ownEffect(
       at: site!,
       via: direct
         ? reached!.via
-        : tables.arenas.instanceOf(callee).symbol.replace(/#.*$/, ""),
+        : undigested(tables.arenas.instanceOf(callee).symbol),
     };
   }
   for (const [e, callee] of i.setters) {
@@ -388,7 +388,7 @@ function ownEffect(
       return {
         what: reached!.what,
         at: { start: written.start, end: written.end },
-        via: tables.arenas.instanceOf(callee).symbol.replace(/#.*$/, ""),
+        via: undigested(tables.arenas.instanceOf(callee).symbol),
       };
   }
   if (i.inner !== undefined) {

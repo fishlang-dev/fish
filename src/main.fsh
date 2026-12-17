@@ -464,6 +464,7 @@ import {
   type LiteralType,
   type Type,
   type Typing,
+  shortened,
 } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
 import { Functions, split } from "./split.fsh";
@@ -571,7 +572,6 @@ import {
   compiledOf,
   definesIn,
   pointerSymbol,
-  shortened,
   symbolIn,
   symbolNames,
   type Emitted,

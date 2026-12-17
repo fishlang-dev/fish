@@ -1,6 +1,6 @@
 import assert from "std:assert";
 import type { Tables } from "./compilation.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, type Names } from "./diag.fsh";
 import type {
   ClassMember,
   ClassNode,
@@ -40,6 +40,7 @@ import {
   type JsonAttributes,
   type Type,
   type Typing,
+  shortened,
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
@@ -110,6 +111,15 @@ type Declaring = {
   getters: Map<string, BodyId>;
   setters: Map<string, BodyId>;
 };
+
+// What a class's members are named by: its name with long type arguments hashed, since one made
+// from a structural type spells out its fields and every member would hold them again. Messages
+// show the whole name.
+export function memberStem(names: Mut<Names>, name: string): string {
+  const short = shortened(name);
+  if (short !== name) names.madeUp.set(short, name);
+  return short;
+}
 
 /** @throws {CompileError} */
 export function declareClass(
@@ -1064,11 +1074,12 @@ function accessor(
       first.start,
       first.end,
     );
+  const stem = memberStem(tables.names, d.name);
   const made = tables.arenas.addBody(
     {
       id: nextId(tables.ids),
       // A generic class's static accessor belongs to the class, not to the instance declaring it first.
-      name: `${generic ? node.name! : d.name}.${isStatic ? "static " : ""}${m.kind} ${name}`,
+      name: `${generic ? node.name! : stem}.${isStatic ? "static " : ""}${m.kind} ${name}`,
       scope: generic ? new Map<string, Type>() : copyScope(d.scope),
       params: m.params.map((p) => cloneParam(p)),
       body: memberStatements(tables.arenas, m.id, m.body),
@@ -1221,11 +1232,12 @@ function method(
     selfInfo.explicit = true;
     if (selfRefAt !== undefined) selfInfo.refAt = selfRefAt;
   }
+  const stem = memberStem(tables.names, d.name);
   const body = tables.arenas.addBody(
     {
       id: nextId(tables.ids),
       // A static method has its own symbol, since an instance method may share its name.
-      name: `${isStatic ? node.name! : d.name}.${isStatic ? "static " : ""}${name}`,
+      name: `${isStatic ? node.name! : stem}.${isStatic ? "static " : ""}${name}`,
       scope: isStatic ? new Map<string, Type>() : copyScope(d.scope),
       params,
       body: memberStatements(tables.arenas, m.id, m.body),
@@ -2470,7 +2482,7 @@ export function copyFor(
     ...cloneSignature(f),
     body: writtenStatements(tables.arenas, f),
   };
-  copy.name = `${tables.typing.rec(c.type).name}.${f.name}`;
+  copy.name = `${memberStem(tables.names, tables.typing.rec(c.type).name)}.${f.name}`;
   copy.self = receiverFor(f.self, c.type);
   copy.owner = c.type;
   copy.declared = f.owner;

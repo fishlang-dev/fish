@@ -16,6 +16,7 @@ import {
   type ObjectType,
   type UnionType,
   type Type,
+  shortened,
 } from "./typing.fsh";
 import {
   type CodegenHost,
@@ -28,7 +29,6 @@ import {
   enumValue,
   onPath,
   quoted,
-  shortened,
   typeOwner,
 } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";

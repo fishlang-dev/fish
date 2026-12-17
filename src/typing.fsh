@@ -1315,6 +1315,48 @@ export function digest(description: string): string {
   return fullDigest(description).slice(-6);
 }
 
+// A symbol with each type argument list longer than this written as a hash of it: a generic
+// class made from a structural type spells its fields in its name, which every method's symbol
+// and frame name repeats.
+export const LONGEST_ARGUMENTS: usize = 160;
+
+export function shortened(name: string): string {
+  if (name.length <= LONGEST_ARGUMENTS) return name;
+  let out = "";
+  let depth = 0;
+  let from = 0;
+  let inText = false;
+  // By code unit, so no one-character string is made for each.
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    // A literal type's text may hold `<` or `>`, as a function type's arrow holds `>`.
+    if (c === 34) inText = !inText;
+    else if (inText && c === 92) i++;
+    if (inText || c === 34) continue;
+    if (c === 60) {
+      if (depth === 0) {
+        out += name.slice(from as i64, (i + 1) as i64);
+        from = i + 1;
+      }
+      depth++;
+    } else if (c === 62 && depth > 0 && name.charCodeAt(i - 1) !== 61) {
+      depth--;
+      if (depth === 0) {
+        const inner = name.slice(from as i64, i as i64);
+        out += inner.length > LONGEST_ARGUMENTS ? `#${digest(inner)}` : inner;
+        from = i;
+      }
+    }
+  }
+  return out + name.slice(from as i64);
+}
+
+// An instance's symbol without the digest telling it from its body's other instances, or what
+// follows it. A digest standing for a class's type arguments stays.
+export function undigested(symbol: string): string {
+  return symbol.replace(/(?<!<)#.*$/, "");
+}
+
 // All 64 bits of `digest`'s hash, as up to 13 base-36 digits: for names a big module makes so many
 // of that six digits would collide.
 export function fullDigest(description: string): string {

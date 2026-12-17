@@ -57,6 +57,7 @@ import {
   type UnionType,
   type VariantType,
   type Typing,
+  undigested,
 } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod } from "./context.fsh";
@@ -1311,8 +1312,7 @@ class Interpreter<H extends ComptimeHost> {
     for (let i: usize = 0; i < args.length; i++)
       shown.push(inspected(args[i]!, true));
     const symbol = this.host.tables.arenas.instanceOf(callee).symbol;
-    const hash = symbol.indexOf("#");
-    const name = hash < 0 ? symbol : symbol.slice(0, hash);
+    const name = undigested(symbol);
     const entry = traceEnter(
       "call",
       [name, this.body(callee).name],

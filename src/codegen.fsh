@@ -72,6 +72,7 @@ import {
   type Refinement,
   type Type,
   type TypeRecord,
+  shortened,
 } from "./typing.fsh";
 import { NodeMap, NodeSet, walk, walkWhile } from "./nodes.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
@@ -144,7 +145,6 @@ import {
   shimGives,
   shimParams,
   shimmed,
-  shortened,
   symbolIn,
   symbolNames,
   wtf8,

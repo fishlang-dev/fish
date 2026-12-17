@@ -54,6 +54,8 @@ import {
   literalText,
   integerInfo,
   isInteger,
+  shortened,
+  LONGEST_ARGUMENTS,
 } from "./typing.fsh";
 import { placedParts, sizeOf } from "./sizes.fsh";
 import { NodeMap } from "./nodes.fsh";
@@ -969,42 +971,6 @@ export function escaped(bytes: Ref<u8[]>): string {
     );
   }
   return parts.join("");
-}
-
-// A symbol with each type argument list longer than this written as a hash of it: a generic
-// class made from a structural type spells its fields in its name, which every method's symbol
-// and frame name repeats.
-export const LONGEST_ARGUMENTS: usize = 160;
-
-export function shortened(name: string): string {
-  if (name.length <= LONGEST_ARGUMENTS) return name;
-  let out = "";
-  let depth = 0;
-  let from = 0;
-  let inText = false;
-  // By code unit, so no one-character string is made for each.
-  for (let i = 0; i < name.length; i++) {
-    const c = name.charCodeAt(i);
-    // A literal type's text may hold `<` or `>`, as a function type's arrow holds `>`.
-    if (c === 34) inText = !inText;
-    else if (inText && c === 92) i++;
-    if (inText || c === 34) continue;
-    if (c === 60) {
-      if (depth === 0) {
-        out += name.slice(from as i64, (i + 1) as i64);
-        from = i + 1;
-      }
-      depth++;
-    } else if (c === 62 && depth > 0 && name.charCodeAt(i - 1) !== 61) {
-      depth--;
-      if (depth === 0) {
-        const inner = name.slice(from as i64, i as i64);
-        out += inner.length > LONGEST_ARGUMENTS ? `#${digest(inner)}` : inner;
-        from = i;
-      }
-    }
-  }
-  return out + name.slice(from as i64);
 }
 
 // A type as a panic message names it: shortened, then cut off past a line's worth.

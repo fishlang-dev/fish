@@ -20,9 +20,10 @@ import {
   digest,
   type ClassType,
   type Type,
+  shortened,
 } from "../../src/typing.fsh";
 import { read, root } from "./support.fsh";
-import { shortened, symbolIn, symbolNames } from "../../src/emit.fsh";
+import { symbolIn, symbolNames } from "../../src/emit.fsh";
 
 function program(name: string): string {
   return join(root(), "tests", "programs", name);

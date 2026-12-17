@@ -28,6 +28,7 @@ import {
   isNumeric,
   type RefType,
   type Type,
+  shortened,
 } from "./typing.fsh";
 import { isArray, isDyn, printStream } from "./context.fsh";
 import {
@@ -46,7 +47,6 @@ import {
   placeName,
   pointerSymbol,
   quoted,
-  shortened,
 } from "./emit.fsh";
 import { sizeOf } from "./sizes.fsh";
 import { Transfers } from "./transfers.fsh";
