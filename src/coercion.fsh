@@ -1305,12 +1305,13 @@ export class Coercion<C extends Context> {
       kindOf(this.typing(), fn.returns) !== "future"
     ) {
       const names = fn.params.map((_, i) => `p${i}`);
+      const shown = this.typing().show(field.type);
       const signature: FunctionRecord =
         fn.throws !== undefined
           ? {
               kind: "function",
-              name: fn.name,
               names,
+              shown,
               params: fn.params.slice(),
               returns: fn.returns,
               throws: fn.throws,
@@ -1318,8 +1319,8 @@ export class Coercion<C extends Context> {
             }
           : {
               kind: "function",
-              name: fn.name,
               names,
+              shown,
               params: fn.params.slice(),
               returns: fn.returns,
               fields: [],

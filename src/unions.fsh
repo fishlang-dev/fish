@@ -696,12 +696,13 @@ function optionalClosure<B extends UnionContext, H extends Union<B>>(
       end: e.end,
     });
   const names = fn.params.map((_, i) => `p${i}`);
+  const shown = typing.show(closure);
   const signature: FunctionRecord =
     fn.throws !== undefined
       ? {
           kind: "function",
-          name: fn.name,
           names,
+          shown,
           params: fn.params.slice(),
           returns: fn.returns,
           throws: fn.throws,
@@ -709,8 +710,8 @@ function optionalClosure<B extends UnionContext, H extends Union<B>>(
         }
       : {
           kind: "function",
-          name: fn.name,
           names,
+          shown,
           params: fn.params.slice(),
           returns: fn.returns,
           fields: [],

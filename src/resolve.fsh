@@ -1431,7 +1431,6 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         let ownTypes: Type[] = [];
         for (const x of own.values()) ownTypes.push(x);
         let r = this.host.tables.typing.rec(fn);
-        r.name = `<${typeNames.join(", ")}>${r.name}`;
         r.generic = { names: typeNames, node, scope: around, own: ownTypes };
         this.host.tables.typing.setRec(fn, r);
         return fn;

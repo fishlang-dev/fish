@@ -3198,7 +3198,10 @@ export class Builtins<C extends Context> {
       throw catalogued(
         "E0104",
         "expr.mapOfFunctions",
-        [this.typing().show(this.typing().widenLet(pair![0]!)), fn.name],
+        [
+          this.typing().show(this.typing().widenLet(pair![0]!)),
+          this.typing().show(v!),
+        ],
         e.start,
         e.end,
       );

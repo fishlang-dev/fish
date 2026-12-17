@@ -1084,7 +1084,7 @@ export function unboxedClosure(typing: Mut<Typing>, t: Type, at: Ref<Span>) {
   throw catalogued(
     "E0115",
     "typefns.closureOwnType",
-    [p.name, c.name],
+    [p.name, typing.show(lowered)],
     at.start,
     at.end,
   );

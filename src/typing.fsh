@@ -349,9 +349,12 @@ export type MapType = Brand<usize, "map">;
 // calls each instantiate that function, as calls of it by name do.
 // `throws` is what a call of it may throw; an async arrow's error is its future's instead.
 // `construct` marks a class named as a value, the closure constructing it, which `new` calls.
+// A signature's text can be long, so one is kept as its parts, `names` its parameters', and spelled
+// when shown; `shown` is the text of a type shown as something else.
 export type ClosureRecord = {
   kind: "closure";
-  name: string;
+  names: string[];
+  shown?: string;
   params: Type[];
   returns: Type;
   throws?: Type;
@@ -387,8 +390,8 @@ export type Family = {
 // named as a value fits, called with `new`.
 export type FunctionRecord = {
   kind: "function";
-  name: string;
   names: string[];
+  shown?: string;
   params: Type[];
   returns: Type;
   throws?: Type;
@@ -2672,6 +2675,7 @@ export class Typing {
 
   // The stored callable of a signature, which may be one no type has, spelled as a closure was.
   callableFrom(this: Mut<this>, f: FunctionRecord): DynType {
+    const shown = this.showSignature(f);
     // In an instance, what its type parameters stand for decides the layout; brands stay, for
     // checking what is passed and given.
     const params = f.params.map((t) => this.lowerKeepingBrands(t));
@@ -2682,7 +2686,7 @@ export class Typing {
     const key = `${f.rest === true ? "..." : ""}${params.map((t) => this.part(t)).join(", ")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
     let i = this.callables.get(key);
     if (i === undefined) {
-      i = this.interfaceType(f.name);
+      i = this.interfaceType(shown);
       let ir = this.rec(i);
       const method: Method =
         throws !== undefined
@@ -2693,6 +2697,7 @@ export class Typing {
       this.callables.set(key, i);
       const madeFn = this.made<FunctionType>({
         ...f,
+        shown,
         params,
         returns,
         throws,
@@ -2700,16 +2705,16 @@ export class Typing {
       });
       this.callableOf.set(i, madeFn);
     }
-    if (f.name === this.rec(i).name) return this.dynType(i);
-    let spelled = this.spellings.get(`${key} ${f.name}`);
+    if (shown === this.rec(i).name) return this.dynType(i);
+    let spelled = this.spellings.get(`${key} ${shown}`);
     if (spelled === undefined) {
       const dyn = this.dynType(i);
       spelled = this.made<DynType>(
-        { kind: "dyn", of: i, fields: [], shown: f.name },
+        { kind: "dyn", of: i, fields: [], shown },
         this.keyText(dyn),
         true,
       );
-      this.spellings.set(`${key} ${f.name}`, spelled);
+      this.spellings.set(`${key} ${shown}`, spelled);
     }
     return spelled;
   }
@@ -2815,7 +2820,7 @@ export class Typing {
     );
     // Shown as the closure was written, with its own parameter names, when that is still its type.
     return returns === r.returns
-      ? this.callableFrom({ ...this.rec(fn), name: r.name })
+      ? this.callableFrom({ ...this.rec(fn), shown: this.show(t) })
       : this.callableType(fn);
   }
 
@@ -4234,37 +4239,52 @@ export class Typing {
     rest = false,
     construct = false,
   ): FunctionType {
-    const name = `${construct ? "new " : ""}${this.signatureName(names, params, returns, throws, rest)}`;
-    const from = `${this.written(name)} ${this.signatureKey(params, returns, throws)}`;
+    const from = this.signatureKey(
+      names,
+      params,
+      returns,
+      throws,
+      rest,
+      construct,
+    );
     const key = this.declaredKey("function", from, "", true);
     let rec: FunctionRecord =
       throws !== undefined
-        ? { kind: "function", name, names, params, returns, throws, fields: [] }
-        : { kind: "function", name, names, params, returns, fields: [] };
+        ? { kind: "function", names, params, returns, throws, fields: [] }
+        : { kind: "function", names, params, returns, fields: [] };
     if (rest) rec.rest = true;
     if (construct) rec.construct = true;
     const t = this.made<FunctionType>(rec, key);
     return t;
   }
 
-  // What a signature's types are, as keys: its name shows them, and types may show alike.
+  // A signature as a key: how it is written, with its types as theirs.
   private signatureKey(
-    params: Ref<Type[]>,
-    returns: Type,
-    throws: Type | undefined,
-  ): string {
-    return `${params.map((p) => this.part(p)).join(",")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
-  }
-
-  private signatureName(
     this: Mut<this>,
     names: Ref<string[]>,
     params: Ref<Type[]>,
     returns: Type,
     throws: Type | undefined,
     rest: boolean,
-  ) {
-    return `(${params.map((p, i) => `${rest && (i as usize) + 1 === params.length ? "..." : ""}${names[i as usize]}: ${this.show(p)}`).join(", ")}) => ${this.show(returns)}${throws !== undefined ? ` throws ${this.show(throws)}` : ""}`;
+    construct: boolean,
+  ): string {
+    return `${construct ? "new " : ""}(${this.written(names.join(","))}${rest ? "..." : ""}) ${params.map((p) => this.part(p)).join(",")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
+  }
+
+  // How a function's or a closure's type reads. Its parts are shown plainly even where what is
+  // around it is being described.
+  private showSignature(f: Ref<FunctionRecord | ClosureRecord>): string {
+    const shown = f.shown;
+    if (shown !== undefined) return shown;
+    const was = this.describing.replace(false);
+    const own =
+      f.kind === "function" && f.generic !== undefined
+        ? `<${f.generic.names.join(", ")}>`
+        : "";
+    const throws = f.throws;
+    const text = `${own}${f.construct === true ? "new " : ""}(${f.params.map((p, i) => `${f.rest === true && (i as usize) + 1 === f.params.length ? "..." : ""}${f.names[i as usize]}: ${this.show(p)}`).join(", ")}) => ${this.show(f.returns)}${throws !== undefined ? ` throws ${this.show(throws)}` : ""}`;
+    this.describing.set(was);
+    return text;
   }
 
   closureType(
@@ -4279,17 +4299,16 @@ export class Typing {
     rest = false,
     construct = false,
   ): ClosureType {
-    const name = `${construct ? "new " : ""}${this.signatureName(names, params, returns, throws, rest)}`;
     let captured: string[] = [];
     for (const f of fields)
       captured.push(`${this.written(f.name)}:${this.part(f.type)}`);
-    const from = `${this.written(name)} ${this.signatureKey(params, returns, throws)} {${captured.join(",")}} ${this.written(once ?? "")} ${concrete}`;
+    const from = `${this.signatureKey(names, params, returns, throws, rest, construct)} {${captured.join(",")}} ${this.written(once ?? "")} ${concrete}`;
     const key = this.declaredKey("closure", from, "", true);
     let rec: ClosureRecord =
       throws !== undefined
         ? {
             kind: "closure",
-            name,
+            names,
             params,
             returns,
             throws,
@@ -4297,7 +4316,7 @@ export class Typing {
             once,
             concrete,
           }
-        : { kind: "closure", name, params, returns, fields, once, concrete };
+        : { kind: "closure", names, params, returns, fields, once, concrete };
     if (rest) rec.rest = true;
     if (construct) rec.construct = true;
     const t = this.made<ClosureType>(rec, key);
@@ -4317,7 +4336,8 @@ export class Typing {
       t = this.made<ClosureType>(
         {
           kind: "closure",
-          name: shown,
+          names: [],
+          shown,
           params: [],
           returns: "void",
           fields: [],
@@ -5548,7 +5568,6 @@ export class Typing {
           ]),
         );
         let mr = this.rec(made);
-        mr.name = `<${r.generic.names.join(", ")}>${mr.name}`;
         const own = r.generic.own.slice();
         const gen: Family = {
           names: r.generic.names.slice(),
@@ -6672,29 +6691,27 @@ export class Typing {
   madeFor = new TypeMap<Exclude<Type, string>, string>();
   // How `console.log` prints each closure, as Node does inside its brackets: `Function: f`.
   functionLabels = new TypeMap<ClosureType, string>();
-  private describing = false;
+  private describing: Cell<boolean> = new Cell(false);
 
   // `show`, but with closures, futures and generators anywhere in the type named by the instance
   // each is made for, for naming what is generated for a type the same way in every program.
   described(this: Mut<this>, t: Type): string {
-    const was = this.describing;
-    this.describing = true;
-    try {
-      return this.show(t);
-    } finally {
-      this.describing = was;
-    }
+    const was = this.describing.replace(true);
+    const text = this.show(t);
+    this.describing.set(was);
+    return text;
   }
 
   // How a type reads in a diagnostic, as TypeScript would print it.
   show(t: Type): string {
     if (t === "f64") return "number";
     if (typeof t === "string") return t;
-    if (this.describing && this.madeFor.has(t)) return this.madeFor.get(t)!;
+    if (this.describing.get() && this.madeFor.has(t))
+      return this.madeFor.get(t)!;
     // A type holding itself is shown by its name.
     const tied = this.ties.get(t);
     if (tied !== undefined)
-      return this.describing
+      return this.describing.get()
         ? `part of ${this.rec(tied).name}`
         : this.rec(tied).name;
     const r = this.recRef(t);
@@ -6740,7 +6757,7 @@ export class Typing {
     if (r.kind === "generator")
       return `${r.async === true ? "Async" : ""}Generator<${this.show(r.yields)}${r.returns !== undefined ? `, ${this.show(r.returns)}` : ""}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}`;
     if (r.kind === "future")
-      return `Promise<${this.show(r.gives)}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}${this.describing ? ` ${r.name}(${r.frame.map((f) => this.show(f.type)).join(", ")})` : ""}`;
+      return `Promise<${this.show(r.gives)}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}${this.describing.get() ? ` ${r.name}(${r.frame.map((f) => this.show(f.type)).join(", ")})` : ""}`;
     if (r.kind === "interior") return `${r.which}<${this.show(r.of)}>`;
     if (r.kind === "shared") return `${r.which}<${this.show(r.of)}>`;
     // A JS handle shows the shape its declaration gives it.
@@ -6752,17 +6769,20 @@ export class Typing {
           ? this.show(r.of).replace(/-fsh\d+/g, "")
           : r.which;
     if (r.kind === "dyn")
-      return !this.describing &&
+      return !this.describing.get() &&
         (this.callableOf.has(r.of) || this.promised.has(r.of))
         ? (r.shown ?? this.rec(r.of).name)
         : `Dyn<${this.rec(r.of).name}>`;
     if (r.kind === "recursive" && r.boxed === true)
-      return `${this.describing ? "boxed " : ""}${this.show(r.of)}`;
-    if (r.kind === "recursive" && this.describing) return `recursive ${r.name}`;
+      return `${this.describing.get() ? "boxed " : ""}${this.show(r.of)}`;
+    if (r.kind === "recursive" && this.describing.get())
+      return `recursive ${r.name}`;
     if (r.kind === "handle")
       return `${r.joined !== undefined ? "Promise" : "JoinHandle"}<${this.show(r.gives)}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}`;
+    if (r.kind === "function" || r.kind === "closure")
+      return this.showSignature(r);
     if (r.kind !== "object") return r.name;
-    if (r.match === true && !this.describing)
+    if (r.match === true && !this.describing.get())
       return r.fields.some((f) => f.name === "index")
         ? "RegExpExecArray"
         : "RegExpIndicesArray";

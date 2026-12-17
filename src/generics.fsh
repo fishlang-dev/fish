@@ -2759,6 +2759,10 @@ function presentArgument<H extends InstancingHost>(
   return implicitArgument(host, arg, held, bound, undefined, false);
 }
 
+function shownBoth(typing: Ref<Typing>, type: Type, bound: Type): string[] {
+  return [typing.show(type), typing.show(bound)];
+}
+
 // What an implicit type parameter stands for in a call: the argument's own type, which must
 // satisfy the parameter's. A fresh object literal takes the declared object type instead, so
 // it gets TypeScript's excess property check.
@@ -2806,7 +2810,6 @@ function implicitArgument<H extends InstancingHost>(
   // Only an instance where an optional interface parameter was left out holds a 'never', and
   // that code never runs, so it stands in for any bound.
   if (host.tables.typing.lower(type) === "never") return "never";
-  const said = [host.tables.typing.show(type), host.tables.typing.show(bound)];
   const t = typeof type === "string" ? undefined : host.tables.typing.rec(type);
   const b = host.tables.typing.rec(bound);
   // A generic function type takes a generic function value, whose calls each instantiate it.
@@ -2829,7 +2832,7 @@ function implicitArgument<H extends InstancingHost>(
       fam !== undefined &&
       fam.kind === "function" &&
       fam.generic !== undefined &&
-      fam.name === b.name
+      host.tables.typing.show(family!) === host.tables.typing.show(bound)
     )
       return type;
     if (h !== undefined && h.kind === "closure" && h.generic !== undefined) {
@@ -2845,7 +2848,7 @@ function implicitArgument<H extends InstancingHost>(
         throw catalogued(
           "E0101",
           "generics.argumentBecause",
-          [...said, reason],
+          [...shownBoth(host.tables.typing, type, bound), reason],
           arg.start,
           arg.end,
         );
@@ -2854,7 +2857,7 @@ function implicitArgument<H extends InstancingHost>(
     throw catalogued(
       "E0101",
       "generics.argumentGenericFunction",
-      said,
+      shownBoth(host.tables.typing, type, bound),
       arg.start,
       arg.end,
     );
@@ -2864,7 +2867,7 @@ function implicitArgument<H extends InstancingHost>(
       throw catalogued(
         "E0101",
         "expr.argumentNotAssignable",
-        said,
+        shownBoth(host.tables.typing, type, bound),
         arg.start,
         arg.end,
       );
@@ -2883,7 +2886,7 @@ function implicitArgument<H extends InstancingHost>(
       throw catalogued(
         "E0101",
         "generics.argumentBecause",
-        [...said, reason],
+        [...shownBoth(host.tables.typing, type, bound), reason],
         arg.start,
         arg.end,
       );
@@ -2901,7 +2904,7 @@ function implicitArgument<H extends InstancingHost>(
     throw catalogued(
       "E0101",
       "expr.argumentNotAssignable",
-      said,
+      shownBoth(host.tables.typing, type, bound),
       arg.start,
       arg.end,
     );
@@ -2913,7 +2916,7 @@ function implicitArgument<H extends InstancingHost>(
     throw catalogued(
       "E0101",
       "generics.argumentReferenceMissing",
-      [...said, missing],
+      [...shownBoth(host.tables.typing, type, bound), missing],
       arg.start,
       arg.end,
     );
