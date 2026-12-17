@@ -6,7 +6,7 @@ static int fsh_listens(int fd) {
   if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &n) < 0) {
     int type = 0;
     socklen_t typed = sizeof type;
-    struct sockaddr_storage peer;
+    struct sockaddr_storage peer = {0};
     socklen_t peer_size = sizeof peer;
     listening = getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &typed) == 0 && type == SOCK_STREAM && getpeername(fd, (struct sockaddr *)&peer, &peer_size) < 0 && errno == ENOTCONN;
   }
@@ -15,7 +15,7 @@ static int fsh_listens(int fd) {
 
 // The port a descriptor listens on for TCP, or -1 when it isn't a listening TCP socket.
 static int64_t fsh_listening_port(int fd) {
-  struct sockaddr_storage at;
+  struct sockaddr_storage at = {0};
   socklen_t size = sizeof at;
   if (!fsh_listens(fd)) return -1;
   if (getsockname(fd, (struct sockaddr *)&at, &size) < 0 || (at.ss_family != AF_INET && at.ss_family != AF_INET6)) return -1;
@@ -263,7 +263,7 @@ int32_t fsh_rt_tcp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
     *out = fsh_socket_new(inherited);
     return 1;
   }
-  struct sockaddr_storage at;
+  struct sockaddr_storage at = {0};
   if (!fsh_address(host, port, &at, message)) return 5;
   int fd = socket(at.ss_family, SOCK_STREAM | FSH_SOCK_CLOEXEC, 0);
   if (fd < 0) return fsh_io_failed(message, "can't make a socket", "socket");
@@ -333,7 +333,7 @@ int32_t fsh_rt_socket_addr(fsh_socket *s, int32_t peer, fsh_str **host, int64_t 
     *port = peer ? s->sim->peer_port : s->sim->port;
     return 1;
   }
-  struct sockaddr_storage at;
+  struct sockaddr_storage at = {0};
   socklen_t size = sizeof at;
   int failed = peer ? getpeername(s->fd, (struct sockaddr *)&at, &size) : getsockname(s->fd, (struct sockaddr *)&at, &size);
   if (failed < 0) return fsh_io_failed(error, peer ? "can't read the peer's address" : "can't read the socket's address", peer ? "getpeername" : "getsockname");
@@ -350,7 +350,7 @@ int32_t fsh_rt_socket_addr(fsh_socket *s, int32_t peer, fsh_str **host, int64_t 
 
 int64_t fsh_rt_tcp_port(fsh_socket *s) {
   if (s->sim) return (int64_t)s->sim->port;
-  struct sockaddr_storage at;
+  struct sockaddr_storage at = {0};
   socklen_t size = sizeof at;
   if (getsockname(s->fd, (struct sockaddr *)&at, &size) < 0) return -1;
   if (at.ss_family != AF_INET && at.ss_family != AF_INET6) return 0;
@@ -743,7 +743,7 @@ int32_t fsh_rt_tcp_connect(fsh_socket **socket_at, fsh_str *host, int64_t port, 
   }
   fsh_socket *s = *socket_at;
   if (!s) {
-    struct sockaddr_storage at;
+    struct sockaddr_storage at = {0};
     if (fsh_address(host, port, &at, NULL)) {
       if (fsh_connect_start(socket_at, &at, message)) return 5;
     } else {
@@ -794,7 +794,7 @@ int32_t fsh_rt_tcp_connect(fsh_socket **socket_at, fsh_str *host, int64_t port, 
     socklen_t size = sizeof error;
     getsockopt(s->fd, SOL_SOCKET, SO_ERROR, &error, &size);
     if (!error) {
-      struct sockaddr_storage peer;
+      struct sockaddr_storage peer = {0};
       socklen_t peer_size = sizeof peer;
       if (getpeername(s->fd, (struct sockaddr *)&peer, &peer_size) == 0) break;
       // Kept before reading the clock, which may set errno on its own.
@@ -944,7 +944,7 @@ static int fsh_udp_address(fsh_socket *s, fsh_str *host, int64_t port, struct so
     message[2] = fsh_rt_str_from_cstring(syscall);
     return 0;
   }
-  struct sockaddr_storage own;
+  struct sockaddr_storage own = {0};
   socklen_t size = sizeof own;
   if (!s || at->ss_family != AF_INET || getsockname(s->fd, (struct sockaddr *)&own, &size) < 0 || own.ss_family != AF_INET6) return 1;
   struct sockaddr_in v4 = *(struct sockaddr_in *)at;
@@ -964,7 +964,7 @@ int32_t fsh_rt_udp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
     errno = ENOTSUP;
     return fsh_io_failed(message, "UDP sockets are not supported in simulation mode", "bind");
   }
-  struct sockaddr_storage at;
+  struct sockaddr_storage at = {0};
   if (!fsh_udp_address(NULL, host, port, &at, "bind", message)) return 5;
   int fd = socket(at.ss_family, SOCK_DGRAM | FSH_SOCK_CLOEXEC, 0);
   if (fd < 0) return fsh_io_failed(message, "can't make a socket", "socket");
@@ -985,7 +985,7 @@ int32_t fsh_rt_udp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
 
 // 'socket.connect(host, port)': only the peer is set, so it never waits.
 int32_t fsh_rt_udp_connect(fsh_socket *s, fsh_str *host, int64_t port, fsh_str **message) {
-  struct sockaddr_storage at;
+  struct sockaddr_storage at = {0};
   if (!fsh_udp_address(s, host, port, &at, "connect", message)) return 5;
   if (connect(s->fd, (struct sockaddr *)&at, FSH_ADDRESS_SIZE(&at)) < 0) return fsh_io_failed(message, "can't connect", "connect");
   return 1;
@@ -1047,7 +1047,7 @@ int32_t fsh_rt_udp_option(fsh_socket *s, int32_t which, int64_t value, fsh_str *
 #endif
   if (which == 1 || which == 2) {
     if (which == 1 && (value < 0 || value > 255)) return fsh_io_parts(message, "a multicast TTL is from 0 to 255", "EINVAL", "setsockopt", NULL);
-    struct sockaddr_storage own;
+    struct sockaddr_storage own = {0};
     socklen_t size = sizeof own;
     if (getsockname(s->fd, (struct sockaddr *)&own, &size) < 0) return fsh_io_failed(message, "can't read the socket's address", "getsockname");
     int set;
@@ -1071,7 +1071,7 @@ int32_t fsh_rt_udp_option(fsh_socket *s, int32_t which, int64_t value, fsh_str *
 // Polls 'sendTo(bytes, host, port)', or 'send(bytes)' to the connected peer when host is NULL. A
 // datagram goes whole or not at all, so there is no partial send to resume.
 int32_t fsh_rt_udp_send(fsh_socket *s, fsh_array *bytes, fsh_str *host, int64_t port, fsh_task *task, fsh_str **message) {
-  struct sockaddr_storage at;
+  struct sockaddr_storage at = {0};
   if (host && !fsh_udp_address(s, host, port, &at, "send", message)) return 5;
   for (;;) {
     ssize_t n = host ? sendto(s->fd, bytes->data, (size_t)bytes->length, 0, (struct sockaddr *)&at, FSH_ADDRESS_SIZE(&at)) : send(s->fd, bytes->data, (size_t)bytes->length, 0);
@@ -1091,7 +1091,7 @@ int32_t fsh_rt_udp_send(fsh_socket *s, fsh_array *bytes, fsh_str *host, int64_t 
 int32_t fsh_rt_udp_receive(fsh_socket *s, fsh_task *task, fsh_array *out, fsh_str **host, int64_t *port, fsh_str **message) {
   // 65536 bytes hold the largest UDP payload, so no datagram is cut short.
   char buffer[65536];
-  struct sockaddr_storage from;
+  struct sockaddr_storage from = {0};
   for (;;) {
     socklen_t size = sizeof from;
     ssize_t n = recvfrom(s->fd, buffer, sizeof buffer, 0, (struct sockaddr *)&from, &size);

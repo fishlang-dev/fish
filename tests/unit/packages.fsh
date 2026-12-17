@@ -363,6 +363,8 @@ function refusal(root: string, name: string, main: string): string {
 }
 
 // The program `main` in `dir` built and run under AddressSanitizer, reporting leaks.
+// The first sanitized tests to run build the JS engine under ASan from cold, which takes minutes on
+// a CI runner, so they have longer limits than the ones that find it cached.
 function sanitized(dir: string, main: string): Out {
   write(join(dir, "main.fsh"), main);
   return execute(dir, builtIn(dir, ["--sanitize", "address"]), [], []);
@@ -401,7 +403,7 @@ function main() {
     );
     removed(root);
   },
-  { timeout: 30_000 },
+  { timeout: 180_000 },
 );
 
 test(
@@ -527,7 +529,7 @@ function main() {
     );
     removed(root);
   },
-  { timeout: 30_000 },
+  { timeout: 180_000 },
 );
 
 test(
