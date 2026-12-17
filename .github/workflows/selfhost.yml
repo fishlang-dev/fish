@@ -33,7 +33,12 @@ jobs:
         if: runner.os == 'macOS'
         # Apple's clang has no libFuzzer, which fishc fuzz's tests build with; Homebrew's LLVM does,
         # and fishc fuzz looks for it where Homebrew puts it.
-        run: brew install brotli jpeg-turbo libpng webp llvm
+        # It has no prebuilt LLVM for Intel, where building it takes longer than a job may run, so
+        # fishc fuzz's tests are skipped there; and the image's own copies of the other libraries
+        # are used as they are, since upgrading one compiles it and its build tools.
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+        run: brew install brotli jpeg-turbo libpng webp ${{ runner.arch == 'ARM64' && 'llvm' || '' }}
       - uses: actions/cache@v4
         with:
           path: ~/.cache/fish/stage0

@@ -1464,10 +1464,10 @@ test(
     ran(quiet, 0, "", "", "fishc check --timings-json alone");
     const written = read(json);
     assert(
-      written.startsWith('{"files":[') &&
+      written.startsWith('{"version":1,') &&
+        written.includes('"files":[') &&
         written.includes('"file":"main.fsh"') &&
-        written.includes('"stage":"check"') &&
-        written.includes('"version":1'),
+        written.includes('"stage":"check"'),
       `--timings-json wrote: ${written}`,
     );
     ran(

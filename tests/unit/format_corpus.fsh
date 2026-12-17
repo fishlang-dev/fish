@@ -19,6 +19,14 @@ const REFUSED: [string, string][] = [
     "'@probe' on a function with a body",
   ],
   [
+    "tests/programs/several_errors.fsh > errors_syntax_each_reported",
+    "syntax errors reported together",
+  ],
+  [
+    "tests/programs/several_errors.fsh > errors_syntax_unclosed_bracket_once",
+    "an unclosed bracket",
+  ],
+  [
     "tests/programs/match.fsh > match_template_hole",
     "a template pattern's hole that isn't a name",
   ],

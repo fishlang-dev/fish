@@ -116,6 +116,11 @@ test("Fish's decorators are refused, and the file's own pass", () => {
     "portable.decoratorPlace",
     "a decorator on a function",
   );
+  same(
+    keys(`${NATIVE}@mustUse\nfunction f(): i64 { return 1; }\n`),
+    "portable.decoratorPlace",
+    "a mark the checker reads on a function",
+  );
 });
 
 test("Fish's built-in names are refused unless the file declares them", () => {
@@ -235,6 +240,6 @@ test("fishc check --portable refuses a Fish-only form in an imported file, and p
   const plain = fishc(dir, ["check", "src/main.ts"]);
   same(`${plain.code}`, "0", "a check without --portable");
   const built = fishc(dir, ["build", "--portable", "src/main.ts"]);
-  same(`${built.code}`, "1", "--portable on another command");
+  same(`${built.code}`, "2", "--portable on another command");
   removed(dir);
 });

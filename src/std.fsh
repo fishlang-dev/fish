@@ -1295,10 +1295,12 @@ export function stdFor(
         "__fetchTapeStart",
       ]));
   // Only a program that imports std:trace, std:log or std:metrics traces, and only it gets tracing's
-  // code; every other one gets its stubs. These names are the trace and log modules' own.
+  // code; every other one gets its stubs. These names are the trace and log modules' own. The
+  // host `fishc dev` serves through traces too, as its dashboard shows each request's span.
   const traced =
     httpUsed &&
     (metered ||
+      devHostUsed ||
       wants(seen, [
         "__traceBegin",
         "__traceConfigure",

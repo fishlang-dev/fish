@@ -238,6 +238,8 @@ function visit(n: AnyNode, found: Mut<Found>): void {
       break;
     case "classMember":
       for (const d of n.node.decorators) decorator(d, found);
+      if (n.node.marks !== undefined)
+        for (const d of n.node.marks!) decorator(d, found);
       if (
         n.node.kind === "method" ||
         n.node.kind === "constructor" ||
@@ -347,6 +349,16 @@ function statement(s: Ref<Stmt>, found: Mut<Found>): void {
       if (s.decorators !== undefined)
         for (const d of s.decorators!)
           refuse(found, "portable.decoratorPlace", [], d.start, d.end);
+      if (s.marks !== undefined)
+        for (const d of s.marks!)
+          refuse(found, "portable.decoratorPlace", [], d.start, d.end);
+      // The parser keeps these as flags, not decorators, so the first '@' stands for them.
+      if (s.blocking === true || s.noPanic === true || s.hints !== undefined)
+        refuse(found, "portable.decoratorPlace", [], s.start, s.start + 1);
+      break;
+    case "class":
+      for (const d of s.decorators) decorator(d, found);
+      if (s.marks !== undefined) for (const d of s.marks!) decorator(d, found);
       break;
     case "enum":
     case "typeAlias":

@@ -444,6 +444,7 @@ function main(): void throws IoError {
   rmSync(dir, { recursive: true });
 }
 // case: kv_snapshot
+// timeout: 60
 // A snapshot keeps reading the commit it was taken at while the writer goes on, freeing and
 // reusing pages; checkpoints wait for it to close, and compaction is refused while it is open.
 // expect: 1 1 2

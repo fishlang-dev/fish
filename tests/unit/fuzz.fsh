@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "std:fs";
 import { join } from "std:path";
+import { findFuzzerClang } from "../../src/target.fsh";
 import { fishc, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {
@@ -17,6 +18,19 @@ function write(path: string, contents: string): void {
   } catch (e) {
     assert(false, `can't write ${path}: ${e.message}`);
   }
+}
+
+// Homebrew has no prebuilt LLVM for Intel Macs, and Apple's clang has no libFuzzer, so a test that
+// fuzzes is skipped on one without it. Anywhere else a missing libFuzzer fails the test.
+function needsLibFuzzer(): void {
+  if (process.platform !== "darwin" || process.arch !== "x64") return;
+  let found = true;
+  try {
+    findFuzzerClang();
+  } catch (_e) {
+    found = false;
+  }
+  if (!found) skip("no clang with libFuzzer on this Intel Mac");
 }
 
 function makeDir(path: string): void {
@@ -48,6 +62,7 @@ function readBytes(path: string): u8[] {
 test(
   "fishc fuzz finds a planted panic bug, reports the reproducing input, and replays it",
   () => {
+    needsLibFuzzer();
     const dir = scratch("fish-fuzz-panic-");
     try {
       const file = join(dir, "target.fsh");
@@ -164,6 +179,7 @@ function main() {
 test(
   "fishc fuzz passes a clean target under --runs and supports Ref<u8[]> and --no-asan",
   () => {
+    needsLibFuzzer();
     const dir = scratch("fish-fuzz-clean-");
     try {
       const file = join(dir, "clean.fsh");
@@ -204,6 +220,7 @@ test(
 test(
   "fishc fuzz catches uncaught Error throws and discovers targets in a package",
   () => {
+    needsLibFuzzer();
     const dir = scratch("fish-fuzz-pkg-");
     try {
       makeDir(join(dir, "src"));
@@ -280,6 +297,7 @@ function main() {}
 test(
   "fishc fuzz keeps a target's declared throws: that throw rejects an input, and a panic is still a crash",
   () => {
+    needsLibFuzzer();
     const dir = scratch("fish-fuzz-throws-");
     try {
       const file = join(dir, "declared.fsh");
@@ -359,6 +377,7 @@ fuzz("panics", (data) throws Oops => {
 test(
   "fishc fuzz handles dotfiles, flag isolation, empty files, and multi-target runs",
   () => {
+    needsLibFuzzer();
     const dir = scratch("fish-fuzz-edge-");
     try {
       // Dotfile target imports cleanly.

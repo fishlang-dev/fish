@@ -6,7 +6,7 @@ import { spawnSync, spawn, type ChildProcess } from "std:child_process";
 import { existsSync, readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import { stateShapes } from "../../src/dev.fsh";
-import { fishcPath, removed, same, scratch } from "./support.fsh";
+import { fishcPath, freePort, removed, same, scratch } from "./support.fsh";
 
 test("the state shapes are the IR's marks, each once, sorted", () => {
   const ir =
@@ -162,7 +162,7 @@ test(
   "fishc dev swaps a changed handler in on a kept connection, keeps its state, and restarts when the state's type changes",
   async () => {
     const root = scratch("fish-dev-");
-    const port: i64 = 40000 + (Date.now() % 20000);
+    const port = freePort();
     write(join(root, "main.fsh"), program(port, "one", false));
     const err = join(root, "dev.err");
     write(err, "");
@@ -268,7 +268,7 @@ test(
   "fishc dev serves a dashboard of the app's routes, logs, spans, tasks and last panic",
   async () => {
     const root = scratch("fish-dev-dash-");
-    const port: i64 = 40000 + (Date.now() % 20000);
+    const port = freePort();
     write(join(root, "main.fsh"), panicking(port));
     const err = join(root, "dev.err");
     write(err, "");

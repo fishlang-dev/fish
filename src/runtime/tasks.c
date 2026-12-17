@@ -477,7 +477,8 @@ fsh_task *fsh_rt_spawn_blocking(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn 
 fsh_task *fsh_rt_spawn_now(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, const char *name, const char *site) {
   fsh_task *t = fsh_task_new(poll, drop, drop_output, frame, frame_size, output_size, name, site, 0);
   fsh_run(t);
-  return t;
+  // The run dropped one of the two references the task was made with; the other is the caller's.
+  FSH_ANALYZER_MEANT return t;
 }
 
 // The current trace context, read and replaced whole. It is the polled task's, so only the

@@ -321,7 +321,7 @@ test("fishc port --tests writes a project's suites as Fish tests that check, bes
       report,
     );
     const t = readFileSync(join(dir, "math.test.fsh"), "utf8");
-    assert(t.includes(`from "std:test"`) && t.includes(`from "./math.fsh"`), t);
+    assert(t.includes(`from "std:test"`) && t.includes(`from "./math"`), t);
     // The mocking test can't check, so its body is todo() with the original kept under it.
     assert(t.includes("todo(") && t.includes("// const fn = vi.fn();"), t);
     const checked = checkedAsProgram(dir, "math.test.fsh");

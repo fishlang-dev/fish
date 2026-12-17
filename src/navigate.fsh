@@ -176,6 +176,11 @@ export class Index {
         if (target === undefined) continue;
         const at = siteCallee(modules, sources, site, target!.name);
         if (at === undefined) continue;
+        // Reading a top-level constant runs the function computing it, which is no call of the source's.
+        if (site.kind === "ident") {
+          this.use(seen, at!, target!.decl);
+          continue;
+        }
         this.call(seen, caller, target!, at!.clone());
         this.use(seen, at!, target!.decl);
       }
@@ -886,7 +891,7 @@ function mark(
 function memberName(name: string): string {
   const parts = name.split(".");
   const last = parts[parts.length - 1]!;
-  for (const prefix of ["static ", "get ", "set "])
+  for (const prefix of ["static ", "get ", "set ", "const "])
     if (last.startsWith(prefix)) return last.slice(prefix.length as i64);
   return last;
 }
@@ -956,6 +961,8 @@ function siteCallee(
   }
   if (s.kind === "member" && s.object !== undefined)
     return named(modules, sources, s.object!.end, s.end, s.name ?? name);
+  if (s.kind === "ident")
+    return { start: here(sources, s.start), end: here(sources, s.end) };
   return undefined;
 }
 

@@ -1685,7 +1685,7 @@ await opened(s, uri, ${JSON.stringify(src)});
 const _first = await s.next(published(uri));
 const prepared = await asked(s, "textDocument/prepareCallHierarchy", uri, ${JSON.stringify(spot(src, 'same("a', 1))});
 const found = items(prepared);
-const item = found[0]!.clone();
+const item: Json = found[0]!.clone();
 facts.set("item", shown(at(item, "name")) + " " + canon(at(item, "kind")) + " " + canon(at(at(item, "selectionRange"), "start")));
 const into = await s.request("callHierarchy/incomingCalls", "{\\"item\\":" + canon(item) + "}");
 const intoGot = await s.next(answering(into));
@@ -1702,7 +1702,7 @@ for (const c of calling) {
 facts.set("incoming", callers.join(" | "));
 const preparedBoth = await asked(s, "textDocument/prepareCallHierarchy", uri, ${JSON.stringify(spot(src, "function both", 10))});
 const bothFound = items(preparedBoth);
-const bothItem = bothFound[0]!.clone();
+const bothItem: Json = bothFound[0]!.clone();
 const out = await s.request("callHierarchy/outgoingCalls", "{\\"item\\":" + canon(bothItem) + "}");
 const outGot = await s.next(answering(out));
 const outgoing = at(outGot, "result");
@@ -1782,7 +1782,7 @@ test(
   () => {
     const dir = scratch("fishc-lsp-");
     const src =
-      'type Point = { x: i64; y: i64 };\ninterface Named {\n  name(): string;\n}\nclass Dog {\n  name(): string {\n    return "rex";\n  }\n}\nfunction greet(n: Named): string {\n  return n.name();\n}\nfunction origin(): Point {\n  return { x: 0, y: 0 };\n}\nfunction main() {\n  const d = new Dog();\n  const p = origin();\n  const q = { z: 1 };\n  const k: Dog | undefined = d;\n  print(greet(d), p.x, q.z, k !== undefined);\n}\n';
+      'type Point = { x: i64; y: i64 };\ninterface Named {\n  name(): string;\n}\nclass Dog {\n  name(): string {\n    return "rex";\n  }\n}\nfunction greet(n: Named): string {\n  return n.name();\n}\nfunction origin(): Point {\n  return { x: 0, y: 0 };\n}\nfunction main() {\n  const d = new Dog();\n  const p = origin();\n  const q = { z: 1 };\n  const k: Dog | undefined = new Dog();\n  print(greet(d), p.x, q.z, k !== undefined);\n}\n';
     file(dir, "types.fsh", src);
     const r = run(
       dir,

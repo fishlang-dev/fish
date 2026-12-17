@@ -496,7 +496,9 @@ function blockingCalls(
       b.async !== true ||
       inStd(tables, b.start) ||
       tables.generated.has(b) ||
-      tables.blockingTasks.has(b.start)
+      tables.blockingTasks.has(b.start) ||
+      // Written sync: only the checker runs it as async, so that the program's timers fire.
+      tables.timerMains.hasId(b.id)
     )
       continue;
     // A program's async `main` blocks nothing else by calling a blocking function itself, as it

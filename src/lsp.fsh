@@ -953,15 +953,18 @@ export function docAt(src: string, at: usize): string | undefined {
   return doc === "" ? undefined : doc;
 }
 
-// The doc comment of the declaration at `decl`, in whichever of the program's files holds it.
-function docOf(index: Ref<Index>, decl: Ref<Declared | undefined>): string {
+// The doc comment of the declaration at `decl`, in the document at `path` holding `text` or
+// whichever of the program's files holds it.
+function docOf(
+  index: Ref<Index>,
+  path: string,
+  text: string,
+  decl: Ref<Declared | undefined>,
+): string {
   if (decl === undefined) return "";
-  for (const f of index.files) {
-    if (decl!.start < f.base || decl!.start >= f.base + f.src.length) continue;
-    const doc = docAt(f.src, decl!.start - f.base);
-    return doc === undefined ? "" : `\n\n${doc!}`;
-  }
-  return "";
+  const at = sourceOf(text, path, decl!.start, index.files);
+  const doc = docAt(at.src, at.offset);
+  return doc === undefined ? "" : `\n\n${doc!}`;
 }
 
 // What hovering at `offset` shows, in markdown, and where: the type of the expression there, as
@@ -977,7 +980,7 @@ export function hover(
 ): { value: string; range: Range } | undefined {
   const typed = index.typedAt(offset);
   const decl = index.declAt(offset);
-  const doc = docOf(index, decl);
+  const doc = docOf(index, path, text, decl);
   let lines = new Lines();
   if (typed === undefined) {
     const w = wordAt(text, offset);

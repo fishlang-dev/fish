@@ -221,14 +221,17 @@ function stray(
     s.expr.kind === "call" &&
     SUITE_CALLS.includes(rootName(s.expr.callee))
   )) {
-    moved.push(src.slice(s.start as i64, s.end as i64));
+    // A declaration's span stops before its semicolon, which moves with it.
+    const semicolon = /^\s*;/.exec(src.slice(s.end as i64));
+    const end = s.end + (semicolon === null ? 0 : semicolon[0]!.length);
+    moved.push(src.slice(s.start as i64, end as i64));
     const before = src.slice(
       src.lastIndexOf("\n", s.start as i64) + 1,
       s.start as i64,
     );
     edits.push({
       start: /^[ \t]*$/.test(before) ? s.start - before.length : s.start,
-      end: lineEnd(src, s.end),
+      end: lineEnd(src, end),
       text: "",
     });
   }

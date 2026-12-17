@@ -617,7 +617,7 @@ cp "$fixtures/server.pem" "$fixtures/server-key.pem" "$dir/" && chmod 600 "$dir/
 LC_ALL=\${LC_ALL:-C} "$bin/pg_ctl" -D "$dir" -o "-p $port -k $tmp -c listen_addresses=127.0.0.1 -c ssl=on -c ssl_cert_file=server.pem -c ssl_key_file=server-key.pem -c timezone=UTC" -l "$tmp/postgres.log" -w start > /dev/null 2>&1 || { echo "pg_ctl start failed: $(cat "$tmp/postgres.log")"; exit 1; }
 trap '"$bin/pg_ctl" -D "$dir" -m immediate stop > /dev/null 2>&1' EXIT
 env FISH_LEAKS=1 "$5" "$6" "$7" 2> "$tmp/err" > "$tmp/out"
-echo "$? $(cat "$tmp/err")$(cat "$tmp/out")"`;
+printf '%s\\n' "$? $(cat "$tmp/err")$(cat "$tmp/out")"`;
   const run = spawnSync("sh", [
     "-c",
     script,
