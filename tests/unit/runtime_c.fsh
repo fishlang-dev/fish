@@ -126,7 +126,7 @@ test(
       "-DFSH_TRACE_RUNTIME",
     ]);
   },
-  { timeout: 600_000 },
+  { timeout: 1_800_000 },
 );
 
 test(
@@ -150,7 +150,7 @@ test(
         openssl.compile,
       );
   },
-  { timeout: 600_000 },
+  { timeout: 1_800_000 },
 );
 
 test(

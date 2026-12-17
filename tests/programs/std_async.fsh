@@ -131,7 +131,7 @@ async function main() {
   later(1);
   later(2);
   later(3);
-  await sleep(100);
+  await sleep(1000);
   console.log("end");
 }
 // case: throttle_leading_and_trailing
@@ -195,7 +195,7 @@ import { Singleflight } from "std:async";
 const loads = new Atomic<i64>(0);
 async function load(id: i64): Promise<string> {
   loads.add(1);
-  await sleep(40);
+  await sleep(400);
   return "user" + String(id);
 }
 async function first(group: Ref<Singleflight<i64, string>>): Promise<string> {

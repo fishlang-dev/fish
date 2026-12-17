@@ -26,7 +26,7 @@ import {
   Wire,
   type Message,
 } from "../../src/jupyter.fsh";
-import { fishcPath, removed, same, scratch } from "./support.fsh";
+import { fishcPath, freePort, removed, same, scratch } from "./support.fsh";
 
 const KEY = "a0436f6c-1916-498b-8eb9-e81ab9368e84";
 
@@ -271,14 +271,16 @@ async function connected(port: i64): Promise<TcpStream> throws IoError {
 // A session: kernel_info, a binding kept from one cell to the next, a value computed while
 // compiling, one a built program prints after its own output, a compile error, an array of
 // objects shown as a table, completion of a kept name and a member, and inspection of a name.
-async function session(base: i64): Promise<string> throws IoError | AbortError {
-  const shellStream = await connected(base);
+async function session(
+  ports: Ref<i64[]>,
+): Promise<string> throws IoError | AbortError {
+  const shellStream = await connected(ports[0]);
   let shell = new Wire(shellStream);
   await shell.open("DEALER");
-  const subStream = await connected(base + 1);
+  const subStream = await connected(ports[1]);
   let sub = new Wire(subStream);
   await sub.open("SUB");
-  const hbStream = await connected(base + 4);
+  const hbStream = await connected(ports[4]);
   let hb = new Wire(hbStream);
   await hb.open("REQ");
   const info = await asked(shell, "kernel_info_request", "{}");
@@ -366,12 +368,18 @@ test(
   "fishc jupyter answers a client's kernel_info, heartbeat and cells, keeping bindings between cells",
   async () => {
     const root = scratch("fish-jupyter-");
-    const base: i64 = 40000 + (Date.now() % 20000);
+    // Ports the system gives: ones picked from the clock can be taken by another test's
+    // connections, which the system numbers from the same range.
+    let ports: i64[] = [];
+    while (ports.length < 5) {
+      const port = freePort();
+      if (!ports.includes(port)) ports.push(port);
+    }
     const connection = join(root, "kernel.json");
     try {
       writeFileSync(
         connection,
-        `{"ip":"127.0.0.1","transport":"tcp","key":"${KEY}","signature_scheme":"hmac-sha256","shell_port":${base},"iopub_port":${base + 1},"stdin_port":${base + 2},"control_port":${base + 3},"hb_port":${base + 4},"kernel_name":"fish"}`,
+        `{"ip":"127.0.0.1","transport":"tcp","key":"${KEY}","signature_scheme":"hmac-sha256","shell_port":${ports[0]},"iopub_port":${ports[1]},"stdin_port":${ports[2]},"control_port":${ports[3]},"hb_port":${ports[4]},"kernel_name":"fish"}`,
       );
     } catch (e) {
       assert(false, e.message);
@@ -387,7 +395,7 @@ test(
     }
     let failed = "";
     try {
-      failed = await session(base);
+      failed = await session(ports);
     } catch (e) {
       failed = `the client failed: ${e.message}`;
     }
