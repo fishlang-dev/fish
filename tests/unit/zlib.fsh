@@ -606,3 +606,28 @@ async function main(): Promise<void> throws ZlibError {
   },
   { timeout: 30_000 },
 );
+
+// macOS has no brotli of its own, so a program naming it wouldn't start on a Mac without one.
+test(
+  "a macOS program that only gzips doesn't link brotli's library",
+  () => {
+    if (process.platform !== "darwin") skip("macOS alone");
+    const dir = scratch("fish-zlib-");
+    write(
+      join(dir, "main.fsh"),
+      `import { gunzipSync, gzipSync, ZlibError } from "node:zlib";\nfunction main(): void throws ZlibError { console.log(gunzipSync(gzipSync("x")).length); }\n`,
+    );
+    for (const mode of ["-O0", "--release"]) {
+      let flags: string[] = [];
+      if (mode === "--release") flags.push(mode);
+      const build = fishc(dir, ["build", "main.fsh", "-o", "main", ...flags]);
+      assert(build.code === 0, `${mode}: ${build.err}`);
+      same(text(spawnSync(join(dir, "main"), []).stdout), "1\n", mode);
+      const linked = text(spawnSync("otool", ["-L", join(dir, "main")]).stdout);
+      assert(linked.includes("libz"), `${mode}: ${linked}`);
+      assert(!linked.includes("brotli"), `${mode}: ${linked}`);
+    }
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

@@ -946,6 +946,19 @@ export function findOpenSsl(target: Ref<Target>): OpenSsl {
 
 const BROTLI = ["-lbrotlienc", "-lbrotlidec", "-lbrotlicommon"];
 
+// What links brotli's static archives in `dir` into a macOS program, when all are there. Every
+// program importing std:zlib holds its brotli functions, called or not, and macOS has no brotli of
+// its own, so linked as a library it would keep a program that only gzips from starting on another
+// Mac. Archived, it goes into the programs that use it and is stripped from the rest.
+function brotliArchives(dir: string): string[] | undefined {
+  if (process.platform !== "darwin") return undefined;
+  const archives = ["enc", "dec", "common"].map((part) =>
+    join(dir, `libbrotli${part}.a`),
+  );
+  if (!archives.every((a) => existsSync(a))) return undefined;
+  return [...archives, "-Wl,-dead_strip"];
+}
+
 // libbrotlienc for `target`, which std:compress's brotli runtime is compiled and linked with:
 // found as OpenSSL is, through pkg-config, Homebrew's prefix or the system's headers, and only in
 // the sysroot for another target; or why it isn't there.
@@ -968,17 +981,23 @@ export function findBrotli(target: Ref<Target>): OpenSsl {
   }
   const flags = pkgConfigFlags("libbrotlienc");
   const decoder = pkgConfigFlags("libbrotlidec");
-  if (flags !== undefined && decoder !== undefined)
+  if (flags !== undefined && decoder !== undefined) {
+    const link = [...flags, ...decoder].filter((f) => !f.startsWith("-I"));
+    const at = link.find((f) => f.startsWith("-L"));
     return {
       compile: flags.filter((f) => f.startsWith("-I")),
-      link: [...flags, ...decoder].filter((f) => !f.startsWith("-I")),
+      link:
+        (at !== undefined ? brotliArchives(at.slice(2)) : undefined) ?? link,
     };
+  }
   for (const dir of ["/opt/homebrew/opt/brotli", "/usr/local/opt/brotli"]) {
-    if (existsSync(join(dir, "include", "brotli", "encode.h")))
+    if (existsSync(join(dir, "include", "brotli", "encode.h"))) {
+      const lib = join(dir, "lib");
       return {
         compile: ["-I", join(dir, "include")],
-        link: ["-L", join(dir, "lib"), ...BROTLI],
+        link: brotliArchives(lib) ?? ["-L", lib, ...BROTLI],
       };
+    }
   }
   if (existsSync("/usr/include/brotli/encode.h"))
     return { compile: [], link: [...BROTLI] };
