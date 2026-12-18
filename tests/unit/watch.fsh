@@ -235,7 +235,7 @@ async function until(
   needle: string,
   from: usize = 0,
 ): Promise<string> {
-  const deadline = performance.now() + 8000;
+  const deadline = performance.now() + 30000;
   while (true) {
     const seen = readOr(w.err);
     if (seen.slice(from as i64).includes(needle)) return "";

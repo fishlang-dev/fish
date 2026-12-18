@@ -88,9 +88,9 @@ async function serveOne(id: string, delay: i64): Promise<void> {
   });
 }
 async function main(): Promise<void> throws TaskPanic {
-  const a = spawn(serveOne("a", 20));
-  await sleep(5);
-  const b = spawn(serveOne("b", 40));
+  const a = spawn(serveOne("a", 400));
+  await sleep(50);
+  const b = spawn(serveOne("b", 800));
   const outside = spawn(handleOutside());
   await a.join();
   await b.join();
@@ -98,7 +98,7 @@ async function main(): Promise<void> throws TaskPanic {
   console.log(request.getStore() ?? "none");
 }
 async function handleOutside(): Promise<void> {
-  await sleep(60);
+  await sleep(1200);
   console.log("outside " + (request.getStore() ?? "none"));
 }
 // case: als_spawned_outlives_run

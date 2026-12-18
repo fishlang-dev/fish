@@ -1,7 +1,7 @@
 // `fishc jupyter`: the wire format in process through the compiler's jupyter module, and a whole
 // session through the fishc binary, as a Jupyter client talks to it.
 import { spawnSync, spawn, type ChildProcess } from "std:child_process";
-import { writeFileSync } from "std:fs";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import {
   answered,
@@ -376,6 +376,7 @@ test(
       if (!ports.includes(port)) ports.push(port);
     }
     const connection = join(root, "kernel.json");
+    const log = join(root, "kernel.log");
     try {
       writeFileSync(
         connection,
@@ -386,10 +387,12 @@ test(
     }
     let child: ChildProcess | null = null;
     try {
-      child = spawn(fishcPath(), ["jupyter", connection], {
-        cwd: root,
-        stdio: "ignore",
-      });
+      // The kernel's stderr goes to a file, so a session it ends early says why.
+      child = spawn(
+        "sh",
+        ["-c", 'exec "$0" jupyter "$1" 2>"$2"', fishcPath(), connection, log],
+        { cwd: root, stdio: "ignore" },
+      );
     } catch (e) {
       assert(false, `can't run fishc: ${e.message}`);
     }
@@ -402,6 +405,11 @@ test(
     // A session that stopped early never asked the kernel to shut down.
     if (failed !== "") child!.kill("SIGTERM");
     const code = await child!.exited;
+    if (failed !== "" && existsSync(log)) {
+      try {
+        failed += `\nthe kernel's stderr:\n${readFileSync(log, "utf8")}`;
+      } catch (_e) {}
+    }
     spawnSync("pkill", ["-9", "-f", root]);
     assert(failed === "", failed);
     assert(code === 0, `fishc jupyter exited with ${code}`);

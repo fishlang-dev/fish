@@ -217,16 +217,20 @@ async function main(): Promise<void> throws IoError | AbortError {
 // what the socket buffers held all it gets.
 async function main(): Promise<void> throws IoError | AbortError {
   const size: i64 = 67108864;
-  const found = shared({ port: new Atomic(0) });
+  const found = shared({ port: new Atomic(0), built: new Atomic(0) });
   const seen = found.clone();
+  const handler = found.clone();
   spawn(serve({ port: 0, hostname: "127.0.0.1", writeTimeout: 200, onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, async (req: Request) => {
     let body: u8[] = [];
     for (let i: i64 = 0; i < size; i++) body.push(120);
+    handler.built.store(1);
     return new Response(body);
   }));
   while (found.port.load() === 0) await sleep(1);
   const conn = await TcpStream.connect("127.0.0.1", found.port.load());
   await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"));
+  // Building the body takes seconds on a slow machine; the timeout runs only once it is written.
+  while (found.built.load() === 0) await sleep(10);
   await sleep(1500);
   let total: i64 = 0;
   try {
