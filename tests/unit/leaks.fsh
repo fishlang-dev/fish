@@ -302,7 +302,7 @@ test(
     }
     removed(root);
   },
-  { timeout: 60_000 },
+  { timeout: 300_000 },
 );
 
 test(

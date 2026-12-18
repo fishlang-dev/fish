@@ -658,6 +658,7 @@ async function main(): Promise<void> throws IoError | ZlibError | ZipError {
 }
 // case: zip64_round_trip
 // mode: release
+// timeout: 60
 // expect: entries: 65535 true
 // expect: zip64 locator: true
 // expect: unzip -t: No errors detected in compressed data

@@ -38,6 +38,15 @@ function strict(what: string, source: string, flags: string[]): void {
   );
 }
 
+// Whether this clang takes `__attribute__((suppress))`, which FSH_ANALYZER_MEANT marks the runtime's
+// known reports with. An older one, as on the Intel Mac runner, reports them anyway.
+function marksReports(): boolean {
+  const probe = spawnSync("clang", ["-fsyntax-only", "-x", "c", "-"], {
+    input: "#if !__has_attribute(suppress)\n#error no suppress\n#endif\n",
+  });
+  return probe.status === 0;
+}
+
 // The analyzer exits 0 whatever it finds, so its reports are read from what it prints.
 function analyzed(what: string, source: string, flags: string[]): void {
   const clang = spawnSync(
@@ -114,6 +123,8 @@ test(
 test(
   "the analyzer reports nothing on the runtime, release and debug, with each build's defines",
   () => {
+    if (!marksReports())
+      skip("this clang can't be told a report is meant, so it reports them");
     analyzed("the release runtime", NATIVE, []);
     analyzed(
       "the debug runtime with leak sites",
@@ -132,6 +143,8 @@ test(
 test(
   "the analyzer reports nothing on the runtime with the JS engine's glue, or with TLS or its stub",
   () => {
+    if (!marksReports())
+      skip("this clang can't be told a report is meant, so it reports them");
     analyzed(
       "the runtime with the engine's glue",
       `#define FSH_LOCK_ORDER\n${NATIVE}\n${JS_NATIVE}`,
