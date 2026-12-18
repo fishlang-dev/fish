@@ -908,17 +908,19 @@ test(
     // Each task waits for the other to have started before it writes: on a busy machine with few
     // cores one worker would otherwise run them one after the other, which is no race. The wait is
     // bounded by time, so a machine with one thread fails the test rather than hanging it, and a busy
-    // one has 30 s to start the second.
-    const src = `type Gate = { started: Atomic<i64> };
+    // one has 30 s to start the second. Each keeps writing until both have written their share, so
+    // a task preempted mid-loop can't let the other finish first.
+    const src = `type Gate = { started: Atomic<i64>, done: Atomic<i64> };
 async function bump(address: usize, gate: shared<Gate>): Promise<i64> {
   gate.started.add(1);
   const until = Date.now() + 30000;
   while (gate.started.load() < 2 && Date.now() < until) {}
-  for (let i = 0; i < 100000; i++) {
+  for (let i = 0; i < 100000 || (gate.done.load() < 2 && Date.now() < until); i++) {
     unsafe {
       const p = address as MutPtr<i64>;
       p.write(p.read() + 1);
     }
+    if (i === 99999) gate.done.add(1);
   }
   return 0;
 }
@@ -926,7 +928,7 @@ async function bump(address: usize, gate: shared<Gate>): Promise<i64> {
 async function main() {
   let count = 0;
   const address = unsafe { mutPtrOf(count) as usize };
-  const gate = shared<Gate>({ started: new Atomic(0) });
+  const gate = shared<Gate>({ started: new Atomic(0), done: new Atomic(0) });
   const a = spawn(bump(address, gate.clone()));
   const b = spawn(bump(address, gate.clone()));
   await a;

@@ -202,6 +202,7 @@ static void fsh_heap_free(fsh_hblock *h) {
 typedef struct { uint8_t *data; size_t length, capacity; } fsh_pb;
 
 static void fsh_pb_bytes(fsh_pb *b, const void *data, size_t n) {
+  if (n == 0) return;
   if (b->length + n > b->capacity) {
     size_t cap = b->capacity ? b->capacity : 256;
     while (cap < b->length + n) cap *= 2;
