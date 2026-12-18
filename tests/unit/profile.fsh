@@ -37,6 +37,8 @@ function main(): void {
 `;
 }
 
+// Long enough to be sampled hundreds of times on a busy runner, where the sampler thread waits
+// for a core: at a tenth of this, an Intel Mac runner took two samples, none in workerTask.
 function asyncHot(): string {
   return `function hotLeaf(n: i64): i64 {
   let s: i64 = 0;
@@ -51,16 +53,16 @@ async function workerTask(rounds: i64): Promise<i64> {
 }
 
 async function main(): Promise<void> {
-  const a = spawn(workerTask(120));
-  const b = spawn(workerTask(120));
+  const a = spawn(workerTask(1200));
+  const b = spawn(workerTask(1200));
   const c = spawn(async () => {
     let total: i64 = 0;
-    for (let r: i64 = 0; r < 80; r++) total += hotLeaf(200000);
+    for (let r: i64 = 0; r < 800; r++) total += hotLeaf(200000);
     return total;
   });
   const d = spawnBlocking(() => {
     let total: i64 = 0;
-    for (let r: i64 = 0; r < 80; r++) total += hotLeaf(200000);
+    for (let r: i64 = 0; r < 800; r++) total += hotLeaf(200000);
     return total;
   });
   const ra = await a;
