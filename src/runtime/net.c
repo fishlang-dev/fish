@@ -483,7 +483,8 @@ static int32_t fsh_socket_timed(fsh_socket *s, int32_t r, int64_t timeout, int64
   if (now < *deadline) return 0;
   fsh_timer_cancel(task, deadline, NULL);
   *deadline = 0;
-  fsh_rt_socket_leave(s, task);
+  // The cancel gave up the timer's reference to the task; the poll still holds its own.
+  FSH_ANALYZER_MEANT fsh_rt_socket_leave(s, task);
   errno = ETIMEDOUT;
   return fsh_io_failed(message, doing, call);
 }
