@@ -2,18 +2,18 @@
 # for each target the sha256 of the release's tarball and of its fishc, the binary's taken with the
 # Mach-O UUID zeroed and the code signature left out, which every link makes anew. bootstrap.sh and
 # scripts/build.fsh download the tarball and check both. Changed by scripts/promote.fsh.
-commit = "11c14b1fd7bc7f5e67fea699a7e11846fe05f161"
-release = "stage0-0.1.5"
+commit = "38f5b5e6d7b4f68d536b7f1a944a7980d2659798"
+release = "v0.1.5"
 releases = "https://github.com/fishlang-dev/fish/releases/download"
 
 [digests]
-"x64-darwin" = "b8807c19be6f705f511f0deeb5c8c3fb6a86794dab7a8e95a200db07c895cefb"
-"arm64-darwin" = "1cd67492d118b04eba4ffe11d8c89936595f37f60788266b385cc82e521bd47f"
-"arm64-linux" = "5684e62d026ac3f405aba463ffebd46b8f73d855b02d37c0fca4673c9c78c91a"
-"x64-linux" = "d30994f81bfe4fb108db8714cb1b2cb1776a71e3b01d132b6a7c5648789d8e8a"
+"x64-darwin" = "5148b79cfac0582b1efd1db7331392c15fb9982d617cb8245f95dd832aaa90ec"
+"arm64-darwin" = "f6e5d13fcde7079f0dc0a15b55616b557f15f08bbe6255efbef2f50e0b572f12"
+"arm64-linux" = "8aa5956cfa92ed54d6f71ddd10ac6b6f40daaaa340f67e8dd01e713ac025f4c6"
+"x64-linux" = "8f130254533b0caaf15ec8dc09c369d62b91b2c7b10f430416452a2a42eeaa15"
 
 [tarballs]
-"x64-darwin" = "e3f9cf8c53547bb6cca2692f75d8d73c0091d891aaef19337f2b1a092a5c7f46"
-"arm64-darwin" = "e266340c1ac4c4b320fa8d45a5f01eb72737eafcaaf3d4e2790797697936b2de"
-"arm64-linux" = "17a771b67d6e1262205796715ec6408f4abf45a2b50ac2226e90920a0d2f4488"
-"x64-linux" = "c9b1763b33c9960af8550e9ff3448ba376152003027fe4ceb1fda11767c8b35a"
+"x64-darwin" = "9260f6e6b0703ffd56d8b92e219f94ed79cc2ce468597cb04c2e12859d98c2eb"
+"arm64-darwin" = "4d137debe09e61eda7444eda3fea4adaa350dbacb4a8ec1240656efe5f0597f8"
+"arm64-linux" = "5cd3557a7b2b20f69c1e4eb483dff837d145d25c75a4c51788fb62eb1ba0dcf9"
+"x64-linux" = "d0b6cae6a2929e841e79ee5e90986048890dfc33e1479d095c8bd36b65de64bd"
