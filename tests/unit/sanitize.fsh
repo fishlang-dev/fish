@@ -905,46 +905,50 @@ test(
   () => {
     need("thread");
     const root = scratch("fish-sanitize-");
-    // Each task waits for the other to have started before it writes: on a busy machine with few
-    // cores one worker would otherwise run them one after the other, which is no race. The wait is
-    // bounded by time, so a machine with one thread fails the test rather than hanging it, and a busy
-    // one has 30 s to start the second. Each keeps writing until both have written their share, so
-    // a task preempted mid-loop can't let the other finish first.
-    const src = `type Gate = { started: Atomic<i64>, done: Atomic<i64> };
-async function bump(address: usize, gate: shared<Gate>): Promise<i64> {
+    // Each task waits for the other to have started before it writes, in a function that isn't
+    // async: an async loop stops every 10 ms to let others run, so one worker could take the tasks
+    // in turn, which is no race. Waiting here holds the worker, so the other must start on a second
+    // one. The wait is bounded by time, so a machine with one worker fails the test rather than
+    // hanging it.
+    const src = `type Gate = { started: Atomic<i64> };
+function bump(address: usize, gate: shared<Gate>): void {
   gate.started.add(1);
   const until = Date.now() + 30000;
   while (gate.started.load() < 2 && Date.now() < until) {}
-  for (let i = 0; i < 100000 || (gate.done.load() < 2 && Date.now() < until); i++) {
+  if (gate.started.load() < 2) console.log("the other task never started");
+  for (let i = 0; i < 100000; i++) {
     unsafe {
       const p = address as MutPtr<i64>;
       p.write(p.read() + 1);
     }
-    if (i === 99999) gate.done.add(1);
   }
+}
+
+async function bumped(address: usize, gate: shared<Gate>): Promise<i64> {
+  bump(address, gate);
   return 0;
 }
 
 async function main() {
   let count = 0;
   const address = unsafe { mutPtrOf(count) as usize };
-  const gate = shared<Gate>({ started: new Atomic(0), done: new Atomic(0) });
-  const a = spawn(bump(address, gate.clone()));
-  const b = spawn(bump(address, gate.clone()));
+  const gate = shared<Gate>({ started: new Atomic(0) });
+  const a = spawn(bumped(address, gate.clone()));
+  const b = spawn(bumped(address, gate.clone()));
   await a;
   await b;
   console.log("done");
 }
 `;
     const got = run(root, "race", src, ["--sanitize", "thread"]);
-    assert(got.code !== 0, "the program exited with 0");
+    assert(got.code !== 0, `the program exited with 0:\n${got.out}`);
     assert(
       got.err.includes("WARNING: ThreadSanitizer: data race"),
       `stderr:\n${got.err}`,
     );
     assert(
-      /#0 fsh\.bump [^\n]*main\.fsh:9/.test(got.err),
-      `no race at main.fsh:9 in:\n${got.err}`,
+      /#0 fsh\.bump [^\n]*main\.fsh:10/.test(got.err),
+      `no race at main.fsh:10 in:\n${got.err}`,
     );
     removed(root);
   },

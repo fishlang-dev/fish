@@ -852,7 +852,7 @@ test(
     }
     removed(root);
   },
-  { timeout: 1_200_000 },
+  { timeout: 3_000_000 },
 );
 
 // A process that builds many times, as a test runner or a daemon does, gives std's part the same

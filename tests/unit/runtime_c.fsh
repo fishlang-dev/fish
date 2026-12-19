@@ -120,19 +120,56 @@ test(
   { timeout: 120_000 },
 );
 
+// A test per build of the runtime, since each takes minutes on a slow machine.
 test(
-  "the analyzer reports nothing on the runtime, release and debug, with each build's defines",
+  "the analyzer reports nothing on the release runtime",
   () => {
     if (!marksReports())
       skip("this clang can't be told a report is meant, so it reports them");
     analyzed("the release runtime", NATIVE, []);
+  },
+  { timeout: 1_800_000 },
+);
+
+test(
+  "the analyzer reports nothing on the debug runtime with leak sites",
+  () => {
+    if (!marksReports())
+      skip("this clang can't be told a report is meant, so it reports them");
     analyzed(
       "the debug runtime with leak sites",
       `#define FSH_LOCK_ORDER\n${NATIVE}`,
       ["-DFSH_LEAK_SITES"],
     );
+  },
+  { timeout: 1_800_000 },
+);
+
+test(
+  "the analyzer reports nothing on the profiled runtime",
+  () => {
+    if (!marksReports())
+      skip("this clang can't be told a report is meant, so it reports them");
     analyzed("the profiled runtime", NATIVE, ["-DFSH_PROFILE"]);
+  },
+  { timeout: 1_800_000 },
+);
+
+test(
+  "the analyzer reports nothing on the heap-profiled runtime",
+  () => {
+    if (!marksReports())
+      skip("this clang can't be told a report is meant, so it reports them");
     analyzed("the heap-profiled runtime", NATIVE, ["-DFSH_HEAP_PROFILE"]);
+  },
+  { timeout: 1_800_000 },
+);
+
+test(
+  "the analyzer reports nothing on the runtime tracing its timeline",
+  () => {
+    if (!marksReports())
+      skip("this clang can't be told a report is meant, so it reports them");
     analyzed("the runtime tracing its timeline", NATIVE, [
       "-DFSH_TRACE_RUNTIME",
     ]);
@@ -141,7 +178,7 @@ test(
 );
 
 test(
-  "the analyzer reports nothing on the runtime with the JS engine's glue, or with TLS or its stub",
+  "the analyzer reports nothing on the runtime with the JS engine's glue",
   () => {
     if (!marksReports())
       skip("this clang can't be told a report is meant, so it reports them");
@@ -150,11 +187,29 @@ test(
       `#define FSH_LOCK_ORDER\n${NATIVE}\n${JS_NATIVE}`,
       ["-I", join(root(), "vendor", "quickjs-ng")],
     );
+  },
+  { timeout: 1_800_000 },
+);
+
+test(
+  "the analyzer reports nothing on the runtime with the TLS stub",
+  () => {
+    if (!marksReports())
+      skip("this clang can't be told a report is meant, so it reports them");
     analyzed(
       "the runtime with the TLS stub",
       `${NATIVE}\n${tlsStub('TLS needs "OpenSSL"')}`,
       [],
     );
+  },
+  { timeout: 1_800_000 },
+);
+
+test(
+  "the analyzer reports nothing on the runtime with TLS",
+  () => {
+    if (!marksReports())
+      skip("this clang can't be told a report is meant, so it reports them");
     const openssl = findOpenSsl(HOST_TARGET);
     if ("compile" in openssl)
       analyzed(

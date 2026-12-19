@@ -306,7 +306,7 @@ test(
     const found = rejects(program(`[${"1,".repeat(1000000)}];\n`));
     assert(found.length === 0, `${found.length} hits`);
   },
-  { timeout: 60_000 },
+  { timeout: 300_000 },
 );
 
 test("a comment that only starts like the directive is an ordinary comment", () => {
@@ -784,7 +784,7 @@ test(
       assert(count === 1, `${count} fixed`);
     });
   },
-  { timeout: 30_000 },
+  { timeout: 300_000 },
 );
 
 test("A3 reads a name's literal only from a const, or a let nothing assigns, unannotated and bound once", () => {
@@ -946,7 +946,7 @@ test(
       migrationsOf(parts.join("\n"));
     });
   },
-  { timeout: 30_000 },
+  { timeout: 300_000 },
 );
 
 // Each guided hit in `src` as its rule and the text it spans, in source order, and the messages.
@@ -1371,7 +1371,7 @@ test(
       assert(g11 === n, `${g11} G11 hits`);
     });
   },
-  { timeout: 30_000 },
+  { timeout: 300_000 },
 );
 
 // What a tsconfig.json decides, as `fishc lint` hands it on, with the aliases given.

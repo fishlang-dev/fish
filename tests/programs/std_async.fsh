@@ -106,17 +106,17 @@ async function main() {
 // Calls closer together than ms run once, with the last argument; a quiet gap starts over.
 import { debounce } from "std:async";
 async function main() {
-  const search = debounce((q: string) => { console.log("search", q); }, 30);
+  const search = debounce((q: string) => { console.log("search", q); }, 300);
   search("a");
   search("ab");
   search("abc");
-  await sleep(80);
+  await sleep(900);
   search("x");
-  await sleep(80);
-  const save = debounce<null>(() => { console.log("saved"); }, 10);
+  await sleep(900);
+  const save = debounce<null>(() => { console.log("saved"); }, 100);
   save(null);
   save(null);
-  await sleep(60);
+  await sleep(700);
 }
 // case: debounce_async
 // expect: saved 3
@@ -143,13 +143,13 @@ async function main() {
 // window waits for that one's end.
 import { throttle } from "std:async";
 async function main() {
-  const tick = throttle((n: i64) => { console.log("tick", n); }, 50);
+  const tick = throttle((n: i64) => { console.log("tick", n); }, 1000);
   tick(1);
   tick(2);
   tick(3);
-  await sleep(70);
+  await sleep(1500);
   tick(4);
-  await sleep(150);
+  await sleep(1500);
   console.log("end");
 }
 // case: throttle_async
@@ -162,11 +162,11 @@ async function save(n: i64): Promise<void> {
   console.log("saved", n);
 }
 async function main() {
-  const t = throttleAsync((n: i64) => save(n), 40);
+  const t = throttleAsync((n: i64) => save(n), 400);
   t(1);
   t(2);
   t(3);
-  await sleep(150);
+  await sleep(1500);
   console.log("end");
 }
 // case: singleflight_shares_a_call
