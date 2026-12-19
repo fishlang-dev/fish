@@ -1702,6 +1702,8 @@ export const ENGLISH: Record<string, string> = {
     "an element of '{0}' past its first {1} is read from the end, as '.at(-1)' reads the last",
   "expr.numberMaybeNull":
     "expected a number, but this can be '{0}'; narrow it first, as with '!== null'",
+  "expr.numberMaybeOther":
+    "expected a number, but this can be '{0}'; narrow it first, as with 'typeof'",
   "expr.globalNoMember": "'{0}' has no member '{1}'",
   "expr.consoleNoMember": "'console' has no member '{0}'; it has {1}",
   "expr.alternativeLacks":
