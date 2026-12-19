@@ -1,11 +1,24 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 
 export type Token = {
   // An `int` is an integer in any base; a `float` has a fraction or exponent; a `bigint` ends in `n`.
   // A template with substitutions arrives in pieces: a head ending in `${`, middles between
   // `}` and `${`, and a tail from `}` to the closing backtick.
   // A `private` token is a class's private name, `#` included, as in `#count`.
-  kind: "ident" | "private" | "int" | "float" | "bigint" | "string" | "regex" | "template" | "templateHead" | "templateMiddle" | "templateTail" | "punct" | "eof";
+  kind:
+    | "ident"
+    | "private"
+    | "int"
+    | "float"
+    | "bigint"
+    | "string"
+    | "regex"
+    | "template"
+    | "templateHead"
+    | "templateMiddle"
+    | "templateTail"
+    | "punct"
+    | "eof";
   // Source text; for strings and templates, the decoded value. Keywords are idents, since most TS keywords are contextual.
   text: string;
   start: usize;
@@ -29,11 +42,58 @@ export function isToken(t: Ref<Token>, text: string): boolean {
 // parser to compose from single `<` and `>` tokens, since `A<B<C>>` closes two generics and
 // `F<<T>() => T>` opens two, as TS does.
 const PUNCT = [
-  "**=", "&&=", "||=", "??=", "...", "===", "!==",
-  "**", "=>", "|>", "==", "!=", "<=", "&&", "||", "??", "?.", "++", "--",
-  "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
-  "{", "}", "(", ")", "[", "]", ";", ",", ".", ":", "?", "=", "<", ">",
-  "+", "-", "*", "/", "%", "!", "|", "&", "^", "~", "@",
+  "**=",
+  "&&=",
+  "||=",
+  "??=",
+  "...",
+  "===",
+  "!==",
+  "**",
+  "=>",
+  "|>",
+  "==",
+  "!=",
+  "<=",
+  "&&",
+  "||",
+  "??",
+  "?.",
+  "++",
+  "--",
+  "+=",
+  "-=",
+  "*=",
+  "/=",
+  "%=",
+  "&=",
+  "|=",
+  "^=",
+  "{",
+  "}",
+  "(",
+  ")",
+  "[",
+  "]",
+  ";",
+  ",",
+  ".",
+  ":",
+  "?",
+  "=",
+  "<",
+  ">",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "!",
+  "|",
+  "&",
+  "^",
+  "~",
+  "@",
 ];
 
 function isDigit(c: string): boolean {
@@ -43,8 +103,10 @@ function isDigit(c: string): boolean {
 // The value of hex digit `c`, or -1.
 function hexValue(c: string): i64 {
   if (isDigit(c)) return (c.charCodeAt(0) as i64) - 48;
-  if (c.length === 1 && c >= "a" && c <= "f") return (c.charCodeAt(0) as i64) - 87;
-  if (c.length === 1 && c >= "A" && c <= "F") return (c.charCodeAt(0) as i64) - 55;
+  if (c.length === 1 && c >= "a" && c <= "f")
+    return (c.charCodeAt(0) as i64) - 87;
+  if (c.length === 1 && c >= "A" && c <= "F")
+    return (c.charCodeAt(0) as i64) - 55;
   return -1;
 }
 
@@ -58,7 +120,10 @@ function hexRun(src: string, at: usize, most: usize): usize {
 // Whether the UTF-16 unit `c` can start an identifier; the regexes are only needed past ASCII.
 function identStart(c: string): boolean {
   if (c.length === 0) return false;
-  if (c.charCodeAt(0) < 128) return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || c === "$";
+  if (c.charCodeAt(0) < 128)
+    return (
+      (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_" || c === "$"
+    );
   return /[\p{ID_Start}_$]/u.test(c);
 }
 
@@ -71,12 +136,18 @@ function identPart(c: string): boolean {
 // What `\c` stands for when `c` is one of the single-letter escapes.
 function simpleEscape(c: string): string | undefined {
   switch (c) {
-    case "n": return "\n";
-    case "t": return "\t";
-    case "r": return "\r";
-    case "b": return "\b";
-    case "f": return "\f";
-    case "v": return "\v";
+    case "n":
+      return "\n";
+    case "t":
+      return "\t";
+    case "r":
+      return "\r";
+    case "b":
+      return "\b";
+    case "f":
+      return "\f";
+    case "v":
+      return "\v";
   }
   return undefined;
 }
@@ -92,19 +163,26 @@ function escape(src: string, i: usize): [string, usize] {
   if (c === "\r" && src.charAt((i + 2) as i64) === "\n") return ["", i + 3];
   if (c === "\n" || c === "\r" || c === " " || c === " ") return ["", i + 2];
   if (c === "0" && !isDigit(src.charAt((i + 2) as i64))) return ["\0", i + 2];
-  if (isDigit(c)) throw new CompileError("E0002", "octal escapes are not allowed; use '\\x' or '\\u'", i, i + 2);
+  if (isDigit(c)) throw catalogued("E0002", "lexer.octalEscape", [], i, i + 2);
   if (c !== "x" && c !== "u") return [c, i + 2];
   // The digits run from `from` to `to`; a `\u{...}` escape ends past its `}`.
-  const braced = c === "u" && hexRun(src, i + 2, 4) < 4 && src.charAt((i + 2) as i64) === "{";
+  const braced =
+    c === "u" &&
+    hexRun(src, i + 2, 4) < 4 &&
+    src.charAt((i + 2) as i64) === "{";
   const from = braced ? i + 3 : i + 2;
   const n = hexRun(src, from, braced ? src.length : c === "x" ? 2 : 4);
-  const valid = braced ? n > 0 && src.charAt((from + n) as i64) === "}" : n === (c === "x" ? 2 : 4);
-  if (!valid) throw new CompileError("E0002", `invalid escape '\\${c}'`, i, i + 2);
+  const valid = braced
+    ? n > 0 && src.charAt((from + n) as i64) === "}"
+    : n === (c === "x" ? 2 : 4);
+  if (!valid) throw catalogued("E0002", "lexer.invalidEscape", [c], i, i + 2);
   const end = braced ? from + n + 1 : from + n;
   // Past 0x10ffff the exact value doesn't matter, so it stops growing there.
   let code: i64 = 0;
-  for (let k = from; k < from + n; k++) if (code <= 0x10ffff) code = code * 16 + hexValue(src.charAt(k as i64));
-  if (code > 0x10ffff) throw new CompileError("E0002", "unicode escape is out of range", i, end);
+  for (let k = from; k < from + n; k++)
+    if (code <= 0x10ffff) code = code * 16 + hexValue(src.charAt(k as i64));
+  if (code > 0x10ffff)
+    throw catalogued("E0002", "lexer.unicodeEscapeRange", [], i, end);
   return [String.fromCodePoint(code as u32), end];
 }
 
@@ -112,17 +190,23 @@ function escape(src: string, i: usize): [string, usize] {
 // substitution follows, and the first invalid escape in it, which only `String.raw` allows, since
 // it reads the text as written.
 /** @throws {CompileError} */
-function template(src: string, from: usize): [string, usize, boolean, CompileError | undefined] {
+function template(
+  src: string,
+  from: usize,
+): [string, usize, boolean, CompileError | undefined] {
   let value = "";
   let i = from;
   let invalid: CompileError | undefined = undefined;
   // Where the text not yet added to `value` starts, so plain runs are added in one piece.
   let run = i;
   for (;;) {
-    if (i >= src.length) throw invalid ?? new CompileError("E0002", "unterminated template literal", i);
+    if (i >= src.length)
+      throw invalid ?? catalogued("E0002", "lexer.unterminatedTemplate", [], i);
     const c = src.charAt(i as i64);
-    if (c === "`") return [value + src.slice(run as i64, i as i64), i + 1, false, invalid];
-    if (c === "$" && src.charAt((i + 1) as i64) === "{") return [value + src.slice(run as i64, i as i64), i + 2, true, invalid];
+    if (c === "`")
+      return [value + src.slice(run as i64, i as i64), i + 1, false, invalid];
+    if (c === "$" && src.charAt((i + 1) as i64) === "{")
+      return [value + src.slice(run as i64, i as i64), i + 2, true, invalid];
     if (c === "\\") {
       value += src.slice(run as i64, i as i64);
       try {
@@ -146,39 +230,86 @@ function template(src: string, from: usize): [string, usize, boolean, CompileErr
   }
 }
 
-// The end of the digits and underscores running from `from` in the given base.
+// The end of the digits running from `from` in the given base, with a `_` allowed only between two.
+/** @throws {CompileError} */
 function digits(src: string, from: usize, base: i64): usize {
   let end = from;
   for (; end < src.length; end++) {
     const c = src.charAt(end as i64);
+    if (c === "_") {
+      if (end > from && src.charAt((end - 1) as i64) === "_")
+        throw catalogued(
+          "E0002",
+          "lexer.consecutiveSeparators",
+          [],
+          end,
+          end + 1,
+        );
+      if (end === from)
+        throw catalogued("E0002", "lexer.separatorHere", [], end, end + 1);
+      continue;
+    }
     const v = hexValue(c);
-    if (c !== "_" && (v < 0 || v >= base)) break;
+    if (v < 0 || v >= base) break;
   }
+  if (end > from && src.charAt((end - 1) as i64) === "_")
+    throw catalogued("E0002", "lexer.separatorHere", [], end - 1, end);
   return end;
 }
 
 // The end of the number starting at `i`, and which kind of number it is.
+/** @throws {CompileError} */
 function number(src: string, i: usize): [usize, "int" | "float" | "bigint"] {
-  const prefix = src.charAt(i as i64) === "0" ? src.charAt((i + 1) as i64).toLowerCase() : "";
-  const base: i64 = prefix === "x" ? 16 : prefix === "o" ? 8 : prefix === "b" ? 2 : 10;
-  let end = digits(src, base === 10 ? i : i + 2, base);
+  const prefix =
+    src.charAt(i as i64) === "0"
+      ? src.charAt((i + 1) as i64).toLowerCase()
+      : "";
+  const base: i64 =
+    prefix === "x" ? 16 : prefix === "o" ? 8 : prefix === "b" ? 2 : 10;
+  const from = base === 10 ? i : i + 2;
+  let end = digits(src, from, base);
+  if (end === from && base !== 10)
+    throw catalogued(
+      "E0002",
+      base === 16
+        ? "lexer.hexDigit"
+        : base === 8
+          ? "lexer.octalDigit"
+          : "lexer.binaryDigit",
+      [],
+      i,
+      end,
+    );
   let kind: "int" | "float" | "bigint" = "int";
-  if (base === 10 && src.charAt(end as i64) === "." && src.charAt((end + 1) as i64) !== ".") {
+  if (
+    base === 10 &&
+    src.charAt(end as i64) === "." &&
+    src.charAt((end + 1) as i64) !== "."
+  ) {
     kind = "float";
     end = digits(src, end + 1, 10);
   }
   const e = src.charAt(end as i64);
-  const sign = src.charAt((end + 1) as i64);
-  if (base === 10 && (e === "e" || e === "E") && (isDigit(sign) || isDigit(src.charAt((end + 2) as i64)))) {
+  if (base === 10 && (e === "e" || e === "E")) {
     kind = "float";
-    end = digits(src, end + (sign === "+" || sign === "-" ? 2 : 1), 10);
+    const sign = src.charAt((end + 1) as i64);
+    const at = end + (sign === "+" || sign === "-" ? 2 : 1);
+    if (!isDigit(src.charAt(at as i64)))
+      throw catalogued("E0002", "lexer.digit", [], i, at);
+    end = digits(src, at, 10);
   }
-  if (kind === "int" && src.charAt(end as i64) === "n") return [end + 1, "bigint"];
+  if (kind === "int" && src.charAt(end as i64) === "n")
+    return [end + 1, "bigint"];
   return [end, kind];
 }
 
 // A comment as written, markers included, kept for the formatter and doc comments.
-export type Comment = { kind: "line" | "block" | "shebang"; text: string; start: usize; end: usize };
+export type Comment = {
+  kind: "line" | "block" | "shebang";
+  text: string;
+  start: usize;
+  end: usize;
+};
 
 // Tokens are produced on demand, because only the parser knows whether a `/` divides or
 // starts a regular expression, and lexing past an unrecognised regex could fail.
@@ -212,36 +343,60 @@ export class Lexer {
   /** @throws {CompileError} */
   regex(this: Mut<this>, slash: Ref<Token>): Token {
     // What was scanned past the slash is read again, and a `//` there may be part of the regex.
-    while (this.comments.length > 0 && this.comments[this.comments.length - 1]!.start > slash.start) this.comments.pop();
+    while (
+      this.comments.length > 0 &&
+      this.comments[this.comments.length - 1]!.start > slash.start
+    )
+      this.comments.pop();
     const src = this.src;
     this.newlineBefore = slash.newlineBefore;
     this.substitutions = [];
-    if (slash.substitutions !== undefined) this.substitutions = [...slash.substitutions!];
+    if (slash.substitutions !== undefined)
+      this.substitutions = [...slash.substitutions!];
     let i = slash.start + 1;
     let inClass = false;
     for (; src.charAt(i as i64) !== "/" || inClass; i++) {
       const c = src.charAt(i as i64);
       if (c === "" || c === "\n" || c === "\r") {
         this.i = i;
-        throw new CompileError("E0002", "unterminated regular expression", slash.start, i);
+        throw catalogued(
+          "E0002",
+          "lexer.unterminatedRegex",
+          [],
+          slash.start,
+          i,
+        );
       }
-      if (c === "\\") i++;
+      // A backslash before a line break or the end of the file escapes nothing, so the regex is unterminated.
+      const escaped = src.charAt((i + 1) as i64);
+      if (c === "\\" && escaped !== "" && escaped !== "\n" && escaped !== "\r")
+        i++;
       else if (c === "[") inClass = true;
       else if (c === "]") inClass = false;
     }
     i++;
-    for (let c = src.charAt(i as i64); identPart(c); c = src.charAt(i as i64)) i++;
+    for (let c = src.charAt(i as i64); identPart(c); c = src.charAt(i as i64))
+      i++;
     this.i = i;
-    return this.token("regex", src.slice(slash.start as i64, i as i64), slash.start);
+    return this.token(
+      "regex",
+      src.slice(slash.start as i64, i as i64),
+      slash.start,
+    );
   }
 
   // Scans on from the end of a punctuator already given, as if nothing past it had been scanned.
   resume(this: Mut<this>, after: Ref<Token>): void {
-    while (this.comments.length > 0 && this.comments[this.comments.length - 1]!.start >= after.end) this.comments.pop();
+    while (
+      this.comments.length > 0 &&
+      this.comments[this.comments.length - 1]!.start >= after.end
+    )
+      this.comments.pop();
     this.i = after.end;
     this.newlineBefore = false;
     this.substitutions = [];
-    if (after.substitutions !== undefined) this.substitutions = [...after.substitutions!];
+    if (after.substitutions !== undefined)
+      this.substitutions = [...after.substitutions!];
   }
 
   // A JSX element's text: everything from the end of `after`, the `>` or `}` before it, up to the
@@ -252,28 +407,91 @@ export class Lexer {
     const src = this.src;
     const start = this.i;
     let i = start;
-    for (let c = src.charAt(i as i64); c !== "<" && c !== "{"; c = src.charAt(i as i64)) {
-      if (c === "") throw new CompileError("E0002", "this element is never closed", after.start, after.end);
+    for (
+      let c = src.charAt(i as i64);
+      c !== "<" && c !== "{";
+      c = src.charAt(i as i64)
+    ) {
+      if (c === "")
+        throw catalogued(
+          "E0002",
+          "lexer.unclosedElement",
+          [],
+          after.start,
+          after.end,
+        );
       i++;
     }
     this.i = i;
     return this.token("string", src.slice(start as i64, i as i64), start);
   }
 
-  token(this: Mut<this>, kind: Token["kind"], text: string, start: usize): Token {
-    const t: Token = { kind, text, start, end: this.i, newlineBefore: this.newlineBefore };
+  // A JSX attribute's string after `after`, its `=`, as JSX reads one: up to the next same quote,
+  // with no escapes and across lines, given as a string token holding the text between the quotes.
+  // Undefined when the value isn't a string, with only whitespace and comments past `after` scanned.
+  /** @throws {CompileError} */
+  jsxAttribute(this: Mut<this>, after: Ref<Token>): Token | undefined {
+    this.resume(after);
+    const src = this.src;
+    for (;;) {
+      const c = src.charAt(this.i as i64);
+      const next = src.charAt((this.i + 1) as i64);
+      if (
+        c !== " " &&
+        c !== "\t" &&
+        c !== "\r" &&
+        c !== "\n" &&
+        !(c === "/" && (next === "/" || next === "*"))
+      )
+        break;
+      this.scan();
+    }
+    const start = this.i;
+    const quote = src.charAt(start as i64);
+    if (quote !== '"' && quote !== "'") return undefined;
+    const close = src.indexOf(quote, (start + 1) as i64);
+    if (close < 0)
+      throw catalogued(
+        "E0002",
+        "lexer.unterminatedString",
+        [],
+        start,
+        src.length,
+      );
+    this.i = (close as usize) + 1;
+    return this.token("string", src.slice((start + 1) as i64, close), start);
+  }
+
+  token(
+    this: Mut<this>,
+    kind: Token["kind"],
+    text: string,
+    start: usize,
+  ): Token {
+    const t: Token = {
+      kind,
+      text,
+      start,
+      end: this.i,
+      newlineBefore: this.newlineBefore,
+    };
     this.newlineBefore = false;
     return t;
   }
 
   comment(this: Mut<this>, kind: Comment["kind"], start: usize): void {
-    this.comments.push({ kind, text: this.src.slice(start as i64, this.i as i64), start, end: this.i });
+    this.comments.push({
+      kind,
+      text: this.src.slice(start as i64, this.i as i64),
+      start,
+      end: this.i,
+    });
   }
 
   // Where the line `i` is on ends, before its newline.
   lineEnd(): usize {
     const newline = this.src.indexOf("\n", this.i as i64);
-    return newline < 0 ? this.src.length : newline as usize;
+    return newline < 0 ? this.src.length : (newline as usize);
   }
 
   identEnd(from: usize): usize {
@@ -300,8 +518,16 @@ export class Lexer {
       this.comment("line", start);
     } else if (c === "/" && after === "*") {
       const close = src.indexOf("*/", (start + 2) as i64);
-      if (close < 0) throw new CompileError("E0002", "unterminated comment", start, start + 2);
-      if (src.slice(start as i64, close).includes("\n")) this.newlineBefore = true;
+      if (close < 0)
+        throw catalogued(
+          "E0002",
+          "lexer.unterminatedComment",
+          [],
+          start,
+          start + 2,
+        );
+      if (src.slice(start as i64, close).includes("\n"))
+        this.newlineBefore = true;
       this.i = (close as usize) + 2;
       this.comment("block", start);
     } else if (start === 0 && c === "#" && after === "!") {
@@ -310,7 +536,11 @@ export class Lexer {
       this.comment("shebang", start);
     } else if (c === "#" && identStart(after)) {
       this.i = this.identEnd(start + 1);
-      return this.token("private", src.slice(start as i64, this.i as i64), start);
+      return this.token(
+        "private",
+        src.slice(start as i64, this.i as i64),
+        start,
+      );
     } else if (identStart(c)) {
       this.i = this.identEnd(start);
       return this.token("ident", src.slice(start as i64, this.i as i64), start);
@@ -318,7 +548,12 @@ export class Lexer {
       const [end, kind] = number(src, start);
       this.i = end;
       return this.token(kind, src.slice(start as i64, end as i64), start);
-    } else if (c === "`" || (c === "}" && this.substitutions.length > 0 && this.substitutions[this.substitutions.length - 1]! === 0)) {
+    } else if (
+      c === "`" ||
+      (c === "}" &&
+        this.substitutions.length > 0 &&
+        this.substitutions[this.substitutions.length - 1]! === 0)
+    ) {
       return this.templatePiece(c === "`");
     } else if (c === '"' || c === "'") {
       return this.string(c);
@@ -335,7 +570,10 @@ export class Lexer {
     const [value, end, more, invalid] = template(this.src, start + 1);
     this.i = end;
     // The raw text, too, has its line endings read as LF, as JavaScript reads them.
-    const raw = this.src.slice((start + 1) as i64, (end - (more ? 2 : 1)) as i64).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+    const raw = this.src
+      .slice((start + 1) as i64, (end - (more ? 2 : 1)) as i64)
+      .replaceAll("\r\n", "\n")
+      .replaceAll("\r", "\n");
     let kind: Token["kind"] = "templateTail";
     if (opens && more) kind = "templateHead";
     else if (opens) kind = "template";
@@ -355,7 +593,14 @@ export class Lexer {
     // `this.i` keeps up with the scan, so an error leaves it where the scan stopped.
     for (this.i = run; src.charAt(this.i as i64) !== quote;) {
       const c = src.charAt(this.i as i64);
-      if (c === "" || c === "\n") throw new CompileError("E0002", "unterminated string literal", start, this.i);
+      if (c === "" || c === "\n")
+        throw catalogued(
+          "E0002",
+          "lexer.unterminatedString",
+          [],
+          start,
+          this.i,
+        );
       if (c === "\\") {
         const [escaped, end] = escape(src, this.i);
         value += src.slice(run as i64, this.i as i64) + escaped;
@@ -377,20 +622,32 @@ export class Lexer {
     let p = "";
     for (const q of PUNCT) {
       // `a?.5:1` is a conditional, so `?.` before a digit is `?` then a number.
-      if (src.startsWith(q, start as i64) && !(q === "?." && isDigit(src.charAt((start + 2) as i64)))) {
+      if (
+        src.startsWith(q, start as i64) &&
+        !(q === "?." && isDigit(src.charAt((start + 2) as i64)))
+      ) {
         p = q;
         break;
       }
     }
-    if (p === "") throw new CompileError("E0002", `unexpected character '${src.charAt(start as i64)}'`, start);
+    if (p === "")
+      throw catalogued(
+        "E0002",
+        "lexer.unexpectedCharacter",
+        [src.charAt(start as i64)],
+        start,
+      );
     this.i += p.length;
     const open = this.substitutions.length;
-    if (open > 0 && p === "{") this.substitutions[open - 1] = this.substitutions[open - 1]! + 1;
-    if (open > 0 && p === "}") this.substitutions[open - 1] = this.substitutions[open - 1]! - 1;
+    if (open > 0 && p === "{")
+      this.substitutions[open - 1] = this.substitutions[open - 1]! + 1;
+    if (open > 0 && p === "}")
+      this.substitutions[open - 1] = this.substitutions[open - 1]! - 1;
     let t = this.token("punct", p, start);
     // Inside a template's substitution every punctuator keeps them, so a JSX element there can be
     // scanned again from its `<`, `>` or `}`.
-    if (p === "/" || p === "/=" || open > 0) t.substitutions = [...this.substitutions];
+    if (p === "/" || p === "/=" || open > 0)
+      t.substitutions = [...this.substitutions];
     return t;
   }
 }
@@ -398,4 +655,14 @@ export class Lexer {
 // Scanning starts at `from`, so tokens read from inside a comment keep their offsets in the file.
 export function lexer(src: string, from: usize = 0): Lexer {
   return new Lexer(src, from);
+}
+
+// A doc comment's lines between its markers, each without its leading `*`.
+export function docText(comment: string): string {
+  const inner = comment.slice(3, (comment.length - 2) as i64);
+  return inner
+    .split("\n")
+    .map((l) => l.replace(/^\s*\* ?/, ""))
+    .join("\n")
+    .trim();
 }

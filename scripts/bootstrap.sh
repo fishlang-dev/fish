@@ -18,8 +18,12 @@ sum=$(sed -n "/^\[tarballs\]/,/^\[/s/^\"$target\" = \"\(.*\)\"$/\1/p" "$toml")
 
 if [ -n "$release" ] && [ -n "$sum" ]; then
   cache="${FISH_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/fish}/stage0/$commit"
-  if [ ! -x "$cache/bin/fishc" ]; then
-    name="fishc-${release#v}-$target.tar.gz"
+  name="fishc-${release#v}-$target.tar.gz"
+  # The tarball stays in the cache and is checked and unpacked again on every run, so the fishc run
+  # is always the one stage0.toml pins, whatever a restored or shared cache holds.
+  got=
+  if [ -f "$cache/$name" ]; then got=$(shasum -a 256 "$cache/$name" | cut -d' ' -f1); fi
+  if [ "$got" != "$sum" ]; then
     url="${releases:-https://github.com/fishlang-dev/fish/releases/download}/$release/$name"
     mkdir -p "$cache"
     echo "downloading stage 0, $url"
@@ -30,9 +34,8 @@ if [ -n "$release" ] && [ -n "$sum" ]; then
       rm -f "$cache/$name"
       exit 1
     fi
-    tar -xzf "$cache/$name" -C "$cache" --strip-components=1
-    rm -f "$cache/$name"
   fi
+  tar -xzf "$cache/$name" -C "$cache" --strip-components=1
   case " $* " in *" --stage0 "*) echo "$cache/bin/fishc"; exit 0 ;; esac
   echo "running scripts/build.fsh with stage 0, $release"
   exec "$cache/bin/fishc" run "$root/scripts/build.fsh" -- "$@"

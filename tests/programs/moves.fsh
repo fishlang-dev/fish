@@ -41,3 +41,4 @@ function main() {
 }
 // expect: 6 true false 4
 // expect: 3 10 20 2 2 2 2 true
+// spec: memory.copy normative

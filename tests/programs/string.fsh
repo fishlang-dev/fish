@@ -1,3 +1,65 @@
+// case: string_append
+class Log {
+  text: string;
+  constructor() {
+    this.text = "";
+  }
+  add(this: Mut<this>, line: string) {
+    this.text += line;
+    this.text += "\n";
+  }
+}
+
+function main() {
+  let s = "start:";
+  const before = s;
+  for (let i = 0; i < 5; i++) s += i;
+  const kept = s;
+  s += "!";
+  s += s;
+  console.log(before, kept, s);
+  let seen: string[] = [];
+  let w = "12345678";
+  for (let i = 0; i < 3; i++) {
+    w += "+";
+    seen.push(w);
+  }
+  w += "end";
+  console.log(seen.join(" "), w);
+  let parts = ["a", "b"];
+  for (let i = 0; i < 3; i++) parts[1] += "x";
+  console.log(parts.join(","));
+  let log = new Log();
+  log.add("one");
+  log.add("two");
+  console.log(log.text.length, log.text.trim());
+  let o = { name: "n" };
+  o.name += "ame" + 1;
+  const t = (o.name += "?");
+  o.name += "#";
+  console.log(o.name, t);
+  let u = "abcdefgh";
+  u += "x";
+  u += "\uD83D";
+  u += "\uDE00";
+  console.log(u.length, u === "abcdefghx😀");
+}
+// expect: start: start:01234 start:01234!start:01234!
+// expect: 12345678+ 12345678++ 12345678+++ 12345678+++end
+// expect: a,bxxx
+// expect: 8 one
+// expect: two
+// expect: name1?# name1?
+// expect: 11 true
+// case: string_append_linear
+// Copying the whole string on each append takes about 20 seconds here.
+function main() {
+  let s = "";
+  for (let i = 0; i < 400000; i++) s += "abcdefghij";
+  console.log(s.length, s.slice(0, 12), s.endsWith("hij"));
+}
+// timeout: 5
+// expect: 4000000 abcdefghijab true
 // case: string_build
 function main() {
   const s: string = "a-b-c";
@@ -417,6 +479,7 @@ function main() {
 }
 // expect: b
 // panic: index out of bounds: the len is 2 but the index is 2
+// spec: errors.panic normative
 // case: string_index_type
 function main() {
   const s = "ab";
@@ -504,11 +567,17 @@ function main() {
 }
 // error: a string's 'length' can't be changed; strings can't be changed, so build a new one instead
 // case: string_literal_option_chain
+// expect: c 2 BC null null
+// expect: 2 UP
+// An optional chain on an Option of string literals reads what it holds as a string.
+function pick(n: i64): "a" | "bc" | null { return n > 0 ? "bc" : null; }
 function main() {
-  const o: "a" | "bc" | null = "bc";
-  console.log(o?.slice(1));
+  const o = pick(1);
+  const none = pick(0);
+  console.log(o?.slice(1), o?.length, o?.toUpperCase(), none?.length, none?.toUpperCase());
+  const up: "up" | null = "up";
+  console.log(up?.length, up?.toUpperCase());
 }
-// error: optional chains on string literal types are not supported yet
 // case: string_literal_union_join
 type Dir = "up" | "down";
 function main() {
@@ -1341,4 +1410,71 @@ function main(): void {
   console.log(r1);
   console.log(r2);
   console.log(r3);
+}
+// case: string_normalize
+// expect: 1 2 1 2
+// expect: true true
+// expect: 1 3
+// expect: ﬁ fi
+// expect: 한 3
+function main() {
+  const composed = "\u00E9";
+  const decomposed = "e\u0301";
+  console.log(decomposed.normalize().length, composed.normalize("NFD").length, decomposed.normalize("NFC").length, composed.normalize("NFKD").length);
+  console.log(composed.normalize("NFD") === decomposed, decomposed.normalize() === composed);
+  console.log("\u2126".normalize().length, "\u1E9B\u0323".normalize("NFKD").length);
+  console.log("\uFB01".normalize("NFC"), "\uFB01".normalize("NFKC"));
+  const syllable = "\u1112\u1161\u11AB".normalize();
+  console.log(syllable, syllable.normalize("NFD").length);
+}
+// case: string_normalize_bad_form
+// panic: The normalization form should be one of NFC, NFD, NFKC, NFKD.
+function main() {
+  const form = "nfc";
+  console.log("a".normalize(form));
+}
+// case: string_well_formed
+// expect: true true false
+// expect: true 3 true
+function main() {
+  const lone = String.fromCharCode(0xD800);
+  const mixed = `a${lone}b`;
+  console.log("ab".isWellFormed(), "😀".isWellFormed(), mixed.isWellFormed());
+  const fixed = mixed.toWellFormed();
+  console.log(fixed.isWellFormed(), fixed.length, fixed === "a\uFFFDb");
+}
+// case: string_graphemes
+// expect: 1 4
+// expect: é|x
+// expect: 2 1 1 1 0
+// expect: 1 4
+function main() {
+  const thumb = "\u{1F44D}\u{1F3FD}";
+  console.log(thumb.graphemes().length, thumb.length);
+  console.log("e\u{301}x".graphemes().join("|"));
+  const flags = "\u{1F1FA}\u{1F1F8}\u{1F1EB}\u{1F1F7}";
+  const family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+  console.log(flags.graphemes().length, family.graphemes().length, "\r\n".graphemes().length, "\u{1100}\u{1161}\u{11A8}".graphemes().length, "".graphemes().length);
+  const conjunct = "\u{915}\u{94D}\u{937}\u{93F}";
+  console.log(conjunct.graphemes().length, conjunct.length);
+}
+// case: string_locale_compare
+// expect: 0 -1 1 -1 1
+// expect: -1 1 1
+// expect: B a b é
+// expect: -1 1
+function main() {
+  const a: string = "apple";
+  console.log(a.localeCompare("apple"), a.localeCompare("banana"), "b".localeCompare("a"), "ab".localeCompare("abc"), "abc".localeCompare("ab"));
+  // UTF-16 code units, in every locale: upper case before lower, and a surrogate below U+FF61.
+  console.log("B".localeCompare("a"), "｡".localeCompare("\u{1F600}"), "é".localeCompare("z"));
+  let names = ["b", "é", "a", "B"];
+  names.sort((x, y) => x.localeCompare(y));
+  console.log(names.join(" "));
+  console.log(comptime "a".localeCompare("b"), comptime "b".localeCompare("a"));
+}
+// case: string_locale_compare_options
+// error: 'localeCompare' takes 1 argument: Fish orders strings by UTF-16 code units in every locale, so it takes no locales or options
+function main() {
+  console.log("a".localeCompare("b", "en"));
 }

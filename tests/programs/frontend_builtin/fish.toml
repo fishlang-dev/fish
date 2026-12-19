@@ -1,0 +1,6 @@
+[package]
+name = "frontend-builtin"
+version = "0.1.0"
+
+[frontend]
+entry = "web/main.ts"

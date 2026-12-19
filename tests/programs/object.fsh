@@ -293,6 +293,10 @@ function main() {
   const d = { n: 300 };
   const o: { n: u8 } = { n: 1, ...d };
   console.log(o.n);
+}
+// case: object_spread_no_adapt_inline
+// error: type '{ n: i64 }' is not assignable to type '{ n: u8 }'
+function main() {
   const p: { n: u8 } = { n: 1, ...{ n: 70000 } };
   console.log(p.n);
 }

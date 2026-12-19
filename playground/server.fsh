@@ -69,5 +69,6 @@ async function main(): Promise<void> throws IoError {
   mkdirSync(data, { recursive: true });
   const root = join(import.meta.dir, "public");
   console.log(`playground on http://${hostname}:${port}/`);
-  await serve({ port, hostname }, playground(root, data).handler());
+  const server = await serve({ port, hostname }, playground(root, data).handler());
+  await server.finished;
 }

@@ -127,6 +127,7 @@ function main() {
   const g = () => o.n
 }
 // error: 'o' was moved, so it can't be used here
+// spec: memory.captures normative
 // case: closure_capture_released
 // Once a closure's last call is past, what it captured is free again.
 function main() {
@@ -167,6 +168,7 @@ function main() {
   print(f(10, { kind: "p", x: 5 }), new Box().scaled(3))
 }
 // expect: 337 17
+// spec: memory.captures normative
 // case: closure_catches
 // A closure that catches its own errors throws nothing.
 function t(n: i64): i64 throws i64 { if (n > 0) throw n; return 0 }
@@ -206,12 +208,15 @@ function main() {
 }
 // error: can't return a reference to 's', which belongs to this function
 // case: closure_field_initializer
-// Storing a closure in a field needs the heap, which isn't built yet.
+// An arrow initializing a field is stored as the callable its signature describes.
 class H {
   f = () => 1
 }
-function main() {}
-// error: functions stored in fields are not supported yet
+function main() {
+  const h = new H()
+  print(h.f())
+}
+// expect: 1
 // case: closure_field_type
 // A function type in a field holds a closure, boxed.
 class H {
@@ -431,6 +436,7 @@ function main() {
   print(p.n)
 }
 // error: 'p.n' can't be used here because 'p' was moved
+// spec: memory.move-closures normative
 // case: closure_move_let_copy
 // A move closure changes its own copy of a let.
 function main() {
@@ -751,12 +757,49 @@ function main() {
 }
 // expect: 4
 // case: closure_returned
-// A closure is returned through a declared function type, which boxes it.
+// With no return type written, a function returning a closure gives a callable of its signature.
 function make() {
   return () => 1
 }
-function main() { make() }
-// error: functions returned without a function return type are not supported yet
+function main() { print(make()()) }
+// expect: 1
+// case: closure_returned_capture
+// A returned closure owns what it captures.
+function adder(n: i64) {
+  return (x: i64) => x + n
+}
+function main() {
+  const add2 = adder(2)
+  print(add2(3), adder(10)(5))
+}
+// expect: 5 15
+// case: closure_returned_two
+// Each return boxes its closure into the one inferred callable.
+function pick(up: boolean) {
+  if (up) return (x: i64) => x + 1
+  return (x: i64) => x - 1
+}
+function main() {
+  print(pick(true)(5), pick(false)(5))
+}
+// expect: 6 4
+// case: closure_returned_string
+// What the closure gives widens as a let does.
+function greeter(name: string) {
+  return () => `hi ${name}`
+}
+function main() {
+  const g = greeter("fish")
+  print(g())
+}
+// expect: hi fish
+// case: closure_returned_arrow
+// An arrow giving an arrow infers its result the same way.
+function main() {
+  const mul = (a: i64) => (b: i64) => a * b
+  print(mul(3)(4))
+}
+// expect: 12
 // case: closure_run_once
 // A closure that moves out a capture runs once, so calling it takes it over.
 class O { constructor(public n: i64) {} }

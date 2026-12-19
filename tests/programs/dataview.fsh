@@ -51,3 +51,72 @@ function main() {
   const w = new DataView(new ArrayBuffer(4), 5);
   console.log(w.byteLength);
 }
+// case: dataview_unaligned_and_edges
+// expect: 8 3 84281096 2
+// A byte offset needn't be aligned, and a view may end exactly at the buffer's end.
+function main() {
+  let v = new DataView(new ArrayBuffer(8), 3);
+  v.setUint32(1, 0x05060708);
+  const end = new DataView(new ArrayBuffer(8), 6, 2);
+  console.log(v.getUint8(4), v.byteOffset, v.getUint32(1), end.byteLength);
+}
+// case: dataview_negative_offset
+// panic: RangeError: Offset is outside the bounds of the DataView
+function main() {
+  const v = new DataView(new ArrayBuffer(8));
+  console.log(v.getInt8(-1));
+}
+// case: dataview_negative_length
+// panic: RangeError: Invalid DataView length -1
+function main() {
+  const v = new DataView(new ArrayBuffer(8), 0, -1);
+  console.log(v.byteLength);
+}
+// case: dataview_negative_start
+// panic: RangeError: Start offset -1 is outside the bounds of the buffer
+function main() {
+  const v = new DataView(new ArrayBuffer(8), -1);
+  console.log(v.byteLength);
+}
+// case: dataview_set_out_of_bounds
+// panic: RangeError: Offset is outside the bounds of the DataView
+function main() {
+  let v = new DataView(new ArrayBuffer(8));
+  v.setFloat64(1, 2.5);
+}
+// case: dataview_length_huge
+// panic: RangeError: Invalid DataView length 9223372036854775807
+// A length whose end past the offset would overflow i64 is refused, not an overflow panic.
+function main() {
+  const v = new DataView(new ArrayBuffer(4), 2, 9223372036854775807);
+  console.log(v.byteLength);
+}
+// case: dataview_length_wraps_release
+// mode: release
+// panic: RangeError: Invalid DataView length 9223372036854775807
+// A length whose end past the offset wraps i64 is still refused in a release build.
+function main() {
+  const v = new DataView(new ArrayBuffer(4), 2, 9223372036854775807);
+  console.log(v.byteLength);
+}
+// case: dataview_get_wraps_release
+// mode: release
+// panic: RangeError: Offset is outside the bounds of the DataView
+function main() {
+  const v = new DataView(new ArrayBuffer(8));
+  console.log(v.getUint32(9223372036854775806));
+}
+// case: dataview_set_wraps_release
+// mode: release
+// panic: RangeError: Offset is outside the bounds of the DataView
+function main() {
+  let v = new DataView(new ArrayBuffer(8));
+  v.setUint16(9223372036854775807, 1);
+}
+// case: dataview_negative_offset_release
+// mode: release
+// panic: RangeError: Offset is outside the bounds of the DataView
+function main() {
+  let v = new DataView(new ArrayBuffer(8));
+  v.setBigInt64(-9223372036854775807, 1n);
+}

@@ -77,20 +77,65 @@ function main() {
 function main() {
   const a: Option<Atomic<i64>> = new Atomic(1);
   a!.add(2);
-  console.log(a!.load());
+}
+// case: atomic_boolean_through_unwrap
+// error: 'store' works on the 'Atomic' where it lives, so call it on a variable or a field; narrow the Option
+function main() {
   const b: Option<Atomic<boolean>> = new Atomic(true);
   b!.store(false);
-  console.log(b!.load());
+}
+// case: lock_through_unwrap
+// error: 'update' works on the 'Lock' where it lives, so call it on a variable or a field; narrow the Option
+function main() {
   const c: Option<Lock<i64>> = new Lock(1);
   c!.update((v) => { v += 5; });
-  console.log(c!.update((v) => v + 0));
+}
+// case: cell_through_unwrap
+// error: 'set' works on the 'Cell' where it lives, so call it on a variable or a field; narrow the Option
+function main() {
   const d: Option<Cell<i64>> = new Cell(1);
   d!.set(7);
-  console.log(d!.get());
 }
 // case: atomic_wrong_argument
 // error: is not assignable to parameter of type 'i64'
 function main() {
   const a = new Atomic(1);
   a.store("two");
+}
+// case: atomic_max_min_bits
+// expect: 5 9 9 2
+// expect: 2 200 200 10
+// expect: 12 8 14 6
+// expect: true false false true
+// expect: true true true
+function main() {
+  const a = new Atomic(5);
+  const m = a.max(9);
+  const kept = a.max(3);
+  const was = a.min(2);
+  console.log(m, kept, was, a.load());
+  const u: Atomic<u8> = new Atomic(2);
+  const before = u.max(200);
+  const bigger = u.min(250);
+  const lower = u.min(10);
+  console.log(before, bigger, lower, u.load());
+  const b = new Atomic(12);
+  const anded = b.and(10);
+  const ored = b.or(6);
+  const xored = b.xor(8);
+  console.log(anded, ored, xored, b.load());
+  const flag = new Atomic(true);
+  const andWas = flag.and(false);
+  const orWas = flag.or(false);
+  const xorWas = flag.xor(true);
+  console.log(andWas, orWas, xorWas, flag.load());
+  const f = new Atomic(false);
+  f.or(true);
+  console.log(f.load(), f.xor(false), f.and(false));
+}
+// case: atomic_max_boolean
+// error: 'max' needs an integer 'Atomic', not 'Atomic<boolean>'
+function main() {
+  const a = new Atomic(true);
+  a.max(false);
 }

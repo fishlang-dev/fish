@@ -411,3 +411,57 @@ class Counter<T> {
 function main() {
   print(new Counter<i64>(1).n, new Counter<string>("s").n)
 }
+// case: generic_bound_after_literal_argument
+// A bound naming a type parameter its literal argument narrowed reads the literal.
+function same<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  console.log(same(1, { k: 2 }));
+}
+// error: type '{ k: i64 }' does not satisfy the constraint '{ k: 1 }'
+// case: generic_bound_after_literal_argument_kept
+// The same call with a value typed as the literal.
+function same<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  const v: { k: 2 } = { k: 2 };
+  console.log(same(2, v));
+}
+// expect: 2
+// case: generic_bound_after_literal_argument_object_literal
+// An object literal's literal field is retyped against the bound, as TypeScript infers it.
+function same<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  console.log(same(1, { k: 1 }));
+  console.log(same(2, { k: 2, extra: "x" }));
+}
+// expect: 1
+// expect: 2
+// case: generic_bound_after_literal_argument_nested
+// The literal is retyped through a nested object, an array of objects, and beside a spread.
+function same<K extends 1 | 2, V extends { a: { k: K } }>(k: K, v: V): K {
+  return v.a.k;
+}
+function count<K extends 1 | 2, V extends { k: K }>(k: K, vs: V[]): usize {
+  return vs.length;
+}
+function spread<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  console.log(same(1, { a: { k: 1 } }), count(1, [{ k: 1 }, { k: 1 }]), spread(1, { ...{ j: 2 }, k: 1 }));
+}
+// expect: 1 2 1
+// case: generic_bound_after_literal_argument_spread_over
+// A spread after the field gives its value, which the literal doesn't narrow.
+function spread<K extends 1 | 2, V extends { k: K }>(k: K, v: V): K {
+  return v.k;
+}
+function main() {
+  console.log(spread(1, { k: 1, ...{ k: 2 } }));
+}
+// error: does not satisfy the constraint '{ k: 1 }'

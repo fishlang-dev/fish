@@ -1,0 +1,9 @@
+{
+  "cart.items": "{count, plural, one {# товар} few {# товара} many {# товаров} other {# товара}}",
+  "greeting": "Привет, {name}!",
+  "party": "{host} приглашает {guests} гостей",
+  "pronoun": "{gender, select, female {Она} male {Он} other {Они}} ответили",
+  "place": "{pos}-е место",
+  "total": "Итого: {amount, number}",
+  "title": "Добро пожаловать"
+}

@@ -1,42 +1,127 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { isToken } from "./lexer.fsh";
 import {
-  accessorOf, allowingIn, block, isReserved, type AssignOp, type BinaryOp, type Cursor, type Parse, type Expr, type ObjectProp, type Stmt, type Param, type TypeNode,
-  type MatchArm, type Pattern, type TypeParam, type UnaryOp,
+  accessorOf,
+  allowingIn,
+  block,
+  isReserved,
+  NEST_ARM,
+  NEST_BINARY,
+  NEST_BODY,
+  NEST_EXPRESSION,
+  NEST_UNARY,
+  type AssignOp,
+  type BinaryOp,
+  type Cursor,
+  type Parse,
+  type Expr,
+  type ObjectProp,
+  type Stmt,
+  type Param,
+  type TypeNode,
+  type MatchArm,
+  type Pattern,
+  type TypeParam,
+  type UnaryOp,
 } from "./parser.fsh";
 import { classNode, decoratorList } from "./declarations.fsh";
 import { matchPattern, toPattern } from "./patterns.fsh";
-import { isPropertyName, parameters, propertyName, returnAnnotation, throwsClause, type, typeParameters } from "./types.fsh";
+import {
+  isPropertyName,
+  parameters,
+  propertyName,
+  returnAnnotation,
+  throwsClause,
+  type,
+  typeParameters,
+} from "./types.fsh";
 import { nextId } from "./ids.fsh";
 import { jsx } from "./jsx.fsh";
 
 // The expression grammar: recursive descent, with Pratt parsing for binary operators.
 
 const BINARY_OPERATORS: BinaryOp[] = [
-  "??", "||", "&&", "|", "^", "&", "===", "!==", "==", "!=", "<", "<=", ">", ">=", "instanceof", "in",
-  "<<", ">>", ">>>", "+", "-", "*", "/", "%", "**",
+  "??",
+  "||",
+  "&&",
+  "|",
+  "^",
+  "&",
+  "===",
+  "!==",
+  "==",
+  "!=",
+  "<",
+  "<=",
+  ">",
+  ">=",
+  "instanceof",
+  "in",
+  "<<",
+  ">>",
+  ">>>",
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "**",
 ];
 
 // Binding power of each binary operator, as in TypeScript. All are left-associative but `**`.
 function precedence(op: BinaryOp): usize {
   switch (op) {
-    case "??": return 1;
-    case "||": return 2;
-    case "&&": return 3;
-    case "|": return 4;
-    case "^": return 5;
-    case "&": return 6;
-    case "===": case "!==": case "==": case "!=": return 7;
-    case "<": case "<=": case ">": case ">=": case "instanceof": case "in": return 8;
-    case "<<": case ">>": case ">>>": return 9;
-    case "+": case "-": return 10;
-    case "*": case "/": case "%": return 11;
-    case "**": return 12;
+    case "??":
+      return 1;
+    case "||":
+      return 2;
+    case "&&":
+      return 3;
+    case "|":
+      return 4;
+    case "^":
+      return 5;
+    case "&":
+      return 6;
+    case "===":
+    case "!==":
+    case "==":
+    case "!=":
+      return 7;
+    case "<":
+    case "<=":
+    case ">":
+    case ">=":
+    case "instanceof":
+    case "in":
+      return 8;
+    case "<<":
+    case ">>":
+    case ">>>":
+      return 9;
+    case "+":
+    case "-":
+      return 10;
+    case "*":
+    case "/":
+    case "%":
+      return 11;
+    case "**":
+      return 12;
   }
   return 0;
 }
 
-const UNARY_OPERATORS: UnaryOp[] = ["-", "+", "!", "~", "typeof", "void", "delete", "await"];
+const UNARY_OPERATORS: UnaryOp[] = [
+  "-",
+  "+",
+  "!",
+  "~",
+  "typeof",
+  "void",
+  "delete",
+  "await",
+];
 
 function unaryOperator(text: string): UnaryOp | undefined {
   return UNARY_OPERATORS.find((op) => op === text);
@@ -56,10 +141,24 @@ export function sequence(c: Mut<Cursor>): Expr {
 // One expression without a top-level comma: an argument, an element, an initializer.
 /** @throws {CompileError} */
 export function expression(c: Mut<Cursor>): Expr {
+  c.enter(NEST_EXPRESSION);
+  const e = assignment(c);
+  c.depth -= NEST_EXPRESSION;
+  return e;
+}
+
+/** @throws {CompileError} */
+function assignment(c: Mut<Cursor>): Expr {
   if (c.at("yield")) return yieldExpression(c);
   const arrow = atArrow(c) ? arrowFunction(c) : undefined;
   if (arrow !== undefined) return arrow!;
   const target = pipeline(c);
+  return assignTail(c, target);
+}
+
+// `target`, or the assignment it is the left side of.
+/** @throws {CompileError} */
+function assignTail(c: Mut<Cursor>, target: Expr): Expr {
   const found = assignOperator(c);
   if (found === undefined) return target;
   const [op, width] = found!;
@@ -68,17 +167,38 @@ export function expression(c: Mut<Cursor>): Expr {
   const value = expression(c);
   if (op === "=" && (target.kind === "object" || target.kind === "array")) {
     const [targetStart, valueEnd] = [target.start, value.end];
-    return { id: nextId(c.ids), kind: "destructure", pattern: toPattern(c, target), value, start: targetStart, end: valueEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "destructure",
+      pattern: toPattern(c, target),
+      value,
+      start: targetStart,
+      end: valueEnd,
+    };
   }
   const targetStart: usize = target.start;
   const valueEnd: usize = value.end;
-  return { id: nextId(c.ids), kind: "assign", op, target, value, start: targetStart, end: valueEnd };
+  return {
+    id: nextId(c.ids),
+    kind: "assign",
+    op,
+    target,
+    value,
+    start: targetStart,
+    end: valueEnd,
+  };
 }
 
 // What can start an arrow function; the head is then tried in full before committing.
 /** @throws {CompileError} */
 function atArrow(c: Mut<Cursor>): boolean {
-  return c.at("(") || c.at("<") || c.at("async") || c.at("move") || (c.peek().kind === "ident" && isToken(c.peek(1), "=>"));
+  return (
+    c.at("(") ||
+    c.at("<") ||
+    c.at("async") ||
+    c.at("move") ||
+    (c.peek().kind === "ident" && isToken(c.peek(1), "=>"))
+  );
 }
 
 // The head decides: `(a)` and `(a) => a` differ only at the `=>`, so the head is parsed on a
@@ -88,31 +208,79 @@ function arrowFunction(c: Mut<Cursor>): Expr | undefined {
   const start = c.peek().start;
   const head = c.attempt((c) => arrowHead(c));
   if (head === undefined) return undefined;
+  c.enter(NEST_BODY);
   const body: Expr | Stmt[] = c.at("{") ? block(c) : expression(c);
+  c.depth -= NEST_BODY;
   const h = head;
-  let arrow: Extract<Expr, { kind: "arrow" }> = { id: nextId(c.ids), kind: "arrow", move: h.move, async: h.async, typeParams: h.typeParams, params: h.params, returnType: h.returnType, body, start, end: c.end() };
+  let arrow: Extract<Expr, { kind: "arrow" }> = {
+    id: nextId(c.ids),
+    kind: "arrow",
+    move: h.move,
+    async: h.async,
+    typeParams: h.typeParams,
+    params: h.params,
+    returnType: h.returnType,
+    body,
+    start,
+    end: c.end(),
+  };
   if (h.throws !== undefined) arrow.throws = h.throws;
   return arrow;
 }
 
 // What an arrow function has before its body.
-type ArrowHead = { move: boolean; async: boolean; typeParams: TypeParam[]; params: Param[]; returnType: TypeNode | undefined; throws?: TypeNode };
+type ArrowHead = {
+  move: boolean;
+  async: boolean;
+  typeParams: TypeParam[];
+  params: Param[];
+  returnType: TypeNode | undefined;
+  throws?: TypeNode;
+};
 
 /** @throws {CompileError} */
 function arrowHead(c: Mut<Cursor>): ArrowHead {
   // `move` makes a closure take over what it captures. Like `async`, `move => 1` takes a
   // parameter named `move`, and `move(x)` without `=>` is a call.
-  const move = c.at("move") && !isToken(c.peek(1), "=>") && !c.peek(1).newlineBefore && c.eat("move");
+  const move =
+    c.at("move") &&
+    !isToken(c.peek(1), "=>") &&
+    !c.peek(1).newlineBefore &&
+    c.eat("move");
   // `async => 1` takes a parameter named `async`; `async(x)` without `=>` is a call.
-  const async = c.at("async") && !isToken(c.peek(1), "=>") && !c.peek(1).newlineBefore && c.eat("async");
+  const async =
+    c.at("async") &&
+    !isToken(c.peek(1), "=>") &&
+    !c.peek(1).newlineBefore &&
+    c.eat("async");
   let typeParams: TypeParam[] = [];
   let params: Param[];
   let returnType: TypeNode | undefined = undefined;
   let throws: TypeNode | undefined = undefined;
   if (c.peek().kind === "ident" && isToken(c.peek(1), "=>")) {
     const name = c.ident();
-    const pattern: Pattern = { id: nextId(c.ids), kind: "ident", name: name.text, start: name.start, end: name.end };
-    params = [{ id: nextId(c.ids), pattern, type: undefined, optional: false, rest: false, default: undefined, modifiers: [], decorators: [], comptime: false, start: name.start, end: name.end }];
+    const pattern: Pattern = {
+      id: nextId(c.ids),
+      kind: "ident",
+      name: name.text,
+      start: name.start,
+      end: name.end,
+    };
+    params = [
+      {
+        id: nextId(c.ids),
+        pattern,
+        type: undefined,
+        optional: false,
+        rest: false,
+        default: undefined,
+        modifiers: [],
+        decorators: [],
+        comptime: false,
+        start: name.start,
+        end: name.end,
+      },
+    ];
   } else {
     typeParams = typeParameters(c);
     params = parameters(c);
@@ -120,7 +288,7 @@ function arrowHead(c: Mut<Cursor>): ArrowHead {
     throws = throwsClause(c);
   }
   // No line break may come before `=>`, as in JavaScript.
-  if (c.peek().newlineBefore) throw c.error("expected '=>'");
+  if (c.peek().newlineBefore) throw c.error("parser.expected", ["=>"]);
   c.expect("=>");
   let head: ArrowHead = { move, async, typeParams, params, returnType };
   if (throws !== undefined) head.throws = throws;
@@ -131,7 +299,14 @@ function arrowHead(c: Mut<Cursor>): ArrowHead {
 // standing for the value on the left. A right side that never uses `%` is an error there too.
 /** @throws {CompileError} */
 function pipeline(c: Mut<Cursor>): Expr {
-  let value = conditional(c);
+  const first = conditional(c);
+  return pipeTail(c, first);
+}
+
+// `first`, or the pipeline it starts.
+/** @throws {CompileError} */
+function pipeTail(c: Mut<Cursor>, first: Expr): Expr {
+  let value = first;
   while (c.eat("|>")) {
     const [inPipe, topicUsed] = [c.inPipe, c.topicUsed];
     c.inPipe = true;
@@ -140,27 +315,93 @@ function pipeline(c: Mut<Cursor>): Expr {
     const used = c.topicUsed;
     c.inPipe = inPipe;
     c.topicUsed = topicUsed;
-    if (!used) throw new CompileError("E0004", "the right side of '|>' must use the topic '%'", body.start, body.end);
+    if (!used)
+      throw catalogued("E0004", "parser.pipeTopic", [], body.start, body.end);
     const valueStart: usize = value.start;
     const bodyEnd: usize = body.end;
-    value = { id: nextId(c.ids), kind: "pipe", value, body, start: valueStart, end: bodyEnd };
+    value = {
+      id: nextId(c.ids),
+      kind: "pipe",
+      value,
+      body,
+      start: valueStart,
+      end: bodyEnd,
+    };
   }
   return value;
 }
 
 /** @throws {CompileError} */
 function conditional(c: Mut<Cursor>): Expr {
-  const cond = binary(c);
-  if (!c.eat("?")) return cond;
-  const then = allowingIn(c, true, (c) => expression(c));
-  c.expect(":");
-  const otherwise = expression(c);
-  const condStart: usize = cond.start;
-  const otherwiseEnd: usize = otherwise.end;
-  return { id: nextId(c.ids), kind: "conditional", cond, then, else: otherwise, start: condStart, end: otherwiseEnd };
+  const first = binary(c);
+  if (!c.at("?")) return first;
+  // `a ? b : c ? d : e` is read as a chain in a loop, so a long one doesn't recurse per arm. Later
+  // stages still walk it as nested, so each arm costs `NEST_ARM`. An alternate that isn't another
+  // condition ends it as `expression` would.
+  let conds = [first];
+  let thens: Expr[] = [];
+  for (;;) {
+    c.expect("?");
+    thens.push(allowingIn(c, true, (c) => expression(c)));
+    c.expect(":");
+    if (c.at("yield") || atArrow(c)) {
+      const last = expression(c);
+      return chained(c, conds, thens, last);
+    }
+    const next = binary(c);
+    if (!c.at("?")) {
+      const piped = pipeTail(c, next);
+      const last = assignTail(c, piped);
+      return chained(c, conds, thens, last);
+    }
+    c.enter(NEST_ARM);
+    conds.push(next);
+  }
 }
 
-const ASSIGN_OPERATORS: AssignOp[] = ["=", "+=", "-=", "*=", "/=", "%=", "**=", "&=", "|=", "^=", "&&=", "||=", "??="];
+// The conditionals of a chain, innermost first, around its last alternate, given back the cost of
+// each arm after the first.
+function chained(
+  c: Mut<Cursor>,
+  conds: Mut<Expr[]>,
+  thens: Mut<Expr[]>,
+  last: Expr,
+): Expr {
+  c.depth -= NEST_ARM * (conds.length - 1);
+  let e = last;
+  while (conds.length > 0) {
+    const cond = conds.pop()!;
+    const then = thens.pop()!;
+    const condStart: usize = cond.start;
+    const end: usize = e.end;
+    e = {
+      id: nextId(c.ids),
+      kind: "conditional",
+      cond,
+      then,
+      else: e,
+      start: condStart,
+      end,
+    };
+  }
+  return e;
+}
+
+const ASSIGN_OPERATORS: AssignOp[] = [
+  "=",
+  "+=",
+  "-=",
+  "*=",
+  "/=",
+  "%=",
+  "**=",
+  "&=",
+  "|=",
+  "^=",
+  "&&=",
+  "||=",
+  "??=",
+];
 
 // Like `>>`, `>>=`, `>>>=` and `<<=` arrive as separate adjacent tokens and are rejoined here.
 /** @throws {CompileError} */
@@ -190,36 +431,98 @@ function yieldExpression(c: Mut<Cursor>): Expr {
   const start = c.expect("yield").start;
   const delegate = c.eat("*");
   const t = c.token();
-  const ends = t.newlineBefore || t.kind === "eof" || c.atAny([")", "]", "}", ",", ";", ":"]);
+  const ends =
+    t.newlineBefore ||
+    t.kind === "eof" ||
+    c.atAny([")", "]", "}", ",", ";", ":"]);
   const value = delegate || !ends ? expression(c) : undefined;
-  return { id: nextId(c.ids), kind: "yield", value, delegate, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "yield",
+    value,
+    delegate,
+    start,
+    end: c.end(),
+  };
 }
 
 /** @throws {CompileError} */
 function binary(c: Mut<Cursor>, minPrecedence: usize = 0): Expr {
-  const startsUnary = unaryOperator(c.peek().text) !== undefined && (c.peek().kind === "punct" || c.peek().kind === "ident");
+  c.enter(NEST_BINARY);
+  const e = binaryAbove(c, minPrecedence);
+  c.depth -= NEST_BINARY;
+  return e;
+}
+
+/** @throws {CompileError} */
+function binaryAbove(c: Mut<Cursor>, minPrecedence: usize): Expr {
+  const startsUnary =
+    unaryOperator(c.peek().text) !== undefined &&
+    (c.peek().kind === "punct" || c.peek().kind === "ident");
   let left = unary(c);
   for (;;) {
     const found = binaryOperator(c);
     if (atTypeOperator(c) && minPrecedence < precedence("<")) {
-      const kind: "as" | "satisfies" = c.next().text === "as" ? "as" : "satisfies";
+      const word = c.next().text;
+      if (word === "matches" && atPattern(c)) {
+        const pattern = matchPattern(c);
+        const leftStart: usize = left.start;
+        const patternEnd: usize = pattern.end;
+        left = {
+          id: nextId(c.ids),
+          kind: "matchesPattern",
+          expr: left,
+          pattern,
+          start: leftStart,
+          end: patternEnd,
+        };
+        continue;
+      }
       const t = type(c);
       const leftStart: usize = left.start;
       const tEnd: usize = t.end;
-      left = { id: nextId(c.ids), kind, expr: left, type: t, start: leftStart, end: tEnd };
+      if (word === "matches")
+        left = {
+          id: nextId(c.ids),
+          kind: "matches",
+          expr: left,
+          type: t,
+          start: leftStart,
+          end: tEnd,
+        };
+      else {
+        const kind: "as" | "satisfies" = word === "as" ? "as" : "satisfies";
+        left = {
+          id: nextId(c.ids),
+          kind,
+          expr: left,
+          type: t,
+          start: leftStart,
+          end: tEnd,
+        };
+      }
       continue;
     }
     if (found === undefined) return left;
     const [op, width] = found!;
     if (precedence(op) <= minPrecedence) return left;
     // TypeScript rejects `-a ** b` rather than pick a meaning for it.
-    if (op === "**" && startsUnary && left.kind === "unary") throw c.error("parenthesise the left side of '**'");
+    if (op === "**" && startsUnary && left.kind === "unary")
+      throw c.error("parser.parenthesisePower", []);
     c.pos += width;
     // Right-associative: `a ** b ** c` is `a ** (b ** c)`.
     const right = binary(c, op === "**" ? precedence(op) - 1 : precedence(op));
     const leftStart: usize = left.start;
     const rightEnd: usize = right.end;
-    left = { id: nextId(c.ids), kind: "binary", op, left, right, start: leftStart, end: rightEnd };
+    left = {
+      id: nextId(c.ids),
+      kind: "binary",
+      op,
+      left,
+      right,
+      start: leftStart,
+      end: rightEnd,
+    };
   }
 }
 
@@ -232,13 +535,46 @@ function atComptime(c: Mut<Cursor>): boolean {
   const next = c.token(1);
   if (next.newlineBefore) return false;
   if (["string", "int", "float", "bigint"].includes(next.kind)) return true;
-  return next.kind === "ident" && !["in", "instanceof", "as", "satisfies"].includes(next.text);
+  return (
+    next.kind === "ident" &&
+    !["in", "instanceof", "as", "satisfies"].includes(next.text)
+  );
 }
 
-// `as` and `satisfies` bind like relational operators, and only on the same line.
+// Whether `matches` is followed by a match pattern rather than a template literal type: a
+// destructuring, `_`, a number, boolean or null, a character range, or a name called or followed
+// by `@`. A string or a template stays a type, which matches the same strings.
+/** @throws {CompileError} */
+function atPattern(c: Mut<Cursor>): boolean {
+  if (
+    c.at("{") ||
+    c.at("[") ||
+    c.at("_") ||
+    c.at("true") ||
+    c.at("false") ||
+    c.at("null") ||
+    c.at("-")
+  )
+    return true;
+  const first = c.token();
+  if (first.kind === "int" || first.kind === "float" || first.kind === "bigint")
+    return true;
+  if (first.kind === "string") return isToken(c.token(1), ".");
+  let i: usize = 0;
+  while (c.token(i).kind === "ident" && isToken(c.token(i + 1), ".")) i += 2;
+  if (c.token(i).kind !== "ident") return false;
+  const after = c.token(i + 1);
+  return isToken(after, "(") || isToken(after, "@");
+}
+
+// `as`, `satisfies` and `matches` bind like relational operators, and only on the same line, where
+// TypeScript gives a name after an expression no meaning.
 /** @throws {CompileError} */
 function atTypeOperator(c: Mut<Cursor>): boolean {
-  return (c.at("as") || c.at("satisfies")) && !c.peek().newlineBefore;
+  return (
+    (c.at("as") || c.at("satisfies") || c.at("matches")) &&
+    !c.peek().newlineBefore
+  );
 }
 
 // The operator at the cursor and how many tokens it spans. The lexer emits `>` alone so that
@@ -276,7 +612,45 @@ function adjacent(c: Mut<Cursor>, i: usize, text: string): boolean {
 
 // The words a type can begin with in lower case: the types every program has, and what TypeScript
 // writes before one.
-const LOWER_TYPES = ["string", "number", "boolean", "bigint", "any", "unknown", "never", "void", "object", "symbol", "undefined", "null", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "const", "this", "readonly", "keyof", "typeof", "unique", "infer", "new", "abstract", "asserts", "import"];
+const LOWER_TYPES = [
+  "string",
+  "number",
+  "boolean",
+  "bigint",
+  "any",
+  "unknown",
+  "never",
+  "void",
+  "object",
+  "symbol",
+  "undefined",
+  "null",
+  "i8",
+  "i16",
+  "i32",
+  "i64",
+  "i128",
+  "isize",
+  "u8",
+  "u16",
+  "u32",
+  "u64",
+  "u128",
+  "usize",
+  "f32",
+  "f64",
+  "const",
+  "this",
+  "readonly",
+  "keyof",
+  "typeof",
+  "unique",
+  "infer",
+  "new",
+  "abstract",
+  "asserts",
+  "import",
+];
 
 // Whether a name after `<` reads as an HTML element's: lower case, and no type of the language's.
 function elementName(name: string): boolean {
@@ -292,23 +666,50 @@ function assertion(c: Mut<Cursor>): Expr {
   c.expect(">");
   const expr = unary(c);
   const exprEnd: usize = expr.end;
-  return { id: nextId(c.ids), kind: "assertion", type: asserted, expr, start: open.start, end: exprEnd };
+  return {
+    id: nextId(c.ids),
+    kind: "assertion",
+    type: asserted,
+    expr,
+    start: open.start,
+    end: exprEnd,
+  };
 }
 
 /** @throws {CompileError} */
 export function unary(c: Mut<Cursor>): Expr {
+  c.enter(NEST_UNARY);
+  const e = prefixed(c);
+  c.depth -= NEST_UNARY;
+  return e;
+}
+
+/** @throws {CompileError} */
+function prefixed(c: Mut<Cursor>): Expr {
   const t = c.token();
   // A throw expression, as the TC39 proposal has it, as in `x ?? throw err`.
   if (c.eat("throw")) {
     const value = unary(c);
     const valueEnd: usize = value.end;
-    return { id: nextId(c.ids), kind: "throw", value, start: t.start, end: valueEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "throw",
+      value,
+      start: t.start,
+      end: valueEnd,
+    };
   }
   if (atComptime(c)) {
     c.next();
     const expr = unary(c);
     const exprEnd: usize = expr.end;
-    return { id: nextId(c.ids), kind: "comptime", expr, start: t.start, end: exprEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "comptime",
+      expr,
+      start: t.start,
+      end: exprEnd,
+    };
   }
   // `unsafe { expr }` gives `expr`'s value; like `comptime {`, it is a syntax error in TypeScript.
   if (c.at("unsafe") && isToken(c.peek(1), "{") && !c.peek(1).newlineBefore) {
@@ -317,7 +718,13 @@ export function unary(c: Mut<Cursor>): Expr {
     const expr = expression(c);
     c.eat(";");
     c.expect("}");
-    return { id: nextId(c.ids), kind: "unsafe", expr, start: t.start, end: c.end() };
+    return {
+      id: nextId(c.ids),
+      kind: "unsafe",
+      expr,
+      start: t.start,
+      end: c.end(),
+    };
   }
   if (c.at("<")) {
     // A JSX element first: `<T>x` read as one runs on to a closing tag it never finds.
@@ -328,7 +735,10 @@ export function unary(c: Mut<Cursor>): Expr {
     // An HTML element's name is no type, so what failed there was an element; so was what reads
     // as an assertion with a tag right after it.
     const tag = c.token(1);
-    const cast = tag.kind === "ident" && elementName(tag.text) ? undefined : c.attempt((c) => assertion(c));
+    const cast =
+      tag.kind === "ident" && elementName(tag.text)
+        ? undefined
+        : c.attempt((c) => assertion(c));
     if (cast !== undefined && !c.at("<")) return cast;
     c.pos = at;
     c.rescan();
@@ -339,14 +749,30 @@ export function unary(c: Mut<Cursor>): Expr {
     const operand = unary(c);
     const operandEnd: usize = operand.end;
     const op: "++" | "--" = t.text === "++" ? "++" : "--";
-    return { id: nextId(c.ids), kind: "update", op, prefix: true, operand, start: t.start, end: operandEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "update",
+      op,
+      prefix: true,
+      operand,
+      start: t.start,
+      end: operandEnd,
+    };
   }
   const op = unaryOperator(t.text);
-  if (op === undefined || (t.kind !== "punct" && t.kind !== "ident")) return postfix(c);
+  if (op === undefined || (t.kind !== "punct" && t.kind !== "ident"))
+    return postfix(c);
   c.next();
   const operand = unary(c);
   const operandEnd: usize = operand.end;
-  return { id: nextId(c.ids), kind: "unary", op: op!, operand, start: t.start, end: operandEnd };
+  return {
+    id: nextId(c.ids),
+    kind: "unary",
+    op: op!,
+    operand,
+    start: t.start,
+    end: operandEnd,
+  };
 }
 
 // A newline before `++` or `--` ends the expression instead, as in JavaScript.
@@ -365,7 +791,15 @@ function postfix(c: Mut<Cursor>): Expr {
   const op = c.next();
   const update: "++" | "--" = op.text === "++" ? "++" : "--";
   const eStart: usize = e.start;
-  return { id: nextId(c.ids), kind: "update", op: update, prefix: false, operand: e, start: eStart, end: op.end };
+  return {
+    id: nextId(c.ids),
+    kind: "update",
+    op: update,
+    prefix: false,
+    operand: e,
+    start: eStart,
+    end: op.end,
+  };
 }
 
 // Member accesses, calls, tagged templates and `!` after `e`. Without `calls`, it stops
@@ -379,32 +813,96 @@ function chain(c: Mut<Cursor>, head: Expr, calls: boolean): Expr {
     const optional = calls && c.eat("?.");
     if (c.eat("[")) {
       const index = allowingIn(c, true, (c) => sequence(c));
-      e = { id: nextId(c.ids), kind: "index", object: e, index, optional, start, end: c.expect("]").end };
+      e = {
+        id: nextId(c.ids),
+        kind: "index",
+        object: e,
+        index,
+        optional,
+        start,
+        end: c.expect("]").end,
+      };
     } else if (c.eat(".") || (optional && !c.at("(") && !c.at("<"))) {
-      e = { id: nextId(c.ids), kind: "member", object: e, name: propertyKey(c), optional, start, end: c.end() };
+      e = {
+        id: nextId(c.ids),
+        kind: "member",
+        object: e,
+        name: propertyKey(c),
+        optional,
+        start,
+        end: c.end(),
+      };
     } else if (calls && (c.at("(") || c.at("<"))) {
       // After `?.` a `<` can only start type arguments, so a failure there is a real error.
       let typeArgs: TypeNode[] | undefined = [];
-      if (c.at("<")) typeArgs = optional ? typeArguments(c, true) : c.attempt((c) => typeArguments(c, false));
+      if (c.at("<"))
+        typeArgs = optional
+          ? typeArguments(c, true)
+          : c.attempt((c) => typeArguments(c, false));
       if (typeArgs === undefined) return e;
       const written = typeArgs;
       if (c.at("(")) {
         c.next();
         const args = c.list((c) => element(c), ")");
-        e = { id: nextId(c.ids), kind: "call", callee: e, typeArgs: written, args, optional, start, end: c.end() };
+        e = {
+          id: nextId(c.ids),
+          kind: "call",
+          callee: e,
+          typeArgs: written,
+          args,
+          optional,
+          start,
+          end: c.end(),
+        };
       } else if (atTemplate(c)) {
         const quoted = template(c);
         const quotedEnd: usize = quoted.end;
-        e = { id: nextId(c.ids), kind: "tagged", tag: e, typeArgs: written, template: quoted, start, end: quotedEnd };
+        e = {
+          id: nextId(c.ids),
+          kind: "tagged",
+          tag: e,
+          typeArgs: written,
+          template: quoted,
+          start,
+          end: quotedEnd,
+        };
       } else {
-        e = { id: nextId(c.ids), kind: "instantiation", expr: e, typeArgs: written, start, end: c.end() };
+        e = {
+          id: nextId(c.ids),
+          kind: "instantiation",
+          expr: e,
+          typeArgs: written,
+          start,
+          end: c.end(),
+        };
       }
     } else if (atTemplate(c)) {
-      const quoted = template(c, e.kind === "member" && e.name === "raw" && !e.optional && e.object.kind === "ident" && e.object.name === "String");
+      const quoted = template(
+        c,
+        e.kind === "member" &&
+          e.name === "raw" &&
+          !e.optional &&
+          e.object.kind === "ident" &&
+          e.object.name === "String",
+      );
       const quotedEnd: usize = quoted.end;
-      e = { id: nextId(c.ids), kind: "tagged", tag: e, typeArgs: [], template: quoted, start, end: quotedEnd };
+      e = {
+        id: nextId(c.ids),
+        kind: "tagged",
+        tag: e,
+        typeArgs: [],
+        template: quoted,
+        start,
+        end: quotedEnd,
+      };
     } else if (c.at("!") && !t.newlineBefore) {
-      e = { id: nextId(c.ids), kind: "nonNull", expr: e, start, end: c.next().end };
+      e = {
+        id: nextId(c.ids),
+        kind: "nonNull",
+        expr: e,
+        start,
+        end: c.next().end,
+      };
     } else {
       return e;
     }
@@ -414,7 +912,8 @@ function chain(c: Mut<Cursor>, head: Expr, calls: boolean): Expr {
 // Property names after `.` may be reserved words, as in `a.default`.
 /** @throws {CompileError} */
 function propertyKey(c: Mut<Cursor>): string {
-  if (c.peek().kind !== "ident" && c.peek().kind !== "private") throw c.error("expected a property name");
+  if (c.peek().kind !== "ident" && c.peek().kind !== "private")
+    throw c.error("parser.propertyName", []);
   return c.next().text;
 }
 
@@ -430,9 +929,14 @@ function typeArguments(c: Mut<Cursor>, certain: boolean): TypeNode[] {
   c.expect("<");
   const args = c.list((c) => type(c), ">");
   const t = c.token();
-  const follows = c.at("(") || atTemplate(c) || certain || t.newlineBefore || t.kind === "eof" ||
+  const follows =
+    c.at("(") ||
+    atTemplate(c) ||
+    certain ||
+    t.newlineBefore ||
+    t.kind === "eof" ||
     c.atAny([")", "]", "}", ";", ",", ".", "?."]);
-  if (!follows) throw c.error("expected '('");
+  if (!follows) throw c.error("parser.expected", ["("]);
   return args;
 }
 
@@ -440,8 +944,14 @@ function typeArguments(c: Mut<Cursor>, certain: boolean): TypeNode[] {
 function newExpression(c: Mut<Cursor>): Expr {
   const start = c.expect("new").start;
   if (c.eat(".")) {
-    if (!c.at("target")) throw c.error("expected 'target'");
-    return { id: nextId(c.ids), kind: "meta", name: "new.target", start, end: c.next().end };
+    if (!c.at("target")) throw c.error("parser.expected", ["target"]);
+    return {
+      id: nextId(c.ids),
+      kind: "meta",
+      name: "new.target",
+      start,
+      end: c.next().end,
+    };
   }
   const head = c.at("new") ? newExpression(c) : primary(c);
   const callee = chain(c, head, false);
@@ -451,13 +961,25 @@ function newExpression(c: Mut<Cursor>): Expr {
     if (written !== undefined) typeArgs = written!;
   }
   const args = c.eat("(") ? c.list((c) => element(c), ")") : undefined;
-  return { id: nextId(c.ids), kind: "new", callee, typeArgs, args, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "new",
+    callee,
+    typeArgs,
+    args,
+    start,
+    end: c.end(),
+  };
 }
 
 // A template's pieces, with each substitution parsed by `part`; shared with template literal types.
 /** @throws {CompileError} */
 // An invalid escape is an error unless `rawOnly`, for a template only `String.raw` reads.
-export function templateParts<T>(c: Mut<Cursor>, part: Parse<T>, rawOnly = false): { quasis: string[]; raw: string[]; parts: T[]; start: usize; end: usize } {
+export function templateParts<T>(
+  c: Mut<Cursor>,
+  part: Parse<T>,
+  rawOnly = false,
+): { quasis: string[]; raw: string[]; parts: T[]; start: usize; end: usize } {
   const first = c.next();
   const start = first.start;
   if (first.invalid !== undefined && !rawOnly) throw first.invalid;
@@ -468,7 +990,8 @@ export function templateParts<T>(c: Mut<Cursor>, part: Parse<T>, rawOnly = false
   while (piece.kind !== "template" && piece.kind !== "templateTail") {
     parts.push(part(c));
     piece = c.token();
-    if (piece.kind !== "templateMiddle" && piece.kind !== "templateTail") throw c.error("expected '}'");
+    if (piece.kind !== "templateMiddle" && piece.kind !== "templateTail")
+      throw c.error("parser.expected", ["}"]);
     const next = c.next();
     if (next.invalid !== undefined && !rawOnly) throw next.invalid;
     quasis.push(next.text);
@@ -479,23 +1002,44 @@ export function templateParts<T>(c: Mut<Cursor>, part: Parse<T>, rawOnly = false
 
 /** @throws {CompileError} */
 function template(c: Mut<Cursor>, rawOnly = false): Expr {
-  const { quasis, raw, parts, start, end } = templateParts(c, (c) => allowingIn(c, true, (c) => sequence(c)), rawOnly);
-  return { id: nextId(c.ids), kind: "template", quasis, raw, exprs: parts, start, end };
+  const { quasis, raw, parts, start, end } = templateParts(
+    c,
+    (c) => allowingIn(c, true, (c) => sequence(c)),
+    rawOnly,
+  );
+  return {
+    id: nextId(c.ids),
+    kind: "template",
+    quasis,
+    raw,
+    exprs: parts,
+    start,
+    end,
+  };
 }
 
 /** @throws {CompileError} */
 export function primary(c: Mut<Cursor>): Expr {
-  if (c.peek().kind === "template" || c.peek().kind === "templateHead") return template(c);
+  if (c.peek().kind === "template" || c.peek().kind === "templateHead")
+    return template(c);
   if (c.at("%")) {
     const t = c.next();
-    if (!c.inPipe) throw new CompileError("E0004", "'%' is only valid on the right of '|>'", t.start, t.end);
+    if (!c.inPipe)
+      throw catalogued("E0004", "parser.topicOutside", [], t.start, t.end);
     c.topicUsed = true;
     return { id: nextId(c.ids), kind: "topic", start: t.start, end: t.end };
   }
   if (c.at("/") || c.at("/=")) {
     const t = c.regex();
     const close = t.text.lastIndexOf("/");
-    return { id: nextId(c.ids), kind: "regex", pattern: t.text.slice(1, close), flags: t.text.slice(close + 1), start: t.start, end: t.end };
+    return {
+      id: nextId(c.ids),
+      kind: "regex",
+      pattern: t.text.slice(1, close),
+      flags: t.text.slice(close + 1),
+      start: t.start,
+      end: t.end,
+    };
   }
   if (c.at("[")) return array(c);
   if (c.at("{")) return object(c);
@@ -515,24 +1059,54 @@ export function primary(c: Mut<Cursor>): Expr {
   }
   if (c.peek().kind === "private") {
     const t = c.next();
-    return { id: nextId(c.ids), kind: "privateName", name: t.text, start: t.start, end: t.end };
+    return {
+      id: nextId(c.ids),
+      kind: "privateName",
+      name: t.text,
+      start: t.start,
+      end: t.end,
+    };
   }
   const t = c.next();
   const span = { start: t.start, end: t.end };
   switch (t.kind) {
     case "int":
-      return { id: nextId(c.ids), kind: "int", value: integerValue(t.text), ...span };
+      return {
+        id: nextId(c.ids),
+        kind: "int",
+        value: integerValue(t.text),
+        ...span,
+      };
     case "float":
-      return { id: nextId(c.ids), kind: "float", value: Number(t.text.replaceAll("_", ""))!, ...span };
+      return {
+        id: nextId(c.ids),
+        kind: "float",
+        value: Number(t.text.replaceAll("_", ""))!,
+        ...span,
+      };
     case "bigint":
-      return { id: nextId(c.ids), kind: "bigint", value: integerValue(t.text.slice(0, (t.text.length - 1) as i64)), ...span };
+      return {
+        id: nextId(c.ids),
+        kind: "bigint",
+        value: integerValue(t.text.slice(0, (t.text.length - 1) as i64)),
+        ...span,
+      };
     case "string":
       return { id: nextId(c.ids), kind: "string", value: t.text, ...span };
     case "ident":
-      if (t.text === "true" || t.text === "false") return { id: nextId(c.ids), kind: "bool", value: t.text === "true", ...span };
-      if (t.text === "null") return { id: nextId(c.ids), kind: "null", ...span };
-      if (t.text === "this") return { id: nextId(c.ids), kind: "this", ...span };
-      if (t.text === "super") return { id: nextId(c.ids), kind: "super", ...span };
+      if (t.text === "true" || t.text === "false")
+        return {
+          id: nextId(c.ids),
+          kind: "bool",
+          value: t.text === "true",
+          ...span,
+        };
+      if (t.text === "null")
+        return { id: nextId(c.ids), kind: "null", ...span };
+      if (t.text === "this")
+        return { id: nextId(c.ids), kind: "this", ...span };
+      if (t.text === "super")
+        return { id: nextId(c.ids), kind: "super", ...span };
       if (isReserved(t.text)) break;
       return { id: nextId(c.ids), kind: "ident", name: t.text, ...span };
   }
@@ -541,16 +1115,19 @@ export function primary(c: Mut<Cursor>): Expr {
     c.expect(")");
     return e;
   }
-  throw c.error("expected an expression", t);
+  throw c.error("parser.expression", [], t);
 }
 
 // The value of an integer literal in any base, its `_` separators left out, as `BigInt` reads it.
 function integerValue(text: string): bigint {
   const prefix = text.charAt(0) === "0" ? text.charAt(1).toLowerCase() : "";
-  const base: i64 = prefix === "x" ? 16 : prefix === "o" ? 8 : prefix === "b" ? 2 : 10;
+  const base: i64 =
+    prefix === "x" ? 16 : prefix === "o" ? 8 : prefix === "b" ? 2 : 10;
   let value = 0n;
   for (let i: usize = base === 10 ? 0 : 2; i < text.length; i++) {
-    const digit = "0123456789abcdef".indexOf(text.charAt(i as i64).toLowerCase());
+    const digit = "0123456789abcdef".indexOf(
+      text.charAt(i as i64).toLowerCase(),
+    );
     if (digit >= 0) value = value * BigInt(base) + BigInt(digit);
   }
   return value;
@@ -561,8 +1138,14 @@ function integerValue(text: string): bigint {
 function importExpression(c: Mut<Cursor>): Expr {
   const start = c.expect("import").start;
   if (c.eat(".")) {
-    if (!c.at("meta")) throw c.error("expected 'meta'");
-    return { id: nextId(c.ids), kind: "meta", name: "import.meta", start, end: c.next().end };
+    if (!c.at("meta")) throw c.error("parser.expected", ["meta"]);
+    return {
+      id: nextId(c.ids),
+      kind: "meta",
+      name: "import.meta",
+      start,
+      end: c.next().end,
+    };
   }
   c.expect("(");
   const args = c.list((c) => expression(c), ")");
@@ -577,7 +1160,8 @@ function matchHead(c: Mut<Cursor>): Expr {
   c.expect("(");
   const subject = allowingIn(c, true, (c) => sequence(c));
   c.expect(")");
-  if (!c.at("{") || c.peek().newlineBefore) throw c.error("expected '{'");
+  if (!c.at("{") || c.peek().newlineBefore)
+    throw c.error("parser.expected", ["{"]);
   return subject;
 }
 
@@ -585,7 +1169,14 @@ function matchHead(c: Mut<Cursor>): Expr {
 function matchExpression(c: Mut<Cursor>, start: usize, subject: Expr): Expr {
   c.expect("{");
   const arms = c.list((c) => matchArm(c), "}");
-  return { id: nextId(c.ids), kind: "match", subject, arms, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "match",
+    subject,
+    arms,
+    start,
+    end: c.end(),
+  };
 }
 
 // `case P if guard => body`. The guard is parsed below the arrow and conditional levels, so in
@@ -597,7 +1188,15 @@ function matchArm(c: Mut<Cursor>): MatchArm {
   const guard = c.eat("if") ? binary(c) : undefined;
   c.expect("=>");
   const at = c.peek().start;
-  const body: MatchArm["body"] = c.at("{") ? { id: nextId(c.ids), kind: "block", body: block(c), start: at, end: c.end() } : expression(c);
+  const body: MatchArm["body"] = c.at("{")
+    ? {
+        id: nextId(c.ids),
+        kind: "block",
+        body: block(c),
+        start: at,
+        end: c.end(),
+      }
+    : expression(c);
   return { id: nextId(c.ids), pattern, guard, body, start, end: c.end() };
 }
 
@@ -646,33 +1245,74 @@ function objectProp(c: Mut<Cursor>): ObjectProp {
     const valueEnd: usize = value.end;
     return { id: nextId(c.ids), kind: "spread", value, start, end: valueEnd };
   }
-  const async = c.at("async") && namedAt(c, 1) && !c.peek(1).newlineBefore && c.eat("async");
+  const async =
+    c.at("async") &&
+    namedAt(c, 1) &&
+    !c.peek(1).newlineBefore &&
+    c.eat("async");
   const generator = c.eat("*");
   if (!async && !generator && (c.at("get") || c.at("set")) && namedAt(c, 1)) {
     const kind = accessorOf(c.next().text);
     const key = propertyName(c);
     const { params, returnType, body } = functionRest(c);
-    return { id: nextId(c.ids), kind, key, params, returnType, body, start, end: c.end() };
+    return {
+      id: nextId(c.ids),
+      kind,
+      key,
+      params,
+      returnType,
+      body,
+      start,
+      end: c.end(),
+    };
   }
   const keyToken = c.token();
   const key = propertyName(c);
   if (async || generator || c.at("(") || c.at("<")) {
-    return { id: nextId(c.ids), kind: "method", key, async, generator, ...functionRest(c), start, end: c.end() };
+    return {
+      id: nextId(c.ids),
+      kind: "method",
+      key,
+      async,
+      generator,
+      ...functionRest(c),
+      start,
+      end: c.end(),
+    };
   }
   if (c.eat(":")) {
     const value = expression(c);
     const valueEnd: usize = value.end;
-    return { id: nextId(c.ids), kind: "property", key, value, start, end: valueEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "property",
+      key,
+      value,
+      start,
+      end: valueEnd,
+    };
   }
-  if (keyToken.kind !== "ident" || isReserved(keyToken.text)) throw c.error("expected ':'");
+  if (keyToken.kind !== "ident" || isReserved(keyToken.text))
+    throw c.error("parser.expected", [":"]);
   const fallback = c.eat("=") ? expression(c) : undefined;
-  return { id: nextId(c.ids), kind: "shorthand", name: keyToken.text, default: fallback, start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "shorthand",
+    name: keyToken.text,
+    default: fallback,
+    start,
+    end: c.end(),
+  };
 }
 
 // Whether a property name, a computed `[key]` or a generator's `*` is `offset` tokens ahead.
 /** @throws {CompileError} */
 function namedAt(c: Mut<Cursor>, offset: usize): boolean {
-  return isPropertyName(c.peek(offset)) || isToken(c.peek(offset), "[") || isToken(c.peek(offset), "*");
+  return (
+    isPropertyName(c.peek(offset)) ||
+    isToken(c.peek(offset), "[") ||
+    isToken(c.peek(offset), "*")
+  );
 }
 
 // `async` starts an async function only when `next` follows on the same line.
@@ -688,7 +1328,16 @@ function functionExpression(c: Mut<Cursor>): Expr {
   c.expect("function");
   const generator = c.eat("*");
   const name = c.at("(") || c.at("<") ? undefined : c.ident().text;
-  return { id: nextId(c.ids), kind: "function", name, async, generator, ...functionRest(c), start, end: c.end() };
+  return {
+    id: nextId(c.ids),
+    kind: "function",
+    name,
+    async,
+    generator,
+    ...functionRest(c),
+    start,
+    end: c.end(),
+  };
 }
 
 // What follows a function's name: type parameters, parameters, return type and body.
@@ -697,6 +1346,8 @@ function functionRest(c: Mut<Cursor>) {
   const typeParams = typeParameters(c);
   const params = parameters(c);
   const returnType = returnAnnotation(c);
+  c.enter(NEST_BODY);
   const body = block(c);
+  c.depth -= NEST_BODY;
   return { typeParams, params, returnType, body };
 }

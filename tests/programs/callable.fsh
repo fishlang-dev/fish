@@ -328,3 +328,12 @@ function main() {
   const s = new Scaled((n: i64): i64 => n * 2, 5);
   console.log(a.f(1), b.f(2), s.run());
 }
+// case: callable_array_element_unwrapped
+function main(): void {
+  const fs: ((x: i64) => i64)[] = [(x: i64) => x * 2];
+  console.log(fs[0]!(4));
+  const i: usize = 0;
+  console.log(fs[i]!(5));
+}
+// expect: 8
+// expect: 10

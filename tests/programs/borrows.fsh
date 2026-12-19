@@ -39,3 +39,4 @@ function main() {
   print(seen, poked, look(p), poke(p), both(p, p), twice, p.x)
 }
 // expect: 1 6 7 8 14 4 7
+// spec: memory.borrow normative

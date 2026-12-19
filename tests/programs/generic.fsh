@@ -1160,6 +1160,20 @@ function main() {
   print(grow(1, 3))
 }
 // error: instantiating 'grow' never ends: each instance needs another with larger type arguments
+// case: generic_unending_chain
+// error: instantiating 'nest' never ends: each instance needs another with larger type arguments
+// error: note: the instance of 'nest' with T = 
+// error: , where the one before had 
+// error: instances between this one and the one above left out
+// The error lists the instances that led to it, each type argument shown beside the one it grew from.
+function nest<T>(x: T, n: i64): i64 {
+  if (n === 0) return 0
+  return nest([x], n - 1)
+}
+
+function main() {
+  print(nest(1, 3))
+}
 // case: generic_wrap_unending
 interface I {
   n(): i64
@@ -1270,7 +1284,7 @@ function main() {
   console.log(inner());
 }
 // case: generic_arrow_capture
-// error: 'addK' is generic, so it is made apart from the function around it and can't use 'k' from there; pass it as a parameter, or declare it at the top level
+// expect: 3
 function main() {
   const k = 3;
   const addK = <T>(x: T): i64 => k;
@@ -1307,8 +1321,8 @@ function on<T>(h: (e: T) => void): i64 { return 1; }
 function main() {
   console.log(on((e) => console.log("hi")));
 }
-// case: generic_arrow_refuses_local_arrow
-// error: 'twice' is generic, so it is made apart from the function around it and can't use 'pick' from there; pass it as a parameter, or declare it at the top level
+// case: generic_arrow_calls_local_arrow
+// expect: local
 function id<T>(x: T): T { return x.clone(); }
 function pick<T>(x: T): string { return "top"; }
 function main() {
@@ -1433,4 +1447,255 @@ function main() {
   console.log(i.all({ name: "x" }, m.clone()));
   console.log(again(1, m.clone()));
   console.log(i.all({ name: "y", extra: 3 }, m));
+}
+// case: generic_field_of_a_type_argument_read_whole_leaving_plain_data_dev
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-user
+// expect: alexander-at
+// expect: alexander-paired
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: end
+// A field read whole through a type parameter has its bound's type: what the argument's field holds beyond it is plain data, dropped where the value was, whether the value is a variable or made in place.
+type Named = { name: string };
+class Point {
+  x: f64;
+  y: f64;
+  constructor(x: f64, y: f64) { this.x = x; this.y = y; }
+}
+class User {
+  name: string;
+  email: string;
+  constructor(k: string) { this.name = k + "-user"; this.email = k + "@example.org"; }
+}
+class Admin extends User {
+  notes: string[];
+  constructor(k: string) { super(k); this.notes = [k + "-note"]; }
+}
+class Holder<T extends { user: { name: string } }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  name(): string { return this.v.user.name; }
+  user(this: Own<this>): Named { return this.v.user; }
+  spare(this: Own<this>): Named { return this.v.user; }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "alexander" : "bonifatius"; }
+function rich(k: string): { user: { name: string; email: string; tags: string[] }; n: i64 } {
+  return { user: { name: k + "-the-first", email: k + "@example.org", tags: [k + "-tag"] }, n: 1 };
+}
+function whole<T extends { user: { name: string } }>(v: T): Named { return v.user; }
+function local<T extends { user: { name: string } }>(v: T): string {
+  const u = v.user;
+  return u.name;
+}
+function taken<T extends { user: { name: string } }>(v: T): string {
+  const { user } = v;
+  return user.name;
+}
+function stored<T extends { user: { name: string } }>(v: T): string {
+  let u: Named = { name: key() + "-before" };
+  u = v.user;
+  return u.name;
+}
+function listed<T extends { user: { name: string } }>(v: T): Named[] { return [v.user]; }
+function later<T extends { user: { name: string } }>(v: T): string {
+  const f = (): Named => v.user;
+  return f().name;
+}
+function maybe<T extends { user: { name: string } }>(v: T, all: boolean): Named {
+  if (all) return v.user;
+  return { name: v.user.name };
+}
+function first<T extends { pair: [{ name: string }, i64] }>(v: T): Named { return v.pair[0]; }
+function made<T extends { user: { name: string } }>(make: () => T): Named { return make().user; }
+function pass<T>(v: T): T { return v; }
+function passed<T extends { user: { name: string } }>(v: T): Named { return pass(v).user; }
+function popped<T extends { user: { name: string } }>(vs: T[]): Named { return vs.pop()!.user; }
+function main() {
+  const k = key();
+  console.log(whole(rich(k)).name);
+  console.log(local(rich(k)));
+  console.log(taken(rich(k)));
+  console.log(stored(rich(k)));
+  console.log(listed(rich(k))[0].name);
+  console.log(later(rich(k)));
+  console.log(maybe(rich(k), true).name);
+  console.log(maybe(rich(k), false).name);
+  console.log(whole({ user: new Admin(k) }).name);
+  console.log(whole({ user: { name: k + "-at", at: new Point(1.5, 2.5), since: new Date(0), kind: "guest" } }).name);
+  const pair: [{ name: string; email: string }, i64] = [{ name: k + "-paired", email: k + "@example.org" }, 2];
+  console.log(first({ pair }).name);
+  console.log(made(() => rich(k)).name);
+  console.log(passed(rich(k)).name);
+  console.log(popped([rich(k)]).name);
+  const h = new Holder(rich(k));
+  console.log(h.name());
+  console.log(new Holder(rich(k)).user().name);
+  console.log("end");
+}
+// case: generic_field_of_a_type_argument_read_whole_leaving_plain_data_release
+// mode: release
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-user
+// expect: alexander-at
+// expect: alexander-paired
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: alexander-the-first
+// expect: end
+// A field read whole through a type parameter has its bound's type: what the argument's field holds beyond it is plain data, dropped where the value was, whether the value is a variable or made in place.
+type Named = { name: string };
+class Point {
+  x: f64;
+  y: f64;
+  constructor(x: f64, y: f64) { this.x = x; this.y = y; }
+}
+class User {
+  name: string;
+  email: string;
+  constructor(k: string) { this.name = k + "-user"; this.email = k + "@example.org"; }
+}
+class Admin extends User {
+  notes: string[];
+  constructor(k: string) { super(k); this.notes = [k + "-note"]; }
+}
+class Holder<T extends { user: { name: string } }> {
+  v: T;
+  constructor(v: T) { this.v = v; }
+  name(): string { return this.v.user.name; }
+  user(this: Own<this>): Named { return this.v.user; }
+  spare(this: Own<this>): Named { return this.v.user; }
+}
+function flag(): boolean { return true; }
+function key(): string { return flag() ? "alexander" : "bonifatius"; }
+function rich(k: string): { user: { name: string; email: string; tags: string[] }; n: i64 } {
+  return { user: { name: k + "-the-first", email: k + "@example.org", tags: [k + "-tag"] }, n: 1 };
+}
+function whole<T extends { user: { name: string } }>(v: T): Named { return v.user; }
+function local<T extends { user: { name: string } }>(v: T): string {
+  const u = v.user;
+  return u.name;
+}
+function taken<T extends { user: { name: string } }>(v: T): string {
+  const { user } = v;
+  return user.name;
+}
+function stored<T extends { user: { name: string } }>(v: T): string {
+  let u: Named = { name: key() + "-before" };
+  u = v.user;
+  return u.name;
+}
+function listed<T extends { user: { name: string } }>(v: T): Named[] { return [v.user]; }
+function later<T extends { user: { name: string } }>(v: T): string {
+  const f = (): Named => v.user;
+  return f().name;
+}
+function maybe<T extends { user: { name: string } }>(v: T, all: boolean): Named {
+  if (all) return v.user;
+  return { name: v.user.name };
+}
+function first<T extends { pair: [{ name: string }, i64] }>(v: T): Named { return v.pair[0]; }
+function made<T extends { user: { name: string } }>(make: () => T): Named { return make().user; }
+function pass<T>(v: T): T { return v; }
+function passed<T extends { user: { name: string } }>(v: T): Named { return pass(v).user; }
+function popped<T extends { user: { name: string } }>(vs: T[]): Named { return vs.pop()!.user; }
+function main() {
+  const k = key();
+  console.log(whole(rich(k)).name);
+  console.log(local(rich(k)));
+  console.log(taken(rich(k)));
+  console.log(stored(rich(k)));
+  console.log(listed(rich(k))[0].name);
+  console.log(later(rich(k)));
+  console.log(maybe(rich(k), true).name);
+  console.log(maybe(rich(k), false).name);
+  console.log(whole({ user: new Admin(k) }).name);
+  console.log(whole({ user: { name: k + "-at", at: new Point(1.5, 2.5), since: new Date(0), kind: "guest" } }).name);
+  const pair: [{ name: string; email: string }, i64] = [{ name: k + "-paired", email: k + "@example.org" }, 2];
+  console.log(first({ pair }).name);
+  console.log(made(() => rich(k)).name);
+  console.log(passed(rich(k)).name);
+  console.log(popped([rich(k)]).name);
+  const h = new Holder(rich(k));
+  console.log(h.name());
+  console.log(new Holder(rich(k)).user().name);
+  console.log("end");
+}
+// case: generic_const_param
+// expect: a 7 true 1 x hi
+// A `const` type parameter infers an argument's literal type, as `as const` would give it.
+function keep<const T>(x: T): T { return x; }
+function name<const N extends string>(n: N): N { return n; }
+function main() {
+  const a: "a" = keep("a");
+  const n: 7 = keep(7);
+  const b: true = keep(true);
+  const t = keep([1, "x"]);
+  const h: "hi" = name("hi");
+  console.log(a, n, b, t[0], t[1], h);
+}
+// case: generic_const_param_literal
+// error: argument of type '"b"' is not assignable to parameter of type '"a"'
+// What a `const` type parameter inferred is the literal, so another literal doesn't fit.
+function keep<const T>(x: T): T { return x; }
+function only(x: "a") {}
+function main() { only(keep("b")); }
+// case: generic_const_param_object
+// expect: x 1
+// An object literal's fields are inferred read-only and literal.
+function keep<const T>(x: T): T { return x; }
+function main() {
+  const o = keep({ k: "x", n: 1 });
+  const k: "x" = o.k;
+  console.log(k, o.n);
+}
+// case: generic_const_param_explicit
+// expect: b
+// Type arguments written out are used as written.
+function keep<const T>(x: T): T { return x; }
+function main() {
+  let a = keep<string>("a");
+  a = "b";
+  console.log(a);
+}
+// case: generic_const_param_class
+// error: 'const' type parameters of classes, interfaces and type aliases aren't supported
+class Box<const T> { constructor(readonly v: T) {} }
+function main() { const b = new Box(1); }
+// case: generic_promise_callback
+// expect: 6 6
+// expect: n3
+// A function type giving a Promise of a type parameter takes its type argument, given or inferred.
+async function apply<T, R>(x: T, fn: (item: T) => Promise<R>): Promise<R> {
+  const v = await fn(x);
+  return v;
+}
+async function double(x: i64): Promise<i64> { return x * 2; }
+async function named(x: i64): Promise<string> { return "n" + String(x); }
+async function main() {
+  const a = await apply<i64, i64>(3, double);
+  const b = await apply(3, double);
+  console.log(a, b);
+  const c = await apply(3, named);
+  console.log(c);
 }

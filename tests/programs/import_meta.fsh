@@ -76,6 +76,7 @@ function main() {
 }
 if (import.meta.main) main();
 // case: import_meta_main_other
-// error: only declarations are allowed at the top level; move this into main()
+// Any other use of it is code that runs at start-up.
+// expect: x
 function main() {}
 if (import.meta.main) console.log("x");

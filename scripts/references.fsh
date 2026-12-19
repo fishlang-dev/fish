@@ -5,8 +5,8 @@
 // holds it. The answers are those of Node 24.10.0 and Bun 1.4.3, which std's behaviour is checked
 // against, so any other version is refused.
 //   fishc run scripts/references.fsh -- [--fishc <path>] [<filter>]
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 
 const NODE = "v24.10.0";
 const BUN = "1.4.3";
@@ -19,7 +19,8 @@ function fail(message: string): never {
 // What `command --version` prints, or why it couldn't be run.
 function version(command: string): string {
   const run = spawnSync(command, ["--version"]);
-  if (run.error !== null) fail(`${command} isn't on PATH, and the answers are recorded from it`);
+  if (run.error !== null)
+    fail(`${command} isn't on PATH, and the answers are recorded from it`);
   return new TextDecoder().decode(run.stdout).trim();
 }
 
@@ -32,9 +33,22 @@ function main(): void {
     else filter.push(args[i]!);
   }
   const [node, bun] = [version("node"), version("bun")];
-  if (node !== NODE) fail(`node is ${node}, and the answers are recorded from ${NODE}`);
-  if (bun !== BUN) fail(`bun is ${bun}, and the answers are recorded from ${BUN}`);
-  const run = spawnSync("env", ["FISH_REFERENCES=record", `FISHC=${fishc}`, fishc, "test", "--release", ...filter], { cwd: join(import.meta.dir, "..", "tests", "unit") });
+  if (node !== NODE)
+    fail(`node is ${node}, and the answers are recorded from ${NODE}`);
+  if (bun !== BUN)
+    fail(`bun is ${bun}, and the answers are recorded from ${BUN}`);
+  const run = spawnSync(
+    "env",
+    [
+      "FISH_REFERENCES=record",
+      `FISHC=${fishc}`,
+      fishc,
+      "test",
+      "--release",
+      ...filter,
+    ],
+    { cwd: join(import.meta.dir, "..", "tests", "unit") },
+  );
   if (run.error !== null) fail(`can't run ${fishc}: ${run.error.message}`);
   const decoder = new TextDecoder();
   process.stdout.write(decoder.decode(run.stdout));

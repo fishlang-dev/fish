@@ -35,8 +35,16 @@ function main() {}
 import { x } from "fish:nope";
 function main() {}
 // case: std_names_unknown
-// error: std has no module named 'nope'; it has 'assert', 'auth', 'buffer', 'build', 'child_process', 'compress', 'comptime', 'cors', 'crypto', 'durable', 'fs', 'fs/promises', 'grpc', 'inspect', 'log', 'mcu', 'os', 'path', 'postgres', 'process', 'query', 'redis', 's3', 'sim', 'sqlite', 'stdin', 'tar', 'tls', 'trace', 'url', 'util', 'zip', 'zlib'
+// error: std has no module named 'nope'; it has 'amqp', 'assert', 'async', 'async_hooks', 'auth', 'buffer', 'build', 'cache', 'cassette', 'child_process', 'cli', 'collections', 'compress', 'comptime', 'cors', 'crdt', 'crypto', 'csrf', 'csv', 'date', 'db', 'decimal', 'dns/promises', 'durable', 'email', 'encoding', 'env', 'etag', 'faults', 'ffi', 'fs', 'fs/promises', 'graphql', 'grpc', 'health', 'http', 'httpcache', 'i18n', 'idempotency', 'image', 'inspect', 'intl', 'io', 'jobs', 'jsonrpc', 'kafka', 'kv', 'load', 'log', 'logger', 'markdown', 'math', 'mcp', 'mcu', 'mem', 'metrics', 'migrations', 'mmap', 'mongodb', 'mqtt', 'mysql', 'nats', 'net', 'oauth', 'os', 'path', 'peg', 'pool', 'postgres', 'pprof', 'problem', 'process', 'proxy', 'query', 'querystring', 'random', 'ratelimit', 'readline', 'redis', 's3', 'sanitize', 'search', 'secret', 'security', 'sentry', 'services', 'session', 'sim', 'site', 'smtp', 'sqlite', 'stdin', 'systemd', 'tar', 'test', 'testclient', 'text', 'timeout', 'timers/promises', 'tls', 'toml', 'trace', 'ulid', 'url', 'util', 'wasm', 'webauthn', 'webhook', 'worker', 'xml', 'zip', 'zlib', 'zod'
 import { x } from "std:nope";
+function main() {}
+// case: std_names_unknown_near_one
+// error: std has no module named 'crypt'; did you mean 'std:crypto'?
+import { x } from "std:crypt";
+function main() {}
+// case: std_names_node_name_near_one
+// error: 'node:crypt' isn't a Node module; did you mean 'node:crypto'?
+import { x } from "node:crypt";
 function main() {}
 // case: std_names_bun_has_no_std_name
 // error: std has no module named 'bun'
@@ -50,4 +58,15 @@ function main() {}
 // case: std_names_in_errors
 // error: 'std:path' has no export named 'nope'
 import { nope } from "node:path";
+function main() {}
+// case: std_names_which
+// expect: true true true
+import { which } from "std:child_process";
+function main() {
+  const sh = which("sh");
+  console.log(sh !== null && sh.startsWith("/"), which("no-such-command-x") === null, which("/bin/sh") === "/bin/sh");
+}
+// case: std_names_which_is_std_only
+// error: 'node:child_process' has no export named 'which', which is Fish's own; import it from 'std:child_process'
+import { which } from "node:child_process";
 function main() {}

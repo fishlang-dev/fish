@@ -7,11 +7,11 @@ import { join } from "node:path";
 // file; or what is wrong with a file's cases.
 export type Program = { name: string; label: string; file: string; src: string; problem: string };
 
-// What building and running a program gave: the build's printed errors, or its warnings and how
-// the program ended.
-export type Outcome = { failed: boolean; printed: string; warnings: string[]; stdout: string; stderr: string; exitCode: i64; signal: string; timedOut: boolean };
+// What building and running a program gave: the build's printed errors, or its warnings, its
+// notes and how the program ended.
+export type Outcome = { failed: boolean; printed: string; warnings: string[]; notes: string[]; stdout: string; stderr: string; exitCode: i64; signal: string; timedOut: boolean };
 
-const DIRECTIVES = ["expect", "error", "warning", "panic", "fails", "stderr", "mode", "link", "stdin"];
+const DIRECTIVES = ["expect", "error", "warning", "note", "panic", "fails", "stderr", "mode", "link", "stdin", "args", "env", "exit", "ir", "ir-not", "timeout", "os", "spec"];
 
 // Every value a directive takes in a source, in order: the rest of each line after `// <key>: `.
 export function directive(src: string, key: string): string[] {
@@ -86,10 +86,26 @@ export function programsOf(dir: string, tmp: string, entry: string): Program[] t
   return out;
 }
 
+// Why a `// note:` a program states matches none of the notes a build printed, each its location
+// line and the source lines under it, or "" when one does. `<line>: <text>` wants a note pointing at
+// that line whose message contains the text; any other text is looked for anywhere the notes printed.
+export function noteProblem(stated: string, notes: Ref<string[]>): string {
+  const all = notes.join("\n");
+  const at = /^(\d+): (.*)$/.exec(stated);
+  if (at === null) return all.includes(stated) ? "" : `expected a note containing '${stated}', got:\n${all}`;
+  const line = at[1]!;
+  const text = at[2]!;
+  for (const n of notes) {
+    const head = /^\S+:(\d+):\d+: note: (.*)$/m.exec(n);
+    if (head !== null && head[1]! === line && head[2]!.includes(text)) return "";
+  }
+  return `expected a note at line ${line} containing '${text}', got:\n${all}`;
+}
+
 export function environment(extra: string): { [name: string]: string } {
   let env: { [name: string]: string } = {};
   // A program that serves or runs tasks would trace, inspect, profile, or simulate from the runner's env.
-  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("OTEL_") && k !== "FISH_INSPECT" && k !== "FISH_PROFILE" && k !== "FISH_PROFILE_HZ" && k !== "FISH_SIM_SEED") env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("OTEL_") && k !== "FISH_INSPECT" && k !== "FISH_PROFILE" && k !== "FISH_PROFILE_HZ" && k !== "FISH_SIM_SEED" && k !== "FISH_ALLOCS") env[k] = v;
   env[extra] = "1";
   return env;
 }
@@ -118,5 +134,5 @@ export async function ran(cmd: string[], cwd: string, env: { [name: string]: str
   for await (const t of child.stdout) stdout += t;
   let stderr = "";
   for await (const t of child.stderr) stderr += t;
-  return { failed: false, printed: "", warnings: [], stdout, stderr, exitCode: child.exitCode ?? code, signal: child.signalCode ?? "", timedOut: w.timedOut.load() };
+  return { failed: false, printed: "", warnings: [], notes: [], stdout, stderr, exitCode: child.exitCode ?? code, signal: child.signalCode ?? "", timedOut: w.timedOut.load() };
 }

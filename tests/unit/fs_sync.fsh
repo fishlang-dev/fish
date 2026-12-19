@@ -1,13 +1,33 @@
 // The std `fs` module's blocking calls against node's: the same calls
 // in a directory of their own, output compared.
-import { spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { built, onSystem, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
+import { spawnSync } from "std:child_process";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "std:fs";
+import { join } from "std:path";
+import {
+  built,
+  onSystem,
+  ranFor,
+  reference,
+  removed,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 // What `setup` makes in a directory: a directory with its parents, a file and its text, a symlink
 // from its target, or a file read-only.
-type Made = { dir: string } | { file: string; text: string } | { link: string; target: string } | { readOnly: string };
+type Made =
+  | { dir: string }
+  | { file: string; text: string }
+  | { link: string; target: string }
+  | { readOnly: string };
 
 function setup(dir: string, made: Ref<Made[]>): void {
   try {
@@ -41,7 +61,14 @@ function real(dir: string): string {
 
 // `made` is set up in both directories first; absolute paths print as `<dir>`. Gives the two
 // directories, the Fish program's then node's, under `tmp`.
-function compare(tmp: string, name: string, imports: string, body: string, setups: Ref<Made[]>, nodeBody: string): [string, string] {
+function compare(
+  tmp: string,
+  name: string,
+  imports: string,
+  body: string,
+  setups: Ref<Made[]>,
+  nodeBody: string,
+): [string, string] {
   const fishDir = join(tmp, `${name}-fish`);
   const nodeDir = join(tmp, `${name}-node`);
   made(fishDir);
@@ -50,18 +77,30 @@ function compare(tmp: string, name: string, imports: string, body: string, setup
   setup(nodeDir, setups);
   // A body that awaits runs in an async main, as node's runs in an async arrow.
   const async = body.includes("await ");
-  const out = built(tmp, name, `${imports}\n${async ? "async " : ""}function main(): ${async ? "Promise<void>" : "void"} throws IoError {${body}\n}\n`);
+  const out = built(
+    tmp,
+    name,
+    `${imports}\n${async ? "async " : ""}function main(): ${async ? "Promise<void>" : "void"} throws IoError {${body}\n}\n`,
+  );
   const fish = spawnSync("env", ["FISH_LEAKS=1", out], { cwd: fishDir });
   const script = `const fs = require("node:fs"); const { readFileSync, writeFileSync, existsSync, statSync, lstatSync, readdirSync, realpathSync, mkdtempSync, rmSync, symlinkSync, mkdirSync, renameSync, copyFileSync, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, readlinkSync, linkSync, constants, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync } = fs; const fsp = require("node:fs/promises"); const { access, utimes, lutimes, chmod, symlink, readlink, link, realpath, open } = fsp; (${async ? "async " : ""}() => {${nodeBody}\n})();`;
   // Node's directory is a new one each run, so its answer is recorded with a name in its place,
   // and for each system, since what a file call gives differs between them.
   const node = reference(onSystem(`fs_sync-${name}`), script, () => {
     const got = ranFor("node", ["-e", script], nodeDir);
-    return { status: got.status, stdout: got.stdout.replaceAll(real(nodeDir), "<dir>"), stderr: got.stderr.replaceAll(real(nodeDir), "<dir>") };
+    return {
+      status: got.status,
+      stdout: got.stdout.replaceAll(real(nodeDir), "<dir>"),
+      stderr: got.stderr.replaceAll(real(nodeDir), "<dir>"),
+    };
   });
   same(text(fish.stderr), "", `${name}'s stderr`);
   same(node.stderr, "", "node's stderr");
-  same(text(fish.stdout).replaceAll(real(fishDir), "<dir>"), node.stdout, `${name}'s output`);
+  same(
+    text(fish.stdout).replaceAll(real(fishDir), "<dir>"),
+    node.stdout,
+    `${name}'s output`,
+  );
   return [fishDir, nodeDir];
 }
 
@@ -567,74 +606,193 @@ async function main(): Promise<void> throws IoError {
 `;
 }
 
-test("readFileSync, writeFileSync and existsSync give what node's give", () => {
-  const tmp = scratch("fish-fs-sync-");
-  compare(tmp, "rw", rwImports(), rwBody(), [], rwBody());
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "readFileSync, writeFileSync and existsSync give what node's give",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    compare(tmp, "rw", rwImports(), rwBody(), [], rwBody());
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("statSync, lstatSync, readdirSync, realpathSync, mkdtempSync and rmSync give what node's give", () => {
-  const tmp = scratch("fish-fs-sync-");
-  compare(tmp, "meta", metaImports(), metaBody(), [{ dir: "d" }, { file: "d/f.txt", text: "abc" }, { file: "d/b.txt", text: "" }, { link: "ln", target: "d/f.txt" }], metaBody());
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "statSync, lstatSync, readdirSync, realpathSync, mkdtempSync and rmSync give what node's give",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    compare(
+      tmp,
+      "meta",
+      metaImports(),
+      metaBody(),
+      [
+        { dir: "d" },
+        { file: "d/f.txt", text: "abc" },
+        { file: "d/b.txt", text: "" },
+        { link: "ln", target: "d/f.txt" },
+      ],
+      metaBody(),
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("a failing realpathSync names the part node's walk stops at", () => {
-  const tmp = scratch("fish-fs-sync-");
-  compare(tmp, "realpath", realpathImports(), realpathBody(), [{ dir: "real/deep" }, { link: "dangling", target: "nowhere" }, { link: "lnd", target: "real/deep" }, { link: "loop1", target: "loop2" }, { link: "loop2", target: "loop1" }], realpathBody());
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "a failing realpathSync names the part node's walk stops at",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    compare(
+      tmp,
+      "realpath",
+      realpathImports(),
+      realpathBody(),
+      [
+        { dir: "real/deep" },
+        { link: "dangling", target: "nowhere" },
+        { link: "lnd", target: "real/deep" },
+        { link: "loop1", target: "loop2" },
+        { link: "loop2", target: "loop1" },
+      ],
+      realpathBody(),
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("mkdirSync makes a directory, or with recursive its missing parents, as node's does", () => {
-  const tmp = scratch("fish-fs-sync-");
-  compare(tmp, "mkdir", mkdirImports(), mkdirBody(), [{ file: "f", text: "hi" }], mkdirBody());
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "mkdirSync makes a directory, or with recursive its missing parents, as node's does",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    compare(
+      tmp,
+      "mkdir",
+      mkdirImports(),
+      mkdirBody(),
+      [{ file: "f", text: "hi" }],
+      mkdirBody(),
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("renameSync, copyFileSync and unlinkSync give what node's give", () => {
-  const tmp = scratch("fish-fs-sync-");
-  compare(tmp, "move", moveImports(), moveBody(), [{ file: "f", text: "hi" }, { dir: "a" }, { dir: "md" }, { dir: "x/y" }, { link: "lf", target: "f" }, { link: "ln", target: "nowhere" }, { link: "dl", target: "made" }], moveBody());
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "renameSync, copyFileSync and unlinkSync give what node's give",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    compare(
+      tmp,
+      "move",
+      moveImports(),
+      moveBody(),
+      [
+        { file: "f", text: "hi" },
+        { dir: "a" },
+        { dir: "md" },
+        { dir: "x/y" },
+        { link: "lf", target: "f" },
+        { link: "ln", target: "nowhere" },
+        { link: "dl", target: "made" },
+      ],
+      moveBody(),
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("openSync, readSync, writeSync and the other descriptor calls give what node's give", () => {
-  const tmp = scratch("fish-fs-sync-");
-  compare(tmp, "fd", fdImports(), fdBody(), [{ file: "f", text: "hello world" }, { file: "g", text: "abc" }], fdBody());
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "openSync, readSync, writeSync and the other descriptor calls give what node's give",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    compare(
+      tmp,
+      "fd",
+      fdImports(),
+      fdBody(),
+      [
+        { file: "f", text: "hello world" },
+        { file: "g", text: "abc" },
+      ],
+      fdBody(),
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
 // A handle dropped without close closes its file, so the next open reuses its descriptor; node
 // closes one only when it is collected, so its side closes it.
-test("open gives a FileHandle whose calls give what node's give, closed when dropped", () => {
-  const tmp = scratch("fish-fs-sync-");
-  compare(tmp, "handle", handleImports(), handleBody(), [{ file: "f", text: "hello world" }, { file: "g", text: "abc" }], handleNodeBody());
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "open gives a FileHandle whose calls give what node's give, closed when dropped",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    compare(
+      tmp,
+      "handle",
+      handleImports(),
+      handleBody(),
+      [
+        { file: "f", text: "hello world" },
+        { file: "g", text: "abc" },
+      ],
+      handleNodeBody(),
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
 // A call queued on the blocking pool when another task closes the handle must not run on the
 // descriptor's number, which the next open reuses. The pool's threads are first all held by reads
 // of a FIFO, so the write waits in the queue across the close and the open.
-test("a FileHandle call queued across close() fails instead of writing to the file that reuses its descriptor", () => {
-  const dir = scratch("fish-fs-sync-");
-  assert(spawnSync("mkfifo", [join(dir, "fifo")]).status === 0, "mkfifo failed");
-  const out = built(dir, "main", queuedProgram());
-  const run = spawnSync("env", ["FISH_LEAKS=1", out], { cwd: dir });
-  same(text(run.stderr), "", "the program's stderr");
-  same(text(run.stdout), "file closed EBADF write\n0 0\n", "the output");
-  removed(dir);
-}, { timeout: 30_000 });
+test(
+  "a FileHandle call queued across close() fails instead of writing to the file that reuses its descriptor",
+  () => {
+    const dir = scratch("fish-fs-sync-");
+    assert(
+      spawnSync("mkfifo", [join(dir, "fifo")]).status === 0,
+      "mkfifo failed",
+    );
+    const out = built(dir, "main", queuedProgram());
+    const run = spawnSync("env", ["FISH_LEAKS=1", out], { cwd: dir });
+    same(text(run.stderr), "", "the program's stderr");
+    same(text(run.stdout), "file closed EBADF write\n0 0\n", "the output");
+    removed(dir);
+  },
+  { timeout: 30_000 },
+);
 
-test("accessSync and access give what node's give", () => {
-  const tmp = scratch("fish-fs-sync-");
-  compare(tmp, "access", accessImports(), accessBody(), [{ dir: "d" }, { file: "f", text: "hi" }, { file: "ro", text: "hi" }, { readOnly: "ro" }], accessBody());
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "accessSync and access give what node's give",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    compare(
+      tmp,
+      "access",
+      accessImports(),
+      accessBody(),
+      [
+        { dir: "d" },
+        { file: "f", text: "hi" },
+        { file: "ro", text: "hi" },
+        { readOnly: "ro" },
+      ],
+      accessBody(),
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
 // The access and change times of the files a test set them on, to the nanosecond, as the system's
 // own `stat` reads them, a link's own and not its target's. Linux's are read as dates in UTC, since
 // uutils' stat, Ubuntu's since 25.10, prints a time before 1970 with a fraction as seconds wrongly.
 function times(dir: string): string {
-  const format = process.platform === "darwin" ? ["-f", "%Fa %Fm"] : ["-c", "%x %y"];
+  const format =
+    process.platform === "darwin" ? ["-f", "%Fa %Fm"] : ["-c", "%x %y"];
   let out: string[] = [];
   for (const p of ["f", "g", "d", "dl", "ln"]) {
     const run = spawnSync("env", ["TZ=UTC0", "stat", ...format, join(dir, p)]);
@@ -644,32 +802,100 @@ function times(dir: string): string {
   return out.join("\n");
 }
 
-test("utimesSync, lutimesSync, utimes and lutimes give what node's give", () => {
-  const tmp = scratch("fish-fs-sync-");
-  const [fishDir, nodeDir] = compare(tmp, "utimes", utimesImports(), utimesBody(), [{ dir: "d" }, { file: "f", text: "hi" }, { file: "g", text: "hi" }, { link: "dl", target: "nowhere" }, { link: "ln", target: "g" }], utimesBody());
-  same(times(fishDir), reference(onSystem("fs_sync-utimes-left"), utimesBody(), () => ({ status: 0, stdout: times(nodeDir), stderr: "" })).stdout, "the times");
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "utimesSync, lutimesSync, utimes and lutimes give what node's give",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    const [fishDir, nodeDir] = compare(
+      tmp,
+      "utimes",
+      utimesImports(),
+      utimesBody(),
+      [
+        { dir: "d" },
+        { file: "f", text: "hi" },
+        { file: "g", text: "hi" },
+        { link: "dl", target: "nowhere" },
+        { link: "ln", target: "g" },
+      ],
+      utimesBody(),
+    );
+    same(
+      times(fishDir),
+      reference(onSystem("fs_sync-utimes-left"), utimesBody(), () => ({
+        status: 0,
+        stdout: times(nodeDir),
+        stderr: "",
+      })).stdout,
+      "the times",
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
 function modes(dir: string): string {
   let out: string[] = [];
   try {
-    for (const p of ["f", "g", "h", "i", "j", "d"]) out.push(`${p} ${lstatSync(join(dir, p)).mode}`);
+    for (const p of ["f", "g", "h", "i", "j", "d"])
+      out.push(`${p} ${lstatSync(join(dir, p)).mode}`);
   } catch (e) {
     assert(false, e.message);
   }
   return out.join("\n");
 }
 
-test("chmodSync and chmod give what node's give", () => {
-  const tmp = scratch("fish-fs-sync-");
-  const [fishDir, nodeDir] = compare(tmp, "chmod", chmodImports(), chmodBody(), [{ dir: "d" }, { file: "f", text: "hi" }, { file: "g", text: "hi" }, { file: "h", text: "hi" }, { file: "i", text: "hi" }, { file: "j", text: "hi" }, { link: "dl", target: "nowhere" }], chmodBody());
-  same(modes(fishDir), reference(onSystem("fs_sync-chmod-left"), chmodBody(), () => ({ status: 0, stdout: modes(nodeDir), stderr: "" })).stdout, "the modes");
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "chmodSync and chmod give what node's give",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    const [fishDir, nodeDir] = compare(
+      tmp,
+      "chmod",
+      chmodImports(),
+      chmodBody(),
+      [
+        { dir: "d" },
+        { file: "f", text: "hi" },
+        { file: "g", text: "hi" },
+        { file: "h", text: "hi" },
+        { file: "i", text: "hi" },
+        { file: "j", text: "hi" },
+        { link: "dl", target: "nowhere" },
+      ],
+      chmodBody(),
+    );
+    same(
+      modes(fishDir),
+      reference(onSystem("fs_sync-chmod-left"), chmodBody(), () => ({
+        status: 0,
+        stdout: modes(nodeDir),
+        stderr: "",
+      })).stdout,
+      "the modes",
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("symlinkSync, linkSync, readlinkSync and their promise forms, with realpath, give what node's give", () => {
-  const tmp = scratch("fish-fs-sync-");
-  compare(tmp, "links", linksImports(), linksBody(), [{ dir: "d" }, { file: "f", text: "hi" }, { link: "dl", target: "nowhere" }], linksBody());
-  removed(tmp);
-}, { timeout: 30_000 });
+test(
+  "symlinkSync, linkSync, readlinkSync and their promise forms, with realpath, give what node's give",
+  () => {
+    const tmp = scratch("fish-fs-sync-");
+    compare(
+      tmp,
+      "links",
+      linksImports(),
+      linksBody(),
+      [
+        { dir: "d" },
+        { file: "f", text: "hi" },
+        { link: "dl", target: "nowhere" },
+      ],
+      linksBody(),
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);

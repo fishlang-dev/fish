@@ -1,0 +1,12 @@
+{
+  "repos": [
+    { "name": "hono", "url": "https://github.com/honojs/hono", "commit": "f2d18687692ee6300620f80f392f9eaea2c1ab29", "dir": "src" },
+    { "name": "zod", "url": "https://github.com/colinhacks/zod", "commit": "9758cb66f47e82328f80ca59974dad0707f9ed48", "dir": "packages/zod/src" },
+    { "name": "ky", "url": "https://github.com/sindresorhus/ky", "commit": "3541888878c4d303a8bc2ad61815f4e048f55a5d", "dir": "source" },
+    { "name": "zustand", "url": "https://github.com/pmndrs/zustand", "commit": "e76346b36c1e29e4de747996748fda3b22cda6d9", "dir": "src" },
+    { "name": "elysia", "url": "https://github.com/elysiajs/elysia", "commit": "e212071ad4197cadcb9d95027ba8b9d1dea9dd20", "dir": "src" },
+    { "name": "h3", "url": "https://github.com/unjs/h3", "commit": "2f29b875617e8daf39d25118f7474fd4c24fbfe1", "dir": "src" },
+    { "name": "immer", "url": "https://github.com/immerjs/immer", "commit": "b80ac34777bbab332d0aa3ded8dc81dc246c1eb9", "dir": "src" },
+    { "name": "date-fns", "url": "https://github.com/date-fns/date-fns", "commit": "a9739fb3e5384a810e90d7376446f6d84ecc5029", "dir": "pkgs/core/src" }
+  ]
+}

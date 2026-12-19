@@ -405,7 +405,7 @@ async function main() {
 }
 // expect: 11
 // case: for_await_array
-// error: 'for await' loops over an async generator, a Channel or a ReadableStream, not 'i64[]'
+// error: 'for await' loops over an async generator, a class with a '[Symbol.asyncIterator]' method, a Channel or a ReadableStream, not 'i64[]'
 async function main() {
   const xs = [1, 2];
   for await (const x of xs) console.log(x);
@@ -621,10 +621,115 @@ async function main() {
   const d: Dyn<Promise<i64>> = one();
 }
 // case: async_generator_send
-// error: values sent into an async generator's 'next' are not supported yet
-async function* one(): AsyncGenerator<i64, void, i64> { yield 1; }
+async function* accumulate(): AsyncGenerator<i64, void, i64> {
+  let total = 0;
+  while (true) {
+    await sleep(1);
+    const n = yield total;
+    total += n;
+  }
+}
 
-async function main() {}
+async function* echo(): AsyncGenerator<string, void, string> {
+  let seen = "start";
+  while (true) {
+    const got = yield seen + "!";
+    await yieldNow();
+    seen = got;
+    yield "dropped " + seen;
+  }
+}
+
+async function drive<G extends AsyncGenerator<i64, void, i64>>(g: Mut<G>, values: i64[]): Promise<i64> {
+  let last = 0;
+  for (const v of values) {
+    const r = await g.next(v);
+    if (r.done === false) last = r.value;
+  }
+  return last;
+}
+
+async function main() {
+  let g = accumulate();
+  await g.next(100);
+  const a = await g.next(5);
+  if (a.done === false) console.log(a.value);
+  const b = await g.next(7);
+  if (b.done === false) console.log(b.value);
+  let e = echo();
+  const first = await e.next("never seen" + 1);
+  if (first.done === false) console.log(first.value);
+  const second = await e.next("hi" + 2);
+  if (second.done === false) console.log(second.value);
+  const third = await e.next("not taken" + 3);
+  if (third.done === false) console.log(third.value);
+  let h = accumulate();
+  console.log(await drive(h, [0, 1, 2, 3]));
+}
+// expect: 5
+// expect: 12
+// expect: start!
+// expect: dropped hi2
+// expect: hi2!
+// expect: 6
+// case: async_generator_send_finishes
+async function* takes(): AsyncGenerator<string, void, string> {
+  const x = yield "a";
+  await sleep(1);
+  console.log("got", x);
+}
+
+async function main() {
+  let a = takes();
+  await a.next();
+  console.log((await a.next("hi" + 1)).done);
+  console.log((await a.next("late" + 1)).done);
+}
+// expect: got hi1
+// expect: true
+// expect: true
+// case: async_generator_send_missing
+async function* g(): AsyncGenerator<i64, void, i64> {
+  const n = yield 1;
+  yield n;
+}
+
+async function main() {
+  let it = g();
+  await it.next();
+  await it.next();
+}
+// panic: generator resumed without a value
+// case: async_generator_send_wrong_type
+async function* g(): AsyncGenerator<i64, void, i64> {
+  const n = yield 1;
+}
+
+async function main() {
+  let it = g();
+  await it.next("no");
+}
+// error: is not assignable to
+// case: async_generator_send_undeclared
+async function* g(): AsyncGenerator<i64> {
+  yield 1;
+}
+
+async function main() {
+  let it = g();
+  await it.next(5);
+}
+// error: this generator takes nothing through 'next'
+// case: async_generator_send_dyn
+async function* g(): AsyncGenerator<i64, void, i64> {
+  const n = yield 1;
+}
+
+async function main() {
+  let d: Dyn<AsyncGenerator<i64, void, i64>> = g();
+  await d.next(5);
+}
+// error: values sent through a 'Dyn' async generator's 'next' are not supported yet
 // case: async_generator_method_temporary_receiver
 class Bag {
   items: string[] = [];
@@ -721,3 +826,24 @@ async function main() { let s = new Src<string>(); s.items.push("q"); const r = 
 class Src<V> { items: V[] = []; async *each(): AsyncGenerator<V> { for (const x of this.items) yield x.clone(); } }
 async function collect<V>(s: Ref<Src<V>>): Promise<i64> { let n = 0; for await (const x of s.each()) n++; return n; }
 async function main() { let s = new Src<string>(); s.items.push("q"); const n = await collect(s); console.log(n); }
+// case: for_await_channel_reference_from_a_call
+// expect: pick
+// expect: 11
+// A 'for await' over a call giving a Channel's reference makes the call once.
+function pick(ch: Ref<Channel<i64>>): Ref<Channel<i64>> {
+  console.log("pick");
+  return ch;
+}
+async function total(ch: Ref<Channel<i64>>): Promise<i64> {
+  let sum = 0;
+  for await (const v of pick(ch)) sum += v;
+  return sum;
+}
+async function main() {
+  const ch = new Channel<i64>(4);
+  await ch.send(5);
+  await ch.send(6);
+  ch.close();
+  const t = await total(ch);
+  console.log(t);
+}

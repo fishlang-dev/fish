@@ -132,3 +132,288 @@ function main(): void throws PasswordError {
     console.log(e.message);
   }
 }
+// case: auth_middleware
+// expect: 401 Bearer realm="api"
+// expect: 401 Bearer realm="api", error="invalid_token"
+// expect: 200 ada admin
+// expect: 401 Basic realm="admin area", charset="UTF-8"
+// expect: 200 bob member
+// expect: 401 Basic realm="admin area", charset="UTF-8"
+// expect: 401 null
+// expect: 200 svc member
+// expect: 200 svc member
+// expect: 200 nobody
+// bearerAuth, basicAuth and apiKeyAuth put the user their verifier gives on the request, read back typed
+// as req.user<User>(), and answer 401 with their challenge when there is none or it is refused.
+import { apiKeyAuth, basicAuth, bearerAuth } from "std:auth";
+import { testClient, type TestClient } from "std:testclient";
+
+type Role = "admin" | "member";
+type User = { name: string; roles: Role[] };
+
+// A verifier holding what it checks against, as a class.
+class Keys {
+  known: string;
+  constructor(known: string) { this.known = known; }
+  async verifyKey(key: string): Promise<User | null> {
+    if (key !== this.known) return null;
+    return { name: "svc", roles: ["member"] };
+  }
+}
+
+async function me(req: Request): Promise<Response> {
+  const user = req.user<User>();
+  if (user === null) return new Response("nobody");
+  return new Response(user.name + " " + user.roles[0]);
+}
+
+async function ask(client: Ref<TestClient>, path: string, name: string, value: string): Promise<void> {
+  let req = new Request("http://localhost" + path);
+  if (name !== "") req.headers.set(name, value);
+  const res = await client.fetch(req);
+  const status = res.status;
+  if (status === 401) {
+    console.log(status, res.headers.get("www-authenticate"));
+    return;
+  }
+  const body = await res.text();
+  console.log(status, body);
+}
+
+async function main(): Promise<void> {
+  let bearer = new Router();
+  bearer.use(bearerAuth<User>({
+    async verifyToken(token: string): Promise<User | null> {
+      if (token !== "t0k3n") return null;
+      return { name: "ada", roles: ["admin"] };
+    },
+  }));
+  bearer.get("/me", me);
+  const b = testClient(bearer);
+  await ask(b, "/me", "", "");
+  await ask(b, "/me", "authorization", "Bearer wrong");
+  await ask(b, "/me", "authorization", "Bearer t0k3n");
+  let basic = new Router();
+  basic.use(basicAuth<User>({
+    async verifyLogin(username: string, password: string): Promise<User | null> {
+      if (username !== "bob" || password !== "secret") return null;
+      return { name: "bob", roles: ["member"] };
+    },
+  }, { realm: "admin area" }));
+  basic.get("/me", me);
+  const c = testClient(basic);
+  await ask(c, "/me", "", "");
+  await ask(c, "/me", "authorization", "Basic Ym9iOnNlY3JldA==");
+  await ask(c, "/me", "authorization", "Basic Ym9iOndyb25n");
+  let keyed = new Router();
+  keyed.use(apiKeyAuth<User>(new Keys("k1"), { query: "key" }));
+  keyed.get("/me", me);
+  const k = testClient(keyed);
+  await ask(k, "/me", "", "");
+  await ask(k, "/me", "x-api-key", "k1");
+  await ask(k, "/me?key=k1", "", "");
+  let open = new Router();
+  open.get("/me", me);
+  const o = testClient(open);
+  await ask(o, "/me", "", "");
+}
+// case: auth_roles
+// expect: true false true false
+// expect: 200 stats
+// expect: 403 Forbidden
+// expect: 401 Unauthorized
+// expect: 200 deleted
+// expect: 403 Forbidden
+// expect: 200 read
+// expect: 401 Unauthorized
+// requireRole lets through a user holding one of the roles and Permissions.require a user whose
+// roles grant the action: no user is a 401 and one without the role or grant a 403. Roles and
+// actions are literal unions, so the grants and checks are typed.
+import { bearerAuth, requireRole, Permissions } from "std:auth";
+import { testClient, type TestClient } from "std:testclient";
+
+type Role = "admin" | "editor" | "viewer";
+type Action = "read" | "write" | "delete";
+type User = { name: string; roles: Role[] };
+
+class Tokens {
+  async verifyToken(token: string): Promise<User | null> {
+    if (token === "a") return { name: "ann", roles: ["admin"] };
+    if (token === "e") return { name: "eve", roles: ["viewer", "editor"] };
+    return null;
+  }
+}
+
+async function ask(client: Ref<TestClient>, method: string, path: string, token: string): Promise<void> {
+  let req = new Request("http://localhost" + path, { method });
+  if (token !== "") req.headers.set("authorization", "Bearer " + token);
+  const res = await client.fetch(req);
+  const status = res.status;
+  const body = await res.text();
+  console.log(status, body.trim());
+}
+
+async function main(): Promise<void> {
+  const policy = new Permissions<Role, Action>({ admin: ["read", "write", "delete"], editor: ["read", "write"], viewer: ["read"] });
+  const eve: User = { name: "eve", roles: ["viewer", "editor"] };
+  const vic: User = { name: "vic", roles: ["viewer"] };
+  console.log(policy.can(eve.clone(), "write"), policy.can(eve.clone(), "delete"), policy.can(vic.clone(), "read"), policy.can(vic.clone(), "write"));
+  let admin = new Router();
+  admin.use(requireRole<Role>(["admin"]));
+  admin.get("/stats", async (_req) => new Response("stats"));
+  let posts = new Router();
+  posts.use(policy.require("delete"));
+  posts.delete("/1", async (_req) => new Response("deleted"));
+  let app = new Router();
+  app.use(bearerAuth<User>(new Tokens()));
+  app.route("/admin", admin);
+  app.route("/posts", posts);
+  const client = testClient(app);
+  await ask(client, "GET", "/admin/stats", "a");
+  await ask(client, "GET", "/admin/stats", "e");
+  await ask(client, "GET", "/admin/stats", "");
+  await ask(client, "DELETE", "/posts/1", "a");
+  await ask(client, "DELETE", "/posts/1", "e");
+  let open = new Router();
+  let reads = new Router();
+  reads.use(policy.require("read"));
+  reads.get("/", async (_req) => new Response("read"));
+  let guarded = new Router();
+  guarded.use(bearerAuth<User>(new Tokens()));
+  guarded.route("/", reads);
+  const g = testClient(guarded);
+  await ask(g, "GET", "/", "e");
+  let bare = new Router();
+  bare.use(requireRole<Role>(["viewer"]));
+  bare.get("/", async (_req) => new Response("bare"));
+  open.route("/", bare);
+  const o = testClient(open);
+  await ask(o, "GET", "/", "");
+}
+// case: auth_roles_typo
+// error: adnim
+// A role outside the union is a compile error.
+import { requireRole } from "std:auth";
+type Role = "admin" | "viewer";
+function main() {
+  let app = new Router();
+  app.use(requireRole<Role>(["adnim"]));
+}
+// case: auth_totp
+// expect: 94287082 07081804 89005924 65353130
+// expect: 46119246 90693936
+// expect: 287082
+// expect: 33 33 null
+// expect: null null
+// expect: otpauth://totp/Acme%20Co:ada%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Acme%20Co&algorithm=SHA1&digits=6&period=30
+// expect: 32 true
+// expect: the TOTP secret isn't base32: '!' isn't one of A-Z and 2-7
+// expect: the TOTP secret is shorter than the 80 bits RFC 4226 requires
+// expect: a TOTP code has 6 to 10 digits, not 4
+// totp gives RFC 6238's codes, verifyTotp accepts one within the window once, and totpUri gives
+// the URI an authenticator app enrolls from.
+import { totp, totpSecret, totpUri, verifyTotp, TotpError } from "std:auth";
+
+const SHA1 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const SHA256 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA";
+const SHA512 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA";
+
+function main(): void throws TotpError {
+  console.log(totp(SHA1, { at: 59000, digits: 8 }), totp(SHA1, { at: 1111111109000, digits: 8 }), totp(SHA1, { at: 1234567890000, digits: 8 }), totp(SHA1, { at: 20000000000000, digits: 8 }));
+  console.log(totp(SHA256, { at: 59000, digits: 8, algorithm: "sha256" }), totp(SHA512, { at: 59000, digits: 8, algorithm: "sha512" }));
+  console.log(totp("gezd gnbv gy3t qojq gezd gnbv gy3t qojq", { at: 59000 }));
+  const code = totp(SHA1, { at: 1000000 });
+  console.log(verifyTotp(SHA1, code, { at: 1000000 }), verifyTotp(SHA1, code, { at: 1030000 }), verifyTotp(SHA1, code, { at: 1060000 }));
+  console.log(verifyTotp(SHA1, code, { at: 1000000, after: 33 }), verifyTotp(SHA1, "12345", { at: 1000000 }));
+  console.log(totpUri(SHA1, { issuer: "Acme Co", account: "ada@example.com" }));
+  const fresh = totpSecret();
+  console.log(fresh.length, verifyTotp(fresh, totp(fresh)) !== null);
+  try { totp("not base32!"); } catch (e) { console.log(e.message); }
+  try { totp("GEZDGNBV"); } catch (e) { console.log(e.message); }
+  try { totp(SHA1, { digits: 4 }); } catch (e) { console.log(e.message); }
+}
+
+// case: auth_jwk_to_pem
+// expect: -----BEGIN PUBLIC KEY-----
+// expect: MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuDBRhn9uUclVYvy0Lygq
+// expect: ATvlbVhWKVYybdK4UAgT3ixB1JEMqQ65PHaLSXPDTRGllHHlhitCCGQz64Mz2KFD
+// expect: JQ00BzWeq/NvrrM5xmqehLbgkr7CIQQQYJk9FtSw7kS6Wt5wqGePlcGMDf0QjMSL
+// expect: fCCo7nEQN4UrXFb2JCREDRVXe6vvqMIgq7fA1y4f8N0PqwGxlQI+ZNQx7Tau2/o9
+// expect: si3Z5BJGhWvbTRXienHeIfRuZeODSfZAESIWAW6+7oLjUyNgaJqCdMm4LKrYslG+
+// expect: eTPa+IQfnoZnbT7zb82FqqL3MHsXcxv7mjm/Z02sSzNcX8IaQYiN4aEsUkTqVu3K
+// expect: hQIDAQAB
+// expect: -----END PUBLIC KEY-----
+// expect: true
+// expect: the JWK is kty RSA, EC on P-256 or OKP on Ed25519, not EC on P-384
+// A JWK's public key as PEM, as openssl writes the same RSA key, and an EC key's survives the
+// round trip through std:crypto's JWK export.
+import { jwkToPem, JwkError } from "std:auth";
+import { generateKeyPairSync } from "std:crypto";
+function main(): void throws JwkError {
+  console.log(jwkToPem({ kty: "RSA", n: "uDBRhn9uUclVYvy0LygqATvlbVhWKVYybdK4UAgT3ixB1JEMqQ65PHaLSXPDTRGllHHlhitCCGQz64Mz2KFDJQ00BzWeq_NvrrM5xmqehLbgkr7CIQQQYJk9FtSw7kS6Wt5wqGePlcGMDf0QjMSLfCCo7nEQN4UrXFb2JCREDRVXe6vvqMIgq7fA1y4f8N0PqwGxlQI-ZNQx7Tau2_o9si3Z5BJGhWvbTRXienHeIfRuZeODSfZAESIWAW6-7oLjUyNgaJqCdMm4LKrYslG-eTPa-IQfnoZnbT7zb82FqqL3MHsXcxv7mjm_Z02sSzNcX8IaQYiN4aEsUkTqVu3KhQ", e: "AQAB" }).trimEnd());
+  const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = ec.publicKey.export({ format: "jwk" });
+  const pem = jwkToPem({ kty: "EC", crv: "P-256", x: jwk.x.clone(), y: jwk.y!.clone() });
+  console.log(pem === ec.publicKey.export({ format: "pem" }));
+  try {
+    jwkToPem({ kty: "EC", crv: "P-384", x: "AA", y: "AA" });
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: auth_signed_token
+// expect: ada 2
+// expect: signature signature signature
+// expect: malformed malformed payload
+// expect: key ttl
+// expect: true
+// expect: expired
+// signToken makes a URL-safe token verifyToken reads back for the same secret and purpose until
+// it expires, refusing one changed, signed elsewhere, made for another purpose or expired.
+import { signToken, verifyToken, TokenError } from "std:auth";
+
+type Reset = { user: string; n: i64 };
+const SECRET = "0123456789abcdef0123";
+
+function code(run: () => void throws TokenError): string {
+  try {
+    run();
+  } catch (e) {
+    return e.code;
+  }
+  return "accepted";
+}
+
+function checks(): void throws TokenError {
+  const t = signToken<Reset>({ user: "ada", n: 2 }, { secret: SECRET, ttl: 600, purpose: "reset" });
+  const r = verifyToken<Reset>(t, { secret: SECRET, purpose: "reset" });
+  console.log(r.user, r.n);
+  const flipped = (t[3] === "A" ? "B" : "A");
+  console.log(
+    code(() => { verifyToken<Reset>(t.clone(), { secret: SECRET, purpose: "confirm" }); }),
+    code(() => { verifyToken<Reset>(t.clone(), { secret: "0123456789abcdef0124", purpose: "reset" }); }),
+    code(() => { verifyToken<Reset>(t.slice(0, 3) + flipped + t.slice(4), { secret: SECRET, purpose: "reset" }); }),
+  );
+  console.log(
+    code(() => { verifyToken<Reset>("nope", { secret: SECRET }); }),
+    code(() => { verifyToken<Reset>(t.clone() + "x", { secret: SECRET, purpose: "reset" }); }),
+    code(() => { verifyToken<string>(t.clone(), { secret: SECRET, purpose: "reset" }); }),
+  );
+  console.log(
+    code(() => { signToken<Reset>({ user: "ada", n: 2 }, { secret: "short", ttl: 5 }); }),
+    code(() => { signToken<Reset>({ user: "ada", n: 2 }, { secret: SECRET, ttl: 0 }); }),
+  );
+  console.log(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(t));
+}
+
+function briefly(): string throws TokenError {
+  return signToken<string>("x", { secret: SECRET, ttl: 1 });
+}
+
+async function main(): Promise<void> throws TokenError {
+  checks();
+  const short = briefly();
+  await sleep(1100);
+  console.log(code(() => { verifyToken<string>(short.clone(), { secret: SECRET }); }));
+}

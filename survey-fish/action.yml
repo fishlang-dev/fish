@@ -1,0 +1,41 @@
+name: survey-fish
+description: Comment a pull request with how fishc survey's grade, score and blocked lines changed against its base commit.
+inputs:
+  path:
+    description: The TypeScript project to survey, relative to the repository's root.
+    default: "."
+  base:
+    description: The commit to compare with.
+    default: ${{ github.event.pull_request.base.sha }}
+  pr:
+    description: The pull request to comment on; with none, the report goes to the job summary alone.
+    default: ${{ github.event.pull_request.number }}
+  comment:
+    description: Comment on the pull request, editing this action's earlier comment for the same path.
+    default: "true"
+  fail-on-worse:
+    description: Fail the step, after commenting, when the grade fell, the score rose or a rejected construct was found more often.
+    default: "false"
+  token:
+    description: The token the comment is made with; it needs pull-requests write permission.
+    default: ${{ github.token }}
+outputs:
+  worse:
+    description: true when the head is worse than the base, as fishc survey --fail-on-worse decides.
+    value: ${{ steps.survey.outputs.worse }}
+  report:
+    description: The path of the Markdown report.
+    value: ${{ steps.survey.outputs.report }}
+runs:
+  using: composite
+  steps:
+    - id: survey
+      shell: sh
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_FAIL_ON_WORSE: ${{ inputs.fail-on-worse }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: sh "$GITHUB_ACTION_PATH/survey.sh"

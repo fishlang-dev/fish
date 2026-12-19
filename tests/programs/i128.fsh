@@ -35,7 +35,7 @@ function main(): void throws JsonError {
 // expect: {
 // expect:   m: -170141183460469231731687303715884105728,
 // expect:   n: 340282366920938463463374607431768211455
-// expect: } [ -170141183460469231731687303715884105728 ] {"m":-170141183460469231731687303715884105728,"n":340282366920938463463374607431768211455}
+// expect: } [ -170141183460469231731687303715884105728 ] {"n":340282366920938463463374607431768211455,"m":-170141183460469231731687303715884105728}
 // expect: true true
 // expect: -170141183460469231731687303715884105728 340282366920938463463374607431768211455
 // case: i128_json_range
@@ -112,8 +112,26 @@ function main(): void {
 }
 // error: 'Atomic' holds integers of up to 64 bits, not 'u128'
 // case: i128_to_fixed
+// expect: 5.0 -170141183460469231731687303715884105728.00 340282366920938463463374607431768211455 -3
+// toFixed on 128-bit integers prints every digit, then the point and zeros.
 function main(): void {
   const x: i128 = 5;
-  console.log(x.toFixed(1));
+  const min: i128 = -170141183460469231731687303715884105727 - 1;
+  const max: u128 = 340282366920938463463374607431768211455;
+  const small: i128 = -3;
+  console.log(x.toFixed(1), min.toFixed(2), max.toFixed(), small.toFixed(0));
 }
-// error: 'toFixed' on a 128-bit integer isn't supported yet; convert it with 'as f64' first
+// case: i128_u128_equals_signed
+function equals<T extends u128 | i64>(x: T, y: i64): boolean {
+  return x === y;
+}
+function main(): void {
+  const max: u128 = 340282366920938463463374607431768211455;
+  const five: u128 = 5;
+  console.log(equals(max, -1));
+  console.log(equals(five, 5));
+  console.log(equals(five, -5));
+}
+// expect: false
+// expect: true
+// expect: false

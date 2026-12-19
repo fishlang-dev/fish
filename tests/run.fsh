@@ -1,6 +1,8 @@
 // The golden runner: builds and runs every program in tests/programs with a fishc binary and
 // checks it against the expectations its comments state.
-//   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--list] [--wine <llvm-mingw>] [<pattern>]
+//   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--list] [--wine <llvm-mingw>]
+//                               [--fail-fast] [--no-retry] [--slowest [<n>]] [--no-cache]
+//                               [--update] [--spec] [<pattern>]
 //
 // Each program states its expectations in comments:
 //   // expect: <line>   the next line of stdout, in order
@@ -14,12 +16,30 @@
 //                       and in order, with paths in the program's directory read from it
 //   // warning: <text>  the build must warn with a message containing <text>, and a program
 //                       stating any warning must give no other; one stating none may warn
+//   // note: <text>     the build must print a note containing <text>, as comptime code's
+//                       console.log does, or as an error or warning prints its notes
+//   // note: <n>: <text>  the same, from a note pointing at line <n>
 //   // mode: release    build with --release
+//   // mode: overflow-checks  build with --overflow-checks, beside --release to keep its panics
 //   // mode: abort      build with --panic=abort: a panic aborts (SIGABRT) instead of exiting 101
+//   // mode: all-errors  build with --all-errors: errors that follow from another are shown, not folded
 //   // mode: parse      only parse; passing means it parsed
+//   // mode: llvm       build with --emit-llvm and run nothing; the IR is checked by:
+//   // ir: <text>       text that must appear in the emitted IR
+//   // ir-not: <text>   text that must not appear in it
 //   // link: <name>     link the C library <name>, as `--link <name>` does
 //   // flag: <flag>     build with `--flag <flag>`, a name or name=value std:build reads
 //   // stdin: "<text>"  what the program reads on stdin, a JSON string; several are joined
+//   // args: "<text>"   an argument the program runs with, a JSON string; one per argument, in order
+//   // env: NAME=value  a variable set in the program's environment, beside the runner's own
+//   // exit: <n>        the program must exit with <n>, in place of the 0, 101 or 1 the others imply
+//   // allocs: <n>      the program must make exactly <n> heap allocations from `main` on, as the
+//                       runtime counts them under FISH_ALLOCS=1, so an optimization removing some
+//                       has a test that fails when they come back
+//   // timeout: <s>     how many seconds the program may run before it is killed, a whole number
+//                       up to 120, in place of the 10, or 30 for an `http_` or `tcp_` program
+//   // os: <system>     run only on `linux` or `darwin` (several lines name several); elsewhere
+//                       the program is skipped, and listed as skipped, rather than failed
 // A program spanning several files is a directory holding `main.fsh`, whose comments say what
 // to expect, and the files it imports.
 //
@@ -37,12 +57,31 @@
 // once as the machine has cores, or FISH_TEST_JOBS, or `--jobs`. A pattern keeps the tests whose
 // name contains it. Each failure is printed as it is found. A program that failed while others ran
 // beside it is run once more on its own when they are done, and passes if it passes then, named as
-// having needed a second run: a program that waits on a timer can miss it on a busy machine. The
-// run exits 1 if any failed.
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+// having needed a second run: a program that waits on a timer can miss it on a busy machine;
+// `--no-retry` runs none again. `--fail-fast` starts no program once one has failed, and counts
+// those it didn't start. `--slowest` lists the <n> programs, 10 by default, that took longest to
+// build and run. The run exits 1 if any failed.
+//
+// Each build is kept, by the fishc, the clang, its arguments and the program's files, under the
+// cache directory's `goldens`, and a later run with the same fishc runs the kept binary instead of
+// building again (`tests/goldencache.fsh`). `--no-cache` builds everything; `--wine` keeps nothing.
+//
+// `--update`, which needs a pattern, rewrites the `// expect:` and `// error:` lines of each failing
+// program that no longer hold from what it printed, writes them back, a case in its place in its
+// file, and prints each change; a program it can't update says why (`tests/goldenupdate.fsh`).
+// Nothing is run a second time.
+//
+// `--spec` runs only the programs with a `// spec:` line, the conformance cases of the language
+// specification under docs/spec, and checks what any compiler must give: a stated error means the
+// build fails, a stated panic means exit 101 (or SIGABRT under `mode: abort`), and stdout and the
+// exit status are as stated. The wording of messages, warnings, notes, leak reports and allocation
+// counts are fishc's own and go unchecked. `scripts/spec.fsh` runs this and scores it.
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { binaryName, directive, environment, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
+import { binaryName, directive, environment, noteProblem, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
+import { buildKey, cacheable, generation, keep, keptBinary, keptBuild } from "./goldencache.fsh";
+import { caseReplaced, rewritten } from "./goldenupdate.fsh";
 
 // How many errors a build's printed output names.
 function errorCount(text: string): i64 {
@@ -52,45 +91,105 @@ function errorCount(text: string): i64 {
   return n;
 }
 
-// A build's warnings, each its header line and the source lines under it.
-function warningsOf(stderr: string): string[] {
+// A build's warnings or notes, as `kind` says, each its header line and the source lines under it.
+// An error's header ends the note before it, so a failed build's notes hold only their own lines.
+function reportedOf(stderr: string, kind: string): string[] {
   let chunks: string[] = [];
   let current: string[] = [];
   for (const line of stderr.split("\n")) {
-    if (/^\S+:\d+:\d+: warning/.test(line) && current.length > 0) {
+    if (/^\S+:\d+:\d+: (error|warning|note)/.test(line) && current.length > 0) {
       chunks.push(current.join("\n"));
       current = [];
     }
     current.push(line);
   }
   chunks.push(current.join("\n"));
-  return chunks.filter((w) => w.includes(": warning"));
+  return chunks.filter((w) => w.includes(`: ${kind}`));
 }
 
-// A server or TCP program may run for 30 seconds, since some wait on real time, like closing an
-// idle connection, or on a name lookup that slows under load; any other program that runs past 10
-// seconds has hung, and is killed.
-function limit(name: string): i64 {
-  return name.startsWith("http_") || name.startsWith("tcp_") ? 30000 : 10000;
+// The most a `// timeout:` may give, so a program that hangs is still caught.
+const MAX_TIMEOUT = 120;
+
+// How long a program may run, in milliseconds: its `// timeout:`; else 30 seconds for a server or
+// TCP program, since some wait on real time, like closing an idle connection, or on a name lookup
+// that slows under load; else 10, past which a program has hung. A program past it is killed.
+function limit(p: Ref<Program>): i64 {
+  const given = directive(p.src, "timeout");
+  if (given.length > 0) return (parseInt(given[0]!.trim()) ?? 10) * 1000;
+  return p.label.startsWith("http_") || p.label.startsWith("tcp_") ? 30000 : 10000;
+}
+
+// The systems `// os:` may name, as `process.platform` names them.
+const SYSTEMS = ["linux", "darwin"];
+
+// Why a program's `// os:` lines can't be used, or "" when they can or it has none.
+function osProblem(src: string): string {
+  for (const named of directive(src, "os")) if (!SYSTEMS.includes(named.trim())) return `'// os:' names one of ${SYSTEMS.join(", ")}, not '${named.trim()}'`;
+  return "";
+}
+
+// Whether a program runs on the system `os`: its `// os:` lines name it, or it has none.
+function runsOn(src: string, os: string): boolean {
+  const named = directive(src, "os");
+  return named.length === 0 || named.some((n) => n.trim() === os);
+}
+
+// Why a program's `// allocs:` can't be used, or "" when it can or it has none.
+function allocsProblem(src: string): string {
+  const given = directive(src, "allocs");
+  if (given.length === 0) return "";
+  if (given.length > 1) return "a program gives at most one '// allocs:'";
+  return /^(0|[1-9][0-9]*)$/.test(given[0]!.trim()) ? "" : `'// allocs:' takes a whole number, not '${given[0]!.trim()}'`;
+}
+
+// What the runtime says a FISH_ALLOCS=1 run allocated from `main` on, or -1 when it said nothing.
+function allocated(stderr: string): i64 {
+  const prefix = "fish: allocated ";
+  for (const line of stderr.split("\n")) if (line.startsWith(prefix)) return parseInt(line.slice(prefix.length as i64)) ?? -1;
+  return -1;
+}
+
+// Why a program's `// timeout:` can't be used, or "" when it can or it has none.
+function timeoutProblem(src: string): string {
+  const given = directive(src, "timeout");
+  if (given.length === 0) return "";
+  if (given.length > 1) return "a program gives at most one '// timeout:'";
+  const text = given[0]!.trim();
+  const seconds = /^[1-9][0-9]{0,2}$/.test(text) ? (parseInt(text) ?? 0) : 0;
+  return seconds >= 1 && seconds <= MAX_TIMEOUT ? "" : `'// timeout:' takes whole seconds from 1 to ${MAX_TIMEOUT}, not '${text}'`;
 }
 
 // What runs a built program: itself, or Wine in Docker for a Windows build.
-function runner(wine: string, tmp: string, binary: string): string[] {
+// A program's `env:` lines reach Wine through Docker's `-e`, as the runner's FISH_LEAKS does.
+function runner(wine: string, tmp: string, binary: string, vars: string[]): string[] {
   if (wine === "") return [binary];
-  return ["docker", "run", "--rm", "-i", "--platform", "linux/amd64", "-e", "FISH_LEAKS=1", "-v", `${tmp}:${tmp}`, "-v", `${process.cwd()}:${process.cwd()}`, "-w", process.cwd(), "fish-wine", "wine", binary];
+  let cmd = ["docker", "run", "--rm", "-i", "--platform", "linux/amd64", "-e", "FISH_LEAKS=1"];
+  for (const v of vars) {
+    cmd.push("-e");
+    cmd.push(v);
+  }
+  return [...cmd, "-v", `${tmp}:${tmp}`, "-v", `${process.cwd()}:${process.cwd()}`, "-w", process.cwd(), "fish-wine", "wine", binary];
 }
 
-async function outcome(fishc: string, tmp: string, p: Program, wine: string): Promise<Outcome> {
-  const empty: Outcome = { failed: false, printed: "", warnings: [], stdout: "", stderr: "", exitCode: 0, signal: "", timedOut: false };
+function nothing(): Outcome {
+  return { failed: false, printed: "", warnings: [], notes: [], stdout: "", stderr: "", exitCode: 0, signal: "", timedOut: false };
+}
+
+async function outcome(fishc: string, tmp: string, p: Program, wine: string, cache: string): Promise<Outcome> {
+  const empty = nothing();
   const buildEnv = environment("NO_COLOR");
   try {
     let args = [fishc];
+    const llvm = p.src.includes("// mode: llvm");
+    const out = p.src.includes("// mode: parse") || llvm ? "" : join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"));
     if (p.src.includes("// mode: parse")) args = [fishc, "parse", basename(p.file)];
     else {
-      args = [fishc, "build", basename(p.file), "-o", join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))];
+      args = llvm ? [fishc, "build", basename(p.file), "--emit-llvm"] : [fishc, "build", basename(p.file), "-o", out];
       if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) args.push(a);
       if (p.src.includes("// mode: release")) args.push("--release");
+      if (p.src.includes("// mode: overflow-checks")) args.push("--overflow-checks");
       if (p.src.includes("// mode: abort")) args.push("--panic=abort");
+      if (p.src.includes("// mode: all-errors")) args.push("--all-errors");
       for (const l of directive(p.src, "link")) {
         args.push("--link");
         args.push(l.split(" ")[0]!);
@@ -100,20 +199,40 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
         args.push(f.split(" ")[0]!);
       }
     }
-    const built = await ran(args, dirname(p.file), buildEnv, null, 300000);
+    const entry = cache === "" || !cacheable(p.src) ? "" : join(cache, buildKey(args.filter((a) => a !== fishc && a !== out), p));
+    const hit = entry === "" ? undefined : keptBuild(entry);
+    let binary = hit === undefined || out === "" ? out : keptBinary(entry, p);
+    const missed = hit === undefined;
+    let built = hit ?? empty.clone();
+    if (missed) {
+      built = await ran(args, dirname(p.file), buildEnv, null, 300000);
+      if (entry !== "") binary = keep(entry, built, out, p);
+    }
     if (built.exitCode !== 0 || built.timedOut) {
       const text = `${built.stderr}${built.stdout}`;
       return { ...empty, failed: true, printed: text === "" ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}` : text };
     }
     if (p.src.includes("// mode: parse")) return empty;
+    if (llvm) return { ...empty, stdout: built.stdout, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") };
     const input = directive(p.src, "stdin");
     let joined = "";
     for (const i of input) joined += JSON.parse<string>(i);
     const stdin = input.length > 0 ? new TextEncoder().encode(joined) : null;
     // Every program is checked for leaks: the runtime reports what is still allocated at exit. It
     // runs where the runner does, so its paths to fixtures are relative to the repository.
-    const run = await ran(runner(wine, tmp, join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))), process.cwd(), environment("FISH_LEAKS"), stdin, limit(p.label) * (wine === "" ? 1 : 3));
-    return { ...run, warnings: warningsOf(built.stderr) };
+    let vars = directive(p.src, "env");
+    if (directive(p.src, "allocs").length > 0) vars.push("FISH_ALLOCS=1");
+    let cmd = runner(wine, tmp, binary, vars.clone());
+    for (const a of directive(p.src, "args")) cmd.push(JSON.parse<string>(a));
+    let env = environment("FISH_LEAKS");
+    // A release build's panic writes a crash report; the scratch directory takes it.
+    env["FISH_CRASH_DIR"] = tmp;
+    for (const e of vars) {
+      const at = e.indexOf("=");
+      if (at > 0) env[e.slice(0, at)] = e.slice(at + 1);
+    }
+    const run = await ran(cmd, process.cwd(), env, stdin, limit(p) * (wine === "" ? 1 : 3));
+    return { ...run, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") };
   } catch (e) {
     return { ...empty, failed: true, printed: `the runner failed: ${e.message}` };
   }
@@ -130,8 +249,27 @@ function inOrder(text: string, parts: Ref<string[]>): boolean {
   return true;
 }
 
+// A `mode: llvm` program only builds, so what it states about running has nothing to check.
+const RUN_DIRECTIVES = ["expect", "panic", "fails", "stderr", "stdin", "args", "env", "exit", "allocs"];
+
+function irVerdict(src: string, ir: string): string {
+  for (const key of RUN_DIRECTIVES) if (directive(src, key).length > 0) return `'// ${key}:' states what running gives, but a 'mode: llvm' program isn't run`;
+  for (const text of directive(src, "ir")) if (!ir.includes(text)) return `expected the IR to contain '${text}'`;
+  for (const text of directive(src, "ir-not")) if (ir.includes(text)) return `expected the IR not to contain '${text}'`;
+  return "";
+}
+
+// Why the notes a build printed miss one a program's `// note:` lines state, or "" when none do.
+function notesVerdict(src: string, notes: Ref<string[]>): string {
+  for (const stated of directive(src, "note")) {
+    const why = noteProblem(stated, notes);
+    if (why !== "") return why;
+  }
+  return "";
+}
+
 // Why a program's outcome doesn't meet what its comments state, or "" when it does.
-function verdict(p: Program, run: Outcome): string {
+function verdict(p: Program, run: Outcome, spec: boolean): string {
   const src = p.src;
   const errors = directive(src, "error");
   const panics = directive(src, "panic");
@@ -140,20 +278,25 @@ function verdict(p: Program, run: Outcome): string {
   const warned = directive(src, "warning");
   if (run.failed) {
     if (errors.length === 0) return run.printed;
+    if (spec) return "";
     const stated = directive(src, "errors");
     const counted = stated.length > 0 ? (parseInt(stated[0]!) ?? 1) : 1;
     const got = errorCount(run.printed);
     if (got !== counted) return `expected ${counted} error(s), got ${got}:\n${run.printed}`;
-    if (counted > 1) return inOrder(run.printed, errors) ? "" : `expected the errors in order:\n  ${errors.join("\n  ")}\ngot:\n${run.printed}`;
+    if (counted > 1 && !inOrder(run.printed, errors)) return `expected the errors in order:\n  ${errors.join("\n  ")}\ngot:\n${run.printed}`;
     for (const e of errors) if (!run.printed.includes(e)) return `expected an error containing '${e}', got:\n${run.printed}`;
-    return "";
+    return notesVerdict(src, reportedOf(run.printed, "note:"));
   }
   if (errors.length > 0) return `expected an error containing '${errors[0]!}', but it built`;
   if (src.includes("// mode: parse")) return "";
+  if (spec) return outcomeVerdict(p, run);
   const all = run.warnings.join("\n");
   for (const text of warned) if (!all.includes(text)) return `expected a warning containing '${text}', got:\n${all}`;
   if (warned.length > 0) for (const w of run.warnings) if (!warned.some((text) => w.includes(text))) return `an unexpected warning:\n${w}`;
-  if (run.timedOut) return `it ran past ${limit(p.label) / 1000} seconds and was killed`;
+  const notes = notesVerdict(src, run.notes);
+  if (notes !== "") return notes;
+  if (src.includes("// mode: llvm")) return irVerdict(src, run.stdout);
+  if (run.timedOut) return `it ran past ${limit(p) / 1000} seconds${directive(src, "timeout").length > 0 ? ", its '// timeout:'," : ""} and was killed`;
   let expected = "";
   for (const line of directive(src, "expect")) expected += line + "\n";
   if (run.stdout !== expected) return `stdout differs:\n--- expected\n${expected}--- got\n${run.stdout}--- stderr\n${run.stderr}`;
@@ -163,37 +306,113 @@ function verdict(p: Program, run: Outcome): string {
   // A panic that unwinds drops everything on the way out, so it leaks nothing either.
   if (!abort && run.stderr.includes("fish: leaked")) return `it leaked:\n${run.stderr}`;
   if (panics.length > 0 && abort) return run.signal === "SIGABRT" ? "" : `expected SIGABRT, got ${run.signal === "" ? `exit ${run.exitCode}` : run.signal}`;
-  const want = panics.length > 0 ? 101 : failures.length > 0 ? 1 : 0;
+  const exit = directive(src, "exit");
+  const want = exit.length > 0 ? (parseInt(exit[0]!) ?? 0) : panics.length > 0 ? 101 : failures.length > 0 ? 1 : 0;
+  if (run.signal !== "") return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
+  if (run.exitCode !== want) return `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
+  const allocs = directive(src, "allocs");
+  if (allocs.length === 0) return "";
+  const counted = allocated(run.stderr);
+  const stated = parseInt(allocs[0]!.trim()) ?? 0;
+  return counted === stated ? "" : counted < 0 ? `expected ${stated} allocation(s) from main, but the runtime reported none:\n${run.stderr}` : `expected ${stated} allocation(s) from main, got ${counted}`;
+}
+
+// What `--spec` checks of a program that built: whether it finished in time, its stdout, and how
+// it exited.
+function outcomeVerdict(p: Ref<Program>, run: Ref<Outcome>): string {
+  const src = p.src;
+  if (src.includes("// mode: llvm")) return "";
+  if (run.timedOut) return `it ran past ${limit(p) / 1000} seconds and was killed`;
+  let expected = "";
+  for (const line of directive(src, "expect")) expected += line + "\n";
+  if (run.stdout !== expected) return `stdout differs:\n--- expected\n${expected}--- got\n${run.stdout}--- stderr\n${run.stderr}`;
+  const panics = directive(src, "panic").length > 0;
+  if (panics && src.includes("// mode: abort")) return run.signal === "SIGABRT" ? "" : `expected SIGABRT, got ${run.signal === "" ? `exit ${run.exitCode}` : run.signal}`;
+  const exit = directive(src, "exit");
+  const want = exit.length > 0 ? (parseInt(exit[0]!) ?? 0) : panics ? 101 : directive(src, "fails").length > 0 ? 1 : 0;
   if (run.signal !== "") return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
   return run.exitCode === want ? "" : `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
 }
 
-type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string };
+// `stop` is set once a program fails under `--fail-fast`, `started` counts the programs taken.
+type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; cache: string; failFast: boolean; update: boolean; spec: boolean; stop: Atomic<i64>; started: Atomic<i64> };
+
+// A program's place in the queue and how long it took, in milliseconds.
+type Timed = { at: i64; ms: f64 };
+
+// A program's text rewritten by `--update`, the lines changed, and why it fails still, or "".
+type Update = { at: i64; src: string; changes: string[]; still: string };
+
+// What a worker saw: the programs that failed, by their place in the queue, each one's time, and
+// under `--update` the programs it rewrote.
+type Seen = { failed: i64[]; times: Timed[]; updates: Update[] };
 
 // More failures than this are no accident of timing, and running each again alone would take longer
 // than the run did.
 const SECOND_RUNS = 20;
 
-// The programs a worker saw fail, by their place in the queue.
-async function worker(q: shared<Queue>): Promise<i64[]> {
+async function worker(q: shared<Queue>): Promise<Seen> {
   let failed: i64[] = [];
+  let times: Timed[] = [];
+  let updates: Update[] = [];
   while (true) {
+    if (q.stop.load() === 1) return { failed, times, updates };
     const i = q.next.add(1);
-    if (i >= (q.programs.length as i64)) return failed;
+    if (i >= (q.programs.length as i64)) return { failed, times, updates };
+    q.started.add(1);
     const p = q.programs[i as usize]!.clone();
-    const why = await failure(q.fishc, q.tmp, p.clone(), q.wine);
+    const began = performance.now();
+    const seen = await checked(q.fishc, q.tmp, p.clone(), q.wine, q.cache, q.spec);
+    let why = seen.why;
+    times.push({ at: i, ms: performance.now() - began });
+    if (why !== "" && q.update && p.problem === "") {
+      const r = rewritten(p.src, seen.run);
+      if (r.problem === "" && r.changes.length > 0) {
+        const still = verdict({ ...p.clone(), src: r.src.clone() }, seen.run.clone(), false);
+        updates.push({ at: i, src: r.src, changes: r.changes, still });
+        if (still !== "") failed.push(i);
+        continue;
+      }
+      why = `${why.trimEnd()}\nnot updated: ${r.problem === "" ? "its '// expect:' and '// error:' lines already hold" : r.problem}`;
+    }
     if (why !== "") {
       failed.push(i);
+      if (q.failFast) q.stop.store(1);
       console.log(`fail ${p.name}\n${why.trimEnd()}\n`);
     }
   }
 }
 
+// Why a program fails, or "" when it passes, and what its run gave.
+type Checked = { why: string; run: Outcome };
+
+async function checked(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean): Promise<Checked> {
+  if (p.problem !== "") return { why: p.problem, run: nothing() };
+  const timing = timeoutProblem(p.src);
+  if (timing !== "") return { why: timing, run: nothing() };
+  const os = osProblem(p.src);
+  if (os !== "") return { why: os, run: nothing() };
+  const allocs = allocsProblem(p.src);
+  if (allocs !== "") return { why: allocs, run: nothing() };
+  const run = await outcome(fishc, tmp, p.clone(), wine, cache);
+  return { why: verdict(p.clone(), run.clone(), spec), run };
+}
+
 // Why a program fails, or "" when it passes.
-async function failure(fishc: string, tmp: string, p: Program, wine: string): Promise<string> {
-  if (p.problem !== "") return p.problem;
-  const run = await outcome(fishc, tmp, p.clone(), wine);
-  return verdict(p.clone(), run);
+async function failure(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean): Promise<string> {
+  const seen = await checked(fishc, tmp, p, wine, cache, spec);
+  return seen.why;
+}
+
+// Writes an updated program back: its own file, or its case's lines in the file holding it.
+function written(dir: string, p: Ref<Program>, src: string): void throws IoError {
+  const at = p.name.indexOf(" > ");
+  if (at < 0) {
+    writeFileSync(p.file, src);
+    return;
+  }
+  const file = join(dir, p.name.slice(0, at));
+  writeFileSync(file, caseReplaced(readFileSync(file, "utf8"), p.name.slice(at + 3), src));
 }
 
 async function main(): Promise<void> throws IoError {
@@ -202,6 +421,12 @@ async function main(): Promise<void> throws IoError {
   let list = false;
   let pattern = "";
   let wine = "";
+  let failFast = false;
+  let retry = true;
+  let slowest = 0;
+  let caching = true;
+  let update = false;
+  let spec = false;
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -209,37 +434,80 @@ async function main(): Promise<void> throws IoError {
     else if (a === "--jobs" && i + 1 < args.length) jobs = parseInt(args[++i]!) ?? jobs;
     else if (a === "--list") list = true;
     else if (a === "--wine" && i + 1 < args.length) wine = args[++i]!;
+    else if (a === "--fail-fast") failFast = true;
+    else if (a === "--no-retry") retry = false;
+    else if (a === "--no-cache") caching = false;
+    else if (a === "--update") update = true;
+    else if (a === "--spec") spec = true;
+    else if (a === "--slowest") {
+      slowest = 10;
+      if (i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1]!)) slowest = parseInt(args[++i]!) ?? slowest;
+    }
     else pattern = a;
   }
+  if (update && pattern === "") {
+    console.error("--update needs a pattern naming the programs to rewrite");
+    process.exit(2);
+  }
+  if (update) retry = false;
   const dir = join(import.meta.dir, "programs");
   const tmp = mkdtempSync(join(tmpdir(), "fishc-"));
   let programs: Program[] = [];
   let entries = readdirSync(dir).filter((f) => f.endsWith(".fsh") || existsSync(join(dir, f, "main.fsh")));
   entries.sort();
-  for (const entry of entries) for (const p of programsOf(dir, tmp, entry)) if (p.name.includes(pattern)) programs.push(p.clone());
+  for (const entry of entries) for (const p of programsOf(dir, tmp, entry)) if (p.name.includes(pattern) && (!spec || directive(p.src, "spec").length > 0)) programs.push(p.clone());
   if (list) {
     for (const p of programs) console.log(p.name);
     return;
   }
+  // A program for another system is skipped, not failed; one whose `// os:` can't be read runs, to fail.
+  const here = wine === "" ? process.platform : "win32";
+  let elsewhere: Program[] = [];
+  let kept: Program[] = [];
+  for (const p of programs) {
+    if (osProblem(p.src) === "" && !runsOn(p.src, here)) elsewhere.push(p.clone());
+    else kept.push(p.clone());
+  }
+  programs = kept;
+  // A kept build can't stand in for one when the compiler or clang can't be named; then nothing is kept.
+  let cache = "";
+  if (caching && wine === "") {
+    try {
+      const clang = await ran(["clang", "--version"], process.cwd(), environment("NO_COLOR"), null, 30000);
+      if (clang.exitCode === 0) cache = generation(fishc, clang.stdout);
+    } catch (_e) {}
+  }
   const started = performance.now();
   const total = programs.length as i64;
-  const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine });
-  let workers: JoinHandle<i64[]>[] = [];
+  const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, update, spec, stop: new Atomic(0), started: new Atomic(0) });
+  let workers: JoinHandle<Seen>[] = [];
   for (let w = 0; w < jobs; w++) workers.push(spawn(worker(q.clone())));
   let again: i64[] = [];
+  let times: Timed[] = [];
+  let updates: Update[] = [];
   while (workers.length > 0) {
     const w = workers.pop()!;
     const saw = await w;
-    for (const i of saw) again.push(i);
+    for (const i of saw.failed) again.push(i);
+    for (const t of saw.times) times.push({ at: t.at, ms: t.ms });
+    for (const u of saw.updates) updates.push(u.clone());
+  }
+  // Written here, one at a time, since two cases of one file may both have changed.
+  updates.sort((a, b) => a.at - b.at);
+  for (const u of updates) {
+    const p = programs[u.at as usize]!.clone();
+    written(dir, p, u.src);
+    console.log(`updated ${p.name}\n  ${u.changes.join("\n  ")}\n`);
+    if (u.still !== "") console.log(`fail ${p.name}, still, after the update\n${u.still.trimEnd()}\n`);
   }
   let failed = again.length as i64;
   let second = 0;
-  if (jobs > 1 && failed <= SECOND_RUNS) {
+  if (retry && jobs > 1 && failed <= SECOND_RUNS) {
     again.sort((a, b) => a - b);
     for (const i of again) {
       const p = programs[i as usize]!.clone();
       if (p.problem !== "") continue;
-      const why = await failure(fishc, tmp, p.clone(), wine);
+      const why = await failure(fishc, tmp, p.clone(), wine, cache, spec);
       if (why === "") {
         failed--;
         second++;
@@ -247,7 +515,22 @@ async function main(): Promise<void> throws IoError {
       } else console.log(`fail ${p.name}, on a second run alone\n${why.trimEnd()}\n`);
     }
   }
+  if (slowest > 0) {
+    times.sort((a, b) => b.ms - a.ms);
+    console.log(`slowest ${Math.min(slowest, times.length as i64)}:`);
+    for (const t of times.slice(0, slowest)) console.log(`  ${(t.ms / 1000).toFixed(1)}s ${programs[t.at as usize]!.name}`);
+    console.log("");
+  }
+  if (elsewhere.length > 0) {
+    console.log(`skipped on ${here}:`);
+    for (const p of elsewhere) console.log(`  ${p.name} (os: ${directive(p.src, "os").map((n) => n.trim()).join(", ")})`);
+    console.log("");
+  }
+  const skipped = total - q.started.load();
   const seconds = second === 0 ? "" : ` (${second} on a second run)`;
-  console.log(`${total - failed} pass${seconds}, ${failed} fail, ${total} programs in ${((performance.now() - started) / 1000).toFixed(0)}s`);
+  const unrun = skipped === 0 ? "" : `, ${skipped} not run`;
+  const away = elsewhere.length === 0 ? "" : `, ${elsewhere.length} skipped`;
+  const rewrote = update ? `, ${updates.length} updated` : "";
+  console.log(`${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs in ${((performance.now() - started) / 1000).toFixed(0)}s`);
   if (failed > 0) process.exit(1);
 }

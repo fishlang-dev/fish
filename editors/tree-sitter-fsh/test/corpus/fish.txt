@@ -346,3 +346,88 @@ unsafe(2);
       (identifier)
       (arguments
         (number)))))
+
+================================================================================
+JSX elements and fragments beside pipes, match and assertions
+================================================================================
+
+const page = <div class="card" id={id} hidden><h2>{title |> upper(%)}</h2>if match case {n}</div>;
+const list = <><Card title="a" />{items}</>;
+const n = <i64>x;
+const s = match (k) { case 1 => <b>one</b>, case _ => <br /> };
+
+--------------------------------------------------------------------------------
+
+(program
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_element
+        (jsx_opening_element
+          (identifier)
+          (jsx_attribute
+            (property_identifier)
+            (string
+              (string_fragment)))
+          (jsx_attribute
+            (property_identifier)
+            (jsx_expression
+              (identifier)))
+          (jsx_attribute
+            (property_identifier)))
+        (jsx_element
+          (jsx_opening_element
+            (identifier))
+          (jsx_expression
+            (pipe_expression
+              (identifier)
+              (call_expression
+                (identifier)
+                (arguments
+                  (topic)))))
+          (jsx_closing_element
+            (identifier)))
+        (jsx_text)
+        (jsx_expression
+          (identifier))
+        (jsx_closing_element
+          (identifier)))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (jsx_element
+        (jsx_opening_element)
+        (jsx_self_closing_element
+          (identifier)
+          (jsx_attribute
+            (property_identifier)
+            (string
+              (string_fragment))))
+        (jsx_expression
+          (identifier))
+        (jsx_closing_element))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (type_assertion
+        (type_arguments
+          (type_identifier))
+        (identifier))))
+  (lexical_declaration
+    (variable_declarator
+      (identifier)
+      (match_expression
+        (parenthesized_expression
+          (identifier))
+        (match_arm
+          (number)
+          (jsx_element
+            (jsx_opening_element
+              (identifier))
+            (jsx_text)
+            (jsx_closing_element
+              (identifier))))
+        (match_arm
+          (wildcard_pattern)
+          (jsx_self_closing_element
+            (identifier)))))))

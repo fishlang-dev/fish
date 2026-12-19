@@ -68,11 +68,11 @@ Working today:
 - npm packages, Rust crates and `.d.ts` declarations
 - `fishc test` with in-file `test()` blocks, `fishc fmt`, the package manager, the migration
   lint and `fishc survey`
-- `fishc lsp` and a VS Code extension, with hover, go to definition, references, completion and
+- `fishc lsp` and a VS Code extension, with hover, go to definition, references, call hierarchy, go to implementation, completion and
   formatting
 
-Designed but not built yet: `Lazy<T>`, `Arena<T>`, the `@route` registry, lazy iterators over
-arrays (`arr.iter()`), and operator-overloading traits.
+Designed but not built yet: the `@route` registry, lazy iterators over arrays (`arr.iter()`), and
+operator-overloading traits.
 
 ## Installing
 
@@ -86,6 +86,105 @@ hello world to check it works. Releases are built for macOS and Linux, on x86-64
 needs clang 15 or newer (`xcode-select --install` on macOS). `FISHC_VERSION=0.1.0` picks a release,
 and `FISHC_NO_MODIFY_PATH=1` leaves your startup file alone. To uninstall, `rm -rf ~/.fishc
 ~/.local/bin/fishc`.
+
+Or with Homebrew, from this repository's formula, named `fishc` so it never clashes with the fish
+shell's:
+
+```sh
+brew tap fishlang-dev/fish https://github.com/fishlang-dev/fish
+brew install fishc
+```
+
+`brew upgrade fishc` moves it to a new release, and `fishc upgrade` leaves a Homebrew install to it.
+
+A package can pin the release it builds with: `toolchain = "0.1.5"` under `[package]` in
+`fish.toml`. Any installed `fishc` run inside the package then runs that release in its place,
+downloading it under `~/.fishc` and checking its sha256 the first time, and leaving the global
+`fishc` link alone.
+
+In GitHub Actions, the `setup-fish` action in this repository installs a release and a clang 15 or
+newer and puts both on `PATH`, caching the download:
+
+```yaml
+- uses: fishlang-dev/fish/setup-fish@main
+  with:
+    version: latest # or a release, as in 0.1.4
+    clang: true     # find clang 15 or newer, installing it with apt on Linux if there is none
+    cache: true
+- run: fishc build main.fsh -o main && ./main
+```
+
+The `survey-fish` action, for a TypeScript project being ported, comments on each pull request how
+`fishc survey`'s grade, score and blocked lines changed against the base commit, editing its own
+comment as the pull request moves. It needs fishc 0.1.5 or newer from `setup-fish` first:
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  survey:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: fishlang-dev/fish/setup-fish@main
+        with:
+          clang: false       # a survey builds nothing
+      - uses: fishlang-dev/fish/survey-fish@main
+        with:
+          path: .            # the project, from the repository's root
+          fail-on-worse: false # true fails the check when the grade, score or rejected constructs get worse
+```
+
+A pull request from a fork gets a read-only token, so the comment is skipped with a warning and the
+report is in the job's summary.
+
+## Quickstart
+
+Check that the machine is ready, then make a package and run it:
+
+```sh
+fishc doctor          # clang, the linker and each target, with how to fix what's missing
+fishc new hello
+cd hello
+fishc run             # prints: Hello from hello!
+```
+
+`fishc new` writes `fish.toml` and `src/main.fsh`. `fishc init` makes a package in the directory
+it runs in; beside a `package.json` it takes that package's name and version, and notes each
+dependency in `fish.toml` with what replaces it in Fish, listing those with no counterpart. A
+program starts at `main`:
+
+```ts
+function main() {
+  const names = ["ada", "grace"]
+  for (const name of names) console.log(`hello, ${name}`)
+}
+```
+
+A small HTTP server, with `Router`, `Request`, `Response` and `serve` from std:
+
+```ts
+async function main(): Promise<void> throws IoError {
+  let app = new Router()
+  app.get("/", async (_req) => new Response("hello from Fish\n"))
+  app.get("/hello/:name", async (req) => new Response(`hello, ${req.param("name")}\n`))
+  const server = await serve({ port: 8080 }, app.handler())
+  await server.finished
+}
+```
+
+```sh
+fishc build server.fsh -o server --release
+./server &
+curl localhost:8080/hello/ada    # hello, ada
+```
+
+`examples/` holds small programs to start from, each a package of its own that the unit tests
+build and run: `hello`, `wordcount` (standard input), `search` (arguments and files) and `greeter`
+(an HTTP service). The [design doc](https://claude.ai/code/artifact/f1446df3-4947-4955-8ef3-ea443fe6a719) is the source of
+truth for the language: what each feature means and why.
 
 ## Building fishc
 
@@ -115,15 +214,36 @@ build/fishc build hello.fsh -o hello
 ```
 
 `fishc build` also takes `--release`, `--panic=abort`, `--link <library>`, `--lib[=static|shared]`
-(a C library, with a header) and `--emit-llvm`.
+(a C library, with a header) and `--emit-llvm`. `--emit-ast` prints a file's parsed tree and
+`--emit-types` each of its expressions with its checked type. A package whose C functions come from
+a library names it in its `fish.toml`, as `links = ["sqlite3"]` under `[package]`, and every program
+built from it links that library with no `--link`.
 
 The first build compiles the `Math` runtime once into `~/.cache/fish` (or `$FISH_CACHE_DIR`).
 Its functions are correctly rounded, so a program prints the same numbers on every platform.
+`fishc cache` shows how many compiled objects that cache holds and their size, and `fishc cache clean`
+removes them; a clean refuses while a build, `fishc watch` or the daemon is using the cache.
 
 `FISH_SHARED_CACHE` shares compiled objects between machines: a directory, or an `http://` or
 `https://` base URL answering GET and PUT. An object the local cache lacks is fetched from it and
 used only if it matches the SHA-256 stored beside it (`<name>.sha256`); an object built here is
 written back.
+
+## Docker
+
+`docker/builder.Dockerfile` is a builder image: a released Linux `fishc` installed by
+`install.sh`, clang, lld, and a musl sysroot in `FISH_SYSROOT` for static binaries, on
+linux/arm64 or linux/amd64. `docker/example` builds an HTTP service in it with `--release --static`
+and ships the binary alone in `FROM scratch`:
+
+```sh
+docker build -f docker/builder.Dockerfile -t fishc-builder .
+docker build -t fish-server docker/example
+docker run --rm -p 8080:8080 fish-server
+curl localhost:8080/hello/ada    # hello, ada
+```
+
+`--build-arg FISHC_VERSION=<version>` picks the release the builder installs.
 
 ## Tests
 

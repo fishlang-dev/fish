@@ -135,13 +135,13 @@ function f(n: i64): i64 {
 function main() { print(f(1)) }
 // error: 'f' must declare 'throws i64' after its return type to throw here
 // case: jsdoc_throws_getter
-// A getter can't throw yet, whichever way it says so.
+// A getter's tag declares its error, which each read then handles.
 class A {
   /** @throws {string} */
   get n(): i64 { return 1 }
 }
 function main() { print(new A().n) }
-// error: jsdoc_throws_getter.fsh:3:16: error[E0801]: accessors that throw are not supported yet
+// error: 'main' must declare 'throws string' after its return type since the getter 'n' can throw 'string'
 // case: jsdoc_throws_agrees
 // A written clause and a tag naming the same type agree.
 /** @throws {i64} */

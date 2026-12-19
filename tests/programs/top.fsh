@@ -4,4 +4,6 @@
 let counter = 0;
 function main() {}
 // case: top_level_statement
-console.log("hi")  // error: move this into main()
+// A top-level statement runs at start-up, and a program of only those needs no main().
+// expect: hi
+console.log("hi")

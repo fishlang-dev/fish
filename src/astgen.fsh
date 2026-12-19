@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { type CompileError } from "./diag.fsh";
 import { parse, type Expr, type TypeMember, type TypeNode } from "./parser.fsh";
 
@@ -9,7 +9,12 @@ import { parse, type Expr, type TypeMember, type TypeNode } from "./parser.fsh";
 // `AstPattern`; a span's offsets are `i64`, a float's value `f64`, an integer's `i64` until
 // big integers, and an absent part `null`.
 
-const CATEGORIES = new Map<string, string>([["Expr", "AstExpr"], ["Stmt", "AstStmt"], ["TypeNode", "AstType"], ["Pattern", "AstPattern"]]);
+const CATEGORIES = new Map<string, string>([
+  ["Expr", "AstExpr"],
+  ["Stmt", "AstStmt"],
+  ["TypeNode", "AstType"],
+  ["Pattern", "AstPattern"],
+]);
 // The parser's types that aren't part of the tree. A node's id is the compiler's own, so macros
 // never see one.
 const SKIPPED = new Set(["Span", "Id", "Cursor", "Parse"]);
@@ -20,7 +25,10 @@ const INTERNAL = new Set(["narrows"]);
 type Field = { name: string; optional: boolean; type: string };
 type Shape = Field[];
 
-const SPAN: Shape = [{ name: "start", optional: false, type: "i64" }, { name: "end", optional: false, type: "i64" }];
+const SPAN: Shape = [
+  { name: "start", optional: false, type: "i64" },
+  { name: "end", optional: false, type: "i64" },
+];
 
 function named(name: string): string {
   const category = CATEGORIES.get(name);
@@ -32,12 +40,16 @@ function named(name: string): string {
 function literalText(v: Ref<Expr>): string {
   if (v.kind === "string") return JSON.stringify(v.value);
   if (v.kind === "bool") return JSON.stringify(v.value);
-  throw new Error(`the Ast generator has no Fish type for a '${v.kind}' literal`);
+  throw new Error(
+    `the Ast generator has no Fish type for a '${v.kind}' literal`,
+  );
 }
 
 // A literal type's string, as a `kind` field's type names a node's kind.
 function literalTag(t: Ref<TypeNode>): string | undefined {
-  return t.kind === "literal" && t.value.kind === "string" ? t.value.value : undefined;
+  return t.kind === "literal" && t.value.kind === "string"
+    ? t.value.value
+    : undefined;
 }
 
 // The kinds the first `kind` property names: one for each member of a union of literals, or one
@@ -90,11 +102,13 @@ class AstReader {
         if (t.name === "undefined") return "null";
         // The parser's offsets and counts are `usize`, but macros see every integer as `i64`.
         if (t.name === "f64") return "f64";
-        if (t.name === "bigint" || /^[iu](8|16|32|64|128|size)$/.test(t.name)) return "i64";
+        if (t.name === "bigint" || /^[iu](8|16|32|64|128|size)$/.test(t.name))
+          return "i64";
         if (t.name === "Extract") {
           const from: Ref<TypeNode> = t.args[0]!;
           let all: Shape[] = [];
-          const alias = from.kind === "ref" ? this.aliases.get(from.name) : undefined;
+          const alias =
+            from.kind === "ref" ? this.aliases.get(from.name) : undefined;
           if (alias !== undefined) all = this.shapes(alias);
           else all = this.shapes(from);
           const by: Ref<TypeNode> = t.args[1]!;
@@ -146,17 +160,30 @@ class AstReader {
           continue;
         }
         let merged: Shape[] = [];
-        for (const a of all) for (const b of next) merged.push([...a.filter((f) => !b.some((g) => g.name === f.name)), ...b]);
+        for (const a of all)
+          for (const b of next)
+            merged.push([
+              ...a.filter((f) => !b.some((g) => g.name === f.name)),
+              ...b,
+            ]);
         all = merged;
       }
       return all;
     }
-    if (t.kind !== "object") throw new Error(`the Ast generator can't read a '${t.kind === "ref" ? t.name : t.kind}' type as a node`);
+    if (t.kind !== "object")
+      throw new Error(
+        `the Ast generator can't read a '${t.kind === "ref" ? t.name : t.kind}' type as a node`,
+      );
     let all: Shape[] = [];
     for (const tag of kindTags(t.members)) {
       let fields: Shape = [];
       for (const m of t.members) {
-        if (m.kind === "property" && typeof m.name === "string" && INTERNAL.has(m.name)) continue;
+        if (
+          m.kind === "property" &&
+          typeof m.name === "string" &&
+          INTERNAL.has(m.name)
+        )
+          continue;
         fields.push(this.member(m, tag));
       }
       all.push(fields);
@@ -166,8 +193,14 @@ class AstReader {
 
   /** @throws {Error} */
   member(m: Ref<TypeMember>, kind: string | undefined): Field {
-    if (m.kind !== "property" || typeof m.name !== "string" || m.type === undefined) throw new Error("the Ast generator reads only named fields");
-    if (m.name === "kind" && kind !== undefined) return { name: "kind", optional: false, type: JSON.stringify(kind) };
+    if (
+      m.kind !== "property" ||
+      typeof m.name !== "string" ||
+      m.type === undefined
+    )
+      throw new Error("the Ast generator reads only named fields");
+    if (m.name === "kind" && kind !== undefined)
+      return { name: "kind", optional: false, type: JSON.stringify(kind) };
     return { name: m.name, optional: m.optional, type: this.typeText(m.type) };
   }
 
@@ -185,19 +218,24 @@ export function astDeclarations(src: string): string {
   while (program.length > 0) {
     const s = program.shift()!;
     const t = s.kind === "export" ? s.body : s;
-    if (t.kind === "typeAlias" && !SKIPPED.has(t.name)) aliases.set(t.name, t.type);
+    if (t.kind === "typeAlias" && !SKIPPED.has(t.name))
+      aliases.set(t.name, t.type);
   }
   const g = new AstReader(aliases);
   let out: string[] = [];
   for (const [name, t] of g.aliases) {
-    const nodeish = t.kind !== "union" || t.types.some((m) => m.kind !== "literal");
-    const stringy = t.kind === "union" && t.types.some((m) => m.kind === "ref" && m.name === "string");
+    const nodeish =
+      t.kind !== "union" || t.types.some((m) => m.kind !== "literal");
+    const stringy =
+      t.kind === "union" &&
+      t.types.some((m) => m.kind === "ref" && m.name === "string");
     out.push(`type ${named(name)} =`);
     if (!nodeish || stringy) out.push(`  ${g.typeText(t)};`);
     else {
       let lines: string[] = [];
       for (const s of g.shapes(t)) lines.push(`  | ${shapeText(s)}`);
-      if (lines.length > 0) lines[lines.length - 1] = `${lines[lines.length - 1]!};`;
+      if (lines.length > 0)
+        lines[lines.length - 1] = `${lines[lines.length - 1]!};`;
       else out[out.length - 1] = `${out[out.length - 1]!};`;
       for (const l of lines) out.push(l);
     }
@@ -209,7 +247,9 @@ export function astDeclarations(src: string): string {
 // `fishc run src/astgen.fsh` writes the declarations into `src/ast.fsh`.
 /** @throws {Error | IoError | CompileError} */
 function main() {
-  const declarations = astDeclarations(readFileSync(join(import.meta.dir, "parser.fsh"), "utf8"));
+  const declarations = astDeclarations(
+    readFileSync(join(import.meta.dir, "parser.fsh"), "utf8"),
+  );
   const file = `// Generated from the parser's AST types by \`fishc run src/astgen.fsh\`; a test fails when it is stale.\nexport const AST = String.raw\`\n${declarations}\`;\n`;
   writeFileSync(join(import.meta.dir, "ast.fsh"), file);
 }

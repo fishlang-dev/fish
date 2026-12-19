@@ -44,10 +44,16 @@ function main() {
 // expect: 1
 // case: for_of_getter_part
 // error: this loop would read from a value made just for it, which is gone before the loop's first pass; give the value a name first, as in 'const xs = ...;'
-class G { get nested(): FixedArray<FixedArray<string, 2>, 2> { return [["a" + 1, "b" + 1], ["c" + 1, "d" + 1]]; } get arr(): string[][] { return [["e" + 1, "f" + 1]]; } }
+class G { get nested(): FixedArray<FixedArray<string, 2>, 2> { return [["a" + 1, "b" + 1], ["c" + 1, "d" + 1]]; } }
 function main() {
   const g = new G();
   for (const x of g.nested[1]) console.log(x);
+}
+// case: for_of_getter_part_array
+// error: this loop would read from a value made just for it, which is gone before the loop's first pass; give the value a name first, as in 'const xs = ...;'
+class G { get arr(): string[][] { return [["e" + 1, "f" + 1]]; } }
+function main() {
+  const g = new G();
   for (const y of g.arr[0]) console.log(y);
 }
 // case: for_of_number
@@ -57,11 +63,20 @@ function main() {
 }
 // error: 'for...of' needs an array, a Map, a Set, a string, a generator or an iterable class, not 'i64'
 // case: for_of_pattern_array
-// error: only tuples, like '[i64, string]', can be destructured so far, not 'i64[]'
+// expect: 1 2
 function main() { const grid: i64[][] = [[1, 2]]; for (const [a, b] of grid) console.log(a, b); }
 // case: for_of_pattern_default
-// error: defaults in destructuring patterns are not supported yet
-function main() { const ps = [{ x: 1 }]; for (const { x = 5 } of ps) console.log(x); }
+// expect: 1
+// expect: 5 0
+// expect: 3 4
+// A default in a loop's pattern is taken when its part is null.
+type P = { x: i64; y?: i64 };
+function main() {
+  const ps = [{ x: 1 }];
+  for (const { x = 5 } of ps) console.log(x);
+  const qs: P[] = [{ x: 5 }, { x: 3, y: 4 }];
+  for (const { x, y = 0 } of qs) console.log(x, y);
+}
 // case: for_of_pattern_generic
 // expect: a1
 // expect: b2
@@ -92,8 +107,38 @@ function main() {
 // error: property 'z' does not exist on type '{ x: i64 }'
 function main() { const ps = [{ x: 1 }]; for (const { z } of ps) console.log(z); }
 // case: for_of_pattern_nested
-// error: nested destructuring patterns are not supported yet
-function main() { const ps: [[i64, i64], i64][] = [[[1, 2], 3]]; for (const [[a, b], c] of ps) console.log(a); }
+// expect: 1 2 3
+// expect: 7 a
+// Nested patterns in a loop's head, each destructured in turn.
+type Item = { pos: { x: i64; y: string } };
+function main() {
+  const ps: [[i64, i64], i64][] = [[[1, 2], 3]];
+  for (const [[a, b], c] of ps) console.log(a, b, c);
+  const items: Item[] = [{ pos: { x: 7, y: "a" } }];
+  for (const { pos: { x, y: label } } of items) console.log(x, label);
+}
+// case: for_of_pattern_rest
+// expect: 1 [ 2, 3 ]
+// expect: 4 []
+// expect: 1 { n: 2, s: 'x' }
+// Rest patterns in a loop's head: the array's remaining elements, and the object's other fields.
+function main() {
+  const grid: i64[][] = [[1, 2, 3], [4]];
+  for (const [first, ...more] of grid) console.log(first, more);
+  const rows = [{ id: 1, n: 2, s: "x" }];
+  for (const { id, ...rest } of rows) console.log(id, rest);
+}
+// case: for_await_pattern_rest
+// expect: a [ 2, 3 ]
+// expect: b []
+// 'for await' takes the same patterns.
+async function* rows(): AsyncGenerator<[string, i64[]]> {
+  yield ["a", [2, 3]];
+  yield ["b", []];
+}
+async function main() {
+  for await (const [name, [...xs]] of rows()) console.log(name, xs);
+}
 // case: for_of_pattern_rebind
 // expect: 5
 // expect: 5
@@ -289,4 +334,122 @@ function main() {
 function main() {
   let a = 0;
   const x = (a++, a);
+}
+// case: for_of_mut
+type Counter = { name: string; count: i64 };
+function main() {
+  let items: Counter[] = [{ name: "a", count: 1 }, { name: "b", count: 2 }];
+  for (const x of mut items) x.count++;
+  for (const x of mut items) x.name += "!";
+  console.log(items[0]!.name, items[0]!.count, items[1]!.name, items[1]!.count);
+  let nums = [1, 2, 3];
+  for (const n of mut nums) n *= 10;
+  console.log(nums.join(","));
+}
+// expect: a! 2 b! 3
+// expect: 10,20,30
+// case: for_of_mut_field
+class Team {
+  scores: i64[] = [1, 2];
+  bump(this: Mut<this>) {
+    for (const s of mut this.scores) s += 1;
+  }
+}
+function main() {
+  let t = new Team();
+  t.bump();
+  console.log(t.scores.join(","));
+}
+// expect: 2,3
+// case: for_of_mut_through_param
+function zero(xs: Mut<i64[]>) {
+  for (const x of mut xs) x = 0;
+}
+function main() {
+  let xs = [4, 5];
+  zero(xs);
+  console.log(xs.join(","));
+}
+// expect: 0,0
+// case: for_of_mut_name
+function main() {
+  const mut = [1, 2];
+  for (const x of mut) console.log(x);
+}
+// expect: 1
+// expect: 2
+// case: for_of_mut_const
+function main() {
+  const xs = [1, 2];
+  for (const x of mut xs) x += 1;  // error: cannot mutably borrow the elements of
+}
+// case: for_of_mut_shared_ref
+function bump(xs: Ref<i64[]>) {
+  for (const x of mut xs) x += 1;  // error: shared reference
+}
+function main() {
+  bump([1]);
+}
+// case: for_of_mut_borrowed
+function main() {
+  let xs = [1, 2];
+  for (const x of mut xs) {
+    console.log(xs.length);  // error: a 'for...of' loop is changing 'xs'
+    x += 1;
+  }
+}
+// case: for_of_mut_string
+function main() {
+  let s = "ab";
+  for (const c of mut s) console.log(c);  // error: 'for...of mut' lends the elements of an array
+}
+// case: for_of_outer_variable
+// expect: 1
+// expect: 3
+// expect: last 3
+// expect: b
+// expect: q
+// expect: 1 one
+// expect: 2 two
+// expect: after 2 two
+// expect: 6
+class Box { last: string = ""; }
+function main() {
+  let x = 0;
+  const xs = [1, 2, 3];
+  for (x of xs) {
+    if (x === 2) continue;
+    console.log(x);
+  }
+  console.log("last", x);
+  let s = "none";
+  const letters = ["a", "b"];
+  for (s of letters) {}
+  console.log(s);
+  let box = new Box();
+  const words = ["p", "q"];
+  for (box.last of words) {}
+  console.log(box.last);
+  let n = 0;
+  let name = "";
+  const pairs: [i64, string][] = [[1, "one"], [2, "two"]];
+  for ([n, name] of pairs) console.log(n, name);
+  console.log("after", n, name);
+  let found: i64 | null = null;
+  const more = [5, 6];
+  for (found of more) {}
+  console.log(found);
+}
+// case: for_of_outer_const
+function main() {
+  const x = 0;
+  for (x of [1, 2]) {}  // error: is a constant
+}
+// case: for_of_outer_owned
+class P { constructor(public n: i64) {} }
+function main() {
+  let p = new P(0);
+  const ps = [new P(1)];
+  for (p of ps) {}  // error: can't move a value out of a reference to it
+  console.log(p.n);
 }

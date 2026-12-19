@@ -1,8 +1,9 @@
 // Node ids, and the tables keyed by them. Fish's `Map` and `Set` key on strings and integers,
 // not objects, so the compiler's per-node tables key on each node's `id`.
 
-import assert from "node:assert";
+import assert from "std:assert";
 import type { Id } from "./ids.fsh";
+import { IdMap } from "./idmap.fsh";
 import type {
   ClassMember,
   ClassNode,
@@ -107,7 +108,14 @@ import {
   withIdTypeParam,
   type Replacements,
 } from "./rebuild.fsh";
-import { collectIdsNode, forEachChild, nodeIdOf, visitAt, type AnyNode, type NodeTypes } from "./walk.fsh";
+import {
+  collectIdsNode,
+  forEachChild,
+  nodeIdOf,
+  visitAt,
+  type AnyNode,
+  type NodeTypes,
+} from "./walk.fsh";
 
 export { nextId, type Id, type Ids } from "./ids.fsh";
 export { forEachChild, nodeIdOf, type AnyNode } from "./walk.fsh";
@@ -121,7 +129,8 @@ export function reborrowNode(root: Ref<AnyNode>): AnyNode {
   if (root.of === "typeNode") return { of: "typeNode", node: root.node };
   if (root.of === "expr") return { of: "expr", node: root.node };
   if (root.of === "stmt") return { of: "stmt", node: root.node };
-  if (root.of === "tupleElement") return { of: "tupleElement", node: root.node };
+  if (root.of === "tupleElement")
+    return { of: "tupleElement", node: root.node };
   if (root.of === "typeMember") return { of: "typeMember", node: root.node };
   if (root.of === "objectProp") return { of: "objectProp", node: root.node };
   if (root.of === "classNode") return { of: "classNode", node: root.node };
@@ -172,7 +181,10 @@ export function walk(root: AnyNode, each: (n: AnyNode) => void): void {
 }
 
 // Whether `found` picks out a node under `root`, itself included.
-export function someNode(root: AnyNode, found: (n: AnyNode) => boolean): boolean {
+export function someNode(
+  root: AnyNode,
+  found: (n: AnyNode) => boolean,
+): boolean {
   let hit = false;
   walkWhile(root, (n) => {
     if (found(n)) hit = true;
@@ -206,7 +218,14 @@ class Applier implements Replacements {
   renumber: boolean;
   by: i64;
   at: [usize, usize] | undefined;
-  constructor(seen: Map<usize, usize>, assigned: Map<usize, usize>, hasShared: boolean, renumber: boolean, by: i64, at?: [usize, usize]) {
+  constructor(
+    seen: Map<usize, usize>,
+    assigned: Map<usize, usize>,
+    hasShared: boolean,
+    renumber: boolean,
+    by: i64,
+    at?: [usize, usize],
+  ) {
     this.seen = seen;
     this.assigned = assigned;
     this.hasShared = hasShared;
@@ -223,186 +242,410 @@ class Applier implements Replacements {
   current(n: Expr): Expr {
     if (!this.hasShared) {
       const id = idOfExpr(n);
-      return withIdExpr(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdExpr(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markExpr(n);
-    if (this.seen.get(id) === mark) return withIdExpr(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdExpr(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentStmt(n: Stmt): Stmt {
     if (!this.hasShared) {
       const id = idOfStmt(n);
-      return withIdStmt(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdStmt(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markStmt(n);
-    if (this.seen.get(id) === mark) return withIdStmt(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdStmt(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentTypeNode(n: TypeNode): TypeNode {
     if (!this.hasShared) {
       const id = idOfTypeNode(n);
-      return withIdTypeNode(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdTypeNode(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markTypeNode(n);
-    if (this.seen.get(id) === mark) return withIdTypeNode(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdTypeNode(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentTupleElement(n: TupleElement): TupleElement {
     if (!this.hasShared) {
       const id = idOfTupleElement(n);
-      return withIdTupleElement(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdTupleElement(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markTupleElement(n);
-    if (this.seen.get(id) === mark) return withIdTupleElement(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdTupleElement(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentTypeMember(n: TypeMember): TypeMember {
     if (!this.hasShared) {
       const id = idOfTypeMember(n);
-      return withIdTypeMember(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdTypeMember(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markTypeMember(n);
-    if (this.seen.get(id) === mark) return withIdTypeMember(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdTypeMember(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentObjectProp(n: ObjectProp): ObjectProp {
     if (!this.hasShared) {
       const id = idOfObjectProp(n);
-      return withIdObjectProp(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdObjectProp(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markObjectProp(n);
-    if (this.seen.get(id) === mark) return withIdObjectProp(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdObjectProp(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentClassNode(n: ClassNode): ClassNode {
     if (!this.hasShared) {
       const id = idOfClassNode(n);
-      return withIdClassNode(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdClassNode(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markClassNode(n);
-    if (this.seen.get(id) === mark) return withIdClassNode(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdClassNode(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentClassMember(n: ClassMember): ClassMember {
     if (!this.hasShared) {
       const id = idOfClassMember(n);
-      return withIdClassMember(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdClassMember(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markClassMember(n);
-    if (this.seen.get(id) === mark) return withIdClassMember(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdClassMember(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentParam(n: Param): Param {
     if (!this.hasShared) {
       const id = idOfParam(n);
-      return withIdParam(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdParam(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markParam(n);
-    if (this.seen.get(id) === mark) return withIdParam(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdParam(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentPattern(n: Pattern): Pattern {
     if (!this.hasShared) {
       const id = idOfPattern(n);
-      return withIdPattern(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdPattern(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markPattern(n);
-    if (this.seen.get(id) === mark) return withIdPattern(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdPattern(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentMatchArm(n: MatchArm): MatchArm {
     if (!this.hasShared) {
       const id = idOfMatchArm(n);
-      return withIdMatchArm(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdMatchArm(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markMatchArm(n);
-    if (this.seen.get(id) === mark) return withIdMatchArm(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdMatchArm(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentPatternProp(n: PatternProp): PatternProp {
     if (!this.hasShared) {
       const id = idOfPatternProp(n);
-      return withIdPatternProp(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdPatternProp(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markPatternProp(n);
-    if (this.seen.get(id) === mark) return withIdPatternProp(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdPatternProp(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentSpecifier(n: Specifier): Specifier {
     if (!this.hasShared) {
       const id = idOfSpecifier(n);
-      return withIdSpecifier(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdSpecifier(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markSpecifier(n);
-    if (this.seen.get(id) === mark) return withIdSpecifier(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdSpecifier(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentEnumMember(n: EnumMember): EnumMember {
     if (!this.hasShared) {
       const id = idOfEnumMember(n);
-      return withIdEnumMember(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdEnumMember(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markEnumMember(n);
-    if (this.seen.get(id) === mark) return withIdEnumMember(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdEnumMember(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentSwitchCase(n: SwitchCase): SwitchCase {
     if (!this.hasShared) {
       const id = idOfSwitchCase(n);
-      return withIdSwitchCase(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdSwitchCase(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markSwitchCase(n);
-    if (this.seen.get(id) === mark) return withIdSwitchCase(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdSwitchCase(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentDeclarator(n: Declarator): Declarator {
     if (!this.hasShared) {
       const id = idOfDeclarator(n);
-      return withIdDeclarator(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdDeclarator(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markDeclarator(n);
-    if (this.seen.get(id) === mark) return withIdDeclarator(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdDeclarator(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentTypeParam(n: TypeParam): TypeParam {
     if (!this.hasShared) {
       const id = idOfTypeParam(n);
-      return withIdTypeParam(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdTypeParam(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markTypeParam(n);
-    if (this.seen.get(id) === mark) return withIdTypeParam(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdTypeParam(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentTypeAlias(n: TypeAlias): TypeAlias {
     if (!this.hasShared) {
       const id = idOfTypeAlias(n);
-      return withIdTypeAlias(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdTypeAlias(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markTypeAlias(n);
-    if (this.seen.get(id) === mark) return withIdTypeAlias(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdTypeAlias(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentInterface(n: Interface): Interface {
     if (!this.hasShared) {
       const id = idOfInterface(n);
-      return withIdInterface(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdInterface(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markInterface(n);
-    if (this.seen.get(id) === mark) return withIdInterface(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdInterface(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
   currentFunc(n: Func): Func {
     if (!this.hasShared) {
       const id = idOfFunc(n);
-      return withIdFunc(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+      return withIdFunc(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     }
     const [id, mark] = markFunc(n);
-    if (this.seen.get(id) === mark) return withIdFunc(n, this.renumber ? this.assigned.get(id)! : id, this.by, this.at);
+    if (this.seen.get(id) === mark)
+      return withIdFunc(
+        n,
+        this.renumber ? this.assigned.get(id)! : id,
+        this.by,
+        this.at,
+      );
     return n;
   }
 }
 
-function makeRenumber(root: AnyNode, next: () => usize, by: usize = 0): Applier {
+function makeRenumber(
+  root: AnyNode,
+  next: () => usize,
+  by: usize = 0,
+): Applier {
   const [seen, order, hasShared] = collectIds(root);
   let assigned = new Map<usize, usize>();
   for (const id of order) assigned.set(id, next());
@@ -416,7 +659,10 @@ function makeShift(root: AnyNode, by: i64): Applier {
 
 function makeRespan(root: AnyNode, at: Ref<Span>): Applier {
   const [seen, _order, hasShared] = collectIds(root);
-  return new Applier(seen, new Map<usize, usize>(), hasShared, false, 0, [at.start, at.end]);
+  return new Applier(seen, new Map<usize, usize>(), hasShared, false, 0, [
+    at.start,
+    at.end,
+  ]);
 }
 
 // Gives every node in `tree` a fresh id. A node reached twice, as a shared object, keeps the
@@ -432,7 +678,11 @@ export function renumberStmt(tree: Stmt, next: () => usize): Stmt {
   return rebuiltStmt(tree, a);
 }
 
-export function renumberStmts(tree: Stmt[], next: () => usize, by: usize = 0): Stmt[] {
+export function renumberStmts(
+  tree: Stmt[],
+  next: () => usize,
+  by: usize = 0,
+): Stmt[] {
   const a = makeRenumber({ of: "stmts", node: tree }, next, by);
   rebuiltStmts(tree, a);
   return tree;
@@ -494,12 +744,20 @@ export function respanExpr(tree: Expr, at: Ref<Span>): Expr {
   return rebuiltExpr(tree, a);
 }
 
+export function respanStmt(tree: Stmt, at: Ref<Span>): Stmt {
+  const a = makeRespan({ of: "stmt", node: tree }, at);
+  return rebuiltStmt(tree, a);
+}
+
 export function respanFunc(tree: Func, at: Ref<Span>): Func {
   const a = makeRespan({ of: "func", node: tree }, at);
   return rebuiltFunc(tree, a);
 }
 
-export function respanClassMember(tree: ClassMember, at: Ref<Span>): ClassMember {
+export function respanClassMember(
+  tree: ClassMember,
+  at: Ref<Span>,
+): ClassMember {
   const a = makeRespan({ of: "classMember", node: tree }, at);
   return rebuiltClassMember(tree, a);
 }
@@ -518,36 +776,38 @@ function idOf(node: Ref<Id>): usize {
 // every read by node or id finds it.
 export class NodeMap<K extends Id, V> {
   // Each node and its value under the node's id, apart so a value can change while the node
-  // stored for it stays. Each map is made on its first write: an instance holds many of these
-  // tables and fills few.
+  // stored for it stays. Each is made on its first write, the values' in an array of one: an
+  // instance holds many of these tables and fills few.
   private nodes: Map<usize, K> | undefined = undefined;
-  private nodeValues: Map<usize, V> | undefined = undefined;
+  private nodeValues: IdMap<V>[] = [];
 
   constructor(entries?: [K, V][]) {
     if (entries !== undefined) {
       let a = entries!;
+      a.reverse();
       while (a.length > 0) {
-        const [node, value] = a.shift()!;
+        const [node, value] = a.pop()!;
         this.set(node, value);
       }
     }
   }
 
   get size(): usize {
-    return this.nodeValues !== undefined ? this.nodeValues.size : 0;
+    return this.nodeValues.length > 0 ? this.nodeValues[0]!.size : 0;
   }
 
   get(node: Ref<K>): V | undefined {
-    return this.nodeValues !== undefined ? this.nodeValues.get(idOf(node)) : undefined;
+    return this.getById(idOf(node));
   }
 
   has(node: Ref<K>): boolean {
-    return this.nodeValues !== undefined && this.nodeValues.has(idOf(node));
+    return this.nodeValues.length > 0 && this.nodeValues[0]!.has(idOf(node));
   }
 
   // The value for a node by its id, for a reader holding a node of a wider type than `K`.
   getById(id: usize): V | undefined {
-    return this.nodeValues !== undefined ? this.nodeValues.get(id) : undefined;
+    if (this.nodeValues.length === 0) return undefined;
+    return this.nodeValues[0]!.get(id);
   }
 
   set(this: Mut<this>, node: K, value: V): Mut<this> {
@@ -560,43 +820,45 @@ export class NodeMap<K extends Id, V> {
 
   // A value under a node's id, with no copy of the node kept.
   setId(this: Mut<this>, id: usize, value: V): void {
-    if (this.nodeValues === undefined) this.nodeValues = new Map<usize, V>();
-    if (this.nodeValues !== undefined) this.nodeValues.set(id, value);
+    if (this.nodeValues.length === 0) this.nodeValues = [new IdMap<V>()];
+    this.nodeValues[0]!.set(id, value);
   }
 
   // The ids held, in the order they were first stored.
   ids(): usize[] {
-    let out: usize[] = [];
-    if (this.nodeValues !== undefined) for (const id of this.nodeValues.keys()) out.push(id);
-    return out;
+    return this.nodeValues.length > 0 ? this.nodeValues[0]!.ids() : [];
   }
 
   // Gives the id `id`, if it is held, a new value, keeping the node stored for it.
   setValueById(this: Mut<this>, id: usize, value: V): void {
-    if (this.nodeValues !== undefined && this.nodeValues.has(id)) this.nodeValues.set(id, value);
+    if (this.nodeValues.length > 0 && this.nodeValues[0]!.has(id))
+      this.nodeValues[0]!.set(id, value);
   }
 
   delete(this: Mut<this>, node: Ref<K>): boolean {
     const id = idOf(node);
     if (this.nodes !== undefined) this.nodes.delete(id);
-    return this.nodeValues !== undefined ? this.nodeValues.delete(id) : false;
+    return this.nodeValues.length > 0 && this.nodeValues[0]!.delete(id);
   }
 
   clear(this: Mut<this>): void {
     this.nodes = undefined;
-    this.nodeValues = undefined;
+    this.nodeValues = [];
   }
 
   *keys(): IterableIterator<K> {
-    if (this.nodes !== undefined) for (const k of this.nodes.keys()) yield this.nodes.get(k)!;
+    if (this.nodes !== undefined)
+      for (const k of this.nodes.keys()) yield this.nodes.get(k)!;
   }
 
   *values(): IterableIterator<V> {
-    if (this.nodeValues !== undefined) for (const k of this.nodeValues.keys()) yield this.nodeValues.get(k)!;
+    for (const id of this.ids()) yield this.getById(id)!;
   }
 
   *entries(): IterableIterator<[K, V]> {
-    if (this.nodes !== undefined) for (const k of this.nodes.keys()) yield [this.nodes.get(k)!, this.nodeValues!.get(k)!];
+    if (this.nodes !== undefined)
+      for (const k of this.nodes.keys())
+        yield [this.nodes.get(k)!, this.getById(k)!];
   }
 
   [Symbol.iterator](): IterableIterator<[K, V]> {
@@ -604,54 +866,73 @@ export class NodeMap<K extends Id, V> {
   }
 
   forEach(each: (value: V, node: K) => void): void {
-    if (this.nodes !== undefined) for (const k of this.nodes.keys()) each(this.nodeValues!.get(k)!, this.nodes.get(k)!);
+    if (this.nodes !== undefined)
+      for (const k of this.nodes.keys())
+        each(this.getById(k)!, this.nodes.get(k)!);
   }
 
   copy(): NodeMap<K, V> {
     // The pairs are gathered by hand: spreading this class's own generator here isn't compiled
     // natively yet.
     let pairs: [K, V][] = [];
-    if (this.nodes !== undefined) for (const k of this.nodes.keys()) pairs.push([this.nodes.get(k)!, this.nodeValues!.get(k)!]);
+    if (this.nodes !== undefined)
+      for (const k of this.nodes.keys())
+        pairs.push([this.nodes.get(k)!, this.getById(k)!]);
     return new NodeMap<K, V>(pairs);
   }
 }
 
 // A `Set` of nodes, keyed by their ids, holding each node as a `Set` holds its members. Iterating
-// gives each node as it was first added, not a replacement lowering made for it since.
+// gives each node as it was first added, not a replacement lowering made for it since. An id
+// added by `addId` has no node: iteration passes it over, and `has`, `hasId`, `size` and `ids`
+// count it.
 export class NodeSet<K extends Id> {
   private table = new Map<usize, K>();
+  private bare: Set<usize> | undefined = undefined;
 
   constructor(nodes?: K[]) {
     if (nodes !== undefined) {
       let a = nodes!;
-      while (a.length > 0) this.add(a.shift()!);
+      a.reverse();
+      while (a.length > 0) this.add(a.pop()!);
     }
   }
 
   get size(): usize {
-    return this.table.size;
+    return this.table.size + (this.bare !== undefined ? this.bare.size : 0);
   }
 
   has(node: Ref<K>): boolean {
-    return this.table.has(idOf(node));
+    return this.hasId(idOf(node));
   }
   // Whether a node of this id is in the set, for a node of a type the set doesn't hold.
   hasId(id: usize): boolean {
-    return this.table.has(id);
+    return this.table.has(id) || (this.bare !== undefined && this.bare.has(id));
   }
 
-
   add(this: Mut<this>, node: K): Mut<this> {
-    this.table.set(idOf(node), node);
+    const id = idOf(node);
+    if (this.bare !== undefined) this.bare.delete(id);
+    this.table.set(id, node);
     return this;
   }
 
+  // A node's id, with no copy of the node kept.
+  addId(this: Mut<this>, id: usize): void {
+    if (this.table.has(id)) return;
+    if (this.bare === undefined) this.bare = new Set<usize>();
+    if (this.bare !== undefined) this.bare.add(id);
+  }
+
   delete(this: Mut<this>, node: Ref<K>): boolean {
-    return this.table.delete(idOf(node));
+    const id = idOf(node);
+    const bare = this.bare !== undefined && this.bare.delete(id);
+    return this.table.delete(id) || bare;
   }
 
   clear(this: Mut<this>): void {
     this.table.clear();
+    this.bare = undefined;
   }
 
   *values(): IterableIterator<K> {
@@ -672,8 +953,82 @@ export class NodeSet<K extends Id> {
     return out;
   }
 
+  // Every id held, those `addId` added included.
+  ids(): usize[] {
+    let out: usize[] = [];
+    for (const k of this.table.keys()) out.push(k);
+    if (this.bare !== undefined) for (const id of this.bare) out.push(id);
+    return out;
+  }
+
   copy(): NodeSet<K> {
-    return new NodeSet<K>(this.items());
+    let out = new NodeSet<K>(this.items());
+    if (this.bare !== undefined) for (const id of this.bare) out.addId(id);
+    return out;
+  }
+}
+
+// Where a macro, derive or decorator was applied: the name an error shows for it, as written at
+// the site, and the span of the decorator.
+export type MacroSite = { macro: string; start: usize; end: usize };
+
+// The nodes macros made, by id, which no warning points into: their author can't change them. A
+// node made at a site is held with the site, under its span, unless what the user wrote at the
+// site holds the span, so an error raised at the span can say which macro made the code and where
+// it was applied. A macro's quote gives every node it makes the quote's span, so one span can
+// stand for each place that macro was applied.
+export class Generated {
+  private nodes = new Set<usize>();
+  private sites: MacroSite[] = [];
+  private spans = new Map<string, usize[]>();
+
+  has<K extends Id>(node: Ref<K>): boolean {
+    return this.nodes.has(idOf(node));
+  }
+
+  hasId(id: usize): boolean {
+    return this.nodes.has(id);
+  }
+
+  addId(this: Mut<this>, id: usize): void {
+    this.nodes.add(id);
+  }
+
+  // Registers `site`, giving the number `at` takes for it.
+  site(this: Mut<this>, site: Ref<MacroSite>): usize {
+    this.sites.push({ macro: site.macro, start: site.start, end: site.end });
+    return this.sites.length - 1;
+  }
+
+  // Holds the site numbered `site` under the span of a node it made.
+  at(this: Mut<this>, start: usize, end: usize, site: usize): void {
+    const key = `${start}:${end}`;
+    const held = this.spans.get(key);
+    if (held === undefined) this.spans.set(key, [site]);
+    else if (!held.includes(site)) this.spans.set(key, [...held, site]);
+  }
+
+  // The sites whose macros made a node spanning exactly `start` to `end`, each place once, in the
+  // order applied.
+  sitesAt(start: usize, end: usize): MacroSite[] {
+    const held = this.spans.get(`${start}:${end}`);
+    if (held === undefined) return [];
+    let out: MacroSite[] = [];
+    for (const i of held) {
+      const s: Ref<MacroSite> = this.sites[i]!;
+      if (!out.some((o) => o.start === s.start && o.end === s.end))
+        out.push({ macro: s.macro, start: s.start, end: s.end });
+    }
+    return out;
+  }
+
+  copy(): Generated {
+    let out = new Generated();
+    for (const id of this.nodes) out.nodes.add(id);
+    for (const s of this.sites)
+      out.sites.push({ macro: s.macro, start: s.start, end: s.end });
+    for (const [k, v] of this.spans) out.spans.set(k, [...v]);
+    return out;
   }
 }
 
@@ -700,6 +1055,8 @@ export class Rewrites implements Replacements {
   // Statement lists checking edited, keyed by the body they are in, their owner's id and field:
   // each copy of a generic class's body edits its own. A rebuild reads those of `rebuilding`.
   private lists = new Map<string, Stmt[]>();
+  // The keys of `lists` by body, in the order they were first recorded.
+  private listKeys = new Map<usize, string[]>();
   rebuilding: usize | undefined = undefined;
   private funcs = new Map<usize, Func>();
   private typeAliases = new Map<usize, TypeAlias>();
@@ -799,61 +1156,115 @@ export class Rewrites implements Replacements {
   // through this table, and the body holds rebuilt copies of them, not the table's own.
   refresh(this: Mut<this>, body: Ref<Stmt[]>): void {
     if (!this.hasChanges) return;
-    let wanted = new Set<string>();
-    for (const id of this.stmts.keys()) wanted.add(`stmt ${id}`);
-    for (const id of this.exprs.keys()) wanted.add(`expr ${id}`);
-    for (const id of this.declarators.keys()) wanted.add(`declarator ${id}`);
-    for (const id of this.params.keys()) wanted.add(`param ${id}`);
-    for (const id of this.patterns.keys()) wanted.add(`pattern ${id}`);
-    for (const id of this.typeNodes.keys()) wanted.add(`typeNode ${id}`);
-    for (const id of this.objectProps.keys()) wanted.add(`objectProp ${id}`);
-    for (const id of this.classMembers.keys()) wanted.add(`classMember ${id}`);
-    for (const id of this.typeMembers.keys()) wanted.add(`typeMember ${id}`);
-    for (const id of this.patternProps.keys()) wanted.add(`patternProp ${id}`);
     let found: Refreshed[] = [];
     for (const s of body) {
       walk({ of: "stmt", node: s }, (n) => {
-        if (!wanted.has(`${n.of} ${nodeIdOf(n)}`)) return;
-        if (n.of === "stmt") found.push({ of: "stmt", node: cloneStmt(n.node) });
-        else if (n.of === "expr") found.push({ of: "expr", node: cloneExpr(n.node) });
-        else if (n.of === "declarator") found.push({ of: "declarator", node: cloneDeclarator(n.node) });
-        else if (n.of === "param") found.push({ of: "param", node: cloneParam(n.node) });
-        else if (n.of === "pattern") found.push({ of: "pattern", node: clonePattern(n.node) });
-        else if (n.of === "typeNode") found.push({ of: "typeNode", node: cloneTypeNode(n.node) });
-        else if (n.of === "objectProp") found.push({ of: "objectProp", node: cloneObjectProp(n.node) });
-        else if (n.of === "classMember") found.push({ of: "classMember", node: cloneClassMember(n.node) });
-        else if (n.of === "typeMember") found.push({ of: "typeMember", node: cloneTypeMember(n.node) });
-        else if (n.of === "patternProp") found.push({ of: "patternProp", node: clonePatternProp(n.node) });
+        if (!this.holds(reborrowNode(n))) return;
+        if (n.of === "stmt")
+          found.push({ of: "stmt", node: cloneStmt(n.node) });
+        else if (n.of === "expr")
+          found.push({ of: "expr", node: cloneExpr(n.node) });
+        else if (n.of === "declarator")
+          found.push({ of: "declarator", node: cloneDeclarator(n.node) });
+        else if (n.of === "param")
+          found.push({ of: "param", node: cloneParam(n.node) });
+        else if (n.of === "pattern")
+          found.push({ of: "pattern", node: clonePattern(n.node) });
+        else if (n.of === "typeNode")
+          found.push({ of: "typeNode", node: cloneTypeNode(n.node) });
+        else if (n.of === "objectProp")
+          found.push({ of: "objectProp", node: cloneObjectProp(n.node) });
+        else if (n.of === "classMember")
+          found.push({ of: "classMember", node: cloneClassMember(n.node) });
+        else if (n.of === "typeMember")
+          found.push({ of: "typeMember", node: cloneTypeMember(n.node) });
+        else if (n.of === "patternProp")
+          found.push({ of: "patternProp", node: clonePatternProp(n.node) });
       });
     }
     while (found.length > 0) {
       const n = found.pop()!;
       switch (n.of) {
-        case "stmt": this.stmts.set(idOfStmt(n.node), n.node); break;
-        case "expr": this.exprs.set(idOfExpr(n.node), n.node); break;
-        case "declarator": this.declarators.set(idOfDeclarator(n.node), n.node); break;
-        case "param": this.params.set(idOfParam(n.node), n.node); break;
-        case "pattern": this.patterns.set(idOfPattern(n.node), n.node); break;
-        case "typeNode": this.typeNodes.set(idOfTypeNode(n.node), n.node); break;
-        case "objectProp": this.objectProps.set(idOfObjectProp(n.node), n.node); break;
-        case "classMember": this.classMembers.set(idOfClassMember(n.node), n.node); break;
-        case "typeMember": this.typeMembers.set(idOfTypeMember(n.node), n.node); break;
-        case "patternProp": this.patternProps.set(idOfPatternProp(n.node), n.node); break;
+        case "stmt":
+          this.stmts.set(idOfStmt(n.node), n.node);
+          break;
+        case "expr":
+          this.exprs.set(idOfExpr(n.node), n.node);
+          break;
+        case "declarator":
+          this.declarators.set(idOfDeclarator(n.node), n.node);
+          break;
+        case "param":
+          this.params.set(idOfParam(n.node), n.node);
+          break;
+        case "pattern":
+          this.patterns.set(idOfPattern(n.node), n.node);
+          break;
+        case "typeNode":
+          this.typeNodes.set(idOfTypeNode(n.node), n.node);
+          break;
+        case "objectProp":
+          this.objectProps.set(idOfObjectProp(n.node), n.node);
+          break;
+        case "classMember":
+          this.classMembers.set(idOfClassMember(n.node), n.node);
+          break;
+        case "typeMember":
+          this.typeMembers.set(idOfTypeMember(n.node), n.node);
+          break;
+        case "patternProp":
+          this.patternProps.set(idOfPatternProp(n.node), n.node);
+          break;
       }
+    }
+  }
+
+  // Whether the table holds a replacement for `n`.
+  private holds(n: Ref<AnyNode>): boolean {
+    const raw = nodeIdOf(n);
+    if (raw < 0) return false;
+    const id = raw as usize;
+    switch (n.of) {
+      case "stmt":
+        return this.stmts.has(id);
+      case "expr":
+        return this.exprs.has(id);
+      case "declarator":
+        return this.declarators.has(id);
+      case "param":
+        return this.params.has(id);
+      case "pattern":
+        return this.patterns.has(id);
+      case "typeNode":
+        return this.typeNodes.has(id);
+      case "objectProp":
+        return this.objectProps.has(id);
+      case "classMember":
+        return this.classMembers.has(id);
+      case "typeMember":
+        return this.typeMembers.has(id);
+      case "patternProp":
+        return this.patternProps.has(id);
+      default:
+        return false;
     }
   }
 
   endRebuild(this: Mut<this>): void {
     // A later check of the body starts from the lists checking edited, so they are rebuilt too:
     // the body holds copies of them, not the lists themselves.
-    const prefix = this.rebuilding !== undefined ? `${this.rebuilding} ` : " ";
-    const keys = [...this.lists.keys()].filter((k) => k.startsWith(prefix));
+    let keys: string[] = [];
+    if (this.rebuilding !== undefined) {
+      const of = this.listKeys.get(this.rebuilding);
+      if (of !== undefined) keys = of.slice();
+    }
     for (const k of keys) {
       let list = this.lists.get(k)!.slice();
       rebuiltStmts(list, this);
       this.lists.set(k, list);
     }
-    if (this.rebuilding !== undefined && !this.loweredAt.has(this.rebuilding)) this.loweredAt.set(this.rebuilding, this.made);
+    if (this.rebuilding !== undefined && !this.loweredAt.has(this.rebuilding))
+      this.loweredAt.set(this.rebuilding, this.made);
     this.rebuilding = undefined;
   }
 
@@ -898,12 +1309,26 @@ export class Rewrites implements Replacements {
   }
 
   // Records the list `owner` holds in `field`, in the body `body`, once checking has edited it.
-  replaceList(this: Mut<this>, body: usize, owner: usize, field: string, list: Stmt[]): void {
+  replaceList(
+    this: Mut<this>,
+    body: usize,
+    owner: usize,
+    field: string,
+    list: Stmt[],
+  ): void {
     this.hasChanges = true;
     const key = `${body} ${owner} ${field}`;
     this.made++;
     this.listAt.set(key, this.made);
-    if (this.checking.length > 0 && this.loweredAt.has(body)) this.late.store(1);
+    if (this.checking.length > 0 && this.loweredAt.has(body))
+      this.late.store(1);
+    if (!this.lists.has(key)) {
+      let keys: string[] = [];
+      const had = this.listKeys.get(body);
+      if (had !== undefined) keys = had.slice();
+      keys.push(key);
+      this.listKeys.set(body, keys);
+    }
     this.lists.set(key, list);
   }
 
@@ -913,12 +1338,19 @@ export class Rewrites implements Replacements {
     const now = this.lists.get(key);
     if (now === undefined) return undefined;
     const at = this.loweredAt.get(body);
-    if (this.checking.length > 0 && at !== undefined && (this.listAt.get(key) ?? 0) > at) this.late.store(1);
+    if (
+      this.checking.length > 0 &&
+      at !== undefined &&
+      (this.listAt.get(key) ?? 0) > at
+    )
+      this.late.store(1);
     return now;
   }
 
   currentList(owner: usize, field: string): Stmt[] | undefined {
-    return this.rebuilding === undefined ? undefined : this.listIn(this.rebuilding, owner, field);
+    return this.rebuilding === undefined
+      ? undefined
+      : this.listIn(this.rebuilding, owner, field);
   }
 
   replaceFunc(this: Mut<this>, node: Ref<Id>, by: Func): Func {
@@ -931,7 +1363,11 @@ export class Rewrites implements Replacements {
     return this.funcs.get(id)!;
   }
 
-  replaceDeclarator(this: Mut<this>, node: Ref<Id>, by: Declarator): Declarator {
+  replaceDeclarator(
+    this: Mut<this>,
+    node: Ref<Id>,
+    by: Declarator,
+  ): Declarator {
     this.hasChanges = true;
     const id = node.id;
     this.stamp(id);
@@ -1007,7 +1443,11 @@ export class Rewrites implements Replacements {
     return now;
   }
 
-  replaceObjectProp(this: Mut<this>, node: Ref<Id>, by: ObjectProp): ObjectProp {
+  replaceObjectProp(
+    this: Mut<this>,
+    node: Ref<Id>,
+    by: ObjectProp,
+  ): ObjectProp {
     this.hasChanges = true;
     const id = node.id;
     this.stamp(id);
@@ -1024,7 +1464,11 @@ export class Rewrites implements Replacements {
     return now;
   }
 
-  replaceClassMember(this: Mut<this>, node: Ref<Id>, by: ClassMember): ClassMember {
+  replaceClassMember(
+    this: Mut<this>,
+    node: Ref<Id>,
+    by: ClassMember,
+  ): ClassMember {
     this.hasChanges = true;
     const id = node.id;
     this.stamp(id);
@@ -1041,7 +1485,11 @@ export class Rewrites implements Replacements {
     return now;
   }
 
-  replaceTypeMember(this: Mut<this>, node: Ref<Id>, by: TypeMember): TypeMember {
+  replaceTypeMember(
+    this: Mut<this>,
+    node: Ref<Id>,
+    by: TypeMember,
+  ): TypeMember {
     this.hasChanges = true;
     const id = node.id;
     this.stamp(id);
@@ -1058,7 +1506,11 @@ export class Rewrites implements Replacements {
     return now;
   }
 
-  replacePatternProp(this: Mut<this>, node: Ref<Id>, by: PatternProp): PatternProp {
+  replacePatternProp(
+    this: Mut<this>,
+    node: Ref<Id>,
+    by: PatternProp,
+  ): PatternProp {
     this.hasChanges = true;
     const id = node.id;
     this.stamp(id);
@@ -1157,10 +1609,27 @@ export class Rewrites implements Replacements {
 // it, and an array of expressions holds each at the size of the largest kind, so the types, calls
 // and coercions tables keeping a copy per entry held most of the program's expressions many times
 // over: a quarter of what checking the compiler keeps live.
-export type Site = { id: usize; start: usize; end: usize; kind: Expr["kind"]; name?: string; op?: string; object?: { id: usize; end: usize }; left?: usize; right?: usize; callee?: Callee };
+export type Site = {
+  id: usize;
+  start: usize;
+  end: usize;
+  kind: Expr["kind"];
+  name?: string;
+  op?: string;
+  object?: { id: usize; end: usize };
+  left?: usize;
+  right?: usize;
+  callee?: Callee;
+};
 
 // A call's callee, as a site keeps it: what it is, where, and the name it calls by.
-export type Callee = { kind: Expr["kind"]; start: usize; end: usize; name?: string; objectEnd?: usize };
+export type Callee = {
+  kind: Expr["kind"];
+  start: usize;
+  end: usize;
+  name?: string;
+  objectEnd?: usize;
+};
 
 // The site of `e`, as a SiteTable keeps it.
 export function siteOf(e: Ref<Expr>): Site {
@@ -1192,7 +1661,10 @@ export function siteOf(e: Ref<Expr>): Site {
 // site: a comparison of values, for the `equals` it runs, and `super`, which a closure may not hold.
 function siteRead(e: Ref<Expr>): boolean {
   if (e.kind === "super") return true;
-  return e.kind === "binary" && (e.op === "===" || e.op === "!==" || e.op === "==" || e.op === "!=");
+  return (
+    e.kind === "binary" &&
+    (e.op === "===" || e.op === "!==" || e.op === "==" || e.op === "!=")
+  );
 }
 
 // What a `SiteTable` keeps beside each value: the expression's site; a site only where `siteRead`
@@ -1203,10 +1675,10 @@ export type SitesKept = "all" | "read" | "spans";
 // and `coercions`. A site is the largest thing an entry holds, so a build that keeps nothing for
 // a later reader keeps fewer: `keys`, `entries` and iteration give the entries that hold one.
 export class SiteTable<V> {
-  // Each map is made on its first write.
+  // The sites and spans are made on their first write.
   private sites: Map<usize, Site> | undefined = undefined;
-  private siteValues: Map<usize, V> | undefined = undefined;
-  private spans: Map<usize, Span> | undefined = undefined;
+  private siteValues = new IdMap<V>();
+  private spans: IdMap<Span>[] = [];
   private keep: SitesKept;
 
   constructor(keep: SitesKept = "all") {
@@ -1214,91 +1686,104 @@ export class SiteTable<V> {
   }
 
   get size(): usize {
-    return this.siteValues !== undefined ? this.siteValues.size : 0;
+    return this.siteValues.size;
   }
 
   get(node: Ref<Expr>): V | undefined {
-    return this.siteValues !== undefined ? this.siteValues.get(node.id) : undefined;
+    return this.siteValues.get(node.id);
   }
 
   has(node: Ref<Expr>): boolean {
-    return this.siteValues !== undefined && this.siteValues.has(node.id);
+    return this.siteValues.has(node.id);
   }
 
   getById(id: usize): V | undefined {
-    return this.siteValues !== undefined ? this.siteValues.get(id) : undefined;
+    return this.siteValues.get(id);
   }
 
   // Where the expression of id `id` is written, in a table keeping every site or spans.
   spanById(id: usize): Span | undefined {
     const site = this.sites !== undefined ? this.sites.get(id) : undefined;
     if (site !== undefined) return { start: site.start, end: site.end };
-    return this.spans !== undefined ? this.spans.get(id) : undefined;
+    if (this.spans.length === 0) return undefined;
+    return this.spans[0]!.get(id);
   }
 
   set(this: Mut<this>, node: Ref<Expr>, value: V): Mut<this> {
     const id = node.id;
     if (this.keep === "all" || (this.keep === "read" && siteRead(node))) {
       if (this.sites === undefined) this.sites = new Map<usize, Site>();
-      if (this.sites !== undefined && !this.sites.has(id)) this.sites.set(id, siteOf(node));
+      if (this.sites !== undefined && !this.sites.has(id))
+        this.sites.set(id, siteOf(node));
     } else if (this.keep === "spans") {
-      if (this.spans === undefined) this.spans = new Map<usize, Span>();
-      if (this.spans !== undefined && !this.spans.has(id)) this.spans.set(id, { start: node.start, end: node.end });
+      if (this.spans.length === 0) this.spans = [new IdMap<Span>()];
+      if (!this.spans[0]!.has(id))
+        this.spans[0]!.set(id, { start: node.start, end: node.end });
     }
-    this.put(id, value);
+    this.siteValues.set(id, value);
     return this;
-  }
-
-  // A value for an expression known by its site, as when a table is rewritten from another.
-  setSite(this: Mut<this>, site: Site, value: V): Mut<this> {
-    const id = site.id;
-    if (this.sites === undefined) this.sites = new Map<usize, Site>();
-    if (this.sites !== undefined && !this.sites.has(id)) this.sites.set(id, site);
-    this.put(id, value);
-    return this;
-  }
-
-  private put(this: Mut<this>, id: usize, value: V): void {
-    if (this.siteValues === undefined) this.siteValues = new Map<usize, V>();
-    if (this.siteValues !== undefined) this.siteValues.set(id, value);
   }
 
   ids(): usize[] {
-    let out: usize[] = [];
-    if (this.siteValues !== undefined) for (const id of this.siteValues.keys()) out.push(id);
-    return out;
+    return this.siteValues.ids();
   }
 
   setValueById(this: Mut<this>, id: usize, value: V): void {
-    if (this.siteValues !== undefined && this.siteValues.has(id)) this.siteValues.set(id, value);
+    if (this.siteValues.has(id)) this.siteValues.set(id, value);
   }
 
   delete(this: Mut<this>, node: Ref<Expr>): boolean {
     const id = node.id;
     if (this.sites !== undefined) this.sites.delete(id);
-    if (this.spans !== undefined) this.spans.delete(id);
-    return this.siteValues !== undefined ? this.siteValues.delete(id) : false;
+    if (this.spans.length > 0) this.spans[0]!.delete(id);
+    return this.siteValues.delete(id);
   }
 
   clear(this: Mut<this>): void {
     this.sites = undefined;
-    this.siteValues = undefined;
-    this.spans = undefined;
+    this.siteValues = new IdMap<V>();
+    this.spans = [];
   }
 
   *keys(): IterableIterator<Site> {
-    if (this.sites !== undefined) for (const k of this.sites.keys()) yield this.sites.get(k)!;
+    if (this.sites !== undefined)
+      for (const k of this.sites.keys()) yield this.sites.get(k)!;
   }
 
   *values(): IterableIterator<V> {
-    if (this.siteValues !== undefined) for (const k of this.siteValues.keys()) yield this.siteValues.get(k)!;
+    for (const id of this.ids()) yield this.siteValues.get(id)!;
   }
 
   *entries(): IterableIterator<[Site, V]> {
-    if (this.sites !== undefined) for (const k of this.sites.keys()) yield [this.sites.get(k)!, this.siteValues!.get(k)!];
+    if (this.sites !== undefined)
+      for (const k of this.sites.keys())
+        yield [this.sites.get(k)!, this.siteValues.get(k)!];
   }
 
   [Symbol.iterator](): IterableIterator<[Site, V]> {
     return this.entries();
   }
+}
+
+// Whether a piece of syntax holds a node `found` picks out.
+// A node shared by several parents is tried once.
+export function holdsNode(
+  root: AnyNode | undefined,
+  found: (n: AnyNode) => boolean,
+): boolean {
+  if (root === undefined) return false;
+  let seen = new Set<usize>();
+  let hit = false;
+  walkWhile(root, (n) => {
+    if (hit) return false;
+    const rawId = nodeIdOf(n);
+    if (rawId >= 0) {
+      const id = rawId as usize;
+      if (seen.has(id)) return false;
+      seen.add(id);
+    }
+    hit = found(n);
+    return !hit;
+  });
+  return hit;
 }

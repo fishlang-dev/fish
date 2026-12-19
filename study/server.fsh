@@ -60,7 +60,7 @@ function unreadable(): Response {
 
 /** @throws {SqliteError} */
 async function newSession(db: Ref<Database>, req: Request): Promise<Response> {
-  let body: Consent = { consent: false };
+  let body: Consent;
   try {
     const written = await req.text();
     body = JSON.parse<Consent>(written);
@@ -76,7 +76,7 @@ async function newSession(db: Ref<Database>, req: Request): Promise<Response> {
 
 /** @throws {SqliteError | RowError} */
 async function newEvent(db: Ref<Database>, req: Request): Promise<Response> {
-  let body: EventIn = { session: "", task: "", kind: "", codes: [], ms: 0 };
+  let body: EventIn;
   try {
     const written = await req.text();
     body = JSON.parse<EventIn>(written);
@@ -146,5 +146,6 @@ async function main(): Promise<void> throws IoError | SqliteError {
   const hostname = process.env["HOST"] ?? "127.0.0.1";
   const db = await opened(process.env["STUDY_DB"] ?? "study.db");
   console.log(`study on http://${hostname}:${port}/`);
-  await serve({ port, hostname }, study(db, join(import.meta.dir, "public"), join(import.meta.dir, "..", "playground", "public")).handler());
+  const server = await serve({ port, hostname }, study(db, join(import.meta.dir, "public"), join(import.meta.dir, "..", "playground", "public")).handler());
+  await server.finished;
 }

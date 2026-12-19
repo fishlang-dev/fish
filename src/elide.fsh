@@ -6,10 +6,16 @@
 // whose unwind path would drop the local too.
 
 // Each retain and the release that cancels it.
-const RELEASES = new Map<string, string>([["fsh_rt_str_retain", "fsh_rt_str_release"], ["fsh_rt_big_retain", "fsh_rt_big_release"], ["fsh_rt_handle_retain", "fsh_rt_handle_drop"]]);
+const RELEASES = new Map<string, string>([
+  ["fsh_rt_str_retain", "fsh_rt_str_release"],
+  ["fsh_rt_big_retain", "fsh_rt_big_release"],
+  ["fsh_rt_handle_retain", "fsh_rt_handle_drop"],
+]);
 
-const RETAIN = /^\s*call void @(fsh_rt_(?:str|big|handle)_retain)\(ptr (%(?:"[^"]*"|[\w.$-]+))\)(?:, !dbg !\d+)?$/;
-const CALL = /^\s*call void @(fsh_rt_\w+)\(ptr (%(?:"[^"]*"|[\w.$-]+))\)(?:, !dbg !\d+)?$/;
+const RETAIN =
+  /^\s*call void @(fsh_rt_(?:str|big|handle)_retain)\(ptr (%(?:"[^"]*"|[\w.$-]+))\)(?:, !dbg !\d+)?$/;
+const CALL =
+  /^\s*call void @(fsh_rt_\w+)\(ptr (%(?:"[^"]*"|[\w.$-]+))\)(?:, !dbg !\d+)?$/;
 
 // Whether `line` starts a block: a label, unindented, unlike every instruction.
 function label(line: string): boolean {
@@ -41,7 +47,16 @@ function storeOf(line: string): [string, string] | null {
 // Whether `line` ends its block.
 function ends(line: string): boolean {
   const t = line.trimStart();
-  return t.startsWith("br ") || t.startsWith("ret ") || t.startsWith("switch ") || t.startsWith("unreachable") || t.startsWith("resume ") || t.startsWith("indirectbr ") || t.startsWith("invoke ") || line.includes(" invoke ");
+  return (
+    t.startsWith("br ") ||
+    t.startsWith("ret ") ||
+    t.startsWith("switch ") ||
+    t.startsWith("unreachable") ||
+    t.startsWith("resume ") ||
+    t.startsWith("indirectbr ") ||
+    t.startsWith("invoke ") ||
+    line.includes(" invoke ")
+  );
 }
 
 // Whether `line` names the local `name` itself, not one it begins.
@@ -49,7 +64,11 @@ function mentions(line: string, name: string): boolean {
   let at = line.indexOf(name);
   while (at >= 0) {
     const next = at + (name.length as i64);
-    if (next >= (line.length as i64) || !nameCode(line.charCodeAt(next as usize) as i64)) return true;
+    if (
+      next >= (line.length as i64) ||
+      !nameCode(line.charCodeAt(next as usize) as i64)
+    )
+      return true;
     at = line.indexOf(name, next);
   }
   return false;
@@ -57,7 +76,15 @@ function mentions(line: string, name: string): boolean {
 
 // Whether a character code can be part of a local's name: a letter, digit, '_', '.', '$' or '-'.
 function nameCode(c: i64): boolean {
-  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 46 || c === 36 || c === 45;
+  return (
+    (c >= 97 && c <= 122) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 48 && c <= 57) ||
+    c === 95 ||
+    c === 46 ||
+    c === 36 ||
+    c === 45
+  );
 }
 
 // The local names `line` mentions, in one scan of it.
@@ -68,7 +95,7 @@ function namesIn(line: string): string[] {
   while (at >= 0) {
     let end = at + 1;
     if (end < n && line.charCodeAt(end as usize) === 34) {
-      const close = line.indexOf("\"", end + 1);
+      const close = line.indexOf('"', end + 1);
       end = close < 0 ? n : close + 1;
     } else {
       while (end < n && nameCode(line.charCodeAt(end as usize) as i64)) end++;
@@ -98,11 +125,20 @@ function escaped(lines: Ref<string[]>, slots: Ref<Set<string>>): Set<string> {
 }
 
 // Whether `value` was loaded from `slot` anywhere before line `before`.
-function readFrom(lines: Ref<string[]>, value: string, slot: string, before: usize): boolean {
+function readFrom(
+  lines: Ref<string[]>,
+  value: string,
+  slot: string,
+  before: usize,
+): boolean {
   const load = `  ${value} = load ptr, ptr ${slot}`;
   for (let i: usize = 0; i < before; i++) {
     const line = lines[i]!;
-    if (line.startsWith(load) && (line.length === load.length || line.startsWith(", ", load.length as i64))) return true;
+    if (
+      line.startsWith(load) &&
+      (line.length === load.length || line.startsWith(", ", load.length as i64))
+    )
+      return true;
   }
   return false;
 }
@@ -112,24 +148,41 @@ function readFrom(lines: Ref<string[]>, value: string, slot: string, before: usi
 // and no block's end between. After the first call between, which may take the copy over and
 // free it, only releases of values not read from the slot may come: nothing that could read the
 // value or a pointer into it.
-function droppedAt(lines: Ref<string[]>, at: usize, slot: string, release: string): i64 {
+function droppedAt(
+  lines: Ref<string[]>,
+  at: usize,
+  slot: string,
+  release: string,
+): i64 {
   let called = false;
   for (let i = at + 1; i < lines.length; i++) {
     const line = lines[i]!;
     if (label(line) || ends(line)) return -1;
     if (mentions(line, slot)) {
       const again = loadOf(line);
-      if (again === null || again[1] !== slot || i + 2 >= lines.length) return -1;
+      if (again === null || again[1] !== slot || i + 2 >= lines.length)
+        return -1;
       const emptied = storeOf(lines[i + 1]!);
-      if (emptied === null || emptied[1] !== slot || (emptied[0] !== "zeroinitializer" && emptied[0] !== "null")) return -1;
+      if (
+        emptied === null ||
+        emptied[1] !== slot ||
+        (emptied[0] !== "zeroinitializer" && emptied[0] !== "null")
+      )
+        return -1;
       const dropped = CALL.exec(lines[i + 2]!);
-      if (dropped === null || dropped[1] !== release || dropped[2] !== again[0]) return -1;
+      if (dropped === null || dropped[1] !== release || dropped[2] !== again[0])
+        return -1;
       return (i + 2) as i64;
     }
     const call = line.includes(" call ") && !line.includes("@llvm.");
     if (called) {
       const other = call ? CALL.exec(line) : null;
-      if (other === null || !(other[1]!.endsWith("_release") || other[1]!.endsWith("_drop")) || readFrom(lines, other[2]!, slot, i)) return -1;
+      if (
+        other === null ||
+        !(other[1]!.endsWith("_release") || other[1]!.endsWith("_drop")) ||
+        readFrom(lines, other[2]!, slot, i)
+      )
+        return -1;
     }
     if (call) called = true;
   }
@@ -192,6 +245,7 @@ export function elided(lines: string[]): string[] {
   }
   if (gone.size === 0) return lines;
   let out: string[] = [];
-  for (let i: usize = 0; i < lines.length; i++) if (!gone.has(i)) out.push(lines[i]!);
+  for (let i: usize = 0; i < lines.length; i++)
+    if (!gone.has(i)) out.push(lines[i]!);
   return out;
 }

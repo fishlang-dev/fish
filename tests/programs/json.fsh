@@ -1,9 +1,9 @@
 // case: json_stringify
 // expect: 1 -2.5 true "a\"b\\c\n\u0001é😀"
 // expect: 0.30000000000000004 1e+21 null 1.5
-// expect: {"x":1,"y":2} [{"x":1,"y":2},{"x":1,"y":2}] []
-// expect: {"kids":[{"kids":[],"v":2},{"kids":[],"v":3}],"v":1}
-// expect: {"kind":"circle","r":2.5} {"h":2,"kind":"rect","w":1}
+// expect: {"y":2,"x":1} [{"y":2,"x":1},{"y":2,"x":1}] []
+// expect: {"v":1,"kids":[{"v":2,"kids":[]},{"v":3,"kids":[]}]}
+// expect: {"kind":"circle","r":2.5} {"kind":"rect","w":1,"h":2}
 // expect: [1,"a",false] "red"
 // expect: null "x" {"a":null,"b":"x"}
 // expect: {"id":7,"name":"ann","tags":["x","y"],"age":null}
@@ -103,9 +103,52 @@ function main() {
   console.log(JSON.stringify(f));
 }
 // case: json_stringify_indent
-// error: 'JSON.stringify' replacer and indent arguments are not supported yet
+// expect: [
+// expect:   {
+// expect:     "a": "x",
+// expect:     "b": []
+// expect:   },
+// expect:   {
+// expect:     "a": "y",
+// expect:     "b": [
+// expect:       1
+// expect:     ]
+// expect:   }
+// expect: ]
+// expect: {
+// expect: --"b": [],
+// expect: --"a": "x"
+// expect: }
+// expect: {"a":"x"} [{"b":[]},{"b":[1]}]
+// expect: {"a":"x","b":[]}
+// expect: {
+// expect:           "a": "x",
+// expect:           "b": []
+// expect: }
+// expect: 1 "s"
+type O = { a: string; b: i64[] };
 function main() {
-  console.log(JSON.stringify([1], null, 2));
+  const o: O = { a: "x", b: [] };
+  const list: O[] = [{ a: "x", b: [] }, { a: "y", b: [1] }];
+  console.log(JSON.stringify(list, null, 2));
+  const keys = ["b", "a", "b"];
+  console.log(JSON.stringify(o, keys, "--"));
+  console.log(JSON.stringify(o, ["a"]), JSON.stringify(list, ["b"]));
+  const none: i64 = 0;
+  console.log(JSON.stringify(o, undefined, none));
+  const wide: f64 = 12.5;
+  console.log(JSON.stringify(o, null, wide));
+  console.log(JSON.stringify(1, null, 4), JSON.stringify("s", null, "\t"));
+}
+// case: json_stringify_replacer_function
+// error: 'JSON.stringify' replacer functions are not supported yet
+function main() {
+  console.log(JSON.stringify([1], (k: string, v: i64) => v));
+}
+// case: json_stringify_indent_type
+// error: 'JSON.stringify' indents by a number of spaces or a string, not 'boolean'
+function main() {
+  console.log(JSON.stringify([1], null, true));
 }
 // case: json_derive_with_macro
 // expect: {"x":1} true
@@ -165,8 +208,8 @@ function main() {
   }
 }
 // case: json_parse_composites
-// expect: {"kids":[{"kids":[],"v":2},{"kids":[{"kids":[],"v":4}],"v":3}],"v":1}
-// expect: [{"h":2,"kind":"rect","w":1},{"kind":"circle","r":2.5}]
+// expect: {"v":1,"kids":[{"v":2,"kids":[]},{"v":3,"kids":[{"v":4,"kids":[]}]}]}
+// expect: [{"kind":"rect","w":1,"h":2},{"kind":"circle","r":2.5}]
 // expect: {"id":7,"name":"ann","tags":["x"],"age":null} true
 // expect: ["Stop",{"Say":"hi"},{"Move":[1,2]}]
 // expect: {"Add":[{"Num":1},{"Add":[{"Num":2},{"Num":3}]}]}
@@ -593,12 +636,12 @@ function main() {
   }
 }
 // case: json_untyped_parse_own_json
-// error: property 'v' does not exist on type 'Json'
+// expect: 3 null
 type Json = { v: i64 };
 function main() {
   try {
     const x = JSON.parse("{\"v\": 3}");
-    console.log(x.v);
+    console.log(JSON.stringify(x.v), JSON.stringify(x.w));
   } catch (e) {}
 }
 // case: json_instanceof_primitive
@@ -638,4 +681,557 @@ function main() {
   m.set("k", { b: 2 });
   const t: [P, i64] = [{ b: 3 }, 4];
   console.log(JSON.stringify(m), JSON.stringify(t), JSON.stringify(new C()));
+}
+// case: json_parse_bounded
+// expect: 300000 a 8000000 x
+// expect: q"\ b
+// expect: JSON nested more than 512 deep at position 2304
+// expect: JSON nested more than 512 deep at position 512
+type Tree = { kids: Tree[] };
+function nested(s: string): string {
+  try {
+    JSON.parse<Tree>(s);
+  } catch (e) {
+    return e.message;
+  }
+  return "parsed";
+}
+function main() throws JsonError {
+  const many = JSON.parse<string[]>("[" + Array.from({ length: 300000 }, () => "\"a\"").join(",") + "]");
+  const long = JSON.parse<string>("\"" + "x".repeat(8000000) + "\"");
+  console.log(many.length, many[299999], long.length, long[7999999]);
+  const escaped = JSON.parse<string[]>("[\"q\\\"\\\\\",\"b\"]");
+  console.log(escaped[0], escaped[1]);
+  console.log(nested("{\"kids\":[".repeat(100000) + "]}".repeat(100000)));
+  try {
+    JSON.parse<Json>("[".repeat(100000) + "]".repeat(100000));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_depth_limit
+// expect: parsed JSON nested more than 512 deep at position 512
+// expect: parsed JSON nested more than 512 deep at position 512
+// expect: parsed 7 JSON nested more than 512 deep at position 516
+// expect: parsed JSON nested more than 512 deep at position 2304
+// Nesting 512 deep is read and 513 is refused, untyped, as Json, in a field nothing reads, and
+// in a recursive type whose every level opens an object and an array.
+type A = { a: i64 };
+type Tree = { kids: Tree[] };
+function untyped(n: usize): string {
+  try {
+    JSON.parse("[".repeat(n) + "]".repeat(n));
+    return "parsed";
+  } catch (e) {
+    return e.message;
+  }
+}
+function dynamic(n: usize): string {
+  try {
+    JSON.parse<Json>("[".repeat(n) + "]".repeat(n));
+    return "parsed";
+  } catch (e) {
+    return e.message;
+  }
+}
+function skipped(n: usize): string {
+  try {
+    const a = JSON.parse<A>("{\"x\":" + "[".repeat(n - 1) + "]".repeat(n - 1) + ",\"a\":7}");
+    return "parsed " + String(a.a);
+  } catch (e) {
+    return e.message;
+  }
+}
+function tree(levels: usize): string {
+  try {
+    JSON.parse<Tree>("{\"kids\":[".repeat(levels) + "]}".repeat(levels));
+    return "parsed";
+  } catch (e) {
+    return e.message;
+  }
+}
+function main() {
+  console.log(untyped(512), untyped(513));
+  console.log(dynamic(512), dynamic(513));
+  console.log(skipped(512), skipped(513));
+  console.log(tree(256), tree(257));
+}
+// case: json_parse_string_edges
+// expect: ok 1 "\ud800"
+// expect: ok 2 "\udc00x"
+// expect: ok 2 "😀"
+// expect: "Unexpected token \t in JSON at position 2"
+// expect: "Unexpected token \n in JSON at position 2"
+// expect: "Unexpected token \u0001 in JSON at position 2"
+// expect: "Unexpected token u in JSON at position 2"
+// expect: "Unexpected token u in JSON at position 2"
+// expect: "Unexpected token q in JSON at position 2"
+// Lone surrogates are kept and written back escaped; raw control characters and bad escapes are refused.
+function s(t: string): string {
+  try {
+    const v = JSON.parse<string>(t);
+    return "ok " + String(v.length) + " " + JSON.stringify(v);
+  } catch (e) {
+    return JSON.stringify(e.message);
+  }
+}
+function main() {
+  console.log(s("\"\\ud800\""));
+  console.log(s("\"\\udc00x\""));
+  console.log(s("\"\\ud83d\\ude00\""));
+  console.log(s("\"a\tb\""));
+  console.log(s("\"a\nb\""));
+  console.log(s("\"a\u0001b\""));
+  console.log(s("\"\\u12\""));
+  console.log(s("\"\\u12g4\""));
+  console.log(s("\"\\q\""));
+}
+// case: json_parse_number_edges
+// expect: Unexpected non-whitespace character after JSON at position 1
+// expect: Unexpected end of JSON input
+// expect: Unexpected end of JSON input
+// expect: Unexpected end of JSON input
+// expect: Unexpected token . in JSON at position 0
+// expect: 1e20 doesn't fit i64 at $
+// expect: ok 9223372036854775807
+// expect: 9223372036854775808 doesn't fit i64 at $
+// expect: ok -9223372036854775808
+// expect: 1.5 doesn't fit i64 at $
+// expect: ok 100
+// expect: ok Infinity
+function n(t: string): string {
+  try {
+    return "ok " + String(JSON.parse<i64>(t));
+  } catch (e) {
+    return e.message;
+  }
+}
+function main() {
+  console.log(n("01"));
+  console.log(n("-"));
+  console.log(n("1."));
+  console.log(n("1e+"));
+  console.log(n(".5"));
+  console.log(n("1e20"));
+  console.log(n("9223372036854775807"));
+  console.log(n("9223372036854775808"));
+  console.log(n("-9223372036854775808"));
+  console.log(n("1.5"));
+  console.log(n("1e2"));
+  try {
+    console.log("ok " + String(JSON.parse<f64>("1e400")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_wide_integers_and_infinity
+// expect: null null null [null]
+// expect: 170141183460469231731687303715884105727 340282366920938463463374607431768211455
+// expect: true true
+// expect: -170141183460469231731687303715884105728
+// expect: 340282366920938463463374607431768211456 doesn't fit u128 at $
+// expect: -1 doesn't fit u128 at $
+function main() {
+  console.log(JSON.stringify(1.0 / 0.0), JSON.stringify(-1.0 / 0.0), JSON.stringify(0.0 / 0.0), JSON.stringify([1.0 / 0.0]));
+  const big: i128 = 170141183460469231731687303715884105727;
+  const ubig: u128 = 340282366920938463463374607431768211455;
+  console.log(JSON.stringify(big), JSON.stringify(ubig));
+  try {
+    console.log(JSON.parse<i128>(JSON.stringify(big)) === big, JSON.parse<u128>(JSON.stringify(ubig)) === ubig);
+    console.log(JSON.parse<i128>("-170141183460469231731687303715884105728"));
+    console.log(JSON.parse<u128>("340282366920938463463374607431768211456"));
+  } catch (e) {
+    console.log(e.message);
+  }
+  try {
+    console.log(JSON.parse<u128>("-1"));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_parse_reviver
+// expect: "a" 1
+// expect: "0" 2
+// expect: "1" "x"
+// expect: "0" null
+// expect: "2" [null]
+// expect: "b" [20,"x",[null]]
+// expect: "d" true
+// expect: "c" {"d":true}
+// expect: "e" null
+// expect: "" {"a":10,"b":[20,"x",[null]],"c":{"d":true},"e":null}
+// expect: {"a":10,"b":[20,"x",[null]],"c":{"d":true},"e":null}
+// expect: ""
+function main() throws JsonError {
+  const v = JSON.parse(
+    '{"a":1,"b":[2,"x",[null]],"c":{"d":true},"e":null}',
+    (k, v): Json => {
+      console.log(`${JSON.stringify(k)} ${JSON.stringify(v)}`);
+      if (typeof v === "number") return v * 10;
+      return v;
+    },
+  );
+  console.log(JSON.stringify(v));
+  console.log(JSON.stringify(JSON.parse("7", (k, _v) => k)));
+}
+// case: json_parse_reviver_typed
+// expect: 2 20 [2,4]
+// expect: caught JsonError
+type Pair = { x: i64; y: i64 };
+function doubled(_key: string, value: Json): Json {
+  return typeof value === "number" ? value * 2 : value;
+}
+function main() throws JsonError {
+  const p = JSON.parse<Pair>('{"x":1,"y":10}', doubled);
+  const xs = JSON.parse<i64[]>("[1,2]", (_k, v) =>
+    typeof v === "number" ? v * 2 : v,
+  );
+  console.log(p.x, p.y, JSON.stringify(xs));
+  try {
+    JSON.parse<Pair>('{"x":1,"y":2}', (k, v) => (k === "y" ? "two" : v));
+  } catch (_e) {
+    console.log("caught JsonError");
+  }
+}
+// case: json_parse_reviver_type
+// error: is not assignable to
+function main() throws JsonError {
+  console.log(JSON.stringify(JSON.parse("1", (k: string, v: i64) => v)));
+}
+// case: json_parse_reviver_arity
+// error: 'JSON.parse' takes the text to read and a reviver
+function main() throws JsonError {
+  console.log(JSON.stringify(JSON.parse("1", (k, v) => v, 2)));
+}
+// case: json_field_attributes
+// expect: {"user_id":7,"name":"ann","age":30,"roles":["admin"]}
+// expect: 9 bo true 18 1 guest off
+@derive(Json)
+class User {
+  @json.rename("user_id") id: i64 = 0;
+  name: string = "";
+  @json.skip cache: string | null = null;
+  @json.default(18) age: i64 = 0;
+  @json.default(["guest"]) roles: string[] = [];
+  @json.skip
+  @json.default("off")
+  mode: string = "on";
+}
+function main(): void throws JsonError {
+  let u = new User();
+  u.id = 7;
+  u.name = "ann";
+  u.cache = "x";
+  u.age = 30;
+  u.roles = ["admin"];
+  console.log(JSON.stringify(u));
+  const back = JSON.parse<User>(`{"user_id":9,"name":"bo","cache":"ignored","mode":"read"}`);
+  console.log(back.id, back.name, back.cache === null, back.age, back.roles.length, back.roles[0], back.mode);
+}
+// case: json_rename_missing
+// expect: missing field 'user_id' at $
+@derive(Json)
+class P { @json.rename("user_id") id: i64 = 0; }
+function main() {
+  try {
+    const p = JSON.parse<P>(`{"id":1}`);
+    console.log(p.id);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_skip_needs_default
+// error: 'n' is left out of JSON by '@json.skip', so reading one needs a value for it
+@derive(Json)
+class P { @json.skip n: i64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_default_wrong_type
+// error: '@json.default("x")' doesn't fit the field 'n: i64'
+@derive(Json)
+class P { @json.default("x") n: i64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_default_not_constant
+// error: '@json.default' takes a constant: a number, string, boolean or null, or an array of them
+@derive(Json)
+class P { @json.default(Date.now()) n: f64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_attribute_without_derive
+// error: '@json.rename' applies to a field of a class with '@derive(Json)'
+class P { @json.rename("m") n: i64 = 0; }
+function main() {
+  console.log(new P().n);
+}
+// case: json_path_reads
+// expect: "ann" 3 null null
+// expect: "x" true null
+// expect: {"name":"x"} 2
+// expect: "ann" 2
+function name(v: Ref<Json>): Json {
+  return v.user.name;
+}
+function main() {
+  try {
+    const v = JSON.parse("{\"user\": {\"name\": \"ann\", \"age\": 3}, \"items\": [{\"name\": \"x\"}], \"a/b\": 1, \"m~n\": 2}");
+    console.log(JSON.stringify(name(v)), JSON.stringify(v.user.age), JSON.stringify(v.user.missing.deeper), JSON.stringify(v.items.name));
+    console.log(JSON.stringify(v.at("/items/0/name")), JSON.stringify(v.at("/a~1b") === 1), JSON.stringify(v.at("/items/1")));
+    const first = v.at("/items/0");
+    console.log(JSON.stringify(first), JSON.stringify(v.at("/m~0n")));
+    const user = v.user;
+    console.log(JSON.stringify(user.name), JSON.stringify(user.at("/age") === 3 ? 2 : 0));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_pointer_edges
+// expect: null null null null null
+// expect: {"xs":[10,20]}
+function main() {
+  try {
+    const v = JSON.parse("{\"xs\": [10, 20]}");
+    console.log(JSON.stringify(v.at("/xs/01")), JSON.stringify(v.at("/xs/-")), JSON.stringify(v.at("/xs/-1")), JSON.stringify(v.at("/xs/2")), JSON.stringify(v.at("/xs/0/deeper")));
+    console.log(JSON.stringify(v.at("")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_pointer_without_slash
+// error: a JSON Pointer is empty or starts with '/', like '/items'
+function main() {
+  try {
+    const v = JSON.parse("{}");
+    console.log(JSON.stringify(v.at("items")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_path_write
+// error: a 'Json' value's properties are read, not written
+function main() {
+  try {
+    let v = JSON.parse("{}");
+    v.a = 1;
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: json_parse_shared_strings
+// expect: a long escape-free name|tags: first long tag, second long tag|café is escaped "quoted"
+// expect: a long escape-free name!
+// expect: kept after the input is gone
+// expect: inner slice of a larger text
+// expect: "Unexpected token \t in JSON at position 12"
+// expect: 3 13 2
+// Escape-free strings share the input's bytes and escaped ones are decoded; both outlive the input.
+type Rec = { name: string; tags: string[]; note: string };
+function keep(): string throws JsonError {
+  const text = "{\"v\":\"kept after the input is gone\"}".repeat(1);
+  const o = JSON.parse<{ v: string }>(text);
+  return o.v;
+}
+function main(): void throws JsonError {
+  const text = "{\"name\":\"a long escape-free name\",\"tags\":[\"first long tag\",\"second long tag\"],\"note\":\"caf\\u00e9 is escaped \\\"quoted\\\"\"}";
+  const r = JSON.parse<Rec>(text);
+  console.log(r.name + "|tags: " + r.tags.join(", ") + "|" + r.note);
+  let name = r.name;
+  name += "!";
+  console.log(name);
+  console.log(keep());
+  const outer = "xx\"inner slice of a larger text\"yy";
+  console.log(JSON.parse<string>(outer.slice(2, (outer.length as i64) - 2)));
+  try {
+    console.log(JSON.parse<string>("\"long text a\tb\""));
+  } catch (e) {
+    console.log(JSON.stringify(e.message));
+  }
+  const short = JSON.parse<string[]>("[\"abc\",\"exactly 13 by\",\"ok\"]");
+  console.log(short[0]!.length, short[1]!.length, short[2]!.length);
+}
+
+// case: json_parse_long_runs
+// expect: "0123456789abcde\nX0123456789abcdef0123"
+// expect: 36 true
+// expect: "Unexpected token \t in JSON at position 21"
+// expect: "Unexpected end of JSON input"
+// expect: "Unexpected non-whitespace character after JSON at position 46"
+// Strings and white space longer than the scanner's sixteen-byte blocks, with what ends a run
+// falling on either side of a block's edge.
+function main(): void throws JsonError {
+  const pretty = "{\n" + " ".repeat(20) + "\"k\": \"0123456789abcde\\nX0123456789abcdef0123\"" + "\n".repeat(20) + "}";
+  console.log(JSON.stringify(JSON.parse<{ k: string }>(pretty).k));
+  const accented = JSON.parse<string>("\"" + "a".repeat(15) + "\\u00e9" + "b".repeat(20) + "\"");
+  console.log(accented.length, accented === "a".repeat(15) + "é" + "b".repeat(20));
+  for (const bad of ["\"0123456789abcdefghij\tk\"", "\"" + "x".repeat(40)]) {
+    try {
+      JSON.parse<string>(bad);
+    } catch (e) {
+      console.log(JSON.stringify(e.message));
+    }
+  }
+  try {
+    JSON.parse<i64[]>("[1]" + " ".repeat(43) + "x");
+  } catch (e) {
+    console.log(JSON.stringify(e.message));
+  }
+}
+// case: json_keys_in_declared_order
+// expect: {"name":"ann","id":7,"zip":null}
+// expect: {"z":1,"a":{"y":2,"b":3}}
+// expect: {"name":"ann","id":7} {"name":"ann","nick":"a","id":7}
+// expect: {"name":"ann","id":7} [{"name":"bo","id":8,"zip":"x"}]
+// expect: {"zeta":true,"alpha":"x"}
+// expect: {
+// expect:   "z": 1,
+// expect:   "a": {
+// expect:     "y": 2,
+// expect:     "b": 3
+// expect:   }
+// expect: }
+// Keys are written in the order the type declares them, whatever order a literal gives them in.
+type User = { name: string; id: i64; zip: string | null };
+type Nested = { z: i64; a: { y: i64; b: i64 } };
+type Maybe = { name: string; nick?: string; id: i64 };
+function text<T>(x: T): string { return JSON.stringify(x); }
+function main() {
+  const u: User = { id: 7, zip: null, name: "ann" };
+  console.log(JSON.stringify(u));
+  const n: Nested = { a: { b: 3, y: 2 }, z: 1 };
+  console.log(text(n.clone()));
+  const m1: Maybe = { id: 7, name: "ann" };
+  const m2: Maybe = { id: 7, nick: "a", name: "ann" };
+  console.log(JSON.stringify(m1), JSON.stringify(m2));
+  const o: Omit<User, "zip"> = { id: 7, name: "ann" };
+  const list: User[] = [{ zip: "x", id: 8, name: "bo" }];
+  console.log(JSON.stringify(o), JSON.stringify(list));
+  console.log(JSON.stringify({ zeta: true, alpha: "x" }));
+  console.log(JSON.stringify(n, null, 2));
+}
+// case: json_parse_fixed
+// expect: 1 2.5 -3
+// expect: 7 a b
+// expect: 3 6
+// expect: [1,2.5,-3]
+// A fixed array reads exactly its length, at the top level and inside other values.
+type Shot = { id: i64; tags: FixedArray<string, 2> };
+function main() throws JsonError {
+  const v = JSON.parse<FixedArray<f64, 3>>("[1, 2.5, -3]");
+  console.log(v[0], v[1], v[2]);
+  const s = JSON.parse<Shot>('{"tags": ["a", "b"], "id": 7}');
+  console.log(s.id, s.tags[0], s.tags[1]);
+  const grid = JSON.parse<FixedArray<i64, 2>[]>("[[1, 2], [3, 4]]");
+  console.log(grid[1][0], grid[0][1] + grid[1][1]);
+  console.log(JSON.stringify(v));
+}
+// case: json_parse_fixed_failures
+// expect: expected an array of 3 at $
+// expect: expected an array of 3 at $
+// expect: expected f64 at $[1]
+// expect: expected array at $
+// expect: expected an array of 2 at $.tags
+// expect: expected string at $.tags[1]
+// expect: ok 0
+// A fixed array of any other length fails as a tuple does, dropping what it read.
+type Named = { tags: FixedArray<string, 2> };
+function tryV(s: string) {
+  try {
+    const v = JSON.parse<FixedArray<f64, 3>>(s);
+    console.log("ok", v[0]);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function tryN(s: string) {
+  try {
+    const n = JSON.parse<Named>(s);
+    console.log("ok", n.tags[0]);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function main() {
+  tryV("[1, 2]");
+  tryV("[1, 2, 3, 4]");
+  tryV('[1, "x", 3]');
+  tryV("{}");
+  tryN('{"tags": ["a", "c", "d"]}');
+  tryN('{"tags": ["a", 1]}');
+  try {
+    const e = JSON.parse<FixedArray<i64, 0>>("[]");
+    console.log("ok", e.length);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: json_raw
+// expect: {"label":"x","big":1e1000,"exact":12345678901234567890}
+// expect: [1e1000,2]
+// expect: "\u00e9"
+// expect: true false
+// expect: true false
+// expect: 1e1000
+// expect: Invalid value for JSON.rawJSON
+// expect: Invalid value for JSON.rawJSON
+// expect: Invalid value for JSON.rawJSON
+// expect: Invalid value for JSON.rawJSON
+// expect: bad
+type Row = { label: string; big: RawJSON; exact: RawJSON };
+function tryRaw(text: string) {
+  try {
+    console.log(JSON.rawJSON(text).rawJSON);
+  } catch (e) {
+    console.log(e.message.startsWith("Invalid") ? e.message : "bad");
+  }
+}
+function main() throws JsonError {
+  const row: Row = {
+    label: "x",
+    big: JSON.rawJSON("1e1000"),
+    exact: JSON.rawJSON("12345678901234567890"),
+  };
+  console.log(JSON.stringify(row));
+  const many: (RawJSON | i64)[] = [JSON.rawJSON("1e1000"), 2];
+  console.log(JSON.stringify(many));
+  console.log(JSON.stringify(JSON.rawJSON('"\\u00e9"')));
+  const r = JSON.rawJSON("null");
+  console.log(JSON.isRawJSON(r), JSON.isRawJSON(5));
+  const first: RawJSON | i64 = JSON.rawJSON("1e1000");
+  const second: RawJSON | i64 = 2;
+  console.log(JSON.isRawJSON(first), JSON.isRawJSON(second));
+  if (JSON.isRawJSON(first)) console.log(first.rawJSON);
+  tryRaw("");
+  tryRaw("{}");
+  tryRaw("[1]");
+  tryRaw(" 1");
+  tryRaw("nope");
+}
+
+// case: json_raw_own_class
+// expect: {"rawJSON":"1"} 1
+class RawJSON {
+  constructor(public rawJSON: string) {}
+}
+function main() throws JsonError {
+  const own = new RawJSON("1");
+  console.log(
+    JSON.stringify({ rawJSON: own.rawJSON }),
+    JSON.stringify(JSON.rawJSON("1")),
+  );
+}
+
+// case: json_raw_parse_refused
+// error: a 'RawJSON' can't be read from JSON
+function main() {
+  try {
+    const r = JSON.parse<RawJSON>('{"rawJSON":"1"}');
+    console.log(r.rawJSON);
+  } catch (e) {
+    console.log(e.message);
+  }
 }

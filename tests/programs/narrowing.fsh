@@ -369,3 +369,25 @@ function main() {
   console.log(K, len(0))
 }
 // expect: 4 2
+// case: narrowing_literal_in_generic_instance
+function word<T extends string>(x: T): string {
+  if (x === "hi") return "matched";
+  return "other";
+}
+function either<T extends string | i64>(x: T): string {
+  if (x === "hi") return "text";
+  if (x === 3) return "three";
+  return "other";
+}
+function flag<T extends boolean>(x: T): string {
+  if (x === true) return "yes";
+  return "no";
+}
+function main() {
+  const s: string = "hi";
+  const t: string = "yo";
+  const n: i64 = 3;
+  const b: boolean = true;
+  console.log(word(s), word(t), either(s), either(n), either(t), flag(b), flag(!b));
+}
+// expect: matched other text three other yes no

@@ -1,9 +1,17 @@
 // Errors printed by Fish against node's, node's stacks cut to their first line as Fish has none:
 // the same program, its types stripped for node by Bun's transpiler, as recorded.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { built, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
+import {
+  built,
+  ranFor,
+  reference,
+  removed,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 function compare(name: string, source: string): void {
   const dir = scratch("fish-error-");
@@ -28,8 +36,12 @@ function compare(name: string, source: string): void {
   removed(dir);
 }
 
-test("errors print as node prints them with no stack", () => {
-  compare("print", `class NotFound extends Error {
+test(
+  "errors print as node prints them with no stack",
+  () => {
+    compare(
+      "print",
+      `class NotFound extends Error {
   constructor(message: string) { super(message); }
 }
 class MyError extends Error {
@@ -62,5 +74,8 @@ function main() {
   console.log(new Error("long message ".repeat(8)));
   console.log(new Error("deep", { cause: new Error("1", { cause: new Error("2", { cause: new Error("3", { cause: new Error("4") }) }) }) }));
 }
-`);
-}, { timeout: 30_000 });
+`,
+    );
+  },
+  { timeout: 30_000 },
+);

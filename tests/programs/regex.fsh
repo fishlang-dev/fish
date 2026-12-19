@@ -56,6 +56,26 @@ function main() {
 function main() {
   const re = /\p{Nope}/u;
 }
+// case: regex_property_scripts_and_categories
+// expect: true true true false true
+// expect: ١٢٣ true true true false
+// expect: L1_ L2 true false true
+function main() {
+  console.log(/^\p{Script=Cyrillic}+$/u.test("привет"), /\p{sc=Hira}/u.test("ひらがな"), /\p{scx=Hira}/u.test("ー"), /\p{sc=Hira}/u.test("ー"), /\p{Script_Extensions=Latin}/u.test("a"));
+  const digits = /\p{gc=Nd}+/u.exec("abc ١٢٣ x");
+  console.log(digits === null ? "none" : digits[0], /\p{General_Category=Currency_Symbol}/u.test("€"), /^\P{Lu}+$/u.test("abc"), /\p{Emoji_Presentation}/u.test("😀"), /\p{Extended_Pictographic}/u.test("a"));
+  console.log("a1_ b2".replace(/\p{Alpha}/gu, "L"), /[\p{Ll}&&\p{sc=Grek}]/v.test("α"), /[\p{Ll}&&\p{sc=Grek}]/v.test("Α"), /\p{Lu}/iu.test("a"));
+}
+// case: regex_property_loose_name
+// error: invalid regular expression: invalid property expression
+function main() {
+  const re = /\p{script=Latin}/u;
+}
+// case: regex_property_katakana_or_hiragana
+// error: invalid regular expression: invalid property expression
+function main() {
+  const re = /\p{sc=Hrkt}/u;
+}
 // case: regex
 // mode: parse
 function f() {
@@ -86,6 +106,17 @@ function main() {
   let r = /abc
 }
 // error: unterminated regular expression
+// case: regex_backslash_line_end
+function main() {
+  let r = /abc\
+  let s = 1/
+}
+// error: unterminated regular expression
+// case: regex_escaped_slash
+// expect: true false
+function main() {
+  console.log(/a\/b/.test("a/b"), /a\/b/.test("ab"));
+}
 // case: regex_test
 // expect: true false true true false
 // expect: true true false
@@ -257,11 +288,15 @@ class Holder {
   re: RegExp;
   constructor(re: RegExp) { this.re = re; }
 }
-function make(): RegExp { return /(a)(b)(c)(d)(e)(f)/; }
 function main() {
   const h = new Holder(/(a)(b)(c)(d)(e)(f)/);
   const m = h.re.exec("abcdef");
   if (m !== null) console.log(m[0], m.index);
+}
+// case: regex_exec_unknown_pattern_returned
+// error: 'exec' types its match from the regex's pattern, which isn't known for a 'RegExp' kept here
+function make(): RegExp { return /(a)(b)(c)(d)(e)(f)/; }
+function main() {
   const r = make();
   const m2 = r.exec("xxabcdef");
   if (m2 !== null) console.log(m2[0], m2.index);
@@ -334,9 +369,33 @@ function main() {
   console.log("a1".replace(/\d/, (m) => 1));
 }
 // case: regex_method_match_string
-// error: 'match' takes a regex, like 'match(/x/)'; Fish doesn't turn a string into one
+// error: 'match' takes a regex, like 'match(/x/)', or a string literal read as one; a regex is compiled while compiling, so Fish doesn't turn a string known only at run time into one
 function main() {
-  console.log("a".match("a"));
+  const p = "a" + "b";
+  console.log("ab".match(p));
+}
+// case: regex_method_string_literal
+// expect: 2 -1 2
+// expect: a1 1 1
+// expect: true
+// expect: 1:a1 3:b22
+// expect: a.b
+function main() {
+  const s = "xa1b22";
+  console.log(s.search("\\d"), s.search("z"), s.search(`1`));
+  const m = s.match("([a-z])(\\d)");
+  if (m !== null) console.log(m[0], m[2], m.index);
+  console.log("abc".match(".z") === null);
+  let found: string[] = [];
+  for (const x of s.matchAll("[ab]\\d+")) found.push(`${x.index}:${x[0]}`);
+  console.log(found.join(" "));
+  const dot = "a.b".match("a.b");
+  if (dot !== null) console.log(dot[0]);
+}
+// case: regex_method_string_literal_invalid
+// error: invalid regular expression: missing )
+function main() {
+  console.log("a".match("("));
 }
 // case: regex_method_unknown
 // error: 'matchAll' types its matches from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter
@@ -419,4 +478,125 @@ function first(text: string): string {
 }
 function main() {
   console.log(first("\nfatal: bad\nx"), first(""));
+}
+// case: regex_match_indices
+// expect: 3 13 3 7 11-13
+// expect: none none 5 7
+// expect: 1 4 3 4
+// expect: 1 2
+// expect: 3 5
+function main() {
+  const date = /(?<year>\d{4})-(?<month>\d\d)(?:-(?<day>\d\d))?/d;
+  const m = date.exec("on 2024-10-24 and");
+  if (m !== null) {
+    const [start, end] = m.indices[0];
+    const year = m.indices.groups.year;
+    const day = m.indices[3];
+    console.log(start, end, year[0], year[1], day === null ? "none" : `${day[0]}-${day[1]}`);
+  }
+  const n = date.exec("2024-10");
+  if (n !== null) {
+    const day = n.indices.groups.day;
+    const third = n.indices[3];
+    const month = n.indices[2];
+    console.log(day === null ? "none" : "some", third === null ? "none" : "some", month[0], month[1]);
+  }
+  const u = /😀(.)/du.exec("a😀b");
+  if (u !== null) console.log(u.indices[0][0], u.indices[0][1], u.indices[1][0], u.indices[1][1]);
+  for (const x of "a1b22".matchAll(/\d+/dg)) console.log(x.indices[0][0], x.indices[0][1]);
+}
+// case: regex_match_indices_without_d
+// error: property 'indices' does not exist
+function main() {
+  const m = /a/.exec("a");
+  if (m !== null) console.log(m.indices);
+}
+// case: regex_exec_at
+// expect: 3 b2 2
+// expect: null
+// expect: 0 a1
+// expect: null 2
+// expect: true false false
+// expect: 1 😀
+function main() {
+  const re = /([a-z])(\d)/;
+  const m = re.execAt("a1 b2", 1);
+  if (m !== null) console.log(m.index, m[0], m[2]);
+  console.log(re.execAt("a1 b2", 6) === null ? "null" : "match");
+  const n = re.execAt("a1 b2", -3);
+  if (n !== null) console.log(n.index, n[0]);
+  const sticky = /\d/y;
+  const x = sticky.execAt("a1", 0);
+  const y = sticky.execAt("ab12", 2);
+  console.log(x === null ? "null" : "match", y === null ? -1 : y.index);
+  console.log(sticky.testAt("a1", 1), sticky.testAt("a1", 0), /a/.testAt("a", 1));
+  const u = /./u.execAt("a😀", 1);
+  if (u !== null) console.log(u.index, u[0]);
+}
+// case: regex_exec_at_global
+// error: 'execAt' matches once from the position it is given, so it takes a regex without the 'g' flag
+function main() {
+  console.log(/a/g.execAt("a", 0) === null);
+}
+// case: regex_test_sticky_suggests_at
+// error: drop the flag, or call 'testAt' with the position to match at
+function main() {
+  console.log(/a/y.test("a"));
+}
+// case: regex_emoji_properties
+// expect: 👍🏽 🇫🇷 1️⃣ 👨‍👩‍👧
+// expect: true false true false
+// expect: a_b true true false
+// expect: ABC true
+function main() {
+  const emoji = "x👍🏽y🇫🇷1️⃣z👨‍👩‍👧".match(/\p{RGI_Emoji}/gv);
+  console.log(emoji === null ? "none" : emoji.join(" "));
+  console.log(/^\p{RGI_Emoji_Flag_Sequence}+$/v.test("🇫🇷🇩🇪"), /^[\p{RGI_Emoji}--\q{🇫🇷}]$/v.test("🇫🇷"), /^\p{Emoji_Keycap_Sequence}$/v.test("#️⃣"), /\p{RGI_Emoji_Tag_Sequence}/v.test("🏴"));
+  console.log("a👨‍💻b".replace(/\p{RGI_Emoji_ZWJ_Sequence}/v, "_"), /^\p{Basic_Emoji}$/v.test("😀"), /^\p{RGI_Emoji_Modifier_Sequence}$/v.test("👍🏿"), /^[\p{Basic_Emoji}&&\p{Emoji_Presentation}]$/v.test("☺️"));
+  const q = /[\q{ab|Abc}]/vi.exec("xABC");
+  console.log(q === null ? "none" : q[0], /[^a&&\p{RGI_Emoji}]/v.test("a"));
+}
+// case: regex_emoji_property_negated
+// error: invalid property expression
+function main() {
+  console.log(/\P{RGI_Emoji}/v.test("a"));
+}
+// case: regex_emoji_property_in_negated_class
+// error: negated class set may contain strings
+function main() {
+  console.log(/[^\p{RGI_Emoji_Flag_Sequence}&&\p{RGI_Emoji}]/v.test("a"));
+}
+// case: regex_escape
+// expect: \x66oo\.bar \(1\+1\) \x61\x20b\x2cc\x2dd \/path
+// expect: \t\n é\x20 \u3000x
+// expect: \x31\.5 \^\$\\\.\*\+\?\(\)\[\]\{\}\| \x3d\x3c\x3e\x23\x26\x21\x25
+// expect: \x31\+1 true false
+// expect: true false
+function main() {
+  console.log(RegExp.escape("foo.bar"), RegExp.escape("(1+1)"), RegExp.escape("a b,c-d"), RegExp.escape("/path"));
+  console.log(RegExp.escape("\t\n"), RegExp.escape("é "), RegExp.escape("　x"));
+  const s = "1.5";
+  const t = "^$\\.*+?()[]{}|";
+  console.log(RegExp.escape(s), RegExp.escape(t), RegExp.escape(["=<>", "#&!%"].join("")));
+  const sum = new RegExp(RegExp.escape("1+1"));
+  console.log(sum.source, sum.test("1+1"), sum.test("11"));
+  const exact = new RegExp(`^${RegExp.escape("a.b")}$`, "i");
+  console.log(exact.test("A.B"), exact.test("axb"));
+}
+// case: regex_escape_folded
+// mode: llvm
+// ir-not: regexpEscape
+function main() {
+  console.log(RegExp.escape("a.b"));
+}
+// case: regex_escape_not_string
+// error: is not assignable to parameter of type 'string'
+function main() {
+  console.log(RegExp.escape(5));
+}
+// case: regex_escape_runtime_pattern
+// error: a regex is compiled while compiling, so 'new RegExp' takes its pattern and flags as string literals
+function main() {
+  const p = "a+";
+  const re = new RegExp(RegExp.escape(p));
 }

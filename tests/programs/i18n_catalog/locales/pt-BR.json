@@ -1,0 +1,9 @@
+{
+  "cart.items": "{count, plural, one {# item} other {# itens}}",
+  "greeting": "Olá, {name}!",
+  "party": "{host} convida {guests} pessoas",
+  "pronoun": "{gender, select, female {Ela} male {Ele} other {Elu}} respondeu",
+  "place": "Você terminou em {pos}º",
+  "total": "Total: {amount, number}",
+  "title": "Bem-vindo"
+}

@@ -587,12 +587,55 @@ function main() {}
 // case: enum_reverse
 enum Color {
   Red,
+  Green = 5,
+  Blue,
+  Teal = 5,
+  Cold = -2,
+  Named = "named",
+}
+
+const reads = new Atomic(0)
+
+function at(n: i64): i64 {
+  reads.add(1)
+  return n
 }
 
 function main() {
-  print(Color[0])
+  print(Color[0], Color[6], Color[5], Color[-2], Color[1])
+  let n: Option<string> = Color[at(6)]
+  print(n ?? "none", reads.load())
+  n = "other"
+  print(n)
+  const i: u8 = 0
+  print(Color[i] ?? "none", Color[Color.Blue] ?? "none")
+  const name: string = Color[0] ?? "none"
+  print(name.length)
 }
-// error: indexed access expressions are not supported yet
+// expect: Red Blue Teal Cold null
+// expect: Blue 1
+// expect: other
+// expect: Red Blue
+// expect: 3
+// case: enum_reverse_strings
+enum Dir {
+  Up = "UP",
+}
+
+function main() {
+  print(Dir[0])
+}
+// error: enum 'Dir' has only string members, so it has no reverse mapping
+// case: enum_reverse_data
+enum Shape {
+  Dot,
+  Line(i64),
+}
+
+function main() {
+  print(Shape[0])
+}
+// error: enum 'Shape' holds data, so it has no reverse mapping
 // case: enum_type_argument_count
 enum Maybe<T> {
   Some(T),
@@ -724,3 +767,56 @@ function main() {
   console.log("go " + d + "!", d + Dir.Up)
 }
 // expect: go DOWN! DOWNUP
+// case: enum_values_numeric
+enum Color { Red, Green = 5, Blue }
+
+function main() {
+  for (const c of Object.values(Color)) console.log(c);
+  const all: Color[] = Object.values(Color);
+  console.log(all.length);
+  console.log(all[2] === Color.Blue);
+}
+// expect: 0
+// expect: 5
+// expect: 6
+// expect: 3
+// expect: true
+// case: enum_keys
+enum Color { Red, Green, Blue }
+
+function main() {
+  console.log(Object.keys(Color).join(","));
+}
+// expect: Red,Green,Blue
+// case: enum_values_string
+enum Dir { Up = "UP", Down = "DOWN" }
+
+function main() {
+  for (const d of Object.values(Dir)) console.log(d);
+  console.log(Object.keys(Dir).length);
+}
+// expect: UP
+// expect: DOWN
+// expect: 2
+// case: enum_values_shadowed
+enum Color { Red, Green }
+
+function main() {
+  const Color = { a: 1, b: 2 };
+  console.log(Object.keys(Color).join(","));
+}
+// expect: a,b
+// case: enum_entries
+enum Color { Red, Green }
+
+function main() {
+  const e = Object.entries(Color);
+}
+// error: 'Object.entries' doesn't read an enum; 'Object.keys' gives its members' names and 'Object.values' its members
+// case: enum_values_computed
+enum Size { Small = 1 << 1, Large = Size.Small * 4 }
+
+function main() {
+  console.log(Object.keys(Size).join(" "), Object.values(Size).length);
+}
+// expect: Small Large 2

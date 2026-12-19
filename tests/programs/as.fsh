@@ -26,3 +26,33 @@ function main() {
 // expect: 1 0 7 2
 // expect: 260 83.333336 3.5 3.75
 // expect: 0.10000000149011612 1
+// case: as_angle_numbers
+// `<T>x` is the older spelling of `x as T`, binding as a prefix operator does.
+class Box { n: i64 = 300 }
+function main() {
+  const f = 2.9
+  const b = new Box()
+  print(<u8>300, <i32>f, <i64>true, <u8>b.n, <number><i64>7 / 2)
+}
+// expect: 44 2 1 44 3.5
+// case: as_angle_union
+// It narrows and widens unions, and `<const>` keeps literal types, as `as` does.
+function describe(v: string | i64): string {
+  if (typeof v === "string") return (<string>v).toUpperCase()
+  return `${<i64>v + 1}`
+}
+const KINDS = <const>["a", "b"];
+type Kind = typeof KINDS[number];
+function main() {
+  const k: Kind = "b"
+  const wide = <string | i64>"x"
+  print(describe("hi"), describe(41), k, KINDS.length, describe(wide))
+}
+// expect: HI 42 b 2 X
+// case: as_angle_error
+// Its errors are `as`'s, at the assertion.
+function main() {
+  const x = 1.5
+  print(<boolean>x)
+}
+// error: as_angle_error.fsh:4:9: error[E0111]: 'number' can't be converted to 'boolean' with 'as', since neither fits the other

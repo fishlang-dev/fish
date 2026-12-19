@@ -647,3 +647,17 @@ function main() {
   let c = new C();
   c.go();
 }
+// case: brand_key_test_in_generic_recursive_alias
+// expect: false
+// expect: true
+type Id = Brand<i64, "Id">;
+type Tree<T> = [T, Id] | { kind: "n"; kids: Tree<T>[] };
+function isNode<T>(t: Ref<Tree<T>>): boolean {
+  return "kind" in t;
+}
+function main(): void {
+  const a: Tree<string> = ["x", 1 as Id];
+  const b: Tree<string> = { kind: "n", kids: [a.clone()] };
+  console.log(isNode<string>(a));
+  console.log(isNode<string>(b));
+}

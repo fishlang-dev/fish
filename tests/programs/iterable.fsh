@@ -236,7 +236,37 @@ function all(xs: Iterable<string>): string[] {
 function main() {
   console.log(all(["a"]));
 }
-// error: spreads of an 'Iterable' parameter are not supported yet
+// expect: [ 'a' ]
+// case: iterable_parameter_array_from
+class Bag {
+  items: string[] = ["p", "q"];
+  *[Symbol.iterator](): Generator<string> { for (const s of this.items) yield s; }
+}
+function* gen(): Generator<i64> { yield 1; yield 2; }
+function listed<T>(xs: Iterable<T>): T[] {
+  return Array.from(xs);
+}
+function doubled(xs: Iterable<i64>): i64[] {
+  return Array.from(xs, (x) => x * 2);
+}
+function spread(xs: Ref<Iterable<string>>): string[] {
+  return ["<", ...xs, ">"];
+}
+function lent(xs: Ref<Iterable<string>>): string[] {
+  return Array.from(xs);
+}
+function main() {
+  console.log(listed(["a", "b"]), listed(gen()), listed(new Set<i64>([3, 4])), listed("hé"));
+  console.log(doubled([5, 6]), doubled(gen()));
+  const b = new Bag();
+  console.log(listed(b));
+  const words = ["x", "y"];
+  console.log(spread(words), lent(words), words.length);
+}
+// expect: [ 'a', 'b' ] [ 1, 2 ] [ 3, 4 ] [ 'h', 'é' ]
+// expect: [ 10, 12 ] [ 2, 4 ]
+// expect: [ 'p', 'q' ]
+// expect: [ '<', 'x', 'y', '>' ] [ 'x', 'y' ] 2
 // case: iterable_return_type
 function* letters(): Generator<string> { yield "a"; yield "b"; }
 function source(): Iterable<string> { return letters(); }
@@ -373,4 +403,35 @@ function main() {
   p.vals.push(2);
   for (const [k, v] of p) console.log(k, v);
   console.log(p[Symbol.iterator]().toArray().length);
+}
+
+// case: iterable_generic_class_handing_on_a_generator_of_instances
+// expect: a 1
+// expect: b 2
+class Key {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+}
+class Pairs<K, V> {
+  keys: K[] = [];
+  vals: V[] = [];
+  *entries(): IterableIterator<[K, V]> {
+    for (let i = 0; i < this.keys.length; i++) yield [this.keys[i]!.clone(), this.vals[i]!.clone()];
+  }
+  [Symbol.iterator](): IterableIterator<[K, V]> {
+    return this.entries();
+  }
+}
+function show(p: Ref<Pairs<Key, i64>>) {
+  for (const [k, v] of p) console.log(k.name, v);
+}
+function main() {
+  let p = new Pairs<Key, i64>();
+  p.keys.push(new Key("a"));
+  p.vals.push(1);
+  p.keys.push(new Key("b"));
+  p.vals.push(2);
+  show(p);
 }

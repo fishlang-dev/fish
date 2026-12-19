@@ -205,15 +205,39 @@ function main() {
 }
 // error: 6:24: error[E0709]: property '#g' is not accessible outside class 'A' because it has a private identifier
 // case: access_hash_in
+// expect: true false
+// expect: true
+// expect: 2 0
+// `#n in o` is true for an instance of the class declaring `#n`, a subclass's included, and
+// narrows `o` to it.
 class A {
   #n = 1
-  has(o: Ref<A>): boolean { return #n in o }
+  has(o: A | B | C): boolean { return #n in o }
+  peek(o: A | B): i64 {
+    if (#n in o) return o.#n + 1
+    return 0
+  }
+}
+
+class B {}
+
+class C extends A {}
+
+function main() {
+  const a = new A()
+  print(a.has(new A()), a.has(new B()))
+  print(a.has(new C()))
+  print(a.peek(new A()), a.peek(new B()))
+}
+// case: access_hash_in_outside
+class A {
+  #n = 1
 }
 
 function main() {
-  print(new A().has(new A()))
+  print(#n in new A())
 }
-// error: 3:36: error[E0802]: '#n in' can't be used: Fish has no run-time reflection, and a value's class is known while compiling
+// error: '#n in' checks whether a value is an instance of the class declaring '#n', so it can only be written inside the class that declares '#n'
 // case: access_hash_modifier
 class Account {
   private #pin = 1

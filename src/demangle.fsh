@@ -9,7 +9,8 @@ const HEADER = "fishc names 1";
 // since a type argument's literal text may hold a tab or a newline.
 export function namesText(names: Ref<[string, string][]>): string {
   let lines = [HEADER];
-  for (const [symbol, fish] of names) lines.push(`${JSON.stringify(symbol)}\t${JSON.stringify(fish)}`);
+  for (const [symbol, fish] of names)
+    lines.push(`${JSON.stringify(symbol)}\t${JSON.stringify(fish)}`);
   return lines.join("\n") + "\n";
 }
 
@@ -130,6 +131,7 @@ function continues(text: string, at: i64): boolean {
 // What each family of helpers made for a type does, as its Fish name says it.
 const HELPERS = new Map<string, string>([
   ["drop", "drop"],
+  ["clear", "clear"],
   ["copy", "copy"],
   ["element.drop", "dropElements"],
   ["eq", "equals"],

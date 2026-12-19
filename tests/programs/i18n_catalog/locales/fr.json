@@ -1,0 +1,6 @@
+{
+  "cart.items": "{count, plural, one {# article} other {# articles}}",
+  "greeting": "Bonjour, {name} !",
+  "place": "Vous avez fini {pos, selectordinal, one {#er} other {#e}}",
+  "title": "Bienvenue"
+}

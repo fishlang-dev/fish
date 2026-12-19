@@ -17,8 +17,9 @@ export const HASHED_UNITS: usize = 16;
 
 // The hash of `s`'s first units from `seed`, an unsigned 32-bit value.
 export function stringHash(s: string, seed: i64): i64 {
-  let h = (BASIS ^ seed) & 0xFFFFFFFF;
-  for (let i = 0; i < s.length && i < HASHED_UNITS; i++) h = ((h ^ (s.charCodeAt(i) as i64)) * PRIME) & 0xFFFFFFFF;
+  let h = (BASIS ^ seed) & 0xffffffff;
+  for (let i = 0; i < s.length && i < HASHED_UNITS; i++)
+    h = ((h ^ (s.charCodeAt(i) as i64)) * PRIME) & 0xffffffff;
   return h;
 }
 
@@ -42,7 +43,10 @@ export type Dispatch = { seed: i64; keys: { hash: i64; at: usize }[] };
 
 // The dispatch for strings tested in order, each with where it is tested, when at least `least`
 // are distinct and a seed tells them apart.
-export function dispatchOf(tests: Ref<{ text: string; at: usize }[]>, least: usize): Dispatch | undefined {
+export function dispatchOf(
+  tests: Ref<{ text: string; at: usize }[]>,
+  least: usize,
+): Dispatch | undefined {
   let firsts = new Map<string, usize>();
   for (const t of tests) if (!firsts.has(t.text)) firsts.set(t.text, t.at);
   if (firsts.size < least) return undefined;
@@ -50,6 +54,7 @@ export function dispatchOf(tests: Ref<{ text: string; at: usize }[]>, least: usi
   const seed = perfectSeed(distinct);
   if (seed === undefined) return undefined;
   let keys: { hash: i64; at: usize }[] = [];
-  for (const t of distinct) keys.push({ hash: stringHash(t, seed), at: firsts.get(t)! });
+  for (const t of distinct)
+    keys.push({ hash: stringHash(t, seed), at: firsts.get(t)! });
   return { seed, keys };
 }

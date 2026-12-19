@@ -1,8 +1,9 @@
 // `fishc client`: a TypeScript client of a program's typed routes, and `.d.ts` declarations of a
 // file's exported types.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { clientOf, typesOf } from "../../src/client.fsh";
+import { leftOutWarning } from "../../src/openapi.fsh";
 import { analyze } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { parse } from "../../src/parser.fsh";
@@ -36,7 +37,7 @@ function clientText(src: string): { code: string; left: string[] } {
     const made = analyze(cachedSession(), src, file);
     const got = clientOf(made.checked.tables, "main.fsh");
     out.code = got.code;
-    for (const l of got.left) out.left.push(l.why);
+    for (const l of got.left) out.left.push(leftOutWarning(l, true).message);
   } catch (e) {
     assert(false, `the check failed: ${e.message}`);
   }
@@ -66,9 +67,37 @@ test(
       );
     same(
       made.left.join("\n"),
-      "its path isn't written as a string",
+      "this route is left out of the client: its path isn't written as a string",
       "the route left out",
     );
+  },
+  { timeout: 60_000 },
+);
+
+test(
+  "a typed channel becomes a method opening a Channel of its message types at its version",
+  () => {
+    const made =
+      clientText(`type Up = { kind: "say"; text: string } | { kind: "leave" };
+type Down = { kind: "said"; text: string; at: i64 };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.channel<Up, Down>("/rooms/:id", 3, async (socket, _req) => {
+    socket.send({ kind: "said", text: "hi", at: 1 });
+  });
+}
+`);
+    for (const part of [
+      "  channelRoomsId(id: string): Promise<Channel<",
+      "at: number",
+      '(this.baseUrl.replace(/^http/, "ws").replace(/\\/$/, "") + `/rooms/${encodeURIComponent(id)}`, "fish.v3");\n',
+    ])
+      assert(made.code.includes(part), `${part}\nin:\n${made.code}`);
+    assert(
+      made.code.includes("export class Channel<Send, Receive> {"),
+      made.code,
+    );
+    same(made.left.join("\n"), "", "nothing left out");
   },
   { timeout: 60_000 },
 );

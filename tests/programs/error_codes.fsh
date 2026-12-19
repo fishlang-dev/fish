@@ -33,11 +33,21 @@ function main() {
   console.log(totl);
 }
 // case: code_unsupported
-// error: error[E0801]: namespaces are not supported yet
-namespace Util {
-  export const two = 2;
+// error: error[E0801]: comma expressions used as values are not supported yet
+function main() {
+  let x = (1, 2);
 }
-function main() {}
+// case: code_unsupported_lift
+// error: error[E0801]: comma expressions used as values are not supported yet
+// error: help: 'Comma expressions' lifts this; until then, write each expression as a statement of its own, and use the last one as the value
+function main() {
+  let x = (1, 2);
+}
+// case: code_unsupported_rule
+// error: error[E0801]: 'const' type parameters of classes
+// error: help: no planned feature lifts this, since Fish means it this way; write it the way the message shows
+class Box<const T> { constructor(readonly v: T) {} }
+function main() { const b = new Box(1); }
 // case: code_left_out
 // error: error[E0802]: 'var' is not supported; use 'let' or 'const'
 function main() {

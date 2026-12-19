@@ -199,3 +199,136 @@ async function main(): Promise<void> throws IoError | AbortError {
   const text = await res.text();
   console.log("fetch [::1]:", res.status, text.replace(String(port), "PORT"));
 }
+// case: tls_listen_reload
+// expect: echo: hello
+// expect: bad reload: can't reload the TLS certificate: the TLS 'key' holds no PEM private key
+// expect: reloaded
+// expect: open connection: again
+// expect: new connection: fresh
+// expect: serve: 200 GET https://localhost:PORT/x
+// expect: serve reloaded: 200
+// tls.listen's listener accepts TLS connections; reload checks the new certificate and key
+// before taking them, keeps the connections already open, and serve takes such a listener, whose
+// clone reloads it while it serves.
+import { readFileSync } from "node:fs";
+
+async function echo(conn: TcpStream): Promise<void> {
+  try {
+    while (true) {
+      const got = await conn.read(4096);
+      if (got.length === 0) return;
+      await conn.write(got);
+    }
+  } catch (_e) {
+    return;
+  }
+}
+
+async function accepting(listener: TlsListener): Promise<void> {
+  while (true) {
+    try {
+      const conn = await listener.accept();
+      spawn(echo(conn));
+    } catch (_e) {
+      return;
+    }
+  }
+}
+
+async function said(conn: Ref<TcpStream>, text: string): Promise<string> throws IoError | AbortError {
+  await conn.write(new TextEncoder().encode(text));
+  let got: u8[] = [];
+  while (got.length < text.length) {
+    const more = await conn.read(4096);
+    if (more.length === 0) break;
+    for (const b of more) got.push(b);
+  }
+  return new TextDecoder().decode(got);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = "tests/fixtures/tls/";
+  const ca = readFileSync(dir + "ca.pem", "utf8");
+  const cert = readFileSync(dir + "server.pem", "utf8");
+  const key = readFileSync(dir + "server-key.pem", "utf8");
+  const listener = await tls.listen("127.0.0.1", 0, { cert: cert.clone(), key: key.clone() });
+  const port = listener.port;
+  spawn(accepting(listener.clone()));
+  const open = await tls.connect("127.0.0.1", port, { ca: ca.clone(), serverName: "localhost" });
+  const hello = await said(open, "hello");
+  console.log("echo:", hello);
+  try {
+    listener.reload(cert.clone(), "not a key");
+    console.log("bad reload: taken");
+  } catch (e) {
+    console.log("bad reload: " + e.message);
+  }
+  listener.reload(cert.clone(), key.clone());
+  console.log("reloaded");
+  const again = await said(open, "again");
+  console.log("open connection:", again);
+  const fresh = await tls.connect("127.0.0.1", port, { ca: ca.clone(), serverName: "localhost" });
+  const echoed = await said(fresh, "fresh");
+  console.log("new connection:", echoed);
+  const served = await tls.listen("127.0.0.1", 0, { cert: cert.clone(), key: key.clone() });
+  const servedPort = String(served.port);
+  const reloader = served.clone();
+  spawn(serve({ listener: served }, async (req: Request) => new Response(req.method + " " + req.url)));
+  const res = await fetch("https://localhost:" + servedPort + "/x", { tls: { ca: ca.clone() } });
+  const text = await res.text();
+  console.log("serve:", res.status, text.replace(servedPort, "PORT"));
+  reloader.reload(cert, key);
+  const later = await fetch("https://localhost:" + servedPort + "/y", { tls: { ca: ca } });
+  console.log("serve reloaded:", later.status);
+}
+// case: tls_session_info
+// expect: plain: tls.sessionInfo can't read the session: the stream doesn't speak TLS
+// expect: before handshake: tls.sessionInfo can't read the session: the TLS handshake hasn't finished; it runs in the stream's first read or write
+// expect: server: TLSv1.3 no peer certificate
+// expect: client: TLSv1.3 TLS_AES_256_GCM_SHA384 none
+// expect: subject: CN=localhost
+// expect: issuer: CN=Fish test CA (test fixture only)
+// expect: valid: Nov  1 22:21:09 2026 GMT to Oct  8 22:21:09 2126 GMT
+// expect: fingerprint: D0:12:1C:D5:54:34:25:85:ED:91:41:B0:7B:1E:13:02:33:87:6B:4E:50:15:6E:E2:32:A1:5D:A0:E4:64:9A:91
+// The client sees the server's certificate; the server, which asks for none, sees no peer
+// certificate; a stream that isn't TLS, and one whose handshake hasn't run, are refused.
+import { readFileSync } from "node:fs";
+
+function shown(conn: Ref<TcpStream>, what: string): void {
+  try {
+    const info = tls.sessionInfo(conn);
+    console.log(what + ":", info.version, info.peerCertificate === null ? "no peer certificate" : "a peer certificate");
+  } catch (e) {
+    console.log(what + ": " + e.message);
+  }
+}
+
+async function serving(listener: TlsListener): Promise<void> throws IoError | AbortError {
+  const conn = await listener.accept();
+  const got = await conn.read(2);
+  shown(conn, "server");
+  await conn.write(got);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = "tests/fixtures/tls/";
+  const ca = readFileSync(dir + "ca.pem", "utf8");
+  const listener = await tls.listen("127.0.0.1", 0, { cert: readFileSync(dir + "server.pem", "utf8"), key: readFileSync(dir + "server-key.pem", "utf8") });
+  const plain = await TcpStream.connect("127.0.0.1", listener.port);
+  shown(plain, "plain");
+  const unstarted = await listener.accept();
+  shown(unstarted, "before handshake");
+  spawn(serving(listener.clone()));
+  const client = await tls.connect("127.0.0.1", listener.port, { ca: ca, serverName: "localhost" });
+  await client.write(new TextEncoder().encode("hi"));
+  const _echoed = await client.read(2);
+  const info = tls.sessionInfo(client);
+  console.log("client:", info.version, info.cipher, info.alpnProtocol ?? "none");
+  const peer = info.peerCertificate;
+  if (peer !== null) {
+    console.log("subject:", peer.subject);
+    console.log("issuer:", peer.issuer);
+    console.log("valid:", peer.validFrom, "to", peer.validTo);
+    console.log("fingerprint:", peer.fingerprint256);
+  }
+}

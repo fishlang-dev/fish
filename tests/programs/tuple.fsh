@@ -132,7 +132,7 @@ function main() { const t: [i64, i64] = [1, 2, 3]; }
 // error: tuple type '[i64, i64]' of length 2 has no element at index 2
 function main() { const t: [i64, i64] = [1, 2]; const [a, b, c] = t; }
 // case: tuple_match_pattern
-// error: array patterns over tuples in 'match'
+// expect: m1
 function main() {
   const t: [i64, string] = [1, "m" + 1];
   const r = match (t) {
@@ -331,9 +331,40 @@ function main() { const t: [i64, ...i64[]] = [1, 2]; console.log(t[2]); }
 // case: tuple_rest_moved
 // error: 'b[1]' can't be used here because 'b' was moved
 function main() { const b: [string, ...i64[]] = ["b", 1]; const c = b; console.log(c, b[1]); }
-// case: tuple_rest_leading
-// error: rest elements before the end of a tuple type are not supported yet
-function main() { const t: [...i64[], string] = ["a"]; }
+// case: tuple_rest_middle
+// expect: [ 1, 'a', 'b', true ] 4 1 true [1,"a","b",true]
+// expect: [ 2, false ] 2 2 false [2,false]
+// expect: [ 'x', 'y', 3 ] 3 3
+// expect: [ 'z' ] 1 z
+type Mid = [i64, ...string[], boolean];
+function show(t: Mid): void {
+  const [n] = t;
+  console.log(t, t.length, n, t.at(-1), JSON.stringify(t));
+}
+function main(): void {
+  show([1, "a", "b", true]);
+  const short: Mid = [2, false];
+  console.log(short, short.length, short[0], short.at(-1), JSON.stringify(short));
+  const lead: [...string[], i64] = ["x", "y", 3];
+  console.log(lead, lead.length, lead.at(-1));
+  const only: [...i64[], string] = ["z"];
+  console.log(only, only.length, only.at(-1));
+}
+// case: tuple_rest_middle_shown
+// error: type '[i64, ...string[], boolean]' is not assignable to type 'i64'
+function main() { const t: [i64, ...string[], boolean] = [1, true]; const n: i64 = t; }
+// case: tuple_rest_middle_short
+// error: type '[i64, ...string[], boolean]' has at least 2 elements, but this literal has 1
+function main() { const t: [i64, ...string[], boolean] = [1]; }
+// case: tuple_rest_middle_index
+// error: is read from the end, as '.at(-1)' reads the last
+function main() { const t: [i64, ...string[], boolean] = [1, true]; console.log(t[1]); }
+// case: tuple_rest_middle_type
+// error: type '"a"' is not assignable to type 'boolean'
+function main() { const t: [i64, ...string[], boolean] = [1, "a"]; }
+// case: tuple_rest_twice
+// error: a tuple type has at most one rest element
+function main() { const t: [...i64[], ...string[]] = []; }
 // case: tuple_rest_optional
 // error: tuple types with both optional and rest elements are not supported yet
 function main() { const t: [i64, string?, ...i64[]] = [1]; }
@@ -687,3 +718,70 @@ function main() {
   const b: [string, usize[]] = ["y", [2]];
   console.log(a[0], a[1], b[0], b[1]);
 }
+// case: tuple_mapped_utilities
+// expect: 1 1 null [ 1 ]
+// expect: 2 x 1
+// expect: 3 y [ 3, 'y' ]
+// expect: 0 []
+type Pair = [i64, string];
+type Opt = [i64, string?];
+function main(): void {
+  const p: Partial<Pair> = [1];
+  console.log(p.length, p[0], p[1], p);
+  const r: Required<Opt> = [2, "x"];
+  console.log(r[0], r[1], r[1].length);
+  const ro: Readonly<Pair> = [3, "y"];
+  const back: Pair = ro;
+  console.log(back[0], back[1], ro);
+  const none: Partial<Pair> = [];
+  console.log(none.length, none);
+}
+// case: tuple_mapped_readonly_write
+// error: cannot assign to 'r[0]' because 'r' is a 'readonly [i64, string]', whose elements are read-only
+function main(): void { let r: Readonly<[i64, string]> = [1, "x"]; r[0] = 2; }
+// case: tuple_mapped_partial_rest
+// error: 'Partial' of '[i64, ...string[]]' would make a tuple with both optional and rest elements, which aren't supported yet
+function main(): void { const p: Partial<[i64, ...string[]]> = [1]; }
+// case: tuple_spread_literal
+// expect: 1 a true
+// expect: false 1 a 9
+// expect: 1 a 1 a
+// expect: 0 1 2 3 4
+// expect: 1 a true
+function pair(): [i64, string] { return [1, "a"]; }
+function grow(t: [i64, string]): [i64, string, boolean] { return [...t, true]; }
+function main(): void {
+  const t = pair();
+  const u: [i64, string, boolean] = [...t, true];
+  console.log(u[0], u[1], u[2]);
+  const w: [boolean, i64, string, i64] = [false, ...t, 9];
+  console.log(w[0], w[1], w[2], w[3]);
+  const twice: [i64, string, i64, string] = [...t, ...t];
+  console.log(twice[0], twice[1], twice[2], twice[3]);
+  const head: [i64, ...i64[]] = [1, 2];
+  const xs = [4];
+  const all: [i64, ...i64[]] = [0, ...head, 3, ...xs];
+  console.log(all[0], all[1], all[2], all[3], all[4]);
+  const g = grow(t);
+  console.log(g[0], g[1], g[2]);
+}
+// case: tuple_spread_as_const
+// expect: 1 a true
+function main(): void {
+  const t: [i64, string] = [1, "a"];
+  const c = [...t, true] as const;
+  console.log(c[0], c[1], c[2]);
+}
+// case: tuple_spread_length_mismatch
+// error: type '[i64, string]' has 2 elements, but this literal has 3
+function main(): void { const t: [i64, string] = [1, "a"]; const u: [i64, string] = [...t, 2]; }
+// case: tuple_spread_element_type
+// error: type 'string' is not assignable to type 'i64'
+function main(): void { const t: [i64, string] = [1, "a"]; const u: [i64, i64, boolean] = [...t, true]; }
+// case: tuple_spread_call_result
+// error: a spread there reads a tuple of known length from a variable
+function pair(): [i64, string] { return [1, "a"]; }
+function main(): void { const u: [i64, string, boolean] = [...pair(), true]; }
+// case: tuple_spread_array_before_rest
+// error: a spread there reads a tuple of known length from a variable
+function main(): void { const xs = [1, 2]; const u: [i64, i64] = [...xs]; }

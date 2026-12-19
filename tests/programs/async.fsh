@@ -134,7 +134,7 @@ async function main() {
   x += await two();
   console.log(x);
 }
-// error: 'await' can only be assigned with '=' to a variable or a field for now
+// expect: 3
 // case: async_await_in_arm
 async function one(): Promise<i64> {
   return 1;
@@ -145,11 +145,84 @@ async function main() {
   match (n) {
     case 1 => {
       await one();
+      console.log("awaited");
     },
     case _ => {},
   }
 }
-// error: 'await' inside match arms are not supported yet
+// expect: awaited
+// case: async_await_in_arms
+type Job = { kind: "add"; by: i64; label: string } | { kind: "wait"; label: string } | { kind: "skip" };
+
+async function bump(n: i64): Promise<i64> {
+  await yieldNow();
+  return n + 1;
+}
+
+function job(i: i64): Job {
+  if (i === 0) return { kind: "add", by: 2, label: "add" + i };
+  if (i === 1) return { kind: "wait", label: "wait" + i };
+  return { kind: "skip" };
+}
+
+async function run(j: Job): Promise<string> {
+  return match (j) {
+    case { kind: "add", by, label } => {
+      const n = await bump(by);
+      return `${label} ${n}`;
+    },
+    case { kind: "wait", label } => {
+      await yieldNow();
+      return label;
+    },
+    case { kind: "skip" } => "skipped",
+  };
+}
+
+async function main() {
+  for (let i = 0; i < 3; i++) {
+    const done = await run(job(i));
+    console.log(done);
+  }
+  for (let i = 0; i < 2; i++) {
+    const shown = match (job(i)) {
+      case { kind: "add", label } | { kind: "wait", label } => {
+        await yieldNow();
+        return label;
+      },
+      case _ => "-",
+    };
+    console.log(shown);
+  }
+  const n: i64 | null = 4;
+  const v = match (n) {
+    case null => 0,
+    case m => await bump(m!),
+  };
+  console.log(v);
+}
+// expect: add0 3
+// expect: wait1
+// expect: skipped
+// expect: add0
+// expect: wait1
+// expect: 5
+// case: async_await_in_arm_of_expression
+async function one(): Promise<i64> {
+  return 1;
+}
+
+async function main() {
+  const n = 1;
+  console.log(match (n) {
+    case 1 => {
+      const x = await one();
+      return x;
+    },
+    case _ => 0,
+  });
+}
+// error: 'await' in a match arm needs the match to be a statement of its own
 // case: async_await_in_expression
 async function one(): Promise<i64> {
   return 1;
@@ -158,7 +231,81 @@ async function one(): Promise<i64> {
 async function main() {
   console.log(1 + (await one()));
 }
-// error: 'await' inside an expression isn't supported yet; give its value a name first
+// expect: 2
+// case: async_await_as_argument
+async function word(w: string): Promise<string> {
+  return w + "!";
+}
+async function main() {
+  console.log(await word("hi"));
+  console.log(`${await word("a")} ${await word("b")}`);
+}
+// expect: hi!
+// expect: a! b!
+// case: async_await_operands_in_order
+async function noted(n: i64): Promise<i64> {
+  console.log("ran", n);
+  await yieldNow();
+  return n;
+}
+async function main() {
+  const sum = (await noted(1)) + (await noted(2)) * 10;
+  console.log(sum);
+  if ((await noted(3)) > 2) console.log("big");
+  for (const x of [await noted(4), 5]) console.log(x);
+  const xs = [await noted(6), await noted(7)];
+  console.log(xs.length);
+  return;
+}
+// expect: ran 1
+// expect: ran 2
+// expect: 21
+// expect: ran 3
+// expect: big
+// expect: ran 4
+// expect: 4
+// expect: 5
+// expect: ran 6
+// expect: ran 7
+// expect: 2
+// case: async_await_nested
+async function twice(n: i64): Promise<i64> {
+  return n * 2;
+}
+class Box {
+  n: i64 = 0;
+}
+async function main() {
+  console.log(await twice(await twice(1)));
+  let b = new Box();
+  b.n += await twice(5);
+  console.log(b.n);
+  const owned = [String(await twice(3))];
+  console.log(owned[0]);
+}
+// expect: 4
+// expect: 10
+// expect: 6
+// case: async_await_after_call
+async function one(): Promise<i64> {
+  return 1;
+}
+function two(): i64 {
+  return 2;
+}
+async function main() {
+  console.log(two() + (await one()));
+}
+// error: 'await' isn't supported here yet
+// case: async_await_short_circuit
+async function yes(): Promise<boolean> {
+  return true;
+}
+async function main() {
+  const x = false;
+  if (x && (await yes())) console.log("no");
+}
+// error: 'await' isn't supported here yet
 // case: async_await_in_try_finally
 async function one(): Promise<i64> {
   return 1;
@@ -171,7 +318,7 @@ async function main() {
     console.log("done");
   }
 }
-// error: 'await' statements in a 'try' with a 'finally' are not supported yet
+// expect: done
 // case: async_await_indexed_field
 type P = { s: string, inner: { t: string } };
 async function two(): Promise<string> { await yieldNow(); return "two" + 2; }
@@ -181,7 +328,7 @@ async function main() {
   ps[i].s = await two();
   console.log(ps[0].s);
 }
-// error: 'await' can only be assigned with '=' to a variable or a field for now
+// expect: two2
 // case: async_await_lends_temporary
 async function first(xs: Ref<string[]>): Promise<string> {
   await yieldNow();
@@ -391,7 +538,49 @@ async function main() {
   const n = unsafe { strlen(p) };
   console.log(n);
 }
-// error: 'cString' inside async functions are not supported yet
+// error: in an async function or a generator, 'cString' is given straight to a C function
+// case: async_cstring_c_calls
+declare function strlen(s: Ptr<u8>): usize;
+declare function atoi(s: Ptr<u8>): i32;
+
+async function twice(n: usize): Promise<usize> {
+  await yieldNow();
+  return n * 2;
+}
+
+async function main() {
+  const n = unsafe { strlen(cString("hello" + 1)) };
+  await yieldNow();
+  console.log(n);
+  const m = await twice(unsafe { strlen(cString("abc")) });
+  console.log(m);
+  let i = 0;
+  while (unsafe { atoi(cString(String(i))) } < 3) {
+    await yieldNow();
+    i++;
+  }
+  console.log(i);
+  if (unsafe { strlen(cString("ab")) } === 2) {
+    await yieldNow();
+    console.log("two");
+  }
+}
+// expect: 6
+// expect: 6
+// expect: 3
+// expect: two
+// case: async_cstring_awaited_call
+declare function strlen(s: Ptr<u8>): usize;
+
+async function measure(p: Ptr<u8>): Promise<usize> {
+  await yieldNow();
+  return unsafe { strlen(p) };
+}
+
+async function main() {
+  console.log(await measure(cString("abc")));
+}
+// error: in an async function or a generator, 'cString' is given straight to a C function
 // case: async_deep_recursion
 // expect: 100000
 function depth(n: i64): i64 {
@@ -850,6 +1039,57 @@ async function main() {
   await count(3);
 }
 // error: an async function can't await another of itself
+// case: async_recursive_nested
+// expect: 10
+// expect: c/b/a
+async function main() {
+  const step = 1;
+  async function sum(n: i64): Promise<i64> {
+    if (n <= 0) return 0;
+    await yieldNow();
+    const rest = await sum(n - step);
+    return n + rest;
+  }
+  const total = await sum(4);
+  console.log(total);
+  const names = ["a", "b", "c"];
+  async function path(i: i64): Promise<string> {
+    const here = names[i as usize]!;
+    if (i === 0) return here;
+    const rest = await path(i - 1);
+    return here + "/" + rest;
+  }
+  const joined = await path(2);
+  console.log(joined);
+  const unused = sum(3);
+}
+// case: async_recursive_nested_throws
+// error: which can't throw yet
+async function main() {
+  async function down(n: i64): Promise<i64> throws string {
+    if (n < 0) throw "negative";
+    if (n === 0) return 0;
+    const r = await down(n - 1);
+    return r + 1;
+  }
+  try {
+    const v = await down(2);
+    console.log(v);
+  } catch (e) {
+    console.log(e);
+  }
+}
+// case: async_recursive_nested_ref
+// error: can't take a 'Ref<string>'
+async function main() {
+  const s = "abc" + "";
+  async function count(t: Ref<string>, n: i64): Promise<i64> {
+    if (n === 0) return 0;
+    const r = await count(t, n - 1);
+    return r + 1;
+  }
+  const v = await count(s, 2);
+}
 // case: async_sleep
 async function after(ms: i64, label: string): Promise<string> {
   await sleep(ms);

@@ -27,14 +27,20 @@ function main(): void throws IoError {
   console.log(new TextDecoder().decode(r.stdout), r.exitCode, r.success);
 }
 // case: bun_unknown_member
-// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'version', 'which', 'spawnSync', 'sleep', 'serve', 'spawn'
+// error: 'Bun.build' isn't in Fish's subset of Bun yet; it has 'file', 'stdin', 'write', 'env', 'argv', 'sleepSync', 'randomUUIDv7', 'version', 'which', 'spawnSync', '$', 'sleep', 'serve', 'spawn', 'hash', 'CryptoHasher'
 function main() {
   Bun.build(["true"]);
 }
 // case: bun_env_write
-// error: setting 'Bun.env' isn't supported yet; it is read-only here
-function main() {
-  Bun.env.X = "y";
+// expect: set child
+// expect: unset
+function main(): void throws IoError {
+  Bun.env.FISH_BUN_SET = "set";
+  Bun.env.FISH_BUN_GONE = "x";
+  delete Bun.env.FISH_BUN_GONE;
+  const r = Bun.spawnSync(["sh", "-c", "printf \"$FISH_BUN_SET $FISH_BUN_CHILD$FISH_BUN_GONE\""], { env: { ...Bun.env, FISH_BUN_CHILD: "child" } });
+  console.log(new TextDecoder().decode(r.stdout));
+  console.log(Bun.env.FISH_BUN_CHILD ?? "unset");
 }
 // case: bun_spawn_exited_after_a_lost_race
 // expect: first 0
@@ -66,4 +72,172 @@ async function main(): Promise<void> throws IoError {
   const o = new Response(child.stdout);
   const out = await o.text();
   console.log(code, took < 3000 ? "promptly" : "late", JSON.stringify(out));
+}
+// case: bun_shell_values_one_argument_each
+// expect: [a b; rm -rf /] [3] [x-y] [m] [n] [it's] [say 'hi']
+// Each value is one argument, however it is spelled; an array gives one each.
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  const name = "a b; rm -rf /";
+  const count = 3;
+  const words = ["m", "n"];
+  const out = await $`printf "[%s] " ${name} ${count} x-${"y"} ${words} "it's" 'say '"'hi'"`.text();
+  console.log(out.trimEnd());
+}
+// case: bun_shell_await_output
+// expect: hello
+// expect: 0 6
+// The output goes on to this process's unless quiet.
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  const out = await $`echo hello`;
+  const quiet = await $`echo hello`.quiet();
+  console.log(out.exitCode, quiet.stdout.length);
+}
+// case: bun_shell_error
+// expect: caught 3 Failed with exit code 3 boom
+// expect: nothrow 1
+// expect: 1 bun: command not found: fish-no-such-command
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  try {
+    await $`sh -c ${"echo boom >&2; exit 3"}`.quiet();
+  } catch (e) {
+    console.log("caught", e.exitCode, e.message, new TextDecoder().decode(e.stderr).trim());
+  }
+  const r = await $`false`.nothrow();
+  console.log("nothrow", r.exitCode);
+  const missing = await $`fish-no-such-command`.nothrow().quiet();
+  console.log(missing.exitCode, new TextDecoder().decode(missing.stderr).trim());
+}
+// case: bun_shell_cwd_env_json
+// expect: / bar 2
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError | JsonError {
+  const dir = await $`pwd`.cwd("/").text();
+  const foo = await $`sh -c ${"printf \"$FOO\""}`.env({ FOO: "bar" }).text();
+  const list = await $`echo ${"[1,2]"}`.json<i64[]>();
+  console.log(dir.trim(), foo, list.length);
+}
+// case: bun_shell_pipe_refused
+// error: '$' runs one command with its arguments, and an unquoted '|' isn't supported yet
+import { $, ShellError } from "bun";
+async function main(): Promise<void> throws ShellError {
+  await $`ls | wc -l`;
+}
+// case: bun_hash
+// expect: 3421780262 3310005809 5
+// expect: 46947589 852579327 3443684653 2734421017
+// expect: 17241709254077376921n 103598618232108297n 6972758980737027682n 6972758980737027682n 5717453280058220844n
+// expect: true
+import * as B from "bun";
+function main() {
+  const big = "a".repeat(1000);
+  console.log(Bun.hash.crc32("123456789"), Bun.hash.crc32("a", -1), Bun.hash.crc32("", 5));
+  console.log(Bun.hash.xxHash32(""), Bun.hash.xxHash32("abc"), Bun.hash.xxHash32("a", -1), Bun.hash.xxHash32(new TextEncoder().encode(big), 7));
+  console.log(Bun.hash.xxHash64(""), Bun.hash.xxHash64("abc", 12345), Bun.hash.xxHash64("a", -1), Bun.hash.xxHash64("a", -1n), Bun.hash.xxHash64(big, 7n));
+  console.log(B.hash.xxHash64("abc") === Bun.hash.xxHash64("abc"));
+}
+// case: bun_spawn_stdin_pipe
+// expect: 12 4 hello world
+// expect: bye
+// expect: 0
+// A child started with stdin: "pipe" reads what is written to it while it runs: flush sends what
+// write kept, and end sends the rest and closes the pipe.
+async function main(): Promise<void> throws IoError {
+  const proc = Bun.spawn(["cat"], { stdin: "pipe" });
+  proc.stdin.write("hello ");
+  proc.stdin.write(new TextEncoder().encode("world\n"));
+  const flushed = await proc.stdin.flush();
+  proc.stdin.write("bye\n");
+  const ended = await proc.stdin.end();
+  const response = new Response(proc.stdout);
+  const out = await response.text();
+  console.log(flushed, ended, out.trim());
+  const code = await proc.exited;
+  console.log(code);
+}
+// case: bun_spawn_stdin_answered_line_by_line
+// expect: got one
+// expect: got two
+// A child answering each line it reads is written to again after it answers, the pipe still open.
+async function main(): Promise<void> throws IoError {
+  const proc = Bun.spawn(["sh", "-c", "while read line; do echo got $line; done"], { stdio: ["pipe", "pipe", "inherit"] });
+  proc.stdin.write("one\n");
+  const _first = await proc.stdin.flush();
+  await sleep(50);
+  proc.stdin.write("two\n");
+  const _rest = await proc.stdin.end();
+  const response = new Response(proc.stdout);
+  const out = await response.text();
+  console.log(out.trim());
+}
+// case: bun_spawn_stdin_more_than_a_pipe_holds
+// expect: 1000000 1000000
+// A child writing back as much as it is given, more than a pipe holds, doesn't stall the send:
+// its output is read while the input goes in.
+async function main(): Promise<void> throws IoError {
+  const proc = Bun.spawn(["cat"], { stdin: "pipe" });
+  let chunk = "";
+  for (let i = 0; i < 1000; i++) chunk += "0123456789";
+  for (let i = 0; i < 100; i++) proc.stdin.write(chunk);
+  const sent = await proc.stdin.end();
+  const response = new Response(proc.stdout);
+  const out = await response.text();
+  console.log(sent, out.length);
+}
+// case: bun_spawn_stdin_closed
+// expect: EPIPE
+// expect: EPIPE
+// A send to a child that has ended, or whose stdin wasn't piped, fails with EPIPE rather than
+// ending the program with SIGPIPE.
+async function main(): Promise<void> throws IoError {
+  const ended = Bun.spawn(["true"], { stdin: "pipe" });
+  const _code = await ended.exited;
+  ended.stdin.write("x".repeat(100000));
+  try {
+    const _n = await ended.stdin.flush();
+  } catch (e) {
+    console.log(e.code);
+  }
+  const unpiped = Bun.spawn(["true"]);
+  unpiped.stdin.write("x");
+  try {
+    const _n = await unpiped.stdin.end();
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: bun_crypto_hasher
+// expect: b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9 sha256 32
+// expect: true true
+// expect: a9993e364706816aba3e25717850c26c9cd0d89d 64
+// expect: f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+// expect: ywB1P0WjXou1oD1pmsZQBycsMqsO3tFjGotgWkP_W-2AhgcroefMI1i67KE0yCWn
+// expect: 20
+function main() {
+  let h = new Bun.CryptoHasher("sha256");
+  h.update("hello ").update("world");
+  console.log(h.digest("hex"), h.algorithm, h.byteLength);
+  let c = h.copy();
+  c.update("!");
+  console.log(
+    c.digest("hex") === Bun.CryptoHasher.hash("sha256", "hello world!", "hex"),
+    h.digest("hex") === Bun.CryptoHasher.hash("sha256", "hello world", "hex"),
+  );
+  console.log(
+    Bun.CryptoHasher.hash("sha1", "abc", "hex"),
+    Bun.CryptoHasher.hash("sha512", "").length,
+  );
+  const mac = new Bun.CryptoHasher("sha256", "key")
+    .update("The quick brown fox jumps over the lazy dog")
+    .digest("hex");
+  console.log(mac);
+  console.log(
+    new Bun.CryptoHasher("sha384")
+      .update(new TextEncoder().encode("abc"))
+      .digest("base64url"),
+  );
+  const bytes: Buffer = new Bun.CryptoHasher("sha1").digest();
+  console.log(bytes.length);
 }

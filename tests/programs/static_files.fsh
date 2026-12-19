@@ -94,6 +94,8 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: GET /assets/%zz 404
 // expect: GET /assets/.env 404
 // expect: GET /assets/sub/.hidden 404
+// expect: GET /assets/info 404
+// expect: GET /assets/git/config 404
 // expect: GET /assets/out 404
 // expect: GET /assets/escape/secret 404
 // expect: GET /assets/sub 404
@@ -109,7 +111,8 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: GET /missing/a.txt 404
 // expect: POST /assets/a.txt 404
 // Nothing outside the root is served, however the path is spelled: dot segments, encoded and
-// Windows-style separators, NUL, empty segments, hidden files, symlinks leading out, a directory
+// Windows-style separators, NUL, empty segments, hidden files, symlinks leading out or to a
+// hidden file or directory, a directory
 // with no index.html, which is never listed, a file that isn't a regular one, a file named with a
 // trailing slash, an index.html linking out, or a link into a sibling whose name starts with the
 // root's. Each is a 404, so a refusal doesn't say whether the file exists. Requests are written
@@ -137,6 +140,10 @@ async function main(): Promise<void> throws IoError | AbortError {
   writeFileSync(dir + "/public/.env", "KEY=1");
   writeFileSync(dir + "/public/sub/.hidden", "hidden");
   writeFileSync(dir + "/secret", "secret");
+  spawnSync("mkdir", ["-p", dir + "/public/.git"]);
+  writeFileSync(dir + "/public/.git/config", "config");
+  spawnSync("ln", ["-s", ".env", dir + "/public/info"]);
+  spawnSync("ln", ["-s", ".git", dir + "/public/git"]);
   spawnSync("ln", ["-s", "../secret", dir + "/public/out"]);
   spawnSync("ln", ["-s", "..", dir + "/public/escape"]);
   spawnSync("mkfifo", [dir + "/public/fifo"]);
@@ -153,7 +160,7 @@ async function main(): Promise<void> throws IoError | AbortError {
   spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
   while (found.port.load() === 0) await sleep(1);
   const port = found.port.load();
-  const targets = ["/assets/a.txt", "/assets/../secret", "/assets/%2e%2e/secret", "/assets/..%2fsecret", "/assets/%2E%2E%2Fsecret", "/assets/sub/..%2f..%2fsecret", "/assets/..%5csecret", "/assets/..\\secret", "/assets/a.txt%00.png", "/assets/%2fetc%2fpasswd", "/assets//etc/passwd", "/assets/%zz", "/assets/.env", "/assets/sub/.hidden", "/assets/out", "/assets/escape/secret", "/assets/sub", "/assets/", "/assets/fifo", "/assets/a.txt/", "/assets/outdex", "/assets/outdex/", "/pub/sib", "/pub/own.txt", "/ASSETS/a.txt", "/assetsx/a.txt", "/missing/a.txt"];
+  const targets = ["/assets/a.txt", "/assets/../secret", "/assets/%2e%2e/secret", "/assets/..%2fsecret", "/assets/%2E%2E%2Fsecret", "/assets/sub/..%2f..%2fsecret", "/assets/..%5csecret", "/assets/..\\secret", "/assets/a.txt%00.png", "/assets/%2fetc%2fpasswd", "/assets//etc/passwd", "/assets/%zz", "/assets/.env", "/assets/sub/.hidden", "/assets/info", "/assets/git/config", "/assets/out", "/assets/escape/secret", "/assets/sub", "/assets/", "/assets/fifo", "/assets/a.txt/", "/assets/outdex", "/assets/outdex/", "/pub/sib", "/pub/own.txt", "/ASSETS/a.txt", "/assetsx/a.txt", "/missing/a.txt"];
   for (const target of targets) {
     const status = await ask(port, "GET", target);
     console.log("GET", target, status);
@@ -251,5 +258,140 @@ async function main(): Promise<void> throws IoError {
   app.get("/.env", async (req) => new Response("route .env"));
   for (const path of ["/api", "/a.txt", "/.env", "/old", "/..%2fsecret", "/missing", "/a.txt/"]) await show(app, "GET", path);
   await show(app, "HEAD", "/api");
+  rmSync(dir, { recursive: true });
+}
+// case: static_files_options
+// expect: /a.txt 200 public, max-age=3600 hello
+// expect: /docs 200 public, max-age=3600 <p>docs</p>
+// expect: /app/users/7 200 public, max-age=3600 <main>app</main>
+// expect: /.env 200 public, max-age=3600 <main>app</main>
+// expect: /docs/index.html 404 - Not Found
+// expect: since same 304 public, max-age=3600
+// expect: since later 304
+// expect: since earlier 200
+// expect: since unreadable 200
+// expect: etag wins over since 200
+// expect: plain index 200 home
+// expect: missing fallback 404
+// Router.static's options add Cache-Control, name a directory's index file, and serve a fallback
+// file for any path no file answers; If-Modified-Since gives a 304 when the file is no newer, but
+// only without an If-None-Match.
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+async function get(app: Ref<Router>, path: string, name: string, value: string): Promise<Response> {
+  let headers = new Headers();
+  if (name !== "") headers.set(name, value);
+  const res = await app.handle(new Request("http://h" + path, { headers: headers }));
+  return res;
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-options-");
+  spawnSync("mkdir", ["-p", dir + "/public/docs", dir + "/home"]);
+  writeFileSync(dir + "/public/a.txt", "hello");
+  writeFileSync(dir + "/public/docs/index.htm", "<p>docs</p>");
+  writeFileSync(dir + "/public/shell.html", "<main>app</main>");
+  writeFileSync(dir + "/home/index.html", "home");
+  let app = new Router();
+  app.static("/", dir + "/public", { cacheControl: "public, max-age=3600", index: "index.htm", fallback: "/shell.html" });
+  for (const path of ["/a.txt", "/docs", "/app/users/7", "/.env"]) {
+    const res = await get(app, path, "", "");
+    const body = await res.text();
+    console.log(path, res.status, res.headers.get("cache-control") ?? "-", body.trim());
+  }
+  let strict = new Router();
+  strict.static("/", dir + "/public", { index: "index.htm" });
+  const missing = await get(strict, "/docs/index.html", "", "");
+  const why = await missing.text();
+  console.log("/docs/index.html", missing.status, missing.headers.get("cache-control") ?? "-", why.trim());
+  const first = await get(app, "/a.txt", "", "");
+  const modified = first.headers.get("last-modified") ?? "";
+  const same = await get(app, "/a.txt", "if-modified-since", modified);
+  console.log("since same", same.status, same.headers.get("cache-control") ?? "-");
+  const later = await get(app, "/a.txt", "if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT");
+  console.log("since later", later.status);
+  const earlier = await get(app, "/a.txt", "if-modified-since", "Thu, 01 Jan 1970 00:00:00 GMT");
+  console.log("since earlier", earlier.status);
+  const unreadable = await get(app, "/a.txt", "if-modified-since", "yesterday");
+  console.log("since unreadable", unreadable.status);
+  let both = new Headers();
+  both.set("if-none-match", "W/\"0-0\"");
+  both.set("if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT");
+  const tagged = await app.handle(new Request("http://h/a.txt", { headers: both }));
+  console.log("etag wins over since", tagged.status);
+  let plain = new Router();
+  plain.static("/", dir + "/home");
+  const home = await get(plain, "/", "", "");
+  const text = await home.text();
+  console.log("plain index", home.status, text);
+  let lost = new Router();
+  lost.static("/", dir + "/public", { fallback: "nowhere.html" });
+  const none = await get(lost, "/nothing", "", "");
+  console.log("missing fallback", none.status);
+  rmSync(dir, { recursive: true });
+}
+// case: static_files_range
+// expect: whole 200 - [0123456789]
+// expect: bytes=2-4 206 bytes 2-4/10 [234]
+// expect: bytes=7- 206 bytes 7-9/10 [789]
+// expect: bytes=-3 206 bytes 7-9/10 [789]
+// expect: bytes=8-100 206 bytes 8-9/10 [89]
+// expect: bytes=10- 416 bytes */10 []
+// expect: bytes=0-1,3-4 200 - [0123456789]
+// expect: items=0-1 200 - [0123456789]
+// expect: accept-ranges bytes
+// expect: if-range date 206 bytes 2-4/10 [234]
+// expect: if-range weak etag 200 - [0123456789]
+// expect: head 200 -
+// expect: handler body 206 bytes 1-2/5 [el]
+// expect: streamed body 200 - [hello]
+// A GET's single bytes Range gets a 206 or a 416 for a static file and for any buffered body;
+// several ranges, another unit, an If-Range not naming the file, a HEAD and a streamed body get
+// the whole response.
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+async function show(label: string, port: i64, path: string, names: string[], values: string[]): Promise<void> throws IoError | AbortError {
+  let headers = new Headers();
+  for (let i: usize = 0; i < names.length; i++) headers.set(names[i], values[i]);
+  const res = await fetch("http://127.0.0.1:" + String(port) + path, { headers: headers });
+  const body = await res.text();
+  console.log(label, res.status, res.headers.get("content-range") ?? "-", "[" + body + "]");
+}
+
+async function* pieces(): AsyncGenerator<string> {
+  yield "hel";
+  yield "lo";
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-range-");
+  writeFileSync(dir + "/digits.txt", "0123456789");
+  let app = new Router();
+  app.static("/files", dir);
+  app.get("/hello", async (req: Request) => new Response("hello"));
+  app.get("/streamed", async (req: Request) => new Response(pieces()));
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  await show("whole", port, "/files/digits.txt", [], []);
+  for (const range of ["bytes=2-4", "bytes=7-", "bytes=-3", "bytes=8-100", "bytes=10-", "bytes=0-1,3-4", "items=0-1"]) {
+    await show(range, port, "/files/digits.txt", ["range"], [range]);
+  }
+  const first = await fetch("http://127.0.0.1:" + String(port) + "/files/digits.txt");
+  const modified = first.headers.get("last-modified") ?? "";
+  const tag = first.headers.get("etag") ?? "";
+  console.log("accept-ranges", first.headers.get("accept-ranges") ?? "-");
+  await show("if-range date", port, "/files/digits.txt", ["range", "if-range"], ["bytes=2-4", modified]);
+  await show("if-range weak etag", port, "/files/digits.txt", ["range", "if-range"], ["bytes=2-4", tag]);
+  let asked = new Headers();
+  asked.set("range", "bytes=2-4");
+  const head = await fetch("http://127.0.0.1:" + String(port) + "/files/digits.txt", { method: "HEAD", headers: asked });
+  console.log("head", head.status, head.headers.get("content-range") ?? "-");
+  await show("handler body", port, "/hello", ["range"], ["bytes=1-2"]);
+  await show("streamed body", port, "/streamed", ["range"], ["bytes=1-2"]);
   rmSync(dir, { recursive: true });
 }

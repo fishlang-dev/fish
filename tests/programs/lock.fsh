@@ -7,14 +7,58 @@ async function main() {
     v += 1;
   });
 }
+// spec: memory.lock-await normative
+// case: lock_async_callback
+// error: 'update' lends what it holds only while its callback runs, so the callback can't give a Promise that uses it: the Promise would run after the lock is released; copy what the work needs out in 'update' and await outside it
+async function main() {
+  const items = new Lock<i64[]>([]);
+  items.update(async (xs) => {
+    xs.push(1);
+  });
+}
+// case: lock_callback_gives_borrowing_promise
+// error: 'update' lends what it holds only while its callback runs, so the callback can't give a Promise that uses it
+async function grow(xs: Mut<i64[]>) {
+  await yieldNow();
+  xs.push(1);
+}
+
+async function main() {
+  const items = new Lock<i64[]>([]);
+  const p = items.update((xs) => grow(xs));
+  await p;
+}
+// case: lock_callback_gives_shared_borrowing_promise
+// error: 'update' lends what it holds only while its callback runs, so the callback can't give a Promise that uses it
+async function grow(xs: Mut<i64[]>) {
+  await yieldNow();
+  xs.push(1);
+}
+
+async function main() {
+  const s = shared<{ n: i64[] }>({ n: [] });
+  const p = s.update((v) => grow(v.n));
+  await p;
+}
 // case: lock_callback_by_name
-// error: callbacks passed to 'update' by name
+// error: a local function passed by name isn't supported yet
 function main() {
   const n = new Lock(0);
   const bump = (v: Mut<i64>) => {
     v += 1;
   };
   n.update(bump);
+}
+// case: lock_callback_declared_by_name
+// expect: 2 true
+function bump(v: Mut<i64>) {
+  v += 1;
+}
+function main() {
+  const n = new Lock(0);
+  n.update(bump);
+  const ran = n.tryLock(bump);
+  console.log(n.update((v) => v + 0), ran);
 }
 // case: lock_callback_moves_capture
 // expect: 2
@@ -46,6 +90,44 @@ function main() {
   log.write("b");
   const lines = log.lines.update((ls) => ls.clone());
   console.log(log.count.load(), lines[0], lines[1]);
+}
+// case: lock_poisoned_wakes_sleepers
+// expect: holder index out of bounds: the len is 1 but the index is 3
+// expect: told 8
+// Tasks asleep waiting for a Lock are woken when its holder panics, and each is told.
+async function hold(s: shared<{ n: Lock<i64> }>): Promise<void> {
+  s.n.update((v) => {
+    for (let k = 0; k < 30000000; k++) v = (v * 1103515245 + k) % 2147483647;
+    const xs = [1];
+    v = xs[3];
+  });
+}
+
+async function wait(s: shared<{ n: Lock<i64> }>): Promise<i64> {
+  await sleep(20);
+  return s.n.update((v) => v + 0);
+}
+
+async function main() {
+  const s = shared({ n: new Lock(0) });
+  const h = spawn(hold(s.clone()));
+  let waiters: JoinHandle<i64>[] = [];
+  for (let i = 0; i < 8; i++) waiters.push(spawn(wait(s.clone())));
+  let told = 0;
+  for (let i = 0; i < 8; i++) {
+    const w = waiters.pop()!;
+    try {
+      await w.join();
+    } catch (e) {
+      if (e.message.includes("panicked while holding")) told++;
+    }
+  }
+  try {
+    await h.join();
+  } catch (e) {
+    console.log("holder", e.message);
+  }
+  console.log("told", told);
 }
 // case: lock_reentrant_deep
 // panic: this lock is already held by an `update` running here
@@ -105,6 +187,7 @@ function main() {
   const popped = items.update((xs) => xs.pop());
   console.log(popped! - 1);
 }
+// spec: memory.interior normative
 // case: lock_update_replaces_receiver
 // error: lock_update_replaces_receiver.fsh:4:21: error[E0203]: cannot mutably lend 'r' while 'r' is lent to 'update' for this call
 function main() {
@@ -141,4 +224,31 @@ function pick(h: Ref<H>): Ref<H> { return h; }
 function main() {
   let h = new H();
   pick(h).l.update((v) => { h = new H(); v.push("x" + "y"); console.log(v.length); });
+}
+// case: lock_try
+// expect: 1 true
+// expect: held
+// expect: 3
+function main() {
+  const n = new Lock<i64>(0);
+  const got = n.tryLock((v) => {
+    v += 1;
+    return v + 0;
+  });
+  const ran = n.tryLock((v) => {
+    v += 1;
+  });
+  if (got !== null) console.log(got, ran);
+  const inner = n.update((v) => n.tryLock((w) => w + 1));
+  if (inner === null) console.log("held");
+  n.tryLock((v) => {
+    v += 1;
+  });
+  console.log(n.update((v) => v + 0));
+}
+// case: lock_try_option
+// error: 'tryLock' gives null when the lock is held, so its callback can't give 'i64 | null'
+function main() {
+  const n = new Lock<i64>(0);
+  const got = n.tryLock((v): i64 | null => null);
 }

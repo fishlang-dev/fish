@@ -1,0 +1,174 @@
+// Fish code run in a child process: `spawnWorker<Send, Receive>("./job.fsh")` starts this program's
+// binary again to run the module's `worker` function, the compiler having linked that module in and
+// passed its `worker` here, so a crash, a leak or a runaway loop there ends that process alone.
+// Messages cross a Unix socket as lines of JSON, the parent sending Send and receiving Receive and
+// the worker the other way round. The child's stdout and stderr are this process's own.
+import { mkdtempSync, rmSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { env, execPath, exit } from "std:process";
+import { spawn as spawnProcess, Subprocess } from "bun";
+
+// One end of a worker's connection: send gives the other end a message, and receive waits for the
+// next, null once the other end has closed it or its process has ended.
+export class WorkerChannel<Send, Receive> {
+  #stream: UnixStream | null;
+  #pending: u8[] = [];
+
+  constructor(stream: UnixStream) {
+    this.#stream = stream;
+  }
+
+  async send(this: Mut<this>, message: Send): Promise<void> throws IoError {
+    const line = new TextEncoder().encode(JSON.stringify(message) + "\n");
+    const stream: Ref<UnixStream | null> = this.#stream;
+    if (stream === null) throw new IoError("the worker channel is closed");
+    await stream.write(line);
+  }
+
+  async receive(
+    this: Mut<this>,
+  ): Promise<Receive | null> throws IoError | JsonError {
+    while (true) {
+      const at = this.#pending.indexOf(10);
+      if (at >= 0) {
+        const line = new TextDecoder().decode(this.#pending.slice(0, at));
+        this.#pending = this.#pending.slice(at + 1);
+        return JSON.parse<Receive>(line);
+      }
+      const stream: Ref<UnixStream | null> = this.#stream;
+      if (stream === null) return null;
+      const more = await stream.read(65536);
+      if (more.length === 0) return null;
+      for (const b of more) this.#pending.push(b);
+    }
+  }
+
+  // Closes this end; the other end's receive then gives null.
+  close(this: Mut<this>): void {
+    this.#stream = null;
+  }
+}
+
+// A worker spawnWorker started: its channel's send, receive and close, and its process's exit.
+export class Worker<Send, Receive> {
+  readonly pid: i64;
+  #channel: WorkerChannel<Send, Receive>;
+  #child: Subprocess;
+
+  constructor(channel: WorkerChannel<Send, Receive>, child: Subprocess) {
+    this.pid = child.pid;
+    this.#channel = channel;
+    this.#child = child;
+  }
+
+  async send(this: Mut<this>, message: Send): Promise<void> throws IoError {
+    await this.#channel.send(message);
+  }
+
+  async receive(
+    this: Mut<this>,
+  ): Promise<Receive | null> throws IoError | JsonError {
+    return await this.#channel.receive();
+  }
+
+  close(this: Mut<this>): void {
+    this.#channel.close();
+  }
+
+  // The worker's exit code, or 128 and the signal that ended it; a panic there gives 101.
+  get exited(): Promise<i64> {
+    return this.#child.exited;
+  }
+
+  kill(signal: string | i64 = "SIGTERM"): void {
+    this.#child.kill(signal);
+  }
+}
+
+async function abortOnExit(
+  exited: Promise<i64>,
+  ended: AbortController,
+): Promise<void> {
+  await exited;
+  ended.abort();
+}
+
+async function accepted(
+  listener: Ref<UnixListener>,
+  signal: AbortSignal,
+): Promise<UnixStream | null> {
+  try {
+    return await listener.accept(signal);
+  } catch (_e) {
+    return null;
+  }
+}
+
+// What a `spawnWorker(path)` call is lowered to: `number` tells the child which module's worker to
+// run, and `_entry` is that module's `worker`, passed so its type is checked against Send and
+// Receive.
+export async function spawnWorker<Send, Receive>(
+  number: i64,
+  _entry: (parent: WorkerChannel<Receive, Send>) => Promise<void>,
+): Promise<Worker<Send, Receive>> throws IoError {
+  const dir = mkdtempSync(tmpdir() + "/fish-worker-");
+  const path = dir + "/socket";
+  const listener: UnixListener = await UnixListener.bind(path);
+  const vars: { [name: string]: string } = {
+    ...process.env,
+    FISH_WORKER: String(number),
+    FISH_WORKER_SOCKET: path,
+  };
+  const child = spawnProcess([execPath()], {
+    env: vars,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  // A child that ends before it connects, as one killed at once does, isn't waited for.
+  const ended = new AbortController();
+  spawn(abortOnExit(child.exited, ended.clone()));
+  const stream = await accepted(listener, ended.signal);
+  rmSync(dir, { recursive: true, force: true });
+  if (stream === null)
+    throw new IoError("the worker exited before it connected");
+  return new Worker<Send, Receive>(
+    new WorkerChannel<Send, Receive>(stream),
+    child,
+  );
+}
+
+// The worker number this process was started to run, or -1 in a process no spawnWorker started.
+export function __workerNumber(): i64 {
+  const given = env("FISH_WORKER");
+  if (given === null) return -1;
+  return parseInt(given) ?? -1;
+}
+
+// Runs the worker this process was started for, then ends the process, so the program's `main`
+// never goes on past it. The variables naming it are taken out of the environment first, so a
+// program the worker starts isn't mistaken for a worker too.
+export async function __runWorker<Send, Receive>(
+  entry: (parent: WorkerChannel<Send, Receive>) => Promise<void>,
+): Promise<void> {
+  const path = env("FISH_WORKER_SOCKET") ?? "";
+  delete process.env.FISH_WORKER;
+  delete process.env.FISH_WORKER_SOCKET;
+  try {
+    const stream: UnixStream = await UnixStream.connect(path);
+    await entry(new WorkerChannel<Send, Receive>(stream));
+  } catch (e) {
+    console.error("worker couldn't connect to its parent:", e.message);
+    exit(1);
+  }
+  exit(0);
+}
+
+// Ends a process started for a worker number this build has no worker for, as a binary other than
+// the one that spawned it would be, rather than run its `main` and spawn again.
+export function __noWorker(): void {
+  if (__workerNumber() < 0) return;
+  console.error(
+    "this program has no worker numbered " + (env("FISH_WORKER") ?? ""),
+  );
+  exit(1);
+}

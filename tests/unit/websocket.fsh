@@ -6,9 +6,9 @@
 // driver, given the server's pid and the file its stderr goes to, waits for its port, acts as its
 // clients, stops it with SIGTERM, and writes what it saw to a file once done: one fact per line, a
 // name, a tab and a JSON string.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, readFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, removed, root, same, scratch, text } from "./support.fsh";
 
 function server(): string {
@@ -70,8 +70,12 @@ async function main(): Promise<void> throws IoError {
   const listen = (info: ServeInfo) => { console.error("listening " + String(info.port)); };
   if (dir.length > 0) {
     const keys = { cert: readFileSync(dir + "/server.pem", "utf8"), key: readFileSync(dir + "/server-key.pem", "utf8") };
-    await serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: listen }, app.handler());
-  } else await serve({ port: 0, hostname: "127.0.0.1", onListen: listen }, app.handler());
+    const server = await serve({ port: 0, hostname: "127.0.0.1", tls: keys, onListen: listen }, app.handler());
+    await server.finished;
+  } else {
+    const server = await serve({ port: 0, hostname: "127.0.0.1", onListen: listen }, app.handler());
+    await server.finished;
+  }
   console.error("stopped");
 }
 `;
@@ -85,11 +89,11 @@ function prelude(): string {
 
 type Facts = Map<string, string>;
 
-function pid(): i64 {
+export function pid(): i64 {
   return parseInt(process.argv[2]) ?? 0;
 }
 
-function stderr(): string {
+export function stderr(): string {
   try {
     return readFileSync(process.argv[3], "utf8");
   } catch (_e) {
@@ -97,7 +101,7 @@ function stderr(): string {
   }
 }
 
-function alive(): boolean {
+export function alive(): boolean {
   try {
     return process.kill(pid(), 0);
   } catch (_e) {
@@ -105,7 +109,7 @@ function alive(): boolean {
   }
 }
 
-async function listening(): Promise<i64> throws Error {
+export async function listening(): Promise<i64> throws Error {
   const deadline = Date.now() + 10000;
   while (true) {
     const text = await spawnBlocking(() => stderr());
@@ -122,7 +126,7 @@ async function listening(): Promise<i64> throws Error {
   }
 }
 
-async function stop(): Promise<void> throws Error | IoError {
+export async function stop(): Promise<void> throws Error | IoError {
   process.kill(pid(), "SIGTERM");
   const deadline = Date.now() + 10000;
   while (alive()) {
@@ -134,15 +138,15 @@ async function stop(): Promise<void> throws Error | IoError {
   }
 }
 
-function utf8(s: string): u8[] {
+export function utf8(s: string): u8[] {
   return new TextEncoder().encode(s);
 }
 
-function decoded(bytes: Ref<u8[]>): string {
+export function decoded(bytes: Ref<u8[]>): string {
   return new TextDecoder().decode(bytes);
 }
 
-function zeros(n: usize): u8[] {
+export function zeros(n: usize): u8[] {
   return new Array<u8>(n).fill(0);
 }
 
@@ -178,16 +182,16 @@ class Socket {
   }
 }
 
-function left(c: Ref<Socket>): i64 {
+export function left(c: Ref<Socket>): i64 {
   return (c.buf.length as i64) - c.at;
 }
 
-function byte(c: Ref<Socket>, k: i64): i64 {
+export function byte(c: Ref<Socket>, k: i64): i64 {
   return c.buf[(c.at + k) as usize] as i64;
 }
 
 // One read into the buffer, waiting until deadline at most; a connection that ends or fails is over.
-async function fill(c: Mut<Socket>, deadline: i64): Promise<void> {
+export async function fill(c: Mut<Socket>, deadline: i64): Promise<void> {
   const wait = deadline - Date.now();
   if (c.over || wait <= 0) return;
   try {
@@ -202,7 +206,7 @@ async function fill(c: Mut<Socket>, deadline: i64): Promise<void> {
 const KEY = "dGhlIHNhbXBsZSBub25jZQ==";
 
 // Sends the request and reads the response's head, leaving what follows it in the buffer.
-async function handshake(sock: TcpStream, request: string): Promise<Socket> throws Error | IoError | AbortError {
+export async function handshake(sock: TcpStream, request: string): Promise<Socket> throws Error | IoError | AbortError {
   let c = new Socket(sock);
   await c.sock.write(utf8(request));
   const deadline = Date.now() + 5000;
@@ -218,11 +222,10 @@ async function handshake(sock: TcpStream, request: string): Promise<Socket> thro
     if (Date.now() >= deadline) throw new Error("timed out reading from the server");
     await fill(c, deadline);
   }
-  return c;
 }
 
 // A raw client that has sent its upgrade request, by requestLine when it isn't empty.
-async function rawClient(port: i64, path: string, extra: string = "", requestLine: string = ""): Promise<Socket> throws Error | IoError | AbortError {
+export async function rawClient(port: i64, path: string, extra: string = "", requestLine: string = ""): Promise<Socket> throws Error | IoError | AbortError {
   const sock = await TcpStream.connect("127.0.0.1", port);
   const first = requestLine.length > 0 ? requestLine : "GET " + path + " HTTP/1.1";
   const c = await handshake(sock, first + "\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + KEY + "\r\nSec-WebSocket-Version: 13\r\n" + extra + "\r\n");
@@ -230,20 +233,20 @@ async function rawClient(port: i64, path: string, extra: string = "", requestLin
 }
 
 // A client upgraded as a browser's is, over sock, failing unless the server agreed.
-async function opened(sock: TcpStream, host: string, path: string, headers: string): Promise<Socket> throws Error | IoError | AbortError {
+export async function opened(sock: TcpStream, host: string, path: string, headers: string): Promise<Socket> throws Error | IoError | AbortError {
   const c = await handshake(sock, "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + KEY + "\r\n" + headers + "\r\n");
   if (!c.head.startsWith("HTTP/1.1 101 ")) throw new Error("couldn't open " + path + ": " + c.head);
   return c;
 }
 
-async function client(port: i64, path: string, headers: string = ""): Promise<Socket> throws Error | IoError | AbortError {
+export async function client(port: i64, path: string, headers: string = ""): Promise<Socket> throws Error | IoError | AbortError {
   const sock = await TcpStream.connect("127.0.0.1", port);
   const c = await opened(sock, "127.0.0.1:" + String(port), path, headers);
   return c;
 }
 
 // The frame at the front of the buffer, taken from it once all of it has arrived.
-function parsed(c: Mut<Socket>): Frame | null {
+export function parsed(c: Mut<Socket>): Frame | null {
   const have = left(c);
   if (have < 2) return null;
   let length = byte(c, 1) & 127;
@@ -271,7 +274,7 @@ function parsed(c: Mut<Socket>): Frame | null {
 }
 
 // The next frame, or null once the connection has ended.
-async function frame(c: Mut<Socket>): Promise<Frame | null> throws Error {
+export async function frame(c: Mut<Socket>): Promise<Frame | null> throws Error {
   const deadline = Date.now() + 5000;
   while (true) {
     const f = parsed(c);
@@ -280,13 +283,12 @@ async function frame(c: Mut<Socket>): Promise<Frame | null> throws Error {
     if (Date.now() >= deadline) throw new Error("timed out reading from the server");
     await fill(c, deadline);
   }
-  return null;
 }
 
 // Sends a frame masked with the key 1, 2, 3, 4 unless mask is false. claim writes the length in the
 // 8-byte form, which may say more than the payload holds. A write the server no longer takes is
 // dropped, as a socket's error is.
-async function send(c: Ref<Socket>, opcode: i64, payload: u8[], fin: boolean = true, mask: boolean = true, claim: u64 | null = null): Promise<void> {
+export async function send(c: Ref<Socket>, opcode: i64, payload: u8[], fin: boolean = true, mask: boolean = true, claim: u64 | null = null): Promise<void> {
   let out: u8[] = [((fin ? 128 : 0) | opcode) as u8];
   const bit = mask ? 128 : 0;
   const n = payload.length as i64;
@@ -311,14 +313,14 @@ async function send(c: Ref<Socket>, opcode: i64, payload: u8[], fin: boolean = t
   } catch (_e) {}
 }
 
-function shown(f: Ref<Frame>): string {
+export function shown(f: Ref<Frame>): string {
   if (f.opcode !== 8 || f.payload.length < 2) return decoded(f.payload);
   const code = ((f.payload[0] as i64) << 8) | (f.payload[1] as i64);
   return String(code) + " " + decoded(f.payload.slice(2));
 }
 
 // The server's frames up to and including its close, each as JSON's [opcode, text].
-async function frames(c: Mut<Socket>): Promise<string[]> throws Error {
+export async function frames(c: Mut<Socket>): Promise<string[]> throws Error {
   let seen: string[] = [];
   while (true) {
     const f = await frame(c);
@@ -329,12 +331,12 @@ async function frames(c: Mut<Socket>): Promise<string[]> throws Error {
   return seen;
 }
 
-async function rest(c: Mut<Socket>): Promise<string> throws Error {
+export async function rest(c: Mut<Socket>): Promise<string> throws Error {
   const seen = await frames(c);
   return "[" + seen.join(",") + "]";
 }
 
-async function ended(c: Mut<Socket>): Promise<void> throws Error {
+export async function ended(c: Mut<Socket>): Promise<void> throws Error {
   const deadline = Date.now() + 5000;
   while (!c.over) {
     if (Date.now() >= deadline) throw new Error("timed out waiting for the server to end the connection");
@@ -342,7 +344,7 @@ async function ended(c: Mut<Socket>): Promise<void> throws Error {
   }
 }
 
-function closedWith(c: Mut<Socket>, code: i64, reason: string): void {
+export function closedWith(c: Mut<Socket>, code: i64, reason: string): void {
   c.events.push("[\"close\"," + String(code) + "," + JSON.stringify(reason) + "]");
   c.closeCode = code;
   c.shut = true;
@@ -350,7 +352,7 @@ function closedWith(c: Mut<Socket>, code: i64, reason: string): void {
 
 // What a browser's client does with a frame: a ping gets its pong, a close is echoed, and a whole
 // message is kept.
-async function handled(c: Mut<Socket>, f: Frame): Promise<void> {
+export async function handled(c: Mut<Socket>, f: Frame): Promise<void> {
   if (f.opcode === 9) await send(c, 10, f.payload.slice());
   else if (f.opcode === 8) {
     await send(c, 8, f.payload.slice(0, 2));
@@ -368,7 +370,7 @@ async function handled(c: Mut<Socket>, f: Frame): Promise<void> {
 }
 
 // The next message's text, answering what comes before it.
-async function received(c: Mut<Socket>): Promise<string> throws Error {
+export async function received(c: Mut<Socket>): Promise<string> throws Error {
   while (c.pending.length === 0) {
     if (c.shut) throw new Error("the connection closed before a message came");
     const f = await frame(c);
@@ -380,7 +382,7 @@ async function received(c: Mut<Socket>): Promise<string> throws Error {
 }
 
 // Every message and the close, as JSON, once the connection has closed.
-async function closed(c: Mut<Socket>): Promise<string> throws Error {
+export async function closed(c: Mut<Socket>): Promise<string> throws Error {
   while (!c.shut) {
     const f = await frame(c);
     if (f === null) closedWith(c, 1006, "");
@@ -390,7 +392,7 @@ async function closed(c: Mut<Socket>): Promise<string> throws Error {
 }
 
 // Starts the closing handshake with code and reason, then reads until the server's close.
-async function close(c: Mut<Socket>, code: i64 = 1000, reason: string = ""): Promise<string> throws Error {
+export async function close(c: Mut<Socket>, code: i64 = 1000, reason: string = ""): Promise<string> throws Error {
   let payload: u8[] = [(code >> 8) as u8, (code & 255) as u8];
   for (const b of utf8(reason)) payload.push(b);
   await send(c, 8, payload);
@@ -399,7 +401,7 @@ async function close(c: Mut<Socket>, code: i64 = 1000, reason: string = ""): Pro
 }
 
 // What a browser's client spends ms doing while its program waits: answering pings.
-async function idle(c: Mut<Socket>, ms: i64): Promise<void> {
+export async function idle(c: Mut<Socket>, ms: i64): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline && !c.over) {
     const f = parsed(c);
@@ -431,9 +433,14 @@ async function main(): Promise<void> {
 
 // What a server's run gave: its exit code or the signal that ended it, its stderr, and the
 // driver's facts.
-type Run = { code: i64 | null; signal: string | null; stderr: string; facts: string };
+type Run = {
+  code: i64 | null;
+  signal: string | null;
+  stderr: string;
+  facts: string;
+};
 
-function readText(path: string): string {
+function readTextFile(path: string): string {
   try {
     return readFileSync(path, "utf8");
   } catch (e) {
@@ -450,15 +457,35 @@ function run(driver: string, tlsDir: string, helpers: string = ""): Run {
   const binary = built(tmp, "server", server());
   const err = join(tmp, "stderr");
   const done = join(tmp, "facts");
-  const drv = built(tmp, "drive", `${prelude()}\n${helpers}\nasync function drive(facts: Mut<Facts>): Promise<void> throws Error | IoError | AbortError | TypeError {\nconst port = await listening();\n${driver}\n}\n`);
+  const drv = built(
+    tmp,
+    "drive",
+    `${prelude()}\n${helpers}\nasync function drive(facts: Mut<Facts>): Promise<void> throws Error | IoError | AbortError | TypeError {\nconst port = await listening();\n${driver}\n}\n`,
+  );
   const script = `"$3" $$ "$1" "$4" > /dev/null 2>&1 &
 exec env FISH_LEAKS=1 "$2" "$5" 2> "$1"`;
-  const ran = spawnSync("sh", ["-c", script, "sh", err, binary, drv, done, tlsDir]);
+  const ran = spawnSync("sh", [
+    "-c",
+    script,
+    "sh",
+    err,
+    binary,
+    drv,
+    done,
+    tlsDir,
+  ]);
   // The driver writes its facts once it is done, which may be just after the server exits.
-  spawnSync("sh", ["-c", `n=0; while [ ! -e "$1" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n + 1)); done`, "sh", done]);
-  const stderr = existsSync(err) ? readText(err) : "";
+  spawnSync("sh", [
+    "-c",
+    `n=0; while [ ! -e "$1" ] && [ $n -lt 100 ]; do sleep 0.05; n=$((n + 1)); done`,
+    "sh",
+    done,
+  ]);
+  const stderr = existsSync(err) ? readTextFile(err) : "";
   assert(!stderr.includes("fish: leaked"), `the server leaked:\n${stderr}`);
-  const facts = existsSync(done) ? readText(done) : "error\t\"the driver never finished\"";
+  const facts = existsSync(done)
+    ? readTextFile(done)
+    : 'error\t"the driver never finished"';
   removed(tmp);
   return { code: ran.status, signal: ran.signal, stderr, facts };
 }
@@ -476,18 +503,28 @@ function fact(r: Ref<Run>, name: string): string {
     } catch (e) {
       assert(false, `an unreadable fact: ${l}`);
     }
-    assert(key !== "error", `the driver failed: ${value}\nthe server's stderr:\n${r.stderr}`);
+    assert(
+      key !== "error",
+      `the driver failed: ${value}\nthe server's stderr:\n${r.stderr}`,
+    );
     if (key === name) found = value;
   }
   return found;
 }
 
 function exitedWith(r: Ref<Run>, code: i64): void {
-  same(`${JSON.stringify(r.code)} ${JSON.stringify(r.signal)}`, `${code} null`, `the server's exit code and signal (stderr: ${r.stderr})`);
+  same(
+    `${JSON.stringify(r.code)} ${JSON.stringify(r.signal)}`,
+    `${code} null`,
+    `the server's exit code and signal (stderr: ${r.stderr})`,
+  );
 }
 
-test("text, binary and large messages echo, and the client's close is answered", () => {
-  const r = run(String.raw`let c = await client(port, "/echo");
+test(
+  "text, binary and large messages echo, and the client's close is answered",
+  () => {
+    const r = run(
+      String.raw`let c = await client(port, "/echo");
 await send(c, 1, utf8("hello"));
 await send(c, 2, [1, 2, 255]);
 await send(c, 1, utf8("é".repeat(40000)));
@@ -499,15 +536,26 @@ facts.set("first", "[" + c.events.slice(0, 2).join(",") + "]");
 facts.set("large", large);
 // A close whose payload holds a code also holds a reason, though it may be empty.
 facts.set("close", "[\"close\"," + String(c.closeCode) + "," + (c.closeCode === 1005 || c.closeCode === 1006 ? "\"none\"" : "\"string\"") + "]");
-await stop();`, "");
-  same(fact(r, "first"), `["hello",[1,2,255]]`, "the first two echoes");
-  same(fact(r, "large"), "é".repeat(40000), "the large echo");
-  same(fact(r, "close"), `["close",1000,"string"]`, "the close, with a string reason");
-  exitedWith(r, 0);
-}, { timeout: 60_000 });
+await stop();`,
+      "",
+    );
+    same(fact(r, "first"), `["hello",[1,2,255]]`, "the first two echoes");
+    same(fact(r, "large"), "é".repeat(40000), "the large echo");
+    same(
+      fact(r, "close"),
+      `["close",1000,"string"]`,
+      "the close, with a string reason",
+    );
+    exitedWith(r, 0);
+  },
+  { timeout: 60_000 },
+);
 
-test("path params, mounted routers and their middleware apply before the upgrade", () => {
-  const r = run(String.raw`let room = await client(port, "/room/a%20b");
+test(
+  "path params, mounted routers and their middleware apply before the upgrade",
+  () => {
+    const r = run(
+      String.raw`let room = await client(port, "/room/a%20b");
 const greeting = await received(room);
 facts.set("room", greeting);
 const _room = await close(room);
@@ -534,7 +582,9 @@ for (const line of ["HEAD /echo HTTP/1.1", "GET /echo HTTP/1.0"]) {
 }
 facts.set("head", heads[0]);
 facts.set("http10", heads[1]);
-await stop();`, "", String.raw`// The status of the answer to a GET of /echo with fields, and the header name's value, as JSON's
+await stop();`,
+      "",
+      String.raw`// The status of the answer to a GET of /echo with fields, and the header name's value, as JSON's
 // [status, value], or the status alone when name is empty. fetch would replace the request's
 // Connection field with its own.
 async function answered(port: i64, fields: string, name: string): Promise<string> throws Error | IoError | AbortError {
@@ -546,34 +596,80 @@ async function answered(port: i64, fields: string, name: string): Promise<string
   let value = "null";
   for (const l of lines) if (l.toLowerCase().startsWith(name + ":")) value = JSON.stringify(l.slice((name.length + 1) as i64).trim());
   return "[" + status + "," + value + "]";
-}`);
-  same(fact(r, "room"), "hi a b", "the room's greeting");
-  assert(fact(r, "refused").startsWith("HTTP/1.1 401 Unauthorized"), `the refused upgrade's head: ${fact(r, "refused")}`);
-  same(fact(r, "inside"), "inside", "the mounted router's greeting");
-  same(fact(r, "plain"), `[426,"websocket"]`, "a plain GET's status and upgrade header");
-  same(fact(r, "version"), `[426,"13"]`, "a wrong version's status and version header");
-  same(fact(r, "key"), "400", "a bad key's status");
-  assert(fact(r, "head").startsWith("HTTP/1.1 405 Method Not Allowed\r\n"), `a HEAD's head: ${fact(r, "head")}`);
-  assert(fact(r, "http10").startsWith("HTTP/1.1 400 Bad Request\r\n"), `an HTTP/1.0 GET's head: ${fact(r, "http10")}`);
-}, { timeout: 60_000 });
+}`,
+    );
+    same(fact(r, "room"), "hi a b", "the room's greeting");
+    assert(
+      fact(r, "refused").startsWith("HTTP/1.1 401 Unauthorized"),
+      `the refused upgrade's head: ${fact(r, "refused")}`,
+    );
+    same(fact(r, "inside"), "inside", "the mounted router's greeting");
+    same(
+      fact(r, "plain"),
+      `[426,"websocket"]`,
+      "a plain GET's status and upgrade header",
+    );
+    same(
+      fact(r, "version"),
+      `[426,"13"]`,
+      "a wrong version's status and version header",
+    );
+    same(fact(r, "key"), "400", "a bad key's status");
+    assert(
+      fact(r, "head").startsWith("HTTP/1.1 405 Method Not Allowed\r\n"),
+      `a HEAD's head: ${fact(r, "head")}`,
+    );
+    assert(
+      fact(r, "http10").startsWith("HTTP/1.1 400 Bad Request\r\n"),
+      `an HTTP/1.0 GET's head: ${fact(r, "http10")}`,
+    );
+  },
+  { timeout: 60_000 },
+);
 
-test("the handshake's accept key is RFC 6455's, and no extension or subprotocol is agreed", () => {
-  const r = run(String.raw`let c = await rawClient(port, "/echo", "Sec-WebSocket-Extensions: permessage-deflate\r\nSec-WebSocket-Protocol: chat\r\n");
+test(
+  "the handshake's accept key is RFC 6455's, permessage-deflate is agreed with no context takeover, and no subprotocol",
+  () => {
+    const r = run(
+      String.raw`let c = await rawClient(port, "/echo", "Sec-WebSocket-Extensions: permessage-deflate\r\nSec-WebSocket-Protocol: chat\r\n");
 facts.set("head", c.head);
 await send(c, 8, [3, 232]);
 const after = await rest(c);
 facts.set("rest", after);
-await stop();`, "");
-  const head = fact(r, "head");
-  assert(head.startsWith("HTTP/1.1 101 Switching Protocols\r\n"), `the head: ${head}`);
-  assert(head.includes("\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"), `no accept key in: ${head}`);
-  assert(!head.toLowerCase().includes("sec-websocket-extensions"), `an extension agreed in: ${head}`);
-  assert(!head.toLowerCase().includes("sec-websocket-protocol"), `a subprotocol agreed in: ${head}`);
-  same(fact(r, "rest"), `[[8,"1000 "]]`, "the frames after the close");
-}, { timeout: 60_000 });
+await stop();`,
+      "",
+    );
+    const head = fact(r, "head");
+    assert(
+      head.startsWith("HTTP/1.1 101 Switching Protocols\r\n"),
+      `the head: ${head}`,
+    );
+    assert(
+      head.includes(
+        "\r\nsec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n",
+      ),
+      `no accept key in: ${head}`,
+    );
+    assert(
+      head.includes(
+        "\r\nsec-websocket-extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover\r\n",
+      ),
+      `no permessage-deflate agreed in: ${head}`,
+    );
+    assert(
+      !head.toLowerCase().includes("sec-websocket-protocol"),
+      `a subprotocol agreed in: ${head}`,
+    );
+    same(fact(r, "rest"), `[[8,"1000 "]]`, "the frames after the close");
+  },
+  { timeout: 60_000 },
+);
 
-test("fragments make one message, even splitting a character, pings get pongs between them, the 8-byte length form reads, and a close is echoed", () => {
-  const r = run(String.raw`let c = await rawClient(port, "/echo");
+test(
+  "fragments make one message, even splitting a character, pings get pongs between them, the 8-byte length form reads, and a close is echoed",
+  () => {
+    const r = run(
+      String.raw`let c = await rawClient(port, "/echo");
 await send(c, 1, utf8("frag"), false);
 await send(c, 9, utf8("are you there"));
 await send(c, 0, utf8("men"), false);
@@ -586,41 +682,118 @@ await send(c, 0, [0xa9]);
 await send(c, 8, [11, 184, ...utf8("later")]);
 const after = await rest(c);
 facts.set("rest", after);
-await stop();`, "");
-  same(fact(r, "rest"), `[[10,"are you there"],[1,"fragmented"],[2,"\\u0007\\b\\t"],[2,"\\u0005\\u0006"],[1,"é"],[8,"3000 "]]`, "the server's frames");
-}, { timeout: 60_000 });
+await stop();`,
+      "",
+    );
+    same(
+      fact(r, "rest"),
+      `[[10,"are you there"],[1,"fragmented"],[2,"\\u0007\\b\\t"],[2,"\\u0005\\u0006"],[1,"é"],[8,"3000 "]]`,
+      "the server's frames",
+    );
+  },
+  { timeout: 60_000 },
+);
 
 // Each case: the path, what the raw client sends, and the close the server answers with.
 function protocolCases(): [string, string, string][] {
   return [
-    ["/echo", `await send(c, 1, utf8("plain"), true, false)`, "1002 a client's frames must be masked"],
-    ["/echo", `await send(c, 1, [0xc3, 0x28])`, "1007 a text message must be UTF-8"],
-    ["/echo", `await send(c, 1, [0xed, 0xa0, 0x80])`, "1007 a text message must be UTF-8"],
-    ["/echo", `await send(c, 0, utf8("orphan"))`, "1002 a continuation frame with no message to continue"],
-    ["/echo", `await send(c, 1, utf8("a"), false); await send(c, 1, utf8("b"))`, "1002 a new message began before the last one ended"],
-    ["/echo", `await send(c, 9, utf8("x"), false)`, "1002 control frames are whole and at most 125 bytes"],
+    [
+      "/echo",
+      `await send(c, 1, utf8("plain"), true, false)`,
+      "1002 a client's frames must be masked",
+    ],
+    [
+      "/echo",
+      `await send(c, 1, [0xc3, 0x28])`,
+      "1007 a text message must be UTF-8",
+    ],
+    [
+      "/echo",
+      `await send(c, 1, [0xed, 0xa0, 0x80])`,
+      "1007 a text message must be UTF-8",
+    ],
+    [
+      "/echo",
+      `await send(c, 0, utf8("orphan"))`,
+      "1002 a continuation frame with no message to continue",
+    ],
+    [
+      "/echo",
+      `await send(c, 1, utf8("a"), false); await send(c, 1, utf8("b"))`,
+      "1002 a new message began before the last one ended",
+    ],
+    [
+      "/echo",
+      `await send(c, 9, utf8("x"), false)`,
+      "1002 control frames are whole and at most 125 bytes",
+    ],
     ["/echo", `await send(c, 3, utf8("x"))`, "1002 unknown opcode"],
-    ["/echo", `await send(c, 8, [3, 237])`, "1002 a close code the protocol doesn't allow"],
+    [
+      "/echo",
+      `await send(c, 8, [3, 237])`,
+      "1002 a close code the protocol doesn't allow",
+    ],
     ["/small", `await send(c, 2, zeros(11))`, "1009 message too big"],
-    ["/small", `await send(c, 1, utf8("123456"), false); await send(c, 0, utf8("78901"))`, "1009 message too big"],
+    [
+      "/small",
+      `await send(c, 1, utf8("123456"), false); await send(c, 0, utf8("78901"))`,
+      "1009 message too big",
+    ],
     ["/small", `await send(c, 1, utf8("flood"))`, "1013 send buffer full"],
-    ["/echo", `await send(c, 1, [0xc0, 0x80])`, "1007 a text message must be UTF-8"],
-    ["/echo", `await send(c, 1, [0xe0, 0x80, 0x80])`, "1007 a text message must be UTF-8"],
-    ["/echo", `await send(c, 1, [0xf4, 0x90, 0x80, 0x80])`, "1007 a text message must be UTF-8"],
-    ["/echo", `await send(c, 1, [0x61, 0xe2, 0x82])`, "1007 a text message must be UTF-8"],
-    ["/echo", `await send(c, 8, [3, 232, 0xc0, 0x80])`, "1007 a close reason must be UTF-8"],
-    ["/small", `await send(c, 2, zeros(11), true, true, 11)`, "1009 message too big"],
-    ["/echo", `await send(c, 2, [], true, true, 0x8000000000000000)`, "1009 message too big"],
+    [
+      "/echo",
+      `await send(c, 1, [0xc0, 0x80])`,
+      "1007 a text message must be UTF-8",
+    ],
+    [
+      "/echo",
+      `await send(c, 1, [0xe0, 0x80, 0x80])`,
+      "1007 a text message must be UTF-8",
+    ],
+    [
+      "/echo",
+      `await send(c, 1, [0xf4, 0x90, 0x80, 0x80])`,
+      "1007 a text message must be UTF-8",
+    ],
+    [
+      "/echo",
+      `await send(c, 1, [0x61, 0xe2, 0x82])`,
+      "1007 a text message must be UTF-8",
+    ],
+    [
+      "/echo",
+      `await send(c, 8, [3, 232, 0xc0, 0x80])`,
+      "1007 a close reason must be UTF-8",
+    ],
+    [
+      "/small",
+      `await send(c, 2, zeros(11), true, true, 11)`,
+      "1009 message too big",
+    ],
+    [
+      "/echo",
+      `await send(c, 2, [], true, true, 0x8000000000000000)`,
+      "1009 message too big",
+    ],
     // A continuation claiming the largest length a frame can, after a fragment.
-    ["/echo", `await send(c, 1, utf8("a"), false); await send(c, 0, [], true, true, 0x7fffffffffffffff)`, "1009 message too big"],
+    [
+      "/echo",
+      `await send(c, 1, utf8("a"), false); await send(c, 0, [], true, true, 0x7fffffffffffffff)`,
+      "1009 message too big",
+    ],
   ];
 }
 
-test("protocol errors close the connection with RFC 6455's codes", () => {
-  const cases = protocolCases();
-  const paths = cases.map(([path, _act, _close]) => JSON.stringify(path));
-  const acts = cases.map(([_path, act, _close], i) => `if (i === ${i}) {\n    ${act};\n  }`);
-  const r = run(`const paths: string[] = [${paths.join(", ")}];
+test(
+  "protocol errors close the connection with RFC 6455's codes",
+  () => {
+    const cases = protocolCases();
+    const paths = cases.map(([path, _act, _close]) => JSON.stringify(path));
+    const acts = cases.map(
+      ([_path, act, _close], i) => `if (i === ${i}) {\n    ${act};\n  }`,
+    );
+    const r = run(
+      `const paths: string[] = [${paths.join(", ")}];
 let lasts: string[] = [];
 for (let i: usize = 0; i < paths.length; i++) {
   let c = await rawClient(port, paths[i]);
@@ -636,20 +809,37 @@ await send(after, 1, utf8("still serving"));
 const echo = await received(after);
 facts.set("after", echo);
 const _after = await close(after);
-await stop();`, "");
-  const lasts = fact(r, "lasts").split("\n");
-  let wrong: string[] = [];
-  for (let i: usize = 0; i < cases.length; i++) {
-    const want = JSON.stringify([8, cases[i][2]]);
-    const got = i < lasts.length ? lasts[i] : "(nothing)";
-    if (got !== want) wrong.push(`${cases[i][0]} ${cases[i][1]}: expected ${want}, got ${got}`);
-  }
-  assert(wrong.length === 0, `${wrong.length} cases closed otherwise:\n${wrong.join("\n")}`);
-  same(fact(r, "after"), "still serving", "the echo after the protocol errors");
-}, { timeout: 60_000 });
+await stop();`,
+      "",
+    );
+    const lasts = fact(r, "lasts").split("\n");
+    let wrong: string[] = [];
+    for (let i: usize = 0; i < cases.length; i++) {
+      const want = JSON.stringify([8, cases[i][2]]);
+      const got = i < lasts.length ? lasts[i] : "(nothing)";
+      if (got !== want)
+        wrong.push(
+          `${cases[i][0]} ${cases[i][1]}: expected ${want}, got ${got}`,
+        );
+    }
+    assert(
+      wrong.length === 0,
+      `${wrong.length} cases closed otherwise:\n${wrong.join("\n")}`,
+    );
+    same(
+      fact(r, "after"),
+      "still serving",
+      "the echo after the protocol errors",
+    );
+  },
+  { timeout: 60_000 },
+);
 
-test("pongs to a client that stops reading count against maxBuffered, closing with 1013", () => {
-  const r = run(String.raw`let c = await rawClient(port, "/small");
+test(
+  "pongs to a client that stops reading count against maxBuffered, closing with 1013",
+  () => {
+    const r = run(
+      String.raw`let c = await rawClient(port, "/small");
 let ping: u8[] = [0x89, 125 | 128, 1, 2, 3, 4];
 for (let i = 0; i < 125; i++) ping.push(7);
 let batch: u8[] = [];
@@ -665,7 +855,9 @@ for (let i: usize = 0; i + 1 < seen.length; i++) {
   if (!opcodes.includes(opcode)) opcodes.push(opcode);
 }
 facts.set("before", "[" + opcodes.join(",") + "]");
-await stop();`, "", String.raw`async function flood(sock: TcpStream, batch: u8[]): Promise<void> {
+await stop();`,
+      "",
+      String.raw`async function flood(sock: TcpStream, batch: u8[]): Promise<void> {
   for (let i = 0; i < 40; i++) {
     try {
       await sock.write(batch.slice(), AbortSignal.timeout(5000));
@@ -674,14 +866,23 @@ await stop();`, "", String.raw`async function flood(sock: TcpStream, batch: u8[]
     }
     await sleep(5);
   }
-}`);
-  same(fact(r, "last"), `[8,"1013 send buffer full"]`, "the last frame");
-  const before = fact(r, "before");
-  assert(before === "[10]" || before === "[]", `frames other than pongs before the close: ${before}`);
-}, { timeout: 60_000 });
+}`,
+    );
+    same(fact(r, "last"), `[8,"1013 send buffer full"]`, "the last frame");
+    const before = fact(r, "before");
+    assert(
+      before === "[10]" || before === "[]",
+      `frames other than pongs before the close: ${before}`,
+    );
+  },
+  { timeout: 60_000 },
+);
 
-test("another task sends through a sender, and sends after the close are dropped", () => {
-  const r = run(String.raw`let push = await client(port, "/push");
+test(
+  "another task sends through a sender, and sends after the close are dropped",
+  () => {
+    const r = run(
+      String.raw`let push = await client(port, "/push");
 const pushed = await received(push);
 facts.set("push", pushed);
 const _push = await close(push);
@@ -691,13 +892,20 @@ facts.set("rest", after);
 await send(closing, 1, utf8("still read"));
 await send(closing, 8, [15, 160]);
 await ended(closing);
-await stop();`, "");
-  same(fact(r, "push"), "from another task", "the other task's message");
-  same(fact(r, "rest"), `[[8,"4000 bye"]]`, "the frames up to the close");
-}, { timeout: 60_000 });
+await stop();`,
+      "",
+    );
+    same(fact(r, "push"), "from another task", "the other task's message");
+    same(fact(r, "rest"), `[[8,"4000 bye"]]`, "the frames up to the close");
+  },
+  { timeout: 60_000 },
+);
 
-test("a handler that returns closes with 1000, and one that panics with 1011, as a reserved close code does", () => {
-  const r = run(String.raw`let done = await client(port, "/return");
+test(
+  "a handler that returns closes with 1000, and one that panics with 1011, as a reserved close code does",
+  () => {
+    const r = run(
+      String.raw`let done = await client(port, "/return");
 const returned = await closed(done);
 facts.set("done", returned);
 let panicked = await client(port, "/panic");
@@ -707,16 +915,43 @@ facts.set("panicked", gaveUp);
 let reserved = await client(port, "/badclose");
 const bad = await closed(reserved);
 facts.set("reserved", bad);
-await stop();`, "");
-  same(fact(r, "done"), `["one",["close",1000,""]]`, "the returning handler's events");
-  same(fact(r, "panicked"), `[["close",1011,""]]`, "the panicking handler's events");
-  same(fact(r, "reserved"), `[["close",1011,""]]`, "the reserved close code's events");
-  assert(r.stderr.includes("the handler gave up"), `no panic message in:\n${r.stderr}`);
-  assert(r.stderr.includes("a WebSocket close code is 1000 or one of 3000 to 4999, not 1006"), `no close code panic in:\n${r.stderr}`);
-}, { timeout: 60_000 });
+await stop();`,
+      "",
+    );
+    same(
+      fact(r, "done"),
+      `["one",["close",1000,""]]`,
+      "the returning handler's events",
+    );
+    same(
+      fact(r, "panicked"),
+      `[["close",1011,""]]`,
+      "the panicking handler's events",
+    );
+    same(
+      fact(r, "reserved"),
+      `[["close",1011,""]]`,
+      "the reserved close code's events",
+    );
+    assert(
+      r.stderr.includes("the handler gave up"),
+      `no panic message in:\n${r.stderr}`,
+    );
+    assert(
+      r.stderr.includes(
+        "a WebSocket close code is 1000 or one of 3000 to 4999, not 1006",
+      ),
+      `no close code panic in:\n${r.stderr}`,
+    );
+  },
+  { timeout: 60_000 },
+);
 
-test("a silent client is pinged after the idle timeout, then dropped", () => {
-  const r = run(String.raw`let c = await rawClient(port, "/small");
+test(
+  "a silent client is pinged after the idle timeout, then dropped",
+  () => {
+    const r = run(
+      String.raw`let c = await rawClient(port, "/small");
 const ping = await frame(c);
 facts.set("ping", ping === null ? "null" : String(ping.opcode));
 const next = await frame(c);
@@ -728,31 +963,49 @@ await send(kept, 1, utf8("still here"));
 const echo = await received(kept);
 facts.set("kept", echo);
 const _kept = await close(kept);
-await stop();`, "");
-  same(fact(r, "ping"), "9", "the first frame's opcode");
-  same(fact(r, "next"), "null", "what follows the ping");
-  same(fact(r, "kept"), "still here", "the answering client's echo");
-}, { timeout: 60_000 });
+await stop();`,
+      "",
+    );
+    same(fact(r, "ping"), "9", "the first frame's opcode");
+    same(fact(r, "next"), "null", "what follows the ping");
+    same(fact(r, "kept"), "still here", "the answering client's echo");
+  },
+  { timeout: 60_000 },
+);
 
-test("stopping the server closes open WebSockets with 1001", () => {
-  const r = run(String.raw`let c = await client(port, "/echo");
+test(
+  "stopping the server closes open WebSockets with 1001",
+  () => {
+    const r = run(
+      String.raw`let c = await client(port, "/echo");
 await stop();
 const events = await closed(c);
-facts.set("events", events);`, "");
-  same(fact(r, "events"), `[["close",1001,""]]`, "the client's events");
-  exitedWith(r, 0);
-  assert(r.stderr.includes("stopped"), `serve never returned:\n${r.stderr}`);
-}, { timeout: 60_000 });
+facts.set("events", events);`,
+      "",
+    );
+    same(fact(r, "events"), `[["close",1001,""]]`, "the client's events");
+    exitedWith(r, 0);
+    assert(r.stderr.includes("stopped"), `serve never returned:\n${r.stderr}`);
+  },
+  { timeout: 60_000 },
+);
 
-test("wss: WebSockets over the server's TLS", () => {
-  const fixtures = join(root(), "tests", "fixtures", "tls");
-  const r = run(`const ca = await spawnBlocking(() => readFileSync(${JSON.stringify(join(fixtures, "ca.pem"))}, "utf8"));
+test(
+  "wss: WebSockets over the server's TLS",
+  () => {
+    const fixtures = join(root(), "tests", "fixtures", "tls");
+    const r = run(
+      `const ca = await spawnBlocking(() => readFileSync(${JSON.stringify(join(fixtures, "ca.pem"))}, "utf8"));
 const sock = await tls.connect("localhost", port, { ca: ca });
 let c = await opened(sock, "localhost:" + String(port), "/echo", "");
 await send(c, 1, utf8("secret"));
 const echo = await received(c);
 const _all = await close(c);
 facts.set("echo", echo);
-await stop();`, fixtures);
-  same(fact(r, "echo"), "secret", "the echo over TLS");
-}, { timeout: 60_000 });
+await stop();`,
+      fixtures,
+    );
+    same(fact(r, "echo"), "secret", "the echo over TLS");
+  },
+  { timeout: 60_000 },
+);

@@ -76,3 +76,28 @@ class Tracked {
 
 function main() {}
 // error: a 'clone' method must take no parameters and return 'Tracked', since it replaces the compiler's copy
+// case: structured_clone
+// expect: 1 9 [1,2] [1,2,3]
+// expect: 1 7 true
+// `structuredClone(x)` is a deep `x.clone()`: changing the copy leaves the original as it was.
+type Point = { x: i64; y: i64; tags: i64[] }
+function main() {
+  const p: Point = { x: 1, y: 2, tags: [1, 2] }
+  let q = structuredClone(p)
+  q.x = 9
+  q.tags.push(3)
+  console.log(p.x, q.x, JSON.stringify(p.tags), JSON.stringify(q.tags))
+  const m = new Map<string, i64>([["ann", 7]])
+  const n = structuredClone(m)
+  console.log(n.size, n.get("ann") ?? 0, structuredClone("s") === "s")
+}
+// case: structured_clone_handle
+// error: 'structuredClone' copies as 'clone()' does: can't clone a JoinHandle, or a value holding one
+async function work(s: string): Promise<string> { return s + "!"; }
+async function main() { const o = { h: spawn(work("a")), n: 1 }; const q = structuredClone(o); const v = await o.h; }
+// case: structured_clone_function
+// error: 'structuredClone' copies as 'clone()' does: can't clone a value holding a Dyn
+function main() { const o = { f: (x: i64) => x + 1, n: 1 }; const q = structuredClone(o); }
+// case: structured_clone_options
+// error: 'structuredClone' options are not supported yet
+function main() { const q = structuredClone([1], { transfer: [] }); }

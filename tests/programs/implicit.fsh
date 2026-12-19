@@ -61,3 +61,37 @@ function main() {
 }
 // expect: -1 -1 7
 // expect: 15 1
+// case: implicit_closure_interface
+interface Shape {
+  area(): i64
+}
+
+class Square {
+  constructor(public side: i64) {}
+  area(): i64 {
+    return this.side * this.side
+  }
+}
+
+class Rect {
+  constructor(public w: i64, public h: i64) {}
+  area(): i64 {
+    return this.w * this.h
+  }
+}
+
+function main() {
+  const scale = 10
+  const f = (x: Shape) => x.area() * scale
+  print(f(new Square(3)), f(new Rect(2, 5)))
+  const g = (a: Shape, b: Ref<Shape>): i64 => a.area() + b.area()
+  const r = new Rect(1, 4)
+  print(g(new Square(2), r), r.w)
+  function total(s: Shape): i64 {
+    return s.area() + scale
+  }
+  print(total(new Square(4)), total(new Rect(3, 3)))
+}
+// expect: 90 100
+// expect: 8 1
+// expect: 26 19

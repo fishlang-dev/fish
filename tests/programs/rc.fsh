@@ -151,6 +151,7 @@ function main() {
   const back = a.parent.upgrade();
   console.log(none.upgrade() === null, back !== null);
 }
+// spec: memory.graphs normative
 // case: rc_weak_field
 // error: a 'Weak' reaches its value only through 'upgrade()', which gives an 'Rc' while one is left, as in 'const p = w.upgrade()'
 function main() {

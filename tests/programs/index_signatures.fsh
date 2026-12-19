@@ -150,3 +150,34 @@ function main() {
   show({ tags: { b: "2" }, env: { b: "2" } });
   show({ tags: {} });
 }
+// case: index_signatures_spread_keys
+// expect: { a: 1, b: 5, c: 3, x: 4 }
+// expect: { a: 1, b: 2 }
+// expect: { size: 0, a: 1, b: 2 }
+// expect: { k1: 10, k2: 20 }
+// A dictionary spread into a dictionary literal puts its entries in where it is written, and a
+// computed key is read as the program runs; a key written again keeps its first place.
+type D = Record<string, i64>;
+function withSize(d: Ref<D>): D { return { size: 0, ...d }; }
+function main() {
+  const base: D = { a: 1, b: 2 };
+  const key = "x";
+  const more: D = { ...base, c: 3, [key]: 4, b: 5 };
+  console.log(more);
+  console.log(base);
+  console.log(withSize(base));
+  let made: D = {};
+  for (const i of [1, 2]) {
+    const next: D = { ...made, [`k${i}`]: i * 10 };
+    made = next;
+  }
+  console.log(made);
+}
+// case: index_signatures_spread_object
+// error: only a dictionary spreads into a dictionary
+type D = Record<string, i64>;
+function main() { const o = { a: 1 }; const d: D = { ...o }; }
+// case: index_signatures_computed_key
+// error: a dictionary's keys are strings, not
+type D = Record<string, i64>;
+function main() { const k: i64 = 1; const d: D = { [k]: 2 }; }

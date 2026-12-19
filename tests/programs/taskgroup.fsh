@@ -354,3 +354,82 @@ async function main() {
   });
   console.log(text, done.n.load());
 }
+// case: taskgroup_limit
+// expect: 45 0
+// expect: after group
+async function work(st: shared<{ running: Atomic<i64>; over: Atomic<i64>; sum: Atomic<i64> }>, n: i64) {
+  const now = st.running.add(1) + 1;
+  if (now > 2) st.over.add(1);
+  await sleep(10);
+  st.sum.add(n);
+  st.running.add(-1);
+}
+async function main() {
+  const st = shared({ running: new Atomic(0), over: new Atomic(0), sum: new Atomic(0) });
+  const mine = st.clone();
+  await taskGroup({ maxConcurrent: 2 }, async (group) => {
+    for (let i = 0; i < 10; i++) group.spawn(work(mine.clone(), i));
+  });
+  console.log(st.sum.load(), st.over.load());
+  console.log("after group");
+}
+// case: taskgroup_limit_order
+// expect: 0
+// expect: 1
+// expect: 2
+// expect: 3
+// expect: done
+async function step(n: i64) {
+  await sleep(40 - n * 10);
+  console.log(n);
+}
+async function main() {
+  const maxConcurrent = 1;
+  await taskGroup({ maxConcurrent }, async (group) => {
+    for (let i = 0; i < 4; i++) group.spawn(step(i));
+  });
+  console.log("done");
+}
+// case: taskgroup_limit_error
+// expect: queued true
+// expect: queued true
+// expect: caught refused
+class Refused {
+  why: string;
+  constructor(why: string) {
+    this.why = why;
+  }
+}
+async function fail(): Promise<void> throws Refused {
+  await sleep(20);
+  throw new Refused("refused");
+}
+async function queued(signal: AbortSignal) {
+  console.log("queued", signal.aborted);
+}
+async function main() {
+  try {
+    await taskGroup({ maxConcurrent: 1 }, async (group) => {
+      group.spawn(fail());
+      group.spawn(queued(group.signal));
+      group.spawn(queued(group.signal));
+    });
+  } catch (e) {
+    console.log("caught", e.why);
+  }
+}
+// case: taskgroup_limit_zero
+// panic: maxConcurrent must be at least 1
+async function main() {
+  const n = 0;
+  await taskGroup({ maxConcurrent: n }, async (group) => {
+    await yieldNow();
+  });
+}
+// case: taskgroup_bad_options
+// error: 'taskGroup' takes its options as '{ maxConcurrent: n }' written in place
+async function main() {
+  await taskGroup({ limit: 2 }, async (group) => {
+    await yieldNow();
+  });
+}

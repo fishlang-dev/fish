@@ -1,0 +1,6 @@
+[package]
+name = "capabilities-listed"
+version = "0.1.0"
+
+[dependencies]
+files = { path = "files", capabilities = ["unsafe"] }

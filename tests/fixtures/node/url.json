@@ -1,0 +1,354 @@
+{
+ "source": "Node v24.10.0, test/parallel/test-url-fileurltopath.js, test-url-pathtofileurl.js and test-url-domain-ascii-unicode.js, the calls made with one string or URL and what each gave; relative paths resolve against /usr",
+ "cases": [
+  {
+   "call": "pathToFileURL(\"test/\").href",
+   "expected": "file:///usr/test/"
+  },
+  {
+   "call": "pathToFileURL(\"test\\\\\").href",
+   "expected": "file:///usr/test%5C"
+  },
+  {
+   "call": "pathToFileURL(\"test/%\").href",
+   "expected": "file:///usr/test/%25"
+  },
+  {
+   "call": "pathToFileURL(\"\\\\\\\\nas\\\\share\\\\path.txt\").href",
+   "expected": "file:///usr/%5C%5Cnas%5Cshare%5Cpath.txt"
+  },
+  {
+   "call": "pathToFileURL(\"/foo\").href",
+   "expected": "file:///foo"
+  },
+  {
+   "call": "pathToFileURL(\"/FOO\").href",
+   "expected": "file:///FOO"
+  },
+  {
+   "call": "pathToFileURL(\"/dir/foo\").href",
+   "expected": "file:///dir/foo"
+  },
+  {
+   "call": "pathToFileURL(\"/dir/\").href",
+   "expected": "file:///dir/"
+  },
+  {
+   "call": "pathToFileURL(\"/foo.mjs\").href",
+   "expected": "file:///foo.mjs"
+  },
+  {
+   "call": "pathToFileURL(\"/foo bar\").href",
+   "expected": "file:///foo%20bar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo?bar\").href",
+   "expected": "file:///foo%3Fbar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo#bar\").href",
+   "expected": "file:///foo%23bar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo&bar\").href",
+   "expected": "file:///foo&bar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo=bar\").href",
+   "expected": "file:///foo=bar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo:bar\").href",
+   "expected": "file:///foo:bar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo;bar\").href",
+   "expected": "file:///foo;bar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo%bar\").href",
+   "expected": "file:///foo%25bar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo\\\\bar\").href",
+   "expected": "file:///foo%5Cbar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo\\bbar\").href",
+   "expected": "file:///foo%08bar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo\\tbar\").href",
+   "expected": "file:///foo%09bar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo\\nbar\").href",
+   "expected": "file:///foo%0Abar"
+  },
+  {
+   "call": "pathToFileURL(\"/foo\\rbar\").href",
+   "expected": "file:///foo%0Dbar"
+  },
+  {
+   "call": "pathToFileURL(\"/fóóbàr\").href",
+   "expected": "file:///f%C3%B3%C3%B3b%C3%A0r"
+  },
+  {
+   "call": "pathToFileURL(\"/€\").href",
+   "expected": "file:///%E2%82%AC"
+  },
+  {
+   "call": "pathToFileURL(\"/🚀\").href",
+   "expected": "file:///%F0%9F%9A%80"
+  },
+  {
+   "call": "pathToFileURL(\"/foo\\r\\n\\t<>\\\"#%{}|^[\\\\~]`?bar\").href",
+   "expected": "file:///foo%0D%0A%09%3C%3E%22%23%25%7B%7D%7C%5E%5B%5C%7E%5D%60%3Fbar"
+  },
+  {
+   "call": "pathToFileURL(\"/🌃\").href",
+   "expected": "file:///%F0%9F%8C%83"
+  },
+  {
+   "call": "toPath(\"https://a/b/c\")",
+   "expected": "throws"
+  },
+  {
+   "call": "toPath(new URL(\"file://host/a\"))",
+   "expected": "throws"
+  },
+  {
+   "call": "toPath(\"file:///foo\")",
+   "expected": "/foo"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo\"))",
+   "expected": "/foo"
+  },
+  {
+   "call": "toPath(\"file:///FOO\")",
+   "expected": "/FOO"
+  },
+  {
+   "call": "toPath(new URL(\"file:///FOO\"))",
+   "expected": "/FOO"
+  },
+  {
+   "call": "toPath(\"file:///dir/foo\")",
+   "expected": "/dir/foo"
+  },
+  {
+   "call": "toPath(new URL(\"file:///dir/foo\"))",
+   "expected": "/dir/foo"
+  },
+  {
+   "call": "toPath(\"file:///dir/\")",
+   "expected": "/dir/"
+  },
+  {
+   "call": "toPath(new URL(\"file:///dir/\"))",
+   "expected": "/dir/"
+  },
+  {
+   "call": "toPath(\"file:///foo.mjs\")",
+   "expected": "/foo.mjs"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo.mjs\"))",
+   "expected": "/foo.mjs"
+  },
+  {
+   "call": "toPath(\"file:///foo%20bar\")",
+   "expected": "/foo bar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo%20bar\"))",
+   "expected": "/foo bar"
+  },
+  {
+   "call": "toPath(\"file:///foo%3Fbar\")",
+   "expected": "/foo?bar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo%3Fbar\"))",
+   "expected": "/foo?bar"
+  },
+  {
+   "call": "toPath(\"file:///foo%23bar\")",
+   "expected": "/foo#bar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo%23bar\"))",
+   "expected": "/foo#bar"
+  },
+  {
+   "call": "toPath(\"file:///foo&bar\")",
+   "expected": "/foo&bar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo&bar\"))",
+   "expected": "/foo&bar"
+  },
+  {
+   "call": "toPath(\"file:///foo=bar\")",
+   "expected": "/foo=bar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo=bar\"))",
+   "expected": "/foo=bar"
+  },
+  {
+   "call": "toPath(\"file:///foo:bar\")",
+   "expected": "/foo:bar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo:bar\"))",
+   "expected": "/foo:bar"
+  },
+  {
+   "call": "toPath(\"file:///foo;bar\")",
+   "expected": "/foo;bar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo;bar\"))",
+   "expected": "/foo;bar"
+  },
+  {
+   "call": "toPath(\"file:///foo%25bar\")",
+   "expected": "/foo%bar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo%25bar\"))",
+   "expected": "/foo%bar"
+  },
+  {
+   "call": "toPath(\"file:///foo%5Cbar\")",
+   "expected": "/foo\\bar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo%5Cbar\"))",
+   "expected": "/foo\\bar"
+  },
+  {
+   "call": "toPath(\"file:///foo%08bar\")",
+   "expected": "/foo\bbar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo%08bar\"))",
+   "expected": "/foo\bbar"
+  },
+  {
+   "call": "toPath(\"file:///foo%09bar\")",
+   "expected": "/foo\tbar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo%09bar\"))",
+   "expected": "/foo\tbar"
+  },
+  {
+   "call": "toPath(\"file:///foo%0Abar\")",
+   "expected": "/foo\nbar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo%0Abar\"))",
+   "expected": "/foo\nbar"
+  },
+  {
+   "call": "toPath(\"file:///foo%0Dbar\")",
+   "expected": "/foo\rbar"
+  },
+  {
+   "call": "toPath(new URL(\"file:///foo%0Dbar\"))",
+   "expected": "/foo\rbar"
+  },
+  {
+   "call": "toPath(\"file:///f%C3%B3%C3%B3b%C3%A0r\")",
+   "expected": "/fóóbàr"
+  },
+  {
+   "call": "toPath(new URL(\"file:///f%C3%B3%C3%B3b%C3%A0r\"))",
+   "expected": "/fóóbàr"
+  },
+  {
+   "call": "toPath(\"file:///%E2%82%AC\")",
+   "expected": "/€"
+  },
+  {
+   "call": "toPath(new URL(\"file:///%E2%82%AC\"))",
+   "expected": "/€"
+  },
+  {
+   "call": "toPath(\"file:///%F0%9F%9A%80\")",
+   "expected": "/🚀"
+  },
+  {
+   "call": "toPath(new URL(\"file:///%F0%9F%9A%80\"))",
+   "expected": "/🚀"
+  },
+  {
+   "call": "domainToASCII(\"ıíd\")",
+   "expected": "xn--d-iga7r"
+  },
+  {
+   "call": "domainToUnicode(\"xn--d-iga7r\")",
+   "expected": "ıíd"
+  },
+  {
+   "call": "domainToASCII(\"يٴ\")",
+   "expected": "xn--mhb8f"
+  },
+  {
+   "call": "domainToUnicode(\"xn--mhb8f\")",
+   "expected": "يٴ"
+  },
+  {
+   "call": "domainToASCII(\"www.ϧƽəʐ.com\")",
+   "expected": "www.xn--cja62apfr6c.com"
+  },
+  {
+   "call": "domainToUnicode(\"www.xn--cja62apfr6c.com\")",
+   "expected": "www.ϧƽəʐ.com"
+  },
+  {
+   "call": "domainToASCII(\"новини.com\")",
+   "expected": "xn--b1amarcd.com"
+  },
+  {
+   "call": "domainToUnicode(\"xn--b1amarcd.com\")",
+   "expected": "новини.com"
+  },
+  {
+   "call": "domainToASCII(\"名がドメイン.com\")",
+   "expected": "xn--v8jxj3d1dzdz08w.com"
+  },
+  {
+   "call": "domainToUnicode(\"xn--v8jxj3d1dzdz08w.com\")",
+   "expected": "名がドメイン.com"
+  },
+  {
+   "call": "domainToASCII(\"افغانستا.icom.museum\")",
+   "expected": "xn--mgbaal8b0b9b2b.icom.museum"
+  },
+  {
+   "call": "domainToUnicode(\"xn--mgbaal8b0b9b2b.icom.museum\")",
+   "expected": "افغانستا.icom.museum"
+  },
+  {
+   "call": "domainToASCII(\"الجزائر.icom.fake\")",
+   "expected": "xn--lgbbat1ad8j.icom.fake"
+  },
+  {
+   "call": "domainToUnicode(\"xn--lgbbat1ad8j.icom.fake\")",
+   "expected": "الجزائر.icom.fake"
+  },
+  {
+   "call": "domainToASCII(\"भारत.org\")",
+   "expected": "xn--h2brj9c.org"
+  },
+  {
+   "call": "domainToUnicode(\"xn--h2brj9c.org\")",
+   "expected": "भारत.org"
+  }
+ ],
+ "left": []
+}

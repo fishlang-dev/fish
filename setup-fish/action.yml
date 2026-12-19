@@ -1,0 +1,43 @@
+name: setup-fish
+description: Install a fishc release and a clang 15 or newer, and put both on PATH.
+inputs:
+  version:
+    description: The fishc release to install, as in 0.1.4, or latest.
+    default: latest
+  clang:
+    description: Find a clang 15 or newer, installing one with apt on Linux when there is none.
+    default: "true"
+  cache:
+    description: Keep the unpacked release, and the runtime objects fishc compiles once, in the Actions cache.
+    default: "true"
+outputs:
+  version:
+    description: The fishc version installed.
+    value: ${{ steps.resolve.outputs.version }}
+  fishc:
+    description: The path of the fishc binary.
+    value: ${{ steps.install.outputs.fishc }}
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: sh
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: sh "$GITHUB_ACTION_PATH/setup.sh" resolve
+    - if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ steps.resolve.outputs.home }}/${{ steps.resolve.outputs.name }}
+          ~/.cache/fish/objects
+        key: ${{ steps.resolve.outputs.name }}
+    # Before fishc, so install.sh's hello world has a clang to build with.
+    - if: inputs.clang == 'true'
+      shell: sh
+      run: sh "$GITHUB_ACTION_PATH/setup.sh" clang
+    - id: install
+      shell: sh
+      env:
+        INPUT_RESOLVED: ${{ steps.resolve.outputs.version }}
+      run: sh "$GITHUB_ACTION_PATH/setup.sh" install

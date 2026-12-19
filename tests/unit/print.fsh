@@ -1,13 +1,21 @@
 // Values printed by a Fish program and by the same program in
 // JavaScript under node, which must print the same text. A data enum has no JavaScript form, so its
 // line is written out.
-import { spawnSync } from "node:child_process";
-import { built, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
+import { spawnSync } from "std:child_process";
+import {
+  built,
+  ranFor,
+  reference,
+  removed,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 function fish(): string {
   return `type P = { name: string; tags: string[]; n?: i64; v: i64 | null };
 class Point { constructor(public x: i64, public y: i64) {} }
-class Named extends Point { #hidden: i64 = 1; constructor(public label: string) { super(1, 2); } }
+@allow("dead-code") class Named extends Point { #hidden: i64 = 1; constructor(public label: string) { super(1, 2); } }
 enum Color { Red = "red", Green = "green" }
 enum Num { One = 1, Two = 2 }
 enum Shape { Circle(f64), Rect(i64, i64), Dot }
@@ -56,12 +64,18 @@ console.log(Array.from({ length: 130 }, (_, i) => i));
 `;
 }
 
-test("console.log prints values as node prints them", () => {
-  const dir = scratch("fish-print-");
-  const out = built(dir, "main", fish());
-  const ran = spawnSync("env", ["FISH_LEAKS=1", out]);
-  const want = reference("print-values", node(), () => ranFor("node", ["-e", node()]));
-  same(text(ran.stdout), want.stdout, "the output");
-  same(text(ran.stderr), "", "the program's stderr");
-  removed(dir);
-}, { timeout: 30_000 });
+test(
+  "console.log prints values as node prints them",
+  () => {
+    const dir = scratch("fish-print-");
+    const out = built(dir, "main", fish());
+    const ran = spawnSync("env", ["FISH_LEAKS=1", out]);
+    const want = reference("print-values", node(), () =>
+      ranFor("node", ["-e", node()]),
+    );
+    same(text(ran.stdout), want.stdout, "the output");
+    same(text(ran.stderr), "", "the program's stderr");
+    removed(dir);
+  },
+  { timeout: 30_000 },
+);

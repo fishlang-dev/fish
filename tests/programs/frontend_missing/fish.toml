@@ -1,0 +1,6 @@
+[package]
+name = "frontend-missing"
+version = "0.1.0"
+
+[frontend]
+entry = "web/nope.ts"

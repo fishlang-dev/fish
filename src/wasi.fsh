@@ -5,7 +5,54 @@
 
 // Every call WASI preview 1 defines, which a module may import. Those the loader doesn't serve
 // answer ENOSYS.
-export const WASI_CALLS = ["args_get", "args_sizes_get", "environ_get", "environ_sizes_get", "clock_res_get", "clock_time_get", "fd_advise", "fd_allocate", "fd_close", "fd_datasync", "fd_fdstat_get", "fd_fdstat_set_flags", "fd_fdstat_set_rights", "fd_filestat_get", "fd_filestat_set_size", "fd_filestat_set_times", "fd_pread", "fd_prestat_get", "fd_prestat_dir_name", "fd_pwrite", "fd_read", "fd_readdir", "fd_renumber", "fd_seek", "fd_sync", "fd_tell", "fd_write", "path_create_directory", "path_filestat_get", "path_filestat_set_times", "path_link", "path_open", "path_readlink", "path_remove_directory", "path_rename", "path_symlink", "path_unlink_file", "poll_oneoff", "proc_exit", "proc_raise", "sched_yield", "random_get", "sock_accept", "sock_recv", "sock_send", "sock_shutdown"];
+export const WASI_CALLS = [
+  "args_get",
+  "args_sizes_get",
+  "environ_get",
+  "environ_sizes_get",
+  "clock_res_get",
+  "clock_time_get",
+  "fd_advise",
+  "fd_allocate",
+  "fd_close",
+  "fd_datasync",
+  "fd_fdstat_get",
+  "fd_fdstat_set_flags",
+  "fd_fdstat_set_rights",
+  "fd_filestat_get",
+  "fd_filestat_set_size",
+  "fd_filestat_set_times",
+  "fd_pread",
+  "fd_prestat_get",
+  "fd_prestat_dir_name",
+  "fd_pwrite",
+  "fd_read",
+  "fd_readdir",
+  "fd_renumber",
+  "fd_seek",
+  "fd_sync",
+  "fd_tell",
+  "fd_write",
+  "path_create_directory",
+  "path_filestat_get",
+  "path_filestat_set_times",
+  "path_link",
+  "path_open",
+  "path_readlink",
+  "path_remove_directory",
+  "path_rename",
+  "path_symlink",
+  "path_unlink_file",
+  "poll_oneoff",
+  "proc_exit",
+  "proc_raise",
+  "sched_yield",
+  "random_get",
+  "sock_accept",
+  "sock_recv",
+  "sock_send",
+  "sock_shutdown",
+];
 
 // The files a browser build writes for `out`: the module and its loader, named alike.
 export function browserFiles(out: string): { module: string; loader: string } {
@@ -16,8 +63,13 @@ export function browserFiles(out: string): { module: string; loader: string } {
 // The loader for the module named `module`, found beside it; an edge build's also answers a
 // Workers fetch through the module.
 export function loader(module: string, edge = false): string {
-  const text = LOADER.replace("__FISH_MODULE__", JSON.stringify(module)).replace("__WASI_CALLS__", JSON.stringify(WASI_CALLS));
-  return edge ? text + EDGE.replace("__FISH_MODULE__", JSON.stringify(`./${module}`)) : text;
+  const text = LOADER.replace(
+    "__FISH_MODULE__",
+    JSON.stringify(module),
+  ).replace("__WASI_CALLS__", JSON.stringify(WASI_CALLS));
+  return edge
+    ? text + EDGE.replace("__FISH_MODULE__", JSON.stringify(`./${module}`))
+    : text;
 }
 
 // poll_oneoff can't block a page's main thread, so a sleep there spins until its deadline; in a

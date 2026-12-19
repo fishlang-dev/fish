@@ -208,3 +208,26 @@ function main(): void {
   x *= (x = 2n + 3n);
   console.log(first, x);
 }
+// case: bigint_as_int_n
+// expect: -1n 127n -128n 127n -1n 7n
+// expect: 255n 18446744073709551615n 1267650600228229401496703205375n 0n 5n
+// expect: -9223372036854775808n -5n -4294967296n 255
+function main(): void {
+  const big = 255n;
+  console.log(BigInt.asIntN(8, big), BigInt.asIntN(8, 127n), BigInt.asIntN(8, 128n), BigInt.asIntN(8, -129n), BigInt.asIntN(1, 1n), BigInt.asIntN(32, 4294967296n + 7n));
+  console.log(BigInt.asUintN(8, -1n), BigInt.asUintN(64, -1n), BigInt.asUintN(100, -1n), BigInt.asUintN(0, 5n), BigInt.asUintN(64, 5n));
+  const bits = 64;
+  console.log(BigInt.asIntN(bits, 2n ** 63n), BigInt.asIntN(200, -5n), BigInt.asIntN(33, -(2n ** 32n)), BigInt.asUintN(8, -1n) as i64);
+}
+// case: bigint_as_int_n_negative_bits
+function main(): void {
+  const bits = -1;
+  console.log(BigInt.asIntN(bits, 1n));
+}
+// panic: Invalid value: not (convertible to) a safe integer
+// case: bigint_as_int_n_number
+function main(): void {
+  const five = 5;
+  console.log(BigInt.asIntN(8, five));
+}
+// error: 'BigInt.asIntN' wraps a bigint, not 'i64'; make one with 'BigInt(x)'

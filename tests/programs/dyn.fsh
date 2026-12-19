@@ -784,3 +784,118 @@ function main() {
   const d: Dyn<Weird> = new Impl();
   console.log(d.ok());
 }
+// case: dyn_field_write
+// expect: 2 bo
+// expect: 7 2
+// A field written through a Dyn changes the value the Dyn holds, dropping what it held.
+interface Counter { n: i64; name: string; }
+class C { n: i64 = 1; name: string = "an" + ""; }
+class D { extra: i64 = 0; n: i64 = 0; name: string = "d"; }
+function bump(c: Mut<Dyn<Counter>>) { c.n = c.n + 5; }
+function main() {
+  let d: Dyn<Counter> = new C();
+  d.n = 2;
+  d.name = "bo" + "";
+  console.log(d.n, d.name);
+  let p: Dyn<Counter> = new D();
+  p.n = 2;
+  bump(p);
+  let q = p.clone();
+  q.n = 2;
+  console.log(p.n, q.n);
+}
+// case: dyn_field_write_readonly
+// error: cannot assign to 'id' because it is a read-only property
+interface Keyed { readonly id: i64; }
+class K { id: i64 = 1; }
+function main() { let d: Dyn<Keyed> = new K(); d.id = 2; }
+// case: dyn_field_write_shared
+// error: because 'd' is a shared reference ('Ref'), which only reads
+interface Counter { n: i64; }
+class C { n: i64 = 1; }
+function set(d: Ref<Dyn<Counter>>) { d.n = 2; }
+function main() { let d: Dyn<Counter> = new C(); set(d); }
+// case: dyn_field_write_const
+// error: cannot assign to 'd.n'
+interface Counter { n: i64; }
+class C { n: i64 = 1; }
+function main() { const d: Dyn<Counter> = new C(); d.n = 2; }
+// case: dyn_field_write_setter
+// expect: set 4
+// expect: 4
+// A class giving the field with accessors runs its setter.
+interface Counter { n: i64; }
+class C {
+  v: i64 = 1;
+  get n(): i64 { return this.v; }
+  set n(x: i64) { console.log("set", x); this.v = x; }
+}
+function main() { let d: Dyn<Counter> = new C(); d.n = 4; console.log(d.n); }
+// case: dyn_field_write_getter_only
+// panic: cannot set 'n' through a Dyn: 'C' gives it with a getter alone
+interface Counter { n: i64; }
+class C { get n(): i64 { return 1; } }
+function main() { let d: Dyn<Counter> = new C(); d.n = 4; }
+
+// case: dyn_devirtualized
+// A `const` Dyn declared with a value boxed in place calls its type's method directly; one given
+// a Dyn made elsewhere still reads its vtable.
+// mode: llvm
+// ir: invoke i64 @"fsh.dyn.
+interface Shape {
+  area(): i64;
+}
+class Sq {
+  side: i64;
+  constructor(side: i64) {
+    this.side = side;
+  }
+  area(): i64 {
+    return this.side * this.side;
+  }
+}
+function main() {
+  const d: Dyn<Shape> = new Sq(3);
+  console.log(d.area());
+}
+
+// case: dyn_devirtualized_runs
+// expect: 9
+// expect: 4
+// expect: 9 4
+interface Shape {
+  area(): i64;
+}
+class Sq {
+  side: i64;
+  constructor(side: i64) {
+    this.side = side;
+  }
+  area(): i64 {
+    return this.side * this.side;
+  }
+}
+class Rect {
+  w: i64;
+  h: i64;
+  constructor(w: i64, h: i64) {
+    this.w = w;
+    this.h = h;
+  }
+  area(): i64 {
+    return this.w * this.h;
+  }
+}
+function pick(square: boolean): Dyn<Shape> {
+  if (square) return new Sq(3);
+  return new Rect(1, 4);
+}
+function main() {
+  const d: Dyn<Shape> = new Sq(3);
+  console.log(d.area());
+  let e: Dyn<Shape> = new Sq(5);
+  e = pick(false);
+  console.log(e.area());
+  const shapes: Dyn<Shape>[] = [new Sq(3), new Rect(2, 2)];
+  console.log(shapes[0]!.area(), shapes[1]!.area());
+}

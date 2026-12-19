@@ -661,13 +661,48 @@ function main() {}
 type Px = `${number}px`;
 function main() { const c = new Cell<Px>("1px"); }
 // case: types_pattern_channel
-// error: template literal pattern types in channels are not supported yet
+// expect: 1px 2px
+// A Channel carries pattern-typed values and gives them back as the pattern.
 type Px = `${number}px`;
-async function main() { const ch = new Channel<Px>(2); }
+function width(p: Px): string { return p; }
+async function main() {
+  const ch = new Channel<Px>(2);
+  await ch.send("1px");
+  await ch.send("2px");
+  ch.close();
+  const a = await ch.receive();
+  const b = await ch.receive();
+  console.log(a !== null ? width(a) : "none", b !== null ? width(b) : "none");
+}
+// case: types_pattern_channel_send_string
+// error: argument of type 'string' is not assignable to parameter of type '`${number}px`'
+type Px = `${number}px`;
+async function f(ch: Ref<Channel<Px>>, s: string) { await ch.send(s); }
+async function main() {}
 // case: types_pattern_class_field
-// error: template literal pattern types in class fields are not supported yet
+// expect: 1px 3px 2 true false
+// A class field keeps its pattern type, laid out as a string, in arrays and unions too.
+type Px = `${number}px`;
+class Box {
+  w: Px = "1px";
+  all: Px[];
+  h: Px | null;
+  constructor(h: Px | null) {
+    this.all = ["2px", "3px"];
+    this.h = h;
+  }
+}
+function main() {
+  let b = new Box("4px");
+  const c = b.clone();
+  b.w = "5px";
+  console.log(c.w, c.all[1], c.all.length, c.h === "4px", b.w === c.w);
+}
+// case: types_pattern_class_field_write
+// error: type 'string' is not assignable to type '`${number}px`'
 type Px = `${number}px`;
 class C { w: Px = "1px"; }
+function f(c: Mut<C>, s: string) { c.w = s; }
 function main() {}
 // case: types_pattern_compare
 // expect: true false false true
@@ -677,10 +712,17 @@ function auto(l: Px | "auto"): boolean { return l === "auto"; }
 function sized(l: Px | "auto"): boolean { return "auto" !== l; }
 function main() { console.log(auto("auto"), auto("1px"), sized("auto"), sized("1px")); }
 // case: types_pattern_enum
-// error: template literal pattern types in enum members are not supported yet
+// expect: 12px auto
+// An enum member holds a pattern-typed value.
 type Px = `${number}px`;
 enum Size { Fixed(Px), Auto }
-function main() {}
+function show(s: Size): string {
+  return match (s) {
+    case Size.Fixed(p) => p,
+    case Size.Auto => "auto",
+  }
+}
+function main() { console.log(show(Size.Fixed("12px")), show(Size.Auto)); }
 // case: types_pattern_field_write
 // error: type 'string' is not assignable to type '`${number}px`'
 // Writing a field declared with a pattern asks the value to match it.
@@ -688,9 +730,21 @@ type Px = `${number}px`;
 function f(s: string): i64 { let o: { w: Px } = { w: "1px" }; o.w = s; return 1; }
 function main() {}
 // case: types_pattern_function_type
-// error: template literal pattern types in function types are not supported yet
+// expect: 3px! 7px
+// Function types and closures take and give pattern types.
 type Px = `${number}px`;
 type F = (s: Px) => string;
+function call(f: F, p: Px): string { return f(p); }
+function make(): () => Px { return (): Px => "7px"; }
+function main() {
+  const loud = (p: Px): string => p + "!";
+  console.log(call(loud, "3px"), make()());
+}
+// case: types_pattern_function_type_string
+// error: argument of type 'string' is not assignable to parameter of type '`${number}px`'
+type Px = `${number}px`;
+type F = (s: Px) => string;
+function call(f: F, s: string): string { return f(s); }
 function main() {}
 // case: types_pattern_generic
 // error: argument of type 'string' is not assignable to parameter of type '`${number}px`'
@@ -704,10 +758,20 @@ function main() {}
 type Id = `id-${i64}`;
 function main() { const x: Id = "id-1.5"; }
 // case: types_pattern_interface
-// error: template literal pattern types in interface methods are not supported yet
+// expect: 10px 2px
+// Interface methods and fields give pattern types, through a generic bound and a Dyn alike.
 type Px = `${number}px`;
-interface Sized { size(): Px; }
-function main() {}
+interface Sized { gap: Px; size(): Px; }
+class Square {
+  gap: Px = "2px";
+  size(): Px { return "10px"; }
+}
+function measure<T extends Sized>(s: Ref<T>): Px { return s.size(); }
+function main() {
+  const q = new Square();
+  const d: Dyn<Sized> = new Square();
+  console.log(measure(q), d.gap);
+}
 // case: types_pattern_nested
 // error: is not assignable to type '{ a: `${number}px` }'
 // A pattern inside an object still asks its fields to match.
@@ -715,10 +779,15 @@ type Px = `${number}px`;
 function f(o: { a: string }): i64 { const p: { a: Px } = o; return 1; }
 function main() {}
 // case: types_pattern_promise
-// error: template literal pattern types in promises are not supported yet
+// expect: 1px
+// An async function's result keeps its pattern type once awaited.
 type Px = `${number}px`;
 async function s(): Promise<Px> { return "1px"; }
-async function main() {}
+function width(p: Px): string { return p; }
+async function main() {
+  const p: Px = await s();
+  console.log(width(p));
+}
 // case: types_pattern_refused
 // error: type '"px"' is not assignable to type '`${number}px`'
 type Px = `${number}px`;
@@ -858,12 +927,12 @@ class Holder { w: i64 = 7; v: Awaited<ReturnType<typeof make>>; constructor() { 
 async function make(): Promise<i64> { const h = new Holder(); return h.w; }
 async function main() { const h = new Holder(); const m = await make(); console.log(h.v, m); }
 // case: types_typeof_cast
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
+// expect: s t
 // A cast inside a body sees its locals.
 const LIMIT: i64 = 5;
-function main() { const LIMIT = "t"; const v = 3 as typeof LIMIT; console.log(v, LIMIT); }
+function main() { const LIMIT = "t"; const v = "s" as typeof LIMIT; console.log(v, LIMIT); }
 // case: types_typeof_closure
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
+// expect: s t
 // A closure's parameter annotation sees the locals around it.
 const LIMIT: i64 = 5;
 function main() { const LIMIT = "t"; const g = (x: typeof LIMIT) => x; console.log(g("s"), LIMIT); }
@@ -876,6 +945,31 @@ function main() {}
 function id<T>(x: T): T { return x; }
 type R = ReturnType<typeof id>;
 function main() {}
+// case: types_typeof_generator
+// expect: 6 5 5
+// `typeof` of a generator function gives the Generator or AsyncGenerator it returns, written or
+// inferred, so ReturnType can name it.
+function* counted(n: i64) { for (let i = 1; i <= n; i++) yield i; }
+function* written(): Generator<i64> { yield 5; }
+async function* ticks(): AsyncGenerator<i64> { yield 5; }
+type Counted = ReturnType<typeof counted>;
+type Written = ReturnType<typeof written>;
+type Ticks = ReturnType<typeof ticks>;
+function sum(g: Counted): i64 {
+  let t = 0;
+  for (const v of g) t += v;
+  return t;
+}
+function sumWritten(g: Written): i64 { return sum(g); }
+async function first(g: Ticks): Promise<i64> {
+  let held = g;
+  const r = await held.next();
+  return r.done === false ? r.value : -1;
+}
+async function main() {
+  const t = await first(ticks());
+  console.log(sum(counted(3)), sumWritten(written()), t);
+}
 // case: types_typeof_implicit
 // expect: 8080 ok
 // 'typeof' names a function taking an object type or a borrow with a lifetime by its declared
@@ -892,10 +986,10 @@ class Holder { w: i64 = 7; v: ReturnType<typeof make>; constructor() { this.v = 
 function make() { const h = new Holder(); return h.w; }
 function main() {}
 // case: types_typeof_local
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
-// A local shadowing a top-level const isn't what 'typeof' names, so it is refused, not mistaken.
+// expect: u text
+// A local shadowing a top-level const is what 'typeof' names there.
 const LIMIT: i64 = 5;
-function main() { const LIMIT = "text"; const x: typeof LIMIT = 3; console.log(x, LIMIT); }
+function main() { const LIMIT = "text"; const x: typeof LIMIT = "u"; console.log(x, LIMIT); }
 // case: types_typeof_missing
 // error: 'typeof' in a type names a top-level function or const, and there is none named 'nope'
 type R = typeof nope;
@@ -915,7 +1009,7 @@ class B<T> { v: T; k: typeof LIMIT; constructor(v: T) { this.v = v; this.k = 9; 
 class C { k: i64 = 3 as typeof LIMIT; constructor(LIMIT: string) { } }
 function main() { const LIMIT = "t"; const b = new B<string>("s"); const c = new C("z"); console.log(b.k, LIMIT, c.k); }
 // case: types_typeof_param
-// error: 'typeof' of the local 'LIMIT' isn't supported yet
+// error: 'typeof' of the parameter 'LIMIT' isn't supported yet
 // A parameter shadows a top-level name in its function's own signature.
 const LIMIT: i64 = 5;
 function f(LIMIT: string): typeof LIMIT { return 1; }
@@ -1084,3 +1178,144 @@ class Node {
   patch: Partial<Node> | null = null;
 }
 function main() {}
+// case: types_indexed_empty_tuple
+// error: type 'i64' is not assignable to type 'never'
+// An empty tuple's elements are no type at all, so nothing fits them.
+type Nothing = [][number];
+function main(): void {
+  const x: Nothing = 1;
+}
+// case: types_record_param_string
+// expect: 1 0
+// A type parameter standing for 'string' gives Record a dictionary, as 'string' itself does.
+class Bag<K extends string> {
+  items: Record<K, i64> = {};
+  put(this: Mut<this>, k: K): void { this.items[k] = 1; }
+}
+function main(): void {
+  let b = new Bag<string>();
+  b.put("a");
+  console.log(b.items["a"] ?? 0, b.items["z"] ?? 0);
+}
+// case: types_indexed_param_number
+// expect: el
+// A type parameter standing for 'number' indexes an array as 'number' does.
+class Shelf<I extends number> {
+  v: string[][I] = "el";
+}
+function main(): void {
+  const s = new Shelf<number>();
+  console.log(s.v);
+}
+// case: types_mapped_as_never_value
+// expect: x 2
+// A key the 'as' clause drops to never has no field, so its value type is never computed.
+type Row = { id: i64; a: { value: string }; b: { value: i64 } };
+type Values<T> = { [K in keyof T as K extends "id" ? never : K]: T[K]["value"] };
+function main(): void {
+  const v: Values<Row> = { a: "x", b: 2 };
+  console.log(v.a, v.b);
+}
+// case: types_indexed_dictionary
+// expect: 3 x 6 e
+// expect: 1
+// 'keyof' a dictionary is 'string', indexing one by a string gives its value type, and a
+// 'FixedArray' indexed by 'number' gives its element type.
+type Dict = Record<string, i64>;
+type Sig = { [key: string]: string };
+type Grid = FixedArray<string, 3>;
+function main() {
+  const v: Dict[string] = 3;
+  const w: Sig["anything"] = "x";
+  const k: keyof Dict = "any" + "key";
+  const e: Grid[number] = "e";
+  console.log(v, w, k.length, e);
+  const d: Dict = { a: 1 };
+  const at: keyof Dict = "a";
+  const got: Dict[keyof Dict] | undefined = d[at];
+  console.log(got);
+}
+// case: types_indexed_dictionary_key
+// error: a dictionary type is indexed by 'string' or string literals, which give its value type, here 'i64'
+type Dict = Record<string, i64>;
+type V = Dict[boolean];
+function main() {}
+// case: types_indexed_fixed_key
+// error: a 'FixedArray' type is indexed by 'number', which gives its element type, here 'string'
+type Grid = FixedArray<string, 3>;
+type V = Grid["a"];
+function main() {}
+// case: types_parameters
+// expect: ab2 1 true
+// `Parameters` is the tuple of a function's parameter types.
+function greet(name: string, times: i64): string { return name + String(times); }
+type Args = Parameters<typeof greet>;
+type Pair = Parameters<(a: i64, b: boolean) => void>;
+function main() {
+  const a: Args = ["ab", 2];
+  const [n, t] = a;
+  const p: Pair = [1, true];
+  console.log(greet(n, t), p[0], p[1]);
+}
+// case: types_parameters_refused
+// error: 'Parameters' takes a function type, like 'Parameters<(a: i64) => void>' or 'Parameters<typeof f>', not 'string'
+type P = Parameters<string>;
+function main() {}
+// case: types_parameters_borrow
+// error: 'Parameters' of a function taking 'Ref<i64[]>' would make a tuple holding a borrow
+function f(xs: Ref<i64[]>) {}
+type P = Parameters<typeof f>;
+function main() { const p: P = [[1]]; }
+// case: types_constructor_parameters
+// expect: 7 b
+// `ConstructorParameters` of a named class is the tuple of its constructor's parameter types.
+class Point {
+  constructor(readonly x: i64, readonly y: i64) {}
+}
+class Tag {
+  name: string;
+  constructor(name: string) { this.name = name; }
+}
+type Args = ConstructorParameters<typeof Point>;
+function make(a: Args): Point { return new Point(a[0], a[1]); }
+function main() {
+  const p = make([3, 4]);
+  const t: ConstructorParameters<typeof Tag> = ["b"];
+  const [name] = t;
+  console.log(p.x + p.y, new Tag(name).name);
+}
+// case: types_constructor_parameters_refused
+// error: 'ConstructorParameters' takes a class named with 'typeof', like 'ConstructorParameters<typeof Point>', not 'string'
+type P = ConstructorParameters<string>;
+function main() {}
+// case: types_constructor_parameters_generic
+// error: 'ConstructorParameters' of the generic class 'Box' isn't supported yet
+class Box<T> { constructor(readonly v: T) {} }
+type P = ConstructorParameters<typeof Box>;
+function main() { const p: P = [1]; }
+// case: types_readonly_collections
+// expect: 113 2
+// `ReadonlyArray`, `ReadonlyMap` and `ReadonlySet` are shared borrows of their collections.
+function total(xs: ReadonlyArray<i64>, m: ReadonlyMap<string, i64>, s: ReadonlySet<string>): i64 {
+  let t: i64 = 0;
+  for (const x of xs) t += x;
+  for (const v of m.values()) t += v;
+  if (s.has("a")) t += 100;
+  return t + (m.get("x") ?? 0);
+}
+function main() {
+  let xs = [1, 2];
+  let m = new Map<string, i64>();
+  m.set("x", 5);
+  let s = new Set<string>();
+  s.add("a");
+  console.log(total(xs, m, s), xs.length);
+}
+// case: types_readonly_map_write
+// error: because 'm' is a shared reference ('Ref'), which only reads
+function put(m: ReadonlyMap<string, i64>) { m.set("a", 1); }
+function main() { let m = new Map<string, i64>(); put(m); }
+// case: types_readonly_array_write
+// error: cannot push to 'xs' because 'xs' is a shared reference ('Ref'), which only reads
+function add(xs: ReadonlyArray<i64>) { xs.push(1); }
+function main() { let a = [1]; add(a); }

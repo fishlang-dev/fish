@@ -474,3 +474,27 @@ pub mod borrow {
         vec![Look { c }]
     }
 }
+
+pub fn largest<T: PartialOrd + Copy>(xs: &[T]) -> T {
+    let mut best = xs[0];
+    for &x in xs {
+        if x > best {
+            best = x;
+        }
+    }
+    best
+}
+
+pub fn widen<T: Into<U>, U>(x: T) -> U {
+    x.into()
+}
+
+pub fn keep<T>(x: T) -> T {
+    x
+}
+
+impl Counter {
+    pub fn plus<T: Into<i64>>(&self, n: T) -> i64 {
+        self.value + n.into()
+    }
+}

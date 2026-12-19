@@ -280,3 +280,30 @@ function main() {
   let jar = new CookieMap();
   jar.set("a", "", { expires: -62167219200001 });
 }
+// case: cookies_iteration
+// expect: a=1 b=2 c=3
+// expect: keys: a,b,c values: 1,2,3
+// expect: after set: a=1 c=3 b=9
+// expect: request: x=1 y=2
+// expect: request keys: x,y values: 1,2 entries: 2
+// entries, keys, values and for...of go through the cookies in the order they were read or set,
+// on a CookieMap and on a request's cookies alike.
+function main() {
+  let jar = new CookieMap("a=1; b=2; c=3");
+  let out: string[] = [];
+  for (const [name, value] of jar) out.push(name + "=" + value);
+  console.log(out.join(" "));
+  console.log("keys:", jar.keys().toArray().join(","), "values:", jar.values().toArray().join(","));
+  jar.set("b", "9");
+  let after: string[] = [];
+  for (const [name, value] of jar.entries()) after.push(name + "=" + value);
+  console.log("after set:", after.join(" "));
+  let headers = new Headers();
+  headers.set("cookie", "x=1; y=2");
+  const req = new Request("http://h/", { headers: headers });
+  const cookies = req.cookies;
+  let seen: string[] = [];
+  for (const [name, value] of cookies) seen.push(name + "=" + value);
+  console.log("request:", seen.join(" "));
+  console.log("request keys:", cookies.keys().toArray().join(","), "values:", cookies.values().toArray().join(","), "entries:", cookies.entries().toArray().length);
+}

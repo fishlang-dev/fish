@@ -1,0 +1,16 @@
+# Differences between std and Bun that are deliberate, each under why.
+# scripts/stdfuzz.fsh reads this file; its head states the rules. Each line is
+# `<call> : <bun> -> <fish>`, where `*` is any run of characters and `\n` a line break.
+
+## an empty Option prints as null, where JavaScript prints undefined
+* : undefined -> null
+* : undefined\n* -> null\n*
+
+## graphemes is Fish's own, which JavaScript strings don't have
+string.graphemes : <throws> -> *
+
+## a parse that finds no number gives an empty Option, where JavaScript gives NaN
+number.parse* : NaN -> null
+
+## charCodeAt gives a u16, so an index past the end panics, where JavaScript gives NaN
+string.charCodeAt : NaN -> <panics>

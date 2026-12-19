@@ -2,14 +2,27 @@
 // same whatever the process compiled before it. These programs use what a compilation numbers or
 // interns as it goes: enums, macro expansions, local generic functions, destructuring assignments,
 // local classes, derived equality over a base, and object, union and closure types.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { compile } from "../../src/main.fsh";
-import { fileCosts, fileEnd, fileStart, newSession, newTimings, stageEnd, stageStart, timed, type Session, type Timings } from "../../src/compilation.fsh";
-import { FILE_SPAN } from "../../src/program.fsh";
+import {
+  fileCosts,
+  fileEnd,
+  fileStart,
+  newCompilation,
+  newSession,
+  newTimings,
+  stageEnd,
+  stageStart,
+  timed,
+  type Session,
+  type Timings,
+} from "../../src/compilation.fsh";
+import { editionAt, FILE_SPAN } from "../../src/program.fsh";
+import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
-import { removed, same, scratch } from "./support.fsh";
+import { removed, same, scratch, write } from "./support.fsh";
 
 function programA(): string {
   return `macro function withExtra(input: AstStmt): Ast[] {
@@ -140,9 +153,21 @@ test("timed gives each stage its own time, nested stages taken out of their pare
   spend(session, 7);
   stageEnd(session, "codegen", codegen);
   const timings: Ref<Timings> = session.timings!;
-  const want: [string, f64][] = [["check", 20], ["moves", 4], ["comptime", 7], ["codegen", 7]];
-  assert(timings.ms.size === want.length, `stages timed: ${JSON.stringify([...timings.ms.keys()])}`);
-  for (const [stage, ms] of want) assert(timings.ms.get(stage) === ms, `${stage} took ${timings.ms.get(stage) ?? -1}, not ${ms}`);
+  const want: [string, f64][] = [
+    ["check", 20],
+    ["moves", 4],
+    ["comptime", 7],
+    ["codegen", 7],
+  ];
+  assert(
+    timings.ms.size === want.length,
+    `stages timed: ${JSON.stringify([...timings.ms.keys()])}`,
+  );
+  for (const [stage, ms] of want)
+    assert(
+      timings.ms.get(stage) === ms,
+      `${stage} took ${timings.ms.get(stage) ?? -1}, not ${ms}`,
+    );
   assert(timings.inner === 38, `inner is ${timings.inner}`);
   try {
     const five = timed(undefined, "check", () => 5);
@@ -176,5 +201,41 @@ test("each file is given its own bodies' time, the bodies their checks needed ta
   spend(session, 4);
   fileEnd(session, 7, "codegen", emitting, true);
   const costs = fileCosts(session.timings!);
-  same(JSON.stringify(costs), JSON.stringify([{ file: "lib.fsh", parse: 2, check: 30, codegen: 0, instances: 0 }, { file: "main.fsh", parse: 0, check: 15, codegen: 4, instances: 1 }]), "the files' costs");
+  same(
+    JSON.stringify(costs),
+    JSON.stringify([
+      { file: "lib.fsh", parse: 2, check: 30, codegen: 0, instances: 0 },
+      { file: "main.fsh", parse: 0, check: 15, codegen: 4, instances: 1 },
+    ]),
+    "the files' costs",
+  );
+});
+
+test("each file keeps the edition it is in, and a file naming none is in the current one", () => {
+  const dir = scratch("fishc-editions-");
+  write(
+    join(dir, "b.fsh"),
+    "// @fish-edition rc\nexport function two(): i64 { return 2; }\n",
+  );
+  const src =
+    'import { two } from "./b.fsh";\nfunction main() { print(two()); }\n';
+  write(join(dir, "main.fsh"), src);
+  try {
+    let compilation = newCompilation(newSession());
+    load(compilation, join(dir, "main.fsh"), src);
+    const b = compilation.files.find((f) => f.file.endsWith("b.fsh"));
+    assert(b !== undefined, "b.fsh wasn't loaded");
+    same(editionAt(compilation.files, 0), "native", "the entry, naming none");
+    same(
+      editionAt(compilation.files, b!.base),
+      "rc",
+      "the file whose directive names rc",
+    );
+    const std = compilation.files.find((f) => f.std);
+    if (std !== undefined)
+      same(editionAt(compilation.files, std!.base), "native", "a std module");
+  } catch (e) {
+    assert(false, `loading: ${e.message}`);
+  }
+  removed(dir);
 });

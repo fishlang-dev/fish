@@ -1,0 +1,9 @@
+{
+  "cart.items": "{count, plural, =0 {Your cart is empty} one {# item} other {# items}}",
+  "greeting": "Hello, {name}! Prices are in '{'braces'}' and it''s fine.",
+  "party": "{host} invites {guests, plural, offset:1 =0 {nobody} =1 {{guest}} one {{guest} and # other} other {{guest} and # others}}",
+  "pronoun": "{gender, select, female {She} male {He} other {They}} replied",
+  "place": "You finished {pos, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}",
+  "total": "Total: {amount, number}",
+  "title": "Welcome"
+}

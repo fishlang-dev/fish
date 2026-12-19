@@ -311,11 +311,6 @@ async function main() {
 function g(f: <T>(x: T) => T throws string) {}
 function main() {}
 // error: generic function types that throw are not supported yet
-// case: closures_throw_promise
-// A function type giving a Promise throws at the await, not at the call.
-function g(f: () => Promise<i64> throws string) {}
-function main() {}
-// error: function types giving a Promise that throw are not supported yet
 // case: closures_throw_forward
 // A throwing callable passes on to a function type that throws more, and a stored one to a parameter.
 function inner(f: (x: i64) => i64 throws string | boolean, x: i64): i64 throws string | boolean { return f(x) }
@@ -466,3 +461,218 @@ function main() {
   }
 }
 // expect: a!
+// case: closures_throw_named_variable
+// A declared function that throws, held in a variable, raises its error where the variable is called.
+class ParseError {
+  constructor(public text: string) {}
+}
+function parse(s: string): i64 throws ParseError {
+  if (s === "one") return 1
+  throw new ParseError(s)
+}
+function main() {
+  const p = parse
+  try {
+    print(p("one"))
+    print(p("two"))
+  } catch (e) {
+    print("bad", e.text)
+  }
+}
+// expect: 1
+// expect: bad two
+// case: closures_throw_named_callback
+// A declared function that throws, passed as a callback whose type throws the same error.
+class ParseError {
+  constructor(public text: string) {}
+}
+function parse(s: string): i64 throws ParseError {
+  if (s === "one") return 1
+  throw new ParseError(s)
+}
+function apply(f: (s: string) => i64 throws ParseError, s: string): i64 throws ParseError {
+  return f(s) * 10
+}
+function main() {
+  try {
+    print(apply(parse, "one"))
+    print(apply(parse, "three"))
+  } catch (e) {
+    print("bad", e.text)
+  }
+}
+// expect: 10
+// expect: bad three
+// case: closures_throw_named_array_callback
+// A declared function that throws, given to an array method, raises its error at the method call.
+function half(n: i64): i64 throws string {
+  return n % 2 === 0 ? n / 2 : throw ("odd " + String(n))
+}
+function main() {
+  try {
+    print([2, 4].map(half))
+    print([2, 3].map(half))
+  } catch (e) {
+    print("caught", e)
+  }
+}
+// expect: [ 1, 2 ]
+// expect: caught odd 3
+// case: closures_throw_named_method
+// A method that throws, named on its object as a value, raises its error where it is called.
+class Stock {
+  constructor(public left: i64) {}
+  take(n: i64): i64 throws string {
+    if (n > this.left) throw "only " + String(this.left)
+    return this.left - n
+  }
+}
+function main() {
+  const stock = new Stock(5)
+  const take = stock.take
+  try {
+    print(take(2))
+    print(take(9))
+  } catch (e) {
+    print("caught", e)
+  }
+}
+// expect: 3
+// expect: caught only 5
+// case: closures_throw_named_literal
+// The error a function held as a value throws is the one it declares, not widened as a `let` is.
+function check(n: i64): i64 throws "negative" {
+  if (n < 0) throw "negative"
+  return n
+}
+function apply(f: (n: i64) => i64 throws "negative", n: i64): i64 throws "negative" {
+  return f(n)
+}
+function main() {
+  const f = check
+  try {
+    print(apply(f, 2))
+    print(apply(f, -1))
+  } catch (e) {
+    print("caught", e)
+  }
+}
+// expect: 2
+// expect: caught negative
+// case: closures_throw_named_quiet_callback
+// A declared function that throws can't be given as a callback whose type throws nothing.
+function cmp(a: i64, b: i64): i64 throws string {
+  return a === b ? throw "tie" : a - b
+}
+function main() {
+  print([2, 1].toSorted(cmp))
+}
+// error: 'cmp' can throw 'string', but the closure is given as
+// case: closures_throw_async_parameter
+// A parameter typed as an async function that throws takes an async arrow throwing that error;
+// the call only makes the Promise, and awaiting it raises the error.
+class Oops {
+  constructor(public why: string) {}
+}
+async function run(f: () => Promise<i64> throws Oops): Promise<void> {
+  try {
+    print(await f())
+  } catch (e) {
+    print("caught", e.why)
+  }
+}
+async function main() {
+  await run(async () => 7)
+  await run(async () => { throw new Oops("boom") })
+}
+// expect: 7
+// expect: caught boom
+// case: closures_throw_async_named
+// A declared async function that throws, passed where an async function type throwing its error is taken.
+class Oops {
+  constructor(public why: string) {}
+}
+async function double(n: i64): Promise<i64> throws Oops {
+  if (n < 0) throw new Oops("negative")
+  return n * 2
+}
+async function run(f: (n: i64) => Promise<i64> throws Oops, n: i64): Promise<void> {
+  try {
+    print(await f(n))
+  } catch (e) {
+    print("caught", e.why)
+  }
+}
+async function main() {
+  await run(double, 4)
+  await run(double, -1)
+}
+// expect: 8
+// expect: caught negative
+// case: closures_throw_async_field
+// A field typed as an async function that throws holds async arrows throwing it, part of it or
+// nothing, each awaited through the field.
+class Oops {
+  constructor(public why: string) {}
+}
+class Job {
+  constructor(public task: () => Promise<i64> throws Oops | string) {}
+}
+async function attempt(job: Job): Promise<void> {
+  try {
+    print(await job.task())
+  } catch (e) {
+    if (typeof e === "string") print("text", e)
+    else print("oops", e.why)
+  }
+}
+async function main() {
+  await attempt(new Job(async () => 1))
+  await attempt(new Job(async () => { throw new Oops("bad") }))
+  await attempt(new Job(async () => { throw "worse" }))
+  await attempt(new Job(async (): Promise<i64> throws Oops | string => {
+    throw new Oops("declared")
+  }))
+}
+// expect: 1
+// expect: oops bad
+// expect: text worse
+// expect: oops declared
+// case: closures_throw_async_propagate
+// An await of a throwing async function type propagates out of an async function throwing the same error.
+async function first(f: () => Promise<string> throws string): Promise<string> throws string {
+  const s = await f()
+  return s + "!"
+}
+async function main() {
+  try {
+    print(await first(async () => "ok"))
+    print(await first(async () => { throw "nope" }))
+  } catch (e) {
+    print("caught", e)
+  }
+}
+// expect: ok!
+// expect: caught nope
+// case: closures_throw_async_other_error
+// An async arrow throwing an error its function type's Promise doesn't throw is refused.
+async function run(f: () => Promise<i64> throws string): Promise<void> {
+  try {
+    print(await f())
+  } catch (e) {
+    print(e)
+  }
+}
+async function main() {
+  await run(async () => { throw 5 })
+}
+// error: whose Promise throws 'string'
+// case: closures_throw_async_uncaught
+// Awaiting a throwing async function type raises its error, which a function throwing nothing must catch.
+async function run(f: () => Promise<i64> throws string): Promise<void> {
+  print(await f())
+}
+async function main() {
+  await run(async () => 1)
+}
+// error: 'run' must declare 'throws string' after its return type since this Promise can throw 'string'

@@ -1,0 +1,94 @@
+// case: pattern_checks
+// expect: 12px is a size
+// expect: 1.5px is a size
+// expect: px is not
+// expect: 12 is not
+// expect: 12pxx is not
+// A plain string tested with 'matches' is the template literal type inside the 'if'.
+type Px = `${number}px`;
+function width(p: Px): string { return p; }
+function describe(s: string): string {
+  if (s matches `${number}px`) return `${width(s)} is a size`;
+  return `${s} is not`;
+}
+function main() {
+  for (const s of ["12px", "1.5px", "px", "12", "12pxx"]) console.log(describe(s));
+}
+// case: pattern_checks_alias
+// expect: id-7 true
+// expect: id-07 false
+// expect: id--3 true
+// expect: id-1.5 false
+// expect: id-300 false
+// An integer hole takes what an integer of its type prints as, in its range.
+type Id = `id-${i8}`;
+function main() {
+  for (const s of ["id-7", "id-07", "id--3", "id-1.5", "id-300"]) console.log(s, s matches Id);
+}
+// case: pattern_checks_else
+// expect: auto
+// expect: 3px
+// The false branch keeps the string as it was, and a union of a pattern and literals is tested as
+// either.
+type Length = `${number}px` | "auto";
+function show(l: Length): string { return l; }
+function main() {
+  for (const s of ["auto", "3px"]) {
+    if (!(s matches Length)) console.log("not a length");
+    else console.log(show(s));
+  }
+}
+// case: pattern_checks_holes
+// expect: true true false false
+// Several holes split as TypeScript splits them: each takes text up to the next piece.
+function main() {
+  const v = (s: string): boolean => s matches `${i64}x${i64}`;
+  console.log(v("1920x1080"), v("0x0"), v("1920x"), v("x1080"));
+}
+// case: pattern_checks_and
+// expect: 10px
+// A 'matches' on the left of '&&' narrows the right side.
+type Px = `${number}px`;
+function px(p: Px): string { return p; }
+function main() {
+  const s: string = "10px";
+  if (s matches Px && px(s).length > 2) console.log(px(s));
+}
+// case: pattern_checks_parse
+// expect: 4px
+// expect: none
+// parsePattern gives the string as the type when it matches, and null when it doesn't.
+type Px = `${number}px`;
+function width(p: Px): string { return p; }
+function main() {
+  const a = parsePattern<Px>("4px");
+  console.log(a !== null ? width(a) : "none");
+  const b = parsePattern<Px>("wide");
+  console.log(b !== null ? width(b) : "none");
+}
+// case: pattern_checks_name
+// expect: 3
+// 'matches' on its own is still a name, and only binds as an operator on its operand's line.
+function matches(x: i64): i64 { return x + 1; }
+function main() {
+  const n = matches(1)
+  matches(n)
+  console.log(n + 1);
+}
+// case: pattern_checks_not_pattern
+// error: 'matches' and 'parsePattern' test a string against a template literal type like `${number}px` or string literals, not 'i64'
+function main() {
+  const s = "1";
+  console.log(s matches i64);
+}
+// case: pattern_checks_not_string
+// error: argument of type 'i64' is not assignable to parameter of type 'string'
+function main() {
+  const n: i64 = 1;
+  console.log(n matches `${number}px`);
+}
+// case: pattern_checks_parse_args
+// error: 'parsePattern' takes the type to parse as and the string
+function main() {
+  console.log(parsePattern("1px"));
+}

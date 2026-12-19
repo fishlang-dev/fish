@@ -109,6 +109,31 @@ function main() {
   console.log(f2?.code ?? -1, g2?.code ?? -1);
   console.log(total());
 }
+// case: comptime_backtrace
+// error: this comptime code panicked: attempt to divide by zero
+// error: note: it panicked here
+// error: note: in 'ratio', called here
+// error: note: in 'scaled', called here
+// A comptime panic lists the comptime calls that led to it, innermost first.
+function ratio(a: i64, b: i64): i64 { return a / b; }
+function scaled(n: i64): i64 { return ratio(n, 0) * 2; }
+function main() { console.log(comptime scaled(3)); }
+// case: comptime_backtrace_deep
+// error: this comptime code panicked: attempt to divide by zero
+// error: note: in 'down', called here
+// error: note: in 'down', called here, with 11 calls between this one and the one above left out
+// A deep chain keeps five calls at each end and counts the ones between.
+function down(n: i64): i64 { return n === 0 ? 1 / n : down(n - 1); }
+function main() { console.log(comptime down(20)); }
+// case: comptime_backtrace_thrown
+// error: this comptime code threw an error it didn't catch
+// error: note: in 'parse', called here
+// An error comptime code throws and doesn't catch lists its calls too.
+function parse(s: string): i64 throws Error {
+  if (s === "") throw new Error("empty");
+  return 1;
+}
+function main() { console.log(comptime parse("")); }
 // case: comptime_block_break
 // error: 'break' can't leave a comptime block
 // A comptime block runs while compiling, so nothing in it can jump out to the program.
@@ -144,6 +169,11 @@ function main() { N = 4; }
 const A: i64 = B + 1;
 const B: i64 = A + 1;
 function main() { console.log(A); }
+// case: comptime_const_float_optional
+// expect: 1.5
+// A top-level const's float arithmetic, held in an optional, is computed while compiling.
+const HALF: f64 | undefined = 3.0 * 0.5;
+function main() { console.log(HALF ?? 0); }
 // case: comptime_const_optional
 // expect: 1 0 5
 // A top-level const leaving out an optional field holds it empty, and comptime code reads it so.
@@ -153,9 +183,11 @@ const Y = X.a ?? 5;
 function main() { console.log(X.b, X.a ?? 0, Y); }
 // case: comptime_const_runtime
 // error: 'Promise<TcpListener> throws IoError' can't be computed while compiling
-// A top-level const needing run-time work, like a socket, is refused, naming it.
-const L = TcpListener.bind("127.0.0.1", 0);
-async function main(): Promise<void> {}
+// A comptime value needing run-time work, like a socket, is refused, naming it; a top-level const
+// like it is made at start-up instead.
+async function main(): Promise<void> {
+  const L = comptime TcpListener.bind("127.0.0.1", 0);
+}
 // case: comptime_consts
 // expect: 4 hello world 1048576 16 mul 64 -1
 // Top-level consts are computed while compiling and read from any function; comptime blocks
@@ -471,10 +503,29 @@ function main() { console.log(comptime grow()); }
 class C { v: i64 = 0; set x(comptime n: i64) { this.v = n; } }
 function main() { let c = new C(); c.x = 5; console.log(c.v); }
 // case: comptime_param_async
-// error: comptime parameters on async functions and generators are not supported yet
-// An async function's state can't hold a comptime parameter yet.
-async function g(comptime n: i64): Promise<i64> { return n; }
-async function main(): Promise<void> { const v = await g(1); console.log(v); }
+// expect: 1 20 hi!
+// An async function gets an instance per comptime value, which its future's frame holds.
+async function g(comptime n: i64, x: i64): Promise<i64> { await sleep(0); return n * x; }
+async function loud(comptime s: string): Promise<string> { return s + "!"; }
+async function main(): Promise<void> { const a = await g(1, 1); const b = await g(2, 10); console.log(a, b, await loud("hi")); }
+// case: comptime_param_async_arrow
+// expect: 6 9
+// An async arrow taking a comptime parameter is made per value at its direct calls.
+async function main(): Promise<void> {
+  const times = async (comptime n: i64, x: i64): Promise<i64> => n * x;
+  console.log(await times(2, 3), await times(3, 3));
+}
+// case: comptime_param_generator
+// expect: 0 1 2 | 0 1
+// A generator's comptime parameter is a constant in each instance, across every next().
+function* upTo(comptime n: i64, step: i64): Generator<i64> { for (let i = 0; i < n; i += step) yield i; }
+function main() {
+  let out = "";
+  for (const v of upTo(3, 1)) out = out + `${v} `;
+  out = out + "|";
+  for (const v of upTo(2, 1)) out = out + ` ${v}`;
+  console.log(out);
+}
 // case: comptime_param_check
 // error: this comptime code threw an error it didn't catch: IoError: repeat needs at least one
 // A comptime block in a function checks each value its comptime parameter is given.
@@ -486,11 +537,38 @@ function repeat(comptime n: i64, s: string): string {
 }
 function main() { console.log(repeat(0, "x")); }
 // case: comptime_param_closure
-// error: comptime parameters on closures are not supported yet
-// A closure's parameters are given at run time.
+// expect: 1 20 hi!
+// A closure taking a comptime parameter is made per value at its direct calls, and still
+// reads what it captures.
 function main() {
-  const f = (comptime n: i64) => n;
-  console.log(f(1));
+  const base = 10;
+  const f = (comptime n: i64) => n === 1 ? n : n * base;
+  const shout = (comptime s: string): string => s + "!";
+  console.log(f(1), f(2), shout("hi"));
+}
+// case: comptime_param_closure_comptime_read
+// expect: 300 400
+// Comptime code in a closure reads the closure's own comptime parameter.
+function main() {
+  const table = (comptime k: i64): i64 => comptime k * 100;
+  console.log(table(3), table(4));
+}
+// case: comptime_param_closure_value
+// error: functions with comptime parameters used as values are not supported yet
+// A closure with a comptime parameter has an instance per value, so no one function to pass.
+function apply(f: (n: i64) => i64): i64 { return f(1); }
+function main() { console.log(apply((comptime n: i64) => n)); }
+// case: comptime_param_nested_function
+// expect: ab ababab
+// A nested function taking a comptime parameter is made per value, as a top-level one is.
+function main() {
+  const s = "ab";
+  function repeat(comptime n: i64): string {
+    let out = "";
+    for (let i = 0; i < n; i++) out = out + s;
+    return out;
+  }
+  console.log(repeat(1), repeat(3));
 }
 // case: comptime_param_closure_arg
 // expect: 21 31
@@ -501,8 +579,101 @@ function main() { console.log(outer(2), outer(3)); }
 // case: comptime_param_closure_read
 // expect: 21 31
 // Comptime code in a closure reads its function's comptime parameter.
-function outer(comptime n: i64): i64 { const f = (x: i64) => (comptime n * 10) + x; return f(1); }
-function main() { console.log(outer(2), outer(3)); }
+function outer(comptime n: i64): i64 {
+  const f = (x: i64) => (comptime n) * 10 + x;
+  return f(1);
+}
+function main() {
+  console.log(outer(2), outer(3));
+}
+// case: comptime_param_default
+// expect: 3 5 3
+// A call leaving out a comptime parameter with a default passes the default while compiling.
+function times(x: i64, comptime n: i64 = 3): i64 {
+  return x * n;
+}
+function main() {
+  console.log(times(1), times(1, 5), times(1, 3));
+}
+// case: comptime_param_default_kinds
+// expect: hi! 2 -1 false
+// A default may be a string, an array of strings, a negative integer or a boolean.
+function shout(s: string, comptime end: string = "!"): string {
+  return s + end;
+}
+function count(comptime names: string[] = ["a", "b"]): i64 {
+  return names.length as i64;
+}
+function low(comptime n: i64 = -1): i64 {
+  return n;
+}
+function flag(comptime on: boolean = false): boolean {
+  return on;
+}
+function main() {
+  console.log(shout("hi"), count(), low(), flag());
+}
+// case: comptime_param_default_method
+// expect: 20 30
+// A method's comptime parameter takes a default too.
+class Scale {
+  by(x: i64, comptime k: i64 = 10): i64 {
+    return x * k;
+  }
+}
+function main() {
+  const s = new Scale();
+  console.log(s.by(2), s.by(3));
+}
+// case: comptime_param_default_after
+// expect: 7 9
+// A defaulted comptime parameter may follow a comptime one without a default.
+function add(comptime a: i64, comptime b: i64 = 5): i64 {
+  return a + b;
+}
+function main() {
+  console.log(add(2), add(4));
+}
+// case: comptime_param_default_comptime_block
+// error: this comptime code threw an error it didn't catch: IoError: too many
+// A comptime block checks the default as it checks a value passed.
+function cap(comptime n: i64 = 100): i64 {
+  comptime {
+    if (n > 10) throw new IoError("too many");
+  }
+  return n;
+}
+function main() {
+  console.log(cap());
+}
+// case: comptime_param_default_literal
+// error: a comptime parameter's default is given in place of the argument at each call leaving it out, so it is a literal
+// A default that isn't a literal could name something the caller can't see.
+const N = 3;
+function f(comptime n: i64 = N + 1): i64 {
+  return n;
+}
+function main() {
+  console.log(f());
+}
+// case: comptime_param_default_type
+// error: is not assignable to parameter of type 'string'
+// A default is checked against its parameter's type as a value passed is.
+function f(comptime s: string = 3): string {
+  return s;
+}
+function main() {
+  console.log(f());
+}
+// case: comptime_param_default_order
+// error: a parameter with a default has to come after the required ones
+// A comptime default comes after the required parameters, as any default does.
+function f(comptime n: i64 = 1, x: i64): i64 {
+  return n + x;
+}
+function main() {
+  console.log(f(1, 2));
+}
 // case: comptime_param_dyn
 // error: its method 'scaled' takes a comptime parameter, so it has a version per value and no one method a Dyn could call
 // A method with a comptime parameter can't be one a Dyn calls.
@@ -691,10 +862,23 @@ function main() {
   console.log(comptime f());
 }
 // case: comptime_print
-// error: printing can't run while compiling: comptime code only computes values
-// Comptime code computes values: printing is refused.
-function say(): i64 { console.log("hi"); return 1; }
-function main() { console.log(comptime say()); }
+// note: hi
+// note: n = 3 [ 1, 2 ] { a: "x" } true
+// expect: table ready
+// expect: 1 4
+// Comptime code's console.log is a note the build prints at the call; nothing prints at run time.
+// A top-level const that prints is made as the program starts instead, so its line is output.
+function say(): i64 {
+  console.log("hi");
+  console.log("n =", 3, [1, 2], { a: "x" }, true);
+  return 1;
+}
+function table(): i64 {
+  console.log("table ready");
+  return 4;
+}
+const SIZE = table();
+function main() { console.log(comptime say(), SIZE); }
 // case: comptime_runtime_local
 // error: 'k' is only known when the program runs, so comptime code can't read it
 // Comptime code can't read a run-time variable.
@@ -986,4 +1170,271 @@ function main() {
 const M = new Map<string, i64>([["a", 1]]);
 function main() {
   M.set("b", 2);
+}
+// case: comptime_pipe
+// expect: 12 [ 2, 4, 6 ] 7 hi! 1
+// Pipes run while compiling: in a top-level const, a comptime function's body and a comptime
+// block, over a value and over a place.
+function double(n: i64): i64 { return n * 2; }
+function add(a: i64, b: i64): i64 { return a + b; }
+function shout(s: string): string { return s + "!"; }
+function scaled(xs: i64[]): i64[] {
+  let out: i64[] = [];
+  for (const x of xs) out.push(x |> double(%));
+  return out;
+}
+const TWELVE = 3 |> add(%, %) |> double(%);
+const SCALED = scaled([1, 2, 3]);
+function seven(): i64 { return double(3) |> add(%, 1); }
+const SEVEN = comptime seven();
+const LOUD = "hi" |> shout(%);
+function fewer(): usize { return [1, 2] |> %.length - 1; }
+function main() {
+  comptime {
+    const n = 4;
+    if ((n |> add(%, %)) !== 8) throw new IoError("pipe");
+  }
+  const one = comptime fewer();
+  console.log(TWELVE, SCALED, SEVEN, LOUD, one);
+}
+// case: comptime_fixed_array
+// expect: 14 9 4 0 4 7 7 11
+// FixedArray in comptime: made by a literal and by filled, written, indexed, looped over, copied
+// by value and returned to the program as a lookup table.
+function squares(): FixedArray<i64, 4> {
+  let t: FixedArray<i64, 4> = [0, 1, 2, 3];
+  t[2] = 4;
+  t[3] = 9;
+  return t;
+}
+function total(t: FixedArray<i64, 4>): i64 {
+  let s = 0;
+  for (const x of t) s += x;
+  return s;
+}
+function copied(): i64 {
+  let a: FixedArray<i64, 2> = [1, 2];
+  const b = a;
+  a[0] = 10;
+  return a[0] + b[0];
+}
+const SQUARES = squares();
+const SEVENS: FixedArray<i64, 3> = FixedArray.filled<i64, 3>(7);
+const COPIED = copied();
+function main() {
+  const sum = comptime total(squares());
+  console.log(sum, SQUARES[3], SQUARES[2], SQUARES[0], SQUARES.length, SEVENS[0], SEVENS[2], COPIED);
+}
+// case: comptime_reflection
+// expect: Point i64[] number { x: i64; y: i64 } Box<string>
+// expect: x:i64 y:i64
+// expect: id:i64 name:string age:i64
+// expect: Red,Green,Blue
+// expect: Circle,Rect,Dot
+// expect: value:string
+// Comptime code reads a type's name, its public fields and an enum's members as data.
+import { fieldsOf, typeName, variantsOf, type FieldInfo } from "std:comptime";
+type Coord = { y: i64; x: i64 };
+class Point { x: i64 = 0; y: i64 = 0; }
+class Named { id: i64 = 0; name: string = ""; #secret: i64 = 1; private hidden: i64 = 2; }
+class Person extends Named { age: i64 = 0; }
+class Box<T> { value: T; constructor(value: T) { this.value = value; } }
+enum Color { Red, Green, Blue }
+enum Shape { Circle(f64), Rect(f64, f64), Dot }
+function listed(fields: Ref<FieldInfo[]>): string {
+  let out = "";
+  for (const f of fields) out += `${out === "" ? "" : " "}${f.name}:${f.type}`;
+  return out;
+}
+function boxFields<T>(): string {
+  return comptime listed(fieldsOf<Box<T>>());
+}
+const COORD_FIELDS = fieldsOf<Coord>();
+function main() {
+  console.log(comptime typeName<Point>(), comptime typeName<i64[]>(), comptime typeName<f64>(), comptime typeName<Coord>(), comptime typeName<Box<string>>());
+  console.log(listed(COORD_FIELDS));
+  console.log(comptime listed(fieldsOf<Person>()));
+  console.log((comptime variantsOf<Color>()).join(","));
+  console.log((comptime variantsOf<Shape>()).join(","));
+  console.log(boxFields<string>());
+}
+// case: comptime_reflection_no_fields
+// error: 'fieldsOf' takes an object or class type, and 'i64' has no fields
+// fieldsOf refuses a type with no fields.
+import { fieldsOf } from "std:comptime";
+function main() { console.log((comptime fieldsOf<i64>()).length); }
+// case: comptime_reflection_not_enum
+// error: 'variantsOf' takes an enum, and 'string' isn't one
+// variantsOf refuses a type that isn't an enum.
+import { variantsOf } from "std:comptime";
+function main() { console.log((comptime variantsOf<string>()).length); }
+// case: comptime_reflection_run_time
+// panic: typeName runs only while compiling
+// Reflection is comptime data: calling it when the program runs panics.
+import { typeName } from "std:comptime";
+function main() { console.log(typeName<i64>()); }
+// case: comptime_own_ident
+// expect: Point x
+// A program's own ident() leaves std's macro helpers, which std:comptime's declarationOf needs, in.
+import { typeName } from "std:comptime";
+class Point { x: i64 = 0; }
+function ident(name: string): string { return name; }
+function main() { console.log(comptime typeName<Point>(), ident("x")); }
+// case: comptime_generators
+// expect: 45 10 0,2,4 1,2,3,10,20 6
+// Comptime code iterates generators: for...of over a call, spread, yield* and a return ending one.
+function* range(from: i64, to: i64): Generator<i64> {
+  for (let i = from; i < to; i++) yield i;
+}
+function* evens(limit: i64): Generator<i64> {
+  let n = 0;
+  while (true) {
+    if (n > limit) return;
+    yield n;
+    n += 2;
+  }
+}
+function* joined(): Generator<i64> {
+  yield* range(1, 4);
+  yield 10;
+  yield 20;
+}
+function total(): i64 {
+  let sum = 0;
+  for (const x of range(0, 10)) sum += x;
+  return sum;
+}
+function count(): i64 {
+  let n = 0;
+  for (const _x of range(0, 10)) n++;
+  return n;
+}
+function listed(): string {
+  let out = "";
+  for (const x of evens(4)) out += out === "" ? `${x}` : `,${x}`;
+  return out;
+}
+function all(): string {
+  const xs = [...joined()];
+  let out = "";
+  for (const x of xs) out += out === "" ? `${x}` : `,${x}`;
+  return out;
+}
+class Bag {
+  items: i64[] = [1, 2, 3];
+  *each(): Generator<i64> {
+    for (const x of this.items) yield x;
+  }
+}
+function bagged(): i64 {
+  const b = new Bag();
+  let s = 0;
+  for (const x of b.each()) s += x;
+  return s;
+}
+const TOTAL = total();
+function main() {
+  console.log(TOTAL, comptime count(), comptime listed(), comptime all(), comptime bagged());
+}
+// case: comptime_generator_kept
+// error: 'Generator<i64>' can't be computed while compiling
+// What comptime gives the program can't be a generator: comptime has already run it.
+function* range(from: i64, to: i64): Generator<i64> {
+  for (let i = from; i < to; i++) yield i;
+}
+function main() {
+  for (const x of comptime range(0, 3)) console.log(x);
+}
+// case: comptime_regex_replace
+// error: 'replace' with a regex isn't supported in comptime code yet
+function main() {
+  console.log(comptime "foo boo".replace(/o/g, "0"));
+}
+// case: comptime_regex_replace_const
+// expect: f00 b00
+// What comptime doesn't run yet is computed when the program runs.
+const AT_BUILD = "foo boo".replace(/o/g, "0");
+function main() {
+  console.log(AT_BUILD);
+}
+// case: comptime_string_replace
+// expect: f0o boo
+const AT_BUILD = "foo boo".replace("o", "0");
+function main() {
+  console.log(AT_BUILD);
+}
+// case: comptime_folded_calls
+// mode: release
+// expect: 49 true héllo, héllo 2.5 -3
+// expect: 7 -3
+// A release build runs a pure call with literal arguments while compiling, with no `comptime`
+// written, and gives what the call would have.
+function square(n: i64): i64 { return n * n; }
+function even(n: i64): boolean { return n % 2 === 0; }
+function twice(s: string): string { return `${s}, ${s}`; }
+function half(x: f64): f64 { return x / 2.0; }
+function fib(n: i64): i64 { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+function main() {
+  const n = 3;
+  console.log(square(7), even(10), twice("héllo"), half(5.0), -n);
+  console.log(square(n) - 2, fib(4) - 6);
+}
+// case: comptime_folded_ir
+// mode: llvm
+// mode: release
+// ir-not: call i64 @"fsh.square"(i64 7)
+// ir: call i64 @"fsh.square"(i64 %
+// The literal call is folded; the one with a variable argument stays a call.
+function square(n: i64): i64 { return n * n; }
+function main() {
+  const args = process.argv.length as i64;
+  console.log(square(7), square(args));
+}
+// case: comptime_folded_dev_untouched
+// mode: llvm
+// ir: call i64 @"fsh.square"(i64 7)
+// A dev build folds nothing it wasn't asked to.
+function square(n: i64): i64 { return n * n; }
+function main() {
+  console.log(square(7));
+}
+// case: comptime_folded_panic
+// mode: release
+// panic: attempt to divide by zero
+// A call that would panic isn't folded: it still panics when it runs.
+function ratio(a: i64, b: i64): i64 { return a / b; }
+function main() {
+  console.log(ratio(1, 0));
+}
+// case: comptime_folded_wraps
+// mode: release
+// expect: -9223372036854775808
+// The interpreter refuses an overflow, so the call runs and wraps as a release build does.
+function next(n: i64): i64 { return n + 1; }
+function main() {
+  console.log(next(9223372036854775807));
+}
+// case: comptime_folded_io
+// mode: release
+// expect: hi
+// expect: 2
+// A call that does what comptime code can't, such as printing, runs at run time.
+function noisy(n: i64): i64 {
+  console.log("hi");
+  return n + 1;
+}
+function main() {
+  console.log(noisy(1));
+}
+// case: comptime_folded_budget
+// mode: release
+// expect: 1000000
+// A call that runs past the fold's step budget is left to run.
+function count(n: i64): i64 {
+  let s = 0;
+  for (let i = 0; i < n; i++) s += 1;
+  return s;
+}
+function main() {
+  console.log(count(1000000));
 }

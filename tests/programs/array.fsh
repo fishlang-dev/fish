@@ -277,8 +277,23 @@ function main() {
 // concat takes literals of the element type, sized numbers and literal unions too.
 type L = "a" | "b"; function main() { const xs: L[] = ["a"]; const ns: i32[] = [1]; console.log(xs.concat(["b", "a"]).join(), ns.concat([2, 3]).join(), ns.lastIndexOf(1)); }
 // case: array_concat_value
-// error: 'concat' joins arrays of the same element type, 'i64[]', not 'i64'; to add single values, push them
-function main() { const xs = [1]; console.log(xs.concat(2).length); }
+// concat adds single values among arrays, in order, and a variable it adds stays usable.
+function main() {
+  const xs = [1];
+  console.log(xs.concat(2).join(), xs.concat(2, [3, 4], 5).join(), xs.length);
+  const ss = ["a"];
+  const s = "b" + "c";
+  const t = ss.concat(s, ["d"], "e");
+  console.log(t.join(), s);
+  const bs: u8[] = [1];
+  console.log(bs.concat(2, 3).join());
+}
+// expect: 1,2 1,2,3,4,5 1
+// expect: a,bc,d,e bc
+// expect: 1,2,3
+// case: array_concat_wrong_value
+// error: type '"a"' is not assignable to type 'i64'
+function main() { const xs = [1]; console.log(xs.concat("a").length); }
 // case: array_const
 function main() {
   const xs = [{ n: 1 }];
@@ -291,6 +306,7 @@ function main() {
   xs.push(2);
 }
 // error: cannot push to 'xs' because it is a constant
+// spec: memory.const normative
 // case: array_constructor_bare
 // error: 'new Array(n)' would hold n empty slots, which Fish has no way to make; fill it, as in 'new Array(n).fill(0)', or use 'Array.from({ length: n }, (_, i) => ...)'
 function main() { const xs = new Array(3); }
@@ -437,8 +453,33 @@ async function main(): Promise<void> {
   if (o !== null) { const b = await o; console.log(b); }
 }
 // case: array_flat_depth
-// error: 'flat' flattens one level so far, so it takes no depth
-function main() { const xs: i64[][] = [[1]]; console.log(xs.flat(2).length); }
+// flat(depth) flattens as many levels as it names and the arrays hold, typed by that depth;
+// Infinity flattens them all, and 0 gives a clone.
+// expect: 1,2,3,4,5 5
+// expect: 1,2,3,4,5
+// expect: 1,2,3,4,5
+// expect: 4 2
+// expect: a b c
+function main() {
+  const xs: i64[][][] = [[[1, 2], [3]], [[4], [5]]];
+  const two: i64[] = xs.flat(2);
+  console.log(two.join(), two.length);
+  const all: i64[] = xs.flat(Infinity);
+  console.log(all.join());
+  const deep: i64[] = xs.flat(10);
+  console.log(deep.join());
+  const one: i64[][] = xs.flat(1);
+  const none: i64[][][] = xs.flat(0);
+  console.log(one.length, none.length);
+  const words: string[][][] = [[["a"]], [["b", "c"]]];
+  console.log(words.flat(Infinity).join(" "));
+}
+// case: array_flat_depth_variable
+// error: 'flat' takes one depth, written as a whole number or 'Infinity'
+function main() { const xs: i64[][] = [[1]]; const d = 2; console.log(xs.flat(d).length); }
+// case: array_flat_depth_mixed
+// error: 'flat' flattens an array of arrays, not
+function main() { const xs: (i64 | i64[])[][] = [[1, [2]]]; console.log(xs.flat(2).length); }
 // case: array_flatmap_panic
 // panic: attempt to divide by zero
 // A panicking flatMap callback drops what has been gathered.
@@ -677,11 +718,53 @@ function main() {
 class P { n: i64; constructor(n: i64) { this.n = n; } }
 function main() { const ps = [new P(1)]; console.log(ps.join()); }
 // case: array_length_write
+// Setting 'length' drops the elements past it, through a field and a borrow too.
+type Box = { items: string[] };
+function cut(xs: Mut<string[]>) { xs.length = 1; }
+function main() {
+  let a = [1, 2, 3, 4];
+  a.length = 2;
+  console.log(a.join(), a.length);
+  a.length = 2;
+  console.log(a.join());
+  a.length = 0;
+  console.log(a.length);
+  let b: Box = { items: ["x", "y", "z"] };
+  b.items.length = 2;
+  console.log(b.items.join());
+  cut(b.items);
+  console.log(b.items.join());
+}
+// expect: 1,2 2
+// expect: 1,2
+// expect: 0
+// expect: x,y
+// expect: x
+// case: array_length_grow
+// panic: RangeError: an array's length can only shrink, and 3 is not between 0 and its length 2
 function main() {
   let a = [1, 2];
-  a.length = 0;
+  a.length = 3;
 }
-// error: an array's 'length' can't be set; use 'pop()' to remove elements, or 'push' to add them
+// case: array_length_compound
+// error: an array's 'length' is only set with '=', as in 'xs.length = n', which drops the elements past n
+function main() {
+  let a = [1, 2];
+  a.length -= 1;
+}
+// case: array_length_value
+// error: setting an array's 'length' gives no value to use, so write it as a statement of its own
+function main() {
+  let a = [1, 2];
+  const n = (a.length = 1);
+  console.log(n);
+}
+// case: array_length_const
+// error: cannot mutably borrow 'a' because it is a constant
+function main() {
+  const a = [1, 2];
+  a.length = 1;
+}
 // case: array_lent_twice
 type Q = { n: i64 };
 function take(q: Q) {}
@@ -695,12 +778,18 @@ function main() {
 }
 // error: cannot use 'xs[0]' while 'xs' is lent mutably to 'grow' for this call
 // case: array_map_async
-// error: 'map' with a callback giving a Promise isn't supported yet
-async function tick(n: i64): Promise<i64> { return n; }
+// expect: 2 [ 2, 3 ]
 async function main() {
   const xs = [1, 2];
   const ps = xs.map(async (x) => x + 1);
-  console.log(ps.length);
+  const n = ps.length;
+  console.log(n, await Promise.all(ps));
+}
+// case: array_filter_async
+// error: 'filter' with a callback giving a Promise isn't supported yet
+async function main() {
+  const xs = [1, 2];
+  const ps = xs.filter(async (x) => x > 1);
 }
 // case: array_map_panic
 // panic: attempt to divide by zero
@@ -776,6 +865,21 @@ function main() {
   odd.reverse();
   ws.splice(0, 1);
   console.log(odd.join(), ws.join());
+}
+// case: array_splice_replace_in_place
+// expect: b1 a0,x1,c2,d3 4
+// expect: c2,d3 a0,x1,y5,z6,w7 5
+// expect: a0 v8,x1,y5,z6,w7
+// A splice giving as many elements as it removes replaces them in place; one giving more or fewer
+// moves the tail by the difference, growing the buffer past its capacity.
+function main() {
+  let ws = ["a" + 0, "b" + 1, "c" + 2, "d" + 3];
+  const one = ws.splice(1, 1, "x" + 1);
+  console.log(one.join(), ws.join(), ws.length);
+  const two = ws.splice(2, 2, "y" + 5, "z" + 6, "w" + 7);
+  console.log(two.join(), ws.join(), ws.length);
+  const head = ws.splice(0, 1, "v" + 8);
+  console.log(head.join(), ws.join());
 }
 // case: array_nested_write
 function zero(): usize { return 0; }
@@ -991,7 +1095,7 @@ function main() { let xs = [2, 1]; xs.sort((a, b) => a > b); }
 // error: cannot change 'xs' while 'xs' is lent to 'sort' for this call
 function main() { let xs = [2, 1]; xs.sort((a, b) => a - b + (xs.length as i64)); console.log(xs[0]); }
 // case: array_sort_objects
-// error: 'sort()' without a comparator orders numbers and strings, not 'P'
+// error: 'sort()' without a comparator orders numbers, strings, tuples and instances with '@derive(Ord)', not 'P'
 class P { n: i64; constructor(n: i64) { this.n = n; } } function main() { let ps = [new P(1)]; ps.sort(); }
 // case: array_sort_panic
 // panic: attempt to divide by zero
@@ -1064,6 +1168,43 @@ function main() {
 // case: array_sort_result
 // error: 'sort', which sorts its array in place, does not return a value
 function main() { let xs = [2, 1]; const r = xs.sort(); }
+// case: array_sort_temporary
+// expect: 1,2,3 3,2,1 3,1,2
+// expect: c3,b2,a1 a1,b2,c3 c3,a1,b2
+// expect: a=1 b=2 c=3
+// expect: 1 2 3
+// expect: 2 3
+// `sort` and `reverse` on a value made for the call change that value and give it back, leaving
+// the array it was made from as it was.
+class P { n: i64; constructor(n: i64) { this.n = n; } }
+function main() {
+  const xs = [3, 1, 2];
+  console.log([...xs].sort().join(), xs.slice().sort((a, b) => b - a).join(), xs.join());
+  const ws = ["c" + 3, "a" + 1, "b" + 2];
+  console.log([...ws].sort().reverse().join(), ws.slice().sort().join(), ws.join());
+  let m = new Map<string, i64>();
+  m.set("b", 2);
+  m.set("c", 3);
+  m.set("a", 1);
+  const es = [...m.entries()].sort();
+  console.log(`${es[0][0]}=${es[0][1]} ${es[1][0]}=${es[1][1]} ${es[2][0]}=${es[2][1]}`);
+  const ps = [new P(2), new P(3), new P(1)];
+  const qs = ps.slice().sort((a, b) => a.n - b.n);
+  console.log(qs[0].n, qs[1].n, qs[2].n);
+  console.log([1, 2, 3].reverse()[1], [...xs].reverse().length);
+}
+// case: array_sort_temporary_panic
+// panic: attempt to divide by zero
+// A comparator panicking drops the temporary being sorted.
+class P { n: i64; name: string; constructor(n: i64, name: string) { this.n = n; this.name = name; } }
+function main() {
+  const qs = [new P(3, "c" + 3), new P(1, "a" + 1), new P(4, "d" + 4)];
+  const rs = qs.slice().sort((a, b) => {
+    const z = 10 / (a.n === 4 || b.n === 4 ? 0 : 1);
+    return a.n - b.n;
+  });
+  console.log(rs.length);
+}
 // case: array_sort_unsigned
 // error: a comparator's number has to be able to be negative, and 'u8' can't
 // An unsigned comparator can never be negative, so 'a' never comes first.
@@ -1071,6 +1212,10 @@ function main() {
   let us: u8[] = [3, 200, 1, 50];
   us.sort((a, b) => a - b);
   console.log(us.join(","));
+}
+// case: array_sort_unsigned_u64
+// error: a comparator's number has to be able to be negative, and 'u64' can't
+function main() {
   let vs: u64[] = [3, 2, 1];
   vs.sort((a, b) => a - b);
   console.log(vs.join(","));
@@ -1293,7 +1438,7 @@ async function main() {
   const gs = hs.with(0, spawn(async () => 2));
 }
 // case: array_to_sorted_objects
-// error: 'toSorted()' without a comparator orders numbers and strings
+// error: 'toSorted()' without a comparator orders numbers, strings, tuples and instances with '@derive(Ord)'
 class P { n: i64; constructor(n: i64) { this.n = n; } }
 function main() { const ps = [new P(1)]; ps.toSorted(); }
 // case: array_with_arguments
@@ -1572,3 +1717,123 @@ function main() {
   const joined = base.concat(mid, mkArr()).join(",");
   console.log(idx, has, last, hasNull, hasMixed, hasUnsafe, eqAs, hasSub, eqGeneric, eqWide, eqRecWide, eqMutRes, hasRecSib, eqRec, eqRawNode, eqLitNode, eqRecStr, eqRecLive, eqMixRec, eqMixRecLive, eqRecUnfold, eqMoveProjAs, eqMoveProj, eqUnfoldBox, eqTagAs, wideDrop, hasRecUnbox, eqUnionSG, eqUnionS, realRecStr, realRecLive, realRecNum, realRecNested, realRecAs, eqTagRecSmall, eqTagMoveAs, eqStripOpt, eqStripOptMoveU, eqStripOptMoveObj1, eqStripOptMoveObj2, eqMoveUMember1, eqMoveUMember2, eqMoveNarrowRec, eqLitGuardRec, eqLitAsGuardRec, eqLitAsRec, eqSemTagM, eqSemTagNarrow, eqSemChainU, eqSemSubOpt, eqDropFreeAlloc, rlAs, rlDirect, rlMut, disposedCount.load(), joined);
 }
+// case: reduce_callback_without_parameters
+// expect: 5 zz
+// expect: ok
+// A reduce callback that takes nothing replaces the accumulator, which is dropped, each pass.
+function main() {
+  const xs = [1, 2, 3];
+  const n = xs.reduce(() => 5, 0);
+  const s = ["a", "b"].reduceRight(() => "z" + "z", "y" + "");
+  console.log(n, s);
+  xs.reduce(() => 5, 0);
+  ["a", "b"].reduce(() => "w" + "", "v" + "");
+  console.log("ok");
+}
+// case: reduce_callback_without_parameters_panics
+// expect: caught
+// The accumulator a parameterless callback leaves in place is dropped when the callback panics.
+function boom(): string {
+  const xs: string[] = [];
+  return xs[1];
+}
+async function work(): Promise<string> {
+  await yieldNow();
+  return ["a" + ""].reduce(() => boom(), "kept" + "");
+}
+async function main() throws TaskPanic {
+  try {
+    const s = await spawn(work()).join();
+    console.log(s);
+  } catch (e) {
+    console.log("caught");
+  }
+}
+// case: array_from_async_generator
+async function* ticks(n: i64): AsyncGenerator<i64> {
+  for (let i = 0; i < n; i++) {
+    await sleep(1);
+    yield i * 10;
+  }
+}
+async function* words(): AsyncGenerator<string> {
+  yield "a" + 1;
+  yield "b";
+}
+async function main() {
+  const xs = await Array.fromAsync(ticks(3));
+  console.log(xs);
+  const ws = await Array.fromAsync(words());
+  console.log(ws.join("-"), ws.length);
+  const none = await Array.fromAsync(ticks(0));
+  console.log(none.length);
+}
+// expect: [ 0, 10, 20 ]
+// expect: a1-b 2
+// expect: 0
+// case: array_from_async_promises
+async function after(ms: i64, n: i64): Promise<i64> {
+  await sleep(ms);
+  return n;
+}
+async function main() {
+  const xs = await Array.fromAsync([after(5, 1), after(1, 2), after(3, 3)]);
+  console.log(xs);
+  const ps: Promise<i64>[] = [after(2, 4), after(1, 5)];
+  const ys = await Array.fromAsync(ps);
+  console.log(ys);
+}
+// expect: [ 1, 2, 3 ]
+// expect: [ 4, 5 ]
+// case: array_from_async_sync_source
+async function main() {
+  const xs = await Array.fromAsync([1, 2].map((x) => x + 1).slice(0));
+  console.log(xs);
+}
+// error: 'Array.fromAsync' collects an async generator or an array of Promises, not 'i64[]'
+// case: array_from_async_map
+async function* one(): AsyncGenerator<i64> {
+  yield 1;
+}
+async function main() {
+  const xs = await Array.fromAsync(one(), (x: i64) => x * 2);
+  console.log(xs);
+}
+// error: 'Array.fromAsync' takes what to collect
+// case: array_from_async_not_awaited
+async function after(n: i64): Promise<i64> {
+  return n;
+}
+async function main() {
+  const p = Array.fromAsync([after(1)]);
+  const xs = await p;
+  console.log(xs);
+}
+// error: 'Array.fromAsync' over Promises is awaited where it is called
+// case: array_as_string
+function show(xs: Ref<string[]>): string {
+  return `[${xs}]`;
+}
+
+function main() {
+  const xs = [1, 2, 3];
+  const empty: i64[] = [];
+  console.log(`${xs}`);
+  console.log(String(xs));
+  console.log(xs.toString());
+  console.log("xs: " + xs, xs + "!");
+  console.log(`<${empty}>`, String([true, false]), [1.5, 2].toString());
+  console.log(show(["a", "b"]));
+}
+// expect: 1,2,3
+// expect: 1,2,3
+// expect: 1,2,3
+// expect: xs: 1,2,3 1,2,3!
+// expect: <> true,false 1.5,2
+// expect: [a,b]
+// case: array_to_string_args
+function main() {
+  const xs = [1, 2];
+  console.log(xs.toString(10));
+}
+// error: 'toString' takes no arguments

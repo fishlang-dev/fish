@@ -1,6 +1,15 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, relative, resolve, sep } from "node:path";
-import { CompileError, copyNames, locate, sourceOf, type Fix, type FixKind, type Source, type TextEdit } from "./diag.fsh";
+import { existsSync, readFileSync, realpathSync } from "std:fs";
+import { dirname, relative, resolve, sep } from "std:path";
+import {
+  CompileError,
+  copyNames,
+  locate,
+  sourceOf,
+  type Fix,
+  type FixKind,
+  type Source,
+  type TextEdit,
+} from "./diag.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 import { Queries } from "./queries.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -11,7 +20,12 @@ import { cachedSession } from "./mathlib.fsh";
 // borrow / let -> clone) against an in-memory re-check so borrows are preferred whenever the
 // callee supports them, falling back to `.clone()` only when ownership is genuinely required.
 
-export type AppliedFix = { file: string; line: usize; kind: FixKind; message: string };
+export type AppliedFix = {
+  file: string;
+  line: usize;
+  kind: FixKind;
+  message: string;
+};
 export type FixReport = {
   applied: AppliedFix[];
   remaining: CompileError[];
@@ -31,11 +45,24 @@ function copyMap(src: Ref<Map<string, string>>): Map<string, string> {
 }
 
 function isNonProjectSource(file: string): boolean {
-  return file === "<std>" || file === "bun" || file.startsWith("std:") || file.startsWith("node:") || file.startsWith("fish:");
+  return (
+    file === "<std>" ||
+    file === "bun" ||
+    file.startsWith("std:") ||
+    file.startsWith("node:") ||
+    file.startsWith("fish:")
+  );
 }
 
-function isOwnershipCode(code: string): boolean {
-  return code === "E0201" || code === "E0202" || code === "E0206" || code === "E0207" || code === "E0214" || code === "E0215";
+export function isOwnershipCode(code: string): boolean {
+  return (
+    code === "E0201" ||
+    code === "E0202" ||
+    code === "E0206" ||
+    code === "E0207" ||
+    code === "E0214" ||
+    code === "E0215"
+  );
 }
 
 // Flattens a CompileError (or grouped CompileErrors) into individual errors carrying sources and names.
@@ -46,10 +73,12 @@ function flattenErrors(err: CompileError): CompileError[] {
     let copy = e.clone();
     if (copy.sources.length === 0) {
       let sources: Source[] = [];
-      for (const s of err.sources) sources.push({ base: s.base, src: s.src, file: s.file });
+      for (const s of err.sources)
+        sources.push({ base: s.base, src: s.src, file: s.file });
       copy.sources = sources;
     }
-    if (copy.names.local.size === 0 && copy.names.madeUp.size === 0) copy.names = copyNames(err.names);
+    if (copy.names.local.size === 0 && copy.names.madeUp.size === 0)
+      copy.names = copyNames(err.names);
     out.push(copy);
   }
   return out;
@@ -57,7 +86,12 @@ function flattenErrors(err: CompileError): CompileError[] {
 
 // Runs a clean in-memory check over `entry` with unsaved buffers `open`.
 /** @throws {Error | IoError} */
-function checkBuffers(entry: string, manifest: string | undefined, open: Ref<Map<string, string>>, editing: boolean): CompileError[] {
+function checkBuffers(
+  entry: string,
+  manifest: string | undefined,
+  open: Ref<Map<string, string>>,
+  editing: boolean,
+): CompileError[] {
   let looked: string[] = [];
   let queries = new Queries(entry, manifest, copyMap(open), editing);
   let session = cachedSession();
@@ -71,7 +105,10 @@ function checkBuffers(entry: string, manifest: string | undefined, open: Ref<Map
   }
 }
 
-function enclosingInList(stmts: Ref<Stmt[]>, offset: usize): SpanRange | undefined {
+function enclosingInList(
+  stmts: Ref<Stmt[]>,
+  offset: usize,
+): SpanRange | undefined {
   for (const s of stmts) {
     if (offset < s.start || offset > s.end) continue;
     const hit = enclosingInStmt(s, offset);
@@ -83,7 +120,8 @@ function enclosingInList(stmts: Ref<Stmt[]>, offset: usize): SpanRange | undefin
 function enclosingInStmt(s: Ref<Stmt>, offset: usize): SpanRange | undefined {
   if (s.kind === "export") return enclosingInStmt(s.body, offset);
   if (s.kind === "exportDefault") {
-    if (s.declaration !== undefined) return enclosingInStmt(s.declaration!, offset);
+    if (s.declaration !== undefined)
+      return enclosingInStmt(s.declaration!, offset);
     return undefined;
   }
   if (s.kind === "function") {
@@ -105,15 +143,24 @@ function enclosingInStmt(s: Ref<Stmt>, offset: usize): SpanRange | undefined {
     }
     return undefined;
   }
-  if (s.kind === "block" || s.kind === "comptime" || s.kind === "unsafe") return enclosingInList(s.body, offset);
-  if (s.kind === "namespace" && s.body !== undefined) return enclosingInList(s.body!, offset);
+  if (s.kind === "block" || s.kind === "comptime" || s.kind === "unsafe")
+    return enclosingInList(s.body, offset);
+  if (s.kind === "namespace" && s.body !== undefined)
+    return enclosingInList(s.body!, offset);
   if (s.kind === "if") {
     const thenHit = enclosingInList(s.then, offset);
     if (thenHit !== undefined) return thenHit;
     if (s.else !== undefined) return enclosingInList(s.else!, offset);
     return undefined;
   }
-  if (s.kind === "while" || s.kind === "doWhile" || s.kind === "for" || s.kind === "forIn" || s.kind === "forOf") return enclosingInList(s.body, offset);
+  if (
+    s.kind === "while" ||
+    s.kind === "doWhile" ||
+    s.kind === "for" ||
+    s.kind === "forIn" ||
+    s.kind === "forOf"
+  )
+    return enclosingInList(s.body, offset);
   if (s.kind === "labeled") return enclosingInStmt(s.body, offset);
   if (s.kind === "try") {
     const tryHit = enclosingInList(s.block, offset);
@@ -136,7 +183,10 @@ function enclosingInStmt(s: Ref<Stmt>, offset: usize): SpanRange | undefined {
 }
 
 // Finds the innermost enclosing function or class method span containing `offset` in a parsed AST.
-function enclosingCallable(stmts: Ref<Stmt[]>, offset: usize): SpanRange | undefined {
+function enclosingCallable(
+  stmts: Ref<Stmt[]>,
+  offset: usize,
+): SpanRange | undefined {
   return enclosingInList(stmts, offset);
 }
 
@@ -166,14 +216,26 @@ function resolveFileEdit(
   } catch (_e) {
     return undefined;
   }
-  const rootPrefix = projectRoot.endsWith(sep) ? projectRoot : projectRoot + sep;
+  const rootPrefix = projectRoot.endsWith(sep)
+    ? projectRoot
+    : projectRoot + sep;
   if (path !== projectRoot && !path.startsWith(rootPrefix)) return undefined;
   if (path.includes(`${sep}node_modules${sep}`)) return undefined;
   const current = open.get(path) ?? readFileSync(path, "utf8");
   if (e.offset > current.length) return undefined;
   // Guard token replacements against stale or macro-expanded spans.
-  if (kind === "mut" && text === "let" && current.slice(s.offset as i64, e.offset as i64) !== "const") return undefined;
-  if (kind === "mut" && text === "Mut" && current.slice(s.offset as i64, e.offset as i64) !== "Ref") return undefined;
+  if (
+    kind === "mut" &&
+    text === "let" &&
+    current.slice(s.offset as i64, e.offset as i64) !== "const"
+  )
+    return undefined;
+  if (
+    kind === "mut" &&
+    text === "Mut" &&
+    current.slice(s.offset as i64, e.offset as i64) !== "Ref"
+  )
+    return undefined;
   return { path, start: s.offset, end: e.offset, text };
 }
 
@@ -187,11 +249,16 @@ type TrialApplied = {
 };
 
 // Adjusts a file offset after applying a set of non-overlapping edits to the same file.
-function shiftedOffset(offset: usize, edits: Ref<FileEdit[]>, filePath: string): usize {
+function shiftedOffset(
+  offset: usize,
+  edits: Ref<FileEdit[]>,
+  filePath: string,
+): usize {
   let delta: i64 = 0;
   for (const ed of edits) {
     if (ed.path !== filePath) continue;
-    if (ed.end <= offset) delta += (ed.text.length as i64) - ((ed.end - ed.start) as i64);
+    if (ed.end <= offset)
+      delta += (ed.text.length as i64) - ((ed.end - ed.start) as i64);
   }
   const shifted = (offset as i64) + delta;
   return shifted > 0 ? (shifted as usize) : 0;
@@ -199,7 +266,11 @@ function shiftedOffset(offset: usize, edits: Ref<FileEdit[]>, filePath: string):
 
 // Re-parses `filePath` from `open` and finds the enclosing callable at `offset`.
 /** @throws {IoError} */
-function callableAt(open: Ref<Map<string, string>>, filePath: string, offset: usize): SpanRange | undefined {
+function callableAt(
+  open: Ref<Map<string, string>>,
+  filePath: string,
+  offset: usize,
+): SpanRange | undefined {
   const text = open.get(filePath) ?? readFileSync(filePath, "utf8");
   try {
     const parsed = parse(text, { last: 0 });
@@ -227,7 +298,17 @@ function applyFixCandidate(
   let primaryLine: usize = 1;
   for (let i: usize = 0; i < fix.edits.length; i++) {
     const ed: Ref<TextEdit> = fix.edits[i]!;
-    const resolved = resolveFileEdit(entry, entrySrc, projectRoot, open, sources, ed.start, ed.end, ed.text, fix.kind);
+    const resolved = resolveFileEdit(
+      entry,
+      entrySrc,
+      projectRoot,
+      open,
+      sources,
+      ed.start,
+      ed.end,
+      ed.text,
+      fix.kind,
+    );
     if (resolved === undefined) return undefined;
     const editPath = resolved.path;
     if (i === 0) {
@@ -236,7 +317,12 @@ function applyFixCandidate(
       const cur = open.get(editPath) ?? readFileSync(editPath, "utf8");
       primaryLine = locate(cur, resolved.start).line;
     }
-    allEdits.push({ path: resolved.path, start: resolved.start, end: resolved.end, text: resolved.text });
+    allEdits.push({
+      path: resolved.path,
+      start: resolved.start,
+      end: resolved.end,
+      text: resolved.text,
+    });
     const existing = byFile.get(editPath);
     if (existing === undefined) byFile.set(editPath, [resolved]);
     else {
@@ -249,14 +335,19 @@ function applyFixCandidate(
   let calleeSpan: SpanRange | undefined = undefined;
   for (const [path, rawEdits] of byFile) {
     let edits = [...rawEdits];
-    edits.sort((a, b) => (a.start !== b.start ? (b.start as i64) - (a.start as i64) : (b.end as i64) - (a.end as i64)));
+    edits.sort((a, b) =>
+      a.start !== b.start
+        ? (b.start as i64) - (a.start as i64)
+        : (b.end as i64) - (a.end as i64),
+    );
     // Reject overlapping edits within one fix.
     for (let i: usize = 1; i < edits.length; i++) {
       if (edits[i]!.end > edits[i - 1]!.start) return undefined;
     }
     let text = next.get(path) ?? readFileSync(path, "utf8");
     for (const ed of edits) {
-      text = text.slice(0, ed.start as i64) + ed.text + text.slice(ed.end as i64);
+      text =
+        text.slice(0, ed.start as i64) + ed.text + text.slice(ed.end as i64);
     }
     // Every edited file must still parse cleanly before we spend a full type check on it.
     let parsed: Stmt[] = [];
@@ -265,13 +356,25 @@ function applyFixCandidate(
     } catch (_e) {
       return undefined;
     }
-    if (path === primaryFile) calleeSpan = enclosingCallable(parsed, primaryOffset);
+    if (path === primaryFile)
+      calleeSpan = enclosingCallable(parsed, primaryOffset);
     next.set(path, text);
   }
-  return { next, primaryFile, primaryOffset, primaryLine, calleeSpan, edits: allEdits };
+  return {
+    next,
+    primaryFile,
+    primaryOffset,
+    primaryLine,
+    calleeSpan,
+    edits: allEdits,
+  };
 }
 
-function errorFileAndOffset(entry: string, entrySrc: string, e: Ref<CompileError>): { path: string; offset: usize; line: usize } | undefined {
+function errorFileAndOffset(
+  entry: string,
+  entrySrc: string,
+  e: Ref<CompileError>,
+): { path: string; offset: usize; line: usize } | undefined {
   if (e.start >= STD_BASE) return undefined;
   const loc = sourceOf(entrySrc, entry, e.start, e.sources);
   if (isNonProjectSource(loc.file)) return undefined;
@@ -286,32 +389,58 @@ function errorFileAndOffset(entry: string, entrySrc: string, e: Ref<CompileError
   return { path, offset: loc.offset, line: locate(loc.src, loc.offset).line };
 }
 
-function errorKey(entry: string, entrySrc: string, e: Ref<CompileError>): string {
+function errorKey(
+  entry: string,
+  entrySrc: string,
+  e: Ref<CompileError>,
+): string {
   const loc = sourceOf(entrySrc, entry, e.start, e.sources);
   const pos = locate(loc.src, loc.offset);
   return `${loc.file}:${pos.line}:${e.code}:${e.message}`;
 }
 
-function errorTag(entry: string, entrySrc: string, e: Ref<CompileError>): string {
+function errorTag(
+  entry: string,
+  entrySrc: string,
+  e: Ref<CompileError>,
+): string {
   const loc = sourceOf(entrySrc, entry, e.start, e.sources);
   return `${loc.file}:${e.code}:${e.message}`;
 }
 
 /** @throws {IoError} */
-function hasErrorKey(entry: string, open: Ref<Map<string, string>>, errors: Ref<CompileError[]>, target: string): boolean {
+function hasErrorKey(
+  entry: string,
+  open: Ref<Map<string, string>>,
+  errors: Ref<CompileError[]>,
+  target: string,
+): boolean {
   const entrySrc = open.get(entry) ?? readFileSync(entry, "utf8");
-  for (const e of errors) if (errorKey(entry, entrySrc, e) === target) return true;
+  for (const e of errors)
+    if (errorKey(entry, entrySrc, e) === target) return true;
   return false;
 }
 
 // Whether any error in `errors` lies inside `calleeSpan` of `filePath` (meaning the edited callee
 // body itself cannot borrow that parameter).
 /** @throws {IoError} */
-function hasErrorInCallable(entry: string, open: Ref<Map<string, string>>, errors: Ref<CompileError[]>, filePath: string, span: Ref<SpanRange>): boolean {
+function hasErrorInCallable(
+  entry: string,
+  open: Ref<Map<string, string>>,
+  errors: Ref<CompileError[]>,
+  filePath: string,
+  span: Ref<SpanRange>,
+): boolean {
   const entrySrc = open.get(entry) ?? readFileSync(entry, "utf8");
   for (const e of errors) {
     const loc = errorFileAndOffset(entry, entrySrc, e);
-    if (loc !== undefined && loc.path === filePath && loc.offset >= span.start && loc.offset <= span.end) return true;
+    if (
+      loc !== undefined &&
+      loc.path === filePath &&
+      loc.offset >= span.start &&
+      loc.offset <= span.end
+    )
+      return true;
   }
   return false;
 }
@@ -355,7 +484,11 @@ function borrowSafeWithoutClone(
   let beforeTags = new Set<string>();
   for (const e of beforeErrors) beforeTags.add(errorTag(entry, beforeSrc, e));
   for (const e of trialErrors) {
-    if (!beforeTags.has(errorTag(entry, trialSrc, e)) && !isOwnershipCode(e.code)) return false;
+    if (
+      !beforeTags.has(errorTag(entry, trialSrc, e)) &&
+      !isOwnershipCode(e.code)
+    )
+      return false;
   }
   return true;
 }
@@ -369,7 +502,11 @@ function stateSignature(open: Ref<Map<string, string>>): string {
   return parts.join("\u0001");
 }
 
-function commitMap(open: Mut<Map<string, string>>, originals: Mut<Map<string, string>>, next: Ref<Map<string, string>>): void {
+function commitMap(
+  open: Mut<Map<string, string>>,
+  originals: Mut<Map<string, string>>,
+  next: Ref<Map<string, string>>,
+): void {
   for (const [p, t] of next) {
     if (!originals.has(p)) {
       let orig = "";
@@ -402,7 +539,12 @@ export function fixProgram(
   let editing = false;
   let errors = checkBuffers(entry, manifest, open, editing);
   // If a standalone file has no `main`, switch to editing mode so library modules and tests fix too.
-  if (errors.length === 1 && errors[0]!.code === "E0405" && errors[0]!.start === 0 && errors[0]!.end === 0) {
+  if (
+    errors.length === 1 &&
+    errors[0]!.code === "E0405" &&
+    errors[0]!.start === 0 &&
+    errors[0]!.end === 0
+  ) {
     editing = true;
     errors = checkBuffers(entry, manifest, open, editing);
   }
@@ -414,7 +556,11 @@ export function fixProgram(
   for (let round: usize = 0; round < MAX_ROUNDS && errors.length > 0; round++) {
     let nextErrors: CompileError[] | undefined = undefined;
     const entrySrc = open.get(entry) ?? entryOrig;
-    for (let ei: usize = 0; ei < errors.length && nextErrors === undefined; ei++) {
+    for (
+      let ei: usize = 0;
+      ei < errors.length && nextErrors === undefined;
+      ei++
+    ) {
       const err: Ref<CompileError> = errors[ei]!;
       if (err.fixes.length === 0) continue;
       const key = errorKey(entry, entrySrc, err);
@@ -424,9 +570,19 @@ export function fixProgram(
       let cloneOpen: Map<string, string> | undefined = undefined;
       let cloneErrors: CompileError[] | undefined = undefined;
       // Try fixes in exact preference order: borrow -> mut -> clone.
-      for (let fi: usize = 0; fi < err.fixes.length && nextErrors === undefined; fi++) {
+      for (
+        let fi: usize = 0;
+        fi < err.fixes.length && nextErrors === undefined;
+        fi++
+      ) {
         const candidate: Ref<Fix> = err.fixes[fi]!;
-        const trial = applyFixCandidate(entry, root, open, err.sources, candidate);
+        const trial = applyFixCandidate(
+          entry,
+          root,
+          open,
+          err.sources,
+          candidate,
+        );
         if (trial === undefined) continue;
         const sig = stateSignature(trial.next);
         if (seen.has(sig)) continue;
@@ -436,8 +592,20 @@ export function fixProgram(
 
         // If this candidate changed a callee parameter to borrow (Ref/Mut) for a move error,
         // reject it whenever the callee body itself now fails to check.
-        const calleeBorrow = !directMut && (candidate.kind === "borrow" || candidate.kind === "mut");
-        if (calleeBorrow && trial.calleeSpan !== undefined && hasErrorInCallable(entry, trial.next, after, trial.primaryFile, trial.calleeSpan!)) {
+        const calleeBorrow =
+          !directMut &&
+          (candidate.kind === "borrow" || candidate.kind === "mut");
+        if (
+          calleeBorrow &&
+          trial.calleeSpan !== undefined &&
+          hasErrorInCallable(
+            entry,
+            trial.next,
+            after,
+            trial.primaryFile,
+            trial.calleeSpan!,
+          )
+        ) {
           continue;
         }
 
@@ -445,8 +613,15 @@ export function fixProgram(
         // or when a direct mutability fix or verified borrow/clone unblocks checking cleanly.
         let acceptDirect =
           after.length < errors.length &&
-          (!calleeBorrow || after.length === 0 || (trial.calleeSpan !== undefined && borrowSafeWithoutClone(entry, open, errors, trial.next, after)));
-        if (!acceptDirect && after.length === errors.length && (!calleeBorrow || candidate.kind === "borrow")) {
+          (!calleeBorrow ||
+            after.length === 0 ||
+            (trial.calleeSpan !== undefined &&
+              borrowSafeWithoutClone(entry, open, errors, trial.next, after)));
+        if (
+          !acceptDirect &&
+          after.length === errors.length &&
+          (!calleeBorrow || candidate.kind === "borrow")
+        ) {
           if (!calleeBorrow) {
             acceptDirect = true;
           } else if (trial.calleeSpan !== undefined) {
@@ -454,7 +629,13 @@ export function fixProgram(
               cloneChecked = true;
               for (const cf of err.fixes) {
                 if (cf.kind !== "clone") continue;
-                const ct = applyFixCandidate(entry, root, open, err.sources, cf);
+                const ct = applyFixCandidate(
+                  entry,
+                  root,
+                  open,
+                  err.sources,
+                  cf,
+                );
                 if (ct !== undefined) {
                   cloneErrors = checkBuffers(entry, manifest, ct.next, editing);
                   cloneOpen = ct.next;
@@ -464,14 +645,33 @@ export function fixProgram(
             }
             acceptDirect =
               cloneOpen !== undefined && cloneErrors !== undefined
-                ? borrowSafeWithClone(entry, open, errors, trial.next, after, cloneOpen!, cloneErrors!)
-                : borrowSafeWithoutClone(entry, open, errors, trial.next, after);
+                ? borrowSafeWithClone(
+                    entry,
+                    open,
+                    errors,
+                    trial.next,
+                    after,
+                    cloneOpen!,
+                    cloneErrors!,
+                  )
+                : borrowSafeWithoutClone(
+                    entry,
+                    open,
+                    errors,
+                    trial.next,
+                    after,
+                  );
           }
         }
         if (acceptDirect) {
           seen.add(sig);
           commitMap(open, originals, trial.next);
-          applied.push({ file: trial.primaryFile, line: trial.primaryLine, kind: candidate.kind, message: candidate.message });
+          applied.push({
+            file: trial.primaryFile,
+            line: trial.primaryLine,
+            kind: candidate.kind,
+            message: candidate.message,
+          });
           nextErrors = after;
           break;
         }
@@ -479,32 +679,93 @@ export function fixProgram(
         // 1-step mut lookahead: upgrading a callee param to `Mut<T>` may reveal `const x` -> `let x`
         // or `Ref<T>` -> `Mut<T>` at a caller; accept both together if the callee stays clean and
         // error count drops (or progresses cleanly without introducing regressions).
-        if (calleeBorrow && candidate.kind === "mut" && after.length === errors.length) {
+        if (
+          calleeBorrow &&
+          candidate.kind === "mut" &&
+          after.length === errors.length
+        ) {
           let paired = false;
           for (let ai: usize = 0; ai < after.length && !paired; ai++) {
             const follow: Ref<CompileError> = after[ai]!;
             for (const ffix of follow.fixes) {
               if (ffix.kind !== "mut") continue;
-              const trial2 = applyFixCandidate(entry, root, trial.next, follow.sources, ffix);
+              const trial2 = applyFixCandidate(
+                entry,
+                root,
+                trial.next,
+                follow.sources,
+                ffix,
+              );
               if (trial2 === undefined) continue;
               const sig2 = stateSignature(trial2.next);
               if (seen.has(sig2)) continue;
-              const after2 = checkBuffers(entry, manifest, trial2.next, editing);
-              const calleeOffset2 = shiftedOffset(trial.primaryOffset, trial2.edits, trial.primaryFile);
-              const calleeSpan2 = callableAt(trial2.next, trial.primaryFile, calleeOffset2);
-              if (calleeSpan2 !== undefined && hasErrorInCallable(entry, trial2.next, after2, trial.primaryFile, calleeSpan2!)) continue;
-              const followKey = errorKey(entry, trial.next.get(entry) ?? entryOrig, follow);
+              const after2 = checkBuffers(
+                entry,
+                manifest,
+                trial2.next,
+                editing,
+              );
+              const calleeOffset2 = shiftedOffset(
+                trial.primaryOffset,
+                trial2.edits,
+                trial.primaryFile,
+              );
+              const calleeSpan2 = callableAt(
+                trial2.next,
+                trial.primaryFile,
+                calleeOffset2,
+              );
+              if (
+                calleeSpan2 !== undefined &&
+                hasErrorInCallable(
+                  entry,
+                  trial2.next,
+                  after2,
+                  trial.primaryFile,
+                  calleeSpan2!,
+                )
+              )
+                continue;
+              const followKey = errorKey(
+                entry,
+                trial.next.get(entry) ?? entryOrig,
+                follow,
+              );
               let acceptPair =
                 after2.length < errors.length &&
-                (after2.length === 0 || (calleeSpan2 !== undefined && borrowSafeWithoutClone(entry, open, errors, trial2.next, after2)));
-              if (!acceptPair && after2.length === errors.length && calleeSpan2 !== undefined && !hasErrorKey(entry, trial2.next, after2, followKey)) {
+                (after2.length === 0 ||
+                  (calleeSpan2 !== undefined &&
+                    borrowSafeWithoutClone(
+                      entry,
+                      open,
+                      errors,
+                      trial2.next,
+                      after2,
+                    )));
+              if (
+                !acceptPair &&
+                after2.length === errors.length &&
+                calleeSpan2 !== undefined &&
+                !hasErrorKey(entry, trial2.next, after2, followKey)
+              ) {
                 if (!cloneChecked) {
                   cloneChecked = true;
                   for (const cf of err.fixes) {
                     if (cf.kind !== "clone") continue;
-                    const ct = applyFixCandidate(entry, root, open, err.sources, cf);
+                    const ct = applyFixCandidate(
+                      entry,
+                      root,
+                      open,
+                      err.sources,
+                      cf,
+                    );
                     if (ct !== undefined) {
-                      cloneErrors = checkBuffers(entry, manifest, ct.next, editing);
+                      cloneErrors = checkBuffers(
+                        entry,
+                        manifest,
+                        ct.next,
+                        editing,
+                      );
                       cloneOpen = ct.next;
                     }
                     break;
@@ -512,14 +773,38 @@ export function fixProgram(
                 }
                 acceptPair =
                   cloneOpen !== undefined && cloneErrors !== undefined
-                    ? borrowSafeWithClone(entry, open, errors, trial2.next, after2, cloneOpen!, cloneErrors!)
-                    : borrowSafeWithoutClone(entry, open, errors, trial2.next, after2);
+                    ? borrowSafeWithClone(
+                        entry,
+                        open,
+                        errors,
+                        trial2.next,
+                        after2,
+                        cloneOpen!,
+                        cloneErrors!,
+                      )
+                    : borrowSafeWithoutClone(
+                        entry,
+                        open,
+                        errors,
+                        trial2.next,
+                        after2,
+                      );
               }
               if (acceptPair) {
                 seen.add(sig2);
                 commitMap(open, originals, trial2.next);
-                applied.push({ file: trial.primaryFile, line: trial.primaryLine, kind: candidate.kind, message: candidate.message });
-                applied.push({ file: trial2.primaryFile, line: trial2.primaryLine, kind: ffix.kind, message: ffix.message });
+                applied.push({
+                  file: trial.primaryFile,
+                  line: trial.primaryLine,
+                  kind: candidate.kind,
+                  message: candidate.message,
+                });
+                applied.push({
+                  file: trial2.primaryFile,
+                  line: trial2.primaryLine,
+                  kind: ffix.kind,
+                  message: ffix.message,
+                });
                 nextErrors = after2;
                 paired = true;
                 break;

@@ -14,6 +14,7 @@ function main() {
   const n = 0;
   const ch = new Channel<i64>(n);
 }
+// spec: memory.waiting normative
 // case: channel_capacity_too_large
 // panic: a channel's capacity is too large to allocate
 async function main() {
@@ -135,6 +136,39 @@ async function main() {
   const ch = new Channel<string>(1);
   ch.send("dropped" + "");
 }
+// case: channel_unbounded
+// expect: 1000 499500 true
+async function main() {
+  const ch = new Channel<i64>();
+  for (let i = 0; i < 1000; i++) await ch.send(i);
+  const tried = ch.trySend(1000);
+  ch.close();
+  let n = 0;
+  let sum = 0;
+  while (true) {
+    const v = await ch.receive();
+    if (v === null) break;
+    if (v < 1000) sum += v;
+    n++;
+  }
+  console.log(n - 1, sum, tried === null);
+}
+// case: channel_unbounded_wraps
+// expect: a3 a4 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19
+async function main() {
+  const ch = new Channel<string>();
+  for (let i = 0; i < 5; i++) await ch.send("a" + i);
+  for (let i = 0; i < 3; i++) await ch.receive();
+  for (let i = 0; i < 20; i++) await ch.send("b" + i);
+  ch.close();
+  let got: string[] = [];
+  while (true) {
+    const v = await ch.receive();
+    if (v === null) break;
+    got.push(v);
+  }
+  console.log(got.join(" "));
+}
 // case: channel_waiting_at_exit
 // expect: main done
 async function stuck(ch: Channel<string>): Promise<i64> {
@@ -169,4 +203,86 @@ async function main() {
   await ch.send([4 as u8]);
   ch.close();
   for await (const b of ch) console.log(size(b));
+}
+// case: channel_try
+// expect: true
+// expect: true true
+// expect: full, kept c
+// expect: a
+// expect: closed, kept d
+// expect: b
+// expect: true
+function main() {
+  const ch = new Channel<string>(2);
+  const empty = ch.tryReceive();
+  console.log(empty === null);
+  const a = ch.trySend("a" + "");
+  const b = ch.trySend("b" + "");
+  console.log(a === null, b === null);
+  const back = ch.trySend("c" + "");
+  if (back !== null) console.log("full, kept", back);
+  const first = ch.tryReceive();
+  if (first !== null) console.log(first);
+  ch.close();
+  const refused = ch.trySend("d" + "");
+  if (refused !== null) console.log("closed, kept", refused);
+  const second = ch.tryReceive();
+  if (second !== null) console.log(second);
+  const last = ch.tryReceive();
+  console.log(last === null);
+}
+// case: channel_try_wakes
+// expect: 7
+// expect: 9
+async function take(ch: Channel<i64>): Promise<i64> {
+  const v = await ch.receive();
+  if (v === null) return -1;
+  return v;
+}
+
+async function put(ch: Channel<i64>): Promise<void> {
+  await ch.send(9);
+}
+
+async function main() {
+  const ch = new Channel<i64>(1);
+  const taker = spawn(take(ch.clone()));
+  await sleep(10);
+  ch.trySend(7);
+  const took = await taker;
+  console.log(took);
+  ch.trySend(8);
+  const putter = spawn(put(ch.clone()));
+  await sleep(10);
+  const got = ch.tryReceive();
+  await putter;
+  const next = ch.tryReceive();
+  if (got !== null && next !== null) console.log(next);
+}
+// case: channel_inspect
+// expect: 0 3 false
+// expect: 2 3 false
+// expect: 1 3 true
+// expect: depth 1 of 3
+async function depth(ch: Ref<Channel<string>>): Promise<void> {
+  // A snapshot: other tasks may send or receive before it is printed.
+  console.log(`depth ${ch.length} of ${ch.capacity}`);
+}
+
+async function main() {
+  const ch = new Channel<string>(3);
+  console.log(ch.length, ch.capacity, ch.isClosed);
+  await ch.send("a");
+  await ch.send("b");
+  console.log(ch.length, ch.capacity, ch.isClosed);
+  await ch.receive();
+  ch.close();
+  console.log(ch.length, ch.capacity, ch.isClosed);
+  await depth(ch);
+}
+// case: channel_inspect_unknown
+// error: property 'size' does not exist on type 'Channel<i64>'
+function main() {
+  const ch = new Channel<i64>(2);
+  console.log(ch.size);
 }

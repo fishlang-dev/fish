@@ -41,7 +41,8 @@ async function main(): Promise<void> throws IoError | AbortError {
   while (state.port.load() === 0) await sleep(5);
   // The second process only serves, then ends at /stop.
   if (state.second.load() === 1) {
-    await server;
+    const running = await server;
+    await running.finished;
     return;
   }
   const url = "http://127.0.0.1:" + String(state.port.load());
@@ -61,7 +62,8 @@ async function main(): Promise<void> throws IoError | AbortError {
     await sleep(10);
   }
   console.log(answer + ", with " + (refused === 0 ? "no request" : String(refused) + " requests") + " refused");
-  await server;
+  const running = await server;
+  await running.finished;
   console.log("the first process drained");
   const bye = await fetch(url + "/stop");
   await bye.text();

@@ -1,6 +1,6 @@
 // Generated from the parser's AST types by `fishc run scripts/walkgen.fsh`; a test fails when it is stale.
 // Visits each node a node holds, tagged, in the order its type lists the fields.
-import assert from "node:assert";
+import assert from "std:assert";
 import type { TypeNode, Expr, Stmt, TupleElement, PropertyName, TypeMember, ObjectProp, ClassNode, ClassMember, Param, Pattern, MatchArm, PatternProp, Specifier, EnumMember, SwitchCase, Declarator, TypeParam, TypeAlias, Interface, JsName, Func } from "./parser.fsh";
 
 // A node of any of the parser's types, tagged with which it is, since kinds repeat across them,
@@ -274,6 +274,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           for (const x1 of n.node.members) {
             v({ of: "classMember", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           break;
         case "unary":
           v({ of: "expr", node: n.node.operand });
@@ -331,6 +336,14 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "satisfies":
           v({ of: "expr", node: n.node.expr });
           v({ of: "typeNode", node: n.node.type });
+          break;
+        case "matches":
+          v({ of: "expr", node: n.node.expr });
+          v({ of: "typeNode", node: n.node.type });
+          break;
+        case "matchesPattern":
+          v({ of: "expr", node: n.node.expr });
+          v({ of: "pattern", node: n.node.pattern });
           break;
         case "assertion":
           v({ of: "typeNode", node: n.node.type });
@@ -532,6 +545,21 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
             case "literal":
               v({ of: "pattern", node: n.node.left });
               break;
+            case "range":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "template":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "regex":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "typed":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "at":
+              v({ of: "pattern", node: n.node.left });
+              break;
             case "variant":
               v({ of: "pattern", node: n.node.left });
               break;
@@ -665,6 +693,21 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
               v({ of: "pattern", node: n.node.left });
               break;
             case "literal":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "range":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "template":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "regex":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "typed":
+              v({ of: "pattern", node: n.node.left });
+              break;
+            case "at":
               v({ of: "pattern", node: n.node.left });
               break;
             case "variant":
@@ -806,6 +849,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           if (n.node.js !== undefined) {
             v({ of: "jsName", node: n.node.js! });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           break;
         case "class":
           for (const x1 of n.node.decorators) {
@@ -822,6 +870,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           }
           for (const x1 of n.node.members) {
             v({ of: "classMember", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           break;
       }
@@ -981,12 +1034,22 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
       for (const x1 of n.node.members) {
         v({ of: "classMember", node: x1 });
       }
+      if (n.node.marks !== undefined) {
+        for (const x1 of n.node.marks!) {
+          v({ of: "expr", node: x1 });
+        }
+      }
       break;
     case "classMember":
       switch (n.node.kind) {
         case "field":
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v({ of: "expr", node: n.node.name });
@@ -1001,6 +1064,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "method":
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v({ of: "expr", node: n.node.name });
@@ -1025,6 +1093,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           for (const x1 of n.node.params) {
             v({ of: "param", node: x1 });
           }
@@ -1038,6 +1111,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "get":
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v({ of: "expr", node: n.node.name });
@@ -1059,6 +1137,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           if (typeof n.node.name !== "string") {
             v({ of: "expr", node: n.node.name });
           }
@@ -1079,6 +1162,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
+          }
           for (const x1 of n.node.params) {
             v({ of: "param", node: x1 });
           }
@@ -1087,6 +1175,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "staticBlock":
           for (const x1 of n.node.decorators) {
             v({ of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           v({ of: "stmts", node: n.node.body });
           break;
@@ -1133,6 +1226,29 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           break;
         case "literal":
           v({ of: "expr", node: n.node.value });
+          break;
+        case "range":
+          v({ of: "expr", node: n.node.low });
+          v({ of: "expr", node: n.node.high });
+          break;
+        case "template":
+          for (const x1 of n.node.holes) {
+            v({ of: "pattern", node: x1 });
+          }
+          break;
+        case "regex":
+          v({ of: "expr", node: n.node.value });
+          for (const x1 of n.node.holes) {
+            v({ of: "pattern", node: x1 });
+          }
+          break;
+        case "typed":
+          v({ of: "pattern", node: n.node.target });
+          v({ of: "typeNode", node: n.node.type });
+          break;
+        case "at":
+          v({ of: "pattern", node: n.node.target });
+          v({ of: "pattern", node: n.node.pattern });
           break;
         case "variant":
           if (n.node.args !== undefined) {
@@ -1283,6 +1399,12 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "satisfies":
           v({ of: "expr", node: n.node.body });
           break;
+        case "matches":
+          v({ of: "expr", node: n.node.body });
+          break;
+        case "matchesPattern":
+          v({ of: "expr", node: n.node.body });
+          break;
         case "assertion":
           v({ of: "expr", node: n.node.body });
           break;
@@ -1418,6 +1540,11 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
           }
           if (n.node.js !== undefined) {
             v({ of: "jsName", node: n.node.js! });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v({ of: "expr", node: x1 });
+            }
           }
           break;
       }
@@ -1649,6 +1776,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           for (const x1 of n.node.members) {
             v("members", { of: "classMember", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           break;
         case "unary":
           v("operand", { of: "expr", node: n.node.operand });
@@ -1706,6 +1838,14 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "satisfies":
           v("expr", { of: "expr", node: n.node.expr });
           v("type", { of: "typeNode", node: n.node.type });
+          break;
+        case "matches":
+          v("expr", { of: "expr", node: n.node.expr });
+          v("type", { of: "typeNode", node: n.node.type });
+          break;
+        case "matchesPattern":
+          v("expr", { of: "expr", node: n.node.expr });
+          v("pattern", { of: "pattern", node: n.node.pattern });
           break;
         case "assertion":
           v("type", { of: "typeNode", node: n.node.type });
@@ -1907,6 +2047,21 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
             case "literal":
               v("left", { of: "pattern", node: n.node.left });
               break;
+            case "range":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "template":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "regex":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "typed":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "at":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
             case "variant":
               v("left", { of: "pattern", node: n.node.left });
               break;
@@ -2040,6 +2195,21 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
               v("left", { of: "pattern", node: n.node.left });
               break;
             case "literal":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "range":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "template":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "regex":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "typed":
+              v("left", { of: "pattern", node: n.node.left });
+              break;
+            case "at":
               v("left", { of: "pattern", node: n.node.left });
               break;
             case "variant":
@@ -2181,6 +2351,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           if (n.node.js !== undefined) {
             v("js", { of: "jsName", node: n.node.js! });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           break;
         case "class":
           for (const x1 of n.node.decorators) {
@@ -2197,6 +2372,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           }
           for (const x1 of n.node.members) {
             v("members", { of: "classMember", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           break;
       }
@@ -2356,12 +2536,22 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
       for (const x1 of n.node.members) {
         v("members", { of: "classMember", node: x1 });
       }
+      if (n.node.marks !== undefined) {
+        for (const x1 of n.node.marks!) {
+          v("marks", { of: "expr", node: x1 });
+        }
+      }
       break;
     case "classMember":
       switch (n.node.kind) {
         case "field":
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v("name", { of: "expr", node: n.node.name });
@@ -2376,6 +2566,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "method":
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v("name", { of: "expr", node: n.node.name });
@@ -2400,6 +2595,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           for (const x1 of n.node.params) {
             v("params", { of: "param", node: x1 });
           }
@@ -2413,6 +2613,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "get":
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           if (typeof n.node.name !== "string") {
             v("name", { of: "expr", node: n.node.name });
@@ -2434,6 +2639,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           if (typeof n.node.name !== "string") {
             v("name", { of: "expr", node: n.node.name });
           }
@@ -2454,6 +2664,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           for (const x1 of n.node.params) {
             v("params", { of: "param", node: x1 });
           }
@@ -2462,6 +2677,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "staticBlock":
           for (const x1 of n.node.decorators) {
             v("decorators", { of: "expr", node: x1 });
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
           }
           v("body", { of: "stmts", node: n.node.body });
           break;
@@ -2508,6 +2728,29 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           break;
         case "literal":
           v("value", { of: "expr", node: n.node.value });
+          break;
+        case "range":
+          v("low", { of: "expr", node: n.node.low });
+          v("high", { of: "expr", node: n.node.high });
+          break;
+        case "template":
+          for (const x1 of n.node.holes) {
+            v("holes", { of: "pattern", node: x1 });
+          }
+          break;
+        case "regex":
+          v("value", { of: "expr", node: n.node.value });
+          for (const x1 of n.node.holes) {
+            v("holes", { of: "pattern", node: x1 });
+          }
+          break;
+        case "typed":
+          v("target", { of: "pattern", node: n.node.target });
+          v("type", { of: "typeNode", node: n.node.type });
+          break;
+        case "at":
+          v("target", { of: "pattern", node: n.node.target });
+          v("pattern", { of: "pattern", node: n.node.pattern });
           break;
         case "variant":
           if (n.node.args !== undefined) {
@@ -2658,6 +2901,12 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "satisfies":
           v("body", { of: "expr", node: n.node.body });
           break;
+        case "matches":
+          v("body", { of: "expr", node: n.node.body });
+          break;
+        case "matchesPattern":
+          v("body", { of: "expr", node: n.node.body });
+          break;
         case "assertion":
           v("body", { of: "expr", node: n.node.body });
           break;
@@ -2794,6 +3043,11 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
           if (n.node.js !== undefined) {
             v("js", { of: "jsName", node: n.node.js! });
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              v("marks", { of: "expr", node: x1 });
+            }
+          }
           break;
       }
       break;
@@ -2839,1589 +3093,1830 @@ export function visitAt(n: AnyNode, steps: Mut<usize[]>, d: usize, each: (n: Any
     steps.push(0);
   }
   const k = steps[d]!;
-  let i: usize = 0;
+  if (n.of === "stmts") return stepStmts(n.node, steps, d, k, each);
   switch (n.of) {
     case "typeNode":
-      switch (n.node.kind) {
-        case "ref":
-          if (k >= i && k < i + n.node.args.length) return visitAt({ of: "typeNode", node: n.node.args[k - i]! }, steps, d + 1, each);
-          i += n.node.args.length;
-          break;
-        case "literal":
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "array":
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.element }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "tuple":
-          if (k >= i && k < i + n.node.elements.length) return visitAt({ of: "tupleElement", node: n.node.elements[k - i]! }, steps, d + 1, each);
-          i += n.node.elements.length;
-          break;
-        case "object":
-          if (k >= i && k < i + n.node.members.length) return visitAt({ of: "typeMember", node: n.node.members[k - i]! }, steps, d + 1, each);
-          i += n.node.members.length;
-          break;
-        case "function":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.returns }, steps, d + 1, each);
-          i += 1;
-          if (n.node.throws !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.throws! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "union":
-          if (k >= i && k < i + n.node.types.length) return visitAt({ of: "typeNode", node: n.node.types[k - i]! }, steps, d + 1, each);
-          i += n.node.types.length;
-          break;
-        case "intersection":
-          if (k >= i && k < i + n.node.types.length) return visitAt({ of: "typeNode", node: n.node.types[k - i]! }, steps, d + 1, each);
-          i += n.node.types.length;
-          break;
-        case "operator":
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.type }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "indexed":
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.object }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.index }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "query":
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.target }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "import":
-          if (k >= i && k < i + n.node.args.length) return visitAt({ of: "typeNode", node: n.node.args[k - i]! }, steps, d + 1, each);
-          i += n.node.args.length;
-          break;
-        case "conditional":
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.check }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.extends }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.then }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.else }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "infer":
-          if (n.node.constraint !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.constraint! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "template":
-          if (k >= i && k < i + n.node.types.length) return visitAt({ of: "typeNode", node: n.node.types[k - i]! }, steps, d + 1, each);
-          i += n.node.types.length;
-          break;
-        case "mapped":
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.constraint }, steps, d + 1, each);
-          i += 1;
-          if (n.node.as !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.as! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.type !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.type! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "predicate":
-          if (n.node.type !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.type! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-      }
-      break;
+      return stepTypeNode(n.node, steps, d, k, each);
     case "expr":
-      switch (n.node.kind) {
-        case "template":
-          if (k >= i && k < i + n.node.exprs.length) return visitAt({ of: "expr", node: n.node.exprs[k - i]! }, steps, d + 1, each);
-          i += n.node.exprs.length;
-          break;
-        case "tagged":
-          if (i === k) return visitAt({ of: "expr", node: n.node.tag }, steps, d + 1, each);
-          i += 1;
-          if (k >= i && k < i + n.node.typeArgs.length) return visitAt({ of: "typeNode", node: n.node.typeArgs[k - i]! }, steps, d + 1, each);
-          i += n.node.typeArgs.length;
-          if (i === k) return visitAt({ of: "expr", node: n.node.template }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "spread":
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "array":
-          for (const x1 of n.node.elements) {
-            if (x1 !== undefined) {
-              if (i === k) return visitAt({ of: "expr", node: x1! }, steps, d + 1, each);
-              i += 1;
-            }
-          }
-          break;
-        case "object":
-          if (k >= i && k < i + n.node.props.length) return visitAt({ of: "objectProp", node: n.node.props[k - i]! }, steps, d + 1, each);
-          i += n.node.props.length;
-          break;
-        case "function":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "arrow":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.throws !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.throws! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (Array.isArray(n.node.body)) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
-            i += 1;
-          } else {
-            if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "member":
-          if (i === k) return visitAt({ of: "expr", node: n.node.object }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "index":
-          if (i === k) return visitAt({ of: "expr", node: n.node.object }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.index }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "call":
-          if (i === k) return visitAt({ of: "expr", node: n.node.callee }, steps, d + 1, each);
-          i += 1;
-          if (k >= i && k < i + n.node.typeArgs.length) return visitAt({ of: "typeNode", node: n.node.typeArgs[k - i]! }, steps, d + 1, each);
-          i += n.node.typeArgs.length;
-          if (k >= i && k < i + n.node.args.length) return visitAt({ of: "expr", node: n.node.args[k - i]! }, steps, d + 1, each);
-          i += n.node.args.length;
-          break;
-        case "new":
-          if (i === k) return visitAt({ of: "expr", node: n.node.callee }, steps, d + 1, each);
-          i += 1;
-          if (k >= i && k < i + n.node.typeArgs.length) return visitAt({ of: "typeNode", node: n.node.typeArgs[k - i]! }, steps, d + 1, each);
-          i += n.node.typeArgs.length;
-          if (n.node.args !== undefined) {
-            if (k >= i && k < i + n.node.args!.length) return visitAt({ of: "expr", node: n.node.args![k - i]! }, steps, d + 1, each);
-            i += n.node.args!.length;
-          }
-          break;
-        case "instantiation":
-          if (i === k) return visitAt({ of: "expr", node: n.node.expr }, steps, d + 1, each);
-          i += 1;
-          if (k >= i && k < i + n.node.typeArgs.length) return visitAt({ of: "typeNode", node: n.node.typeArgs[k - i]! }, steps, d + 1, each);
-          i += n.node.typeArgs.length;
-          break;
-        case "import":
-          if (k >= i && k < i + n.node.args.length) return visitAt({ of: "expr", node: n.node.args[k - i]! }, steps, d + 1, each);
-          i += n.node.args.length;
-          break;
-        case "nonNull":
-          if (i === k) return visitAt({ of: "expr", node: n.node.expr }, steps, d + 1, each);
-          i += 1;
-          if (n.node.narrows !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.narrows! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "throw":
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "class":
-          if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-          i += n.node.decorators.length;
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (n.node.extends !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.extends! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.implements.length) return visitAt({ of: "typeNode", node: n.node.implements[k - i]! }, steps, d + 1, each);
-          i += n.node.implements.length;
-          if (k >= i && k < i + n.node.members.length) return visitAt({ of: "classMember", node: n.node.members[k - i]! }, steps, d + 1, each);
-          i += n.node.members.length;
-          break;
-        case "unary":
-          if (i === k) return visitAt({ of: "expr", node: n.node.operand }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "update":
-          if (i === k) return visitAt({ of: "expr", node: n.node.operand }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "binary":
-          if (i === k) return visitAt({ of: "expr", node: n.node.left }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.right }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "conditional":
-          if (i === k) return visitAt({ of: "expr", node: n.node.cond }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.then }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.else }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "assign":
-          if (i === k) return visitAt({ of: "expr", node: n.node.target }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "pipe":
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "match":
-          if (i === k) return visitAt({ of: "expr", node: n.node.subject }, steps, d + 1, each);
-          i += 1;
-          if (k >= i && k < i + n.node.arms.length) return visitAt({ of: "matchArm", node: n.node.arms[k - i]! }, steps, d + 1, each);
-          i += n.node.arms.length;
-          break;
-        case "comptime":
-          if (i === k) return visitAt({ of: "expr", node: n.node.expr }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "unsafe":
-          if (i === k) return visitAt({ of: "expr", node: n.node.expr }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "destructure":
-          if (i === k) return visitAt({ of: "pattern", node: n.node.pattern }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "sequence":
-          if (k >= i && k < i + n.node.exprs.length) return visitAt({ of: "expr", node: n.node.exprs[k - i]! }, steps, d + 1, each);
-          i += n.node.exprs.length;
-          break;
-        case "yield":
-          if (n.node.value !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.value! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "as":
-          if (i === k) return visitAt({ of: "expr", node: n.node.expr }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.type }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "satisfies":
-          if (i === k) return visitAt({ of: "expr", node: n.node.expr }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.type }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "assertion":
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.type }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.expr }, steps, d + 1, each);
-          i += 1;
-          break;
+      return stepExpr(n.node, steps, d, k, each);
+    case "stmt":
+      return stepStmt(n.node, steps, d, k, each);
+    case "tupleElement":
+      return stepTupleElement(n.node, steps, d, k, each);
+    case "typeMember":
+      return stepTypeMember(n.node, steps, d, k, each);
+    case "objectProp":
+      return stepObjectProp(n.node, steps, d, k, each);
+    case "classNode":
+      return stepClassNode(n.node, steps, d, k, each);
+    case "classMember":
+      return stepClassMember(n.node, steps, d, k, each);
+    case "param":
+      return stepParam(n.node, steps, d, k, each);
+    case "pattern":
+      return stepPattern(n.node, steps, d, k, each);
+    case "matchArm":
+      return stepMatchArm(n.node, steps, d, k, each);
+    case "patternProp":
+      return stepPatternProp(n.node, steps, d, k, each);
+    case "specifier":
+      return stepped(steps, d, k);
+    case "enumMember":
+      return stepEnumMember(n.node, steps, d, k, each);
+    case "switchCase":
+      return stepSwitchCase(n.node, steps, d, k, each);
+    case "declarator":
+      return stepDeclarator(n.node, steps, d, k, each);
+    case "typeParam":
+      return stepTypeParam(n.node, steps, d, k, each);
+    case "typeAlias":
+      return stepTypeAlias(n.node, steps, d, k, each);
+    case "interface":
+      return stepInterface(n.node, steps, d, k, each);
+    case "jsName":
+      return stepJsName(n.node, steps, d, k, each);
+    case "func":
+      return stepFunc(n.node, steps, d, k, each);
+  }
+  return -1;
+}
+
+function stepTypeNode(node: Ref<TypeNode>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "ref":
+      if (k >= i && k < i + node.args.length) return visitAt({ of: "typeNode", node: node.args[k - i]! }, steps, d + 1, each);
+      i += node.args.length;
+      break;
+    case "literal":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "array":
+      if (i === k) return visitAt({ of: "typeNode", node: node.element }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "tuple":
+      if (k >= i && k < i + node.elements.length) return visitAt({ of: "tupleElement", node: node.elements[k - i]! }, steps, d + 1, each);
+      i += node.elements.length;
+      break;
+    case "object":
+      if (k >= i && k < i + node.members.length) return visitAt({ of: "typeMember", node: node.members[k - i]! }, steps, d + 1, each);
+      i += node.members.length;
+      break;
+    case "function":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (i === k) return visitAt({ of: "typeNode", node: node.returns }, steps, d + 1, each);
+      i += 1;
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, steps, d + 1, each);
+        i += 1;
       }
       break;
-    case "stmt":
-      switch (n.node.kind) {
+    case "union":
+      if (k >= i && k < i + node.types.length) return visitAt({ of: "typeNode", node: node.types[k - i]! }, steps, d + 1, each);
+      i += node.types.length;
+      break;
+    case "intersection":
+      if (k >= i && k < i + node.types.length) return visitAt({ of: "typeNode", node: node.types[k - i]! }, steps, d + 1, each);
+      i += node.types.length;
+      break;
+    case "operator":
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "indexed":
+      if (i === k) return visitAt({ of: "typeNode", node: node.object }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.index }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "query":
+      if (i === k) return visitAt({ of: "typeNode", node: node.target }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "import":
+      if (k >= i && k < i + node.args.length) return visitAt({ of: "typeNode", node: node.args[k - i]! }, steps, d + 1, each);
+      i += node.args.length;
+      break;
+    case "conditional":
+      if (i === k) return visitAt({ of: "typeNode", node: node.check }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.extends }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.then }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.else }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "infer":
+      if (node.constraint !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.constraint! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "template":
+      if (k >= i && k < i + node.types.length) return visitAt({ of: "typeNode", node: node.types[k - i]! }, steps, d + 1, each);
+      i += node.types.length;
+      break;
+    case "mapped":
+      if (i === k) return visitAt({ of: "typeNode", node: node.constraint }, steps, d + 1, each);
+      i += 1;
+      if (node.as !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.as! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.type !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.type! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "predicate":
+      if (node.type !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.type! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepExpr(node: Ref<Expr>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "template":
+      if (k >= i && k < i + node.exprs.length) return visitAt({ of: "expr", node: node.exprs[k - i]! }, steps, d + 1, each);
+      i += node.exprs.length;
+      break;
+    case "tagged":
+      if (i === k) return visitAt({ of: "expr", node: node.tag }, steps, d + 1, each);
+      i += 1;
+      if (k >= i && k < i + node.typeArgs.length) return visitAt({ of: "typeNode", node: node.typeArgs[k - i]! }, steps, d + 1, each);
+      i += node.typeArgs.length;
+      if (i === k) return visitAt({ of: "expr", node: node.template }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "spread":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "array":
+      if (k >= i && k < i + node.elements.length) {
+        if (node.elements[k - i] === undefined) return 0;
+        return visitAt({ of: "expr", node: node.elements[k - i]! }, steps, d + 1, each);
+      }
+      i += node.elements.length;
+      break;
+    case "object":
+      if (k >= i && k < i + node.props.length) return visitAt({ of: "objectProp", node: node.props[k - i]! }, steps, d + 1, each);
+      i += node.props.length;
+      break;
+    case "function":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "arrow":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (Array.isArray(node.body)) {
+        if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+        i += 1;
+      } else {
+        if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "member":
+      if (i === k) return visitAt({ of: "expr", node: node.object }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "index":
+      if (i === k) return visitAt({ of: "expr", node: node.object }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.index }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "call":
+      if (i === k) return visitAt({ of: "expr", node: node.callee }, steps, d + 1, each);
+      i += 1;
+      if (k >= i && k < i + node.typeArgs.length) return visitAt({ of: "typeNode", node: node.typeArgs[k - i]! }, steps, d + 1, each);
+      i += node.typeArgs.length;
+      if (k >= i && k < i + node.args.length) return visitAt({ of: "expr", node: node.args[k - i]! }, steps, d + 1, each);
+      i += node.args.length;
+      break;
+    case "new":
+      if (i === k) return visitAt({ of: "expr", node: node.callee }, steps, d + 1, each);
+      i += 1;
+      if (k >= i && k < i + node.typeArgs.length) return visitAt({ of: "typeNode", node: node.typeArgs[k - i]! }, steps, d + 1, each);
+      i += node.typeArgs.length;
+      if (node.args !== undefined) {
+        if (k >= i && k < i + node.args!.length) return visitAt({ of: "expr", node: node.args![k - i]! }, steps, d + 1, each);
+        i += node.args!.length;
+      }
+      break;
+    case "instantiation":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      if (k >= i && k < i + node.typeArgs.length) return visitAt({ of: "typeNode", node: node.typeArgs[k - i]! }, steps, d + 1, each);
+      i += node.typeArgs.length;
+      break;
+    case "import":
+      if (k >= i && k < i + node.args.length) return visitAt({ of: "expr", node: node.args[k - i]! }, steps, d + 1, each);
+      i += node.args.length;
+      break;
+    case "nonNull":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      if (node.narrows !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.narrows! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "throw":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "class":
+      if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+      i += node.decorators.length;
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (node.extends !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.extends! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.implements.length) return visitAt({ of: "typeNode", node: node.implements[k - i]! }, steps, d + 1, each);
+      i += node.implements.length;
+      if (k >= i && k < i + node.members.length) return visitAt({ of: "classMember", node: node.members[k - i]! }, steps, d + 1, each);
+      i += node.members.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
+      break;
+    case "unary":
+      if (i === k) return visitAt({ of: "expr", node: node.operand }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "update":
+      if (i === k) return visitAt({ of: "expr", node: node.operand }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "binary":
+      if (i === k) return visitAt({ of: "expr", node: node.left }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.right }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "conditional":
+      if (i === k) return visitAt({ of: "expr", node: node.cond }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.then }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.else }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "assign":
+      if (i === k) return visitAt({ of: "expr", node: node.target }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "pipe":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "match":
+      if (i === k) return visitAt({ of: "expr", node: node.subject }, steps, d + 1, each);
+      i += 1;
+      if (k >= i && k < i + node.arms.length) return visitAt({ of: "matchArm", node: node.arms[k - i]! }, steps, d + 1, each);
+      i += node.arms.length;
+      break;
+    case "comptime":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "unsafe":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "destructure":
+      if (i === k) return visitAt({ of: "pattern", node: node.pattern }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "sequence":
+      if (k >= i && k < i + node.exprs.length) return visitAt({ of: "expr", node: node.exprs[k - i]! }, steps, d + 1, each);
+      i += node.exprs.length;
+      break;
+    case "yield":
+      if (node.value !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.value! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "as":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "satisfies":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "matches":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "matchesPattern":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "pattern", node: node.pattern }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "assertion":
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepStmt(node: Ref<Stmt>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "expr":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "let":
+      if (k >= i && k < i + node.declarations.length) return visitAt({ of: "declarator", node: node.declarations[k - i]! }, steps, d + 1, each);
+      i += node.declarations.length;
+      break;
+    case "return":
+      if (node.value !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.value! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "if":
+      if (i === k) return visitAt({ of: "expr", node: node.cond }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "stmts", node: node.then }, steps, d + 1, each);
+      i += 1;
+      if (node.else !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.else! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "while":
+      if (i === k) return visitAt({ of: "expr", node: node.cond }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "doWhile":
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.cond }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "switch":
+      if (i === k) return visitAt({ of: "expr", node: node.discriminant }, steps, d + 1, each);
+      i += 1;
+      if (k >= i && k < i + node.cases.length) return visitAt({ of: "switchCase", node: node.cases[k - i]! }, steps, d + 1, each);
+      i += node.cases.length;
+      break;
+    case "labeled":
+      if (i === k) return visitAt({ of: "stmt", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "throw":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "try":
+      if (i === k) return visitAt({ of: "stmts", node: node.block }, steps, d + 1, each);
+      i += 1;
+      if (node.param !== undefined) {
+        if (i === k) return visitAt({ of: "pattern", node: node.param! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.paramType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.paramType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.handler !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.handler! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.finalizer !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.finalizer! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "for":
+      if (node.init !== undefined) {
+        if (i === k) return visitAt({ of: "stmt", node: node.init! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.test !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.test! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.update !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.update! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "forIn":
+      switch (node.left.kind) {
         case "expr":
-          if (i === k) return visitAt({ of: "expr", node: n.node.expr }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "let":
-          if (k >= i && k < i + n.node.declarations.length) return visitAt({ of: "declarator", node: n.node.declarations[k - i]! }, steps, d + 1, each);
-          i += n.node.declarations.length;
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
           break;
         case "return":
-          if (n.node.value !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.value! }, steps, d + 1, each);
-            i += 1;
-          }
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
           break;
         case "if":
-          if (i === k) return visitAt({ of: "expr", node: n.node.cond }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
-          if (i === k) return visitAt({ of: "stmts", node: n.node.then }, steps, d + 1, each);
-          i += 1;
-          if (n.node.else !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.else! }, steps, d + 1, each);
-            i += 1;
-          }
           break;
         case "while":
-          if (i === k) return visitAt({ of: "expr", node: n.node.cond }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "doWhile":
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.cond }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "switch":
-          if (i === k) return visitAt({ of: "expr", node: n.node.discriminant }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
-          if (k >= i && k < i + n.node.cases.length) return visitAt({ of: "switchCase", node: n.node.cases[k - i]! }, steps, d + 1, each);
-          i += n.node.cases.length;
           break;
         case "labeled":
-          if (i === k) return visitAt({ of: "stmt", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "break":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "continue":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "throw":
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "try":
-          if (i === k) return visitAt({ of: "stmts", node: n.node.block }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
-          if (n.node.param !== undefined) {
-            if (i === k) return visitAt({ of: "pattern", node: n.node.param! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.paramType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.paramType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.handler !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.handler! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.finalizer !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.finalizer! }, steps, d + 1, each);
-            i += 1;
-          }
           break;
         case "for":
-          if (n.node.init !== undefined) {
-            if (i === k) return visitAt({ of: "stmt", node: n.node.init! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.test !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.test! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.update !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.update! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "forIn":
-          switch (n.node.left.kind) {
-            case "expr":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "let":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "return":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "if":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "while":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "doWhile":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "switch":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "labeled":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "break":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "continue":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "throw":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "try":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "for":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "forIn":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "forOf":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "block":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "empty":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "debugger":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "enum":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "namespace":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "declare":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "comptime":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "unsafe":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "import":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "importEquals":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "export":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportDefault":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportNamed":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportAll":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportAssign":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportAsNamespace":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "typeAlias":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "interface":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "function":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "class":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "ident":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "object":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "array":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "default":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "wildcard":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "literal":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "variant":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "or":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-          }
-          if (i === k) return visitAt({ of: "expr", node: n.node.right }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "forOf":
-          switch (n.node.left.kind) {
-            case "expr":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "let":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "return":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "if":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "while":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "doWhile":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "switch":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "labeled":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "break":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "continue":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "throw":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "try":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "for":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "forIn":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "forOf":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "block":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "empty":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "debugger":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "enum":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "namespace":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "declare":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "comptime":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "unsafe":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "import":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "importEquals":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "export":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportDefault":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportNamed":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportAll":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportAssign":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "exportAsNamespace":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "typeAlias":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "interface":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "function":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "class":
-              if (i === k) return visitAt({ of: "stmt", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "ident":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "object":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "array":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "default":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "wildcard":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "literal":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "variant":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-            case "or":
-              if (i === k) return visitAt({ of: "pattern", node: n.node.left }, steps, d + 1, each);
-              i += 1;
-              break;
-          }
-          if (i === k) return visitAt({ of: "expr", node: n.node.right }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "block":
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "empty":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "debugger":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "enum":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.members.length) return visitAt({ of: "enumMember", node: n.node.members[k - i]! }, steps, d + 1, each);
-          i += n.node.members.length;
-          if (n.node.decorators !== undefined) {
-            if (k >= i && k < i + n.node.decorators!.length) return visitAt({ of: "expr", node: n.node.decorators![k - i]! }, steps, d + 1, each);
-            i += n.node.decorators!.length;
-          }
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
           break;
         case "namespace":
-          if (n.node.body !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.body! }, steps, d + 1, each);
-            i += 1;
-          }
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
           break;
         case "declare":
-          if (i === k) return visitAt({ of: "stmt", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "comptime":
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "unsafe":
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "import":
-          if (n.node.named !== undefined) {
-            if (k >= i && k < i + n.node.named!.length) return visitAt({ of: "specifier", node: n.node.named![k - i]! }, steps, d + 1, each);
-            i += n.node.named!.length;
-          }
-          if (n.node.attributes !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.attributes! }, steps, d + 1, each);
-            i += 1;
-          }
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "importEquals":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
           break;
         case "export":
-          if (i === k) return visitAt({ of: "stmt", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "exportDefault":
-          if (n.node.declaration !== undefined) {
-            if (i === k) return visitAt({ of: "stmt", node: n.node.declaration! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.value !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.value! }, steps, d + 1, each);
-            i += 1;
-          }
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
           break;
         case "exportNamed":
-          if (k >= i && k < i + n.node.specifiers.length) return visitAt({ of: "specifier", node: n.node.specifiers[k - i]! }, steps, d + 1, each);
-          i += n.node.specifiers.length;
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "exportAll":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
           break;
         case "exportAssign":
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "exportAsNamespace":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "typeAlias":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.type }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
-          if (n.node.decorators !== undefined) {
-            if (k >= i && k < i + n.node.decorators!.length) return visitAt({ of: "expr", node: n.node.decorators![k - i]! }, steps, d + 1, each);
-            i += n.node.decorators!.length;
-          }
-          if (n.node.js !== undefined) {
-            if (i === k) return visitAt({ of: "jsName", node: n.node.js! }, steps, d + 1, each);
-            i += 1;
-          }
           break;
         case "interface":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.extends.length) return visitAt({ of: "typeNode", node: n.node.extends[k - i]! }, steps, d + 1, each);
-          i += n.node.extends.length;
-          if (k >= i && k < i + n.node.members.length) return visitAt({ of: "typeMember", node: n.node.members[k - i]! }, steps, d + 1, each);
-          i += n.node.members.length;
-          if (n.node.decorators !== undefined) {
-            if (k >= i && k < i + n.node.decorators!.length) return visitAt({ of: "expr", node: n.node.decorators![k - i]! }, steps, d + 1, each);
-            i += n.node.decorators!.length;
-          }
-          if (n.node.js !== undefined) {
-            if (i === k) return visitAt({ of: "jsName", node: n.node.js! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.jsClass !== undefined) {
-            for (const x1 of n.node.jsClass!.constructors) {
-              if (k >= i && k < i + x1.length) return visitAt({ of: "param", node: x1[k - i]! }, steps, d + 1, each);
-              i += x1.length;
-            }
-            if (k >= i && k < i + n.node.jsClass!.statics.length) return visitAt({ of: "typeMember", node: n.node.jsClass!.statics[k - i]! }, steps, d + 1, each);
-            i += n.node.jsClass!.statics.length;
-          }
-          if (n.node.jsSource !== undefined) {
-            if (i === k) return visitAt({ of: "stmt", node: n.node.jsSource! }, steps, d + 1, each);
-            i += 1;
-          }
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
           break;
         case "function":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.throws !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.throws! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.body !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.body! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.decorators !== undefined) {
-            if (k >= i && k < i + n.node.decorators!.length) return visitAt({ of: "expr", node: n.node.decorators![k - i]! }, steps, d + 1, each);
-            i += n.node.decorators!.length;
-          }
-          if (n.node.js !== undefined) {
-            if (i === k) return visitAt({ of: "jsName", node: n.node.js! }, steps, d + 1, each);
-            i += 1;
-          }
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
           break;
         case "class":
-          if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-          i += n.node.decorators.length;
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (n.node.extends !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.extends! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.implements.length) return visitAt({ of: "typeNode", node: n.node.implements[k - i]! }, steps, d + 1, each);
-          i += n.node.implements.length;
-          if (k >= i && k < i + n.node.members.length) return visitAt({ of: "classMember", node: n.node.members[k - i]! }, steps, d + 1, each);
-          i += n.node.members.length;
-          break;
-      }
-      break;
-    case "tupleElement":
-      if (i === k) return visitAt({ of: "typeNode", node: n.node.type }, steps, d + 1, each);
-      i += 1;
-      break;
-    case "typeMember":
-      switch (n.node.kind) {
-        case "property":
-          if (typeof n.node.name !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.name }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.type !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.type! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "method":
-          if (typeof n.node.name !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.name }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returns !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returns! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.throws !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.throws! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "call":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returns !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returns! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "construct":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returns !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returns! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "index":
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.type }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "get":
-          if (typeof n.node.name !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.name }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returns !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returns! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "set":
-          if (typeof n.node.name !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.name }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returns !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returns! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-      }
-      break;
-    case "objectProp":
-      switch (n.node.kind) {
-        case "property":
-          if (typeof n.node.key !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.key }, steps, d + 1, each);
-            i += 1;
-          }
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "shorthand":
-          if (n.node.default !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.default! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "spread":
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "method":
-          if (typeof n.node.key !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.key }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "get":
-          if (typeof n.node.key !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.key }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "set":
-          if (typeof n.node.key !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.key }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-      }
-      break;
-    case "classNode":
-      if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-      i += n.node.decorators.length;
-      if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-      i += n.node.typeParams.length;
-      if (n.node.extends !== undefined) {
-        if (i === k) return visitAt({ of: "expr", node: n.node.extends! }, steps, d + 1, each);
-        i += 1;
-      }
-      if (k >= i && k < i + n.node.implements.length) return visitAt({ of: "typeNode", node: n.node.implements[k - i]! }, steps, d + 1, each);
-      i += n.node.implements.length;
-      if (k >= i && k < i + n.node.members.length) return visitAt({ of: "classMember", node: n.node.members[k - i]! }, steps, d + 1, each);
-      i += n.node.members.length;
-      break;
-    case "classMember":
-      switch (n.node.kind) {
-        case "field":
-          if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-          i += n.node.decorators.length;
-          if (typeof n.node.name !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.name }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.type !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.type! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.init !== undefined) {
-            if (i === k) return visitAt({ of: "expr", node: n.node.init! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "method":
-          if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-          i += n.node.decorators.length;
-          if (typeof n.node.name !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.name }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.throws !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.throws! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.body !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.body! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "constructor":
-          if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-          i += n.node.decorators.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.throws !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.throws! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.body !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.body! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "get":
-          if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-          i += n.node.decorators.length;
-          if (typeof n.node.name !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.name }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.throws !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.throws! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.body !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.body! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "set":
-          if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-          i += n.node.decorators.length;
-          if (typeof n.node.name !== "string") {
-            if (i === k) return visitAt({ of: "expr", node: n.node.name }, steps, d + 1, each);
-            i += 1;
-          }
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.throws !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.throws! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.body !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.body! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "index":
-          if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-          i += n.node.decorators.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.type }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "staticBlock":
-          if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-          i += n.node.decorators.length;
-          if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-      }
-      break;
-    case "param":
-      if (i === k) return visitAt({ of: "pattern", node: n.node.pattern }, steps, d + 1, each);
-      i += 1;
-      if (n.node.type !== undefined) {
-        if (i === k) return visitAt({ of: "typeNode", node: n.node.type! }, steps, d + 1, each);
-        i += 1;
-      }
-      if (n.node.default !== undefined) {
-        if (i === k) return visitAt({ of: "expr", node: n.node.default! }, steps, d + 1, each);
-        i += 1;
-      }
-      if (k >= i && k < i + n.node.decorators.length) return visitAt({ of: "expr", node: n.node.decorators[k - i]! }, steps, d + 1, each);
-      i += n.node.decorators.length;
-      break;
-    case "pattern":
-      switch (n.node.kind) {
-        case "object":
-          if (k >= i && k < i + n.node.props.length) return visitAt({ of: "patternProp", node: n.node.props[k - i]! }, steps, d + 1, each);
-          i += n.node.props.length;
-          if (n.node.rest !== undefined) {
-            if (i === k) return visitAt({ of: "pattern", node: n.node.rest! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "array":
-          for (const x1 of n.node.elements) {
-            if (x1 !== undefined) {
-              if (i === k) return visitAt({ of: "pattern", node: x1! }, steps, d + 1, each);
-              i += 1;
-            }
-          }
-          if (n.node.rest !== undefined) {
-            if (i === k) return visitAt({ of: "pattern", node: n.node.rest! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
-        case "default":
-          if (i === k) return visitAt({ of: "pattern", node: n.node.target }, steps, d + 1, each);
-          i += 1;
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "expr":
-          if (i === k) return visitAt({ of: "expr", node: n.node.expr }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "literal":
-          if (i === k) return visitAt({ of: "expr", node: n.node.value }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "variant":
-          if (n.node.args !== undefined) {
-            if (k >= i && k < i + n.node.args!.length) return visitAt({ of: "pattern", node: n.node.args![k - i]! }, steps, d + 1, each);
-            i += n.node.args!.length;
-          }
-          break;
-        case "or":
-          if (k >= i && k < i + n.node.patterns.length) return visitAt({ of: "pattern", node: n.node.patterns[k - i]! }, steps, d + 1, each);
-          i += n.node.patterns.length;
-          break;
-      }
-      break;
-    case "matchArm":
-      if (i === k) return visitAt({ of: "pattern", node: n.node.pattern }, steps, d + 1, each);
-      i += 1;
-      if (n.node.guard !== undefined) {
-        if (i === k) return visitAt({ of: "expr", node: n.node.guard! }, steps, d + 1, each);
-        i += 1;
-      }
-      switch (n.node.body.kind) {
-        case "int":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "float":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "bigint":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "null":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "this":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "super":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "regex":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "template":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "tagged":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "bool":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "string":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "ident":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "spread":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "array":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "object":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "function":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "array":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "arrow":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "default":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "member":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "wildcard":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "index":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "literal":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "call":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "range":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "new":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "template":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "instantiation":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "regex":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "meta":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "typed":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "import":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "at":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "nonNull":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "variant":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "or":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+      }
+      if (i === k) return visitAt({ of: "expr", node: node.right }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "forOf":
+      switch (node.left.kind) {
+        case "expr":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "let":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "return":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "if":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "while":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "doWhile":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "switch":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "labeled":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "break":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "continue":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "throw":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "class":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "try":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "privateName":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "for":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "unary":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "forIn":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
-        case "update":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "binary":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "conditional":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "assign":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "pipe":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "topic":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "match":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "comptime":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "unsafe":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "destructure":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "sequence":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "yield":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "as":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "satisfies":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
-          i += 1;
-          break;
-        case "assertion":
-          if (i === k) return visitAt({ of: "expr", node: n.node.body }, steps, d + 1, each);
+        case "forOf":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
         case "block":
-          if (i === k) return visitAt({ of: "stmt", node: n.node.body }, steps, d + 1, each);
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "empty":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "debugger":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "enum":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "namespace":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "declare":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "comptime":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "unsafe":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "import":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "importEquals":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "export":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "exportDefault":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "exportNamed":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "exportAll":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "exportAssign":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "exportAsNamespace":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "typeAlias":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "interface":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "function":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "class":
+          if (i === k) return visitAt({ of: "stmt", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "ident":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "object":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "array":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "default":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "wildcard":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "literal":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "range":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "template":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "regex":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "typed":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "at":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "variant":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
+          i += 1;
+          break;
+        case "or":
+          if (i === k) return visitAt({ of: "pattern", node: node.left }, steps, d + 1, each);
           i += 1;
           break;
       }
-      break;
-    case "patternProp":
-      if (typeof n.node.key !== "string") {
-        if (i === k) return visitAt({ of: "expr", node: n.node.key }, steps, d + 1, each);
-        i += 1;
-      }
-      if (i === k) return visitAt({ of: "pattern", node: n.node.value }, steps, d + 1, each);
+      if (i === k) return visitAt({ of: "expr", node: node.right }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
       i += 1;
       break;
-    case "specifier":
-      break;
-    case "enumMember":
-      if (n.node.init !== undefined) {
-        if (i === k) return visitAt({ of: "expr", node: n.node.init! }, steps, d + 1, each);
-        i += 1;
-      }
-      if (n.node.payload !== undefined) {
-        if (k >= i && k < i + n.node.payload!.length) return visitAt({ of: "typeNode", node: n.node.payload![k - i]! }, steps, d + 1, each);
-        i += n.node.payload!.length;
-      }
-      break;
-    case "switchCase":
-      if (n.node.test !== undefined) {
-        if (i === k) return visitAt({ of: "expr", node: n.node.test! }, steps, d + 1, each);
-        i += 1;
-      }
-      if (i === k) return visitAt({ of: "stmts", node: n.node.body }, steps, d + 1, each);
+    case "block":
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
       i += 1;
       break;
-    case "declarator":
-      if (i === k) return visitAt({ of: "pattern", node: n.node.target }, steps, d + 1, each);
-      i += 1;
-      if (n.node.type !== undefined) {
-        if (i === k) return visitAt({ of: "typeNode", node: n.node.type! }, steps, d + 1, each);
-        i += 1;
+    case "enum":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.members.length) return visitAt({ of: "enumMember", node: node.members[k - i]! }, steps, d + 1, each);
+      i += node.members.length;
+      if (node.decorators !== undefined) {
+        if (k >= i && k < i + node.decorators!.length) return visitAt({ of: "expr", node: node.decorators![k - i]! }, steps, d + 1, each);
+        i += node.decorators!.length;
       }
-      if (n.node.init !== undefined) {
-        if (i === k) return visitAt({ of: "expr", node: n.node.init! }, steps, d + 1, each);
+      break;
+    case "namespace":
+      if (node.body !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.body! }, steps, d + 1, each);
         i += 1;
       }
       break;
-    case "typeParam":
-      if (n.node.constraint !== undefined) {
-        if (i === k) return visitAt({ of: "typeNode", node: n.node.constraint! }, steps, d + 1, each);
+    case "declare":
+      if (i === k) return visitAt({ of: "stmt", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "comptime":
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "unsafe":
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "import":
+      if (node.named !== undefined) {
+        if (k >= i && k < i + node.named!.length) return visitAt({ of: "specifier", node: node.named![k - i]! }, steps, d + 1, each);
+        i += node.named!.length;
+      }
+      if (node.attributes !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.attributes! }, steps, d + 1, each);
         i += 1;
       }
-      if (n.node.default !== undefined) {
-        if (i === k) return visitAt({ of: "typeNode", node: n.node.default! }, steps, d + 1, each);
+      break;
+    case "export":
+      if (i === k) return visitAt({ of: "stmt", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "exportDefault":
+      if (node.declaration !== undefined) {
+        if (i === k) return visitAt({ of: "stmt", node: node.declaration! }, steps, d + 1, each);
         i += 1;
       }
+      if (node.value !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.value! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "exportNamed":
+      if (k >= i && k < i + node.specifiers.length) return visitAt({ of: "specifier", node: node.specifiers[k - i]! }, steps, d + 1, each);
+      i += node.specifiers.length;
+      break;
+    case "exportAssign":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
       break;
     case "typeAlias":
-      switch (n.node.kind) {
-        case "typeAlias":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (i === k) return visitAt({ of: "typeNode", node: n.node.type }, steps, d + 1, each);
-          i += 1;
-          if (n.node.decorators !== undefined) {
-            if (k >= i && k < i + n.node.decorators!.length) return visitAt({ of: "expr", node: n.node.decorators![k - i]! }, steps, d + 1, each);
-            i += n.node.decorators!.length;
-          }
-          if (n.node.js !== undefined) {
-            if (i === k) return visitAt({ of: "jsName", node: n.node.js! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      if (node.decorators !== undefined) {
+        if (k >= i && k < i + node.decorators!.length) return visitAt({ of: "expr", node: node.decorators![k - i]! }, steps, d + 1, each);
+        i += node.decorators!.length;
+      }
+      if (node.js !== undefined) {
+        if (i === k) return visitAt({ of: "jsName", node: node.js! }, steps, d + 1, each);
+        i += 1;
       }
       break;
     case "interface":
-      switch (n.node.kind) {
-        case "interface":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.extends.length) return visitAt({ of: "typeNode", node: n.node.extends[k - i]! }, steps, d + 1, each);
-          i += n.node.extends.length;
-          if (k >= i && k < i + n.node.members.length) return visitAt({ of: "typeMember", node: n.node.members[k - i]! }, steps, d + 1, each);
-          i += n.node.members.length;
-          if (n.node.decorators !== undefined) {
-            if (k >= i && k < i + n.node.decorators!.length) return visitAt({ of: "expr", node: n.node.decorators![k - i]! }, steps, d + 1, each);
-            i += n.node.decorators!.length;
-          }
-          if (n.node.js !== undefined) {
-            if (i === k) return visitAt({ of: "jsName", node: n.node.js! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.jsClass !== undefined) {
-            for (const x1 of n.node.jsClass!.constructors) {
-              if (k >= i && k < i + x1.length) return visitAt({ of: "param", node: x1[k - i]! }, steps, d + 1, each);
-              i += x1.length;
-            }
-            if (k >= i && k < i + n.node.jsClass!.statics.length) return visitAt({ of: "typeMember", node: n.node.jsClass!.statics[k - i]! }, steps, d + 1, each);
-            i += n.node.jsClass!.statics.length;
-          }
-          if (n.node.jsSource !== undefined) {
-            if (i === k) return visitAt({ of: "stmt", node: n.node.jsSource! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.extends.length) return visitAt({ of: "typeNode", node: node.extends[k - i]! }, steps, d + 1, each);
+      i += node.extends.length;
+      if (k >= i && k < i + node.members.length) return visitAt({ of: "typeMember", node: node.members[k - i]! }, steps, d + 1, each);
+      i += node.members.length;
+      if (node.decorators !== undefined) {
+        if (k >= i && k < i + node.decorators!.length) return visitAt({ of: "expr", node: node.decorators![k - i]! }, steps, d + 1, each);
+        i += node.decorators!.length;
+      }
+      if (node.js !== undefined) {
+        if (i === k) return visitAt({ of: "jsName", node: node.js! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.jsClass !== undefined) {
+        for (const x1 of node.jsClass!.constructors) {
+          if (k >= i && k < i + x1.length) return visitAt({ of: "param", node: x1[k - i]! }, steps, d + 1, each);
+          i += x1.length;
+        }
+        if (k >= i && k < i + node.jsClass!.statics.length) return visitAt({ of: "typeMember", node: node.jsClass!.statics[k - i]! }, steps, d + 1, each);
+        i += node.jsClass!.statics.length;
+      }
+      if (node.jsSource !== undefined) {
+        if (i === k) return visitAt({ of: "stmt", node: node.jsSource! }, steps, d + 1, each);
+        i += 1;
       }
       break;
-    case "jsName":
-      if (n.node.overloads !== undefined) {
-        if (k >= i && k < i + n.node.overloads!.length) return visitAt({ of: "func", node: n.node.overloads![k - i]! }, steps, d + 1, each);
-        i += n.node.overloads!.length;
+    case "function":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.body !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.body! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.decorators !== undefined) {
+        if (k >= i && k < i + node.decorators!.length) return visitAt({ of: "expr", node: node.decorators![k - i]! }, steps, d + 1, each);
+        i += node.decorators!.length;
+      }
+      if (node.js !== undefined) {
+        if (i === k) return visitAt({ of: "jsName", node: node.js! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
       }
       break;
-    case "func":
-      switch (n.node.kind) {
-        case "function":
-          if (k >= i && k < i + n.node.typeParams.length) return visitAt({ of: "typeParam", node: n.node.typeParams[k - i]! }, steps, d + 1, each);
-          i += n.node.typeParams.length;
-          if (k >= i && k < i + n.node.params.length) return visitAt({ of: "param", node: n.node.params[k - i]! }, steps, d + 1, each);
-          i += n.node.params.length;
-          if (n.node.returnType !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.returnType! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.throws !== undefined) {
-            if (i === k) return visitAt({ of: "typeNode", node: n.node.throws! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.body !== undefined) {
-            if (i === k) return visitAt({ of: "stmts", node: n.node.body! }, steps, d + 1, each);
-            i += 1;
-          }
-          if (n.node.decorators !== undefined) {
-            if (k >= i && k < i + n.node.decorators!.length) return visitAt({ of: "expr", node: n.node.decorators![k - i]! }, steps, d + 1, each);
-            i += n.node.decorators!.length;
-          }
-          if (n.node.js !== undefined) {
-            if (i === k) return visitAt({ of: "jsName", node: n.node.js! }, steps, d + 1, each);
-            i += 1;
-          }
-          break;
+    case "class":
+      if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+      i += node.decorators.length;
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (node.extends !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.extends! }, steps, d + 1, each);
+        i += 1;
       }
-      break;
-    case "stmts":
-      if (k < n.node.length) return visitAt({ of: "stmt", node: n.node[k]! }, steps, d + 1, each);
+      if (k >= i && k < i + node.implements.length) return visitAt({ of: "typeNode", node: node.implements[k - i]! }, steps, d + 1, each);
+      i += node.implements.length;
+      if (k >= i && k < i + node.members.length) return visitAt({ of: "classMember", node: node.members[k - i]! }, steps, d + 1, each);
+      i += node.members.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
       break;
   }
+  return stepped(steps, d, k);
+}
+
+function stepTupleElement(node: Ref<TupleElement>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+  i += 1;
+  return stepped(steps, d, k);
+}
+
+function stepTypeMember(node: Ref<TypeMember>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "property":
+      if (typeof node.name !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.type !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.type! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "method":
+      if (typeof node.name !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returns !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returns! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "call":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returns !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returns! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "construct":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returns !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returns! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "index":
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "get":
+      if (typeof node.name !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returns !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returns! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "set":
+      if (typeof node.name !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returns !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returns! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepObjectProp(node: Ref<ObjectProp>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "property":
+      if (typeof node.key !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.key }, steps, d + 1, each);
+        i += 1;
+      }
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "shorthand":
+      if (node.default !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.default! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "spread":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "method":
+      if (typeof node.key !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.key }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "get":
+      if (typeof node.key !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.key }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "set":
+      if (typeof node.key !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.key }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepClassNode(node: Ref<ClassNode>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+  i += node.decorators.length;
+  if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+  i += node.typeParams.length;
+  if (node.extends !== undefined) {
+    if (i === k) return visitAt({ of: "expr", node: node.extends! }, steps, d + 1, each);
+    i += 1;
+  }
+  if (k >= i && k < i + node.implements.length) return visitAt({ of: "typeNode", node: node.implements[k - i]! }, steps, d + 1, each);
+  i += node.implements.length;
+  if (k >= i && k < i + node.members.length) return visitAt({ of: "classMember", node: node.members[k - i]! }, steps, d + 1, each);
+  i += node.members.length;
+  if (node.marks !== undefined) {
+    if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+    i += node.marks!.length;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepClassMember(node: Ref<ClassMember>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "field":
+      if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+      i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
+      if (typeof node.name !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.type !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.type! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.init !== undefined) {
+        if (i === k) return visitAt({ of: "expr", node: node.init! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "method":
+      if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+      i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
+      if (typeof node.name !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.body !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.body! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "constructor":
+      if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+      i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.body !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.body! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "get":
+      if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+      i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
+      if (typeof node.name !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.body !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.body! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "set":
+      if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+      i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
+      if (typeof node.name !== "string") {
+        if (i === k) return visitAt({ of: "expr", node: node.name }, steps, d + 1, each);
+        i += 1;
+      }
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.body !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.body! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "index":
+      if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+      i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "staticBlock":
+      if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+      i += node.decorators.length;
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
+      if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepParam(node: Ref<Param>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (i === k) return visitAt({ of: "pattern", node: node.pattern }, steps, d + 1, each);
+  i += 1;
+  if (node.type !== undefined) {
+    if (i === k) return visitAt({ of: "typeNode", node: node.type! }, steps, d + 1, each);
+    i += 1;
+  }
+  if (node.default !== undefined) {
+    if (i === k) return visitAt({ of: "expr", node: node.default! }, steps, d + 1, each);
+    i += 1;
+  }
+  if (k >= i && k < i + node.decorators.length) return visitAt({ of: "expr", node: node.decorators[k - i]! }, steps, d + 1, each);
+  i += node.decorators.length;
+  return stepped(steps, d, k);
+}
+
+function stepPattern(node: Ref<Pattern>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "object":
+      if (k >= i && k < i + node.props.length) return visitAt({ of: "patternProp", node: node.props[k - i]! }, steps, d + 1, each);
+      i += node.props.length;
+      if (node.rest !== undefined) {
+        if (i === k) return visitAt({ of: "pattern", node: node.rest! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "array":
+      if (k >= i && k < i + node.elements.length) {
+        if (node.elements[k - i] === undefined) return 0;
+        return visitAt({ of: "pattern", node: node.elements[k - i]! }, steps, d + 1, each);
+      }
+      i += node.elements.length;
+      if (node.rest !== undefined) {
+        if (i === k) return visitAt({ of: "pattern", node: node.rest! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+    case "default":
+      if (i === k) return visitAt({ of: "pattern", node: node.target }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "expr":
+      if (i === k) return visitAt({ of: "expr", node: node.expr }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "literal":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "range":
+      if (i === k) return visitAt({ of: "expr", node: node.low }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "expr", node: node.high }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "template":
+      if (k >= i && k < i + node.holes.length) return visitAt({ of: "pattern", node: node.holes[k - i]! }, steps, d + 1, each);
+      i += node.holes.length;
+      break;
+    case "regex":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, steps, d + 1, each);
+      i += 1;
+      if (k >= i && k < i + node.holes.length) return visitAt({ of: "pattern", node: node.holes[k - i]! }, steps, d + 1, each);
+      i += node.holes.length;
+      break;
+    case "typed":
+      if (i === k) return visitAt({ of: "pattern", node: node.target }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "at":
+      if (i === k) return visitAt({ of: "pattern", node: node.target }, steps, d + 1, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "pattern", node: node.pattern }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "variant":
+      if (node.args !== undefined) {
+        if (k >= i && k < i + node.args!.length) return visitAt({ of: "pattern", node: node.args![k - i]! }, steps, d + 1, each);
+        i += node.args!.length;
+      }
+      break;
+    case "or":
+      if (k >= i && k < i + node.patterns.length) return visitAt({ of: "pattern", node: node.patterns[k - i]! }, steps, d + 1, each);
+      i += node.patterns.length;
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepMatchArm(node: Ref<MatchArm>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (i === k) return visitAt({ of: "pattern", node: node.pattern }, steps, d + 1, each);
+  i += 1;
+  if (node.guard !== undefined) {
+    if (i === k) return visitAt({ of: "expr", node: node.guard! }, steps, d + 1, each);
+    i += 1;
+  }
+  switch (node.body.kind) {
+    case "int":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "float":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "bigint":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "null":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "this":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "super":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "regex":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "template":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "tagged":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "bool":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "string":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "ident":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "spread":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "array":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "object":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "function":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "arrow":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "member":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "index":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "call":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "new":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "instantiation":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "meta":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "import":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "nonNull":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "throw":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "class":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "privateName":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "unary":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "update":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "binary":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "conditional":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "assign":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "pipe":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "topic":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "match":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "comptime":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "unsafe":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "destructure":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "sequence":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "yield":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "as":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "satisfies":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "matches":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "matchesPattern":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "assertion":
+      if (i === k) return visitAt({ of: "expr", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+    case "block":
+      if (i === k) return visitAt({ of: "stmt", node: node.body }, steps, d + 1, each);
+      i += 1;
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepPatternProp(node: Ref<PatternProp>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (typeof node.key !== "string") {
+    if (i === k) return visitAt({ of: "expr", node: node.key }, steps, d + 1, each);
+    i += 1;
+  }
+  if (i === k) return visitAt({ of: "pattern", node: node.value }, steps, d + 1, each);
+  i += 1;
+  return stepped(steps, d, k);
+}
+
+function stepEnumMember(node: Ref<EnumMember>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (node.init !== undefined) {
+    if (i === k) return visitAt({ of: "expr", node: node.init! }, steps, d + 1, each);
+    i += 1;
+  }
+  if (node.payload !== undefined) {
+    if (k >= i && k < i + node.payload!.length) return visitAt({ of: "typeNode", node: node.payload![k - i]! }, steps, d + 1, each);
+    i += node.payload!.length;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepSwitchCase(node: Ref<SwitchCase>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (node.test !== undefined) {
+    if (i === k) return visitAt({ of: "expr", node: node.test! }, steps, d + 1, each);
+    i += 1;
+  }
+  if (i === k) return visitAt({ of: "stmts", node: node.body }, steps, d + 1, each);
+  i += 1;
+  return stepped(steps, d, k);
+}
+
+function stepDeclarator(node: Ref<Declarator>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (i === k) return visitAt({ of: "pattern", node: node.target }, steps, d + 1, each);
+  i += 1;
+  if (node.type !== undefined) {
+    if (i === k) return visitAt({ of: "typeNode", node: node.type! }, steps, d + 1, each);
+    i += 1;
+  }
+  if (node.init !== undefined) {
+    if (i === k) return visitAt({ of: "expr", node: node.init! }, steps, d + 1, each);
+    i += 1;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepTypeParam(node: Ref<TypeParam>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (node.constraint !== undefined) {
+    if (i === k) return visitAt({ of: "typeNode", node: node.constraint! }, steps, d + 1, each);
+    i += 1;
+  }
+  if (node.default !== undefined) {
+    if (i === k) return visitAt({ of: "typeNode", node: node.default! }, steps, d + 1, each);
+    i += 1;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepTypeAlias(node: Ref<TypeAlias>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "typeAlias":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, steps, d + 1, each);
+      i += 1;
+      if (node.decorators !== undefined) {
+        if (k >= i && k < i + node.decorators!.length) return visitAt({ of: "expr", node: node.decorators![k - i]! }, steps, d + 1, each);
+        i += node.decorators!.length;
+      }
+      if (node.js !== undefined) {
+        if (i === k) return visitAt({ of: "jsName", node: node.js! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepInterface(node: Ref<Interface>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "interface":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.extends.length) return visitAt({ of: "typeNode", node: node.extends[k - i]! }, steps, d + 1, each);
+      i += node.extends.length;
+      if (k >= i && k < i + node.members.length) return visitAt({ of: "typeMember", node: node.members[k - i]! }, steps, d + 1, each);
+      i += node.members.length;
+      if (node.decorators !== undefined) {
+        if (k >= i && k < i + node.decorators!.length) return visitAt({ of: "expr", node: node.decorators![k - i]! }, steps, d + 1, each);
+        i += node.decorators!.length;
+      }
+      if (node.js !== undefined) {
+        if (i === k) return visitAt({ of: "jsName", node: node.js! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.jsClass !== undefined) {
+        for (const x1 of node.jsClass!.constructors) {
+          if (k >= i && k < i + x1.length) return visitAt({ of: "param", node: x1[k - i]! }, steps, d + 1, each);
+          i += x1.length;
+        }
+        if (k >= i && k < i + node.jsClass!.statics.length) return visitAt({ of: "typeMember", node: node.jsClass!.statics[k - i]! }, steps, d + 1, each);
+        i += node.jsClass!.statics.length;
+      }
+      if (node.jsSource !== undefined) {
+        if (i === k) return visitAt({ of: "stmt", node: node.jsSource! }, steps, d + 1, each);
+        i += 1;
+      }
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepJsName(node: Ref<JsName>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  if (node.overloads !== undefined) {
+    if (k >= i && k < i + node.overloads!.length) return visitAt({ of: "func", node: node.overloads![k - i]! }, steps, d + 1, each);
+    i += node.overloads!.length;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepFunc(node: Ref<Func>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "function":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, steps, d + 1, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, steps, d + 1, each);
+      i += node.params.length;
+      if (node.returnType !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.returnType! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.body !== undefined) {
+        if (i === k) return visitAt({ of: "stmts", node: node.body! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.decorators !== undefined) {
+        if (k >= i && k < i + node.decorators!.length) return visitAt({ of: "expr", node: node.decorators![k - i]! }, steps, d + 1, each);
+        i += node.decorators!.length;
+      }
+      if (node.js !== undefined) {
+        if (i === k) return visitAt({ of: "jsName", node: node.js! }, steps, d + 1, each);
+        i += 1;
+      }
+      if (node.marks !== undefined) {
+        if (k >= i && k < i + node.marks!.length) return visitAt({ of: "expr", node: node.marks![k - i]! }, steps, d + 1, each);
+        i += node.marks!.length;
+      }
+      break;
+  }
+  return stepped(steps, d, k);
+}
+
+function stepStmts(node: Ref<Stmt[]>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {
+  if (k < node.length) return visitAt({ of: "stmt", node: node[k]! }, steps, d + 1, each);
+  return stepped(steps, d, k);
+}
+
+// What `visitAt` gives at a node with no child at `steps[d]`.
+function stepped(steps: Mut<usize[]>, d: usize, k: usize): i32 {
   if (d + 1 === steps.length && k === 0) {
     steps.pop();
     return 0;
@@ -4556,6 +5051,10 @@ export function nodeIdOf(n: Ref<AnyNode>): i64 {
         case "as":
           return n.node.id as i64;
         case "satisfies":
+          return n.node.id as i64;
+        case "matches":
+          return n.node.id as i64;
+        case "matchesPattern":
           return n.node.id as i64;
         default:
           return n.node.id as i64;
@@ -4703,6 +5202,16 @@ export function nodeIdOf(n: Ref<AnyNode>): i64 {
         case "wildcard":
           return n.node.id as i64;
         case "literal":
+          return n.node.id as i64;
+        case "range":
+          return n.node.id as i64;
+        case "template":
+          return n.node.id as i64;
+        case "regex":
+          return n.node.id as i64;
+        case "typed":
+          return n.node.id as i64;
+        case "at":
           return n.node.id as i64;
         case "variant":
           return n.node.id as i64;
@@ -4864,6 +5373,10 @@ export function nodeSpanKey(n: Ref<AnyNode>): usize {
           return n.node.start * 1048576 + n.node.end;
         case "satisfies":
           return n.node.start * 1048576 + n.node.end;
+        case "matches":
+          return n.node.start * 1048576 + n.node.end;
+        case "matchesPattern":
+          return n.node.start * 1048576 + n.node.end;
         default:
           return n.node.start * 1048576 + n.node.end;
       }
@@ -5010,6 +5523,16 @@ export function nodeSpanKey(n: Ref<AnyNode>): usize {
         case "wildcard":
           return n.node.start * 1048576 + n.node.end;
         case "literal":
+          return n.node.start * 1048576 + n.node.end;
+        case "range":
+          return n.node.start * 1048576 + n.node.end;
+        case "template":
+          return n.node.start * 1048576 + n.node.end;
+        case "regex":
+          return n.node.start * 1048576 + n.node.end;
+        case "typed":
+          return n.node.start * 1048576 + n.node.end;
+        case "at":
           return n.node.start * 1048576 + n.node.end;
         case "variant":
           return n.node.start * 1048576 + n.node.end;
@@ -5275,6 +5798,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           for (const x1 of n.node.members) {
             collectIdsNode({ of: "classMember", node: x1 }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           break;
         case "unary":
           collectIdsNode({ of: "expr", node: n.node.operand }, seen, order, shared);
@@ -5332,6 +5860,14 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "satisfies":
           collectIdsNode({ of: "expr", node: n.node.expr }, seen, order, shared);
           collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
+          break;
+        case "matches":
+          collectIdsNode({ of: "expr", node: n.node.expr }, seen, order, shared);
+          collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
+          break;
+        case "matchesPattern":
+          collectIdsNode({ of: "expr", node: n.node.expr }, seen, order, shared);
+          collectIdsNode({ of: "pattern", node: n.node.pattern }, seen, order, shared);
           break;
         case "assertion":
           collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
@@ -5533,6 +6069,21 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
             case "literal":
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
+            case "range":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "template":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "regex":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "typed":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "at":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
             case "variant":
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
@@ -5666,6 +6217,21 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
             case "literal":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "range":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "template":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "regex":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "typed":
+              collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
+              break;
+            case "at":
               collectIdsNode({ of: "pattern", node: n.node.left }, seen, order, shared);
               break;
             case "variant":
@@ -5807,6 +6373,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           if (n.node.js !== undefined) {
             collectIdsNode({ of: "jsName", node: n.node.js! }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           break;
         case "class":
           for (const x1 of n.node.decorators) {
@@ -5823,6 +6394,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           }
           for (const x1 of n.node.members) {
             collectIdsNode({ of: "classMember", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           break;
       }
@@ -5982,12 +6558,22 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
       for (const x1 of n.node.members) {
         collectIdsNode({ of: "classMember", node: x1 }, seen, order, shared);
       }
+      if (n.node.marks !== undefined) {
+        for (const x1 of n.node.marks!) {
+          collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+        }
+      }
       break;
     case "classMember":
       switch (n.node.kind) {
         case "field":
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           if (typeof n.node.name !== "string") {
             collectIdsNode({ of: "expr", node: n.node.name }, seen, order, shared);
@@ -6002,6 +6588,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "method":
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           if (typeof n.node.name !== "string") {
             collectIdsNode({ of: "expr", node: n.node.name }, seen, order, shared);
@@ -6026,6 +6617,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           for (const x1 of n.node.params) {
             collectIdsNode({ of: "param", node: x1 }, seen, order, shared);
           }
@@ -6039,6 +6635,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "get":
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           if (typeof n.node.name !== "string") {
             collectIdsNode({ of: "expr", node: n.node.name }, seen, order, shared);
@@ -6060,6 +6661,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           if (typeof n.node.name !== "string") {
             collectIdsNode({ of: "expr", node: n.node.name }, seen, order, shared);
           }
@@ -6080,6 +6686,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           for (const x1 of n.node.params) {
             collectIdsNode({ of: "param", node: x1 }, seen, order, shared);
           }
@@ -6088,6 +6699,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "staticBlock":
           for (const x1 of n.node.decorators) {
             collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+          }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
           }
           collectIdsNode({ of: "stmts", node: n.node.body }, seen, order, shared);
           break;
@@ -6134,6 +6750,29 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           break;
         case "literal":
           collectIdsNode({ of: "expr", node: n.node.value }, seen, order, shared);
+          break;
+        case "range":
+          collectIdsNode({ of: "expr", node: n.node.low }, seen, order, shared);
+          collectIdsNode({ of: "expr", node: n.node.high }, seen, order, shared);
+          break;
+        case "template":
+          for (const x1 of n.node.holes) {
+            collectIdsNode({ of: "pattern", node: x1 }, seen, order, shared);
+          }
+          break;
+        case "regex":
+          collectIdsNode({ of: "expr", node: n.node.value }, seen, order, shared);
+          for (const x1 of n.node.holes) {
+            collectIdsNode({ of: "pattern", node: x1 }, seen, order, shared);
+          }
+          break;
+        case "typed":
+          collectIdsNode({ of: "pattern", node: n.node.target }, seen, order, shared);
+          collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
+          break;
+        case "at":
+          collectIdsNode({ of: "pattern", node: n.node.target }, seen, order, shared);
+          collectIdsNode({ of: "pattern", node: n.node.pattern }, seen, order, shared);
           break;
         case "variant":
           if (n.node.args !== undefined) {
@@ -6284,6 +6923,12 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "satisfies":
           collectIdsNode({ of: "expr", node: n.node.body }, seen, order, shared);
           break;
+        case "matches":
+          collectIdsNode({ of: "expr", node: n.node.body }, seen, order, shared);
+          break;
+        case "matchesPattern":
+          collectIdsNode({ of: "expr", node: n.node.body }, seen, order, shared);
+          break;
         case "assertion":
           collectIdsNode({ of: "expr", node: n.node.body }, seen, order, shared);
           break;
@@ -6420,6 +7065,11 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
           if (n.node.js !== undefined) {
             collectIdsNode({ of: "jsName", node: n.node.js! }, seen, order, shared);
           }
+          if (n.node.marks !== undefined) {
+            for (const x1 of n.node.marks!) {
+              collectIdsNode({ of: "expr", node: x1 }, seen, order, shared);
+            }
+          }
           break;
       }
       break;
@@ -6490,11 +7140,11 @@ export function quoteTree(n: AnyNode): QuoteValue {
     case "func":
       return { kind: "node", of: "func", fields: fieldsOfFunc(n.node) };
     case "stmts": {
-      let items134: QuoteValue[] = [];
-      for (const x134 of n.node) {
-        items134.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x134) });
+      let items149: QuoteValue[] = [];
+      for (const x149 of n.node) {
+        items149.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x149) });
       }
-      return { kind: "list", items: items134 };
+      return { kind: "list", items: items149 };
     }
   }
   return { kind: "none" };
@@ -6628,6 +7278,10 @@ function fieldsOfExpr(n: Ref<Expr>): QuoteField[] {
       return fieldsOfExpr_as(n);
     case "satisfies":
       return fieldsOfExpr_satisfies(n);
+    case "matches":
+      return fieldsOfExpr_matches(n);
+    case "matchesPattern":
+      return fieldsOfExpr_matchesPattern(n);
     case "assertion":
       return fieldsOfExpr_assertion(n);
   }
@@ -6773,36 +7427,46 @@ function fieldsOfClassNode(n: Ref<ClassNode>): QuoteField[] {
     out.push({ name: "name", value: { kind: "text", value: n.name } });
   }
   out.push({ name: "abstract", value: { kind: "boolean", value: n.abstract } });
-  let items93: QuoteValue[] = [];
-  for (const x93 of n.decorators) {
-    items93.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x93) });
+  let items97: QuoteValue[] = [];
+  for (const x97 of n.decorators) {
+    items97.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x97) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items93 } });
-  let items94: QuoteValue[] = [];
-  for (const x94 of n.typeParams) {
-    items94.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x94) });
+  out.push({ name: "decorators", value: { kind: "list", items: items97 } });
+  let items98: QuoteValue[] = [];
+  for (const x98 of n.typeParams) {
+    items98.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x98) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items94 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items98 } });
   if (n.extends === undefined) out.push({ name: "extends", value: { kind: "none" } });
   else {
     out.push({ name: "extends", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.extends) } });
   }
-  let items95: QuoteValue[] = [];
-  for (const x95 of n.implements) {
-    items95.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x95) });
+  let items99: QuoteValue[] = [];
+  for (const x99 of n.implements) {
+    items99.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x99) });
   }
-  out.push({ name: "implements", value: { kind: "list", items: items95 } });
-  let items96: QuoteValue[] = [];
-  for (const x96 of n.members) {
-    items96.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x96) });
+  out.push({ name: "implements", value: { kind: "list", items: items99 } });
+  let items100: QuoteValue[] = [];
+  for (const x100 of n.members) {
+    items100.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x100) });
   }
-  out.push({ name: "members", value: { kind: "list", items: items96 } });
+  out.push({ name: "members", value: { kind: "list", items: items100 } });
   if (n.derives !== undefined) {
-    let items97: QuoteValue[] = [];
-    for (const x97 of n.derives) {
-      items97.push({ kind: "text", value: x97 });
+    let items101: QuoteValue[] = [];
+    for (const x101 of n.derives) {
+      items101.push({ kind: "text", value: x101 });
     }
-    out.push({ name: "derives", value: { kind: "list", items: items97 } });
+    out.push({ name: "derives", value: { kind: "list", items: items101 } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items102: QuoteValue[] = [];
+    for (const x102 of n.marks) {
+      items102.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x102) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items102 } });
   }
   return out;
 }
@@ -6843,16 +7507,16 @@ function fieldsOfParam(n: Ref<Param>): QuoteField[] {
   else {
     out.push({ name: "default", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.default) } });
   }
-  let items124: QuoteValue[] = [];
-  for (const x124 of n.modifiers) {
-    items124.push({ kind: "text", value: x124 });
+  let items136: QuoteValue[] = [];
+  for (const x136 of n.modifiers) {
+    items136.push({ kind: "text", value: x136 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items124 } });
-  let items125: QuoteValue[] = [];
-  for (const x125 of n.decorators) {
-    items125.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x125) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items136 } });
+  let items137: QuoteValue[] = [];
+  for (const x137 of n.decorators) {
+    items137.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x137) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items125 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items137 } });
   out.push({ name: "comptime", value: { kind: "boolean", value: n.comptime } });
   return out;
 }
@@ -6873,6 +7537,16 @@ function fieldsOfPattern(n: Ref<Pattern>): QuoteField[] {
       return fieldsOfPattern_wildcard(n);
     case "literal":
       return fieldsOfPattern_literal(n);
+    case "range":
+      return fieldsOfPattern_range(n);
+    case "template":
+      return fieldsOfPattern_template(n);
+    case "regex":
+      return fieldsOfPattern_regex(n);
+    case "typed":
+      return fieldsOfPattern_typed(n);
+    case "at":
+      return fieldsOfPattern_at(n);
     case "variant":
       return fieldsOfPattern_variant(n);
     case "or":
@@ -6931,11 +7605,14 @@ function fieldsOfEnumMember(n: Ref<EnumMember>): QuoteField[] {
   }
   if (n.payload === undefined) out.push({ name: "payload", value: { kind: "none" } });
   else {
-    let items130: QuoteValue[] = [];
-    for (const x130 of n.payload) {
-      items130.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x130) });
+    let items145: QuoteValue[] = [];
+    for (const x145 of n.payload) {
+      items145.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x145) });
     }
-    out.push({ name: "payload", value: { kind: "list", items: items130 } });
+    out.push({ name: "payload", value: { kind: "list", items: items145 } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
   return out;
 }
@@ -6949,11 +7626,11 @@ function fieldsOfSwitchCase(n: Ref<SwitchCase>): QuoteField[] {
   else {
     out.push({ name: "test", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.test) } });
   }
-  let items131: QuoteValue[] = [];
-  for (const x131 of n.body) {
-    items131.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x131) });
+  let items146: QuoteValue[] = [];
+  for (const x146 of n.body) {
+    items146.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x146) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items131 } });
+  out.push({ name: "body", value: { kind: "list", items: items146 } });
   return out;
 }
 
@@ -6988,11 +7665,11 @@ function fieldsOfTypeParam(n: Ref<TypeParam>): QuoteField[] {
   else {
     out.push({ name: "default", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.default) } });
   }
-  let items132: QuoteValue[] = [];
-  for (const x132 of n.modifiers) {
-    items132.push({ kind: "text", value: x132 });
+  let items147: QuoteValue[] = [];
+  for (const x147 of n.modifiers) {
+    items147.push({ kind: "text", value: x147 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items132 } });
+  out.push({ name: "modifiers", value: { kind: "list", items: items147 } });
   return out;
 }
 
@@ -7021,11 +7698,14 @@ function fieldsOfJsName(n: Ref<JsName>): QuoteField[] {
     out.push({ name: "const", value: { kind: "boolean", value: n.const } });
   }
   if (n.overloads !== undefined) {
-    let items133: QuoteValue[] = [];
-    for (const x133 of n.overloads) {
-      items133.push({ kind: "node", of: "func", fields: fieldsOfFunc(x133) });
+    let items148: QuoteValue[] = [];
+    for (const x148 of n.overloads) {
+      items148.push({ kind: "node", of: "func", fields: fieldsOfFunc(x148) });
     }
-    out.push({ name: "overloads", value: { kind: "list", items: items133 } });
+    out.push({ name: "overloads", value: { kind: "list", items: items148 } });
+  }
+  if (n.declared !== undefined) {
+    out.push({ name: "declared", value: { kind: "text", value: n.declared } });
   }
   return out;
 }
@@ -7719,6 +8399,16 @@ function fieldsOfExpr_class(n: Ref<Extract<Expr, { kind: "class" }>>): QuoteFiel
     }
     out.push({ name: "derives", value: { kind: "list", items: items33 } });
   }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items34: QuoteValue[] = [];
+    for (const x34 of n.marks) {
+      items34.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x34) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items34 } });
+  }
   return out;
 }
 
@@ -7818,11 +8508,11 @@ function fieldsOfExpr_match(n: Ref<Extract<Expr, { kind: "match" }>>): QuoteFiel
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "subject", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.subject) } });
-  let items34: QuoteValue[] = [];
-  for (const x34 of n.arms) {
-    items34.push({ kind: "node", of: "matchArm", fields: fieldsOfMatchArm(x34) });
+  let items35: QuoteValue[] = [];
+  for (const x35 of n.arms) {
+    items35.push({ kind: "node", of: "matchArm", fields: fieldsOfMatchArm(x35) });
   }
-  out.push({ name: "arms", value: { kind: "list", items: items34 } });
+  out.push({ name: "arms", value: { kind: "list", items: items35 } });
   return out;
 }
 
@@ -7863,11 +8553,11 @@ function fieldsOfExpr_sequence(n: Ref<Extract<Expr, { kind: "sequence" }>>): Quo
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items35: QuoteValue[] = [];
-  for (const x35 of n.exprs) {
-    items35.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x35) });
+  let items36: QuoteValue[] = [];
+  for (const x36 of n.exprs) {
+    items36.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x36) });
   }
-  out.push({ name: "exprs", value: { kind: "list", items: items35 } });
+  out.push({ name: "exprs", value: { kind: "list", items: items36 } });
   return out;
 }
 
@@ -7907,6 +8597,28 @@ function fieldsOfExpr_satisfies(n: Ref<Extract<Expr, { kind: "as" | "satisfies" 
   return out;
 }
 
+function fieldsOfExpr_matches(n: Ref<Extract<Expr, { kind: "matches" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "expr", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.expr) } });
+  out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
+  return out;
+}
+
+function fieldsOfExpr_matchesPattern(n: Ref<Extract<Expr, { kind: "matchesPattern" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "expr", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.expr) } });
+  out.push({ name: "pattern", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.pattern) } });
+  return out;
+}
+
 function fieldsOfExpr_assertion(n: Ref<Extract<Expr, { kind: "assertion" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
@@ -7935,11 +8647,14 @@ function fieldsOfStmt_let(n: Ref<Extract<Stmt, { kind: "let" }>>): QuoteField[] 
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "keyword", value: { kind: "text", value: n.keyword } });
-  let items36: QuoteValue[] = [];
-  for (const x36 of n.declarations) {
-    items36.push({ kind: "node", of: "declarator", fields: fieldsOfDeclarator(x36) });
+  let items37: QuoteValue[] = [];
+  for (const x37 of n.declarations) {
+    items37.push({ kind: "node", of: "declarator", fields: fieldsOfDeclarator(x37) });
   }
-  out.push({ name: "declarations", value: { kind: "list", items: items36 } });
+  out.push({ name: "declarations", value: { kind: "list", items: items37 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   return out;
 }
 
@@ -7963,18 +8678,18 @@ function fieldsOfStmt_if(n: Ref<Extract<Stmt, { kind: "if" }>>): QuoteField[] {
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "cond", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.cond) } });
-  let items37: QuoteValue[] = [];
-  for (const x37 of n.then) {
-    items37.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x37) });
+  let items38: QuoteValue[] = [];
+  for (const x38 of n.then) {
+    items38.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x38) });
   }
-  out.push({ name: "then", value: { kind: "list", items: items37 } });
+  out.push({ name: "then", value: { kind: "list", items: items38 } });
   if (n.else === undefined) out.push({ name: "else", value: { kind: "none" } });
   else {
-    let items38: QuoteValue[] = [];
-    for (const x38 of n.else) {
-      items38.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x38) });
+    let items39: QuoteValue[] = [];
+    for (const x39 of n.else) {
+      items39.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x39) });
     }
-    out.push({ name: "else", value: { kind: "list", items: items38 } });
+    out.push({ name: "else", value: { kind: "list", items: items39 } });
   }
   return out;
 }
@@ -7986,11 +8701,11 @@ function fieldsOfStmt_while(n: Ref<Extract<Stmt, { kind: "while" }>>): QuoteFiel
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "cond", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.cond) } });
-  let items39: QuoteValue[] = [];
-  for (const x39 of n.body) {
-    items39.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x39) });
+  let items40: QuoteValue[] = [];
+  for (const x40 of n.body) {
+    items40.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x40) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items39 } });
+  out.push({ name: "body", value: { kind: "list", items: items40 } });
   return out;
 }
 
@@ -8000,11 +8715,11 @@ function fieldsOfStmt_doWhile(n: Ref<Extract<Stmt, { kind: "doWhile" }>>): Quote
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items40: QuoteValue[] = [];
-  for (const x40 of n.body) {
-    items40.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x40) });
+  let items41: QuoteValue[] = [];
+  for (const x41 of n.body) {
+    items41.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x41) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items40 } });
+  out.push({ name: "body", value: { kind: "list", items: items41 } });
   out.push({ name: "cond", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.cond) } });
   return out;
 }
@@ -8016,11 +8731,11 @@ function fieldsOfStmt_switch(n: Ref<Extract<Stmt, { kind: "switch" }>>): QuoteFi
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "discriminant", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.discriminant) } });
-  let items41: QuoteValue[] = [];
-  for (const x41 of n.cases) {
-    items41.push({ kind: "node", of: "switchCase", fields: fieldsOfSwitchCase(x41) });
+  let items42: QuoteValue[] = [];
+  for (const x42 of n.cases) {
+    items42.push({ kind: "node", of: "switchCase", fields: fieldsOfSwitchCase(x42) });
   }
-  out.push({ name: "cases", value: { kind: "list", items: items41 } });
+  out.push({ name: "cases", value: { kind: "list", items: items42 } });
   return out;
 }
 
@@ -8077,11 +8792,11 @@ function fieldsOfStmt_try(n: Ref<Extract<Stmt, { kind: "try" }>>): QuoteField[] 
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items42: QuoteValue[] = [];
-  for (const x42 of n.block) {
-    items42.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x42) });
+  let items43: QuoteValue[] = [];
+  for (const x43 of n.block) {
+    items43.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x43) });
   }
-  out.push({ name: "block", value: { kind: "list", items: items42 } });
+  out.push({ name: "block", value: { kind: "list", items: items43 } });
   if (n.param === undefined) out.push({ name: "param", value: { kind: "none" } });
   else {
     out.push({ name: "param", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.param) } });
@@ -8092,19 +8807,19 @@ function fieldsOfStmt_try(n: Ref<Extract<Stmt, { kind: "try" }>>): QuoteField[] 
   }
   if (n.handler === undefined) out.push({ name: "handler", value: { kind: "none" } });
   else {
-    let items43: QuoteValue[] = [];
-    for (const x43 of n.handler) {
-      items43.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x43) });
+    let items44: QuoteValue[] = [];
+    for (const x44 of n.handler) {
+      items44.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x44) });
     }
-    out.push({ name: "handler", value: { kind: "list", items: items43 } });
+    out.push({ name: "handler", value: { kind: "list", items: items44 } });
   }
   if (n.finalizer === undefined) out.push({ name: "finalizer", value: { kind: "none" } });
   else {
-    let items44: QuoteValue[] = [];
-    for (const x44 of n.finalizer) {
-      items44.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x44) });
+    let items45: QuoteValue[] = [];
+    for (const x45 of n.finalizer) {
+      items45.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x45) });
     }
-    out.push({ name: "finalizer", value: { kind: "list", items: items44 } });
+    out.push({ name: "finalizer", value: { kind: "list", items: items45 } });
   }
   return out;
 }
@@ -8127,11 +8842,11 @@ function fieldsOfStmt_for(n: Ref<Extract<Stmt, { kind: "for" }>>): QuoteField[] 
   else {
     out.push({ name: "update", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.update) } });
   }
-  let items45: QuoteValue[] = [];
-  for (const x45 of n.body) {
-    items45.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x45) });
+  let items46: QuoteValue[] = [];
+  for (const x46 of n.body) {
+    items46.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x46) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items45 } });
+  out.push({ name: "body", value: { kind: "list", items: items46 } });
   return out;
 }
 
@@ -8142,23 +8857,9 @@ function fieldsOfStmt_forIn(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>):
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "await", value: { kind: "boolean", value: n.await } });
-  out.push({ name: "left", value: oneOf1(n.left) });
-  out.push({ name: "right", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.right) } });
-  let items46: QuoteValue[] = [];
-  for (const x46 of n.body) {
-    items46.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x46) });
+  if (n.mutable !== undefined) {
+    out.push({ name: "mutable", value: { kind: "boolean", value: n.mutable } });
   }
-  out.push({ name: "body", value: { kind: "list", items: items46 } });
-  return out;
-}
-
-function fieldsOfStmt_forOf(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "await", value: { kind: "boolean", value: n.await } });
   out.push({ name: "left", value: oneOf1(n.left) });
   out.push({ name: "right", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.right) } });
   let items47: QuoteValue[] = [];
@@ -8169,17 +8870,37 @@ function fieldsOfStmt_forOf(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>):
   return out;
 }
 
+function fieldsOfStmt_forOf(n: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "await", value: { kind: "boolean", value: n.await } });
+  if (n.mutable !== undefined) {
+    out.push({ name: "mutable", value: { kind: "boolean", value: n.mutable } });
+  }
+  out.push({ name: "left", value: oneOf1(n.left) });
+  out.push({ name: "right", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.right) } });
+  let items48: QuoteValue[] = [];
+  for (const x48 of n.body) {
+    items48.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x48) });
+  }
+  out.push({ name: "body", value: { kind: "list", items: items48 } });
+  return out;
+}
+
 function fieldsOfStmt_block(n: Ref<Extract<Stmt, { kind: "block" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items48: QuoteValue[] = [];
-  for (const x48 of n.body) {
-    items48.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x48) });
+  let items49: QuoteValue[] = [];
+  for (const x49 of n.body) {
+    items49.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x49) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items48 } });
+  out.push({ name: "body", value: { kind: "list", items: items49 } });
   return out;
 }
 
@@ -8209,29 +8930,32 @@ function fieldsOfStmt_enum(n: Ref<Extract<Stmt, { kind: "enum" }>>): QuoteField[
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: { kind: "text", value: n.name } });
   out.push({ name: "const", value: { kind: "boolean", value: n.const } });
-  let items49: QuoteValue[] = [];
-  for (const x49 of n.typeParams) {
-    items49.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x49) });
-  }
-  out.push({ name: "typeParams", value: { kind: "list", items: items49 } });
   let items50: QuoteValue[] = [];
-  for (const x50 of n.members) {
-    items50.push({ kind: "node", of: "enumMember", fields: fieldsOfEnumMember(x50) });
+  for (const x50 of n.typeParams) {
+    items50.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x50) });
   }
-  out.push({ name: "members", value: { kind: "list", items: items50 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items50 } });
+  let items51: QuoteValue[] = [];
+  for (const x51 of n.members) {
+    items51.push({ kind: "node", of: "enumMember", fields: fieldsOfEnumMember(x51) });
+  }
+  out.push({ name: "members", value: { kind: "list", items: items51 } });
   if (n.decorators !== undefined) {
-    let items51: QuoteValue[] = [];
-    for (const x51 of n.decorators) {
-      items51.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x51) });
+    let items52: QuoteValue[] = [];
+    for (const x52 of n.decorators) {
+      items52.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x52) });
     }
-    out.push({ name: "decorators", value: { kind: "list", items: items51 } });
+    out.push({ name: "decorators", value: { kind: "list", items: items52 } });
   }
   if (n.derives !== undefined) {
-    let items52: QuoteValue[] = [];
-    for (const x52 of n.derives) {
-      items52.push({ kind: "text", value: x52 });
+    let items53: QuoteValue[] = [];
+    for (const x53 of n.derives) {
+      items53.push({ kind: "text", value: x53 });
     }
-    out.push({ name: "derives", value: { kind: "list", items: items52 } });
+    out.push({ name: "derives", value: { kind: "list", items: items53 } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
   return out;
 }
@@ -8247,11 +8971,11 @@ function fieldsOfStmt_namespace(n: Ref<Extract<Stmt, { kind: "namespace" }>>): Q
   out.push({ name: "global", value: { kind: "boolean", value: n.global } });
   if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
   else {
-    let items53: QuoteValue[] = [];
-    for (const x53 of n.body) {
-      items53.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x53) });
+    let items54: QuoteValue[] = [];
+    for (const x54 of n.body) {
+      items54.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x54) });
     }
-    out.push({ name: "body", value: { kind: "list", items: items53 } });
+    out.push({ name: "body", value: { kind: "list", items: items54 } });
   }
   return out;
 }
@@ -8272,11 +8996,11 @@ function fieldsOfStmt_comptime(n: Ref<Extract<Stmt, { kind: "comptime" }>>): Quo
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items54: QuoteValue[] = [];
-  for (const x54 of n.body) {
-    items54.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x54) });
+  let items55: QuoteValue[] = [];
+  for (const x55 of n.body) {
+    items55.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x55) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items54 } });
+  out.push({ name: "body", value: { kind: "list", items: items55 } });
   return out;
 }
 
@@ -8286,11 +9010,11 @@ function fieldsOfStmt_unsafe(n: Ref<Extract<Stmt, { kind: "unsafe" }>>): QuoteFi
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items55: QuoteValue[] = [];
-  for (const x55 of n.body) {
-    items55.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x55) });
+  let items56: QuoteValue[] = [];
+  for (const x56 of n.body) {
+    items56.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x56) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items55 } });
+  out.push({ name: "body", value: { kind: "list", items: items56 } });
   return out;
 }
 
@@ -8312,11 +9036,11 @@ function fieldsOfStmt_import(n: Ref<Extract<Stmt, { kind: "import" }>>): QuoteFi
   }
   if (n.named === undefined) out.push({ name: "named", value: { kind: "none" } });
   else {
-    let items56: QuoteValue[] = [];
-    for (const x56 of n.named) {
-      items56.push({ kind: "node", of: "specifier", fields: fieldsOfSpecifier(x56) });
+    let items57: QuoteValue[] = [];
+    for (const x57 of n.named) {
+      items57.push({ kind: "node", of: "specifier", fields: fieldsOfSpecifier(x57) });
     }
-    out.push({ name: "named", value: { kind: "list", items: items56 } });
+    out.push({ name: "named", value: { kind: "list", items: items57 } });
   }
   out.push({ name: "module", value: { kind: "text", value: n.module } });
   if (n.attributes === undefined) out.push({ name: "attributes", value: { kind: "none" } });
@@ -8379,11 +9103,11 @@ function fieldsOfStmt_exportNamed(n: Ref<Extract<Stmt, { kind: "exportNamed" }>>
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "typeOnly", value: { kind: "boolean", value: n.typeOnly } });
-  let items57: QuoteValue[] = [];
-  for (const x57 of n.specifiers) {
-    items57.push({ kind: "node", of: "specifier", fields: fieldsOfSpecifier(x57) });
+  let items58: QuoteValue[] = [];
+  for (const x58 of n.specifiers) {
+    items58.push({ kind: "node", of: "specifier", fields: fieldsOfSpecifier(x58) });
   }
-  out.push({ name: "specifiers", value: { kind: "list", items: items57 } });
+  out.push({ name: "specifiers", value: { kind: "list", items: items58 } });
   if (n.module === undefined) out.push({ name: "module", value: { kind: "none" } });
   else {
     out.push({ name: "module", value: { kind: "text", value: n.module } });
@@ -8433,24 +9157,27 @@ function fieldsOfTypeAlias_typeAlias(n: Ref<Extract<TypeAlias, { kind: "typeAlia
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: { kind: "text", value: n.name } });
-  let items58: QuoteValue[] = [];
-  for (const x58 of n.typeParams) {
-    items58.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x58) });
+  let items59: QuoteValue[] = [];
+  for (const x59 of n.typeParams) {
+    items59.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x59) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items58 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items59 } });
   out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
   if (n.decorators !== undefined) {
-    let items59: QuoteValue[] = [];
-    for (const x59 of n.decorators) {
-      items59.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x59) });
+    let items60: QuoteValue[] = [];
+    for (const x60 of n.decorators) {
+      items60.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x60) });
     }
-    out.push({ name: "decorators", value: { kind: "list", items: items59 } });
+    out.push({ name: "decorators", value: { kind: "list", items: items60 } });
   }
   if (n.js !== undefined) {
     out.push({ name: "js", value: { kind: "node", of: "jsName", fields: fieldsOfJsName(n.js) } });
   }
   if (n.shown !== undefined) {
     out.push({ name: "shown", value: { kind: "text", value: n.shown } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
   return out;
 }
@@ -8462,27 +9189,27 @@ function fieldsOfInterface_interface(n: Ref<Extract<Interface, { kind: "interfac
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: { kind: "text", value: n.name } });
-  let items60: QuoteValue[] = [];
-  for (const x60 of n.typeParams) {
-    items60.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x60) });
-  }
-  out.push({ name: "typeParams", value: { kind: "list", items: items60 } });
   let items61: QuoteValue[] = [];
-  for (const x61 of n.extends) {
-    items61.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x61) });
+  for (const x61 of n.typeParams) {
+    items61.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x61) });
   }
-  out.push({ name: "extends", value: { kind: "list", items: items61 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items61 } });
   let items62: QuoteValue[] = [];
-  for (const x62 of n.members) {
-    items62.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x62) });
+  for (const x62 of n.extends) {
+    items62.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x62) });
   }
-  out.push({ name: "members", value: { kind: "list", items: items62 } });
+  out.push({ name: "extends", value: { kind: "list", items: items62 } });
+  let items63: QuoteValue[] = [];
+  for (const x63 of n.members) {
+    items63.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x63) });
+  }
+  out.push({ name: "members", value: { kind: "list", items: items63 } });
   if (n.decorators !== undefined) {
-    let items63: QuoteValue[] = [];
-    for (const x63 of n.decorators) {
-      items63.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x63) });
+    let items64: QuoteValue[] = [];
+    for (const x64 of n.decorators) {
+      items64.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x64) });
     }
-    out.push({ name: "decorators", value: { kind: "list", items: items63 } });
+    out.push({ name: "decorators", value: { kind: "list", items: items64 } });
   }
   if (n.js !== undefined) {
     out.push({ name: "js", value: { kind: "node", of: "jsName", fields: fieldsOfJsName(n.js) } });
@@ -8492,6 +9219,9 @@ function fieldsOfInterface_interface(n: Ref<Extract<Interface, { kind: "interfac
   }
   if (n.jsSource !== undefined) {
     out.push({ name: "jsSource", value: { kind: "node", of: "stmt", fields: fieldsOfStmt(n.jsSource) } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
   return out;
 }
@@ -8506,16 +9236,19 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   out.push({ name: "async", value: { kind: "boolean", value: n.async } });
   out.push({ name: "generator", value: { kind: "boolean", value: n.generator } });
   out.push({ name: "macro", value: { kind: "boolean", value: n.macro } });
-  let items67: QuoteValue[] = [];
-  for (const x67 of n.typeParams) {
-    items67.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x67) });
+  if (n.lint !== undefined) {
+    out.push({ name: "lint", value: { kind: "boolean", value: n.lint } });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items67 } });
   let items68: QuoteValue[] = [];
-  for (const x68 of n.params) {
-    items68.push({ kind: "node", of: "param", fields: fieldsOfParam(x68) });
+  for (const x68 of n.typeParams) {
+    items68.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x68) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items68 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items68 } });
+  let items69: QuoteValue[] = [];
+  for (const x69 of n.params) {
+    items69.push({ kind: "node", of: "param", fields: fieldsOfParam(x69) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items69 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
@@ -8525,34 +9258,57 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   }
   if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
   else {
-    let items69: QuoteValue[] = [];
-    for (const x69 of n.body) {
-      items69.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x69) });
+    let items70: QuoteValue[] = [];
+    for (const x70 of n.body) {
+      items70.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x70) });
     }
-    out.push({ name: "body", value: { kind: "list", items: items69 } });
+    out.push({ name: "body", value: { kind: "list", items: items70 } });
   }
   if (n.decorators !== undefined) {
-    let items70: QuoteValue[] = [];
-    for (const x70 of n.decorators) {
-      items70.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x70) });
+    let items71: QuoteValue[] = [];
+    for (const x71 of n.decorators) {
+      items71.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x71) });
     }
-    out.push({ name: "decorators", value: { kind: "list", items: items70 } });
+    out.push({ name: "decorators", value: { kind: "list", items: items71 } });
   }
   if (n.js !== undefined) {
     out.push({ name: "js", value: { kind: "node", of: "jsName", fields: fieldsOfJsName(n.js) } });
   }
   if (n.overloadNames !== undefined) {
-    let items71: QuoteValue[] = [];
-    for (const x71 of n.overloadNames) {
-      items71.push({ kind: "text", value: x71 });
+    let items72: QuoteValue[] = [];
+    for (const x72 of n.overloadNames) {
+      items72.push({ kind: "text", value: x72 });
     }
-    out.push({ name: "overloadNames", value: { kind: "list", items: items71 } });
+    out.push({ name: "overloadNames", value: { kind: "list", items: items72 } });
   }
   if (n.signature !== undefined) {
     out.push({ name: "signature", value: { kind: "boolean", value: n.signature } });
   }
   if (n.blocking !== undefined) {
     out.push({ name: "blocking", value: { kind: "boolean", value: n.blocking } });
+  }
+  if (n.noPanic !== undefined) {
+    out.push({ name: "noPanic", value: { kind: "boolean", value: n.noPanic } });
+  }
+  if (n.hints !== undefined) {
+    let items73: QuoteValue[] = [];
+    for (const x73 of n.hints) {
+      items73.push({ kind: "text", value: x73 });
+    }
+    out.push({ name: "hints", value: { kind: "list", items: items73 } });
+  }
+  if (n.probe !== undefined) {
+    out.push({ name: "probe", value: { kind: "boolean", value: n.probe } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items74: QuoteValue[] = [];
+    for (const x74 of n.marks) {
+      items74.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x74) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items74 } });
   }
   return out;
 }
@@ -8568,36 +9324,46 @@ function fieldsOfStmt_class(n: Ref<Extract<Stmt, { kind: "class" }>>): QuoteFiel
     out.push({ name: "name", value: { kind: "text", value: n.name } });
   }
   out.push({ name: "abstract", value: { kind: "boolean", value: n.abstract } });
-  let items72: QuoteValue[] = [];
-  for (const x72 of n.decorators) {
-    items72.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x72) });
+  let items75: QuoteValue[] = [];
+  for (const x75 of n.decorators) {
+    items75.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x75) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items72 } });
-  let items73: QuoteValue[] = [];
-  for (const x73 of n.typeParams) {
-    items73.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x73) });
+  out.push({ name: "decorators", value: { kind: "list", items: items75 } });
+  let items76: QuoteValue[] = [];
+  for (const x76 of n.typeParams) {
+    items76.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x76) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items73 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items76 } });
   if (n.extends === undefined) out.push({ name: "extends", value: { kind: "none" } });
   else {
     out.push({ name: "extends", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.extends) } });
   }
-  let items74: QuoteValue[] = [];
-  for (const x74 of n.implements) {
-    items74.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x74) });
+  let items77: QuoteValue[] = [];
+  for (const x77 of n.implements) {
+    items77.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x77) });
   }
-  out.push({ name: "implements", value: { kind: "list", items: items74 } });
-  let items75: QuoteValue[] = [];
-  for (const x75 of n.members) {
-    items75.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x75) });
+  out.push({ name: "implements", value: { kind: "list", items: items77 } });
+  let items78: QuoteValue[] = [];
+  for (const x78 of n.members) {
+    items78.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x78) });
   }
-  out.push({ name: "members", value: { kind: "list", items: items75 } });
+  out.push({ name: "members", value: { kind: "list", items: items78 } });
   if (n.derives !== undefined) {
-    let items76: QuoteValue[] = [];
-    for (const x76 of n.derives) {
-      items76.push({ kind: "text", value: x76 });
+    let items79: QuoteValue[] = [];
+    for (const x79 of n.derives) {
+      items79.push({ kind: "text", value: x79 });
     }
-    out.push({ name: "derives", value: { kind: "list", items: items76 } });
+    out.push({ name: "derives", value: { kind: "list", items: items79 } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items80: QuoteValue[] = [];
+    for (const x80 of n.marks) {
+      items80.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x80) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items80 } });
   }
   return out;
 }
@@ -8615,6 +9381,9 @@ function fieldsOfTypeMember_property(n: Ref<Extract<TypeMember, { kind: "propert
   else {
     out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
   }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
   return out;
 }
 
@@ -8626,55 +9395,6 @@ function fieldsOfTypeMember_method(n: Ref<Extract<TypeMember, { kind: "method" }
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: oneOf3(n.name) });
   out.push({ name: "optional", value: { kind: "boolean", value: n.optional } });
-  let items77: QuoteValue[] = [];
-  for (const x77 of n.typeParams) {
-    items77.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x77) });
-  }
-  out.push({ name: "typeParams", value: { kind: "list", items: items77 } });
-  let items78: QuoteValue[] = [];
-  for (const x78 of n.params) {
-    items78.push({ kind: "node", of: "param", fields: fieldsOfParam(x78) });
-  }
-  out.push({ name: "params", value: { kind: "list", items: items78 } });
-  if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
-  else {
-    out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
-  }
-  if (n.throws !== undefined) {
-    out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
-  }
-  return out;
-}
-
-function fieldsOfTypeMember_call(n: Ref<Extract<TypeMember, { kind: "call" | "construct" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items79: QuoteValue[] = [];
-  for (const x79 of n.typeParams) {
-    items79.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x79) });
-  }
-  out.push({ name: "typeParams", value: { kind: "list", items: items79 } });
-  let items80: QuoteValue[] = [];
-  for (const x80 of n.params) {
-    items80.push({ kind: "node", of: "param", fields: fieldsOfParam(x80) });
-  }
-  out.push({ name: "params", value: { kind: "list", items: items80 } });
-  if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
-  else {
-    out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
-  }
-  return out;
-}
-
-function fieldsOfTypeMember_construct(n: Ref<Extract<TypeMember, { kind: "call" | "construct" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   let items81: QuoteValue[] = [];
   for (const x81 of n.typeParams) {
     items81.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x81) });
@@ -8689,6 +9409,61 @@ function fieldsOfTypeMember_construct(n: Ref<Extract<TypeMember, { kind: "call" 
   else {
     out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
   }
+  if (n.throws !== undefined) {
+    out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
+  }
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.static !== undefined) {
+    out.push({ name: "static", value: { kind: "boolean", value: n.static } });
+  }
+  return out;
+}
+
+function fieldsOfTypeMember_call(n: Ref<Extract<TypeMember, { kind: "call" | "construct" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items83: QuoteValue[] = [];
+  for (const x83 of n.typeParams) {
+    items83.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x83) });
+  }
+  out.push({ name: "typeParams", value: { kind: "list", items: items83 } });
+  let items84: QuoteValue[] = [];
+  for (const x84 of n.params) {
+    items84.push({ kind: "node", of: "param", fields: fieldsOfParam(x84) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items84 } });
+  if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
+  else {
+    out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
+  }
+  return out;
+}
+
+function fieldsOfTypeMember_construct(n: Ref<Extract<TypeMember, { kind: "call" | "construct" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items85: QuoteValue[] = [];
+  for (const x85 of n.typeParams) {
+    items85.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x85) });
+  }
+  out.push({ name: "typeParams", value: { kind: "list", items: items85 } });
+  let items86: QuoteValue[] = [];
+  for (const x86 of n.params) {
+    items86.push({ kind: "node", of: "param", fields: fieldsOfParam(x86) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items86 } });
+  if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
+  else {
+    out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
+  }
   return out;
 }
 
@@ -8699,11 +9474,11 @@ function fieldsOfTypeMember_index(n: Ref<Extract<TypeMember, { kind: "index" }>>
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "readonly", value: { kind: "boolean", value: n.readonly } });
-  let items83: QuoteValue[] = [];
-  for (const x83 of n.params) {
-    items83.push({ kind: "node", of: "param", fields: fieldsOfParam(x83) });
+  let items87: QuoteValue[] = [];
+  for (const x87 of n.params) {
+    items87.push({ kind: "node", of: "param", fields: fieldsOfParam(x87) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items83 } });
+  out.push({ name: "params", value: { kind: "list", items: items87 } });
   out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
   return out;
 }
@@ -8715,11 +9490,11 @@ function fieldsOfTypeMember_get(n: Ref<Extract<TypeMember, { kind: "get" | "set"
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: oneOf3(n.name) });
-  let items84: QuoteValue[] = [];
-  for (const x84 of n.params) {
-    items84.push({ kind: "node", of: "param", fields: fieldsOfParam(x84) });
+  let items88: QuoteValue[] = [];
+  for (const x88 of n.params) {
+    items88.push({ kind: "node", of: "param", fields: fieldsOfParam(x88) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items84 } });
+  out.push({ name: "params", value: { kind: "list", items: items88 } });
   if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
   else {
     out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
@@ -8734,11 +9509,11 @@ function fieldsOfTypeMember_set(n: Ref<Extract<TypeMember, { kind: "get" | "set"
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "name", value: oneOf3(n.name) });
-  let items85: QuoteValue[] = [];
-  for (const x85 of n.params) {
-    items85.push({ kind: "node", of: "param", fields: fieldsOfParam(x85) });
+  let items89: QuoteValue[] = [];
+  for (const x89 of n.params) {
+    items89.push({ kind: "node", of: "param", fields: fieldsOfParam(x89) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items85 } });
+  out.push({ name: "params", value: { kind: "list", items: items89 } });
   if (n.returns === undefined) out.push({ name: "returns", value: { kind: "none" } });
   else {
     out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
@@ -8790,59 +9565,11 @@ function fieldsOfObjectProp_method(n: Ref<Extract<ObjectProp, { kind: "method" }
   out.push({ name: "key", value: oneOf3(n.key) });
   out.push({ name: "async", value: { kind: "boolean", value: n.async } });
   out.push({ name: "generator", value: { kind: "boolean", value: n.generator } });
-  let items86: QuoteValue[] = [];
-  for (const x86 of n.typeParams) {
-    items86.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x86) });
-  }
-  out.push({ name: "typeParams", value: { kind: "list", items: items86 } });
-  let items87: QuoteValue[] = [];
-  for (const x87 of n.params) {
-    items87.push({ kind: "node", of: "param", fields: fieldsOfParam(x87) });
-  }
-  out.push({ name: "params", value: { kind: "list", items: items87 } });
-  if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
-  else {
-    out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
-  }
-  let items88: QuoteValue[] = [];
-  for (const x88 of n.body) {
-    items88.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x88) });
-  }
-  out.push({ name: "body", value: { kind: "list", items: items88 } });
-  return out;
-}
-
-function fieldsOfObjectProp_get(n: Ref<Extract<ObjectProp, { kind: "get" | "set" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "key", value: oneOf3(n.key) });
-  let items89: QuoteValue[] = [];
-  for (const x89 of n.params) {
-    items89.push({ kind: "node", of: "param", fields: fieldsOfParam(x89) });
-  }
-  out.push({ name: "params", value: { kind: "list", items: items89 } });
-  if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
-  else {
-    out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
-  }
   let items90: QuoteValue[] = [];
-  for (const x90 of n.body) {
-    items90.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x90) });
+  for (const x90 of n.typeParams) {
+    items90.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x90) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items90 } });
-  return out;
-}
-
-function fieldsOfObjectProp_set(n: Ref<Extract<ObjectProp, { kind: "get" | "set" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "key", value: oneOf3(n.key) });
+  out.push({ name: "typeParams", value: { kind: "list", items: items90 } });
   let items91: QuoteValue[] = [];
   for (const x91 of n.params) {
     items91.push({ kind: "node", of: "param", fields: fieldsOfParam(x91) });
@@ -8860,22 +9587,80 @@ function fieldsOfObjectProp_set(n: Ref<Extract<ObjectProp, { kind: "get" | "set"
   return out;
 }
 
+function fieldsOfObjectProp_get(n: Ref<Extract<ObjectProp, { kind: "get" | "set" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "key", value: oneOf3(n.key) });
+  let items93: QuoteValue[] = [];
+  for (const x93 of n.params) {
+    items93.push({ kind: "node", of: "param", fields: fieldsOfParam(x93) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items93 } });
+  if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
+  else {
+    out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
+  }
+  let items94: QuoteValue[] = [];
+  for (const x94 of n.body) {
+    items94.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x94) });
+  }
+  out.push({ name: "body", value: { kind: "list", items: items94 } });
+  return out;
+}
+
+function fieldsOfObjectProp_set(n: Ref<Extract<ObjectProp, { kind: "get" | "set" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "key", value: oneOf3(n.key) });
+  let items95: QuoteValue[] = [];
+  for (const x95 of n.params) {
+    items95.push({ kind: "node", of: "param", fields: fieldsOfParam(x95) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items95 } });
+  if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
+  else {
+    out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
+  }
+  let items96: QuoteValue[] = [];
+  for (const x96 of n.body) {
+    items96.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x96) });
+  }
+  out.push({ name: "body", value: { kind: "list", items: items96 } });
+  return out;
+}
+
 function fieldsOfClassMember_field(n: Ref<Extract<ClassMember, { kind: "field" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items98: QuoteValue[] = [];
-  for (const x98 of n.modifiers) {
-    items98.push({ kind: "text", value: x98 });
+  let items103: QuoteValue[] = [];
+  for (const x103 of n.modifiers) {
+    items103.push({ kind: "text", value: x103 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items98 } });
-  let items99: QuoteValue[] = [];
-  for (const x99 of n.decorators) {
-    items99.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x99) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items103 } });
+  let items104: QuoteValue[] = [];
+  for (const x104 of n.decorators) {
+    items104.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x104) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items99 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items104 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items105: QuoteValue[] = [];
+    for (const x105 of n.marks) {
+      items105.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x105) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items105 } });
+  }
   out.push({ name: "name", value: oneOf3(n.name) });
   out.push({ name: "optional", value: { kind: "boolean", value: n.optional } });
   out.push({ name: "definite", value: { kind: "boolean", value: n.definite } });
@@ -8896,29 +9681,39 @@ function fieldsOfClassMember_method(n: Ref<Extract<ClassMember, { kind: "method"
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items100: QuoteValue[] = [];
-  for (const x100 of n.modifiers) {
-    items100.push({ kind: "text", value: x100 });
+  let items106: QuoteValue[] = [];
+  for (const x106 of n.modifiers) {
+    items106.push({ kind: "text", value: x106 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items100 } });
-  let items101: QuoteValue[] = [];
-  for (const x101 of n.decorators) {
-    items101.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x101) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items106 } });
+  let items107: QuoteValue[] = [];
+  for (const x107 of n.decorators) {
+    items107.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x107) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items101 } });
+  out.push({ name: "decorators", value: { kind: "list", items: items107 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items108: QuoteValue[] = [];
+    for (const x108 of n.marks) {
+      items108.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x108) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items108 } });
+  }
   out.push({ name: "name", value: oneOf3(n.name) });
   out.push({ name: "optional", value: { kind: "boolean", value: n.optional } });
   out.push({ name: "generator", value: { kind: "boolean", value: n.generator } });
-  let items102: QuoteValue[] = [];
-  for (const x102 of n.typeParams) {
-    items102.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x102) });
+  let items109: QuoteValue[] = [];
+  for (const x109 of n.typeParams) {
+    items109.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x109) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items102 } });
-  let items103: QuoteValue[] = [];
-  for (const x103 of n.params) {
-    items103.push({ kind: "node", of: "param", fields: fieldsOfParam(x103) });
+  out.push({ name: "typeParams", value: { kind: "list", items: items109 } });
+  let items110: QuoteValue[] = [];
+  for (const x110 of n.params) {
+    items110.push({ kind: "node", of: "param", fields: fieldsOfParam(x110) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items103 } });
+  out.push({ name: "params", value: { kind: "list", items: items110 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
@@ -8928,18 +9723,18 @@ function fieldsOfClassMember_method(n: Ref<Extract<ClassMember, { kind: "method"
   }
   if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
   else {
-    let items104: QuoteValue[] = [];
-    for (const x104 of n.body) {
-      items104.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x104) });
+    let items111: QuoteValue[] = [];
+    for (const x111 of n.body) {
+      items111.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x111) });
     }
-    out.push({ name: "body", value: { kind: "list", items: items104 } });
+    out.push({ name: "body", value: { kind: "list", items: items111 } });
   }
   if (n.overloadNames !== undefined) {
-    let items105: QuoteValue[] = [];
-    for (const x105 of n.overloadNames) {
-      items105.push({ kind: "text", value: x105 });
+    let items112: QuoteValue[] = [];
+    for (const x112 of n.overloadNames) {
+      items112.push({ kind: "text", value: x112 });
     }
-    out.push({ name: "overloadNames", value: { kind: "list", items: items105 } });
+    out.push({ name: "overloadNames", value: { kind: "list", items: items112 } });
   }
   if (n.signature !== undefined) {
     out.push({ name: "signature", value: { kind: "boolean", value: n.signature } });
@@ -8953,101 +9748,31 @@ function fieldsOfClassMember_constructor(n: Ref<Extract<ClassMember, { kind: "co
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items106: QuoteValue[] = [];
-  for (const x106 of n.modifiers) {
-    items106.push({ kind: "text", value: x106 });
+  let items113: QuoteValue[] = [];
+  for (const x113 of n.modifiers) {
+    items113.push({ kind: "text", value: x113 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items106 } });
-  let items107: QuoteValue[] = [];
-  for (const x107 of n.decorators) {
-    items107.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x107) });
-  }
-  out.push({ name: "decorators", value: { kind: "list", items: items107 } });
-  let items108: QuoteValue[] = [];
-  for (const x108 of n.params) {
-    items108.push({ kind: "node", of: "param", fields: fieldsOfParam(x108) });
-  }
-  out.push({ name: "params", value: { kind: "list", items: items108 } });
-  if (n.throws !== undefined) {
-    out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
-  }
-  if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
-  else {
-    let items109: QuoteValue[] = [];
-    for (const x109 of n.body) {
-      items109.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x109) });
-    }
-    out.push({ name: "body", value: { kind: "list", items: items109 } });
-  }
-  return out;
-}
-
-function fieldsOfClassMember_get(n: Ref<Extract<ClassMember, { kind: "get" | "set" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items110: QuoteValue[] = [];
-  for (const x110 of n.modifiers) {
-    items110.push({ kind: "text", value: x110 });
-  }
-  out.push({ name: "modifiers", value: { kind: "list", items: items110 } });
-  let items111: QuoteValue[] = [];
-  for (const x111 of n.decorators) {
-    items111.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x111) });
-  }
-  out.push({ name: "decorators", value: { kind: "list", items: items111 } });
-  out.push({ name: "name", value: oneOf3(n.name) });
-  let items112: QuoteValue[] = [];
-  for (const x112 of n.params) {
-    items112.push({ kind: "node", of: "param", fields: fieldsOfParam(x112) });
-  }
-  out.push({ name: "params", value: { kind: "list", items: items112 } });
-  if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
-  else {
-    out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
-  }
-  if (n.throws !== undefined) {
-    out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
-  }
-  if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
-  else {
-    let items113: QuoteValue[] = [];
-    for (const x113 of n.body) {
-      items113.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x113) });
-    }
-    out.push({ name: "body", value: { kind: "list", items: items113 } });
-  }
-  return out;
-}
-
-function fieldsOfClassMember_set(n: Ref<Extract<ClassMember, { kind: "get" | "set" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "modifiers", value: { kind: "list", items: items113 } });
   let items114: QuoteValue[] = [];
-  for (const x114 of n.modifiers) {
-    items114.push({ kind: "text", value: x114 });
+  for (const x114 of n.decorators) {
+    items114.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x114) });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items114 } });
-  let items115: QuoteValue[] = [];
-  for (const x115 of n.decorators) {
-    items115.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x115) });
+  out.push({ name: "decorators", value: { kind: "list", items: items114 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items115 } });
-  out.push({ name: "name", value: oneOf3(n.name) });
+  if (n.marks !== undefined) {
+    let items115: QuoteValue[] = [];
+    for (const x115 of n.marks) {
+      items115.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x115) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items115 } });
+  }
   let items116: QuoteValue[] = [];
   for (const x116 of n.params) {
     items116.push({ kind: "node", of: "param", fields: fieldsOfParam(x116) });
   }
   out.push({ name: "params", value: { kind: "list", items: items116 } });
-  if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
-  else {
-    out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
-  }
   if (n.throws !== undefined) {
     out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
   }
@@ -9062,7 +9787,7 @@ function fieldsOfClassMember_set(n: Ref<Extract<ClassMember, { kind: "get" | "se
   return out;
 }
 
-function fieldsOfClassMember_index(n: Ref<Extract<ClassMember, { kind: "index" }>>): QuoteField[] {
+function fieldsOfClassMember_get(n: Ref<Extract<ClassMember, { kind: "get" | "set" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
@@ -9078,11 +9803,121 @@ function fieldsOfClassMember_index(n: Ref<Extract<ClassMember, { kind: "index" }
     items119.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x119) });
   }
   out.push({ name: "decorators", value: { kind: "list", items: items119 } });
-  let items120: QuoteValue[] = [];
-  for (const x120 of n.params) {
-    items120.push({ kind: "node", of: "param", fields: fieldsOfParam(x120) });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
-  out.push({ name: "params", value: { kind: "list", items: items120 } });
+  if (n.marks !== undefined) {
+    let items120: QuoteValue[] = [];
+    for (const x120 of n.marks) {
+      items120.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x120) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items120 } });
+  }
+  out.push({ name: "name", value: oneOf3(n.name) });
+  let items121: QuoteValue[] = [];
+  for (const x121 of n.params) {
+    items121.push({ kind: "node", of: "param", fields: fieldsOfParam(x121) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items121 } });
+  if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
+  else {
+    out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
+  }
+  if (n.throws !== undefined) {
+    out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
+  }
+  if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
+  else {
+    let items122: QuoteValue[] = [];
+    for (const x122 of n.body) {
+      items122.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x122) });
+    }
+    out.push({ name: "body", value: { kind: "list", items: items122 } });
+  }
+  return out;
+}
+
+function fieldsOfClassMember_set(n: Ref<Extract<ClassMember, { kind: "get" | "set" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items123: QuoteValue[] = [];
+  for (const x123 of n.modifiers) {
+    items123.push({ kind: "text", value: x123 });
+  }
+  out.push({ name: "modifiers", value: { kind: "list", items: items123 } });
+  let items124: QuoteValue[] = [];
+  for (const x124 of n.decorators) {
+    items124.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x124) });
+  }
+  out.push({ name: "decorators", value: { kind: "list", items: items124 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items125: QuoteValue[] = [];
+    for (const x125 of n.marks) {
+      items125.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x125) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items125 } });
+  }
+  out.push({ name: "name", value: oneOf3(n.name) });
+  let items126: QuoteValue[] = [];
+  for (const x126 of n.params) {
+    items126.push({ kind: "node", of: "param", fields: fieldsOfParam(x126) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items126 } });
+  if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
+  else {
+    out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
+  }
+  if (n.throws !== undefined) {
+    out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
+  }
+  if (n.body === undefined) out.push({ name: "body", value: { kind: "none" } });
+  else {
+    let items127: QuoteValue[] = [];
+    for (const x127 of n.body) {
+      items127.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x127) });
+    }
+    out.push({ name: "body", value: { kind: "list", items: items127 } });
+  }
+  return out;
+}
+
+function fieldsOfClassMember_index(n: Ref<Extract<ClassMember, { kind: "index" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items128: QuoteValue[] = [];
+  for (const x128 of n.modifiers) {
+    items128.push({ kind: "text", value: x128 });
+  }
+  out.push({ name: "modifiers", value: { kind: "list", items: items128 } });
+  let items129: QuoteValue[] = [];
+  for (const x129 of n.decorators) {
+    items129.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x129) });
+  }
+  out.push({ name: "decorators", value: { kind: "list", items: items129 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.marks !== undefined) {
+    let items130: QuoteValue[] = [];
+    for (const x130 of n.marks) {
+      items130.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x130) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items130 } });
+  }
+  let items131: QuoteValue[] = [];
+  for (const x131 of n.params) {
+    items131.push({ kind: "node", of: "param", fields: fieldsOfParam(x131) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items131 } });
   out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
   return out;
 }
@@ -9093,21 +9928,31 @@ function fieldsOfClassMember_staticBlock(n: Ref<Extract<ClassMember, { kind: "st
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items121: QuoteValue[] = [];
-  for (const x121 of n.modifiers) {
-    items121.push({ kind: "text", value: x121 });
+  let items132: QuoteValue[] = [];
+  for (const x132 of n.modifiers) {
+    items132.push({ kind: "text", value: x132 });
   }
-  out.push({ name: "modifiers", value: { kind: "list", items: items121 } });
-  let items122: QuoteValue[] = [];
-  for (const x122 of n.decorators) {
-    items122.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x122) });
+  out.push({ name: "modifiers", value: { kind: "list", items: items132 } });
+  let items133: QuoteValue[] = [];
+  for (const x133 of n.decorators) {
+    items133.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x133) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items122 } });
-  let items123: QuoteValue[] = [];
-  for (const x123 of n.body) {
-    items123.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x123) });
+  out.push({ name: "decorators", value: { kind: "list", items: items133 } });
+  if (n.doc !== undefined) {
+    out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
-  out.push({ name: "body", value: { kind: "list", items: items123 } });
+  if (n.marks !== undefined) {
+    let items134: QuoteValue[] = [];
+    for (const x134 of n.marks) {
+      items134.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x134) });
+    }
+    out.push({ name: "marks", value: { kind: "list", items: items134 } });
+  }
+  let items135: QuoteValue[] = [];
+  for (const x135 of n.body) {
+    items135.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x135) });
+  }
+  out.push({ name: "body", value: { kind: "list", items: items135 } });
   return out;
 }
 
@@ -9127,11 +9972,11 @@ function fieldsOfPattern_object(n: Ref<Extract<Pattern, { kind: "object" }>>): Q
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items126: QuoteValue[] = [];
-  for (const x126 of n.props) {
-    items126.push({ kind: "node", of: "patternProp", fields: fieldsOfPatternProp(x126) });
+  let items138: QuoteValue[] = [];
+  for (const x138 of n.props) {
+    items138.push({ kind: "node", of: "patternProp", fields: fieldsOfPatternProp(x138) });
   }
-  out.push({ name: "props", value: { kind: "list", items: items126 } });
+  out.push({ name: "props", value: { kind: "list", items: items138 } });
   if (n.rest === undefined) out.push({ name: "rest", value: { kind: "none" } });
   else {
     out.push({ name: "rest", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.rest) } });
@@ -9145,14 +9990,14 @@ function fieldsOfPattern_array(n: Ref<Extract<Pattern, { kind: "array" }>>): Quo
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items127: QuoteValue[] = [];
-  for (const x127 of n.elements) {
-    if (x127 === undefined) items127.push({ kind: "none" });
+  let items139: QuoteValue[] = [];
+  for (const x139 of n.elements) {
+    if (x139 === undefined) items139.push({ kind: "none" });
     else {
-      items127.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x127) });
+      items139.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x139) });
     }
   }
-  out.push({ name: "elements", value: { kind: "list", items: items127 } });
+  out.push({ name: "elements", value: { kind: "list", items: items139 } });
   if (n.rest === undefined) out.push({ name: "rest", value: { kind: "none" } });
   else {
     out.push({ name: "rest", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.rest) } });
@@ -9200,6 +10045,73 @@ function fieldsOfPattern_literal(n: Ref<Extract<Pattern, { kind: "literal" }>>):
   return out;
 }
 
+function fieldsOfPattern_range(n: Ref<Extract<Pattern, { kind: "range" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "low", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.low) } });
+  out.push({ name: "high", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.high) } });
+  return out;
+}
+
+function fieldsOfPattern_template(n: Ref<Extract<Pattern, { kind: "template" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items140: QuoteValue[] = [];
+  for (const x140 of n.quasis) {
+    items140.push({ kind: "text", value: x140 });
+  }
+  out.push({ name: "quasis", value: { kind: "list", items: items140 } });
+  let items141: QuoteValue[] = [];
+  for (const x141 of n.holes) {
+    items141.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x141) });
+  }
+  out.push({ name: "holes", value: { kind: "list", items: items141 } });
+  return out;
+}
+
+function fieldsOfPattern_regex(n: Ref<Extract<Pattern, { kind: "regex" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "value", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.value) } });
+  let items142: QuoteValue[] = [];
+  for (const x142 of n.holes) {
+    items142.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x142) });
+  }
+  out.push({ name: "holes", value: { kind: "list", items: items142 } });
+  return out;
+}
+
+function fieldsOfPattern_typed(n: Ref<Extract<Pattern, { kind: "typed" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "target", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.target) } });
+  out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
+  return out;
+}
+
+function fieldsOfPattern_at(n: Ref<Extract<Pattern, { kind: "at" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "target", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.target) } });
+  out.push({ name: "pattern", value: { kind: "node", of: "pattern", fields: fieldsOfPattern(n.pattern) } });
+  return out;
+}
+
 function fieldsOfPattern_variant(n: Ref<Extract<Pattern, { kind: "variant" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
@@ -9209,11 +10121,11 @@ function fieldsOfPattern_variant(n: Ref<Extract<Pattern, { kind: "variant" }>>):
   out.push({ name: "name", value: { kind: "text", value: n.name } });
   if (n.args === undefined) out.push({ name: "args", value: { kind: "none" } });
   else {
-    let items128: QuoteValue[] = [];
-    for (const x128 of n.args) {
-      items128.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x128) });
+    let items143: QuoteValue[] = [];
+    for (const x143 of n.args) {
+      items143.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x143) });
     }
-    out.push({ name: "args", value: { kind: "list", items: items128 } });
+    out.push({ name: "args", value: { kind: "list", items: items143 } });
   }
   return out;
 }
@@ -9224,11 +10136,11 @@ function fieldsOfPattern_or(n: Ref<Extract<Pattern, { kind: "or" }>>): QuoteFiel
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items129: QuoteValue[] = [];
-  for (const x129 of n.patterns) {
-    items129.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x129) });
+  let items144: QuoteValue[] = [];
+  for (const x144 of n.patterns) {
+    items144.push({ kind: "node", of: "pattern", fields: fieldsOfPattern(x144) });
   }
-  out.push({ name: "patterns", value: { kind: "list", items: items129 } });
+  out.push({ name: "patterns", value: { kind: "list", items: items144 } });
   return out;
 }
 
@@ -9327,6 +10239,16 @@ function oneOf1(n: Ref<Stmt | Pattern>): QuoteValue {
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
     case "literal":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
+    case "range":
+      return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
+    case "template":
+      return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
+    case "regex":
+      return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
+    case "typed":
+      return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
+    case "at":
+      return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
     case "variant":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
     case "or":
@@ -9337,20 +10259,20 @@ function oneOf1(n: Ref<Stmt | Pattern>): QuoteValue {
 
 function recordOf2(n: Ref<{ constructors: Param[][]; statics: TypeMember[] }>): QuoteValue {
   let out: QuoteField[] = [];
-  let items64: QuoteValue[] = [];
-  for (const x64 of n.constructors) {
-    let items65: QuoteValue[] = [];
-    for (const x65 of x64) {
-      items65.push({ kind: "node", of: "param", fields: fieldsOfParam(x65) });
+  let items65: QuoteValue[] = [];
+  for (const x65 of n.constructors) {
+    let items66: QuoteValue[] = [];
+    for (const x66 of x65) {
+      items66.push({ kind: "node", of: "param", fields: fieldsOfParam(x66) });
     }
-    items64.push({ kind: "list", items: items65 });
+    items65.push({ kind: "list", items: items66 });
   }
-  out.push({ name: "constructors", value: { kind: "list", items: items64 } });
-  let items66: QuoteValue[] = [];
-  for (const x66 of n.statics) {
-    items66.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x66) });
+  out.push({ name: "constructors", value: { kind: "list", items: items65 } });
+  let items67: QuoteValue[] = [];
+  for (const x67 of n.statics) {
+    items67.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x67) });
   }
-  out.push({ name: "statics", value: { kind: "list", items: items66 } });
+  out.push({ name: "statics", value: { kind: "list", items: items67 } });
   return { kind: "record", fields: out };
 }
 
@@ -9446,6 +10368,10 @@ function oneOf4(n: Ref<Expr | Extract<Stmt, { kind: "block" }>>): QuoteValue {
     case "as":
       return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };
     case "satisfies":
+      return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };
+    case "matches":
+      return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };
+    case "matchesPattern":
       return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };
     case "assertion":
       return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };

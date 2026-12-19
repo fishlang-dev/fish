@@ -7,11 +7,13 @@ export function crc32(data: Ref<u8[]>): u32 {
   let table: u32[] = [];
   for (let n: u32 = 0; n < 256; n++) {
     let c = n;
-    for (let k = 0; k < 8; k++) c = (c & 1) === 1 ? 0xedb88320 ^ (c >> 1) : c >> 1;
+    for (let k = 0; k < 8; k++)
+      c = (c & 1) === 1 ? 0xedb88320 ^ (c >> 1) : c >> 1;
     table.push(c);
   }
   let crc: u32 = 0xffffffff;
-  for (const b of data) crc = table[((crc ^ (b as u32)) & 255) as usize]! ^ (crc >> 8);
+  for (const b of data)
+    crc = table[((crc ^ (b as u32)) & 255) as usize]! ^ (crc >> 8);
   return crc ^ 0xffffffff;
 }
 

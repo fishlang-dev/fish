@@ -407,3 +407,18 @@ async function main(): Promise<void> throws IoError {
   if (rOff.exitCode === 0 && !errOff.includes("fish inspector")) console.log("off ok");
   console.log(`exit ${r.exitCode ?? -1}`);
 }
+
+// case: inspect_sigquit_dump
+// SIGQUIT prints the live tasks to stderr, and the program runs on.
+// expect: still running
+// stderr: fish: SIGQUIT: live tasks
+// stderr: ID     STATE     AGE        POLLS   AWAITING           NAME                     SPAWN SITE
+async function main(): Promise<void> throws IoError {
+  const gate = new Channel<i64>(1);
+  const g = gate.clone();
+  const _w = spawn((async () => { await g.receive(); })());
+  process.kill(process.pid, "SIGQUIT");
+  await sleep(200);
+  console.log("still running");
+  await gate.send(1);
+}

@@ -36,7 +36,7 @@ function main() { console.log(sql(["a"], "x")); }
 function t(comptime n: i64, ...values: string[]): string { return "x"; }
 function main() { console.log(t`a`); }
 // case: tagged_no_values
-// error: 'pair' can't be a tag: a tag takes 'comptime strings: TemplateStringsArray, ...values: T[]'
+// error: 'pair' can't be a tag: a tag takes 'strings: TemplateStringsArray, ...values: T[]'
 function pair(comptime strings: TemplateStringsArray): string { return strings[0]; }
 function main() { console.log(pair`a`); }
 // case: tagged_not_function
@@ -47,9 +47,54 @@ function main() {
   console.log(db.query`select 1`);
 }
 // case: tagged_runtime_tag
-// error: 'tag' can't be a tag: its first parameter has to be 'comptime strings: TemplateStringsArray'
+// expect: Hello <b>bob</b>, you are <b>30</b>!
+// expect: 3 strings, 2 values
+// expect: Hello <b>ann</b>, you are <b>41</b>!
+// A tag without 'comptime' runs on the template's strings when the program does.
+function bold(strings: TemplateStringsArray, ...values: string[]): string {
+  let out = strings[0];
+  for (let i = 0; i < values.length; i++) out += `<b>${values[i]}</b>${strings[i + 1]}`;
+  return out;
+}
+function count(strings: string[], ...values: string[]): string {
+  return `${strings.length} strings, ${values.length} values`;
+}
+function main() {
+  const name = "bob";
+  console.log(bold`Hello ${name}, you are ${String(30)}!`);
+  console.log(count`a ${name} b ${name} c`);
+  const people = [["ann", "41"]];
+  for (const p of people) console.log(bold`Hello ${p[0]}, you are ${p[1]}!`);
+}
+// case: tagged_runtime_generic
+// expect: 3 values, total 6
+// expect: total 0
+// A generic run-time tag takes its element type from the values.
+function sum<T>(strings: TemplateStringsArray, ...values: T[]): string {
+  return `${values.length} values${strings[0]}`;
+}
+function total(strings: TemplateStringsArray, ...values: i64[]): i64 {
+  let t = 0;
+  for (const v of values) t += v;
+  return t;
+}
+function main() {
+  console.log(`${sum`${1}${2}${3}`}, total ${total`${1}${2}${3}`}`);
+  console.log(`total ${total`none`}`);
+}
+// case: tagged_runtime_direct_call
+// expect: a|x,y
+// A run-time tag is an ordinary function, called directly as any other.
+function tag(strings: TemplateStringsArray, ...values: string[]): string { return `${strings[0]}|${values.join(",")}`; }
+function main() { console.log(tag(["a"], "x", "y")); }
+// case: tagged_runtime_value_type
+// error: type 'i64' is not assignable to type 'string'
 function tag(strings: TemplateStringsArray, ...values: string[]): string { return strings[0]; }
-function main() { console.log(tag`a`); }
+function main() { console.log(tag`a = ${1}`); }
+// case: tagged_runtime_first_param
+// error: 't' can't be a tag: its first parameter has to be the template's strings
+function t(n: i64, ...values: string[]): string { return "x"; }
+function main() { console.log(t`a`); }
 // case: tagged_shape
 // error: a function with comptime parameters can't take a rest parameter yet, unless it is a tag
 function tag(comptime strings: TemplateStringsArray, n: i64, ...values: string[]): string { return strings[0]; }

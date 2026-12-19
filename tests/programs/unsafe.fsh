@@ -81,6 +81,7 @@ function main() {
 // expect: true false
 // expect: 2.25
 // expect: 2
+// spec: memory.unsafe normative
 // case: unsafe_optional_chain
 function main() { const xs = [10]; const o: Option<Ptr<i64>> = ptrOf(xs[0]); const v = unsafe { o?.read() }; }
 // error: optional chains calling raw pointer methods are not supported yet
@@ -132,6 +133,7 @@ function main() {
   console.log(p.read());
 }
 // error: 'read' on a raw pointer can only happen inside 'unsafe { }'
+// spec: memory.unsafe normative
 // case: unsafe_read_string
 function main() {
   const s = "a" + 1;

@@ -1,8 +1,9 @@
 // The files comptime may read: those a package's `fish.toml` lists under `[comptime] reads`, as
 // globs relative to the package's directory. Each matching file is part of what a check and a
 // script's build are keyed by, so changing one rebuilds what read it.
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync, realpathSync, statSync } from "std:fs";
+import { join, relative, resolve, sep } from "std:path";
+import { message } from "./messages.fsh";
 
 // A package's directory, by its real path, and the globs its manifest lets comptime read.
 export type Reads = { dir: string; globs: string[] };
@@ -18,7 +19,10 @@ function nameMatches(glob: string, name: string): boolean {
   const gl = glob.length as i64;
   const nl = name.length as i64;
   while (n < nl) {
-    if (g < gl && (glob.charAt(g) === "?" || glob.charAt(g) === name.charAt(n))) {
+    if (
+      g < gl &&
+      (glob.charAt(g) === "?" || glob.charAt(g) === name.charAt(n))
+    ) {
       g++;
       n++;
     } else if (g < gl && glob.charAt(g) === "*") {
@@ -41,13 +45,32 @@ export function globMatches(glob: string, path: string): boolean {
   return segmentsMatch(glob.split("/"), 0, path.split("/"), 0);
 }
 
-function segmentsMatch(globs: Ref<string[]>, g: usize, names: Ref<string[]>, n: usize): boolean {
+function segmentsMatch(
+  globs: Ref<string[]>,
+  g: usize,
+  names: Ref<string[]>,
+  n: usize,
+): boolean {
   if (g === globs.length) return n === names.length;
   if (globs[g]! === "**") {
-    for (let at = n; at <= names.length; at++) if (segmentsMatch(globs, g + 1, names, at)) return true;
+    for (let at = n; at <= names.length; at++)
+      if (segmentsMatch(globs, g + 1, names, at)) return true;
     return false;
   }
-  return n < names.length && nameMatches(globs[g]!, names[n]!) && segmentsMatch(globs, g + 1, names, n + 1);
+  return (
+    n < names.length &&
+    nameMatches(globs[g]!, names[n]!) &&
+    segmentsMatch(globs, g + 1, names, n + 1)
+  );
+}
+
+// Whether a glob lists the path or a directory holding it, a trailing '/' on a glob ignored.
+export function covers(globs: Ref<string[]>, path: string): boolean {
+  const trimmed = globs.map((g) => (g.endsWith("/") ? g.slice(0, -1) : g));
+  const parts = path.split("/");
+  for (let n: usize = 1; n <= parts.length; n++)
+    if (listed(trimmed, parts.slice(0, n as i64).join("/"))) return true;
+  return false;
 }
 
 // Whether a package-relative, `/`-separated path is one the globs list.
@@ -56,31 +79,45 @@ export function listed(globs: Ref<string[]>, path: string): boolean {
   return false;
 }
 
+// Why comptime may not read a file: the catalog's `key` with `args`, and its English text.
+export type Unreadable = { why: string; key: string; args: string[] };
+
+function unreadable(key: string, args: string[]): Unreadable {
+  return { why: message(key, args), key, args };
+}
+
 // The package-relative path `written` names when comptime may read it, or why it may not: a path
 // outside the package, absolute, or one no glob lists.
-export function readable(reads: Ref<Reads>, written: string): { path: string } | { why: string } {
-  if (written === "" || written.startsWith("/") || /^[A-Za-z]:/.test(written)) return { why: `'${written}' isn't a path inside the package; name it relative to the directory holding fish.toml` };
+export function readable(
+  reads: Ref<Reads>,
+  written: string,
+): { path: string } | Unreadable {
+  if (written === "" || written.startsWith("/") || /^[A-Za-z]:/.test(written))
+    return unreadable("reads.notRelative", [written]);
   const full = resolve(reads.dir, written);
   const inside = relative(reads.dir, full);
-  if (inside === "" || inside.startsWith("..") || inside.startsWith(sep)) return { why: `'${written}' is outside the package; comptime reads only the package's own files` };
+  if (inside === "" || inside.startsWith("..") || inside.startsWith(sep))
+    return unreadable("reads.outside", [written]);
   const path = inside.split(sep).join("/");
-  if (!listed(reads.globs, path)) return { why: `'${path}' isn't listed under [comptime] reads in fish.toml; add a glob that matches it, as in reads = ["${path}"]` };
-  if (!existsSync(full)) return { why: `'${path}' doesn't exist` };
+  if (!listed(reads.globs, path)) return unreadable("reads.notListed", [path]);
+  if (!existsSync(full)) return unreadable("reads.missing", [path]);
   // A link out of the package would read what the globs never named.
   try {
     const real = relative(reads.dir, realpathSync(full));
-    if (real.startsWith("..") || real.startsWith(sep)) return { why: `'${path}' links outside the package; comptime reads only the package's own files` };
+    if (real.startsWith("..") || real.startsWith(sep))
+      return unreadable("reads.linksOutside", [path]);
   } catch (_e) {
-    return { why: `'${path}' can't be read` };
+    return unreadable("reads.cantRead", [path]);
   }
   return { path: full };
 }
 
 // Every file the globs list, by its absolute path, in order. Hidden directories and `target`, where
-// builds go, aren't searched.
+// builds go, aren't searched, and nor is any directory outside those the globs' leading fixed
+// segments name.
 export function listedFiles(reads: Ref<Reads>): string[] {
   let out: string[] = [];
-  let pending: string[] = [""];
+  let pending = fixedDirs(reads.globs);
   while (pending.length > 0) {
     const at = pending.shift()!;
     let names: string[] = [];
@@ -98,10 +135,34 @@ export function listedFiles(reads: Ref<Reads>): string[] {
         continue;
       }
       if (directory) {
-        if (!name.startsWith(".") && !(at === "" && name === "target")) pending.push(path);
+        if (!name.startsWith(".") && !(at === "" && name === "target"))
+          pending.push(path);
       } else if (listed(reads.globs, path)) out.push(join(reads.dir, path));
     }
   }
-  out.sort();
-  return out;
+  let unique = [...new Set(out)];
+  unique.sort();
+  return unique;
+}
+
+// The directories where the globs' matches can be: each glob's segments before its first wildcard,
+// but its last, which names files. A glob under a hidden directory or `target` has none.
+function fixedDirs(globs: Ref<string[]>): string[] {
+  let dirs: string[] = [];
+  for (const g of globs) {
+    const segments = g.split("/");
+    let fixed: string[] = [];
+    for (let i: usize = 0; i + 1 < segments.length; i++) {
+      if (/[*?]/.test(segments[i]!)) break;
+      fixed.push(segments[i]!);
+    }
+    if (
+      fixed.some((s) => s.startsWith(".")) ||
+      (fixed.length > 0 && fixed[0]! === "target")
+    )
+      continue;
+    const dir = fixed.join("/");
+    if (!dirs.includes(dir)) dirs.push(dir);
+  }
+  return dirs;
 }

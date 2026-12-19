@@ -179,3 +179,46 @@ function main() { console.log(u8.fromBase32("x")); }
 // case: base64_throws
 // error: 'main' must declare 'throws TypeError' after its return type since 'atob' can throw 'TypeError', or catch it with try/catch
 function main() { console.log(atob("Zg==")); }
+// case: base64_uint8array_statics
+// expect: Uint8Array(2) [ 104, 105 ] Uint8Array(2) [ 202, 254 ] Uint8Array(1) [ 251 ]
+// Uint8Array.fromBase64 and Uint8Array.fromHex decode as u8's do, into a Uint8Array.
+function main(): void throws TypeError {
+  console.log(Uint8Array.fromBase64("aGk="), Uint8Array.fromHex("CAfe"), Uint8Array.fromBase64("-w", { alphabet: "base64url" }));
+}
+// case: base64_set_from
+// expect: { read: 4, written: 3 } Uint8Array(4) [ 104, 101, 108, 0 ]
+// expect: { read: 8, written: 5 } Uint8Array(6) [ 104, 101, 108, 108, 111, 0 ]
+// expect: { read: 8, written: 5 } Uint8Array(5) [ 104, 101, 108, 108, 111 ]
+// expect: { read: 4, written: 2 } Uint8Array(2) [ 202, 254 ]
+// expect: { read: 0, written: 0 }
+// expect: hex input holds a character outside 0-9, a-f and A-F Uint8Array(3) [ 171, 0, 0 ]
+// expect: { read: 3, written: 2 } [ 251, 255 ]
+// setFromBase64 and setFromHex decode into bytes in place, only whole chunks that fit, and give
+// how much they read and wrote; the bytes before an error stay written.
+function main(): void throws TypeError {
+  for (const n of [4, 6, 5]) {
+    let t = new Uint8Array(n);
+    const r = t.setFromBase64("aGVsbG8=");
+    console.log(r, t);
+  }
+  let h = new Uint8Array(2);
+  const r = h.setFromHex("cafe01");
+  console.log(r, h);
+  let none = new Uint8Array(0);
+  console.log(none.setFromBase64("aGk="));
+  let e = new Uint8Array(3);
+  try {
+    e.setFromHex("ab!!");
+  } catch (x) {
+    console.log(x.message, e);
+  }
+  let bytes: u8[] = [0, 0];
+  const url = bytes.setFromBase64("-_8", { alphabet: "base64url" });
+  console.log(url, bytes);
+}
+// case: base64_set_from_needs_mut
+// error: cannot
+function main(): void throws TypeError {
+  const t = new Uint8Array(2);
+  t.setFromHex("abcd");
+}

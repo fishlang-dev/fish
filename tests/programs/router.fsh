@@ -596,6 +596,46 @@ async function main(): Promise<void> {
   await show(app, "POST", "/users", "{\"age\":3}");
   await show(app, "POST", "/plain", "{\"name\":");
 }
+// case: router_typed_form
+// expect: 200 application/json [{"name":"ann","age":7,"admin":true,"tags":["a","b"]}]
+// expect: 200 application/json [{"name":"bo","age":30,"tags":[]}]
+// expect: 400 text/plain;charset=UTF-8 [field 'age' isn't a number: "x"]
+// expect: 400 text/plain;charset=UTF-8 [missing field 'name' at $]
+// expect: 200 application/json [{"name":"cy","age":2,"tags":["z"]}]
+// expect: 415 text/plain;charset=UTF-8 [the body is read from application/json, application/x-www-form-urlencoded or multipart/form-data, not 'text/plain']
+// expect: 415 text/plain;charset=UTF-8 [the body is read from application/json, not 'application/x-www-form-urlencoded;charset=UTF-8']
+// A typed body is read from a URL-encoded or multipart form as well as JSON: strings as given,
+// numbers and booleans parsed, a repeated key into an array, a file part left out. A body of any
+// other content type, or a form for a type no form gives, is answered 415.
+type Signup = { name: string; age: i64; admin?: boolean; tags: string[] };
+type Nested = { at: { x: i64 } };
+async function show(app: Ref<Router>, req: Request): Promise<void> {
+  const res = await app.handle(req);
+  const type = res.headers.get("content-type") ?? "none";
+  const text = await res.text();
+  console.log(res.status, type, "[" + text + "]");
+}
+function post(path: string, body: string | FormData | URLSearchParams, type: string): Request {
+  let headers = new Headers();
+  if (type.length > 0) headers.set("content-type", type);
+  return new Request("http://h" + path, { method: "POST", body, headers });
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/signup", async (_req, body: Signup): Promise<Signup> => body);
+  app.post("/nested", async (_req, body: Nested): Promise<i64> => body.at.x);
+  await show(app, post("/signup", new URLSearchParams("name=ann&age=7&admin=on&tags=a&tags=b"), ""));
+  let form = new FormData();
+  form.append("name", "bo");
+  form.append("age", " 30 ");
+  form.append("avatar", new File(["png"], "a.png", { type: "image/png" }));
+  await show(app, post("/signup", form, ""));
+  await show(app, post("/signup", new URLSearchParams("name=ann&age=x"), ""));
+  await show(app, post("/signup", new URLSearchParams("age=1"), ""));
+  await show(app, post("/signup", "{\"name\":\"cy\",\"age\":2,\"tags\":[\"z\"]}", "application/json"));
+  await show(app, post("/signup", "name=ann", "text/plain"));
+  await show(app, post("/nested", new URLSearchParams("x=1"), ""));
+}
 // case: router_typed_response
 // expect: 200 application/json [{"id":3,"name":"/users/7"}]
 // expect: 200 application/json [[1,2,3]]
@@ -824,7 +864,7 @@ async function main(): Promise<void> {
   app.post("/users", async (_req, body) => new Response("x"));
 }
 // case: router_typed_three_parameters
-// error: a route's handler takes the request and, to have its body read as JSON, a parameter of the body's type, not 3 parameters
+// error: a route's handler can't be given a 'i64': it isn't the request, the router's state, a field of the state by its type, or a class implementing FromRequest, and the body, read as JSON, is already the '{ name: string }'
 type NewUser = { name: string };
 async function main(): Promise<void> {
   let app = new Router();
@@ -860,8 +900,8 @@ async function main(): Promise<void> {
   let app = new Router();
   app.get("/users", async (_req) => new Response("list"));
   app.post("/users", async (_req) => new Response("made", { status: 201 }));
+  app.patch("/items/3", async (_req) => new Response("patched three"));
   app.patch("/items/:id", async (_req) => new Response("patched"));
-  app.patch("/items/:n", async (_req) => new Response("patched again"));
   app.route("OPTIONS", "/custom", async (_req) => new Response("own options"));
   app.get("/custom", async (_req) => new Response("custom"));
   app.all("/any", async (_req) => new Response("any"));
@@ -950,4 +990,651 @@ async function main(): Promise<void> {
   const res = await app.handle(new Request("http://h/b"));
   const body = await res.text();
   console.log(res.status, body);
+}
+// case: router_state_disposable
+// expect: mw db
+// expect: 200 a from db
+// expect: mw db
+// expect: 404 missing from db
+// A router's state may have a disposer, as a Database does: each route and middleware is given a
+// clone of it, made through the state's own clone().
+class Conn {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  clone(): Conn { return new Conn(this.name); }
+  [Symbol.dispose]() {}
+}
+async function main(): Promise<void> {
+  let app = new Router().state(new Conn("db"));
+  app.use(async (req, conn, next) => {
+    console.log("mw", conn.name);
+    const res = await next(req);
+    return res;
+  });
+  app.get("/a", async (_req, conn) => new Response("a from " + conn.name));
+  app.notFound(async (_req, conn) => new Response("missing from " + conn.name, { status: 404 }));
+  for (const path of ["/a", "/b"]) {
+    const res = await app.handle(new Request("http://h" + path));
+    const body = await res.text();
+    console.log(res.status, body);
+  }
+}
+// case: router_params_typed
+// expect: user 7
+// expect: post 3 of ann
+// expect: 42 /n/42
+// expect: /files/x
+// A route's req.params has a string field for each :name in its literal path.
+async function body(app: Ref<Router>, path: string): Promise<string> {
+  const res = await app.handle(new Request("http://h" + path));
+  return await res.text();
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/:id", async (req) => new Response("user " + req.params.id));
+  app.get("/users/:user/posts/:post", async (req) => {
+    const { post } = req.params;
+    const p = req.params;
+    return new Response(`post ${post} of ${p.user}`);
+  });
+  app.route("GET", "/n/:n", async (req) => {
+    const n = parseInt(req.params.n) ?? 0;
+    return new Response(`${n} ${req.path}`);
+  });
+  app.get("/files/:name", async (req) => new Response(req.path));
+  for (const path of ["/users/7", "/users/ann/posts/3", "/n/42", "/files/x"]) {
+    const text = await body(app, path);
+    console.log(text);
+  }
+}
+// case: router_params_state_and_typed
+// expect: 200 [{"id":"9","name":"ann"}]
+// expect: hits 1 for 5
+// A typed handler and a StateRouter's handler read req.params as a plain one does.
+type User = { id: string; name: string };
+type NewUser = { name: string };
+type App = shared<{ hits: Atomic<i64> }>;
+async function main(): Promise<void> {
+  const initial: App = shared({ hits: new Atomic(0) });
+  let app = new Router().state(initial);
+  app.put("/users/:id", async (req, _state, body: NewUser): Promise<User> => ({ id: req.params.id, name: body.name }));
+  app.get("/hits/:at", async (req, state) => new Response(`hits ${state.hits.add(1) + 1} for ${req.params.at}`));
+  const res = await app.handle(new Request("http://h/users/9", { method: "PUT", body: "{\"name\":\"ann\"}" }));
+  const text = await res.text();
+  console.log(res.status, "[" + text + "]");
+  const hit = await app.handle(new Request("http://h/hits/5"));
+  const hits = await hit.text();
+  console.log(hits);
+}
+// case: router_params_named_type
+// expect: a b
+// expect: {}
+// std's RouteParams names a path's params as a type of its own.
+function main() {
+  const p: RouteParams<"/x/:a/y/:b"> = { a: "a", b: "b" };
+  const none: RouteParams<"/x"> = {};
+  console.log(p.a, p.b);
+  console.log(none);
+}
+// case: router_params_misspelled
+// error: 'idd'
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/:id", async (req) => new Response(req.params.idd));
+}
+// case: router_params_none
+// error: 'id'
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users", async (req) => new Response(req.params.id));
+}
+// case: router_openapi
+// expect: 200 application/json 3.1.0
+// expect: {"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"multipart/form-data":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}},"415":{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}}}},"/items/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"integer"}}}}}}}}}
+// expect: 200 application/json
+// The document is made from the program's routes while compiling and served as written; the
+// route serving it isn't one of them.
+type NewUser = { name: string };
+type User = { id: i64; name: string };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/users", async (_req, body: NewUser): Promise<User> => ({ id: 1, name: body.name }));
+  app.openapi("/openapi.json");
+  app.get("/items/:id", async (_req): Promise<i64[]> => [1, 2]);
+  const res = await app.handle(new Request("http://h/openapi.json"));
+  const text = await res.text();
+  try {
+    const v = JSON.parse(text);
+    if (v instanceof Map) {
+      const version = v.get("openapi");
+      console.log(res.status, res.headers.get("content-type") ?? "", typeof version === "string" ? version : "?");
+      console.log(JSON.stringify(v.get("paths")));
+    }
+  } catch (e) {
+    console.log(e.message);
+  }
+  let state = new Router().state(1);
+  state.openapi("/spec");
+  const spec = await state.handle(new Request("http://h/spec"));
+  console.log(spec.status, spec.headers.get("content-type") ?? "");
+}
+// case: router_docs
+// expect: 200 text/html; charset=utf-8
+// expect: true true true true true
+// expect: true true true
+// expect: false
+// expect: 200 text/html; charset=utf-8
+// The page is rendered from the program's OpenAPI document while compiling: each route's method,
+// path, parameters and bodies as types, named schemas linked, and no script.
+type NewUser = { name: string; age?: i64 };
+type User = { id: i64; name: string };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/users", async (_req, body: NewUser): Promise<User> => ({ id: 1, name: body.name }));
+  app.docs("/docs");
+  app.get("/items/:id", async (_req): Promise<i64[]> => [1, 2]);
+  const res = await app.handle(new Request("http://h/docs"));
+  const page = await res.text();
+  console.log(res.status, res.headers.get("content-type") ?? "");
+  console.log(page.startsWith("<!DOCTYPE html>"), page.includes("<code>/users</code>"), page.includes("<code>/items/{id}</code>"), page.includes(">post</span>"), page.includes(">get</span>"));
+  console.log(page.includes("{ age?: integer; name: string }"), page.includes("integer[]"), page.includes("<code>id</code></td><td>path</td>"));
+  console.log(page.includes("<script"));
+  let state = new Router().state(1);
+  state.docs("/reference");
+  const ref = await state.handle(new Request("http://h/reference"));
+  console.log(ref.status, ref.headers.get("content-type") ?? "");
+}
+// case: router_routes
+// expect: GET / false
+// expect: POST /users false
+// expect: GET /users/:id false
+// expect: ALL /any false
+// expect: GET /files true
+// expect: GET /chat false
+// expect: GET /api false
+// expect: DELETE /api/items/:id false
+// expect: GET /api/assets true
+// expect: PUT /after false
+// expect: 1 PUT /x
+// Every route in the order it was added, a mounted router's at its place under the prefix; a
+// route for every method is ALL, and a static route is a prefix.
+async function main(): Promise<void> {
+  let api = new Router();
+  api.get("/", async (_req) => new Response("api"));
+  api.delete("items/:id", async (_req) => new Response("gone"));
+  api.static("/assets/", ".");
+  let app = new Router();
+  app.get("/", async (_req) => new Response("home"));
+  app.post("/users", async (_req) => new Response("made"));
+  app.route("get", "/users/:id", async (_req) => new Response("user"));
+  app.all("/any", async (_req) => new Response("any"));
+  app.static("/files", ".");
+  app.ws("/chat", async (_ws, _req) => {});
+  app.route("/api", api);
+  app.put("/after", async (_req) => new Response("after"));
+  for (const r of app.routes()) console.log(r.method, r.path, r.prefix);
+  let state = new Router().state(1);
+  state.put("/x", async (_req, _n) => new Response("x"));
+  const listed = state.routes();
+  console.log(listed.length, listed[0].method, listed[0].path);
+}
+// case: router_route_shadowed
+// error: this route never runs: the route for 'GET /users/:id' is tried first and takes every request it would
+// The first route matching a request runs, so one after a route taking all its requests never does.
+function main() {
+  let app = new Router();
+  app.get("/users/:id", async (_req) => new Response("user"));
+  app.get("/users/me", async (_req) => new Response("me"));
+}
+// case: router_route_repeated
+// error: this route never runs: the route for 'POST /items' is tried first
+function main() {
+  let app = new Router();
+  app.post("/items", async (_req) => new Response("made"));
+  app.route("post", "/items", async (_req) => new Response("made again"));
+}
+// case: router_route_head_after_get
+// error: this route never runs: the route for 'GET /a' is tried first
+// A GET route answers HEAD requests too.
+function main() {
+  let app = new Router();
+  app.get("/a", async (_req) => new Response("a"));
+  app.route("HEAD", "/a", async (_req) => new Response(null));
+}
+// case: router_route_shadowed_all
+// error: this route never runs: the route for 'ALL /files/*' is tried first
+function main() {
+  let app = new Router();
+  app.all("/files/*", async (_req) => new Response("any file"));
+  app.delete("/files/a/b", async (_req) => new Response("gone"));
+}
+// case: router_route_shadowed_mounted
+// error: this route never runs: the route for 'GET /api/x' is tried first
+// A mounted router's routes join the table at the mount, under its prefix.
+function main() {
+  let api = new Router();
+  api.get("/x", async (_req) => new Response("x"));
+  let app = new Router();
+  app.route("/api", api);
+  app.get("/api/x", async (_req) => new Response("parent x"));
+}
+// case: router_route_ambiguous
+// error: this route and the route for 'GET /users/:id' tried before it both take some requests, and neither takes every request of the other
+// '/users/me' matches both, and neither path is the more specific.
+function main() {
+  let app = new Router();
+  app.get("/users/:id", async (_req) => new Response("user"));
+  app.get("/:kind/me", async (_req) => new Response("me"));
+}
+// case: router_route_ambiguous_methods
+// error: this route and the route for 'GET /users/:id' tried before it both take some requests
+// The first is the more specific in method and the second in path.
+function main() {
+  let app = new Router();
+  app.get("/users/:id", async (_req) => new Response("user"));
+  app.all("/users/me", async (_req) => new Response("me"));
+}
+// case: router_route_specific_first
+// expect: GET /users/me me
+// expect: GET /users/7 user 7
+// expect: GET /users/ any
+// expect: PUT /users/7 put 7
+// expect: GET /other/x any
+// A route taking only some of a later route's requests comes first, as specific before general.
+async function show(app: Ref<Router>, method: string, path: string): Promise<void> {
+  const res = await app.handle(new Request("http://h" + path, { method: method }));
+  console.log(method, path, (await res.text()).trim());
+}
+
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/me", async (_req) => new Response("me"));
+  app.get("/users/:id", async (req) => new Response("user " + req.param("id")));
+  app.put("/users/:id", async (req) => new Response("put " + req.param("id")));
+  app.all("/*", async (_req) => new Response("any"));
+  await show(app, "GET", "/users/me");
+  await show(app, "GET", "/users/7");
+  await show(app, "GET", "/users/");
+  await show(app, "PUT", "/users/7");
+  await show(app, "GET", "/other/x");
+}
+// case: router_inject
+// expect: 200 [hello ann, 3 left]
+// expect: 401 [no user]
+// expect: 200 [{"by":"ann","item":"pen"}]
+// expect: 401 [no user]
+// A handler's parameters are given by their types, in any order: a class implementing FromRequest
+// is made from each request, what its fromRequest throws answered as the handler's own errors are,
+// and a type one field of the state has is given that field.
+class Unauthorized extends Error implements IntoResponse {
+  intoResponse(): Response {
+    return new Response(this.message, { status: 401 });
+  }
+}
+class CurrentUser implements FromRequest {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  static async fromRequest(req: Request): Promise<CurrentUser> throws Unauthorized {
+    const name = req.headers.get("x-user") ?? "";
+    if (name === "") throw new Unauthorized("no user");
+    return new CurrentUser(name);
+  }
+}
+type Config = { greeting: string; limit: i64 };
+type NewItem = { item: string };
+type Made = { by: string; item: string };
+async function make(user: CurrentUser, body: NewItem): Promise<Made> {
+  return { by: user.name, item: body.item };
+}
+async function show(app: Ref<StateRouter<Config>>, method: string, user: string, body: string): Promise<void> {
+  let headers = new Headers();
+  if (user !== "") headers.set("x-user", user);
+  const res = await app.handle(new Request("http://h/items", { method, headers, body }));
+  const text = await res.text();
+  console.log(res.status, "[" + text.trim() + "]");
+}
+async function main(): Promise<void> {
+  const config: Config = { greeting: "hello", limit: 3 };
+  let app = new Router().state(config);
+  app.get("/items", async (greeting: string, user: CurrentUser, limit: i64) => new Response(`${greeting} ${user.name}, ${limit} left`));
+  app.post("/items", make);
+  await show(app, "GET", "ann", "");
+  await show(app, "GET", "", "");
+  await show(app, "POST", "ann", "{\"item\":\"pen\"}");
+  await show(app, "POST", "", "{\"item\":\"pen\"}");
+}
+// case: router_inject_sync
+// expect: 200 [tenant acme for /t]
+// expect: 200 [tenant none for /t]
+// A FromRequest whose fromRequest isn't async is called as it is, and the request may come after
+// what is made from it.
+class Tenant implements FromRequest {
+  id: string;
+  constructor(id: string) { this.id = id; }
+  static fromRequest(req: Request): Tenant {
+    return new Tenant(req.headers.get("x-tenant") ?? "none");
+  }
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/t", async (tenant: Tenant, req: Request) => new Response(`tenant ${tenant.id} for ${req.path}`));
+  for (const tenant of ["acme", ""]) {
+    let headers = new Headers();
+    if (tenant !== "") headers.set("x-tenant", tenant);
+    const res = await app.handle(new Request("http://h/t", { headers }));
+    const text = await res.text();
+    console.log(res.status, "[" + text + "]");
+  }
+}
+// case: router_inject_two_fields
+// error: a route's handler's parameter of type 'string' could be the router state's field 'from' or 'to'; give the one it means a type of its own
+async function main(): Promise<void> {
+  let app = new Router().state({ from: "a", to: "b" });
+  app.get("/x", async (name: string) => new Response(name));
+}
+// case: router_inject_unresolved
+// error: a route's handler can't be given a 'Clock'
+class Clock {
+  now: i64;
+  constructor(now: i64) { this.now = now; }
+}
+type Note = { text: string };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/x", async (_req: Request, note: Note, clock: Clock) => new Response(note.text + String(clock.now)));
+}
+// case: router_version
+// expect: 200 [{"id":7,"name":"Ann Lee"}]
+// expect: 200 [{"fullName":"Ann Lee","id":7}]
+// expect: 200 [ok]
+// expect: 200 [ok]
+// expect: 200 [{"id":1}]
+// expect: 200 [{"id":1,"plan":"pro"}]
+// expect: 404 [missing]
+// API versions, Stripe-style: v2 renames a field of the user, so v1's prefix runs v2's handler
+// and converts its answer down; a route v2 doesn't redefine is served under /v2 too; a response
+// that only gains fields needs no converter, and v1 keeps its own handler; an error passes as it is.
+type UserV1 = { id: i64; name: string };
+type UserV2 = { fullName: string; id: i64 };
+type OrgV1 = { id: i64 };
+type OrgV2 = { id: i64; plan: string };
+function userV1(u: UserV2): UserV1 {
+  return { id: u.id, name: u.fullName };
+}
+async function show(api: Ref<Router>, path: string): Promise<void> {
+  const res = await api.handle(new Request("http://h" + path));
+  const text = await res.text();
+  console.log(res.status, "[" + text.trim() + "]");
+}
+async function main(): Promise<void> {
+  let v1 = new Router();
+  v1.get("/users/:id", async (_req: Request): Promise<UserV1> => {
+    return { id: 7, name: "old" };
+  });
+  v1.get("/health", async (_req: Request) => new Response("ok"));
+  v1.get("/orgs", async (_req: Request): Promise<OrgV1> => {
+    return { id: 1 };
+  });
+  let v2 = new Router();
+  v2.get("/users/:id", async (req: Request): Promise<UserV2> => {
+    if (req.param("id") !== "7") throw new Response("missing", { status: 404 });
+    return { fullName: "Ann Lee", id: 7 };
+  });
+  v2.get("/orgs", async (_req: Request): Promise<OrgV2> => {
+    return { id: 1, plan: "pro" };
+  });
+  let api = new Router();
+  api.version("v1", v1);
+  api.version("v2", v2, [userV1]);
+  await show(api, "/v1/users/7");
+  await show(api, "/v2/users/7");
+  await show(api, "/v1/health");
+  await show(api, "/v2/health");
+  await show(api, "/v1/orgs");
+  await show(api, "/v2/orgs");
+  await show(api, "/v1/users/8");
+}
+// case: router_version_removed
+// error: the route for 'GET /users' answers a '{ fullName: string; id: i64 }', which doesn't fit the '{ id: i64; name: string }' the version 'v1' answers: the field 'name' is removed; pass a converter
+type UserV1 = { id: i64; name: string };
+type UserV2 = { fullName: string; id: i64 };
+async function main(): Promise<void> {
+  let v1 = new Router();
+  v1.get("/users", async (_req: Request): Promise<UserV1> => {
+    return { id: 7, name: "Ann" };
+  });
+  let v2 = new Router();
+  v2.get("/users", async (_req: Request): Promise<UserV2> => {
+    return { fullName: "Ann", id: 7 };
+  });
+  let api = new Router();
+  api.version("v1", v1);
+  api.version("v2", v2);
+}
+// case: router_version_retyped
+// error: the field 'id' is now 'string', not 'i64'
+type UserV1 = { id: i64 };
+type UserV2 = { id: string };
+async function main(): Promise<void> {
+  let v1 = new Router();
+  v1.get("/users", async (_req: Request): Promise<UserV1> => {
+    return { id: 7 };
+  });
+  let v2 = new Router();
+  v2.get("/users", async (_req: Request): Promise<UserV2> => {
+    return { id: "u7" };
+  });
+  let api = new Router();
+  api.version("v1", v1);
+  api.version("v2", v2);
+}
+// case: router_version_converter_arrow
+// error: an API version's converter is a top-level function taking one parameter
+type UserV1 = { id: i64 };
+type UserV2 = { id: string };
+async function main(): Promise<void> {
+  let v1 = new Router();
+  v1.get("/users", async (_req: Request): Promise<UserV1> => {
+    return { id: 7 };
+  });
+  let v2 = new Router();
+  v2.get("/users", async (_req: Request): Promise<UserV2> => {
+    return { id: "7" };
+  });
+  let api = new Router();
+  api.version("v1", v1);
+  api.version("v2", v2, [(u: UserV2): UserV1 => ({ id: 7 })]);
+}
+// case: router_host
+// expect: 200 api users
+// expect: 200 tenant acme
+// expect: 200 tenant other
+// expect: 200 main users
+// expect: 200 main users
+// expect: 404 Not Found
+// expect: 200 api users
+// expect: 405 GET, HEAD, OPTIONS
+// router.host answers only for its host, by the Host header or the URL's authority, in any case
+// and without the port; a '*' label takes any one label, and other hosts fall through to the
+// routes after it.
+import { testClient } from "std:testclient";
+
+async function show(res: Response): Promise<void> {
+  const status = res.status;
+  if (status === 405) {
+    console.log(status, res.headers.get("allow"));
+    return;
+  }
+  const body = await res.text();
+  console.log(status, body.trim());
+}
+
+async function main(): Promise<void> {
+  let api = new Router();
+  api.get("/users", async (_req) => new Response("api users"));
+  let tenants = new Router();
+  tenants.get("/", async (req) => new Response("tenant " + req.headers.get("host")!.split(".")[0]));
+  let app = new Router();
+  app.host("API.example.com", api);
+  app.host("*.example.com", tenants);
+  app.get("/users", async (_req) => new Response("main users"));
+  const client = testClient(app);
+  const r1 = await client.get("http://api.example.com:8080/users");
+  await show(r1);
+  let acme = new Request("http://localhost/");
+  acme.headers.set("host", "acme.example.com");
+  const r2 = await client.fetch(acme);
+  await show(r2);
+  let other = new Request("http://localhost/");
+  other.headers.set("host", "other.example.com.");
+  const r3 = await client.fetch(other);
+  await show(r3);
+  const r4 = await client.get("http://example.com/users");
+  await show(r4);
+  const r5 = await client.get("http://a.b.example.com/users");
+  await show(r5);
+  const r6 = await client.get("http://example.com/");
+  await show(r6);
+  let upper = new Request("http://localhost/users");
+  upper.headers.set("host", "Api.Example.com:443");
+  const r7 = await client.fetch(upper);
+  await show(r7);
+  let post = new Request("http://api.example.com/users", { method: "POST" });
+  const r8 = await client.fetch(post);
+  await show(r8);
+}
+// case: router_path_options
+// expect: 301 /users?page=2
+// expect: 301 /docs/
+// expect: 308 /users
+// expect: 200 users
+// expect: 404 /nothing/
+// expect: 404 /users/
+// expect: 404 /USERS/ada
+// expect: 200 Ada
+// expect: 200 Ada
+// strictSlash redirects a path missing a route only by its trailing slash to the route's form,
+// keeping the query: 301 for GET, 308 for other methods. caseSensitive: false matches fixed
+// segments in any case, keeping a :param's. Neither is on by default.
+import { testClient } from "std:testclient";
+
+async function show(res: Response): Promise<void> {
+  const status = res.status;
+  if (status === 301 || status === 308) {
+    console.log(status, res.headers.get("location"));
+    return;
+  }
+  const body = await res.text();
+  console.log(status, body.trim());
+}
+
+async function main(): Promise<void> {
+  let strict = new Router({ strictSlash: true });
+  strict.get("/users", async (_req) => new Response("users"));
+  strict.post("/users", async (_req) => new Response("made"));
+  strict.get("/docs/", async (_req) => new Response("docs"));
+  strict.notFound(async (req) => new Response(req.path, { status: 404 }));
+  const a = testClient(strict);
+  const r1 = await a.get("/users/?page=2");
+  await show(r1);
+  const r2 = await a.get("/docs");
+  await show(r2);
+  const r3 = await a.post("/users/");
+  await show(r3);
+  const r4 = await a.get("/users");
+  await show(r4);
+  const r5 = await a.get("/nothing/");
+  await show(r5);
+  let plain = new Router();
+  plain.get("/users", async (_req) => new Response("users"));
+  plain.get("/users/:name", async (req) => new Response(req.param("name")));
+  plain.notFound(async (req) => new Response(req.path, { status: 404 }));
+  const b = testClient(plain);
+  const r6 = await b.get("/users/");
+  await show(r6);
+  const r7 = await b.get("/USERS/ada");
+  await show(r7);
+  const r8 = await b.get("/users/Ada");
+  await show(r8);
+  let loose = new Router({ caseSensitive: false });
+  loose.get("/users/:name", async (req) => new Response(req.param("name")));
+  const c = testClient(loose);
+  const r9 = await c.get("/USERS/Ada");
+  await show(r9);
+}
+// case: router_tree_order
+// expect: /users/me -> me
+// expect: /users/7 -> user 7
+// expect: /users/ -> 404
+// expect: /posts/new -> post new
+// expect: /static/x.css -> 404 static
+// expect: /files/a/b -> files a/b
+// expect: / -> root
+// expect: /a/1/b -> ab 1
+// expect: /a/1/c -> 404
+// expect: /x -> 405 GET, HEAD, OPTIONS
+// Routes are found through their segments' tree, and the first route added that matches still
+// wins: a literal before a param, a param before a literal, a prefix and a '*' route in their turn.
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/me", async (_req) => new Response("me"));
+  app.get("/users/:id", async (req) => new Response("user " + req.params.id));
+  app.get("/posts/:id", async (req) => new Response("post " + req.params.id));
+  // A literal path here is refused while compiling as a route that never runs; a computed one
+  // reaches the router, which still lets the earlier param route win.
+  const shadowed = "/posts/" + "new";
+  app.get(shadowed, async (_req) => new Response("never"));
+  app.get("/static/*", async (_req) => new Response("404 static", { status: 404 }));
+  app.get("/files/*", async (req) => new Response("files " + req.param("*")));
+  app.get("/", async (_req) => new Response("root"));
+  app.get("/a/:x/b", async (req) => new Response("ab " + req.params.x));
+  app.get("/x", async (_req) => new Response("x"));
+  for (const path of ["/users/me", "/users/7", "/users/", "/posts/new", "/static/x.css", "/files/a/b", "/", "/a/1/b", "/a/1/c"]) {
+    const res = await app.handle(new Request("http://h" + path));
+    const text = await res.text();
+    console.log(path, "->", res.status === 404 && text === "Not Found\n" ? "404" : text);
+  }
+  const res = await app.handle(new Request("http://h/x", { method: "POST" }));
+  console.log("/x ->", res.status, res.headers.get("allow") ?? "");
+}
+// case: router_ported_routes
+// expect: 200 {"id":"7"}
+// expect: 201 hi
+// expect: 404 {"missing":"3"}
+// expect: {"hello":"x"}
+// expect: 200 text/html; charset=utf-8 <b>hi</b>
+// The shapes fishc port --skeleton writes Hono, Express and Fastify routes in: a top-level app
+// built by a function of its name, and each handler async, taking the request.
+function app(): Router {
+  let app = new Router();
+  app.get("/users/:id", async (req) => Response.json({ id: req.param("id") }));
+  app.post("/echo", async (req) => {
+    const body = await req.text();
+    return new Response(body, { status: 201 });
+  });
+  app.get("/items/:id", async (req) => {
+    return Response.json({ missing: req.param("id") }, { status: 404 });
+  });
+  app.get("/hello", async (request) => Response.json({ hello: new URL(request.url).searchParams.get("name") }));
+  app.get("/page", async (_req) => new Response("<b>hi</b>", { headers: { "content-type": "text/html; charset=utf-8" } }));
+  return app;
+}
+
+async function main(): Promise<void> {
+  const a = app();
+  const user = await a.handle(new Request("http://h/users/7"));
+  const userText = await user.text();
+  console.log(user.status, userText);
+  const echo = await a.handle(new Request("http://h/echo", { method: "POST", body: "hi" }));
+  const echoText = await echo.text();
+  console.log(echo.status, echoText);
+  const item = await a.handle(new Request("http://h/items/3"));
+  const itemText = await item.text();
+  console.log(item.status, itemText);
+  const hello = await a.handle(new Request("http://h/hello?name=x"));
+  const helloText = await hello.text();
+  console.log(helloText);
+  const page = await a.handle(new Request("http://h/page"));
+  const pageText = await page.text();
+  console.log(page.status, page.headers.get("content-type"), pageText);
 }

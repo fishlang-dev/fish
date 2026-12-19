@@ -1,0 +1,9 @@
+[package]
+name = "path-aliases"
+version = "0.1.0"
+
+[paths]
+"@/*" = "src/*"
+"@gen/*" = ["missing/*", "generated/*"]
+"@/lib/special" = "src/util/special.fsh"
+"config" = "src/config.fsh"

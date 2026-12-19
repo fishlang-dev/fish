@@ -65,7 +65,7 @@ function main() {
   console.log(<p>&copy; 5 &lt; 6</p>.toString());
 }
 // case: jsx_void_elements
-// expect: <div><br><img src="a.png" alt="it's"><input disabled><span></span></div>
+// expect: <div><br><img src="a.png" alt="it&#39;s"><input disabled><span></span></div>
 // An element with no content is written closed and has no closing tag in the markup.
 function main() {
   const d = <div><br /><img src="a.png" alt="it's" /><input disabled /><span /></div>;
@@ -104,11 +104,58 @@ function main() {
 function main() {
   const p = <p>a<br>b</p>;
 }
-// case: jsx_spread_on_element
-// error: '{...}' spreads an object into a component's props; an HTML element's attributes are each written out
+// case: jsx_spread_attributes
+// expect: <button type="submit" class="primary" disabled id="b1">Go</button>
+// expect: <button class="primary" type="button" id="b2">Go</button>
+// A spread on an HTML element writes each field as an attribute. Of two attributes with one name
+// the one written last wins, in the place the name was first written.
+type ButtonAttrs = { class: string; disabled: boolean; type: string };
 function main() {
-  const attrs = { id: "a" };
+  const attrs: ButtonAttrs = { class: "primary", disabled: true, type: "submit" };
+  console.log(<button type="button" {...attrs} id="b1">Go</button>.toString());
+  const id = "b2";
+  console.log(<button {...attrs} type="button" disabled={false} id={id}>Go</button>.toString());
+}
+// case: jsx_spread_optional_and_instance
+// expect: <a href="/home" tabindex="2">x</a>
+// expect: <a href="/home" tabindex="2" title="Home &amp; away">x</a>
+// expect: <div><img src="a.png" alt="it&#39;s"></div>
+// An optional field left out writes nothing, and a class instance writes its public fields.
+type LinkAttrs = { href: string; title?: string; tabindex: i64 };
+class Picture {
+  src: string;
+  alt: string;
+  private cached: boolean;
+  constructor(src: string, alt: string) {
+    this.src = src;
+    this.alt = alt;
+    this.cached = false;
+  }
+}
+function main() {
+  const plain: LinkAttrs = { href: "/home", tabindex: 2 };
+  console.log(<a {...plain}>x</a>.toString());
+  const titled: LinkAttrs = { href: "/home", title: "Home & away", tabindex: 2 };
+  console.log(<a {...titled}>x</a>.toString());
+  const picture = new Picture("a.png", "it's");
+  console.log(<div><img {...picture} /></div>.toString());
+}
+// case: jsx_spread_unsupported_field
+// error: the field 'onClick' of
+// A field with no attribute form, such as a function, is an error naming it.
+type Handlers = { id: string; onClick: () => void };
+function main() {
+  const attrs: Handlers = { id: "a", onClick: () => {} };
   const p = <p {...attrs}>text</p>;
+}
+// case: jsx_spread_not_a_place
+// error: a spread on an HTML element reads a variable or a field; store this value in a 'const' first
+type Attrs = { id: string };
+function make(): Attrs {
+  return { id: "a" };
+}
+function main() {
+  const p = <p {...make()}>text</p>;
 }
 // case: jsx_boolean_child
 // error: E0101
@@ -156,3 +203,92 @@ const b = <string>y + 1;
 const c = <A<B>>z.w;
 const d = <const>["a"];
 function f() { return <T>x; }
+// case: jsx_attribute_strings
+// expect: <p title="say &quot;hi&quot;" alt="it&#39;s" data-a="a &amp; b" data-e="© &amp; &lt;x&gt; AB" data-b="C:\new\t" data-u="café ☕" data-n="" data-k="&amp;bogus; &amp;#x110000;" data-s="spaced">x</p>
+// An attribute's string is read as JSX reads it: to the next same quote, a backslash kept as
+// written and an entity decoded, then written double-quoted and escaped.
+function main() {
+  console.log(<p title='say "hi"' alt="it's" data-a="a & b" data-e="&copy; &amp; &lt;x&gt; &#65;&#x42;" data-b="C:\new\t" data-u="café ☕" data-n="" data-k="&bogus; &#x110000;" data-s = "spaced">x</p>.toString());
+}
+// case: jsx_attribute_strings_on_components
+// expect: [say "hi" & it's] [C:\new] [©é😀 &bogus;] [] [café]
+// expect: <i title="say &quot;hi&quot; &amp; it&#39;s">C:\new</i>
+// A component's string prop is the attribute's text as JSX reads it.
+type EchoProps = { a: string; b: string; c: string; d: string; e: string };
+function Echo(props: EchoProps): Html {
+  console.log(`[${props.a}] [${props.b}] [${props.c}] [${props.d}] [${props.e}]`);
+  return <i title={props.a}>{props.b}</i>;
+}
+function main() {
+  console.log(<Echo a='say "hi" &amp; it&#39;s' b="C:\new" c="&copy;&#233;&#x1F600; &bogus;" d="" e="café" />.toString());
+}
+// case: jsx_attribute_string_unterminated
+// error: unterminated string literal
+function main() {
+  const p = <p title="abc>text</p>;
+}
+// case: jsx_attribute_after_comments
+// expect: <p a="x" b="y" c="z" d="w">t</p>
+// Comments may stand between an attribute's '=' and its value.
+function main() {
+  const w = "w";
+  const p = <p a= /* block */ "x" b= // line
+    "y" c=/* one */ /* two */'z' d= /* braces */ {w}>t</p>;
+  console.log(p.toString());
+}
+// case: jsx_class_and_style
+// expect: <div class="card active &lt;x&gt;" style="background-color:red;-ms-transform:none;--gap:4px;font-family:&quot;A&quot; &amp; B">x</div>
+// expect: <p class="plain" style="color:blue">y</p>
+// expect: <p>z</p>
+// `class` takes an array of names, false and null left out, and `style` a record of
+// declarations, camelCase names written as CSS names, both escaped; a string is taken as written.
+function main() {
+  const active = true;
+  const hidden = false;
+  const font = "\"A\" & B";
+  const div = <div class={["card", active ? "active" : null, hidden ? "hidden" : false, "", "<x>"]} style={{ backgroundColor: "red", msTransform: "none", "--gap": "4px", color: "", fontFamily: font }}>x</div>;
+  console.log(div.toString());
+  const cls = "plain";
+  const css = "color:blue";
+  console.log(<p class={cls} style={css}>y</p>.toString());
+  const none: (string | boolean | null)[] = [false, null];
+  const empty: Record<string, string> = {};
+  console.log(<p class={none} style={empty}>z</p>.toString());
+}
+// case: jsx_doctype
+// expect: <!DOCTYPE html><html><body><h1>Hi</h1></body></html>
+// Html.doctype puts the HTML doctype before a page's root element.
+function main() {
+  const page = Html.doctype(<html><body><h1>Hi</h1></body></html>);
+  console.log(page.toString());
+}
+// case: jsx_html_helpers
+// expect: <b>trusted</b>
+// expect: a &lt; b &amp; &quot;c&quot;
+// expect: <i>x</i><i>y</i>
+// expect: <i>x</i> &amp; <i>y</i>
+// expect: <i>x</i><br><i>y</i>
+// expect: <p>1 &lt; 2</p>
+// expect: []
+// Html.raw takes markup as it is, Html.escape escapes text, and Html.join joins fragments without
+// escaping them again, escaping only a string separator.
+function main() {
+  console.log(Html.raw("<b>trusted</b>").toString());
+  console.log(Html.escape("a < b & \"c\"").toString());
+  const parts = [<i>x</i>, <i>{"y"}</i>];
+  console.log(Html.join(parts).toString());
+  console.log(Html.join(parts, " & ").toString());
+  console.log(Html.join(parts, Html.raw("<br>")).toString());
+  const safe = Html.escape("1 < 2");
+  console.log(<p>{safe}</p>.toString());
+  const none: Html[] = [];
+  console.log("[" + Html.join(none, ", ").toString() + "]");
+}
+// case: jsx_no_stylesheet
+// expect: <p class="anything at all">x</p>
+// expect: []
+// With no stylesheet named under [jsx] in fish.toml, classes aren't checked and there is no sheet.
+function main() {
+  console.log(<p class="anything at all">x</p>.toString());
+  console.log("[" + Html.stylesheet() + "]");
+}

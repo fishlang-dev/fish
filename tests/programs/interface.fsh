@@ -529,3 +529,158 @@ function main() {}
 interface Box<T> { get(): T }
 function f(b: Box<i64, string>): i64 { return 1; }
 function main() {}
+// case: interface_method_more_params
+// error: types of method 'f' are incompatible
+interface Wide { f(x: i64, y: i64): i64 }
+interface Narrow { f(x: i64): i64 }
+class C { f(x: i64, y: i64): i64 { return x + y; } }
+function narrow(n: Narrow): i64 { return n.f(1); }
+function wide<W extends Wide>(w: W): i64 { return narrow(w); }
+function main() { console.log(wide(new C())); }
+// case: interface_method_generic_for_plain
+// error: its method 'area' is generic, a family of methods made one per call, and a Dyn's table holds one function per method
+interface Shape { area(x: i64): i64 }
+class Sq { area<T>(x: i64): i64 { return x * x; } }
+function main() {
+  const d: Dyn<Shape> = new Sq();
+  console.log(d.area(3));
+}
+// case: interface_method_dependent_bounds
+// expect: 7
+// expect: 7
+interface Holder<T> { get(): T }
+interface Pick {
+  pick<X, Y extends Holder<X>>(a: X, b: Y): X;
+}
+interface Pick2 {
+  pick<T, U extends Holder<T>>(a: T, b: U): T;
+}
+class P {
+  pick<T, U extends Holder<T>>(a: T, b: U): T { return b.get(); }
+}
+class H { get(): i64 { return 7; } }
+function use<M extends Pick>(m: M): i64 { return m.pick(1, new H()); }
+function via<M extends Pick2>(m: M): i64 { return use(m); }
+function main() { console.log(use(new P())); console.log(via(new P())); }
+// case: interface_method_generic_uncalled
+// expect: 1
+interface Shape { area(x: i64): i64 }
+class Sq implements Shape { area<T>(x: i64): i64 { return x * x; } }
+function main() { console.log(1); }
+// case: interface_method_generic_type_argument
+// expect: 9
+interface Shape { area(x: i64): i64 }
+class Sq implements Shape { area<T>(x: i64): i64 { return x * x; } }
+function main() { console.log(new Sq().area<string>(3)); }
+// case: interface_method_generic_default_implements
+// expect: 9
+interface Shape { area(x: i64): i64 }
+class Sq implements Shape { area<T = i64>(x: i64): i64 { return x * x; } }
+function main() { console.log(new Sq().area(3)); }
+// case: interface_method_generic_default_parameter
+// expect: 16
+interface Shape { area(x: i64): i64 }
+class Sq { area<T = i64>(x: i64): i64 { return x * x; } }
+function use(s: Shape): i64 { return s.area(4); }
+function main() { console.log(use(new Sq())); }
+// case: interface_method_generic_default_bound
+// expect: 16
+interface Shape { area(x: i64): i64 }
+class Sq { area<T = i64>(x: i64): i64 { return x * x; } }
+function use<S extends Shape>(s: S): i64 { return s.area(4); }
+function main() { console.log(use(new Sq())); }
+// case: interface_getter_dyn
+// expect: 4
+// expect: 12.5
+// expect: 7
+interface Shape {
+  get area(): f64;
+}
+
+class Square {
+  side: f64;
+  constructor(side: f64) {
+    this.side = side;
+  }
+  get area(): f64 {
+    return this.side * this.side;
+  }
+}
+
+class Rect {
+  w: f64;
+  h: f64;
+  constructor(w: f64, h: f64) {
+    this.w = w;
+    this.h = h;
+  }
+  get area(): f64 {
+    return this.w * this.h;
+  }
+}
+
+class Fixed {
+  area: f64;
+  constructor(area: f64) {
+    this.area = area;
+  }
+}
+
+function main() {
+  const shapes: Dyn<Shape>[] = [new Square(2.0), new Rect(2.5, 5.0), new Fixed(7.0)];
+  for (const s of shapes) console.log(s.area);
+}
+// case: interface_getter_parameter
+// expect: 9
+interface Shape { get area(): f64 }
+class Square {
+  side: f64;
+  constructor(side: f64) { this.side = side; }
+  get area(): f64 { return this.side * this.side; }
+}
+function describe(s: Shape): f64 { return s.area; }
+function main() { console.log(describe(new Square(3.0))); }
+// case: interface_getter_implements
+// expect: 6
+interface Named { get size(): i64 }
+class Box implements Named {
+  get size(): i64 { return 6; }
+}
+function main() { console.log(new Box().size); }
+// case: interface_getter_wrong_type
+// error: types of property 'area' are incompatible
+interface Shape { get area(): f64 }
+class Label {
+  get area(): string { return "big"; }
+}
+function main() {
+  const s: Dyn<Shape> = new Label();
+}
+// case: interface_getter_private
+// error: property 'area' is missing
+interface Shape { get area(): f64 }
+class Hidden {
+  private get area(): f64 { return 1.0; }
+}
+function main() {
+  const s: Dyn<Shape> = new Hidden();
+}
+// case: interface_getter_readonly
+// error: read-only property
+interface Shape { get area(): f64 }
+class Fixed {
+  area: f64;
+  constructor(area: f64) { this.area = area; }
+}
+function main() {
+  let s: Dyn<Shape> = new Fixed(1.0);
+  s.area = 2.0;
+}
+// case: interface_getter_untyped
+// error: getter 'area' implicitly returns 'any'; add a return type
+interface Shape { get area() }
+function main() {}
+// case: interface_setter_member
+// error: setters in interfaces are not supported yet
+interface Shape { set area(value: f64) }
+function main() {}

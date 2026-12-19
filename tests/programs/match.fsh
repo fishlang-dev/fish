@@ -1633,3 +1633,970 @@ function main() {
   console.log(arr[0]!.s);
 }
 // error: matched value doesn't live long enough
+// case: match_range
+function size(n: i64): string {
+  return match (n) {
+    case 0..=9 => "digit",
+    case -9..=-1 => "negative digit",
+    case 10..=99 => "two digits",
+    case _ => "other",
+  };
+}
+
+function kind(c: string): string {
+  return match (c) {
+    case 'a'..='z' => "lower",
+    case 'A'..='Z' => "upper",
+    case '0'..='9' => "digit",
+    case '\u{1F600}'..='\u{1F64F}' => "emoticon",
+    case _ => "other",
+  };
+}
+
+function main() {
+  for (const n of [0, 9, 10, 99, 100, -1, -9, -10]) console.log(n, size(n));
+  for (const c of ["a", "q", "Z", "5", "ab", "", "é", "😀"]) console.log(`[${c}]`, kind(c));
+}
+// expect: 0 digit
+// expect: 9 digit
+// expect: 10 two digits
+// expect: 99 two digits
+// expect: 100 other
+// expect: -1 negative digit
+// expect: -9 negative digit
+// expect: -10 other
+// expect: [a] lower
+// expect: [q] lower
+// expect: [Z] upper
+// expect: [5] digit
+// expect: [ab] other
+// expect: [] other
+// expect: [é] other
+// expect: [😀] emoticon
+// case: match_range_exhaustive
+function byte(b: u8): string {
+  return match (b) {
+    case 0..=127 => "ascii",
+    case 128..=191 => "continuation",
+    case 192..=255 => "lead",
+  };
+}
+
+function sign(n: i8): string {
+  return match (n) {
+    case -128..=-1 => "negative",
+    case 0 => "zero",
+    case 1..=127 => "positive",
+  };
+}
+
+function maybe(n: i64 | null): string {
+  return match (n) {
+    case null => "none",
+    case 1..=5 => "few",
+    case _ => "many",
+  };
+}
+
+function main() {
+  const bytes: u8[] = [65, 128, 200, 255];
+  for (const b of bytes) console.log(byte(b));
+  const signs: i8[] = [-128, 0, 127];
+  for (const n of signs) console.log(sign(n));
+  console.log(maybe(null), maybe(3), maybe(9));
+}
+// expect: ascii
+// expect: continuation
+// expect: lead
+// expect: lead
+// expect: negative
+// expect: zero
+// expect: positive
+// expect: none few many
+// case: match_range_missing
+function f(n: u8): string {
+  return match (n) {
+    case 0..=99 => "small",
+    case 150 => "middle",
+    case 200..=255 => "big",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this match doesn't cover 100..=149; add 'case 100..=149 =>', or 'case _ =>' for the rest
+// case: match_range_missing_end
+function f(n: i64): string {
+  return match (n) {
+    case -9223372036854775808..=0 => "low",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this match doesn't cover 1..=9223372036854775807
+// case: match_range_empty
+function f(n: i64): string {
+  return match (n) {
+    case 9..=0 => "never",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this range matches nothing, since its start is above its end
+// case: match_range_too_wide
+function f(n: u8): string {
+  return match (n) {
+    case 0..=300 => "any",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this range reaches past what a 'u8' holds, 0..=255
+// case: match_range_mixed_ends
+function f(n: i64): string {
+  return match (n) {
+    case 0..='z' => "odd",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: each end of this range must be an integer, as in 0..=9
+// case: match_range_long_character
+function f(c: string): string {
+  return match (c) {
+    case 'a'..='zz' => "odd",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f("a"));
+}
+// error: each end of this range must be a string of one character, as in 'a'..='z'
+// case: match_range_wrong_type
+function f(c: string): string {
+  return match (c) {
+    case 0..=9 => "digit",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f("a"));
+}
+// error: this pattern can never match a 'string'
+// case: match_template
+function route(line: string): string {
+  return match (line) {
+    case `get /users/${id}` => "user " + id,
+    case `get ${path}` => "get " + path,
+    case `${verb} ${path}?${query}` => verb + " " + path + " with " + query,
+    case `${name}.fsh` => "source " + name,
+    case `ping` => "pong",
+    case _ => "unknown",
+  };
+}
+
+function prefixed(s: string | null): string {
+  return match (s) {
+    case null => "nothing",
+    case `#${_}` => "comment",
+    case _ => "text",
+  };
+}
+
+function main() {
+  for (const line of ["get /users/7", "get /", "get ", "put /a?x=1", "main.fsh", ".fsh", "ping", "pings", "naïve 😀?ü"]) {
+    console.log(`[${route(line)}]`);
+  }
+  console.log(prefixed(null), prefixed("#x"), prefixed("x"));
+}
+// expect: [user 7]
+// expect: [get /]
+// expect: [get ]
+// expect: [put /a with x=1]
+// expect: [source main]
+// expect: [source ]
+// expect: [pong]
+// expect: [unknown]
+// expect: [naïve 😀 with ü]
+// expect: nothing comment text
+// case: match_template_owned
+function tail(words: string[]): string[] {
+  let out: string[] = [];
+  for (const w of words) {
+    const t = match (w) {
+      case `re${rest}` => rest,
+      case _ => w,
+    };
+    out.push(t);
+  }
+  return out;
+}
+
+function main() {
+  console.log(tail(["redo", "make", "re"]).join(","));
+}
+// expect: do,make,
+// case: match_template_adjacent
+function f(s: string): string {
+  return match (s) {
+    case `${a}${b}` => a + b,
+    case _ => "",
+  };
+}
+
+function main() {
+  console.log(f("ab"));
+}
+// error: two holes in a template pattern need text between them
+// case: match_template_hole
+function f(s: string): string {
+  return match (s) {
+    case `get ${s.length}` => "odd",
+    case _ => "",
+  };
+}
+
+function main() {
+  console.log(f("ab"));
+}
+// error: a template pattern's holes are names or '_'
+// case: match_template_not_string
+function f(n: i64): string {
+  return match (n) {
+    case `${x}` => x,
+    case _ => "",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this pattern can never match a 'i64'
+// case: match_template_cover
+function f(s: string): string {
+  return match (s) {
+    case `${x}` => x,
+  };
+}
+
+function main() {
+  console.log(f("ab"));
+}
+// error: this match doesn't cover every 'string'
+// case: match_class_patterns
+class Circle {
+  radius: f64;
+  constructor(radius: f64) { this.radius = radius; }
+}
+class Rect {
+  w: f64;
+  h: f64;
+  constructor(w: f64, h: f64) { this.w = w; this.h = h; }
+}
+class Dot {
+  constructor() {}
+}
+type Shape = Circle | Rect | Dot;
+
+function area(s: Ref<Shape>): f64 {
+  return match (s) {
+    case Circle({ radius }) => 3.0 * radius * radius,
+    case Rect({ w, h: 1.0 }) => w,
+    case Rect({ w, h }) => w * h,
+    case Dot() => 0.0,
+  };
+}
+
+function name(s: Shape): string {
+  return match (s) {
+    case Circle({ radius: 1.0 }) => "unit circle",
+    case Circle(_) => "circle",
+    case Rect({}) => "rect",
+    case _ => "other",
+  };
+}
+
+function main() {
+  const shapes: Shape[] = [new Circle(2.0), new Rect(3.0, 1.0), new Rect(2.0, 5.0), new Dot()];
+  for (const s of shapes) console.log(area(s));
+  console.log(name(new Circle(1.0)), name(new Circle(3.0)), name(new Rect(1.0, 1.0)), name(new Dot()));
+}
+// expect: 12
+// expect: 3
+// expect: 10
+// expect: 0
+// expect: unit circle circle rect other
+// case: match_class_missing
+class Circle {
+  radius: f64;
+  constructor(radius: f64) { this.radius = radius; }
+}
+class Rect {
+  w: f64;
+  constructor(w: f64) { this.w = w; }
+}
+
+function f(s: Circle | Rect): string {
+  return match (s) {
+    case Circle({ radius }) => "circle " + radius,
+  };
+}
+
+function main() {
+  console.log(f(new Circle(1.0)));
+}
+// error: this match doesn't cover Rect(); add 'case Rect() =>'
+// case: match_class_not_member
+class Circle {
+  radius: f64;
+  constructor(radius: f64) { this.radius = radius; }
+}
+class Rect {
+  w: f64;
+  constructor(w: f64) { this.w = w; }
+}
+
+function f(s: Circle): string {
+  return match (s) {
+    case Rect({ w }) => "rect",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(new Circle(1.0)));
+}
+// error: this pattern can never match a 'Circle'
+// case: match_class_two_args
+class Circle {
+  radius: f64;
+  constructor(radius: f64) { this.radius = radius; }
+}
+
+function f(s: Circle | null): string {
+  return match (s) {
+    case Circle(r, q) => "circle",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(new Circle(1.0)));
+}
+// error: a class pattern takes the fields it tests as one object pattern
+// case: match_type_patterns
+function show(v: i64 | string | boolean): string {
+  return match (v) {
+    case n: i64 => "number " + (n + 1),
+    case s: string => "text " + s.length,
+    case _: boolean => "flag",
+  };
+}
+
+function maybe(v: string | f64 | null): string {
+  return match (v) {
+    case null => "none",
+    case x: f64 => "float " + x,
+    case s: string => s,
+  };
+}
+
+function wide(v: Ref<i64 | string | boolean>): string {
+  return match (v) {
+    case x: i64 | boolean => "scalar",
+    case s: string => "text " + s,
+  };
+}
+
+function main() {
+  console.log(show(41), show("abc"), show(true));
+  console.log(maybe(null), maybe(1.5), maybe("hi"));
+  const a: i64 | string | boolean = false;
+  const b: i64 | string | boolean = "s";
+  console.log(wide(a), wide(b));
+}
+// expect: number 42 text 3 flag
+// expect: none float 1.5 hi
+// expect: scalar text s
+// case: match_type_patterns_owned
+function names(xs: (string | i64)[]): string[] {
+  let out: string[] = [];
+  for (const x of xs) {
+    const name = match (x) {
+      case s: string => s,
+      case n: i64 => `#${n}`,
+    };
+    out.push(name);
+  }
+  return out;
+}
+
+function main() {
+  console.log(names(["a", 2, "c"]).join(","));
+}
+// expect: a,#2,c
+// case: match_type_patterns_missing
+function f(v: i64 | string | boolean): string {
+  return match (v) {
+    case n: i64 => "number",
+    case s: string => "text",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this match doesn't cover true; add 'case true =>', or 'case _ =>' for the rest
+// case: match_type_patterns_never
+function f(v: i64 | string): string {
+  return match (v) {
+    case b: boolean => "flag",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this pattern can never match a
+// case: match_at_bindings
+function status(code: i64): string {
+  return match (code) {
+    case c @ 200..=299 => "ok " + c,
+    case c @ (301 | 302) => "moved " + c,
+    case c @ 400..=499 => "client error " + c,
+    case c => "other " + c,
+  };
+}
+
+type Pair = { a: i64; b: i64 };
+
+function pair(p: Pair): string {
+  return match (p) {
+    case whole @ { a: 0, b } => "zero first, b " + b + ", sum " + (whole.a + whole.b),
+    case { a, b } => "" + a + b,
+  };
+}
+
+function word(w: string): string {
+  return match (w) {
+    case s @ `re${_}` => "again: " + s,
+    case s @ 'a'..='z' => "letter: " + s,
+    case s => "word: " + s,
+  };
+}
+
+function main() {
+  for (const c of [204, 302, 404, 500]) console.log(status(c));
+  console.log(pair({ a: 0, b: 5 }), pair({ a: 1, b: 2 }));
+  console.log(word("redo"), word("q"), word("go"));
+}
+// expect: ok 204
+// expect: moved 302
+// expect: client error 404
+// expect: other 500
+// expect: zero first, b 5, sum 5 12
+// expect: again: redo letter: q word: go
+// case: match_at_moves_twice
+type Named = { name: string; id: i64 };
+
+function make(): Named {
+  return { name: "a", id: 1 };
+}
+
+function f(): string {
+  return match (make()) {
+    case whole @ { name } => name,
+  };
+}
+
+function main() {
+  console.log(f());
+}
+// error: isn't Copy, so it can't be bound by '@' and by names inside the pattern both
+// case: match_matches_expression
+type Event = { kind: "click"; x: i64; y: i64 } | { kind: "key"; code: string };
+
+function describe(e: Ref<Event>): string {
+  if (e matches { kind: "click", x, y }) {
+    if (x < 0) return "offscreen";
+    return "click at " + x + "," + y;
+  } else if (e matches { kind: "key", code: "Enter" }) {
+    return "enter";
+  }
+  return "other";
+}
+
+function count(xs: (i64 | null)[]): i64 {
+  let n = 0;
+  for (const x of xs) {
+    if (x matches Some(v)) {
+      if (v > 100) break;
+      n += v;
+    }
+  }
+  return n;
+}
+
+function main() {
+  const events: Event[] = [{ kind: "click", x: 1, y: 2 }, { kind: "click", x: -1, y: 0 }, { kind: "key", code: "Enter" }, { kind: "key", code: "a" }];
+  for (const e of events) console.log(describe(e));
+  console.log(count([1, null, 2, 500, 3]));
+  const n: i64 = 404;
+  const big = n matches 400..=499;
+  const word: string = "abc";
+  console.log(big, n matches 0, word matches 'a'..='z', [1, 2] matches [_, 2]);
+}
+// expect: click at 1,2
+// expect: offscreen
+// expect: enter
+// expect: other
+// expect: 3
+// expect: true false false true
+// case: match_matches_borrows
+type Named = { name: string; tags: string[] };
+
+function main() {
+  let n: Named = { name: "a", tags: ["x"] };
+  if (n matches { name, tags: [only] }) {
+    console.log(name, only);
+  }
+  n.name = "b";
+  console.log(n.name);
+}
+// expect: a x
+// expect: b
+// case: match_matches_binding_outside_if
+function main() {
+  const v: i64 | null = 3;
+  const ok = v matches Some(x);
+  console.log(ok);
+}
+// error: a 'matches' pattern can bind names only as the whole condition of an 'if'
+// case: match_matches_binding_scope
+function main() {
+  const v: i64 | null = 3;
+  if (v matches Some(x)) console.log(x);
+  console.log(x);
+}
+// error: cannot find name 'x'
+// case: match_alternatives_bind
+enum Shape {
+  Circle(f64),
+  Square(f64),
+  Rect(f64, f64),
+  Label(string),
+  Note(string),
+}
+
+type Tagged = { kind: "c"; r: i64 } | { kind: "s"; r: i64 } | { kind: "t"; w: i64 };
+
+function size(s: Ref<Shape>): f64 {
+  return match (s) {
+    case Circle(r) | Square(r) => r,
+    case Rect(w, _) => w,
+    case Label(_) | Note(_) => 0.0,
+  };
+}
+
+function text(s: Shape): string {
+  return match (s) {
+    case Label(t) | Note(t) => t,
+    case _ => "-",
+  };
+}
+
+function width(t: Tagged): i64 {
+  return match (t) {
+    case { kind: "c", r } | { kind: "s", r } => r,
+    case { kind: "t", w } => w * 10,
+  };
+}
+
+function main() {
+  console.log(size(Shape.Circle(1.5)), size(Shape.Square(2.5)), size(Shape.Rect(3.0, 4.0)));
+  console.log(text(Shape.Label("la" + "bel")), text(Shape.Note("no" + "te")), text(Shape.Circle(1.0)));
+  const notes = [Shape.Note("k" + 1), Shape.Label("kept" + 2)];
+  for (const n of notes) {
+    match (n) {
+      case Label(t) | Note(t) if t.length > 4 => console.log("long", t),
+      case Label(t) | Note(t) => console.log("short", t),
+      case _ => {},
+    }
+  }
+  console.log(width({ kind: "c", r: 1 }), width({ kind: "s", r: 2 }), width({ kind: "t", w: 3 }));
+  const tag: Tagged = { kind: "s", r: 7 };
+  if (tag matches { kind: "c", r } | { kind: "s", r }) console.log("round", r);
+  for (let i = 0; i < 3; i++) {
+    const taken = match (make(i)) {
+      case Label(t) | Note(t) => t,
+      case Circle(r) | Square(r) => `${r}`,
+      case _ => "rect",
+    };
+    console.log(taken);
+  }
+}
+
+function make(i: i64): Shape {
+  if (i === 0) return Shape.Note("moved" + i);
+  if (i === 1) return Shape.Square(0.5);
+  return Shape.Rect(1.0, 2.0);
+}
+// expect: 1.5 2.5 3
+// expect: label note -
+// expect: short k1
+// expect: long kept2
+// expect: 1 2 30
+// expect: round 7
+// expect: moved0
+// expect: 0.5
+// expect: rect
+// case: match_alternatives_missing_name
+enum Shape {
+  Circle(f64),
+  Square(f64),
+}
+
+function size(s: Shape): f64 {
+  return match (s) {
+    case Circle(r) | Square(_) => 1.0,
+  };
+}
+
+function main() {
+  console.log(size(Shape.Circle(1.0)));
+}
+// error: this alternative doesn't bind 'r', which the first does
+// case: match_alternatives_extra_name
+enum Shape {
+  Circle(f64),
+  Square(f64),
+}
+
+function size(s: Shape): f64 {
+  return match (s) {
+    case Circle(_) | Square(r) => r,
+  };
+}
+
+function main() {
+  console.log(size(Shape.Circle(1.0)));
+}
+// error: 'r' isn't bound by the first alternative
+// case: match_alternatives_other_type
+enum Value {
+  Int(i64),
+  Text(string),
+}
+
+function show(v: Value): string {
+  return match (v) {
+    case Int(x) | Text(x) => `${x}`,
+  };
+}
+
+function main() {
+  console.log(show(Value.Int(1)));
+}
+// error: here but a 'i64' in the first alternative
+// case: match_object_rest
+type Event = { kind: "move"; x: i64; y: i64; by: string } | { kind: "quit"; code: i64 };
+
+class Point {
+  x: i64;
+  y: i64;
+  label: string;
+  private seen: i64;
+  constructor(x: i64, y: i64, label: string) {
+    this.x = x;
+    this.y = y;
+    this.label = label;
+    this.seen = 0;
+  }
+}
+
+function describe(e: Event): string {
+  return match (e) {
+    case { kind: "move", x, ...others } => `${x} ${others.y} ${others.by}`,
+    case { kind: "quit", ...others } => `quit ${others.code}`,
+  };
+}
+
+function make(i: i64): Event {
+  if (i === 0) return { kind: "move", x: 1, y: 2, by: "made" + i };
+  return { kind: "quit", code: i };
+}
+
+function main() {
+  console.log(describe({ kind: "move", x: 3, y: 4, by: "me" + 1 }));
+  console.log(describe({ kind: "quit", code: 9 }));
+  for (let i = 0; i < 2; i++) {
+    const by = match (make(i)) {
+      case { kind: "move", ...rest } if rest.x > 5 => "far",
+      case { kind: "move", ...rest } => rest.by,
+      case { kind: "quit", ...rest } => `code ${rest.code}`,
+    };
+    console.log(by);
+  }
+  for (let i = 0; i < 1; i++) {
+    match (make(i)) {
+      case { kind: "move", x, ...rest } => {
+        const kept = rest;
+        console.log(x, kept.y, kept.by);
+      },
+      case _ => {},
+    }
+  }
+  const p = new Point(5, 6, "pt" + 1);
+  match (p) {
+    case { x, ...more } => console.log(x, more.y, more.label),
+  }
+}
+// expect: 3 4 me1
+// expect: quit 9
+// expect: made0
+// expect: code 1
+// expect: 1 2 made0
+// expect: 5 6 pt1
+// case: match_object_rest_several_shapes
+type Ev = { kind: "a"; n: i64 } | { kind: "b"; n: i64 };
+
+function count(e: Ev): i64 {
+  return match (e) {
+    case { n, ...more } => n,
+  };
+}
+
+function main() {
+  console.log(count({ kind: "a", n: 1 }));
+}
+// error: '...' takes the other fields of one shape, and this pattern can match several
+// case: match_regex
+function who(s: string): string {
+  return match (s) {
+    case /^(?<user>\w+)@(?<host>[\w.]+)$/ => user + " at " + host,
+    case /^\d+$/ => "number",
+    case /^hello$/i => "greeting",
+    case _ => "other",
+  };
+}
+
+function main() {
+  for (const s of ["ann@example.com", "42", "HeLLo", "hi there", "@x"]) console.log(who(s));
+}
+// expect: ann at example.com
+// expect: number
+// expect: greeting
+// expect: other
+// expect: other
+// case: match_regex_optional
+function pair(s: string): string {
+  return match (s) {
+    case /^(?<key>\w+)(?:=(?<value>\w*))?$/ => `${key}:${value ?? "none"}`,
+    case _ => "bad",
+  };
+}
+
+function digit(s: string): string {
+  return match (s) {
+    case /^(?:(?<d>\d)x|y(?<d>\d))$/ => d ?? "?",
+    case _ => "-",
+  };
+}
+
+function main() {
+  console.log(pair("a=1"), pair("b"), pair("c="), pair("=d"));
+  console.log(digit("1x"), digit("y2"), digit("yx"));
+}
+// expect: a:1 b:none c: bad
+// expect: 1 2 -
+// case: match_regex_union
+function kind(v: string | i64 | null): string {
+  return match (v) {
+    case null => "nothing",
+    case /^(?<first>\w)/ => "word starting " + first,
+    case n: i64 => `number ${n}`,
+    case _ => "text",
+  };
+}
+
+function main() {
+  console.log(kind(null), "|", kind("fish"), "|", kind(7), "|", kind(" "));
+}
+// expect: nothing | word starting f | number 7 | text
+// case: match_regex_guard_or
+function size(s: string): string {
+  return match (s) {
+    case /^(?<n>\d+)$/ if n.length > 2 => "long " + n,
+    case /^(?<n>\d+)$/ => "short " + n,
+    case /^a(?<x>\d)$/ | /^b(?<x>\d)$/ => "tagged " + x,
+    case _ => "none",
+  };
+}
+
+function main() {
+  for (const s of ["12345", "12", "a1", "b2", "c3"]) console.log(size(s));
+}
+// expect: long 12345
+// expect: short 12
+// expect: tagged 1
+// expect: tagged 2
+// expect: none
+// case: match_regex_owned
+function users(lines: string[]): string[] {
+  let out: string[] = [];
+  for (const line of lines) {
+    const u = match (line) {
+      case /^(?<name>[a-z]+)@/ => name,
+      case _ => "?",
+    };
+    out.push(u);
+  }
+  return out;
+}
+
+function main() {
+  console.log(users(["ann@a", "bob@b", "nope"]).join(","));
+}
+// expect: ann,bob,?
+// case: match_regex_escapes
+function f(s: string): string {
+  return match (s) {
+    case /^\(?<x>[(?<y>)]$/ => "literal",
+    case _ => "no",
+  };
+}
+
+function main() {
+  console.log(f("(<x>y"), f("<x>)"), f("x"));
+}
+// expect: literal literal no
+// case: match_regex_not_string
+function f(n: i64): string {
+  return match (n) {
+    case /^(?<x>\d+)$/ => x,
+    case _ => "",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this pattern can never match a 'i64'
+// case: match_regex_cover
+function f(s: string): string {
+  return match (s) {
+    case /(?<x>.*)/ => x,
+  };
+}
+
+function main() {
+  console.log(f("ab"));
+}
+// error: this match doesn't cover every 'string'
+// case: match_regex_comptime
+function f(s: string): string {
+  return match (s) {
+    case /^a/ => "a",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(comptime f("abc"));
+}
+// error: regex patterns in a match aren't supported in comptime code yet
+// case: match_tuple_patterns
+// A tuple pattern tests and binds each element by position.
+function where(p: [i64, i64]): string {
+  return match (p) {
+    case [0, 0] => "origin",
+    case [0, y] => "on y at " + y,
+    case [x, 0] => "on x at " + x,
+    case [, y] => "off axis, y " + y,
+  };
+}
+function nested(t: [[i64, i64], boolean]): i64 {
+  return match (t) {
+    case [[0, y], true] => y,
+    case [[x, _], true] => x,
+    case [_, false] => -1,
+  };
+}
+function maybe(o: [i64, string] | null): string {
+  return match (o) {
+    case [1, s] => "one " + s,
+    case [_, s] => "other " + s,
+    case null => "none",
+  };
+}
+function sized(t: [i64] | [i64, i64]): i64 {
+  return match (t) {
+    case [a] => a,
+    case [a, b] => a + b,
+  };
+}
+function main() {
+  console.log(where([0, 0]), "|", where([0, 4]), "|", where([3, 0]), "|", where([1, 2]));
+  console.log(nested([[0, 5], true]), nested([[7, 5], true]), nested([[7, 5], false]));
+  console.log(maybe([1, "a" + 1]), "|", maybe([2, "b" + 2]), "|", maybe(null));
+  console.log(sized([4]), sized([4, 5]));
+  const owned: [string, i64] = ["s" + 1, 2];
+  match (owned) {
+    case [s, n] => console.log(s, n),
+  }
+}
+// expect: origin | on y at 4 | on x at 3 | off axis, y 2
+// expect: 5 7 -1
+// expect: one a1 | other b2 | none
+// expect: 4 9
+// expect: s1 2
+// case: match_tuple_exhaustive
+// Every combination of the elements covered needs no catch-all.
+function both(t: [boolean, boolean]): string {
+  return match (t) {
+    case [true, true] => "tt",
+    case [true, false] => "tf",
+    case [false, _] => "f",
+  };
+}
+function main() {
+  console.log(both([true, true]), both([true, false]), both([false, true]));
+}
+// expect: tt tf f
+// case: match_tuple_missing
+function both(t: [boolean, boolean]): string {
+  return match (t) {
+    case [false, _] => "f",
+    case [true, true] => "tt",
+  };
+}
+function main() {
+  console.log(both([true, true]));
+}
+// error: this match doesn't cover [true, false]; add 'case [true, false] =>', or 'case _ =>' for the rest
+// case: match_tuple_length
+function f(t: [i64, i64]): i64 {
+  return match (t) {
+    case [a, b, c] => a,
+    case _ => 0,
+  };
+}
+function main() {
+  console.log(f([1, 2]));
+}
+// error: this pattern can never match a '[i64, i64]'

@@ -22,10 +22,10 @@ async function main(): Promise<void> {
   }
 }
 // case: fs_unknown_member
-// error: 'std:fs/promises' has no export named 'readdir'
+// error: 'std:fs/promises' has no export named 'opendir'
 import * as fs from "node:fs/promises";
 async function main(): Promise<void> {
-  fs.readdir(".");
+  fs.opendir(".");
 }
 // case: fs_encoding_shadowed
 // expect: x:utf8
@@ -63,9 +63,9 @@ async function main(): Promise<void> throws IoError {
   console.log(existsSync("/tmp/fish-sync-in-async.txt"), readFileSync("/tmp/fish-sync-in-async.txt", "utf8"));
 }
 // case: fs_sync_unknown_member
-// error: 'std:fs' has no export named 'appendFileSync'
+// error: 'std:fs' has no export named 'watchFile'
 import * as fs from "node:fs";
-function main(): void { fs.appendFileSync("x"); }
+function main(): void { fs.watchFile("x"); }
 // case: fs_read_sync_offset_without_length
 // error: no overload of 'readSync' takes (i64, Uint8Array, i64)
 import { readSync } from "node:fs";
@@ -104,6 +104,237 @@ function main(): void throws IoError {
   names.sort();
   console.log(names.join(","), readdirSync(dir, { withFileTypes: false }).length);
   rmSync(dir, { recursive: true });
+}
+// case: fs_readdir_recursive
+// expect: a,a/b,a/b/c.txt,a/x.txt,link,top.txt
+// expect: a/b/c.txt true
+// expect: link false true
+// expect: 6 a,a/b,a/b/c.txt,a/x.txt,link,top.txt
+// expect: 6 true
+// A recursive read gives paths relative to the directory, and walks into no link to a directory.
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
+import { readdir } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-readdir-");
+  mkdirSync(dir + "/a/b", { recursive: true });
+  writeFileSync(dir + "/a/b/c.txt", "c");
+  writeFileSync(dir + "/a/x.txt", "x");
+  writeFileSync(dir + "/top.txt", "t");
+  symlinkSync("a", dir + "/link");
+  let names = readdirSync(dir, { recursive: true });
+  names.sort();
+  console.log(names.join(","));
+  const entries = readdirSync(dir, { withFileTypes: true, recursive: true });
+  for (const e of entries) if (e.name === "c.txt") console.log(e.parentPath.slice((dir.length as i64) + 1) + "/" + e.name, e.isFile());
+  for (const e of entries) if (e.name === "link") console.log(e.name, e.isDirectory(), e.isSymbolicLink());
+  let viaPromise = await readdir(dir, { recursive: true });
+  viaPromise.sort();
+  console.log(viaPromise.length, viaPromise.join(","));
+  const typed = await fsp.readdir(dir, { withFileTypes: true, recursive: true });
+  console.log(typed.length, typed.some((e) => e.name === "b" && e.isDirectory()));
+  rmSync(dir, { recursive: true });
+}
+// case: fs_readdir_file_types_not_literal
+// error: 'readdir' takes withFileTypes as a literal, true or false
+import { readdir } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const typed = process.argv.length > 5;
+  const _names = await readdir(".", { withFileTypes: typed });
+}
+// case: fs_cp_recursive
+// expect: ERR_FS_EISDIR Recursive option is required to copy a directory: cp returned EISDIR (<dir>/src is a directory (not copied)) <dir>/src
+// expect: a.txt,link,sub b <dir>/src/a.txt 2000000
+// expect: a
+// expect: ERR_FS_CP_EEXIST Target already exists: cp returned EEXIST (<dir>/out/a.txt already exists) <dir>/out/a.txt
+// expect: ERR_FS_CP_EINVAL Invalid src or dest: cp returned EINVAL (cannot copy <dir>/src to a subdirectory of self <dir>/src/sub/inner) <dir>/src/sub/inner
+// expect: ERR_FS_CP_EINVAL Invalid src or dest: cp returned EINVAL (src and dest cannot be the same) <dir>/src/
+// expect: ERR_FS_CP_DIR_TO_NON_DIR Cannot overwrite non-directory with directory: cp returned ENOTDIR (cannot overwrite non-directory <dir>/out/a.txt with directory <dir>/src) <dir>/out/a.txt
+// expect: ERR_FS_CP_NON_DIR_TO_DIR Cannot overwrite directory with non-directory: cp returned EISDIR (cannot overwrite directory <dir>/out/sub with non-directory <dir>/src/a.txt) <dir>/out/sub
+// A tree copied with its link and times, an existing file kept without force, and a directory
+// never copied into itself.
+import { cpSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+function shown(e: IoError, dir: string): string {
+  return e.code + " " + e.message.replaceAll(dir, "<dir>");
+}
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-cp-");
+  mkdirSync(dir + "/src/sub", { recursive: true });
+  writeFileSync(dir + "/src/a.txt", "a");
+  writeFileSync(dir + "/src/sub/b.txt", "b");
+  symlinkSync("a.txt", dir + "/src/link");
+  utimesSync(dir + "/src/a.txt", 1000, 2000);
+  try {
+    cpSync(dir + "/src", dir + "/out");
+  } catch (e) {
+    console.log(shown(e, dir));
+  }
+  cpSync(dir + "/src", dir + "/out", { recursive: true, preserveTimestamps: true });
+  let names = readdirSync(dir + "/out");
+  names.sort();
+  console.log(names.join(","), readFileSync(dir + "/out/sub/b.txt", "utf8"), readlinkSync(dir + "/out/link").replaceAll(dir, "<dir>"), statSync(dir + "/out/a.txt").mtimeMs);
+  writeFileSync(dir + "/src/a.txt", "new");
+  cpSync(dir + "/src/a.txt", dir + "/out/a.txt", { force: false });
+  console.log(readFileSync(dir + "/out/a.txt", "utf8"));
+  const attempts: [string, string, boolean][] = [["/src/a.txt", "/out/a.txt", false], ["/src", "/src/sub/inner", true], ["/src", "/src/", true], ["/src", "/out/a.txt", true], ["/src/a.txt", "/out/sub", true]];
+  for (const [from, to, recursive] of attempts) {
+    try {
+      cpSync(dir + from, dir + to, { recursive, force: recursive, errorOnExist: true });
+    } catch (e) {
+      console.log(shown(e, dir));
+    }
+  }
+  rmSync(dir, { recursive: true });
+}
+// case: fs_cp_async
+// expect: new
+// cp is cpSync on the blocking pool, overwriting by default.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cp } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-cp-");
+  writeFileSync(dir + "/a.txt", "new");
+  writeFileSync(dir + "/b.txt", "old");
+  await cp(dir + "/a.txt", dir + "/b.txt");
+  console.log(readFileSync(dir + "/b.txt", "utf8"));
+  rmSync(dir, { recursive: true });
+}
+// case: fs_append_sync
+// expect: false
+// expect: one,two,three,four,five
+// appendFileSync makes a missing file, then adds to its end; an encoding of "utf8" is dropped.
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-append-");
+  const p = dir + "/log.txt";
+  console.log(existsSync(p));
+  appendFileSync(p, "one,");
+  appendFileSync(p, "two,", "utf8");
+  appendFileSync(p, "three,", { encoding: "utf8" });
+  appendFileSync(p, new TextEncoder().encode("four,"));
+  appendFileSync(p, "");
+  appendFileSync(p, "five");
+  console.log(readFileSync(p, "utf8"));
+  rmSync(dir, { recursive: true });
+}
+// case: fs_append_async
+// expect: start,one,two
+// expect: ENOENT
+// appendFile is appendFileSync on the blocking pool.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-append-");
+  writeFileSync(dir + "/a.txt", "start,");
+  await appendFile(dir + "/a.txt", "one,");
+  await appendFile(dir + "/a.txt", "two", "utf8");
+  console.log(readFileSync(dir + "/a.txt", "utf8"));
+  try {
+    await appendFile(dir + "/missing/a.txt", "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  rmSync(dir, { recursive: true });
+}
+// case: fs_append_encoding_unknown
+// error: 'appendFileSync' knows the "utf8" encoding so far, not "latin1"
+import { appendFileSync } from "node:fs";
+function main(): void throws IoError {
+  appendFileSync("x", "y", "latin1");
+}
+// case: fs_directory_operations
+// expect: <dir>/a true
+// expect: EEXIST EEXIST: file already exists, mkdir '<dir>/a'
+// expect: x
+// expect: EEXIST EEXIST: file already exists, copyfile '<dir>/a/b/c/x.txt' -> '<dir>/y.txt'
+// expect: false x x.txt
+// expect: ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) <dir>/b
+// expect: ENOENT ENOENT: no such file or directory, lstat '<dir>/missing'
+// expect: a,z.txt
+// expect: false
+// A recursive mkdir gives the first directory it made, and nothing when all were there; rm takes
+// a directory only with recursive, and a missing path only with force.
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+function shown(e: IoError, dir: string): string {
+  return e.code + " " + e.message.replaceAll(dir, "<dir>");
+}
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-dirops-");
+  console.log(mkdirSync(dir + "/a/b/c", { recursive: true })?.replaceAll(dir, "<dir>"), mkdirSync(dir + "/a/b", { recursive: true }) === undefined);
+  try {
+    mkdirSync(dir + "/a");
+  } catch (e) {
+    console.log(shown(e, dir));
+  }
+  writeFileSync(dir + "/a/b/c/x.txt", "x");
+  writeFileSync(dir + "/y.txt", "y");
+  copyFileSync(dir + "/a/b/c/x.txt", dir + "/y.txt");
+  console.log(readFileSync(dir + "/y.txt", "utf8"));
+  try {
+    copyFileSync(dir + "/a/b/c/x.txt", dir + "/y.txt", constants.COPYFILE_EXCL);
+  } catch (e) {
+    console.log(shown(e, dir));
+  }
+  renameSync(dir + "/y.txt", dir + "/z.txt");
+  renameSync(dir + "/a/b", dir + "/b");
+  console.log(existsSync(dir + "/y.txt"), readFileSync(dir + "/z.txt", "utf8"), readdirSync(dir + "/b/c").join(","));
+  for (const path of ["/b", "/missing"]) {
+    try {
+      rmSync(dir + path);
+    } catch (e) {
+      console.log(shown(e, dir));
+    }
+  }
+  rmSync(dir + "/missing", { force: true });
+  rmSync(dir + "/b", { recursive: true });
+  let names = readdirSync(dir);
+  names.sort();
+  console.log(names.join(","));
+  rmSync(dir, { recursive: true });
+  console.log(existsSync(dir));
+}
+// case: fs_directory_operations_async
+// expect: <dir>/a true
+// expect: x
+// expect: EEXIST
+// expect: false x.txt
+// expect: ERR_FS_EISDIR
+// expect: c,z.txt
+// expect: false
+// The promise forms are the sync ones on the blocking pool.
+import { constants, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFile, mkdir, readdir, rename, rm } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-dirops-");
+  const made = await mkdir(dir + "/a/b/c", { recursive: true });
+  const again = await mkdir(dir + "/a/b", { recursive: true });
+  console.log(made?.replaceAll(dir, "<dir>"), again === undefined);
+  writeFileSync(dir + "/x.txt", "x");
+  writeFileSync(dir + "/y.txt", "y");
+  await copyFile(dir + "/x.txt", dir + "/y.txt");
+  console.log(readFileSync(dir + "/y.txt", "utf8"));
+  try {
+    await copyFile(dir + "/x.txt", dir + "/y.txt", constants.COPYFILE_EXCL);
+  } catch (e) {
+    console.log(e.code);
+  }
+  await rename(dir + "/y.txt", dir + "/z.txt");
+  await rename(dir + "/x.txt", dir + "/a/b/c/x.txt");
+  await rename(dir + "/a/b/c", dir + "/c");
+  const listed = await readdir(dir + "/c");
+  console.log(existsSync(dir + "/y.txt"), listed.join(","));
+  try {
+    await rm(dir + "/a");
+  } catch (e) {
+    console.log(e.code);
+  }
+  await rm(dir + "/missing", { force: true });
+  await rm(dir + "/a", { recursive: true });
+  let names = await readdir(dir);
+  names.sort();
+  console.log(names.join(","));
+  await rm(dir, { recursive: true });
+  console.log(existsSync(dir));
 }
 // case: fs_readdir_file_types_missing
 // expect: ENOENT
@@ -194,6 +425,23 @@ function main(): void throws IoError {
   closeSync(r);
   rmSync(dir, { recursive: true });
 }
+// case: fs_fsync
+// expect: synced hello
+// expect: EBADF fsync
+// expect: EBADF fdatasync
+import { closeSync, fdatasyncSync, fsyncSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-fsync-");
+  const fd = openSync(dir + "/f", "w");
+  writeSync(fd, "hello");
+  fsyncSync(fd);
+  fdatasyncSync(fd);
+  closeSync(fd);
+  console.log("synced", readFileSync(dir + "/f", "utf8"));
+  try { fsyncSync(fd); } catch (e) { console.log(e.code, e.syscall); }
+  try { fdatasyncSync(fd); } catch (e) { console.log(e.code, e.syscall); }
+  rmSync(dir, { recursive: true });
+}
 // case: fs_handle_read_overflow_release
 // mode: release
 // expect: overflow: ERR_OUT_OF_RANGE
@@ -235,6 +483,49 @@ async function main(): Promise<void> throws IoError {
   await fh.close();
   rmSync(dir, { recursive: true });
 }
+// case: fs_handle_whole_file_methods
+// expect: 11 hello world
+// expect: rest: world
+// expect: lines: one|two||three
+// expect: stream: 15 0
+// A handle's whole-file reads start at its own position, and a line keeps no "\r\n".
+import { open } from "node:fs/promises";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-handle-"));
+  const file = join(dir, "data.txt");
+  const w = await open(file, "w");
+  await w.writeFile("hello world");
+  await w.datasync();
+  await w.close();
+  const r = await open(file);
+  const all = await r.readFile();
+  console.log(all.length, new TextDecoder().decode(all));
+  await r.close();
+  const p = await open(file);
+  let head: u8[] = new Array(6).fill(0 as u8);
+  const _got = await p.read(head, 0, 6, null);
+  const rest = await p.readFile();
+  console.log("rest:", new TextDecoder().decode(rest));
+  await p.close();
+  writeFileSync(file, "one\r\ntwo\n\nthree");
+  const l = await open(file);
+  let lines: string[] = [];
+  for await (const line of l.readLines()) lines.push(line);
+  console.log("lines:", lines.join("|"));
+  await l.close();
+  const s = await open(file);
+  let size = 0;
+  let empty = 0;
+  for await (const chunk of s.readableWebStream()) size += chunk.length as i64;
+  for await (const chunk of s.readableWebStream()) empty += chunk.length as i64;
+  console.log("stream:", size, empty);
+  await s.close();
+  rmSync(dir, { recursive: true });
+}
 // case: fs_detached_pool_job_at_shutdown
 // expect: exiting
 // Detached async file pool jobs in flight at shutdown must not UAF fsh_injected.ring (F-2493).
@@ -259,4 +550,249 @@ async function main() {
   }
   await yieldNow();
   console.log("exiting");
+}
+// case: fs_mkdtemp_disposable_sync
+// expect: true
+// expect: false
+// expect: false
+// expect: ENOENT: no such file or directory, mkdtemp '/nonexistent-fish-dir/x-XXXXXX'
+import { existsSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+function main(): void throws IoError {
+  let kept = "";
+  {
+    using dir = mkdtempDisposableSync(join(tmpdir(), "fish-temp-"));
+    writeFileSync(join(dir.path, "a.txt"), "hi");
+    kept = dir.path;
+    console.log(existsSync(join(kept, "a.txt")));
+  }
+  console.log(existsSync(kept));
+  let again = mkdtempDisposableSync(join(tmpdir(), "fish-temp-"));
+  again.remove();
+  again.remove();
+  console.log(existsSync(again.path));
+  try {
+    mkdtempDisposableSync("/nonexistent-fish-dir/x-");
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: fs_temp_file
+// expect: true true true
+// expect: false
+// expect: 0o600
+// expect: ENOENT
+import { existsSync, statSync, tempFile } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
+function main(): void throws IoError {
+  let kept = "";
+  {
+    using f = tempFile({ prefix: "fish-", suffix: ".fsh" });
+    kept = f.path;
+    console.log(f.path.endsWith(".fsh"), dirname(f.path) === tmpdir(), statSync(f.path).size === 0);
+  }
+  console.log(existsSync(kept));
+  using g = tempFile();
+  console.log(`0o${(statSync(g.path).mode & 0o777).toString(8)}`);
+  try {
+    tempFile({ dir: "/nonexistent-fish-dir" });
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: fs_mkdtemp_disposable_async
+// expect: true
+// expect: false
+// expect: false
+// expect: true
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdtempDisposable } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function main(): Promise<void> throws IoError {
+  let kept = "";
+  {
+    await using dir = await mkdtempDisposable(join(tmpdir(), "fish-temp-"));
+    kept = dir.path;
+    console.log(existsSync(kept));
+  }
+  console.log(existsSync(kept));
+  {
+    const dropped = await mkdtempDisposable(join(tmpdir(), "fish-temp-"));
+    kept = dropped.path;
+  }
+  console.log(existsSync(kept));
+  const plain = await mkdtemp(join(tmpdir(), "fish-temp-"));
+  console.log(existsSync(plain));
+}
+// case: fs_glob
+// expect: ["src/a/b/o.fsh","src/a/n.fsh","src/m.fsh"]
+// expect: ["src","src/a","src/a/b","src/a/b/o.fsh","src/a/n.fsh","src/m.fsh","src/x.ts"]
+// expect: ["src/a/b/o.fsh","src/a/n.fsh","src/m.fsh","top.fsh"]
+// expect: ["src/m.fsh","top.fsh"]
+// expect: ["src/a","src/m.fsh","src/x.ts"]
+// expect: ["src/.hid/p.fsh"]
+// expect: ["src/.hid/p.fsh","src/a/n.fsh"]
+// expect: []
+// expect: ["m.fsh"]
+// expect: ["src/m.fsh"]
+// expect: true
+import { mkdirSync, writeFileSync } from "node:fs";
+import { glob, mkdtempDisposable } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function found(pattern: string | string[], options: { cwd?: string; exclude?: string[] }): Promise<string[]> {
+  let paths: string[] = [];
+  for await (const p of glob(pattern, options)) paths.push(p);
+  paths.sort();
+  return paths;
+}
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-glob-"));
+  const cwd = dir.path.clone();
+  for (const d of ["src/a/b", "src/.hid", "node_modules/x"]) mkdirSync(join(cwd, d), { recursive: true });
+  for (const f of ["src/m.fsh", "src/a/n.fsh", "src/a/b/o.fsh", "src/.hid/p.fsh", "src/x.ts", "node_modules/x/q.fsh", "top.fsh"]) writeFileSync(join(cwd, f), "");
+  console.log(JSON.stringify(await found("src/**/*.fsh", { cwd })));
+  console.log(JSON.stringify(await found("src/**", { cwd })));
+  console.log(JSON.stringify(await found("**/*.fsh", { cwd, exclude: ["node_modules"] })));
+  console.log(JSON.stringify(await found(["*.fsh", "src/*.fsh", "top.fsh"], { cwd })));
+  console.log(JSON.stringify(await found("src/*", { cwd })));
+  console.log(JSON.stringify(await found("src/.hid/*", { cwd })));
+  console.log(JSON.stringify(await found("src/{a,.hid}/*.fsh", { cwd })));
+  console.log(JSON.stringify(await found("nope/*", { cwd })));
+  console.log(JSON.stringify(await found("*.fsh", { cwd: join(cwd, "src") })));
+  console.log(JSON.stringify(await found("./src/*.fsh", { cwd })));
+  const absolute = await found(join(cwd, "src/*.fsh"), {});
+  console.log(absolute.length === 1 && absolute[0] === join(cwd, "src/m.fsh"));
+}
+// case: fs_write_file_atomic_sync
+// expect: one 644
+// expect: hi 640
+// expect: 600
+// expect: true through
+// expect: ENOENT
+// expect: EISDIR
+// expect: a.txt,d,link
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileAtomicSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-atomic-"));
+  const file = join(dir, "a.txt");
+  writeFileAtomicSync(file, "one", { mode: 0o644 });
+  console.log(new TextDecoder().decode(readFileSync(file)), (statSync(file).mode & 0o777).toString(8));
+  chmodSync(file, 0o640);
+  writeFileAtomicSync(file, [104 as u8, 105 as u8]);
+  console.log(new TextDecoder().decode(readFileSync(file)), (statSync(file).mode & 0o777).toString(8));
+  writeFileAtomicSync(file, "m", { mode: 0o600 });
+  console.log((statSync(file).mode & 0o777).toString(8));
+  const link = join(dir, "link");
+  symlinkSync(file, link);
+  writeFileAtomicSync(link, "through");
+  console.log(lstatSync(link).isSymbolicLink(), new TextDecoder().decode(readFileSync(file)));
+  try {
+    writeFileAtomicSync(join(dir, "nope", "x"), "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  mkdirSync(join(dir, "d"));
+  try {
+    writeFileAtomicSync(join(dir, "d"), "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  let names = readdirSync(dir);
+  names.sort();
+  console.log(names.join(","));
+  rmSync(dir, { recursive: true, force: true });
+}
+// case: fs_write_file_atomic_async
+// expect: async
+import { mkdtempDisposable, readFileText, writeFileAtomic } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-atomic-"));
+  const file = join(dir.path, "a.txt");
+  await writeFileAtomic(file, "first");
+  await writeFileAtomic(file, "async");
+  const text = await readFileText(file);
+  console.log(text);
+}
+// case: fs_lock_file_sync
+// expect: true true
+// expect: EAGAIN EAGAIN
+// expect: free
+// expect: shared free EAGAIN
+// expect: released free
+// expect: ENOENT
+import { existsSync, lockFileSync, mkdtempDisposableSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
+function tryLock(path: string, shared: boolean): string {
+  try {
+    let lock = lockFileSync(path, { shared, wait: false });
+    lock.release();
+    return "free";
+  } catch (e) {
+    return e.code;
+  }
+}
+function main(): void throws IoError {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "fish-lock-"));
+  const path = join(dir.path, "app.lock");
+  {
+    using held = lockFileSync(path);
+    console.log(existsSync(path), held.path === path);
+    console.log(tryLock(path, false), tryLock(path, true));
+  }
+  console.log(tryLock(path, false));
+  {
+    using a = lockFileSync(path, { shared: true });
+    using b = lockFileSync(path, { shared: true });
+    console.log("shared", tryLock(path, true), tryLock(path, false));
+  }
+  let lock = lockFileSync(path);
+  lock.release();
+  lock.release();
+  console.log("released", tryLock(path, false));
+  try {
+    lockFileSync(join(dir.path, "missing", "x.lock"));
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: fs_lock_file_async
+// expect: held EAGAIN
+// expect: waited EAGAIN
+// expect: free
+import { lockFileSync } from "std:fs";
+import { lockFile, mkdtempDisposable } from "std:fs/promises";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
+function delay(ms: i64): Promise<void> { return new Promise((resolve) => { setTimeout(resolve, ms); }); }
+function tryLock(path: string): string {
+  try {
+    let lock = lockFileSync(path, { wait: false });
+    lock.release();
+    return "free";
+  } catch (e) {
+    return e.code;
+  }
+}
+async function main(): Promise<void> throws IoError {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "fish-lock-"));
+  const path = join(dir.path, "app.lock");
+  let first = await lockFile(path);
+  const waiting = lockFile(path);
+  await delay(50);
+  console.log("held", tryLock(path));
+  first.release();
+  {
+    using second = await waiting;
+    console.log("waited", tryLock(path));
+  }
+  console.log(tryLock(path));
 }

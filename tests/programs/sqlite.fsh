@@ -362,3 +362,295 @@ async function main(): Promise<void> throws SqliteError | RowError {
   const rows = await db.query<{ n: i64 }>("select 1 as n");
   console.log(rows);
 }
+// case: sqlite_open_options
+// expect: SqliteError 14 unable to open database file
+// expect: delete
+// expect: 1
+// expect: SqliteError 8 attempt to write a readonly database
+// expect: wal
+// expect: 2
+// expect: SqliteError 21 busyTimeout can't be negative; give 0 to fail at once on a lock
+// A read-only connection neither makes its file nor writes to it, wal switches the file's journal
+// to a write-ahead log, and a negative timeout is refused before anything opens.
+import { Database, OpenOptions, RowError, SqliteError } from "sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+async function opening(path: string, options: OpenOptions): Promise<void> {
+  try {
+    const _db = await Database.open(path, options);
+    console.log("opened");
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+}
+
+async function journal(db: Ref<Database>): Promise<void> throws SqliteError | RowError {
+  const mode = await db.queryOne<{ journal_mode: string }>("pragma journal_mode");
+  if (mode !== null) console.log(mode.journal_mode);
+}
+
+async function main(): Promise<void> throws SqliteError | RowError | IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-sqlite-"));
+  const path = join(dir, "options.db");
+  await opening(path, { readonly: true });
+  {
+    const db = await Database.open(path);
+    await db.run("create table t (x integer)");
+    await db.run("insert into t values (1)");
+    await journal(db);
+  }
+  {
+    const db = await Database.open(path, { readonly: true });
+    const rows = await db.query<{ x: i64 }>("select x from t");
+    console.log(rows.length);
+    try {
+      await db.run("insert into t values (2)");
+    } catch (e) {
+      console.log(e.name, e.code, e.message);
+    }
+  }
+  {
+    const db = await Database.open(path, { wal: true, busyTimeout: 100 });
+    await journal(db);
+    await db.run("insert into t values (2)");
+    const rows = await db.query<{ x: i64 }>("select x from t");
+    console.log(rows.length);
+  }
+  await opening(":memory:", { busyTimeout: -1 });
+  rmSync(dir, { recursive: true });
+}
+// case: sqlite_exec
+// expect: [ { x: 1 }, { x: 2 } ]
+// expect: [ { y: 'one' } ]
+// expect: SqliteError 1 no such table: nowhere
+// expect: [ { n: 3 } ]
+// expect: SqliteError 1 the SQL can't hold a NUL character
+// expect: SqliteError 21 the database is closed; open it again with Database.open
+// exec runs a whole script, dropping any rows, and stops at the first statement that fails with
+// those before it kept.
+import { Database, RowError, SqliteError } from "sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  await db.exec(`
+    create table a (x integer);
+    create table b (y text);
+    insert into a values (1), (2);
+    insert into b values ('one');
+    select * from a; -- its rows are dropped
+  `);
+  await db.exec("");
+  const a = await db.query<{ x: i64 }>("select x from a order by x");
+  console.log(a);
+  const b = await db.query<{ y: string }>("select y from b");
+  console.log(b);
+  try {
+    await db.exec("insert into a values (3); insert into nowhere values (4); insert into a values (5)");
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+  const n = await db.query<{ n: i64 }>("select count(*) as n from a");
+  console.log(n);
+  try {
+    await db.exec("select 1;\0 drop table a");
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+  await db.close();
+  try {
+    await db.exec("select 1");
+  } catch (e) {
+    console.log(e.name, e.code, e.message);
+  }
+}
+// case: sqlite_iterate
+// expect: 200 rows read whole meanwhile
+// expect: 200 rows, sum 19900
+// expect: 1 logged
+// Rows come a chunk at a time across chunk boundaries, and the connection and the same Statement
+// stay usable between them without moving the iteration's place.
+import { Database, RowError, SqliteError } from "sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  await db.run("create table t (n integer)");
+  await db.run("create table log (note text)");
+  await db.run("insert into t (n) with recursive c(x) as (select 0 union all select x + 1 from c where x < 199) select x from c");
+  const st = await db.prepare("select n from t order by n");
+  let count: i64 = 0;
+  let sum: i64 = 0;
+  for await (const row of st.iterate<{ n: i64 }>()) {
+    count += 1;
+    sum += row.n;
+    if (row.n === 100) {
+      const whole = await st.all<{ n: i64 }>();
+      console.log(whole.length, "rows read whole meanwhile");
+      await db.run("insert into log (note) values (?)", ["at 100"]);
+    }
+  }
+  console.log(count, "rows, sum", sum);
+  const logged = await db.query<{ c: i64 }>("select count(*) as c from log");
+  console.log(logged[0].c, "logged");
+}
+// case: sqlite_iterate_break
+// expect: 0
+// expect: 1
+// expect: 2
+// expect: dropped
+// expect: 2 rows
+// Leaving an iteration early finalizes its statement, so the table it read can be dropped, which
+// SQLite refuses while a statement is still reading it.
+import { Database, RowError, SqliteError } from "sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  await db.run("create table t (n integer)");
+  await db.run("insert into t (n) with recursive c(x) as (select 0 union all select x + 1 from c where x < 199) select x from c");
+  const st = await db.prepare("select n from t where n >= ? order by n");
+  for await (const row of st.iterate<{ n: i64 }>([0])) {
+    if (row.n === 3) break;
+    console.log(row.n);
+  }
+  await db.run("drop table t");
+  console.log("dropped");
+  await db.run("create table t (n integer)");
+  await db.run("insert into t (n) values (1), (2)");
+  let seen: i64 = 0;
+  for await (const _row of st.iterate<{ n: i64 }>([0])) seen += 1;
+  console.log(seen, "rows");
+}
+// case: sqlite_iterate_row_error
+// expect: a
+// expect: RowError column 'name' is null, which its field can't hold; type it 'T | null'
+// A row that doesn't fit stops the iteration with a RowError where it is read.
+import { Database, RowError, SqliteError } from "sqlite";
+
+async function main(): Promise<void> throws SqliteError {
+  const db = await Database.open(":memory:");
+  await db.run("create table t (id integer primary key, name text)");
+  await db.run("insert into t (name) values ('a'), (null), ('c')");
+  const st = await db.prepare("select name from t order by id");
+  try {
+    for await (const row of st.iterate<{ name: string }>()) console.log(row.name);
+  } catch (e) {
+    if (e instanceof RowError) console.log(e.name, e.message);
+    else console.log("sqlite", e.message);
+  }
+}
+// case: sqlite_named_params
+// expect: 1 1
+// expect: 1 2
+// expect: [ { name: 'tea', price: 2.5 } ]
+// expect: { name: 'cake', price: 4 }
+// expect: 2
+// expect: tea cake
+// expect: 1
+// :name, $name and @name parameters take their values from a Map keyed by the name, in every call
+// that takes parameters, a name written twice binding both places.
+import { Database, RowError, SqliteError, type SqlValue } from "sqlite";
+
+type Item = { name: string; price: f64 };
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  await db.run("create table items (id integer primary key, name text, price real)");
+  const insert = await db.prepare("insert into items (name, price) values (:name, $price)");
+  const tea = await insert.run(new Map<string, SqlValue>([["name", "tea"], ["price", 2.5]]));
+  console.log(tea.changes, tea.lastInsertRowid);
+  const cake = await db.run("insert into items (name, price) values (@name, :price)", new Map<string, SqlValue>([["price", 4.0], ["name", "cake"]]));
+  console.log(cake.changes, cake.lastInsertRowid);
+  const cheap = await db.query<Item>("select name, price from items where price < :most", new Map<string, SqlValue>([["most", 3.0]]));
+  console.log(cheap);
+  const one = await db.queryOne<Item>("select name, price from items where name = :name", new Map<string, SqlValue>([["name", "cake"]]));
+  console.log(one);
+  const both = await db.prepare("select name from items where price >= :least or name = :least order by id");
+  const all = await both.all<{ name: string }>(new Map<string, SqlValue>([["least", 0]]));
+  console.log(all.length);
+  let names: string[] = [];
+  for await (const row of both.iterate<{ name: string }>(new Map<string, SqlValue>([["least", 0]]))) names.push(row.name);
+  console.log(names.join(" "));
+  const got = await both.get<{ name: string }>(new Map<string, SqlValue>([["least", 3]]));
+  if (got !== null) console.log(got.name === "cake" ? 1 : 0);
+}
+// case: sqlite_named_params_refused
+// expect: 25 no value is given for the statement's parameter :price; the Map needs the key 'price'
+// expect: 25 the statement has no parameter named 'colour'; a Map's keys are the names written after ':', '$' or '@'
+// expect: 25 parameter 1 has no name for a Map to give it a value by; write it as :name or $name, or pass the values in an array
+// expect: 0
+// A Map must give every named parameter a value and nothing else, and can't fill a ? parameter.
+import { Database, RowError, SqliteError, type SqlValue } from "sqlite";
+
+async function attempt(db: Ref<Database>, sql: string, params: Map<string, SqlValue>): Promise<void> {
+  try {
+    await db.run(sql, params);
+  } catch (e) {
+    console.log(e.code, e.message);
+  }
+}
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  await db.run("create table items (name text, price real)");
+  await attempt(db, "insert into items values (:name, :price)", new Map<string, SqlValue>([["name", "tea"]]));
+  await attempt(db, "insert into items values (:name, 1)", new Map<string, SqlValue>([["name", "tea"], ["colour", "green"]]));
+  await attempt(db, "insert into items values (?, 1)", new Map<string, SqlValue>([["name", "tea"]]));
+  const left = await db.query<{ c: i64 }>("select count(*) as c from items");
+  console.log(left[0].c);
+}
+// case: sqlite_transactions
+// expect: rolled back after: stopped
+// expect: TypeError: a savepoint's name is letters, digits and underscores, not starting with a digit, so 'a; DROP TABLE t' can't be one
+// expect: after commit: the transaction has ended; begin another with Database.begin
+// expect: inside: 1
+// expect: [ 1, 3, 5 ]
+// Database.begin's transactions: commit makes them last, a throw out of an 'await using' scope
+// rolls one back, a savepoint undoes part of one, and one dropped unfinished is rolled back as it
+// drops, so the next statement runs outside it.
+import { Database, SqliteError, RowError } from "std:sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError | TypeError {
+  const db = await Database.open(":memory:");
+  await db.exec("CREATE TABLE t (n INTEGER)");
+  {
+    await using tx = await db.begin();
+    await tx.run("INSERT INTO t VALUES (?)", [1]);
+    await tx.commit();
+  }
+  try {
+    await using tx = await db.begin();
+    await tx.run("INSERT INTO t VALUES (?)", [2]);
+    throw new TypeError("stopped");
+  } catch (e) {
+    console.log("rolled back after:", e.message);
+  }
+  {
+    await using tx = await db.begin();
+    await tx.run("INSERT INTO t VALUES (?)", [3]);
+    await tx.savepoint("a");
+    await tx.run("INSERT INTO t VALUES (?)", [4]);
+    await tx.rollbackTo("a");
+    await tx.release("a");
+    try {
+      await tx.savepoint("a; DROP TABLE t");
+    } catch (e) {
+      if (e instanceof TypeError) console.log("TypeError:", e.message);
+    }
+    await tx.commit();
+    try {
+      await tx.run("INSERT INTO t VALUES (?)", [9]);
+    } catch (e) {
+      console.log("after commit:", e.message);
+    }
+  }
+  {
+    const tx = await db.begin();
+    await tx.run("INSERT INTO t VALUES (?)", [6]);
+    const inside = await tx.query<{ n: i64 }>("SELECT n FROM t WHERE n = 6");
+    console.log("inside:", inside.length);
+  }
+  await db.run("INSERT INTO t VALUES (?)", [5]);
+  const rows = await db.query<{ n: i64 }>("SELECT n FROM t ORDER BY n");
+  console.log(rows.map((r) => r.n));
+}
