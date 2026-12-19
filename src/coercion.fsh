@@ -464,6 +464,33 @@ export class Coercion<C extends Context> {
     }
   }
 
+  // Each value an arm of a `match` gives meets `to` on its own.
+  /** @throws {CompileError} */
+  coerceArms(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "match" }>>,
+    to: Type,
+    message: string,
+  ): void {
+    for (const a of e.arms) {
+      if (a.body.kind !== "block") this.coerceArm(a.body, to, message);
+      else for (const x of armReturns(a.body)) this.coerceArm(x, to, message);
+    }
+  }
+
+  /** @throws {CompileError} */
+  private coerceArm(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    to: Type,
+    message: string,
+  ): void {
+    if (!this.ctx.held().types.has(e)) return;
+    this.ctx.coercions().delete(e);
+    const type = this.ctx.held().types.get(e)!;
+    this.ctx.coerce(e, type, to, message);
+  }
+
   // Marks a narrowed variable compared with `null` or a literal to be read as declared; false when
   // there is none.
   asDeclared(

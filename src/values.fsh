@@ -128,7 +128,7 @@ import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
 import { Library, PANICS } from "./library.fsh";
-import { Operations } from "./operations.fsh";
+import { writesObject, Operations } from "./operations.fsh";
 
 // Expression checking inside one function body: every value gets a type, every name its
 // binding, and every value meeting a narrower declared type its coercion. `Expressions` holds the
@@ -3824,9 +3824,26 @@ export class Expressions<C extends Context> implements Union<C> {
     if (type === to) return;
     if (this.builtins().literalArray(e, type, to)) return;
     // A `?:` that doesn't fit as a whole, as two string literals don't fit a union of literals
-    // once joined as a 'string', fits when each side does.
-    if (e.kind === "conditional" && !this.ctx.tables().typing.fits(type, to)) {
+    // once joined as a 'string', fits when each side does. A literal side names its own member of
+    // a union, which one joined with the other side may not.
+    if (
+      e.kind === "conditional" &&
+      (!this.ctx.tables().typing.fits(type, to) ||
+        (kindOf(this.typing(), to) === "union" &&
+          (writesObject(e.then) || writesObject(e.else))))
+    ) {
       this.coercion().coerceSides(e, to, message);
+      this.ctx.types().set(e, to);
+      return;
+    }
+    // So does each arm of a `match`.
+    if (
+      e.kind === "match" &&
+      kindOf(this.typing(), to) === "union" &&
+      writesObject(e) &&
+      this.ctx.tables().typing.fits(type, to)
+    ) {
+      this.coercion().coerceArms(e, to, message);
       this.ctx.types().set(e, to);
       return;
     }
