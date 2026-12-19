@@ -3270,7 +3270,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // A pointer to the base embedded in an instance of `from`, through as many bases as it
   // takes to reach `to`.
   upcast(this: Mut<this>, ptr: string, from: ClassType, to: ClassType): string {
-    for (let t = from; t !== to; t = this.tables.typing.rec(t).base!) {
+    // A base is named as written, and the class a method is in as lowered.
+    const goal = this.tables.typing.lower(to);
+    for (
+      let t = from;
+      this.tables.typing.lower(t) !== goal;
+      t = this.tables.typing.rec(t).base!
+    ) {
       const next = this.temp();
       this.emit(
         `${next} = getelementptr ${this.llvm(t)}, ptr ${ptr}, i32 0, i32 0`,
