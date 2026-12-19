@@ -6453,13 +6453,28 @@ class Checker
   // checked within the body it is written in.
   /** @throws {CompileError} */
   asWritten(this: Mut<this>, id: InstanceId): void {
+    const written = this.writtenOf(id);
+    if (
+      written !== undefined &&
+      written !== id &&
+      !this.inProgress.has(written)
+    )
+      this.checkBody(written);
+  }
+
+  // The instance `asWritten` checks, or nothing for a function checked only per instance, whose
+  // instances each have a body of their own.
+  /** @throws {CompileError} */
+  private writtenOf(this: Mut<this>, id: InstanceId): InstanceId | undefined {
     const parent = bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id))
       .closure?.parent;
-    if (parent !== undefined) {
-      this.asWritten(parent);
-      return;
-    }
+    if (parent !== undefined) return this.writtenOf(parent);
     const f = bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id));
+    if (
+      f.copyOf !== undefined &&
+      perInstanceBody(this.tables, this.instancingState, f.copyOf)
+    )
+      return undefined;
     let body = f.bodyId;
     const { start, end } = f;
     const generic =
@@ -6479,9 +6494,7 @@ class Checker
         }
       }
     }
-    const written = this.definition(body);
-    if (written !== id && !this.inProgress.has(written))
-      this.checkBody(written);
+    return this.definition(body);
   }
 
   // A plain build compiles concrete instances only, and nothing reads the tables of another
@@ -6526,10 +6539,34 @@ class Checker
     this.tables.arenas.setTree(tree, []);
   }
 
+  // Whether an instance's body holds a `!` whose redundancy the body as written decides, and that
+  // isn't checked yet. It is checked before the instance: one check of a body inside another
+  // replaces nodes the outer check has recorded types for.
+  /** @throws {CompileError} */
+  private marksWait(this: Mut<this>, id: InstanceId): boolean {
+    const f = bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id));
+    if (f.closure !== undefined) return false;
+    const tree = f.tree;
+    const written = this.writtenOf(id);
+    if (written === undefined || written === id || this.done.has(written))
+      return false;
+    return holdsNode(
+      { of: "stmts", node: this.tables.arenas.treeOf(tree) },
+      (n) =>
+        n.of === "expr" &&
+        n.node.kind === "nonNull" &&
+        n.node.redundant === undefined,
+    );
+  }
+
   // Checks an instance with its type arguments in scope.
   /** @throws {CompileError} */
   checkBody(this: Mut<this>, id: InstanceId): void {
     if (this.done.has(id)) return;
+    if (this.marksWait(id)) {
+      this.asWritten(id);
+      if (this.done.has(id)) return;
+    }
     const outer = this.beingChecked;
     const outerDemanded = this.demanded;
     const outerFirst = new Map<usize, Type>([...this.firstTypes]);
@@ -10635,8 +10672,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         fn.end,
       );
     }
-    // Names are added one by one: a call spread into a literal in this generic method is left
-    // untyped, and codegen can't compile it.
+    // Names are added one by one: fishc 0.1.5, which builds this source, leaves a call spread into
+    // a literal in this generic method untyped, and its codegen can't compile it.
     let around = new Set<string>();
     for (const n of declaredIn(this.f(), this.statementsHere())) around.add(n);
     for (const n of this.scopeNames()) around.add(n);

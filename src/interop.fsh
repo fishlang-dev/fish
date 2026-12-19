@@ -6567,6 +6567,7 @@ export class Interop<C extends Context> {
       id: nextId(this.ctx.tables().ids),
       kind: "nonNull",
       expr,
+      redundant: false,
       reason,
       start: at.start,
       end: at.end,

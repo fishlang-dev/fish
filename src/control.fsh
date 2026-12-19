@@ -2642,6 +2642,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         optional: false,
         ...at,
       },
+      redundant: false,
       ...at,
     };
     const awaited: Expr = {
