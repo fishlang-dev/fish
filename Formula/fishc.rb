@@ -13,25 +13,25 @@ class Fishc < Formula
   on_macos do
     on_arm do
       depends_on "openssl@4"
-      url "https://github.com/fishlang-dev/fish/releases/download/v0.1.4/fishc-0.1.4-arm64-darwin.tar.gz"
-      sha256 "5d2e94e4591c1d6de5a4ed6753a55b6534bf82801d4e8b010ac89d4c8cf4c44b"
+      url "https://github.com/fishlang-dev/fish/releases/download/v0.1.5/fishc-0.1.5-arm64-darwin.tar.gz"
+      sha256 "4d137debe09e61eda7444eda3fea4adaa350dbacb4a8ec1240656efe5f0597f8"
     end
     on_intel do
       depends_on "openssl@3"
-      url "https://github.com/fishlang-dev/fish/releases/download/v0.1.4/fishc-0.1.4-x64-darwin.tar.gz"
-      sha256 "80fcdc9888d1acb80938b19f2c4cd3ad711a2e5e92bd8af87773fd9ab0bac71b"
+      url "https://github.com/fishlang-dev/fish/releases/download/v0.1.5/fishc-0.1.5-x64-darwin.tar.gz"
+      sha256 "9260f6e6b0703ffd56d8b92e219f94ed79cc2ce468597cb04c2e12859d98c2eb"
     end
   end
 
   on_linux do
     depends_on "openssl@3"
     on_arm do
-      url "https://github.com/fishlang-dev/fish/releases/download/v0.1.4/fishc-0.1.4-arm64-linux.tar.gz"
-      sha256 "e50ce8b54f691dae7d00773a6fc0064ca5fead05990c1b05bc2f8422b680bd23"
+      url "https://github.com/fishlang-dev/fish/releases/download/v0.1.5/fishc-0.1.5-arm64-linux.tar.gz"
+      sha256 "5cd3557a7b2b20f69c1e4eb483dff837d145d25c75a4c51788fb62eb1ba0dcf9"
     end
     on_intel do
-      url "https://github.com/fishlang-dev/fish/releases/download/v0.1.4/fishc-0.1.4-x64-linux.tar.gz"
-      sha256 "138a82fcee607ac984ec5e984d739434315e7b84f96e0020703a6fd7af73478c"
+      url "https://github.com/fishlang-dev/fish/releases/download/v0.1.5/fishc-0.1.5-x64-linux.tar.gz"
+      sha256 "d0b6cae6a2929e841e79ee5e90986048890dfc33e1479d095c8bd36b65de64bd"
     end
   end
 
