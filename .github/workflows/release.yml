@@ -104,10 +104,13 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev
       # fishc calls no brotli, but stage 0 links it into anything importing std:zlib where it finds
-      # it, as on the macOS images, and that fishc wouldn't start on a Mac without it.
+      # it, as on the macOS images, and that fishc wouldn't start on a Mac without it. The Intel
+      # image's curl is Homebrew's, which needs brotli, so the system's goes first on PATH.
       - name: Keep brotli out of fishc
         if: runner.os == 'macOS'
-        run: if brew list brotli >/dev/null 2>&1; then brew uninstall --ignore-dependencies brotli; fi
+        run: |
+          if brew list brotli >/dev/null 2>&1; then brew uninstall --ignore-dependencies brotli; fi
+          echo /usr/bin >> "$GITHUB_PATH"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/fish/stage0
@@ -175,10 +178,13 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev
       # fishc calls no brotli, but stage 0 links it into anything importing std:zlib where it finds
-      # it, as on the macOS images, and that fishc wouldn't start on a Mac without it.
+      # it, as on the macOS images, and that fishc wouldn't start on a Mac without it. The Intel
+      # image's curl is Homebrew's, which needs brotli, so the system's goes first on PATH.
       - name: Keep brotli out of fishc
         if: runner.os == 'macOS'
-        run: if brew list brotli >/dev/null 2>&1; then brew uninstall --ignore-dependencies brotli; fi
+        run: |
+          if brew list brotli >/dev/null 2>&1; then brew uninstall --ignore-dependencies brotli; fi
+          echo /usr/bin >> "$GITHUB_PATH"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/fish/stage0
