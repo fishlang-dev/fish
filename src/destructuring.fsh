@@ -1338,6 +1338,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
               id: nextId(this.host.cx.tables.ids),
               kind: "nonNull",
               expr: shift,
+              redundant: false,
               reason: `index out of bounds: the array has no element at index ${i}`,
               ...at,
             };

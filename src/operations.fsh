@@ -971,6 +971,7 @@ export class Operations<C extends Context> {
       id: nextId(this.ctx.tables().ids),
       kind: "nonNull",
       expr: slot,
+      redundant: false,
       reason: `field \`${e.name}\` read before assignment`,
       start: e.start,
       end: e.end,
