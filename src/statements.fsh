@@ -1962,7 +1962,8 @@ export class Statements<H extends CodegenHost> {
         return;
       }
       case "object": {
-        if (union !== undefined) {
+        // Below a type parameter the shape can be the whole union, which any member of it has.
+        if (union !== undefined && !info.shapes.includes(union)) {
           const holds3 = new Conversions(this.host).holds(
             v,
             union,

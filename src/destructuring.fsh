@@ -595,6 +595,24 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       while (parts.length > 0) list.splice(at++ as i64, 0, parts.shift()!);
     }
   }
+  // A declaration of several names as one for each, in order.
+  private perName(this: Mut<this>, s: Ref<Stmt>): Stmt[] {
+    let split: Stmt[] = [];
+    if (s.kind !== "let") return split;
+    for (let n: usize = 0; n < s.declarations.length; n++) {
+      const d: Ref<Declarator> = s.declarations[n]!;
+      split.push({
+        id: nextId(this.host.cx.tables.ids),
+        kind: "let",
+        keyword: s.keyword,
+        declarations: [cloneDeclarator(d)],
+        start: n === 0 ? s.start : d.start,
+        end: d.end,
+      });
+    }
+    return split;
+  }
+
   // `let a = 1, b = a` is a declaration per name, in order, each seeing those before it. A
   // `for` head's go in a block around the loop, which scopes them as the head does.
   /** @throws {CompileError} */
@@ -609,19 +627,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       if (s.kind === "expr" && s.expr.kind === "destructure")
         parts = this.destructuring(s.expr);
       else if (s.kind === "let" && s.declarations.length > 1) {
-        let split: Stmt[] = [];
-        for (let n: usize = 0; n < s.declarations.length; n++) {
-          const d: Ref<Declarator> = s.declarations[n]!;
-          split.push({
-            id: nextId(this.host.cx.tables.ids),
-            kind: "let",
-            keyword: s.keyword,
-            declarations: [cloneDeclarator(d)],
-            start: n === 0 ? s.start : d.start,
-            end: d.end,
-          });
-        }
-        parts = split;
+        parts = this.perName(s);
       } else {
         // Only a labeled loop is copied out from under its labels.
         const several =
@@ -632,7 +638,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           const made: Stmt = {
             id: nextId(this.host.cx.tables.ids),
             kind: "block",
-            body: [several, cloneStmt(s)],
+            body: [...this.perName(several), cloneStmt(s)],
             start: s.start,
             end: s.end,
           };
@@ -663,9 +669,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       if (
         wrapped !== undefined &&
         wrapped.kind === "block" &&
-        (i === 0 ||
-          wrapped.body.length === 0 ||
-          list[i - 1]!.id !== wrapped.body[0]!.id)
+        !list
+          .slice(0, i as i64)
+          .some((before) => before.id === wrapped.body[0]!.id)
       )
         list[i] = cloneStmt(wrapped);
     }
@@ -1332,6 +1338,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
               id: nextId(this.host.cx.tables.ids),
               kind: "nonNull",
               expr: shift,
+              redundant: false,
               reason: `index out of bounds: the array has no element at index ${i}`,
               ...at,
             };
