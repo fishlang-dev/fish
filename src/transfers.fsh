@@ -449,8 +449,7 @@ export class Transfers<H extends CodegenHost> {
         ? bare(readsFrom(at))
         : at;
     if (place.kind !== "member") return undefined;
-    let path: usize[] = [];
-    let field: Type | undefined = undefined;
+    let names: string[] = [];
     let root: Ref<Expr, A> = place;
     while (root.kind === "member") {
       const link = root;
@@ -469,12 +468,7 @@ export class Transfers<H extends CodegenHost> {
         return undefined;
       const kind = this.host.kindOf(object);
       if (kind !== "object" && kind !== "class") return undefined;
-      const shape = object as ObjectType | ClassType;
-      path = [...this.host.tables.typing.fieldPath(shape, link.name), ...path];
-      if (field === undefined)
-        field = this.host.tables.typing.lower(
-          this.host.tables.typing.field(shape, link.name)!.type,
-        );
+      names.push(link.name);
       // A redundant `!` or a wrapper converting nothing reads the value its operand is, unless it
       // is itself the temporary.
       root = readsFrom(root);
@@ -487,8 +481,32 @@ export class Transfers<H extends CodegenHost> {
         root = readsFrom(root);
       if (this.host.coerced(root)) return undefined;
     }
-    if (field === undefined || this.host.known.has(root)) return undefined;
+    if (names.length === 0 || this.host.known.has(root)) return undefined;
     const type = this.host.typeAt(root)!;
+    // The links are read as a type parameter's bound has them, and the temporary holds them as the
+    // type it stands for does, so the path is followed through what each holder is stored as.
+    let path: usize[] = [];
+    let field: Type = this.host.tables.typing.lower(type);
+    while (names.length > 0) {
+      const name = names.pop()!;
+      const kind = this.host.kindOf(field);
+      if (
+        (kind !== "object" && kind !== "class") ||
+        this.host.tables.typing.disposable(field)
+      )
+        return undefined;
+      const shape = field as ObjectType | ClassType;
+      const found = this.host.tables.typing.field(shape, name);
+      if (found === undefined) return undefined;
+      for (const i of this.host.tables.typing.fieldPath(shape, name))
+        path.push(i);
+      field = this.host.tables.typing.lower(found.type);
+    }
+    const placeType = this.host.typeAt(place)!;
+    if (!this.givesUp(field, placeType)) {
+      if (!this.host.moveOnly(placeType)) return undefined;
+      this.refusePart(field, placeType, { start: e.start, end: e.end });
+    }
     // A `!` or a narrowing `as` on the way takes what it gives out of the temporary first.
     const raw = this.host.fresh(root)
       ? this.host.evaluate(root)
@@ -498,14 +516,14 @@ export class Transfers<H extends CodegenHost> {
     this.host.known.set(exprKey(root), raw);
     const v = unconverted ? this.host.evaluate(e) : this.host.value(e, false);
     this.host.known.delete(root);
-    // A field held in a recursive type's block is read out of it, which leaves the block to free.
-    const placeType = this.host.typeAt(place)!;
+    // A field held in a recursive type's block is read out of it, which leaves the block to free,
+    // and one stored as a wider type leaves the parts the place isn't read with.
     if (field !== this.host.tables.typing.lower(placeType)) {
       const held = this.host.temp();
       this.host.emit(
         `${held} = extractvalue ${this.host.llvm(type)} ${raw}, ${path.join(", ")}`,
       );
-      this.freeBlocks(held, field, placeType);
+      this.giveUpRest(held, field, placeType);
     }
     const left = this.host.temp();
     this.host.emit(
@@ -516,6 +534,118 @@ export class Transfers<H extends CodegenHost> {
     );
     if (held >= 0) this.host.pending[held as usize]!.v = left;
     return v;
+  }
+
+  // Whether all that converting a value from one type to another leaves behind can be given up:
+  // the fields an object type has no place for, in whichever member a union holds, and the blocks
+  // recursive types were read out of.
+  givesUp(this: Mut<this>, from: Type, into: Type): boolean {
+    const to = this.madeInto(from, into);
+    const stands = this.host.tables.typing.unfolded(from);
+    if (this.keepsAll(stands, to)) return true;
+    const source = this.host.recOf(stands);
+    if (source?.kind === "union")
+      return source.members.every((m) => {
+        const member = this.host.tables.typing.unboxed(m);
+        return (
+          !this.host.needsDrop(member) ||
+          new Conversions(this.host).absent(member, to) ||
+          !this.host.tables.typing.fits(member, to) ||
+          this.givesUp(member, to)
+        );
+      });
+    const target = this.host.recOf(to);
+    if (target === undefined || target.kind !== "object") return false;
+    const fields = this.partFields(stands);
+    return (
+      fields !== undefined &&
+      fields.every((f) => {
+        const kept = this.host.tables.typing.field(to as ObjectType, f.name);
+        return kept === undefined || this.givesUp(f.type, kept.type);
+      })
+    );
+  }
+
+  // Gives up what converting `v` from one type to another left behind, as `givesUp` allows.
+  giveUpRest(this: Mut<this>, v: string, from: Type, into: Type): void {
+    const to = this.madeInto(from, into);
+    if (
+      !this.host.needsDrop(from) ||
+      this.host.kindOf(to) === "dyn" ||
+      this.host.tables.typing.lower(from) === this.host.tables.typing.lower(to)
+    )
+      return;
+    const source = this.host.recOf(from);
+    if (source?.kind === "recursive") {
+      this.giveUpBlock(v, from, to);
+      return;
+    }
+    if (source?.kind === "union") {
+      const blocks = opened(this.host.tables.typing, from, to);
+      const members = source.members.slice();
+      const tag = this.host.temp();
+      this.host.emit(`${tag} = extractvalue ${this.host.llvm(from)} ${v}, 0`);
+      const cases = members.map(() => this.host.label());
+      const end = this.host.label();
+      this.host.emit(
+        `switch i32 ${tag}, label %${end} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`,
+      );
+      for (let i: usize = 0; i < members.length; i++) {
+        const m = members[i]!;
+        this.host.startBlock(cases[i]!);
+        const boxed = this.host.kindOf(m) === "recursive";
+        if (
+          this.host.needsDrop(m) &&
+          (boxed
+            ? blocks.includes(m)
+            : !new Conversions(this.host).absent(m, to) &&
+              this.host.tables.typing.fits(m, to))
+        ) {
+          const part = this.host.convert(v, from, m);
+          if (boxed) this.giveUpBlock(part, m, to);
+          else this.giveUpRest(part, m, to);
+        }
+        this.host.emit(`br label %${end}`);
+      }
+      this.host.startBlock(end);
+      return;
+    }
+    const target = this.host.recOf(to);
+    const fields = this.partFields(from);
+    if (target?.kind !== "object" || fields === undefined) return;
+    for (const f of fields) {
+      if (!this.host.needsDrop(f.type)) continue;
+      const kept = this.host.tables.typing.field(to as ObjectType, f.name);
+      const part = this.host.temp();
+      this.host.emit(
+        `${part} = extractvalue ${this.host.llvm(from)} ${v}, ${this.host.tables.typing.fieldPath(from as ObjectType | ClassType, f.name).join(", ")}`,
+      );
+      if (kept === undefined) this.host.dispose(part, f.type);
+      else this.giveUpRest(part, f.type, kept.type);
+    }
+  }
+
+  // Gives up a recursive type's block that a `to` was read out of, and what it left in there.
+  private giveUpBlock(this: Mut<this>, at: string, from: Type, to: Type): void {
+    const stands = this.host.tables.typing.unfold(from);
+    const held = this.host.temp();
+    this.host.emit(`${held} = load ${this.host.llvm(stands)}, ptr ${at}`);
+    this.giveUpRest(held, stands, to);
+    this.host.emit(`call void @fsh_rt_free(ptr ${at})`);
+  }
+
+  // Refuses making a never-copied value into a type keeping only some of it, where nothing could
+  // give up the rest.
+  refusePart(this: Mut<this>, from: Type, to: Type, at: Ref<Span>): void {
+    this.host.deferred(
+      catalogued(
+        "E0801",
+        "transfers.partOfNeverCopied",
+        [this.host.tables.typing.show(from), this.host.tables.typing.show(to)],
+        at.start,
+        at.end,
+      ),
+    );
   }
 
   // Whether converting an object, or an instance of a class with no disposer, into an object type
