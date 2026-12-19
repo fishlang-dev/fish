@@ -3681,6 +3681,30 @@ export class Coercion<C extends Context> {
       : low;
   }
 
+  // The first member of a union that isn't a number, `null` before any other.
+  private notNumber(this: Mut<this>, t: Type): Type | undefined {
+    if (kindOf(this.typing(), t) !== "union") return undefined;
+    const union = this.typing().rec(t as UnionType);
+    if (union.unknown === true) return undefined;
+    if (union.members.includes("null")) return "null";
+    return union.members.find((m) => !this.numbersOnly(m));
+  }
+
+  // Whether every value of a type is a number: a type parameter's are those of its bound.
+  private numbersOnly(this: Mut<this>, t: Type): boolean {
+    const stands = this.ctx.tables().typing.lower(t);
+    const r = recOf(this.typing(), stands);
+    if (r?.kind === "param" && r.concrete !== undefined)
+      return this.numbersOnly(r.concrete);
+    if (r?.kind === "union") {
+      const members = [...r.members];
+      return members.every((m) => this.numbersOnly(m));
+    }
+    return r?.kind === "literal"
+      ? typeof r.value !== "string" && typeof r.value !== "boolean"
+      : isNumeric(this.ctx.tables().typing.unbranded(stands));
+  }
+
   // `e as written`: a conversion between numbers or into and out of a brand, or a widening.
   /** @throws {CompileError} */
   converted(
@@ -3693,17 +3717,15 @@ export class Coercion<C extends Context> {
     if (to !== written) this.ctx.expect(e.expr, to);
     const from = this.ctx.operand(e.expr);
     // A conversion the compiler wrote for a function taking a number checks nothing at run time:
-    // a union that can be absent is refused here rather than failing as the program runs.
-    if (
-      this.ctx.tables().numericAs.has(e) &&
-      kindOf(this.typing(), from) === "union" &&
-      this.typing()
-        .rec(from as UnionType)
-        .members.includes("null")
-    ) {
+    // a union that can be absent, or anything but a number, is refused here rather than failing as
+    // the program runs.
+    const other = this.ctx.tables().numericAs.has(e)
+      ? this.notNumber(from)
+      : undefined;
+    if (other !== undefined) {
       throw catalogued(
         "E0101",
-        "expr.numberMaybeNull",
+        other === "null" ? "expr.numberMaybeNull" : "expr.numberMaybeOther",
         [this.typing().show(from)],
         e.expr.start,
         e.expr.end,
