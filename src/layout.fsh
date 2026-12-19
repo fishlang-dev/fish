@@ -1825,6 +1825,25 @@ export class Conversions<H extends Slots> {
     return this.membersOf(u).includes(t);
   }
 
+  // Whether a union holding `to` holds another member a `to` is read from, as an object with more
+  // fields: the payload is laid out as `to` only where the tag says so.
+  othersGive(this: Mut<this>, from: UnionType, to: Type): boolean {
+    const kind = this.kindOf(to);
+    if (kind !== "object" && kind !== "class") return false;
+    const box = this.boxHolding(from, to);
+    for (const m of this.membersOf(from)) {
+      const held = this.host.tables.typing.unboxed(m);
+      if (
+        m !== box &&
+        held !== to &&
+        typeof held !== "string" &&
+        this.host.tables.typing.fits(held, to)
+      )
+        return true;
+    }
+    return false;
+  }
+
   isJsValue(t: Type): boolean {
     if (typeof t === "string") return false;
     const r = this.host.tables.typing.rec(t);
@@ -1953,9 +1972,12 @@ export class Conversions<H extends Slots> {
         : this.inject(v, from, to as UnionType);
     }
     if (fk === "union") {
-      if (this.within(to, from)) return this.payload(v, from as UnionType, to);
+      const several = this.othersGive(from as UnionType, to);
+      if (this.within(to, from) && !several)
+        return this.payload(v, from as UnionType, to);
       const box = this.boxHolding(from as UnionType, to);
-      if (box !== undefined) {
+      const holds = this.within(to, from) || box !== undefined;
+      if (box !== undefined && !several) {
         const block = this.payload(v, from as UnionType, box);
         return this.convert(block, box, to);
       }
@@ -1963,7 +1985,16 @@ export class Conversions<H extends Slots> {
       for (let i: usize = 0; i < b.members.length; i++) {
         const member = b.members[i]!;
         // A member narrowing left out needs nothing of its payload.
-        if (this.absent(member, to)) {
+        if (
+          this.absent(member, to) ||
+          (member !== to &&
+            member !== box &&
+            holds &&
+            !this.host.tables.typing.fits(
+              this.host.tables.typing.unboxed(member),
+              to,
+            ))
+        ) {
           this.host.startBlock(b.cases[i]!);
           const gone = "undef";
           this.armDone(b, to, gone);
