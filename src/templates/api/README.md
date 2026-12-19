@@ -12,8 +12,8 @@ the environment, and tests.
 It listens on `PORT` and keeps its data in `DATABASE_PATH`, creating the file and applying the
 migrations on start.
 
-    curl -X POST localhost:3000/users -d '{"email":"ann@example.com","password":"correct horse"}'
-    curl -X POST localhost:3000/sessions -d '{"email":"ann@example.com","password":"correct horse"}'
+    curl -X POST localhost:3000/users -H "content-type: application/json" -d '{"email":"ann@example.com","password":"correct horse"}'
+    curl -X POST localhost:3000/sessions -H "content-type: application/json" -d '{"email":"ann@example.com","password":"correct horse"}'
     curl localhost:3000/me -H "authorization: Bearer <token>"
 
 ## Test it
