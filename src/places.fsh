@@ -238,8 +238,17 @@ export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
     });
   }
   const toAll = writtenMembers(typing, to);
-  if (fromAll.every((m) => toAll.includes(m)) || fromAll.includes(to))
-    return true;
+  if (fromAll.every((m) => toAll.includes(m))) return true;
+  // A union read as its member is another member too, where that has the member's fields and more.
+  if (fromAll.includes(to))
+    return !fromAll.some(
+      (m) =>
+        m !== to &&
+        typeof m !== "string" &&
+        needsDrop(typing, m) &&
+        typing.fits(m, to) &&
+        !keepsPart(typing, m, to),
+    );
   for (const m of fromAll) {
     // A member both hold stays as it is, as `string[]` does from an unfolded `E | string[]` into
     // one holding `E`'s block.
