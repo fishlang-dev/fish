@@ -51,3 +51,33 @@ function main() {
   const b = block({ e: { again: "x", body: [], file: "B", start: 3, end: 4, note: "m", extra: 5 } });
   console.log(b.file, b.start);
 }
+// case: union_read_as_its_member_drops_the_rest
+// expect: drop more
+// expect: 1
+// expect: 2
+// A union made into one of its members drops what a member with more fields leaves.
+class Res {
+  k: string;
+  constructor(k: string) { this.k = k; }
+  [Symbol.dispose](): void { console.log(`drop ${this.k}`); }
+}
+type Plain = { n: i64 };
+type More = { n: i64; r: Res };
+function plain(u: Plain | More): Plain { return u; }
+function main() {
+  const a = plain({ n: 1, r: new Res("more") });
+  console.log(a.n);
+  console.log(plain({ n: 2 }).n);
+}
+// case: union_read_as_its_never_copied_member
+// error: keeps only some fields of a value that is never copied
+// A member that is never copied can't leave the rest behind, so the member has to be checked first.
+class Res {
+  k: string;
+  constructor(k: string) { this.k = k; }
+  [Symbol.dispose](): void { console.log(`drop ${this.k}`); }
+}
+type Held = { r: Res };
+type Both = { r: Res; also: Res };
+function held(u: Held | Both): Held { return u; }
+function main() { console.log(held({ r: new Res("kept"), also: new Res("extra") }).r.k); }
