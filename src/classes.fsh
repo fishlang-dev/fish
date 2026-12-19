@@ -58,6 +58,7 @@ import type {
 import { deprecation, unstability } from "./docs.fsh";
 import { writtenName } from "./defaults.fsh";
 import {
+  holdsNode,
   forEachChild,
   nextId,
   NodeSet,
@@ -2490,7 +2491,13 @@ export function copyFor(
   copy.template = undefined;
   copy.copyOf = bodyId;
   copy.id = nextId(tables.ids);
-  if (names.size > 0)
+  // Whether a `!` can fail is marked on its node, and one subclass's type arguments may answer
+  // otherwise than another's.
+  const marked = holdsNode(
+    { of: "stmts", node: copy.body },
+    (n) => n.of === "expr" && n.node.kind === "nonNull",
+  );
+  if (names.size > 0 || marked)
     renumbered(tables.ids, tables.defaulted, tables.prologues, f, copy, names);
   const added = tables.arenas.addBody(copy).bodyId;
   let info = tables.arenas.classMut(classId);
