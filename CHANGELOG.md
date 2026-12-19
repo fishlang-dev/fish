@@ -2,6 +2,1132 @@
 
 Each release's changes, newest first, from its conventional commits.
 
+## 0.1.5 - 2026-12-19
+
+### Added
+
+- Fishc run -e runs a snippet given on the command line (#1288)
+- Check JSX links and forms against the program's Router routes (#1283)
+- Fishc fmt --range formats the statements a range of lines touches (#1262)
+- FISH_STATS=1 prints run time, allocations, peak heap, tasks and workers at exit (#1258)
+- Fishc check --files checks each file of a package against a baseline (#1255)
+- A package's toolchain pin runs that fishc release in place of the installed one (#1226)
+- Tags without comptime strings run on the template at run time (#1020)
+- A let with neither a type nor a value takes its type from its first assignment (#1017)
+- FixedArray array methods and conversions to and from arrays
+- Fishc db check plans a program's sql templates in Postgres and warns on whole-table reads
+- Fishc client writes a typed Channel per channel route
+- Router.channel, typed and versioned WebSocket channels
+- Await and yield in match arms, kept in the coroutine frame
+- Tuple types with a rest element before their end
+- Nested functions calling one another, lifted together with a shared environment
+- Std:os gives EOL, arch, type, release, totalmem, freemem, uptime, userInfo and cpus
+- Runtime reads uname, memory, uptime, the user and CPU times on macOS and Linux
+- Std:email, JSX email components rendered to HTML and plain text
+- Fishc proxy --shadow
+- Std:proxy's shadowTo, comparing a port's answers with the service's
+- Object rest patterns in match
+- Std:async pipeline stages with backpressure
+- `@unstable` APIs of other packages refused until fish.toml enables their feature
+- Fishc proxy --fallback
+- A build whose routers forward what no route takes
+- Std:proxy's proxyTo, forwarding requests to another service
+- Fishc survey --fail-on-worse exits 1 when a comparison is worse than its baseline
+- Warn when cancelling at an await leaves state half-changed
+- Std:postgres streams committed row changes from a logical replication slot
+- Std:ffi, ownership annotations that wrap C functions safely
+- Macros on declared C functions and their parameters
+- Survey counts require and the Buffer and process globals as built-in uses, with the functions used
+- Generic and generator nested functions take the locals they use as parameters lent per call
+- WebhookSender in std:webhook, signed, retried and recorded outbound webhooks
+- StructuredClone(x) as a deep x.clone()
+- Find a Router's routes through a tree of their path segments
+- Lower probe calls to USDT tracepoints
+- Parse and check `@probe` declarations
+- Names bound in every alternative of a match pattern
+- Cost() and measure() in std:metrics
+- Serve charges every request its CPU, allocations and tasks, in its log line and metrics
+- Request budgets count allocations and report what they spent
+- Fishc survey --files lists files by what they wait on
+- Rank a surveyed project's files by readiness to port
+- JSON.stringify takes an indent and a list of keys
+- Fishc fuzz routes
+- FuzzRoutes in std:testclient and a serve that fuzzes its handler
+- Route fuzzer drawing requests from the OpenAPI document
+- Std:peg, PEG grammars compiled while compiling into typed parsers
+- Fishc sandbox writes OS sandbox profiles from the capabilities a program uses
+- LiveEnv<T>() rewritten as loadEnv<T>() is, giving a LiveEnv
+- Fishc unused lists what a package's entry points never reach
+- Find a package's files, exports and dependencies no entry point reaches
+- Std:services starts throwaway Postgres, Redis and containers for tests
+- LiveEnv in std:env, typed configuration reloaded on SIGHUP or a changed .env
+- Add formatNumber to std:math
+- Add Float.totalCmp and approxEqual to std:math
+- Add toPrecision and toExponential on numbers, rounding as JavaScript does
+- Add mean, median, percentile, stddev, min and max to std:math
+- Add gcd, lcm, isqrt, powMod and checkedPow to std:math
+- Lower std:math's bit operations to LLVM intrinsics
+- Check std:math's bit operations on any integer type
+- Add std:health with liveness and readiness endpoints that fail readiness while serve drains
+- Send std:log entries and std:metrics families to the OTLP collector beside spans
+- Add DataLoader to std:async
+- Report errors and handler panics to a Sentry-compatible endpoint through std:sentry
+- Add Singleflight to std:async
+- Serve CPU and heap profiles in pprof format from std:pprof, behind a bearer token
+- Map the amqplib package to std:amqp in the survey
+- Add std:amqp, an AMQP 0-9-1 client with channels, queues, exchanges, publish, consume and acknowledgements
+- Register std:mqtt and test it against a fake broker
+- Std:mqtt client for MQTT 3.1.1 and 5 over TCP or WebSockets
+- Add debounce and throttle to std:async
+- Add mapConcurrent to std:async
+- Filter std:log by FISH_LOG's per-module levels before formatting, and log sampled requests
+- Map the mongodb package to std:mongodb in the survey
+- Add std:mongodb, a MongoDB driver over OP_MSG with BSON through JSON types, CRUD, cursors, a pool and SCRAM-SHA-256
+- Std:db, a Database interface the three drivers implement
+- Case conversion in std:text, which comptime runs too
+- Wrap, dedent, displayWidth and splitLines in std:text
+- Levenshtein, damerauLevenshtein and closest in std:text
+- EscapeHtml and unescapeHtml in std:text over the shared HTML entity table
+- --opt=0|1|2|3|s|z sets a build's optimization level beside --release
+- Process.build gives the package version, git commit, code hash and SOURCE_DATE_EPOCH time
+- Slugify in std:text, stripping diacritics through NFKD
+- International domain names in URL hosts, and domainToASCII and domainToUnicode in std:text and node:url
+- Register std:nats and test it against a fake server
+- Add std:async with withTimeout and TimeoutError
+- A release -g build on Linux moves its debug info into a .debug file beside the binary
+- Std:nats client over the NATS text protocol
+- A release panic writes a crash report with the message, build ID, load address and return addresses
+- Transactions with savepoints on std:sqlite's Database
+- Transactions with savepoints on std:mysql's Pool
+- Transactions with savepoints on std:postgres's Pool
+- SIGQUIT prints every live task to stderr while the program runs on
+- Fishc mcp serves checks, types, borrow explanations, surveys and fixes over MCP
+- Std:mysql, a MySQL driver over the wire protocol
+- Add std:secret's Secret<T>, printed as [redacted] and refused by JSON
+- TextDecoder reads utf-16le and latin1 (windows-1252), with fatal and streaming
+- Register std:kafka and test it against a fake broker
+- Std:kafka producer with record batches, partitioning and retries
+- Add std:math with bit operation declarations
+- Std:encoding with base32 (RFC 4648 and Crockford) and base58
+- Fetch takes a client certificate and key, and an insecure flag that warns
+- Add CookieJar, given to fetch as cookieJar
+- Client certificates and unverified connections in the TLS client runtime
+- Send a ReadableStream fetch body chunked as the stream produces it
+- Add binarySearch and partitionPoint on sorted arrays
+- Send fetch through the environment's HTTP proxy
+- Warn at calls of declarations a JSDoc `@deprecated` tag marks
+- Send URLSearchParams and FormData, files included, as request bodies
+- Add Map.groupBy and Object.groupBy over arrays
+- Append to a uniquely owned string in place on +=
+- Follow fetch redirects with redirect follow, manual or error
+- Keep fetch's HTTP/1.1 connections alive and reuse them per origin
+- Add BitSet to std:collections
+- Keep doc comments on declarations and members in the AST
+- Add B-tree SortedMap and SortedSet to std:collections
+- Fetch asks for gzip, deflate and br and decodes coded responses
+- Add PriorityQueue to std:collections
+- Check ES2025 Set methods as calls of the prelude's helpers
+- Add std:collections with a ring-buffer Deque
+- Mkdir, rm, rename and copyFile in node:fs/promises
+- Report from the runtime whether libbrotli is linked
+- Add the prelude's Set union, intersection, difference and subset helpers
+- Typeof names a local variable in types
+- Const arrows calling themselves, checked as nested functions
+- Methods as values, bound to their receiver
+- Comptime code calls generators and iterates what they yield
+- Fishc doctor
+- Checks for clang, the linker, optional tools and each target
+- CopyFrom and viewFrom make arrays from a raw pointer and a count
+- --overflow-checks keeps arithmetic overflow panics in release builds
+- Console.log in comptime code prints a compiler note at the call
+- Read and write C globals through volatile loads and stores
+- Check reads and writes of C globals named by declare const and declare let
+- Arrow field initializers stored as callables, arrows capturing this in fields refused
+- Intersections of a class with interfaces or object types as types and bounds
+- Return() and for...of break end a suspended generator through its finally blocks
+- Check return() on generators and accept yield in a try with a finally
+- Setter slots in Dyn vtables for writing fields through a Dyn
+- Check field writes through a Dyn against the trait's writable fields
+- Declare exported `@c` structs and enums in a library's header
+- Library exports take and give `@c` structs and C-like enums
+- Pass Fish functions to C through C-ABI callers that abort on panic
+- Check Fish functions passed to C as function pointers
+- Const type parameters infer an argument's literal type
+- --comptime-steps and --comptime-depth raise the comptime interpreter's limits
+- Abort a spawned task with handle.abort() and read handle.isFinished
+- Namespaces as scopes, flattened into the file's declarations as it loads
+- Report a stack overflow as Rust does and exit 101 instead of a bare segfault
+- Write a .pc file and a CMake config beside a library's header
+- Pkg-config and CMake config text for Fish libraries
+- TypeName, fieldsOf and variantsOf in std:comptime, answered by the interpreter
+- Headers entries, keys, values, for...of and getSetCookie
+- Call variadic C functions with C's argument promotions; bind c writes them
+- Check variadic C functions declared with ...args: CVarArgs
+- Checked and saturating integer conversions, u8.from(x) and u8.saturate(x)
+- Fishc survey --format text|md|json
+- Render the survey and its comparison as Markdown tables
+- Serve resolves to an HttpServer with port, stop() and finished
+- Decode chunked request bodies in serve
+- Parameters and ConstructorParameters utility types
+- ReadonlyArray, ReadonlyMap and ReadonlySet as shared borrows of their collections
+- Go to definition and find references on written types and re-exports in the LSP
+- Complete enum members and navigate enum members and static fields in the LSP
+- SetNoDelay, setKeepAlive and read and write timeouts on TcpStream (#583)
+- Redeclaring a binding or function in fishc repl replaces the old one
+- Check JSX's literal classes against the stylesheet and add Html.stylesheet(), shaken to the classes used
+- Read [jsx] stylesheet from fish.toml onto the compilation, keying the check cache
+- FISH_WORKERS sets the async runtime's worker count (#571)
+- Splice statement lists into quote blocks
+- Hold a Rust value in a Dyn, its slots calling the shim
+- Let a Rust type's class implement a Fish interface the block's file names
+- Answer single byte ranges with 206 or 416 (#565)
+- Lazy top-level consts initialised once on first use (#561)
+- Line editing and persistent history in fishc repl on a terminal
+- Notify and WaitGroup (#560)
+- Read a stylesheet's rules and classes, and shake it to the classes used
+- Suggest near-miss names for labels, lifetimes, macros, imports, groups and destructured fields
+- Cache the Date header per second and add serve's server option (#558)
+- Serve's limits option, a per-request budget answering 503 or 429 once a request goes over
+- Broadcast channels delivering every message to every subscriber (#555)
+- Find package typings under node and require conditions, typesVersions and .d.mts/.d.cts
+- Describe parameters and locals to debuggers in -g builds
+- SizeOf<T>() and alignOf<T>() as compile-time constants (#552)
+- Add a std-only intrinsic giving a request budget's abort signal
+- Accept in and out variance annotations on type parameters
+- Count a request budget's bytes, tasks and poll time in the runtime, aborting its signal when over
+- Lift overloaded nested functions out of their body
+- Lower overload signatures in nested statement lists
+- Max, min, and, or and xor on Atomic (#540)
+- Req.formData() with FormData and File (#539)
+- Derive Binary codecs and frame readers, with `@binary` field options
+- Add std's binary codec helpers, included for a program deriving Binary
+- Generator return values through Generator<T, R> (#538)
+- Import a package's enum declarations as Fish enums
+- Serve an HTML page of a Router's routes from its OpenAPI document (#535)
+- Keyof and indexed access on dictionaries and FixedArray
+- Non-waiting trySend, tryReceive, tryAcquire and tryLock (#533)
+- Fishc mock serves validated, deterministic made-up answers from typed routes or an OpenAPI document
+- Req.remoteAddr and serve's trustProxy for X-Forwarded-For (#532)
+- Pick a package method's overload by its arguments
+- Keep every signature of a package's overloaded methods
+- Hold std:mmap's PlainData type arguments to numbers, `@c` structs and fixed arrays of those
+- Add std:mmap with zero-copy byte and record views borrowing the map
+- Map files read-only in the runtime, a truncation under a mapping panicking
+- Show a type's layout in the language server's hover (#528)
+- Keep tuples tuples under Partial, Required and Readonly
+- Fishc explain-borrows --html renders an interactive page of lifetimes, moves and conflicts
+- Full Unicode property escapes in regex literals from generated tables
+- File breaking commits under their own changelog section, and preview a release with --dry-run
+- Fishc fmt skips paths [fmt] exclude and --exclude list
+- Warn of unreachable code after compound statements that always leave
+- Narrow a union variable on a null or undefined field check
+- Read dotted keys in fish.toml as tables, refusing a table or key given twice
+- Read a string in [dependencies] as a version range
+- ToFixed on 128-bit integers (#519)
+- TextDecoder streaming, ignoreBOM and its properties (#518)
+- Scripts/build.fsh forwards --sanitize and --debug to stage 0 (#517)
+- Optional chains on Options of string literals (#516)
+- Util.stripVTControlCharacters (#514)
+- Typeof names generator functions (#513)
+- Differential testing runs Bun in parallel under --jobs, with a --json summary (#512)
+- Brotli compress and decompress in std:zlib (#511)
+- CpSync and async cp copy files, links and directory trees (#509)
+- Zlib windowBits, memLevel, strategy and dictionary options (#508)
+- Build and bake fixed arrays in comptime (#507)
+- Recursive readdirSync, and async readdir with withFileTypes and recursive (#503)
+- Cell.update and Cell.swap (#505)
+- Run the pipe operator in comptime (#502)
+- Weighted Semaphore permits with acquireMany and addPermits (#499)
+- Entries, keys, values and for...of on CookieMap and RequestCookies (#495)
+- Fishc lsp --log, and VS Code settings turning inlay hints and code lenses off and on (#493)
+- Broadcast and multicast options on UdpSocket, set at once over IPv4 and IPv6 (#485)
+- Timeout and stdio options on child_process's sync calls
+- SpawnSync's runtime wait keeps a deadline, sending SIGTERM to a child past it
+- ReadableStream.tee() splits a stream into two branches over shared pull state
+- Hash.digest() with no encoding gives the raw bytes, and Hash.copy() forks a hash or HMAC (#476)
+- Pack filter and in-memory packEntries in std:zip
+- FileHandle datasync, readFile, writeFile, readableWebStream and readLines (#467)
+- Postgres Pool.close and asyncDispose, with connect_timeout, application_name and idle_timeout URL options
+- Fishc update lists each package it updated, added or removed, and --dry-run shows them without writing fish.lock
+- Resolution gives fish.lock as it was and as it is, with a dry run that writes nothing
+- Tls.sessionInfo reads a TLS stream's version, cipher, ALPN protocol and peer certificate (#462)
+- Pack filter and in-memory packEntries in std:tar
+- Fishc build --dockerfile runs as a non-root user, takes --expose, and adds CA certificates for TLS
+- Include and exclude globs in fish.toml choose the files fishc publish packs
+- Sqlite calls take named parameters from a Map beside positional ones
+- Fishc add --path and --git add local and commit-pinned git dependencies to fish.toml
+- LocalAddr() on TcpListener, TcpStream and UdpSocket, and peerAddr() on TcpStream and UdpSocket
+- Runtime reads a socket's own and peer address
+- Fishc build --sanitize undefined instruments the C runtime with UBSan
+- Sqlite Statement.iterate streams rows a chunk at a time on the blocking pool
+- Fishc watch --clear, --debounce and --watch <path> (#456)
+- Shutdown(how?) on TcpStream and UnixStream closes one half of a stream
+- Runtime half-close for sockets, with close_notify on TLS streams and the simulator's end of stream
+- TLS listeners from tls.listen, with live certificate reload for them and for serve (#455)
+- Rust shims build with cargo --offline under --offline, saying so when a crate is missing
+- --offline on build, check, run and test refuses to fetch packages the lock and cache don't hold
+- Fishc test --show-output prints passing tests' output and per-test and total durations
+- BufferedAmount, closed and ping on ServerWebSocket and WebSocketSender
+- TaskGroup takes { maxConcurrent: n } to cap its running tasks
+- Router.static takes cacheControl, index and fallback options and answers If-Modified-Since with 304
+- ReadEntry in std:tar
+- Std:zip list reads only the central directory, and readEntry unpacks one entry
+- Html.raw, Html.escape and Html.join make crossing the markup trust boundary explicit
+- Fishc lint takes --rule to select rules and --json for structured hits
+- Router.routes() lists every route with its method, path and whether it is a prefix
+- Strip and filter options on std:zip extract
+- Strip and filter options on std:tar extract
+- Task group block queues spawns past a running-task limit
+- An exhaustive switch counts as returning, and a union narrows to never once every member has left (#436)
+- Fishc openapi takes --pretty, --title, --version and --strict (#435)
+- Fishc explain-borrows takes --line ranges and prints --json events (#429)
+- Span status, events and recorded errors in the OTLP export (#428)
+- Std:trace's console exporter prints each finished span as one line on stderr
+- Debug .fsh programs and tests from VS Code, with fishc test -g -o building a test harness for a debugger (#426)
+- Router.openapi serves the program's OpenAPI document, made while compiling
+- Arena.reset drops every value and keeps its chunks for reuse (#425)
+- Fishc schema prints a standalone JSON Schema for any type a file names (#424)
+- The survey maps the OpenTelemetry pg instrumentation to std:trace
+- Std:postgres and std:sqlite queries open client spans under the current span
+- Fishc openapi --diff reports changes that break a saved document's clients and exits 1
+- An enum indexed by a number gives the name of the member with that value as an Option (#423)
+- Database.open takes readonly, busyTimeout and wal options (#422)
+- JSX spread attributes on HTML elements, the attribute written last winning (#421)
+- Compare two OpenAPI documents for changes that break a client
+- The survey maps the OpenTelemetry HTTP and undici instrumentations to std:trace
+- Fetch opens a client span under the current span and sends its traceparent
+- Fishc completions prints bash, zsh and fish completion scripts from the command table (#417)
+- Explain borrows from the editor through a fish/explainBorrows request
+- The repl answers .type, .state, .reset, .load, .save and .help
+- Type req.params from a route's literal path through std's RouteParams (#416)
+- Highlight server-side JSX in the TextMate and tree-sitter grammars
+- Complete the built-in members of strings, arrays, Map and Set after a dot
+- The repl recognizes its own dot commands and a loaded file's main
+
+### Fixed
+
+- Reconcile the merged tests with both sides' changes
+- Repair the joined branch: goldens, unit tests, ?? on Options, and the build-script import cycle (#1190)
+- Refuse a foreign default that isn't a literal at the call too, and settle the unit tests the run's changes moved (#1189)
+- Unit failures in fmt, lsp, the module rules, npm statics and JsValue calls (#1185)
+- Own captures of returned and object-field arrows, Promise.try of a named throwing function, node:assert's throws helper, and exit listeners left by a panic (#1109)
+- Keep printed arguments checked once, lend getOrInsert's array to push, and name the place a first assignment typed (#1104)
+- One db command for pull, diff and check, lint's unused-suppression hits by their catalog key, and the survey test's planned package still planned
+- Count the task dump's pipe as the runtime's, so a checked test isn't told it left it open
+- Settle what the release merge left: ws options read once, faults matching with case, C function macros given the declare, a smaller exprIn frame, and the shadowed route test computed
+- Repair the unit tests this run's features made stale, and the code they caught (#960)
+- Repair what joining the lanes broke: metrics' measure, webhook signing and timeouts, inspecting tail-only tuples, and new goldens
+- Build a lifted function's names with loops, so each call in them has a type
+- Std cassette recording, GraphQL request runs and resolver try/catch (#954)
+- One json rule in the survey
+- One import each from compilation and analysis in main
+- `@probe` beside C declarations' macro decorators in the parser and printer
+- One fuzz and one survey entry in the command table
+- Survey visits a program once, with the scan's three arguments
+- Number the unstable-API error E0912, beside E0911 elsewhere
+- Fishc sandbox's learn run passes its environment through Bun.spawnSync and builds its clang flags without a spread
+- Six checker and diagnostic bugs reported on GitHub
+- Repair what the joined branch broke between lanes
+- Type toPrecision's name and range bound for the checker
+- SplitDebug declares the IoError clang can throw
+- Only the NATS reader closes a subscription's channel
+- Retry a Kafka request once when a kept connection was closed
+- Give a function type's Promise result its type argument
+- Map only the wrapping packages std:text covers without ANSI handling
+- Repair the joined build of this run's features
+- Clone a constructor parameter's type before reading it in expectEarly
+- Repair the joined build of this run's features
+- Convert the written value before storing or passing it in Dyn setter slots
+- Read the getter's span before locating it in Dyn setter slots
+- Build the getter-only panic message before interning it in Dyn setter slots
+- Borrow the field and build the setter's argument before calling it in Dyn setter slots
+- Type the const parameter indices and borrow the parameter's type node
+- Resolve ReadonlyArray without a call nested in another's arguments
+- Repair the joined build of this run's features
+- Form decoding reaches every server, discarded tries keep their type, keepalive builds without SO_KEEPALIVE, and the new tests compile (#594)
+- Compile the C runtime cleanly under -Wall -Wextra (#578)
+- Read comptime files from the package holding the code that reads them (#559)
+- Return from fishc mock's last exit
+- Index explain-borrows lanes by usize
+- Give an explain-borrows lane its index as i64
+- Type fmt's --exclude globs as a string list
+- Std, runtime and test repairs from the end-of-run checks (#525)
+- SQLite's executeQuery builds a list of values, and the new tests and goldens match what runs
+- Shutdown's checker borrows its argument and keeps udpCall's throws annotation in place
+- Debug info gives compiler-made code line 0, completions skip a value's dashes, and the new CLI tests compile (#449)
+- Keep the OpenAPI document out of std's part, and repair two new unit tests
+- Wasm builds compile vendored zlib, move unions through a slot, and treat an oversized zlib limit as none
+- The move check and codegen ask one module which place a handed-over value leaves empty (#414)
+- The typing keys its tables by numbered keys and spells a type's key only on demand (#412)
+- A move-only field moves out of a call result, and a partial conversion drops the fields it leaves (#411)
+- A reference through '!', 'as' or a narrowed union points into the original storage, not a copy (#409)
+- Tables read only by id are written by id, so checking no longer deep-copies an expression to key each entry (#407)
+- The typing remembers isCopy and holdsMut per type, and fits copies only the record a branch reads (#406)
+- Move-only values move out through redundant ! and narrowed variables and fields (#405)
+- Extract and Exclude over a recursive union no longer depend on declaration order (#404)
+- Semver orders a digits-only pre-release identifier past Number.MAX_SAFE_INTEGER as a number, as npm does (#403)
+- Restore masked crash tests, refuse nesting too deep for the stack, keep long else if and ?: chains compiling (#400)
+- A generic class's method that hands on another member's generator gives its callers the concrete element type (#399)
+- DataView and typed array bounds checks can't wrap, and Float64Array helpers compile (#397)
+- The runtime C compiles for the iOS Simulator and Android, and a spawn in a directory there searches this process's PATH (#394)
+- A program whose constants are all zero gets no constant filler, and the prelude's property-test edge values are switches rather than arrays, so a bare-metal build with no arena needs neither the heap nor the runtime (#393)
+- Warnings are built only for unused names, and statement and type-table drains pop instead of shift (#392)
+- Unit tests fail when a sanitizer runtime or spawn is missing, and fishc test reports a test's own skip (#391)
+- The local member-key check passes its scope's names down by reference, copying them only where a function, method, accessor or arrow declares more (#390)
+- A macro round of only built-in decorators applies them without copying, linking and checking the program (#389)
+- A fuzz target keeps the throws clause it declares (#388)
+- Debug info hex-escapes control bytes and non-ASCII in file and directory names (#387)
+- Overload lowering takes each top-level statement once instead of shifting the program and deep-cloning it into a copy nobody read (#386)
+- The JS bridge frees handles dropped under a Lock outside the list's lock (#385)
+- An edit to a body taking a default or destructured parameter, or under a computed name, checks afresh rather than rechecking it alone (#384)
+- A plain build drops each file's statements once the program is linked, and the IR split's referrer lists grow in place (#383)
+- Default-export overloads call the default export, f64 covers number, and bounds read narrowed literal arguments (#382)
+- An expression-body arrow with a default or destructured parameter may give nothing, as in (x = 1) => console.log(x) (#381)
+- A malformed number is a syntax error rather than a panic or a silent zero, and a regex ending in a backslash is unterminated (#380)
+- A literal check in a generic instance keeps a branch its argument can take, and a change through a union below ! or an element is refused (#379)
+- Interface matching checks parameter counts first, compares bounds under renaming, and refuses a generic method only in a Dyn (#378)
+- The IR split reads its items once per part, and an npm bundle is escaped into bytes decoded once (#377)
+- A splice that inserts items moves the array's tail once, by the difference between what it inserts and removes, so replacing an element in place moves nothing (#376)
+- Module linking and node tables drain their arrays in linear time, and recording a lender writes one entry (#375)
+- A callback parameter is told apart from other bindings of its name when deciding which instances share code (#374)
+- A JSX attribute's string is read as JSX reads it and written escaped, instead of as raw JS source (#373)
+- What &&=, ||= and an optional chain may skip counts as maybe not run for moves (#372)
+- A raise frees what the call, assignment or for...of loop it abandons had borrowed, and only short-circuit operators copy the move state (#371)
+- A build whose object cache can't be written fails once naming it, and passing lock errors are retried, instead of waiting forever (#370)
+- Walks step into arrays with holes by index, and a body's refresh and rebuild read only what it holds (#369)
+- Fishc watch says once that a directory can't be watched and polls it each second, instead of spinning at full CPU and missing Ctrl-C (#368)
+- Diagnostics moved forward by an edit render without underflow, and locating many places scans each text once (#367)
+- The type model reads records in place on hot walks and checks its lowering cache first, and three type-function edges give the right type (#366)
+- The language server answers at the right place after edits, keeps a check per open document, and tests every capability (#365)
+- Version, fish.toml and tar parsers refuse oversized numbers, semver matches npm at its bound, and the index and lock handle unreadable versions (#364)
+- Spreads refuse to take apart a disposable, + checks each operand once, and checker tables keep ids not clones (#363)
+- Tar headers measure paths in UTF-8 bytes, and the compiler's tar module has unit tests (#362)
+- Regex split searches forward instead of matching at every character, case mapping copies ASCII in one loop, and file watching scales with the tree (#361)
+- Codegen escapes text in one pass, finds callees and function names without regexes over whole lines, shares one cleanup block among landing pads with the same values live, and array and string sizes that would overflow panic instead of wrapping (#360)
+- Contended locks sleep instead of spinning, and the runtime's waiters, timers, reactor and task list no longer scan (#359)
+- Move-only values leave overload results, narrowing as and ! cleanly, reduce takes parameterless callbacks, and for await calls once (#358)
+- A panicking disposer no longer skips the rest of cleanup, and assigned or returned values are dropped when their path panics (#357)
+- Hashing streams its input, routers read their tables under read locks, std builds text in one join, and std's choice of libraries walks a program once (#355)
+- Settling generators reads each callee in place instead of cloning its whole instance at every call site, and copies its bindings only when a compiled caller meets an uncompiled callee (#354)
+- A key test in a generic function over a recursive alias holding a brand compiles, and a type with no struct name skips coloring (#353)
+- PipeTo releases its locks on error, forEach iterates the live list, and a readable stream reads in linear time without polling (#352)
+- The formatter shares a document between the layouts holding it instead of copying it, so nested hugged callbacks format in time linear in their depth (#351)
+- Router.static refuses a hidden file reached through a symlink, and a typed array over a buffer bounds its length without wrapping (#350)
+- U128 never equals a negative signed integer, a stored callable read through a redundant `!` calls cleanly, and Promise.all over a Promise<T>[] works in a generic body (#349)
+- JSON strings and zlib runs allocate within bounds, zlib checks maxOutputLength like Node, and seeded randomness is drawn under a lock (#348)
+- Extract and Exclude over a union alias still being made wait for it, and the resolver reuses made aliases before copying them (#347)
+- Std:tar and std:zip bound every size and limit, refuse zip bombs, and read a tar in linear time (#346)
+- The build scripts unpack a commit's tree with no shell, only into a /tmp tree this user alone can write, and bootstrap.sh checks its cached stage 0 every run (#345)
+- The changelog puts decorators such as `@blocking` in backticks, so GitHub's release page doesn't credit a user of that name as a contributor
+
+### Changed
+
+- Make the race test hold two workers, and give slow tests room on a slow machine
+- Make four tests robust to slow macOS runners
+- Skip empty copies in the profile writer, and keep both racing tasks writing in the race test
+- Give the async profile test enough work to sample on a busy runner
+- Mark the analyzer's report on a timed-out socket poll as meant
+- Make the Intel Mac CI tests pass on a slow runner and an older clang
+- Make four macOS CI tests robust to a slow runner
+- Fix the Linux CI failures: analyzer reports on socket addresses and ASan timeouts
+- Keep Homebrew's brotli out of macOS programs that don't use it
+- Pin stage 0 to the interim 0.1.5 compilers
+- Fix the failing unit tests and the bugs behind them, and the Intel CI job
+- Name generic class members by the shortened class name
+- Spell function types only when they are shown
+- Keep a recursive union's large members behind pointers
+- Refuse a converted copy kept past its loop pass
+- Test popping and asserting an element of a recursive union array
+- Have the scope own the copy a reference kept by name reads
+- Revert "Keep a recursive union's large members behind pointers (#1340)"
+- Keep a recursive union's large members behind pointers (#1340)
+- Key the table of untyped JS members by id, and bring the tests that guard src in line (#1339)
+- Keep each IR line the runtime's units are chosen from once (#1338)
+- Drop large values by address and name async frames, so clang stays within memory (#1337)
+- Keep a large program's functions in a file from codegen to clang (#1336)
+- Check and compile the syntax walkers once for every callback they are given (#1335)
+- Keep only a binding's name of the node that declares it, in a build that checks once (#1334)
+- Share each generic class member's statements among the class's instances (#1333)
+- Hash and choose by each unit, not the whole IR, so a build stops growing before clang (#1331)
+- Drop the syntax only checking reads once a build that checks once has checked (#1332)
+- Rank the places a program copies the most bytes (#1330)
+- Read type records in place where they were copied most (#1329)
+- Keep tables keyed by node and type in a compact id table (#1328)
+- X (#1327)
+- Format the split unit test (#1325)
+- Split the IR from the items codegen makes of each function, and join each unit's text once (#1324)
+- Keep each class's syntax once, shared by a generic class's instances, and key jumps by node id (#1323)
+- Share instances whose closure parameter is handed on to other functions that only call it (#1322)
+- Sort fields into declared order by a cached name-to-index map, and find a generic class instance by its written arguments before copying its template (#1321)
+- Keep each instance and body in a slot of its own, so a move check takes it out and puts it back without shifting its arena (#1320)
+- Lend each element from entries() and values() on arrays of mutable references (#1319)
+- Stop copying the arena on each element callback and cloning a generic class to find an instance it already made
+- Check a std generic class's methods only where they are called (#1316)
+- Read a typed route's body from a URL-encoded or multipart form as well as JSON, and answer any other content type 415 (#1315)
+- Make the unit test package compile and pass again (#1314)
+- Fix package editions, embedded const reads, Object.assign in constructors, fit notes and as const tuples, and bring goldens in line (#1313)
+- Fix start-up panics, awaited start-up consts, reference clones and SIGPIPE on macOS, and bring goldens in line (#1312)
+- Let WeakMap and WeakSet build again, and match tracing's functions in the trace goldens by prefix (#1311)
+- Format the compiler's source, scripts and unit tests with fishc fmt and keep them formatted (#1310)
+- Give fishc lint rules off, warn or error levels in a [lint] table in fish.toml (#1309)
+- Drop weak collection entries as their key's last Rc goes (#1308)
+- Leave tracing out of programs that serve without std:trace, std:log or std:metrics (#1307)
+- Name the editions in one place, default to the current one, and record each file's edition for checks to read (#1306)
+- Refuse a dependency whose fish.toml states no capabilities list again (#1305)
+- Walk trees by restarting from the root again, and read a profile's panic setting once (#1304)
+- Update the unit tests for features both sides now have: Explain actions beside quick fixes, move hints beside type hints, [fmt] sortImports, console.dir and process.hrtime supported, util.promisify guided
+- Complete a class's statics after its name when the name checks as its constructor
+- Initialize the inspect context's flat field in its positional initializers
+- Name a std JSON helper of several words as its words, so JSON.rawJSON reaches its helper
+- Restore the escaped newlines in the inspect formatter's one-line check and the manifest tests' TOML
+- Import std modules by their std: names in the compiler, scripts and unit tests; std:child_process gains which (#1303)
+- Language server highlights each use of the name under the cursor and links import specifiers to their files (#1299)
+- Language server quick fixes for an unhandled throw: add the throws clause, saying which callers it makes fail, or wrap the call in try/catch (#1300)
+- Show a declaration's doc comment in the language server's hover, beneath its type (#1302)
+- Give references from entries() and values() on arrays of references (#1301)
+- Answer go to type definition in the language server: a value's class, interface, enum or alias, nothing for a type written in place (#1298)
+- Let a generator yield references into its arguments or this, kept by the caller as what the generator borrows (#1297)
+- Fishc init beside a package.json takes its name, version and dependencies (#1295)
+- Name completion in the language server, adding the import for another file's or std's export (#1296)
+- Add fishc trace-to-test: OTLP traces replayed as in-process regression tests (#1292)
+- Build profiles in fish.toml: [profile.dev] and [profile.release] set opt, debug, overflow-checks and panic, flags overriding them (#1294)
+- Survey reports a port's progress: Fish files and lines beside the TypeScript, compared across saved reports (#1293)
+- Add a soundness gate: --sanitize ownership and a script running goldens and fuzzed programs under it (#1291)
+- Run the registry as a measured service: health, readiness and metrics routes, and a soak script recording uptime, latency, memory and restarts per release (#1290)
+- Record which errors outlive edits in the language server, locally, and point the costliest at their explanation or fix (#1289)
+- List the npm packages a bundle keeps in the SBOM and check them against npm's advisories (#1287)
+- Let the pinned stage 0 build src again (#1286)
+- Add path.win32: Windows paths with drive letters and UNC roots as string logic on any OS (#1285)
+- Add an opt-in script judging the std server by Autobahn and h2spec (#1284)
+- Compute capabilities from the code the program reaches, and report them (#1282)
+- Write to a running child's stdin: Bun.spawn's stdin: "pipe" gives a FileSink, std:child_process gains spawn (#1281)
+- Check a package's exports against their declarations in debug builds, naming the declaration (#1278)
+- Check the borrow checker against Rust's own borrowck tests, translated into Fish, with a ledger of divergences (#1280)
+- Give node:readline's createInterface over standard input, with question() and for await over its lines (#1279)
+- Let an async closure hold a disposable or Rust value: its one call moves the captures into its future (#1277)
+- Give a WebSocket route's handler the agreed subprotocol as ws.protocol, and take ws options before the handler (#1276)
+- Add std:mcp, a Model Context Protocol server whose tool schemas are written from their types (#1275)
+- Add a memory sanitizer build: --sanitize memory (#1274)
+- Write Object.assign's source fields into a target that already has them, refusing new or wider fields (#1273)
+- Read the emitted function's types, locals, calls, setters, coercions and jump targets from its typed tree in codegen (#1272)
+- WebSocket routes agree to permessage-deflate with no context takeover (#1271)
+- Answer go to implementation requests in the language server (#1270)
+- Sort the differential list's unsorted programs and fix two harness gaps (#1267)
+- Write JSON object keys in the order the type declares them (#1266)
+- Add fishc ownership-diff: the borrow modes, clones and new moves that changed between two commits (#1269)
+- Answer call hierarchy requests in the language server (#1265)
+- Recover from syntax errors at the next statement and check what parsed in the editor (#1264)
+- Postgres LISTEN and NOTIFY: Pool.listen as an async generator that reconnects, and Pool.notify (#1261)
+- Hold the lint rules' ids, actions and titles in one table the survey shares (#1263)
+- Run the postgres tests' scripted server as a Fish program instead of under Bun (#1260)
+- Make top-level consts comptime refuses at start-up, in their place (#1259)
+- Add fishc survey --check-rules: report survey rules whose feature a plan lacks or has done (#1257)
+- Add CompressionStream, DecompressionStream, TextEncoderStream and TextDecoderStream (#1254)
+- Fishc test starts the tests of the slowest files first (#1253)
+- Name the loop a borrow conflict comes round in, saying the borrow lasts into its next iteration (#1252)
+- Typed service clients linked into one binary or reached over HTTP, chosen by a topology file (#1251)
+- A failing assert shows each part of its condition's value under its source, as power-assert does (#1250)
+- Say what lifts each not-supported-yet refusal and what to write today (#1249)
+- Add a unit test checking the compiler's sources with fishc fmt --check, skipped until they are formatted once (#1248)
+- Sort surveyed files by role and grade only what a port targets (#1247)
+- Language specification with rule-tagged golden programs and a conformance runner (#1245)
+- Add `@states`: typed state machines over a union of classes (#1244)
+- Say which part of a type kept it from fitting, as notes on the mismatch (#1243)
+- Mixed Fish and TypeScript workspaces: TypeScript members get a Fish member's client and types, rewritten when the Fish side changes (#1242)
+- Fishc port --from-c: C files as unsafe Fish, with pointer suggestions and a side by side check against their C tests (#1241)
+- Borrow through shared references held in fields, and walk trees with an explicit stack (#1240)
+- Add `@memo`: cache a pure function's results by its arguments, refusing bodies that do I/O, read the clock or randomness, or use shared state (#1239)
+- Hint at awaits in a row that could run together under Promise.all (#1237)
+- Name the macro, derive or decorator that made the code an error points at, with a note at where it was applied (#1238)
+- Give functions a this parameter, passed with .call, .apply and .bind (#1236)
+- Fishc eval: compute a config file's default export while compiling and print it as JSON, YAML or TOML (#1235)
+- Fishc watch --verify: build each kept rebuild clean too and name the first function whose IR differs (#1234)
+- List the instances that led to a never-ending generic instantiation as notes (#1233)
+- Portability leaderboard: static page of the pinned corpus's grades per release and what each release unblocked (#1232)
+- Serve a package's frontend from one binary: [frontend] in fish.toml, bundled while compiling, served by router.frontend (#1231)
+- Add WeakMap and WeakSet keyed by an Rc's identity (#1230)
+- Fishc check --portable: refuse Fish-only forms so a package runs under Bun and natively (#1229)
+- List the comptime calls that led to a comptime failure as notes (#1228)
+- Add PersistentList and PersistentMap to std:collections (#1227)
+- Run top-level statements at start-up, before main (#1225)
+- Add std:httpcache, response caching middleware for a Router (#1224)
+- Fishc port --tests: write Jest, Vitest and bun:test suites as Fish tests, mocks as guided rewrites (#1223)
+- Rewrite failing golden programs' expectations with run.fsh --update (#1222)
+- Gate compiler messages on style, and say what to do in eight refusals (#1221)
+- Type-level tests: expectType<Equal<A, B>>() and fish-expect-error comments in fishc test (#1220)
+- Embed a directory Router.static serves with { embed: true }, read while compiling (#1219)
+- Keep each golden program's build by its compiler and inputs, rerunning kept binaries (#1218)
+- Count a multi-file build's errors per file on the summary line (#1217)
+- Fishc audit: check fish.lock against the registry index's security advisories, and warn about them on build (#1216)
+- Keep errors that follow from another with their cause, folded behind --all-errors (#1215)
+- Bundle npm packages in Fish, replacing the bun child process (#1214)
+- Write a JsValue's properties and elements with set and setAt, and make one with JsValue.from (#1213)
+- Check a golden program's notes against a failed build, with the line each points at (#1211)
+- Fishc bind rust: write a crate's rust: declarations from rustdoc JSON (#1210)
+- Let a compile error carry several notes, and name a conflicting borrow's later use (#1209)
+- Hold an async call in a T | Promise<T> union, narrowed with instanceof Promise or typeof and awaited (#1208)
+- Accept a codemod's AstStmt[] transform, generic Rust methods, and throwing or nested callbacks and Promises given to JS (#1206)
+- Reuse functions reading std's consts across watch builds, and update the unit guards and survey tests for this run's modules, CommonJS lowering and survey rules (#1205)
+- Read a suppression comment only where the parse has a comment, and correct the language server's and debugger's unit tests (#1204)
+- Fix the comptime depth overflow, Math.sumPrecise, a print panic, and stale golden expectations (#1203)
+- Make the unit suite compile and pass again under the new checks (#1202)
+- Run an async main's start-up consts inside its runtime (#1201)
+- Let a class extend an instance of a generic abstract class, skip the overload check on an inherited constructor's super call, and correct the class and overload goldens (#1200)
+- Keep pure consts lazy, lend lazy const reads, stringify fixed arrays, and fix the std goldens' expectations (#1199)
+- Fix async throwing function types, pauses moved out of a failing statement, for await over promise literals and union-typed arrows (#1198)
+- Build std's JSON section, the runtime and the panic-test writer again (#1197)
+- Run top-level consts with side effects as the program starts, in source order (#1195)
+- Make prefer-const an opt-in style warning, and warn about regex blow-up only where a pattern leaves Fish's engine (#1194)
+- Write a test replaying a request whose handler panicked under serve in a dev build (#1193)
+- Regex patterns in match, binding each named group in the arm (#1192)
+- Print functions as Node does: console.log(f) gives [Function: f], [AsyncFunction: f] or [Function (anonymous)], inside objects, arrays and stored callables too (#1188)
+- Add bodyUsed to Request and Response and the Fetch standard's type to Response (#1187)
+- Let callbacks given to JS throw: a JS exception in JS, a JsError back in Fish (#1186)
+- Pin a debug panic's await chain through Promise.all, Promise.race over an async arrow, withTimeout and a task spawned partway down (#1184)
+- Give a Channel length, capacity and isClosed properties for watching queue depth, length read as a snapshot under the channel's lock (#1183)
+- Add RangeError, SyntaxError, ReferenceError and EvalError beside URIError, each extending Error (#1181)
+- Write arrays into strings as JavaScript does: templates, String(xs), xs.toString() and + join the elements with commas (#1182)
+- Add `@actor` classes: each call sent to the actor's mailbox and run one at a time on its own task (#1178)
+- Give JS callbacks and promises nested in objects, arrays and unions (#1180)
+- Add fishc build --trace-comptime: each comptime call and macro expansion with its arguments, result and call site, as a tree on stderr or JSON on stdout, narrowed by --trace-filter to one name and what it runs (#1179)
+- Add the global encodeURIComponent, decodeURIComponent, encodeURI and decodeURI, and the URIError their decoders and encoders throw (#1177)
+- Array flat takes a literal depth: a whole number or Infinity flattens that many levels the type holds, typed by the depth (#1176)
+- Call generic Rust functions with concrete types, through a shim per instance (#1175)
+- Add fishc test --check-unsafe: tests run in the interpreter with unsafe code and raw pointers checked for out-of-bounds access, use after free, misalignment and null reads (#1174)
+- Read path.posix as path itself, through the module bound whole, the global path and a named posix import, and refuse path.win32 (#1173)
+- Add node:querystring: parse and stringify with Node's escaping, separators and maxKeys, plus escape and unescape (#1172)
+- Process-isolated workers: spawnWorker runs a module's worker in a child process over a typed channel (#1171)
+- Loop for await over an array of promises, awaiting each element in order, and drop the survey rule that counted it as needing a rewrite (#1170)
+- Destructuring top-level consts: each bound name a const of its own, exported and imported like any other (#1169)
+- Add a node:http server shim over serve (#1168)
+- Allow cString in async functions and generators as a C call's argument, its buffer freed before the statement pauses (#1167)
+- Static fields, optional static fields and static accessors in generic classes (#1166)
+- Add fishc reduce, shrinking a program that makes fishc fail inside itself to a small test program failing with the same message at the same place (#1165)
+- Add fishc openapi import: server stubs from an OpenAPI YAML or JSON document (#1164)
+- Add node:timers/promises setTimeout and setInterval (#1163)
+- Generic abstract classes and generic abstract methods: each instance of an abstract class declares its abstract members and templates, a generic class's implementations are checked against the instance they implement, and a generic abstract method is implemented by one taking as many type parameters (#1162)
+- Match emoji sequences with properties of strings in v-flag regexes (#1161)
+- Async function types that throw: () => Promise<T> throws E as parameter and field types (#1160)
+- Write top-level consts into the binary as data, and make ones comptime can't run on first read (#1159)
+- Add the survey-fish action, commenting a pull request with the survey's change against its base (#1158)
+- Overloads of async functions and generators: an async implementation's signatures await it and narrow the awaited value, a generator's hand on its generator, for functions and methods alike (#1157)
+- Add unref, ref and hasRef on timers (#1156)
+- Rank a project's files for porting by a V8 CPU profile with fishc survey --profile (#1155)
+- Add JSON.rawJSON and JSON.isRawJSON (#1154)
+- Constructor overloads: bodyless constructor signatures before one implementation, each new and super call checked against the first signature its arguments pass for (#1153)
+- Add fishc explore: source, LLVM IR and assembly linked by span, with moves, loans and drops marked (#1152)
+- Import .fsh files from Bun through a plugin building cached native addons (#1151)
+- Let functions that throw be held as values and passed as callbacks (#1150)
+- Overloads in interfaces: several signatures for one method, satisfied by a class's overloads and called through Dyn (#1149)
+- Add setPanicHook, running a hook with the panic's message, location and backtrace before the default output (#1148)
+- Lift closures and nested functions that take an interface, so each is instantiated per concrete argument type as a declared function is (#1147)
+- Warn about regex literals whose quantifiers nest or overlap (#1146)
+- Fuzz std's string, array, URL, JSON, Date and number APIs against Bun (#1145)
+- Add Blob with size, type, text(), bytes() and slice(), and Response.blob() and Request.blob() (#1144)
+- Apply class factories while compiling, so a class can extend Mixin(Base) (#1143)
+- Follow each error of fishc build --explain with its code's explanation, once per code (#1142)
+- Compile abstract fields as accessors each subclass supplies, and #x in o as an instanceof check of the class declaring #x (#1141)
+- Match route parameters against a pattern written in the path, as Hono's :id{[0-9]+}, compiled while compiling (#1140)
+- Explain a diagnostic's code in the editor: hover shows its explanation, a quick fix opens the whole of it (#1139)
+- Add fishc codemod: Fish macro functions rewriting source files (#1138)
+- Read a request's query string into a type with req.query<T>() (#1137)
+- Show the migration lint's and survey's findings as diagnostics on open .ts files in the language server (#1136)
+- Values sent into async generators through await g.next(v) (#1135)
+- Read import x = require() as a default import and export = as a default export (#1134)
+- Keep a filter or find whole where its narrowed result wouldn't fit what is expected, and let the unit package compile (#1130)
+- Add std:logger, a Router middleware printing each request's method, path, status and duration as Hono's logger does (#1133)
+- Check an open fish.toml in the language server and publish its errors at their spans (#1132)
+- Resolve import types and typeof import() in type positions while compiling (#1131)
+- Yield inside expressions first, into a constant the generator's frame keeps (#1129)
+- Survey: guided rewrites for cluster, util.promisify, v8.serialize and module.createRequire (#1128)
+- Fishc debug, and lldb showing Fish strings, arrays and unions as values (#1127)
+- Math.sumPrecise, Error.isError and Iterator.from (#1126)
+- Narrow unions holding functions with typeof x === "function" (#1125)
+- Link the C libraries a package declares in fish.toml (#1124)
+- Resolve dynamic import() with a literal path while compiling (#1123)
+- Read fixed-size arrays in JSON.parse, failing on any other length (#1122)
+- Expect the lying receiver predicate's panic to name the method's class (#1121)
+- Fix std and builtin regressions: comptime defaults, Intl, RegExp.escape, format retyping, generic-class literals (#1110)
+- Fishc explain with no code lists every code with its title (#1120)
+- Process.hrtime() and process.hrtime.bigint() from the monotonic clock (#1119)
+- Fishc add --rust: add a crate from crates.io to [rust-dependencies] (#1118)
+- Namespace imports of Fish files: import * as m, with m a compile-time name (#1117)
+- Loop 'for await' over classes with a [Symbol.asyncIterator] method (#1116)
+- Scripts in fish.toml, run with fishc run <name> (#1114)
+- URLPattern for pathnames and hostnames, with test and exec (#1113)
+- Warn about a value overwritten before anything reads it (#1112)
+- Fishc dist: static release binaries per listed target, packed as .tar.gz with a sha256 (#1108)
+- Array.fromAsync: async generators collected and arrays of promises awaited together (#1106)
+- Warn about file-local declarations and private members nothing uses (#1103)
+- Narrow a union receiver by a method returning 'this is T' (#1102)
+- Fishc test --bail stops at the first failing test, --shuffle runs tests in a seeded random order (#1101)
+- Console.table: arrays, objects, Maps and Sets printed as Node's aligned table (#1100)
+- Error records where it was made and reads it through stack (#1098)
+- Warn about a let nothing changes, suggesting const (#1096)
+- FISH_BACKTRACE: silence a debug panic's backtrace with 0, ask a release build keeping frames for one with any other value (#1095)
+- Call a method on a union of classes, dispatched on the member it holds (#1094)
+- Let std compile with the new exit hooks and serve's panic response (#1093)
+- Write the lint rule ids out so the suppression table builds (#1092)
+- Let getters and setters declare what they throw (#1091)
+- Accept assertion functions and narrow the statements after their calls (#1090)
+- Add process.on("exit") and beforeExit listeners, run once at a normal exit and at process.exit() (#1089)
+- Spread a tuple of known length into a tuple literal, element by element (#1088)
+- Count each fs, path, util and os member std lacks against the feature that provides it (#1087)
+- Add process.exitCode, the exit status set without exiting (#1086)
+- Weigh imported npm packages in fishc survey --rank (#1085)
+- Narrow filter, find and findLast by a callback's type predicate (#1084)
+- Add Math.imul, Math.clz32 and Math.fround with JavaScript's 32-bit conversions (#1083)
+- Map each process member the survey finds to the feature that provides it (#1082)
+- Keep a node as written in fishc fmt when a prettier-ignore comment leads it (#1081)
+- Add serve's reusePort option, binding with SO_REUSEPORT so several servers share one port (#1080)
+- Tee a streamed body in Response.clone and add TextEncoder.encodeInto (#1079)
+- Write %j as JSON in console.log, print and util.format formats (#1078)
+- Add Intl.NumberFormat for English: decimal, percent and currency styles with grouping and fraction digits (#1077)
+- Show lint's auto fixes as a unified diff with fishc lint --fix --diff (#1076)
+- Add Bun.CryptoHasher over std:crypto's SHA hashes and HMAC (#1075)
+- Publish diagnostics for every file of the workspace's packages in the language server (#1074)
+- Console.dir and util.inspect with depth, compact and breakLength (#1073)
+- Resolve bun:sqlite to Bun's synchronous Database and Statement over std's SQLite binding (#1072)
+- Add Object.fromEntries: an object when every key is a string written in place, otherwise a dictionary (#1071)
+- Run decorators on method and constructor parameters as macros (#1070)
+- Answer workspace/symbol in the language server, finding functions, classes, enums, interfaces and type aliases across the workspace's files (#1069)
+- Let map take async callbacks, giving a Promise<T>[] that Promise.all and the others await together (#1068)
+- Add fishc yank, marking a published version yanked through the index pull request or the registry server (#1067)
+- Allow literal defaults on comptime parameters, passed in place of the argument at each call leaving it out (#1066)
+- Add fishc fmt --diff, printing the formatter's changes as a unified diff instead of writing them (#1065)
+- Add fishc info, showing a package's versions, dependencies and which use unsafe (#1064)
+- Make a package's generic classes with new and type its generic static methods (#1063)
+- Add appendFile and appendFileSync to node:fs/promises and node:fs (#1062)
+- Allow defaults on destructured parameters and on parameter properties (#1061)
+- Compound assignments and updates on a package object's properties (#1060)
+- Add performance.mark, measure, entries and timeOrigin beside performance.now (#1059)
+- Add fishc search, finding registry packages by name and description (#1058)
+- Add fishc survey --exclude <glob> to leave folders and files out of a survey (#1057)
+- Give a nested function by name to std's callbacks as the arrow calling it (#1056)
+- Add string localeCompare, ordering by UTF-16 code units in every locale (#1055)
+- List a package's tests without building them with fishc test --list (#1054)
+- Add fishc lint --list and --explain <rule> with every lint rule's explanation (#1053)
+- Defaults and optional parameters on C and Rust functions (#1052)
+- Add RegExp.escape, folded while compiling for known text (#1051)
+- Scaffold a library package with fishc new --lib and fishc init --lib (#1050)
+- Read the formatter's line width from [fmt] width in fish.toml (#1049)
+- Re-export a module as one name with export * as ns (#1048)
+- Match tuples by position with array patterns, covering their elements (#1047)
+- Add Promise.try, typed by what its function throws (#1046)
+- Add fishc cache: show the object cache's size and clean it without racing a build (#1045)
+- Warn about imports nothing in their file uses (#1044)
+- Call JSON.parse revivers over each parsed value, bottom up (#1043)
+- Add queueMicrotask, setImmediate and process.nextTick on the timer task (#1042)
+- Fishc test --reporter junit|json for CI test reports (#1041)
+- Accept a function given by name as a lock or shared value's update callback (#1040)
+- Read string literal patterns in match, matchAll and search as regexes (#1039)
+- Add Map getOrInsert and getOrInsertComputed, giving a Mut borrow of the entry's value (#1038)
+- Support definite assignment assertions on class fields (#1037)
+- Fishc test: test.skip, test.only and test.todo (#1036)
+- Fishc lsp hints the inferred type of each unannotated let and const (#1035)
+- Re-export every name an npm package declares with export * from the package (#1034)
+- Fish.toml takes description, license, repository and authors, each checked where written, and publish refuses a package without a description and a license (#1033)
+- Infer a function's return type from the closure it returns (#1032)
+- Fishc lsp answers the document outline from the parse: functions, classes with their members and statics, and enums, overloads folded into one entry (#1031)
+- Add range, and zip, chunk and withIndex on generators (#1030)
+- Read getter-provided fields in destructuring patterns and pipes (#1029)
+- Support Rust types that aren't Send with `@rust`.local, keeping their task on one worker (#1028)
+- Serve's error option builds the response for a handler that panicked (#1027)
+- Fishc lsp shows signature help while a call is typed, every overload's signature included, for functions, methods by their receiver's type, statics and constructors (#1026)
+- Add [dev-dependencies]: packages only test files import, under fishc test and the check that lifts tests (#1025)
+- Serve takes maxHeaderSize, a request head past it answered 431, and writeTimeout, how long a client may take to read each write, in place of the fixed 16 KiB and 30 seconds (#1023)
+- Add fishc tree and fishc why: the resolved dependency graph, and the packages bringing one in (#1022)
+- Fishc lsp renames a local, function, field or method at its declaration and every use across files, keeping a shorthand property's key (#1021)
+- Call JsValues with call and invoke, and import packages with no declarations as JsValues (#1019)
+- Add node:dns/promises lookup: a host's addresses from the system resolver on the blocking pool, with family and all: true linked to lookupAll while compiling, and count it as ported in the survey (#1018)
+- Fishc outdated lists registry dependencies with newer versions, within their range and beyond it (#1016)
+- Add fishc build --deny-warnings, failing a build that reports any warning (#1015)
+- Add crypto.randomInt: an unbiased integer in [min, max) from the secure random source, refused while compiling, and counted as ported by the survey (#1014)
+- Run the entry package's build.fsh while compiling and import the source it gives as "build:" (#1013)
+- Fishc remove drops a dependency from fish.toml and re-locks fish.lock without it (#1012)
+- Add fishc dts, a fish.d.ts of Fish's built-ins and std for TypeScript tooling (#1011)
+- Suggest the nearest fishc command, option, std module or file when one is misspelled (#1010)
+- Add equal, notEqual, strictEqual, deepStrictEqual and throws to node:assert (#1009)
+- Type '??' with a fallback of another type as the union of the held value and the fallback (#1008)
+- Lower zod schemas to Fish types while compiling (#1007)
+- Read tsconfig.json for TS-compat files in fishc lint: aliases, expected '!' and implicit any (#1006)
+- Fishc test --target builds a package's tests for another target and runs them there (#1005)
+- Shrink arrays by setting length, and let concat take single values (#1003)
+- Change a Map's value in place through m.get(k)! in a statement (#1002)
+- Add fishc compare: run a TypeScript program under Bun and its Fish port alike, and compare stdout, stderr and exit code (#1001)
+- Write Hono, Express and Fastify routes as Router handlers in fishc port --skeleton (#1000)
+- Allow comptime parameters on closures, nested functions, async functions and generators (#999)
+- Run a project's lint functions over its declarations while compiling, reporting what they find as warnings (#998)
+- Sort and reverse a temporary array in place and give it back (#997)
+- Fold pure literal-argument calls with the comptime interpreter in release builds (#996)
+- Destructure arrays in loop patterns and take elements out of temporary arrays (#995)
+- Recursive async nested functions, their own futures boxed (#994)
+- Add a pinned portability corpus ranked by fishc survey --rank (#993)
+- Count heap allocations from main and check them in golden programs with // allocs: N (#992)
+- Add fishc survey --deps: which of each dependency's exports Fish can type (#991)
+- Make Headers from an object literal or name and value pairs, in new Headers and in ResponseInit and RequestInit (#990)
+- Take String, Number and parseFloat as callbacks by name (#989)
+- Allow super inside arrow functions in methods, borrowing the captured this (#988)
+- Read a dynamic Json value along a path: v.a.b and JSON Pointer v.at("/items/0/name"), each giving null where the path ends (#987)
+- Take spread arguments in push, unshift, Math.max, Math.min and console's prints (#986)
+- Add fishc port --skeleton: Fish skeletons of a TypeScript project, todo() where the checker refuses (#985)
+- Take classes as values and constructor types, instantiated per class passed (#984)
+- Allow template literal pattern types in class and interface fields, function types, closures, enum members, promises and channels (#983)
+- Run unported TS-compat .ts files a Fish file imports in the JS engine, typed from their source (#982)
+- Add fishc survey --ownership: suggested Ref, Mut and owned parameter modes per function (#981)
+- Compile debugger statements: a debug trap in debug builds, nothing in release builds (#980)
+- Add select over futures and AbortSignals, and unbounded channels (#979)
+- Allow optional chains through indexes and builtin methods (#978)
+- Add `@json`.rename, `@json`.skip and `@json`.default field attributes for `@derive`(Json) classes (#977)
+- Add fishc survey --try: check each function of a TypeScript project with Fish's checker (#976)
+- Compile .ts files in place: resolve ./x.ts imports to the .ts file when no .fsh exists, treat an unmarked .ts file as TS-compat, and name build outputs without the .ts extension (#975)
+- Add a fuzzer comparing the comptime interpreter with native builds on random well-typed programs (#974)
+- Compare two saved survey reports with fishc survey --compare old.json new.json (#973)
+- Run Node's own test cases for path, util.format, util.inspect, os and url against std (#972)
+- Let a generic async function put a Promise<T> parameter in Promise.race and Promise.all, take Promise.resolve written in the call, and give T from awaiting it (#971)
+- Let for...of assign each element to a variable declared before the loop (#970)
+- Order survey rankings by the plan's prerequisites (#969)
+- Allow await in a try with a finally, and run the finally when a future is cancelled or a generator dropped while stopped inside it (#968)
+- Derive Ord: compare by field order, < <= > >= on ordered instances and tuples, sort() without a comparator on them (#967)
+- Compare Node's modules from `@types`/node with std per export (#966)
+- Rest parameters on arrows, function types and interface methods (#965)
+- Free a borrowed element's conversion blocks and a never-awaited child's handle (#961)
+- Free the blocks a conversion makes for a recursive type's parts (#959)
+- Fix db diff renames on legacy SQLite and the notebook session's output and completion (#958)
+- Make the unit suite compile and repair the tests and code it caught (#955)
+- Check T.default() per instance and refuse statics in object types (#953)
+- Fix taint through array methods and two-type file imports; repair stale golden programs (#952)
+- Close the test a merge left open in tests/unit/messages.fsh (#951)
+- Raise clone refusals, lint texts and comptime refusals from the catalog (#933)
+- Raise not-supported-yet refusals from the catalog (#921)
+- Show notebook values by type and answer completion and inspection (#915)
+- Raise warning, route, taint and noPanic messages from the catalog (#914)
+- Raise macro, quote and test messages from the catalog (#913)
+- Add fishc jupyter, a Jupyter kernel over the repl's session (#912)
+- Add std:i18n: typed ICU message catalogs from the locale files fish.toml names (#911)
+- Raise sql template messages from the catalog (#909)
+- Repair what the joined branch broke: std names, W0007 in the Bun tests, program names in the split-build comparison, format corpus refusals and sources, the checker's reach, an in-place node edit in parseArgs, and an ASan test's timeout
+- Add an ownership-aware Extract function code action to the language server (#908)
+- Serve GraphQL subscriptions over the graphql-ws protocol (#907)
+- Raise interop, target and typed-reader messages from the catalog (#906)
+- Add std:intl: CLDR cardinal and ordinal plural categories for every locale (#905)
+- Scan JSON strings and white space sixteen bytes at a time (#904)
+- Warn at database queries inside loops over query results (#903)
+- Batch and cache keyed GraphQL loads per execution level with std:graphql's DataLoader (#902)
+- Raise loader and manifest messages from the catalog (#901)
+- Share escape-free string fields with the input in JSON.parse (#900)
+- Add Router.version: API versions mounted by prefix, each response checked against the last version's or converted down (#899)
+- Raise ownership messages and notes from the catalog (#896)
+- Keep a std:search index in a std:kv store, changed in its transactions (#898)
+- Prove `@noPanic` functions free of panics by integer range reasoning (#895)
+- Flush the drive cache on macOS in std:fs's fsyncSync and fdatasyncSync (#897)
+- Add snapshot readers and a writer lock between processes to std:kv (#894)
+- Refuse request data reaching SQL text, shell commands or Html.raw while compiling (#893)
+- Add fishc new --template api: an HTTP API package with router, SQLite, migrations, auth, jobs, config and tests (#892)
+- Raise generic, registry, operator and union messages from the catalog (#891)
+- Give route handler parameters by type: request, state, state fields and FromRequest (#890)
+- Reuse freed pages in std:kv, checkpoint its log, and add compaction (#889)
+- Raise statement, destructuring and class messages from the catalog (#888)
+- Add std:search, an in-memory full-text index ranked by BM25 (#887)
+- Add std:image: decode, resize, crop and encode JPEG, PNG and WebP (#885)
+- Add std:kv, a transactional key-value store over a B-tree and write-ahead log (#882)
+- Add fishc db diff: SQL migrations from table type changes, asking on renames (#884)
+- Raise type annotation and type function messages from the catalog (#883)
+- Test that the app-directory packages map to std:cli's appDirs in the survey
+- Add openExternal to std:cli, opening a URL or file with the system's opener without a shell
+- Raise declaration and body checker messages from the catalog (#879)
+- Verify registry releases by packing them again from their source (#878)
+- Add std:cassette: fetch exchanges recorded once and replayed offline, secrets scrubbed (#877)
+- Add Schema.addType<T>() to std:graphql for object types the roots don't reach (#876)
+- Add appDirs to std:cli: a program's config, data, cache and state directories per platform
+- List a C-like enum's members with Object.values and their names with Object.keys
+- Pass records, lists, options, results, enums and variants across WebAssembly components (#873)
+- Read the operand afresh in each typeof test, and test typeof and void values
+- Test the opt-in shadowing warning
+- Warn about a binding shadowing an outer one where a fish-warn comment or `@warn` turns it on
+- Raise std method messages from the catalog (#870)
+- Score fishc's checker against tsc on a slice of TypeScript's conformance suite (#869)
+- Answer GraphQL introspection: __schema and __type from std:graphql schemas (#868)
+- Raise coercion messages and the messages handed to coerce from the catalog (#867)
+- Add std:faults fault-injection middleware for Router (#865)
+- GraphQL enums, unions, interfaces and input objects through std:comptime's declarationOf (#864)
+- Run a class's static blocks once while compiling, giving the static fields they assign
+- Add a language reference written from curated test programs, checked against them by fishc test
+- Add fishc load and std:load: k6-style virtual users, stages, checks and latency percentiles (#859)
+- Add a guide to Fish for TypeScript developers, its examples built and checked by fishc test
+- Add signed, expiring tokens to std:auth for magic links, resets and confirmations
+- Check typeof and void as values, and lower return void to a dropped run
+- Raise the expression checker's builtin messages from the catalog (#858)
+- Build WebAssembly components with exported and imported WIT interfaces (#854)
+- Test std:webauthn with a fake authenticator, and map WebAuthn packages in the survey
+- Refuse unreachable and order-dependent routes while compiling, and add fishc routes (#853)
+- Raise the expression checker's JS interop messages from the catalog (#852)
+- Add std:webauthn: passkey registration and login verified on the server, with 'none' attestation
+- Add TOTP codes to std:auth: secrets, windowed verification with replay protection, and otpauth URIs
+- Test warning and lint suppressions
+- Apply suppressions to fishc lint hits
+- Turn warnings off with fish-ignore-next-line comments and `@allow`, warning about suppressions that turn nothing off
+- Test OpenID Connect ID tokens with RSA, EC and Ed25519 keys, and jwkToPem
+- Test role and permission checks and map Node's access control packages
+- Add requireRole and Permissions to std:auth, over typed role and action unions
+- Add fishc build --python for CPython extension modules with type stubs (#847)
+- Raise the expression checker's expectation, receiver and call messages from the catalog (#846)
+- Add OpenID Connect to std:oauth: discovery, and ID tokens verified against cached JWKS keys
+- Test the auth middleware and map Node's bearer, basic and API key packages
+- Add bearerAuth, basicAuth and apiKeyAuth middleware to std:auth, verified through typed verifier interfaces
+- Carry a typed user on Request: req.user<U>() and setUser, kept as JSON
+- Test std:oauth's code flow against a fake authorization server
+- Hash-deriving classes, enums and tuples as Map keys and Set members (#842)
+- Map inquirer and similar packages to std:cli
+- Add std:graphql: `@objectType` classes as a GraphQL schema with parsing, validation, execution, SDL and an HTTP handler (#839)
+- Add fishc audit-unsafe: each package's unsafe code, C calls and capabilities, and what fish.lock changed (#840)
+- Add std:crdt: counters, a last-writer-wins map and RGA text (#837)
+- Raise the expression checker's entry and operator messages from the catalog (#838)
+- Switch terminal modes at once rather than after output drains
+- Raise the parser's messages from the message catalog (#836)
+- Add fishc site: static sites from Markdown and JSX layouts, with a reloading server (#835)
+- Test Server-Timing entries and the production default, and map the server-timing package
+- Add res.timing for Server-Timing entries, and a serve option leaving them off in production
+- Add std:oauth with an OAuth 2.0 authorization code client: PKCE, state checks, refresh, GitHub and Google presets
+- Declare a class from a const holding a class expression
+- Trace the async runtime's timeline with --trace-runtime (#833)
+- Compiler messages from a catalog, chosen by FISH_LANG; the lexer's extracted (#832)
+- Import an OpenAPI document as a typed client with { type: "openapi" } (#831)
+- Test std:jsonrpc over handle, HTTP, WebSocket and stdin, and async callbacks with a generic result
+- Check each test's end for live allocations, running tasks and open files (#829)
+- Static methods in interfaces, called as T.parse(s) in generic code (#828)
+- Add dbg(x): place, text and value to stderr in debug builds, the value alone in release (#826)
+- Take a JSON-RPC call's params by value, so a literal can be passed
+- Preempt async functions' loops where nothing lent is held over the stop
+- Give `@mustUse`'s explanation an example free of moves
+- Check each case's own index sites rather than std's, and fix an expected line
+- Keep backtrace cases' calls out of tail position; return the length as i64
+- Test problem details responses and map Node's problem-details packages
+- Add std:problem: RFC 9457 problem details a handler throws or returns
+- Match the direct call as the invoke a Dyn call is
+- Add std:cli with confirm, input, password and select prompts
+- Serve a dev dashboard at /_fishc under fishc dev (#819)
+- Check the completion scripts and man pages in goldens, and list the top-level options in each command's man page
+- Add fishc test --mutate, running the tests against operator and condition mutants (#817)
+- Infer a type parameter inside the Promise an async callback gives: lend this once at a time
+- Infer a type parameter inside the Promise an async callback gives
+- Test std:net's IP address types, and survey a node:net import std:net doesn't answer
+- Add --allocator=mimalloc|jemalloc to build the runtime's allocator over a system library (#777)
+- Test `@mustUse` on functions, methods and classes, and void dropping
+- Warn when a statement drops a value `@mustUse` marks
+- Parse `@mustUse` as a mark the checker reads
+- Test serving on several addresses and redirecting to HTTPS; map express-sslify to it
+- Add IP address types to std:net: IpAddr, SocketAddr, CidrRange and Node's isIP
+- Test std:net's listen: echo, the connection cap, stopping by signal and by stop(), bad options
+- Add std:net with listen, a raw TCP server with serve's connection limits and shutdown
+- Test write preconditions against the current ETag and last change
+- Test WebSocket rooms: publishing from a connection and from the server, unsubscribing
+- Read `@inline` and `@cold` on functions as LLVM's inlining and cold attributes
+- Read array elements a counting loop's condition proves in bounds with no index check
+- Read a call's result type and arguments without optional groups
+- Call the method of a const Dyn boxed in place directly, without reading its vtable
+- Compile a returned call of the caller's own scalar prototype as a musttail call
+- Answer --completions and --man in parseArgs<T>() programs from the CLI type
+- Leave RouterOptions out of std's HTTP names: a program naming it names Router too
+- Test the router's strictSlash and caseSensitive options
+- Router options: strictSlash redirects a trailing-slash miss, caseSensitive: false matches in any case
+- Add WebSocket rooms to std: subscribe, unsubscribe and publish on connections, publish on the server
+- Resolve imports through path aliases listed under [paths] in fish.toml (#797)
+- Test the EventSource client against a local server: resume, refusal, attempts
+- Refuse a publish that breaks the previous version's public API without a major bump (#790)
+- Add fishc db pull: Fish table types from a live Postgres or SQLite schema (#787)
+- Add `@derive`(Default) and T.default() in generic code (#786)
+- Test host routing; map vhost to Router.host in the survey's dependencies
+- Router.host: routes answering only for a host pattern, with wildcard labels
+- Add an EventSource client to std: server-sent events read with for await, resumed with Last-Event-ID
+- Take a command's help from its alias's doc comment
+- Import text and bytes with import attributes, embedded while compiling (#776)
+- Add describe, it and Jest's common expect matchers (#775)
+- Test the WebSocket client against a local server: echo, reconnect, refusal
+- Add a WebSocket client to std: new WebSocket(url) with for await, send, close and reconnect
+- Typed router clients: client<typeof router>(baseUrl) (#763)
+- Test content negotiation; map accepts and negotiator to it in the survey's dependencies
+- Request: accepts and acceptsLanguages choose an offer by q-value
+- Import JSON files as typed constants embedded while compiling (#758)
+- Test the unused throws warning and its exemptions
+- Warn when a throws clause or `@throws` tag covers a body that never throws
+- Read a union of command types in parseArgs<T>() as subcommands
+- Add parallel(items).map(fn) over the worker pool (#755)
+- Add `@derive`(Copy) for classes whose base and fields all copy (#754)
+- Test serve's maxConnections shedding and its refusal of a non-positive limit
+- Add --target-cpu for release builds: -mcpu on Arm, -march elsewhere, checked with clang first
+- Keep std:crypto's OpenSSL functions out of programs that don't name them (#751)
+- Repair the end-of-run golden and unit failures: Bun.hash without a namespace, stale expectations (#750)
+- Add a fishc builder Docker image and a static FROM scratch example (#749)
+- Add a Homebrew formula for fishc, kept current by the release workflow (#748)
+- Add process.setUser for dropping root after binding a port (#747)
+- Add crypto.randomUUIDv7 and std:ulid: sortable unique IDs, monotonic across threads (#746)
+- Add the setup-fish action: a fishc release and clang 15 or newer on a CI runner's PATH (#745)
+- Lint native files for needless clones and mutable borrows (#736)
+- Format a call on a parenthesized <T>x assertion instead of copying it as JSX
+- Add std:sanitize: sanitizeHtml keeping an allowlist of tags and attributes (#739)
+- Add std:io: BufReader and BufWriter over Reader and Writer, with socket, file and web-stream adapters (#738)
+- List std:mem in the unknown std module error's expected names
+- Add SHA-384, SHA-512, zlib.crc32 and Bun.hash's crc32, xxHash32 and xxHash64 (#740)
+- Add std:random: seeded, repeatable, explicitly insecure random numbers (#737)
+- Add std:markdown: CommonMark rendered to HTML, raw HTML escaped by default (#735)
+- Take systemd socket-activated listeners in bind, and add std:systemd for sd_notify and the watchdog (#732)
+- Add Bun's $ shell tag: one command, each interpolated value one argument (#734)
+- Add pbkdf2Sync, hkdfSync and their awaited pbkdf2 and hkdf to std:crypto (#733)
+- Add std:pool: a generic connection pool with guards that return values when dropped (#729)
+- Add take, replace and swap from std:mem
+- Add Ed25519 and ECDSA P-256 keys, signing and verification to std:crypto (#723)
+- Add lockFileSync and lockFile: an advisory flock held by a guard until dropped (#728)
+- Add std:xml: a streaming XML parser and an escaping builder, DTDs refused by default (#726)
+- Raise the open-file limit at startup, and add process.getResourceLimit and setResourceLimit (#727)
+- Read ISO 8601 and HTTP dates with Date.parse, and format dates by pattern with std:date (#725)
+- Survey async_hooks as std, and count std modules' exported classes
+- Add node:async_hooks with AsyncLocalStorage run and getStore
+- Keep an AsyncLocalStorage context per task, inherited at spawn
+- Add writeFileAtomicSync and writeFileAtomic: a synced temp file renamed over the target (#724)
+- Set and delete process.env entries under a lock, and per-child env overrides (#722)
+- Add glob to std:fs/promises: matching paths as an async generator (#721)
+- Read Date in local time and format it in IANA zones, from the system's zoneinfo or an embedded table (#720)
+- Add `@derive`(MessagePack) and `@derive`(Cbor) class codecs (#719)
+- Add crypto.encrypt and decrypt: AES-256-GCM and ChaCha20-Poly1305 over OpenSSL (#718)
+- Add temporary directories and files removed when their using scope ends (#713)
+- Add process.ppid, uptime(), memoryUsage() and resourceUsage() to std:process (#712)
+- Read base class fields through super
+- Close __fetchThrough's body, lost when the zlib declarations were merged in
+- Repair the end-of-run golden and unit failures (#701)
+- Add build --emit-ast and --emit-types: a file's parsed tree and each expression's checked type (#700)
+- Add fishc type: the type and declaration site at a file position (#699)
+- Add std:toml: parseToml<T>(text) into a typed object, at run time or while compiling (#698)
+- Add std:cache, an LRU cache with TTLs and one load per missing key (#697)
+- Add fishc expand: a file printed with its macros, decorators and derives expanded (#696)
+- Add std:etag: body-hash ETags and 304 for a matching If-None-Match (#695)
+- Add a database-backed job queue for Postgres and SQLite (#694)
+- Add std:timeout, a request deadline middleware for Router (#693)
+- Add std:testclient: testClient(router) sends requests in process (#691)
+- Add std:migrations: numbered SQL files applied once in order to Postgres and SQLite (#692)
+- Add std:csv: typed CSV rows, writers and a line-by-line reader (#687)
+- Add std:idempotency, Idempotency-Key middleware for Router (#690)
+- Add std:smtp: sendMail over SMTP with STARTTLS and AUTH (#686)
+- Add beforeAll, beforeEach, afterEach and afterAll hooks around each test of a file (#689)
+- Add std:security, a Router middleware adding helmet's security headers (#688)
+- Add test.each(cases)(name, fn), one test per case named from its values (#685)
+- Add std:csrf, a Router middleware checking a session token on unsafe methods (#684)
+- Add std:webhook: HMAC signature verification with provider presets (#681)
+- Add std:decimal, fixed-point decimals for money (#682)
+- Add bench() blocks run by fishc bench, with warmup, statistics and blackBox (#683)
+- Add std:session: req.session over a signed cookie with a memory or Redis store (#680)
+- Add std:env's loadEnv<T>(), reading the environment and .env into a type (#674)
+- Add snapshot testing: std:test's expect().toMatchSnapshot() and fishc test --update (#673)
+- Add std:metrics: Prometheus metrics with request metrics recorded by serve (#670)
+- Add generator programs for throw() and return(value)
+- Add std:ratelimit, token-bucket rate limiting middleware (#669)
+- Add util.styleText with Node's terminal colour detection (#666)
+- Treat <T>x type assertions exactly as x as T
+- Resume a generator with an error raised at its yield, or with the value return() gives it
+- Check throw() and return(value) on generators, raising a generator's error at each yield
+- Move the scoping and rename helpers into src/scoping.fsh
+- Fix the merged unit tests and runtime warnings
+- Keep the parentheses around alternatives after @ when formatting
+- Teach the unit tests the new sources, string methods and checker module
+- Check signal.onabort = f as a statement's call, as a static setter's write is
+- Add src/hir.fsh to the format corpus test (#658)
+- Name the abort listener's runtime call apart from the OS signal one
+- Test a match pattern with matches
+- Read the listener call's arguments in place
+- Run abort listeners: signal.addEventListener("abort", f) and signal.onabort
+- Lend array elements mutably with for...of mut
+- Bind a whole matched value with @
+- Await inside expressions by awaiting first
+- Add panic, todo and unreachable
+- Repair the end-of-run checks: std's skip, comptime floats, TLS names and the unit tests (#650)
+- Give main's i32 result as the process's exit code
+- Declare the reasoned abort before the timer thread calls it
+- Give an abort a reason: abort(reason), signal.reason and AbortSignal.abort
+- Match union members by type
+- Name graphemes' array type before handing the value on
+- Add String graphemes(), splitting a string into its extended grapheme clusters
+- Generate Unicode's grapheme break table alongside the normalization tables
+- Name the normalizing loop apart from the entry point the runtime calls
+- Match instances with class patterns
+- Read normalize's form before the call that may panic on it
+- Add String normalize, isWellFormed and toWellFormed, linking the Unicode tables only when called
+- Generate Unicode's normalization tables from the UCD at the case tables' version
+- Match strings against template literal patterns
+- Print nothing for a console.group given nothing, as Node does
+- Name the console's timer and count tables apart from the runtime's own
+- Read the JS back end's types, locals and calls from the typed tree (#611)
+- Match integers and characters against inclusive ranges
+- Let a program's own lastError shadow std's
+- Stop counting the console methods Fish now has against a surveyed project
+- Add console.debug, info, time, timeEnd, count, group, groupEnd, assert and trace with Node's output
+- Lower each checked instance to a typed tree (#609)
+- Keep errno after each C call a program declares, and read it with lastError()
+- Add golden programs checking emitted IR
+- Check a golden program's emitted LLVM IR under mode: llvm
+- Add golden programs for the runner's process directives
+- Let golden programs state their exit code, arguments and environment
+- Keep spreads of the host's collections out of generic parts (#606)
+- Key a check by every package's manifest and lockfile (#604)
+- Replay a cached build's or check's warnings (#602)
+- Parse std a section at a time, only when a program needs it (#601)
+- Link an unchanged program from its kept build output (#600)
+- Move std's source out of string literals into src/std (#599)
+- Split the body checker into views over its state (#597)
+- Split code generation into views over its state (#596)
+- Split the expression checker into views over its context (#587)
+- Break the compiler's import cycles by moving shared declarations below their users (#586)
+- Make the runtime C clean under clang's static analyzer (#585)
+- Run a golden program only on the system its // os: names, listing it as skipped elsewhere (#584)
+- Fishc build --emit-asm and --emit-obj (#579)
+- Let a golden program set its own run limit with // timeout: <seconds>, capped at 120 (#576)
+- Fishc build --json: diagnostics as versioned JSON (#564)
+- Add skip() and --fail-on-skip to fishc test (#563)
+- Add fishc build --error-format github, printing errors as GitHub Actions annotations (#562)
+- Paint diagnostic messages on a terminal, and fishc parse's errors (#557)
+- Add fishc test --failed, rerunning the tests that failed in the package's last run (#556)
+- End a failed build with a line naming fishc explain for its first error's code (#554)
+- Pass aggregates the way clang does in the native arm64 backend (#553)
+- Fishc build --sbom: CycloneDX bill of materials with each package's content hash (#547)
+- Add fishc upgrade, installing a release as install.sh does (#537)
+- Add fishc test --repeat <n>, reporting a test that fails only in some runs as flaky (#536)
+- Keep scalar values in registers in the native arm64 backend (#534)
+- Run the self-build budget on Linux, with a baseline per OS (#531)
+- Add fishc test --shard to run one slice of the test files (#530)
+- Make builds byte-identical from identical inputs (#529)
+- Add --diff to fishc bloat and fishc allocs (#527)
+- Spread arguments into overloaded functions (#521)
+- Accept a never assertion message, keep JsValue null checks reachable, and bring the unit tests up to the run's changes (#520)
+- Take rest patterns over fixed-length tuples (#515)
+- Spread fixed arrays and fixed-length tuples into fixed array literals (#510)
+- Os gets devNull, endianness, loadavg and constants.errno (#506)
+- Destructure catch parameters (#504)
+- Path gets matchesGlob: a pure string glob match as Node reads one (#501)
+- Array.from and spreads over Iterable parameters (#500)
+- Uint8Array gets fromBase64, fromHex, setFromBase64 and setFromHex (#498)
+- Golden runner: --fail-fast, --no-retry and --slowest [<n>] (#497)
+- Take rest, defaults and nested patterns in for...of heads (#496)
+- BigInt.asIntN and BigInt.asUintN (#494)
+- Buffer gets Node's write, copy and swap methods (#491)
+- Object.hasOwn on dictionaries, objects and class instances (#484)
+- Take spreads and run-time keys in dictionary literals (#464)
+- Object.is and isDeepStrictEqual compare floats as SameValue (#475)
+- Html.doctype, and JSX class arrays and style records (#469)
+- Regexes take execAt and testAt for matching from a position (#461)
+- Date gets Date.UTC and the UTC setters (#460)
+- Rust-dependencies: a crate renamed with Cargo's package key (#459)
+- Regex matches under the d flag carry indices (#458)
+- URL gets WHATWG setters and URLSearchParams takes records and other params and iterates (#457)
+- Raise the one-type refinement error only for intersections holding a refinement, check refined class fields read from JSON, and keep predicates from narrowing a wider field to never (#454)
+- Fix never narrowing after a discriminant check, enum reverse mapping on unsigned indexes, and Dyn getter writes; repair three goldens (#453)
+- Spawn supervise runs through an async helper, make supervise and schedule options optional, and repair their golden programs (#452)
+- Refinement types: i64 & Range<min, max> and string & MinLength/MaxLength, checked for literals while compiling, by a panicking 'as' at run time, and by JSON.parse with a JsonError naming the field (#451)
+- Pattern checks at run time: 's matches T' narrows a string, parsePattern<T>(s) gives T | null (#446)
+- A lock's callback giving a Promise that borrows what the lock holds is an error saying to await outside the lock (#445)
+- Interfaces declare getters, satisfied by class getters and read through Dyn (#443)
+- A class instance in a template, String(x) or string + is written through its toString() (#442)
+- X ??= y assigns only when x is empty, on Option bindings, fields and elements (#438)
+- Fishc test --coverage: line and branch coverage on .fsh source through clang's source-based coverage (#437)
+
 ## 0.1.4 - 2026-11-29
 
 ### Added
