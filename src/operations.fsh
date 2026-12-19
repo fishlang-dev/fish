@@ -42,6 +42,7 @@ import { nextId, NodeMap } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneTypeNode } from "./rebuild.fsh";
 import { typedNamed } from "./typing.fsh";
 import {
+  armReturns,
   ARRAY_METHODS,
   type Context,
   MATH_CONSTANTS,
@@ -1555,6 +1556,28 @@ export class Operations<C extends Context> {
       return true;
     }
     if (want === undefined || have === want) return false;
+    // A `?:` of object literals meets the field's union side by side, as it would alone.
+    const value: Ref<Expr> = p.value;
+    if (
+      value.kind === "conditional" &&
+      this.typing().kindOf(want) === "union" &&
+      writesObject(value) &&
+      this.ctx.tables().typing.fits(have, want)
+    ) {
+      this.coercion().coerceSides(value, want, "");
+      this.ctx.types().set(value, want);
+      return true;
+    }
+    if (
+      value.kind === "match" &&
+      this.typing().kindOf(want) === "union" &&
+      writesObject(value) &&
+      this.ctx.tables().typing.fits(have, want)
+    ) {
+      this.coercion().coerceArms(value, want, "");
+      this.ctx.types().set(value, want);
+      return true;
+    }
     // An array literal meeting a union becomes the union's array, which then joins the union.
     const adapted = this.ctx.adapt(p.value, want)
       ? want
@@ -2073,4 +2096,17 @@ export class Operations<C extends Context> {
     if (this.ctx.adapt(a, rb)) return [rb, right];
     return [left, right];
   }
+}
+
+// Whether an expression, or a side of a `?:` or an arm of a `match` it is, is an object literal.
+export function writesObject(e: Ref<Expr>): boolean {
+  if (e.kind === "match")
+    return e.arms.some((a) =>
+      a.body.kind === "block"
+        ? armReturns(a.body).some((x) => writesObject(x))
+        : writesObject(a.body),
+    );
+  if (e.kind === "conditional")
+    return writesObject(e.then) || writesObject(e.else);
+  return e.kind === "object";
 }
