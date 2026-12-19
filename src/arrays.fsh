@@ -694,7 +694,7 @@ export class Arrays<H extends CodegenHost> {
       this.host.emit(line);
       // Its own owner, since code emitted twice, as a `finally` is, makes two: the instance and the
       // labels made in it so far, which no other function's code changes.
-      const owner = `${this.host.inst(this.host.current).symbol} ${this.host.labels}`;
+      const owner = `${this.host.symbol(this.host.current)} ${this.host.labels}`;
       const line3 = `${this.host.siteName({ start: compare.start, end: compare.end })} ${owner}`;
       through = `@fsh.sort.compare.${this.host.stableId("sort.compare", line3, owner)}`;
       this.dynamic().thunk(
