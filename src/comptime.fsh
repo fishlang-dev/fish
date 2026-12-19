@@ -1341,7 +1341,8 @@ class Interpreter<H extends ComptimeHost> {
     if (++this.depth > deepest)
       throw stopped("comptime.depth", [`${deepest}`], span(at));
     try {
-      const named = this.body(callee).name;
+      // std's own name for it: one another file of the program declares too is linked as `name-fsh2`.
+      const named = this.body(callee).name.replace(/-fsh\d+$/, "");
       // std's prelude asks for a query type's fields through a stub of its own, as it imports nothing.
       const reading =
         stdModuleAt(this.host.tables.files, this.body(callee).start) ===
@@ -1359,14 +1360,14 @@ class Interpreter<H extends ComptimeHost> {
       if (name === "__stackCapture" && body.start >= STD_BASE)
         return { kind: "array", items: [] };
       const crypto =
-        RANDOM.has(name) &&
+        RANDOM.has(named) &&
         stdModuleAt(this.host.tables.files, body.start) === "std:crypto";
       const isAsync = body.async === true;
       const generator = body.generator === true;
       const foreign = body.foreign === true;
       const rust = body.rust !== undefined;
       const js = body.js !== undefined ? body.js.module : undefined;
-      if (crypto) this.random("comptime.randomCrypto", at, [name]);
+      if (crypto) this.random("comptime.randomCrypto", at, [named]);
       if (isAsync) this.refuse("comptime.refusedAsync", at);
       if (foreign)
         this.refuse(rust ? "comptime.refusedRust" : "comptime.refusedC", at, [
