@@ -26,7 +26,7 @@ export const COMMANDS: Command[] = [
     summary:
       "check a program without building it, or each file of a package against a baseline",
     usage: [
-      "fishc check [<file.fsh>] [-p <member>] [--portable] [--offline] [--timings] [--timings-json <path>] [--no-check-cache] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]...",
+      "fishc check [<file.fsh>] [-p <member>] [--json] [--portable] [--offline] [--timings] [--timings-json <path>] [--no-check-cache] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]...",
       "fishc check --files [<dir>] [--update]",
     ],
   },

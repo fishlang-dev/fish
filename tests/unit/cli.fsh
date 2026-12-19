@@ -1218,6 +1218,76 @@ test(
 );
 
 test(
+  "fishc check --json prints what fishc build --json prints, and writes no binary",
+  () => {
+    const root = scratch("fish-cli-");
+    const p = dir(root, "check-json", [
+      [
+        "bad.fsh",
+        `function a(): i64 {\n  return "x";\n}\nfunction b(): void {\n  const s: string = 1;\n}\nfunction main() {\n  b();\n  console.log(a());\n}\n`,
+      ],
+      ["warned.fsh", `function main() {\n  const x = 1;\n}\n`],
+      ["fine.fsh", `function main() {\n  console.log(1);\n}\n`],
+    ]);
+    const fine = fishcIn(p, ["check", "fine.fsh", "--json"]);
+    ran(fine, 0, `{"version":1,"diagnostics":[]}\n`, "", "a clean check");
+    assert(!existsSync(join(p, "fine")), "a check writes no binary");
+    const bad = fishcIn(p, ["check", "bad.fsh", "--json"]);
+    ran(
+      bad,
+      1,
+      fishcIn(p, ["build", "bad.fsh", "--json"]).out,
+      "",
+      "two errors",
+    );
+    assert(
+      bad.out.split(`"code":"E0101"`).length === 3,
+      `both errors: ${bad.out}`,
+    );
+    const warned = fishcIn(p, ["check", "warned.fsh", "--json"]);
+    ran(
+      warned,
+      0,
+      fishcIn(p, ["build", "warned.fsh", "--json"]).out,
+      "",
+      "a warning",
+    );
+    assert(
+      warned.out.includes(`"severity":"warning","code":"W0001"`),
+      `the warning: ${warned.out}`,
+    );
+    const plain = fishcIn(p, ["check", "warned.fsh"]);
+    assert(
+      plain.code === 0 && plain.out === "" && plain.err.includes("W0001"),
+      `without --json: ${plain.code} ${plain.out} ${plain.err}`,
+    );
+    const both = fishcIn(p, ["check", "fine.fsh", "--json", "--portable"]);
+    assert(
+      both.code !== 0 &&
+        both.out === "" &&
+        both.err.includes("'--portable' doesn't report through yet"),
+      `--portable is refused: ${both.code} ${both.out} ${both.err}`,
+    );
+    const q = dir(root, "bad-manifest", [
+      ["fish.toml", `[package]\nname = 1\n`],
+      ["src/main.fsh", `function main() {\n  console.log(1);\n}\n`],
+    ]);
+    const manifest = fishcIn(q, ["check", "--json"]);
+    assert(
+      manifest.code === 1 &&
+        manifest.err === "" &&
+        manifest.out.startsWith(
+          `{"version":1,"diagnostics":[{"severity":"error"`,
+        ) &&
+        manifest.out.includes(`"file":"fish.toml"`),
+      `the manifest: ${manifest.code} ${manifest.out} ${manifest.err}`,
+    );
+    removed(root);
+  },
+  { timeout: 60_000 },
+);
+
+test(
   "fishc build --deny-warnings fails a build that reports a warning, showing each as an error",
   () => {
     const root = scratch("fish-cli-");

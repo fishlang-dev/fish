@@ -13088,7 +13088,7 @@ async function main(): Promise<void> {
         mkdirSync(dirname(out), { recursive: true });
     } catch (e) {
       if (!(e instanceof CompileError)) throw e;
-      if (command === "build" && values.json === true)
+      if ((command === "build" || command === "check") && values.json === true)
         console.log(
           diagnosticsJson(
             [e],
@@ -13121,6 +13121,10 @@ async function main(): Promise<void> {
   )
     fail(
       "fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile, addon and Python module builds don't report through yet; leave it out",
+    );
+  if (asJson && command === "check" && values.portable === true)
+    fail(
+      "fishc check: '--json' prints a check's errors and warnings as JSON on stdout, which '--portable' doesn't report through yet; leave one out",
     );
   if (
     values.sbom === true &&
@@ -13310,14 +13314,15 @@ async function main(): Promise<void> {
       // Nothing but the warnings is read once the check ends, so it keeps what a plain build keeps.
       const made = checkedFile(plain(sessionFor()), target);
       reportTimings(made.session, FRONT_END, start);
-      for (const w of made.warnings)
-        console.error(
-          painted(w, target, readFileSync(target, "utf8"), "warning"),
-        );
+      reportWarnings(made.warnings, target, asJson, false);
       if (values.portable === true && !portableReported(target))
         process.exit(1);
     } catch (e) {
-      if (e instanceof CompileError)
+      if (e instanceof CompileError && asJson)
+        console.log(
+          diagnosticsJson([e], "error", target, readFileSync(target, "utf8")),
+        );
+      else if (e instanceof CompileError)
         console.error(painted(e, target, readFileSync(target, "utf8")));
       else console.error((e as { message: string }).message);
       process.exit(1);
@@ -14106,9 +14111,9 @@ function printTrace(format: string): void {
   else process.stderr.write(traceTree());
 }
 
-// A build's warnings on stderr, or as JSON on stdout, then `notes`, its advisories' lines, on
-// stderr. With `--deny-warnings` each warning is shown as an error and any one fails the build, for
-// CI; what the build wrote is left in place.
+// A build's or a check's warnings on stderr, or as JSON on stdout, then `notes`, a build's
+// advisories' lines, on stderr. With `--deny-warnings` each warning is shown as an error and any
+// one fails the build, for CI; what the build wrote is left in place.
 function reportWarnings(
   warnings: Ref<CompileError[]>,
   file: string,
