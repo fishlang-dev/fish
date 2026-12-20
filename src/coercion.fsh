@@ -5,6 +5,7 @@ import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Expr, ObjectProp, Param, Span, TypeNode } from "./parser.fsh";
 import { made, missing } from "./match.fsh";
+import { keptAsRead, heldAsSeveral, partOf } from "./places.fsh";
 import { fields, interior } from "./resolve.fsh";
 import {
   type ParamRecord,
@@ -761,6 +762,7 @@ export class Coercion<C extends Context> {
       )
         return false;
     }
+    if (!this.holdersAsRead(e) && !this.neverHeld(e)) return false;
     // A field read through a type parameter may be stored as a different type by the concrete
     // type; at a definition, where nothing is concrete, each instance decides.
     if (e.kind === "member" && declared === undefined) {
@@ -778,6 +780,151 @@ export class Coercion<C extends Context> {
             .tables()
             .typing.sameLowered(this.typing().rec(to).to, type)) ||
           this.ctx.tables().typing.partOfItself(type, this.typing().rec(to).to);
+  }
+
+  // Whether each holder on the way to a place that a check narrowed is stored as the member it is
+  // read as. Below a type parameter the concrete type may hold more than the bound's member, and
+  // then the holder is read as a copy, which a change would not get out of.
+  holdersAsRead<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+  ): boolean {
+    let at: Ref<Expr, A> = bareOf(given);
+    while (at.kind === "member" || this.inlineElement(at)) {
+      at = bareOf(partOf(at));
+      // A copy of a reference or a `Dyn` points where it does.
+      const read = this.ctx.instance().types.get(at);
+      if (
+        read !== undefined &&
+        (isRefType(this.typing(), read) ||
+          kindOf(this.typing(), read) === "dyn")
+      )
+        return true;
+      const declared = this.ctx.instance().narrowedFields?.get(at);
+      if (declared !== undefined && !this.storedAs(at, declared)) return false;
+    }
+    return true;
+  }
+
+  // Whether a place is read only where a check found what its storage never holds, as one that rules
+  // out `i64` is where the caller stores an `i64`: the code never runs, so its changes lose nothing.
+  private neverHeld<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+  ): boolean {
+    let at: Ref<Expr, A> = bareOf(given);
+    while (true) {
+      const read = this.ctx.instance().types.get(at);
+      if (
+        read !== undefined &&
+        this.ctx.instance().narrowedFields?.get(at) !== undefined
+      ) {
+        let kept: Type | undefined = undefined;
+        try {
+          kept = this.stored(at);
+        } catch (_e) {
+          // Below a union each member may store it as another type, so the holder decides.
+        }
+        if (kept !== undefined) {
+          const held = this.ctx.tables().typing.unfolded(kept);
+          const members: Type[] = [
+            ...membersOf(this.ctx.tables().typing, held),
+          ];
+          let fits = false;
+          for (const m of members) {
+            const stands = this.ctx.tables().typing.unfolded(m);
+            if (this.ctx.tables().typing.fits(stands, read)) fits = true;
+          }
+          if (!fits) return true;
+        }
+      }
+      if (at.kind !== "member" && at.kind !== "index") return false;
+      at = bareOf(partOf(at));
+    }
+  }
+
+  // Whether a place itself, where a check narrowed it, is stored as what it is read as.
+  private narrowedInPlace(this: Mut<this>, target: Ref<Expr>): boolean {
+    const at = bareOf(target);
+    const declared = this.ctx.instance().narrowedFields?.get(at);
+    return declared === undefined || this.storedAs(at, declared);
+  }
+
+  // Whether a place is an element of a `FixedArray`, which is stored where the array is.
+  private inlineElement(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "index") return false;
+    const held = this.ctx.instance().types.get(e.object);
+    return (
+      held !== undefined &&
+      kindOf(
+        this.typing(),
+        isRefType(this.typing(), held) ? this.typing().rec(held).to : held,
+      ) === "fixed"
+    );
+  }
+
+  // Whether a place is in an element of a `FixedArray`.
+  private inInlineElement<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+  ): boolean {
+    let at: Ref<Expr, A> = bareOf(given);
+    while (at.kind === "member" || at.kind === "index") {
+      if (this.inlineElement(at)) return true;
+      at = bareOf(partOf(at));
+    }
+    return false;
+  }
+
+  // Whether a change reaches only what a copy of the place shares with it: the elements in an
+  // array's buffer, the table a Map or Set is a handle to, or what a reference or `Dyn` points at.
+  private changesShared(
+    this: Mut<this>,
+    target: Ref<Expr>,
+    action: string,
+  ): boolean {
+    const held = this.ctx.instance().types.get(target);
+    if (held === undefined) return false;
+    if (isRefType(this.typing(), held)) return action !== "assign to";
+    const kind = kindOf(this.typing(), held);
+    if (kind === "dyn") return action.startsWith("call ");
+    if (kind === "array")
+      return (
+        action === "sort" ||
+        action === "reverse" ||
+        action === "fill" ||
+        action === "copyWithin" ||
+        action === "mutably borrow the elements of"
+      );
+    return (
+      kind === "map" &&
+      (action === "clear" ||
+        action === "delete from" ||
+        action === "update" ||
+        action === "add to")
+    );
+  }
+
+  // Whether a field is stored as `declared`, or keeps the member a check read it as in place. One
+  // below a union is taken to be, as each member may store it as another type and `stored` gives
+  // none.
+  private storedAs(this: Mut<this>, e: Ref<Expr>, declared: Type): boolean {
+    let kept: Type;
+    try {
+      kept = this.stored(e);
+    } catch (_e) {
+      return true;
+    }
+    const unfolded = this.ctx.tables().typing.unfolded(kept);
+    if (
+      this.ctx.tables().typing.lower(unfolded) ===
+      this.ctx.tables().typing.lower(declared)
+    )
+      return true;
+    const read = this.ctx.instance().types.get(e);
+    return (
+      read !== undefined && keptAsRead(this.ctx.tables().typing, unfolded, read)
+    );
   }
 
   // Without lifetimes, a reference variable can only be pointed at something that lives as long
@@ -2099,6 +2246,19 @@ export class Coercion<C extends Context> {
         target.start,
         target.end,
       );
+    // A change to a field of a holder read as a copy would change the copy. Assigning to a field is
+    // refused where it is stored, and an array's elements are shared with the copy.
+    if (
+      (action !== "assign to" || setter || this.inInlineElement(target)) &&
+      !this.changesShared(target, action) &&
+      (!this.holdersAsRead(target) || !this.narrowedInPlace(target)) &&
+      !this.neverHeld(target)
+    ) {
+      let part: Ref<Expr> = bareOf(target);
+      while (part.kind === "index") part = bareOf(partOf(part));
+      const field = part;
+      throw heldAsSeveral(field.kind === "member" ? field.name : "", target);
+    }
     let cur = this.expecting().bare(target);
     let path = "";
     // The part of the path naming the field the setter is for.

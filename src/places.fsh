@@ -319,6 +319,33 @@ export function sharedPlace(
   return found;
 }
 
+// Whether a place stored as `held` keeps the one type a check read it as where it is: it is stored
+// as that type, or as a union with that member in its payload.
+export function keptAsRead(
+  typing: Mut<Typing>,
+  held: Type,
+  read: Type,
+): boolean {
+  if (typing.kindOf(read) === "union") return false;
+  return (
+    typing.lower(held) === typing.lower(read) || inUnion(typing, held, read)
+  );
+}
+
+// One whose other members fit the type too may hold one of those instead, read as a copy.
+function inUnion(typing: Mut<Typing>, held: Type, read: Type): boolean {
+  const r = typing.recOf(held);
+  if (r?.kind !== "union") return false;
+  const members = [...r.members];
+  let found = false;
+  for (const m of members) {
+    const member = typing.unboxed(m);
+    if (typing.lower(member) === typing.lower(read)) found = true;
+    else if (typing.fits(typing.unfold(member), read)) return false;
+  }
+  return found;
+}
+
 // One body's places, read from its instance's tables. Made where it is asked.
 export class Places<I extends Instance> {
   typing: Mut<Typing>;
@@ -522,8 +549,13 @@ export class Places<I extends Instance> {
       const at = e;
       if (at.kind !== "member") break;
       through = true;
-      // A field narrowed to several members is read as a copy, laid out as the narrower union.
-      if (this.instance.narrowedFields?.has(at) === true && !this.inPayload(at))
+      // A field narrowed to several members is read as a copy, laid out as the narrower union. One
+      // stored otherwise than the check saw is changed and lent where it lives, but moved out of
+      // as a copy, which leaves its holder whole.
+      if (
+        this.instance.narrowedFields?.has(at) === true &&
+        !(unwrapping ? this.inPlace(at) : this.storedAsDeclared(at))
+      )
         return false;
       // A string's or an array's `length` is computed, not a field.
       // A recursive member's fields live in its block, which is a place too.
@@ -569,22 +601,48 @@ export class Places<I extends Instance> {
     return type === declared || this.typing.kindOf(type) !== "union";
   }
 
+  // Whether a field a check narrowed is read where it lives, in its union's payload or as the whole
+  // field, which a type argument may store as the one member its bound lets a check narrow it to.
+  private inPlace(this: Mut<this>, e: Ref<Expr>): boolean {
+    const held = this.heldAs(e);
+    const read = this.typeOf(e);
+    return held !== undefined && keptAsRead(this.typing, held, read);
+  }
+
+  // Whether a field a check narrowed to one member is stored as the union the check saw.
+  private storedAsDeclared(this: Mut<this>, e: Ref<Expr>): boolean {
+    const declared = this.instance.narrowedFields?.get(e);
+    if (declared === undefined) return false;
+    const read = this.typeOf(e);
+    if (this.typing.kindOf(read) === "union") return false;
+    const held = this.heldAs(e);
+    return (
+      held !== undefined &&
+      this.typing.lower(held) === this.typing.lower(declared)
+    );
+  }
+
   // A field read a check narrowed to one member, whose place is inside its union's payload,
   // where it is stored as it is read.
   inPayload(this: Mut<this>, e: Ref<Expr>): boolean {
-    const declared = this.instance.narrowedFields?.get(e);
-    if (declared === undefined || e.kind !== "member") return false;
+    if (this.storedAsDeclared(e)) return true;
+    if (this.instance.narrowedFields?.has(e) !== true) return false;
     const read = this.typeOf(e);
     if (this.typing.kindOf(read) === "union") return false;
+    const held = this.heldAs(e);
+    return held !== undefined && inUnion(this.typing, held, read);
+  }
+
+  // What a field read is stored as, in the type its holder is stored as.
+  private heldAs(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    if (e.kind !== "member") return undefined;
     const within = this.stored(e.object);
     const field = this.fieldIn(
       this.typing.unfold(this.referent(within)),
       e.name,
       e,
     );
-    if (field === undefined) return false;
-    const held = this.typing.unfolded(field);
-    return this.typing.lower(held) === this.typing.lower(declared);
+    return field === undefined ? undefined : this.typing.unfolded(field);
   }
 
   // The type a holder stores a field as. A holder stored as a union with no field of that name
