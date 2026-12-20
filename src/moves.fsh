@@ -6263,19 +6263,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // No holder of a reference into a loop's temporary iterable is read once control leaves the
   // loop, by its end, a jump or an error.
   /** @throws {CompileError} */
-  loopTempKept(
-    cx: Ref<MoveCx<T, B, I>>,
-    t: Ref<LoopTemp>,
-  ): void {
+  loopTempKept(cx: Ref<MoveCx<T, B, I>>, t: Ref<LoopTemp>): void {
     if (this.state === null) return;
     const loan = this.state.loans.get(t.key);
     if (loan === undefined) return;
     if (loan.place !== TEMPORARY) return;
     for (const h of loan.holders)
-      if (
-        h !== t.each &&
-        (this.reads.get(h) ?? -1) >= (t.end as f64)
-      )
+      if (h !== t.each && (this.reads.get(h) ?? -1) >= (t.end as f64))
         throw catalogued(
           "E0204",
           "moves.outlivedTemporary",
