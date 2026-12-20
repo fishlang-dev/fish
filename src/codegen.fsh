@@ -48,6 +48,7 @@ import {
   GIVEN_RETURN,
   GIVEN_SENT,
   GIVEN_SENT_HAS,
+  FRAME_AT,
   LIVE,
   type RecordOf,
   TypeMap,
@@ -1201,6 +1202,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               `  %resumed = and i32 %resumed.raw, ${CLOSING - 1}`,
             );
           } else this.allocas.push("  %resumed = load i32, ptr %state");
+          this.relocateFrame();
           this.allocas.push(
             `  switch i32 %resumed, label %${finished} [ ${resumes} ]`,
           );
@@ -1854,6 +1856,65 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   inspect(this: Mut<this>, v: string, type: Type): string {
     return this.glueCode().inspected(v, type);
+  }
+
+  // A frame that moved since it last ran moves each reference it holds into itself by as much.
+  // Only a reference into the frame's old place changes, and none is bound before the first run.
+  relocateFrame(this: Mut<this>): void {
+    const fields = this.tables.typing.rec(this.resuming!.type).frame;
+    const at = fields.findIndex((f) => f.name === FRAME_AT);
+    if (at < 0) return;
+    const frame = this.resuming!.frame;
+    let lines = [
+      `  %frame.at = getelementptr ${frame}, ptr %frame, i32 0, i32 ${at}`,
+      "  %frame.was = load i64, ptr %frame.at",
+      "  %frame.now = ptrtoint ptr %frame to i64",
+      `  %frame.end = getelementptr ${frame}, ptr null, i32 1`,
+      "  %frame.size = ptrtoint ptr %frame.end to i64",
+      "  %frame.by = sub i64 %frame.now, %frame.was",
+      "  %frame.ran = icmp ne i32 %resumed, 0",
+    ];
+    let paths: string[] = [];
+    for (let i: usize = 0; i < fields.length; i++)
+      this.refsIn(fields[i]!.type, `i32 0, i32 ${i}`, paths);
+    for (let i: usize = 0; i < paths.length; i++) {
+      const r = `%frame.ref${i}`;
+      for (const line of [
+        `  ${r}.at = getelementptr ${frame}, ptr %frame, ${paths[i]!}`,
+        `  ${r} = load ptr, ptr ${r}.at`,
+        `  ${r}.int = ptrtoint ptr ${r} to i64`,
+        `  ${r}.off = sub i64 ${r}.int, %frame.was`,
+        `  ${r}.inside = icmp ult i64 ${r}.off, %frame.size`,
+        `  ${r}.moves = and i1 ${r}.inside, %frame.ran`,
+        `  ${r}.to = getelementptr i8, ptr ${r}, i64 %frame.by`,
+        `  ${r}.now = select i1 ${r}.moves, ptr ${r}.to, ptr ${r}`,
+        `  store ptr ${r}.now, ptr ${r}.at`,
+      ])
+        lines.push(line);
+    }
+    lines.push("  store i64 %frame.now, ptr %frame.at");
+    for (const line of lines) this.allocas.push(line);
+  }
+
+  // The index paths to each reference a value of `type` holds in place, in its objects and
+  // instances; one held in a union's words isn't found.
+  refsIn(this: Mut<this>, type: Type, path: string, out: Mut<string[]>): void {
+    if (typeof type === "string") return;
+    const r = this.tables.typing.rec(type);
+    if (r.kind === "ref") {
+      if (this.llvm(type) === "ptr") out.push(path);
+      return;
+    }
+    if (r.kind !== "object" && r.kind !== "class") return;
+    let at: usize = 0;
+    if (r.kind === "class" && r.base !== undefined) {
+      this.refsIn(r.base, `${path}, i32 0`, out);
+      at = 1;
+    }
+    for (const f of r.fields) {
+      this.refsIn(f.type, `${path}, i32 ${at}`, out);
+      at++;
+    }
   }
 
   // A framed function's entry pushes its frame: a generator or future's on each resume, since it
@@ -3316,6 +3377,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         if (this.evaluation().holdsMember(stored, held)) {
           const at = this.evaluation().address(object);
           return this.evaluation().narrowedPlace(at, stored, held);
+        }
+      }
+      // A field narrowed to several members is read as a copy laid out as the narrower union, but
+      // still holds its value in its declared union's payload, which is where a call changes it.
+      if (
+        object.kind === "member" &&
+        this.cur().narrowedFields?.has(object) === true &&
+        this.evaluation().lendable(object.object, true)
+      ) {
+        const field = this.evaluation().stored(object);
+        if (this.evaluation().holdsMember(field, held)) {
+          const at = this.evaluation().address(object);
+          return this.evaluation().narrowedPlace(at, field, held);
         }
       }
       // A variable narrowed to fewer members still holds its value in its own union's payload.

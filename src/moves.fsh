@@ -251,6 +251,17 @@ const CONVERTED = "copy converted ";
 // Prefix for a fresh match subject's synthetic place: a borrowing binding of it can't outlive the match.
 const MATCH_TEMP = "match ";
 
+// A `for...of` loop's span and its temporary iterable's, the key of the loan on it, and the
+// loop's own variable, which goes with it.
+type LoopTemp = {
+  key: f64;
+  start: usize;
+  end: usize;
+  at: usize;
+  to: usize;
+  each: LocalId;
+};
+
 // A way out of a try that passes through its finally, and what the times it was taken had in
 // common.
 // A jump names its target by id and span.
@@ -367,6 +378,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Each loop checked so far, by id: its span and the keyword a message names it by.
   loopHeads = new Map<usize, { start: usize; end: usize; shown: string }>();
   last: Map<LocalId, f64>;
+  // `last` leaving out a variable given a new value whole, which doesn't read what it held.
+  reads: Map<LocalId, f64>;
   byId = new Map<usize, LocalId>();
   // What `this` keeps stays held to the end of the body, and after it.
   kept: LocalId;
@@ -392,6 +405,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   preempts = new Set<usize>();
   // Active fresh `match` expressions whose temporary subject is dropped when the match ends.
   matchTemps: { place: string; start: usize; end: usize }[] = [];
+  // Each `for...of` loop being checked, whose temporary iterable is dropped as control leaves it.
+  loopTemps: LoopTemp[] = [];
 
   constructor(cx: Mut<MoveCx<T, B, I>>, origins: Origin[]) {
     const instance = cx.instance;
@@ -416,7 +431,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       coercions.set(at, given);
     }
     const f = cx.f;
-    let last = lastUses(cx.tables, cx.statements, instance);
+    const uses = lastUses(cx.tables, cx.statements, instance);
+    let last = uses.last;
+    this.reads = uses.reads;
     const kept = cx.tables.arenas.addLocal({
       name: "this",
       type: "void",
@@ -748,7 +765,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Mut<MoveCx<T, B, I>>,
     list: Ref<Stmt[]>,
   ): void {
-    for (const s of list) this.statement(cx, s);
+    for (let i: usize = 0; i < list.length; i++) {
+      this.statement(cx, list[i]!);
+    }
     for (const s of list) {
       if (s.kind !== "let") continue;
       const id = this.localAt(cx, s)!;
@@ -1120,13 +1139,36 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const holder = this.loopHolder(cx, s);
           this.hold(cx, holder, s.right);
           if (eachRef) this.hold(cx, each, s.right);
+        } else if (this.state !== null && !text && !owning && eachRef) {
+          // Over a temporary, the variable refers into it, and it is dropped as the loop ends.
+          this.state.loans.set(-(s.start as f64) - 1, {
+            place: TEMPORARY,
+            mutable: false,
+            start: s.right.start,
+            end: s.right.end,
+            holders: new Set([each]),
+          });
         }
         // Each pass may end the loop, like a condition that may be false. Each pass gives a
         // string's variable a new string, and a Channel's the value it received, which it owns.
         const revived = owning
           ? String(cx.tables.arenas.localOf(each).id)
           : undefined;
-        this.loop(cx, s, revived);
+        const temp = {
+          key: -(s.start as f64) - 1,
+          start: s.start,
+          end: s.end,
+          at: s.right.start,
+          to: s.right.end,
+          each,
+        };
+        this.loopTemps.push(temp.clone());
+        try {
+          this.loop(cx, s, revived);
+        } finally {
+          this.loopTemps.pop();
+        }
+        if (place === undefined) this.loopTempKept(cx, temp);
         // Only the loop's own loan ends with it: a receiver's loan sits at the same offset, and
         // stays for whatever the body kept once the loop and its variable let go of it.
         if (
@@ -4165,7 +4207,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return;
     }
     const type = cx.instance.types.get(e)!;
-    const to = heldAs ?? type;
+    const to = this.metAs(cx, type, heldAs);
     // A closure holds what it captures.
     if (
       e.kind === "arrow" ||
@@ -4733,7 +4775,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           cx.tables.typing.lower(target)
       )
         return true;
-      if (narrowedLocal && this.isUnion(cx, held)) return false;
+      // An instance may read a type parameter as a union, which `T | undefined` flattens into.
+      const heldAs = cx.tables.typing.lower(held);
+      if (narrowedLocal && this.isUnion(cx, heldAs)) return false;
       const from = cx.tables.typing.lower(held);
       const want = cx.tables.typing.lower(target);
       return (
@@ -5149,6 +5193,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
   }
 
+  // The type a value of `type` is checked as where it meets `as`: a reference met as an Option of
+  // one is that reference, so a copy kept in the Option is still found.
+  metAs(cx: Ref<MoveCx<T, B, I>>, type: Type, as: Type | undefined): Type {
+    const option =
+      as !== undefined && this.isRef(cx, type)
+        ? cx.tables.typing.optionRef(as)
+        : undefined;
+    return option ?? as ?? type;
+  }
+
   // The places a reference value points into: places it borrows where they live, what the
   // reference variables it reads through hold, what calls' results borrow, or a temporary.
   pointsInto(
@@ -5282,7 +5336,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return out;
     }
     const type = cx.instance.types.get(e)!;
-    const to = pointsAs ?? type;
+    const to = this.metAs(cx, type, pointsAs);
     if (!this.isRef(cx, to)) {
       // A value holding references points wherever its parts, or the value it copies, do.
       if (!cx.tables.typing.holdsRef(to)) return [];
@@ -6206,6 +6260,25 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const k of deadKeys) this.state.loans.delete(k);
   }
 
+  // No holder of a reference into a loop's temporary iterable is read once control leaves the
+  // loop, by its end, a jump or an error.
+  /** @throws {CompileError} */
+  loopTempKept(cx: Ref<MoveCx<T, B, I>>, t: Ref<LoopTemp>): void {
+    if (this.state === null) return;
+    const loan = this.state.loans.get(t.key);
+    if (loan === undefined) return;
+    if (loan.place !== TEMPORARY) return;
+    for (const h of loan.holders)
+      if (h !== t.each && (this.reads.get(h) ?? -1) >= (t.end as f64))
+        throw catalogued(
+          "E0204",
+          "moves.outlivedTemporary",
+          [cx.tables.arenas.localOf(h).name],
+          t.at,
+          t.to,
+        );
+  }
+
   // An error raised here goes to the innermost catch, which runs from this state too, and any
   // `finally` it leaves through.
   /** @throws {CompileError} */
@@ -6224,6 +6297,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (mtStart >= from && mtEnd <= to)
         this.checkMatchTemp(cx, mtPlace, mtEnd, false);
     }
+    for (const t of this.loopTemps)
+      if (t.start >= from && t.end <= to) this.loopTempKept(cx, t);
     let ats: f64[] = [];
     let abandoned: Loan[] = [];
     if (this.state !== null) {
@@ -6259,6 +6334,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (target.start < mtStart || target.end > mtEnd)
         this.checkMatchTemp(cx, mtPlace, mtEnd, false);
     }
+    for (const t of this.loopTemps)
+      if (target.start < t.start || target.end > t.end)
+        this.loopTempKept(cx, t);
     for (let i = this.frames.length; i > 0; i--) {
       const frame: Ref<Frame> = this.frames[i - 1]!;
       if (frame.kind === "catch") continue;
@@ -6992,20 +7070,22 @@ function lastUses(
   tables: Ref<Tables>,
   body: Ref<Stmt[]>,
   instance: Ref<Instance>,
-): Map<LocalId, f64> {
+): LastUseState {
   let st: LastUseState = {
     last: new Map<LocalId, f64>(),
+    reads: new Map<LocalId, f64>(),
     loops: [],
     declared: new Map<LocalId, usize[]>(),
   };
   for (const x of body) stmtUses(tables, instance, st, x);
-  return st.last;
+  return st;
 }
 
 // The last use of each reference variable so far; the loops around the statement being read,
 // innermost last, each by its id and end; and the loops each variable was declared inside.
 type LastUseState = {
   last: Map<LocalId, f64>;
+  reads: Map<LocalId, f64>;
   loops: { id: usize; end: usize }[];
   declared: Map<LocalId, usize[]>;
 };
@@ -7026,6 +7106,7 @@ function markUsed(
   st: Mut<LastUseState>,
   id: LocalId | undefined,
   at: usize,
+  read = true,
 ): void {
   if (
     id === undefined ||
@@ -7039,7 +7120,9 @@ function markUsed(
     outer = l.end;
     break;
   }
-  st.last.set(id, Math.max(st.last.get(id) ?? -1, at as f64, outer as f64));
+  const use = Math.max(at as f64, outer as f64);
+  st.last.set(id, Math.max(st.last.get(id) ?? -1, use));
+  if (read) st.reads.set(id, Math.max(st.reads.get(id) ?? -1, use));
 }
 
 function stmtUses(
@@ -7205,6 +7288,22 @@ function exprUses(
       exprUses(tables, instance, st, e.index);
       return;
     case "assign":
+      if (
+        e.op === "=" &&
+        e.target.kind === "ident" &&
+        instance.envs?.get(e.target) === undefined
+      ) {
+        const target = instance.locals.get(e.target);
+        markUsed(
+          tables,
+          st,
+          target,
+          Math.max(call ?? e.target.end, tables.heldUntil.get(e.target) ?? 0),
+          false,
+        );
+        exprUses(tables, instance, st, e.value, call);
+        return;
+      }
       exprUses(tables, instance, st, e.target, call);
       exprUses(tables, instance, st, e.value, call);
       return;
