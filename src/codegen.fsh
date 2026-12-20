@@ -3301,30 +3301,49 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const part = this.tables.typing.rec(this.typeAt(object) as RefType).to;
       return this.transfers().blockOf(evaluate2, part);
     }
-    // In an optional chain, what the Option holds: in place when it is one member of it.
+    // In an optional chain, what the Option holds: in place when its place is stored as one that
+    // has it as a member, or as that member alone, as a caller's value may be.
     if (this.unwraps(object)) {
-      const option = this.typeAt(object) as UnionType;
       const held = this.coercionAt(object)!;
-      if (
-        this.evaluation().lendable(object) &&
-        this.tables.typing
-          .rec(option)
-          .members.some((m) => this.tables.typing.unboxed(m) === held)
-      ) {
-        const at = this.evaluation().address(object);
-        return this.statements().memberAt(option, at, held);
+      if (this.evaluation().lendable(object, true)) {
+        const stored = this.evaluation().stored(object);
+        if (
+          this.tables.typing.lower(stored) === this.tables.typing.lower(held)
+        ) {
+          const at = this.evaluation().address(object);
+          return this.transfers().blockOf(at, stored);
+        }
+        if (this.evaluation().holdsMember(stored, held)) {
+          const at = this.evaluation().address(object);
+          return this.evaluation().narrowedPlace(at, stored, held);
+        }
       }
       // A variable narrowed to fewer members still holds its value in its own union's payload.
       const local = object.kind === "ident" ? this.localAt(object) : undefined;
       const whole = local !== undefined ? this.loc(local).type : undefined;
-      const union = this.recOf(whole);
       if (
         local !== undefined &&
-        union?.kind === "union" &&
-        union.members.some((m) => this.tables.typing.unboxed(m) === held)
+        whole !== undefined &&
+        this.evaluation().holdsMember(whole, held)
       ) {
         const at = this.statements().slot(local);
-        return this.statements().memberAt(whole!, at, held);
+        return this.evaluation().narrowedPlace(at, whole, held);
+      }
+      // A temporary Option moves into a slot, where a `Mut<this>` method changes it and it is
+      // released from.
+      const option = this.typeAt(object)!;
+      const given = this.known.get(object);
+      const made = owns ? -1 : this.pending.findLastIndex((p) => p.v === given);
+      if (made >= 0 && this.evaluation().holdsMember(option, held)) {
+        const at = made as usize;
+        const slot = this.alloca(this.llvm(option));
+        this.allocas.push(
+          `  store ${this.llvm(option)} zeroinitializer, ptr ${slot}`,
+        );
+        this.emit(`store ${this.llvm(option)} ${given!}, ptr ${slot}`);
+        this.pending[at]!.slot = slot;
+        this.pending[at]!.home = true;
+        return this.evaluation().narrowedPlace(slot, option, held);
       }
       const copy = this.alloca(this.llvm(held));
       const read = this.value(object, false);
