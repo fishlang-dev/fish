@@ -183,6 +183,7 @@ import {
   GIVEN_RETURN,
   GIVEN_SENT,
   GIVEN_SENT_HAS,
+  FRAME_AT,
   idOf,
   TypeSet,
   TypeMap,
@@ -706,7 +707,6 @@ function frameOf(
       return true;
     },
   );
-  const paused = matchesMet.length;
   while (matchesMet.length > 0) {
     const e = matchesMet.shift()!;
     if (e.kind !== "match") continue;
@@ -721,8 +721,9 @@ function frameOf(
       fields.push({ name: "given", type: gives });
     matches.set(e, subject);
   }
+  // Any binding's copy may be pointed at across a pause, as `if (x matches P)` keeps one too.
   let copied: [LocalId, usize][] = [];
-  if (paused > 0 && concrete === true) {
+  if (concrete === true) {
     const inst = tables.arenas.instanceOf(id);
     for (const at of inst.patterns.ids()) {
       const local = inst.locals.getById(at);
@@ -745,6 +746,8 @@ function frameOf(
     copies.set(local, fields.length);
     fields.push({ name: "copy", type: tables.typing.fixedType("i64", words) });
   }
+  if (copies.size > 0 || matches.size > 0)
+    fields.push({ name: FRAME_AT, type: "usize" });
   // What `return(v)` and `throw(e)` hand a synchronous generator, and what an async one's
   // `next(x)` sends, held only until the resume point that takes it.
   const made = tables.typing.rec(generator);
