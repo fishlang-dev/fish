@@ -918,6 +918,8 @@ export const ENGLISH: Record<string, string> = {
     "can't move a value out of a reference to it into a Dyn, since the reference only borrows it; use '.clone()' to hand over a copy",
   "expr.mutPtrOfMut":
     "'mutPtrOf' needs a 'Mut' reference, or a place that may change",
+  "expr.mutateChainedElement":
+    "can't call '{0}' on an element read through '?.', which would change a copy; check the array with '!== undefined' first, then call it on the element",
   "expr.mutateConditional":
     "can't call '{0}' on a '?:', which would change a copy; call it in each branch",
   "expr.mutateThroughDyn":

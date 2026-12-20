@@ -1060,6 +1060,16 @@ export class Receivers<C extends Context> {
         object.start,
         object.end,
       );
+    // An element read through `?.` may be none, so it has no place to change.
+    const element = this.expecting().bare(object);
+    if (element.kind === "index" && element.optional)
+      throw catalogued(
+        "E0212",
+        "expr.mutateChainedElement",
+        [name],
+        object.start,
+        object.end,
+      );
     if (this.readCopy(object))
       throw catalogued(
         "E0211",

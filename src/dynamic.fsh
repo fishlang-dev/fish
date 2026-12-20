@@ -1692,9 +1692,21 @@ export class Dynamic<H extends CodegenHost> {
         index
       ]!,
     );
-    const held = this.host.temp();
-    const line = `${held} = load ${this.host.llvm(union)}, ptr ${this.host.receiver(object, false)}`;
-    this.host.emit(line);
+    // A field the caller stores as the callable alone is read as the Option the callee sees.
+    const stored = this.host.lendable(object, true)
+      ? this.host.stored(object)
+      : undefined;
+    let held: string;
+    if (
+      stored !== undefined &&
+      this.host.kindOf(this.host.referent(stored)) !== "union"
+    )
+      held = this.host.value(object, false);
+    else {
+      held = this.host.temp();
+      const line = `${held} = load ${this.host.llvm(union)}, ptr ${this.host.receiver(object, false)}`;
+      this.host.emit(line);
+    }
     const empty: Type[] = ["null"];
     const none = new Conversions(this.host).holds(held, union, empty);
     return this.whenPresent(e, none, m.returns, (cg) => {
