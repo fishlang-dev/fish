@@ -2083,7 +2083,9 @@ export class Conversions<H extends Slots> {
   // A pointer to a `from` lent as one to a `to`: the same pointer, its payload when `to` is
   // one member of the union `from`, or else a slot holding a copy converted to `to`.
   lend(this: Mut<this>, v: string, from: Type, to: Type): string {
-    if (from === to) return v;
+    // A type holding itself has several records, opened up more or less, all laid out alike.
+    if (from === to || this.alike(from, to, new Map<string, boolean>()))
+      return v;
     // A reference to a place holding a recursive type's block lends the block itself.
     const of = this.blockOf(from);
     if (of !== undefined && to !== from) {
