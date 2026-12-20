@@ -3318,6 +3318,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           return this.evaluation().narrowedPlace(at, stored, held);
         }
       }
+      // A field narrowed to several members is read as a copy laid out as the narrower union, but
+      // still holds its value in its declared union's payload, which is where a call changes it.
+      if (
+        object.kind === "member" &&
+        this.cur().narrowedFields?.has(object) === true &&
+        this.evaluation().lendable(object.object, true)
+      ) {
+        const field = this.evaluation().stored(object);
+        if (this.evaluation().holdsMember(field, held)) {
+          const at = this.evaluation().address(object);
+          return this.evaluation().narrowedPlace(at, field, held);
+        }
+      }
       // A variable narrowed to fewer members still holds its value in its own union's payload.
       const local = object.kind === "ident" ? this.localAt(object) : undefined;
       const whole = local !== undefined ? this.loc(local).type : undefined;
