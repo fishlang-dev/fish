@@ -1182,7 +1182,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             const answer2 = this.statements().answer(undefined, resumed.yields);
             const line5 = `ret ${resultType2} ${this.futures().yieldedAs(answer2)}`;
             this.emit(line5);
-          } else this.emit("unreachable");
+          } else if (this.futures().finalizes(instance))
+            this.futures().resumedClosed(instance);
+          else this.emit("unreachable");
           const resumes = [this.resuming!.start, ...this.resuming!.resumes]
             .map((at, i) => `i32 ${i}, label %${at}`)
             .join(" ");
