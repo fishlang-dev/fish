@@ -47,7 +47,7 @@ import {
   type UnionType,
 } from "./typing.fsh";
 import { nextId, holdsNode } from "./nodes.fsh";
-import { PlaceFaults, Places } from "./places.fsh";
+import { holdsAll, PlaceFaults, Places } from "./places.fsh";
 import type { Id } from "./ids.fsh";
 import { indexText, MAP_CHANGES, restSuffix } from "./context.fsh";
 
@@ -248,6 +248,9 @@ const TEMPORARY = "temporary";
 const COPY = "copy ";
 // The same for a copy made because the reference is to a wider type than the place is stored as.
 const CONVERTED = "copy converted ";
+// The same for the copy a name in a pattern points at, by the name's id: one for a part its value
+// keeps nowhere as the type read.
+const MATCHED = "copy matched ";
 // Prefix for a fresh match subject's synthetic place: a borrowing binding of it can't outlive the match.
 const MATCH_TEMP = "match ";
 
@@ -790,6 +793,277 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.dropped(cx, gone, list[list.length - 1]!.end);
   }
 
+  // The names of a pattern that borrow a copy of a part rather than the part where it lives. `split`
+  // is set where the value tested is some members of a wider union, whose members have their places
+  // but which together have none, and `copied` inside a part that is a copy itself.
+  private copiedNames(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    p: Ref<Pattern>,
+    split: boolean,
+    copied: boolean,
+    out: Mut<LocalId[]>,
+  ): void {
+    const info = cx.instance.patterns.getById(p.id);
+    if (info === undefined) return;
+    switch (info.kind) {
+      case "any": {
+        const local = cx.instance.locals.getById(p.id);
+        if (local === undefined || !(split || copied)) return;
+        // A part that is a reference is held as it is.
+        const type = cx.tables.arenas.localOf(local).type;
+        if (this.isRef(cx, type) && type !== info.type) out.push(local);
+        return;
+      }
+      case "or":
+        for (const alt of info.alternatives)
+          this.copiedNames(cx, alt, split, copied, out);
+        return;
+      case "at":
+        this.copiedNames(cx, info.pattern, split, copied, out);
+        this.copiedNames(cx, info.target, split, copied, out);
+        return;
+      case "some": {
+        const r = this.record(cx, info.type);
+        const several = r?.kind === "union" && r.members.length !== 2;
+        this.copiedNames(cx, info.arg, false, copied || several, out);
+        return;
+      }
+      case "typed":
+        if (info.inner === info.type)
+          this.copiedNames(cx, info.arg, split, copied, out);
+        else
+          this.copiedNames(
+            cx,
+            info.arg,
+            false,
+            copied || info.held.length !== 1,
+            out,
+          );
+        return;
+      case "object": {
+        // Several shapes have no one place for a field, and a shape in a block has its own. A type
+        // parameter's shape is known in each instance, which is checked again.
+        let within = copied || info.shapes.length !== 1;
+        if (info.shapes.length === 1) {
+          const shape = this.record(cx, info.shapes[0]!);
+          if (shape?.kind === "recursive") {
+            const of = this.record(cx, shape.of);
+            within = of?.kind !== "object" && of?.kind !== "class";
+          }
+        }
+        for (const f of info.fields)
+          this.copiedNames(cx, f[1], false, within, out);
+        if (info.rest !== undefined)
+          this.copiedNames(cx, info.rest[0], false, true, out);
+        return;
+      }
+      case "array":
+        for (const item of info.items)
+          this.copiedNames(cx, item, false, false, out);
+        return;
+      case "variant":
+        for (const arg of info.args)
+          this.copiedNames(cx, arg, false, split || copied, out);
+        return;
+      default:
+        return;
+    }
+  }
+
+  // Whether a value tested is read as several members of the wider union its place holds.
+  private splitsUnion(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    const read = cx.instance.types.get(e);
+    if (read === undefined || !this.isUnion(cx, this.deref(cx, read)))
+      return false;
+    if (e.kind === "nonNull" || e.kind === "as") return this.unwrapsCopy(cx, e);
+    const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
+    if (local === undefined) return !this.readAsStored(cx, e);
+    const declared = cx.tables.arenas.localOf(local).type;
+    const whole = cx.tables.typing.unfold(this.deref(cx, declared));
+    const part = cx.tables.typing.unfold(this.deref(cx, read));
+    return cx.tables.typing.lower(whole) !== cx.tables.typing.lower(part);
+  }
+
+  // Whether a value tested has no place at all: one read through `?.`, or as several members by an
+  // `as`, by a `!` on such a read, or out of a holder that is itself one of several types.
+  private readNowhere(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    if (this.chained(e)) return true;
+    const split = this.splitsUnion(cx, e);
+    if (e.kind === "nonNull")
+      return this.splitsUnion(cx, e.expr) || this.readNowhere(cx, e.expr);
+    if (!split) return false;
+    if (e.kind === "as") return true;
+    // Codegen finds the members read where the whole union is only when it holds each of them
+    // and no other read as one of them.
+    const own = e.kind === "ident" ? this.localAt(cx, e) : undefined;
+    const whole =
+      own !== undefined
+        ? cx.tables.arenas.localOf(own).type
+        : this.storedType(cx, e);
+    const read = cx.instance.types.get(e);
+    if (whole !== undefined && read !== undefined) {
+      const [held, given] = [this.deref(cx, whole), this.deref(cx, read)];
+      if (!holdsAll(cx.tables.typing, held, given)) return true;
+    }
+    if (e.kind !== "member") return false;
+    const local =
+      e.object.kind === "ident" ? this.localAt(cx, e.object) : undefined;
+    const within =
+      local !== undefined
+        ? cx.tables.arenas.localOf(local).type
+        : (this.storedType(cx, e.object) ?? cx.instance.types.get(e.object));
+    if (within === undefined) return true;
+    const holder = cx.tables.typing.unfold(this.deref(cx, within));
+    const kind = this.record(cx, holder)?.kind;
+    // A type parameter's holder is known in each instance, which is checked again.
+    return kind !== "object" && kind !== "class" && kind !== "param";
+  }
+
+  // Whether a path has a link read through `?.`.
+  private chained(this: Ref<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "member" || e.kind === "index")
+      return e.optional || this.chained(e.object);
+    if (e.kind === "nonNull" || e.kind === "as") return this.chained(e.expr);
+    return false;
+  }
+
+  // Each name of a pattern that points at a copy of a part of `e` holds a loan on that copy, which
+  // the next run of the pattern fills again. What an array holds is reached through the copy where
+  // it is, so a reference to that holds no such loan.
+  /** @throws {CompileError} */
+  private holdCopies(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    p: Ref<Pattern>,
+    e: Ref<Expr>,
+  ): void {
+    let copied: LocalId[] = [];
+    const split = this.splitsUnion(cx, e);
+    const nowhere = this.readNowhere(cx, e);
+    this.copiedNames(cx, p, split, nowhere, copied);
+    for (const name of copied) {
+      if (this.state === null) return;
+      const id = cx.tables.arenas.localOf(name).id;
+      const key = -(id as f64) - 1_000_000.25;
+      const had = this.state.loans.get(key);
+      if (had !== undefined) {
+        const other = this.keptBeside(had, name, e.start);
+        if (other !== undefined)
+          throw catalogued(
+            "E0204",
+            "moves.copyKeptAcrossRuns",
+            [cx.tables.arenas.localOf(other).name],
+            e.start,
+            e.end,
+          );
+      }
+      this.state.loans.set(key, {
+        place: `${MATCHED}${id}`,
+        mutable: false,
+        start: e.start,
+        end: e.end,
+        holders: new Set<LocalId>([name]),
+      });
+    }
+  }
+
+  // A holder of a loan other than `name` that is used after `at`.
+  private keptBeside(
+    loan: Ref<Loan>,
+    name: LocalId,
+    at: usize,
+  ): LocalId | undefined {
+    for (const h of loan.holders)
+      if (h !== name && (this.last.get(h) ?? -1) > (at as f64)) return h;
+    return undefined;
+  }
+
+  // Whether what an array's elements lend is all in its buffer: an element holding a reference
+  // lends what that points at too.
+  private lendsBuffer(cx: Ref<MoveCx<T, B, I>>, array: Type): boolean {
+    const r = this.record(cx, this.deref(cx, array));
+    return r?.kind === "array" && !cx.tables.typing.holdsRef(r.element);
+  }
+
+  // A loop's variable holds a loan on the temporary the loop runs over.
+  private lendTemporary(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    each: LocalId,
+  ): void {
+    if (this.state === null) return;
+    this.state.loans.set(-(s.start as f64) - 1, {
+      place: TEMPORARY,
+      mutable: false,
+      start: s.right.start,
+      end: s.right.end,
+      holders: new Set([each]),
+    });
+  }
+
+  // Whether what a call gave is read with no reference on the way, so it is a value of its own.
+  private madeByValue(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    const type = cx.instance.types.get(e);
+    if (type === undefined || this.isRef(cx, type)) return false;
+    if (
+      (e.kind === "member" && !cx.instance.calls.has(e)) ||
+      e.kind === "index"
+    )
+      return this.madeByValue(cx, e.object);
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      return this.madeByValue(cx, e.expr);
+    return true;
+  }
+
+  // Whether a loop's variable is lent an element of an array held by value, rather than being a
+  // copy of an element that is itself a reference. A Map or a Set holds no references.
+  private lentElement(
+    cx: Ref<MoveCx<T, B, I>>,
+    each: LocalId,
+    iterable: Type | undefined,
+  ): boolean {
+    const r = this.record(cx, iterable);
+    if (r?.kind !== "array" && r?.kind !== "fixed") return false;
+    const type = cx.tables.arenas.localOf(each).type;
+    return this.isRef(cx, type) && type !== r.element;
+  }
+
+  // Whether a path reads an array's element, which lives in the array's buffer.
+  private inBuffer(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Named>,
+  ): boolean {
+    if (e.kind === "index") {
+      const object = cx.instance.types.get(e.object);
+      if (object !== undefined && this.lendsBuffer(cx, object)) return true;
+    }
+    if (e.kind === "index" || e.kind === "member")
+      return this.inBuffer(cx, e.object);
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      return this.inBuffer(cx, e.expr);
+    return false;
+  }
+
   // The names a `matches` test binds, each new as a match arm's are, and each borrowing one
   // holding a loan of the place tested.
   /** @throws {CompileError} */
@@ -819,6 +1093,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         });
       this.inherit(cx, holder, e.expr);
     }
+    this.holdCopies(cx, e.pattern, e.expr);
     return bound;
   }
 
@@ -1062,6 +1337,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           // Each pass gives the variable a new value, which it owns.
           const each = String(cx.tables.arenas.localOf(eachLocal).id);
           this.loop(cx, s, each);
+          // The loop took the generator, which is gone with what it borrowed once the loop ends.
+          this.release(cx, holder);
           return;
         }
         this.cloneSite(cx, s.right, true);
@@ -1121,7 +1398,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           // One holder per loop, so passes over it reach the same state and the check settles.
           const holder = this.loopHolder(cx, s);
           this.inherit(cx, holder, s.right);
-          if (eachRef) this.inherit(cx, each, s.right);
+          if (eachRef) {
+            const within = taken !== undefined && this.lendsBuffer(cx, taken);
+            this.inherit(cx, each, s.right, within);
+          }
         } else if (
           this.state !== null &&
           !text &&
@@ -1132,6 +1412,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const holder = this.loopHolder(cx, s);
           this.holdProjected(cx, holder, s.right);
           if (eachRef) this.holdProjected(cx, each, s.right);
+          // A value the call made is a temporary, which a variable lent an element refers into.
+          if (
+            !owning &&
+            this.lentElement(cx, each, taken) &&
+            this.madeByValue(cx, s.right)
+          )
+            this.lendTemporary(s, each);
         } else if (
           this.state !== null &&
           !text &&
@@ -1142,15 +1429,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const holder = this.loopHolder(cx, s);
           this.hold(cx, holder, s.right);
           if (eachRef) this.hold(cx, each, s.right);
+          // A variable lent an element refers into the temporary as well.
+          if (!owning && this.lentElement(cx, each, taken))
+            this.lendTemporary(s, each);
         } else if (this.state !== null && !text && !owning && eachRef) {
           // Over a temporary, the variable refers into it, and it is dropped as the loop ends.
-          this.state.loans.set(-(s.start as f64) - 1, {
-            place: TEMPORARY,
-            mutable: false,
-            start: s.right.start,
-            end: s.right.end,
-            holders: new Set([each]),
-          });
+          this.lendTemporary(s, each);
         }
         // Each pass may end the loop, like a condition that may be false. Each pass gives a
         // string's variable a new string, and a Channel's the value it received, which it owns.
@@ -1525,7 +1809,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             });
           // Through a reference, the binding holds what that reference borrows, a reference a
           // call gave included.
-          this.inherit(cx, holderId, e.subject);
+          const items =
+            cx.instance.patterns.getById(arm.pattern.id)?.kind === "array" &&
+            subjectType !== undefined &&
+            this.lendsBuffer(cx, subjectType);
+          this.inherit(cx, holderId, e.subject, items);
           if (place === undefined && this.fromCallProjected(cx, e.subject))
             this.holdProjected(cx, holderId, e.subject);
           const localType = cx.tables.arenas.localOf(holderId).type;
@@ -1541,6 +1829,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             });
           }
         }
+        if (!freshSubject) this.holdCopies(cx, arm.pattern, e.subject);
         if (arm.guard !== undefined) {
           const at = -(arm.guard.start as f64) - 1;
           if (place !== undefined && this.state !== null)
@@ -4355,7 +4644,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   suspended(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>, what: string): void {
     if (this.state === null) return;
     for (const loan of this.state.loans.values()) {
-      if (!loan.place.startsWith(COPY) || !this.live(cx, loan, e.end)) continue;
+      // A copy a pattern's name points at is in the frame, until the pattern runs again.
+      if (
+        !loan.place.startsWith(COPY) ||
+        loan.place.startsWith(MATCHED) ||
+        !this.live(cx, loan, e.end)
+      )
+        continue;
       throw catalogued(
         "E0204",
         loan.place.startsWith(CONVERTED)
@@ -4527,14 +4822,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Mut<MoveCx<T, B, I>>,
     holder: LocalId,
     e: Ref<Expr>,
+    elements = false,
   ): void {
     const root = this.rootLocal(cx, e);
     if (
       root !== undefined &&
       cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type)
-    )
-      this.inheritFrom(cx, holder, root);
-    else if (root === undefined) this.inheritTemporary(cx, holder, e, false);
+    ) {
+      const within = elements || this.inBuffer(cx, e);
+      const apart = this.loopLoanApart(cx, e, root);
+      this.inheritFrom(cx, holder, root, within, apart);
+    } else if (root === undefined) this.inheritTemporary(cx, holder, e, false);
   }
 
   // A value read out of a temporary, anything that isn't a place, holds what the temporary did.
@@ -4601,11 +4899,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Ref<MoveCx<T, B, I>>,
     holder: LocalId,
     root: LocalId,
+    elements = false,
+    apart: f64 | undefined = undefined,
   ): void {
     if (this.state === null || root === holder) return;
     let held: f64[] = [];
     for (const [at, loan] of this.state.loans)
-      if (loan.holders.has(root)) held.push(at);
+      if (
+        at !== apart &&
+        loan.holders.has(root) &&
+        !(elements && loan.place.startsWith(MATCHED))
+      )
+        held.push(at);
     for (const at of held) {
       let loan = copyLoan(this.state.loans.get(at)!);
       loan.holders.add(holder);
@@ -5502,7 +5807,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // The places a holder's loans are on, leaving out those inside other holders, whose own
   // loans are held too.
-  heldBy(cx: Ref<MoveCx<T, B, I>>, root: LocalId): string[] {
+  heldBy(
+    cx: Ref<MoveCx<T, B, I>>,
+    root: LocalId,
+    apart: f64 | undefined = undefined,
+  ): string[] {
     let refs = new Set<string>();
     for (const l of cx.instance.locals.values()) {
       const local = cx.tables.arenas.localOf(l);
@@ -5514,10 +5823,78 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
     let out: string[] = [];
     if (this.state === null) return out;
-    for (const l of this.state.loans.values())
-      if (l.holders.has(root) && !refs.has(l.place.split(".")[0]!))
+    for (const [at, l] of this.state.loans)
+      if (
+        at !== apart &&
+        l.holders.has(root) &&
+        !refs.has(l.place.split(".")[0]!)
+      )
         out.push(l.place);
     return out;
+  }
+
+  // The loan a loop's variable holds on its temporary iterable, where `e` reads a reference kept
+  // in a field or an element of the loop's element as the reference it is, or reads through one.
+  // No value holds a reference into itself, so that one points where the element's others do,
+  // not into the iterable.
+  private loopLoanApart(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    root: LocalId,
+  ): f64 | undefined {
+    // A variable that is a value of its own, as a Map's entry is, holds what its fields do.
+    const loop = this.isRef(cx, cx.tables.arenas.localOf(root).type)
+      ? this.loopTemps.find((t) => t.each === root)
+      : undefined;
+    if (loop === undefined || this.state === null) return undefined;
+    if (this.state.loans.get(loop.key)?.place !== TEMPORARY) return undefined;
+    if (this.throughKept(cx, e)) return loop.key;
+    const kept = this.keptRef(cx, e);
+    if (kept === undefined) return undefined;
+    // Met as a reference to something holding references, it would be lent where it is kept.
+    const met = this.coercionOf(cx, e);
+    const copied =
+      met === undefined ||
+      met === kept ||
+      !this.isRef(cx, met) ||
+      !cx.tables.typing.holdsRef(this.deref(cx, met));
+    return copied ? loop.key : undefined;
+  }
+
+  // The reference a field or an element is kept as, where `e` reads one.
+  private keptRef(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): Type | undefined {
+    if (e.kind === "nonNull") return this.keptRef(cx, e.expr);
+    if (e.kind !== "member" && e.kind !== "index") return undefined;
+    if (e.optional || cx.instance.calls.has(e)) return undefined;
+    const within = cx.instance.types.get(e.object);
+    if (within === undefined) return undefined;
+    const holder = cx.tables.typing.lower(this.deref(cx, within));
+    if (typeof holder === "string") return undefined;
+    const r = cx.tables.typing.rec(holder);
+    let kept: Type | undefined = undefined;
+    if (e.kind === "index") {
+      if (r.kind === "array" || r.kind === "fixed") kept = r.element;
+    } else if (r.kind === "object" || r.kind === "class")
+      kept = cx.tables.typing.field(holder, e.name)?.type;
+    return kept !== undefined && this.isRef(cx, kept) ? kept : undefined;
+  }
+
+  // Whether a path reads on from a reference a field or an element is kept as.
+  private throughKept(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    if (e.kind === "nonNull") return this.throughKept(cx, e.expr);
+    if (e.kind !== "member" && e.kind !== "index") return false;
+    if (cx.instance.calls.has(e)) return false;
+    const kept = this.keptRef(cx, e.object);
+    return kept !== undefined || this.throughKept(cx, e.object);
   }
 
   // Where a place lives: itself, or, reached through a reference variable, what that holds; a
@@ -5539,7 +5916,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         cx.tables.typing.holdsRef(type))
     ))
       return [this.key(cx, e)!];
-    return this.heldBy(cx, root);
+    const apart = this.loopLoanApart(cx, e, root);
+    const held = this.heldBy(cx, root, apart);
+    return this.inBuffer(cx, e)
+      ? held.filter((p) => !p.startsWith(MATCHED))
+      : held;
   }
 
   paramName(cx: Ref<MoveCx<T, B, I>>, i: usize): string {
