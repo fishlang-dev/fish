@@ -47,7 +47,7 @@ import {
   type Typing,
   type UnionType,
 } from "./typing.fsh";
-import { nextId, holdsNode } from "./nodes.fsh";
+import { nextId, holdsNode, walkWhile, type AnyNode } from "./nodes.fsh";
 import { holdsAll, PlaceFaults, Places } from "./places.fsh";
 import type { Id } from "./ids.fsh";
 import { indexText, MAP_CHANGES, restSuffix } from "./context.fsh";
@@ -100,6 +100,10 @@ type Loan = {
   // On a copy made for a loop or an await: the expression lent as it, whose copy codegen keeps in
   // the frame once a pause comes while the loan is live.
   keep?: usize;
+  // On what a match's names hold of its own subject's loans where a paused frame moves the
+  // reference with itself: in the subject the frame keeps, for names pointing into it, or in a
+  // name bound by value.
+  inSubject?: boolean;
 };
 
 // The places moved, and the loans made, on the way here, or null where control can't reach.
@@ -257,6 +261,9 @@ const CONVERTED = "copy converted ";
 const MATCHED = "copy matched ";
 // Prefix for a fresh match subject's synthetic place: a borrowing binding of it can't outlive the match.
 const MATCH_TEMP = "match ";
+// How far the key of a loan marked `inSubject` is from the key of the loan it was taken from: a
+// fraction no other key's has.
+const IN_SUBJECT: f64 = 1 / 32768;
 
 // A `for...of` loop's span and its temporary iterable's, the key of the loan on it, and the
 // loop's own variable, which goes with it.
@@ -380,6 +387,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   afterBase = new Map<usize, State>();
   // What each `for...of` over an array reached through a reference holds while it runs.
   loopHolders = new Map<usize, LocalId>();
+  // What each loop's holder loops over, as its type.
+  loopsOver = new Map<LocalId, Type>();
   // How each match arm's block hands on what its `return`s give, as its match does.
   arms = new Map<usize, [Consumer | undefined, boolean]>();
   // The pass each enclosing loop is on.
@@ -421,6 +430,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   preempts = new Set<usize>();
   // Active fresh `match` expressions whose temporary subject is dropped when the match ends.
   matchTemps: { place: string; start: usize; end: usize }[] = [];
+  // The names pointing into a subject a paused match keeps, and what took a copy of one, with the
+  // type they point at: the subject stays put, so a copy of such a pointer may go anywhere.
+  pointers = new Map<LocalId, Type>();
+  // Whether the body is a generator whose frame moves the references it holds into itself when
+  // it resumes somewhere else, once `relocates` has looked.
+  relocating: boolean | undefined = undefined;
   // Each `for...of` loop being checked, whose temporary iterable is dropped as control leaves it.
   loopTemps: LoopTemp[] = [];
   // Where each loan a closure takes by borrowing a variable starts: its environment points at the
@@ -1104,9 +1119,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const local of bound)
       this.revive(cx, String(cx.tables.arenas.localOf(local).id));
     for (const holder of bound) {
-      if (!this.isRef(cx, cx.tables.arenas.localOf(holder).type)) continue;
+      const type = cx.tables.arenas.localOf(holder).type;
+      if (!cx.tables.typing.holdsRef(type)) continue;
       const key = -(cx.tables.arenas.localOf(holder).id as f64) - 1_000_000;
-      if (place !== undefined && this.state !== null)
+      if (this.isRef(cx, type) && place !== undefined && this.state !== null)
         this.state.loans.set(key, {
           place,
           mutable: false,
@@ -1741,6 +1757,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }).localId;
     this.loopHolders.set(s.id, holder);
     this.last.set(holder, s.end as f64);
+    const over =
+      s.kind === "forOf" ? cx.instance.types.get(s.right) : undefined;
+    if (over !== undefined) this.loopsOver.set(holder, over);
     return holder;
   }
 
@@ -1784,6 +1803,131 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.afterBase.delete(base);
   }
 
+  // Whether a resumed frame finds each reference a value of `type` holds, to move it with itself:
+  // one in the value's own fields, to a value holding none.
+  private refsInFields(cx: Ref<MoveCx<T, B, I>>, type: Type): boolean {
+    if (!cx.tables.typing.holdsRef(type)) return true;
+    const r = this.record(cx, type);
+    if (r === undefined) return true;
+    if (r.kind === "ref") return !cx.tables.typing.holdsRef(r.to);
+    if (r.kind !== "object" && r.kind !== "class") return false;
+    if (
+      r.kind === "class" &&
+      r.base !== undefined &&
+      !this.refsInFields(cx, r.base)
+    )
+      return false;
+    for (const f of r.fields) if (!this.refsInFields(cx, f.type)) return false;
+    return true;
+  }
+
+  // Whether a resume finds this generator's frame wherever it moved and moves the references it
+  // holds into itself, as codegen's `relocateFrame` does once the frame records its place: an
+  // async generator's always, another's when a match in it pauses. Other reasons a frame records
+  // its place aren't counted, so a loan is only ever treated as moved where it is.
+  relocates(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>): boolean {
+    if (this.relocating !== undefined) return this.relocating;
+    const found =
+      cx.f.generator === true &&
+      (cx.f.async === true || pausingMatch(cx.statements));
+    this.relocating = found;
+    return found;
+  }
+
+  // Whether every reference a value of `type` holds is a pointer to a value of `to`.
+  private onlyPointsAt(
+    cx: Ref<MoveCx<T, B, I>>,
+    type: Type,
+    to: Type,
+  ): boolean {
+    if (!cx.tables.typing.holdsRef(type)) return true;
+    const r = this.record(cx, type);
+    if (r === undefined) return true;
+    if (r.kind === "ref") return r.to === to;
+    if (r.kind === "array" || r.kind === "fixed")
+      return this.onlyPointsAt(cx, r.element, to);
+    if (r.kind === "union") {
+      for (const m of r.members)
+        if (!this.onlyPointsAt(cx, m, to)) return false;
+      return true;
+    }
+    if (r.kind !== "object" && r.kind !== "class") return false;
+    if (
+      r.kind === "class" &&
+      r.base !== undefined &&
+      !this.onlyPointsAt(cx, r.base, to)
+    )
+      return false;
+    for (const f of r.fields)
+      if (!this.onlyPointsAt(cx, f.type, to)) return false;
+    return true;
+  }
+
+  // The names of an arm that hold references hold what the subject their match made does, as a
+  // `const` given the subject would, which refuses a reference to a temporary too. A paused frame
+  // moves a reference in the subject it keeps, or in a name bound by value, with itself, so a
+  // name of `pointing`, which points into the subject, and a name that is such a value hold their
+  // loans apart from the others', marked. A name pointing at a part holding no reference holds none.
+  /** @throws {CompileError} */
+  private holdSubject(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    subject: Ref<Expr>,
+    names: Ref<LocalId[]>,
+    pointing: Ref<LocalId[]>,
+  ): void {
+    const shifts = this.relocates(cx);
+    if (this.state === null) return;
+    const first = cx.tables.arenas.localOf(names[0]!);
+    const gathering = cx.tables.arenas.addLocal({
+      name: first.name,
+      type: first.type,
+      mutable: false,
+      param: false,
+      id: SYNTHETIC * 2 + first.id,
+    }).localId;
+    // A name of a call's result that is a reference holds what it always did, a plain loan.
+    const called = this.fromCallProjected(cx, subject);
+    if (called) this.holdProjected(cx, gathering, subject);
+    else this.hold(cx, gathering, subject);
+    if (this.state === null) return;
+    const type = this.coercionOf(cx, subject) ?? cx.instance.types.get(subject);
+    const moved = shifts && type !== undefined && this.refsInFields(cx, type);
+    let inside: LocalId[] = [];
+    let copied: LocalId[] = [];
+    for (const n of names) {
+      const held = cx.tables.arenas.localOf(n).type;
+      if (pointing.includes(n)) {
+        if (!called && !cx.tables.typing.holdsRef(this.deref(cx, held)))
+          continue;
+        if (!called && moved) {
+          this.pointers.set(n, this.deref(cx, held));
+          inside.push(n);
+        } else copied.push(n);
+      } else if (
+        shifts &&
+        !(called && this.isRef(cx, held)) &&
+        this.refsInFields(cx, held)
+      ) {
+        inside.push(n);
+      } else copied.push(n);
+    }
+    let gathered: f64[] = [];
+    for (const [at, loan] of this.state.loans)
+      if (loan.holders.has(gathering)) gathered.push(at);
+    for (const at of gathered) {
+      let loan = copyLoan(this.state.loans.get(at)!);
+      loan.holders.delete(gathering);
+      const marked = loan.inSubject === true;
+      for (const n of marked ? inside : copied) loan.holders.add(n);
+      if (loan.holders.size === 0 && loan.call === undefined)
+        this.state.loans.delete(at);
+      else this.state.loans.set(at, copyLoan(loan));
+      if (marked) heldBeside(this.state.loans, at, loan, copied, false);
+      else heldBeside(this.state.loans, at, loan, inside, true);
+    }
+  }
+
   // A `match` expression, apart from `exprIn` so the stack each nested expression takes stays small.
   /** @throws {CompileError} */
   matchIn(
@@ -1821,14 +1965,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         // Each time an arm is entered, its bindings are new, as a loop's `let` is.
         for (const local of bound)
           this.revive(cx, String(cx.tables.arenas.localOf(local).id));
+        // A name holding a value with references in it borrows no place itself, and holds what
+        // the subject does as one that is a reference does.
         let borrowing: LocalId[] = [];
         for (const l of bound)
-          if (this.isRef(cx, cx.tables.arenas.localOf(l).type))
+          if (cx.tables.typing.holdsRef(cx.tables.arenas.localOf(l).type))
             borrowing.push(l);
+        let pointing: LocalId[] = [];
         for (const holderId of borrowing) {
+          const byRef = this.isRef(cx, cx.tables.arenas.localOf(holderId).type);
           const key =
             -(cx.tables.arenas.localOf(holderId).id as f64) - 1_000_000;
-          if (place !== undefined && this.state !== null)
+          if (byRef && place !== undefined && this.state !== null)
             this.state.loans.set(key, {
               place,
               mutable: false,
@@ -1842,12 +1990,19 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             cx.instance.patterns.getById(arm.pattern.id)?.kind === "array" &&
             subjectType !== undefined &&
             this.lendsBuffer(cx, subjectType);
-          this.inherit(cx, holderId, e.subject, items);
-          if (place === undefined && this.fromCallProjected(cx, e.subject))
+          if (byRef || !freshSubject)
+            this.inherit(cx, holderId, e.subject, items);
+          if (
+            !freshSubject &&
+            place === undefined &&
+            this.fromCallProjected(cx, e.subject)
+          )
             this.holdProjected(cx, holderId, e.subject);
           const localType = cx.tables.arenas.localOf(holderId).type;
           const patType = boundPatType.get(holderId);
-          const borrowsSubject = patType === undefined || patType !== localType;
+          const borrowsSubject =
+            byRef && (patType === undefined || patType !== localType);
+          if (freshSubject && borrowsSubject) pointing.push(holderId);
           if (freshSubject && borrowsSubject && this.state !== null) {
             this.state.loans.set(key - 0.5, {
               place: subjectPlace,
@@ -1858,6 +2013,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             });
           }
         }
+        if (freshSubject && borrowing.length > 0)
+          this.holdSubject(cx, e.subject, borrowing, pointing);
         if (!freshSubject) this.holdCopies(cx, arm.pattern, e.subject);
         if (arm.guard !== undefined) {
           const at = -(arm.guard.start as f64) - 1;
@@ -4526,7 +4683,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.inherit(cx, holder, s);
           if (this.throughUnion(cx, s))
             this.keptCopy(cx, holder, s, met !== undefined ? s : undefined);
-        } else this.temporary(cx, holder, s);
+        } else if (
+          // A receiver read through a reference a call gives lives where that reference points,
+          // so the holder holds what that call's result does.
+          this.throughUnion(cx, s) ||
+          this.throughMutable(cx, s) ||
+          !this.heldThrough(cx, holder, s, s)
+        )
+          this.temporary(cx, holder, s);
       }
       return;
     }
@@ -4850,6 +5014,28 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return false;
   }
 
+  // Whether what a call gives, read in place by `e`, may come through a mutable reference the
+  // call was given. That isn't followed: holding the reference lends the place it is kept in
+  // mutably, which would refuse even reading that place while the holder lives.
+  throughMutable(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    if (e.kind === "member" && !cx.instance.calls.has(e))
+      return this.throughMutable(cx, e.object);
+    if (e.kind === "index") return this.throughMutable(cx, e.object);
+    if (e.kind === "nonNull") return this.throughMutable(cx, e.expr);
+    const from = cx.instance.borrowsFrom.get(e);
+    if (from === undefined) return false;
+    for (const s of from) {
+      const t = cx.instance.types.get(s);
+      if (t !== undefined && this.refMutability(cx, t) === true) return true;
+      if (this.throughMutable(cx, s)) return true;
+    }
+    return false;
+  }
+
   // Whether a reference made from `e` refers to `e` itself, not to a copy of it as another type.
   sameReferent(
     this: Mut<this>,
@@ -5053,6 +5239,30 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         held.push(at);
     for (const at of held) {
       let loan = copyLoan(this.state.loans.get(at)!);
+      const to = cx.tables.arenas.localOf(holder);
+      const pointee = this.pointers.get(root);
+      // A copy of a pointer into the kept subject points where it does. A variable of the frame is
+      // moved with it, with the references in its own fields, or the one it is, which points where
+      // the value it came from does; anything else holds a copy the frame doesn't move. A
+      // generator given the pointer may keep what it reaches through it, so it is such a copy.
+      const typed = cx.tables.typing.holdsRef(to.type);
+      if (
+        loan.inSubject === true &&
+        typed &&
+        pointee !== undefined &&
+        this.onlyPointsAt(cx, to.type, pointee)
+      )
+        this.pointers.set(holder, pointee);
+      else if (
+        loan.inSubject === true &&
+        (!typed ||
+          to.param ||
+          to.name === "this" ||
+          !(this.isRef(cx, to.type) || this.refsInFields(cx, to.type)))
+      ) {
+        heldBeside(this.state.loans, at, loan, [holder], false);
+        continue;
+      }
       loan.holders.add(holder);
       this.state.loans.set(at, loan);
     }
@@ -5174,9 +5384,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // Nothing an awaited future borrows from may be a temporary: a combinator's future borrows
-  // what each future in its list does.
+  // what each future in its list does, and a source a call made, or read in place out of what
+  // one gave, borrows what that call's sources do. `nested` is set for such a call, where what
+  // an `await` gave is kept by the frame until the statement ends.
   /** @throws {CompileError} */
-  awaited(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+  awaited(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    nested = false,
+  ): void {
     if (
       cx.tables.combinedCalls.has(e) &&
       e.kind === "call" &&
@@ -5191,9 +5408,75 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const instance = cx.instance;
     const from = instance.borrowsFrom.get(e);
     if (from !== undefined)
-      for (const s of from)
-        if (this.sourceTemporary(cx, e, s, true))
-          throw this.outlived(cx, s, undefined);
+      for (const s of from) this.awaitedSource(cx, e, s, nested);
+  }
+
+  // `awaited` for one source of `e`, and for each value it may be, or is made of.
+  /** @throws {CompileError} */
+  awaitedSource(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    s: Ref<Expr>,
+    nested: boolean,
+  ): void {
+    if (nested && this.awaitedValue(cx, s)) return;
+    if (this.sourceTemporary(cx, e, s, true))
+      throw this.outlived(cx, s, undefined);
+    if (s.kind === "conditional") {
+      if (cx.instance.types.has(s.then))
+        this.awaitedSource(cx, e, s.then, nested);
+      if (cx.instance.types.has(s.else))
+        this.awaitedSource(cx, e, s.else, nested);
+    } else if (s.kind === "binary" && this.choosing(cx, s)) {
+      this.awaitedSource(cx, e, s.left, nested);
+      this.awaitedSource(cx, e, s.right, nested);
+    } else if (s.kind === "object") {
+      for (const p of s.props)
+        if (p.kind === "property" && this.borrowing(cx, p.value))
+          this.awaitedSource(cx, e, p.value, nested);
+    } else if (s.kind === "array") {
+      for (const x of s.elements)
+        if (x !== undefined && x.kind !== "spread" && this.borrowing(cx, x))
+          this.awaitedSource(cx, e, x, nested);
+    } else this.awaitedMaker(cx, s);
+  }
+
+  // Whether a part of a literal holds a reference, as it is met: one that holds none is moved
+  // into the literal and borrows nothing.
+  borrowing(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, x: Ref<Expr>): boolean {
+    const t = this.coercionOf(cx, x) ?? cx.instance.types.get(x);
+    return t !== undefined && cx.tables.typing.holdsRef(t);
+  }
+
+  // `awaited` for the call whose result `s` is, or is read in place out of.
+  /** @throws {CompileError} */
+  awaitedMaker(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Expr>): void {
+    if (cx.instance.borrowsFrom.has(s)) this.awaited(cx, s, true);
+    else if (this.throughUnion(cx, s)) return;
+    else if ((s.kind === "member" || s.kind === "index") && !s.optional)
+      this.awaitedMaker(cx, s.object);
+    else if (s.kind === "nonNull") this.awaitedMaker(cx, s.expr);
+  }
+
+  // Whether `s` is what an `await` gave, or a part of it read in place.
+  awaitedValue(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Expr>,
+  ): boolean {
+    if (s.kind === "unary") return s.op === "await";
+    if (this.throughUnion(cx, s)) return false;
+    if (s.kind === "member")
+      return (
+        !s.optional &&
+        !cx.instance.calls.has(s) &&
+        this.awaitedValue(cx, s.object)
+      );
+    if (s.kind === "index")
+      return !s.optional && this.awaitedValue(cx, s.object);
+    if (s.kind === "nonNull") return this.awaitedValue(cx, s.expr);
+    return false;
   }
 
   // A borrow kept past its statement can't point at a temporary, which is gone once the
@@ -5382,6 +5665,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       e.kind === "unsafe"
     )
       return this.unwrapsCopy(cx, e) || this.unionOnPath(cx, e.expr);
+    // A fixed array keeps its elements in itself, so one read out of a copy of the array is in
+    // the copy; a growable array's stay in its buffer, wherever the array itself is read from.
+    if (e.kind === "index") {
+      const indexed = cx.instance.types.get(e.object);
+      return (
+        indexed !== undefined &&
+        this.record(cx, indexed)?.kind === "fixed" &&
+        this.unionOnPath(cx, e.object)
+      );
+    }
     if (e.kind !== "member") return false;
     // What a narrowed reference field points at is read out of a copy, where that is what the
     // field read as narrowed points at.
@@ -6113,6 +6406,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }).localId;
     this.hold(cx, gathering, e);
     this.release(cx, local);
+    const pointee = this.pointers.get(gathering);
+    if (pointee !== undefined) this.pointers.set(local, pointee);
     if (this.state === null) return;
     let gathered: f64[] = [];
     for (const [at, loan] of this.state.loans)
@@ -7389,17 +7684,33 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         found !== undefined ||
         loan.loop === true ||
         loan.guard === true ||
+        loan.inSubject === true ||
         !(this.live(cx, loan, e.end) || this.heldAt(loan, e.end).length > 0)
       )
         continue;
       const parts = loan.place.split(".");
       const n = parseInt(parts[0]!);
       const local = n !== undefined ? this.byId.get(n as usize) : undefined;
+      // The object a generator method owns as `this` lies in the frame whole, where a resume
+      // moves the references it finds into it.
+      if (parts[0]! === "this" && cx.f.self?.owned === true) {
+        const self = cx.f.self.type;
+        if (!this.elsewhere(cx, self, true, parts, loan, e.end))
+          found = copyLoan(loan);
+        continue;
+      }
       if (
         local === undefined ||
         (this.isRef(cx, cx.tables.arenas.localOf(local).type) &&
           !this.slotLoans.has(loan.start)) ||
-        this.elsewhere(cx, local, parts, loan, e.end)
+        this.elsewhere(
+          cx,
+          cx.tables.arenas.localOf(local).type,
+          false,
+          parts,
+          loan,
+          e.end,
+        )
       )
         continue;
       found = copyLoan(loan);
@@ -7441,17 +7752,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Whether a place below a variable lives outside it, as the elements of a growable array, a
   // Map and a Set do. A fixed array's lie in the variable, also when a union or an optional
-  // field holds the array: a resume moves the references that reference variables and loops
-  // over arrays hold into the frame, and no other holder's.
+  // field holds the array: a resume moves the references into the frame that it finds, and no
+  // other holder's.
   elsewhere(
     cx: Ref<MoveCx<T, B, I>>,
-    local: LocalId,
+    root: Type,
+    whole: boolean,
     parts: Ref<string[]>,
     loan: Ref<Loan>,
     at: usize,
   ): boolean {
-    let types: Type[] = [cx.tables.arenas.localOf(local).type];
-    let inline = false;
+    let types: Type[] = [root];
+    let inline = whole;
     for (let i: usize = 1; i < parts.length; i++) {
       let next: Type[] = [];
       // Whether every collection this step may read keeps its elements on the heap, and
@@ -7477,16 +7789,37 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       types = next;
     }
-    if (!inline || loan.call !== undefined) return false;
-    for (const h of this.heldAt(loan, at)) {
-      const holder = cx.tables.arenas.localOf(h);
-      const arrayLoop =
-        holder.id >= SYNTHETIC &&
-        holder.id < SYNTHETIC * 2 &&
-        !this.generatorLoops.has(h);
-      if (!arrayLoop && !this.isRef(cx, holder.type)) return false;
+    if (!inline || (loan.call !== undefined && !whole)) return false;
+    // A holder in use that is the pointer itself is moved where the frame keeps it. Any other
+    // reads the pointer out of what it refers to or loops over, which some holder keeps, perhaps
+    // one not used again: then each must keep it where the resume finds it.
+    const used = this.heldAt(loan, at);
+    let direct = true;
+    for (const h of used) if (!this.shifted(cx, h, false)) direct = false;
+    if (direct) return true;
+    for (const h of loan.holders) {
+      // Nothing loops over a closure or a generator no longer used, or points into one.
+      const kind = cx.tables.typing.kindOf(cx.tables.arenas.localOf(h).type);
+      const sealed =
+        kind === "closure" || kind === "generator" || kind === "future";
+      if (sealed && !used.includes(h)) continue;
+      if (!this.shifted(cx, h, true)) return false;
     }
     return true;
+  }
+
+  // Whether a resume moves the pointer a holder was given into the frame: a reference variable
+  // and an array loop keep one themselves. With `within`, also one that a value the holder keeps
+  // or refers to has where the resume's walk reaches it.
+  shifted(cx: Ref<MoveCx<T, B, I>>, h: LocalId, within: boolean): boolean {
+    const holder = cx.tables.arenas.localOf(h);
+    if (this.generatorLoops.has(h) || holder.id >= SYNTHETIC * 3) return false;
+    const loop = holder.id >= SYNTHETIC && holder.id < SYNTHETIC * 2;
+    const type = loop ? this.loopsOver.get(h) : holder.type;
+    if (type === undefined) return false;
+    const held = this.deref(cx, type);
+    if (!cx.tables.typing.holdsRef(held)) return loop || this.isRef(cx, type);
+    return within && cx.tables.typing.shiftable(held);
   }
 
   // What a value of one of these types may be: each member of a union, and what a reference
@@ -8200,6 +8533,79 @@ function copyMove(m: Ref<Move>): Move {
   return out;
 }
 
+// Whether a match among these statements awaits or yields, outside the functions written in them.
+function pausingMatch(statements: Ref<Stmt[]>): boolean {
+  let found: boolean[] = [];
+  walkWhile({ of: "stmts", node: statements }, (n) => {
+    if (found.length > 0 || written(n)) return false;
+    if (
+      n.of === "expr" &&
+      n.node.kind === "match" &&
+      pauses({ of: "expr", node: { ...n.node } })
+    )
+      found.push(true);
+    return found.length === 0;
+  });
+  return found.length > 0;
+}
+
+// Whether a node awaits or yields, outside the functions written in it.
+function pauses(at: AnyNode): boolean {
+  let found: boolean[] = [];
+  walkWhile(at, (n) => {
+    if (found.length > 0 || written(n)) return false;
+    if (
+      n.of === "expr" &&
+      ((n.node.kind === "unary" && n.node.op === "await") ||
+        n.node.kind === "yield")
+    )
+      found.push(true);
+    return found.length === 0;
+  });
+  return found.length > 0;
+}
+
+// Whether a node is a function written inside the body, which pauses on its own.
+function written(n: Ref<AnyNode>): boolean {
+  return (
+    (n.of === "expr" &&
+      (n.node.kind === "arrow" || n.node.kind === "function")) ||
+    (n.of === "stmt" && n.node.kind === "function")
+  );
+}
+
+// Has `names` hold the loan `like`, kept at `at`, under a key of their own: `marked` as held where
+// a paused frame moves the reference, or as any other loan beside a marked one.
+function heldBeside(
+  loans: Mut<Map<f64, Loan>>,
+  at: f64,
+  like: Ref<Loan>,
+  names: Ref<LocalId[]>,
+  marked: boolean,
+): void {
+  if (names.length === 0) return;
+  let key = marked ? at + IN_SUBJECT : at - IN_SUBJECT;
+  let had = loans.get(key);
+  // A key some other place's loan took is left to it.
+  if (had !== undefined && had.place !== like.place) {
+    key = marked ? key + IN_SUBJECT / 2 : key - IN_SUBJECT / 2;
+    had = loans.get(key);
+  }
+  let twin: Loan =
+    had !== undefined && had.place === like.place
+      ? copyLoan(had)
+      : {
+          place: like.place,
+          mutable: like.mutable,
+          start: like.start,
+          end: like.end,
+          holders: new Set<LocalId>(),
+        };
+  for (const n of names) twin.holders.add(n);
+  if (marked) twin.inSubject = true;
+  loans.set(key, twin);
+}
+
 function copyLoan(l: Ref<Loan>): Loan {
   let holders = new Set<LocalId>();
   for (const h of l.holders) holders.add(h);
@@ -8215,6 +8621,7 @@ function copyLoan(l: Ref<Loan>): Loan {
   if (l.loop !== undefined) out.loop = l.loop;
   if (l.guard !== undefined) out.guard = l.guard;
   if (l.keep !== undefined) out.keep = l.keep;
+  if (l.inSubject !== undefined) out.inSubject = l.inSubject;
   return out;
 }
 

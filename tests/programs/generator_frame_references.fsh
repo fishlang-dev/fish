@@ -155,8 +155,10 @@ async function main(): Promise<void> {
   await step(gs[0]!);
 }
 // case: generator_fixed_array_element_in_union
-// error: a reference into 'arr[...]' is still in use at this 'yield'
-// Only a reference variable's pointer is moved along with the frame, not one inside a union.
+// expect: 0
+// expect: 6
+// expect: done
+// A reference inside a union is moved along with the frame, as a reference variable is.
 type N = { v: i64; name: string };
 function* go(k: i64): Generator<i64> {
   const arr: FixedArray<N, 2> = [
@@ -167,8 +169,22 @@ function* go(k: i64): Generator<i64> {
   yield 0;
   if (r !== undefined) yield r.v;
 }
+function step<G extends Generator<i64>>(g: Mut<G>): boolean {
+  const a = g.next();
+  if (a.done === false) {
+    console.log(a.value);
+    return true;
+  }
+  console.log("done");
+  return false;
+}
 function main() {
-  for (const v of go(5)) console.log(v);
+  let g = go(5);
+  step(g);
+  let hs = [g];
+  for (let i = 0; i < 40; i++) hs.push(go(5));
+  let h = hs.shift()!;
+  while (step(h)) {}
 }
 // case: generator_fixed_array_element_to_generator
 // error: a reference into 'arr[...]' is still in use at this 'yield'
@@ -390,7 +406,9 @@ function main() {
   step(h);
 }
 // case: generator_fixed_array_in_union_element_in_union
-// error: a reference into 'arr[...]' is still in use at this 'yield'
+// expect: 0
+// expect: 6
+// expect: done
 type N = { v: i64; name: string };
 function* go(k: i64): Generator<i64> {
   const arr: FixedArray<N, 2> | undefined =
@@ -405,11 +423,28 @@ function* go(k: i64): Generator<i64> {
   yield 0;
   if (u !== undefined) yield u.v;
 }
+function step<G extends Generator<i64>>(g: Mut<G>): boolean {
+  const a = g.next();
+  if (a.done === false) {
+    console.log(a.value);
+    return true;
+  }
+  console.log("done");
+  return false;
+}
 function main() {
-  for (const v of go(5)) console.log(v);
+  let g = go(5);
+  step(g);
+  let hs = [g];
+  for (let i = 0; i < 40; i++) hs.push(go(5));
+  let h = hs.shift()!;
+  while (step(h)) {}
 }
 // case: generator_fixed_array_in_variant_element_in_array
-// error: a reference into 'u.arr[...]' is still in use at this 'yield'
+// expect: 0
+// expect: 6
+// expect: done
+// An array's elements are on the heap, and a reference one holds into the frame moves with it.
 type N = { v: i64; name: string };
 type U = { kind: "a"; arr: FixedArray<N, 2> } | { kind: "b"; z: i64 };
 function* go(k: i64): Generator<i64> {
@@ -428,8 +463,22 @@ function* go(k: i64): Generator<i64> {
   yield 0;
   yield rs[0]!.v;
 }
+function step<G extends Generator<i64>>(g: Mut<G>): boolean {
+  const a = g.next();
+  if (a.done === false) {
+    console.log(a.value);
+    return true;
+  }
+  console.log("done");
+  return false;
+}
 function main() {
-  for (const v of go(5)) console.log(v);
+  let g = go(5);
+  step(g);
+  let hs = [g];
+  for (let i = 0; i < 40; i++) hs.push(go(5));
+  let h = hs.shift()!;
+  while (step(h)) {}
 }
 // case: generator_delegate_fixed_array_in_union_element
 // error: the generator this 'yield*' runs holds a reference into 'arr[...]' while it yields
@@ -472,7 +521,11 @@ function main() {
   for (const v of go(5)) console.log(v);
 }
 // case: generator_fixed_array_in_nullable_object_loop_variable_in_union
-// error: a reference into 'row.cells[...]' is still in use at this 'yield'
+// expect: 5
+// expect: a
+// expect: 6
+// expect: b
+// expect: done
 type N = { v: i64; name: string };
 type Row = { cells: FixedArray<N, 2> } | null;
 function* go(k: i64): Generator<i64> {
@@ -492,8 +545,22 @@ function* go(k: i64): Generator<i64> {
     if (keep !== undefined) console.log(keep.name);
   }
 }
+function step<G extends Generator<i64>>(g: Mut<G>): boolean {
+  const a = g.next();
+  if (a.done === false) {
+    console.log(a.value);
+    return true;
+  }
+  console.log("done");
+  return false;
+}
 function main() {
-  for (const v of go(5)) console.log(v);
+  let g = go(5);
+  step(g);
+  let hs = [g];
+  for (let i = 0; i < 40; i++) hs.push(go(5));
+  let h = hs.shift()!;
+  while (step(h)) {}
 }
 // case: generator_delegate_closure_captures_number
 // error: a closure given to the generator this 'yield*' runs captures 'k', which moves with this generator between 'next()' calls; pass 'k' to that generator as an argument instead of capturing it

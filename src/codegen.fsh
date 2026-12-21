@@ -986,18 +986,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               (s as { await?: boolean }).await === true ? [i + 2] : [];
             for (const j of [i, i + 1, ...more]) field(this, `%loop${j}`, j);
           }
-          for (const i of this.inst(instance).frame!.awaits.values())
-            field(this, `%await${i}`, i);
-          for (const [e, i] of this.inst(instance).frame!.matches) {
+          const awaits2 = this.inst(instance).frame!.awaits;
+          for (const i of awaits2.values()) field(this, `%await${i}`, i);
+          const matches2 = this.inst(instance).frame!.matches;
+          for (const [e, i] of matches2) {
             field(this, `%match${i}`, i);
             const gives = this.typeAt(e);
             if (gives !== undefined && gives !== "void" && gives !== "never")
               field(this, `%match${i + 1}`, i + 1);
           }
-          for (const i of this.inst(instance).frame!.copies.values())
-            field(this, `%copy${i}`, i);
-          for (const i of this.inst(instance).frame!.lent.values())
-            field(this, `%copy${i}`, i);
+          const copies2 = this.inst(instance).frame!.copies;
+          for (const i of copies2.values()) field(this, `%copy${i}`, i);
+          const lent2 = this.inst(instance).frame!.lent;
+          for (const i of lent2.values()) field(this, `%copy${i}`, i);
           const frameFields = this.tables.typing.rec(machine!).frame;
           for (let i: usize = 0; i < frameFields.length; i++) {
             if (frameFields[i]!.name === GIVEN_RETURN)
@@ -1182,7 +1183,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             const answer2 = this.statements().answer(undefined, resumed.yields);
             const line5 = `ret ${resultType2} ${this.futures().yieldedAs(answer2)}`;
             this.emit(line5);
-          } else this.emit("unreachable");
+          } else if (this.futures().finalizes(instance))
+            this.futures().resumedClosed(instance);
+          else this.emit("unreachable");
           const resumes = [this.resuming!.start, ...this.resuming!.resumes]
             .map((at, i) => `i32 ${i}, label %${at}`)
             .join(" ");
@@ -1892,24 +1895,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       "  %frame.size = ptrtoint ptr %frame.end to i64",
       "  %frame.ran = icmp ne i32 %resumed, 0",
     ];
-    let paths: string[] = [];
     // What a caller hands in points outside the frame, even to where the frame was.
     const given = [GIVEN_SENT, GIVEN_RETURN, GIVEN_ERROR];
-    for (let i: usize = 0; i < fields.length; i++)
-      if (!given.includes(fields[i]!.name))
-        this.refsIn(fields[i]!.type, `i32 0, i32 ${i}`, paths);
-    for (let i: usize = 0; i < paths.length; i++)
-      this.shiftRef(`%frame.ref${i}`, frame, "%frame", paths[i]!, lines);
-    // A subject kept outside the frame didn't move, and a reference it holds into the frame did.
+    let within: Type[] = [];
     for (let i: usize = 0; i < fields.length; i++) {
       const type = fields[i]!.type;
-      if (fields[i]!.name !== KEPT_SUBJECT || typeof type === "string")
+      if (given.includes(fields[i]!.name) || typeof type === "string") continue;
+      if (fields[i]!.name !== KEPT_SUBJECT) {
+        this.shiftIn(type, frame, "%frame", `i32 0, i32 ${i}`, lines, within);
         continue;
+      }
+      // A subject kept outside the frame didn't move, and a reference it holds into the frame did.
       const held = this.tables.typing.rec(type);
-      if (held.kind !== "array") continue;
-      let inner: string[] = [];
-      this.refsIn(held.element, "i32 0", inner);
-      if (inner.length === 0) continue;
+      if (held.kind !== "array" || !this.tables.typing.holdsRef(held.element))
+        continue;
       const subject = `%frame.kept${i}`;
       const [some, none] = [this.label(), this.label()];
       lines.push(
@@ -1919,14 +1918,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       lines.push(`  ${subject}.made = icmp ne ptr ${subject}, null`);
       lines.push(`  br i1 ${subject}.made, label %${some}, label %${none}`);
       lines.push(`${some}:`);
-      for (let k: usize = 0; k < inner.length; k++)
-        this.shiftRef(
-          `${subject}.ref${k}`,
-          this.llvm(held.element),
-          subject,
-          inner[k]!,
-          lines,
-        );
+      const of = this.llvm(held.element);
+      this.shiftIn(held.element, of, subject, "i32 0", lines, within);
       lines.push(`  br label %${none}`);
       lines.push(`${none}:`);
     }
@@ -1959,25 +1952,123 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       lines.push(line);
   }
 
-  // The index paths to each reference a value of `type` holds in place, in its objects and
-  // instances; one held in a union's words isn't found.
-  refsIn(this: Mut<this>, type: Type, path: string, out: Mut<string[]>): void {
-    if (typeof type === "string") return;
+  // Moves each reference the `type` at `path` in the `of` at `base` holds, wherever the typing's
+  // `shiftable` finds one: in its fields, in the member a union holds and in an array's elements.
+  // A place dropped or not yet made is all zeros, as the frame's own drop needs it: no array to
+  // walk, and a member whose references are null.
+  shiftIn(
+    this: Mut<this>,
+    type: Type,
+    of: string,
+    base: string,
+    path: string,
+    lines: Mut<string[]>,
+    within: Mut<Type[]>,
+  ): void {
+    if (
+      typeof type === "string" ||
+      within.includes(type) ||
+      !this.tables.typing.holdsRef(type)
+    )
+      return;
     const r = this.tables.typing.rec(type);
     if (r.kind === "ref") {
-      if (this.llvm(type) === "ptr") out.push(path);
+      const held = `%frame.ref${this.temps++}`;
+      if (this.llvm(type) === "ptr") this.shiftRef(held, of, base, path, lines);
       return;
     }
-    if (r.kind !== "object" && r.kind !== "class") return;
-    let at: usize = 0;
-    if (r.kind === "class" && r.base !== undefined) {
-      this.refsIn(r.base, `${path}, i32 0`, out);
-      at = 1;
+    within.push(type);
+    if (r.kind === "object" || r.kind === "class" || r.kind === "variant") {
+      for (const [part, i] of this.parts(type))
+        this.shiftIn(part, of, base, `${path}, i32 ${i}`, lines, within);
+    } else if (r.kind === "fixed") {
+      const each = this.shiftEach(`${r.size}`, lines);
+      const at = `${path}, i64 ${each.i}`;
+      this.shiftIn(r.element, of, base, at, lines, within);
+      for (const line of each.after) lines.push(line);
+    } else if (r.kind === "array") {
+      const held = `%frame.held${this.temps++}`;
+      lines.push(
+        `  ${held}.at = getelementptr ${of}, ptr ${base}, ${path}, i32 0`,
+      );
+      lines.push(`  ${held} = load ptr, ptr ${held}.at`);
+      lines.push(
+        `  ${held}.count = getelementptr ${of}, ptr ${base}, ${path}, i32 1`,
+      );
+      lines.push(`  ${held}.length = load i64, ptr ${held}.count`);
+      const each = this.shiftEach(`${held}.length`, lines);
+      const element = this.llvm(r.element);
+      this.shiftIn(r.element, element, held, `i64 ${each.i}`, lines, within);
+      for (const line of each.after) lines.push(line);
+    } else if (r.kind === "union") {
+      const held = `%frame.union${this.temps++}`;
+      const end = this.label();
+      let cases: string[] = [];
+      let bodies: string[] = [];
+      for (let k: usize = 0; k < r.members.length; k++) {
+        const member = r.members[k]!;
+        let body: string[] = [];
+        this.shiftIn(member, this.llvm(member), held, "i32 0", body, within);
+        if (body.length === 0) continue;
+        const at = this.label();
+        cases.push(`i32 ${k}, label %${at}`);
+        bodies.push(`${at}:`);
+        for (const line of body) bodies.push(line);
+        bodies.push(`  br label %${end}`);
+      }
+      if (cases.length > 0) {
+        lines.push(
+          `  ${held}.at = getelementptr ${of}, ptr ${base}, ${path}, i32 0`,
+        );
+        lines.push(`  ${held}.tag = load i32, ptr ${held}.at`);
+        lines.push(
+          `  ${held} = getelementptr ${of}, ptr ${base}, ${path}, i32 1`,
+        );
+        lines.push(
+          `  switch i32 ${held}.tag, label %${end} [ ${cases.join(" ")} ]`,
+        );
+        for (const line of bodies) lines.push(line);
+        lines.push(`${end}:`);
+      }
     }
-    for (const f of r.fields) {
-      this.refsIn(f.type, `${path}, i32 ${at}`, out);
-      at++;
-    }
+    within.pop();
+  }
+
+  // Opens a loop over `count` places: the index's name, and the lines that close the loop.
+  shiftEach(
+    this: Mut<this>,
+    count: string,
+    lines: Mut<string[]>,
+  ): { i: string; after: string[] } {
+    const i = `%frame.i${this.temps++}`;
+    const [before, head, body, next, done] = [
+      this.label(),
+      this.label(),
+      this.label(),
+      this.label(),
+      this.label(),
+    ];
+    for (const line of [
+      `  br label %${before}`,
+      `${before}:`,
+      `  br label %${head}`,
+      `${head}:`,
+      `  ${i} = phi i64 [ 0, %${before} ], [ ${i}.next, %${next} ]`,
+      `  ${i}.more = icmp ult i64 ${i}, ${count}`,
+      `  br i1 ${i}.more, label %${body}, label %${done}`,
+      `${body}:`,
+    ])
+      lines.push(line);
+    return {
+      i,
+      after: [
+        `  br label %${next}`,
+        `${next}:`,
+        `  ${i}.next = add i64 ${i}, 1`,
+        `  br label %${head}`,
+        `${done}:`,
+      ],
+    };
   }
 
   // A framed function's entry pushes its frame: a generator or future's on each resume, since it

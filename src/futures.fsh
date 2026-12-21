@@ -583,6 +583,18 @@ export class Futures<H extends CodegenHost> {
     this.host.emit("unreachable");
   }
 
+  // The same dropped `next()` cancels what its generator awaits, and an async function that can
+  // stop inside a `try` with a `finally` leaves through it then, finished, as if its drop came
+  // next. The generator keeps it, so a later `next()` polls it once more: it panics there, where
+  // a function with no `finally` to run goes on.
+  resumedClosed(this: Mut<this>, i: InstanceId): void {
+    const [start, end] = [this.host.bodyAt(i).start, this.host.bodyAt(i).end];
+    const place = this.host.where({ start, end });
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${place}:\nasync function resumed after a cancel finished it: a 'next()' dropped before it finished cancels what its async generator awaits, and the generator can't go on from there; let each 'next()' finish before the next is called, or clean up with 'using', which a dropped 'next()' leaves alone\n`)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+  }
+
   // A coroutine that finishes frees the buffers its pattern copies, and the copies it lent across
   // a pause, live in and leaves their fields empty: a task that ends is never dropped, and a frame
   // dropped later finds nothing.

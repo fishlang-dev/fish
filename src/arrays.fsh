@@ -2239,10 +2239,20 @@ export class Arrays<H extends CodegenHost> {
     const held = this.host.typeAt(e.object)!;
     let index = this.host.fixed.get(e.index);
     let base: string;
+    // An array read through a `!`, a narrowing `as` or a field every member of a union holds
+    // lives in the place read, where a reference to it would point. Its element is there too,
+    // as the move check takes it, and not in a copy this function owns.
+    let lent = false;
+    if (this.host.lendable(e.object, true)) {
+      const kept = this.host.stored(e.object);
+      lent =
+        this.host.tables.typing.lower(kept) ===
+        this.host.tables.typing.lower(type);
+    }
     if (this.host.isRef(held)) {
       base = this.host.evaluate(e.object);
       if (index === undefined) index = this.host.value(e.index, false);
-    } else if (this.host.lendable(e.object, false)) {
+    } else if (lent || this.host.lendable(e.object, false)) {
       if (index === undefined) index = this.host.value(e.index, false);
       base = this.host.address(e.object);
     } else {

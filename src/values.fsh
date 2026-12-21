@@ -2471,15 +2471,19 @@ export class Expressions<C extends Context> implements Union<C> {
       : this.operations().valueKeyed(given);
   }
 
-  // Whether a shorthand names a reference a check narrowed. Read as narrowed it may point at a
-  // copy, which only a written value is checked, lent and kept as.
+  // Whether a shorthand names a reference, or an Option of one, a check narrowed. A shorthand is
+  // lowered from what its variable is declared as, so read as narrowed it may point at a copy or
+  // at the Option's slot, which only a written value is checked, lent and kept as.
   private narrowedShorthand(this: Mut<this>, p: Ref<ObjectProp>): boolean {
     if (p.kind !== "shorthand" || p.default !== undefined) return false;
     const local = this.ctx.lookup(p.name, undefined);
     if (local === undefined || this.ctx.narrowed(local) === undefined)
       return false;
     const held = this.ctx.view().arenas.localOf(local).type;
-    return isRefType(this.typing(), held);
+    return (
+      isRefType(this.typing(), held) ||
+      this.typing().optionRef(held) !== undefined
+    );
   }
 
   // Whether `keyed` writes out a shorthand of an object literal.
@@ -3650,6 +3654,25 @@ export class Expressions<C extends Context> implements Union<C> {
     return "boolean";
   }
 
+  // The reference a field declared as `held` holds, itself or in an Option, when the shared
+  // reference `to` wants, itself or in an Option, points at exactly what that one does, whichever
+  // lifetimes the two are written with.
+  private heldReference(
+    this: Mut<this>,
+    held: Type,
+    to: Type,
+  ): Type | undefined {
+    const from = this.typing().optionRef(held) ?? held;
+    const a = recOf(this.typing(), from);
+    const b = recOf(this.typing(), this.typing().optionRef(to) ?? to);
+    if (a?.kind !== "ref" || b?.kind !== "ref" || b.mutable) return undefined;
+    const [pointed, wanted] = [a.to, b.to];
+    return this.ctx.tables().typing.sameLowered(pointed, wanted) &&
+      this.ctx.tables().typing.sameLowered(wanted, pointed)
+      ? from
+      : undefined;
+  }
+
   // A value meeting a declared type must fit it. A wider one is copied down to it, except
   // that a fresh object literal may not name extra properties, as in TypeScript.
   /** @throws {CompileError} */
@@ -3680,6 +3703,19 @@ export class Expressions<C extends Context> implements Union<C> {
     if (tk === "literal" && this.coercion().tupleLength(e) === to) {
       this.ctx.types().set(e, to);
       return;
+    }
+    // A reference field a check narrowed hands on the reference it holds where what that one
+    // points at is wanted: narrowed and widened back, it would point at a copy made here.
+    const declared =
+      e.kind === "member" && isRefType(this.typing(), type)
+        ? this.ctx.instance().narrowedFields?.get(e)
+        : undefined;
+    const handed =
+      declared !== undefined ? this.heldReference(declared, to) : undefined;
+    if (handed !== undefined && handed !== type) {
+      if (handed === declared) this.ctx.instance().narrowedFields?.delete(e);
+      this.ctx.types().set(e, handed);
+      type = handed;
     }
     // A reference that changes its value's form points at a copy in a slot of the function,
     // which an async function loses each time it stops.
