@@ -5382,6 +5382,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       e.kind === "unsafe"
     )
       return this.unwrapsCopy(cx, e) || this.unionOnPath(cx, e.expr);
+    // A fixed array keeps its elements in itself, so one read out of a copy of the array is in
+    // the copy; a growable array's stay in its buffer, wherever the array itself is read from.
+    if (e.kind === "index") {
+      const indexed = cx.instance.types.get(e.object);
+      return (
+        indexed !== undefined &&
+        this.record(cx, indexed)?.kind === "fixed" &&
+        this.unionOnPath(cx, e.object)
+      );
+    }
     if (e.kind !== "member") return false;
     // What a narrowed reference field points at is read out of a copy, where that is what the
     // field read as narrowed points at.
