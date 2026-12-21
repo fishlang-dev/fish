@@ -6190,9 +6190,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const local = cx.instance.locals.getById(p.id);
           if (local === undefined) continue;
           const type = cx.tables.arenas.localOf(local).type;
+          // Meeting a union, the literal's own type is the member it went into.
+          const shape = this.isUnion(cx, to) ? cx.instance.types.get(e)! : to;
           const field =
-            typeof to !== "string"
-              ? cx.tables.typing.field(to, p.name)
+            typeof shape !== "string"
+              ? cx.tables.typing.field(shape, p.name)
               : undefined;
           if (
             field !== undefined &&
