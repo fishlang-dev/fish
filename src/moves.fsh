@@ -4190,7 +4190,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.inherit(cx, holder, s);
           continue;
         }
-        if (this.sourceTemporary(cx, s))
+        if (this.sourceTemporary(cx, e, s))
           throw this.outlived(cx, s, cx.tables.arenas.localOf(holder).name);
         const met = this.coercionOf(cx, s);
         const t = this.metAs(cx, cx.instance.types.get(s)!, met);
@@ -4643,11 +4643,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return !(this.readsReturned(cx, s) && !this.throughUnion(cx, s));
   }
 
-  // Whether a source a call's result borrows from is a value made for the statement: a lent
+  // Whether a source the result of `e` borrows from is a value made for the statement: a lent
   // argument, or a receiver that isn't a place, which `this` borrows with no coercion recorded.
   sourceTemporary(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
     s: Ref<Expr>,
     across = false,
   ): boolean {
@@ -4662,7 +4663,69 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (this.key(cx, s) !== undefined) return false;
     if (this.readsReturned(cx, s) && !this.throughUnion(cx, s)) return false;
     const type = this.coercionOf(cx, s) ?? cx.instance.types.get(s)!;
-    return !cx.tables.typing.holdsRef(type);
+    return !cx.tables.typing.holdsRef(type) || this.receiverLent(cx, e, s);
+  }
+
+  // Whether `s`, a value holding references, is the receiver a method or getter `e` runs borrows
+  // as `this`, and what `e` gives may refer to `s` or a part of it, which a reference `s` holds
+  // doesn't keep alive. A reference to a type no part of `s` has came through one `s` holds, as
+  // what a view over another value gives does, and is good for as long as that one is.
+  receiverLent(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    s: Ref<Expr>,
+  ): boolean {
+    const receiver: Ref<Expr> | undefined =
+      e.kind === "call" && e.callee.kind === "member"
+        ? e.callee.object
+        : e.kind === "member"
+          ? e.object
+          : undefined;
+    if (receiver === undefined || receiver.id !== s.id) return false;
+    const type = cx.instance.types.get(s)!;
+    if (this.isRef(cx, type)) return false;
+    const target = cx.instance.calls.get(e);
+    if (target === undefined) return false;
+    const self = bodyOf(
+      cx.tables.arenas,
+      cx.tables.arenas.instanceOf(target),
+    ).self;
+    if (self === undefined || self.owned === true) return false;
+    const given = cx.instance.types.get(e);
+    if (given === undefined) return true;
+    const own = cx.tables.typing.partsOf(type);
+    for (const part of cx.tables.typing.partsOf(given)) {
+      if (typeof part === "string") continue;
+      if (this.opaque(cx, part) && cx.tables.typing.holdsRef(part)) return true;
+      if (!this.isRef(cx, part)) continue;
+      const to = cx.tables.typing.rec(part).to;
+      if (typeof to !== "string" && this.opaque(cx, to)) return true;
+      for (const held of own) {
+        if (held === to) return true;
+        if (typeof held !== "string" && this.opaque(cx, held)) return true;
+        // A part stored as another type may still be what is referred to: a union's member, a
+        // literal as its base. No number is another, and no reference is what it refers to.
+        if (
+          (typeof held !== "string" || typeof to !== "string") &&
+          this.isRef(cx, held) === this.isRef(cx, to) &&
+          (cx.tables.typing.fits(held, to) || cx.tables.typing.fits(to, held))
+        )
+          return true;
+      }
+    }
+    return false;
+  }
+
+  // Whether nothing says what a value of this type is made of: a Dyn's object, or a type
+  // parameter or interface no instance has made concrete.
+  opaque(cx: Ref<MoveCx<T, B, I>>, t: Exclude<Type, string>): boolean {
+    const r = cx.tables.typing.rec(t);
+    return (
+      r.kind === "dyn" ||
+      r.kind === "interface" ||
+      (r.kind === "param" && r.concrete === undefined)
+    );
   }
 
   // Nothing an awaited future borrows from may be a temporary: a combinator's future borrows
@@ -4684,7 +4747,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const from = instance.borrowsFrom.get(e);
     if (from !== undefined)
       for (const s of from)
-        if (this.sourceTemporary(cx, s, true))
+        if (this.sourceTemporary(cx, e, s, true))
           throw this.outlived(cx, s, undefined);
   }
 
@@ -5335,9 +5398,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (
           this.isRef(cx, t) ||
           (cx.tables.typing.holdsRef(t) && this.key(cx, s) === undefined)
-        )
+        ) {
           for (const p of this.pointsInto(cx, s)) out.push(p);
-        else if (this.key(cx, s) !== undefined && !this.throughUnion(cx, s))
+          if (!this.isRef(cx, t) && this.sourceTemporary(cx, e, s))
+            out.push(TEMPORARY);
+        } else if (this.key(cx, s) !== undefined && !this.throughUnion(cx, s))
           for (const p of this.within(cx, s)) out.push(p);
         else {
           // A receiver read through a reference a call gives is lent where that reference points.
