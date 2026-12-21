@@ -434,6 +434,9 @@ export type Instance = {
   // The loops of an async function whose back-edges may stop for other tasks to run, by node id:
   // those where nothing is lent, set by its move check.
   preempts?: Set<usize>;
+  // The expressions lent as copies to a future or a generator that runs across a pause, by node
+  // id, set by a coroutine's move check: its frame keeps each copy.
+  lentAcross?: Set<usize>;
   // Where each use that moves a value out of its place starts, set by its move check unless the
   // build keeps nothing for a later reader.
   moves?: Set<usize>;
@@ -498,6 +501,8 @@ export type Instance = {
     awaits: NodeMap<Expr, usize>;
     matches: NodeMap<Expr, usize>;
     copies: Map<LocalId, usize>;
+    // The buffer keeping each copy lent across a pause, by the node id of the expression lent.
+    lent: Map<usize, usize>;
   };
   // Each `for...of` over an `Iterable<T>` parameter standing for a class here, and the
   // `[Symbol.iterator]()` call it loops over instead. It isn't written into the body, which every

@@ -745,6 +745,16 @@ function frameOf(
   }
   if (copies.size > 0 || matches.size > 0)
     fields.push({ name: FRAME_AT, type: "usize" });
+  // A copy lent to a future or a generator that runs across a pause is kept in such a buffer too.
+  let lent = new Map<usize, usize>();
+  let across: usize[] = [];
+  const marked = tables.arenas.instanceOf(id).lentAcross;
+  if (marked !== undefined) for (const at of marked) across.push(at);
+  across.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const at of across) {
+    lent.set(at, fields.length);
+    fields.push({ name: "copy", type: tables.typing.arrayType("i64") });
+  }
   // What `return(v)` and `throw(e)` hand a synchronous generator, and what an async one's
   // `next(x)` sends, held only until the resume point that takes it.
   const made = tables.typing.rec(generator);
@@ -769,6 +779,7 @@ function frameOf(
     awaits,
     matches,
     copies,
+    lent,
   };
 }
 
@@ -7894,6 +7905,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.exprs().keyed(e);
   }
 
+  writesOut(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+  ): boolean {
+    return this.exprs().writesOut(e);
+  }
+
   /** @throws {CompileError} */
   knownKey(this: Mut<this>, key: Ref<Expr>): string {
     return this.exprs().knownKey(key);
@@ -8728,6 +8746,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.instance().keeps = moved.keeps;
     this.instance().preempts =
       moved.preempts.size > 0 ? moved.preempts : undefined;
+    this.instance().lentAcross =
+      moved.lentAcross.size > 0 ? moved.lentAcross : undefined;
     // Only the language server reads where values move, so a build keeps none.
     if (this.cx.tables.session.plain !== true)
       this.instance().moves = moved.moves.size > 0 ? moved.moves : undefined;
@@ -11223,6 +11243,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     keeps: boolean;
     preempts: Set<usize>;
     moves: Set<usize>;
+    lentAcross: Set<usize>;
   } {
     const mark = timingStart(this.cx.tables);
     const instanceId = this.instance().id;

@@ -326,6 +326,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // Set while an `Object.is` or `isDeepStrictEqual` compares: floats compare as SameValue does.
   sameValue: boolean;
   lending = false;
+  // While an expression lent as a copy across a pause is evaluated: the frame field of the buffer
+  // that keeps the copy, what has taken it, the words it holds, and the last copy made from the
+  // one it holds, with its type.
+  keeping: usize | undefined = undefined;
+  keepingTaken: "" | "borrowed" | "converted" = "";
+  keepingWords: usize = 0;
+  keepingLast: string = "";
+  keepingLastType: Type = "void";
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;
@@ -923,6 +931,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const generator = this.inst(instance).generator;
         const machine: GeneratorType | FutureType | undefined =
           generator !== undefined ? generator : this.inst(instance).future;
+        this.keeping = undefined;
         this.resuming =
           machine !== undefined
             ? {
@@ -985,6 +994,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               field(this, `%match${i + 1}`, i + 1);
           }
           for (const i of this.inst(instance).frame!.copies.values())
+            field(this, `%copy${i}`, i);
+          for (const i of this.inst(instance).frame!.lent.values())
             field(this, `%copy${i}`, i);
           const frameFields = this.tables.typing.rec(machine!).frame;
           for (let i: usize = 0; i < frameFields.length; i++) {
@@ -3481,6 +3492,91 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // An expression's value, copied down to the declared type it meets when that is narrower.
   // A value the expression made is released when the statement ends, unless `consume` takes it.
   value(this: Mut<this>, e: Ref<Expr>, consume: boolean): string {
+    const field =
+      this.resuming !== undefined
+        ? this.cur().frame!.lent.get(e.id)
+        : undefined;
+    if (field === undefined) return this.converted(e, consume);
+    // Lent as a copy across a pause: `e` is a path of fields, so nothing else is lent meanwhile.
+    const to = this.coercionAt(e);
+    const lent = to !== undefined ? this.recOf(to) : undefined;
+    this.keeping = field;
+    this.keepingTaken = "";
+    this.keepingLast = "";
+    this.keepingWords = lent?.kind === "ref" ? this.wordsOf(lent.to) : 0;
+    const v = this.converted(e, consume);
+    assert(
+      this.keepingTaken !== "",
+      "internal error: a copy lent across a pause isn't kept in its frame",
+    );
+    const kept = this.keepingLast !== "" ? this.rekept(field, v) : v;
+    this.keeping = undefined;
+    return kept;
+  }
+
+  wordsOf(type: Type): usize {
+    return Math.max(
+      1,
+      Math.ceil((byteSize(this.tables.typing, type) as f64) / 8),
+    ) as usize;
+  }
+
+  lentSlot(this: Mut<this>, type: Type): string {
+    return this.copySlot(type, false);
+  }
+
+  // The slot a copy lent to a reference is made in: the stack's, or for a copy lent across a
+  // pause, which leaves the stack behind, the buffer the frame keeps for it. `whole` says the
+  // copy is `borrowed`'s, the one lent, made from values that are only read. Any other is the
+  // one lent unless another is made from it, which `rekept` then puts in its place.
+  copySlot(this: Mut<this>, type: Type, whole: boolean): string {
+    const field = this.keeping;
+    if (field === undefined || this.keepingTaken === "borrowed")
+      return this.alloca(this.llvm(type));
+    if (this.keepingTaken === "converted") {
+      this.keepingLast = this.alloca(this.llvm(type));
+      this.keepingLastType = type;
+      return this.keepingLast;
+    }
+    this.keepingTaken = whole ? "borrowed" : "converted";
+    this.keepingWords = Math.max(this.keepingWords, this.wordsOf(type));
+    return this.statements().keptCopy(`%copy${field}`, type, this.keepingWords);
+  }
+
+  // Moves the last copy made from the kept one into the frame's buffer, when `v` points at it.
+  rekept(this: Mut<this>, field: usize, v: string): string {
+    const type = this.keepingLastType;
+    if (v !== this.keepingLast || this.wordsOf(type) > this.keepingWords) {
+      this.unkept();
+      return v;
+    }
+    const [made, at] = [this.temp(), this.temp()];
+    this.emit(`${made} = load ${this.llvm(type)}, ptr ${v}`);
+    this.emit(`${at} = load ptr, ptr %copy${field}`);
+    this.emit(`store ${this.llvm(type)} ${made}, ptr ${at}`);
+    return at;
+  }
+
+  // Refuses a copy lent across a pause that the frame's one buffer for it can't keep.
+  unkept(this: Mut<this>): void {
+    const at = this.siteNow();
+    const generator = this.recOf(this.resuming!.type);
+    this.deferred(
+      catalogued(
+        "E0204",
+        "moves.convertedAfterSuspend",
+        [
+          generator?.kind === "generator" && generator.async !== true
+            ? "yield"
+            : "await",
+        ],
+        at === undefined ? 0 : at.start,
+        at === undefined ? 0 : at.end,
+      ),
+    );
+  }
+
+  converted(this: Mut<this>, e: Ref<Expr>, consume: boolean): string {
     const to = this.coercionAt(e);
     const type = this.typeAt(e)!;
     const ref = this.recOf(to);
@@ -3633,7 +3729,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         return this.conversions().lend(place, get2, to);
       }
     }
-    const slot = this.alloca(this.llvm(to));
+    const slot = this.copySlot(to, true);
     const made = this.evaluate(e);
     const fresh = this.arrays().fresh(e);
     // Released as what it was made as, a temporary leaves the blocks this makes to the frame.
@@ -3686,6 +3782,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       !this.transfers().allocatesBlock(from, to, new Set<string>(), true)
     )
       return this.lentConvert(v, from, to);
+    // The body drops these blocks through a slot of its own, which a kept copy isn't in.
+    if (this.keeping !== undefined) this.unkept();
     const converted = this.transfers().copyInto(v, from, to);
     this.transfers().own(slot, to, true, 0);
     const last = this.temp();
