@@ -4810,7 +4810,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       place &&
       holder !== this.pausing &&
       !(id >= SYNTHETIC && id < SYNTHETIC * 2);
-    const read = this.throughUnion(cx, e);
+    const readAs = cx.instance.types.get(e)!;
+    const read = this.throughUnion(cx, e) || this.opensBlock(cx, e, readAs);
     if (
       place &&
       (holder === this.pausing || this.generatorLoops.has(holder)) &&
@@ -5045,9 +5046,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): boolean {
     if (e.kind !== "member" && e.kind !== "index" && e.kind !== "nonNull")
       return false;
-    if (this.throughUnion(cx, e)) return false;
-    const type = cx.instance.types.get(e)!;
     const target = cx.tables.typing.rec(to).to;
+    if (this.throughUnion(cx, e) || this.opensBlock(cx, e, target))
+      return false;
+    const type = cx.instance.types.get(e)!;
     return (
       cx.tables.typing.lower(type) === cx.tables.typing.lower(target) ||
       cx.tables.typing.partOfItself(type, target)
@@ -5594,13 +5596,33 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (
       this.key(cx, e) === undefined ||
       this.throughUnion(cx, e) ||
-      (narrowedLocal && this.isUnion(cx, type))
+      (narrowedLocal && this.isUnion(cx, type)) ||
+      this.opensBlock(cx, e, target)
     )
       return false;
     if (cx.tables.typing.partOfItself(type, target)) return true;
     const typeAs = cx.tables.typing.lower(type);
     const targetAs = cx.tables.typing.lower(target);
     return this.sameOpened(cx, typeAs, targetAs);
+  }
+
+  // Whether a union read as `to` keeps a member in a block that `to` holds in itself, as a field
+  // `next: L | null` of `L` does: no place holds the union as `to` lays it out, so a reference to
+  // it points at a copy.
+  opensBlock(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    to: Type,
+  ): boolean {
+    const stored = this.storedType(cx, e);
+    if (stored === undefined || !this.isUnion(cx, to)) return false;
+    const held = cx.tables.typing.lower(stored);
+    return (
+      this.isUnion(cx, held) &&
+      cx.tables.typing.unfolded(held) !== held &&
+      held !== cx.tables.typing.lower(to)
+    );
   }
 
   // Whether two types are one, with a member that holds itself opened up in one and not the
