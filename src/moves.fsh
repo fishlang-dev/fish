@@ -3083,6 +3083,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return r === undefined ? undefined : cx.tables.typing.rec(r).mutable;
   }
 
+  // Whether `e` is a mutable reference met as itself.
+  mutableRef(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    const t = cx.instance.types.get(e);
+    return (
+      t !== undefined &&
+      this.coercionOf(cx, e) === undefined &&
+      this.isRef(cx, t) &&
+      cx.tables.typing.rec(t).mutable
+    );
+  }
+
   // What a call's result borrows from one of its sources: what the source lends, or, for a
   // receiver that is a place, the place itself.
   sourceInto(
@@ -3092,9 +3103,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     mutable: boolean,
     out: Mut<Part[]>,
   ): void {
+    const place = this.key(cx, s);
+    // A mutable reference is lent as a place is, shared when the call only reads through it.
+    if (place !== undefined && this.mutableRef(cx, s)) {
+      out.push({ place, at: this.spot(cx, s), mutable });
+      return;
+    }
     const before = out.length;
     this.lentInto(cx, s, out);
-    const place = this.key(cx, s);
     if (
       out.length > before ||
       place === undefined ||
@@ -4670,7 +4686,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           throw this.outlived(cx, s, cx.tables.arenas.localOf(holder).name);
         const met = this.coercionOf(cx, s);
         const t = this.metAs(cx, cx.instance.types.get(s)!, met);
-        if (
+        // A mutable reference the call is given is lent as a place is: shared when the call only
+        // reads through it, so it can still be read while the result lives.
+        if (this.key(cx, s) !== undefined && this.mutableRef(cx, s)) {
+          const shared = this.isRef(cx, result) && this.takenShared(cx, e, s);
+          const place = this.key(cx, s)!;
+          const at = this.spot(cx, s);
+          this.lend(cx, place, mutable && !shared, at, holder);
+          this.inherit(cx, holder, s);
+        } else if (
           cx.tables.typing.holdsRef(t) &&
           (this.isRef(cx, t) || this.key(cx, s) === undefined)
         )
@@ -4687,7 +4711,6 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           // A receiver read through a reference a call gives lives where that reference points,
           // so the holder holds what that call's result does.
           this.throughUnion(cx, s) ||
-          this.throughMutable(cx, s) ||
           !this.heldThrough(cx, holder, s, s)
         )
           this.temporary(cx, holder, s);
@@ -5012,28 +5035,6 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind === "index")
       return !e.optional && this.readsReturned(cx, e.object);
     if (e.kind === "nonNull") return this.readsReturned(cx, e.expr);
-    return false;
-  }
-
-  // Whether what a call gives, read in place by `e`, may come through a mutable reference the
-  // call was given. That isn't followed: holding the reference lends the place it is kept in
-  // mutably, which would refuse even reading that place while the holder lives.
-  throughMutable(
-    this: Mut<this>,
-    cx: Mut<MoveCx<T, B, I>>,
-    e: Ref<Expr>,
-  ): boolean {
-    if (e.kind === "member" && !cx.instance.calls.has(e))
-      return this.throughMutable(cx, e.object);
-    if (e.kind === "index") return this.throughMutable(cx, e.object);
-    if (e.kind === "nonNull") return this.throughMutable(cx, e.expr);
-    const from = cx.instance.borrowsFrom.get(e);
-    if (from === undefined) return false;
-    for (const s of from) {
-      const t = cx.instance.types.get(s);
-      if (t !== undefined && this.refMutability(cx, t) === true) return true;
-      if (this.throughMutable(cx, s)) return true;
-    }
     return false;
   }
 

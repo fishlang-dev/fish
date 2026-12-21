@@ -2940,7 +2940,7 @@ export class Coercion<C extends Context> {
   }
 
   private dynRefused(
-    this: Mut<this>,
+    this: Ref<this>,
     e: Ref<Expr>,
     type: Type,
     to: DynType,
@@ -3211,8 +3211,7 @@ export class Coercion<C extends Context> {
       e.callee.kind === "ident"
         ? this.ctx.construct(e.callee.name, e.typeArgs, argTypes.slice(), e)
         : undefined;
-    const c = this.ctx.view().arenas.classOf(constructed);
-    if (c === undefined)
+    if (constructed === undefined)
       throw catalogued(
         "E0503",
         "expr.newNotClass",
@@ -3225,11 +3224,13 @@ export class Coercion<C extends Context> {
         e.callee.start,
         e.callee.end,
       );
-    const declaredAt = this.ctx.view().arenas.classNodeOf(constructed!).start;
-    if (stdModuleAt(this.ctx.tables().files, declaredAt) === "std:async_hooks")
-      this.storable(c.scope.get("T"), e);
+    const c = this.ctx.view().arenas.classOf(constructed);
     const made = c.type;
     const madeBody = c.constructor;
+    const stored = c.scope.get("T");
+    const declaredAt = this.ctx.view().arenas.classNodeOf(constructed).start;
+    if (stdModuleAt(this.ctx.tables().files, declaredAt) === "std:async_hooks")
+      this.storable(stored, e);
     this.interop().constructorOverload(e, list, made, argTypes.slice());
     const rust = rustClassOf(this.ctx.tables().typing, made);
     const native = this.ctx.view().arenas.bodyOf(madeBody).rust !== undefined;

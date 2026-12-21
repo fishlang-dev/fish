@@ -8891,10 +8891,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // A `Mut` variable is never pointed elsewhere, so assigning it doesn't stop it narrowing.
   // A capture narrows as a variable of the closure's would. A binding holding no reference
   // narrows between its writes, unless a closure writes it, whose calls a check can't see.
-  narrowable(this: Mut<this>, l: Ref<Local>): boolean {
-    return this.narrowableId(l.localId);
-  }
-
   narrowableId(this: Mut<this>, lId: LocalId): boolean {
     const local = this.cx.localOf(lId);
     const l = {

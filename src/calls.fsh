@@ -661,7 +661,7 @@ export class Calls<C extends Context> {
       if (
         named !== undefined &&
         named.name.replace(/-fsh\d+$/, "") === "readText" &&
-        stdModuleAt(this.ctx.tables().files, named.start) === "std:comptime" &&
+        stdModuleAt(this.ctx.view().files, named.start) === "std:comptime" &&
         path.kind === "string"
       ) {
         text = readTextNow(
