@@ -683,3 +683,59 @@ function main(): void {
   }
   if (v !== undefined) console.log(`${v.n}`);
 }
+// case: pattern_name_over_several_shapes_lent_to_an_awaited_call
+// expect: 9 11
+// A pattern's name over several shapes points at a copy the frame already keeps, so an awaited
+// call may borrow it.
+type N = { v: i64; name: string };
+type U = { kind: "a"; d: N } | { kind: "b"; d: N; k: i64 };
+async function lenN(d: Ref<N>): Promise<i64> { await sleep(1); return d.v + (d.name.length as i64); }
+async function go(x: Ref<U>): Promise<i64> {
+  let t: i64 = 0;
+  if (x matches { d }) t = await lenN(d);
+  return t;
+}
+async function main(): Promise<void> {
+  const p: U = { kind: "a", d: { v: 7, name: "pp" } };
+  const q: U = { kind: "b", d: { v: 8, name: "qqq" }, k: 100 };
+  console.log(`${await go(p)} ${await go(q)}`);
+}
+// case: match_arm_name_over_several_shapes_lent_to_an_awaited_call
+// expect: 9
+// expect: 11
+type N = { v: i64; name: string };
+type U = { kind: "a"; d: N } | { kind: "b"; d: N; k: i64 };
+async function lenN(d: Ref<N>): Promise<i64> { await sleep(1); return d.v + (d.name.length as i64); }
+async function go(x: Ref<U>): Promise<void> {
+  match (x) {
+    case { d } => {
+      const got = await lenN(d);
+      console.log(got);
+    },
+  };
+}
+async function main(): Promise<void> {
+  const p: U = { kind: "a", d: { v: 7, name: "pp" } };
+  const q: U = { kind: "b", d: { v: 8, name: "qqq" }, k: 100 };
+  await go(p);
+  await go(q);
+}
+// case: pattern_name_over_several_shapes_lent_in_a_loop
+// expect: 20
+type N = { v: i64; name: string };
+type U = { kind: "a"; d: N } | { kind: "b"; d: N; k: i64 };
+async function lenN(d: Ref<N>): Promise<i64> { await sleep(1); return d.v + (d.name.length as i64); }
+async function sum(us: Ref<U[]>): Promise<i64> {
+  let t: i64 = 0;
+  for (const u of us) {
+    if (u matches { d }) {
+      const got = await lenN(d);
+      t += got;
+    }
+  }
+  return t;
+}
+async function main(): Promise<void> {
+  const us: U[] = [{ kind: "a", d: { v: 7, name: "pp" } }, { kind: "b", d: { v: 8, name: "qqq" }, k: 100 }];
+  console.log(await sum(us));
+}
