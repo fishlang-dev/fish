@@ -236,7 +236,6 @@ import {
   type Raise,
   emptyTables,
 } from "./arenas.fsh";
-import { byteSize } from "./sizes.fsh";
 import { callbacksOnlyCalled, type Uses } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
 import {
@@ -686,8 +685,10 @@ function frameOf(
     }
     loops.set(s, at);
   }
-  // A match whose arms pause keeps the subject it owns in the frame, then any value it gives, and
-  // each binding borrowing a part that has no place of its own keeps the copy it points at there.
+  // A match whose arms pause keeps the subject it owns in the frame, then any value it gives. Each
+  // binding borrowing a part that has no place of its own points at a copy, kept in a buffer the
+  // frame owns: on the heap it stays put when the frame moves, wherever the pointer was copied.
+  // A reference the frame holds into itself is still moved with it on each resume.
   let matches = new NodeMap<Expr, usize>();
   let copies = new Map<LocalId, usize>();
   let matchesMet: Expr[] = [];
@@ -722,7 +723,7 @@ function frameOf(
     matches.set(e, subject);
   }
   // Any binding's copy may be pointed at across a pause, as `if (x matches P)` keeps one too.
-  let copied: [LocalId, usize][] = [];
+  let copied: LocalId[] = [];
   if (concrete === true) {
     const inst = tables.arenas.instanceOf(id);
     for (const at of inst.patterns.ids()) {
@@ -732,19 +733,13 @@ function frameOf(
         continue;
       const type = tables.arenas.localOf(local).type;
       if (tables.typing.kindOf(type) !== "ref" || type === info.type) continue;
-      copied.push([
-        local,
-        Math.max(
-          1,
-          Math.ceil((byteSize(tables.typing, info.type) as f64) / 8),
-        ) as usize,
-      ]);
+      copied.push(local);
     }
   }
-  for (const [local, words] of copied) {
+  for (const local of copied) {
     if (copies.has(local)) continue;
     copies.set(local, fields.length);
-    fields.push({ name: "copy", type: tables.typing.fixedType("i64", words) });
+    fields.push({ name: "copy", type: tables.typing.arrayType("i64") });
   }
   if (copies.size > 0 || matches.size > 0)
     fields.push({ name: FRAME_AT, type: "usize" });

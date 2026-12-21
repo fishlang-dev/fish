@@ -407,6 +407,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   matchTemps: { place: string; start: usize; end: usize }[] = [];
   // Each `for...of` loop being checked, whose temporary iterable is dropped as control leaves it.
   loopTemps: LoopTemp[] = [];
+  // Where each loan a closure takes by borrowing a variable starts: its environment points at the
+  // variable itself, even one holding a reference.
+  slotLoans = new Set<usize>();
 
   constructor(cx: Mut<MoveCx<T, B, I>>, origins: Origin[]) {
     const instance = cx.instance;
@@ -6548,6 +6551,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   made(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     const parts = this.captured(cx, e);
+    for (const c of parts)
+      if (!c.held && c.from !== undefined) this.slotLoans.add(c.at.start);
     // A closure has its own checker, so what it stores through `this` is counted here.
     const closure = e.kind === "arrow" ? cx.instance.calls.get(e) : undefined;
     if (
@@ -6763,7 +6768,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Whether an expression's value is an array, or a reference to one.
   // A generator's variables live in the generator itself, which may move between `next()`
   // calls, so no reference into one may still be in use at a `yield`. What a reference
-  // parameter points to, and an array's elements, live elsewhere.
+  // parameter points to, and an array's elements, live elsewhere; a closure borrowing the
+  // parameter points at the parameter.
   /** @throws {CompileError} */
   stillBorrowed(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     if (this.state === null) return;
@@ -6782,7 +6788,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const local = n !== undefined ? this.byId.get(n as usize) : undefined;
       if (
         local === undefined ||
-        this.isRef(cx, cx.tables.arenas.localOf(local).type) ||
+        (this.isRef(cx, cx.tables.arenas.localOf(local).type) &&
+          !this.slotLoans.has(loan.start)) ||
         parts.slice(1).includes("[]")
       )
         continue;
