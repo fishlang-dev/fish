@@ -2112,6 +2112,21 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${block} = load ptr, ptr ${at}`);
       return block;
     }
+    // A member holding its union in a block lends what a check found there from the block.
+    if (this.isUnion(from)) {
+      for (const m of this.membersOf(from as UnionType)) {
+        const within = this.blockOf(m);
+        if (within === undefined || !this.isUnion(within)) continue;
+        if (!this.lendsPayload(within as UnionType, to)) continue;
+        const at = this.host.temp();
+        this.host.emit(
+          `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
+        );
+        const block = this.host.temp();
+        this.host.emit(`${block} = load ptr, ptr ${at}`);
+        return this.lend(block, within, to);
+      }
+    }
     const slot = this.host.lentSlot(to);
     // A member the union `to` keeps behind a pointer is lent as that pointer, to where it is.
     const box =

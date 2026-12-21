@@ -15,6 +15,7 @@ import {
   KEPT_SUBJECT,
   isLock,
   integerInfo,
+  bare,
   redundantBang,
   type Integer,
   type FixedType,
@@ -1877,6 +1878,23 @@ export class Statements<H extends CodegenHost> {
       const v = this.host.temp();
       this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${at}`);
       return { v, at, whole: undefined };
+    }
+    // A field holding its own type keeps its value in a block, and a union its members that do
+    // in theirs: the value is read from there, and its parts are found there.
+    if (bare(e).kind === "member" && this.host.lendable(e, true)) {
+      const stored = this.host.stored(e);
+      if (
+        !this.host.isRef(stored) &&
+        this.host.tables.typing.unfolded(stored) !== stored
+      ) {
+        const place = this.host.address(e);
+        const at = this.transfers().blockOf(place, stored);
+        const held = this.host.tables.typing.unfold(stored);
+        const loaded = this.host.temp();
+        this.host.emit(`${loaded} = load ${this.host.llvm(held)}, ptr ${at}`);
+        const v = this.host.convert(loaded, held, type);
+        return this.placed(v, at, held, type);
+      }
     }
     // A variable narrowed to several members still holds its whole union.
     const owned = e.kind === "ident" ? this.host.localAt(e) : undefined;
