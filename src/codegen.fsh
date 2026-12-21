@@ -986,18 +986,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               (s as { await?: boolean }).await === true ? [i + 2] : [];
             for (const j of [i, i + 1, ...more]) field(this, `%loop${j}`, j);
           }
-          for (const i of this.inst(instance).frame!.awaits.values())
-            field(this, `%await${i}`, i);
-          for (const [e, i] of this.inst(instance).frame!.matches) {
+          const awaits2 = this.inst(instance).frame!.awaits;
+          for (const i of awaits2.values()) field(this, `%await${i}`, i);
+          const matches2 = this.inst(instance).frame!.matches;
+          for (const [e, i] of matches2) {
             field(this, `%match${i}`, i);
             const gives = this.typeAt(e);
             if (gives !== undefined && gives !== "void" && gives !== "never")
               field(this, `%match${i + 1}`, i + 1);
           }
-          for (const i of this.inst(instance).frame!.copies.values())
-            field(this, `%copy${i}`, i);
-          for (const i of this.inst(instance).frame!.lent.values())
-            field(this, `%copy${i}`, i);
+          const copies2 = this.inst(instance).frame!.copies;
+          for (const i of copies2.values()) field(this, `%copy${i}`, i);
+          const lent2 = this.inst(instance).frame!.lent;
+          for (const i of lent2.values()) field(this, `%copy${i}`, i);
           const frameFields = this.tables.typing.rec(machine!).frame;
           for (let i: usize = 0; i < frameFields.length; i++) {
             if (frameFields[i]!.name === GIVEN_RETURN)
