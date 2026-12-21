@@ -396,8 +396,6 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // the gathering is undone, and logs nothing.
   pausing: LocalId;
   gathering = false;
-  // The holders of the `for...of` loops over a generator, which runs across the body's pauses.
-  generatorLoops = new Set<LocalId>();
   // The expressions lent as copies to a future or a generator that runs across a pause, by node
   // id: a coroutine keeps each copy in its frame, as a paused one keeps no other slot.
   lentAcross = new Set<usize>();
@@ -428,6 +426,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Where each loan a closure takes by borrowing a variable starts: its environment points at the
   // variable itself, even one holding a reference.
   slotLoans = new Set<usize>();
+  // The holders of loops running a generator they own, which keeps what it borrows where no
+  // resume of the frame reaches; true for a loop written as `yield*`.
+  generatorLoops = new Map<LocalId, boolean>();
 
   constructor(cx: Mut<MoveCx<T, B, I>>, origins: Origin[]) {
     const instance = cx.instance;
@@ -1347,7 +1348,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.expr(cx, s.right, consumer("moves.movedForOf", [PLACE]));
           // What the generator borrows stays lent until the loop ends.
           const holder = this.loopHolder(cx, s);
-          this.generatorLoops.add(holder);
+          const eachName = cx.tables.arenas.localOf(
+            cx.instance.locals.getById(s.left.id)!,
+          ).name;
+          this.generatorLoops.set(holder, eachName === "%");
           if (this.key(cx, s.right) !== undefined)
             this.inherit(cx, holder, s.right);
           else this.hold(cx, holder, s.right);
@@ -7380,7 +7384,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         found !== undefined ||
         loan.loop === true ||
         loan.guard === true ||
-        !this.live(cx, loan, e.end)
+        !(this.live(cx, loan, e.end) || this.heldAt(loan, e.end).length > 0)
       )
         continue;
       const parts = loan.place.split(".");
@@ -7390,22 +7394,112 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         local === undefined ||
         (this.isRef(cx, cx.tables.arenas.localOf(local).type) &&
           !this.slotLoans.has(loan.start)) ||
-        parts.slice(1).includes("[]")
+        this.elsewhere(cx, local, parts, loan, e.end)
       )
         continue;
       found = copyLoan(loan);
     }
     if (found === undefined) return;
     const lent = this.pathOf(cx, found.place);
+    let delegated = false;
+    for (const h of found.holders)
+      if (this.generatorLoops.get(h) === true) delegated = true;
     let out = catalogued(
       "E0203",
-      "moves.referenceAtYield",
+      !delegated
+        ? "moves.referenceAtYield"
+        : this.slotLoans.has(found.start)
+          ? "moves.closureAtYieldStar"
+          : "moves.referenceAtYieldStar",
       [lent],
       e.start,
       e.end,
     );
     out.notes.push(noted("moves.borrowedHere", [lent], found.start, found.end));
     throw out;
+  }
+
+  // A loan's holders that may be used after `at`. A loop over a generator uses it through its
+  // last `yield`, which a `yield*` ends with.
+  heldAt(loan: Ref<Loan>, at: usize): LocalId[] {
+    let out: LocalId[] = [];
+    for (const h of loan.holders) {
+      const last = this.last.get(h) ?? -1;
+      if (
+        last > (at as f64) ||
+        (this.generatorLoops.has(h) && last === (at as f64))
+      )
+        out.push(h);
+    }
+    return out;
+  }
+
+  // Whether a place below a variable lives outside it, as the elements of a growable array, a
+  // Map and a Set do. A fixed array's lie in the variable, also when a union or an optional
+  // field holds the array: a resume moves the references that reference variables and loops
+  // over arrays hold into the frame, and no other holder's.
+  elsewhere(
+    cx: Ref<MoveCx<T, B, I>>,
+    local: LocalId,
+    parts: Ref<string[]>,
+    loan: Ref<Loan>,
+    at: usize,
+  ): boolean {
+    let types: Type[] = [cx.tables.arenas.localOf(local).type];
+    let inline = false;
+    for (let i: usize = 1; i < parts.length; i++) {
+      let next: Type[] = [];
+      // Whether every collection this step may read keeps its elements on the heap, and
+      // whether it may read one at all.
+      let heap = true;
+      let read = false;
+      for (const t of this.alternatives(cx, types)) {
+        if (typeof t === "string") continue;
+        const r = cx.tables.typing.rec(t);
+        if (parts[i]! !== "[]") {
+          const f = cx.tables.typing.field(t, parts[i]!);
+          if (f !== undefined) next.push(f.type);
+        } else if (r.kind === "map") read = true;
+        else if (r.kind === "array" || r.kind === "fixed") {
+          if (r.kind === "fixed") heap = false;
+          else read = true;
+          next.push(r.element);
+        }
+      }
+      if (parts[i]! === "[]") {
+        if (heap && read) return true;
+        inline = true;
+      }
+      types = next;
+    }
+    if (!inline || loan.call !== undefined) return false;
+    for (const h of this.heldAt(loan, at)) {
+      const holder = cx.tables.arenas.localOf(h);
+      const arrayLoop =
+        holder.id >= SYNTHETIC &&
+        holder.id < SYNTHETIC * 2 &&
+        !this.generatorLoops.has(h);
+      if (!arrayLoop && !this.isRef(cx, holder.type)) return false;
+    }
+    return true;
+  }
+
+  // What a value of one of these types may be: each member of a union, and what a reference
+  // refers to.
+  alternatives(cx: Ref<MoveCx<T, B, I>>, types: Ref<Type[]>): Type[] {
+    let out: Type[] = [];
+    let todo: Type[] = [...types];
+    let seen: Type[] = [];
+    while (todo.length > 0) {
+      const t = this.deref(cx, cx.tables.typing.unfold(todo.pop()!));
+      if (seen.includes(t)) continue;
+      seen.push(t);
+      if (this.isUnion(cx, t)) {
+        const union = cx.tables.typing.rec(t);
+        for (const m of union.members) todo.push(m);
+      } else out.push(t);
+    }
+    return out;
   }
 
   generator(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {

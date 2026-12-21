@@ -3225,6 +3225,10 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' doesn't live long enough: {1} still borrow it after its block ends",
   "moves.referenceAtYield":
     "a reference into '{0}' is still in use at this 'yield'; a generator's variables move with it between 'next()' calls, so let the reference end before the yield",
+  "moves.referenceAtYieldStar":
+    "the generator this 'yield*' runs holds a reference into '{0}' while it yields; a generator's variables move with it between 'next()' calls, so move '{0}' into that generator, or give it a copy",
+  "moves.closureAtYieldStar":
+    "a closure given to the generator this 'yield*' runs captures '{0}', which moves with this generator between 'next()' calls; pass '{0}' to that generator as an argument instead of capturing it",
   "moves.returnLocal":
     "can't return a reference to '{0}', which belongs to this function and is gone once it returns; return an owned value instead",
   "moves.returnTemporary":

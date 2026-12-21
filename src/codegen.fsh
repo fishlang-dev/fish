@@ -1871,23 +1871,32 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // A frame that moved since it last ran moves each reference it holds into itself by as much.
   // Only a reference into the frame's old place changes, and none is bound before the first run.
+  // One that stayed where it was, as nearly every resume finds it, only compares the two places.
   relocateFrame(this: Mut<this>): void {
     const fields = this.tables.typing.rec(this.resuming!.type).frame;
     const at = fields.findIndex((f) => f.name === FRAME_AT);
     if (at < 0) return;
     const frame = this.resuming!.frame;
+    const shift = this.label();
+    const kept = this.label();
     let lines = [
       `  %frame.at = getelementptr ${frame}, ptr %frame, i32 0, i32 ${at}`,
       "  %frame.was = load i64, ptr %frame.at",
       "  %frame.now = ptrtoint ptr %frame to i64",
+      "  %frame.moved = icmp ne i64 %frame.now, %frame.was",
+      `  br i1 %frame.moved, label %${shift}, label %${kept}`,
+      `${shift}:`,
+      "  %frame.by = sub i64 %frame.now, %frame.was",
       `  %frame.end = getelementptr ${frame}, ptr null, i32 1`,
       "  %frame.size = ptrtoint ptr %frame.end to i64",
-      "  %frame.by = sub i64 %frame.now, %frame.was",
       "  %frame.ran = icmp ne i32 %resumed, 0",
     ];
     let paths: string[] = [];
+    // What a caller hands in points outside the frame, even to where the frame was.
+    const given = [GIVEN_SENT, GIVEN_RETURN, GIVEN_ERROR];
     for (let i: usize = 0; i < fields.length; i++)
-      this.refsIn(fields[i]!.type, `i32 0, i32 ${i}`, paths);
+      if (!given.includes(fields[i]!.name))
+        this.refsIn(fields[i]!.type, `i32 0, i32 ${i}`, paths);
     for (let i: usize = 0; i < paths.length; i++) {
       const r = `%frame.ref${i}`;
       for (const line of [
@@ -1904,6 +1913,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         lines.push(line);
     }
     lines.push("  store i64 %frame.now, ptr %frame.at");
+    lines.push(`  br label %${kept}`);
+    lines.push(`${kept}:`);
     for (const line of lines) this.allocas.push(line);
   }
 

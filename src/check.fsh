@@ -566,6 +566,21 @@ function addSlot(
   fields.push({ name: `${l.name}.${l.id}`, type: l.type });
 }
 
+// Whether a type names a fixed array anywhere. Only a fixed array's elements lie in the variable
+// that holds it, where a reference kept across a `yield` may point.
+function namesFixed(
+  tables: Ref<Tables>,
+  t: Type,
+  seen: Mut<TypeSet<Type>>,
+): boolean {
+  if (typeof t === "string" || seen.has(t)) return false;
+  seen.add(t);
+  if (tables.typing.kindOf(t) === "fixed") return true;
+  for (const u of tables.typing.links(t))
+    if (namesFixed(tables, u, seen)) return true;
+  return false;
+}
+
 function frameOf(
   tables: Mut<Tables>,
   id: InstanceId,
@@ -743,7 +758,15 @@ function frameOf(
     copies.set(local, fields.length);
     fields.push({ name: "copy", type: tables.typing.arrayType("i64") });
   }
-  if (copies.size > 0 || matches.size > 0)
+  const made = tables.typing.rec(generator);
+  // A generator moves between `next()` calls, taking along a loop's reference to a fixed array it
+  // holds, and a variable's into one; an async one also tells a move made while it awaits.
+  let moving = made.kind === "generator" && made.async === true;
+  if (made.kind === "generator" && !moving) {
+    let seen = new TypeSet<Type>();
+    for (const f of fields) if (namesFixed(tables, f.type, seen)) moving = true;
+  }
+  if (copies.size > 0 || matches.size > 0 || moving)
     fields.push({ name: FRAME_AT, type: "usize" });
   // A copy lent to a future or a generator that runs across a pause is kept in such a buffer too.
   let lent = new Map<usize, usize>();
@@ -757,7 +780,6 @@ function frameOf(
   }
   // What `return(v)` and `throw(e)` hand a synchronous generator, and what an async one's
   // `next(x)` sends, held only until the resume point that takes it.
-  const made = tables.typing.rec(generator);
   if (made.kind === "generator" && made.async !== true) {
     if (made.returns !== undefined)
       fields.push({ name: GIVEN_RETURN, type: made.returns });
