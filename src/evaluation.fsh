@@ -1310,6 +1310,32 @@ export class Evaluation<H extends CodegenHost> {
     });
   }
 
+  // The union a place holding a `whole` keeps in a block rather than in itself, which `read` is
+  // some members of: what a recursive type stands for, or what a union's member that is one does.
+  blockUnion(this: Mut<this>, whole: Type, read: Type): Type | undefined {
+    const r = this.host.recOf(whole);
+    if (r?.kind === "recursive")
+      return this.holdsEach(r.of, read) ? r.of : undefined;
+    if (r?.kind !== "union" || this.holdsEach(whole, read)) return undefined;
+    for (const m of r.members) {
+      const block = this.host.recOf(m);
+      if (block?.kind === "recursive" && this.holdsEach(block.of, read))
+        return block.of;
+    }
+    return undefined;
+  }
+
+  // Whether a union holds each member of the union `read`.
+  holdsEach(this: Mut<this>, union: Type, read: Type): boolean {
+    const u = this.host.recOf(union);
+    const part = this.host.recOf(read);
+    if (u?.kind !== "union" || part?.kind !== "union") return false;
+    const held = u.members.map((m) => this.host.tables.typing.unboxed(m));
+    return part.members.every((m) =>
+      held.includes(this.host.tables.typing.unboxed(m)),
+    );
+  }
+
   // Whether a place holding a `whole` keeps a `want` as one of its members, where
   // `narrowedPlace` finds it.
   holdsMember(this: Mut<this>, whole: Type, want: Type): boolean {
@@ -1567,9 +1593,15 @@ export class Evaluation<H extends CodegenHost> {
       const at = this.host.temp();
       const slot = this.host.slot(local);
       this.host.emit(`${at} = load ptr, ptr ${slot}`);
-      const whole = this.host.tables.typing.unfold(
-        this.host.referent(declared),
-      );
+      const pointed = this.host.referent(declared);
+      // A reference to a recursive member points at the place holding its block, where the union
+      // is: the member's own, or the one a check narrowed the place to.
+      const within = this.blockUnion(pointed, object);
+      if (within !== undefined) {
+        const block = this.narrowedPlace(at, pointed, within);
+        return this.sharedAddress(block, within, object, target.name);
+      }
+      const whole = this.host.tables.typing.unfold(pointed);
       return this.sharedAddress(at, whole, object, target.name);
     }
     // Through a reference, the field is inside what it points to, and in a recursive type's
