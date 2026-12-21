@@ -290,3 +290,192 @@ function main(): void {
   const r = k.all()[0]!;
   if (typeof r === "string") console.log(r);
 }
+
+// case: temporary_loop_of_references_field_kept
+// error: 'out' would keep borrowing this temporary
+// The elements hold references, and are themselves in the array the call made.
+type N = { v: i64 };
+type G = { d: N; r: Ref<N> };
+function main(): void {
+  const ps: N[] = [{ v: 1 }, { v: 2 }];
+  let out: Ref<N>[] = [];
+  for (const u of ps.map((x): G => ({ d: { v: x.v + 6 }, r: x }))) out.push(u.d);
+  console.log(out[0]!.v);
+}
+// case: temporary_loop_of_references_tuple_part_kept
+// error: 'out' would keep borrowing this temporary
+type N = { v: i64 };
+function main(): void {
+  const ps: N[] = [{ v: 1 }, { v: 2 }];
+  let out: Ref<N>[] = [];
+  for (const [a, b] of ps.map((x): [N, Ref<N>] => [{ v: x.v + 6 }, x])) if (b.v > 0) out.push(a);
+  console.log(out[0]!.v);
+}
+// case: temporary_loop_reference_held_by_an_element_kept
+// expect: 1,2
+// expect: 2
+// expect: 1,2
+// A reference an element holds points where it did before the array was made.
+type N = { v: i64 };
+type G = { d: N; r: Ref<N> };
+function later(ps: Ref<N[]>): Ref<N> {
+  for (const u of ps.map((x): G => ({ d: { v: x.v + 6 }, r: x }))) if (u.d.v === 8) return u.r;
+  return ps[0]!;
+}
+function main(): void {
+  const ps: N[] = [{ v: 1 }, { v: 2 }];
+  let out: Ref<N>[] = [];
+  for (const u of ps.map((x): G => ({ d: { v: x.v + 6 }, r: x }))) out.push(u.r);
+  console.log(out.map((r) => `${r.v}`).join(","));
+  console.log(later(ps).v);
+  let pairs: Ref<N>[] = [];
+  for (const [a, b] of ps.map((x): [N, Ref<N>] => [{ v: x.v + 6 }, x])) if (a.v > 0) pairs.push(b);
+  console.log(pairs.map((r) => `${r.v}`).join(","));
+}
+// case: loop_over_a_reference_a_call_gave_in_a_coroutine
+// expect: 7s7,8s8,
+// expect: 8s8,
+// expect: 7s7,8s8,
+// A loop in an async function or a generator reads the array where the reference points, as
+// any other function's does.
+type N = { v: i64; s: string };
+type F = { d: N; k: i64 };
+function n(v: i64): N {
+  return { v, s: `s${v}` };
+}
+class Box {
+  fs: F[];
+  constructor() {
+    this.fs = [{ d: n(7), k: 1 }, { d: n(8), k: 1 }];
+  }
+  all(): Ref<F[]> {
+    return this.fs;
+  }
+}
+// Fills what the loop freed, were it to free anything.
+function fill(): i64 {
+  let total = 0;
+  for (let i = 0; i < 8; i++) {
+    const fs: F[] = [{ d: n(i + 20), k: 2 }, { d: n(i + 30), k: 2 }];
+    total += fs[1]!.d.v;
+  }
+  return total;
+}
+function shown(rs: Ref<Ref<N>[]>): string {
+  let s = "";
+  for (const r of rs) s += `${r.v}${r.s},`;
+  return s;
+}
+function* each(bx: Ref<Box>): Generator<string> {
+  let out: Ref<N>[] = [];
+  for (const u of bx.all()) match (u) { case { d } => { out.push(d); } };
+  yield "";
+  fill();
+  yield shown(out);
+}
+async function main(): Promise<void> {
+  const bx = new Box();
+  let out: Ref<N>[] = [];
+  for (const u of bx.all()) out.push(u.d);
+  fill();
+  console.log(shown(out));
+  let one: Ref<N>[] = [];
+  for (const u of bx.all()) match (u) { case { d } => { if (d.v === 8) one.push(d); } };
+  await sleep(1);
+  fill();
+  console.log(shown(one));
+  for (const s of each(bx)) if (s !== "") console.log(s);
+}
+// case: temporary_loop_over_a_call_holding_references_kept
+// error: 'out' would keep borrowing this temporary
+// The array the call made holds references to its argument, and is dropped as the loop ends.
+type N = { v: i64 };
+type G = { d: N; r: Ref<N> };
+function wrap(ps: Ref<N[]>): G[] {
+  let o: G[] = [];
+  for (const p of ps) o.push({ d: { v: p.v + 6 }, r: p });
+  return o;
+}
+function main(): void {
+  const ps: N[] = [{ v: 1 }, { v: 2 }];
+  let out: Ref<N>[] = [];
+  for (const u of wrap(ps)) out.push(u.d);
+  console.log(out[0]!.v);
+}
+// case: temporary_loop_over_a_call_holding_references_matched
+// error: 'out' would keep borrowing this temporary
+type N = { v: i64 };
+type G = { d: N; r: Ref<N> };
+class Box {
+  ps: N[];
+  constructor() {
+    this.ps = [{ v: 1 }, { v: 2 }];
+  }
+  gs(): G[] {
+    let o: G[] = [];
+    for (const p of this.ps) o.push({ d: { v: p.v + 6 }, r: p });
+    return o;
+  }
+}
+function main(): void {
+  const bx = new Box();
+  let out: Ref<N>[] = [];
+  for (const u of bx.gs()) match (u) { case { d } => { out.push(d); } };
+  console.log(out[0]!.v);
+}
+// case: temporary_loop_element_array_of_a_call_kept
+// error: 'out' would keep borrowing this temporary
+type N = { v: i64 };
+type P = { sub: N };
+type G = { d: N; r: Ref<P>; rs: Ref<N>[]; ns: N[] };
+function wrap(ps: Ref<P[]>): G[] {
+  let o: G[] = [];
+  for (const p of ps) o.push({ d: { v: p.sub.v + 6 }, r: p, rs: [p.sub], ns: [{ v: 9 }] });
+  return o;
+}
+function main(): void {
+  const ps: P[] = [{ sub: { v: 1 } }, { sub: { v: 2 } }];
+  let out: Ref<N>[] = [];
+  for (const u of wrap(ps)) out.push(u.ns[0]!);
+  console.log(out[0]!.v);
+}
+// case: temporary_loop_reference_reached_through_an_element_kept
+// expect: 1,2
+// expect: 1,2
+// expect: 1,2
+// expect: 2
+// What is reached through a reference an element holds lives where that reference points.
+type N = { v: i64 };
+type P = { sub: N };
+type G = { d: N; r: Ref<P>; rs: Ref<N>[] };
+function wrap(ps: Ref<P[]>): G[] {
+  let o: G[] = [];
+  for (const p of ps) o.push({ d: { v: p.sub.v + 6 }, r: p, rs: [p.sub] });
+  return o;
+}
+class Box {
+  fs: N[];
+  constructor() {
+    this.fs = [{ v: 1 }, { v: 2 }];
+  }
+  all(): Ref<N[]> {
+    return this.fs;
+  }
+}
+function main(): void {
+  const ps: P[] = [{ sub: { v: 1 } }, { sub: { v: 2 } }];
+  let subs: Ref<N>[] = [];
+  for (const u of wrap(ps)) subs.push(u.r.sub);
+  console.log(subs.map((r) => `${r.v}`).join(","));
+  let firsts: Ref<N>[] = [];
+  for (const u of wrap(ps)) firsts.push(u.rs[0]!);
+  console.log(firsts.map((r) => `${r.v}`).join(","));
+  let held: Ref<P>[] = [];
+  for (const u of wrap(ps)) held.push(u.r);
+  console.log(held.map((r) => `${r.sub.v}`).join(","));
+  // A reference the call gave is no temporary: its elements outlive the loop.
+  const bx = new Box();
+  let kept: Ref<N>[] = [];
+  for (const u of bx.all()) if (u.v === 2) kept.push(u);
+  console.log(kept.map((r) => `${r.v}`).join(","));
+}

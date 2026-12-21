@@ -498,7 +498,9 @@ function iterated(
     return borrowed(instance, e) || type !== instance.types.get(e)
       ? typing.refType(type, false)
       : type;
-  if (r.kind !== "array" || !borrowed(instance, e)) return type;
+  // One reached through a reference a call gave is read where that points, as one named is.
+  const lent = typing.kindOf(instance.types.get(e)) === "ref";
+  if (r.kind !== "array" || !(lent || borrowed(instance, e))) return type;
   const element = typing.refType(r.element, false);
   return typing.objectType([
     { name: "a", type: element },

@@ -14,6 +14,7 @@ import {
   GIVEN_SENT_HAS,
   isLock,
   integerInfo,
+  redundantBang,
   type Integer,
   type FixedType,
   type ArrayType,
@@ -37,6 +38,7 @@ import {
   type CodegenHost,
   Hooks,
   debugType,
+  exprKey,
   keyAt,
   lazyState,
   literalTexts,
@@ -45,11 +47,20 @@ import {
 } from "./emit.fsh";
 import { byteSize } from "./sizes.fsh";
 import { madeConst } from "./startup.fsh";
+import { holdsAll, membersOf } from "./places.fsh";
 import { Transfers } from "./transfers.fsh";
 import { captured, counting, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
+
+// What a pattern is tested against: its value, where that lives if it has a place, and what the
+// place is stored as where that is a wider union.
+type Subject = {
+  v: string;
+  at: string | undefined;
+  whole: Type | undefined;
+};
 
 // Statements: loops over every kind of source, generators' resumes, unwinding and cleanup,
 // `match` and its bindings, and what goes out of scope.
@@ -1648,6 +1659,7 @@ export class Statements<H extends CodegenHost> {
     this.host.scopes.push({ transient: true, held: [] });
     let subject: string;
     let at: string | undefined;
+    let whole: Type | undefined = undefined;
     const owning = this.host.fresh(e.subject);
     // A match whose arms pause keeps what lives across the pause in the frame.
     const kept =
@@ -1664,13 +1676,10 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
       if (kept !== undefined) this.transfers().settle();
     } else {
-      subject = this.host.value(e.subject, false);
-      at =
-        this.host.lendable(e.subject, false) &&
-        !this.host.coerced(e.subject) &&
-        this.host.stored(e.subject) === type
-          ? this.host.address(e.subject)
-          : undefined;
+      const read = this.subjectRead(e.subject);
+      subject = read.v;
+      at = read.at;
+      whole = read.whole;
     }
     const result = wanted ? this.host.typeAt(e) : undefined;
     const keptSlot =
@@ -1708,7 +1717,14 @@ export class Statements<H extends CodegenHost> {
       this.host.scopes.push({ transient: true, held: [] });
       // A guarded arm copies what it binds, since a failing guard moves on to arms that may bind
       // the same parts.
-      this.bindAll(arm.pattern, subject, at, owning && arm.guard === undefined);
+      this.bindAll(
+        arm.pattern,
+        subject,
+        at,
+        owning && arm.guard === undefined,
+        false,
+        whole,
+      );
       if (arm.guard !== undefined) {
         const mark = this.host.pending.length;
         const ok = this.host.value(arm.guard, false);
@@ -1798,26 +1814,196 @@ export class Statements<H extends CodegenHost> {
     return result;
   }
 
+  // A value a pattern is tested against, read once, and where it lives if it has a place: what a
+  // reference points to, or the part of one a `!` or a check leaves. `whole` is what the place is
+  // stored as where that is a union with more members than the type tested.
+  private subjectRead(this: Mut<this>, e: Ref<Expr>): Subject {
+    const type = this.host.valueType(e);
+    const read = this.host.typeAt(e)!;
+    if (this.host.known.has(e)) return this.unplaced(e);
+    if (this.host.isRef(read) && !this.host.isRef(type)) {
+      const pointer = this.host.evaluate(e);
+      this.host.known.set(exprKey(e), pointer);
+      const v = this.host.value(e, false);
+      this.host.known.delete(e);
+      // One narrowed to several members is evaluated as a copy of them, and still points at the
+      // whole union.
+      const local = e.kind === "ident" ? this.host.localAt(e) : undefined;
+      const declared =
+        local !== undefined ? this.host.loc(local).type : undefined;
+      if (
+        local !== undefined &&
+        declared !== undefined &&
+        this.host.isRef(declared) &&
+        this.host.kindOf(type) === "union"
+      ) {
+        const at = this.host.temp();
+        const slot = this.slot(local);
+        this.host.emit(`${at} = load ptr, ptr ${slot}`);
+        return this.placed(v, at, this.host.referent(declared), type);
+      }
+      // So is a field holding a reference, which is read from the field as the pointer it is.
+      if (
+        e.kind === "member" &&
+        this.host.cur().narrowedFields?.has(e) === true &&
+        this.host.kindOf(type) === "union"
+      ) {
+        const kept = this.host.stored(e);
+        if (!this.host.isRef(kept) || !this.host.lendable(e.object, true))
+          return { v, at: undefined, whole: undefined };
+        const field = this.host.address(e);
+        const at = this.host.temp();
+        this.host.emit(`${at} = load ptr, ptr ${field}`);
+        return this.placed(v, at, this.host.referent(kept), type);
+      }
+      return this.placed(v, pointer, this.host.referent(read), type);
+    }
+    if (this.host.coerced(e)) return this.unplaced(e);
+    if (this.host.lendable(e, true) && this.host.stored(e) === type) {
+      const at = this.host.address(e);
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${at}`);
+      return { v, at, whole: undefined };
+    }
+    // A variable narrowed to several members still holds its whole union.
+    const owned = e.kind === "ident" ? this.host.localAt(e) : undefined;
+    if (owned !== undefined && this.host.kindOf(type) === "union") {
+      const declared = this.host.loc(owned).type;
+      if (!this.host.isRef(declared) && this.holdsAll(declared, type)) {
+        const v = this.host.value(e, false);
+        const slot = this.slot(owned);
+        return this.placed(v, slot, declared, type);
+      }
+    }
+    // A `!` on an Option read through a reference, or leaving several members, leaves them where
+    // the Option is.
+    if (
+      e.kind === "nonNull" &&
+      e.narrows === undefined &&
+      !redundantBang(e) &&
+      !this.host.known.has(e.expr)
+    ) {
+      const option = this.host.valueType(e.expr);
+      const given = this.host.typeAt(e.expr)!;
+      const through = this.host.isRef(given) && !this.host.isRef(option);
+      if (
+        through
+          ? this.host.tables.typing.lower(this.host.referent(given)) ===
+            this.host.tables.typing.lower(option)
+          : !this.host.coerced(e.expr) &&
+            this.host.lendable(e.expr, true) &&
+            this.host.stored(e.expr) === option
+      ) {
+        const at = through
+          ? this.host.evaluate(e.expr)
+          : this.host.address(e.expr);
+        let held = at;
+        if (!through) {
+          held = this.host.temp();
+          this.host.emit(`${held} = load ${this.host.llvm(option)}, ptr ${at}`);
+        }
+        this.host.known.set(exprKey(e.expr), held);
+        const v = this.host.value(e, false);
+        this.host.known.delete(e.expr);
+        return this.placed(v, at, option, type);
+      }
+    }
+    // A field narrowed to several members is still stored as its whole union.
+    if (
+      e.kind === "member" &&
+      this.host.cur().narrowedFields?.has(e) === true &&
+      this.host.kindOf(type) === "union" &&
+      this.host.lendable(e.object, true)
+    ) {
+      const within = this.host.stored(e.object);
+      const holder = this.host.referent(within);
+      const kind = this.host.kindOf(this.host.tables.typing.unfold(holder));
+      const stored = this.host.stored(e);
+      if (
+        (kind === "object" || kind === "class") &&
+        !this.host.isRef(stored) &&
+        this.holdsAll(stored, type)
+      ) {
+        const at = this.host.address(e);
+        const loaded = this.host.temp();
+        this.host.emit(`${loaded} = load ${this.host.llvm(stored)}, ptr ${at}`);
+        const v = this.host.convert(loaded, stored, type);
+        return this.placed(v, at, stored, type);
+      }
+    }
+    return this.unplaced(e);
+  }
+
+  // A value tested where it has no place of its own.
+  private unplaced(this: Mut<this>, e: Ref<Expr>): Subject {
+    return { v: this.host.value(e, false), at: undefined, whole: undefined };
+  }
+
+  // `v`, a `type` read from a place at `at` holding a `stored`, with that place when a pattern
+  // can find its parts there.
+  private placed(
+    this: Mut<this>,
+    v: string,
+    at: string,
+    stored: Type,
+    type: Type,
+  ): Subject {
+    if (
+      this.host.tables.typing.lower(stored) ===
+      this.host.tables.typing.lower(type)
+    )
+      return { v, at, whole: undefined };
+    if (!this.holdsAll(stored, type))
+      return { v, at: undefined, whole: undefined };
+    return this.host.kindOf(type) === "union"
+      ? { v, at, whole: stored }
+      : { v, at: this.memberAddress(at, stored, type), whole: undefined };
+  }
+
+  // What a union's member is, whether kept in the payload or behind a pointer.
+  private opened(this: Mut<this>, m: Type): Type {
+    const held = this.host.tables.typing.unboxed(m);
+    const stands = this.host.tables.typing.unfold(held);
+    return this.host.tables.typing.lower(stands);
+  }
+
+  private holdsAll(this: Mut<this>, whole: Type, read: Type): boolean {
+    return holdsAll(this.host.tables.typing, whole, read);
+  }
+
+  // Where the member `want` of a union stored at `at` lives: in the payload, or behind the
+  // pointer there.
+  private memberAddress(
+    this: Mut<this>,
+    at: string,
+    whole: Type,
+    want: Type,
+  ): string {
+    const payload = this.partAt(this.host.llvm(whole), at, 1);
+    const wanted = this.opened(want);
+    const member = membersOf(this.host.tables.typing, whole).find(
+      (m) => this.opened(m) === wanted,
+    );
+    if (member === undefined || this.host.kindOf(member) !== "recursive")
+      return payload;
+    const block = this.host.temp();
+    this.host.emit(`${block} = load ptr, ptr ${payload}`);
+    return block;
+  }
+
   // `if (x matches P) A else B` with names in P: the place is tested where it lives, and the
   // names point into it while A runs, as a match arm's do.
   ifMatches(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): void {
     const e: Ref<Expr> = s.cond;
     if (e.kind !== "matchesPattern") return;
-    const subject = this.host.value(e.expr, false);
-    const type = this.host.valueType(e.expr);
-    const at =
-      this.host.lendable(e.expr, false) &&
-      !this.host.coerced(e.expr) &&
-      this.host.stored(e.expr) === type
-        ? this.host.address(e.expr)
-        : undefined;
+    const { v: subject, at, whole } = this.subjectRead(e.expr);
     const [then, end] = [this.host.label(), this.host.label()];
     const otherwise = s.else !== undefined ? this.host.label() : end;
     this.tested(e.pattern, subject, otherwise);
     this.host.emit(`br label %${then}`);
     this.host.startBlock(then);
     this.host.scopes.push({ transient: true, held: [] });
-    this.bindAll(e.pattern, subject, at, false);
+    this.bindAll(e.pattern, subject, at, false, false, whole);
     this.transfers().scoped(s.then);
     this.transfers().drop(this.host.scopes.length - 1);
     this.host.scopes.pop();
@@ -2094,15 +2280,27 @@ export class Statements<H extends CodegenHost> {
   // Binds the names a pattern gives, in the arm's scope: a pointer into where the value lives,
   // for a borrowing binding; otherwise the value, moved out of a temporary the match owns, or a
   // copy. A part with no place of its own to point at is pointed at in a copy of its bits.
+  // `whole` is what `given` is stored as where that isn't the type matched: one member of it is
+  // found there, and all of it together is not.
   bindAll(
     this: Mut<this>,
     p: Ref<Pattern>,
     v: string,
-    at: string | undefined,
+    given: string | undefined,
     move: boolean,
     again = false,
+    whole: Type | undefined = undefined,
   ): void {
     const info = this.host.cur().patterns.get(p)!;
+    const at =
+      whole === undefined ||
+      info.kind === "object" ||
+      info.kind === "or" ||
+      info.kind === "at" ||
+      info.kind === "typed" ||
+      info.kind === "some"
+        ? given
+        : undefined;
     if (info.kind === "any" && p.kind === "ident") {
       const local = this.host.resolved(keyAt(p.id, p.start, p.end));
       // A later alternative's name is the first's binding, whose slot is already reserved.
@@ -2153,7 +2351,7 @@ export class Statements<H extends CodegenHost> {
         const last = i + 1 === info.alternatives.length;
         const next = last ? done : this.host.label();
         if (!last) this.tested(alt, v, next);
-        this.bindAll(alt, v, at, move, again || i > 0);
+        this.bindAll(alt, v, at, move, again || i > 0, whole);
         this.host.emit(`br label %${done}`);
         if (!last) this.host.startBlock(next);
       }
@@ -2191,17 +2389,30 @@ export class Statements<H extends CodegenHost> {
       const union = info.type !== holder;
       const held = union ? this.host.convert(v, info.type, holder) : v;
       const shape = this.host.recOf(holder);
+      // A shape in a block of its own has its fields there.
+      const block =
+        shape?.kind === "recursive" && !move
+          ? this.host.recOf(shape.of)
+          : undefined;
       const single =
         shape?.kind === "object" ||
-        (shape?.kind === "class" && !this.host.tables.typing.disposable(holder))
+        (shape?.kind === "class" &&
+          (!move || !this.host.tables.typing.disposable(holder)))
           ? (holder as ObjectType | ClassType)
-          : undefined;
+          : (block?.kind === "object" || block?.kind === "class") &&
+              shape?.kind === "recursive"
+            ? (shape.of as ObjectType | ClassType)
+            : undefined;
       const holderAt =
-        at !== undefined && at !== "" && single !== undefined
-          ? union
-            ? this.memberAt(info.type, at, holder)
-            : at
-          : undefined;
+        block !== undefined && single !== undefined
+          ? held
+          : at !== undefined && at !== "" && single !== undefined
+            ? whole !== undefined
+              ? this.memberAddress(at, whole, holder)
+              : union
+                ? this.memberAt(info.type, at, holder)
+                : at
+            : undefined;
       for (const [key, sub, type] of info.fields) {
         let fieldAt: string | undefined = undefined;
         if (holderAt !== undefined && holderAt !== "" && single !== undefined) {
@@ -2235,13 +2446,13 @@ export class Statements<H extends CodegenHost> {
       return;
     }
     if (info.kind === "at") {
-      this.bindAll(info.pattern, v, at, move, again);
-      this.bindAll(info.target, v, at, move, again);
+      this.bindAll(info.pattern, v, at, move, again, whole);
+      this.bindAll(info.target, v, at, move, again, whole);
       return;
     }
     if (info.kind === "typed") {
       if (info.inner === info.type) {
-        this.bindAll(info.arg, v, at, move, again);
+        this.bindAll(info.arg, v, at, move, again, whole);
         return;
       }
       const converted = this.host.convert(v, info.type, info.inner);
@@ -2250,7 +2461,9 @@ export class Statements<H extends CodegenHost> {
       if (info.held.length === 1) {
         const innerAt =
           at !== undefined && at !== ""
-            ? this.memberAt(info.type, at, info.inner)
+            ? whole !== undefined
+              ? this.memberAddress(at, whole, info.inner)
+              : this.memberAt(info.type, at, info.inner)
             : undefined;
         this.bindAll(
           info.arg,
@@ -2327,7 +2540,9 @@ export class Statements<H extends CodegenHost> {
       if (alone) {
         const innerAt =
           at !== undefined && at !== ""
-            ? this.memberAt(info.type, at, info.inner)
+            ? whole !== undefined
+              ? this.memberAddress(at, whole, info.inner)
+              : this.memberAt(info.type, at, info.inner)
             : undefined;
         this.bindAll(
           info.arg,

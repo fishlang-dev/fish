@@ -45,6 +45,29 @@ export function membersOf(typing: Ref<Typing>, t: Type): Type[] {
   return r.kind === "union" ? [...r.members] : [t];
 }
 
+// Whether a union holds each member of `read`, itself one or several of its members, and no other
+// that would be read as one of them: only then is a value read as `read` found where the union is.
+// Codegen tests a match subject's place with it and the move check its names' loans.
+export function holdsAll(
+  typing: Mut<Typing>,
+  whole: Type,
+  read: Type,
+): boolean {
+  if (typing.kindOf(whole) !== "union") return false;
+  let held: Type[] = [];
+  for (const m of membersOf(typing, whole))
+    held.push(typing.lower(typing.unfold(typing.unboxed(m))));
+  let wanted: Type[] = [];
+  for (const m of membersOf(typing, read))
+    wanted.push(typing.lower(typing.unfold(typing.unboxed(m))));
+  return (
+    wanted.every((m) => held.includes(m)) &&
+    held.every(
+      (h) => wanted.includes(h) || !wanted.some((m) => typing.fits(h, m)),
+    )
+  );
+}
+
 // What `as`, `satisfies` or `unsafe` wraps.
 export function innerOf<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
   if (e.kind === "as") return e.expr;
