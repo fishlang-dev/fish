@@ -451,3 +451,30 @@ function main() {
   const n: N = { v: 1 };
   for (const v of go(n)) console.log(v);
 }
+
+// case: pattern_copies_freed_when_a_task_finishes
+// expect: 6
+// expect: no
+// expect: 1
+// expect: 2
+// A task that finishes is never dropped, so it frees the copies its names pointed at itself.
+type N = { v: i64 };
+type S = { a: i64; d: N } | { b: string; c: i64; d: N };
+async function work(us: S[]): Promise<i64> {
+  let t = 0;
+  for (const x of us) match (x) { case { d } => { const rs = [d]; await sleep(1); t += rs[0]!.v; } };
+  return t;
+}
+async function fail(us: S[]): Promise<i64> throws Error {
+  for (const x of us) match (x) { case { d } => { const rs = [d]; await sleep(1); if (rs[0]!.v > 0) throw new Error("no"); } };
+  return 0;
+}
+function mk(): S[] { return [{ a: 1, d: { v: 1 } }, { b: "", c: 2, d: { v: 2 } }]; }
+async function main(): Promise<void> {
+  const us = mk();
+  const h = spawn(work(mk()));
+  const g = spawn(work(mk()));
+  console.log((await h) + (await g));
+  try { await spawn(fail(mk())); } catch (e) { console.log(e.message); }
+  for (const x of us) match (x) { case { d } => { const rs = [d]; await sleep(1); console.log(rs[0]!.v); } };
+}
