@@ -266,6 +266,7 @@ export class Futures<H extends CodegenHost> {
     }
     // A generator or a future that finishes stays finished; a future gives its value as it does.
     if (this.host.resuming !== undefined) {
+      this.releaseCopies();
       this.host.emit("store i32 -1, ptr %state");
       if (this.host.cur().future !== undefined) {
         const resultType2 = this.resultType(this.host.current);
@@ -410,6 +411,7 @@ export class Futures<H extends CodegenHost> {
       return;
     }
     if (this.host.cur().future !== undefined) {
+      this.releaseCopies();
       this.host.emit("store i32 -1, ptr %state");
       const resultType3 = this.resultType(this.host.current);
       const part = this.host.cur().future!;
@@ -418,8 +420,10 @@ export class Futures<H extends CodegenHost> {
       return;
     }
     // A generator that throws is finished, as in JavaScript.
-    if (this.host.cur().generator !== undefined)
+    if (this.host.cur().generator !== undefined) {
+      this.releaseCopies();
       this.host.emit("store i32 -1, ptr %state");
+    }
     const part2 = this.host.cur().generator;
     if (this.host.recOf(part2)?.async === true) {
       const resultType2 = this.resultType(this.host.current);
@@ -556,6 +560,21 @@ export class Futures<H extends CodegenHost> {
     const v = step.value(this.host);
     finish(this.host);
     return v;
+  }
+
+  // A coroutine that finishes frees the buffers its pattern copies live in and leaves their
+  // fields empty: a task that ends is never dropped, and a frame dropped later finds nothing.
+  releaseCopies(this: Mut<this>): void {
+    const frame = this.host.cur().frame;
+    if (frame === undefined) return;
+    const slots = [...frame.copies.values()];
+    for (const i of slots) {
+      const [held, data] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${held} = load ${ARRAY}, ptr %copy${i}`);
+      this.host.emit(`${data} = extractvalue ${ARRAY} ${held}, 0`);
+      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+      this.host.emit(`store ${ARRAY} zeroinitializer, ptr %copy${i}`);
+    }
   }
 
   // A combined future's poll: each future not yet done is polled in turn, and one done keeps its
