@@ -1212,7 +1212,7 @@ export class Receivers<C extends Context> {
     if (baseId === undefined) return true;
     const base = this.ctx.view().arenas.classOf(baseId);
     if (this.typing().field(base.type, name) !== undefined) return false;
-    return !declaresMember(this.ctx.tables().arenas, base, name);
+    return !declaresMember(this.ctx.view().arenas, base, name);
   }
 
   // `super.name` reading a field of the base, or of a base it embeds, as `this.name`: a class

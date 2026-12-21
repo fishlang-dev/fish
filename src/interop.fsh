@@ -802,9 +802,7 @@ export class Interop<C extends Context> {
       );
     // A package's function Fish couldn't type is refused where it is used as a value too.
     let refused =
-      f.js !== undefined
-        ? this.ctx.tables().typing.jsUncalled.get(f)
-        : undefined;
+      f.js !== undefined ? this.ctx.view().typing.jsUncalled.get(f) : undefined;
     if (refused !== undefined) {
       if (refused.notes.length === 0)
         refused.notes.push(
@@ -2822,8 +2820,10 @@ export class Interop<C extends Context> {
         f!.returnType === undefined
       )
         throw catalogued("E0515", "expr.versionConverter", [], x.start, x.end);
-      const from = this.ctx.resolveType(cloneTypeNode(f!.params[0]!.type!));
-      const to = this.ctx.resolveType(cloneTypeNode(f!.returnType!));
+      const fromNode = cloneTypeNode(f!.params[0]!.type!);
+      const toNode = cloneTypeNode(f!.returnType!);
+      const from = this.ctx.resolveType(fromNode);
+      const to = this.ctx.resolveType(toNode);
       out.push({ name: x.name, from, to });
     }
     return out;

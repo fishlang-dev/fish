@@ -1,4 +1,4 @@
-import type { LocalId, Local } from "./arenas.fsh";
+import type { LocalId } from "./arenas.fsh";
 import type { CompileError } from "./diag.fsh";
 import type { Expr } from "./parser.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
@@ -154,7 +154,7 @@ export interface GuardHost {
   tables(this: Mut<this>): Mut<Tables>;
   typeChecked(e: Ref<Expr>): Type | undefined;
   localRead(e: Ref<Expr>): LocalId | undefined;
-  narrowable(this: Mut<this>, l: Ref<Local>): boolean;
+  narrowableId(this: Mut<this>, lId: LocalId): boolean;
   /** @throws {CompileError} */
   pathKey(this: Mut<this>, e: Ref<Expr>): string | undefined;
   // What a call of a function with a type predicate proves: which argument is narrowed, and to
@@ -290,28 +290,26 @@ export function guard<H extends GuardHost>(
   const test = typeofTest(e);
   if (test !== undefined) {
     const name = test.name.kind === "string" ? test.name.value : undefined;
-    const local =
-      test.operand.kind === "ident"
-        ? host.tables().arenas.localOf(host.localRead(test.operand))
-        : undefined;
+    const localId =
+      test.operand.kind === "ident" ? host.localRead(test.operand) : undefined;
     // A JsValue that is a string, number or boolean is read as a Fish one where that is known.
     const read = name !== undefined ? jsRead(name) : undefined;
     const tested = host.typeChecked(test.operand);
     const plainJs =
       tested !== undefined && host.tables().typing.holdsPlainJs(tested);
     if (
-      local !== undefined &&
+      localId !== undefined &&
       read !== undefined &&
       plainJs &&
-      host.narrowable(local)
+      host.narrowableId(localId)
     ) {
       const facts: Guard = {
-        yes: new Map([[bindingKey(local.localId), read]]),
+        yes: new Map([[bindingKey(localId), read]]),
         no: new Map(),
       };
       return e.op === "===" ? facts : { yes: facts.no, no: facts.yes };
     }
-    if (local !== undefined && plainJs) return nothing();
+    if (localId !== undefined && plainJs) return nothing();
     return name !== undefined && name !== ""
       ? split(
           host,
@@ -403,13 +401,11 @@ function split<H extends GuardHost>(
   positive: boolean,
   unknownTo?: Type,
 ): Guard {
-  const local =
-    subject.kind === "ident"
-      ? host.tables().arenas.localOf(host.localRead(subject))
-      : undefined;
+  const localId =
+    subject.kind === "ident" ? host.localRead(subject) : undefined;
   const key =
-    local !== undefined && host.narrowable(local)
-      ? bindingKey(local.localId)
+    localId !== undefined && host.narrowableId(localId)
+      ? bindingKey(localId)
       : subject.kind === "member"
         ? host.pathKey(subject)
         : undefined;
