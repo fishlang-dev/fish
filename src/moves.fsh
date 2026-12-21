@@ -4683,7 +4683,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.inherit(cx, holder, s);
           if (this.throughUnion(cx, s))
             this.keptCopy(cx, holder, s, met !== undefined ? s : undefined);
-        } else this.temporary(cx, holder, s);
+        } else if (
+          // A receiver read through a reference a call gives lives where that reference points,
+          // so the holder holds what that call's result does.
+          this.throughUnion(cx, s) ||
+          this.throughMutable(cx, s) ||
+          !this.heldThrough(cx, holder, s, s)
+        )
+          this.temporary(cx, holder, s);
       }
       return;
     }
@@ -5004,6 +5011,28 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind === "index")
       return !e.optional && this.readsReturned(cx, e.object);
     if (e.kind === "nonNull") return this.readsReturned(cx, e.expr);
+    return false;
+  }
+
+  // Whether what a call gives, read in place by `e`, may come through a mutable reference the
+  // call was given. That isn't followed: holding the reference lends the place it is kept in
+  // mutably, which would refuse even reading that place while the holder lives.
+  throughMutable(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    if (e.kind === "member" && !cx.instance.calls.has(e))
+      return this.throughMutable(cx, e.object);
+    if (e.kind === "index") return this.throughMutable(cx, e.object);
+    if (e.kind === "nonNull") return this.throughMutable(cx, e.expr);
+    const from = cx.instance.borrowsFrom.get(e);
+    if (from === undefined) return false;
+    for (const s of from) {
+      const t = cx.instance.types.get(s);
+      if (t !== undefined && this.refMutability(cx, t) === true) return true;
+      if (this.throughMutable(cx, s)) return true;
+    }
     return false;
   }
 
@@ -5355,9 +5384,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // Nothing an awaited future borrows from may be a temporary: a combinator's future borrows
-  // what each future in its list does.
+  // what each future in its list does, and a source a call made, or read in place out of what
+  // one gave, borrows what that call's sources do. `nested` is set for such a call, where what
+  // an `await` gave is kept by the frame until the statement ends.
   /** @throws {CompileError} */
-  awaited(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+  awaited(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    nested = false,
+  ): void {
     if (
       cx.tables.combinedCalls.has(e) &&
       e.kind === "call" &&
@@ -5372,9 +5408,75 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const instance = cx.instance;
     const from = instance.borrowsFrom.get(e);
     if (from !== undefined)
-      for (const s of from)
-        if (this.sourceTemporary(cx, e, s, true))
-          throw this.outlived(cx, s, undefined);
+      for (const s of from) this.awaitedSource(cx, e, s, nested);
+  }
+
+  // `awaited` for one source of `e`, and for each value it may be, or is made of.
+  /** @throws {CompileError} */
+  awaitedSource(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    s: Ref<Expr>,
+    nested: boolean,
+  ): void {
+    if (nested && this.awaitedValue(cx, s)) return;
+    if (this.sourceTemporary(cx, e, s, true))
+      throw this.outlived(cx, s, undefined);
+    if (s.kind === "conditional") {
+      if (cx.instance.types.has(s.then))
+        this.awaitedSource(cx, e, s.then, nested);
+      if (cx.instance.types.has(s.else))
+        this.awaitedSource(cx, e, s.else, nested);
+    } else if (s.kind === "binary" && this.choosing(cx, s)) {
+      this.awaitedSource(cx, e, s.left, nested);
+      this.awaitedSource(cx, e, s.right, nested);
+    } else if (s.kind === "object") {
+      for (const p of s.props)
+        if (p.kind === "property" && this.borrowing(cx, p.value))
+          this.awaitedSource(cx, e, p.value, nested);
+    } else if (s.kind === "array") {
+      for (const x of s.elements)
+        if (x !== undefined && x.kind !== "spread" && this.borrowing(cx, x))
+          this.awaitedSource(cx, e, x, nested);
+    } else this.awaitedMaker(cx, s);
+  }
+
+  // Whether a part of a literal holds a reference, as it is met: one that holds none is moved
+  // into the literal and borrows nothing.
+  borrowing(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, x: Ref<Expr>): boolean {
+    const t = this.coercionOf(cx, x) ?? cx.instance.types.get(x);
+    return t !== undefined && cx.tables.typing.holdsRef(t);
+  }
+
+  // `awaited` for the call whose result `s` is, or is read in place out of.
+  /** @throws {CompileError} */
+  awaitedMaker(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Expr>): void {
+    if (cx.instance.borrowsFrom.has(s)) this.awaited(cx, s, true);
+    else if (this.throughUnion(cx, s)) return;
+    else if ((s.kind === "member" || s.kind === "index") && !s.optional)
+      this.awaitedMaker(cx, s.object);
+    else if (s.kind === "nonNull") this.awaitedMaker(cx, s.expr);
+  }
+
+  // Whether `s` is what an `await` gave, or a part of it read in place.
+  awaitedValue(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Expr>,
+  ): boolean {
+    if (s.kind === "unary") return s.op === "await";
+    if (this.throughUnion(cx, s)) return false;
+    if (s.kind === "member")
+      return (
+        !s.optional &&
+        !cx.instance.calls.has(s) &&
+        this.awaitedValue(cx, s.object)
+      );
+    if (s.kind === "index")
+      return !s.optional && this.awaitedValue(cx, s.object);
+    if (s.kind === "nonNull") return this.awaitedValue(cx, s.expr);
+    return false;
   }
 
   // A borrow kept past its statement can't point at a temporary, which is gone once the
