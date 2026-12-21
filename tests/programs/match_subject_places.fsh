@@ -1,0 +1,312 @@
+// case: match_bindings_kept_from_loop_elements
+// expect: a1,b2
+// expect: a1,b2
+// expect: a1
+// A name bound from a loop's variable refers to the element, not to the variable or a copy.
+type N = { s: string };
+type U = { kind: "a"; d: N } | { kind: "b"; k: i64; d: N } | { kind: "c" };
+function smash(i: i64): i64 {
+  const t = [i, i + 1, i + 2, i + 3];
+  return i === 0 ? t[1]! : smash(i - 1) + t[2]!;
+}
+function shown(rs: Ref<N>[]): string { smash(40); return rs.map((r) => r.s).join(","); }
+function shapes(xs: Ref<{ d: N; k: i64 }[]>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  for (const x of xs) match (x) { case { d } => { out.push(d); } };
+  return out;
+}
+function members(xs: Ref<(U | null)[]>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  for (const x of xs)
+    if (x !== null)
+      match (x) {
+        case { kind: "a", d } | { kind: "b", d } => { out.push(d); },
+        case _ => {}
+      };
+  return out;
+}
+function tested(xs: Ref<U[]>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  for (const x of xs) if (x matches { kind: "a", d }) out.push(d);
+  return out;
+}
+function main() {
+  const xs = [{ d: { s: "a1" }, k: 1 }, { d: { s: "b2" }, k: 2 }];
+  console.log(shown(shapes(xs)));
+  const us: (U | null)[] = [{ kind: "a", d: { s: "a1" } }, null, { kind: "b", k: 2, d: { s: "b2" } }];
+  console.log(shown(members(us)));
+  const vs: U[] = [{ kind: "a", d: { s: "a1" } }, { kind: "c" }];
+  console.log(shown(tested(vs)));
+}
+// case: match_bindings_kept_from_references
+// expect: x
+// expect: x
+// expect: x
+// expect: x
+type N = { s: string };
+type F = { d: N; k: i64 };
+type U = { kind: "a"; d: N } | { kind: "b"; k: i64; d: N } | { kind: "c" };
+// Called where the function under test was, so its frames cover the one that left.
+function smash(i: i64): i64 {
+  const t = [i, i + 1, i + 2, i + 3];
+  return i === 0 ? t[1]! : smash(i - 1) + t[2]!;
+}
+function shown(rs: Ref<N>[]): string { return rs.map((r) => r.s).join(","); }
+function whole(u: Ref<F>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  match (u) { case { d } => { out.push(d); } };
+  return out;
+}
+// Narrowed to one member, a reference already points at that member.
+function one(u: Ref<F | null>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  if (u === null) return out;
+  match (u) { case { d } => { out.push(d); } };
+  return out;
+}
+// Narrowed to several, it still points at the whole union.
+function several(u: Ref<U>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  if (u.kind === "c") return out;
+  match (u) { case { kind: "a", d } => { out.push(d); }, case { kind: "b", d } => { out.push(d); } };
+  return out;
+}
+function field(o: Ref<{ u: U | null }>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  if (o.u === null) return out;
+  match (o.u) { case { kind: "b", d } => { out.push(d); }, case _ => {} };
+  return out;
+}
+function main() {
+  const f: F = { d: { s: "x" }, k: 1 };
+  const a = whole(f);
+  smash(40);
+  console.log(shown(a));
+  const g: F | null = { d: { s: "x" }, k: 1 };
+  const b = one(g);
+  smash(40);
+  console.log(shown(b));
+  const u: U = { kind: "b", k: 1, d: { s: "x" } };
+  const c = several(u);
+  smash(40);
+  console.log(shown(c));
+  const o: { u: U | null } = { u: { kind: "b", k: 1, d: { s: "x" } } };
+  const d = field(o);
+  smash(40);
+  console.log(shown(d));
+}
+// case: match_on_an_unwrapped_element_reads_it_once
+// expect: at
+// expect: at
+// expect: 1,2
+type F = { d: { v: i64 }; k: i64 };
+function at(i: usize): usize { console.log("at"); return i; }
+function smash(i: i64): i64 {
+  const t = [i, i + 1, i + 2, i + 3];
+  return i === 0 ? t[1]! : smash(i - 1) + t[2]!;
+}
+function go(xs: Ref<(F | null)[]>): Ref<{ v: i64 }>[] {
+  let out: Ref<{ v: i64 }>[] = [];
+  for (let i: usize = 0; i < xs.length; i++)
+    match (xs[at(i)]!) { case { d } => { out.push(d); } };
+  return out;
+}
+function main() {
+  const xs: (F | null)[] = [{ d: { v: 1 }, k: 1 }, { d: { v: 2 }, k: 1 }];
+  const rs = go(xs);
+  smash(40);
+  console.log(rs.map((r) => `${r.v}`).join(","));
+}
+// case: match_copy_kept_across_runs
+// error: 'out' would keep a reference to the copy this reads out of an Option or a union
+type U = { kind: "a"; n: i64 } | { kind: "b"; s: string };
+function go(xs: Ref<(U | null)[]>): Ref<U>[] {
+  let out: Ref<U>[] = [];
+  for (const x of xs) match (x) { case Some(u) => { out.push(u); }, case None => {} };
+  return out;
+}
+function main() { console.log(go([{ kind: "a", n: 1 }, null]).length); }
+// case: match_copy_returned
+// error: can't return a reference to a temporary or a copy
+type A = { d: { v: i64 }; x: i64 };
+type B = { a: string; d: { v: i64 } };
+function go(u: Ref<A | B>): Ref<{ v: i64 }>[] {
+  let out: Ref<{ v: i64 }>[] = [];
+  match (u) { case { d } => { out.push(d); } };
+  return out;
+}
+function main() { const u: A | B = { d: { v: 1 }, x: 1 }; console.log(go(u).length); }
+// case: match_copy_lends_what_its_arrays_hold
+// expect: 7,8
+// expect: 3
+// The elements live in the array's buffer, which the copy only points to.
+type U = { kind: "a"; n: i64; xs: { v: i64 }[] } | { kind: "b"; s: string };
+function go(us: Ref<(U | null)[]>): Ref<{ v: i64 }>[] {
+  let out: Ref<{ v: i64 }>[] = [];
+  for (const u of us)
+    match (u) {
+      case Some(x) => {
+        if (x.kind === "a") {
+          out.push(x.xs[0]!);
+          for (const y of x.xs) if (y.v > 7) out.push(y);
+        }
+      },
+      case None => {}
+    };
+  return out;
+}
+function total(us: Ref<(U | null)[]>): i64 {
+  let t: i64 = 0;
+  for (const u of us) if (u matches Some(x)) t += x.kind === "a" ? x.n : 0;
+  return t;
+}
+function main() {
+  const us: (U | null)[] = [{ kind: "a", n: 1, xs: [{ v: 7 }, { v: 8 }] }, null, { kind: "a", n: 2, xs: [{ v: 1 }] }];
+  console.log(go(us).filter((r) => r.v > 1).map((r) => `${r.v}`).join(","));
+  console.log(total(us));
+}
+// case: match_copy_of_an_enum_member_kept
+// error: 'out' would keep a reference to the copy this reads out of an Option or a union
+type N = { v: i64 };
+enum E { D(N, i64), S }
+function go(us: Ref<(E | null)[]>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  for (const u of us) if (u !== null) match (u) { case D(d, _) => { out.push(d); }, case S => {} };
+  return out;
+}
+function main() { const us: (E | null)[] = [E.D({ v: 1 }, 0), E.S]; console.log(go(us).length); }
+// case: match_copy_through_an_optional_chain_kept
+// error: 'out' would keep a reference to the copy this reads out of an Option or a union
+type N = { v: i64 };
+type F = { d: N; k: i64 };
+function go(us: Ref<{ i: { u: F } | null }[]>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  for (const u of us) match (u.i?.u) { case Some({ d }) => { out.push(d); }, case None => {} };
+  return out;
+}
+function main() { const us: { i: { u: F } | null }[] = [{ i: null }]; console.log(go(us).length); }
+// case: match_copy_under_an_as_kept
+// error: 'out' would keep a reference to the copy this reads out of an Option or a union
+type N = { v: i64 };
+type A = { kind: "a"; d: N };
+type B = { kind: "b"; k: i64; d: N };
+function go(us: Ref<(A | B | { kind: "c" })[]>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  for (let i: usize = 0; i < us.length; i++)
+    match (us[i]! as A | B) { case { kind: "a", d } => { out.push(d); }, case { kind: "b", d } => { out.push(d); } };
+  return out;
+}
+function main() { const us: (A | B | { kind: "c" })[] = [{ kind: "a", d: { v: 1 } }]; console.log(go(us).length); }
+// case: match_copy_kept_through_an_array_of_references
+// error: 'out' would keep a reference to the copy this reads out of an Option or a union
+type N = { v: i64 };
+type S = { a: i64; d: N } | { b: string; c: i64; d: N };
+function go(us: Ref<S[]>): Ref<N>[] {
+  let out: Ref<N>[] = [];
+  for (const u of us) match (u) { case { d } => { const t: Ref<N>[] = [d]; out.push(t[0]!); } };
+  return out;
+}
+function main() { const us: S[] = [{ a: 1, d: { v: 1 } }]; console.log(go(us).length); }
+// case: match_copy_used_after_a_pause
+// mode: release
+// expect: 1
+// expect: 2
+// expect: 1
+// expect: 2
+// expect: 1
+// expect: 2
+// Each is in the function's frame, whichever form bound it.
+type N = { v: i64; s: string };
+type S = { a: i64; d: N } | { b: string; c: i64; d: N };
+type U = { kind: "a"; d: N } | { kind: "b"; k: i64; d: N };
+async function tested(us: Ref<S[]>): Promise<void> {
+  for (const x of us) if (x matches { d }) { await sleep(1); console.log(d.v); }
+}
+async function renamed(us: Ref<(U | null)[]>): Promise<void> {
+  for (const x of us) match (x) { case Some(w) => { const d: Ref<N> = w.d; await sleep(1); console.log(d.v); }, case None => {} };
+}
+function* yielded(us: Ref<(U | null)[]>): Generator<i64> {
+  for (const x of us) if (x matches Some(w)) { yield 0; yield w.d.v; }
+}
+async function main(): Promise<void> {
+  const ss: S[] = [{ a: 1, d: { v: 1, s: "" } }, { b: "x", c: 1, d: { v: 2, s: "" } }];
+  await tested(ss);
+  const us: (U | null)[] = [{ kind: "a", d: { v: 1, s: "" } }, null, { kind: "b", k: 5, d: { v: 2, s: "" } }];
+  await renamed(us);
+  for (const v of yielded(us)) if (v > 0) console.log(v);
+}
+// case: match_on_a_narrowed_variable_kept
+// expect: 1
+// expect: 7
+type N = { v: i64 };
+type U = { kind: "a"; d: N } | { kind: "b"; k: i64; d: N };
+async function main(): Promise<void> {
+  const u: U | null = { kind: "a", d: { v: 1 } };
+  let o: Ref<N>[] = [];
+  if (u !== null) match (u) { case { kind: "a", d } => { o.push(d); }, case _ => {} };
+  await sleep(1);
+  console.log(o[0]!.v);
+  const s: { a: i64; p: N[] } | { b: string; c: i64; p: N[] } = { b: "", c: 1, p: [{ v: 7 }] };
+  let q: Ref<N>[] = [];
+  match (s) { case { p } => { match (p) { case [x] => { q.push(x); }, case _ => {} }; } };
+  console.log(q[0]!.v);
+}
+// case: match_binding_kept_past_a_temporary_loop
+// error: 'out' would keep borrowing this temporary
+// The name refers into the array the call made, which is gone once the loop ends.
+type N = { v: i64 };
+type F = { d: N; k: i64 };
+function made(): F[] { return [{ d: { v: 7 }, k: 1 }]; }
+function main() {
+  let out: Ref<N>[] = [];
+  for (const u of made()) match (u) { case { d } => { out.push(d); } };
+  console.log(out[0]!.v);
+}
+// case: match_binding_kept_past_a_temporary_loop_of_references
+// error: 'out' would keep borrowing this temporary
+type N = { v: i64 };
+type G = { d: N; r: Ref<N> };
+function main() {
+  const ps: N[] = [{ v: 1 }, { v: 2 }];
+  let out: Ref<N>[] = [];
+  for (const u of ps.map((x): G => ({ d: { v: x.v + 6 }, r: x })))
+    if (u matches { d }) out.push(d);
+  console.log(out[0]!.v);
+}
+// case: match_on_a_reference_field_checked_to_some_members
+// expect: 1s1,2s2,
+// expect: 2s2,3s3,
+// A field holding a reference to a union, checked to hold some of its members, is matched
+// where the reference points.
+type N = { v: i64; s: string };
+type G = { kind: "g"; d: N; z: i64 };
+type H = { kind: "h"; d: N; y: string };
+type B = { r: Ref<G | H | undefined>; z: i64 };
+function n(v: i64): N {
+  return { v, s: `s${v}` };
+}
+function shown(rs: Ref<Ref<N>[]>): string {
+  let s = "";
+  for (const r of rs) s += `${r.v}${r.s},`;
+  return s;
+}
+function tested(bs: Ref<B[]>): Ref<N>[] {
+  let o: Ref<N>[] = [];
+  for (const b of bs) if (b.r !== undefined) { if (b.r matches { kind: "h", d }) o.push(d); }
+  return o;
+}
+function main(): void {
+  const f: G | H | undefined = { kind: "g", d: n(1), z: 0 };
+  const g: G | H | undefined = { kind: "h", d: n(2), y: "" };
+  const h: G | H | undefined = { kind: "h", d: n(3), y: "" };
+  const bs: B[] = [{ r: f, z: 0 }, { r: g, z: 0 }, { r: h, z: 0 }];
+  let o: Ref<N>[] = [];
+  for (const b of bs)
+    if (b.r !== undefined && b.z === 0)
+      match (b.r) {
+        case { kind: "g", d } => { if (d.v < 3) o.push(d); },
+        case { kind: "h", d } => { if (d.v < 3) o.push(d); },
+      };
+  console.log(shown(o));
+  console.log(shown(tested(bs)));
+}

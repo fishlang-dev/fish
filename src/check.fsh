@@ -78,7 +78,8 @@ import {
   suppressed,
   type Suppression,
 } from "./suppress.fsh";
-import { lowerPattern } from "./match.fsh";
+import { bindings, lowerPattern, made } from "./match.fsh";
+import { needsDrop } from "./places.fsh";
 import {
   inferable,
   inferModes,
@@ -184,6 +185,7 @@ import {
   GIVEN_SENT,
   GIVEN_SENT_HAS,
   FRAME_AT,
+  KEPT_SUBJECT,
   idOf,
   TypeSet,
   TypeMap,
@@ -498,7 +500,9 @@ function iterated(
     return borrowed(instance, e) || type !== instance.types.get(e)
       ? typing.refType(type, false)
       : type;
-  if (r.kind !== "array" || !borrowed(instance, e)) return type;
+  // One reached through a reference a call gave is read where that points, as one named is.
+  const lent = typing.kindOf(instance.types.get(e)) === "ref";
+  if (r.kind !== "array" || !(lent || borrowed(instance, e))) return type;
   const element = typing.refType(r.element, false);
   return typing.objectType([
     { name: "a", type: element },
@@ -562,6 +566,21 @@ function addSlot(
   if (locals.has(l.localId)) return;
   locals.set(l.localId, fields.length);
   fields.push({ name: `${l.name}.${l.id}`, type: l.type });
+}
+
+// Whether a type names a fixed array anywhere. Only a fixed array's elements lie in the variable
+// that holds it, where a reference kept across a `yield` may point.
+function namesFixed(
+  tables: Ref<Tables>,
+  t: Type,
+  seen: Mut<TypeSet<Type>>,
+): boolean {
+  if (typeof t === "string" || seen.has(t)) return false;
+  seen.add(t);
+  if (tables.typing.kindOf(t) === "fixed") return true;
+  for (const u of tables.typing.links(t))
+    if (namesFixed(tables, u, seen)) return true;
+  return false;
 }
 
 function frameOf(
@@ -688,6 +707,7 @@ function frameOf(
   // A match whose arms pause keeps the subject it owns in the frame, then any value it gives. Each
   // binding borrowing a part that has no place of its own points at a copy, kept in a buffer the
   // frame owns: on the heap it stays put when the frame moves, wherever the pointer was copied.
+  // A subject a paused arm's names point into is kept there too, the one element of an array.
   // A reference the frame holds into itself is still moved with it on each resume.
   let matches = new NodeMap<Expr, usize>();
   let copies = new Map<LocalId, usize>();
@@ -703,7 +723,11 @@ function frameOf(
         (n.node.kind === "arrow" || n.node.kind === "function")
       )
         return false;
-      if (n.of === "expr" && n.node.kind === "match" && pausesIn(n.node))
+      if (
+        n.of === "expr" &&
+        n.node.kind === "match" &&
+        pausesIn({ of: "expr", node: n.node })
+      )
         matchesMet.push({ ...n.node });
       return true;
     },
@@ -711,12 +735,15 @@ function frameOf(
   while (matchesMet.length > 0) {
     const e = matchesMet.shift()!;
     if (e.kind !== "match") continue;
+    const outside = concrete === true && lendsWhilePaused(tables, id, e);
     const inst = tables.arenas.instanceOf(id);
     const subject = fields.length;
-    fields.push({
-      name: "match",
-      type: inst.coercions.get(e.subject) ?? inst.types.get(e.subject)!,
-    });
+    const type = inst.coercions.get(e.subject) ?? inst.types.get(e.subject)!;
+    fields.push(
+      outside
+        ? { name: KEPT_SUBJECT, type: tables.typing.arrayType(type) }
+        : { name: "match", type },
+    );
     const gives = inst.types.get(e);
     if (gives !== undefined && gives !== "void" && gives !== "never")
       fields.push({ name: "given", type: gives });
@@ -741,11 +768,28 @@ function frameOf(
     copies.set(local, fields.length);
     fields.push({ name: "copy", type: tables.typing.arrayType("i64") });
   }
-  if (copies.size > 0 || matches.size > 0)
+  const made = tables.typing.rec(generator);
+  // A generator moves between `next()` calls, taking along a loop's reference to a fixed array it
+  // holds, and a variable's into one; an async one also tells a move made while it awaits.
+  let moving = made.kind === "generator" && made.async === true;
+  if (made.kind === "generator" && !moving) {
+    let seen = new TypeSet<Type>();
+    for (const f of fields) if (namesFixed(tables, f.type, seen)) moving = true;
+  }
+  if (copies.size > 0 || matches.size > 0 || moving)
     fields.push({ name: FRAME_AT, type: "usize" });
+  // A copy lent to a future or a generator that runs across a pause is kept in such a buffer too.
+  let lent = new Map<usize, usize>();
+  let across: usize[] = [];
+  const marked = tables.arenas.instanceOf(id).lentAcross;
+  if (marked !== undefined) for (const at of marked) across.push(at);
+  across.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const at of across) {
+    lent.set(at, fields.length);
+    fields.push({ name: "copy", type: tables.typing.arrayType("i64") });
+  }
   // What `return(v)` and `throw(e)` hand a synchronous generator, and what an async one's
   // `next(x)` sends, held only until the resume point that takes it.
-  const made = tables.typing.rec(generator);
   if (made.kind === "generator" && made.async !== true) {
     if (made.returns !== undefined)
       fields.push({ name: GIVEN_RETURN, type: made.returns });
@@ -767,13 +811,57 @@ function frameOf(
     awaits,
     matches,
     copies,
+    lent,
   };
 }
 
-// Whether a match's arms await or yield, outside the functions written in them.
-function pausesIn(e: Ref<Expr>): boolean {
+// Whether a name some arm of a match binds points into the subject the match made while that arm
+// is paused. A copy of such a pointer, in an array or handed to another generator, isn't found
+// when the frame moves, so the subject can't live in the frame. Only a guarded arm's names point
+// there: an arm with no guard moves the parts out, or points at copies of them.
+function lendsWhilePaused(
+  tables: Mut<Tables>,
+  id: InstanceId,
+  e: Ref<Extract<Expr, { kind: "match" }>>,
+): boolean {
+  const inst = tables.arenas.instanceOf(id);
+  if (
+    !needsDrop(tables.typing, inst.types.get(e.subject)) ||
+    !made(
+      tables.typing,
+      inst.types,
+      inst.coercions,
+      inst.calls,
+      inst.copiesOut,
+      tables.computed,
+      tables.jsMembers,
+      tables.jsStatics,
+      tables.jsExports,
+      tables.rewrites,
+      cloneExpr(e.subject),
+    )
+  )
+    return false;
+  for (const arm of e.arms) {
+    if (arm.guard === undefined || !pausesIn({ of: "matchArm", node: arm }))
+      continue;
+    for (const b of bindings(arm.pattern)) {
+      const local = inst.locals.getById(b.id);
+      const info = inst.patterns.getById(b.id);
+      if (local === undefined || info === undefined || info.kind !== "any")
+        continue;
+      const type = tables.arenas.localOf(local).type;
+      if (tables.typing.kindOf(type) === "ref" && type !== info.type)
+        return true;
+    }
+  }
+  return false;
+}
+
+// Whether a match or one arm of it awaits or yields, outside the functions written in it.
+function pausesIn(at: AnyNode): boolean {
   let found: boolean[] = [];
-  walkWhile({ of: "expr", node: e }, (n) => {
+  walkWhile(at, (n) => {
     if (found.length > 0) return false;
     if (
       n.of === "expr" &&
@@ -7892,6 +7980,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.exprs().keyed(e);
   }
 
+  writesOut(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+  ): boolean {
+    return this.exprs().writesOut(e);
+  }
+
   /** @throws {CompileError} */
   knownKey(this: Mut<this>, key: Ref<Expr>): string {
     return this.exprs().knownKey(key);
@@ -8726,6 +8821,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.instance().keeps = moved.keeps;
     this.instance().preempts =
       moved.preempts.size > 0 ? moved.preempts : undefined;
+    this.instance().lentAcross =
+      moved.lentAcross.size > 0 ? moved.lentAcross : undefined;
     // Only the language server reads where values move, so a build keeps none.
     if (this.cx.tables.session.plain !== true)
       this.instance().moves = moved.moves.size > 0 ? moved.moves : undefined;
@@ -11221,6 +11318,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     keeps: boolean;
     preempts: Set<usize>;
     moves: Set<usize>;
+    lentAcross: Set<usize>;
   } {
     const mark = timingStart(this.cx.tables);
     const instanceId = this.instance().id;

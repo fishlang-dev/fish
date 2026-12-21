@@ -498,8 +498,8 @@ export class Expecting<C extends Context> {
   expectKeyed(this: Mut<this>, e: Ref<Expr>, t: Type): void {
     if (
       e.kind === "object" &&
-      computesKeys(e) &&
-      this.literalDict(t) === undefined
+      ((computesKeys(e) && this.literalDict(t) === undefined) ||
+        this.ctx.writesOut(e))
     ) {
       const keyed = this.ctx.keyed(e);
       this.expectNow(keyed, t);
@@ -1504,6 +1504,15 @@ export class Expecting<C extends Context> {
   // Records what `e`'s value borrows from. A plain build keeps no copy of `e`, which is only
   // looked up.
   borrowsAt(this: Mut<this>, e: Ref<Expr>, from: Expr[]): void {
+    // A literal whose shorthand `keyed` wrote out is borrowed from as the body's tree holds it,
+    // since the move check reads what a written value lends.
+    if (this.ctx.exprsState.wroteOut) {
+      let now: Expr[] = [];
+      for (const x of from)
+        now.push(rebuiltExpr(cloneExpr(x), this.ctx.tables().rewrites));
+      this.ctx.borrowsFrom().setId(e.id, now);
+      return;
+    }
     if (this.ctx.tables().session.plain === true)
       this.ctx.borrowsFrom().setId(e.id, from);
     else this.ctx.borrowsFrom().setId(e.id, from);

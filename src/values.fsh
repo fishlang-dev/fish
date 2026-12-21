@@ -2471,13 +2471,51 @@ export class Expressions<C extends Context> implements Union<C> {
       : this.operations().valueKeyed(given);
   }
 
-  // An object literal with computed keys, as the same literal with each key's name written.
+  // Whether a shorthand names a reference a check narrowed. Read as narrowed it may point at a
+  // copy, which only a written value is checked, lent and kept as.
+  private narrowedShorthand(this: Mut<this>, p: Ref<ObjectProp>): boolean {
+    if (p.kind !== "shorthand" || p.default !== undefined) return false;
+    const local = this.ctx.lookup(p.name, undefined);
+    if (local === undefined || this.ctx.narrowed(local) === undefined)
+      return false;
+    const held = this.ctx.view().arenas.localOf(local).type;
+    return isRefType(this.typing(), held);
+  }
+
+  // Whether `keyed` writes out a shorthand of an object literal.
+  writesOut(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+  ): boolean {
+    for (const p of e.props) if (this.narrowedShorthand(p)) return true;
+    return false;
+  }
+
+  // An object literal with computed keys, as the same literal with each key's name written, and
+  // each shorthand naming a narrowed reference written out as `name: name`.
   /** @throws {CompileError} */
   keyed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "object" }>>): Expr {
     let props: ObjectProp[] = [];
     for (let i: usize = 0; i < e.props.length; i++) {
+      const p: Ref<ObjectProp> = e.props[i]!;
       const key = this.operations().computedKey(e.props[i]!);
-      if (key === undefined) props.push(cloneObjectProp(e.props[i]!));
+      if (p.kind === "shorthand" && this.narrowedShorthand(p)) {
+        this.ctx.exprsState.wroteOut = true;
+        const at = { start: p.start, end: p.end };
+        const id = nextId(this.ctx.tables().ids);
+        props.push(
+          this.ctx.tables().rewrites.replaceObjectProp(
+            { id: p.id },
+            {
+              id: p.id,
+              kind: "property",
+              key: p.name,
+              value: { id, kind: "ident", name: p.name, ...at },
+              ...at,
+            },
+          ),
+        );
+      } else if (key === undefined) props.push(cloneObjectProp(e.props[i]!));
       else
         props.push(
           this.ctx

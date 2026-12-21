@@ -49,6 +49,7 @@ import {
   GIVEN_SENT,
   GIVEN_SENT_HAS,
   FRAME_AT,
+  KEPT_SUBJECT,
   LIVE,
   type RecordOf,
   TypeMap,
@@ -326,6 +327,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // Set while an `Object.is` or `isDeepStrictEqual` compares: floats compare as SameValue does.
   sameValue: boolean;
   lending = false;
+  // While an expression lent as a copy across a pause is evaluated: the frame field of the buffer
+  // that keeps the copy, what has taken it, the words it holds, and the last copy made from the
+  // one it holds, with its type.
+  keeping: usize | undefined = undefined;
+  keepingTaken: "" | "borrowed" | "converted" = "";
+  keepingWords: usize = 0;
+  keepingLast: string = "";
+  keepingLastType: Type = "void";
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;
@@ -923,6 +932,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const generator = this.inst(instance).generator;
         const machine: GeneratorType | FutureType | undefined =
           generator !== undefined ? generator : this.inst(instance).future;
+        this.keeping = undefined;
         this.resuming =
           machine !== undefined
             ? {
@@ -985,6 +995,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               field(this, `%match${i + 1}`, i + 1);
           }
           for (const i of this.inst(instance).frame!.copies.values())
+            field(this, `%copy${i}`, i);
+          for (const i of this.inst(instance).frame!.lent.values())
             field(this, `%copy${i}`, i);
           const frameFields = this.tables.typing.rec(machine!).frame;
           for (let i: usize = 0; i < frameFields.length; i++) {
@@ -1860,40 +1872,91 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // A frame that moved since it last ran moves each reference it holds into itself by as much.
   // Only a reference into the frame's old place changes, and none is bound before the first run.
+  // One that stayed where it was, as nearly every resume finds it, only compares the two places.
   relocateFrame(this: Mut<this>): void {
     const fields = this.tables.typing.rec(this.resuming!.type).frame;
     const at = fields.findIndex((f) => f.name === FRAME_AT);
     if (at < 0) return;
     const frame = this.resuming!.frame;
+    const shift = this.label();
+    const kept = this.label();
     let lines = [
       `  %frame.at = getelementptr ${frame}, ptr %frame, i32 0, i32 ${at}`,
       "  %frame.was = load i64, ptr %frame.at",
       "  %frame.now = ptrtoint ptr %frame to i64",
+      "  %frame.moved = icmp ne i64 %frame.now, %frame.was",
+      `  br i1 %frame.moved, label %${shift}, label %${kept}`,
+      `${shift}:`,
+      "  %frame.by = sub i64 %frame.now, %frame.was",
       `  %frame.end = getelementptr ${frame}, ptr null, i32 1`,
       "  %frame.size = ptrtoint ptr %frame.end to i64",
-      "  %frame.by = sub i64 %frame.now, %frame.was",
       "  %frame.ran = icmp ne i32 %resumed, 0",
     ];
     let paths: string[] = [];
+    // What a caller hands in points outside the frame, even to where the frame was.
+    const given = [GIVEN_SENT, GIVEN_RETURN, GIVEN_ERROR];
     for (let i: usize = 0; i < fields.length; i++)
-      this.refsIn(fields[i]!.type, `i32 0, i32 ${i}`, paths);
-    for (let i: usize = 0; i < paths.length; i++) {
-      const r = `%frame.ref${i}`;
-      for (const line of [
-        `  ${r}.at = getelementptr ${frame}, ptr %frame, ${paths[i]!}`,
-        `  ${r} = load ptr, ptr ${r}.at`,
-        `  ${r}.int = ptrtoint ptr ${r} to i64`,
-        `  ${r}.off = sub i64 ${r}.int, %frame.was`,
-        `  ${r}.inside = icmp ult i64 ${r}.off, %frame.size`,
-        `  ${r}.moves = and i1 ${r}.inside, %frame.ran`,
-        `  ${r}.to = getelementptr i8, ptr ${r}, i64 %frame.by`,
-        `  ${r}.now = select i1 ${r}.moves, ptr ${r}.to, ptr ${r}`,
-        `  store ptr ${r}.now, ptr ${r}.at`,
-      ])
-        lines.push(line);
+      if (!given.includes(fields[i]!.name))
+        this.refsIn(fields[i]!.type, `i32 0, i32 ${i}`, paths);
+    for (let i: usize = 0; i < paths.length; i++)
+      this.shiftRef(`%frame.ref${i}`, frame, "%frame", paths[i]!, lines);
+    // A subject kept outside the frame didn't move, and a reference it holds into the frame did.
+    for (let i: usize = 0; i < fields.length; i++) {
+      const type = fields[i]!.type;
+      if (fields[i]!.name !== KEPT_SUBJECT || typeof type === "string")
+        continue;
+      const held = this.tables.typing.rec(type);
+      if (held.kind !== "array") continue;
+      let inner: string[] = [];
+      this.refsIn(held.element, "i32 0", inner);
+      if (inner.length === 0) continue;
+      const subject = `%frame.kept${i}`;
+      const [some, none] = [this.label(), this.label()];
+      lines.push(
+        `  ${subject}.at = getelementptr ${frame}, ptr %frame, i32 0, i32 ${i}, i32 0`,
+      );
+      lines.push(`  ${subject} = load ptr, ptr ${subject}.at`);
+      lines.push(`  ${subject}.made = icmp ne ptr ${subject}, null`);
+      lines.push(`  br i1 ${subject}.made, label %${some}, label %${none}`);
+      lines.push(`${some}:`);
+      for (let k: usize = 0; k < inner.length; k++)
+        this.shiftRef(
+          `${subject}.ref${k}`,
+          this.llvm(held.element),
+          subject,
+          inner[k]!,
+          lines,
+        );
+      lines.push(`  br label %${none}`);
+      lines.push(`${none}:`);
     }
     lines.push("  store i64 %frame.now, ptr %frame.at");
+    lines.push(`  br label %${kept}`);
+    lines.push(`${kept}:`);
     for (const line of lines) this.allocas.push(line);
+  }
+
+  // Moves the reference at `path` in the `of` at `base` by as much as the frame moved, when it
+  // points into the frame's old place.
+  shiftRef(
+    r: string,
+    of: string,
+    base: string,
+    path: string,
+    lines: Mut<string[]>,
+  ): void {
+    for (const line of [
+      `  ${r}.at = getelementptr ${of}, ptr ${base}, ${path}`,
+      `  ${r} = load ptr, ptr ${r}.at`,
+      `  ${r}.int = ptrtoint ptr ${r} to i64`,
+      `  ${r}.off = sub i64 ${r}.int, %frame.was`,
+      `  ${r}.inside = icmp ult i64 ${r}.off, %frame.size`,
+      `  ${r}.moves = and i1 ${r}.inside, %frame.ran`,
+      `  ${r}.to = getelementptr i8, ptr ${r}, i64 %frame.by`,
+      `  ${r}.now = select i1 ${r}.moves, ptr ${r}.to, ptr ${r}`,
+      `  store ptr ${r}.now, ptr ${r}.at`,
+    ])
+      lines.push(line);
   }
 
   // The index paths to each reference a value of `type` holds in place, in its objects and
@@ -3481,6 +3544,91 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // An expression's value, copied down to the declared type it meets when that is narrower.
   // A value the expression made is released when the statement ends, unless `consume` takes it.
   value(this: Mut<this>, e: Ref<Expr>, consume: boolean): string {
+    const field =
+      this.resuming !== undefined
+        ? this.cur().frame!.lent.get(e.id)
+        : undefined;
+    if (field === undefined) return this.converted(e, consume);
+    // Lent as a copy across a pause: `e` is a path of fields, so nothing else is lent meanwhile.
+    const to = this.coercionAt(e);
+    const lent = to !== undefined ? this.recOf(to) : undefined;
+    this.keeping = field;
+    this.keepingTaken = "";
+    this.keepingLast = "";
+    this.keepingWords = lent?.kind === "ref" ? this.wordsOf(lent.to) : 0;
+    const v = this.converted(e, consume);
+    assert(
+      this.keepingTaken !== "",
+      "internal error: a copy lent across a pause isn't kept in its frame",
+    );
+    const kept = this.keepingLast !== "" ? this.rekept(field, v) : v;
+    this.keeping = undefined;
+    return kept;
+  }
+
+  wordsOf(type: Type): usize {
+    return Math.max(
+      1,
+      Math.ceil((byteSize(this.tables.typing, type) as f64) / 8),
+    ) as usize;
+  }
+
+  lentSlot(this: Mut<this>, type: Type): string {
+    return this.copySlot(type, false);
+  }
+
+  // The slot a copy lent to a reference is made in: the stack's, or for a copy lent across a
+  // pause, which leaves the stack behind, the buffer the frame keeps for it. `whole` says the
+  // copy is `borrowed`'s, the one lent, made from values that are only read. Any other is the
+  // one lent unless another is made from it, which `rekept` then puts in its place.
+  copySlot(this: Mut<this>, type: Type, whole: boolean): string {
+    const field = this.keeping;
+    if (field === undefined || this.keepingTaken === "borrowed")
+      return this.alloca(this.llvm(type));
+    if (this.keepingTaken === "converted") {
+      this.keepingLast = this.alloca(this.llvm(type));
+      this.keepingLastType = type;
+      return this.keepingLast;
+    }
+    this.keepingTaken = whole ? "borrowed" : "converted";
+    this.keepingWords = Math.max(this.keepingWords, this.wordsOf(type));
+    return this.statements().keptCopy(`%copy${field}`, type, this.keepingWords);
+  }
+
+  // Moves the last copy made from the kept one into the frame's buffer, when `v` points at it.
+  rekept(this: Mut<this>, field: usize, v: string): string {
+    const type = this.keepingLastType;
+    if (v !== this.keepingLast || this.wordsOf(type) > this.keepingWords) {
+      this.unkept();
+      return v;
+    }
+    const [made, at] = [this.temp(), this.temp()];
+    this.emit(`${made} = load ${this.llvm(type)}, ptr ${v}`);
+    this.emit(`${at} = load ptr, ptr %copy${field}`);
+    this.emit(`store ${this.llvm(type)} ${made}, ptr ${at}`);
+    return at;
+  }
+
+  // Refuses a copy lent across a pause that the frame's one buffer for it can't keep.
+  unkept(this: Mut<this>): void {
+    const at = this.siteNow();
+    const generator = this.recOf(this.resuming!.type);
+    this.deferred(
+      catalogued(
+        "E0204",
+        "moves.convertedAfterSuspend",
+        [
+          generator?.kind === "generator" && generator.async !== true
+            ? "yield"
+            : "await",
+        ],
+        at === undefined ? 0 : at.start,
+        at === undefined ? 0 : at.end,
+      ),
+    );
+  }
+
+  converted(this: Mut<this>, e: Ref<Expr>, consume: boolean): string {
     const to = this.coercionAt(e);
     const type = this.typeAt(e)!;
     const ref = this.recOf(to);
@@ -3633,7 +3781,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         return this.conversions().lend(place, get2, to);
       }
     }
-    const slot = this.alloca(this.llvm(to));
+    const slot = this.copySlot(to, true);
     const made = this.evaluate(e);
     const fresh = this.arrays().fresh(e);
     // Released as what it was made as, a temporary leaves the blocks this makes to the frame.
@@ -3686,6 +3834,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       !this.transfers().allocatesBlock(from, to, new Set<string>(), true)
     )
       return this.lentConvert(v, from, to);
+    // The body drops these blocks through a slot of its own, which a kept copy isn't in.
+    if (this.keeping !== undefined) this.unkept();
     const converted = this.transfers().copyInto(v, from, to);
     this.transfers().own(slot, to, true, 0);
     const last = this.temp();

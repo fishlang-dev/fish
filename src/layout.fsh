@@ -934,6 +934,12 @@ export interface Slots extends Builder {
     guarded: boolean,
   ): string;
   valueType(this: Mut<this>, e: Ref<Expr>): Type;
+  // The slot a copy lent to a reference to a `type` is made in.
+  lentSlot(this: Mut<this>, type: Type): string;
+  // Refuses a copy lent across a pause that the frame can't keep.
+  unkept(this: Mut<this>): void;
+  // The frame field of the buffer keeping the copy being made, lent across a pause.
+  keeping: usize | undefined;
   // `v`, a `from` some place holds, as the `to` that `slot` is about to lend it as.
   lentCopy(
     this: Mut<this>,
@@ -1904,6 +1910,8 @@ export class Conversions<H extends Slots> {
       // One codegen made, for a value only lent, is in the frame, as the value is.
       const framed =
         this.host.lending && this.host.tables.typing.unboxed(to) !== to;
+      // A block on the stack is gone at a pause, which a copy kept across one would point at.
+      if (framed && this.host.keeping !== undefined) this.host.unkept();
       const block = framed
         ? this.host.alloca(this.ll(toBlock))
         : this.host.temp();
@@ -2104,7 +2112,7 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${block} = load ptr, ptr ${at}`);
       return block;
     }
-    const slot = this.host.alloca(this.ll(to));
+    const slot = this.host.lentSlot(to);
     // A member the union `to` keeps behind a pointer is lent as that pointer, to where it is.
     const box =
       this.isUnion(to) && !this.isUnion(from)

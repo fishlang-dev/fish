@@ -147,7 +147,7 @@ export class Operations<C extends Context> {
 
   /** @throws {CompileError} */
   valueKeyed(this: Mut<this>, e: Ref<Expr>): Type {
-    if (e.kind === "object" && computesKeys(e)) {
+    if (e.kind === "object" && (computesKeys(e) || this.ctx.writesOut(e))) {
       const keyed = this.ctx.keyed(e);
       return this.valueNow(keyed);
     }

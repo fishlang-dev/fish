@@ -45,6 +45,29 @@ export function membersOf(typing: Ref<Typing>, t: Type): Type[] {
   return r.kind === "union" ? [...r.members] : [t];
 }
 
+// Whether a union holds each member of `read`, itself one or several of its members, and no other
+// that would be read as one of them: only then is a value read as `read` found where the union is.
+// Codegen tests a match subject's place with it and the move check its names' loans.
+export function holdsAll(
+  typing: Mut<Typing>,
+  whole: Type,
+  read: Type,
+): boolean {
+  if (typing.kindOf(whole) !== "union") return false;
+  let held: Type[] = [];
+  for (const m of membersOf(typing, whole))
+    held.push(typing.lower(typing.unfold(typing.unboxed(m))));
+  let wanted: Type[] = [];
+  for (const m of membersOf(typing, read))
+    wanted.push(typing.lower(typing.unfold(typing.unboxed(m))));
+  return (
+    wanted.every((m) => held.includes(m)) &&
+    held.every(
+      (h) => wanted.includes(h) || !wanted.some((m) => typing.fits(h, m)),
+    )
+  );
+}
+
 // What `as`, `satisfies` or `unsafe` wraps.
 export function innerOf<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
   if (e.kind === "as") return e.expr;
@@ -548,12 +571,15 @@ export class Places<I extends Instance> {
     ) {
       const at = e;
       if (at.kind !== "member") break;
+      // What is read through a reference field lives where the reference points, not in the field.
+      const pointsThere = through && this.narrowedPointer(at) === true;
       through = true;
       // A field narrowed to several members is read as a copy, laid out as the narrower union. One
       // stored otherwise than the check saw is changed and lent where it lives, but moved out of
       // as a copy, which leaves its holder whole.
       if (
         this.instance.narrowedFields?.has(at) === true &&
+        !pointsThere &&
         !(unwrapping ? this.inPlace(at) : this.storedAsDeclared(at))
       )
         return false;
@@ -609,6 +635,28 @@ export class Places<I extends Instance> {
     return held !== undefined && keptAsRead(this.typing, held, read);
   }
 
+  // Whether a field stored as a reference, which a check narrowed, still points at what it refers
+  // to: read as the one member the check left, it points into the payload of the union it is
+  // stored as pointing at, and narrowed to several members it points at a copy laid out as those.
+  // Undefined for any other field.
+  narrowedPointer(this: Mut<this>, e: Ref<Expr>): boolean | undefined {
+    if (this.instance.narrowedFields?.has(e) !== true) return undefined;
+    const held = this.heldAs(e);
+    const read = this.typeOf(e);
+    const to = this.typing.recOf(read);
+    if (held === undefined || to?.kind !== "ref") return undefined;
+    // An Option of a reference holds the reference itself, which the check read out of it.
+    let from: Type | undefined = undefined;
+    for (const m of membersOf(this.typing, held)) {
+      if (this.typing.kindOf(m) !== "ref") continue;
+      if (from !== undefined) return undefined;
+      from = m;
+    }
+    const pointer = from !== undefined ? this.typing.recOf(from) : undefined;
+    if (pointer?.kind !== "ref") return undefined;
+    return keptAsRead(this.typing, pointer.to, to.to);
+  }
+
   // Whether a field a check narrowed to one member is stored as the union the check saw.
   private storedAsDeclared(this: Mut<this>, e: Ref<Expr>): boolean {
     const declared = this.instance.narrowedFields?.get(e);
@@ -616,10 +664,19 @@ export class Places<I extends Instance> {
     const read = this.typeOf(e);
     if (this.typing.kindOf(read) === "union") return false;
     const held = this.heldAs(e);
-    return (
-      held !== undefined &&
-      this.typing.lower(held) === this.typing.lower(declared)
-    );
+    if (held === undefined) return false;
+    const [stored, seen] = [
+      this.typing.lower(held),
+      this.typing.lower(declared),
+    ];
+    if (stored === seen) return true;
+    // A reference is held the same whichever lifetime its type is written with: a generic
+    // holder stores its type argument without the one written, which the type the check read
+    // the field as keeps.
+    const a = this.typing.recOf(stored);
+    const b = this.typing.recOf(seen);
+    if (a?.kind !== "ref" || b?.kind !== "ref") return false;
+    return a.mutable === b.mutable && a.to === b.to;
   }
 
   // A field read a check narrowed to one member, whose place is inside its union's payload,

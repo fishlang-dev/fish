@@ -507,7 +507,10 @@ export class Futures<H extends CodegenHost> {
     // A boxed future polls as a future giving and throwing what its Promise does.
     const shape = this.boxedShape(inner);
     const poll = this.host.label();
-    this.host.resumeAt(poll);
+    // An async generator may have moved since a `next()` left it here.
+    const back =
+      this.host.cur().generator !== undefined ? this.host.label() : poll;
+    this.host.resumeAt(back);
     const resumed = this.host.resuming!.resumes.length;
     if (!this.host.awaitsOf.has(this.host.current))
       this.host.awaitsOf.set(this.host.current, []);
@@ -516,6 +519,10 @@ export class Futures<H extends CodegenHost> {
       { state: resumed, field, type: inner },
     ]);
     this.host.emit(`br label %${poll}`);
+    if (back !== poll) {
+      this.host.startBlock(back);
+      this.stayedPut(e, poll);
+    }
     this.host.startBlock(poll);
     // Resumed by its cancel, which has cancelled what it awaits, it leaves from here as a
     // `return` would, through each `finally` around it, dropping what is live. A future giving a
@@ -562,12 +569,27 @@ export class Futures<H extends CodegenHost> {
     return v;
   }
 
-  // A coroutine that finishes frees the buffers its pattern copies live in and leaves their
-  // fields empty: a task that ends is never dropped, and a frame dropped later finds nothing.
+  // A `next()` dropped before it finished, as the loser of a race is, leaves its generator paused
+  // at an `await` with the future it awaits in the frame. That future, and what it awaits in
+  // turn, may point anywhere into the frame, so going on from there in another place would read
+  // where the frame was: the generator panics instead, as `%frame.moved` from its resume tells.
+  stayedPut(this: Mut<this>, e: Ref<Expr>, poll: string): void {
+    const moved = this.host.label();
+    this.host.emit(`br i1 %frame.moved, label %${moved}, label %${poll}`);
+    this.host.startBlock(moved);
+    const place = this.host.where({ start: e.start, end: e.end });
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${place}:\nasync generator moved while paused at this 'await', by a 'next()' dropped before it finished; keep it where it is until a 'next()' finishes (an array that grows moves what it holds), or hold it as a 'Dyn<AsyncGenerator<T>>', which stays in one place\n`)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+  }
+
+  // A coroutine that finishes frees the buffers its pattern copies, and the copies it lent across
+  // a pause, live in and leaves their fields empty: a task that ends is never dropped, and a frame
+  // dropped later finds nothing.
   releaseCopies(this: Mut<this>): void {
     const frame = this.host.cur().frame;
     if (frame === undefined) return;
-    const slots = [...frame.copies.values()];
+    const slots = [...frame.copies.values(), ...frame.lent.values()];
     for (const i of slots) {
       const [held, data] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${held} = load ${ARRAY}, ptr %copy${i}`);
