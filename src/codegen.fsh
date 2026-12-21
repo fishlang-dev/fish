@@ -49,6 +49,7 @@ import {
   GIVEN_SENT,
   GIVEN_SENT_HAS,
   FRAME_AT,
+  KEPT_SUBJECT,
   LIVE,
   type RecordOf,
   TypeMap,
@@ -1897,25 +1898,65 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     for (let i: usize = 0; i < fields.length; i++)
       if (!given.includes(fields[i]!.name))
         this.refsIn(fields[i]!.type, `i32 0, i32 ${i}`, paths);
-    for (let i: usize = 0; i < paths.length; i++) {
-      const r = `%frame.ref${i}`;
-      for (const line of [
-        `  ${r}.at = getelementptr ${frame}, ptr %frame, ${paths[i]!}`,
-        `  ${r} = load ptr, ptr ${r}.at`,
-        `  ${r}.int = ptrtoint ptr ${r} to i64`,
-        `  ${r}.off = sub i64 ${r}.int, %frame.was`,
-        `  ${r}.inside = icmp ult i64 ${r}.off, %frame.size`,
-        `  ${r}.moves = and i1 ${r}.inside, %frame.ran`,
-        `  ${r}.to = getelementptr i8, ptr ${r}, i64 %frame.by`,
-        `  ${r}.now = select i1 ${r}.moves, ptr ${r}.to, ptr ${r}`,
-        `  store ptr ${r}.now, ptr ${r}.at`,
-      ])
-        lines.push(line);
+    for (let i: usize = 0; i < paths.length; i++)
+      this.shiftRef(`%frame.ref${i}`, frame, "%frame", paths[i]!, lines);
+    // A subject kept outside the frame didn't move, and a reference it holds into the frame did.
+    for (let i: usize = 0; i < fields.length; i++) {
+      const type = fields[i]!.type;
+      if (fields[i]!.name !== KEPT_SUBJECT || typeof type === "string")
+        continue;
+      const held = this.tables.typing.rec(type);
+      if (held.kind !== "array") continue;
+      let inner: string[] = [];
+      this.refsIn(held.element, "i32 0", inner);
+      if (inner.length === 0) continue;
+      const subject = `%frame.kept${i}`;
+      const [some, none] = [this.label(), this.label()];
+      lines.push(
+        `  ${subject}.at = getelementptr ${frame}, ptr %frame, i32 0, i32 ${i}, i32 0`,
+      );
+      lines.push(`  ${subject} = load ptr, ptr ${subject}.at`);
+      lines.push(`  ${subject}.made = icmp ne ptr ${subject}, null`);
+      lines.push(`  br i1 ${subject}.made, label %${some}, label %${none}`);
+      lines.push(`${some}:`);
+      for (let k: usize = 0; k < inner.length; k++)
+        this.shiftRef(
+          `${subject}.ref${k}`,
+          this.llvm(held.element),
+          subject,
+          inner[k]!,
+          lines,
+        );
+      lines.push(`  br label %${none}`);
+      lines.push(`${none}:`);
     }
     lines.push("  store i64 %frame.now, ptr %frame.at");
     lines.push(`  br label %${kept}`);
     lines.push(`${kept}:`);
     for (const line of lines) this.allocas.push(line);
+  }
+
+  // Moves the reference at `path` in the `of` at `base` by as much as the frame moved, when it
+  // points into the frame's old place.
+  shiftRef(
+    r: string,
+    of: string,
+    base: string,
+    path: string,
+    lines: Mut<string[]>,
+  ): void {
+    for (const line of [
+      `  ${r}.at = getelementptr ${of}, ptr ${base}, ${path}`,
+      `  ${r} = load ptr, ptr ${r}.at`,
+      `  ${r}.int = ptrtoint ptr ${r} to i64`,
+      `  ${r}.off = sub i64 ${r}.int, %frame.was`,
+      `  ${r}.inside = icmp ult i64 ${r}.off, %frame.size`,
+      `  ${r}.moves = and i1 ${r}.inside, %frame.ran`,
+      `  ${r}.to = getelementptr i8, ptr ${r}, i64 %frame.by`,
+      `  ${r}.now = select i1 ${r}.moves, ptr ${r}.to, ptr ${r}`,
+      `  store ptr ${r}.now, ptr ${r}.at`,
+    ])
+      lines.push(line);
   }
 
   // The index paths to each reference a value of `type` holds in place, in its objects and
