@@ -12,6 +12,7 @@ import {
   GIVEN_RETURN,
   GIVEN_SENT,
   GIVEN_SENT_HAS,
+  KEPT_SUBJECT,
   isLock,
   integerInfo,
   redundantBang,
@@ -1649,7 +1650,9 @@ export class Statements<H extends CodegenHost> {
   // its names and runs its guard, and a failing guard drops what it bound and tries the next arm.
   // The checker made sure some arm matches. As a value, each arm gives one of its own. A value
   // the match made is its own, in a slot its bindings move parts out of, dropped with what is
-  // left once the match ends; a place is read where it lives, and bindings point into it.
+  // left once the match ends; a place is read where it lives, and bindings point into it. A
+  // coroutine's own subject that a paused arm's names point into is kept on the heap, where they
+  // still find it after the frame moved.
   lowerMatch(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "match" }>>,
@@ -1668,11 +1671,21 @@ export class Statements<H extends CodegenHost> {
         : undefined;
     if (owning) {
       subject = this.host.value(e.subject, true);
-      at =
-        kept !== undefined
-          ? `%match${kept}`
-          : this.host.alloca(this.host.llvm(type));
-      this.transfers().own(at, type);
+      const outside =
+        kept !== undefined &&
+        this.host.tables.typing.rec(this.host.resuming!.type).frame[kept]!
+          .name === KEPT_SUBJECT;
+      if (outside) {
+        const held = this.host.tables.typing.arrayType(type);
+        this.transfers().own(`%match${kept!}`, held);
+        at = this.keptCopy(`%match${kept!}`, type, 0, 1);
+      } else {
+        at =
+          kept !== undefined
+            ? `%match${kept}`
+            : this.host.alloca(this.host.llvm(type));
+        this.transfers().own(at, type);
+      }
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
       if (kept !== undefined) this.transfers().settle();
     } else {
@@ -2576,12 +2589,14 @@ export class Statements<H extends CodegenHost> {
   // Where a coroutine keeps the copy a binding points at across a pause: a buffer made the first
   // time the name is bound, which the frame owns as the array at `field` and frees with itself.
   // The frame moves with its generator between `next()` calls, and the buffer doesn't. It holds
-  // `least` words where that is more than the type takes.
+  // `least` words where that is more than the type takes. A match's own subject is kept the same
+  // way, as an array of the one `type`, `length` 1, which drops it too.
   keptCopy(
     this: Mut<this>,
     field: string,
     type: Type,
     least: usize = 0,
+    length?: usize,
   ): string {
     const [had, none, made, filled, at] = [
       this.host.temp(),
@@ -2604,7 +2619,7 @@ export class Statements<H extends CodegenHost> {
     this.host.startBlock(make);
     this.host.emit(`${made} = call ptr @fsh_rt_alloc(i64 ${words * 8})`);
     this.host.emit(
-      `${filled} = insertvalue ${ARRAY} { ptr null, i64 ${words}, i64 ${words} }, ptr ${made}, 0`,
+      `${filled} = insertvalue ${ARRAY} { ptr null, i64 ${length ?? words}, i64 ${length ?? words} }, ptr ${made}, 0`,
     );
     this.host.emit(`store ${ARRAY} ${filled}, ptr ${field}`);
     this.host.emit(`br label %${have}`);

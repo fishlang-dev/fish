@@ -433,6 +433,9 @@ export const GIVEN_SENT_HAS = "sent given";
 // kept inline, is moved with it on the next resume.
 export const FRAME_AT = "frame at";
 
+// The frame field owning a match's subject kept outside the frame, as the one element of an array.
+export const KEPT_SUBJECT = "kept subject";
+
 export const INTEGERS: Record<Integer, { bits: usize; signed: boolean }> = {
   i8: { bits: 8, signed: true },
   i16: { bits: 16, signed: true },
