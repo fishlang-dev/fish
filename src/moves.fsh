@@ -4725,7 +4725,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let unkept: CompileError | undefined = undefined;
     if (this.state !== null)
       for (const loan of this.state.loans.values()) {
-        if (!loan.place.startsWith(COPY) || !loan.holders.has(this.pausing))
+        // A copy a pattern's name points at is already in the frame.
+        if (
+          !loan.place.startsWith(COPY) ||
+          loan.place.startsWith(MATCHED) ||
+          !loan.holders.has(this.pausing)
+        )
           continue;
         if (loan.keep !== undefined) this.lentAcross.add(loan.keep!);
         else if (unkept === undefined)
