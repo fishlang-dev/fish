@@ -4189,7 +4189,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         }
         if (this.sourceTemporary(cx, s))
           throw this.outlived(cx, s, cx.tables.arenas.localOf(holder).name);
-        const t = this.coercionOf(cx, s) ?? cx.instance.types.get(s)!;
+        const met = this.coercionOf(cx, s);
+        const t = this.metAs(cx, cx.instance.types.get(s)!, met);
         if (
           cx.tables.typing.holdsRef(t) &&
           (this.isRef(cx, t) || this.key(cx, s) === undefined)
@@ -4761,7 +4762,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const held = cx.tables.typing.rec(type).to;
       // Read at the type it was declared with, it is the reference it holds.
       const declared =
-        local !== undefined ? cx.tables.arenas.localOf(local).type : undefined;
+        local !== undefined
+          ? cx.tables.arenas.localOf(local).type
+          : e.kind === "member"
+            ? this.storedType(cx, e)
+            : undefined;
+      // A field holding a reference is narrowed as a variable is.
+      const narrowed =
+        narrowedLocal ||
+        (e.kind === "member" &&
+          declared !== undefined &&
+          cx.tables.typing.lower(declared) !== cx.tables.typing.lower(type));
       const declaredRef =
         declared === undefined
           ? undefined
@@ -4769,7 +4780,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             ? declared
             : cx.tables.typing.optionRef(declared);
       if (
-        narrowedLocal &&
+        narrowed &&
         declaredRef !== undefined &&
         cx.tables.typing.lower(cx.tables.typing.rec(declaredRef).to) ===
           cx.tables.typing.lower(target)
@@ -4777,7 +4788,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         return true;
       // An instance may read a type parameter as a union, which `T | undefined` flattens into.
       const heldAs = cx.tables.typing.lower(held);
-      if (narrowedLocal && this.isUnion(cx, heldAs)) return false;
+      if (narrowed && this.isUnion(cx, heldAs)) return false;
       const from = cx.tables.typing.lower(held);
       const want = cx.tables.typing.lower(target);
       return (
@@ -5316,7 +5327,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (from !== undefined) {
       let out: string[] = [];
       for (const s of from) {
-        const t = this.coercionOf(cx, s) ?? cx.instance.types.get(s)!;
+        const met = this.coercionOf(cx, s);
+        const t = this.metAs(cx, cx.instance.types.get(s)!, met);
         if (
           this.isRef(cx, t) ||
           (cx.tables.typing.holdsRef(t) && this.key(cx, s) === undefined)
