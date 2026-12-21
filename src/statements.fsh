@@ -2113,14 +2113,13 @@ export class Statements<H extends CodegenHost> {
       if (this.host.isRef(part2) && this.host.loc(local).type !== info.type) {
         let pointer = at;
         if (pointer === undefined || pointer === "") {
-          // Across a pause in a coroutine, the copy lives in its frame.
           const copy =
             this.host.resuming !== undefined
               ? this.host.cur().frame!.copies.get(local)
               : undefined;
           pointer =
             copy !== undefined
-              ? `%copy${copy}`
+              ? this.keptCopy(`%copy${copy}`, info.type)
               : this.host.alloca(this.host.llvm(info.type));
           this.host.emit(
             `store ${this.host.llvm(info.type)} ${v}, ptr ${pointer}`,
@@ -2357,6 +2356,37 @@ export class Statements<H extends CodegenHost> {
         this.bindAll(info.arg, convert2, undefined, false, again);
       }
     }
+  }
+
+  // Where a coroutine keeps the copy a binding points at across a pause: a buffer made the first
+  // time the name is bound, which the frame owns as the array at `field` and frees with itself.
+  // The frame moves with its generator between `next()` calls, and the buffer doesn't.
+  keptCopy(this: Mut<this>, field: string, type: Type): string {
+    const [had, none, made, filled, at] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    const [make, have] = [this.host.label(), this.host.label()];
+    const words = Math.max(
+      1,
+      Math.ceil((byteSize(this.host.tables.typing, type) as f64) / 8),
+    ) as usize;
+    this.host.emit(`${had} = load ptr, ptr ${field}`);
+    this.host.emit(`${none} = icmp eq ptr ${had}, null`);
+    this.host.emit(`br i1 ${none}, label %${make}, label %${have}`);
+    this.host.startBlock(make);
+    this.host.emit(`${made} = call ptr @fsh_rt_alloc(i64 ${words * 8})`);
+    this.host.emit(
+      `${filled} = insertvalue ${ARRAY} { ptr null, i64 ${words}, i64 ${words} }, ptr ${made}, 0`,
+    );
+    this.host.emit(`store ${ARRAY} ${filled}, ptr ${field}`);
+    this.host.emit(`br label %${have}`);
+    this.host.startBlock(have);
+    this.host.emit(`${at} = load ptr, ptr ${field}`);
+    return at;
   }
 
   // Binds an object pattern's `...rest` to an object of the fields it names. A moving match takes

@@ -429,8 +429,8 @@ export const GIVEN_SENT = "sent";
 export const GIVEN_SENT_HAS = "sent given";
 
 // The frame field holding where the frame was when it last ran. A generator moves between
-// `next()` calls, and a binding pointing into its own frame, at a match's subject or a pattern's
-// copy, is moved with it on the next resume.
+// `next()` calls, and a reference its frame holds into itself, at a match's subject or a value
+// kept inline, is moved with it on the next resume.
 export const FRAME_AT = "frame at";
 
 export const INTEGERS: Record<Integer, { bits: usize; signed: boolean }> = {
