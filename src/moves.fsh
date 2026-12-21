@@ -407,6 +407,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   matchTemps: { place: string; start: usize; end: usize }[] = [];
   // Each `for...of` loop being checked, whose temporary iterable is dropped as control leaves it.
   loopTemps: LoopTemp[] = [];
+  // Where each loan a closure takes by borrowing a variable starts: its environment points at the
+  // variable itself, even one holding a reference.
+  slotLoans = new Set<usize>();
 
   constructor(cx: Mut<MoveCx<T, B, I>>, origins: Origin[]) {
     const instance = cx.instance;
@@ -4189,7 +4192,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         }
         if (this.sourceTemporary(cx, s))
           throw this.outlived(cx, s, cx.tables.arenas.localOf(holder).name);
-        const t = this.coercionOf(cx, s) ?? cx.instance.types.get(s)!;
+        const met = this.coercionOf(cx, s);
+        const t = this.metAs(cx, cx.instance.types.get(s)!, met);
         if (
           cx.tables.typing.holdsRef(t) &&
           (this.isRef(cx, t) || this.key(cx, s) === undefined)
@@ -4761,7 +4765,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const held = cx.tables.typing.rec(type).to;
       // Read at the type it was declared with, it is the reference it holds.
       const declared =
-        local !== undefined ? cx.tables.arenas.localOf(local).type : undefined;
+        local !== undefined
+          ? cx.tables.arenas.localOf(local).type
+          : e.kind === "member"
+            ? this.storedType(cx, e)
+            : undefined;
+      // A field holding a reference is narrowed as a variable is.
+      const narrowed =
+        narrowedLocal ||
+        (e.kind === "member" &&
+          declared !== undefined &&
+          cx.tables.typing.lower(declared) !== cx.tables.typing.lower(type));
       const declaredRef =
         declared === undefined
           ? undefined
@@ -4769,7 +4783,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             ? declared
             : cx.tables.typing.optionRef(declared);
       if (
-        narrowedLocal &&
+        narrowed &&
         declaredRef !== undefined &&
         cx.tables.typing.lower(cx.tables.typing.rec(declaredRef).to) ===
           cx.tables.typing.lower(target)
@@ -4777,7 +4791,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         return true;
       // An instance may read a type parameter as a union, which `T | undefined` flattens into.
       const heldAs = cx.tables.typing.lower(held);
-      if (narrowedLocal && this.isUnion(cx, heldAs)) return false;
+      if (narrowed && this.isUnion(cx, heldAs)) return false;
       const from = cx.tables.typing.lower(held);
       const want = cx.tables.typing.lower(target);
       return (
@@ -5316,7 +5330,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (from !== undefined) {
       let out: string[] = [];
       for (const s of from) {
-        const t = this.coercionOf(cx, s) ?? cx.instance.types.get(s)!;
+        const met = this.coercionOf(cx, s);
+        const t = this.metAs(cx, cx.instance.types.get(s)!, met);
         if (
           this.isRef(cx, t) ||
           (cx.tables.typing.holdsRef(t) && this.key(cx, s) === undefined)
@@ -6536,6 +6551,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   made(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     const parts = this.captured(cx, e);
+    for (const c of parts)
+      if (!c.held && c.from !== undefined) this.slotLoans.add(c.at.start);
     // A closure has its own checker, so what it stores through `this` is counted here.
     const closure = e.kind === "arrow" ? cx.instance.calls.get(e) : undefined;
     if (
@@ -6751,7 +6768,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Whether an expression's value is an array, or a reference to one.
   // A generator's variables live in the generator itself, which may move between `next()`
   // calls, so no reference into one may still be in use at a `yield`. What a reference
-  // parameter points to, and an array's elements, live elsewhere.
+  // parameter points to, and an array's elements, live elsewhere; a closure borrowing the
+  // parameter points at the parameter.
   /** @throws {CompileError} */
   stillBorrowed(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     if (this.state === null) return;
@@ -6770,7 +6788,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const local = n !== undefined ? this.byId.get(n as usize) : undefined;
       if (
         local === undefined ||
-        this.isRef(cx, cx.tables.arenas.localOf(local).type) ||
+        (this.isRef(cx, cx.tables.arenas.localOf(local).type) &&
+          !this.slotLoans.has(loan.start)) ||
         parts.slice(1).includes("[]")
       )
         continue;
