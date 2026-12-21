@@ -5033,6 +5033,13 @@ export class Typing {
     if (r.kind === "ref") return true;
     if (r.kind === "closure") return r.fields.length === 0;
     let parts: Type[] = [];
+    // Codegen boxes a union's large members when the union leads back to itself, and the walk
+    // doesn't follow a box, so such a union keeps its references out of reach.
+    if (
+      r.kind === "union" &&
+      this.holdsPart(t, (p) => this.kindOf(p) === "recursive")
+    )
+      return !this.holdsRef(t);
     if (r.kind === "union") parts = [...r.members];
     else if (r.kind === "array" || r.kind === "fixed") parts = [r.element];
     else if (r.kind === "object" || r.kind === "variant")
