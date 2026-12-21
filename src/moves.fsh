@@ -380,6 +380,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   afterBase = new Map<usize, State>();
   // What each `for...of` over an array reached through a reference holds while it runs.
   loopHolders = new Map<usize, LocalId>();
+  // What each loop's holder loops over, as its type.
+  loopsOver = new Map<LocalId, Type>();
   // How each match arm's block hands on what its `return`s give, as its match does.
   arms = new Map<usize, [Consumer | undefined, boolean]>();
   // The pass each enclosing loop is on.
@@ -1741,6 +1743,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }).localId;
     this.loopHolders.set(s.id, holder);
     this.last.set(holder, s.end as f64);
+    const over =
+      s.kind === "forOf" ? cx.instance.types.get(s.right) : undefined;
+    if (over !== undefined) this.loopsOver.set(holder, over);
     return holder;
   }
 
@@ -7405,11 +7410,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const parts = loan.place.split(".");
       const n = parseInt(parts[0]!);
       const local = n !== undefined ? this.byId.get(n as usize) : undefined;
+      // The object a generator method owns as `this` lies in the frame whole, where a resume
+      // moves the references it finds into it.
+      if (parts[0]! === "this" && cx.f.self?.owned === true) {
+        const self = cx.f.self.type;
+        if (!this.elsewhere(cx, self, true, parts, loan, e.end))
+          found = copyLoan(loan);
+        continue;
+      }
       if (
         local === undefined ||
         (this.isRef(cx, cx.tables.arenas.localOf(local).type) &&
           !this.slotLoans.has(loan.start)) ||
-        this.elsewhere(cx, local, parts, loan, e.end)
+        this.elsewhere(
+          cx,
+          cx.tables.arenas.localOf(local).type,
+          false,
+          parts,
+          loan,
+          e.end,
+        )
       )
         continue;
       found = copyLoan(loan);
@@ -7451,17 +7471,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Whether a place below a variable lives outside it, as the elements of a growable array, a
   // Map and a Set do. A fixed array's lie in the variable, also when a union or an optional
-  // field holds the array: a resume moves the references that reference variables and loops
-  // over arrays hold into the frame, and no other holder's.
+  // field holds the array: a resume moves the references into the frame that it finds, and no
+  // other holder's.
   elsewhere(
     cx: Ref<MoveCx<T, B, I>>,
-    local: LocalId,
+    root: Type,
+    whole: boolean,
     parts: Ref<string[]>,
     loan: Ref<Loan>,
     at: usize,
   ): boolean {
-    let types: Type[] = [cx.tables.arenas.localOf(local).type];
-    let inline = false;
+    let types: Type[] = [root];
+    let inline = whole;
     for (let i: usize = 1; i < parts.length; i++) {
       let next: Type[] = [];
       // Whether every collection this step may read keeps its elements on the heap, and
@@ -7487,16 +7508,37 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       types = next;
     }
-    if (!inline || loan.call !== undefined) return false;
-    for (const h of this.heldAt(loan, at)) {
-      const holder = cx.tables.arenas.localOf(h);
-      const arrayLoop =
-        holder.id >= SYNTHETIC &&
-        holder.id < SYNTHETIC * 2 &&
-        !this.generatorLoops.has(h);
-      if (!arrayLoop && !this.isRef(cx, holder.type)) return false;
+    if (!inline || (loan.call !== undefined && !whole)) return false;
+    // A holder in use that is the pointer itself is moved where the frame keeps it. Any other
+    // reads the pointer out of what it refers to or loops over, which some holder keeps, perhaps
+    // one not used again: then each must keep it where the resume finds it.
+    const used = this.heldAt(loan, at);
+    let direct = true;
+    for (const h of used) if (!this.shifted(cx, h, false)) direct = false;
+    if (direct) return true;
+    for (const h of loan.holders) {
+      // Nothing loops over a closure or a generator no longer used, or points into one.
+      const kind = cx.tables.typing.kindOf(cx.tables.arenas.localOf(h).type);
+      const sealed =
+        kind === "closure" || kind === "generator" || kind === "future";
+      if (sealed && !used.includes(h)) continue;
+      if (!this.shifted(cx, h, true)) return false;
     }
     return true;
+  }
+
+  // Whether a resume moves the pointer a holder was given into the frame: a reference variable
+  // and an array loop keep one themselves. With `within`, also one that a value the holder keeps
+  // or refers to has where the resume's walk reaches it.
+  shifted(cx: Ref<MoveCx<T, B, I>>, h: LocalId, within: boolean): boolean {
+    const holder = cx.tables.arenas.localOf(h);
+    if (this.generatorLoops.has(h) || holder.id >= SYNTHETIC * 3) return false;
+    const loop = holder.id >= SYNTHETIC && holder.id < SYNTHETIC * 2;
+    const type = loop ? this.loopsOver.get(h) : holder.type;
+    if (type === undefined) return false;
+    const held = this.deref(cx, type);
+    if (!cx.tables.typing.holdsRef(held)) return loop || this.isRef(cx, type);
+    return within && cx.tables.typing.shiftable(held);
   }
 
   // What a value of one of these types may be: each member of a union, and what a reference

@@ -770,11 +770,14 @@ function frameOf(
   }
   const made = tables.typing.rec(generator);
   // A generator moves between `next()` calls, taking along a loop's reference to a fixed array it
-  // holds, and a variable's into one; an async one also tells a move made while it awaits.
+  // holds, and a variable's into one or into the object it owns as `this`; an async one also
+  // tells a move made while it awaits.
   let moving = made.kind === "generator" && made.async === true;
   if (made.kind === "generator" && !moving) {
     let seen = new TypeSet<Type>();
     for (const f of fields) if (namesFixed(tables, f.type, seen)) moving = true;
+    if (self !== undefined && !self.constructor && self.owned === true)
+      moving = true;
   }
   if (copies.size > 0 || matches.size > 0 || moving)
     fields.push({ name: FRAME_AT, type: "usize" });

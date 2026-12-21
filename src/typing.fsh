@@ -5017,6 +5017,38 @@ export class Typing {
     return false;
   }
 
+  // Whether each reference a value of `t` holds lies where a generator that moved finds it and
+  // moves it too: among the value's own fields, a union's members and an array's elements. A Map,
+  // another generator and a boxed or recursive value keep theirs out of its reach, and a closure
+  // keeps the address of what it borrows whatever its captures' types say.
+  shiftable(this: Ref<this>, t: Type): boolean {
+    let within: Type[] = [];
+    return this.shiftableIn(t, within);
+  }
+
+  private shiftableIn(t: Type, within: Mut<Type[]>): boolean {
+    if (typeof t === "string") return true;
+    if (within.includes(t)) return !this.holdsRef(t);
+    const r = this.recRef(t);
+    if (r.kind === "ref") return true;
+    if (r.kind === "closure") return r.fields.length === 0;
+    let parts: Type[] = [];
+    if (r.kind === "union") parts = [...r.members];
+    else if (r.kind === "array" || r.kind === "fixed") parts = [r.element];
+    else if (r.kind === "object" || r.kind === "variant")
+      parts = r.fields.map((f) => f.type);
+    else if (r.kind === "class") {
+      parts = r.fields.map((f) => f.type);
+      if (r.base !== undefined) parts.push(r.base);
+    } else return !this.holdsRef(t);
+    within.push(t);
+    let reached = true;
+    for (const part of parts)
+      if (!this.shiftableIn(part, within)) reached = false;
+    within.pop();
+    return reached;
+  }
+
   // The signatures of callbacks that run while a lock is held, so their bodies can't await; and
   // of those changing a shared value, whose interior-mutable parts others borrow unlocked.
   lockCallbacks = new TypeMap<FunctionType, string>();
