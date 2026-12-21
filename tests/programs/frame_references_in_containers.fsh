@@ -492,3 +492,61 @@ class G {
 function main() {
   for (const v of new G(5).run()) console.log(v);
 }
+
+// case: reference_in_a_boxed_member_of_a_recursive_union_across_yield
+// error: a reference into 'arr[...]' is still in use at this 'yield'
+// A union that leads back to itself keeps a large member behind a pointer, which the walk that
+// moves a generator's references doesn't follow.
+class N {
+  v: i64;
+  name: string;
+  constructor(v: i64, name: string) {
+    this.v = v;
+    this.name = name;
+  }
+}
+type L = { d: i64; next: L | null };
+type Big = {
+  kind: "v";
+  r: Ref<N>;
+  s: string;
+  a: i64;
+  b: i64;
+  c: i64;
+  d: i64;
+  e: i64;
+  f: i64;
+};
+type U = Big | { kind: "l"; l: L };
+function* go(k: i64): Generator<i64> {
+  const arr: FixedArray<N, 2> = [new N(k, "a"), new N(k + 1, "b")];
+  const u: U = {
+    kind: "v",
+    r: arr[1],
+    s: "x",
+    a: k,
+    b: k,
+    c: k,
+    d: k,
+    e: k,
+    f: k,
+  };
+  yield 0;
+  if (u.kind === "v") yield u.r.v;
+}
+function step<G extends Generator<i64>>(g: Mut<G>): boolean {
+  const a = g.next();
+  if (a.done === false) {
+    console.log(a.value);
+    return true;
+  }
+  return false;
+}
+function main() {
+  let g = go(5);
+  step(g);
+  let hs = [g];
+  for (let i = 0; i < 40; i++) hs.push(go(5));
+  let h = hs.shift()!;
+  while (step(h)) {}
+}
