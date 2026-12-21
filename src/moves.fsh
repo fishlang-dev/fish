@@ -36,6 +36,7 @@ import { bindings } from "./match.fsh";
 import { rustClassOf } from "./rust.fsh";
 import {
   EMBEDDED,
+  bare,
   readsFrom,
   redundantBang,
   type ClassType,
@@ -96,6 +97,9 @@ type Loan = {
   callAt?: usize;
   loop?: boolean;
   guard?: boolean;
+  // On a copy made for a loop or an await: the expression lent as it, whose copy codegen keeps in
+  // the frame once a pause comes while the loan is live.
+  keep?: usize;
 };
 
 // The places moved, and the loans made, on the way here, or null where control can't reach.
@@ -310,6 +314,7 @@ export function checkMoves<
   keeps: boolean;
   preempts: Set<usize>;
   moves: Set<usize>;
+  lentAcross: Set<usize>;
 } {
   let cx = new MoveCx<T, B, I>(tables, f, statements, instance);
   let checker = new MoveChecker<T, B, I>(cx, origins);
@@ -321,6 +326,7 @@ export function checkMoves<
     keeps: checker.keepsInThis,
     preempts: checker.preempts,
     moves: checker.moveStarts,
+    lentAcross: checker.lentAcross,
   };
 }
 
@@ -386,6 +392,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   byId = new Map<usize, LocalId>();
   // What `this` keeps stays held to the end of the body, and after it.
   kept: LocalId;
+  // Stands for an `await` while what its future borrows is gathered, and whether that is under way:
+  // the gathering is undone, and logs nothing.
+  pausing: LocalId;
+  gathering = false;
+  // The holders of the `for...of` loops over a generator, which runs across the body's pauses.
+  generatorLoops = new Set<LocalId>();
+  // The expressions lent as copies to a future or a generator that runs across a pause, by node
+  // id: a coroutine keeps each copy in its frame, as a paused one keeps no other slot.
+  lentAcross = new Set<usize>();
   // The enclosing call argument currently being evaluated, for borrow-preferring diagnostics.
   callArg: { target: InstanceId; param: usize; argId: usize } | undefined =
     undefined;
@@ -448,6 +463,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       id: SYNTHETIC * 3,
     }).localId;
     last.set(kept, FOREVER);
+    this.pausing = cx.tables.arenas.addLocal({
+      name: "await",
+      type: "void",
+      mutable: false,
+      param: false,
+      id: SYNTHETIC * 4,
+    }).localId;
     this.origins = origins;
     this.coercions = coercions;
     this.last = last;
@@ -1325,9 +1347,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.expr(cx, s.right, consumer("moves.movedForOf", [PLACE]));
           // What the generator borrows stays lent until the loop ends.
           const holder = this.loopHolder(cx, s);
+          this.generatorLoops.add(holder);
           if (this.key(cx, s.right) !== undefined)
             this.inherit(cx, holder, s.right);
           else this.hold(cx, holder, s.right);
+          // Each pass of a `for await` loop pauses for the generator's next value.
+          if (s.await) this.suspended(cx, s.right, "await");
           // A reference it yields borrows what the generator does, as long as the loop's holder.
           const eachLocal = cx.instance.locals.getById(s.left.id)!;
           if (
@@ -2105,6 +2130,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (e.op === "await") {
           // The future runs across suspensions, after this statement's temporaries are gone.
           this.awaited(cx, e.operand);
+          this.copiesAwaited(cx, e.operand);
           this.suspended(cx, e, "await");
           this.expr(cx, e.operand, consumer("moves.movedAwait", [PLACE]));
           // An awaited async call raises what it throws here, where the await finishes it.
@@ -4343,7 +4369,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Adds to the session's log, when it keeps one. Nothing the check does reads it back.
   log(cx: Mut<MoveCx<T, B, I>>, event: BorrowEvent): void {
-    if (cx.tables.session.borrows !== undefined)
+    if (cx.tables.session.borrows !== undefined && !this.gathering)
       cx.tables.session.borrows.push(event);
   }
 
@@ -4494,7 +4520,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const shared = this.isRef(cx, result) && this.takenShared(cx, e, s);
           this.lend(cx, place, mutable && !shared, at, holder);
           this.inherit(cx, holder, s);
-          if (this.throughUnion(cx, s)) this.keptCopy(cx, holder, s);
+          if (this.throughUnion(cx, s))
+            this.keptCopy(cx, holder, s, met !== undefined ? s : undefined);
         } else this.temporary(cx, holder, s);
       }
       return;
@@ -4591,7 +4618,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       !this.inPlace(cx, e, to) &&
       !(this.sameReferent(cx, e, to) && this.heldThrough(cx, holder, outer, e))
     )
-      this.keptCopy(cx, holder, e);
+      this.keptCopy(cx, holder, e, outer);
   }
 
   // A holder of a reference to a temporary or a copy holds that. A copy of what a place's
@@ -4599,18 +4626,39 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // of its expression fills again, which a suspended frame doesn't keep: a reference into it is
   // held as a loan on that slot, which may not be made again, or cross an `await` or `yield`,
   // while the reference is still used. A `for...of` loop over such a copy holds it only while the
-  // loop runs.
+  // loop runs. A coroutine's loop, or an `await`, that pauses while it holds one has the frame
+  // keep the copy, where codegen can: `lent` is the argument lent by reference as the copy.
   /** @throws {CompileError} */
   keptCopy(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     holder: LocalId,
     e: Ref<Expr>,
+    lent: Ref<Expr> | undefined,
   ): void {
     const id = cx.tables.arenas.localOf(holder).id;
+    const place = this.key(cx, e) !== undefined;
     const copy =
-      this.key(cx, e) !== undefined && !(id >= SYNTHETIC && id < SYNTHETIC * 2);
+      place &&
+      holder !== this.pausing &&
+      !(id >= SYNTHETIC && id < SYNTHETIC * 2);
     const read = this.throughUnion(cx, e);
+    if (
+      place &&
+      (holder === this.pausing || this.generatorLoops.has(holder)) &&
+      (cx.f.generator === true || cx.f.async === true)
+    ) {
+      let loan: Loan = {
+        place: `${read ? COPY : CONVERTED}${e.start}`,
+        mutable: false,
+        start: e.start,
+        end: e.end,
+        holders: new Set<LocalId>([holder]),
+      };
+      if (lent !== undefined && this.keepable(cx, lent)) loan.keep = lent.id;
+      if (this.state !== null)
+        this.state.loans.set((e.start as f64) + 0.75, loan);
+    }
     if (copy && this.state !== null) {
       const key = (e.start as f64) + 0.75;
       const had = this.state.loans.get(key);
@@ -4638,19 +4686,102 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.temporary(cx, holder, e);
   }
 
-  // A suspended frame doesn't keep the slots copies are made in, so no reference into one may be
-  // used after an `await` or a `yield`.
+  // Whether codegen can keep the copy `e` is lent as in the frame: `e` is a path of fields from a
+  // variable, so making the copy evaluates nothing else that could take the frame's buffer.
+  keepable(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull") return this.keepable(cx, e.expr);
+    if (e.kind === "as") return this.keepable(cx, e.expr);
+    if (e.kind === "satisfies") return this.keepable(cx, e.expr);
+    if (e.kind === "member")
+      return !cx.instance.calls.has(e) && this.keepable(cx, e.object);
+    return e.kind === "ident" || e.kind === "this";
+  }
+
+  // An awaited future runs across pauses, so each copy it borrows is kept in the frame, or else
+  // refused: what the future would hold is gathered as a variable given it would hold it, and the
+  // gathering undone.
   /** @throws {CompileError} */
-  suspended(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>, what: string): void {
+  copiesAwaited(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+    if (this.state === null || this.gathering) return;
+    // A call that borrows nothing lends no copy.
+    if (
+      e.kind === "call" &&
+      !cx.instance.borrowsFrom.has(e) &&
+      !cx.tables.combinedCalls.has(e)
+    )
+      return;
+    const before = copyState(this.state);
+    this.gathering = true;
+    try {
+      this.gather(cx, e);
+    } catch (_e) {
+      // Whatever stops the gathering is reported where the operand itself is checked.
+    }
+    this.gathering = false;
+    let unkept: CompileError | undefined = undefined;
+    if (this.state !== null)
+      for (const loan of this.state.loans.values()) {
+        if (!loan.place.startsWith(COPY) || !loan.holders.has(this.pausing))
+          continue;
+        if (loan.keep !== undefined) this.lentAcross.add(loan.keep!);
+        else if (unkept === undefined)
+          unkept = catalogued(
+            "E0204",
+            loan.place.startsWith(CONVERTED)
+              ? "moves.convertedAfterSuspend"
+              : "moves.copyAfterSuspend",
+            ["await"],
+            loan.start,
+            loan.end,
+          );
+      }
+    this.state = before;
+    if (unkept !== undefined) throw unkept;
+  }
+
+  // Has the stand-in for an `await` hold what its future borrows: for a combinator's future, what
+  // each future in its list does.
+  /** @throws {CompileError} */
+  gather(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+    if (
+      cx.tables.combinedCalls.has(e) &&
+      e.kind === "call" &&
+      e.args.length > 0
+    ) {
+      const list: Ref<Expr> = e.args[0]!;
+      if (list.kind === "array") {
+        for (const x of list.elements) if (x !== undefined) this.gather(cx, x);
+        return;
+      }
+    }
+    this.hold(cx, this.pausing, e);
+  }
+
+  // A suspended frame doesn't keep the slots copies are made in, so no reference into one may be
+  // used after an `await` or a `yield`, but into one the frame is made to keep.
+  /** @throws {CompileError} */
+  suspended(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    what: string,
+  ): void {
     if (this.state === null) return;
     for (const loan of this.state.loans.values()) {
       // A copy a pattern's name points at is in the frame, until the pattern runs again.
-      if (
-        !loan.place.startsWith(COPY) ||
-        loan.place.startsWith(MATCHED) ||
-        !this.live(cx, loan, e.end)
-      )
+      if (!loan.place.startsWith(COPY) || loan.place.startsWith(MATCHED))
         continue;
+      // A loop over a generator holds what it lent through a pause that ends where the loop
+      // does, as the one `yield*` makes does.
+      let held = this.live(cx, loan, e.end);
+      for (const h of loan.holders)
+        if (this.generatorLoops.has(h) && this.last.get(h) === (e.end as f64))
+          held = true;
+      if (!held) continue;
+      if (loan.keep !== undefined) {
+        this.lentAcross.add(loan.keep!);
+        continue;
+      }
       throw catalogued(
         "E0204",
         loan.place.startsWith(CONVERTED)
@@ -5243,6 +5374,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     )
       return this.unwrapsCopy(cx, e) || this.unionOnPath(cx, e.expr);
     if (e.kind !== "member") return false;
+    // What a narrowed reference field points at is read out of a copy, where that is what the
+    // field read as narrowed points at.
+    const through = bare(e.object);
+    if (
+      cx.instance.narrowedFields?.has(through) === true &&
+      this.places(cx).narrowedPointer(through) === false
+    )
+      return true;
     const holder = cx.instance.types.get(e.object);
     // A field every member holds in the payload is read where the member the union holds keeps it.
     const union = holder !== undefined ? this.deref(cx, holder) : undefined;
@@ -5399,10 +5538,25 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const concrete = cx.tables.typing.lower(held);
     if (typeof concrete === "string") return cx.instance.types.get(e);
     const kind = cx.tables.typing.kindOf(concrete);
-    if (kind === "union" || kind === "param") return cx.instance.types.get(e);
+    if (kind === "param") return cx.instance.types.get(e);
+    // A field holding a union, narrowed to one member, keeps the member's field as that member
+    // declares it, as a narrowed variable does.
+    const member = kind === "union" ? this.memberRead(cx, e.object) : concrete;
+    if (member === undefined || typeof member === "string")
+      return cx.instance.types.get(e);
     return (
-      cx.tables.typing.field(concrete, e.name)?.type ?? cx.instance.types.get(e)
+      cx.tables.typing.field(member, e.name)?.type ?? cx.instance.types.get(e)
     );
+  }
+
+  // The object or class a place holding a union is read as, once a check narrowed it to that.
+  memberRead(cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): Type | undefined {
+    const read = cx.instance.types.get(e);
+    if (read === undefined) return undefined;
+    const member = cx.tables.typing.lower(this.deref(cx, read));
+    if (typeof member === "string") return undefined;
+    const kind = cx.tables.typing.kindOf(member);
+    return kind === "object" || kind === "class" ? member : undefined;
   }
 
   // The type a path's value has in this instance. A field, or a tuple's element, read through a
@@ -7961,6 +8115,7 @@ function copyLoan(l: Ref<Loan>): Loan {
   if (l.callAt !== undefined) out.callAt = l.callAt;
   if (l.loop !== undefined) out.loop = l.loop;
   if (l.guard !== undefined) out.guard = l.guard;
+  if (l.keep !== undefined) out.keep = l.keep;
   return out;
 }
 

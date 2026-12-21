@@ -562,12 +562,13 @@ export class Futures<H extends CodegenHost> {
     return v;
   }
 
-  // A coroutine that finishes frees the buffers its pattern copies live in and leaves their
-  // fields empty: a task that ends is never dropped, and a frame dropped later finds nothing.
+  // A coroutine that finishes frees the buffers its pattern copies, and the copies it lent across
+  // a pause, live in and leaves their fields empty: a task that ends is never dropped, and a frame
+  // dropped later finds nothing.
   releaseCopies(this: Mut<this>): void {
     const frame = this.host.cur().frame;
     if (frame === undefined) return;
-    const slots = [...frame.copies.values()];
+    const slots = [...frame.copies.values(), ...frame.lent.values()];
     for (const i of slots) {
       const [held, data] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${held} = load ${ARRAY}, ptr %copy${i}`);

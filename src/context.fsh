@@ -818,9 +818,14 @@ export interface Context {
   ): void;
   /** @throws {CompileError} */
   value(this: Mut<this>, given: Ref<Expr>): Type;
-  // An object literal with computed keys, as the same literal with each key's name written.
+  // An object literal with computed keys, as the same literal with each key's name written, and
+  // each shorthand naming a narrowed reference written out; `writesOut` is whether it has one.
   /** @throws {CompileError} */
   keyed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "object" }>>): Expr;
+  writesOut(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+  ): boolean;
   // The name a computed key gives: a literal's, or one a const, an `as const` value or an enum
   // member holds, as its literal type says.
   /** @throws {CompileError} */
@@ -1187,6 +1192,8 @@ export class ExpressionsState {
   bindingTest: usize | undefined = undefined;
   // Objects of index expressions already checked, which their next read takes as checked.
   once = new Set<usize>();
+  // Whether `keyed` wrote out a shorthand, so a copy of a literal made since may hold it as written.
+  wroteOut = false;
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.
   subarrays = new NodeMap<Expr, string>();
   // Variables read as declared, whatever a check or assignment narrowed them to.

@@ -2575,8 +2575,14 @@ export class Statements<H extends CodegenHost> {
 
   // Where a coroutine keeps the copy a binding points at across a pause: a buffer made the first
   // time the name is bound, which the frame owns as the array at `field` and frees with itself.
-  // The frame moves with its generator between `next()` calls, and the buffer doesn't.
-  keptCopy(this: Mut<this>, field: string, type: Type): string {
+  // The frame moves with its generator between `next()` calls, and the buffer doesn't. It holds
+  // `least` words where that is more than the type takes.
+  keptCopy(
+    this: Mut<this>,
+    field: string,
+    type: Type,
+    least: usize = 0,
+  ): string {
     const [had, none, made, filled, at] = [
       this.host.temp(),
       this.host.temp(),
@@ -2586,9 +2592,12 @@ export class Statements<H extends CodegenHost> {
     ];
     const [make, have] = [this.host.label(), this.host.label()];
     const words = Math.max(
-      1,
-      Math.ceil((byteSize(this.host.tables.typing, type) as f64) / 8),
-    ) as usize;
+      least,
+      Math.max(
+        1,
+        Math.ceil((byteSize(this.host.tables.typing, type) as f64) / 8),
+      ) as usize,
+    );
     this.host.emit(`${had} = load ptr, ptr ${field}`);
     this.host.emit(`${none} = icmp eq ptr ${had}, null`);
     this.host.emit(`br i1 ${none}, label %${make}, label %${have}`);
