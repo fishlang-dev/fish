@@ -673,8 +673,12 @@ export class Places<I extends Instance> {
   // Whether a field a check narrowed is read where it lives, in its union's payload or as the whole
   // field, which a type argument may store as the one member its bound lets a check narrow it to.
   private inPlace(this: Mut<this>, e: Ref<Expr>): boolean {
-    const held = this.heldAs(e);
     const read = this.typeOf(e);
+    // Stored as the union the check saw, it holds the very member the check left, whichever others
+    // would fit that member's type too. What a reference points at is `narrowedPointer`'s to say.
+    if (this.typing.kindOf(read) !== "ref" && this.storedAsDeclared(e))
+      return true;
+    const held = this.heldAs(e);
     return held !== undefined && keptAsRead(this.typing, held, read);
   }
 
@@ -688,16 +692,31 @@ export class Places<I extends Instance> {
     const read = this.typeOf(e);
     const to = this.typing.recOf(read);
     if (held === undefined || to?.kind !== "ref") return undefined;
-    // An Option of a reference holds the reference itself, which the check read out of it.
-    let from: Type | undefined = undefined;
-    for (const m of membersOf(this.typing, held)) {
-      if (this.typing.kindOf(m) !== "ref") continue;
-      if (from !== undefined) return undefined;
-      from = m;
+    const pointee = this.pointeeIn(held);
+    if (pointee === undefined) return undefined;
+    // Pointing at the union the check saw, it points at the very member the check left.
+    const declared = this.instance.narrowedFields?.get(e);
+    const seen = declared !== undefined ? this.pointeeIn(declared) : undefined;
+    if (
+      seen !== undefined &&
+      this.typing.kindOf(to.to) !== "union" &&
+      this.typing.lower(pointee) === this.typing.lower(seen)
+    )
+      return true;
+    return keptAsRead(this.typing, pointee, to.to);
+  }
+
+  // What the one reference in a type points at. An Option of a reference holds the reference
+  // itself, which a check reads out of it.
+  private pointeeIn(this: Mut<this>, t: Type): Type | undefined {
+    let to: Type | undefined = undefined;
+    for (const m of membersOf(this.typing, t)) {
+      const r = this.typing.recOf(m);
+      if (r?.kind !== "ref") continue;
+      if (to !== undefined) return undefined;
+      to = r.to;
     }
-    const pointer = from !== undefined ? this.typing.recOf(from) : undefined;
-    if (pointer?.kind !== "ref") return undefined;
-    return keptAsRead(this.typing, pointer.to, to.to);
+    return to;
   }
 
   // Whether a field a check narrowed to one member is stored as the union the check saw.
@@ -727,6 +746,8 @@ export class Places<I extends Instance> {
   inPayload(this: Mut<this>, e: Ref<Expr>): boolean {
     if (this.storedAsDeclared(e)) return true;
     if (this.instance.narrowedFields?.has(e) !== true) return false;
+    // A reference read as one to the member the check left already points at that member.
+    if (this.narrowedPointer(e) === true) return true;
     const read = this.typeOf(e);
     if (this.typing.kindOf(read) === "union") return false;
     const held = this.heldAs(e);

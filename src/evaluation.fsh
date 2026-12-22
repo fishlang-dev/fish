@@ -1511,16 +1511,19 @@ export class Evaluation<H extends CodegenHost> {
     if (this.host.kindOf(referent2) === "shared")
       return this.invocation().sharedField(target)[2];
     const holder = this.stored(target.object);
-    const object = this.host.tables.typing.unfold(
-      this.host.referent(holder),
-    ) as ObjectType | ClassType;
+    const inside = this.host.tables.typing.unfold(this.host.referent(holder));
+    // The caller's value may be stored with no such field: an optional one it leaves out, or any
+    // where a check rules out what it stores.
     if (
-      this.host.kindOf(object) === "union" &&
-      !this.allHold(object, target.name)
+      typeof inside === "string" ||
+      (this.host.kindOf(inside) === "union"
+        ? !this.allHold(inside, target.name)
+        : this.host.tables.typing.field(inside, target.name) === undefined)
     ) {
       this.host.deferred(heldAsSeveral(target.name, target));
       return "null";
     }
+    const object = inside as ObjectType | ClassType;
     // A reference narrowed to some members of its union still points at the whole union.
     const local =
       target.object.kind === "ident"

@@ -15,6 +15,7 @@ import {
   YIELD_NOW,
   isInteger,
   isNumeric,
+  TypeSet,
   bare as bareOf,
   type DynType,
   type SharedType,
@@ -758,7 +759,8 @@ export class Coercion<C extends Context> {
       const unfolded = this.ctx.tables().typing.unfolded(storedHere);
       if (
         this.ctx.tables().typing.lower(unfolded) !==
-        this.ctx.tables().typing.lower(declared)
+          this.ctx.tables().typing.lower(declared) &&
+        !this.neverHeld(e)
       )
         return false;
     }
@@ -808,39 +810,140 @@ export class Coercion<C extends Context> {
 
   // Whether a place is read only where a check found what its storage never holds, as one that rules
   // out `i64` is where the caller stores an `i64`: the code never runs, so its changes lose nothing.
-  private neverHeld<A extends Lifetime>(
-    this: Mut<this>,
-    given: Ref<Expr, A>,
-  ): boolean {
-    let at: Ref<Expr, A> = bareOf(given);
-    while (true) {
-      const read = this.ctx.instance().types.get(at);
-      if (
-        read !== undefined &&
-        this.ctx.instance().narrowedFields?.get(at) !== undefined
-      ) {
-        let kept: Type | undefined = undefined;
-        try {
-          kept = this.stored(at);
-        } catch (_e) {
-          // Below a union each member may store it as another type, so the holder decides.
-        }
-        if (kept !== undefined) {
-          const held = this.ctx.tables().typing.unfolded(kept);
-          const members: Type[] = [
-            ...membersOf(this.ctx.tables().typing, held),
-          ];
-          let fits = false;
-          for (const m of members) {
-            const stands = this.ctx.tables().typing.unfolded(m);
-            if (this.ctx.tables().typing.fits(stands, read)) fits = true;
-          }
-          if (!fits) return true;
-        }
-      }
-      if (at.kind !== "member" && at.kind !== "index") return false;
-      at = bareOf(partOf(at));
+  private neverHeld(this: Mut<this>, given: Ref<Expr>): boolean {
+    return this.heldWhere(given)?.length === 0 && !this.readsEndlessly(given);
+  }
+
+  // Whether reading a place converts another member of a union to one that holds itself, which has
+  // no end: codegen writes that read out even where it never runs.
+  private readsEndlessly(this: Mut<this>, given: Ref<Expr>): boolean {
+    const at = bareOf(given);
+    const read = this.ctx.instance().types.get(at);
+    const declared = this.ctx.instance().narrowedFields?.get(at);
+    if (declared !== undefined && read !== undefined) {
+      const to = this.standing(read);
+      if (to.length === 1 && this.holdsItself(to[0]!, new TypeSet<Type>()))
+        for (const m of this.standing(declared))
+          if (m !== to[0]! && this.ctx.tables().typing.fits(m, to[0]!))
+            return true;
     }
+    if (at.kind !== "member" && at.kind !== "index") return false;
+    return this.readsEndlessly(partOf(at));
+  }
+
+  // Whether a type's fields, at any depth, hold one that holds itself.
+  private holdsItself(t: Type, seen: Mut<TypeSet<Type>>): boolean {
+    if (typeof t === "string" || seen.has(t)) return false;
+    seen.add(t);
+    const r = this.ctx.typing().rec(t);
+    if (r.kind === "recursive") return true;
+    if (r.kind === "union")
+      return r.members.some((m) => this.holdsItself(m, seen));
+    if (r.kind !== "object" && r.kind !== "class") return false;
+    return r.fields.some((f) => this.holdsItself(f.type, seen));
+  }
+
+  // The types a place may be stored as where the code reading it runs, or undefined where they
+  // aren't known. A check on the way leaves only the members its answer is true of, and none are
+  // left where no value the caller can store gets past it.
+  private heldWhere(this: Mut<this>, given: Ref<Expr>): Type[] | undefined {
+    const at = bareOf(given);
+    const read = this.ctx.instance().types.get(at);
+    const declared = this.ctx.instance().narrowedFields?.get(at);
+    const seen = declared ?? read;
+    let held: Type[] | undefined = seen === undefined ? undefined : [seen];
+    if (at.kind === "member" || at.kind === "index") {
+      const holder = bareOf(partOf(at));
+      const within = this.heldWhere(holder);
+      if (within !== undefined && within.length === 0) return within;
+      if (at.kind === "member" && within !== undefined) {
+        const holderRead = this.ctx.instance().types.get(holder);
+        // Read as one of several types, a holder is made into that member first, and its field into
+        // the member's field, which then may go into another member than the stored one would.
+        if (holderRead !== undefined && this.present(holderRead).length === 1)
+          held = this.fieldAmong(within, at.name) ?? held;
+      }
+    }
+    if (declared === undefined || read === undefined || held === undefined)
+      return held;
+    let left: Type[] = [];
+    for (const h of held) {
+      const whole = this.ctx.tables().typing.unfolded(h);
+      // An `unknown` may hold whatever a check finds in it.
+      if (this.ctx.tables().typing.isUnknown(whole)) left.push(read);
+      for (const m of membersOf(this.ctx.tables().typing, whole))
+        if (this.mayRead(m, declared, read)) left.push(m);
+    }
+    return left;
+  }
+
+  // The types a holder may be, through a reference and past an empty one, each as it stands.
+  private present(this: Mut<this>, t: Type): Type[] {
+    const low = this.ctx.tables().typing.lower(t);
+    const r = recOf(this.typing(), low);
+    const to = r?.kind === "ref" ? this.ctx.tables().typing.lower(r.to) : low;
+    const whole = this.ctx.tables().typing.unfolded(to);
+    let out: Type[] = [];
+    for (const m of membersOf(this.ctx.tables().typing, whole))
+      if (m !== "null") out.push(this.ctx.tables().typing.unfold(m));
+    return out;
+  }
+
+  // The types holders store a field as, or undefined if one has no such field of its own.
+  private fieldAmong(
+    this: Mut<this>,
+    holders: Ref<Type[]>,
+    name: string,
+  ): Type[] | undefined {
+    let out: Type[] = [];
+    for (const h of holders) {
+      for (const m of this.present(h)) {
+        const found =
+          typeof m === "string" ? undefined : this.typing().field(m, name);
+        if (found === undefined) return undefined;
+        out.push(found.type);
+      }
+    }
+    return out;
+  }
+
+  // Whether a value stored as `m`, in a field declared as `declared`, may be one a check left as
+  // `read`. Reading it makes it the first member it fits, as codegen does, and the checks see that
+  // member: one with more fields fits a member with fewer, but isn't read as it.
+  private mayRead(
+    this: Mut<this>,
+    m: Type,
+    declared: Type,
+    read: Type,
+  ): boolean {
+    const union = this.ctx.tables().typing.lower(declared);
+    const stands = this.ctx.tables().typing.unfold(m);
+    if (kindOf(this.typing(), union) === "union") {
+      const low = this.ctx.tables().typing.lower(m);
+      const into = this.ctx.tables().typing.membersFor(low, union as UnionType);
+      const left = this.standing(read);
+      const all = this.standing(union);
+      if (into.length > 0 && left.every((l) => all.includes(l))) {
+        const as = this.standing(into[0]!);
+        // A member holding several types itself may be read as any of them.
+        if (as.length === 1) return left.includes(as[0]!);
+      }
+    }
+    for (const x of membersOf(this.ctx.tables().typing, stands))
+      if (this.ctx.tables().typing.fits(x, read)) return true;
+    return false;
+  }
+
+  // What each member of a type stands for, lowered, so that two spellings of one compare equal.
+  private standing(this: Mut<this>, t: Type): Type[] {
+    const low = this.ctx.tables().typing.lower(t);
+    const whole = this.ctx.tables().typing.unfold(low);
+    let out: Type[] = [];
+    for (const m of membersOf(this.ctx.tables().typing, whole)) {
+      const stands = this.ctx.tables().typing.unfold(m);
+      out.push(this.ctx.tables().typing.lower(stands));
+    }
+    return out;
   }
 
   // Whether a place itself, where a check narrowed it, is stored as what it is read as.
