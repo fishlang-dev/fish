@@ -79,7 +79,7 @@ import {
   type Suppression,
 } from "./suppress.fsh";
 import { bindings, lowerPattern, made } from "./match.fsh";
-import { needsDrop } from "./places.fsh";
+import { needsDrop, PlaceFaults, Places } from "./places.fsh";
 import {
   inferable,
   inferModes,
@@ -239,7 +239,12 @@ import {
   emptyTables,
 } from "./arenas.fsh";
 import { callbacksOnlyCalled, type Uses } from "./callbacks.fsh";
-import { ContextState, ExpressionsState, type Call } from "./context.fsh";
+import {
+  ContextState,
+  ExpressionsState,
+  wrapsPlace,
+  type Call,
+} from "./context.fsh";
 import {
   type BodyHost,
   BodyState,
@@ -484,52 +489,50 @@ function copyScope(scope: Ref<Map<string, Type>>): Map<string, Type> {
 // What a loop keeps of what it iterates over. An array it borrows is kept as a view with the
 // array's layout that owns nothing, so dropping the frame leaves the array to its owner, and
 // moving the generator doesn't leave a pointer to the frame behind.
-function iterated(
-  typing: Mut<Typing>,
-  instance: Ref<Instance>,
-  e: Ref<Expr>,
-): Type {
+function iterated(tables: Mut<Tables>, id: InstanceId, e: Ref<Expr>): Type {
+  if (loopedInPlace(tables, id, e))
+    return tables.typing.refType(
+      tables.arenas.instanceOf(id).types.get(e)!,
+      false,
+    );
+  const instance = tables.arenas.instanceOf(id);
   const type = instance.coercions.get(e) ?? instance.types.get(e)!;
   if (typeof type === "string") return type;
-  const r = typing.rec(type);
-  // A fixed array it borrows is kept as a pointer to where it lives.
-  if (r.kind === "fixed" && plainPlace(typing, instance, e))
-    return typing.refType(type, false);
+  const r = tables.typing.rec(type);
   // A Map or a Set it borrows is kept as its table's pointer, owning nothing.
   if (r.kind === "map")
     return borrowed(instance, e) || type !== instance.types.get(e)
-      ? typing.refType(type, false)
+      ? tables.typing.refType(type, false)
       : type;
   // One reached through a reference a call gave is read where that points, as one named is.
-  const lent = typing.kindOf(instance.types.get(e)) === "ref";
+  const lent = tables.typing.kindOf(instance.types.get(e)) === "ref";
   if (r.kind !== "array" || !(lent || borrowed(instance, e))) return type;
-  const element = typing.refType(r.element, false);
-  return typing.objectType([
+  const element = tables.typing.refType(r.element, false);
+  return tables.typing.objectType([
     { name: "a", type: element },
     { name: "b", type: "i64" },
     { name: "c", type: "i64" },
   ]);
 }
 
-// Whether a value lives where codegen can point at it for as long as a loop runs: a variable,
-// `this`, a reference, or a field of an object or instance, or an element, of one. A field read
-// through a shared value or a Dyn, or out of an Option, is a copy of its own.
-function plainPlace(
-  typing: Ref<Typing>,
-  instance: Ref<Instance>,
+// Whether a loop runs over a fixed array where it lives, so its frame keeps a pointer to it.
+function loopedInPlace(
+  tables: Mut<Tables>,
+  id: InstanceId,
   e: Ref<Expr>,
 ): boolean {
-  if (typing.kindOf(instance.types.get(e)) === "ref") return true;
-  if (e.kind === "ident" || e.kind === "this") return true;
-  if (e.kind !== "member" && e.kind !== "index") return false;
-  if (e.kind === "member" && instance.calls.has(e)) return false;
-  const outer = typing.recOf(instance.types.get(e.object));
-  const object = outer?.kind === "ref" ? typing.recOf(outer.to) : outer;
-  const holds =
-    e.kind === "member"
-      ? object?.kind === "object" || object?.kind === "class"
-      : object?.kind === "array" || object?.kind === "fixed";
-  return holds && plainPlace(typing, instance, e.object);
+  const instance = tables.arenas.instanceOf(id);
+  if (tables.typing.kindOf(instance.types.get(e)) !== "fixed") return false;
+  let faults = new PlaceFaults();
+  return new Places(
+    tables.typing,
+    tables.arenas,
+    instance,
+    tables.boxedMembers,
+    tables.refinedAs,
+    instance.concrete,
+    faults,
+  ).loopsInPlace(e);
 }
 
 // A generator's frame, everything it keeps between `next()` calls: its state, its parameters
@@ -663,8 +666,8 @@ function frameOf(
         iterators === undefined ? undefined : iterators.get(s);
       const kept =
         viaIterator !== undefined
-          ? iterated(tables.typing, tables.arenas.instanceOf(id), viaIterator)
-          : iterated(tables.typing, tables.arenas.instanceOf(id), s.right);
+          ? iterated(tables, id, viaIterator)
+          : iterated(tables, id, s.right);
       const ref =
         typeof kept === "string" ? undefined : tables.typing.rec(kept);
       const held = ref?.kind === "ref" ? ref.to : kept;
@@ -6544,11 +6547,48 @@ class Checker
   asWritten(this: Mut<this>, id: InstanceId): void {
     const written = this.writtenOf(id);
     if (
-      written !== undefined &&
-      written !== id &&
-      !this.inProgress.has(written)
+      written === undefined ||
+      written === id ||
+      this.inProgress.has(written) ||
+      this.done.has(written)
     )
+      return;
+    // Checked early, a definition is still one: what only an instance can compute isn't its error.
+    const body = this.tables.arenas.instanceOf(written).body;
+    const reported = this.errors.length;
+    const outer = this.definingGeneric;
+    const seen = this.perInstanceSeen;
+    this.definingGeneric = true;
+    this.tables.typing.openWithin = true;
+    this.perInstanceSeen = false;
+    try {
       this.checkBody(written);
+      if (this.perInstanceSeen) this.perInstanceOnly(body, reported);
+    } catch (e) {
+      if (!(e instanceof CompileError) || !perInstance(e)) throw e;
+      this.perInstanceOnly(body, reported);
+    } finally {
+      this.definingGeneric = outer;
+      this.tables.typing.openWithin = outer;
+      this.perInstanceSeen = seen;
+    }
+  }
+
+  // Whether an instance is its body as written, or a closure in it, rather than an instance made
+  // from a body several share.
+  /** @throws {CompileError} */
+  checksWritten(this: Mut<this>, id: InstanceId): boolean {
+    let at = id;
+    while (true) {
+      const parent = bodyOf(
+        this.tables.arenas,
+        this.tables.arenas.instanceOf(at),
+      ).closure?.parent;
+      if (parent === undefined) break;
+      at = parent;
+    }
+    const written = this.writtenOf(at);
+    return written === undefined || written === at;
   }
 
   // The instance `asWritten` checks, or nothing for a function checked only per instance, whose
@@ -6628,8 +6668,8 @@ class Checker
     this.tables.arenas.setTree(tree, []);
   }
 
-  // Whether an instance's body holds a `!` whose redundancy the body as written decides, and that
-  // isn't checked yet. It is checked before the instance: one check of a body inside another
+  // Whether an instance's body holds a `!` whose redundancy the body as written decides, or a
+  // wrapper it decides whether to take off, and that isn't checked yet. It is checked before the instance: one check of a body inside another
   // replaces nodes the outer check has recorded types for.
   /** @throws {CompileError} */
   private marksWait(this: Mut<this>, id: InstanceId): boolean {
@@ -6643,8 +6683,8 @@ class Checker
       { of: "stmts", node: this.tables.arenas.treeOf(tree) },
       (n) =>
         n.of === "expr" &&
-        n.node.kind === "nonNull" &&
-        n.node.redundant === undefined,
+        ((n.node.kind === "nonNull" && n.node.redundant === undefined) ||
+          wrapsPlace(n.node)),
     );
   }
 
@@ -8206,6 +8246,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   /** @throws {CompileError} */
   asWritten(this: Mut<this>) {
     this.cx.asWritten(this.state.instanceId);
+  }
+
+  /** @throws {CompileError} */
+  checksWritten(this: Mut<this>): boolean {
+    return this.cx.checksWritten(this.state.instanceId);
   }
 
   envOf(this: Mut<this>, e: Ref<Expr>, of: InstanceId, env: LocalId[]): void {

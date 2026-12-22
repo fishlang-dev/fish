@@ -76,12 +76,14 @@ import {
   type Call,
   type Context,
   TYPED_MEMBERS,
+  actsOnPlace,
   armReturns,
   bangMark,
   constAssertion,
   floatInto,
   holdsPinned,
   holdsRefArray,
+  holdsWrapper,
   interiorNamed,
   isArray,
   isObjectType,
@@ -94,6 +96,7 @@ import {
   propName,
   propertyHolds,
   propertyKey,
+  readsPlace,
   recOf,
   refParamName,
   rootName,
@@ -540,9 +543,30 @@ export class Coercion<C extends Context> {
     to: RefType,
     message: string,
   ): void {
+    let held = type;
+    if (this.wrapperKept(given)) {
+      const e = this.ctx.tables().rewrites.current(cloneExpr(given));
+      held = this.ctx.value(e);
+    }
     const now = this.ctx.tables().rewrites.rewritten(given);
-    if (now !== undefined) this.borrowNow(now, type, to, message);
-    else this.borrowNow(given, type, to, message);
+    if (now !== undefined) this.borrowNow(now, held, to, message);
+    else this.borrowNow(given, held, to, message);
+  }
+
+  // Whether what is lent reads its place through a wrapper checking left on for a value read out of
+  // it, recording that it is the place itself that is lent, so a check of it now takes it off.
+  /** @throws {CompileError} */
+  private wrapperKept(this: Mut<this>, given: Ref<Expr>): boolean {
+    const e = this.ctx.tables().rewrites.current(cloneExpr(given));
+    if (
+      !holdsWrapper(e) ||
+      !readsPlace(e) ||
+      this.ctx.tables().placesActedOn.has(e.id) ||
+      !this.ctx.checksWritten()
+    )
+      return false;
+    actsOnPlace(this.ctx.tables(), e);
+    return true;
   }
 
   /** @throws {CompileError} */
@@ -671,7 +695,8 @@ export class Coercion<C extends Context> {
         );
       }
       this.ctx.changeable(e, "mutably borrow", false);
-    }
+    } else if (this.typing().rec(to).mutable)
+      this.receivers().changesUnder(e, "mutably borrow");
     this.ctx.coercions().set(e, to);
   }
 

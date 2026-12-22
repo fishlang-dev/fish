@@ -647,6 +647,9 @@ export interface Context {
   // check decides holds for every instance.
   /** @throws {CompileError} */
   asWritten(this: Mut<this>): void;
+  // Whether this check is of the body as written, whose decisions hold for every instance.
+  /** @throws {CompileError} */
+  checksWritten(this: Mut<this>): boolean;
   // Whether a binding stands for a variable a closure captures, and whether this is a closure;
   // and a change to a capture, `this` when undefined, which makes it mutable.
   captured(l: LocalId): boolean;
@@ -2128,6 +2131,56 @@ export function constParams(f: Ref<Body>): usize[] {
       if (p.name === t.name && p.modifiers.includes("const")) out.push(i);
   }
   return out;
+}
+
+// Whether an expression is an `as` or a `satisfies` written on a variable, `this`, or a path of
+// fields, elements and `!`s below one, which can be checked twice to the same result.
+export function wrapsPlace(e: Ref<Expr>): boolean {
+  if (e.kind === "satisfies") return readsPlace(e.expr);
+  return e.kind === "as" && !constAssertion(e) && readsPlace(e.expr);
+}
+
+// Whether an expression is such a place, wrappers on its path included.
+export function readsPlace(e: Ref<Expr>): boolean {
+  if (e.kind === "ident" || e.kind === "this") return true;
+  if (e.kind === "member") return !e.optional && readsPlace(e.object);
+  if (e.kind === "index")
+    return !e.optional && readsPlace(e.object) && plainIndex(e.index);
+  if (e.kind === "nonNull")
+    return e.narrows === undefined && readsPlace(e.expr);
+  return wrapsPlace(e);
+}
+
+function plainIndex(e: Ref<Expr>): boolean {
+  if (e.kind === "int" || e.kind === "string") return true;
+  if (e.kind === "binary") return plainIndex(e.left) && plainIndex(e.right);
+  if (e.kind === "unary") return plainIndex(e.operand);
+  return readsPlace(e);
+}
+
+// Whether such a wrapper is on the path of fields, elements and `!`s an expression reads.
+export function holdsWrapper(e: Ref<Expr>): boolean {
+  if (e.kind === "member") return holdsWrapper(e.object);
+  if (e.kind === "index") return holdsWrapper(e.object);
+  if (e.kind === "nonNull") return holdsWrapper(e.expr);
+  return wrapsPlace(e);
+}
+
+// The ids of an expression and of each one its path of fields, elements, `!`s and wrappers reads.
+export function pathIds(e: Ref<Expr>): usize[] {
+  const above: usize[] =
+    e.kind === "member" || e.kind === "index"
+      ? pathIds(e.object)
+      : e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies"
+        ? pathIds(e.expr)
+        : [];
+  return [e.id, ...above];
+}
+
+// Records the path of what is called, changed, lent or looped over, which acts on the place itself
+// rather than on what is read out of it.
+export function actsOnPlace(tables: Mut<Tables>, e: Ref<Expr>): void {
+  for (const id of pathIds(e)) tables.placesActedOn.add(id);
 }
 
 // Whether an expression is written `as const`.

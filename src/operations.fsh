@@ -50,9 +50,11 @@ import {
   NUMBER_PREDICATES,
   TYPED_MEMBERS,
   assignedWith,
+  actsOnPlace,
   computesKeys,
   enumText,
   genericIn,
+  holdsWrapper,
   integerNamed,
   isArray,
   isFixed,
@@ -66,10 +68,12 @@ import {
   numberConstant,
   placeName,
   propertyKey,
+  pathIds,
   recOf,
   stringLike,
   stringMethods,
   unnarrowed,
+  wrapsPlace,
   writtenEmpty,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
@@ -151,7 +155,119 @@ export class Operations<C extends Context> {
       const keyed = this.ctx.keyed(e);
       return this.valueNow(keyed);
     }
-    return this.valueNow(e);
+    if (e.kind === "as" || e.kind === "satisfies") return this.wrapped(e);
+    if (this.ctx.tables().unwrapped.has(e.id) && this.ctx.checksWritten()) {
+      const written = cloneExpr(this.ctx.tables().unwrapped.get(e.id)!);
+      const back = this.ctx.tables().rewrites.replaceAt(e.id, written);
+      return this.wrapped(back);
+    }
+    const bare = this.unwrapped(e);
+    return bare !== undefined ? this.valueNow(bare) : this.valueNow(e);
+  }
+
+  // The value of an `as` or a `satisfies`. One that gives the place it wraps as it is is taken
+  // off, so every stage takes what is done through it as done to the place itself. A generic
+  // body's are taken off as it is written, so every instance agrees.
+  /** @throws {CompileError} */
+  private wrapped(this: Mut<this>, e: Ref<Expr>): Type {
+    const type = this.valueNow(e);
+    if (e.kind !== "as" && e.kind !== "satisfies") return type;
+    if (!wrapsPlace(e) || !this.givesPlace(e, e.expr)) return type;
+    if (!this.ctx.checksWritten()) return type;
+    // An instance may hold a value with a disposer there, which a field is copied out of through
+    // the wrapper and can't be moved out of without it.
+    if (
+      !this.ctx.tables().placesActedOn.has(e.id) &&
+      this.belowParam(pathIds(e.expr))
+    )
+      return type;
+    this.ctx.tables().unwrapped.set(e.id, cloneExpr(e));
+    const place = this.ctx.tables().rewrites.current(cloneExpr(e.expr));
+    const now = this.ctx.tables().rewrites.replaceAt(e.id, place);
+    return this.valueNow(now);
+  }
+
+  // Whether a wrapper gives its operand with nothing converted, loaded or checked. A field read
+  // through a type parameter's bound has the bound's type, so this holds in every instance too.
+  private givesPlace(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    operand: Ref<Expr>,
+  ): boolean {
+    const tables = this.ctx.tables();
+    if (tables.numericAs.has(e) || tables.refinedAs.has(e)) return false;
+    const from = this.ctx.held().types.get(operand);
+    const to = this.ctx.held().types.get(e);
+    if (from === undefined || to === undefined) return false;
+    const met = this.ctx.held().coercions.get(operand);
+    if (met !== undefined && met !== from) return false;
+    return this.typing().unfold(from) === this.typing().unfold(to);
+  }
+
+  // Whether a place is a type parameter's value or is read out of one, through no reference, which
+  // nothing is moved out of.
+  private belowParam(this: Mut<this>, path: usize[]): boolean {
+    let below = false;
+    for (const id of path) {
+      const type = this.ctx.held().types.getById(id);
+      const r = type !== undefined ? recOf(this.typing(), type) : undefined;
+      if (r?.kind === "ref") return false;
+      if (r?.kind === "param") below = true;
+    }
+    return below;
+  }
+
+  // A read, call or change with the wrappers on its path that give what they wrap taken off, or
+  // nothing when it has none.
+  /** @throws {CompileError} */
+  private unwrapped(this: Mut<this>, e: Ref<Expr>): Expr | undefined {
+    if (e.kind === "member") {
+      const object = this.unwrappedPart(e.object);
+      if (object === undefined) return undefined;
+      return this.ctx.tables().rewrites.replace(e, { ...e, object });
+    }
+    if (e.kind === "index") {
+      const object = this.unwrappedPart(e.object);
+      if (object === undefined) return undefined;
+      return this.ctx.tables().rewrites.replace(e, { ...e, object });
+    }
+    if (e.kind === "nonNull") {
+      const expr = this.unwrappedPart(e.expr);
+      if (expr === undefined) return undefined;
+      return this.ctx.tables().rewrites.replace(e, { ...e, expr });
+    }
+    if (e.kind === "call") {
+      actsOnPlace(this.ctx.tables(), e.callee);
+      const callee = this.unwrappedPart(e.callee);
+      if (callee === undefined) return undefined;
+      return this.ctx.tables().rewrites.replace(e, { ...e, callee });
+    }
+    if (e.kind === "assign") {
+      actsOnPlace(this.ctx.tables(), e.target);
+      const target = this.unwrappedPart(e.target);
+      if (target === undefined) return undefined;
+      return this.ctx.tables().rewrites.replace(e, { ...e, target });
+    }
+    if (e.kind === "update") {
+      actsOnPlace(this.ctx.tables(), e.operand);
+      const operand = this.unwrappedPart(e.operand);
+      if (operand === undefined) return undefined;
+      return this.ctx.tables().rewrites.replace(e, { ...e, operand });
+    }
+    return undefined;
+  }
+
+  /** @throws {CompileError} */
+  private unwrappedPart(this: Mut<this>, given: Ref<Expr>): Expr | undefined {
+    if (!holdsWrapper(given)) return undefined;
+    const now = this.ctx.tables().rewrites.current(cloneExpr(given));
+    if (now.kind !== "as" && now.kind !== "satisfies")
+      return this.unwrapped(now);
+    this.ctx.value(now);
+    const after = this.ctx.tables().rewrites.current(now);
+    return after.kind === "as" || after.kind === "satisfies"
+      ? undefined
+      : after;
   }
 
   /** @throws {CompileError} */

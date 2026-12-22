@@ -145,13 +145,10 @@ export class Statements<H extends CodegenHost> {
     // In a resumable body the frame decides: its slot is a pointer exactly when the source is a
     // place to point at.
     const kept = this.frameKept(s);
-    let lent: boolean;
-    if (kept !== undefined) {
-      lent = this.host.isRef(kept);
-    } else {
-      const get2 = this.host.typeAt(s.right)!;
-      lent = this.host.isRef(get2) || this.host.lendable(s.right, false);
-    }
+    const lent =
+      kept !== undefined
+        ? this.host.isRef(kept)
+        : this.host.places().loopsInPlace(s.right);
     const held = this.loopSlot(s, 0, lent ? "ptr" : this.host.llvm(type));
     if (lent) {
       const get3 = this.host.typeAt(s.right)!;
