@@ -68,6 +68,49 @@ export function holdsAll(
   );
 }
 
+// The one type a value holds besides `null`: itself, or an Option's only other member. Undefined
+// for a union of several.
+export function soleOf(typing: Ref<Typing>, t: Type): Type | undefined {
+  const some = membersOf(typing, t).filter((m) => m !== "null");
+  return some.length === 1 ? typing.unboxed(some[0]!) : undefined;
+}
+
+// Whether reading a `stored` as a `read` takes some fields of an instance whose disposer runs on the
+// whole of it, so a value that is never copied can only be borrowed that way.
+export function splitsDisposer(
+  typing: Mut<Typing>,
+  stored: Type,
+  read: Type,
+): boolean {
+  const [from, to] = [typing.lower(stored), typing.lower(read)];
+  if (from === to) return false;
+  if (typing.kindOf(from) === "union")
+    return membersOf(typing, from).some((m) => {
+      const held = typing.unboxed(m);
+      return typing.fits(held, to) && splitsDisposer(typing, held, to);
+    });
+  if (membersOf(typing, to).some((m) => typing.lower(m) === from)) return false;
+  // A type holding itself could be looked into without end.
+  if (typing.kindOf(from) === "recursive") return true;
+  if (!hasFields(typing, from)) return false;
+  if (typing.disposable(from)) return true;
+  const some = soleOf(typing, to);
+  if (some === undefined) return true;
+  if (typeof some === "string" || !hasFields(typing, some)) return false;
+  for (const f of typing.fieldsOf(some as ObjectType)) {
+    const held = typing.field(from as ObjectType | ClassType, f.name);
+    if (held !== undefined && splitsDisposer(typing, held.type, f.type))
+      return true;
+  }
+  return false;
+}
+
+// Whether a type keeps its fields in place, as an object or an instance does.
+export function hasFields(typing: Ref<Typing>, t: Type): boolean {
+  const kind = typing.kindOf(t);
+  return kind === "object" || kind === "class";
+}
+
 // What `as`, `satisfies` or `unsafe` wraps.
 export function innerOf<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
   if (e.kind === "as") return e.expr;

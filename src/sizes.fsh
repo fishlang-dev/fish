@@ -8,13 +8,60 @@ import {
   type UnionType,
   type Typing,
 } from "./typing.fsh";
-import { needsDrop } from "./places.fsh";
+import { needsDrop, soleOf } from "./places.fsh";
 
 type Sizes = TypeMap<Type, [usize, usize]>;
 
 // A type's size in bytes as it is laid out.
 export const byteSize = (typing: Ref<Typing>, t: Type): usize =>
   size(typing, t, new TypeMap<Type, [usize, usize]>())[0];
+
+// Whether a pointer to a `stored` points at a `read` too: `read` is the fields `stored` starts with.
+// A pattern's name can then borrow the part where it lives, though a type parameter's bound reads
+// it as less than the type argument stores. Codegen and the move check both ask.
+export function startsWith(
+  typing: Mut<Typing>,
+  stored: Type,
+  read: Type,
+): boolean {
+  if (typeof stored === "string" || typeof read === "string") return false;
+  const [whole, start] = [typing.rec(stored), typing.rec(read)];
+  if (whole.kind === "union" && start.kind === "union") {
+    const [held, given] = [soleOf(typing, stored), soleOf(typing, read)];
+    if (held === undefined || given === undefined) return false;
+    // A union that leads back to itself keeps a large member in a block of its own.
+    if (
+      byteSize(typing, held) > INLINE_BYTES &&
+      typing.holdsPart(stored, (p) => typing.kindOf(p) === "recursive")
+    )
+      return false;
+    return (
+      whole.members.indexOf("null") === start.members.indexOf("null") &&
+      startsWith(typing, held, given)
+    );
+  }
+  if (start.kind !== "object") return false;
+  if (whole.kind !== "object" && whole.kind !== "class") return false;
+  if (whole.kind === "class" && whole.base !== undefined)
+    return startsWith(typing, whole.base, read);
+  if (start.fields.length > whole.fields.length) return false;
+  for (let i: usize = 0; i < start.fields.length; i++) {
+    const a: Ref<Field> = whole.fields[i]!;
+    const b: Ref<Field> = start.fields[i]!;
+    if (a.name !== b.name) return false;
+    const [held, given] = [typing.lower(a.type), typing.lower(b.type)];
+    if (held === given) continue;
+    // More in a field moves those after it, and may align it further along itself.
+    if (i + 1 < start.fields.length || !startsWith(typing, held, given))
+      return false;
+    if (
+      placedParts(typing, stored)[i]!.offset !==
+      placedParts(typing, read)[i]!.offset
+    )
+      return false;
+  }
+  return true;
+}
 
 // How many 64-bit words a union's payload takes: enough for its largest member.
 export function words(typing: Ref<Typing>, t: UnionType): usize {
