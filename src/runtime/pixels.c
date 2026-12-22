@@ -5,8 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void *fsh_pixels_alloc(size_t n) {
-  void *p = malloc(n ? n : 1);
+// Room for a times b elements of `size` bytes, a and b positive. A product past SIZE_MAX is out of
+// memory too, rather than a short block.
+static void *fsh_pixels_alloc(int64_t a, int64_t b, size_t size) {
+  void *p = (uint64_t)a > SIZE_MAX / size / (uint64_t)b ? NULL : malloc((size_t)a * (size_t)b * size);
   if (!p) {
     fputs("out of memory\n", stderr);
     exit(101);
@@ -23,7 +25,7 @@ static fsh_pixels_axis fsh_pixels_weights(int64_t from, int64_t to) {
   double scale = (double)from / (double)to;
   double support = scale > 1.0 ? scale : 1.0;
   int64_t span = (int64_t)ceil(support) * 2 + 1;
-  fsh_pixels_axis a = { fsh_pixels_alloc(sizeof(int64_t) * (size_t)to), fsh_pixels_alloc(sizeof(int64_t) * (size_t)to), fsh_pixels_alloc(sizeof(float) * (size_t)(to * span)), span };
+  fsh_pixels_axis a = { fsh_pixels_alloc(to, 1, sizeof(int64_t)), fsh_pixels_alloc(to, 1, sizeof(int64_t)), fsh_pixels_alloc(to, span, sizeof(float)), span };
   for (int64_t i = 0; i < to; i++) {
     double center = ((double)i + 0.5) * scale;
     int64_t lo = (int64_t)floor(center - support);
@@ -64,7 +66,7 @@ static void fsh_pixels_free(fsh_pixels_axis a) {
 void fsh_rt_image_resize(const uint8_t *src, int64_t width, int64_t height, uint8_t *out, int64_t toWidth, int64_t toHeight) {
   fsh_pixels_axis xs = fsh_pixels_weights(width, toWidth);
   fsh_pixels_axis ys = fsh_pixels_weights(height, toHeight);
-  float *rows = fsh_pixels_alloc(sizeof(float) * 4 * (size_t)(toWidth * height));
+  float *rows = fsh_pixels_alloc(toWidth, height, sizeof(float) * 4);
   for (int64_t y = 0; y < height; y++) {
     const uint8_t *line = src + y * width * 4;
     for (int64_t x = 0; x < toWidth; x++) {
