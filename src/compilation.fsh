@@ -534,6 +534,11 @@ export type Tables = {
   numericAs: NodeSet<Expr>;
   // Each `as` making a refinement from a value only known while the program runs, which checks it.
   refinedAs: NodeSet<Expr>;
+  // Each `as` and `satisfies` replaced by the place it wraps, by its id, for a later check of the
+  // same expression under other types, where it may convert.
+  unwrapped: Map<usize, Expr>;
+  // Each expression on the path of what is called, changed, lent or looped over, by its id.
+  placesActedOn: Set<usize>;
   timerMains: NodeSet<Declared>;
   // A nested function's calls of itself, which run with the calling closure's own captures.
   selfCalls: NodeSet<Expr>;
@@ -933,6 +938,8 @@ export function newTables({
     unusedDefaults: new NodeSet<Expr>(),
     numericAs: new NodeSet<Expr>(),
     refinedAs: new NodeSet<Expr>(),
+    unwrapped: new Map<usize, Expr>(),
+    placesActedOn: new Set<usize>(),
     timerMains: new NodeSet<Declared>(),
     selfCalls: new NodeSet<Expr>(),
     cCallbacks: new NodeMap<Expr, InstanceId>(),

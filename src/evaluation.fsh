@@ -1495,7 +1495,7 @@ export class Evaluation<H extends CodegenHost> {
 
   // Where an assignment target lives: a variable's slot, or a field inside one.
   address(this: Mut<this>, targetGiven: Ref<Expr>): string {
-    const target = bare(targetGiven);
+    const target = this.host.places().seenThrough(targetGiven);
     if (target.kind === "this") return "%this";
     if (this.unwrapsInPlace(target)) return this.unwrappedPlace(target);
     if (target.kind === "index") return this.arrays().element(target);
@@ -1525,10 +1525,9 @@ export class Evaluation<H extends CodegenHost> {
     }
     const object = inside as ObjectType | ClassType;
     // A reference narrowed to some members of its union still points at the whole union.
+    const source = this.host.places().seenThrough(target.object);
     const local =
-      target.object.kind === "ident"
-        ? this.host.localAt(target.object)
-        : undefined;
+      source.kind === "ident" ? this.host.localAt(source) : undefined;
     const declared =
       local !== undefined ? this.host.loc(local).type : undefined;
     if (
@@ -1603,7 +1602,7 @@ export class Evaluation<H extends CodegenHost> {
     eGiven: Ref<Expr>,
     unwrapping: boolean = false,
   ): boolean {
-    const root = this.host.places().root(eGiven);
+    const root = this.host.places().root(eGiven, unwrapping);
     const unwraps = unwrapping && this.unwrapsInPlace(root);
     return this.host.places().lendable(eGiven, unwrapping, unwraps);
   }

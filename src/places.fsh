@@ -1,12 +1,13 @@
 import type { Arenas, Instance } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
-import type { NodeMap } from "./nodes.fsh";
+import type { NodeMap, NodeSet } from "./nodes.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
 import {
   bare,
   isLock,
   isNumeric,
+  readsFrom,
   redundantBang,
   type ArrayType,
   type ClassType,
@@ -419,6 +420,8 @@ export class Places<I extends Instance> {
   instance: Ref<I>;
   // The values the program boxes into a Dyn where they stand.
   boxed: Ref<NodeMap<Expr, DynType>>;
+  // Each `as` that checks a refinement as the program runs, so it is no place's plain read.
+  refined: Ref<NodeSet<Expr>>;
   // Whether the instance's tables hold each type parameter as the type it stands for, as they do
   // once its body is checked. The move check runs before that, and reads each type lowered.
   concrete: boolean;
@@ -429,6 +432,7 @@ export class Places<I extends Instance> {
     arenas: Ref<Arenas>,
     instance: Ref<I>,
     boxed: Ref<NodeMap<Expr, DynType>>,
+    refined: Ref<NodeSet<Expr>>,
     concrete: boolean,
     faults: Mut<PlaceFaults>,
   ) {
@@ -437,6 +441,7 @@ export class Places<I extends Instance> {
     this.arenas = arenas;
     this.instance = instance;
     this.boxed = boxed;
+    this.refined = refined;
     this.concrete = concrete;
   }
 
@@ -586,31 +591,117 @@ export class Places<I extends Instance> {
     return this.lendable(at, false, false) ? at : undefined;
   }
 
-  // The expression a path of fields starts at.
-  root<A extends Lifetime>(given: Ref<Expr, A>): Ref<Expr, A> {
+  // What a reference to `given` points at: `given` without its redundant `!`s and the wrappers
+  // that give their operand as it is, where it is.
+  seenThrough<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+  ): Ref<Expr, A> {
     let e: Ref<Expr, A> = bare(given);
-    while (e.kind === "member" && !this.instance.calls.has(e))
-      e = bare(partOf(e));
+    while (this.wraps(e) && this.unchanged(e)) e = bare(innerOf(e));
     return e;
+  }
+
+  // Whether a wrapper gives the type its operand is read as, with nothing converted or checked.
+  unchanged(this: Mut<this>, e: Ref<Expr>): boolean {
+    const inner = innerOf(e);
+    if (this.refined.has(e)) return false;
+    const from = this.instance.types.get(inner);
+    const to = this.instance.types.get(e);
+    if (from === undefined || to === undefined) return false;
+    const read = this.typing.lower(from);
+    const met = this.instance.coercions.get(inner);
+    if (met !== undefined && this.typing.lower(met) !== read) return false;
+    return read === this.typing.lower(to);
+  }
+
+  // The expression a path of fields starts at. `unwrapping` is as `lendable` takes it.
+  root<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+    unwrapping: boolean,
+  ): Ref<Expr, A> {
+    let e: Ref<Expr, A> = unwrapping ? this.seenThrough(given) : bare(given);
+    while (e.kind === "member" && !this.instance.calls.has(e))
+      e = unwrapping ? this.seenThrough(partOf(e)) : bare(partOf(e));
+    return e;
+  }
+
+  // Whether a loop over a fixed array reads it where it lives, rather than from a copy the loop
+  // owns. The move check, a frame's layout and codegen all ask here.
+  loopsInPlace(this: Mut<this>, given: Ref<Expr>): boolean {
+    const type = this.typeOf(given);
+    if (this.typing.kindOf(type) === "ref") return true;
+    if (this.instance.coercions.has(given)) return false;
+    // Each `!` or narrowing `as` on the path gives a member where its operand's union holds it.
+    let e: Ref<Expr> = given;
+    let root: Ref<Expr> = given;
+    while (true) {
+      root = this.root(e, true);
+      const member = this.unwrapsMember(root);
+      if (!this.lendable(e, true, member)) return false;
+      if (!member) break;
+      e = readsFrom(root);
+    }
+    e = given;
+    while (true) {
+      root = this.root(e, true);
+      if (!this.unwrapsMember(root)) break;
+      e = readsFrom(root);
+      const held = this.stored(e);
+      const read = this.typeOf(root);
+      if (!this.holdsMember(held, read)) return false;
+    }
+    const stored = this.stored(given);
+    return this.typing.lower(stored) === this.typing.lower(type);
+  }
+
+  // Whether an expression is a `!` or an `as` reading one member out of a union.
+  private unwrapsMember(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull") {
+      if (redundantBang(e) || e.narrows !== undefined) return false;
+    } else if (e.kind !== "as" || this.wraps(e)) return false;
+    return !this.instance.coercions.has(readsFrom(e));
+  }
+
+  // Whether a place stored as `held` keeps `read` in its union's payload, or in a member's block.
+  private holdsMember(this: Mut<this>, held: Type, read: Type): boolean {
+    const whole = this.typing.unfold(this.referent(held));
+    if (
+      this.typing.kindOf(whole) !== "union" ||
+      this.typing.kindOf(read) === "union"
+    )
+      return false;
+    const opened = this.typing.unfold(read);
+    const want = this.typing.lower(opened);
+    for (const m of membersOf(this.typing, whole)) {
+      const block = this.typing.unfold(m);
+      for (const n of membersOf(this.typing, block)) {
+        const member = this.typing.unfold(n);
+        if (this.typing.lower(member) === want) return true;
+      }
+    }
+    return false;
   }
 
   // Whether an expression names somewhere a value lives: a variable, `this`, or a field of one,
   // but not a variable narrowed to part of a union, an enum's member or a union's shared field.
-  // `unwrapping` counts what a `!` or a narrowing `as` reads out of such a place, as a reference
-  // to it does, and `unwraps` is whether the expression the path starts at is such a read giving
-  // its member where it lives; a move out of one empties the place it reads instead.
+  // `unwrapping` counts what a `!` or a narrowing `as` reads out of such a place, and one read
+  // through a wrapper that changes nothing, as a reference to it does, and `unwraps` is whether the
+  // expression the path starts at is such a read giving its member where it lives; a move out of one
+  // empties the place it reads instead.
   lendable(
     this: Mut<this>,
     given: Ref<Expr>,
     unwrapping: boolean,
     unwraps: boolean,
   ): boolean {
-    let e: Ref<Expr> = given;
+    let e: Ref<Expr> = unwrapping ? this.seenThrough(given) : bare(given);
     let through = false;
     for (
-      e = bare(e);
+      ;
       e.kind === "member" && !this.instance.calls.has(e);
-      e = bare(partOf(e))
+      e = unwrapping ? this.seenThrough(partOf(e)) : bare(partOf(e))
     ) {
       const at = e;
       if (at.kind !== "member") break;
@@ -798,7 +889,7 @@ export class Places<I extends Instance> {
   // The type a place is stored as. Read through a type parameter's bound, a field may have a
   // wider type than the one it is stored with.
   stored(this: Mut<this>, given: Ref<Expr>): Type {
-    const e = bare(given);
+    const e = this.seenThrough(given);
     if (e.kind === "index") return this.placeType(e);
     if (e.kind !== "member" || this.instance.calls.has(e))
       return this.typeOf(e);

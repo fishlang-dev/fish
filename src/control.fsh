@@ -50,6 +50,8 @@ import { numberKey } from "./keys.fsh";
 import { Expressions } from "./values.fsh";
 import { bodyOf, type BodyId, type LocalId } from "./arenas.fsh";
 import {
+  actsOnPlace,
+  holdsWrapper,
   stringLike,
   notIterable,
   kindOf,
@@ -1471,7 +1473,21 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             d.type.start,
             d.type.end,
           );
+        actsOnPlace(this.host.cx.tables, s.right);
         const through = this.exprs().value(s.right);
+        // A wrapper checking took off is off the loop's own source too, which is looked at below.
+        const source = this.host.cx.tables.rewrites.rewritten(s.right);
+        if (
+          source !== undefined &&
+          holdsWrapper(s.right) &&
+          !holdsWrapper(source)
+        ) {
+          const plain = this.host.cx.tables.rewrites.replaceStmt(s, {
+            ...s,
+            right: source,
+          });
+          return this.host.statement(plain);
+        }
         const referred = isRefType(this.host.cx.tables.typing, through)
           ? this.host.cx.tables.typing.rec(through).to
           : through;

@@ -1838,6 +1838,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.tables.arenas,
       this.tables.arenas.instanceOf(this.current)!,
       this.tables.boxedMembers,
+      this.tables.refinedAs,
       true,
       this.placeFaults,
     );

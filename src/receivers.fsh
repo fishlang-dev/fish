@@ -1088,6 +1088,64 @@ export class Receivers<C extends Context> {
     );
     if (this.ctx.place(object))
       this.ctx.changeable(object, `call '${name}' on`, false);
+    else this.changesUnder(object, `call '${name}' on`);
+  }
+
+  // Refuses a change through a wrapper still on the path to a place, one a generic body's
+  // instance finds to convert nothing or an `unsafe`: whether it would reach the place is not
+  // known where the body is written.
+  /** @throws {CompileError} */
+  changesUnder(this: Mut<this>, e: Ref<Expr>, action: string): void {
+    if (this.wrapsShared(e, false))
+      throw catalogued("E0212", "expr.changeWrapped", [action], e.start, e.end);
+  }
+
+  // Whether a path has a wrapper converting nothing, `wrapped` when one is above `given`, on a
+  // variable, `this` or what a shared reference points at, rather than on a value of its own.
+  private wrapsShared(
+    this: Mut<this>,
+    given: Ref<Expr>,
+    wrapped: boolean,
+  ): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.wrapsSharedNow(now, wrapped)
+      : this.wrapsSharedNow(given, wrapped);
+  }
+
+  private wrapsSharedNow(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    wrapped: boolean,
+  ): boolean {
+    if (e.kind === "unsafe") return this.wrapsShared(e.expr, true);
+    if (e.kind === "as" || e.kind === "satisfies")
+      return this.unchanged(e, e.expr) && this.wrapsShared(e.expr, true);
+    if (e.kind === "nonNull") return this.wrapsShared(e.expr, wrapped);
+    if (e.kind === "member" || e.kind === "index") {
+      const held = this.ctx.held().types.get(e.object);
+      const r = held !== undefined ? recOf(this.typing(), held) : undefined;
+      if (wrapped && r?.kind === "ref" && !r.mutable) return true;
+      return this.wrapsShared(e.object, wrapped);
+    }
+    return wrapped && (e.kind === "ident" || e.kind === "this");
+  }
+
+  // Whether a wrapper gives the type its operand is read as, with nothing converted. Loading what
+  // a reference points at converts nothing.
+  private unchanged(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    operand: Ref<Expr>,
+  ): boolean {
+    const given = this.ctx.held().types.get(operand);
+    const from =
+      given !== undefined && isRefType(this.typing(), given)
+        ? this.typing().rec(given).to
+        : given;
+    const to = this.ctx.held().types.get(e);
+    if (from === undefined || to === undefined) return false;
+    return this.ctx.tables().typing.sameLowered(from, to);
   }
 
   // The `!` or `??` a place is read through, if any, which gives a copy of what the place holds,

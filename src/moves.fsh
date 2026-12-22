@@ -1463,7 +1463,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         }
         this.cloneSite(cx, s.right, true);
         this.expr(cx, s.right);
-        const place = this.key(cx, s.right);
+        // A fixed array with no one place is copied for the loop, whose variable refers into that.
+        const copied =
+          cx.instance.concrete &&
+          taken !== undefined &&
+          this.record(cx, taken)?.kind === "fixed" &&
+          !this.places(cx).loopsInPlace(s.right);
+        const place = copied ? undefined : this.key(cx, s.right);
         const each = cx.instance.locals.getById(s.left.id)!;
         const eachRef = cx.tables.typing.holdsRef(
           cx.tables.arenas.localOf(each).type,
@@ -6163,8 +6169,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // Whether a `!` that isn't redundant, or an `as` narrowing a union, copies what it gives out
-  // of the place it reads. It reads in place one member of a place that isn't converted or
-  // narrowed to several members, as codegen lays the member out in the union's payload.
+  // of the place it reads, as a wrapper converting its operand always does. An unwrap reads in
+  // place one member of a place that isn't converted or narrowed to several members, as codegen
+  // lays the member out in the union's payload.
   unwrapsCopy(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
@@ -6177,16 +6184,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       narrowsUnion(cx.tables.typing, cx.instance, this.coercions, e)
     )
       return this.unwrapCopies(cx, e, e.expr);
-    return false;
+    if (e.kind !== "as" && e.kind !== "satisfies") return false;
+    const given = cx.instance.types.get(e);
+    if (given === undefined || this.isRef(cx, given)) return false;
+    return !this.places(cx).unchanged(e);
   }
   unwrapCopies(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     e: Ref<Expr>,
-    operand: Ref<Expr>,
+    from: Ref<Expr>,
   ): boolean {
     const given = cx.instance.types.get(e);
     if (given === undefined || this.isRef(cx, given)) return false;
+    const operand = this.places(cx).seenThrough(from);
     const read = cx.instance.types.get(operand);
     const local =
       operand.kind === "ident" ? this.localAt(cx, operand) : undefined;
@@ -6195,7 +6206,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         ? cx.tables.arenas.localOf(local).type
         : this.storedType(cx, operand);
     if (
-      this.coercions.get(operand.id) !== undefined ||
+      this.coercions.get(from.id) !== undefined ||
       read === undefined ||
       stored === undefined
     )
@@ -7095,6 +7106,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       cx.tables.arenas,
       cx.instance,
       cx.tables.boxedMembers,
+      cx.tables.refinedAs,
       false,
       this.placeFaults,
     );
