@@ -559,8 +559,19 @@ async function opened(
   } catch (e) {
     throw new IoError("the NATS server's INFO can't be read: " + e.message);
   }
-  if (s.tls || info.tls_required === true)
+  if (s.tls || info.tls_required === true) {
+    // Bytes read before the handshake came in plain text, from anyone on the network's path, and
+    // would be taken as the server's messages over TLS.
+    if (buffer.length > 0)
+      throw new IoError(
+        "the NATS server at " +
+          s.host +
+          ":" +
+          String(s.port) +
+          " sent more than its INFO before the TLS handshake, which can't be trusted",
+      );
     await __tlsClient(stream, s.host, "", new AbortController().signal);
+  }
   let fields =
     '"verbose":false,"pedantic":false,"lang":"fish","version":"1","protocol":1,"headers":true,"no_responders":true';
   const user = s.user.length > 0 ? s.user : auth.user;
