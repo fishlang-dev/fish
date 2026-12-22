@@ -2294,8 +2294,10 @@ export function rebuiltOneOf3(n: Expr | Extract<Stmt, { kind: "block" }>, r: Ref
     case "assertion":
       return rebuiltExpr(n, r) as Expr | Extract<Stmt, { kind: "block" }>;
     case "block":
+      const list = r.currentList(n.id, "body");
+      if (list !== undefined) n.body = list;
       rebuiltStmts(n.body, r);
-    return n;
+      return n;
   }
   return n;
 }

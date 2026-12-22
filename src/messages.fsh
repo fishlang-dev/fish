@@ -327,6 +327,8 @@ export const ENGLISH: Record<string, string> = {
     "cannot {0} '{1}' as a whole inside 'update': its interior-mutable fields are borrowed where they live, outside 'update'; change its other fields one by one",
   "expr.changeWholeUnlocked":
     "cannot {0} '{1}' as a whole inside 'update': other tasks borrow its interior-mutable fields without the lock; change its other fields one by one",
+  "expr.changeWrapped":
+    "cannot {0} this through an 'as', a 'satisfies' or an 'unsafe', which may give a copy of it; take the wrapper off",
   "expr.channelArgs":
     "'Channel' takes how many values it holds before 'send' waits, as in 'new Channel<string>(8)', or nothing for no limit",
   "expr.channelNoMethod":

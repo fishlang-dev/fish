@@ -1,12 +1,13 @@
 import type { Arenas, Instance } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
-import type { NodeMap } from "./nodes.fsh";
+import type { NodeMap, NodeSet } from "./nodes.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
 import {
   bare,
   isLock,
   isNumeric,
+  readsFrom,
   redundantBang,
   type ArrayType,
   type ClassType,
@@ -66,6 +67,49 @@ export function holdsAll(
       (h) => wanted.includes(h) || !wanted.some((m) => typing.fits(h, m)),
     )
   );
+}
+
+// The one type a value holds besides `null`: itself, or an Option's only other member. Undefined
+// for a union of several.
+export function soleOf(typing: Ref<Typing>, t: Type): Type | undefined {
+  const some = membersOf(typing, t).filter((m) => m !== "null");
+  return some.length === 1 ? typing.unboxed(some[0]!) : undefined;
+}
+
+// Whether reading a `stored` as a `read` takes some fields of an instance whose disposer runs on the
+// whole of it, so a value that is never copied can only be borrowed that way.
+export function splitsDisposer(
+  typing: Mut<Typing>,
+  stored: Type,
+  read: Type,
+): boolean {
+  const [from, to] = [typing.lower(stored), typing.lower(read)];
+  if (from === to) return false;
+  if (typing.kindOf(from) === "union")
+    return membersOf(typing, from).some((m) => {
+      const held = typing.unboxed(m);
+      return typing.fits(held, to) && splitsDisposer(typing, held, to);
+    });
+  if (membersOf(typing, to).some((m) => typing.lower(m) === from)) return false;
+  // A type holding itself could be looked into without end.
+  if (typing.kindOf(from) === "recursive") return true;
+  if (!hasFields(typing, from)) return false;
+  if (typing.disposable(from)) return true;
+  const some = soleOf(typing, to);
+  if (some === undefined) return true;
+  if (typeof some === "string" || !hasFields(typing, some)) return false;
+  for (const f of typing.fieldsOf(some as ObjectType)) {
+    const held = typing.field(from as ObjectType | ClassType, f.name);
+    if (held !== undefined && splitsDisposer(typing, held.type, f.type))
+      return true;
+  }
+  return false;
+}
+
+// Whether a type keeps its fields in place, as an object or an instance does.
+export function hasFields(typing: Ref<Typing>, t: Type): boolean {
+  const kind = typing.kindOf(t);
+  return kind === "object" || kind === "class";
 }
 
 // What `as`, `satisfies` or `unsafe` wraps.
@@ -376,6 +420,8 @@ export class Places<I extends Instance> {
   instance: Ref<I>;
   // The values the program boxes into a Dyn where they stand.
   boxed: Ref<NodeMap<Expr, DynType>>;
+  // Each `as` that checks a refinement as the program runs, so it is no place's plain read.
+  refined: Ref<NodeSet<Expr>>;
   // Whether the instance's tables hold each type parameter as the type it stands for, as they do
   // once its body is checked. The move check runs before that, and reads each type lowered.
   concrete: boolean;
@@ -386,6 +432,7 @@ export class Places<I extends Instance> {
     arenas: Ref<Arenas>,
     instance: Ref<I>,
     boxed: Ref<NodeMap<Expr, DynType>>,
+    refined: Ref<NodeSet<Expr>>,
     concrete: boolean,
     faults: Mut<PlaceFaults>,
   ) {
@@ -394,6 +441,7 @@ export class Places<I extends Instance> {
     this.arenas = arenas;
     this.instance = instance;
     this.boxed = boxed;
+    this.refined = refined;
     this.concrete = concrete;
   }
 
@@ -543,31 +591,117 @@ export class Places<I extends Instance> {
     return this.lendable(at, false, false) ? at : undefined;
   }
 
-  // The expression a path of fields starts at.
-  root<A extends Lifetime>(given: Ref<Expr, A>): Ref<Expr, A> {
+  // What a reference to `given` points at: `given` without its redundant `!`s and the wrappers
+  // that give their operand as it is, where it is.
+  seenThrough<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+  ): Ref<Expr, A> {
     let e: Ref<Expr, A> = bare(given);
-    while (e.kind === "member" && !this.instance.calls.has(e))
-      e = bare(partOf(e));
+    while (this.wraps(e) && this.unchanged(e)) e = bare(innerOf(e));
     return e;
+  }
+
+  // Whether a wrapper gives the type its operand is read as, with nothing converted or checked.
+  unchanged(this: Mut<this>, e: Ref<Expr>): boolean {
+    const inner = innerOf(e);
+    if (this.refined.has(e)) return false;
+    const from = this.instance.types.get(inner);
+    const to = this.instance.types.get(e);
+    if (from === undefined || to === undefined) return false;
+    const read = this.typing.lower(from);
+    const met = this.instance.coercions.get(inner);
+    if (met !== undefined && this.typing.lower(met) !== read) return false;
+    return read === this.typing.lower(to);
+  }
+
+  // The expression a path of fields starts at. `unwrapping` is as `lendable` takes it.
+  root<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+    unwrapping: boolean,
+  ): Ref<Expr, A> {
+    let e: Ref<Expr, A> = unwrapping ? this.seenThrough(given) : bare(given);
+    while (e.kind === "member" && !this.instance.calls.has(e))
+      e = unwrapping ? this.seenThrough(partOf(e)) : bare(partOf(e));
+    return e;
+  }
+
+  // Whether a loop over a fixed array reads it where it lives, rather than from a copy the loop
+  // owns. The move check, a frame's layout and codegen all ask here.
+  loopsInPlace(this: Mut<this>, given: Ref<Expr>): boolean {
+    const type = this.typeOf(given);
+    if (this.typing.kindOf(type) === "ref") return true;
+    if (this.instance.coercions.has(given)) return false;
+    // Each `!` or narrowing `as` on the path gives a member where its operand's union holds it.
+    let e: Ref<Expr> = given;
+    let root: Ref<Expr> = given;
+    while (true) {
+      root = this.root(e, true);
+      const member = this.unwrapsMember(root);
+      if (!this.lendable(e, true, member)) return false;
+      if (!member) break;
+      e = readsFrom(root);
+    }
+    e = given;
+    while (true) {
+      root = this.root(e, true);
+      if (!this.unwrapsMember(root)) break;
+      e = readsFrom(root);
+      const held = this.stored(e);
+      const read = this.typeOf(root);
+      if (!this.holdsMember(held, read)) return false;
+    }
+    const stored = this.stored(given);
+    return this.typing.lower(stored) === this.typing.lower(type);
+  }
+
+  // Whether an expression is a `!` or an `as` reading one member out of a union.
+  private unwrapsMember(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull") {
+      if (redundantBang(e) || e.narrows !== undefined) return false;
+    } else if (e.kind !== "as" || this.wraps(e)) return false;
+    return !this.instance.coercions.has(readsFrom(e));
+  }
+
+  // Whether a place stored as `held` keeps `read` in its union's payload, or in a member's block.
+  private holdsMember(this: Mut<this>, held: Type, read: Type): boolean {
+    const whole = this.typing.unfold(this.referent(held));
+    if (
+      this.typing.kindOf(whole) !== "union" ||
+      this.typing.kindOf(read) === "union"
+    )
+      return false;
+    const opened = this.typing.unfold(read);
+    const want = this.typing.lower(opened);
+    for (const m of membersOf(this.typing, whole)) {
+      const block = this.typing.unfold(m);
+      for (const n of membersOf(this.typing, block)) {
+        const member = this.typing.unfold(n);
+        if (this.typing.lower(member) === want) return true;
+      }
+    }
+    return false;
   }
 
   // Whether an expression names somewhere a value lives: a variable, `this`, or a field of one,
   // but not a variable narrowed to part of a union, an enum's member or a union's shared field.
-  // `unwrapping` counts what a `!` or a narrowing `as` reads out of such a place, as a reference
-  // to it does, and `unwraps` is whether the expression the path starts at is such a read giving
-  // its member where it lives; a move out of one empties the place it reads instead.
+  // `unwrapping` counts what a `!` or a narrowing `as` reads out of such a place, and one read
+  // through a wrapper that changes nothing, as a reference to it does, and `unwraps` is whether the
+  // expression the path starts at is such a read giving its member where it lives; a move out of one
+  // empties the place it reads instead.
   lendable(
     this: Mut<this>,
     given: Ref<Expr>,
     unwrapping: boolean,
     unwraps: boolean,
   ): boolean {
-    let e: Ref<Expr> = given;
+    let e: Ref<Expr> = unwrapping ? this.seenThrough(given) : bare(given);
     let through = false;
     for (
-      e = bare(e);
+      ;
       e.kind === "member" && !this.instance.calls.has(e);
-      e = bare(partOf(e))
+      e = unwrapping ? this.seenThrough(partOf(e)) : bare(partOf(e))
     ) {
       const at = e;
       if (at.kind !== "member") break;
@@ -630,8 +764,12 @@ export class Places<I extends Instance> {
   // Whether a field a check narrowed is read where it lives, in its union's payload or as the whole
   // field, which a type argument may store as the one member its bound lets a check narrow it to.
   private inPlace(this: Mut<this>, e: Ref<Expr>): boolean {
-    const held = this.heldAs(e);
     const read = this.typeOf(e);
+    // Stored as the union the check saw, it holds the very member the check left, whichever others
+    // would fit that member's type too. What a reference points at is `narrowedPointer`'s to say.
+    if (this.typing.kindOf(read) !== "ref" && this.storedAsDeclared(e))
+      return true;
+    const held = this.heldAs(e);
     return held !== undefined && keptAsRead(this.typing, held, read);
   }
 
@@ -645,16 +783,31 @@ export class Places<I extends Instance> {
     const read = this.typeOf(e);
     const to = this.typing.recOf(read);
     if (held === undefined || to?.kind !== "ref") return undefined;
-    // An Option of a reference holds the reference itself, which the check read out of it.
-    let from: Type | undefined = undefined;
-    for (const m of membersOf(this.typing, held)) {
-      if (this.typing.kindOf(m) !== "ref") continue;
-      if (from !== undefined) return undefined;
-      from = m;
+    const pointee = this.pointeeIn(held);
+    if (pointee === undefined) return undefined;
+    // Pointing at the union the check saw, it points at the very member the check left.
+    const declared = this.instance.narrowedFields?.get(e);
+    const seen = declared !== undefined ? this.pointeeIn(declared) : undefined;
+    if (
+      seen !== undefined &&
+      this.typing.kindOf(to.to) !== "union" &&
+      this.typing.lower(pointee) === this.typing.lower(seen)
+    )
+      return true;
+    return keptAsRead(this.typing, pointee, to.to);
+  }
+
+  // What the one reference in a type points at. An Option of a reference holds the reference
+  // itself, which a check reads out of it.
+  private pointeeIn(this: Mut<this>, t: Type): Type | undefined {
+    let to: Type | undefined = undefined;
+    for (const m of membersOf(this.typing, t)) {
+      const r = this.typing.recOf(m);
+      if (r?.kind !== "ref") continue;
+      if (to !== undefined) return undefined;
+      to = r.to;
     }
-    const pointer = from !== undefined ? this.typing.recOf(from) : undefined;
-    if (pointer?.kind !== "ref") return undefined;
-    return keptAsRead(this.typing, pointer.to, to.to);
+    return to;
   }
 
   // Whether a field a check narrowed to one member is stored as the union the check saw.
@@ -684,6 +837,8 @@ export class Places<I extends Instance> {
   inPayload(this: Mut<this>, e: Ref<Expr>): boolean {
     if (this.storedAsDeclared(e)) return true;
     if (this.instance.narrowedFields?.has(e) !== true) return false;
+    // A reference read as one to the member the check left already points at that member.
+    if (this.narrowedPointer(e) === true) return true;
     const read = this.typeOf(e);
     if (this.typing.kindOf(read) === "union") return false;
     const held = this.heldAs(e);
@@ -734,7 +889,7 @@ export class Places<I extends Instance> {
   // The type a place is stored as. Read through a type parameter's bound, a field may have a
   // wider type than the one it is stored with.
   stored(this: Mut<this>, given: Ref<Expr>): Type {
-    const e = bare(given);
+    const e = this.seenThrough(given);
     if (e.kind === "index") return this.placeType(e);
     if (e.kind !== "member" || this.instance.calls.has(e))
       return this.typeOf(e);

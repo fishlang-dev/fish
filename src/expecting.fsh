@@ -65,6 +65,7 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import type { ClassId, LocalId, Local, Body, ClassInfo } from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
+import { splitsDisposer } from "./places.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, someNode } from "./nodes.fsh";
 import {
@@ -493,9 +494,39 @@ export class Expecting<C extends Context> {
     this.ctx.exprsState.fitted.add(e.id);
   }
 
+  // Notes each shorthand of `e` going into a field that refers to exactly what its variable is
+  // declared as, whatever a check narrowed it to: written out, it would lend the narrowed value.
+  private noteLentWhole(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+    given: Type,
+  ): void {
+    let t = this.ctx.tables().typing.unfolded(given);
+    if (isRefType(this.typing(), t)) {
+      const to = this.typing().rec(t).to;
+      t = this.ctx.tables().typing.unfolded(to);
+    }
+    t = this.memberNamed(e, t) ?? t;
+    const kind = kindOf(this.typing(), t);
+    if (kind !== "object" && kind !== "class") return;
+    for (const p of e.props) {
+      if (p.kind !== "shorthand") continue;
+      const field = this.typing().field(t as ObjectType, p.name);
+      const want =
+        field !== undefined ? recOf(this.typing(), field.type) : undefined;
+      if (want?.kind !== "ref") continue;
+      const local = this.ctx.lookup(p.name, undefined);
+      if (local === undefined) continue;
+      const declared = this.ctx.view().arenas.localOf(local).type;
+      if (this.ctx.tables().typing.sameLowered(declared, want.to))
+        this.ctx.exprsState.lentWhole.add(p.id);
+    }
+  }
+
   // An object literal's computed keys are known first, but a dictionary's are read as it runs.
   /** @throws {CompileError} */
   expectKeyed(this: Mut<this>, e: Ref<Expr>, t: Type): void {
+    if (e.kind === "object" && this.ctx.writesOut(e)) this.noteLentWhole(e, t);
     if (
       e.kind === "object" &&
       ((computesKeys(e) && this.literalDict(t) === undefined) ||
@@ -2129,7 +2160,18 @@ export class Expecting<C extends Context> {
           )!.type,
         );
       const ft = this.ctx.tables().typing.unionType(held);
-      this.pattern(p.props[i]!.value, ft, borrowing, cantMove);
+      // Below a type parameter the field may be stored as more than its bound reads.
+      let apart = cantMove;
+      if (!apart) {
+        const shape = this.ctx.tables().typing.lower(shapes[0]!);
+        const stored =
+          shape !== shapes[0]! && typeof shape !== "string"
+            ? this.ctx.tables().typing.field(shape, keys[i]!)
+            : undefined;
+        if (stored !== undefined)
+          apart = splitsDisposer(this.ctx.tables().typing, stored.type, ft);
+      }
+      this.pattern(p.props[i]!.value, ft, borrowing, apart);
       fields.push([keys[i]!, clonePattern(p.props[i]!.value), ft]);
     }
     if (p.rest === undefined) return { kind: "object", shapes, fields };

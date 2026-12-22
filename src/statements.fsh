@@ -47,9 +47,15 @@ import {
   quoted,
   stmtKey,
 } from "./emit.fsh";
-import { byteSize } from "./sizes.fsh";
+import { byteSize, startsWith } from "./sizes.fsh";
 import { madeConst } from "./startup.fsh";
-import { holdsAll, membersOf } from "./places.fsh";
+import {
+  hasFields,
+  holdsAll,
+  membersOf,
+  sharedPlace,
+  soleOf,
+} from "./places.fsh";
 import { Transfers } from "./transfers.fsh";
 import { captured, counting, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
@@ -139,13 +145,10 @@ export class Statements<H extends CodegenHost> {
     // In a resumable body the frame decides: its slot is a pointer exactly when the source is a
     // place to point at.
     const kept = this.frameKept(s);
-    let lent: boolean;
-    if (kept !== undefined) {
-      lent = this.host.isRef(kept);
-    } else {
-      const get2 = this.host.typeAt(s.right)!;
-      lent = this.host.isRef(get2) || this.host.lendable(s.right, false);
-    }
+    const lent =
+      kept !== undefined
+        ? this.host.isRef(kept)
+        : this.host.places().loopsInPlace(s.right);
     const held = this.loopSlot(s, 0, lent ? "ptr" : this.host.llvm(type));
     if (lent) {
       const get3 = this.host.typeAt(s.right)!;
@@ -2311,8 +2314,8 @@ export class Statements<H extends CodegenHost> {
   // Binds the names a pattern gives, in the arm's scope: a pointer into where the value lives,
   // for a borrowing binding; otherwise the value, moved out of a temporary the match owns, or a
   // copy. A part with no place of its own to point at is pointed at in a copy of its bits.
-  // `whole` is what `given` is stored as where that isn't the type matched: one member of it is
-  // found there, and all of it together is not.
+  // `whole` is what `given` is stored as where that isn't the type matched: one member of it, or a
+  // field, is found there, and all of it together is not.
   bindAll(
     this: Mut<this>,
     p: Ref<Pattern>,
@@ -2415,7 +2418,7 @@ export class Statements<H extends CodegenHost> {
       return;
     }
     if (info.kind === "object") {
-      // One shape has its fields in place; several have no one place to point into.
+      // One shape has its fields in place, as several do a field they all store as one type.
       const holder = this.shapeOf(info);
       const union = info.type !== holder;
       const held = union ? this.host.convert(v, info.type, holder) : v;
@@ -2425,26 +2428,48 @@ export class Statements<H extends CodegenHost> {
         shape?.kind === "recursive" && !move
           ? this.host.recOf(shape.of)
           : undefined;
+      // Below a type parameter the shape may be stored as an object or instance with more fields.
+      const wider =
+        whole !== undefined && hasFields(this.host.tables.typing, whole)
+          ? (whole as ObjectType | ClassType)
+          : undefined;
       const single =
-        shape?.kind === "object" ||
+        wider ??
+        (shape?.kind === "object" ||
         (shape?.kind === "class" &&
           (!move || !this.host.tables.typing.disposable(holder)))
           ? (holder as ObjectType | ClassType)
           : (block?.kind === "object" || block?.kind === "class") &&
               shape?.kind === "recursive"
             ? (shape.of as ObjectType | ClassType)
-            : undefined;
+            : undefined);
       const holderAt =
         block !== undefined && single !== undefined
           ? held
           : at !== undefined && at !== "" && single !== undefined
-            ? whole !== undefined
+            ? whole !== undefined && wider === undefined
               ? this.memberAddress(at, whole, holder)
               : union
                 ? this.memberAt(info.type, at, holder)
                 : at
             : undefined;
       for (const [key, sub, type] of info.fields) {
+        // A field that several shapes store alike lives in whichever the value is.
+        const shared =
+          shape?.kind === "union" && !move && at !== undefined && at !== ""
+            ? sharedPlace(this.host.tables.typing, holder, key)
+            : undefined;
+        if (shared !== undefined) {
+          const read = this.fieldOf(held, holder, key, type);
+          const sharedAt = this.sharedAddress(
+            at!,
+            whole ?? info.type,
+            holder,
+            key,
+          );
+          this.bindStored(sub, read, sharedAt, shared, type, false, again);
+          continue;
+        }
         let fieldAt: string | undefined = undefined;
         if (holderAt !== undefined && holderAt !== "" && single !== undefined) {
           fieldAt = this.host.temp();
@@ -2456,13 +2481,17 @@ export class Statements<H extends CodegenHost> {
           );
         }
         const fieldOf2 = this.fieldOf(held, holder, key, type);
-        this.bindAll(
-          sub,
-          fieldOf2,
-          fieldAt,
-          move && fieldAt !== undefined,
-          again,
-        );
+        if (fieldAt !== undefined && single !== undefined)
+          this.bindStored(
+            sub,
+            fieldOf2,
+            fieldAt,
+            this.host.tables.typing.field(single, key)!.type,
+            type,
+            move,
+            again,
+          );
+        else this.bindAll(sub, fieldOf2, undefined, false, again);
       }
       if (info.rest !== undefined)
         this.bindRest(
@@ -2470,6 +2499,7 @@ export class Statements<H extends CodegenHost> {
           info.rest[1],
           held,
           holder,
+          single,
           single !== undefined ? holderAt : undefined,
           move,
           again,
@@ -2604,6 +2634,93 @@ export class Statements<H extends CodegenHost> {
     }
   }
 
+  // Binds a pattern to `v`, a `type` read from the place `at`, which below a type parameter may be
+  // stored as a type with more in it. A part stored as it is read is found in that place. Any other
+  // is copied, or, when it is never copied, taken out of the place, which keeps the rest until the
+  // match drops it.
+  private bindStored(
+    this: Mut<this>,
+    p: Ref<Pattern>,
+    v: string,
+    at: string,
+    held: Type,
+    type: Type,
+    move: boolean,
+    again: boolean,
+  ): void {
+    const stored = this.host.tables.typing.lower(held);
+    if (stored === this.host.tables.typing.lower(type)) {
+      this.bindAll(p, v, at, move, again);
+      return;
+    }
+    const names = bindings(p);
+    if (names.length === 0) return;
+    const info = this.host.cur().patterns.get(p)!;
+    let taken = false;
+    let borrows = false;
+    for (const b of names) {
+      const local = this.host.cur().locals.getById(b.id);
+      if (local === undefined) continue;
+      const bound = this.host.loc(local).type;
+      if (this.host.isRef(bound)) borrows = true;
+      else if (move && this.host.moveOnly(bound)) taken = true;
+    }
+    // A match that owns its subject may keep it in a frame that moves, so where none of the
+    // subject is taken the names copy what they read.
+    if (move && !taken) {
+      this.bindAll(p, v, undefined, false, again);
+      return;
+    }
+    if (
+      info.kind === "object" &&
+      hasFields(this.host.tables.typing, stored) &&
+      hasFields(this.host.tables.typing, type) &&
+      !(move && this.host.tables.typing.disposable(stored))
+    ) {
+      this.bindAll(p, v, at, move, again, stored);
+      return;
+    }
+    const sole =
+      info.kind === "some" &&
+      soleOf(this.host.tables.typing, info.type) !== undefined
+        ? soleOf(this.host.tables.typing, stored)
+        : undefined;
+    if (info.kind === "some" && sole !== undefined) {
+      const inner = this.host.convert(v, info.type, info.inner);
+      const innerAt =
+        this.host.kindOf(stored) === "union"
+          ? this.memberAddress(at, stored, sole)
+          : this.transfers().blockOf(at, stored);
+      this.bindStored(
+        info.arg,
+        inner,
+        innerAt,
+        this.host.tables.typing.unfold(sole),
+        info.inner,
+        move,
+        again,
+      );
+      return;
+    }
+    if (!taken) {
+      const inPlace =
+        info.kind === "any" &&
+        borrows &&
+        startsWith(this.host.tables.typing, stored, type);
+      this.bindAll(p, v, inPlace ? at : undefined, false, again);
+      return;
+    }
+    if (this.transfers().givesUp(stored, type))
+      this.transfers().emptyPart(at, stored, type);
+    else
+      this.transfers().refusePart(stored, type, { start: p.start, end: p.end });
+    const slot = this.host.alloca(this.host.llvm(type));
+    // A name takes all of it; any other pattern may leave some for the slot to drop.
+    if (info.kind !== "any") this.transfers().own(slot, type);
+    this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${slot}`);
+    this.bindAll(p, v, slot, true, again);
+  }
+
   // Where a coroutine keeps the copy a binding points at across a pause: a buffer made the first
   // time the name is bound, which the frame owns as the array at `field` and frees with itself.
   // The frame moves with its generator between `next()` calls, and the buffer doesn't. It holds
@@ -2647,14 +2764,16 @@ export class Statements<H extends CodegenHost> {
   }
 
   // Binds an object pattern's `...rest` to an object of the fields it names. A moving match takes
-  // them out of the subject, where `holderAt` is its one shape's place; otherwise the object is a
-  // copy, which a borrowing binding points at.
+  // them out of the subject, where `holderAt` is its one shape's place, holding a `stored`,
+  // which may have more in it than `holder`; otherwise the object is a copy, which a borrowing
+  // binding points at.
   bindRest(
     this: Mut<this>,
     named: Ref<Pattern>,
     restType: Type,
     held: string,
     holder: Type,
+    stored: ObjectType | ClassType | undefined,
     holderAt: string | undefined,
     move: boolean,
     again: boolean,
@@ -2670,24 +2789,35 @@ export class Statements<H extends CodegenHost> {
       );
       value = next;
     }
-    const taking = move && holderAt !== undefined && holderAt !== "";
-    if (!taking) {
+    if (
+      !move ||
+      stored === undefined ||
+      holderAt === undefined ||
+      holderAt === ""
+    ) {
       this.bindAll(named, value, undefined, false, again);
       return;
     }
-    const single = holder as ObjectType | ClassType;
     for (const f of shape.fields) {
       if (!this.host.needsDrop(f.type)) continue;
+      const from = this.host.tables.typing.field(stored, f.name)!.type;
       const fieldAt = this.host.temp();
       this.host.emit(
-        `${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt!}, i32 0, ${this.host.tables.typing
-          .fieldPath(single, f.name)
+        `${fieldAt} = getelementptr ${this.host.llvm(stored)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing
+          .fieldPath(stored, f.name)
           .map((i) => `i32 ${i}`)
           .join(", ")}`,
       );
-      this.host.emit(
-        `store ${this.host.llvm(f.type)} zeroinitializer, ptr ${fieldAt}`,
-      );
+      const same =
+        this.host.tables.typing.lower(from) ===
+        this.host.tables.typing.lower(f.type);
+      if (same || this.transfers().givesUp(from, f.type))
+        this.transfers().emptyPart(fieldAt, from, f.type);
+      else
+        this.transfers().refusePart(from, f.type, {
+          start: named.start,
+          end: named.end,
+        });
     }
     const restAt = this.host.alloca(t);
     this.host.emit(`store ${t} ${value}, ptr ${restAt}`);
@@ -2934,6 +3064,62 @@ export class Statements<H extends CodegenHost> {
       this.host.tables.typing.field(shape, key)!.type,
       type,
     );
+  }
+
+  // Where a field every member of `read` holds lives, in a union at `at` holding a `whole` that
+  // `read` is some members of: in the member its tag names.
+  sharedAddress(
+    this: Mut<this>,
+    at: string,
+    whole: Type,
+    read: Type,
+    name: string,
+  ): string {
+    const all = [...this.host.tables.typing.rec(whole as UnionType).members];
+    const members = this.host.tables.typing
+      .rec(read as UnionType)
+      .members.map((m) => this.host.tables.typing.unboxed(m));
+    const held = all.map((m) => this.host.tables.typing.unboxed(m));
+    const tag = this.host.temp();
+    this.host.emit(`${tag} = load i32, ptr ${at}`);
+    const payload = this.host.temp();
+    this.host.emit(
+      `${payload} = getelementptr ${this.host.llvm(whole)}, ptr ${at}, i32 0, i32 1`,
+    );
+    let result = "";
+    for (let i: usize = 0; i < members.length; i++) {
+      const m = members[i]! as ObjectType | ClassType;
+      const path = this.host.tables.typing
+        .fieldPath(m, name)
+        .map((n) => `i32 ${n}`)
+        .join(", ");
+      const p = this.host.temp();
+      const index = held.indexOf(members[i]!);
+      assert(
+        index >= 0,
+        "internal error: a narrowed union's member isn't in the union it was narrowed from",
+      );
+      // A member kept behind a pointer is in the block that points to. It is read whichever member
+      // the union holds, as only the address its tag chooses is used.
+      let base = payload;
+      if (all[index as usize]! !== members[i]!) {
+        base = this.host.temp();
+        this.host.emit(`${base} = load ptr, ptr ${payload}`);
+      }
+      this.host.emit(
+        `${p} = getelementptr ${this.host.llvm(m)}, ptr ${base}, i32 0, ${path}`,
+      );
+      if (result === "") {
+        result = p;
+        continue;
+      }
+      const is = this.host.temp();
+      this.host.emit(`${is} = icmp eq i32 ${tag}, ${index}`);
+      const chosen = this.host.temp();
+      this.host.emit(`${chosen} = select i1 ${is}, ptr ${p}, ptr ${result}`);
+      result = chosen;
+    }
+    return result;
   }
 
   // An array's element `i`, and where it lives.

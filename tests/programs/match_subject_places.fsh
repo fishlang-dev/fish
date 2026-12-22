@@ -129,9 +129,9 @@ function main() { console.log(go([{ kind: "a", n: 1 }, null]).length); }
 // case: match_copy_returned
 // error: can't return a reference to a temporary or a copy
 type A = { d: { v: i64 }; x: i64 };
-type B = { a: string; d: { v: i64 } };
-function go(u: Ref<A | B>): Ref<{ v: i64 }>[] {
-  let out: Ref<{ v: i64 }>[] = [];
+type B = { a: string; d: { v: i64 } | null };
+function go(u: Ref<A | B>): Ref<{ v: i64 } | null>[] {
+  let out: Ref<{ v: i64 } | null>[] = [];
   match (u) { case { d } => { out.push(d); } };
   return out;
 }
@@ -200,10 +200,10 @@ function main() { const us: (A | B | { kind: "c" })[] = [{ kind: "a", d: { v: 1 
 // case: match_copy_kept_through_an_array_of_references
 // error: 'out' would keep a reference to the copy this reads out of an Option or a union
 type N = { v: i64 };
-type S = { a: i64; d: N } | { b: string; c: i64; d: N };
-function go(us: Ref<S[]>): Ref<N>[] {
-  let out: Ref<N>[] = [];
-  for (const u of us) match (u) { case { d } => { const t: Ref<N>[] = [d]; out.push(t[0]!); } };
+type S = { a: i64; d: N } | { b: string; c: i64; d: N | null };
+function go(us: Ref<S[]>): Ref<N | null>[] {
+  let out: Ref<N | null>[] = [];
+  for (const u of us) match (u) { case { d } => { const t: Ref<N | null>[] = [d]; out.push(t[0]!); } };
   return out;
 }
 function main() { const us: S[] = [{ a: 1, d: { v: 1 } }]; console.log(go(us).length); }

@@ -319,7 +319,10 @@ export class Invocation<H extends CodegenHost> {
       )!;
       const part = this.host.inst(getter).returns;
       const get3 = this.host.typeAt(e)!;
-      return this.host.convert(invoke2, part, get3);
+      return this.transfers().resultAs(invoke2, part, get3, {
+        start: e.start,
+        end: e.end,
+      });
     }
     // An enum member's value is known, and the enum's name is no value to evaluate.
     if (!this.host.typed(e.object)) return "zeroinitializer";

@@ -3990,9 +3990,9 @@ export class Builtins<C extends Context> {
   private rootedNow(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind === "nonNull" && redundantBang(e)) return this.rooted(e.expr);
     if (e.kind === "member" && !this.ctx.held().calls.has(e))
-      return this.rootedNow(e.object);
+      return this.rooted(e.object);
     if (e.kind === "index" && this.receivers().element(e))
-      return this.rootedNow(e.object);
+      return this.rooted(e.object);
     return (
       e.kind === "this" ||
       (e.kind === "ident" && this.ctx.lookup(e.name, undefined) !== undefined)
