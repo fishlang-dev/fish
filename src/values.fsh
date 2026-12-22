@@ -2473,13 +2473,16 @@ export class Expressions<C extends Context> implements Union<C> {
 
   // Whether a shorthand names a reference, or an Option of one, a check narrowed. A shorthand is
   // lowered from what its variable is declared as, so read as narrowed it may point at a copy or
-  // at the Option's slot, which only a written value is checked, lent and kept as.
+  // at the Option's slot, which only a written value is checked, lent and kept as. In a generic's
+  // instance the variable is what its type parameters stand for there.
   private narrowedShorthand(this: Mut<this>, p: Ref<ObjectProp>): boolean {
     if (p.kind !== "shorthand" || p.default !== undefined) return false;
+    if (this.ctx.exprsState.lentWhole.has(p.id)) return false;
     const local = this.ctx.lookup(p.name, undefined);
     if (local === undefined || this.ctx.narrowed(local) === undefined)
       return false;
-    const held = this.ctx.view().arenas.localOf(local).type;
+    const declared = this.ctx.view().arenas.localOf(local).type;
+    const held = this.ctx.tables().typing.lower(declared);
     return (
       isRefType(this.typing(), held) ||
       this.typing().optionRef(held) !== undefined
@@ -3673,6 +3676,30 @@ export class Expressions<C extends Context> implements Union<C> {
       : undefined;
   }
 
+  // What the variable `e` names is declared as, when that is an Option of a reference in this
+  // instance, or any Option in an async function, and the shared reference `to` points at it.
+  private wholeOption(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    to: Type,
+  ): Type | undefined {
+    if (e.kind !== "ident") return undefined;
+    const r = recOf(this.typing(), to);
+    if (r?.kind !== "ref" || r.mutable) return undefined;
+    const target = this.ctx.tables().typing.lower(r.to);
+    if (
+      this.typing().optionRef(target) === undefined &&
+      !(this.ctx.st.async && this.typing().isOption(target))
+    )
+      return undefined;
+    const local = this.ctx.held().locals.getById(e.id);
+    if (local === undefined) return undefined;
+    const declared = this.ctx.view().arenas.localOf(local).type;
+    return this.ctx.tables().typing.lower(declared) === target
+      ? declared
+      : undefined;
+  }
+
   // A value meeting a declared type must fit it. A wider one is copied down to it, except
   // that a fresh object literal may not name extra properties, as in TypeScript.
   /** @throws {CompileError} */
@@ -3716,6 +3743,14 @@ export class Expressions<C extends Context> implements Union<C> {
       if (handed === declared) this.ctx.instance().narrowedFields?.delete(e);
       this.ctx.types().set(e, handed);
       type = handed;
+    }
+    // So does a variable holding an Option of a reference, where a reference to that whole Option
+    // is wanted: the reference a check found in it has no such Option to point at. An async
+    // function lends any Option so, since it can't keep the copy.
+    const whole = this.wholeOption(e, to);
+    if (whole !== undefined && whole !== type) {
+      this.ctx.types().set(e, whole);
+      type = whole;
     }
     // A reference that changes its value's form points at a copy in a slot of the function,
     // which an async function loses each time it stops.

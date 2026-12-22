@@ -493,9 +493,39 @@ export class Expecting<C extends Context> {
     this.ctx.exprsState.fitted.add(e.id);
   }
 
+  // Notes each shorthand of `e` going into a field that refers to exactly what its variable is
+  // declared as, whatever a check narrowed it to: written out, it would lend the narrowed value.
+  private noteLentWhole(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+    given: Type,
+  ): void {
+    let t = this.ctx.tables().typing.unfolded(given);
+    if (isRefType(this.typing(), t)) {
+      const to = this.typing().rec(t).to;
+      t = this.ctx.tables().typing.unfolded(to);
+    }
+    t = this.memberNamed(e, t) ?? t;
+    const kind = kindOf(this.typing(), t);
+    if (kind !== "object" && kind !== "class") return;
+    for (const p of e.props) {
+      if (p.kind !== "shorthand") continue;
+      const field = this.typing().field(t as ObjectType, p.name);
+      const want =
+        field !== undefined ? recOf(this.typing(), field.type) : undefined;
+      if (want?.kind !== "ref") continue;
+      const local = this.ctx.lookup(p.name, undefined);
+      if (local === undefined) continue;
+      const declared = this.ctx.view().arenas.localOf(local).type;
+      if (this.ctx.tables().typing.sameLowered(declared, want.to))
+        this.ctx.exprsState.lentWhole.add(p.id);
+    }
+  }
+
   // An object literal's computed keys are known first, but a dictionary's are read as it runs.
   /** @throws {CompileError} */
   expectKeyed(this: Mut<this>, e: Ref<Expr>, t: Type): void {
+    if (e.kind === "object" && this.ctx.writesOut(e)) this.noteLentWhole(e, t);
     if (
       e.kind === "object" &&
       ((computesKeys(e) && this.literalDict(t) === undefined) ||

@@ -1194,6 +1194,8 @@ export class ExpressionsState {
   once = new Set<usize>();
   // Whether `keyed` wrote out a shorthand, so a copy of a literal made since may hold it as written.
   wroteOut = false;
+  // Shorthands whose field wants a reference to all their variable holds, lent where it lives.
+  lentWhole = new Set<usize>();
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.
   subarrays = new NodeMap<Expr, string>();
   // Variables read as declared, whatever a check or assignment narrowed them to.
