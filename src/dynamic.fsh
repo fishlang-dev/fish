@@ -1212,19 +1212,10 @@ export class Dynamic<H extends CodegenHost> {
         }
         // A result narrowed to what the interface gives drops the parts it leaves out.
         const part = cg.inst(target).returns;
-        const keeps = new Transfers(cg).keepsAll(part, m.returns);
-        if (cg.needsDrop(part) && !keeps) {
-          const part5 = cg.inst(target).returns;
-          const convert2 = cg.convert(result, part5, m.returns);
-          const kept = cg.copied(convert2, m.returns);
-          const part6 = cg.inst(target).returns;
-          cg.dispose(result, part6);
-          give(cg, kept);
-          return;
-        }
-        const part7 = cg.inst(target).returns;
-        const convert3 = cg.convert(result, part7, m.returns);
-        give(cg, convert3);
+        const [start, end] = [cg.bodyAt(target).start, cg.bodyAt(target).end];
+        const at: Span = { start, end };
+        const kept = new Transfers(cg).resultAs(result, part, m.returns, at);
+        give(cg, kept);
       },
       m.params.map((p, i) => `${this.host.llvm(p)} %a${i}`),
     );
@@ -1462,7 +1453,10 @@ export class Dynamic<H extends CodegenHost> {
             : "%p";
         const invoke2 = new Transfers(cg).invoke(getter, self, [])!;
         const part = cg.inst(getter).returns;
-        const line = `ret ${cg.llvm(f.type)} ${cg.convert(invoke2, part, f.type)}`;
+        const [start, end] = [cg.bodyAt(getter).start, cg.bodyAt(getter).end];
+        const at: Span = { start, end };
+        const kept = new Transfers(cg).resultAs(invoke2, part, f.type, at);
+        const line = `ret ${cg.llvm(f.type)} ${kept}`;
         cg.emit(line);
         return;
       }

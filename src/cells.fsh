@@ -1221,7 +1221,10 @@ export class Cells<H extends CodegenHost> {
       exprKey(e),
       hooks,
     )!;
-    const v = this.host.convert(gives, returns, valueType);
+    const v = this.transfers().resultAs(gives, returns, valueType, {
+      start: callback.start,
+      end: callback.end,
+    });
     const fresh = this.inserted(t, map, key, v, true);
     const madeSlot = this.host.temp();
     this.host.emit(
