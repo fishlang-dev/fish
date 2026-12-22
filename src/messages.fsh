@@ -2952,6 +2952,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' as a quoted name would name a '{0}' method, which is only written as '{0}'",
   "keys.selfDefined":
     "a computed key has to be known while compiling, and '{0}' is defined in terms of itself; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time",
+  "keys.static":
+    "a Router's 'static' can't be named by a computed key; write it by name, as in router.static(\"/assets\", \"./public\")",
   "keys.topLevelOnly":
     "a computed key has to be known while compiling, and a class's or a type's member name can only read a top-level const or enum; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time",
   "overloads.needsReturnType":
@@ -3840,6 +3842,8 @@ export const ENGLISH: Record<string, string> = {
     "the stylesheet '{0}' that fish.toml names under [jsx] has a block on line {1} that isn't closed",
   "css.unclosedComment":
     "the stylesheet '{0}' that fish.toml names under [jsx] has a comment on line {1} that isn't closed",
+  "capabilities.unclassified":
+    "the package '{0}' uses '{1}' here, a part of std that fishc doesn't know to be safe for a dependency, so no capabilities list allows it; use what std documents instead",
   "capabilities.undeclaredCFunction":
     "the package '{0}' uses {1} here, by a C function's declaration, which its fish.toml doesn't state; a package lists what it uses under [package], as in capabilities = [{3}]",
   "capabilities.undeclaredCFunctionThrough":

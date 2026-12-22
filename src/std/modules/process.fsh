@@ -496,23 +496,28 @@ declare function isatty(fd: i32): i32;
 // process.stdout and process.stderr, of which Fish has isTTY and write: the chunk as it is, with no
 // newline added, giving true.
 export class WriteStream {
-  fd: i32;
+  // Private, so code given standard output can't turn it to another descriptor.
+  #fd: i32;
   constructor(fd: i32) {
-    this.fd = fd;
+    this.#fd = fd;
+  }
+
+  get fd(): i32 {
+    return this.#fd;
   }
 
   get isTTY(): boolean {
     let tty: i32 = 0;
     unsafe {
-      tty = isatty(this.fd);
+      tty = isatty(this.#fd);
     }
     return tty === 1;
   }
 
   write(chunk: string | u8[]): boolean {
     if (typeof chunk === "string")
-      streamWrite(this.fd, new TextEncoder().encode(chunk));
-    else streamWrite(this.fd, chunk);
+      streamWrite(this.#fd, new TextEncoder().encode(chunk));
+    else streamWrite(this.#fd, chunk);
     return true;
   }
 }

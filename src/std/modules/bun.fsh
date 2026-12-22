@@ -32,13 +32,18 @@ declare function fsh_rt_stream_write(
 // A file read when asked, by its path, or standard input's when name is null. Its calls take it
 // over, so a temporary's, as in Bun.file(path).text(), outlives its statement.
 export class BunFile {
-  name: string | null;
+  // Private, so only file() says which path one reads.
+  #name: string | null;
   constructor(name: string | null) {
-    this.name = name;
+    this.#name = name;
+  }
+
+  get name(): string | null {
+    return this.#name.clone();
   }
 
   async bytes(this: Own<this>): Promise<u8[]> throws IoError {
-    const name = this.name;
+    const name = this.#name;
     if (name === null) return await stdinBytes();
     return await fileRead(name);
   }
@@ -50,7 +55,7 @@ export class BunFile {
 
   // Whether a regular file is there: a directory isn't one.
   async exists(this: Own<this>): Promise<boolean> {
-    const name = this.name;
+    const name = this.#name;
     if (name === null) return true;
     try {
       return statSync(name).isFile();
