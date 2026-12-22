@@ -11382,11 +11382,36 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.cx.tables.arenas.instanceMut(this.state.instanceId).lowered = at;
   }
 
+  // Runs the move check. A generic body passed it with nothing known of its type parameters, so an
+  // error about a copy only an instance makes says which calls asked for that instance.
+  /** @throws {CompileError} */
+  movesChecked(
+    this: Mut<this>,
+    origins: Origin[],
+  ): {
+    captures: Set<LocalId>;
+    consumes: Set<usize>;
+    keeps: boolean;
+    preempts: Set<usize>;
+    moves: Set<usize>;
+    lentAcross: Set<usize>;
+  } {
+    try {
+      return this.movesRun(origins);
+    } catch (e) {
+      if (!(e instanceof CompileError) || e.code !== "E0204") throw e;
+      let named = e.clone();
+      const id = this.instance().id;
+      named.notes = named.notes.concat(this.cx.instancing().askedFor(id));
+      throw named;
+    }
+  }
+
   // The move check of this body. It changes the tables the body and its instance are kept in, so
   // both are taken out while it runs, leaving stand-ins with what a call of the body by itself
   // reads: its signature, whether it keeps what it is lent, and what it captures.
   /** @throws {CompileError} */
-  movesChecked(
+  movesRun(
     this: Mut<this>,
     origins: Origin[],
   ): {

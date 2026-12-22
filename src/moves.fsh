@@ -722,6 +722,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   isUnion(cx: Ref<MoveCx<T, B, I>>, t: Type): t is UnionType {
     return typeof t !== "string" && cx.tables.typing.kindOf(t) === "union";
   }
+  // Whether a type is a union, or a type parameter this instance reads as one.
+  readsUnion(cx: Mut<MoveCx<T, B, I>>, t: Type): boolean {
+    const low = cx.tables.typing.lower(t);
+    return this.isUnion(cx, low);
+  }
   // What a reference refers to, or the type itself.
   deref(cx: Ref<MoveCx<T, B, I>>, t: Type): Type {
     return this.isRef(cx, t) ? cx.tables.typing.rec(t).to : t;
@@ -991,8 +996,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
   ): boolean {
     const read = cx.instance.types.get(e);
-    if (read === undefined || !this.isUnion(cx, this.deref(cx, read)))
-      return false;
+    if (read === undefined) return false;
+    const held = this.deref(cx, read);
+    if (!this.readsUnion(cx, held)) return false;
     if (e.kind === "nonNull" || e.kind === "as") return this.unwrapsCopy(cx, e);
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     if (local === undefined) return !this.readAsStored(cx, e);
@@ -4933,10 +4939,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (this.state !== null)
         this.state.loans.set((e.start as f64) + 0.75, loan);
     }
+    const same = this.refillsSame(cx, e);
     if (copy && this.state !== null) {
       const key = (e.start as f64) + 0.75;
       const had = this.state.loans.get(key);
-      if (had !== undefined && this.live(cx, had, e.start)) {
+      let holders = new Set<LocalId>([holder]);
+      const again = had !== undefined && this.live(cx, had, e.start);
+      if (had !== undefined && again && same)
+        for (const h of had.holders) holders.add(h);
+      else if (had !== undefined && again) {
         let name = cx.tables.arenas.localOf(holder).name;
         for (const h of had.holders)
           if ((this.last.get(h) ?? -1) > (e.start as f64))
@@ -4954,10 +4965,50 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         mutable: false,
         start: e.start,
         end: e.end,
-        holders: new Set<LocalId>([holder]),
+        holders,
       });
     }
     this.temporary(cx, holder, e);
+  }
+
+  // Whether each run copies the same value into the slot again: what a narrowed variable, or a
+  // path of fields from a variable, holds, which can't change while the reference into the copy is
+  // used, lent as the type it is read as, so no run makes blocks that the next one drops. A
+  // variable that is itself a reference may refer elsewhere by then, unless it is a parameter.
+  // A value with a Cell, a Lock or an Atomic in it changes through the references all the same.
+  refillsSame(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean {
+    const at = this.places(cx).seenThrough(e);
+    const to = cx.instance.coercions.get(e);
+    const read = cx.instance.types.get(at);
+    if (to === undefined || read === undefined || this.isRef(cx, read))
+      return false;
+    const ref = this.isRef(cx, to) ? to : cx.tables.typing.optionRef(to);
+    if (ref === undefined) return false;
+    const target = cx.tables.typing.rec(ref).to;
+    const held = cx.tables.typing.lower(read);
+    if (cx.tables.typing.lower(target) !== held) return false;
+    if (cx.tables.typing.interiorMutable(held)) return false;
+    return this.staysPut(cx, at);
+  }
+
+  // Whether `e` is a variable, or a path of fields from one, that names one place for as long as
+  // it can't change: no accessor and no reference that may be pointed elsewhere on the way.
+  staysPut(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    const at = this.places(cx).seenThrough(e);
+    if (at.kind === "ident") {
+      const local = this.localAt(cx, at);
+      if (local === undefined) return false;
+      const root = cx.tables.arenas.localOf(local);
+      return !this.isRef(cx, root.type) || (root.param && !root.mutable);
+    }
+    if (at.kind !== "member" || cx.instance.calls.has(at)) return false;
+    const held = cx.instance.types.get(at);
+    if (held === undefined || this.isRef(cx, held)) return false;
+    return this.staysPut(cx, at.object);
   }
 
   // Whether codegen can keep the copy `e` is lent as in the frame: `e` is a path of fields from a
@@ -5949,10 +6000,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     to: RefType,
   ): boolean {
     const type = cx.instance.types.get(e)!;
-    const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
+    // A `!` or an `as` that changes nothing reads what a check narrowed as the check left it.
+    const root = this.places(cx).seenThrough(e);
+    const read = cx.instance.types.get(root) ?? type;
+    const local = root.kind === "ident" ? this.localAt(cx, root) : undefined;
     // A variable read as narrowed holds its declared union, not the member it was narrowed to.
     const narrowedLocal =
-      local !== undefined && cx.tables.arenas.localOf(local).type !== type;
+      local !== undefined && cx.tables.arenas.localOf(local).type !== read;
     const target = cx.tables.typing.rec(to).to;
     if (this.isRef(cx, type)) {
       const held = cx.tables.typing.rec(type).to;
@@ -5960,15 +6014,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const declared =
         local !== undefined
           ? cx.tables.arenas.localOf(local).type
-          : e.kind === "member"
-            ? this.storedType(cx, e)
+          : root.kind === "member"
+            ? this.storedType(cx, root)
             : undefined;
       // A field holding a reference is narrowed as a variable is.
       const narrowed =
         narrowedLocal ||
-        (e.kind === "member" &&
+        (root.kind === "member" &&
           declared !== undefined &&
-          cx.tables.typing.lower(declared) !== cx.tables.typing.lower(type));
+          cx.tables.typing.lower(declared) !== cx.tables.typing.lower(read));
       const declaredRef =
         declared === undefined
           ? undefined
@@ -5996,8 +6050,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (
       this.key(cx, e) === undefined ||
       this.throughUnion(cx, e) ||
-      (narrowedLocal && this.isUnion(cx, type)) ||
+      (narrowedLocal && this.isUnion(cx, read)) ||
       this.opensBlock(cx, e, target)
+    )
+      return false;
+    // An instance may read a type parameter as a union, which `T | undefined` flattens into.
+    if (
+      local !== undefined &&
+      this.readsUnion(cx, read) &&
+      cx.tables.typing.lower(cx.tables.arenas.localOf(local).type) !==
+        cx.tables.typing.lower(read)
     )
       return false;
     if (cx.tables.typing.partOfItself(type, target)) return true;
@@ -6016,7 +6078,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     to: Type,
   ): boolean {
     const stored = this.storedType(cx, e);
-    if (stored === undefined || !this.isUnion(cx, to)) return false;
+    if (stored === undefined || !this.readsUnion(cx, to)) return false;
     const held = cx.tables.typing.lower(stored);
     return (
       this.isUnion(cx, held) &&
@@ -6108,7 +6170,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return true;
     const holder = cx.instance.types.get(e.object);
     // A field every member holds in the payload is read where the member the union holds keeps it.
-    const union = holder !== undefined ? this.deref(cx, holder) : undefined;
+    const union =
+      holder !== undefined
+        ? cx.tables.typing.lower(this.deref(cx, holder))
+        : undefined;
     if (
       union !== undefined &&
       this.record(cx, union)?.kind === "union" &&
@@ -6154,8 +6219,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const read = cx.instance.types.get(e);
     if (stored === undefined || read === undefined) return false;
     // A reference narrowed to some members still points at the whole union, as codegen reads it.
+    const held = this.deref(cx, read);
     if (
-      !this.isUnion(cx, this.deref(cx, read)) ||
+      !this.readsUnion(cx, held) ||
       (local !== undefined && this.isRef(cx, stored))
     )
       return true;
@@ -6214,8 +6280,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const whole = cx.tables.typing.lower(
       cx.tables.typing.unfold(this.deref(cx, stored)),
     );
+    const seen = this.deref(cx, read);
     if (
-      this.isUnion(cx, this.deref(cx, read)) &&
+      this.readsUnion(cx, seen) &&
       cx.tables.typing.lower(this.deref(cx, read)) !== whole
     )
       return true;

@@ -1296,6 +1296,21 @@ export class Instancing<H extends InstancingHost> {
     return this.host.instancingState.sites.get(at);
   }
 
+  // The calls that asked for `id`, for an error only its type arguments cause: none for one with no
+  // type arguments, its own or those of the instance a closure is written in.
+  /** @throws {CompileError} */
+  askedFor(this: Mut<this>, id: InstanceId): Note[] {
+    let cur: InstanceId | undefined = id;
+    let given = false;
+    while (cur !== undefined && !given) {
+      const instance = this.host.tables.arenas.instanceOf(cur!);
+      if (!instance.concrete) return [];
+      given = instance.bindings.size > 0;
+      cur = bodyOf(this.host.tables.arenas, instance).closure?.parent;
+    }
+    return given ? instanceChain(this.host, id) : [];
+  }
+
   // The type an arrow given as a generic body's argument is checked against: its parameter's
   // function type, with the type parameters the other arguments, or the written type
   // arguments, have decided. What it gives decides the rest, through \`infer\`.
