@@ -1368,62 +1368,6 @@ export class Evaluation<H extends CodegenHost> {
     });
   }
 
-  // Where a field every member of `read` holds lives, in a union at `at` holding a `whole` that
-  // `read` is some members of: in the member its tag names.
-  sharedAddress(
-    this: Mut<this>,
-    at: string,
-    whole: Type,
-    read: Type,
-    name: string,
-  ): string {
-    const all = [...this.host.tables.typing.rec(whole as UnionType).members];
-    const members = this.host.tables.typing
-      .rec(read as UnionType)
-      .members.map((m) => this.host.tables.typing.unboxed(m));
-    const held = all.map((m) => this.host.tables.typing.unboxed(m));
-    const tag = this.host.temp();
-    this.host.emit(`${tag} = load i32, ptr ${at}`);
-    const payload = this.host.temp();
-    this.host.emit(
-      `${payload} = getelementptr ${this.host.llvm(whole)}, ptr ${at}, i32 0, i32 1`,
-    );
-    let result = "";
-    for (let i: usize = 0; i < members.length; i++) {
-      const m = members[i]! as ObjectType | ClassType;
-      const path = this.host.tables.typing
-        .fieldPath(m, name)
-        .map((n) => `i32 ${n}`)
-        .join(", ");
-      const p = this.host.temp();
-      const index = held.indexOf(members[i]!);
-      assert(
-        index >= 0,
-        "internal error: a narrowed union's member isn't in the union it was narrowed from",
-      );
-      // A member kept behind a pointer is in the block that points to. It is read whichever member
-      // the union holds, as only the address its tag chooses is used.
-      let base = payload;
-      if (all[index as usize]! !== members[i]!) {
-        base = this.host.temp();
-        this.host.emit(`${base} = load ptr, ptr ${payload}`);
-      }
-      this.host.emit(
-        `${p} = getelementptr ${this.host.llvm(m)}, ptr ${base}, i32 0, ${path}`,
-      );
-      if (result === "") {
-        result = p;
-        continue;
-      }
-      const is = this.host.temp();
-      this.host.emit(`${is} = icmp eq i32 ${tag}, ${index}`);
-      const chosen = this.host.temp();
-      this.host.emit(`${chosen} = select i1 ${is}, ptr ${p}, ptr ${result}`);
-      result = chosen;
-    }
-    return result;
-  }
-
   // An array's element or a string's one-unit string, as the index expression's type, which in
   // an optional chain is its Option.
   // In a release build, a plain function's call with only literal arguments, run by the comptime
@@ -1599,10 +1543,15 @@ export class Evaluation<H extends CodegenHost> {
       const within = this.blockUnion(pointed, object);
       if (within !== undefined) {
         const block = this.narrowedPlace(at, pointed, within);
-        return this.sharedAddress(block, within, object, target.name);
+        return this.statements().sharedAddress(
+          block,
+          within,
+          object,
+          target.name,
+        );
       }
       const whole = this.host.tables.typing.unfold(pointed);
-      return this.sharedAddress(at, whole, object, target.name);
+      return this.statements().sharedAddress(at, whole, object, target.name);
     }
     // Through a reference, the field is inside what it points to, and in a recursive type's
     // block, inside the block. A reference to a recursive member, as a narrowed `Mut` gives,
@@ -1616,7 +1565,7 @@ export class Evaluation<H extends CodegenHost> {
       base = block;
     }
     if (this.host.kindOf(object) === "union")
-      return this.sharedAddress(base, object, object, target.name);
+      return this.statements().sharedAddress(base, object, object, target.name);
     const result = this.host.temp();
     const path = this.host.tables.typing
       .fieldPath(object, target.name)

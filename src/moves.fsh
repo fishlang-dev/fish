@@ -48,7 +48,15 @@ import {
   type UnionType,
 } from "./typing.fsh";
 import { nextId, holdsNode, walkWhile, type AnyNode } from "./nodes.fsh";
-import { holdsAll, PlaceFaults, Places } from "./places.fsh";
+import {
+  hasFields,
+  holdsAll,
+  PlaceFaults,
+  Places,
+  sharedPlace,
+  soleOf,
+} from "./places.fsh";
+import { startsWith } from "./sizes.fsh";
 import type { Id } from "./ids.fsh";
 import { indexText, MAP_CHANGES, restSuffix } from "./context.fsh";
 
@@ -880,18 +888,35 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           );
         return;
       case "object": {
-        // Several shapes have no one place for a field, and a shape in a block has its own. A type
-        // parameter's shape is known in each instance, which is checked again.
+        // Several shapes have a place for a field they all store as one type, and a shape in a block
+        // has its own. A type parameter's shape is known in each instance, which is checked again,
+        // and may be a union.
         let within = copied || info.shapes.length !== 1;
+        let holder: Type | undefined = undefined;
         if (info.shapes.length === 1) {
-          const shape = this.record(cx, info.shapes[0]!);
-          if (shape?.kind === "recursive") {
-            const of = this.record(cx, shape.of);
-            within = of?.kind !== "object" && of?.kind !== "class";
-          }
+          const shape = cx.tables.typing.lower(info.shapes[0]!);
+          const r = this.record(cx, shape);
+          const of = r?.kind === "recursive" ? r.of : shape;
+          const fields = hasFields(cx.tables.typing, of);
+          if (r?.kind === "recursive") within = !fields;
+          else if (r?.kind === "union") within = true;
+          if (fields && !within) holder = of;
         }
-        for (const f of info.fields)
-          this.copiedNames(cx, f[1], false, within, out);
+        const shapes: Type[] = info.shapes.map((s) =>
+          cx.tables.typing.lower(s),
+        );
+        const union = cx.tables.typing.unionType(shapes);
+        for (const [key, sub, type] of info.fields) {
+          const stored =
+            holder !== undefined && typeof holder !== "string"
+              ? cx.tables.typing.field(holder, key)?.type
+              : copied
+                ? undefined
+                : sharedPlace(cx.tables.typing, union, key);
+          if (stored !== undefined)
+            this.storedNames(cx, sub, stored, type, out);
+          else this.copiedNames(cx, sub, false, within, out);
+        }
         if (info.rest !== undefined)
           this.copiedNames(cx, info.rest[0], false, true, out);
         return;
@@ -907,6 +932,55 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       default:
         return;
     }
+  }
+
+  // The names that borrow a copy in a pattern meeting a part read as `type` in a place holding a
+  // `held`, which a type argument may store with more in it. Codegen's `bindStored` finds the parts
+  // stored as they are read in that place, and copies any other.
+  private storedNames(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    p: Ref<Pattern>,
+    held: Type,
+    type: Type,
+    out: Mut<LocalId[]>,
+  ): void {
+    const info = cx.instance.patterns.getById(p.id);
+    if (info === undefined) return;
+    const stored = cx.tables.typing.lower(held);
+    const read = cx.tables.typing.lower(type);
+    const matched = cx.tables.typing.lower(info.type);
+    if (stored === read) {
+      this.copiedNames(cx, p, false, false, out);
+      return;
+    }
+    if (
+      info.kind === "object" &&
+      typeof stored !== "string" &&
+      hasFields(cx.tables.typing, stored) &&
+      hasFields(cx.tables.typing, read)
+    ) {
+      for (const [key, sub, part] of info.fields) {
+        const field = cx.tables.typing.field(stored, key);
+        if (field !== undefined)
+          this.storedNames(cx, sub, field.type, part, out);
+      }
+      return;
+    }
+    if (
+      info.kind === "some" &&
+      soleOf(cx.tables.typing, matched) !== undefined
+    ) {
+      const sole = soleOf(cx.tables.typing, stored);
+      if (sole !== undefined) {
+        const inner = cx.tables.typing.unfold(sole);
+        this.storedNames(cx, info.arg, inner, info.inner, out);
+        return;
+      }
+    }
+    const apart =
+      info.kind !== "any" || !startsWith(cx.tables.typing, stored, read);
+    this.copiedNames(cx, p, false, apart, out);
   }
 
   // Whether a value tested is read as several members of the wider union its place holds.

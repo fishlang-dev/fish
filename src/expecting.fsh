@@ -65,6 +65,7 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import type { ClassId, LocalId, Local, Body, ClassInfo } from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
+import { splitsDisposer } from "./places.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, someNode } from "./nodes.fsh";
 import {
@@ -2159,7 +2160,18 @@ export class Expecting<C extends Context> {
           )!.type,
         );
       const ft = this.ctx.tables().typing.unionType(held);
-      this.pattern(p.props[i]!.value, ft, borrowing, cantMove);
+      // Below a type parameter the field may be stored as more than its bound reads.
+      let apart = cantMove;
+      if (!apart) {
+        const shape = this.ctx.tables().typing.lower(shapes[0]!);
+        const stored =
+          shape !== shapes[0]! && typeof shape !== "string"
+            ? this.ctx.tables().typing.field(shape, keys[i]!)
+            : undefined;
+        if (stored !== undefined)
+          apart = splitsDisposer(this.ctx.tables().typing, stored.type, ft);
+      }
+      this.pattern(p.props[i]!.value, ft, borrowing, apart);
       fields.push([keys[i]!, clonePattern(p.props[i]!.value), ft]);
     }
     if (p.rest === undefined) return { kind: "object", shapes, fields };
