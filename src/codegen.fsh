@@ -74,6 +74,7 @@ import {
   type Refinement,
   type Type,
   type TypeRecord,
+  readsFrom,
   shortened,
 } from "./typing.fsh";
 import { NodeMap, NodeSet, walk, walkWhile } from "./nodes.fsh";
@@ -1602,35 +1603,53 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   // The parameters a body borrows from its caller: a string or bigint it never assigns, by name
-  // anywhere in it, nested functions included, and never lends as `Mut`. Releasing one is the
-  // caller's, which already holds it for as long as the call runs, so the pair of a retain for
-  // the call and the body's release at each of its exits cancels.
+  // anywhere in it, nested functions included, and never lends as `Mut`, there or in a closure,
+  // which the check noted on the parameter itself. Releasing one is the caller's, which already
+  // holds it for as long as the call runs, so the pair of a retain for the call and the body's
+  // release at each of its exits cancels.
   lentParams(i: InstanceId, may: boolean): boolean[] {
     const b = this.bodyAt(i);
     const x = this.inst(i);
     if (!may) return b.params.map(() => false);
     const assigned = assignedNames(this.statementsAt(i));
-    const lentMut = this.mutLent(i, this.statementsAt(i));
     return b.params.map((p) => {
       if (p.comptime || p.rest || p.pattern.kind !== "ident") return false;
       const local = this.loc(x.locals.get(p)!);
       return (
         (local.type === "string" || local.type === "bigint") &&
         !assigned.has(local.name) &&
-        !lentMut.has(local.name)
+        !this.tables.changed.has(local.localId)
       );
     });
   }
 
-  // The names a body's statements lend as `Mut`.
+  // The names a body lends as `Mut` in its own statements, or that a closure in it changes. What a
+  // closure lends is in its own instance's tables, not this one's.
   mutLent(i: InstanceId, statements: Ref<Stmt[]>): Set<string> {
     let names = new Set<string>();
     const x = this.inst(i);
     walk({ of: "stmts", node: statements }, (n) => {
-      if (n.of !== "expr" || n.node.kind !== "ident") return;
+      if (n.of !== "expr") return;
       const r = this.recOf(x.coercions.get(n.node));
-      if (r?.kind === "ref" && r.mutable) names.add(n.node.name);
+      if (r?.kind !== "ref" || !r.mutable) return;
+      let e: Ref<Expr> = n.node;
+      while (
+        e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe"
+      )
+        e = readsFrom(e);
+      const read: Ref<Expr> = e;
+      if (read.kind === "ident") names.add(read.name);
     });
+    for (const c of x.inner ?? []) {
+      const inner = this.inst(c);
+      if (inner.captures === undefined || inner.changed === undefined) continue;
+      for (const [alias, from] of inner.captures)
+        if (from !== "this" && inner.changed.has(alias))
+          names.add(this.loc(from).name);
+    }
     return names;
   }
 
