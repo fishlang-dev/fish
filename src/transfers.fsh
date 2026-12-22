@@ -536,6 +536,47 @@ export class Transfers<H extends CodegenHost> {
     return v;
   }
 
+  // `v`, what a call gave as the `from` its function returns, as the `to` the call is read as. The
+  // function a type parameter stands for may give more than is declared, and the rest is dropped.
+  resultAs(
+    this: Mut<this>,
+    v: string,
+    from: Type,
+    to: Type,
+    at: Ref<Span>,
+  ): string {
+    const kind = this.host.kindOf(from);
+    if (
+      !this.host.needsDrop(from) ||
+      this.host.tables.typing.lower(from) ===
+        this.host.tables.typing.lower(to) ||
+      (kind !== "object" &&
+        kind !== "class" &&
+        kind !== "union" &&
+        kind !== "recursive")
+    )
+      return this.host.convert(v, from, to);
+    if (this.givesUp(from, to)) {
+      const kept = this.host.convert(v, from, to);
+      this.giveUpRest(v, from, to);
+      return kept;
+    }
+    // What a disposer runs on is dropped whole, so what is kept of it is a copy.
+    if (this.host.moveOnly(to)) {
+      this.refusePart(from, to, at);
+      return this.host.convert(v, from, to);
+    }
+    let kept: string;
+    if (this.canCopyInto(from, to, new Set<string>()))
+      kept = this.copyInto(v, from, to);
+    else {
+      const read = this.host.convert(v, from, to);
+      kept = this.host.copied(read, to);
+    }
+    this.host.dispose(v, from);
+    return kept;
+  }
+
   // Whether all that converting a value from one type to another leaves behind can be given up:
   // the fields an object type has no place for, in whichever member a union holds, and the blocks
   // recursive types were read out of.
@@ -577,7 +618,8 @@ export class Transfers<H extends CodegenHost> {
       return;
     const source = this.host.recOf(from);
     if (source?.kind === "recursive") {
-      this.giveUpBlock(v, from, to);
+      // A block `into` holds as it is was handed over whole.
+      if (this.unboxes(from, into)) this.giveUpBlock(v, from, to);
       return;
     }
     if (source?.kind === "union") {

@@ -2089,6 +2089,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (lentAs !== undefined || readsFrom(e).id !== e.id)
         this.keptWhole(cx, e, lentAs);
     }
+    this.resultWhole(cx, e);
     switch (e.kind) {
       case "int":
       case "bool":
@@ -6677,6 +6678,22 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       (moves || written === read)
     )
       this.takenApart(cx, e, written, to);
+  }
+
+  // Refuses a call or getter read as a type that keeps fields of an instance with a disposer out of
+  // what the function called gives, as `keptWhole` refuses converting one: through a type parameter
+  // standing for a callback or a class, that may be more than the call is declared to give.
+  /** @throws {CompileError} */
+  resultWhole(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+    if (e.kind !== "call" && e.kind !== "member") return;
+    const target = cx.instance.calls.get(e);
+    const read = cx.instance.types.get(e);
+    if (target === undefined || read === undefined) return;
+    const gives = cx.tables.arenas.instanceOf(target).returns;
+    if (gives === read) return;
+    const low = cx.tables.typing.lower(read);
+    if (cx.tables.typing.holdsMoveOnly(low))
+      this.takenApart(cx, e, gives, read);
   }
 
   // This body's places, read as codegen reads them once the instance's types are lowered.

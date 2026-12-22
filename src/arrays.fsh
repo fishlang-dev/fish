@@ -536,7 +536,12 @@ export class Arrays<H extends CodegenHost> {
         this.host.dispose(unstash2, result);
         this.host.letGo(gives!, held);
       }
-      const line8 = `store ${this.host.llvm(result)} ${this.host.convert(gives!, this.host.tables.typing.rec(closure).returns, result)}, ptr ${out}`;
+      const returns = this.host.tables.typing.rec(closure).returns;
+      const kept = this.transfers().resultAs(gives!, returns, result, {
+        start: e.start,
+        end: e.end,
+      });
+      const line8 = `store ${this.host.llvm(result)} ${kept}, ptr ${out}`;
       this.host.emit(line8);
     } else {
       const [hit, miss] = [this.host.label(), next];

@@ -661,7 +661,10 @@ export class StdCalls<H extends CodegenHost> {
       if (result !== undefined && result !== "" && this.host.typed(e)) {
         const part5 = this.host.inst(target).returns;
         const get2 = this.host.typeAt(e)!;
-        return this.host.convert(result!, part5, get2);
+        return this.transfers().resultAs(result!, part5, get2, {
+          start: e.start,
+          end: e.end,
+        });
       }
       return result;
     }
@@ -1732,7 +1735,10 @@ export class StdCalls<H extends CodegenHost> {
     if (result !== undefined && result !== "" && this.host.typed(e)) {
       const part8 = this.host.inst(target).returns;
       const get6 = this.host.typeAt(e)!;
-      return this.host.convert(result, part8, get6);
+      return this.transfers().resultAs(result, part8, get6, {
+        start: e.start,
+        end: e.end,
+      });
     }
     return result;
   }
