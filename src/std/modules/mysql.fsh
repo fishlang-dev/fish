@@ -224,8 +224,11 @@ class Conn {
   // What has been read and not yet taken, from start on.
   buffer: u8[] = [];
   start: i64 = 0;
-  // The sequence number the next packet sent carries; each command starts again at 0.
+  // The sequence number the next packet carries, whichever side sends it, wrapping after 255; each
+  // command starts again at 0.
   seq: i64 = 0;
+  // Whether an ERR came out of order, after which the server ends the connection.
+  ended: boolean = false;
   // The status flags of the last OK or EOF, of which IN_TRANSACTION says a transaction is open.
   status: i64 = 0;
 
@@ -244,8 +247,8 @@ class Conn {
     while (true) {
       const part = size - at > MAX_PAYLOAD ? MAX_PAYLOAD : size - at;
       putLe(out, part, 3);
-      out.push((this.seq & 255) as u8);
-      this.seq += 1;
+      out.push(this.seq as u8);
+      this.seq = (this.seq + 1) & 255;
       for (let i = at; i < at + part; i++) out.push(payload[i as usize]);
       at += part;
       // A payload of exactly the largest length is followed by an empty packet.
@@ -282,7 +285,18 @@ class Conn {
         for (const b of got) this.buffer.push(b);
       }
       const length = getLe(this.buffer, this.start, 3);
-      this.seq = ((this.buffer[(this.start + 3) as usize] as i64) + 1) & 255;
+      if ((this.buffer[(this.start + 3) as usize] as i64) !== this.seq) {
+        // A server ending a connection on its own, as one idle past wait_timeout, numbers the ERR
+        // that says why from 0, so only that is taken out of order.
+        if (
+          payload.length > 0 ||
+          length === 0 ||
+          this.buffer[(this.start + 4) as usize] !== 0xff
+        )
+          throw new IoError("the MySQL server sent a packet out of order");
+        this.ended = true;
+      }
+      this.seq = (this.seq + 1) & 255;
       for (let i = this.start + 4; i < this.start + 4 + length; i++)
         payload.push(this.buffer[i as usize]);
       this.start += 4 + length;
@@ -378,6 +392,12 @@ class Conn {
           "the MySQL server doesn't take TLS connections, which ssl-mode asks for",
         );
       await conn.send(response);
+      // Bytes read before the handshake came in plain text, from anyone on the network's path, and
+      // would be taken as the server's answers over TLS.
+      if ((conn.buffer.length as i64) > conn.start)
+        throw new IoError(
+          "the MySQL server sent more than its greeting before the TLS handshake, which can't be trusted",
+        );
       await __tlsClient(
         conn.stream,
         config.host,
@@ -1220,6 +1240,7 @@ async function returned(
   conn: Conn,
 ): Promise<void> throws IoError | AbortError {
   let c = conn;
+  if (c.ended) return;
   if ((c.status & IN_TRANSACTION) !== 0) await c.simple("ROLLBACK");
   if ((c.status & IN_TRANSACTION) !== 0) return;
   state.idle.update((cs) => cs.push(c));
