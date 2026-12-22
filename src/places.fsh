@@ -770,7 +770,12 @@ export class Places<I extends Instance> {
     if (this.typing.kindOf(read) !== "ref" && this.storedAsDeclared(e))
       return true;
     const held = this.heldAs(e);
-    return held !== undefined && keptAsRead(this.typing, held, read);
+    if (held === undefined) return false;
+    // A type argument holding `undefined` itself makes `T | undefined` the very type `T` is.
+    return (
+      this.typing.lower(held) === this.typing.lower(read) ||
+      keptAsRead(this.typing, held, read)
+    );
   }
 
   // Whether a field stored as a reference, which a check narrowed, still points at what it refers
