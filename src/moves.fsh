@@ -4,6 +4,7 @@ import {
   bodyOf,
   type Arenas,
   type InstanceId,
+  statementsOf,
   type LocalId,
   type Instance,
   type Local,
@@ -5426,7 +5427,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     ).self;
     if (self === undefined || self.owned === true) return false;
     const given = cx.instance.types.get(e);
-    if (given === undefined) return true;
+    return given === undefined || this.mayReferInto(cx, given, type);
+  }
+
+  // Whether a reference in a value of type `given` may refer to a value of type `type` or a part
+  // of it.
+  mayReferInto(cx: Mut<MoveCx<T, B, I>>, given: Type, type: Type): boolean {
     const own = cx.tables.typing.partsOf(type);
     for (const part of cx.tables.typing.partsOf(given)) {
       if (typeof part === "string") continue;
@@ -5462,16 +5468,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // Nothing an awaited future borrows from may be a temporary: a combinator's future borrows
-  // what each future in its list does, and a source a call made, or read in place out of what
-  // one gave, borrows what that call's sources do. `nested` is set for such a call, where what
-  // an `await` gave is kept by the frame until the statement ends.
+  // what each future in its list does.
   /** @throws {CompileError} */
-  awaited(
-    this: Mut<this>,
-    cx: Mut<MoveCx<T, B, I>>,
-    e: Ref<Expr>,
-    nested = false,
-  ): void {
+  awaited(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     if (
       cx.tables.combinedCalls.has(e) &&
       e.kind === "call" &&
@@ -5485,11 +5484,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
     const instance = cx.instance;
     const from = instance.borrowsFrom.get(e);
-    if (from !== undefined)
-      for (const s of from) this.awaitedSource(cx, e, s, nested);
+    if (from === undefined) {
+      this.awaitedMaker(cx, e, false);
+      return;
+    }
+    for (const s of from) this.awaitedSource(cx, e, s, false);
   }
 
-  // `awaited` for one source of `e`, and for each value it may be, or is made of.
+  // `awaited` for one source of `e`, and for each value it may be, or is made of. `nested` is set
+  // for a source of a call the future borrows through, where what an `await` gave is kept by the
+  // frame until the statement ends.
   /** @throws {CompileError} */
   awaitedSource(
     this: Mut<this>,
@@ -5509,15 +5513,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     } else if (s.kind === "binary" && this.choosing(cx, s)) {
       this.awaitedSource(cx, e, s.left, nested);
       this.awaitedSource(cx, e, s.right, nested);
-    } else if (s.kind === "object") {
-      for (const p of s.props)
-        if (p.kind === "property" && this.borrowing(cx, p.value))
-          this.awaitedSource(cx, e, p.value, nested);
-    } else if (s.kind === "array") {
-      for (const x of s.elements)
-        if (x !== undefined && x.kind !== "spread" && this.borrowing(cx, x))
-          this.awaitedSource(cx, e, x, nested);
-    } else this.awaitedMaker(cx, s);
+    } else this.awaitedMaker(cx, s, nested);
   }
 
   // Whether a part of a literal holds a reference, as it is met: one that holds none is moved
@@ -5527,14 +5523,336 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return t !== undefined && cx.tables.typing.holdsRef(t);
   }
 
-  // `awaited` for the call whose result `s` is, or is read in place out of.
+  // `awaited` for the call whose result `s` is, or is read out of, and for what a literal `s` is,
+  // or is read out of, was made from.
   /** @throws {CompileError} */
-  awaitedMaker(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Expr>): void {
-    if (cx.instance.borrowsFrom.has(s)) this.awaited(cx, s, true);
-    else if (this.throughUnion(cx, s)) return;
-    else if ((s.kind === "member" || s.kind === "index") && !s.optional)
-      this.awaitedMaker(cx, s.object);
-    else if (s.kind === "nonNull") this.awaitedMaker(cx, s.expr);
+  awaitedMaker(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Expr>,
+    nested: boolean,
+  ): void {
+    const instance = cx.instance;
+    const from = instance.borrowsFrom.get(s);
+    if (from !== undefined) {
+      for (const x of from) this.awaitedSource(cx, s, x, true);
+      return;
+    }
+    if (s.kind === "conditional") {
+      if (cx.instance.types.has(s.then)) this.awaitedMaker(cx, s.then, nested);
+      if (cx.instance.types.has(s.else)) this.awaitedMaker(cx, s.else, nested);
+    } else if (s.kind === "binary" && this.choosing(cx, s)) {
+      this.awaitedMaker(cx, s.left, nested);
+      this.awaitedMaker(cx, s.right, nested);
+    } else if (s.kind === "object") {
+      for (const p of s.props)
+        if (p.kind === "property" && this.borrowing(cx, p.value))
+          this.awaitedSource(cx, s, p.value, nested);
+    } else if (s.kind === "array") {
+      for (const x of s.elements) {
+        if (x === undefined) continue;
+        // An array spread in brings what it held, not itself.
+        if (x.kind === "spread") {
+          if (this.borrowing(cx, x.value))
+            this.awaitedMaker(cx, x.value, nested);
+        } else if (this.borrowing(cx, x)) this.awaitedSource(cx, s, x, nested);
+      }
+    } else if (s.kind === "call" && this.pops(cx, s))
+      this.awaitedGiven(cx, s, nested);
+    // A copy out of a union or an Option holds the references the value it was read from did.
+    else if (this.throughUnion(cx, s) && !this.borrowing(cx, s)) return;
+    else if (s.kind === "member" || s.kind === "index") {
+      if (!s.optional || this.borrowing(cx, s))
+        this.awaitedMaker(cx, s.object, nested);
+    } else if (
+      s.kind === "nonNull" ||
+      s.kind === "as" ||
+      s.kind === "satisfies" ||
+      s.kind === "unsafe"
+    )
+      this.awaitedMaker(cx, s.expr, nested);
+  }
+
+  // `awaited` for what an array's own method gives, which holds what the array did and each
+  // element put in, as `holdGiven` has it. A callback handed a borrow of each element may give it
+  // back, so an array made for the statement can't lend its elements to one that could.
+  /** @throws {CompileError} */
+  awaitedGiven(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    nested: boolean,
+  ): void {
+    if (e.kind !== "call" || e.callee.kind !== "member") return;
+    const array: Ref<Expr> = e.callee.object;
+    const calls = ARRAY_CALLBACKS.has(e.callee.name);
+    const type = cx.instance.types.get(e)!;
+    const over = cx.instance.types.get(array)!;
+    if (
+      calls &&
+      this.lendsElements(cx, array) &&
+      this.key(cx, array) === undefined &&
+      !this.awaitedValue(cx, array) &&
+      (!this.readsReturned(cx, array) || this.throughUnion(cx, array)) &&
+      this.mayReferInto(cx, type, over) &&
+      !this.givesApart(cx, e, type)
+    )
+      throw this.outlived(cx, array, undefined);
+    this.awaitedMaker(cx, array, nested);
+    for (let i = calls ? 0 : given(e.callee.name); i < e.args.length; i++) {
+      const a: Ref<Expr> = e.args[i]!;
+      if (a.kind === "spread" || !this.borrowing(cx, a)) continue;
+      // The callback runs before the statement ends, and an array joined on brings what it held.
+      if (e.callee.name === "concat") {
+        // A single value joined on was checked as an array of one, which `e` may not show.
+        const one = cx.tables.rewrites.rewritten(a);
+        if (one !== undefined) this.awaitedMaker(cx, one, nested);
+        else this.awaitedMaker(cx, a, nested);
+      } else if (calls && i === 0) this.awaitedMaker(cx, a, nested);
+      else this.awaitedSource(cx, e, a, nested);
+    }
+  }
+
+  // Whether an array's `map` or `reduce` is given an arrow, of one expression, whose result can't
+  // refer into an element: nothing the arrow is lent, but for the value `reduce` has so far, is
+  // used but as a value of its own, or lent as a type nothing in `result` can refer to.
+  givesApart(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    result: Type,
+  ): boolean {
+    if (e.callee.kind !== "member" || e.args.length === 0) return false;
+    const reduces = e.callee.name !== "map";
+    // Without a first value, `reduce` starts from an element.
+    if (reduces && e.args.length < 2) return false;
+    const arrow: Ref<Expr> = e.args[0]!;
+    if (arrow.kind !== "arrow" || arrow.async) return false;
+    let lent = new Set<string>();
+    for (let i: usize = 0; i < arrow.params.length; i++) {
+      const p: Ref<Param> = arrow.params[i]!;
+      if (p.pattern.kind !== "ident" || p.default !== undefined || p.rest)
+        return false;
+      if (!reduces || i > 0) lent.add(p.pattern.name);
+    }
+    // One name for both would hide which is meant.
+    if (reduces && arrow.params.length > 0) {
+      const first: Ref<Param> = arrow.params[0]!;
+      if (first.pattern.kind === "ident" && lent.has(first.pattern.name))
+        return false;
+    }
+    const closure = cx.instance.calls.get(arrow);
+    return closure !== undefined && this.bodyApart(cx, closure, lent, result);
+  }
+
+  // `givesApart` for the closure `of`, its own result included.
+  bodyApart(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    of: InstanceId,
+    lent: Ref<Set<string>>,
+    result: Type,
+  ): boolean {
+    const body = statementsOf(
+      cx.tables.arenas,
+      cx.tables.arenas.instanceOf(of),
+    ).clone();
+    if (body.length !== 1) return false;
+    const only: Ref<Stmt> = body[0]!;
+    if (only.kind !== "return" || only.value === undefined) return false;
+    const value: Ref<Expr> = only.value!;
+    return (
+      !this.readsLent(lent, value) &&
+      this.exprApart(cx, of, lent, result, value)
+    );
+  }
+
+  // Whether `e` is a variable in `lent`, or a part of one, or may be one of those.
+  readsLent(lent: Ref<Set<string>>, e: Ref<Expr>): boolean {
+    if (e.kind === "ident") return lent.has(e.name);
+    if (e.kind === "member" || e.kind === "index")
+      return this.readsLent(lent, e.object);
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      return this.readsLent(lent, e.expr);
+    if (e.kind === "conditional")
+      return this.readsLent(lent, e.then) || this.readsLent(lent, e.else);
+    if (e.kind === "binary")
+      return (
+        e.op === "??" &&
+        (this.readsLent(lent, e.left) || this.readsLent(lent, e.right))
+      );
+    return false;
+  }
+
+  // Whether `e`, in the closure `of`, hands on no reference `result` could hold to what `lent`
+  // names. Any form not listed might, so it isn't followed.
+  exprApart(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    of: InstanceId,
+    lent: Ref<Set<string>>,
+    result: Type,
+    e: Ref<Expr>,
+  ): boolean {
+    const type = cx.tables.arenas.instanceOf(of).types.get(e);
+    const met = cx.tables.arenas.instanceOf(of).coercions.get(e);
+    const reads = this.readsLent(lent, e);
+    if (reads) {
+      if (type === undefined || cx.tables.typing.holdsRef(type)) return false;
+      if (
+        met !== undefined &&
+        cx.tables.typing.holdsRef(met) &&
+        this.mayReferInto(cx, result, type)
+      )
+        return false;
+    }
+    switch (e.kind) {
+      case "int":
+      case "float":
+      case "bigint":
+      case "bool":
+      case "string":
+      case "null":
+      case "this":
+      case "ident":
+        return true;
+      case "nonNull":
+      case "as":
+      case "satisfies":
+        return this.partApart(cx, of, lent, result, e.expr);
+      case "member":
+        return this.partApart(cx, of, lent, result, e.object);
+      case "index":
+        return (
+          this.exprApart(cx, of, lent, result, e.index) &&
+          this.partApart(cx, of, lent, result, e.object)
+        );
+      case "conditional":
+        return (
+          this.exprApart(cx, of, lent, result, e.cond) &&
+          this.exprApart(cx, of, lent, result, e.then) &&
+          this.exprApart(cx, of, lent, result, e.else)
+        );
+      case "binary":
+        return (
+          this.exprApart(cx, of, lent, result, e.left) &&
+          this.exprApart(cx, of, lent, result, e.right)
+        );
+      case "unary":
+        return (
+          (e.op === "!" || e.op === "-") &&
+          this.exprApart(cx, of, lent, result, e.operand)
+        );
+      case "template":
+        for (const x of e.exprs)
+          if (!this.exprApart(cx, of, lent, result, x)) return false;
+        return true;
+      case "array":
+        for (const x of e.elements)
+          if (
+            x === undefined ||
+            x.kind === "spread" ||
+            !this.exprApart(cx, of, lent, result, x)
+          )
+            return false;
+        return true;
+      case "object":
+        for (const p of e.props)
+          if (
+            p.kind !== "property" ||
+            !this.exprApart(cx, of, lent, result, p.value)
+          )
+            return false;
+        return true;
+      case "new":
+        if (e.args !== undefined)
+          for (const a of e.args!)
+            if (!this.exprApart(cx, of, lent, result, a)) return false;
+        return e.callee.kind === "ident";
+      case "call":
+        return this.callApart(cx, of, lent, result, e);
+      default:
+        return false;
+    }
+  }
+
+  // `exprApart` for what `e` reads a part of: a path from a name in `lent` is judged by where it ends.
+  partApart(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    of: InstanceId,
+    lent: Ref<Set<string>>,
+    result: Type,
+    e: Ref<Expr>,
+  ): boolean {
+    if (!this.readsLent(lent, e))
+      return this.exprApart(cx, of, lent, result, e);
+    if (e.kind === "ident") return true;
+    if (e.kind === "member")
+      return this.partApart(cx, of, lent, result, e.object);
+    if (e.kind === "index")
+      return (
+        this.exprApart(cx, of, lent, result, e.index) &&
+        this.partApart(cx, of, lent, result, e.object)
+      );
+    if (e.kind === "nonNull")
+      return this.partApart(cx, of, lent, result, e.expr);
+    return false;
+  }
+
+  // `exprApart` for a call. A method lent what `lent` names as `this` may give it back or keep it in
+  // another argument, so it takes and gives only primitives. A closure is followed only into an
+  // array's own method, which keeps none of it.
+  callApart(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    of: InstanceId,
+    lent: Ref<Set<string>>,
+    result: Type,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): boolean {
+    let own = false;
+    let taken = false;
+    if (e.callee.kind === "member") {
+      const from: Ref<Expr> = e.callee.object;
+      taken = this.readsLent(lent, from);
+      if (!this.partApart(cx, of, lent, result, from)) return false;
+      const over = cx.tables.arenas.instanceOf(of).types.get(from);
+      const kind =
+        over !== undefined
+          ? this.record(cx, this.deref(cx, over))?.kind
+          : undefined;
+      own =
+        kind === "array" &&
+        cx.tables.arenas.instanceOf(of).calls.get(e) === undefined;
+    } else if (e.callee.kind !== "ident" || lent.has(e.callee.name))
+      return false;
+    const gives = cx.tables.arenas.instanceOf(of).types.get(e);
+    if (taken && typeof gives !== "string") return false;
+    for (const a of e.args) {
+      if (taken) {
+        const given = cx.tables.arenas.instanceOf(of).types.get(a);
+        if (
+          a.kind !== "string" &&
+          a.kind !== "int" &&
+          typeof given !== "string"
+        )
+          return false;
+      }
+      if (a.kind !== "arrow") {
+        if (!this.exprApart(cx, of, lent, result, a)) return false;
+        continue;
+      }
+      const inner = cx.tables.arenas.instanceOf(of).calls.get(a);
+      if (!own || a.async || inner === undefined) return false;
+      if (!this.bodyApart(cx, inner, lent, result)) return false;
+    }
+    return true;
   }
 
   // Whether `s` is what an `await` gave, or a part of it read in place.
