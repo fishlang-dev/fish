@@ -1,9 +1,9 @@
 // Index checks a `for` loop's condition proves, so codegen leaves them out: in
 // `for (let i = 0; i < xs.length; i++) { ... xs[i] ... }` each `xs[i]` in the body reads below the
 // length the condition has just read.
-import type { LocalId } from "./arenas.fsh";
+import type { Arenas, InstanceId, LocalId } from "./arenas.fsh";
 import type { Expr, Stmt } from "./parser.fsh";
-import { forEachChild, type AnyNode } from "./nodes.fsh";
+import { forEachChild, nodeIdOf, type AnyNode } from "./nodes.fsh";
 import type { Hir } from "./hir.fsh";
 
 type Locals = Hir;
@@ -13,11 +13,16 @@ type Locals = Hir;
 export type Counting = {
   i: LocalId;
   xs: LocalId;
-  name: string;
   from: bigint | undefined;
 };
 
-type Proof = { i: LocalId; xs: LocalId; ok: boolean; found: usize[] };
+type Proof = {
+  i: LocalId;
+  xs: LocalId;
+  lent: Set<usize>;
+  ok: boolean;
+  found: usize[];
+};
 
 function isLocal(e: Ref<Expr>, locals: Ref<Locals>, id: LocalId): boolean {
   return e.kind === "ident" && locals.localOf(e.id) === id;
@@ -75,51 +80,68 @@ export function counting(
   const start: Ref<Expr | undefined> = init.declarations[0]!.init;
   const from =
     start !== undefined && start.kind === "int" ? start.value : undefined;
-  return { i, xs, name: right.object.name, from };
+  return { i, xs, from };
 }
 
-// Whether a closure anywhere in `whole`, a function's body, names `name`: one naming a loop's
-// array could change its length when the loop's body calls it.
-export function captured(whole: Ref<Stmt[]>, name: string): boolean {
-  let named = { name, found: false };
-  for (const t of whole) captures({ of: "stmt", node: t }, false, named);
-  return named.found;
+// Whether a closure made in the body of the instance `at` captures `xs`: one capturing a loop's
+// array could change its length when the loop's body calls it. Read from what the check recorded,
+// as codegen takes the body's statements out of the arena while it lowers them.
+export function captured(
+  arenas: Ref<Arenas>,
+  at: InstanceId,
+  xs: LocalId,
+): boolean {
+  const inner = arenas.instanceOf(at).inner;
+  if (inner === undefined) return false;
+  for (const c of inner) {
+    const held = arenas.instanceOf(c).captures;
+    if (held === undefined) continue;
+    for (const from of held.values())
+      if (from !== "this" && from === xs) return true;
+  }
+  return false;
+}
+
+// The ids of the expressions in the instance `at` that lend `xs` to a nested function capturing it,
+// which they do without naming it: a call or use of one by name, and a call one makes of itself.
+export function lending(
+  arenas: Ref<Arenas>,
+  at: InstanceId,
+  xs: LocalId,
+): Set<usize> {
+  const instance = arenas.instanceOf(at);
+  let found = new Set<usize>();
+  if (instance.envs !== undefined)
+    for (const id of instance.envs!.ids())
+      if (instance.envs!.getById(id)!.env.includes(xs)) found.add(id);
+  if (instance.captures !== undefined && instance.captures!.has(xs))
+    for (const id of instance.calls.ids())
+      if (instance.calls.getById(id) === at) found.add(id);
+  return found;
 }
 
 // The ids of the `xs[i]` in `s`'s body its condition proves. They hold while `i` can't be
 // negative and no closure can change `xs`, which the caller has seen to, and nothing in the body
 // assigns `i` or lends it, nor reaches `xs` but to index it or read its length. A body with a
-// closure proves nothing, as the closure may run once the loop has ended.
+// closure proves nothing, as the closure may run once the loop has ended, and neither does one
+// holding any of `lent`, the expressions `lending` gave.
 export function proven(
   s: Ref<Stmt>,
   locals: Ref<Locals>,
   loop: Ref<Counting>,
+  lent: Set<usize>,
 ): usize[] {
   const none: usize[] = [];
   if (s.kind !== "for") return none;
-  let proof: Proof = { i: loop.i, xs: loop.xs, ok: true, found: [] };
+  let proof: Proof = {
+    i: loop.i,
+    xs: loop.xs,
+    lent,
+    ok: true,
+    found: [],
+  };
   for (const t of s.body) visit({ of: "stmt", node: t }, locals, proof);
   return proof.ok ? proof.found : none;
-}
-
-// Whether a closure under `n` names `named.name`, `inside` saying whether `n` is in one.
-function captures(
-  n: AnyNode,
-  inside: boolean,
-  named: Mut<{ name: string; found: boolean }>,
-): void {
-  if (named.found) return;
-  let within = inside;
-  if (n.of === "expr") {
-    const e = n.node;
-    if (e.kind === "function" || e.kind === "arrow" || e.kind === "class")
-      within = true;
-    if (within && e.kind === "ident" && e.name === named.name) {
-      named.found = true;
-      return;
-    }
-  }
-  forEachChild(n, (c) => captures(c, within, named));
 }
 
 // `i` read as an operand or an index, which can't lend it.
@@ -133,15 +155,23 @@ function readsCounter(
 
 function visit(n: AnyNode, locals: Ref<Locals>, proof: Mut<Proof>): void {
   if (!proof.ok) return;
+  // Any kind of node can name the array or the counter, as a shorthand property does. The uses
+  // that change neither are passed over below, before they are visited.
+  const id = nodeIdOf(n);
+  const named = id > 0 ? locals.localOf(id as usize) : undefined;
+  if (named !== undefined && (named === proof.xs || named === proof.i)) {
+    proof.ok = false;
+    return;
+  }
   if (n.of === "expr") {
     const e = n.node;
-    if (e.kind === "function" || e.kind === "arrow" || e.kind === "class") {
+    if (
+      e.kind === "function" ||
+      e.kind === "arrow" ||
+      e.kind === "class" ||
+      proof.lent.has(e.id)
+    ) {
       proof.ok = false;
-      return;
-    }
-    if (e.kind === "ident") {
-      if (isLocal(e, locals, proof.xs) || isLocal(e, locals, proof.i))
-        proof.ok = false;
       return;
     }
     if (

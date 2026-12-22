@@ -77,3 +77,27 @@ function main() {
   for (let i = 0; i <= xs.length; i++) sum += xs[i];
   console.log(sum);
 }
+
+// case: bounds_checks_dropped_in_nested_functions
+// A nested function's own loop over what it captures, and one beside closures and calls that
+// don't capture its array, still lose their checks.
+// mode: llvm
+// ir-not: panicked at bounds_checks_dropped_in_nested_functions.fsh:10:14:\0A\00
+// ir-not: panicked at bounds_checks_dropped_in_nested_functions.fsh:16:12:\0A\00
+function total(xs: i64[], ys: i64[]): i64 {
+  function own(): i64 {
+    let sum = 0;
+    for (let i = 0; i < xs.length; i++) {
+      sum += xs[i];
+    }
+    return sum;
+  }
+  let sum = own();
+  for (let i = 0; i < ys.length; i++) {
+    sum += ys[i] + own();
+  }
+  return sum;
+}
+function main() {
+  console.log(total([1, 2, 3], [4, 5]));
+}
