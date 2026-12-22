@@ -93,16 +93,29 @@ function taken(run: Ptr<u8>, result: Ref<i64[]>): u8[] throws ImageError {
   return out;
 }
 
+// Whether width by height RGBA pixels, both sides positive, take more bytes than an i64 counts, asked
+// before the sides are multiplied: a release build wraps an overflow.
+function tooLarge(width: i64, height: i64): boolean {
+  return width > 2305843009213693951 / height;
+}
+
 // An image as RGBA pixels, four bytes each, in rows from the top.
 export class Image {
   readonly width: i64;
   readonly height: i64;
   readonly pixels: u8[];
+  // A hidden field, so an object literal can't build an Image past the constructor's checks, which
+  // the runtime's reads rely on.
+  readonly #checked: boolean = true;
 
   // pixels must hold width * height * 4 bytes; any other length panics.
   constructor(width: i64, height: i64, pixels: u8[]) {
     if (width <= 0 || height <= 0)
       panic(`an image's sides must be positive, not ${width}x${height}`);
+    if (tooLarge(width, height))
+      panic(
+        `a ${width}x${height} image takes more bytes of RGBA than an i64 counts`,
+      );
     if ((pixels.length as i64) !== width * height * 4)
       panic(
         `a ${width}x${height} image holds ${width * height * 4} bytes of RGBA, not ${pixels.length}`,
@@ -133,9 +146,9 @@ export class Image {
   }
 
   // The image scaled to width by height, with a triangle filter widened when shrinking so
-  // detail averages rather than aliases. Sides below 1 panic.
+  // detail averages rather than aliases. Sides below 1, or too large to hold, panic.
   resize(width: i64, height: i64): Image {
-    if (width <= 0 || height <= 0)
+    if (width <= 0 || height <= 0 || tooLarge(width, height))
       panic(`an image can't be resized to ${width}x${height}`);
     let out: u8[] = new Array(width * height * 4).fill(0 as u8);
     unsafe {
@@ -158,8 +171,8 @@ export class Image {
       y < 0 ||
       width <= 0 ||
       height <= 0 ||
-      x + width > this.width ||
-      y + height > this.height
+      x > this.width - width ||
+      y > this.height - height
     ) {
       panic(
         `the crop ${width}x${height} at ${x}, ${y} isn't inside the ${this.width}x${this.height} image`,
