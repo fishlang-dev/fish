@@ -176,6 +176,12 @@ export function paramName(p: Ref<Param>): string {
   return p.pattern.name;
 }
 
+// A parameter's name in a function type, ending in '?' when a call may leave it out.
+/** @throws {CompileError} */
+function signatureName(p: Ref<Param>): string {
+  return p.optional ? `${paramName(p)}?` : paramName(p);
+}
+
 // Whether a signature's last parameter gathers the rest of a call's arguments, refusing one
 // written anywhere else.
 /** @throws {CompileError} */
@@ -1410,7 +1416,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         try {
           let names: string[] = [];
           let params: Type[] = [];
-          for (const p of t.params) names.push(paramName(p));
+          for (const p of t.params) names.push(signatureName(p));
           for (const p of t.params) params.push(this.callbackParam(p));
           const returns = this.resolveType(t.returns);
           fn = this.host.tables.typing.functionType(names, params, returns);
@@ -1437,7 +1443,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       }
       const returns = this.resolveType(t.returns);
       let names: string[] = [];
-      for (const p of t.params) names.push(paramName(p));
+      for (const p of t.params) names.push(signatureName(p));
       let params: Type[] = [];
       for (const p of t.params) params.push(this.callbackParam(p));
       const thrown = this.thrownBy(t);

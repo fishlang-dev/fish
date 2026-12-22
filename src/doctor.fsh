@@ -1,6 +1,5 @@
 import { spawnSync } from "std:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
-import { tmpdir } from "std:os";
+import { rmSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import {
   hostTriple,
@@ -9,6 +8,7 @@ import {
   resolveTarget,
   TARGETS,
 } from "./target.fsh";
+import { scratchDir } from "./objectcache.fsh";
 
 // `fishc doctor`: whether this machine can build Fish, each check saying how to fix what fails.
 // clang and a working link are required; lld, mold and the other targets are only needed for the
@@ -91,7 +91,7 @@ function clangFinding(darwin: boolean): Finding {
 // A C program compiled, linked and run, which proves the system linker and C library work.
 /** @throws {Error | IoError} */
 function linkFinding(host: string): Finding {
-  const dir = mkdtempSync(join(tmpdir(), "fishc-doctor-"));
+  const dir = scratchDir("fishc-doctor-");
   try {
     writeFileSync(
       join(dir, "hello.c"),

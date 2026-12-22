@@ -1,9 +1,9 @@
 // `fishc compare`: a TypeScript program run under Bun beside its Fish port, given the same
 // arguments, stdin and environment, and their stdout, stderr and exit codes compared.
 import { spawnSync } from "std:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "std:fs";
-import { tmpdir } from "std:os";
+import { existsSync, readFileSync, rmSync } from "std:fs";
 import { join } from "std:path";
+import { scratchDir } from "./objectcache.fsh";
 
 // What one run printed and how it ended: an exit code, or the signal that ended it.
 export type Outcome = { stdout: string; stderr: string; exit: string };
@@ -82,7 +82,7 @@ export function compareRuns(
       return 2;
     }
   }
-  const dir = mkdtempSync(join(tmpdir(), "fishc-compare-"));
+  const dir = scratchDir("fishc-compare-");
   try {
     const binary = join(dir, "port");
     const built = Bun.spawnSync(

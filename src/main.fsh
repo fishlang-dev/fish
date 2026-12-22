@@ -3,7 +3,6 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -13,7 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "std:fs";
-import { constants, tmpdir } from "std:os";
+import { constants } from "std:os";
 import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
@@ -244,6 +243,7 @@ import {
   staticTarget,
   testImage,
   threading,
+  vendoredFlags,
   withFlags,
   type Container,
   type Target,
@@ -424,7 +424,13 @@ import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { toolchainBinary, upgrade } from "./upgrade.fsh";
-import { cacheUsage, cleanObjects, sizeText } from "./objectcache.fsh";
+import {
+  cacheUsage,
+  cleanObjects,
+  scratchDir,
+  sizeText,
+  sweepScratch,
+} from "./objectcache.fsh";
 import {
   command,
   COMMANDS,
@@ -1296,7 +1302,7 @@ export function buildLibrary(
   const name = basename(out)
     .replace(/^lib/, "")
     .replace(/\.(a|so|dylib)$/, "");
-  const dir = mkdtempSync(join(tmpdir(), "fishc-"));
+  const dir = scratchDir("fishc-");
   const fish = join(dir, "fish.o");
   const optimize =
     target.opt !== undefined ? `-O${target.opt!}` : release ? "-O2" : "-O0";
@@ -1524,7 +1530,7 @@ export function buildDev(
       ? ["-shared", "-fPIC"]
       : ["-shared", "-fPIC", "-Wl,-Bsymbolic"];
   const dl: string[] = darwin ? [] : ["-ldl"];
-  const dir = mkdtempSync(join(tmpdir(), "fishc-dev-"));
+  const dir = scratchDir("fishc-dev-");
   try {
     const c = join(dir, "glue.c");
     writeFileSync(c, glue);
@@ -1650,7 +1656,7 @@ function buildBareMetal(
       "@fsh_rt_frames = external thread_local global ptr",
       "@fsh_rt_frames = global ptr null",
     );
-  const dir = mkdtempSync(join(tmpdir(), "fishc-mcu-"));
+  const dir = scratchDir("fishc-mcu-");
   try {
     const board = join(dir, "board.c");
     const script = join(dir, "link.ld");
@@ -2942,7 +2948,7 @@ function linked(
   }
   // Timed, the program is compiled and linked by two clang calls, so each is measured on its own.
   // A `-g` build is too, so the object macOS's debug map names has a name of fishc's choosing.
-  const dir = mkdtempSync(join(tmpdir(), "fishc-"));
+  const dir = scratchDir("fishc-");
   try {
     const object = join(dir, "program.o");
     const compiling = stageStart(session);
@@ -3614,7 +3620,7 @@ async function mutatePackage(
   const wanted = picked.filter;
   let quiet = options.clone();
   quiet.quiet = true;
-  const out = join(mkdtempSync(join(tmpdir(), "fishc-mutate-")), "tests");
+  const out = join(scratchDir("fishc-mutate-"), "tests");
   try {
     const code = await mutating(fresh, dir, out, files, wanted, release, quiet);
     rmSync(dirname(out), { recursive: true, force: true });
@@ -3782,7 +3788,7 @@ async function testPackage(
   release: boolean,
   options: Ref<RunOptions>,
 ): Promise<i64> {
-  const out = join(mkdtempSync(join(tmpdir(), "fishc-test-")), "tests");
+  const out = join(scratchDir("fishc-test-"), "tests");
   let code: i64 = 1;
   try {
     code = await testsIn(fresh, dir, out, filter, release, options);
@@ -4304,7 +4310,7 @@ async function watchTests(
 ): Promise<i64> {
   const s = listening();
   const note = (text: string) => console.error(`[fishc] ${text}`);
-  const scratch = mkdtempSync(join(tmpdir(), "fishc-test-"));
+  const scratch = scratchDir("fishc-test-");
   const out = join(scratch, "tests");
   const manifest = join(dir, MANIFEST);
   let problems: string[] = [];
@@ -4503,7 +4509,7 @@ function discoverFuzz(
   const manifest = findManifest(realDir);
   const scratchDir =
     manifest === undefined
-      ? realpathSync(mkdtempSync(join(tmpdir(), "fishc-fuzz-h-")))
+      ? realpathSync(scratchDir("fishc-fuzz-h-"))
       : undefined;
   const harnessDir =
     manifest !== undefined ? realpathSync(dirname(manifest!)) : scratchDir!;
@@ -4560,7 +4566,7 @@ function buildFuzzTarget(
   const manifest = findManifest(realDir);
   const scratchDir =
     manifest === undefined
-      ? realpathSync(mkdtempSync(join(tmpdir(), "fishc-fuzz-h-")))
+      ? realpathSync(scratchDir("fishc-fuzz-h-"))
       : undefined;
   const harnessDir =
     manifest !== undefined ? realpathSync(dirname(manifest!)) : scratchDir!;
@@ -4932,7 +4938,7 @@ async function runFuzz(
     return 2;
   }
   const cc = findFuzzerClang(options.asan);
-  const scratch = mkdtempSync(join(tmpdir(), "fishc-fuzz-"));
+  const scratch = scratchDir("fishc-fuzz-");
   let running = new Set<i32>();
   let code: i64 = 0;
   try {
@@ -4981,7 +4987,7 @@ function buildBenches(
   const manifest = findManifest(realDir);
   const scratchDir =
     manifest === undefined
-      ? realpathSync(mkdtempSync(join(tmpdir(), "fishc-bench-h-")))
+      ? realpathSync(scratchDir("fishc-bench-h-"))
       : undefined;
   const harnessDir =
     manifest !== undefined ? realpathSync(dirname(manifest!)) : scratchDir!;
@@ -5076,7 +5082,7 @@ function runBenches(
   filter: string | undefined,
   list: boolean,
 ): i64 {
-  const scratch = mkdtempSync(join(tmpdir(), "fishc-bench-"));
+  const scratch = scratchDir("fishc-bench-");
   try {
     const binary = join(scratch, "benches");
     let benches: Bench[] = [];
@@ -6083,7 +6089,7 @@ function wasmUnits(target: Ref<Target>, flags: Ref<string[]>): Unit[] {
         "-x",
         "c",
         join(core, source),
-        ...flags,
+        ...vendoredFlags(flags),
         ...defines,
         ...includes,
         "-w",
@@ -6237,7 +6243,7 @@ export function runtimeUnits(
   const engine: Unit[] = js
     ? engineSources().map((source): Unit => ({
         name: basename(source, ".c"),
-        args: ["-x", "c", source, ...flags],
+        args: ["-x", "c", source, ...vendoredFlags(flags)],
         inputs: files(engineDir()),
       }))
     : [];
@@ -6997,7 +7003,7 @@ function replAnswer(
 // with history on a terminal.
 /** @throws {IoError} */
 function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
-  const scratch = mkdtempSync(join(tmpdir(), "fishc-repl-"));
+  const scratch = scratchDir("fishc-repl-");
   let repl: Repl = {
     locked,
     timed,
@@ -7138,7 +7144,7 @@ async function runJupyter(
 ): Promise<never> {
   const connection = readConnection(path);
   let kernel = await Kernel.open(connection);
-  const scratch = mkdtempSync(join(tmpdir(), "fishc-jupyter-"));
+  const scratch = scratchDir("fishc-jupyter-");
   let repl: Repl = {
     locked,
     timed,
@@ -7494,7 +7500,7 @@ function ownershipDiff(
   const within = relative(root, realpathSync(entry));
   let seen: Map<string, Owned>[] = [];
   for (const rev of [base, head]) {
-    const dir = mkdtempSync(join(tmpdir(), "fishc-ownership-"));
+    const dir = scratchDir("fishc-ownership-");
     const added = git(
       root,
       "worktree",
@@ -8979,7 +8985,7 @@ function buildAddon(
 ): i64 {
   const src = readFileSync(file, "utf8");
   const kind = `addons/${release ? "release" : "dev"}`;
-  const dir = mkdtempSync(join(tmpdir(), "fishc-addon-"));
+  const dir = scratchDir("fishc-addon-");
   const entry = join(dir, "addon.fsh");
   let output = out ?? join(dirname(file), `${stem(file)}.node`);
   let building = "";
@@ -9064,7 +9070,7 @@ function buildPython(
     );
     return 1;
   }
-  const dir = mkdtempSync(join(tmpdir(), "fishc-python-"));
+  const dir = scratchDir("fishc-python-");
   const entry = join(dir, "python.fsh");
   try {
     const includes = pythonIncludes();
@@ -9122,7 +9128,7 @@ function buildComponent(
 ): i64 {
   const src = readFileSync(file, "utf8");
   const output = out ?? `${basename(file, ".fsh")}.wasm`;
-  const dir = mkdtempSync(join(tmpdir(), "fishc-component-"));
+  const dir = scratchDir("fishc-component-");
   const entry = join(dir, "component.fsh");
   try {
     const target = resolveTarget("wasm32-wasip2", sysroot);
@@ -9304,7 +9310,7 @@ function buildMobile(
   const src = readFileSync(file, "utf8");
   const name = stem(file);
   const output = resolve(out ?? join(dirname(file), `${name}-${platform}`));
-  const dir = mkdtempSync(join(tmpdir(), "fishc-mobile-"));
+  const dir = scratchDir("fishc-mobile-");
   const entry = join(dir, "mobile.fsh");
   try {
     const from = relative(dir, resolve(file));
@@ -9664,7 +9670,7 @@ function builtAndRun(
 ): i64 {
   if (!existsSync(entry) || !statSync(entry).isFile())
     fail(`fishc ${command}: can't find file '${entry}'`);
-  const scratch = mkdtempSync(join(tmpdir(), "fishc-run-"));
+  const scratch = scratchDir("fishc-run-");
   const binary = join(scratch, stem(entry));
   let building = session;
   let made = info;
@@ -10239,6 +10245,19 @@ async function main(): Promise<void> {
           )) as i64);
   const command = positionals.length > 0 ? positionals[0] : undefined;
   const named = positionals.length > 1 ? positionals[1] : undefined;
+  // A build stopped by a signal removes its scratch directories, and a later one those of a build
+  // killed outright. The commands that go on after a build handle signals themselves.
+  if (command === "build" || command === "run") {
+    sweepScratch(false);
+    process.on("SIGINT", () => {
+      sweepScratch(true);
+      process.exit(130);
+    });
+    process.on("SIGTERM", () => {
+      sweepScratch(true);
+      process.exit(143);
+    });
+  }
   // `fishc run <name>`, the name before any `--`, runs the manifest's script of that name, unless
   // `<name>.fsh` is here to run instead.
   const dashes = given.indexOf("--");
@@ -10778,6 +10797,7 @@ async function main(): Promise<void> {
       values.json === true,
     );
   }
+  if (command === "db" && positionals.length < 2) fail(usageOf("db"));
   if (command === "db" && positionals[1] === "check") {
     if (
       positionals.length !== 3 ||
@@ -13338,8 +13358,7 @@ async function main(): Promise<void> {
     lib === undefined
   ) {
     // A lone file's program is built where nothing else looks, and removed once it has run.
-    const scratch =
-      out === undefined ? mkdtempSync(join(tmpdir(), "fishc-run-")) : undefined;
+    const scratch = out === undefined ? scratchDir("fishc-run-") : undefined;
     const binary = out ?? join(scratch!, stem(target));
     let code = 1;
     try {
@@ -13397,7 +13416,7 @@ async function main(): Promise<void> {
         "fishc debug: no lldb on PATH; install LLVM's lldb, or on macOS the Xcode command line tools",
       );
     // The display rules, and a lone file's binary, go in a scratch directory removed once lldb exits.
-    const scratch = mkdtempSync(join(tmpdir(), "fishc-debug-"));
+    const scratch = scratchDir("fishc-debug-");
     const binary = out ?? join(scratch, basename(target, ".fsh"));
     const rules = join(scratch, "fish_lldb.py");
     let code = 1;
@@ -13470,10 +13489,7 @@ async function main(): Promise<void> {
     lib === undefined
   ) {
     const entry = target;
-    const scratch =
-      out === undefined
-        ? mkdtempSync(join(tmpdir(), "fishc-watch-"))
-        : undefined;
+    const scratch = out === undefined ? scratchDir("fishc-watch-") : undefined;
     const binary = out ?? join(scratch!, stem(entry));
     // What each build takes, the callback's own, since it may run on another thread.
     const manifest = findManifest(dirname(resolve(entry)));
@@ -13522,7 +13538,7 @@ async function main(): Promise<void> {
     )
       fail(usageOf("dev"));
     const entry = target!;
-    const scratch = mkdtempSync(join(tmpdir(), "fishc-dev-"));
+    const scratch = scratchDir("fishc-dev-");
     const hostFile = join(scratch, "host.fsh");
     writeFileSync(hostFile, hostSource(join(scratch, "current")));
     // What each callback takes, its own copy, since a closure owns what it captures.
@@ -13970,9 +13986,7 @@ async function main(): Promise<void> {
           ? browserFiles(named)
           : undefined;
       // A Lambda function's executable is built as bootstrap, then zipped where the build was asked to write.
-      const scratch = lambda
-        ? mkdtempSync(join(tmpdir(), "fishc-lambda-"))
-        : undefined;
+      const scratch = lambda ? scratchDir("fishc-lambda-") : undefined;
       const binary =
         page !== undefined
           ? page.module

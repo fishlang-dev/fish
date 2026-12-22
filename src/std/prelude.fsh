@@ -208,6 +208,24 @@ function __arrayChars(s: string): string[] {
   for (const c of s) out.push(c);
   return out;
 }
+// Where v first is from an index on, or last with `back`, compared by value; -1 when it isn't there.
+function __arrayEqualAt<T>(
+  xs: Ref<T[]>,
+  v: Ref<T>,
+  from: i64,
+  back: boolean,
+): i64 {
+  const n = xs.length as i64;
+  let i = from < 0 ? n + from : from;
+  if (back) {
+    if (i >= n) i = n - 1;
+    for (; i >= 0; i--) if (xs[i as usize] === v) return i;
+    return -1;
+  }
+  if (i < 0) i = 0;
+  for (; i < n; i++) if (xs[i as usize] === v) return i;
+  return -1;
+}
 function __arrayCollect<T>(g: Generator<T>): T[] {
   let out: T[] = [];
   for (const x of g) out.push(x);

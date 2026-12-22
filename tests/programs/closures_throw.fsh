@@ -676,3 +676,22 @@ async function main() {
   await run(async () => 1)
 }
 // error: 'run' must declare 'throws string' after its return type since this Promise can throw 'string'
+
+// case: closures_throw_at_the_uncaught_call
+// error: closures_throw_at_the_uncaught_call.fsh:9:15: error[E0602]
+// The error is at the call nothing catches, not at a later one a 'try' does.
+type M = { t: string };
+async function run(cb: (s: string) => Promise<void>): Promise<void> {
+  await cb("{}");
+}
+async function main() {
+  await run(async (s) => {
+    const u = new URL(s);
+    console.log(u.href);
+    try {
+      console.log(JSON.parse<M>(s).t);
+    } catch (_e) {
+      console.log("bad");
+    }
+  });
+}

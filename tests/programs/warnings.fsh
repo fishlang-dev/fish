@@ -652,3 +652,33 @@ function main() {
   const p: ParsedPath = { root: "/", dir: "/tmp", base: "a.txt", ext: ".txt", name: "a" };
   console.log(basename("/tmp/a.txt"), dirname(show(p) + "/x"), hostname().length > 0);
 }
+
+// case: warn_recursive_arrow_used
+// expect: 120
+function main() {
+  const fact = (n: i64): i64 => (n <= 1 ? 1 : n * fact(n - 1));
+  console.log(fact(5));
+}
+
+// case: warn_lost_copy
+// expect: 1 1
+// expect: 3 9
+// warning: warn_lost_copy.fsh:9:7: warning[W0018]: 'p' is a copy of the value in the Map, and its changes are lost
+// A copy of a Map's value that is only changed warns; one read or put back afterwards doesn't.
+type P = { n: i64; xs: i64[] };
+function main() {
+  let m = new Map<string, P>();
+  m.set("a", { n: 1, xs: [1] });
+  let p = m.get("a");
+  if (p !== undefined) {
+    p.n = 5;
+    p.xs.push(2);
+  }
+  console.log(m.get("a")!.n, m.get("a")!.xs.length);
+  let q = m.get("a")!;
+  q.n = 3;
+  m.set("b", q);
+  let r = m.get("a")!;
+  r.n = 9;
+  console.log(m.get("b")!.n, r.n);
+}

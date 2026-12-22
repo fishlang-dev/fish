@@ -1437,8 +1437,10 @@ export class StdCalls<H extends CodegenHost> {
         isNumeric(
           this.host.tables.typing.lower(this.host.valueType(e.callee.object)),
         )
-      )
-        return this.numbers().numberText(e);
+      ) {
+        const text = this.numbers().numberText(e);
+        return this.transfers().chained(e, text, "string");
+      }
       if (
         e.callee.kind === "member" &&
         e.callee.name === "toString" &&
@@ -1457,7 +1459,7 @@ export class StdCalls<H extends CodegenHost> {
         this.transfers().unwinding(line21, made);
         if (!this.host.typed(e))
           this.host.pending.push({ v: made, type: "string" });
-        return made;
+        return this.transfers().chained(e, made, "string");
       }
       // `String(x)`: a number's new string, or another reference to a string. Used as a
       // statement, the call has no type of its own, and the string drops after it.
@@ -1548,7 +1550,10 @@ export class StdCalls<H extends CodegenHost> {
       if (isDyn(this.host.tables.typing, get11))
         return this.dynamic().dynCloned({ start: e.start, end: e.end }, object);
       const operand4 = this.host.value(object, false);
-      const get3 = this.host.typeAt(object)!;
+      // A link of an optional chain has already read what the Option holds.
+      const get3 = this.host.unwraps(object)
+        ? this.host.valueType(object)
+        : this.host.typeAt(object)!;
       const get4 = this.host.typeAt(e)!;
       const convert2 = this.host.convert(operand4, get3, get4);
       const get5 = this.host.typeAt(e)!;

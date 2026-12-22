@@ -570,10 +570,11 @@ function nameable(typing: Ref<Typing>, t: Type): boolean {
   );
 }
 
-// A color as a name writes it.
+// A color as a name writes it: nine digits, since a big module's IR repeats each name thousands of
+// times, and few enough types reach one for two to share them.
 function colorText(colors: Ref<TypeMap<Type, [i64, i64]>>, t: Type): string {
   const c = colors.get(t);
-  return c !== undefined ? `${base36(c![0])}${base36(c![1])}` : "";
+  return c !== undefined ? `${base36(c![0]).slice(3)}${base36(c![1])}` : "";
 }
 
 // The name of the named struct a value of `t` is held as, for a type made after `structNames`,
@@ -1507,7 +1508,21 @@ export class Conversions<H extends Slots> {
     let b = this.branch(v, union, to);
     for (let i: usize = 0; i < b.members.length; i++) {
       const member = b.members[i]!;
-      if (this.blockOf(member) === undefined) {
+      // A field whose type has one value is known from the tag alone, with no block to read.
+      const of = this.blockOf(member);
+      if (of !== undefined && !this.isUnion(of)) {
+        const type = this.host.tables.typing.field(
+          of as ObjectType | ClassType,
+          name,
+        )!.type;
+        if (this.ll(type) === "{}") {
+          this.host.startBlock(b.cases[i]!);
+          const made = this.convert("zeroinitializer", type, to);
+          this.armDone(b, to, made);
+          continue;
+        }
+      }
+      if (of === undefined) {
         this.host.startBlock(b.cases[i]!);
         const read = this.fieldInPayload(v, union, member, name);
         if (read !== undefined) {
@@ -1648,8 +1663,37 @@ export class Conversions<H extends Slots> {
   joined(this: Mut<this>, b: Ref<Branch>, to: Type): string {
     this.host.startBlock(b.end);
     const out = this.host.temp();
+    // Unions holding a tag and no payload differ in the tag alone, so only it is chosen.
+    const bare = this.isUnion(to)
+      ? this.bareTags(b, to as UnionType)
+      : undefined;
+    if (bare !== undefined) {
+      const tag = this.host.temp();
+      this.host.emit(`${tag} = phi i32 ${bare.join(", ")}`);
+      this.host.emit(
+        `${out} = insertvalue ${this.ll(to)} zeroinitializer, i32 ${tag}, 0`,
+      );
+      return out;
+    }
     this.host.emit(`${out} = phi ${this.ll(to)} ${b.incoming.join(", ")}`);
     return out;
+  }
+
+  // The tag each of a branch's values has, as a phi takes them, when every one is a constant with
+  // an empty payload.
+  bareTags(b: Ref<Branch>, to: UnionType): string[] | undefined {
+    const payload = `, [${words(this.host.tables.typing, to)} x i64] zeroinitializer }, `;
+    let tags: string[] = [];
+    for (const value of b.incoming) {
+      const at = value.indexOf(payload);
+      if (value.startsWith("[ undef, ")) tags.push(value);
+      else if (value.startsWith("[ { i32 ") && at >= 0)
+        tags.push(
+          `[ ${value.slice(8, at)}, ${value.slice(at + (payload.length as i64))}`,
+        );
+      else return undefined;
+    }
+    return tags;
   }
 
   // A value of `to` read from an unknown that narrowing has shown holds a member giving one. A
@@ -2463,24 +2507,39 @@ export class Conversions<H extends Slots> {
         if (targets.indexOf(m) !== members.indexOf(m)) kept = false;
       let moved = tag;
       if (!kept) {
-        let cases: string[] = [];
-        for (let i: usize = 0; i < held.length; i++)
-          cases.push(this.host.label());
-        const end = this.host.label();
-        this.host.emit(
-          `switch i32 ${tag}, label %${end} [ ${held.map((m, i) => `i32 ${members.indexOf(m)}, label %${cases[i as usize]}`).join(" ")} ]`,
-        );
-        let incoming = [`[ undef, %${this.host.block} ]`];
-        for (let i: usize = 0; i < held.length; i++) {
-          this.host.startBlock(cases[i]!);
-          incoming.push(
-            `[ ${targets.indexOf(held[i]!)}, %${this.host.block} ]`,
-          );
-          this.host.emit(`br label %${end}`);
+        const steps = held.map((m) => targets.indexOf(m) - members.indexOf(m));
+        // Members keep their order, so most tags change by one step, taken without a branch.
+        let step: i64 = steps[0]!;
+        let most: usize = 0;
+        for (const s of steps) {
+          const n = steps.filter((x) => x === s).length;
+          if (n > most) {
+            most = n;
+            step = s;
+          }
         }
-        this.host.startBlock(end);
-        moved = this.host.temp();
-        this.host.emit(`${moved} = phi i32 ${incoming.join(", ")}`);
+        const others = held.filter((_, i) => steps[i as usize]! !== step);
+        const stepped = this.host.temp();
+        this.host.emit(`${stepped} = add i32 ${tag}, ${step}`);
+        moved = stepped;
+        if (others.length > 0) {
+          const cases = others.map(() => this.host.label());
+          const end = this.host.label();
+          this.host.emit(
+            `switch i32 ${tag}, label %${end} [ ${others.map((m, i) => `i32 ${members.indexOf(m)}, label %${cases[i as usize]}`).join(" ")} ]`,
+          );
+          let incoming = [`[ ${stepped}, %${this.host.block} ]`];
+          for (let i: usize = 0; i < others.length; i++) {
+            this.host.startBlock(cases[i]!);
+            incoming.push(
+              `[ ${targets.indexOf(others[i]!)}, %${this.host.block} ]`,
+            );
+            this.host.emit(`br label %${end}`);
+          }
+          this.host.startBlock(end);
+          moved = this.host.temp();
+          this.host.emit(`${moved} = phi i32 ${incoming.join(", ")}`);
+        }
       }
       return this.reworded(v, from, to, moved);
     }

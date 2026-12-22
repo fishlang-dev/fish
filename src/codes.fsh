@@ -1218,6 +1218,33 @@ function main() {
 }`,
     },
   },
+  W0018: {
+    title: "changes to a copy of a Map's value that are lost",
+    long: {
+      text: `'let p = m.get(key)' gives a copy of the value the Map holds, where TypeScript gives the
+value itself. This one is changed and then neither read nor put back, so the changes go nowhere.
+It is a warning, so the program still builds; turn it off as 'lost-copy'.
+
+To fix it, change the value where the Map holds it, or put the copy back with 'set'.`,
+      example: `type Player = { score: i64 };
+
+function main() {
+  let players = new Map<string, Player>();
+  players.set("ada", { score: 1 });
+  let ada = players.get("ada")!;
+  ada.score = 5;
+  console.log(players.get("ada")!.score);
+}`,
+      fixed: `type Player = { score: i64 };
+
+function main() {
+  let players = new Map<string, Player>();
+  players.set("ada", { score: 1 });
+  players.get("ada")!.score = 5;
+  console.log(players.get("ada")!.score);
+}`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1326,7 +1353,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store' or 'regex-blowup', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup' or 'lost-copy', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.

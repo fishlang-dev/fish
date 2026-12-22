@@ -504,6 +504,8 @@ export type Tables = {
   nestedFunctions: NodeMap<Expr, string>;
   // The bindings nested function declarations make, and closures' captures of them.
   nestedBindings: Set<LocalId>;
+  // Those of them something calls or passes on, outside the function itself.
+  nestedUsed: Set<LocalId>;
   // Every local a check assigned to, wrote a field of, lent mutably or called a mutating method on,
   // and the `let`s `const` could declare as they are: one name, a value, and the type `const` gives.
   // A `let` in the second and not the first warns that it could be a `const`.
@@ -924,6 +926,7 @@ export function newTables({
     numberKeys: new Map<LocalId, string>(),
     nestedFunctions: new NodeMap<Expr, string>(),
     nestedBindings: new Set<LocalId>(),
+    nestedUsed: new Set<LocalId>(),
     changed: new Set<LocalId>(),
     constable: new Set<LocalId>(),
     liftedFunctions: new NodeMap<

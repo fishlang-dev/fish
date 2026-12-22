@@ -167,3 +167,26 @@ function main(): void {
     showRef(`or ${i}`, base ?? echo.id("hello" + " fallback"));
   }
 }
+
+// case: optional_call_of_a_number
+// expect: 1 none
+function show(x: i64 | null): string {
+  return x?.toString() ?? "none";
+}
+
+function main() {
+  console.log(show(1), show(null));
+}
+
+// case: optional_clone
+// expect: a1
+type R = { id: string };
+function find(n: i64): R | undefined {
+  return n > 0 ? { id: "a" + n } : undefined;
+}
+function main() {
+  const r = find(1);
+  const got = r?.clone();
+  if (got === undefined) return;
+  console.log(got.id);
+}

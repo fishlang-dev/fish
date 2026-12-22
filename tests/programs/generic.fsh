@@ -1699,3 +1699,28 @@ async function main() {
   const c = await apply(3, named);
   console.log(c);
 }
+
+// case: generic_wraps_a_callback_forever
+// error: never ends
+type T = { kind: "leaf"; v: i64 } | { kind: "pair"; a: T[]; b?: T };
+function walkT(n: Ref<T>, each: (n: Ref<T>) => boolean): void {
+  if (!each(n)) return;
+  switch (n.kind) {
+    case "leaf":
+      break;
+    case "pair":
+      for (const x of n.a) walkT(x, (m) => each(m));
+      if (n.b !== undefined) walkT(n.b!, (m) => each(m));
+      break;
+  }
+}
+function main(): void {
+  const t: T = { kind: "pair", a: [{ kind: "leaf", v: 1 }, { kind: "pair", a: [{ kind: "leaf", v: 2 }], b: { kind: "leaf", v: 3 } }], b: { kind: "leaf", v: 4 } };
+  let sum = 0;
+  const f = (n: Ref<T>): boolean => {
+    if (n.kind === "leaf") sum += n.v;
+    return true;
+  };
+  walkT(t, f);
+  console.log(sum);
+}

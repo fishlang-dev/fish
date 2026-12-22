@@ -12,6 +12,8 @@
 // stage0.toml for this machine, building nothing.
 // `--source <tree>` builds the src of another tree, as a release builds its tagged commit's.
 // `--leaks` builds fishc with `--leaks`, for scripts/memsites.fsh to read what it holds.
+// A release build is linked with the mimalloc in vendor, in which fishc holds less memory than in
+// the system's allocator; builds made to look into fishc keep the system's.
 // `--sanitize address|thread` builds it under that sanitizer, and `--debug` as an unoptimized
 // build with debug info in place of the release build, to reproduce a compiler crash under either.
 //   fishc run scripts/build.fsh -- [-o <fishc>] [--stage0 <fishc>|<tarball>] [--record] [--source <tree>] [--leaks]
@@ -210,6 +212,45 @@ function buildFlags(args: Ref<string[]>): string[] {
   return flags;
 }
 
+// `root`'s vendored mimalloc compiled into the cache, and the directory to put first on PATH for
+// stage 0's `--allocator mimalloc` to link it. Stage 0 asks pkg-config where mimalloc is, so the
+// directory holds a pkg-config that answers for it and hands any other package to the real one.
+function vendoredMimalloc(root: string): string throws IoError {
+  const dir = join(cacheDir(), "mimalloc");
+  const from = join(root, "vendor", "mimalloc");
+  mkdirSync(dir, { recursive: true });
+  const object = join(dir, "mimalloc.o");
+  const partial = `${object}.${process.pid}`;
+  const made = spawnSync("clang", [
+    "-c",
+    join(from, "src", "static.c"),
+    "-o",
+    partial,
+    "-O2",
+    "-DNDEBUG",
+    "-fPIC",
+    "-fvisibility=hidden",
+    "-fno-builtin-malloc",
+    "-I",
+    join(from, "include"),
+    "-I",
+    join(from, "src"),
+  ]);
+  if (made.status !== 0)
+    fail(
+      `clang can't compile ${from}: ${new TextDecoder().decode(made.stderr).trim()}`,
+    );
+  renameSync(partial, object);
+  copyFileSync(join(from, "include", "mimalloc.h"), join(dir, "mimalloc.h"));
+  const script = join(dir, "pkg-config");
+  writeFileSync(
+    script,
+    `#!/bin/sh\ncase "$*" in\n*mimalloc) echo "-I${dir} ${object}" ;;\n*) PATH="\${PATH#*:}" exec pkg-config "$@" ;;\nesac\n`,
+  );
+  chmodSync(script, 0o755);
+  return dir;
+}
+
 // fishc built by `fishc` from the source in `src` into `out`, with `flags` (a release build by
 // default). A fishc finds vendor and the runtime's sources from where its source was when it was
 // built, so `src` is a directory that stays: the repository's src, or that of a commit's tree at
@@ -219,11 +260,12 @@ export async function compiled(
   src: string,
   out: string,
   flags: string[] = ["--release"],
+  path: string = process.env.PATH ?? "",
 ): Promise<boolean> throws IoError {
   const started = Date.now();
   const code = await ran(
     `building ${out} from ${src}, about 5 minutes on a fast machine`,
-    [fishc, "build", "main.fsh", ...flags, "-o", out],
+    ["env", `PATH=${path}`, fishc, "build", "main.fsh", ...flags, "-o", out],
     src,
   );
   if (code !== 0) return false;
@@ -238,7 +280,7 @@ export function stage0Tree(p: Ref<Pinned>): string {
 
 async function main(): Promise<void> throws IoError | Error {
   const args = process.argv.slice(2);
-  const flags = buildFlags(args);
+  let flags = buildFlags(args);
   const root = join(import.meta.dir, "..");
   const out = resolve(option(args, "-o") ?? join(root, "build", "fishc"));
   const given = option(args, "--stage0");
@@ -270,11 +312,13 @@ async function main(): Promise<void> throws IoError | Error {
   unpacked(p.commit, root);
   mkdirSync(dirname(out), { recursive: true });
   const tree = option(args, "--source");
-  const built = await compiled(
-    stage0,
-    join(tree === undefined ? root : resolve(tree!), "src"),
-    out,
-    flags,
-  );
+  const source = tree === undefined ? root : resolve(tree!);
+  let path = process.env.PATH ?? "";
+  if (flags.length === 1 && flags[0]! === "--release") {
+    path = `${vendoredMimalloc(source)}:${path}`;
+    flags.push("--allocator");
+    flags.push("mimalloc");
+  }
+  const built = await compiled(stage0, join(source, "src"), out, flags, path);
   if (!built) fail(`stage 0 couldn't build ${out}`);
 }

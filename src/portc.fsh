@@ -1,9 +1,9 @@
 import { spawnSync } from "std:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "std:fs";
-import { tmpdir } from "std:os";
+import { existsSync, rmSync, writeFileSync } from "std:fs";
 import { join, resolve } from "std:path";
 import { filesOf, parseUnit, RESERVED, SCALARS, type CNode } from "./bindc.fsh";
 import { comparison, outcomeOf } from "./compare.fsh";
+import { scratchDir } from "./objectcache.fsh";
 
 // `fishc port --from-c <lib.c>`: a C file's functions, read from clang's JSON AST, written as
 // `unsafe` Fish that keeps the C ABI, so the library's own C tests can link against either. Every
@@ -1407,7 +1407,7 @@ export function compareC(
     console.error(`fishc port: can't find '${test}'`);
     return 2;
   }
-  const dir = mkdtempSync(join(tmpdir(), "fishc-portc-"));
+  const dir = scratchDir("fishc-portc-");
   try {
     const source = join(dir, "port.fsh");
     writeFileSync(source, port.source);

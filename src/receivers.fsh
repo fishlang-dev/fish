@@ -9,6 +9,7 @@ import { fields, counted } from "./resolve.fsh";
 import { infer } from "./generics.fsh";
 import {
   EMBEDDED,
+  TypeMap,
   type FunctionRecord,
   type ParamType,
   isFloat,
@@ -2230,5 +2231,82 @@ export class Receivers<C extends Context> {
     const concrete = r.concrete;
     const within = r.within !== undefined;
     return within ? concrete : this.ctx.tables().typing.lowerKeepingBrands(t);
+  }
+
+  // The part of a type that keeps `===` from comparing its values. The walk asks whether each
+  // class or data enum compares; each answer is found here, between walks, so the walk's
+  // callback needn't lend 'this', and the walk is run again until it meets no class unanswered.
+  /** @throws {CompileError} */
+  unequalPart(this: Mut<this>, t: Type): Type | undefined {
+    let known = new TypeMap<ClassType | VariantType, boolean>();
+    while (true) {
+      let missing: ClassType | VariantType | undefined = undefined;
+      const part = this.typing().unequal(t, (c) => {
+        const answer = known.get(c);
+        if (answer !== undefined) return answer;
+        if (missing === undefined) missing = c;
+        return true;
+      });
+      const ask = missing;
+      if (ask === undefined) return part;
+      known.set(ask, this.comparesAsValue(ask));
+    }
+  }
+
+  // Whether a class or a data enum's values compare: a class through its `equals`, an enum
+  // when it derives Eq.
+  /** @throws {CompileError} */
+  private comparesAsValue(
+    this: Mut<this>,
+    t: ClassType | VariantType,
+  ): boolean {
+    if (rustClassOf(this.ctx.tables().typing, t) !== undefined) return false;
+    const r = this.typing().rec(t);
+    if (r.kind === "variant") {
+      const named = r.enum;
+      for (const en of this.ctx.enums().values())
+        if (en.data !== undefined && en.data.name === named && en.data.eq)
+          return true;
+      return false;
+    }
+    const known = this.ctx.view().equalities.get(t as ClassType);
+    if (known !== undefined) return true;
+    const method = this.expecting().inheritedOf(
+      t as ClassType,
+      "methods",
+      "equals",
+    );
+    if (method === undefined) return false;
+    const methodId = method.bodyId;
+    const selfMutable = method.self?.mutable === true;
+    const selfOwned = method.self?.owned === true;
+    const at = { start: method.start, end: method.end };
+    const instance = this.ctx.instanceOf(methodId, undefined);
+    const params = this.ctx.paramTypes(instance);
+    const ar = recOf(this.typing(), params.length > 0 ? params[0] : undefined);
+    const arTo =
+      ar !== undefined && ar.kind === "ref" && !ar.mutable ? ar.to : undefined;
+    const toClass =
+      arTo !== undefined && kindOf(this.typing(), arTo) === "class";
+    const shaped =
+      !selfMutable &&
+      !selfOwned &&
+      params.length <= 1 &&
+      arTo !== undefined &&
+      (this.ctx.tables().typing.lower(arTo) ===
+        this.ctx.tables().typing.lower(t) ||
+        (toClass &&
+          this.typing().derives(t as ClassType, arTo as ClassType))) &&
+      this.ctx.returnOf(instance, at) === "boolean";
+    if (!shaped)
+      throw catalogued(
+        "E0702",
+        "expr.equalsShape",
+        [this.typing().rec(t as ClassType).name],
+        at.start,
+        at.end,
+      );
+    this.ctx.tables().equalities.set(t as ClassType, instance);
+    return true;
   }
 }

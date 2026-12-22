@@ -15,6 +15,7 @@ import {
   ITERATOR,
   isInteger,
   isNumeric,
+  leastArgs,
   literalBase,
   TypeMap,
   type DynType,
@@ -2113,6 +2114,7 @@ export class Calls<C extends Context> {
     local: LocalId,
     at: Ref<Extract<Expr, { kind: "ident" }>>,
   ): void {
+    this.ctx.tables().nestedUsed.add(local);
     const written = this.ctx.view().arenas.localOf(local).type;
     const lowered = this.ctx.tables().typing.lower(written);
     const called = this.ctx.closureBody(lowered as ClosureType);
@@ -2217,7 +2219,10 @@ export class Calls<C extends Context> {
         .arenas.bodyOf(closureBody)
         .params.map((p) => cloneParam(p));
       arity(e.args.length, params, e);
-    } else if (e.args.length !== params.length) {
+    } else if (
+      e.args.length > params.length ||
+      e.args.length < leastArgs(type.names, params.length)
+    ) {
       throw catalogued(
         "E0501",
         params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs",

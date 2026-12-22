@@ -165,7 +165,7 @@ function main() {
     uncalled.match(/^define .*@"fsh\.run#[0-9a-z]+"\(/gm),
   );
   assert(
-    runs === 2,
+    runs === 1,
     `${runs} instances of run, whose parameter is never called`,
   );
 });

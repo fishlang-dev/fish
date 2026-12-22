@@ -9,7 +9,6 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   readlinkSync,
@@ -17,9 +16,9 @@ import {
   rmSync,
   symlinkSync,
 } from "std:fs";
-import { tmpdir } from "std:os";
 import { dirname, join } from "std:path";
 import { compare, parseVersion } from "./semver.fsh";
+import { scratchDir } from "./objectcache.fsh";
 
 export const RELEASES = "https://github.com/fishlang-dev/fish/releases";
 
@@ -189,7 +188,7 @@ function unpack(
   home: string,
 ): void {
   const dest = join(home, name);
-  const work = mkdtempSync(join(tmpdir(), "fishc-upgrade-"));
+  const work = scratchDir("fishc-upgrade-");
   try {
     const archive = join(work, `${name}.tar.gz`);
     fetched(

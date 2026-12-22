@@ -154,7 +154,7 @@ export interface CodegenHost extends PrintHost {
   inspectors: TypeMap<Type, string>;
   awaitsOf: Map<InstanceId, { state: usize; field: usize; type: Type }[]>;
   wheres: Map<InstanceId, Placed[]>;
-  reads: Map<InstanceId, InstanceId[]>;
+  reads: Map<InstanceId, Set<InstanceId>>;
   ranComptime: Set<InstanceId>;
   startUpConsts: Set<InstanceId>;
   rechecked: Set<InstanceId>;
@@ -331,7 +331,7 @@ export interface CodegenHost extends PrintHost {
   // The helper emptying the place at an address and dropping what it held.
   clearer(this: Mut<this>, type: Exclude<Type, string>): string;
   // Whether a drop, or a copy, of `type` takes it through the address of a slot holding it.
-  byPointerGlue(kind: "drop" | "copy", type: Type): boolean;
+  byPointerGlue(type: Type): boolean;
   // The parts of a value with them: an array's elements, an object's fields by name, an
   // instance's fields as declared, a base's first, a union's member, an enum's member tagged by
   // its name as serde writes it.

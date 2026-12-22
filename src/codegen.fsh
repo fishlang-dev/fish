@@ -343,7 +343,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // compares to tell a function whose lines moved.
   wheres: Map<InstanceId, Placed[]>;
   // The top-level consts each function reads, and the functions that ran comptime while emitted.
-  reads: Map<InstanceId, InstanceId[]>;
+  reads: Map<InstanceId, Set<InstanceId>>;
   ranComptime: Set<InstanceId>;
   // The top-level consts comptime refused, which the start-up code makes and stores in their globals.
   startUpConsts: Set<InstanceId>;
@@ -590,7 +590,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       { state: usize; field: usize; type: Type }[]
     >();
     this.wheres = new Map<InstanceId, Placed[]>();
-    this.reads = new Map<InstanceId, InstanceId[]>();
+    this.reads = new Map<InstanceId, Set<InstanceId>>();
     this.ranComptime = new Set<InstanceId>();
     this.startUpConsts = new Set<InstanceId>();
     this.rechecked = options.rechecked ?? new Set<InstanceId>();
@@ -1397,10 +1397,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     x.copiesOut = new NodeSet<Expr>();
   }
 
-  // Empties each instance's tables of expressions. `locals` stays: a library's header reads its
-  // exports' parameters from it after codegen. A build that keeps its check keeps them all.
+  // Empties each instance's tables of expressions, and its statements but for a constant's or the
+  // start-up code's, which putting the module together reads. `locals` stays: a library's header
+  // reads its exports' parameters from it after codegen. A build that keeps its check keeps them all.
   releaseTables(this: Mut<this>) {
     for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
+      const written = this.bodyAt(i as InstanceId);
+      const read = written.comptime !== undefined || written.name === START_UP;
+      const tree = written.tree;
+      if (!read) this.tables.arenas.setTree(tree, []);
       let fresh = emptyTables(this.tables.session.plain === true);
       let x = this.tables.arenas.instanceMut(i as InstanceId);
       x.types = fresh.types;
@@ -1754,6 +1759,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.startFresh();
     this.framingOn = false;
     this.debuggingOn = false;
+    // A helper made while a pad is emitted isn't in it: a drop in it that panics still unwinds.
+    this.padding = false;
     return saved;
   }
 
@@ -1820,6 +1827,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.pads = saved.pads;
     this.framingOn = saved.framingOn;
     this.debuggingOn = saved.debuggingOn;
+    this.padding = saved.padding;
   }
 
   mayPanic(this: Mut<this>, call: string): void {
@@ -2362,11 +2370,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // A top-level const holding an aggregate lives in a global, filled once before main runs (or
   // as a library loads) and only ever read; its arrays and strings are never freed.
   constantGlobal(this: Mut<this>, c: InstanceId): string {
-    let read: InstanceId[] = this.reads.has(this.current)
-      ? [...this.reads.get(this.current)!]
-      : [];
-    if (!read.includes(c)) read.push(c);
-    this.reads.set(this.current, read);
+    this.reads.getOrInsert(this.current, new Set<InstanceId>()).add(c);
     const made = this.constantGlobals.get(c);
     if (made !== undefined && made !== "") return made;
     // A lazy const's global has a state beside it: 0 unmade, 1 being made, 2 ready; one made at
@@ -2921,12 +2925,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // Clang and WebAssembly split an aggregate argument into one per scalar, which for an async
   // function's frame can be thousands: clang takes minutes and gigabytes over them, and wasmtime
-  // refuses a function taking more than 1000.
-  byPointerGlue(kind: "drop" | "copy", type: Type): boolean {
+  // refuses a function taking more than 1000. A copy's result is split the same way, so a copy of
+  // one this large is made in the slot its caller gives.
+  byPointerGlue(type: Type): boolean {
     const size = byteSize(this.tables.typing, type);
     return isWasm(this.tables.session.build?.triple ?? "")
       ? size > BY_POINTER
-      : kind === "drop" && size > DROP_BY_POINTER;
+      : size > DROP_BY_POINTER;
   }
 
   // The parts of a value with them: an array's elements, an object's fields by name, an
@@ -3879,7 +3884,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // Released as what it was made as, a temporary leaves the blocks this makes to the frame.
     const whole =
       fresh &&
-      this.tables.typing.holdsPart(to, (t) => this.kindOf(t) === "recursive") &&
+      this.tables.typing.holdsRecursive(to) &&
       this.transfers().keepsAll(get2, to);
     const converted = !fresh
       ? this.lentCopy(made, get2, to, slot)

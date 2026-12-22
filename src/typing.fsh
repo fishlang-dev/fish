@@ -1135,6 +1135,8 @@ export type DynRecord = {
   of: InterfaceType;
   fields: Field[];
   shown?: string;
+  // The fewest arguments a call of a callable takes, as this spelling of it was written.
+  least?: usize;
 };
 export type DynType = Brand<usize, "dyn">;
 
@@ -1420,6 +1422,43 @@ function numberAt(key: string, at: usize): [usize, usize] {
 // The first type id a record has; 1 to 20 are the primitives'.
 const FIRST_ID: usize = 21;
 
+// The fewest arguments a signature of `count` parameters takes: those before its last ones whose
+// names end in '?', which a call may leave out.
+export function leastArgs(names: Ref<string[]>, count: usize): usize {
+  let least = count;
+  while (least > 0 && least <= names.length && names[least - 1]!.endsWith("?"))
+    least--;
+  return least;
+}
+
+// What one question about a type found for each it was asked of, kept in a Cell so a method that
+// only reads the types can add to it.
+class Answers {
+  private kept: Cell<TypeMap<Exclude<Type, string>, boolean>> = new Cell(
+    new TypeMap<Exclude<Type, string>, boolean>(),
+  );
+
+  of(t: Exclude<Type, string>, find: () => boolean): boolean {
+    let known = this.kept.replace(
+      new TypeMap<Exclude<Type, string>, boolean>(),
+    );
+    const was = known.get(t);
+    this.kept.set(known);
+    if (was !== undefined) return was;
+    const found = find();
+    let after = this.kept.replace(
+      new TypeMap<Exclude<Type, string>, boolean>(),
+    );
+    after.set(t, found);
+    this.kept.set(after);
+    return found;
+  }
+
+  forget(): void {
+    this.kept.set(new TypeMap<Exclude<Type, string>, boolean>());
+  }
+}
+
 export class Typing {
   // Whether a generic definition that each instance can check instead is being checked, where a
   // type parameter bounded by values, as `K extends "a" | "b"`, is left open for type functions
@@ -1522,11 +1561,13 @@ export class Typing {
     this.recordsChanged();
   }
 
-  // `isCopy` and `holdsMut` read every record a type reaches, so a change to any record forgets
-  // what they found.
+  // These read every record a type reaches, so a change to any record forgets what they found.
   private recordsChanged(this: Mut<this>): void {
-    this.copyKnown.set(new TypeMap<Exclude<Type, string>, boolean>());
-    this.mutKnown.set(new TypeMap<Exclude<Type, string>, boolean>());
+    this.copyKnown.forget();
+    this.mutKnown.forget();
+    this.moveKnown.forget();
+    this.interiorKnown.forget();
+    this.recursiveKnown.forget();
   }
 
   // The record of a type that isn't a primitive, or undefined for a primitive or no type.
@@ -1884,44 +1925,42 @@ export class Typing {
   // Whether a value of the type holds one that only ever moves, a Rust handle or an instance with
   // a disposer: the compiler makes no copy of either.
   holdsMoveOnly(t: Type): boolean {
-    return this.holdsPart(
-      t,
-      (u) => {
-        if (typeof u === "string") return false;
-        const r = this.recRef(u);
-        return (
-          r.kind === "class" && (r.rust !== undefined || this.disposable(u))
-        );
-      },
-      false,
-      true,
+    if (typeof t === "string") return false;
+    return this.moveKnown.of(t, () =>
+      this.holdsPart(
+        t,
+        (u) => {
+          if (typeof u === "string") return false;
+          const r = this.recRef(u);
+          return (
+            r.kind === "class" && (r.rust !== undefined || this.disposable(u))
+          );
+        },
+        false,
+        true,
+      ),
     );
   }
 
-  // What `isCopy` and `holdsMut` found for each type, in Cells so these read-only methods can keep
-  // it; `recordsChanged` empties them.
-  private copyKnown: Cell<TypeMap<Exclude<Type, string>, boolean>> = new Cell(
-    new TypeMap<Exclude<Type, string>, boolean>(),
-  );
-  private mutKnown: Cell<TypeMap<Exclude<Type, string>, boolean>> = new Cell(
-    new TypeMap<Exclude<Type, string>, boolean>(),
-  );
+  // Whether a value holds a member of a union that leads back to itself.
+  holdsRecursive(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.recursiveKnown.of(t, () =>
+      this.holdsPart(t, (u) => this.kindOf(u) === "recursive"),
+    );
+  }
+
+  // What the questions codegen and the checker ask over and over found; `recordsChanged` empties
+  // them.
+  private copyKnown = new Answers();
+  private mutKnown = new Answers();
+  private moveKnown = new Answers();
+  private interiorKnown = new Answers();
+  private recursiveKnown = new Answers();
 
   isCopy(t: Type): boolean {
     if (typeof t === "string") return true;
-    let known = this.copyKnown.replace(
-      new TypeMap<Exclude<Type, string>, boolean>(),
-    );
-    const was = known.get(t);
-    this.copyKnown.set(known);
-    if (was !== undefined) return was;
-    const found = this.copies(t);
-    let after = this.copyKnown.replace(
-      new TypeMap<Exclude<Type, string>, boolean>(),
-    );
-    after.set(t, found);
-    this.copyKnown.set(after);
-    return found;
+    return this.copyKnown.of(t, () => this.copies(t));
   }
 
   private copies(t: Exclude<Type, string>): boolean {
@@ -1979,20 +2018,10 @@ export class Typing {
   // Whether a value of `t` holds a mutable reference anywhere, which a copy would alias.
   holdsMut(t: Type): boolean {
     if (typeof t === "string") return false;
-    let known = this.mutKnown.replace(
-      new TypeMap<Exclude<Type, string>, boolean>(),
-    );
-    const was = known.get(t);
-    this.mutKnown.set(known);
-    if (was !== undefined) return was;
-    let seen = new TypeSet<Type>();
-    const found = this.holdsMutIn(t, seen);
-    let after = this.mutKnown.replace(
-      new TypeMap<Exclude<Type, string>, boolean>(),
-    );
-    after.set(t, found);
-    this.mutKnown.set(after);
-    return found;
+    return this.mutKnown.of(t, () => {
+      let seen = new TypeSet<Type>();
+      return this.holdsMutIn(t, seen);
+    });
   }
 
   private holdsMutIn(t: Type, seen: Mut<TypeSet<Type>>): boolean {
@@ -2079,28 +2108,38 @@ export class Typing {
       if (seen.has(t)) continue;
       seen.add(t);
       const r = this.recRef(t);
-      let parts: Type[] = [];
-      if (r.kind === "ref") parts = throughRefs ? [r.to] : [];
-      else if (r.kind === "param")
-        parts = r.concrete !== undefined ? [r.concrete] : [];
-      else if (r.kind === "union") parts = r.members.slice();
-      else if (r.kind === "array") parts = [r.element];
-      else if (r.kind === "fixed")
-        parts = !skipEmptyFixed || r.size > 0 ? [r.element] : [];
-      else if (r.kind === "map") parts = [r.key, r.value];
-      else if (r.kind === "interior" || r.kind === "recursive") parts = [r.of];
+      // The last part goes on first, so the first is looked at next.
+      if (r.kind === "ref") {
+        if (throughRefs) stack.push(r.to);
+      } else if (r.kind === "param") {
+        if (r.concrete !== undefined) stack.push(r.concrete);
+      } else if (r.kind === "union") {
+        for (let i = r.members.length; i > 0; i--)
+          stack.push(r.members[i - 1]!);
+      } else if (r.kind === "array") stack.push(r.element);
+      else if (r.kind === "fixed") {
+        if (!skipEmptyFixed || r.size > 0) stack.push(r.element);
+      } else if (r.kind === "map") {
+        stack.push(r.value);
+        stack.push(r.key);
+      } else if (r.kind === "interior" || r.kind === "recursive")
+        stack.push(r.of);
       else if (r.kind === "class") {
-        parts = r.fields.map((f) => f.type);
-        if (r.base !== undefined) parts.push(r.base);
-      } else if (r.kind === "generator" || r.kind === "future")
-        parts = [...r.params, ...r.frame].map((f) => f.type);
-      else if (
+        if (r.base !== undefined) stack.push(r.base);
+        for (let i = r.fields.length; i > 0; i--)
+          stack.push(r.fields[i - 1]!.type);
+      } else if (r.kind === "generator" || r.kind === "future") {
+        for (let i = r.frame.length; i > 0; i--)
+          stack.push(r.frame[i - 1]!.type);
+        for (let i = r.params.length; i > 0; i--)
+          stack.push(r.params[i - 1]!.type);
+      } else if (
         r.kind === "object" ||
         r.kind === "closure" ||
         r.kind === "variant"
       )
-        parts = r.fields.map((f) => f.type);
-      for (let i = parts.length; i > 0; i--) stack.push(parts[i - 1]!);
+        for (let i = r.fields.length; i > 0; i--)
+          stack.push(r.fields[i - 1]!.type);
     }
     return false;
   }
@@ -2115,17 +2154,20 @@ export class Typing {
   // Cell, a shared value, or a Dyn, whose hidden value may hold them. Readers of a shared value
   // or an Rc borrow such fields without its lock. An Rc or a Weak is copied out instead, its
   // copy one more count, so an `update` may replace it.
-  interiorMutable(t: Type) {
-    return this.holdsPart(t, (u) => {
-      if (typeof u === "string") return false;
-      const r = this.recRef(u);
-      return (
-        (r.kind === "shared" && r.which === "shared") ||
-        r.kind === "dyn" ||
-        r.kind === "interior" ||
-        (r.kind === "block" && r.which !== "Permit")
-      );
-    });
+  interiorMutable(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.interiorKnown.of(t, () =>
+      this.holdsPart(t, (u) => {
+        if (typeof u === "string") return false;
+        const r = this.recRef(u);
+        return (
+          (r.kind === "shared" && r.which === "shared") ||
+          r.kind === "dyn" ||
+          r.kind === "interior" ||
+          (r.kind === "block" && r.which !== "Permit")
+        );
+      }),
+    );
   }
 
   // The first Atomic, Lock or Cell a value holds, if any.
@@ -2760,7 +2802,13 @@ export class Typing {
     if (spelled === undefined) {
       const dyn = this.dynType(i);
       spelled = this.made<DynType>(
-        { kind: "dyn", of: i, fields: [], shown },
+        {
+          kind: "dyn",
+          of: i,
+          fields: [],
+          shown,
+          least: leastArgs(f.names, f.params.length),
+        },
         this.keyText(dyn),
         true,
       );
@@ -6414,9 +6462,12 @@ export class Typing {
         return false;
       return (
         (sig?.kind === "closure" || sig?.kind === "function") &&
-        sig.params.length <= tr.params.length &&
+        (gathers
+          ? sig.params.length
+          : leastArgs(sig.names, sig.params.length)) <= tr.params.length &&
         sig.params.every(
           (p, i) =>
+            i >= (tr.params.length as i64) ||
             this.sameKept(p, tr.params[i as usize]!) ||
             this.sameCallable(p, tr.params[i as usize]!),
         ) &&

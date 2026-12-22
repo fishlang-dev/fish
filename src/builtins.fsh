@@ -121,6 +121,53 @@ export class Builtins<C extends Context> {
     };
   }
 
+  // `includes`, `indexOf` or `lastIndexOf` on an array whose elements compare through `equals`: the
+  // index std finds, or whether it found one.
+  /** @throws {CompileError} */
+  private equalAt(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): { type: Type; what: string } {
+    const at = { start: e.start, end: e.end };
+    const back = callee.name === "lastIndexOf";
+    const from: Expr =
+      e.args.length > 1
+        ? cloneExpr(e.args[1]!)
+        : {
+            id: nextId(this.ctx.tables().ids),
+            kind: "int",
+            value: back ? 9223372036854775807n : 0n,
+            ...at,
+          };
+    const last: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "bool",
+      value: back,
+      ...at,
+    };
+    const args = [cloneExpr(callee.object), cloneExpr(e.args[0]!), from, last];
+    const index = this.typedCall("array equal at", args, at);
+    const found: Expr =
+      callee.name === "includes"
+        ? {
+            id: nextId(this.ctx.tables().ids),
+            kind: "binary",
+            op: ">=",
+            left: index,
+            right: {
+              id: nextId(this.ctx.tables().ids),
+              kind: "int",
+              value: 0n,
+              ...at,
+            },
+            ...at,
+          }
+        : index;
+    const made = this.expecting().become(e, found);
+    return { type: this.ctx.value(made), what: `'${callee.name}'` };
+  }
+
   // `Error.isError(v)`: whether v holds an Error, decided by its type or a union's tag, which
   // narrows a union to its Error members as `Array.isArray` does to its arrays.
   /** @throws {CompileError} */
@@ -2151,7 +2198,15 @@ export class Builtins<C extends Context> {
     const sought: Ref<Expr> = e.args[0]!;
     this.ctx.expect(sought, element);
     const t = this.ctx.value(sought);
-    if (objectsMeet(this.ctx.tables().typing, element, t))
+    if (objectsMeet(this.ctx.tables().typing, element, t)) {
+      const given = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      // Elements '===' compares are searched for by it, in std.
+      if (
+        !this.receivers().linked(callee) &&
+        this.ctx.tables().typing.fits(given, element) &&
+        this.receivers().unequalPart(element) === undefined
+      )
+        return this.equalAt(e, callee);
       throw catalogued(
         "E0112",
         "expr.compareNeedsEq",
@@ -2159,6 +2214,7 @@ export class Builtins<C extends Context> {
         callee.start,
         callee.end,
       );
+    }
     // A value that fits the element type, a literal of a sized number too, is one.
     if (
       this.ctx.tables().typing.fits(t, element) ||

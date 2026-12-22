@@ -5,6 +5,8 @@
 // Each message in English, the catalog every other language falls back to. `{0}`, `{1}` stand
 // for the arguments a message is raised with, in order.
 export const ENGLISH: Record<string, string> = {
+  "lexer.leadingZero":
+    "a number can't start with an extra '0'; for an octal number write '0o'",
   "lexer.octalEscape": "octal escapes are not allowed; use '\\x' or '\\u'",
   "lexer.invalidEscape": "invalid escape '\\{0}'",
   "lexer.unicodeEscapeRange": "unicode escape is out of range",
@@ -1151,6 +1153,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.rcUpdateFields":
     "inside an Rc's 'update', use '{0}' only through its fields: its interior-mutable parts are borrowed where they live, and another name for it could replace them",
   "expr.readOnlyDeclaration": "'{0}' is read-only in its declaration",
+  "expr.methodAssigned":
+    "'{0}' is a method, which can't be assigned; keep what changes in a field of a function type",
   "expr.readOnlyProperty":
     "cannot assign to '{0}' because it is a read-only property",
   "expr.readTakesCount":
@@ -4450,6 +4454,8 @@ export const ENGLISH: Record<string, string> = {
     "this regex has quantifiers whose characters overlap, as '(\\w|\\d)+' or '\\d+\\d+' do, so a failing match can backtrack through every way of splitting the text; match each character one way",
   "warnings.deadStore":
     "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
+  "warnings.lostCopy":
+    "'{0}' is a copy of the value in the Map, and its changes are lost; change the value in place, as 'm.get(key)!.field = value' does, or put it back with 'set'",
   "warnings.couldBeConst":
     "'{0}' is never reassigned or changed; declare it with 'const'",
   "warnings.unusedDeclaration":

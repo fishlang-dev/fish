@@ -6265,3 +6265,27 @@ async function main() {
     }
   }
 }
+
+// case: dispose_panics_and_the_rest_are_disposed
+// expect: made a
+// expect: drop a
+// expect: drop b
+// expect: drop c
+// expect: caught bad
+class A {
+  name: string;
+  bad: boolean;
+  constructor(name: string, bad: boolean) { this.name = name; this.bad = bad; }
+  [Symbol.dispose]() {
+    console.log("drop", this.name);
+    if (this.bad) panic("bad");
+  }
+}
+type R = { a: A; b: A; c: A };
+async function work(): Promise<void> {
+  const r: R = { a: new A("a", true), b: new A("b", false), c: new A("c", false) };
+  console.log("made", r.a.name);
+}
+async function main() {
+  try { await spawn(work()).join(); } catch (e) { console.log("caught", e.message); }
+}

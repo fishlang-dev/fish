@@ -563,6 +563,15 @@ int64_t fsh_rt_budget_over(int64_t b) {
   return __atomic_load_n(&((fsh_budget *)(intptr_t)b)->over, __ATOMIC_ACQUIRE);
 }
 
+// Notes that the request's handler has answered, and whether it has.
+void fsh_rt_budget_answer(int64_t b) {
+  if (b) __atomic_store_n(&((fsh_budget *)(intptr_t)b)->answered, 1, __ATOMIC_RELEASE);
+}
+
+int64_t fsh_rt_budget_answered(int64_t b) {
+  return __atomic_load_n(&((fsh_budget *)(intptr_t)b)->answered, __ATOMIC_ACQUIRE);
+}
+
 // The budget the running task counts against, 0 for none: a request's, or measure()'s.
 int64_t fsh_rt_budget_current(void) {
   return (int64_t)(intptr_t)fsh_budget_now;

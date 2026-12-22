@@ -916,11 +916,7 @@ export class Cells<H extends CodegenHost> {
       !this.host.tables.typing.rec(t).set &&
       this.host.needsDrop(this.host.tables.typing.rec(t).value)
     ) {
-      const [slot, v, made] = [
-        this.host.temp(),
-        this.host.temp(),
-        this.host.temp(),
-      ];
+      const [slot, v] = [this.host.temp(), this.host.temp()];
       const vt = this.host.llvm(this.host.tables.typing.rec(t).value);
       this.host.emit(
         `${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 4`,
@@ -933,9 +929,11 @@ export class Cells<H extends CodegenHost> {
         held.kind !== "interior" &&
         held.kind !== "pattern"
       ) {
-        const line = `call ${vt} ${this.host.helper("copy", this.host.tables.typing.rec(t).value as Exclude<Type, string>)}(${this.statements().glueArgument("copy", this.host.tables.typing.rec(t).value, v)})`;
-        this.transfers().unwinding(line, made, (cg: Mut<H>) =>
-          cg.emit(`call void @fsh_rt_map_free(ptr ${copy})`),
+        const value = this.host.tables.typing.rec(t).value;
+        const made = this.statements().copiedWhole(
+          v,
+          value as Exclude<Type, string>,
+          (cg: Mut<H>) => cg.emit(`call void @fsh_rt_map_free(ptr ${copy})`),
         );
         this.host.emit(`store ${vt} ${made}, ptr ${slot}`);
       } else {

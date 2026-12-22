@@ -20,7 +20,7 @@ import { runBuildScript } from "./buildscript.fsh";
 import { newSession, stopAfter, type Session } from "./compilation.fsh";
 import { structCost } from "./layout.fsh";
 import { joinBuilds } from "./objectcache.fsh";
-import { cacheDir } from "./target.fsh";
+import { cacheDir, vendoredFlags } from "./target.fsh";
 
 // The runtime's `Math` functions: src/runtime/math.cpp over LLVM libc's correctly rounded ones,
 // and CORE-MATH's hyperbolic ones, both vendored. Compiling them takes seconds, so each clang
@@ -743,8 +743,9 @@ export function mathUnits(
   target: string[] = [],
 ): Unit[] {
   let all: Unit[] = [];
+  const flags = vendoredFlags(target);
   for (const u of units(session))
-    all.push(target.length === 0 ? u : { ...u, args: [...target, ...u.args] });
+    all.push(flags.length === 0 ? u : { ...u, args: [...flags, ...u.args] });
   return all;
 }
 

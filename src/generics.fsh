@@ -179,6 +179,56 @@ function argumentsShown<H extends InstancingHost>(
   return all.length > 0 ? all.join(", ") : message("generics.noArguments", []);
 }
 
+// How many times a function may lead to itself with a closure around the last one's closure. One
+// that does so twice in its body doubles its instances each time, so it never gets to 64 deep.
+const WRAPPED: usize = 10;
+
+// Whether `id` was led to by that many instances of its own body, its closure argument holding
+// another that holds another, one for each.
+function wrapsForever<H extends InstancingHost>(
+  host: Ref<H>,
+  id: InstanceId,
+): boolean {
+  const arenas: Ref<Arenas> = host.tables.arenas;
+  const instance = arenas.instanceOf(id);
+  if (instance.depth <= WRAPPED) return false;
+  const typing: Ref<Typing> = host.tables.typing;
+  const deep = [...instance.bindings.values()].some(
+    (t) => closuresWithin(typing, t) > WRAPPED,
+  );
+  if (!deep) return false;
+  let same: usize = 0;
+  let cur: InstanceId | undefined = id;
+  for (let i: usize = 0; cur !== undefined && i < 1000; i++) {
+    if (arenas.instanceOf(cur!).body === instance.body) same++;
+    cur =
+      host.instancingState.causes.get(cur!)?.from ??
+      bodyOf(arenas, arenas.instanceOf(cur!)).closure?.parent;
+  }
+  return same > WRAPPED;
+}
+
+// How many closures are held one in the next in a closure's captures, itself included.
+function closuresWithin(typing: Ref<Typing>, given: Type): usize {
+  let count: usize = 0;
+  let next: Type | undefined = given;
+  while (next !== undefined && count <= WRAPPED) {
+    const r = typing.recOf(next!);
+    next = undefined;
+    if (r?.kind === "ref") next = r.to;
+    else if (r?.kind === "param") next = r.concrete;
+    else if (r?.kind === "closure") {
+      count++;
+      for (const f of r.fields) {
+        const held = typing.recOf(f.type);
+        const kind = held?.kind === "ref" ? typing.kindOf(held.to) : held?.kind;
+        if (kind === "closure" || kind === "param") next = f.type;
+      }
+    }
+  }
+  return count;
+}
+
 // The instances that led to `id`, innermost first, each as a note at the call that asked for
 // it with its type arguments, diffed against the next instance of the same body out, so the
 // argument that grows shows. A chain longer than twice KEPT keeps its ends and counts the rest.
@@ -2084,7 +2134,10 @@ export class Instancing<H extends InstancingHost> {
         start: at.start,
         end: at.end,
       });
-    if (this.host.tables.arenas.instanceOf(id).depth > 64) {
+    if (
+      this.host.tables.arenas.instanceOf(id).depth > 64 ||
+      wrapsForever(this.host, id)
+    ) {
       const comptime = f.params.some((p) => p.comptime);
       const why =
         comptime &&

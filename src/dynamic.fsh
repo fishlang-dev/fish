@@ -670,6 +670,19 @@ export class Dynamic<H extends CodegenHost> {
     return name;
   }
 
+  // An empty value for each optional parameter a closure has past the `passed` its callable gives.
+  leftOut(this: Mut<this>, target: InstanceId, passed: usize): string[] {
+    let out: string[] = [];
+    if (this.host.bodyAt(target).closure === undefined) return out;
+    for (const p of this.host.bodyAt(target).params.slice(passed as i64)) {
+      const local = this.host.inst(target).locals.get(p)!;
+      const type = this.host.loc(local).type;
+      const empty = this.host.convert("zeroinitializer", "null", type);
+      out.push(`${this.host.llvm(type)} ${empty}`);
+    }
+    return out;
+  }
+
   // Emits a thunk taking the pointer to a Dyn's block, then `params`, its body from `fill`. It
   // is a function of its own, so nothing the function being emitted holds drops in it.
   thunk(
@@ -1149,9 +1162,12 @@ export class Dynamic<H extends CodegenHost> {
             : m.params.length;
         for (let i: usize = taken; i < m.params.length; i++)
           cg.dispose(`%a${i}`, m.params[i]!);
-        const args = m.params
-          .slice(0, taken as i64)
-          .map((p, i) => `${cg.llvm(p)} %a${i}`);
+        const args = [
+          ...m.params
+            .slice(0, taken as i64)
+            .map((p, i) => `${cg.llvm(p)} %a${i}`),
+          ...new Dynamic(cg).leftOut(target, m.params.length),
+        ];
         const give = (cg: Mut<H>, v: string | undefined) => {
           if (m.throws !== undefined) new Dynamic(cg).succeeded(m, v);
           else cg.emit(v === undefined ? "ret void" : `ret ${returns} ${v}`);
@@ -1409,7 +1425,10 @@ export class Dynamic<H extends CodegenHost> {
             );
           }
           let iAt: usize = 0;
-          for (const p of params.slice(0, taken as i64)) {
+          for (const p of [
+            ...params.slice(0, taken as i64),
+            ...new Dynamic(cg).leftOut(target, m.params.length),
+          ]) {
             const i = iAt;
             iAt++;
             const next = cg.temp();
@@ -1421,11 +1440,11 @@ export class Dynamic<H extends CodegenHost> {
           made = frame;
         } else {
           future = cg.inst(target).returns as FutureType;
-          made = new Transfers(cg).invoke(
-            target,
-            "%p",
-            params.slice(0, taken as i64),
-          )!;
+          const args = [
+            ...params.slice(0, taken as i64),
+            ...new Dynamic(cg).leftOut(target, m.params.length),
+          ];
+          made = new Transfers(cg).invoke(target, "%p", args)!;
         }
         const line2 = `ret ${DYN} ${cg.box(made, future, to)}`;
         cg.emit(line2);

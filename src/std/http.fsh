@@ -2909,6 +2909,8 @@ declare function fsh_rt_budget_new(
 declare function fsh_rt_budget_enter(budget: i64): void;
 declare function fsh_rt_budget_over(budget: i64): i64;
 declare function fsh_rt_budget_release(budget: i64): void;
+declare function fsh_rt_budget_answer(budget: i64): void;
+declare function fsh_rt_budget_answered(budget: i64): i64;
 declare function fsh_rt_budget_current(): i64;
 declare function fsh_rt_budget_cost(budget: i64, out: MutPtr<i64>): void;
 
@@ -3222,7 +3224,7 @@ async function serveConnection(
       // RFC 9110 has Range read for a GET alone.
       const range = method === "GET" ? head.headers.get("range") : null;
       const ifRange = head.headers.get("if-range");
-      // While the handler runs, a watcher aborts the request's signal if the client goes away, and
+      // While the handler waits, a watcher aborts the request's signal if the client goes away, and
       // under serve's limits, so does the request's budget going over. Every request has a budget,
       // which counts what it costs for std:log and std:metrics; its limits are 0 for none.
       const client = new AbortController();
@@ -3240,8 +3242,7 @@ async function serveConnection(
       const signal = limited
         ? AbortSignal.any([client.signal, __budgetSignal(budget)])
         : client.signal;
-      const done = new AbortController();
-      const watching = spawn(Http1.watch(conn.clone(), client, done.signal));
+      let watching: __serveWatch | null = null;
       // The body is set after, not passed in init, which would copy it.
       // A dev build keeps the request to write a test replaying it should its handler panic.
       const replay = __panicKeep(method, head.target, head.headers, body);
@@ -3278,6 +3279,10 @@ async function serveConnection(
           fsh_rt_budget_enter(0);
         }
         if (traced.length > 0) __traceEnter(outer);
+        // A handler that answers without waiting has by the time this goes on, and needs no watcher.
+        await yieldNow();
+        const answered = unsafe { fsh_rt_budget_answered(budget) };
+        if (answered === 0) watching = Http1.watched(conn, client);
         res = await running.join();
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
@@ -3292,8 +3297,7 @@ async function serveConnection(
         if (spent > 0) failed = Http1.overBudget(spent);
         else failed = await Http1.panicked(limits.error, e);
         __traceServed(traced, failed.status);
-        done.abort();
-        await watching;
+        await Http1.unwatched(watching);
         await Http1.send(
           conn,
           failed,
@@ -3307,8 +3311,7 @@ async function serveConnection(
       const spent = Http1.budgetSpent(budget);
       if (res.__dropped() && spent === 0) {
         if (traced.length > 0) __traceServed(traced, 0);
-        done.abort();
-        await watching;
+        await Http1.unwatched(watching);
         return;
       }
       if (spent > 0) res = Http1.overBudget(spent);
@@ -3326,8 +3329,7 @@ async function serveConnection(
       // before the 101.
       const upgrade = res.__upgrade();
       if (upgrade !== null && res.status === 101 && Http1.fieldsSendable(res)) {
-        done.abort();
-        const early = await watching;
+        const early = await Http1.unwatched(watching);
         // RFC 6455 upgrades HTTP/1.1 and later only.
         if (version !== "HTTP/1.1") {
           await Http1.refuse(conn, 400, limits.writeTimeout);
@@ -3358,6 +3360,7 @@ async function serveConnection(
         res.status !== 304
       ) {
         let chunks = byteStream.__values();
+        if (watching === null) watching = Http1.watched(conn, client);
         const open = await Http1.streamBytes(
           conn,
           res,
@@ -3369,8 +3372,7 @@ async function serveConnection(
           stop,
           limits.writeTimeout,
         );
-        done.abort();
-        const early = await watching;
+        const early = await Http1.unwatched(watching);
         if (!open) return;
         Http1.append(buffer, early);
         continue;
@@ -3383,6 +3385,7 @@ async function serveConnection(
         res.status !== 304
       ) {
         let pieces = stream;
+        if (watching === null) watching = Http1.watched(conn, client);
         const open = await Http1.stream(
           conn,
           res,
@@ -3395,14 +3398,12 @@ async function serveConnection(
           limits.writeTimeout,
         );
         // The watcher holds the connection too, so it is stopped however the stream ended.
-        done.abort();
-        const early = await watching;
+        const early = await Http1.unwatched(watching);
         if (!open) return;
         Http1.append(buffer, early);
         continue;
       }
-      done.abort();
-      const early = await watching;
+      const early = await Http1.unwatched(watching);
       Http1.append(buffer, early);
       // A response that can't be sent as it stands, like a header value holding a line break,
       // goes out as a 500 instead.
@@ -6083,6 +6084,9 @@ declare function fsh_rt_bytes_append(
   count: i64,
 ): void;
 
+// A task reading from a client while its request is handled, and what stops it.
+type __serveWatch = { done: AbortController; early: JoinHandle<u8[]> };
+
 class Http1 {
   // A connection's requests, counted while it is open so the server can wait for it at shutdown.
   static async tracked(
@@ -6220,6 +6224,9 @@ class Http1 {
     const began = __metricsStart();
     const at = performance.now();
     let res = await handler(req);
+    unsafe {
+      fsh_rt_budget_answer(fsh_rt_budget_current());
+    }
     const cost = __costNow();
     __metricsServed(method.clone(), res.status, began, cost);
     __logServed(method, path, res.status, at, cost);
@@ -6249,6 +6256,22 @@ class Http1 {
       if (stop.aborted) return [];
       return null;
     }
+  }
+
+  static watched(
+    conn: Ref<TcpStream>,
+    client: Ref<AbortController>,
+  ): __serveWatch {
+    const done = new AbortController();
+    const early = spawn(Http1.watch(conn.clone(), client.clone(), done.signal));
+    return { done, early };
+  }
+
+  // Stops a watcher, giving what it read; none was started for a handler that never waited.
+  static async unwatched(watching: __serveWatch | null): Promise<u8[]> {
+    if (watching === null) return [];
+    watching.done.abort();
+    return await watching.early;
   }
 
   // Reads from the client while its request is handled and its response sent: the end of the

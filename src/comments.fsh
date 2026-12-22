@@ -206,13 +206,9 @@ function build(t: Mut<Tree>, ids: Mut<Ids>, n: AnyNode): usize {
       return;
     }
     const item = build(t, ids, c);
-    const last = fields.length - 1;
-    if (
-      fields.length > 0 &&
-      fields[last]!.name === name &&
-      !fields[last]!.stmts
-    )
-      fields[last]!.items.push(item);
+    const last = fields.length;
+    if (last > 0 && fields[last - 1]!.name === name && !fields[last - 1]!.stmts)
+      fields[last - 1]!.items.push(item);
     else fields.push({ name, items: [item], stmts: false, block: -1 });
   });
   if (

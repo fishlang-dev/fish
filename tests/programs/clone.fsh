@@ -101,3 +101,98 @@ function main() { const o = { f: (x: i64) => x + 1, n: 1 }; const q = structured
 // case: structured_clone_options
 // error: 'structuredClone' options are not supported yet
 function main() { const q = structuredClone([1], { transfer: [] }); }
+
+// case: large_records_copied
+type Part = {
+  s0: string;
+  s1: string;
+  s2: string;
+  s3: string;
+  s4: string;
+  s5: string;
+  s6: string;
+  s7: string;
+  s8: string;
+  s9: string;
+  s10: string;
+  s11: string;
+  s12: string;
+  s13: string;
+  s14: string;
+  s15: string;
+  s16: string;
+  s17: string;
+  s18: string;
+  s19: string;
+  s20: string;
+  s21: string;
+  s22: string;
+  s23: string;
+  s24: string;
+  s25: string;
+  s26: string;
+  s27: string;
+  s28: string;
+  s29: string;
+  s30: string;
+  s31: string;
+  s32: string;
+  s33: string;
+  s34: string;
+  s35: string;
+  s36: string;
+  s37: string;
+  s38: string;
+  s39: string;
+  s40: string;
+  s41: string;
+  s42: string;
+  s43: string;
+  s44: string;
+  s45: string;
+  s46: string;
+  s47: string;
+  s48: string;
+  s49: string;
+  s50: string;
+  s51: string;
+  s52: string;
+  s53: string;
+  s54: string;
+  s55: string;
+  s56: string;
+  s57: string;
+  s58: string;
+  s59: string;
+  s60: string;
+  s61: string;
+  s62: string;
+  s63: string;
+  s64: string;
+  s65: string;
+  s66: string;
+  s67: string;
+  s68: string;
+  s69: string;
+};
+type Whole = { a: Part; b: Part; names: string[]; next: Part | null };
+function part(t: string): Part {
+  return { s0: t, s1: t, s2: t, s3: t, s4: t, s5: t, s6: t, s7: t, s8: t, s9: t, s10: t, s11: t, s12: t, s13: t, s14: t, s15: t, s16: t, s17: t, s18: t, s19: t, s20: t, s21: t, s22: t, s23: t, s24: t, s25: t, s26: t, s27: t, s28: t, s29: t, s30: t, s31: t, s32: t, s33: t, s34: t, s35: t, s36: t, s37: t, s38: t, s39: t, s40: t, s41: t, s42: t, s43: t, s44: t, s45: t, s46: t, s47: t, s48: t, s49: t, s50: t, s51: t, s52: t, s53: t, s54: t, s55: t, s56: t, s57: t, s58: t, s59: t, s60: t, s61: t, s62: t, s63: t, s64: t, s65: t, s66: t, s67: t, s68: t, s69: t };
+}
+function main() {
+  let whole: Whole = { a: part("a1"), b: part("b1"), names: ["n"], next: part("c1") };
+  let copy = whole.clone();
+  copy.a.s0 = "changed";
+  copy.names.push("m");
+  copy.b.s69 = "last";
+  const all = [whole.clone(), copy.clone()];
+  const again = all.clone();
+  const held = new Map<string, Whole>([["k", copy]]);
+  const kept = held.clone();
+  console.log(whole.a.s0, whole.names.length, whole.b.s69, whole.next!.s1);
+  console.log(again[1]!.a.s0, again[1]!.names.length, again[0]!.b.s69);
+  console.log(kept.get("k")!.a.s0, kept.get("k")!.b.s69, kept.get("k")!.next!.s69);
+}
+// expect: a1 1 b1 c1
+// expect: changed 2 b1
+// expect: changed last c1

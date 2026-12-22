@@ -83,6 +83,14 @@ const REFUSED: [string, string][] = [
     "a misplaced numeric separator",
   ],
   [
+    "tests/programs/numeric_literals.fsh > numeric_literals_separator_after_zero",
+    "a number starting with an extra zero",
+  ],
+  [
+    "tests/programs/numeric_literals.fsh > numeric_literals_leading_zero",
+    "a number starting with an extra zero",
+  ],
+  [
     "tests/programs/type.fsh > type_newline_extends",
     "'extends' on a new line after a type",
   ],
@@ -333,6 +341,7 @@ const SOURCES: string[] = [
   "src/load.fsh",
   "src/loadenv.fsh",
   "src/locals.fsh",
+  "src/lostcopies.fsh",
   "src/lsp.fsh",
   "src/macho.fsh",
   "src/macros.fsh",
@@ -939,6 +948,8 @@ test("src/loadenv.fsh formats keeping its comments, parses back to the same tree
   roundTrips("src/loadenv.fsh"));
 test("src/locals.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/locals.fsh"));
+test("src/lostcopies.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
+  roundTrips("src/lostcopies.fsh"));
 test("src/lsp.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/lsp.fsh"));
 test("src/macho.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>

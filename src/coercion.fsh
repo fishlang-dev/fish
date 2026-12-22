@@ -279,7 +279,7 @@ export class Coercion<C extends Context> {
           : this.intAt(0n, at);
       const count =
         rest >= 2
-          ? this.builtins().arrayLength(list[2]!, false)
+          ? this.builtins().arrayLength(list[2]!, true)
           : this.intAt(-1n, at);
       const bytes = this.intAt(size, at);
       const label: Expr = {
@@ -2292,6 +2292,20 @@ export class Coercion<C extends Context> {
       this.typing().field(object as ClassType, target.name) !== undefined
     )
       return undefined;
+    if (
+      this.expecting().inheritedOf(
+        object as ClassType,
+        "methods",
+        target.name,
+      ) !== undefined
+    )
+      throw catalogued(
+        "E0208",
+        "expr.methodAssigned",
+        [target.name],
+        target.start,
+        target.end,
+      );
     const getter =
       this.expecting().inheritedOf(
         object as ClassType,

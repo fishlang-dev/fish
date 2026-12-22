@@ -1,16 +1,9 @@
 import assert from "std:assert";
 import { createHash } from "std:crypto";
-import {
-  closeSync,
-  mkdtempSync,
-  openSync,
-  readSync,
-  rmSync,
-  writeSync,
-} from "std:fs";
-import { tmpdir } from "std:os";
+import { closeSync, openSync, readSync, rmSync, writeSync } from "std:fs";
 import { join } from "std:path";
 import { atNamesIn, firstNameIn, typeNamesIn } from "./layout.fsh";
+import { scratchDir } from "./objectcache.fsh";
 // A dev build's IR, or a large release build's, split into modules: std's part, whose text is
 // the same whatever the program's own code says, a part per group of the program's functions
 // (one per source file, or several for a very large one), and the program's part holding the rest. Each part's text changes only
@@ -173,7 +166,7 @@ export class Functions {
 
 // A file open for writing and reading back, already deleted.
 function unnamedFile(): i64 throws IoError {
-  const dir = mkdtempSync(join(tmpdir(), "fishc-ir-"));
+  const dir = scratchDir("fishc-ir-");
   try {
     return openSync(join(dir, "functions"), "w+", 0o600);
   } finally {

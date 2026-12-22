@@ -820,3 +820,18 @@ function main() {
   console.log(Object.keys(Size).join(" "), Object.values(Size).length);
 }
 // expect: Small Large 2
+
+// case: enum_member_needs_its_name
+// error: is not assignable to parameter of type 'Level'
+enum Level {
+  Low = "low",
+  High = "high",
+}
+
+function show(level: Level) {
+  console.log(level);
+}
+
+function main() {
+  show("low");
+}

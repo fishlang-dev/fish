@@ -164,3 +164,29 @@ test("--coverage-reporter needs --coverage, and --coverage is refused with --wat
   );
   removed(root);
 });
+
+test("--coverage reads a doc example in a file the entry imports", () => {
+  const root = scratch("fish-coverage-doc-");
+  const dir = join(root, "pkg");
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(
+      join(dir, "fish.toml"),
+      `[package]\nname = "pkg"\nversion = "0.1.0"\n`,
+    );
+    writeFileSync(
+      join(dir, "src", "math.fsh"),
+      "/**\n * @example\n * ```fsh\n * assert(add(1, 2) === 3);\n * ```\n */\nexport function add(a: i64, b: i64): i64 {\n  return a + b;\n}\n",
+    );
+    writeFileSync(
+      join(dir, "src", "main.fsh"),
+      'import { add } from "./math.fsh";\n\nfunction main() {\n  console.log(add(1, 2));\n}\n',
+    );
+  } catch (e) {
+    assert(false, `can't write the package: ${e.message}`);
+  }
+  const run = fishcTest(dir, ["--coverage"]);
+  assert(run.code === 0, `exit ${run.code}\n${run.out}\n${run.err}`);
+  assert(run.out.includes("src/math.fsh |"), run.out);
+  removed(root);
+});

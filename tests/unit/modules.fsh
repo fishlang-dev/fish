@@ -510,6 +510,7 @@ function checkerReaches(): string[] {
     "links",
     "loadenv",
     "locals",
+    "lostcopies",
     "manifest",
     "match",
     "matchers",

@@ -28,6 +28,7 @@ import {
   isFloat,
   isInteger,
   isNumeric,
+  leastArgs,
   range,
   type DynType,
   type HandleType,
@@ -836,6 +837,7 @@ export class Interop<C extends Context> {
     e: Ref<Extract<Expr, { kind: "ident" }>>,
     local: LocalId,
   ): Expr | undefined {
+    this.ctx.tables().nestedUsed.add(local);
     const written = this.ctx.view().arenas.localOf(local).type;
     const lowered = this.ctx.tables().typing.lower(written);
     const called = this.ctx.closureBody(lowered as ClosureType);
@@ -6826,7 +6828,16 @@ export class Interop<C extends Context> {
       if (packed !== undefined && packed.kind === "call")
         return this.callableCall(packed, packed.callee, t);
     }
-    if (e.args.length !== this.typing().rec(fn).params.length)
+    const count = this.typing().rec(fn).params.length;
+    const least =
+      this.typing().rec(t).least ??
+      leastArgs(this.typing().rec(fn).names, count);
+    if (e.args.length < count && e.args.length >= least) {
+      const filled = this.expecting().fillNulls(e, count);
+      if (filled !== undefined && filled.kind === "call")
+        return this.callableCall(filled, filled.callee, t);
+    }
+    if (e.args.length !== count)
       throw catalogued(
         "E0501",
         this.typing().rec(fn).params.length === 1

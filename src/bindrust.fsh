@@ -1,17 +1,16 @@
 import {
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "std:fs";
-import { tmpdir } from "std:os";
 import { join } from "std:path";
 import { RESERVED, type Bound } from "./bindc.fsh";
 import type { RustDependency } from "./manifest.fsh";
 import { RUST_NAME } from "./rust.fsh";
 import { manifest } from "./rustshim.fsh";
+import { scratchDir } from "./objectcache.fsh";
 
 // `fishc bind rust <crate>`: a Rust crate's public functions and types as the
 // `declare module "rust:<crate>"` file the shim calls them through, read from rustdoc's JSON.
@@ -562,7 +561,7 @@ export function bindCrate(dependency: Ref<RustDependency>, dir: string): Bound {
     throw new Error(
       "documenting a Rust crate needs cargo, which isn't on PATH; install Rust with rustup, from https://rustup.rs",
     );
-  const temp = mkdtempSync(join(tmpdir(), "fishc-bindrust-"));
+  const temp = scratchDir("fishc-bindrust-");
   try {
     mkdirSync(join(temp, "src"));
     writeFileSync(

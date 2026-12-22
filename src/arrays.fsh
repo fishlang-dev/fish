@@ -20,6 +20,7 @@ import {
 } from "./typing.fsh";
 import { isDyn } from "./context.fsh";
 import { type CodegenHost, exprKey, unwrappedConsume, Hooks } from "./emit.fsh";
+import { rustClassOf } from "./rust.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -101,22 +102,49 @@ export class Arrays<H extends CodegenHost> {
     const [data, length] = [this.host.temp(), this.host.temp()];
     this.host.emit(`${data} = extractvalue ${ARRAY} %v, 0`);
     this.host.emit(`${length} = extractvalue ${ARRAY} %v, 1`);
-    if (this.host.needsDrop(this.host.tables.typing.rec(type).element)) {
-      this.elements(
-        this.host.tables.typing.rec(type).element,
-        data,
-        length,
-        (cg, at, _i) => {
-          const v = cg.temp();
-          cg.emit(
-            `${v} = load ${cg.llvm(cg.tables.typing.rec(type).element)}, ptr ${at}`,
-          );
-          cg.dispose(v, cg.tables.typing.rec(type).element);
-        },
-      );
+    const element = this.host.tables.typing.rec(type).element;
+    if (
+      this.host.moveOnly(element) &&
+      rustClassOf(this.host.tables.typing, element) === undefined
+    ) {
+      // An element whose disposer panics leaves the rest, and the buffer, for its pad to drop.
+      const t = this.host.llvm(element);
+      const glue = this.host.helper("drop", element as Exclude<Type, string>);
+      this.elements(element, data, length, (cg, at, i) => {
+        const line = new Arrays(cg).elementDrop(element, glue, at);
+        new Transfers(cg).unwinding(line, undefined, (cg: Mut<H>) => {
+          const [next, rest, left] = [cg.temp(), cg.temp(), cg.temp()];
+          cg.emit(`${next} = add i64 ${i}, 1`);
+          cg.emit(`${rest} = getelementptr ${t}, ptr ${data}, i64 ${next}`);
+          cg.emit(`${left} = sub i64 ${length}, ${next}`);
+          new Arrays(cg).elements(element, rest, left, (cg, at, _i) => {
+            const line = new Arrays(cg).elementDrop(element, glue, at);
+            cg.emit(line);
+          });
+          cg.emit(`call void @fsh_rt_free(ptr ${data})`);
+        });
+      });
+    } else if (this.host.needsDrop(element)) {
+      this.elements(element, data, length, (cg, at, _i) => {
+        const v = cg.temp();
+        cg.emit(`${v} = load ${cg.llvm(element)}, ptr ${at}`);
+        cg.dispose(v, element);
+      });
     }
     this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
     return "%v";
+  }
+
+  // The call dropping the element at an address through its type's drop helper.
+  elementDrop(
+    this: Mut<this>,
+    element: Type,
+    glue: string,
+    at: string,
+  ): string {
+    const v = this.host.temp();
+    this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
+    return `call void ${glue}(${new Statements(this.host).glueArgument(element, v)})`;
   }
 
   // In an array's copy function: a new buffer just long enough, holding a copy of each element.
@@ -150,12 +178,14 @@ export class Arrays<H extends CodegenHost> {
         return;
       }
       // An element's copy may panic: the elements copied so far, and the buffer, go with it.
-      const made = cg.temp();
-      const line3 = `call ${t} ${cg.helper("copy", element as Exclude<Type, string>)}(${new Statements(cg).glueArgument("copy", element, v)})`;
-      new Transfers(cg).unwinding(line3, made, (cg: Mut<H>) => {
-        const built2 = new Arrays(cg).built(copy, i, i);
-        cg.dispose(built2, type);
-      });
+      const made = new Statements(cg).copiedWhole(
+        v,
+        element as Exclude<Type, string>,
+        (cg: Mut<H>) => {
+          const built2 = new Arrays(cg).built(copy, i, i);
+          cg.dispose(built2, type);
+        },
+      );
       cg.emit(`store ${t} ${made}, ptr ${to}`);
     });
     return this.built(copy, length, length);

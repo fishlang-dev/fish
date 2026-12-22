@@ -606,23 +606,30 @@ class ReadableStreamDefaultController<T> {
   // Queuing into a closed stream panics, where JavaScript throws, so a source's callbacks
   // needn't declare a throw.
   enqueue(chunk: T) {
+    // The queue's lock is held from the check to the push, and by close, so a value is either
+    // read or refused.
+    const state = this.state.clone();
+    const open = this.state.items.update((xs) => {
+      if (state.closed.load() !== 0) return false;
+      state.unread.add(1);
+      xs.push(chunk);
+      return true;
+    });
     assert(
-      this.state.closed.load() === 0,
+      open,
       "this ReadableStream is closed, so nothing more can be enqueued",
     );
-    this.state.unread.add(1);
-    this.state.items.update((xs) => xs.push(chunk));
     this.__wake();
   }
 
   // Asks the stream to close once what is queued has been read, as WHATWG's close does: until
   // then an error still wins. A stream already closing, closed or errored stays as it is.
   close() {
-    if (
-      this.state.closed.compareExchange(0, 1) === 0 &&
-      this.state.unread.load() === 0
-    )
-      this.state.closed.compareExchange(1, 3);
+    const state = this.state.clone();
+    this.state.items.update((_xs) => {
+      if (state.closed.compareExchange(0, 1) === 0 && state.unread.load() === 0)
+        state.closed.compareExchange(1, 3);
+    });
     this.__wake();
   }
 

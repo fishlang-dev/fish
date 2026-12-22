@@ -1,7 +1,7 @@
 # Vendored code
 
-Third-party code compiled into every Fish program's runtime. Each directory keeps its own
-licence file, and both licences are compatible with Fish's MIT / Apache-2.0 dual licence.
+Third-party code compiled into Fish programs' runtimes, and into fishc itself. Each directory
+keeps its own licence file, and the licences are compatible with Fish's MIT / Apache-2.0 dual licence.
 
 ## llvm-libc
 
@@ -55,6 +55,18 @@ std:wasm plugins, for macOS and Linux on ARM64 and x86-64.
   `common/libc-util`, plus the two headers the common sources include unconditionally,
   `iwasm/aot/aot_runtime.h` and `iwasm/compilation/aot.h`, at upstream paths, unmodified. The
   build flags are in `wasmUnits` in `src/main.fsh`.
+
+## mimalloc
+
+mimalloc 3.7.2, the allocator a release build of fishc is linked with. `scripts/build.fsh` compiles
+it from here, so every machine links the same one and none has to have it installed. A program built
+with `--allocator=mimalloc` links the system's copy instead.
+
+- Source: https://github.com/microsoft/mimalloc/tree/v3.7.2 (the tag's archive has the sha256
+  `17dc88504eeb6afd06608fb3ee9ded73e1b482a8a606fbccf195a0fd3200b7eb`)
+- Licence: MIT (`mimalloc/LICENSE`)
+- Contents: `LICENSE`, `include` and `src`, unmodified, minus their readmes and the Windows,
+  Emscripten and WASI parts of `src/prim`.
 
 ## Updating
 

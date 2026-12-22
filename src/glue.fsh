@@ -83,7 +83,7 @@ export class Glue<H extends CodegenHost> {
     this.host.glueByShape.set(`clear ${drop}`, name);
     const t = this.host.llvm(type);
     let body: string[] = [];
-    if (this.host.byPointerGlue("drop", type)) {
+    if (this.host.byPointerGlue(type)) {
       const size = `i64 ${this.host.sizeOf(t)}`;
       this.host.intrinsics.add(
         "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
@@ -167,7 +167,7 @@ export class Glue<H extends CodegenHost> {
       if (track) cg.pending.push({ v: made, type: part });
       return made;
     };
-    const indirect = this.host.byPointerGlue(kind, type);
+    const indirect = this.host.byPointerGlue(type);
     // Whether the parts are dropped where they are, with the whole value never read.
     let inPlace = false;
     let result = "%v";
@@ -311,16 +311,24 @@ export class Glue<H extends CodegenHost> {
           : closes
             ? this.statements().closeDropped(type as GeneratorType)
             : "%v";
-      inPlace = indirect && kind === "drop" && whole === "%v";
+      inPlace = indirect && whole === "%v";
+      const unwinds = kind === "drop" && this.host.moveOnly(type);
+      if (unwinds) this.dropEach(type, whole, inPlace);
       for (const [part, i] of this.host.parts(type)) {
-        if (!this.host.needsDrop(part)) continue;
+        if (unwinds || !this.host.needsDrop(part)) continue;
         const v = this.host.temp();
         if (inPlace) {
           const at = this.host.temp();
           this.host.emit(
             `${at} = getelementptr ${t}, ptr %v.at, i32 0, i32 ${i}`,
           );
-          this.statements().droppedAt(at, v, part);
+          if (kind === "drop") {
+            this.statements().droppedAt(at, v, part);
+            continue;
+          }
+          this.host.emit(`${v} = load ${this.host.llvm(part)}, ptr ${at}`);
+          const made = each(this.host, v, part);
+          this.host.emit(`store ${this.host.llvm(part)} ${made}, ptr ${at}`);
           continue;
         }
         this.host.emit(`${v} = extractvalue ${t} ${whole}, ${i}`);
@@ -333,9 +341,13 @@ export class Glue<H extends CodegenHost> {
         result = next;
       }
     }
-    this.host.emit(kind === "drop" ? "ret void" : `ret ${t} ${result}`);
+    // A copy reached by pointer is left where the value was.
+    if (kind === "copy" && indirect && !inPlace)
+      this.host.emit(`store ${t} ${result}, ptr %v.at`);
+    const gives = kind === "drop" || indirect ? "void" : t;
+    this.host.emit(gives === "void" ? "ret void" : `ret ${t} ${result}`);
     this.host.out.push(
-      `define internal ${kind === "drop" ? "void" : t} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) ${this.host.unwinds} {`,
+      `define internal ${gives} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) ${this.host.unwinds} {`,
     );
     this.host.out.push("entry:");
     if (indirect && !inPlace) this.host.out.push(`  %v = load ${t}, ptr %v.at`);
@@ -345,6 +357,42 @@ export class Glue<H extends CodegenHost> {
     this.host.out.push("");
     this.host.takeUp(saved);
     return name;
+  }
+
+  // In a drop's helper, drops each part of `whole` that owns something, or where it is in place,
+  // when one's disposer may panic: the parts after it are pending, so its pad drops them too.
+  private dropEach(
+    this: Mut<this>,
+    type: Exclude<Type, string>,
+    whole: string,
+    inPlace: boolean,
+  ): void {
+    const t = this.host.llvm(type);
+    let owed: { v: string; type: Type; slot?: string; home?: boolean }[] = [];
+    for (const [part, i] of this.host.parts(type)) {
+      if (!this.host.needsDrop(part)) continue;
+      const v = this.host.temp();
+      if (inPlace) {
+        this.host.emit(`${v} = getelementptr ${t}, ptr %v.at, i32 0, i32 ${i}`);
+        owed.push({ v, type: part, slot: v, home: true });
+      } else {
+        this.host.emit(`${v} = extractvalue ${t} ${whole}, ${i}`);
+        owed.push({ v, type: part });
+      }
+    }
+    // A pad drops what is pending from the last, so the first part goes on last.
+    owed.reverse();
+    const parts = owed.map((p) => ({ v: p.v, type: p.type }));
+    for (const p of owed) this.host.pending.push(p.clone());
+    for (let i = parts.length; i > 0; i--) {
+      const v = parts[i - 1]!.v;
+      const part = parts[i - 1]!.type;
+      this.host.pending.pop();
+      if (inPlace) {
+        const read = this.host.temp();
+        this.statements().droppedAt(v, read, part);
+      } else this.host.dispose(v, part);
+    }
   }
 
   // A binary operator's result from its operands' values: a comparison, or arithmetic.

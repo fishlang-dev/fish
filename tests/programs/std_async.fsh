@@ -338,3 +338,19 @@ async function main() {
   let bs = one() |> batched(%, 0);
   for await (const b of bs) console.log(b.length);
 }
+
+// case: std_async_throws_what_its_future_throws
+// expect: no
+import { withTimeout } from "std:async";
+
+async function load(): Promise<i64> throws Error {
+  throw new Error("no");
+}
+
+async function main() {
+  try {
+    console.log(await withTimeout(load(), 10));
+  } catch (e) {
+    console.log(e.message);
+  }
+}

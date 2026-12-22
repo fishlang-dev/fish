@@ -55,3 +55,48 @@ function String(n: i64): string { return `n${n}`; }
 function main() {
   console.log([1].map(String).join());
 }
+
+// case: callback_optional_parameter
+// expect: -1
+// expect: 4
+// expect: none 2
+// expect: -1
+// expect: 7
+// A call may leave out the optional parameters a function type ends with, stored or not.
+function each(cb: (x?: i64) => void) {
+  cb();
+  cb(4);
+}
+function two(cb: (a: string, b?: i64) => string): string {
+  return cb("none");
+}
+type Held = { cb: (x?: i64) => void };
+function main() {
+  each((x?: i64) => console.log(x ?? -1));
+  console.log(two((a: string, b?: i64) => `${a} ${b ?? 2}`));
+  const held: Held = { cb: (x?: i64) => console.log(x ?? -1) };
+  held.cb();
+  held.cb(7);
+}
+
+// case: callback_defaulted_extra_parameter
+// expect: 1 2
+// expect: 1 3
+function each(cb: (x: i64) => void) {
+  cb(1);
+}
+function main() {
+  const f = (x: i64, y: i64 = 2): void => console.log(x, y);
+  each(f);
+  const g = (x: i64, y?: i64): void => console.log(x, y ?? 3);
+  each(g);
+}
+
+// case: callback_required_parameter_left_out
+// error: expected 1 argument, but got 0
+function each(cb: (x: i64) => void) {
+  cb();
+}
+function main() {
+  each((x: i64) => console.log(x));
+}

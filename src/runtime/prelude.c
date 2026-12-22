@@ -859,6 +859,13 @@ static void fsh_heap_alloc(fsh_hblock *h);
 static void fsh_heap_free(fsh_hblock *h);
 #endif
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define FSH_ASAN 1
+void __asan_handle_no_return(void);
+#endif
+#endif
+
 #ifdef FSH_LEAK_SITES
 // A --leaks build's blocks each start with a header naming the allocation's site, on one list
 // the report walks at exit. Its size keeps the block after it 16-byte aligned, as malloc's is.
@@ -934,6 +941,7 @@ typedef struct fsh_budget {
   // Which limit went first: 1 bytes, 2 tasks, 3 CPU; and whether the signal was aborted for it.
   int32_t over, aborted;
   struct fsh_signal *signal;
+  int64_t answered; // Set once the request's handler has.
 } fsh_budget;
 static _Thread_local fsh_budget *fsh_budget_now = NULL;
 

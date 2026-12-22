@@ -858,6 +858,14 @@ export function sanitizedTarget(
     : { ...target, compile: [...target.compile, ...flags], sanitize: kind };
 }
 
+// The flags a vendored library's sources compile with: C that shifts and overflows on purpose, and
+// calls through pointers of other types, which UBSan would report in every program linking it.
+export function vendoredFlags(flags: Ref<string[]>): string[] {
+  return flags.includes("-fsanitize=undefined")
+    ? [...flags, "-fno-sanitize=undefined"]
+    : flags.slice();
+}
+
 // Clang's front end marks each function a sanitizer should instrument, and Fish's IR carries no
 // such marks, so each definition in `ir` is given one for `target`'s sanitizer. Each is kept out of
 // line too: a function inlined into one with no debug info, such as a task's poll, loses its

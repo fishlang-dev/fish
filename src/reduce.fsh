@@ -1,9 +1,9 @@
 // `fishc reduce`: a program that makes fishc fail inside itself, shrunk to a smaller one failing
 // with the same message at the same place, written as a test program.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { scratchDir } from "./objectcache.fsh";
 
 // How a run of fishc on a program ended: its exit status, or the signal that ended it.
 export type Ending = {
@@ -173,7 +173,7 @@ export function reduceProgram(file: string, out: string | undefined): i64 {
   const names = [basename(candidate), basename(file)];
   let scratch = "";
   try {
-    scratch = mkdtempSync(join(tmpdir(), "fishc-reduce-"));
+    scratch = scratchDir("fishc-reduce-");
   } catch (e) {
     console.error(`fishc reduce: can't make a scratch directory: ${e.message}`);
     return 1;

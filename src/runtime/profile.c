@@ -754,6 +754,11 @@ _Noreturn void fsh_rt_panic(const char *message) {
   }
 #ifndef __wasi__
   exception.exception_class = 0x46495348; // "FISH"
+#ifdef FSH_ASAN
+  // The frames unwound never return, so ASan clears what it marked in them, as it does for a
+  // throw it intercepts; the pads would run on a stack it still calls poisoned.
+  __asan_handle_no_return();
+#endif
   _Unwind_ForcedUnwind(&exception, fsh_unwound, NULL);
 #endif
   fsh_panic_began = 1;

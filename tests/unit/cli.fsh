@@ -2126,3 +2126,42 @@ test(
   },
   { timeout: 60_000 },
 );
+
+test("a build stopped by a signal leaves no scratch directory, and a later one removes a killed one's", () => {
+  const root = scratch("fishc-stopped-");
+  const at = dir(root, "p", [
+    ["main.fsh", `function main() {\n  console.log("hi");\n}\n`],
+  ]);
+  const tmp = dir(root, "tmp");
+  // One left by a process that has ended, and one a running process holds.
+  const old = dir(tmp, "fishc-run-p999999-aaaaaa");
+  const held = dir(tmp, "fishc-p1-bbbbbb");
+  spawnSync("touch", ["-t", "202001010000", old, held]);
+  const script = `
+export TMPDIR="$1"
+"$2" build main.fsh -g --release -o main &
+build=$!
+while kill -0 $build 2>/dev/null; do
+  if ls "$TMPDIR" | grep -q "p$build-"; then kill -TERM $build; break; fi
+done
+wait $build
+echo "$?"
+`;
+  const run = spawnSync("sh", ["-c", script, "sh", tmp, fishcPath()], {
+    cwd: at,
+  });
+  assert(
+    text(run.stdout) === "143\n",
+    `exit ${text(run.stdout)}${text(run.stderr)}`,
+  );
+  const left = text(spawnSync("ls", [tmp]).stdout);
+  same(left, "fishc-p1-bbbbbb\n", "what is left");
+  removed(root);
+});
+
+test("fishc db with no subcommand prints its usage", () => {
+  const root = scratch("fishc-db-usage-");
+  const run = fishcIn(root, ["db"]);
+  assert(run.code !== 101 && run.err.includes("fishc db"), run.err);
+  removed(root);
+});

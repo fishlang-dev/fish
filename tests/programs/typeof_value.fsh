@@ -76,3 +76,15 @@ function f(v: string | i64): string {
 function main() {
   console.log(f("a"), f(1));
 }
+
+// case: typeof_value_unknown
+// expect: number string
+// expect: a number
+// expect: a string
+function main() {
+  const n: unknown = 5;
+  const s: unknown = "text";
+  console.log(typeof n, typeof s);
+  if (typeof n === "number") console.log("a number");
+  if (typeof s === "string") console.log("a string");
+}

@@ -47,7 +47,7 @@ import {
   quoted,
   stmtKey,
 } from "./emit.fsh";
-import { byteSize, startsWith } from "./sizes.fsh";
+import { byteSize, sizeOf, startsWith } from "./sizes.fsh";
 import { madeConst } from "./startup.fsh";
 import {
   hasFields,
@@ -956,6 +956,8 @@ export class Statements<H extends CodegenHost> {
     const name =
       this.host.loc(local).name === "%" ? "topic" : this.host.loc(local).name;
     const type = this.host.loc(local).type;
+    // One of no size has nothing to show, and Apple's clang 21 crashes on it under ASan.
+    if (sizeOf(this.host.tables.typing, type)[0] === 0) return;
     const shown = debugType(this.host.tables.typing, type, 0);
     const mark = `  ;fsh.var ${this.host.site === undefined ? "-" : `${this.host.site!.start}`} ${arg} ${this.slot(local)} "${quoted(name)}" ${shown}`;
     this.host.allocas.push(mark);
@@ -3240,9 +3242,33 @@ export class Statements<H extends CodegenHost> {
       return v;
     }
     // A copy may panic part way, on a Dyn whose value can't be copied.
+    return this.copiedWhole(v, type as Exclude<Type, string>);
+  }
+
+  // A copy of `v` made by its type's helper, `cleanup` run too when it panics part way.
+  copiedWhole(
+    this: Mut<this>,
+    v: string,
+    type: Exclude<Type, string>,
+    cleanup?: (cg: Mut<H>) => void,
+  ): string {
+    const t = this.host.llvm(type);
+    const copy = this.host.helper("copy", type);
+    const given = this.glueArgument(type, v);
     const result = this.host.temp();
-    const line = `call ${this.host.llvm(type)} ${this.host.helper("copy", type as Exclude<Type, string>)}(${this.glueArgument("copy", type, v)})`;
-    this.transfers().unwinding(line, result);
+    if (this.host.byPointerGlue(type)) {
+      this.transfers().unwinding(
+        `call void ${copy}(${given})`,
+        undefined,
+        cleanup,
+      );
+      this.host.emit(`${result} = load ${t}, ${given}`);
+    } else
+      this.transfers().unwinding(
+        `call ${t} ${copy}(${given})`,
+        result,
+        cleanup,
+      );
     return result;
   }
 
@@ -3289,7 +3315,7 @@ export class Statements<H extends CodegenHost> {
     // A helper made now is a function of its own, whose pads aren't the ones `drop` shares.
     const sharing = this.host.padSharing;
     this.host.padSharing = false;
-    const line2 = `call void ${this.host.helper("drop", type as Exclude<Type, string>)}(${this.glueArgument("drop", type, v)})`;
+    const line2 = `call void ${this.host.helper("drop", type as Exclude<Type, string>)}(${this.glueArgument(type, v)})`;
     this.host.padSharing = sharing;
     if (this.host.moveOnly(type)) this.disposing(line2, v);
     else this.host.emit(line2);
@@ -3317,7 +3343,7 @@ export class Statements<H extends CodegenHost> {
 
   // Drops the part of a value at `at`, read into `v` when its drop takes it as a value.
   droppedAt(this: Mut<this>, at: string, v: string, type: Type): void {
-    if (!this.host.needsDrop(type) || !this.host.byPointerGlue("drop", type)) {
+    if (!this.host.needsDrop(type) || !this.host.byPointerGlue(type)) {
       this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${at}`);
       this.dispose(v, type);
       return;
@@ -3431,14 +3457,9 @@ export class Statements<H extends CodegenHost> {
   }
 
   // The argument a drop or copy helper takes `v` of `type` as.
-  glueArgument(
-    this: Mut<this>,
-    kind: "drop" | "copy",
-    type: Type,
-    v: string,
-  ): string {
+  glueArgument(this: Mut<this>, type: Type, v: string): string {
     const t = this.host.llvm(type);
-    if (!this.host.byPointerGlue(kind, type)) return `${t} ${v}`;
+    if (!this.host.byPointerGlue(type)) return `${t} ${v}`;
     const slot = this.host.alloca(t);
     this.host.emit(`store ${t} ${v}, ptr ${slot}`);
     return `ptr ${slot}`;

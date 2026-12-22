@@ -223,7 +223,17 @@ type Gathering = {
   statements: Stmt[];
   declaredHere: Map<string, Declared>;
   pending: { declared: Declared; name: string }[];
+  // The name the package exports each declaration under, by where it is declared.
+  exportedAs: Map<string, string>;
+  // The classes declared here for the first time, and the modules of those declared before.
+  classes: { key: string; name: string }[];
+  targets: Targets;
 };
+
+// Where a package declares something, which is the same whichever import reaches it.
+function declaredAt(d: Ref<Declared>): string {
+  return `${d.file}:${d.at.start}`;
+}
 
 /** @throws {IoError} */
 function readWith(read: Ref<Reader>, path: string): string {
@@ -391,6 +401,10 @@ class Loader {
   byPath: Map<string, Module> = new Map<string, Module>();
   // `packages`: each package specifier imported, by the directory its import resolves from.
   packages: Package[] = [];
+  // The module each class or interface of a package is declared in, by where the package declares
+  // it, and the name that module exports it under. Every other import of it takes it from there,
+  // since one declared again would be another type.
+  packageClasses: Map<string, { from: Module; name: string }> = new Map();
   // Each file's `declare module "rust:<crate>"` blocks, by its real path, and the crates imported.
   rustBlocks: Map<string, Namespace[]> = new Map<string, Namespace[]>();
   // What each file with blocks names at its top level, which an interface a Rust type implements
@@ -1366,7 +1380,14 @@ class Loader {
       statements: [],
       declaredHere: new Map<string, Declared>(),
       pending: [],
+      exportedAs: new Map<string, string>(),
+      classes: [],
+      targets: noTargets(),
     };
+    for (const [name, d] of exports.names) {
+      const at = declaredAt(d);
+      if (!g.exportedAs.has(at)) g.exportedAs.set(at, name);
+    }
     if (s.kind === "import" && s.named !== undefined) {
       for (const sp of s.named) {
         const declared = exports.names.get(sp.name);
@@ -1429,24 +1450,8 @@ class Loader {
         { start: s.start, end: s.end },
         "default",
       );
-      g.statements.push({
-        id: nextId(cx.ids),
-        kind: "exportNamed",
-        typeOnly: false,
-        specifiers: [
-          {
-            id: nextId(cx.ids),
-            name: local,
-            alias: "default",
-            typeOnly: false,
-            start: s.start,
-            end: s.end,
-          },
-        ],
-        module: undefined,
-        start: s.start,
-        end: s.end,
-      });
+      const at: Span = { start: s.start, end: s.end };
+      g.statements.push(exportAs(cx.ids, local, "default", at));
     }
     // In rounds, so what a round adds comes after it, as a queue gives it.
     while (g.pending.length > 0) {
@@ -1458,7 +1463,8 @@ class Loader {
           start: next.declared.at.start,
           end: next.declared.at.end,
         };
-        this.add(cx, g, next.declared, next.name, false, at, next.name);
+        const given = g.exportedAs.get(declaredAt(next.declared)) ?? next.name;
+        this.add(cx, g, next.declared, next.name, false, at, given);
       }
     }
     const path = `pkg:${this.modules.length}`;
@@ -1468,10 +1474,12 @@ class Loader {
       base: this.modules.length * (FILE_SPAN as usize),
       src: "",
       statements: g.statements,
-      targets: noTargets(),
+      targets: g.targets,
       globals: new Map<string, Module>(),
       whole: whole !== undefined,
     };
+    for (const c of g.classes)
+      this.packageClasses.set(c.key, { from: handleOf(made), name: c.name });
     const handle = handleOf(made);
     this.byPath.set(path, handleOf(made));
     this.modules.push(made);
@@ -1570,6 +1578,28 @@ class Loader {
     }
     const [kept, here] = dup(declared);
     g.declaredHere.set(name, kept);
+    const key = declaredAt(here);
+    const before = this.packageClasses.get(key);
+    if (before !== undefined) {
+      const shared = specifierAs(cx.ids, before.name, name, at);
+      const taken: Stmt = {
+        id: nextId(cx.ids),
+        kind: "import",
+        typeOnly: true,
+        defer: false,
+        default: undefined,
+        namespace: undefined,
+        named: [shared],
+        module: g.specifier,
+        attributes: undefined,
+        start: at.start,
+        end: at.end,
+      };
+      g.targets.set(cloneStmt(taken), handleOf(before.from));
+      g.statements.push(taken);
+      if (exported) g.statements.push(exportAs(cx.ids, name, name, at));
+      return;
+    }
     let made: Stmt | undefined = undefined;
     try {
       made = jsDeclaration(
@@ -1616,6 +1646,17 @@ class Loader {
     group.reverse();
     while (group.length > 0) shifted.push(shiftSpansStmt(group.pop()!, base));
     const first = shifted.shift()!;
+    // Exported under a name no source can write, so an import the package doesn't export is still
+    // refused.
+    if (
+      first.kind === "interface" &&
+      (exported || g.exportedAs.has(key)) &&
+      !g.classes.some((c) => c.key === key)
+    ) {
+      const hidden = `${name} of a package`;
+      g.classes.push({ key, name: hidden });
+      g.statements.push(exportAs(cx.ids, name, hidden, at));
+    }
     if (exported) {
       const start = first.start;
       const end = first.end;
@@ -1885,6 +1926,40 @@ function handleOf(m: Ref<Module>): Module {
 function noTargets(): Targets {
   const targets: Targets = new NodeMap<Stmt, Module>();
   return targets;
+}
+
+function specifierAs(
+  ids: Mut<Ids>,
+  name: string,
+  alias: string,
+  at: Ref<Span>,
+): Specifier {
+  return {
+    id: nextId(ids),
+    name,
+    alias,
+    typeOnly: false,
+    start: at.start,
+    end: at.end,
+  };
+}
+
+// `export { name as alias }`.
+function exportAs(
+  ids: Mut<Ids>,
+  name: string,
+  alias: string,
+  at: Ref<Span>,
+): Stmt {
+  return {
+    id: nextId(ids),
+    kind: "exportNamed",
+    typeOnly: false,
+    specifiers: [specifierAs(ids, name, alias, at)],
+    module: undefined,
+    start: at.start,
+    end: at.end,
+  };
 }
 
 // Whether `file` is outside the dependency package whose directory is `dir`.

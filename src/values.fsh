@@ -3136,6 +3136,17 @@ export class Expressions<C extends Context> implements Union<C> {
     const ref = recOf(typing, t);
     const held = typing.unfold(ref?.kind === "ref" ? ref.to : t);
     if (typing.isPlainJs(held)) return [...JS_TYPEOF];
+    // An object is the last, as any value none of the others is.
+    if (typing.isUnknown(held))
+      return [
+        "number",
+        "string",
+        "boolean",
+        "bigint",
+        "undefined",
+        "function",
+        "object",
+      ];
     const r = recOf(typing, held);
     if (r?.kind === "param")
       return [
@@ -3608,7 +3619,7 @@ export class Expressions<C extends Context> implements Union<C> {
     this.ctx.exprsState.once.delete(e.left.id);
     this.ctx.exprsState.once.delete(e.right.id);
     for (const t of [l, r]) {
-      const part = this.operations().unequalPart(t);
+      const part = this.receivers().unequalPart(t);
       if (part !== undefined)
         throw catalogued(
           "E0112",
@@ -4043,10 +4054,11 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerceUnion(e, type, to, message);
       return;
     }
-    // A literal type takes exactly its value, so only a literal expression of that value fits.
+    // A literal type takes exactly its value, so only a literal expression of that value fits; an
+    // enum's member is given only by name.
     const literal = recOf(this.typing(), to);
     if (literal !== undefined && literal.kind === "literal") {
-      if (literalValue(e) !== literal.value)
+      if (literal.owner !== undefined || literalValue(e) !== literal.value)
         throw new CompileError("E0101", message, e.start, e.end);
       this.ctx.coercions().set(e, to);
       return;

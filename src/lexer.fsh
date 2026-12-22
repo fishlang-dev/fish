@@ -96,6 +96,11 @@ const PUNCT = [
   "@",
 ];
 
+// Whether `c` ends a line, as ECMAScript counts line terminators. A `\r` is left to the `\n` after it.
+function endsLine(c: string): boolean {
+  return c === "\n" || c === "\u2028" || c === "\u2029";
+}
+
 function isDigit(c: string): boolean {
   return c >= "0" && c <= "9" && c.length === 1;
 }
@@ -267,6 +272,8 @@ function number(src: string, i: usize): [usize, "int" | "float" | "bigint"] {
   const base: i64 =
     prefix === "x" ? 16 : prefix === "o" ? 8 : prefix === "b" ? 2 : 10;
   const from = base === 10 ? i : i + 2;
+  if (base === 10 && (prefix === "_" || isDigit(prefix)))
+    throw catalogued("E0002", "lexer.leadingZero", [], i, digits(src, i, 10));
   let end = digits(src, from, base);
   if (end === from && base !== 10)
     throw catalogued(
@@ -281,11 +288,9 @@ function number(src: string, i: usize): [usize, "int" | "float" | "bigint"] {
       end,
     );
   let kind: "int" | "float" | "bigint" = "int";
-  if (
-    base === 10 &&
-    src.charAt(end as i64) === "." &&
-    src.charAt((end + 1) as i64) !== "."
-  ) {
+  // The dots of a match range, as in '0..=9', aren't part of its first number.
+  const range = src.startsWith("..=", end as i64);
+  if (base === 10 && src.charAt(end as i64) === "." && !range) {
     kind = "float";
     end = digits(src, end + 1, 10);
   }
@@ -357,7 +362,7 @@ export class Lexer {
     let inClass = false;
     for (; src.charAt(i as i64) !== "/" || inClass; i++) {
       const c = src.charAt(i as i64);
-      if (c === "" || c === "\n" || c === "\r") {
+      if (c === "" || c === "\r" || endsLine(c)) {
         this.i = i;
         throw catalogued(
           "E0002",
@@ -369,7 +374,12 @@ export class Lexer {
       }
       // A backslash before a line break or the end of the file escapes nothing, so the regex is unterminated.
       const escaped = src.charAt((i + 1) as i64);
-      if (c === "\\" && escaped !== "" && escaped !== "\n" && escaped !== "\r")
+      if (
+        c === "\\" &&
+        escaped !== "" &&
+        escaped !== "\r" &&
+        !endsLine(escaped)
+      )
         i++;
       else if (c === "[") inClass = true;
       else if (c === "]") inClass = false;
@@ -440,7 +450,7 @@ export class Lexer {
         c !== " " &&
         c !== "\t" &&
         c !== "\r" &&
-        c !== "\n" &&
+        !endsLine(c) &&
         !(c === "/" && (next === "/" || next === "*"))
       )
         break;
@@ -491,7 +501,11 @@ export class Lexer {
   // Where the line `i` is on ends, before its newline.
   lineEnd(): usize {
     const newline = this.src.indexOf("\n", this.i as i64);
-    return newline < 0 ? this.src.length : (newline as usize);
+    const end = newline < 0 ? this.src.length : (newline as usize);
+    const separator = this.src
+      .slice(this.i as i64, end as i64)
+      .search(/[\u2028\u2029]/);
+    return separator < 0 ? end : this.i + (separator as usize);
   }
 
   identEnd(from: usize): usize {
@@ -508,7 +522,7 @@ export class Lexer {
     if (start >= src.length) return this.token("eof", "", start);
     const c = src.charAt(start as i64);
     const after = src.charAt((start + 1) as i64);
-    if (c === "\n") {
+    if (endsLine(c)) {
       this.newlineBefore = true;
       this.i++;
     } else if (c === " " || c === "\t" || c === "\r") {
@@ -526,7 +540,7 @@ export class Lexer {
           start,
           start + 2,
         );
-      if (src.slice(start as i64, close).includes("\n"))
+      if (/[\n\u2028\u2029]/.test(src.slice(start as i64, close)))
         this.newlineBefore = true;
       this.i = (close as usize) + 2;
       this.comment("block", start);

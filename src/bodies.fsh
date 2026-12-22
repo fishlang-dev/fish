@@ -322,8 +322,13 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   ): void;
   // Records what `at` raises and what that becomes. A build that keeps nothing for a later reader
   // stores it by id: nothing there reads the node but the error that points at a closure's first
-  // raise, which `raisedAt` keeps.
-  raised(this: Mut<this>, at: Expr | Stmt, raise: Raise): void;
+  // raise it lets out, which `raisedAt` keeps.
+  raised(
+    this: Mut<this>,
+    at: Expr | Stmt,
+    raise: Raise,
+    caught?: boolean,
+  ): void;
   // `site` raises the error, written at `span`; `throwing` when it is a `throw`.
   /** @throws {CompileError} */
   raiseAt(

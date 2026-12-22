@@ -1199,7 +1199,12 @@ function exampleStatement(ids: Mut<Ids>, e: Ref<Example>, base: usize): Stmt {
     throw err;
   }
   shiftSpansStmts(parsed, by);
-  return parsed.shift()!;
+  // The statement starts in the wrapper, whose offsets are the file loaded before this one's.
+  const code = e.padded.slice(0, e.closer as i64).trimStart();
+  let statement = parsed.shift()!;
+  if (statement.kind === "expr")
+    statement.start = base + e.closer - code.length;
+  return statement;
 }
 
 // The function a test's statement becomes, `testOf` having found it to be one.

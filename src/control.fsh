@@ -2238,7 +2238,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const span = { start: at.start, end: at.end };
           const throwing = at.kind === "throw";
           if (passing) this.host.raiseAt(at, span, from, "this", throwing);
-          else this.host.raised(at, { from, to: caught });
+          else this.host.raised(at, { from, to: caught }, true);
         }
         if (this.host.cx.tables.session.plain === true)
           this.host.instance().caught.setId(s.id, caught);

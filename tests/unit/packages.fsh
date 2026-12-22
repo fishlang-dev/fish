@@ -1672,3 +1672,30 @@ export class Counter {
   },
   { timeout: 30_000 },
 );
+
+test("a package's class is one type however many imports name it", () => {
+  const root = scratch("fish-packages-");
+  const main = `import type { Box } from "esm";
+import { Box as B, make } from "esm";
+import { size } from "./size.fsh";
+function named(b: Ref<Box>): string {
+  return b.describe();
+}
+function main() {
+  const b = new B(3);
+  console.log(named(b), size(b), make(1).label);
+}
+`;
+  const dir = project(root, "p", main, [
+    [
+      "size.fsh",
+      `import { Box } from "esm";\nexport function size(b: Ref<Box>): string {\n  return b.describe().split(":")[1]!;\n}\n`,
+    ],
+  ]);
+  sameOut(
+    execute(dir, builtIn(dir, []), [], []),
+    ok("box1:3 3 made\n"),
+    "the program",
+  );
+  removed(root);
+});

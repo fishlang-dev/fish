@@ -210,7 +210,8 @@ function usesOf(
       called.generator !== true
     );
   });
-  return { ok: uses > 0 && uses === calls && runs.size <= 1 && plain, to };
+  // A parameter nothing uses is only dropped, which its pair does as well.
+  return { ok: uses === calls && runs.size <= 1 && plain, to };
 }
 
 export function sameFunction(

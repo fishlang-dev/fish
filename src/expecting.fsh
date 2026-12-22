@@ -240,6 +240,25 @@ export class Expecting<C extends Context> {
     return made;
   }
 
+  // A stored callable's call with `null` for each optional parameter it leaves out, as the
+  // callable takes every one.
+  fillNulls(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    count: usize,
+  ): Expr | undefined {
+    let args: Expr[] = [];
+    for (const a of e.args) args.push(cloneExpr(a));
+    while (args.length < count)
+      args.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "null",
+        start: e.end - 1,
+        end: e.end - 1,
+      });
+    return this.ctx.tables().rewrites.replace(e, { ...callNode(e), args });
+  }
+
   // A spread argument fills only a rest parameter, since an array's length isn't known while compiling.
   /** @throws {CompileError} */
   refuseSpread(this: Mut<this>, list: Ref<Expr[]>) {

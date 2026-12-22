@@ -58,3 +58,21 @@ function main() {
   const x = 1__0;
 }
 // error: multiple consecutive numeric separators are not permitted
+
+// case: numeric_literals_member_after_a_dot
+// expect: 1 1.5
+function main() {
+  console.log(1..toString(), 1.5.toString());
+}
+
+// case: numeric_literals_separator_after_zero
+// error: a number can't start with an extra '0'
+function main() {
+  console.log(0_1);
+}
+
+// case: numeric_literals_leading_zero
+// error: a number can't start with an extra '0'
+function main() {
+  console.log(00);
+}

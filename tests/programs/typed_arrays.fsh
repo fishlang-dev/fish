@@ -346,3 +346,12 @@ function main() {
   const raw32: ArrayBuffer = [0, 0, 0xc0, 0x3f];
   console.log(new Float64Array(raw), new Float32Array(raw32));
 }
+
+// case: typed_arrays_negative_length
+// panic: invalid array length
+function main() {
+  const buffer = new ArrayBuffer(8);
+  const n: i64 = -1;
+  const xs = new Uint8Array(buffer, 2, n);
+  console.log(xs.length);
+}

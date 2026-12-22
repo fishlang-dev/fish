@@ -5035,10 +5035,12 @@ class Checker
       );
     }
     let names: string[] = [];
-    for (const p of f.params)
-      names.push(
-        p.pattern.kind === "ident" ? writtenName(this.tables, p) : "_",
-      );
+    for (const p of f.params) {
+      const left = p.optional || this.tables.defaulted.has(p);
+      const named =
+        p.pattern.kind === "ident" ? writtenName(this.tables, p) : "_";
+      names.push(`${named}${left ? "?" : ""}`);
+    }
     const params = this.instancing().declaredParams(f);
     return this.tables.typing.functionType(
       names,
@@ -7833,6 +7835,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         : this.state.contextual !== undefined
           ? this.cx.tables.typing.rec(this.state.contextual).throws
           : undefined;
+    // What std's async functions await of the futures they are given, they throw as their own.
+    if (this.f().async === true && this.f().closure === undefined)
+      this.state.errorType = this.futuresThrow(this.state.errorType);
     if (this.state.errorType === "void")
       throw catalogued(
         "E0118",
@@ -7889,6 +7894,33 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       }
     }
     this.state.hidden = false;
+  }
+
+  // `declared` and what the futures passed to one of std's functions throw, which its signature
+  // has no way to say.
+  /** @throws {CompileError} */
+  private futuresThrow(
+    this: Mut<this>,
+    declared: Type | undefined,
+  ): Type | undefined {
+    const f = this.f();
+    if (stdModuleAt(this.cx.tables.files, f.start) === undefined)
+      return declared;
+    let thrown: Type[] = declared !== undefined ? [declared] : [];
+    const id = this.instance().id;
+    const scope = this.cx.instancing().scopeOf(id);
+    for (const p of this.cx.instancing().paramTypes(id, scope)) {
+      const r = this.cx.recOf(p);
+      const error =
+        r?.kind === "param" && r.concrete !== undefined
+          ? this.cx.recOf(r.concrete)
+          : r;
+      if (error?.kind === "future" && error.throws !== undefined)
+        thrown.push(error.throws);
+    }
+    return thrown.length === 0
+      ? undefined
+      : this.cx.tables.typing.unionType(thrown);
   }
 
   // The expression checker, made over this body where it is used.
@@ -10047,7 +10079,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     let names: string[] = [];
     let paramTypes: Type[] = [];
     for (const p of e.params) {
-      names.push(writtenName(this.cx.tables, p));
+      const left = p.optional || this.cx.tables.defaulted.has(p);
+      names.push(`${writtenName(this.cx.tables, p)}${left ? "?" : ""}`);
       const id = this.cx.tables.arenas.instanceOf(innerId).locals.get(p)!;
       const brandedParams =
         this.cx.tables.arenas.instanceOf(innerId).branded?.params;
@@ -11130,11 +11163,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Records what `at` raises and what that becomes. A build that keeps nothing for a later reader
   // stores it by id: nothing there reads the node but the error that points at a closure's first
-  // raise, which `raisedAt` keeps.
-  raised(this: Mut<this>, at: Expr | Stmt, raise: Raise): void {
+  // raise it lets out, which `raisedAt` keeps.
+  raised(this: Mut<this>, at: Expr | Stmt, raise: Raise, caught = false): void {
     const plain = this.cx.tables.session.plain === true;
     let instance = this.instance();
-    if (instance.raisedAt === undefined)
+    if (!caught && instance.raisedAt === undefined)
       instance.raisedAt = { start: at.start, end: at.end };
     if (plain) instance.raises.setId(at.id, raise);
     else instance.raises.set(at, raise);

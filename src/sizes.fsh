@@ -30,10 +30,7 @@ export function startsWith(
     const [held, given] = [soleOf(typing, stored), soleOf(typing, read)];
     if (held === undefined || given === undefined) return false;
     // A union that leads back to itself keeps a large member in a block of its own.
-    if (
-      byteSize(typing, held) > INLINE_BYTES &&
-      typing.holdsPart(stored, (p) => typing.kindOf(p) === "recursive")
-    )
+    if (byteSize(typing, held) > INLINE_BYTES && typing.holdsRecursive(stored))
       return false;
     return (
       whole.members.indexOf("null") === start.members.indexOf("null") &&
@@ -115,8 +112,7 @@ function largeMembers(
     if (size(typing, held, memo)[0] > INLINE_BYTES && needsDrop(typing, held))
       large.push(m);
   }
-  const recursive = (p: Type) => typing.kindOf(p) === "recursive";
-  return large.length > 0 && typing.holdsPart(t, recursive) ? large : [];
+  return large.length > 0 && typing.holdsRecursive(t) ? large : [];
 }
 
 // Has each union hold its large members as pointers to them, as every later look at its members

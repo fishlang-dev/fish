@@ -1837,3 +1837,23 @@ function main() {
   console.log(xs.toString(10));
 }
 // error: 'toString' takes no arguments
+
+// case: array_includes_derived_eq
+// expect: true
+// expect: true 1 0 2 -1
+// Elements compared by a derived 'equals' are searched for by it too, from either end.
+@derive(Eq)
+class Point {
+  constructor(public x: i64) {}
+}
+function main() {
+  console.log([new Point(1)].includes(new Point(1)));
+  const ps = [new Point(1), new Point(2), new Point(1)];
+  console.log(
+    ps.includes(new Point(2)),
+    ps.indexOf(new Point(2)),
+    ps.indexOf(new Point(1)),
+    ps.lastIndexOf(new Point(1)),
+    ps.indexOf(new Point(3)),
+  );
+}

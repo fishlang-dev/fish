@@ -34,6 +34,7 @@ export const LINTS = new Map<string, string>([
   ["dead-code", "W0015"],
   ["dead-store", "W0016"],
   ["regex-blowup", "W0017"],
+  ["lost-copy", "W0018"],
 ]);
 
 // The warnings a program has to turn on, with `// fish-warn <name>...` for the rest of its file or

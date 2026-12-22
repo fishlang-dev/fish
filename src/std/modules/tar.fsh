@@ -141,7 +141,7 @@ function paxRecords(data: Ref<u8[]>): Map<string, string> {
     if (space < 0) break;
     const length =
       parseInt(new TextDecoder().decode(data.slice(at, space))) ?? 0;
-    if (length <= space - at || at + length > end) break;
+    if (length <= space - at || length > end - at) break;
     const record = new TextDecoder().decode(
       data.slice(space + 1, at + length - 1),
     );

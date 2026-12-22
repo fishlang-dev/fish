@@ -58,6 +58,7 @@ import {
 } from "./manifest.fsh";
 import { workspaceOf, loadManifest } from "./workspace.fsh";
 import { cacheDir } from "./target.fsh";
+import { scratchDir } from "./objectcache.fsh";
 
 // A Fish package of a program: its manifest, its real directory, the packages its dependencies
 // name, by the names it imports them under, each by its directory, and for one from git, the
@@ -1631,7 +1632,7 @@ function crateIndex(crate: string): string | undefined {
     throw new Error(
       `looking '${crate}' up on crates.io needs the curl command, which isn't on PATH; install curl`,
     );
-  const work = mkdtempSync(join(tmpdir(), "fishc-crate-"));
+  const work = scratchDir("fishc-crate-");
   try {
     const file = join(work, "index");
     // A file:// index, as tests give, answers no HTTP status; curl's exit 37 is a file it can't read.

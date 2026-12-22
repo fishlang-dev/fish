@@ -2,12 +2,14 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cacheDir } from "./target.fsh";
 
@@ -67,6 +69,39 @@ function alive(pid: i64): boolean {
     return process.kill(pid, 0);
   } catch (e) {
     return (e as IoError).code === "EPERM";
+  }
+}
+
+// A new directory for this process's scratch files, named for it, so one a killed fishc left
+// behind is known for one.
+/** @throws {IoError} */
+export function scratchDir(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), `${prefix}p${process.pid}-`));
+}
+
+// Removes the scratch directories of this process, or without `mine`, of those that have ended.
+// One another machine or container shares the temporary directory with may be running under a pid
+// not seen here, so one that ended is taken to have only once an hour has passed.
+export function sweepScratch(mine: boolean): void {
+  let names: string[] = [];
+  try {
+    names = readdirSync(tmpdir());
+  } catch (_unreadable) {
+    return;
+  }
+  for (const name of names) {
+    const made = /^fishc-(?:[a-z]+-)*p(\d+)-[^-]+$/.exec(name);
+    if (made === null) continue;
+    const pid = parseInt(made[1]!) ?? 0;
+    if (mine ? pid !== process.pid : alive(pid)) continue;
+    const dir = join(tmpdir(), name);
+    try {
+      if (!mine && (Date.now() as f64) - statSync(dir).mtimeMs < 3600000)
+        continue;
+      rmSync(dir, { recursive: true, force: true });
+    } catch (_theirs) {
+      // Another user's, or removed by another build in the meantime.
+    }
   }
 }
 
