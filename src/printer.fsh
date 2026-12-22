@@ -2,7 +2,7 @@
 // a document (src/doc.fsh) and laid out at 80 columns, or the width `[fmt] width` sets.
 
 import { CompileError } from "./diag.fsh";
-import { dup, nextId, type Ids } from "./nodes.fsh";
+import { dup, nextId, type AnyNode, type Ids } from "./nodes.fsh";
 import { quoteTree, type QuoteField, type QuoteValue } from "./walk.fsh";
 import {
   cloneExpr,
@@ -373,7 +373,12 @@ function showFields(fields: Ref<QuoteField[]>, out: Mut<string[]>): void {
 }
 
 export function programShape(program: Ref<Stmt[]>): string {
-  return shown(normalize(quoteTree({ of: "stmts", node: program })));
+  return shapeOf({ of: "stmts", node: program });
+}
+
+// A node's meaning as text, the same wherever the node is written.
+export function shapeOf(n: AnyNode): string {
+  return shown(normalize(quoteTree(n)));
 }
 
 // Throws an internal error when `after` doesn't mean what `before` does, so a printer bug can't

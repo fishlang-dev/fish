@@ -38,7 +38,7 @@ import type {
 } from "./typing.fsh";
 import { typeParamsOf } from "./generics.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { isAsyncIteratorKey, isIteratorKey } from "./keys.fsh";
+import { isAsyncIteratorKey, isIteratorKey, unknownKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import {
   parseArgsArgs,
@@ -2464,6 +2464,13 @@ export class Calls<C extends Context> {
       return false;
     notByHand(e);
     const name = this.ctx.knownKey(e.index);
+    // What a dependency may do is read off the names it writes, so this one is written as a name.
+    if (
+      name === "static" &&
+      (r?.kind === "param" ||
+        /^(State)?Router\b/.test(this.typing().show(object)))
+    )
+      throw unknownKey(e.index, "keys.static", []);
     if (name === DISPOSE || name === ASYNC_DISPOSE)
       throw disposedByHand(e, name === ASYNC_DISPOSE);
     if (name.startsWith("#"))

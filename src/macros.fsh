@@ -23,7 +23,13 @@ import { componentMark, importPackage, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
 import { actorClasses } from "./actors.fsh";
 import { CBOR, MESSAGE_PACK, packedClass } from "./packing.fsh";
-import { flatten, type Loaded, type Module } from "./modules.fsh";
+import {
+  flatten,
+  type Loaded,
+  type Module,
+  type MacroCode,
+} from "./modules.fsh";
+import { FILE_SPAN } from "./program.fsh";
 import {
   parse,
   type ClassMember,
@@ -242,6 +248,34 @@ export function expandMacros(
             loaded.modules[site.module]!.statements,
           );
         else {
+          const macro = macroOf(ready.linked, macros);
+          // A macro that another package's macro wrote is that package's, wherever it says it is.
+          const maker = loaded.written?.find((w) =>
+            w.code.some((x) => {
+              const d = declOf(x);
+              return (
+                d.kind === "function" &&
+                d.macro &&
+                written(d.name) === written(macro.name)
+              );
+            }),
+          );
+          const by =
+            maker !== undefined ? maker.by : macro.start / (FILE_SPAN as usize);
+          // Another package's macro answers for what it writes here, not for what it was given.
+          const theirs =
+            by < loaded.modules.length &&
+            loaded.modules[by]!.pkg !== loaded.modules[site.module]!.pkg &&
+            !loaded.modules[by]!.path.startsWith("std:");
+          const given: Stmt[] = theirs
+            ? [stripped(compilation.ids, declOf(s), pending)[0]]
+            : [];
+          const at: Ref<Expr> = pending.decorator;
+          const args: Expr[] =
+            theirs && at.kind === "call"
+              ? at.args.map((x) => cloneExpr(x))
+              : [];
+          const { start, end } = maker ?? macro;
           const ran = run(
             declOf(s),
             site.module,
@@ -258,6 +292,20 @@ export function expandMacros(
           );
           pins = ran.pins;
           out = ran.out;
+          if (theirs) {
+            const code = out.map((x) => cloneStmt(x));
+            const made: MacroCode = {
+              by,
+              at: site.module,
+              start,
+              end,
+              code,
+              given,
+              args,
+            };
+            if (loaded.written === undefined) loaded.written = [made];
+            else loaded.written.push(made);
+          }
         }
         count = count + out.length - 1;
         placeExpansion(
