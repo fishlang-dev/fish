@@ -1110,3 +1110,59 @@ class URLSearchParams {
     this.__urlChanged.set(true);
   }
 }
+
+// An option's value as an error about a database's or broker's URL shows it. One holding '@' may be
+// the end of a password with a '?' in it, which the URL takes for the start of its query.
+function __shown(value: string): string {
+  return value.includes("@")
+    ? "a value with '@' in it, which isn't shown as it may be part of a password"
+    : "'" + value + "'";
+}
+
+// Refuses such a URL about to be connected to in plain text when its query has an option about TLS
+// that turned nothing on, as a misspelled one does. The client reads `known`, or no such option when
+// it is empty; one written there as off is taken at its word. The option's value isn't repeated.
+function __plainText(
+  params: Ref<URLSearchParams>,
+  known: string,
+  instead: string,
+): void throws TypeError {
+  const said = known.length > 0 && params.has(known);
+  for (const [name, value] of params.entries()) {
+    const lower = name.toLowerCase();
+    if (!lower.includes("tls") && !lower.includes("ssl")) continue;
+    if (
+      [
+        "false",
+        "0",
+        "no",
+        "off",
+        "disable",
+        "disabled",
+        "none",
+        "f",
+        "n",
+      ].includes(value.toLowerCase())
+    )
+      continue;
+    // Beside the option that says plain text, only another spelling of it asks for TLS.
+    if (
+      said &&
+      !/^(use|require)?(ssl|tls)(mode)?$/.test(lower.replace(/[-_]/g, ""))
+    )
+      continue;
+    if (name.includes("@"))
+      throw new TypeError(
+        "an option in the URL has '@' in its name, so it may be the end of a password with a '?' in it, which is written %3F there",
+      );
+    throw new TypeError(
+      "'" +
+        name +
+        "' in the URL doesn't turn TLS on, so the connection would be in plain text; for TLS write " +
+        instead +
+        ", or take '" +
+        name +
+        "' out",
+    );
+  }
+}

@@ -396,17 +396,34 @@ fsh_str *fsh_rt_str_from_f32(float x) {
   return fsh_str_of(text, strlen(text));
 }
 
+// Set by std:durable for the next JSON text this thread writes or reads, whose floats then keep the
+// values JSON has no way to write: an infinity as 1e999, which reads back as one, NaN as 2e999, which
+// only such a read takes for NaN, and -0 with its sign.
+static __thread int32_t fsh_json_exact;
+
+void fsh_rt_json_exact(void) {
+  fsh_json_exact = 1;
+}
+
+static int32_t fsh_json_exactly(void) {
+  int32_t exact = fsh_json_exact;
+  fsh_json_exact = 0;
+  return exact;
+}
+
 // JSON text being written, in a buffer that doubles as it fills.
 typedef struct fsh_json_out {
   char *bytes;
   int64_t length;
   int64_t room;
+  int32_t exact;
 } fsh_json_out;
 
 fsh_json_out *fsh_rt_json_new(void) {
   fsh_json_out *w = fsh_rt_alloc(sizeof(fsh_json_out));
   w->room = 64;
   w->length = 0;
+  w->exact = fsh_json_exactly();
   w->bytes = fsh_rt_alloc(w->room);
   return w;
 }
@@ -877,6 +894,11 @@ void fsh_rt_json_u64(fsh_json_out *w, uint64_t v) {
 
 // JSON has no NaN or infinities, which JavaScript writes as null.
 void fsh_rt_json_f64(fsh_json_out *w, double x, int32_t single) {
+  if (w->exact && (!isfinite(x) || (x == 0 && signbit(x)))) {
+    const char *text = isnan(x) ? "2e999" : x == 0 ? "-0" : x > 0 ? "1e999" : "-1e999";
+    fsh_rt_json_raw(w, text, strlen(text));
+    return;
+  }
   if (isnan(x) || isinf(x)) {
     fsh_rt_json_raw(w, "null", 4);
     return;
@@ -1118,6 +1140,7 @@ typedef struct fsh_json_in {
   // The block p reads, which an escape-free string read shares; NULL for a small input.
   fsh_str *src;
   char small[8];
+  int32_t exact;
   int64_t n, at, depth;
   char *path;
   int64_t path_length, path_room;

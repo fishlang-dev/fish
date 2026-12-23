@@ -192,10 +192,32 @@ type Server = {
 function server(text: string): Server throws TypeError {
   let rest = text;
   let tls = false;
-  if (rest.startsWith("tls://")) {
-    tls = true;
-    rest = rest.slice(6);
-  } else if (rest.startsWith("nats://")) rest = rest.slice(7);
+  const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.exec(rest);
+  if (scheme !== null) {
+    const name = scheme[0].toLowerCase();
+    // The URL itself isn't repeated, as it may hold a password.
+    if (name !== "nats://" && name !== "tls://")
+      throw new TypeError(
+        "a NATS server's URL starts with nats:// or tls://, not " + name,
+      );
+    tls = name === "tls://";
+    rest = rest.slice(name.length as i64);
+  }
+  // Read before the password, so an '@' in the query isn't taken for the one before the host.
+  const query = rest.indexOf("?");
+  if (query >= 0 && query < rest.indexOf("@"))
+    throw new TypeError(
+      "a NATS server's URL has a '?' before its first '@'; write a '?' in a password as %3F, and an '@' in a query as %40",
+    );
+  if (query >= 0) {
+    if (!tls)
+      __plainText(
+        new URLSearchParams(rest.slice(query)),
+        "",
+        "tls:// for nats://",
+      );
+    rest = rest.slice(0, query);
+  }
   let user = "";
   let pass = "";
   const at = rest.lastIndexOf("@");
@@ -213,7 +235,8 @@ function server(text: string): Server throws TypeError {
     host = host.slice(1, (host.length as i64) - 1);
   if (host.length === 0 || port < 1 || port > 65535)
     throw new TypeError(
-      "a NATS server is 'host:port' or 'nats://host:port', not '" + text + "'",
+      "a NATS server is 'host:port' or 'nats://host:port', not " +
+        __shown(text),
     );
   return { host: host, port: port, tls: tls, user: user, pass: pass };
 }
