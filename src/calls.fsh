@@ -2462,6 +2462,21 @@ export class Calls<C extends Context> {
     return true;
   }
 
+  // Whether a value of type `t` may be a Router, or a class extending one.
+  private mayRoute(t: Type): boolean {
+    const typing = this.typing();
+    let left: Type[] = [t];
+    while (left.length > 0) {
+      const c = left.pop()!;
+      const r = recOf(typing, c);
+      if (r?.kind === "param" || /^(State)?Router\b/.test(typing.show(c)))
+        return true;
+      if (r?.kind === "union") for (const m of r.members) left.push(m);
+      if (r?.kind === "class" && r.base !== undefined) left.push(r.base);
+    }
+    return false;
+  }
+
   // `o[K]` on an object or an instance, with a key known while compiling, reads the field it names.
   /** @throws {CompileError} */
   private keyRead(
@@ -2484,11 +2499,7 @@ export class Calls<C extends Context> {
     notByHand(e);
     const name = this.ctx.knownKey(e.index);
     // What a dependency may do is read off the names it writes, so this one is written as a name.
-    if (
-      name === "static" &&
-      (r?.kind === "param" ||
-        /^(State)?Router\b/.test(this.typing().show(object)))
-    )
+    if (name === "static" && this.mayRoute(object))
       throw unknownKey(e.index, "keys.static", []);
     if (name === DISPOSE || name === ASYNC_DISPOSE)
       throw disposedByHand(e, name === ASYNC_DISPOSE);

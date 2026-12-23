@@ -4,10 +4,11 @@
 import { lazyInit } from "./bodies.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Package } from "./dependencies.fsh";
+import { knownKey, topKeys } from "./keys.fsh";
 import { CAPABILITIES, type Capability, type Dependency } from "./manifest.fsh";
 import type { Loaded, Module, MacroCode } from "./modules.fsh";
 import { specifierOf } from "./modules.fsh";
-import type { Expr, Pattern, Span, Stmt } from "./parser.fsh";
+import type { Expr, Pattern, PropertyName, Span, Stmt } from "./parser.fsh";
 import { shapeOf } from "./printer.fsh";
 import {
   bindings,
@@ -479,14 +480,71 @@ type Reaching = {
   routers: boolean;
 };
 
+// A type member's name, or undefined for a key that can't be told here and so may be any name. This
+// runs before the checker names computed keys, a file at a time, so a const or an enum's member is
+// read as it will be only by a type at the top of the file, `top`, declaring it: anywhere else the
+// key may mean another declaration of that name. A well-known symbol's key is no name, "".
+function keyName(
+  key: Ref<PropertyName>,
+  file: Ref<Stmt[]>,
+  top: boolean,
+): string | undefined {
+  if (typeof key === "string") return key;
+  if (
+    key.kind === "member" &&
+    key.object.kind === "ident" &&
+    key.object.name === "Symbol"
+  )
+    return declares({ of: "stmts", node: file }, "Symbol") ? undefined : "";
+  try {
+    const names = topKeys(top ? file : []);
+    return knownKey(key, (e) => names.read(e));
+  } catch {
+    return undefined;
+  }
+}
+
+// Whether anything in `n` declares or imports `name`.
+function declares(n: AnyNode, name: string): boolean {
+  if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "import") {
+      if (s.default === name || s.namespace === name) return true;
+      return s.named?.some((x) => (x.alias ?? x.name) === name) ?? false;
+    }
+    if (s.kind === "namespace" || s.kind === "importEquals") {
+      if (s.name === name) return true;
+    } else if (namesBound(s).includes(name)) return true;
+  }
+  let found = false;
+  forEachChild(n, (c) => {
+    if (!found) found = declares(c, name);
+  });
+  return found;
+}
+
+// Whether `s` is a type a file declares at its top.
+function topType(s: Ref<Stmt>): boolean {
+  const kind = bare(s).kind;
+  return kind === "interface" || kind === "typeAlias";
+}
+
+// What `asked` holds for a static method whose name can't be told: it may be any class's.
+const ANY = "*";
+
 // Adds the static methods the interfaces in `n` ask for to `into`.
-function interfaceStatics(n: AnyNode, into: Mut<Set<string>>): void {
+function interfaceStatics(
+  n: AnyNode,
+  file: Ref<Stmt[]>,
+  top: boolean,
+  into: Mut<Set<string>>,
+): void {
   if (n.of === "typeMember") {
     const t = n.node;
-    if (t.kind === "method" && t.static === true && typeof t.name === "string")
-      into.add(t.name);
+    if (t.kind === "method" && t.static === true)
+      into.add(keyName(t.name, file, top) ?? ANY);
   }
-  forEachChild(n, (c) => interfaceStatics(c, into));
+  forEachChild(n, (c) => interfaceStatics(c, file, top, into));
 }
 
 const COMPUTED_TYPES = new Set<string>([
@@ -510,7 +568,7 @@ const PRIMITIVES = new Set<string>([
 
 // Whether code may hold a Router: it names one, or a type with a member `static` that a Router's
 // could be, or a type whose members can't be read off it.
-function mayHoldRouter(n: AnyNode): boolean {
+function mayHoldRouter(n: AnyNode, file: Ref<Stmt[]>, top: boolean): boolean {
   const named = (name: string) => /(^|\.)(State)?Router$/.test(name);
   if (n.of === "expr" && n.node.kind === "ident" && named(n.node.name))
     return true;
@@ -521,17 +579,23 @@ function mayHoldRouter(n: AnyNode): boolean {
   }
   if (n.of === "typeMember") {
     const t = n.node;
-    if (t.kind === "property" && t.name === "static")
-      return !(t.type?.kind === "ref" && PRIMITIVES.has(t.type!.name));
+    const typed =
+      t.kind === "property" &&
+      t.type?.kind === "ref" &&
+      PRIMITIVES.has(t.type!.name);
     if (
-      (t.kind === "method" || t.kind === "get" || t.kind === "set") &&
-      t.name === "static"
+      !typed &&
+      (t.kind === "property" ||
+        t.kind === "method" ||
+        t.kind === "get" ||
+        t.kind === "set") &&
+      (keyName(t.name, file, top) ?? "static") === "static"
     )
       return true;
   }
   let may = false;
   forEachChild(n, (c) => {
-    if (!may) may = mayHoldRouter(c);
+    if (!may) may = mayHoldRouter(c, file, top);
   });
   return may;
 }
@@ -768,6 +832,7 @@ function stdNeeds(
 // Whether naming std's class `name`, in the source `src`, only as a type can run its code: an object
 // literal can make one that has no private field, and an interface can ask for a static method of its.
 function runsAsType(r: Ref<Reaching>, src: string, name: string): boolean {
+  if (r.asked.has(ANY)) return true;
   for (const asked of r.asked)
     if (
       ["", "async "].some(
@@ -1299,10 +1364,11 @@ function reachedHits(loaded: Ref<Loaded>): Hit[] {
     r.scopes.push(scopeOf(m));
     let names = new Set<string>();
     if (isFile(m)) {
-      interfaceStatics({ of: "stmts", node: m.statements }, r.asked);
-      if (m.pkg !== loaded.modules[0]!.pkg && !r.routers)
-        r.routers = mayHoldRouter({ of: "stmts", node: m.statements });
       for (const s of m.statements) {
+        const top = topType(s);
+        interfaceStatics({ of: "stmt", node: s }, m.statements, top, r.asked);
+        if (m.pkg !== loaded.modules[0]!.pkg && !r.routers)
+          r.routers = mayHoldRouter({ of: "stmt", node: s }, m.statements, top);
         const d = bare(s);
         if (d.kind !== "let") continue;
         for (const x of d.declarations)
