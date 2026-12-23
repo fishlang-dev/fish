@@ -79,7 +79,14 @@ import {
 } from "./typing.fsh";
 import { NodeMap, NodeSet, walk, walkWhile } from "./nodes.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
-import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
+import {
+  boxes,
+  heldAsSeveral,
+  needsDrop,
+  partsOf,
+  PlaceFaults,
+  Places,
+} from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough, type Uses } from "./callbacks.fsh";
 import {
@@ -3598,6 +3605,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.pending[at]!.home = true;
         return this.evaluation().narrowedPlace(slot, option, held);
       }
+      this.sharesCopy(object, held);
       const copy = this.alloca(this.llvm(held));
       const read = this.value(object, false);
       const v = owns ? this.transfers().spill(copy, held, read) : read;
@@ -3610,6 +3618,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.transfers().blockOf(address2, stored2);
     }
     const get5 = this.typeAt(object)!;
+    this.sharesCopy(object, get5);
     const type = this.llvm(get5);
     const spilled = this.alloca(type);
     // A Rust handle made for the call moves into it, the call taking it over.
@@ -3868,6 +3877,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.coercionAt(e) ?? this.typeAt(e)!;
   }
 
+  // Refuses to lend a copy of a value that changes while it is shared, as one holding a `Cell` does,
+  // where the original is behind a reference: the change would be lost with the copy.
+  private sharesCopy(this: Mut<this>, e: Ref<Expr>, type: Type): void {
+    if (!this.tables.typing.interiorMutable(type)) return;
+    const at = this.places().seenThrough(e);
+    if (at.kind === "member" && this.places().copiesPointee(at))
+      this.deferred(heldAsSeveral(at.name, at));
+  }
+
   // A pointer to a value lent to a reference: where a place holding exactly that type lives,
   // or else a slot holding a copy converted to it.
   borrowed(this: Mut<this>, e: Ref<Expr>, to: Type): string {
@@ -3897,6 +3915,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         return this.conversions().lend(place, get2, to);
       }
     }
+    this.sharesCopy(e, to);
     const slot = this.copySlot(to, true);
     const made = this.evaluate(e);
     const fresh = this.arrays().fresh(e);
