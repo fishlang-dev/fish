@@ -84,3 +84,31 @@ async function main(): Promise<void> throws IoError {
   }
   console.log("gave up", source.readyState, failed);
 }
+// case: event_source_attempts_empty
+// expect: gave up after 2
+// expect: events keep it going 5
+// A stream that ends at once with no event counts as a failed connection; one that gave an event
+// doesn't.
+async function* events(n: i64): AsyncGenerator<string | ServerSentEvent> {
+  if (n > 2) yield "event";
+}
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0), asked: new Atomic(0) });
+  const seen = found.clone();
+  const counted = found.clone();
+  let app = new Router();
+  app.get("/events", async (_req) => Response.sse(events(counted.asked.add(1) + 1)));
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const url = "http://127.0.0.1:" + String(found.port.load()) + "/events";
+  let empty = new EventSource(url.clone(), { attempts: 2, retry: 1 });
+  for await (const e of empty) console.log(e.data);
+  console.log("gave up after", found.asked.load());
+  let source = new EventSource(url, { attempts: 2, retry: 1 });
+  let n = 0;
+  for await (const _e of source) {
+    n++;
+    if (n === 5) source.close();
+  }
+  console.log("events keep it going", n);
+}

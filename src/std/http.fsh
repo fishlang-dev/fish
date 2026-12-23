@@ -6581,13 +6581,15 @@ class Http1 {
   }
 
   // A response read whole from a connection that closes after it. Interim 1xx responses are
-  // skipped; the body is framed by chunks, by Content-Length, or by the connection's end.
+  // skipped; the body is framed by chunks, by Content-Length, or by the connection's end. start is
+  // what was already read of it; old is whether the answer is HTTP/1.0.
   static async receive(
     conn: TcpStream,
     head: boolean,
     signal: AbortSignal,
-  ): Promise<Response> throws IoError | AbortError {
-    let buffer: u8[] = [];
+    start?: u8[],
+  ): Promise<{ res: Response; old: boolean }> throws IoError | AbortError {
+    let buffer = start ?? [];
     while (true) {
       let end = Http1.headEnd(buffer, 0);
       while (end < 0) {
@@ -6662,7 +6664,7 @@ class Http1 {
         statusText: lines[0].split(" ").slice(2).join(" "),
         headers: headers,
       });
-      return res;
+      return { res: res, old: parts[0] === "HTTP/1.0" };
     }
   }
 

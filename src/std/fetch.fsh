@@ -532,7 +532,7 @@ async function __fetchOver(
     const reused = await __fetchReused(
       key.clone(),
       sent.clone(),
-      req.method === "HEAD",
+      req.method.clone(),
       signal.clone(),
       to.url.clone(),
     );
@@ -586,8 +586,13 @@ async function __fetchOver(
     const body = req.body;
     if (body !== null) await __fetchChunked(conn, body, signal);
   }
-  let res = await Http1.receive(conn.clone(), req.method === "HEAD", signal);
-  if (keep) __fetchKeep(key, conn, res, req.method === "HEAD");
+  const reply = await Http1.receive(
+    conn.clone(),
+    req.method === "HEAD",
+    signal,
+  );
+  let res = reply.res;
+  if (keep) __fetchKeep(key, conn, res, reply.old, req.method === "HEAD");
   res.url = to.url;
   return res;
 }
@@ -598,36 +603,43 @@ async function __fetchOver(
 type __fetchIdle = { key: string; conn: TcpStream; since: i64 };
 const __fetchPool = lazy(() => new Lock<__fetchIdle[]>([]));
 
-// A response over a connection an earlier fetch kept alive, or null when none is open, or the one
-// tried fails before any response: a server may close an idle connection as the request goes out,
-// and then nothing was answered, so the request goes again on a new connection, as Go's does.
+// A response over a connection an earlier fetch kept alive, or null when the request should go on a
+// new one: none is open, or the one tried closed before any answer. A server may close an idle
+// connection as the request goes out, but it may also have acted on the request first, so only a
+// method RFC 9110 calls idempotent is sent again; any other throws.
 async function __fetchReused(
   key: string,
   sent: u8[],
-  head: boolean,
+  method: string,
   signal: AbortSignal,
   url: string,
 ): Promise<Response | null> throws IoError | AbortError {
   const conn = await __fetchKept(key.clone());
   if (conn === null) return null;
+  const again = ["GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"].includes(
+    method,
+  );
+  let start: u8[] = [];
   try {
     await conn.write(sent, signal.clone());
-    let res = await Http1.receive(conn.clone(), head, signal);
-    __fetchKeep(key, conn, res, head);
-    res.url = url;
-    return res;
+    start = await Http1.more(conn, signal, "the response's headers ended");
   } catch (e) {
     if (
+      again &&
       e instanceof IoError &&
       (e.code === "ECONNRESET" ||
         e.code === "EPIPE" ||
-        e.message.startsWith(
-          "the connection closed before the response's headers",
-        ))
+        e.message.startsWith("the connection closed before"))
     )
       return null;
     throw e;
   }
+  const head = method === "HEAD";
+  const reply = await Http1.receive(conn.clone(), head, signal, start);
+  let res = reply.res;
+  __fetchKeep(key, conn, res, reply.old, head);
+  res.url = url;
+  return res;
 }
 
 // The newest idle connection kept for key that is still open, or null.
@@ -676,16 +688,26 @@ async function __fetchQuiet(conn: Ref<TcpStream>): Promise<boolean> {
 }
 
 // Keeps conn for the next fetch to key when its response leaves it reusable: framed by its length
-// or chunks, or with no body, and not ending with Connection: close. An origin keeps at most 8
-// idle connections and the pool 64, the oldest closed first.
+// or chunks, or with no body, and not ending with Connection: close, or Proxy-Connection: close
+// from an older proxy. An HTTP/1.0 server closes after its answer unless that says keep-alive, and
+// chunks, which 1.0 doesn't have, leave its framing in doubt. An origin keeps at most 8 idle
+// connections and the pool 64, the oldest closed first.
 function __fetchKeep(
   key: string,
   conn: TcpStream,
   res: Ref<Response>,
+  old: boolean,
   head: boolean,
 ): void {
-  const said = res.headers.get("connection");
-  if (res.status === 101 || (said !== null && Http1.hasToken(said, "close")))
+  const said = res.headers.get("connection") ?? "";
+  if (
+    res.status === 101 ||
+    Http1.hasToken(said, "close") ||
+    Http1.hasToken(res.headers.get("proxy-connection") ?? "", "close") ||
+    (old &&
+      (!Http1.hasToken(said, "keep-alive") ||
+        res.headers.has("transfer-encoding")))
+  )
     return;
   if (
     !head &&
@@ -1064,8 +1086,8 @@ function __fetchTls(init: Ref<RequestInit>): string throws IoError {
 // made: 'new WebSocket(url)' connects in the background, sends queue until it opens, and
 // 'for await (const m of ws)' reads each message the server sends, a string for text and bytes
 // for binary, until the socket closes. With reconnect, a connection that drops or that the server
-// closes is opened again, the messages arriving on the same loop and the sends queued meanwhile
-// going out once it reopens; only close() or running out of attempts ends it.
+// closes is opened again after a wait, the messages arriving on the same loop and the sends queued
+// meanwhile going out once it reopens; only close() or running out of attempts ends it.
 
 // protocols are the subprotocols offered, of which the server picks one or none; headers go with
 // the handshake; tls is fetch's ca and insecure; reconnect turns reconnecting on.
@@ -1077,12 +1099,15 @@ type WebSocketInit = {
 };
 // delay is the first wait before reconnecting in milliseconds, 1000 by default, doubled after each
 // attempt that fails up to maxDelay, 30000; attempts is how many tries in a row may fail before the
-// socket gives up and closes, 0 for no limit, the default.
+// socket gives up and closes, 0 for no limit, the default. A connection that ends within 5 seconds
+// of opening, having given no message, is a try that failed; one that gave a message starts the
+// count over but not the delay, and one that lasted longer starts both over.
 type WebSocketReconnect = { attempts?: i64; delay?: i64; maxDelay?: i64 };
+const __reconnectSteadyMs: i64 = 5000;
 // readyState as the WHATWG numbers it, 0 connecting to 3 closed; the subprotocol the server chose;
 // the close's code, 1006 when the connection dropped, and reason; why it never opened, or ""; the
-// masked frames waiting to be written; whether close() was called, and when; the bell a send
-// aborts to wake the writer.
+// masked frames waiting to be written; whether close() was called, and when; whether the current
+// connection gave a message; the bell a send aborts to wake the writer.
 type __wscInfo = {
   ready: i64;
   ever: boolean;
@@ -1092,6 +1117,7 @@ type __wscInfo = {
   error: string;
   frames: u8[];
   closing: boolean;
+  gave: boolean;
   bell: AbortController;
 };
 // The connection is held in an array of at most one, given up as it ends. opened aborts once the
@@ -1123,6 +1149,7 @@ class WebSocket {
         error: "",
         frames: [],
         closing: false,
+        gave: false,
         bell: new AbortController(),
       }),
       conn: new Lock<TcpStream[]>([]),
@@ -1262,64 +1289,68 @@ async function __wscRun(
   let failed: i64 = 0;
   while (true) {
     const open = await __wscTry(url.clone(), init, state.stop.signal.clone());
+    failed++;
     if (typeof open === "string") {
-      failed++;
       state.info.update((i) => {
         i.error = open.clone();
       });
-      if (
-        !reconnecting ||
-        state.stop.signal.aborted ||
-        (attempts > 0 && failed >= attempts)
-      )
-        break;
-      const either = AbortSignal.any([
-        state.stop.signal.clone(),
-        AbortSignal.timeout(wait),
-      ]);
-      await Http1.abortOf(either);
-      wait = wait * 2 > most ? most : wait * 2;
-      continue;
+    } else {
+      const since = nowMs();
+      const { conn, rest, protocol } = open;
+      state.conn.update((c) => {
+        c.push(conn.clone());
+      });
+      const chosen = protocol.clone();
+      state.info.update((i) => {
+        i.ready = 1;
+        i.ever = true;
+        i.protocol = chosen.clone();
+        i.error = "";
+        i.gave = false;
+      });
+      state.opened.abort();
+      const ending = new AbortController();
+      spawn(__wscWriter(state.clone(), ending.signal));
+      const why = await __wscRead(
+        conn,
+        rest,
+        state.clone(),
+        incoming.clone(),
+        ending.signal,
+      );
+      ending.abort();
+      state.conn.update((c) => {
+        c.pop();
+      });
+      const code = why !== null ? why.code : 1006;
+      const reason = why !== null ? why.reason.clone() : "";
+      state.info.update((i) => {
+        i.code = code;
+        i.reason = reason.clone();
+        // The close this connection ended with stops sends only until the next one opens.
+        if (reconnecting && !state.stop.signal.aborted) {
+          i.ready = 0;
+          i.closing = false;
+        } else i.ready = 3;
+      });
+      if (state.info.update((i) => i.gave)) failed = 0;
+      if (nowMs() - since >= __reconnectSteadyMs) {
+        failed = 0;
+        wait = first;
+      }
     }
-    failed = 0;
-    wait = first;
-    const { conn, rest, protocol } = open;
-    state.conn.update((c) => {
-      c.push(conn.clone());
-    });
-    const chosen = protocol.clone();
-    state.info.update((i) => {
-      i.ready = 1;
-      i.ever = true;
-      i.protocol = chosen.clone();
-      i.error = "";
-    });
-    state.opened.abort();
-    const ending = new AbortController();
-    spawn(__wscWriter(state.clone(), ending.signal));
-    const why = await __wscRead(
-      conn,
-      rest,
-      state.clone(),
-      incoming.clone(),
-      ending.signal,
-    );
-    ending.abort();
-    state.conn.update((c) => {
-      c.pop();
-    });
-    const code = why !== null ? why.code : 1006;
-    const reason = why !== null ? why.reason.clone() : "";
-    state.info.update((i) => {
-      i.code = code;
-      i.reason = reason.clone();
-      // The close this connection ended with stops sends only until the next one opens.
-      if (reconnecting && !state.stop.signal.aborted) {
-        i.ready = 0;
-        i.closing = false;
-      } else i.ready = 3;
-    });
-    if (!reconnecting || state.stop.signal.aborted) break;
+    if (
+      !reconnecting ||
+      state.stop.signal.aborted ||
+      (attempts > 0 && failed >= attempts)
+    )
+      break;
+    const either = AbortSignal.any([
+      state.stop.signal.clone(),
+      AbortSignal.timeout(wait),
+    ]);
+    await Http1.abortOf(either);
+    wait = wait * 2 > most ? most : wait * 2;
   }
   state.info.update((i) => {
     i.ready = 3;
@@ -1694,6 +1725,9 @@ async function __wscFrames(
         if (text)
           await incoming.send(new TextDecoder().decode(done), ending.clone());
         else await incoming.send(done, ending.clone());
+        state.info.update((i) => {
+          i.gave = true;
+        });
       }
     }
   }
@@ -1745,7 +1779,8 @@ async function __wscNext(
 
 // headers go with each request; tls is fetch's ca and insecure; lastEventId resumes from an ID
 // already seen; retry is the first reconnection delay in milliseconds; attempts is how many
-// connections in a row may fail before it gives up, 0 for no limit, the default.
+// connections in a row may fail before it gives up, 0 for no limit, the default. One that opens
+// but ends within 5 seconds, having given no event, failed too.
 type EventSourceInit = {
   headers?: Headers;
   tls?: { ca?: string; insecure?: boolean };
@@ -1858,16 +1893,16 @@ async function __sseRun(
       lastId,
       state.stop.signal.clone(),
     );
+    failed++;
     if (typeof open === "string") {
-      failed++;
       const fatal = open.startsWith("!");
       const why = fatal ? open.slice(1) : open.clone();
       state.info.update((i) => {
         i.error = why.clone();
       });
-      if (fatal || (attempts > 0 && failed >= attempts)) break;
+      if (fatal) break;
     } else {
-      failed = 0;
+      const since = nowMs();
       state.info.update((i) => {
         i.ready = 1;
         i.ever = true;
@@ -1875,12 +1910,20 @@ async function __sseRun(
       });
       state.opened.abort();
       const { conn, rest, chunked } = open;
-      await __sseRead(conn, rest, chunked, state.clone(), incoming.clone());
+      const gave = await __sseRead(
+        conn,
+        rest,
+        chunked,
+        state.clone(),
+        incoming.clone(),
+      );
+      if (gave || nowMs() - since >= __reconnectSteadyMs) failed = 0;
       state.info.update((i) => {
         i.ready = 0;
       });
     }
-    if (state.stop.signal.aborted) break;
+    if (state.stop.signal.aborted || (attempts > 0 && failed >= attempts))
+      break;
     const wait = state.info.update((i) => i.retry);
     const either = AbortSignal.any([
       state.stop.signal.clone(),
@@ -2024,15 +2067,17 @@ async function __sseConnect(
   };
 }
 
-// Reads the stream's events until it ends, close() is called, or the loop stops reading.
+// Reads the stream's events until it ends, close() is called, or the loop stops reading: whether
+// it gave any.
 async function __sseRead(
   conn: TcpStream,
   start: u8[],
   chunked: boolean,
   state: shared<__sseState>,
   incoming: Channel<MessageEvent>,
-): Promise<void> {
+): Promise<boolean> {
   let raw = start;
+  let gave = false;
   let body: u8[] = [];
   // In chunks, the bytes left of the chunk being read, or -1 when its size line is next.
   let left: i64 = -1;
@@ -2052,11 +2097,12 @@ async function __sseRead(
     while (events.length > 0) {
       const e = events.shift()!;
       const ok = await __sseSend(incoming, e, stop.clone());
-      if (!ok) return;
+      if (!ok) return gave;
+      gave = true;
     }
-    if (left === -2) return;
+    if (left === -2) return gave;
     const more = await __sseMore(conn, stop.clone());
-    if (more.length === 0) return;
+    if (more.length === 0) return gave;
     Http1.append(raw, more);
   }
 }
