@@ -207,6 +207,18 @@ export type Loaded = {
   links?: Linked[];
   fish?: FishPackage[];
   startUp?: true;
+  written?: MacroCode[];
+};
+// Code the macro at `start`..`end` in the module at `by` wrote into another package's file, at `at`:
+// what it made, and what it was given, its arguments among it.
+export type MacroCode = {
+  by: usize;
+  at: usize;
+  start: usize;
+  end: usize;
+  code: Stmt[];
+  given: Stmt[];
+  args: Expr[];
 };
 export type RustCrate = { dependency: RustDependency; dir: string };
 

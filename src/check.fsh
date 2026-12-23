@@ -127,6 +127,8 @@ import {
   assignsOwnIn,
   closureAssigned,
   fieldRootsIn,
+  onlyReads,
+  patternNames,
 } from "./flow.fsh";
 import {
   declareEnum,
@@ -223,6 +225,7 @@ import { checkMoves, type Origin } from "./moves.fsh";
 import { Expressions } from "./values.fsh";
 import {
   bodyOf,
+  lentOnOf,
   statementsOf,
   type Arenas,
   type BodyId,
@@ -248,6 +251,7 @@ import {
 import {
   type BodyHost,
   BodyState,
+  type OwnChange,
   type CheckerHost,
   Func,
   Jump,
@@ -262,6 +266,7 @@ import {
   freeNames,
   isUsing,
   keyId,
+  keyText,
   lazyInit,
   lowerFunctionExpressions,
   lowerSequenceStatements,
@@ -324,6 +329,11 @@ function parentOf(arenas: Ref<Arenas>, at: InstanceId): InstanceId | undefined {
   return closure !== undefined ? closure.parent : undefined;
 }
 
+// The key of a field below `root`, as a change to it is shown.
+function fieldKey(root: string, name: string): string {
+  return `${root}${/^\d+$/.test(name) ? `[${name}]` : `.${shownName(name)}`}`;
+}
+
 // The function declarations of a list, with bodies, that aren't async, by id.
 function nestedFunctions(list: Ref<Stmt[]>): usize[] {
   let out: usize[] = [];
@@ -331,6 +341,29 @@ function nestedFunctions(list: Ref<Stmt[]>): usize[] {
     if (s.kind === "function" && s.body !== undefined && !s.async)
       out.push(s.id);
   return out;
+}
+
+// The names these bodies call, `console` among them, that are neither `names`, which their
+// functions and those functions' parameters have, nor declared in them.
+function calledIn(bodies: Ref<Stmt[][]>, names: Ref<string[]>): string[] {
+  let own = new Set<string>();
+  for (const n of names) own.add(n);
+  let called = new Set<string>(["console"]);
+  for (const b of bodies)
+    walk({ of: "stmts", node: b }, (n) => {
+      if (n.of === "pattern" && n.node.kind === "ident") own.add(n.node.name);
+      else if (n.of === "stmt" && n.node.kind === "function")
+        own.add(n.node.name);
+      else if (n.of === "stmt" && n.node.kind === "class")
+        own.add(n.node.name ?? "");
+      else if (
+        n.of === "expr" &&
+        n.node.kind === "call" &&
+        n.node.callee.kind === "ident"
+      )
+        called.add(n.node.callee.name);
+    });
+  return [...called].filter((n) => !own.has(n));
 }
 
 // What makes a lifted function apart from the body around it, in messages.
@@ -2439,6 +2472,7 @@ export type CheckerParts = {
   demands: NodeMap<Declarator, Integer>;
   candidates: Map<LocalId, Declarator>;
   firstTypes: Map<usize, Type>;
+  selfChanges: Map<usize, OwnChange[]>;
   demanded: usize;
   instancingState: InstancingState;
   querying: Set<string>;
@@ -2489,6 +2523,7 @@ function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
       demands: c.demands,
       candidates: c.candidates,
       firstTypes: c.firstTypes,
+      selfChanges: c.selfChanges,
       demanded: c.demanded,
       instancingState: c.instancingState,
       querying: c.querying,
@@ -2564,6 +2599,9 @@ class Checker
   // The type each `let` with neither a type nor a value took from its first assignment, in the
   // instance being checked.
   firstTypes: Map<usize, Type>;
+  // What each nested function calling itself was found to change of what it knew there, in the
+  // instance being checked, by its arrow.
+  selfChanges: Map<usize, OwnChange[]>;
   // How many new demands the body being checked made itself, not counting its callees'.
   demanded: usize;
   instancingState: InstancingState;
@@ -2658,6 +2696,7 @@ class Checker
     this.views = new Map<InstanceId, Type>();
     this.demands = new NodeMap<Declarator, Integer>();
     this.firstTypes = new Map<usize, Type>();
+    this.selfChanges = new Map<usize, OwnChange[]>();
     this.candidates = new Map<LocalId, Declarator>();
     this.demanded = 0;
     this.instancingState = new InstancingState();
@@ -2714,6 +2753,7 @@ class Checker
     c.demands = p.demands;
     c.candidates = p.candidates;
     c.firstTypes = p.firstTypes;
+    c.selfChanges = p.selfChanges;
     c.demanded = p.demanded;
     c.instancingState = p.instancingState;
     c.querying = p.querying;
@@ -6702,6 +6742,9 @@ class Checker
     const outerDemanded = this.demanded;
     const outerFirst = new Map<usize, Type>([...this.firstTypes]);
     this.firstTypes.clear();
+    let outerChanges = new Map<usize, OwnChange[]>();
+    for (const [n, list] of this.selfChanges) outerChanges.set(n, list.slice());
+    this.selfChanges.clear();
     this.beingChecked = id;
     try {
       // An instance that differs from a checked one only in closures its body does nothing with
@@ -6794,6 +6837,7 @@ class Checker
       this.beingChecked = outer;
       this.demanded = outerDemanded;
       this.firstTypes = outerFirst;
+      this.selfChanges = outerChanges;
     }
   }
 
@@ -7664,6 +7708,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.state.floors = [];
     this.state.changed = [];
     this.state.assigned = assignedNames(this.statementsHere());
+    this.state.lost = [];
+    this.state.ownChanges = [];
+    this.state.knownAtSelf = undefined;
     this.state.written = [];
     this.state.closureAssigned = closureAssigned(this.statementsHere());
     this.state.nestedLent = new Set();
@@ -8658,7 +8705,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   check(this: Mut<this>) {
     const top = this.statementsHere().slice();
     // Named apart from the body, as the bodies sharing these statements share their edited list.
-    this.statements(0, "top", top, true);
+    try {
+      this.statements(0, "top", top, true);
+    } catch (e) {
+      if (e instanceof CompileError && e.code === "E0112")
+        this.assumesChanged();
+      throw e;
+    }
     this.exprs().finish();
     const stale = this.state.copiedParams.find((c) =>
       this.st.changedParams.has(c.local.localId),
@@ -8870,6 +8923,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.cx.tables.rewrites.refresh(statements);
       this.cx.tables.rewrites.endRebuild();
     }
+    this.sourcesRebuilt();
     // A method this body calls on an object holding references is checked first, so the move
     // check knows whether it keeps what it is lent.
     const caller = this.instance().id;
@@ -8883,7 +8937,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       if (assumed.size === 1 && assumed.has(this.instance().id)) {
         this.instance().keeps = true;
         this.instance().keepsAssumedBy = undefined;
-        moved = this.movesChecked(origins);
+        moved = this.movesChecked(origins.slice());
       } else {
         throw catalogued(
           "E0209",
@@ -8894,6 +8948,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         );
       }
     }
+    // A nested function calling itself was checked before what it lends on was known.
+    if (this.lendsOn(moved.lentOn) && this.f().closure?.self !== undefined)
+      moved = this.movesChecked(origins);
+    this.changesKnown(moved.lentOn);
     let checked = this.instance();
     for (const id of moved.captures)
       if (checked.moved !== undefined) checked.moved.add(id);
@@ -9010,7 +9068,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (this.cx.tables.typing.holdsRef(type)) return;
     this.state.written.push({ local: bindingKey(lId), at: at.start });
     const key = bindingKey(lId);
-    this.drop((k) => k === key);
+    this.drop((k) => k === key, at.start, at.end);
   }
 
   // Forgets what was known of the field paths at or below `prefix`.
@@ -9022,12 +9080,20 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     )
       return;
     this.state.written.push({ local: prefix, at: at.start });
-    this.drop((k) => isPath(k) && covers(prefix, k));
+    this.drop((k) => isPath(k) && covers(prefix, k), at.start, at.end);
   }
 
-  drop(this: Mut<this>, gone: (k: string) => boolean) {
-    for (let i = 0; i < this.state.facts.length; i++) {
-      if (![...this.state.facts[i]!.keys()].some((k) => gone(k))) continue;
+  drop(
+    this: Mut<this>,
+    gone: (k: string) => boolean,
+    start: usize,
+    end: usize,
+  ) {
+    for (let i: usize = 0; i < this.state.facts.length; i++) {
+      const dropped = [...this.state.facts[i]!.keys()].filter((k) => gone(k));
+      if (dropped.length === 0) continue;
+      for (const key of dropped)
+        this.state.lost.push({ key, level: i, start, end });
       this.state.facts[i] = new Map(
         [...this.state.facts[i]!].filter(([k]) => !gone(k)),
       );
@@ -9065,6 +9131,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const outside = this.outsideOf(l.localId);
     if (outside === "this") return;
     if (outside !== undefined) {
+      this.loopReplace(l.localId, l.name, at);
       this.forget(l.localId, { start: at.start, end: at.end });
       if (this.state.outer !== undefined) {
         this.outerChecker().lendsWhole(outside, at);
@@ -9074,9 +9141,20 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       return;
     }
     this.loopChange(String(l.localId), "mutably borrow", l.name, at);
-    const from = this.state.facts.findIndex((f) =>
-      f.has(bindingKey(l.localId)),
-    );
+    this.loopReplace(l.localId, l.name, at);
+    this.forget(l.localId, { start: at.start, end: at.end });
+  }
+
+  // Refuses giving a binding what may be another member in a loop that read it as narrowed by
+  // something from before the loop.
+  /** @throws {CompileError} */
+  private loopReplace(
+    this: Mut<this>,
+    lId: LocalId,
+    name: string,
+    at: Ref<Expr>,
+  ): void {
+    const from = this.state.facts.findIndex((f) => f.has(bindingKey(lId)));
     const loop =
       from < 0
         ? undefined
@@ -9085,17 +9163,56 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       loop !== undefined &&
       this.state.narrowReads
         .slice(loop.reads as i64)
-        .some((r) => r.local === bindingKey(l.localId) && r.at !== at.id)
+        .some((r) => r.local === bindingKey(lId) && r.at !== at.id)
     ) {
       throw catalogued(
         "E0109",
         "check.loopNarrowedLend",
-        [l.name],
+        [name],
         at.start,
         at.end,
       );
     }
-    this.forget(l.localId, { start: at.start, end: at.end });
+  }
+
+  // A call of a nested function that may give a binding another member forgets which it held,
+  // through a mutable reference too, and so does a call of the closure making that call.
+  /** @throws {CompileError} */
+  replaces(this: Mut<this>, lId: LocalId, at: Ref<Expr>): void {
+    let inst = this.instance();
+    if (inst.captures !== undefined && inst.captures.has(lId)) {
+      this.replacedHere(lId);
+      const outside = this.outsideOf(lId)!;
+      if (
+        outside !== "this" &&
+        this.state.outer !== undefined &&
+        this.outerNarrowed(outside) !== undefined
+      )
+        throw catalogued(
+          "E0109",
+          "destructuring.narrowedInClosure",
+          [this.cx.localOf(lId).name],
+          at.start,
+          at.end,
+        );
+    }
+    this.forgetsMember(lId, at);
+  }
+
+  /** @throws {CompileError} */
+  private forgetsMember(this: Mut<this>, lId: LocalId, at: Ref<Expr>): void {
+    const name = this.cx.localOf(lId).name;
+    this.loopReplace(lId, name, at);
+    const key = bindingKey(lId);
+    if (!this.state.facts.some((f) => f.has(key))) return;
+    this.state.written.push({ local: key, at: at.start });
+    this.drop((k) => k === key, at.start, at.end);
+  }
+
+  private replacedHere(this: Mut<this>, alias: LocalId): void {
+    let inst = this.instance();
+    if (inst.replaced === undefined) inst.replaced = new Set<LocalId>();
+    if (inst.replaced !== undefined) inst.replaced.add(alias);
   }
 
   narrowRead(this: Mut<this>, lId: LocalId, at: Ref<Expr>): void {
@@ -9152,9 +9269,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     );
     if (field === undefined) return undefined;
     const root = this.pathKey(e.object);
-    return root === undefined
-      ? undefined
-      : `${root}${/^\d+$/.test(e.name) ? `[${e.name}]` : `.${shownName(e.name)}`}`;
+    return root === undefined ? undefined : fieldKey(root, e.name);
   }
 
   // Whether something is known of the field paths at or below `prefix`. A change there, in a loop
@@ -9166,9 +9281,12 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     action: string,
     shown: string,
     at: Ref<Expr>,
+    strictly = false,
   ): boolean {
+    const reached = (k: string) =>
+      isPath(k) && covers(prefix, k) && !(strictly && k === prefix);
     const from = this.state.facts.findIndex((f) =>
-      [...f.keys()].some((k) => isPath(k) && covers(prefix, k)),
+      [...f.keys()].some((k) => reached(k)),
     );
     if (from < 0) return false;
     const loop = this.state.loops.find((x) => (x.facts as i64) > from);
@@ -9176,9 +9294,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       loop !== undefined &&
       this.state.narrowReads
         .slice(loop.reads as i64)
-        .some(
-          (r) => isPath(r.local) && covers(prefix, r.local) && r.at !== at.id,
-        )
+        .some((r) => reached(r.local) && r.at !== at.id)
     ) {
       throw catalogued(
         "E0109",
@@ -9243,6 +9359,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.forgetPaths(prefix, { start: at.start, end: at.end });
       return;
     }
+    this.forgetBelow(prefix, at);
+  }
+
+  private forgetBelow(this: Mut<this>, prefix: string, at: Ref<Expr>): void {
     const below = (k: string) => isPath(k) && k !== prefix && covers(prefix, k);
     for (const k of new Set(
       this.state.facts.flatMap((f) =>
@@ -9250,7 +9370,90 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       ),
     ))
       this.state.written.push({ local: k, at: at.start });
-    this.drop((key) => below(key));
+    this.drop((key) => below(key), at.start, at.end);
+  }
+
+  // Copying a mutable reference into a value of type `to` makes a second way to change what it
+  // points at, so what was known below it is forgotten. The reference itself still holds what a
+  // check found it to, and a copy `to` only shares changes nothing.
+  /** @throws {CompileError} */
+  relends(this: Mut<this>, written: Ref<Expr>, to: Type): void {
+    const closure = this.held().captures !== undefined;
+    if (!closure && !this.state.facts.some((f) => f.size > 0)) return;
+    if (!this.cx.tables.typing.holdsMut(to)) return;
+    const now = this.cx.tables.rewrites.getExpr(written.id);
+    const e: Ref<Expr> = now !== undefined ? now : written;
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "unsafe" ||
+      e.kind === "as" ||
+      e.kind === "satisfies"
+    ) {
+      this.relends(e.expr, to);
+    } else if (e.kind === "conditional") {
+      this.relends(e.then, to);
+      this.relends(e.else, to);
+    } else if (e.kind === "binary" && e.op === "??") {
+      this.relends(e.left, to);
+      this.relends(e.right, to);
+    } else if (e.kind === "array") {
+      const r = this.cx.recOf(to);
+      const element =
+        r?.kind === "array" || r?.kind === "fixed" ? r.element : undefined;
+      for (const x of e.elements)
+        if (x !== undefined) this.relendsPart(x, element);
+    } else if (e.kind === "object") {
+      const kind = this.cx.kindOf(to);
+      const named = kind === "object" || kind === "class";
+      for (const p of e.props) {
+        if (p.kind !== "property" && p.kind !== "shorthand") continue;
+        const name = p.kind === "shorthand" ? p.name : keyText(p.key);
+        const field = named
+          ? this.cx.tables.typing.field(to as ObjectType, name)
+          : undefined;
+        if (p.kind === "property") {
+          this.relendsPart(p.value, field?.type);
+          continue;
+        }
+        const id = this.locals().getById(p.id);
+        if (id === undefined) continue;
+        const read: Expr = {
+          id: p.id,
+          kind: "ident",
+          name: p.name,
+          start: p.start,
+          end: p.end,
+        };
+        this.relends(read, field?.type ?? this.cx.localOf(id).type);
+      }
+    } else if (e.kind === "ident" || e.kind === "this" || e.kind === "member") {
+      // Whoever holds a copy of a reference a closure captures may give what it refers to another
+      // member.
+      const id = e.kind === "ident" ? this.locals().get(e) : undefined;
+      if (id !== undefined && this.capturesHas(id) && this.holdsMember(to)) {
+        const name = this.cx.localOf(id).name;
+        this.replacedHere(id);
+        this.state.ownChanges.push({ name, path: "", whole: true });
+      }
+      const key = this.pathKey(e);
+      if (key === undefined) return;
+      const root = key.split(/[.[]/)[0]!;
+      const name = root === "this" ? root : this.cx.localOf(keyId(root)).name;
+      const shown = `${name}${key.slice(root.length as i64)}`;
+      if (this.loopChange(key, "mutably borrow", shown, e, true))
+        this.forgetBelow(key, e);
+    }
+  }
+
+  // A part of a literal, whose own type says what it gives where the literal's doesn't.
+  /** @throws {CompileError} */
+  private relendsPart(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    to: Type | undefined,
+  ): void {
+    const type = to ?? this.types().get(e);
+    if (type !== undefined) this.relends(e, type);
   }
 
   // A call of a function whose result is `x is T` narrows its argument for x to T, and one of a
@@ -9522,6 +9725,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.exprs().coerceAs(a, t, to, "expr.argumentNotAssignable", []);
     });
     this.cx.tables.selfCalls.add(cloneExpr(e));
+    this.selfChanged(e.callee);
     const id = this.instance().id;
     this.calls().set(e, id);
     const written = cloneTypeNode(this.f().returnType!);
@@ -9531,6 +9735,105 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const errorType = this.state.errorType;
     if (errorType !== undefined) this.raise(e, errorType, `'${name}'`);
     return { type: declared, what: `'${name}'` };
+  }
+
+  // A nested function's call of itself makes the changes the function makes to what it captures,
+  // which an earlier check of the body found where they reach what was known at such a call.
+  /** @throws {CompileError} */
+  private selfChanged(this: Mut<this>, at: Ref<Expr>): void {
+    const changes = (
+      this.cx.selfChanges.get(this.f().closure!.node) ?? []
+    ).slice();
+    let known = new Set<string>();
+    if (this.state.knownAtSelf !== undefined)
+      for (const k of this.state.knownAtSelf!) known.add(k);
+    const captures = [...this.held().captures!.keys()];
+    for (const alias of captures) {
+      const name = this.cx.localOf(alias).name;
+      for (const c of changes) {
+        if (c.name !== name || c.assumed === true) continue;
+        this.changesPath(alias, c.path, "change", at);
+        if (c.whole) this.forgetsMember(alias, at);
+      }
+      const root = String(alias);
+      for (const f of this.state.facts)
+        for (const k of f.keys()) if (covers(root, k)) known.add(k);
+      for (const c of changes)
+        if (c.name === name && c.assumed === true)
+          this.drop((k) => k === `${root}${c.path}`, at.start, at.end);
+    }
+    this.state.knownAtSelf = known;
+  }
+
+  // A check after a function's call of itself, refused as already decided by one before the call,
+  // is there because the call may change what that found. The body is checked once more with
+  // nothing known across such a call.
+  private assumesChanged(this: Mut<this>): void {
+    if (this.state.knownAtSelf === undefined) return;
+    const node = this.f().closure!.node;
+    if (this.cx.selfChanges.has(node)) return;
+    let assumed: OwnChange[] = [];
+    for (const k of this.state.knownAtSelf!) {
+      const root = k.split(/[.[]/)[0]!;
+      assumed.push({
+        name: this.cx.localOf(keyId(root)).name,
+        path: k.slice(root.length as i64),
+        whole: false,
+        assumed: true,
+      });
+    }
+    if (assumed.length === 0) return;
+    this.cx.selfChanges.set(node, assumed);
+    this.cx.demanded++;
+  }
+
+  // Once a nested function calling itself is checked, what it changes is known. Changes reaching
+  // what it knew of a capture at a call of itself have the body around it checked again.
+  private changesKnown(this: Mut<this>, lentOn: Ref<Set<string>>): void {
+    if (this.state.knownAtSelf === undefined) return;
+    const node = this.f().closure!.node;
+    let found = (this.cx.selfChanges.get(node) ?? []).slice();
+    const before = found.length;
+    let known = [...this.state.knownAtSelf!];
+    // A capture read as narrowed where the function is made is so at every call of it.
+    for (const r of this.state.narrowReads)
+      if (!isPath(r.local)) known.push(r.local);
+    const captures = [...this.held().captures!.keys()];
+    for (const alias of captures) {
+      const local = { ...this.cx.localOf(alias) };
+      let own = this.state.ownChanges.filter((c) => c.name === local.name);
+      for (const place of lentOn)
+        if (place === String(local.id) || place.startsWith(`${local.id}.`))
+          own.push({
+            name: local.name,
+            path: place.slice(String(local.id).length as i64),
+            whole: false,
+          });
+      for (const c of own) {
+        const cut = c.path.indexOf("[...]");
+        const prefix = `${String(alias)}${cut < 0 ? c.path : c.path.slice(0, cut)}`;
+        if (
+          known.some((k) => covers(prefix, k) && (isPath(k) || c.whole)) &&
+          !found.some(
+            (x) =>
+              x.assumed !== true &&
+              x.name === c.name &&
+              x.path === c.path &&
+              x.whole === c.whole,
+          )
+        )
+          found.push({ ...c });
+      }
+    }
+    if (found.length === before) return;
+    this.cx.selfChanges.set(node, found);
+    this.cx.demanded++;
+  }
+
+  // Whether a variable of this type, or what it refers to, holds one member of several.
+  private holdsMember(this: Mut<this>, t: Type): boolean {
+    const r = this.cx.recOf(t);
+    return this.cx.kindOf(r?.kind === "ref" ? r.to : t) === "union";
   }
 
   // An async nested function's future can't hold another of itself, so calling itself gives that
@@ -9770,6 +10073,44 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   forgetFacts(this: Mut<this>): void {
     this.state.facts.pop();
+    this.lostWith();
+  }
+
+  // What was narrowed only by facts whose scope has ended was lost to that, whatever changed it.
+  lostWith(this: Mut<this>): void {
+    if (this.state.lost.length === 0) return;
+    const levels = this.state.facts.length;
+    this.state.lost = this.state.lost.filter((l) => l.level < levels);
+  }
+
+  // The key `e` would narrow under, whether or not it still can.
+  private writtenKey(this: Mut<this>, e: Ref<Expr>): string | undefined {
+    if (e.kind === "this") return "this";
+    if (e.kind === "ident") {
+      const id = this.locals().get(e);
+      return id === undefined ? undefined : bindingKey(id);
+    }
+    if (e.kind !== "member") return undefined;
+    const root = this.writtenKey(e.object);
+    return root === undefined ? undefined : fieldKey(root, e.name);
+  }
+
+  // Adds to an error at a member of `e` where a check of `e` stopped holding, if one had.
+  explainsLost(this: Mut<this>, e: Ref<Expr>, err: Mut<CompileError>): void {
+    const key = this.writtenKey(e);
+    if (key === undefined || this.factOf(key) !== undefined) return;
+    const last = this.state.lost.findLast((l) => l.key === key);
+    if (last === undefined) return;
+    const root = key.split(/[.[]/)[0]!;
+    const name = root === "this" ? root : this.cx.localOf(keyId(root)).name;
+    err.notes.push(
+      noted(
+        "check.lostNarrowing",
+        [`${name}${key.slice(root.length as i64)}`],
+        last.start,
+        last.end,
+      ),
+    );
   }
 
   // An arrow function: its own type, and its body checked here, where it is written.
@@ -9841,6 +10182,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         move: e.move || owning,
         unsafe,
         self,
+        node: e.id,
         made,
         givesRefs,
         jsThrows,
@@ -10050,9 +10392,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // In an instance, what a type parameter stands for is laid out.
     let fields: Field[] = [];
     for (const [alias, from] of captured) {
-      const changes = this.cx.tables.arenas
-        .instanceOf(innerId)
-        .changed!.has(alias.localId);
+      const lent = lentOnOf(this.cx.tables.arenas, innerId, alias.localId);
+      const changes =
+        lent.length > 0 ||
+        this.cx.tables.arenas.instanceOf(innerId).changed!.has(alias.localId);
+      for (const path of lent)
+        this.changesPath(
+          from === "this" ? from : from.localId,
+          path,
+          "mutably borrow",
+          e,
+        );
       const takes = this.cx.tables.arenas
         .instanceOf(innerId)
         .moved!.has(alias.localId);
@@ -10740,6 +11090,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (known !== undefined) return known.symbol;
     const symbol = this.liftSymbol(name, fn.start);
     used.siblings.set(name, { symbol, env: used.env.slice() });
+    const replaces = this.replacedIn(
+      [fn.body.slice()],
+      [name, ...fn.params.flatMap((p) => patternNames(p.pattern))],
+      used.env,
+      used.siblings,
+      implSymbol,
+    );
     this.liftedAs(
       key,
       name,
@@ -10749,8 +11106,67 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       used.siblings,
       implFrom,
       implSymbol ?? "",
+      replaces,
     );
     return symbol;
+  }
+
+  // The locals lifted functions take that they may give another member: any they do more than
+  // read, or pass on to a function lifted before them that may.
+  private replacedIn(
+    this: Mut<this>,
+    bodies: Ref<Stmt[][]>,
+    names: Ref<string[]>,
+    env: Ref<string[]>,
+    siblings: Ref<Map<string, { symbol: string; env: string[] }>>,
+    impl: string | undefined,
+  ): string[] {
+    let called: string[] = impl !== undefined ? [impl] : [];
+    for (const s of siblings.values()) called.push(s.symbol);
+    const shared = this.takesShared(calledIn(bodies, names));
+    let out: string[] = [];
+    for (const n of env) {
+      const lId = this.lookup(n, undefined)!;
+      const type = this.cx.localOf(lId).type;
+      const mutable = this.cx.localOf(lId).mutable;
+      const r = this.cx.recOf(type);
+      // Lent shared, or as the shared reference it is, so the function can't give it another.
+      if (!(r?.kind === "ref" ? r.mutable : mutable)) continue;
+      let replaced = bodies.some((b) => !onlyReads(b, n, shared));
+      for (const symbol of called) {
+        const body = this.cx.byName.get(symbol);
+        if (body === undefined) continue;
+        const theirs = this.cx.tables.arenas.bodyOf(body).replaces;
+        if (theirs !== undefined && theirs.includes(n)) replaced = true;
+      }
+      if (replaced) out.push(n);
+    }
+    return out;
+  }
+
+  // Which parameters each of these functions of the program takes as `Ref`, with `console` when it
+  // is the global one. A name a local has is left out.
+  private takesShared(
+    this: Mut<this>,
+    called: string[],
+  ): Map<string, boolean[]> {
+    let shared = new Map<string, boolean[]>();
+    for (const n of called) {
+      if (this.lookup(n, undefined) !== undefined) continue;
+      const id = this.cx.byName.get(n);
+      if (n === "console") {
+        if (id === undefined && !this.cx.classes.has(n)) shared.set(n, []);
+        continue;
+      }
+      if (id === undefined) continue;
+      const body = this.cx.tables.arenas.bodyOf(id);
+      if (body.overloads !== undefined) continue;
+      shared.set(
+        n,
+        body.params.map((p) => p.type?.kind === "ref" && p.type.name === "Ref"),
+      );
+    }
+    return shared;
   }
 
   // A group of nested functions that call each other, lifted together when the first of them is
@@ -10786,6 +11202,21 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
             symbol: this.liftSymbol(m.name, m.start),
             env: env.slice(),
           });
+      let bodies: Stmt[][] = [];
+      let declared = names.slice();
+      for (const m of members)
+        if (m.kind === "function" && m.body !== undefined) {
+          bodies.push(m.body.slice());
+          for (const p of m.params)
+            for (const n of patternNames(p.pattern)) declared.push(n);
+        }
+      const replaces = this.replacedIn(
+        bodies,
+        declared,
+        env,
+        siblings,
+        undefined,
+      );
       for (const m of members) {
         if (m.kind !== "function" || m.body === undefined) continue;
         this.liftedAs(
@@ -10797,6 +11228,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           siblings,
           "",
           "",
+          replaces,
         );
       }
     }
@@ -10941,6 +11373,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     siblings: Ref<Map<string, { symbol: string; env: string[] }>>,
     implFrom: string,
     implTo: string,
+    replaces: Ref<string[]>,
   ): void {
     const id = nextId(this.cx.tables.ids);
     walk({ of: "stmts", node: fn.body }, (n) => {
@@ -11030,6 +11463,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       let body = this.cx.tables.arenas.bodyMut(added);
       body.scope = scope;
       body.env = env.slice();
+      body.replaces = replaces.slice();
     }
     this.cx.byName.set(symbol, added);
     this.cx.funcs.push(added);
@@ -11058,6 +11492,20 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const held = this.outsideOf(alias)!;
     let inst = this.instance();
     if (inst.changed !== undefined) inst.changed.add(alias);
+    // A binding lent as the member a check narrowed it to keeps that member.
+    const given = this.types().get(target);
+    const whole =
+      path === "" &&
+      ((action === "assign to" && this.exprsState.updating !== target.id) ||
+        (action === "mutably borrow" &&
+          (given === undefined || this.holdsMember(given))));
+    if (whole) this.replacedHere(alias);
+    if (this.f().closure?.self !== undefined)
+      this.state.ownChanges.push({
+        name: this.cx.localOf(alias).name,
+        path,
+        whole,
+      });
     if (this.state.outer === undefined) return;
     if (held === "this") {
       this.outerChecker().changesThis(path, action, target);
@@ -11359,6 +11807,40 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.raised(at, { from: type, to: errorType, ...wrappers[0]! });
   }
 
+  // Notes the captures among the places a closure's body lent mutably, whether there are any.
+  private lendsOn(this: Mut<this>, places: Ref<Set<string>>): boolean {
+    const captures = this.held().captures;
+    if (captures === undefined || places.size === 0) return false;
+    const changed = this.held().changed;
+    let found = new Map<LocalId, string[]>();
+    for (const [alias, from] of captures) {
+      if (changed !== undefined && changed.has(alias)) continue;
+      const root = from === "this" ? "this" : String(this.cx.localOf(alias).id);
+      let paths: string[] = [];
+      for (const place of places)
+        if (place === root || place.startsWith(`${root}.`))
+          paths.push(place.slice(root.length as i64).split(".[]")[0]!);
+      if (paths.length > 0) found.set(alias, paths);
+    }
+    if (found.size === 0) return false;
+    this.instance().lentOn = found;
+    return true;
+  }
+
+  // What each value borrows from was copied as its call was checked, before replacements inside it
+  // were made or put in place. The move check follows what each part gives by its form, so it
+  // reads the copies as the body's tree now is.
+  private sourcesRebuilt(this: Mut<this>): void {
+    const ids = this.instance().borrowsFrom.ids();
+    for (const id of ids) {
+      const from = this.instance().borrowsFrom.getById(id)!;
+      let now: Expr[] = [];
+      for (const x of from)
+        now.push(rebuiltExpr(cloneExpr(x), this.cx.tables.rewrites));
+      this.instance().borrowsFrom.setValueById(id, now);
+    }
+  }
+
   // The body as this check read it, kept apart, when the check read or made a replacement the
   // body's tree doesn't hold: its own, another instance's since the tree was rebuilt, or one
   // left by a check that stopped part way. The tree holds the first lowering and stays as it
@@ -11382,9 +11864,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.cx.tables.arenas.instanceMut(this.state.instanceId).lowered = at;
   }
 
-  // The move check of this body. It changes the tables the body and its instance are kept in, so
-  // both are taken out while it runs, leaving stand-ins with what a call of the body by itself
-  // reads: its signature, whether it keeps what it is lent, and what it captures.
+  // Runs the move check. A generic body passed it with nothing known of its type parameters, so an
+  // error about a copy only an instance makes says which calls asked for that instance.
   /** @throws {CompileError} */
   movesChecked(
     this: Mut<this>,
@@ -11396,6 +11877,34 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     preempts: Set<usize>;
     moves: Set<usize>;
     lentAcross: Set<usize>;
+    lentOn: Set<string>;
+  } {
+    try {
+      return this.movesRun(origins);
+    } catch (e) {
+      if (!(e instanceof CompileError) || e.code !== "E0204") throw e;
+      let named = e.clone();
+      const id = this.instance().id;
+      named.notes = named.notes.concat(this.cx.instancing().askedFor(id));
+      throw named;
+    }
+  }
+
+  // The move check of this body. It changes the tables the body and its instance are kept in, so
+  // both are taken out while it runs, leaving stand-ins with what a call of the body by itself
+  // reads: its signature, whether it keeps what it is lent, and what it captures.
+  /** @throws {CompileError} */
+  movesRun(
+    this: Mut<this>,
+    origins: Origin[],
+  ): {
+    captures: Set<LocalId>;
+    consumes: Set<usize>;
+    keeps: boolean;
+    preempts: Set<usize>;
+    moves: Set<usize>;
+    lentAcross: Set<usize>;
+    lentOn: Set<string>;
   } {
     const mark = timingStart(this.cx.tables);
     const instanceId = this.instance().id;
@@ -11522,6 +12031,15 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       outside === undefined ||
       outside === "this" ||
       this.state.outer === undefined
+    )
+      return undefined;
+    // One a function calling itself replaces is no longer as it was where the function was made.
+    const node = this.f().closure!.node;
+    const name = this.cx.localOf(lId).name;
+    if (
+      (this.cx.selfChanges.get(node) ?? []).some(
+        (c) => c.whole && c.name === name,
+      )
     )
       return undefined;
     return !this.outerChecker().reassigned(outside)

@@ -7,22 +7,37 @@
 #include <stdlib.h>
 #include <string.h>
 
+// A transaction Database.begin began or is about to, counted: its Transaction, each statement run
+// in it and the connection it is open on hold a count. gone is set once nobody will end it, by a
+// thread that may not hold the connection's lock. undone says a rollback ended it. handed is set
+// once begin's caller has the Transaction: until then another task's statement can't know of it,
+// so it steps aside for one, begun saying whether SQLite has it open.
+typedef struct {
+  int64_t refs;
+  int32_t gone, undone, handed, begun;
+} fsh_sqlite_tx;
+
 // A connection, counted: each Database sharing it, each statement made from it and each job
 // running on it holds a count, and the last release closes it. db is NULL once close() has run.
 // lock is held for a whole statement's run, so tasks sharing a connection take turns at it.
 // error is the runtime's own message for the last failure, or NULL when SQLite holds it. before
-// is the connection's total changes as a run began.
+// is the connection's total changes as a run began. open is the transaction Database.begin has
+// open on it, and abandoned is set when that one may be gone, for whoever has the lock to see.
 typedef struct {
   sqlite3 *db;
   pthread_mutex_t lock;
   int64_t refs;
   const char *error;
   int before;
+  fsh_sqlite_tx *open;
+  int32_t abandoned;
 } fsh_sqlite_db;
 
-// A statement, counted like its connection, which it holds a count of, and the JSON of a row.
+// A statement, counted like its connection, which it holds a count of, the transaction it may run
+// in alone, or NULL, and the JSON of a row.
 typedef struct {
   fsh_sqlite_db *db;
+  fsh_sqlite_tx *tx;
   sqlite3_stmt *stmt;
   int64_t refs;
   char *row;
@@ -32,6 +47,7 @@ typedef struct {
 // Handles cross to Fish as integers: a blocking task may hold a number, never a raw pointer.
 static fsh_sqlite_db *fsh_sqlite_db_of(int64_t handle) { return (fsh_sqlite_db *)(intptr_t)handle; }
 static fsh_sqlite_stmt *fsh_sqlite_stmt_of(int64_t handle) { return (fsh_sqlite_stmt *)(intptr_t)handle; }
+static fsh_sqlite_tx *fsh_sqlite_tx_of(int64_t handle) { return (fsh_sqlite_tx *)(intptr_t)handle; }
 
 static void *fsh_sqlite_grow(void *p, size_t n) {
   void *q = realloc(p, n ? n : 1);
@@ -49,8 +65,103 @@ int64_t fsh_rt_sqlite_database(void) {
   d->refs = 1;
   d->error = NULL;
   d->before = 0;
+  d->open = NULL;
+  d->abandoned = 0;
   pthread_mutex_init(&d->lock, NULL);
   return (int64_t)(intptr_t)d;
+}
+
+int64_t fsh_rt_sqlite_transaction(void) {
+  fsh_sqlite_tx *t = fsh_sqlite_grow(NULL, sizeof *t);
+  *t = (fsh_sqlite_tx){ 1, 0, 0, 0, 0 };
+  return (int64_t)(intptr_t)t;
+}
+
+void fsh_rt_sqlite_transaction_release(int64_t handle) {
+  fsh_sqlite_tx *t = fsh_sqlite_tx_of(handle);
+  if (t && __atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) free(t);
+}
+
+// With the lock held: the transaction open on the connection has ended.
+static void fsh_sqlite_ended(fsh_sqlite_db *d) {
+  fsh_sqlite_tx *t = d->open;
+  d->open = NULL;
+  fsh_rt_sqlite_transaction_release((int64_t)(intptr_t)t);
+}
+
+static int fsh_sqlite_handed(fsh_sqlite_tx *t) { return __atomic_load_n(&t->handed, __ATOMIC_SEQ_CST); }
+
+// SQLite rolled back, by a statement's failure or the program's own SQL. A transaction not yet
+// handed over has ended with it: a COMMIT to step aside would end whatever the program begins
+// next, and its owner would run its statements outside one.
+static void fsh_sqlite_rolled_back(void *db) {
+  fsh_sqlite_db *d = db;
+  if (d->open && !fsh_sqlite_handed(d->open)) d->open->begun = 0;
+}
+
+// With the lock held: ends a transaction not yet handed over, which holds nothing, as no statement
+// has run in it. By COMMIT, since a ROLLBACK would undo a RETURNING another task is still reading.
+static void fsh_sqlite_step_aside(fsh_sqlite_db *d) {
+  // The program's own COMMIT ends it with no rollback to hear of.
+  if (d->open->begun && (sqlite3_get_autocommit(d->db) || sqlite3_exec(d->db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK)) d->open->begun = 0;
+}
+
+// With the lock held: rolls back the open transaction, giving SQLite's result code. One a failed
+// statement or the program's own SQL ended before is only forgotten.
+static int fsh_sqlite_undo(fsh_sqlite_db *d) {
+  if (!fsh_sqlite_handed(d->open)) fsh_sqlite_step_aside(d);
+  if (!d->open->begun) {
+    d->open->undone = 1;
+    fsh_sqlite_ended(d);
+    return SQLITE_OK;
+  }
+  // One that couldn't step aside is tried again as the next statement takes the lock.
+  if (!fsh_sqlite_handed(d->open)) return SQLITE_BUSY;
+  int rc = sqlite3_exec(d->db, "ROLLBACK", NULL, NULL, NULL);
+  if (rc == SQLITE_OK) d->open->undone = 1;
+  if (sqlite3_get_autocommit(d->db)) fsh_sqlite_ended(d);
+  return rc & 0xff;
+}
+
+// With the lock held: rolls back a transaction nobody will end, so no statement but its own ever
+// runs inside it.
+static void fsh_sqlite_sweep(fsh_sqlite_db *d) {
+  __atomic_store_n(&d->abandoned, 0, __ATOMIC_SEQ_CST);
+  if (d->db && d->open && __atomic_load_n(&d->open->gone, __ATOMIC_SEQ_CST)) fsh_sqlite_undo(d);
+}
+
+// Gives the lock back. A transaction abandoned while it was held is rolled back here, since the
+// thread that abandoned it didn't wait: before the unlock, or after it for one that found the lock
+// still held just past the sweep. Whoever has taken it since sweeps in its turn.
+static void fsh_sqlite_give(fsh_sqlite_db *d) {
+  do {
+    fsh_sqlite_sweep(d);
+    pthread_mutex_unlock(&d->lock);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  } while (__atomic_load_n(&d->abandoned, __ATOMIC_SEQ_CST) && pthread_mutex_trylock(&d->lock) == 0);
+}
+
+// Begin's caller has the Transaction, so statements run inside it from here on.
+void fsh_rt_sqlite_hand_over(int64_t transaction) {
+  __atomic_store_n(&fsh_sqlite_tx_of(transaction)->handed, 1, __ATOMIC_SEQ_CST);
+}
+
+// Marks the transaction for whoever takes the lock next to roll back, as the caller's own job will.
+void fsh_rt_sqlite_forsake(int64_t transaction) {
+  __atomic_store_n(&fsh_sqlite_tx_of(transaction)->gone, 1, __ATOMIC_SEQ_CST);
+}
+
+// Says nobody will end the transaction, never waiting for the connection: a BEGIN not run yet
+// won't, a statement of it still queued is refused, and one open is rolled back now, or by the
+// statement running as it ends.
+// ponytail: on an idle connection the ROLLBACK runs on the calling thread; undoing a transaction
+// that spilled many pages reads them back there, so hand it to the pool if that ever shows.
+void fsh_rt_sqlite_abandon(int64_t handle, int64_t transaction) {
+  fsh_sqlite_db *d = fsh_sqlite_db_of(handle);
+  fsh_rt_sqlite_forsake(transaction);
+  __atomic_store_n(&d->abandoned, 1, __ATOMIC_SEQ_CST);
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  if (pthread_mutex_trylock(&d->lock) == 0) fsh_sqlite_give(d);
 }
 
 // Opens the file at path, made if it isn't there unless readonly, or a database in memory for
@@ -60,6 +171,7 @@ int64_t fsh_rt_sqlite_open(int64_t handle, const char *path, int64_t readonly, i
   fsh_sqlite_db *d = fsh_sqlite_db_of(handle);
   int flags = readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
   int rc = sqlite3_open_v2(path, &d->db, flags | SQLITE_OPEN_FULLMUTEX, NULL);
+  if (rc == SQLITE_OK) sqlite3_rollback_hook(d->db, fsh_sqlite_rolled_back, d);
   if (rc == SQLITE_OK) sqlite3_busy_timeout(d->db, timeout > INT_MAX ? INT_MAX : (int)timeout);
   if (rc == SQLITE_OK && wal) rc = sqlite3_exec(d->db, "pragma journal_mode = wal", NULL, NULL, NULL);
   return rc & 0xff;
@@ -79,6 +191,7 @@ void fsh_rt_sqlite_release(int64_t handle) {
   fsh_sqlite_db *d = fsh_sqlite_db_of(handle);
   if (__atomic_sub_fetch(&d->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
   sqlite3_close_v2(d->db);
+  fsh_sqlite_ended(d);
   pthread_mutex_destroy(&d->lock);
   free(d);
 }
@@ -90,12 +203,13 @@ void fsh_rt_sqlite_close(int64_t handle) {
   pthread_mutex_lock(&d->lock);
   sqlite3_close_v2(d->db);
   d->db = NULL;
-  pthread_mutex_unlock(&d->lock);
+  fsh_sqlite_give(d);
 }
 
 int64_t fsh_rt_sqlite_statement(int64_t handle) {
   fsh_sqlite_stmt *s = fsh_sqlite_grow(NULL, sizeof *s);
   s->db = fsh_sqlite_db_of(handle);
+  s->tx = NULL;
   s->stmt = NULL;
   s->refs = 1;
   s->row = NULL;
@@ -103,6 +217,15 @@ int64_t fsh_rt_sqlite_statement(int64_t handle) {
   s->cap = 0;
   fsh_rt_sqlite_retain(handle);
   return (int64_t)(intptr_t)s;
+}
+
+// A statement that runs inside the transaction or not at all.
+int64_t fsh_rt_sqlite_statement_in(int64_t handle, int64_t transaction) {
+  int64_t made = fsh_rt_sqlite_statement(handle);
+  fsh_sqlite_tx *t = fsh_sqlite_tx_of(transaction);
+  __atomic_add_fetch(&t->refs, 1, __ATOMIC_RELAXED);
+  fsh_sqlite_stmt_of(made)->tx = t;
+  return made;
 }
 
 void fsh_rt_sqlite_statement_retain(int64_t handle) {
@@ -114,7 +237,7 @@ void fsh_rt_sqlite_finalize(int64_t handle) {
   pthread_mutex_lock(&s->db->lock);
   sqlite3_finalize(s->stmt);
   s->stmt = NULL;
-  pthread_mutex_unlock(&s->db->lock);
+  fsh_sqlite_give(s->db);
 }
 
 void fsh_rt_sqlite_statement_release(int64_t handle) {
@@ -125,6 +248,7 @@ void fsh_rt_sqlite_statement_release(int64_t handle) {
   // program ever stalls there. One closed, or made for a single run, never waits.
   if (s->stmt) fsh_rt_sqlite_finalize(handle);
   free(s->row);
+  fsh_rt_sqlite_transaction_release((int64_t)(intptr_t)s->tx);
   fsh_rt_sqlite_release((int64_t)(intptr_t)s->db);
   free(s);
 }
@@ -134,11 +258,15 @@ void fsh_rt_sqlite_statement_release(int64_t handle) {
 int64_t fsh_rt_sqlite_lock(int64_t handle) {
   fsh_sqlite_db *d = fsh_sqlite_stmt_of(handle)->db;
   pthread_mutex_lock(&d->lock);
+  fsh_sqlite_sweep(d);
   d->error = NULL;
   if (!d->db) {
     d->error = "the database is closed; open it again with Database.open";
     return SQLITE_MISUSE;
   }
+  if (d->open && !fsh_sqlite_handed(d->open)) fsh_sqlite_step_aside(d);
+  // One that stepped aside takes its place again, unless the program's own SQL has a transaction.
+  else if (d->open && !d->open->begun && sqlite3_get_autocommit(d->db)) d->open->begun = sqlite3_exec(d->db, "BEGIN", NULL, NULL, NULL) == SQLITE_OK;
   d->before = sqlite3_total_changes(d->db);
   return SQLITE_OK;
 }
@@ -152,12 +280,69 @@ void fsh_rt_sqlite_unlock(int64_t handle, int64_t finalize) {
     sqlite3_finalize(s->stmt);
     s->stmt = NULL;
   } else if (finalize == 0 && s->stmt) sqlite3_reset(s->stmt);
-  pthread_mutex_unlock(&s->db->lock);
+  fsh_sqlite_give(s->db);
+}
+
+// Whether the statement may run now: one of a transaction that has ended would commit alone.
+static int fsh_sqlite_inside(fsh_sqlite_stmt *s) {
+  if (!s->tx || (s->db->open == s->tx && s->tx->begun)) return 1;
+  s->db->error = s->db->open == s->tx ? "cannot start a transaction within a transaction" : "the transaction has ended; begin another with Database.begin";
+  return 0;
+}
+
+// Begins the statement's transaction, unless whoever asked for it has gone.
+int64_t fsh_rt_sqlite_begin(int64_t handle) {
+  fsh_sqlite_stmt *s = fsh_sqlite_stmt_of(handle);
+  fsh_sqlite_db *d = s->db;
+  if (__atomic_load_n(&s->tx->gone, __ATOMIC_SEQ_CST)) return SQLITE_ABORT;
+  if (d->open && !d->open->begun) {
+    d->error = "cannot start a transaction within a transaction";
+    return SQLITE_ERROR;
+  }
+  int rc = sqlite3_exec(d->db, "BEGIN", NULL, NULL, NULL);
+  if (rc != SQLITE_OK) return rc & 0xff;
+  // One still marked open was ended by SQLite or the program's own SQL, as BEGIN went through.
+  fsh_sqlite_ended(d);
+  __atomic_add_fetch(&s->tx->refs, 1, __ATOMIC_RELAXED);
+  d->open = s->tx;
+  d->open->begun = 1;
+  return SQLITE_OK;
+}
+
+int64_t fsh_rt_sqlite_commit(int64_t handle) {
+  fsh_sqlite_stmt *s = fsh_sqlite_stmt_of(handle);
+  if (!fsh_sqlite_inside(s)) return SQLITE_MISUSE;
+  int rc = sqlite3_exec(s->db->db, "COMMIT", NULL, NULL, NULL);
+  if (rc == SQLITE_OK) fsh_sqlite_ended(s->db);
+  return rc & 0xff;
+}
+
+// Reports how the rollback of an abandoned transaction went, taking the lock having run it.
+int64_t fsh_rt_sqlite_rollback(int64_t handle) {
+  fsh_sqlite_stmt *s = fsh_sqlite_stmt_of(handle);
+  if (s->tx->undone) return SQLITE_OK;
+  if (s->db->open == s->tx) return fsh_sqlite_undo(s->db);
+  s->db->error = "cannot rollback - no transaction is active";
+  return SQLITE_ERROR;
+}
+
+// Rolls back what a script that failed left open. idle is fsh_rt_sqlite_idle's answer from before
+// the script, so a transaction it didn't begin is left alone.
+void fsh_rt_sqlite_restore(int64_t handle, int64_t idle) {
+  sqlite3 *db = fsh_sqlite_stmt_of(handle)->db->db;
+  if (idle && db && !sqlite3_get_autocommit(db)) sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+}
+
+// Whether no transaction is open on the connection.
+int64_t fsh_rt_sqlite_idle(int64_t handle) {
+  sqlite3 *db = fsh_sqlite_stmt_of(handle)->db->db;
+  return db && sqlite3_get_autocommit(db);
 }
 
 int64_t fsh_rt_sqlite_prepare(int64_t handle, const char *sql, int64_t length) {
   fsh_sqlite_stmt *s = fsh_sqlite_stmt_of(handle);
   fsh_sqlite_db *d = s->db;
+  if (!fsh_sqlite_inside(s)) return SQLITE_MISUSE;
   if (length > INT_MAX) {
     d->error = "the SQL is longer than SQLite reads";
     return SQLITE_TOOBIG;
@@ -183,7 +368,9 @@ int64_t fsh_rt_sqlite_prepare(int64_t handle, const char *sql, int64_t length) {
 
 // Runs every statement in sql, stopping at the first that fails, under the lock a run holds.
 int64_t fsh_rt_sqlite_exec(int64_t handle, const char *sql) {
-  return sqlite3_exec(fsh_sqlite_stmt_of(handle)->db->db, sql, NULL, NULL, NULL) & 0xff;
+  fsh_sqlite_stmt *s = fsh_sqlite_stmt_of(handle);
+  if (!fsh_sqlite_inside(s)) return SQLITE_MISUSE;
+  return sqlite3_exec(s->db->db, sql, NULL, NULL, NULL) & 0xff;
 }
 
 // Readies a statement kept from an earlier run for another, its parameters all NULL again.

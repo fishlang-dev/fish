@@ -38,7 +38,7 @@ import type {
 } from "./typing.fsh";
 import { typeParamsOf } from "./generics.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { isAsyncIteratorKey, isIteratorKey } from "./keys.fsh";
+import { isAsyncIteratorKey, isIteratorKey, unknownKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import {
   parseArgsArgs,
@@ -56,7 +56,7 @@ import {
 } from "./tomlread.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { foreignDefaults, holdsNull } from "./defaults.fsh";
-import type { BodyId, LocalId, Body } from "./arenas.fsh";
+import { type BodyId, type LocalId, type Body, lentOnOf } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import {
@@ -1482,6 +1482,7 @@ export class Calls<C extends Context> {
     let given: (Type | undefined)[] = [];
     for (let i: usize = 0; i < e.args.length; i++) {
       const a: Ref<Expr> = e.args[i]!;
+      this.meetsLater(a);
       given.push(
         this.isArrowNow(a)
           ? undefined
@@ -1600,6 +1601,19 @@ export class Calls<C extends Context> {
       this.expecting().borrowsAt(e, sources);
     }
     return { type, what: `'${target.name}'` };
+  }
+
+  // A literal given to a function copies references as the parameter it is met with then says,
+  // which may only share them.
+  private meetsLater(this: Mut<this>, a: Ref<Expr>): void {
+    if (a.kind !== "object" && a.kind !== "array") return;
+    this.ctx.exprsState.meets.set(a.id, "void");
+    if (a.kind === "array") {
+      for (const x of a.elements) if (x !== undefined) this.meetsLater(x);
+      return;
+    }
+    for (const p of a.props)
+      if (p.kind === "property") this.meetsLater(p.value);
   }
 
   // Whether an expression, as checking has it so far, is an arrow.
@@ -2137,6 +2151,11 @@ export class Calls<C extends Context> {
       const changed = this.ctx.view().arenas.instanceOf(called).changed;
       if (changed !== undefined && changed.has(alias))
         this.ctx.exprsChangesLocal(mine, "", "change", at, false);
+      for (const path of lentOnOf(this.ctx.view().arenas, called, alias))
+        this.ctx.changesPath(mine, path, "mutably borrow", at);
+      const replaced = this.ctx.view().arenas.instanceOf(called).replaced;
+      if (replaced !== undefined && replaced.has(alias))
+        this.ctx.replaces(mine, at);
       env.push(mine);
     }
     this.ctx.envOf(e, called, env);
@@ -2443,6 +2462,21 @@ export class Calls<C extends Context> {
     return true;
   }
 
+  // Whether a value of type `t` may be a Router, or a class extending one.
+  private mayRoute(t: Type): boolean {
+    const typing = this.typing();
+    let left: Type[] = [t];
+    while (left.length > 0) {
+      const c = left.pop()!;
+      const r = recOf(typing, c);
+      if (r?.kind === "param" || /^(State)?Router\b/.test(typing.show(c)))
+        return true;
+      if (r?.kind === "union") for (const m of r.members) left.push(m);
+      if (r?.kind === "class" && r.base !== undefined) left.push(r.base);
+    }
+    return false;
+  }
+
   // `o[K]` on an object or an instance, with a key known while compiling, reads the field it names.
   /** @throws {CompileError} */
   private keyRead(
@@ -2464,6 +2498,9 @@ export class Calls<C extends Context> {
       return false;
     notByHand(e);
     const name = this.ctx.knownKey(e.index);
+    // What a dependency may do is read off the names it writes, so this one is written as a name.
+    if (name === "static" && this.mayRoute(object))
+      throw unknownKey(e.index, "keys.static", []);
     if (name === DISPOSE || name === ASYNC_DISPOSE)
       throw disposedByHand(e, name === ASYNC_DISPOSE);
     if (name.startsWith("#"))

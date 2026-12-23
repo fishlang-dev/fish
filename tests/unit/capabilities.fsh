@@ -3,7 +3,21 @@
 import { spawnSync } from "std:child_process";
 import { mkdirSync, writeFileSync } from "std:fs";
 import { dirname, join } from "std:path";
-import { fishcPath, removed, scratch, text } from "./support.fsh";
+import {
+  fishcPath,
+  read,
+  removed,
+  root,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
+import {
+  moduleNeeds,
+  preludeNames,
+  preludeNeeds,
+} from "../../src/capabilities.fsh";
+import { STD_MODULES, STD_VALUES } from "../../src/std.fsh";
 
 // A check's exit code and the first line of its stderr.
 type Got = { code: i64; err: string };
@@ -333,4 +347,176 @@ test(
     removed(root);
   },
   { timeout: 60_000 },
+);
+
+// The names a std module's source exports.
+function namesIn(src: string): string[] {
+  let names: string[] = [];
+  for (const m of src.matchAll(
+    /^export (?:abstract )?(?:async )?(?:function\*?|class|const|let) +([A-Za-z_$][\w$]*)/gm,
+  ))
+    names.push(m[1]);
+  for (const m of src.matchAll(/^export \{([^}]*)\}/gm))
+    for (const part of m[1].split(",")) {
+      const words = part.trim().split(" ");
+      if (words[0] !== "" && words[0] !== "type")
+        names.push(words[words.length - 1]);
+    }
+  return names;
+}
+
+test("every std module, Bun member and prelude name says which capabilities it needs", () => {
+  let missing: string[] = [];
+  for (const module of Object.keys(STD_MODULES)) {
+    if (moduleNeeds(module, "*") === undefined) missing.push(module);
+    // A module listed whole answers for any name; one listed by member only for those it lists.
+    let members = namesIn(STD_MODULES[module]!);
+    const values = STD_VALUES[module];
+    if (values !== undefined)
+      for (const name of Object.keys(values!)) members.push(name);
+    for (const name of members)
+      if (moduleNeeds(module, name) === undefined)
+        missing.push(`${module}.${name}`);
+  }
+  for (const name of preludeNames())
+    if (!name.startsWith("__") && preludeNeeds(name) === undefined)
+      missing.push(name);
+  // The built-ins that are values, and the sockets, whose methods are the checker's.
+  const builtins = read(join(root(), "src/std/builtins.d.ts"));
+  for (const m of builtins.matchAll(
+    /^declare (?:function|var|class) ([\w$]+)|^interface ([\w$]+) \{\}/gm,
+  )) {
+    const name = m[1] ?? m[2] ?? "";
+    if (preludeNeeds(name) === undefined) missing.push(name);
+  }
+  same(missing.join(" "), "", "std's names no table in capabilities.fsh has");
+  assert(
+    preludeNames().size > 100 && preludeNames().has("fetch"),
+    "std's prelude names were read",
+  );
+});
+
+// A class with no private member can be made by an object literal wherever a type naming it is.
+test("no type of std names a class that reaches outside and can be made by an object literal", () => {
+  let made: string[] = [];
+  const modules = Object.keys(STD_MODULES);
+  for (const module of modules)
+    for (const c of STD_MODULES[module]!.matchAll(
+      /^export class (\w+)[^\n]*\{\n(.*?)^\}/gms,
+    ))
+      if (
+        (moduleNeeds(module, c[1]) ?? []).length > 0 &&
+        !/^  (?:readonly )?(?:private |#)/m.test(c[2])
+      )
+        made.push(c[1]);
+  assert(made.includes("ShellPromise"), `classes were read: ${made.join(" ")}`);
+  let named: string[] = [];
+  for (const module of modules)
+    for (const t of STD_MODULES[module]!.matchAll(
+      /^export (?:type|interface) (\w+)[^;{]*(?:\{.*?^\}|;)/gms,
+    ))
+      for (const word of t[0].split(/\W+/))
+        if (
+          made.includes(word) &&
+          (moduleNeeds(module, t[1]) ?? []).length === 0
+        )
+          named.push(`${module}.${t[1]} names ${word}`);
+  same(named.join(", "), "", "std's types naming one");
+});
+
+test("a part of std is held to what it needs, however it is imported", () => {
+  const needs = (module: string, name: string): string => {
+    const found = moduleNeeds(module, name);
+    return found === undefined ? "unknown" : found.join(" ");
+  };
+  same(needs("Bun", "$"), "spawn", "Bun's shell");
+  same(needs("cli", "openExternal"), "spawn", "a browser opened");
+  same(needs("cli", "table"), "unknown", "a member std doesn't have");
+  same(needs("kv", "KvStore"), "fs", "the key-value store");
+  same(needs("http", "createServer"), "net", "node:http's server");
+  same(needs("math", "gcd"), "", "arithmetic");
+  same(needs("process", "*"), "spawn fs net", "a module whole");
+  same(needs("nothing", "x"), "unknown", "no such module");
+});
+
+// `src` as the dependency of a program calling its `one`, stating no capabilities.
+function contained(src: string): Got {
+  const dir = scratch("fish-caps-");
+  pkg(dir, "dep", `capabilities = []`, "", "lib.fsh", src);
+  const app = pkg(
+    dir,
+    "app",
+    "",
+    `dep = { path = "../dep" }\n`,
+    "main.fsh",
+    `import { one } from "dep";\nfunction main(): void { one(); }\n`,
+  );
+  const got = check(app);
+  removed(dir);
+  return got;
+}
+
+test(
+  "a dependency is refused for each part of std that reaches outside, and not for the rest",
+  () => {
+    const cases: [string, string, string][] = [
+      ["fs", "KvStore", `import { KvStore } from "std:kv";`],
+      ["fs", "Mmap", `import { Mmap } from "std:mmap";`],
+      ["net", "createServer", `import { createServer } from "node:http";`],
+      ["net", "lookup", `import { lookup } from "node:dns/promises";`],
+      ["spawn", "openExternal", `import { openExternal } from "std:cli";`],
+      ["net", "WebSocket", ""],
+      ["net", "UnixStream", ""],
+      ["net", "EventSource", ""],
+    ];
+    for (const [need, name, from] of cases) {
+      const used =
+        name === "UnixStream"
+          ? `async () => { try { const _s = await UnixStream.connect("/x"); } catch { } }`
+          : name === "KvStore" || name === "Mmap"
+            ? `() => { try { const _s = ${name}.open("/x"); } catch { } }`
+            : name === "WebSocket" || name === "EventSource"
+              ? `() => { const _s = new ${name}("ws://x"); }`
+              : name;
+      refuses(
+        contained(
+          `${from}\nexport function one(): void { const _f = ${used}; }\n`,
+        ),
+        `the package 'dep' uses ${need} here, by '${name}'`,
+        name,
+      );
+    }
+    refuses(
+      contained(
+        `import { $ } from "bun";\nexport function one(): void { const _r = $\`true\`; }\n`,
+      ),
+      "the package 'dep' uses spawn here, by importing 'bun'",
+      "Bun's shell",
+    );
+    const from = `import { existsSync } from "node:fs";\nfunction look(): boolean { return existsSync("/"); }\n`;
+    const one = `export function one(): void {}\n`;
+    for (const made of [
+      "const found = look();",
+      "const found = [look()];",
+      "namespace N { export const found = look(); }",
+    ])
+      refuses(
+        contained(`${from}${made}\n${one}`),
+        "the package 'dep' uses fs here, by 'existsSync'",
+        made,
+      );
+    for (const made of [
+      "const later = () => look();",
+      "const later = lazy(() => look());",
+      "namespace N { export function later(): boolean { return look(); } }",
+    ])
+      passes(contained(`${from}${made}\n${one}`), made);
+    passes(
+      contained(
+        `import { gcd } from "std:math";\nimport * as cli from "std:cli";\nimport { parseDotenv } from "std:env";\nexport function one(): void { console.log(gcd(4, 6), cli.displayWidth("x"), parseDotenv("").size); }\n`,
+      ),
+      "pure parts of std, one of a module that also starts processes",
+    );
+  },
+  { timeout: 120_000 },
 );

@@ -1,0 +1,6 @@
+[package]
+name = "capabilities-stdin-name"
+version = "0.1.0"
+
+[dependencies]
+files = { path = "files" }

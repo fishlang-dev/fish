@@ -594,6 +594,11 @@ export class Expecting<C extends Context> {
   /** @throws {CompileError} */
   private expectMade(this: Mut<this>, e: Ref<Expr>, given: Type): void {
     let t = given;
+    if (
+      (e.kind === "object" || e.kind === "array") &&
+      this.typing().holdsRef(t)
+    )
+      this.ctx.exprsState.meets.set(e.id, t);
     const r = recOf(this.typing(), t);
     if (e.kind === "arrow" && r?.kind === "function")
       this.ctx.exprsState.expecting.setId(e.id, t as FunctionType);
@@ -1150,6 +1155,7 @@ export class Expecting<C extends Context> {
         this.ctx.enterArm();
         try {
           this.pattern(arm.pattern, subject, !owning, arm.guard !== undefined);
+          this.bindingsRelend(arm.pattern, e.subject, subject);
           if (arm.guard !== undefined) this.ctx.condition(arm.guard);
           if (arm.body.kind === "block") {
             let gives = this.ctx.block(arm.body, wanted);
@@ -2056,6 +2062,25 @@ export class Expecting<C extends Context> {
       }
       default:
         throw unsupported("unsupported.patternsOfKind", p, [p.kind]);
+    }
+  }
+
+  // A name bound to a mutable reference inside the matched value is a copy of that reference.
+  /** @throws {CompileError} */
+  bindingsRelend(
+    this: Mut<this>,
+    p: Ref<Pattern>,
+    subject: Ref<Expr>,
+    type: Type,
+  ): void {
+    for (const b of bindings(p)) {
+      const id = this.ctx.held().locals.getById(b.id);
+      if (id === undefined) continue;
+      const bound = this.ctx.view().arenas.localOf(id).type;
+      if (this.typing().holdsMut(bound)) {
+        this.ctx.relends(subject, type);
+        return;
+      }
     }
   }
 

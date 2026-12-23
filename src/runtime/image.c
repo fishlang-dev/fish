@@ -47,6 +47,8 @@ static fsh_image_run *fsh_image_limit(int64_t width, int64_t height, int64_t mos
 // pixels is refused before its pixels are allocated.
 fsh_image_run *fsh_rt_image_decode(const uint8_t *data, int64_t length, int64_t most, int64_t *result) {
   memset(result, 0, sizeof(int64_t) * 4);
+  // A caller's limit past what memory can address would let the byte counts below wrap.
+  if (most > (int64_t)(PTRDIFF_MAX / 4)) most = (int64_t)(PTRDIFF_MAX / 4);
   if (length >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff) {
     // TurboJPEG's version 2 calls, which 3 keeps, so distributions still on 2 build it too.
     tjhandle tj = tjInitDecompress();
@@ -119,6 +121,8 @@ fsh_image_run *fsh_rt_image_decode(const uint8_t *data, int64_t length, int64_t 
 // dropped.
 fsh_image_run *fsh_rt_image_encode(int64_t format, const uint8_t *pixels, int64_t width, int64_t height, int64_t quality, int64_t lossless, int64_t *result) {
   memset(result, 0, sizeof(int64_t) * 4);
+  // The codecs take each side as an int, and a row's bytes too.
+  if (width > INT32_MAX / 4 || height > INT32_MAX) return fsh_image_failed("the image's sides are too large to encode", result);
   if (format == 0) {
     tjhandle tj = tjInitCompress();
     if (!tj) return fsh_image_failed("the JPEG encoder couldn't start", result);
@@ -154,11 +158,13 @@ fsh_image_run *fsh_rt_image_encode(int64_t format, const uint8_t *pixels, int64_
     result[3] = (int64_t)n;
     return fsh_image_owned(out, (int64_t)n);
   }
+  static const char *refused = "WebP can't encode the image; each side must be at most 16383 pixels";
+  if (width > WEBP_MAX_DIMENSION || height > WEBP_MAX_DIMENSION) return fsh_image_failed(refused, result);
   uint8_t *out = NULL;
   size_t n = lossless ? WebPEncodeLosslessRGBA(pixels, (int)width, (int)height, (int)width * 4, &out) : WebPEncodeRGBA(pixels, (int)width, (int)height, (int)width * 4, (float)quality, &out);
   if (n == 0) {
     WebPFree(out);
-    return fsh_image_failed("WebP can't encode the image; each side must be at most 16383 pixels", result);
+    return fsh_image_failed(refused, result);
   }
   uint8_t *copy = fsh_image_alloc(n);
   memcpy(copy, out, n);

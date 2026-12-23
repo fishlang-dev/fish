@@ -57,7 +57,7 @@ import {
   soleOf,
 } from "./places.fsh";
 import { Transfers } from "./transfers.fsh";
-import { captured, counting, proven } from "./bounds.fsh";
+import { captured, counting, lending, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
@@ -1604,8 +1604,10 @@ export class Statements<H extends CodegenHost> {
     const array = this.host.loc(loop.xs).type;
     const held = this.host.referent(array);
     if (!natural || this.host.recOf(held)?.kind !== "array") return;
-    if (captured(this.host.statementsAt(this.host.current), loop.name)) return;
-    const found = proven(s, this.host.tree(), loop);
+    const at = this.host.current;
+    if (captured(this.host.tables.arenas, at, loop.xs)) return;
+    const lent = lending(this.host.tables.arenas, at, loop.xs);
+    const found = proven(s, this.host.tree(), loop, lent);
     for (const id of found) this.host.proven.add(id);
   }
 

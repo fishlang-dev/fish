@@ -259,18 +259,41 @@ export function signRequest(input: SignInput): Signed throws TypeError {
   };
 }
 
-function objectUrl(c: Ref<Config>, key: string): string {
-  const path = key.length > 0 ? "/" + uriEncode(key, true) : "";
-  if (!c.virtualHostedStyle)
-    return c.endpoint + "/" + uriEncode(c.bucket, false) + path;
-  const scheme = c.endpoint.indexOf("://");
-  return (
-    c.endpoint.slice(0, scheme + 3) +
-    c.bucket +
-    "." +
-    c.endpoint.slice(scheme + 3) +
-    (path.length > 0 ? path : "/")
-  );
+// A URL drops these path segments, taking the one before ".." with it.
+function hasDotSegment(path: string): boolean {
+  return path.split("/").some((s) => s === "." || s === "..");
+}
+
+// Where an object is, or its bucket when the key is null. Every request and presigned URL is made
+// from this, so a key or bucket that would reach anything else is refused here.
+function objectUrl(
+  c: Ref<Config>,
+  key: string | null,
+): string throws TypeError {
+  if (key !== null && key.length === 0)
+    throw new TypeError(
+      "an S3 key can't be empty: the request would act on the bucket itself",
+    );
+  if (key !== null && hasDotSegment(key))
+    throw new TypeError(
+      "an S3 key can't have a '.' or '..' path segment, which would reach another object: " +
+        key,
+    );
+  const bucket = uriEncode(c.bucket, false);
+  if (hasDotSegment(c.bucket) || (c.virtualHostedStyle && bucket !== c.bucket))
+    throw new TypeError("not a valid S3 bucket name: " + c.bucket);
+  let base = c.endpoint;
+  let path = key !== null ? "/" + uriEncode(key, true) : "";
+  if (c.virtualHostedStyle) {
+    const host = c.endpoint.indexOf("://") + 3;
+    base = c.endpoint.slice(0, host) + bucket + "." + c.endpoint.slice(host);
+    if (key === null) path = "/";
+  } else path = "/" + bucket + path;
+  const url = base + path;
+  // An endpoint with a query or fragment would take the path into it.
+  if (!new URL(url).pathname.endsWith(path))
+    throw new TypeError("not a valid S3 endpoint: " + c.endpoint);
+  return url;
 }
 
 function presigned(
@@ -340,7 +363,7 @@ function textOf(xml: string, tag: string): string {
 async function send(
   c: Ref<Config>,
   method: S3Method,
-  key: string,
+  key: string | null,
   query: string,
   body: u8[],
   type: string,
@@ -393,7 +416,12 @@ async function send(
         : "HTTP" + String(status),
     message.length > 0
       ? message
-      : "S3 answered " + method + " " + key + " with status " + String(status),
+      : "S3 answered " +
+          method +
+          " " +
+          (key ?? c.bucket) +
+          " with status " +
+          String(status),
     status,
   );
 }
@@ -511,7 +539,7 @@ export class S3Client {
       query += "&prefix=" + uriEncode(options.prefix, false);
     if (options.startAfter !== undefined)
       query += "&start-after=" + uriEncode(options.startAfter, false);
-    const res = await send(this.config, "GET", "", query, [], "");
+    const res = await send(this.config, "GET", null, query, [], "");
     const xml = await res.text();
     let contents: S3ListObject[] = [];
     let at: i64 = 0;

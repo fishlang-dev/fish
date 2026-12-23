@@ -27,11 +27,22 @@ declare function fsh_rt_sqlite_open(
   wal: i64,
 ): i64;
 declare function fsh_rt_sqlite_exec(statement: i64, sql: Ptr<u8>): i64;
+declare function fsh_rt_sqlite_idle(statement: i64): i64;
+declare function fsh_rt_sqlite_restore(statement: i64, idle: i64): void;
+declare function fsh_rt_sqlite_transaction(): i64;
+declare function fsh_rt_sqlite_transaction_release(transaction: i64): void;
+declare function fsh_rt_sqlite_abandon(db: i64, transaction: i64): void;
+declare function fsh_rt_sqlite_forsake(transaction: i64): void;
+declare function fsh_rt_sqlite_hand_over(transaction: i64): void;
+declare function fsh_rt_sqlite_begin(statement: i64): i64;
+declare function fsh_rt_sqlite_commit(statement: i64): i64;
+declare function fsh_rt_sqlite_rollback(statement: i64): i64;
 declare function fsh_rt_sqlite_error(db: i64): Ptr<u8>;
 declare function fsh_rt_sqlite_retain(db: i64): void;
 declare function fsh_rt_sqlite_release(db: i64): void;
 declare function fsh_rt_sqlite_close(db: i64): void;
 declare function fsh_rt_sqlite_statement(db: i64): i64;
+declare function fsh_rt_sqlite_statement_in(db: i64, transaction: i64): i64;
 declare function fsh_rt_sqlite_statement_retain(statement: i64): void;
 declare function fsh_rt_sqlite_statement_release(statement: i64): void;
 declare function fsh_rt_sqlite_finalize(statement: i64): void;
@@ -281,13 +292,15 @@ function stepped(
 
 // One run, on the blocking pool: the statement is compiled from sql first, and finalized after,
 // when it is given, and otherwise is one prepared before. The job holds a count of the statement,
-// released here, so a caller that stops waiting can't close the connection under it.
+// released here, so a caller that stops waiting can't close the connection under it, and the turn
+// of a call in a transaction, so the transaction's next call waits for it all the same.
 function work(
   db: i64,
   statement: i64,
   sql: string | null,
   params: Ref<SqlParams>,
   wanted: i64,
+  _turn: Permit | null = null,
 ): Outcome throws SqliteError {
   let out: Outcome = { rows: [], changes: 0, lastInsertRowid: 0 };
   let code = unsafe { fsh_rt_sqlite_lock(statement) };
@@ -365,12 +378,50 @@ function connect(
 }
 
 // Runs a script of statements on a statement handle of its own, which holds the connection's lock
-// and is freed after.
-function script(db: i64, statement: i64, sql: string): void throws SqliteError {
+// and is freed after. A script that is a whole transaction is rolled back here if it fails, so no
+// other statement runs inside what it left open and no caller has to be there to end it.
+function script(
+  db: i64,
+  statement: i64,
+  sql: string,
+  whole: boolean = false,
+  _turn: Permit | null = null,
+): void throws SqliteError {
   let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  const idle = unsafe { fsh_rt_sqlite_idle(statement) };
   if (code === 0) {
     const text = terminated(sql);
     code = unsafe { fsh_rt_sqlite_exec(statement, ptrOf(text[0])) };
+  }
+  const failed = code !== 0 ? failure(db, code) : null;
+  if (failed !== null && whole)
+    unsafe {
+      fsh_rt_sqlite_restore(statement, idle);
+    }
+  unsafe {
+    fsh_rt_sqlite_unlock(statement, 1);
+  }
+  unsafe {
+    fsh_rt_sqlite_statement_release(statement);
+  }
+  if (failed !== null) throw failed;
+}
+
+type Step = "begin" | "commit" | "rollback";
+
+// Begins or ends the transaction the statement was made in, as one job.
+function step(
+  db: i64,
+  statement: i64,
+  what: Step,
+  _turn: Permit | null,
+): void throws SqliteError {
+  let code = unsafe { fsh_rt_sqlite_lock(statement) };
+  if (code === 0) {
+    if (what === "begin") code = unsafe { fsh_rt_sqlite_begin(statement) };
+    else if (what === "commit")
+      code = unsafe { fsh_rt_sqlite_commit(statement) };
+    else code = unsafe { fsh_rt_sqlite_rollback(statement) };
   }
   const failed = code !== 0 ? failure(db, code) : null;
   unsafe {
@@ -400,18 +451,19 @@ function finalize(statement: i64): void {
   }
 }
 
-// Runs sql once, on a statement of its own that the job finalizes and frees.
+// Runs sql once, on a statement made for it that the job finalizes and frees.
 async function once(
   db: i64,
+  statement: i64,
   sql: string,
   params: SqlParams,
   wanted: i64,
+  turn: Permit | null = null,
 ): Promise<Outcome> throws SqliteError {
-  const statement = unsafe { fsh_rt_sqlite_statement(db) };
   let traced = __traceQuery("sqlite", sql.clone());
   try {
     const out = await spawnBlocking(() =>
-      work(db, statement, sql, params, wanted),
+      work(db, statement, sql, params, wanted, turn),
     );
     __traceDone(traced, null);
     return out;
@@ -419,6 +471,28 @@ async function once(
     __traceDone(traced, e.message);
     throw e;
   }
+}
+
+// Runs every statement in sql, on a statement made for it that the job frees.
+async function scripted(
+  db: i64,
+  statement: i64,
+  sql: string,
+  whole: boolean,
+  turn: Permit | null,
+): Promise<void> throws SqliteError {
+  await spawnBlocking(() => script(db, statement, sql, whole, turn));
+}
+
+// SQLite reads a script up to a NUL, which would drop what follows unsaid.
+function checked(sql: string): string throws SqliteError {
+  if (sql.includes("\0"))
+    throw new SqliteError("the SQL can't hold a NUL character", 1);
+  return sql;
+}
+
+function made(db: i64): i64 {
+  return unsafe { fsh_rt_sqlite_statement(db) };
 }
 
 // Runs a prepared statement again, the job holding a count of it while it runs. sql is its text,
@@ -579,12 +653,18 @@ export class Database {
   // Runs every statement in sql in order, stopping at the first that fails; those before it stay
   // done, and rows any of them give are dropped.
   async exec(this: Ref<this>, sql: string): Promise<void> throws SqliteError {
-    // SQLite reads a script up to a NUL, which would drop what follows unsaid.
-    if (sql.includes("\0"))
-      throw new SqliteError("the SQL can't hold a NUL character", 1);
-    const db = this.handle;
-    const statement = unsafe { fsh_rt_sqlite_statement(db) };
-    await spawnBlocking(() => script(db, statement, sql));
+    const text = checked(sql);
+    await scripted(this.handle, made(this.handle), text, false, null);
+  }
+
+  // Runs a script that is one transaction, from its BEGIN to its COMMIT, and undoes it if any of
+  // it fails. A BEGIN refused because another transaction is open leaves that one as it is.
+  async __whole(
+    this: Ref<this>,
+    sql: string,
+  ): Promise<void> throws SqliteError {
+    const text = checked(sql);
+    await scripted(this.handle, made(this.handle), text, true, null);
   }
 
   // The rows sql gives, each read by column name into a T.
@@ -593,7 +673,7 @@ export class Database {
     sql: string,
     params: SqlParams = [],
   ): Promise<T[]> throws SqliteError | RowError {
-    const out = await once(this.handle, sql, params, -1);
+    const out = await once(this.handle, made(this.handle), sql, params, -1);
     return rowsAs<T>(out.rows);
   }
 
@@ -613,7 +693,7 @@ export class Database {
     sql: string,
     params: SqlParams = [],
   ): Promise<T | null> throws SqliteError | RowError {
-    const out = await once(this.handle, sql, params, 1);
+    const out = await once(this.handle, made(this.handle), sql, params, 1);
     let rows = rowsAs<T>(out.rows);
     return rows.pop();
   }
@@ -624,7 +704,7 @@ export class Database {
     sql: string,
     params: SqlParams = [],
   ): Promise<RunResult> throws SqliteError {
-    const out = await once(this.handle, sql, params, 0);
+    const out = await once(this.handle, made(this.handle), sql, params, 0);
     return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
   }
 
@@ -647,14 +727,9 @@ export class Database {
     for (const m of order) {
       if (recorded.some((r) => r.version === m.version)) continue;
       try {
-        await this.exec(__migrationScript("BEGIN IMMEDIATE", m));
+        await this.__whole(__migrationScript("BEGIN IMMEDIATE", m));
         applied.push(m.name.clone());
       } catch (e) {
-        // exec stops at the statement that failed, leaving the transaction open, unless BEGIN
-        // itself failed.
-        try {
-          await this.exec("ROLLBACK");
-        } catch (_none) {}
         const raced = await this.query<{ version: i64 }>(
           "SELECT version FROM fish_migrations WHERE version = ?",
           [m.version],
@@ -680,7 +755,7 @@ export class Database {
     params: DbValue[],
   ): Promise<string[] | DatabaseError | IoError> {
     try {
-      const out = await once(this.handle, sql, params, -1);
+      const out = await once(this.handle, made(this.handle), sql, params, -1);
       return out.rows;
     } catch (e) {
       return new DatabaseError(e.message, String(e.code));
@@ -693,7 +768,7 @@ export class Database {
     params: DbValue[],
   ): Promise<i64 | DatabaseError | IoError> {
     try {
-      const out = await once(this.handle, sql, params, 0);
+      const out = await once(this.handle, made(this.handle), sql, params, 0);
       return out.changes;
     } catch (e) {
       return new DatabaseError(e.message, String(e.code));
@@ -713,10 +788,18 @@ export class Database {
   }
 
   // A transaction on this connection, begun now as a deferred one, so its first write takes the
-  // database's write lock.
+  // database's write lock. A caller that stops waiting drops the Transaction made here first, so a
+  // BEGIN that runs after it, or ran before, is undone.
   async begin(this: Ref<this>): Promise<Transaction> throws SqliteError {
-    await this.exec("BEGIN");
-    return new Transaction(this.clone(), new Connection(this.handle));
+    const db = this.handle;
+    const id = unsafe { fsh_rt_sqlite_transaction() };
+    const tx = new Transaction(this.clone(), new Connection(db, id));
+    const statement = unsafe { fsh_rt_sqlite_statement_in(db, id) };
+    await spawnBlocking(() => step(db, statement, "begin", null));
+    unsafe {
+      fsh_rt_sqlite_hand_over(id);
+    }
+    return tx;
   }
 
   // sql compiled once, to run many times with new parameters.
@@ -757,12 +840,14 @@ export class Database {
   }
 }
 
-// A connection's handle, which only begin can give a Transaction: a number passed for a handle
-// would be read as an address.
+// A connection's handle and a transaction's, which only begin can give a Transaction: a number
+// passed for a handle would be read as an address.
 class Connection {
   db: i64;
-  constructor(db: i64) {
+  transaction: i64;
+  constructor(db: i64, transaction: i64) {
     this.db = db;
+    this.transaction = transaction;
   }
 }
 
@@ -780,15 +865,22 @@ function savepointName(name: string): string throws TypeError {
 // Statements inside a transaction Database.begin began, until commit or rollback, after which a
 // call throws. It runs on the Database's one connection, so a statement a clone of the Database
 // runs meanwhile runs inside the transaction too. 'await using' one rolls it back at the end of
-// its scope unless it was committed, and one dropped unfinished is rolled back as it drops.
+// its scope unless it was committed, and one dropped unfinished is rolled back as it drops. Its
+// calls run one at a time, in the order they were made. One whose caller stops waiting once it has
+// started still runs to its end, and the next waits for it, unless the transaction ends before the
+// connection is free for it; one given up while calls before it are running never runs.
 export class Transaction {
   private db: Database;
   private handle: i64;
+  private id: i64;
+  private turns: Semaphore;
   private open: boolean = true;
 
   constructor(db: Database, from: Connection) {
     this.db = db;
     this.handle = from.db;
+    this.id = from.transaction;
+    this.turns = new Semaphore(1);
   }
 
   // The rows sql gives, each read by column name into a T.
@@ -797,8 +889,8 @@ export class Transaction {
     sql: string,
     params: SqlParams = [],
   ): Promise<T[]> throws SqliteError | RowError {
-    this.ongoing();
-    return await this.db.query<T>(sql, params);
+    const out = await this.once(sql, params, -1);
+    return rowsAs<T>(out.rows);
   }
 
   // The first row sql gives as a T, or null when it gives none.
@@ -807,8 +899,9 @@ export class Transaction {
     sql: string,
     params: SqlParams = [],
   ): Promise<T | null> throws SqliteError | RowError {
-    this.ongoing();
-    return await this.db.queryOne<T>(sql, params);
+    const out = await this.once(sql, params, 1);
+    let rows = rowsAs<T>(out.rows);
+    return rows.pop();
   }
 
   // Runs sql for what it changes; rows it gives are dropped.
@@ -817,14 +910,16 @@ export class Transaction {
     sql: string,
     params: SqlParams = [],
   ): Promise<RunResult> throws SqliteError {
-    this.ongoing();
-    return await this.db.run(sql, params);
+    const out = await this.once(sql, params, 0);
+    return { changes: out.changes, lastInsertRowid: out.lastInsertRowid };
   }
 
   // Runs every statement in sql in order, stopping at the first that fails.
   async exec(this: Ref<this>, sql: string): Promise<void> throws SqliteError {
     this.ongoing();
-    await this.db.exec(sql);
+    const text = checked(sql);
+    const turn = await this.turns.acquire();
+    await scripted(this.handle, this.made(), text, false, turn);
   }
 
   // Marks a point rollbackTo can undo the transaction back to, keeping what came before it.
@@ -854,15 +949,25 @@ export class Transaction {
   // Makes what the transaction did last. A COMMIT that fails, as one waiting too long for a lock
   // does, leaves the transaction open, to commit again or roll back.
   async commit(this: Mut<this>): Promise<void> throws SqliteError {
-    await this.exec("COMMIT");
+    this.ongoing();
+    const turn = await this.turns.acquire();
+    const db = this.handle;
+    const statement = this.made();
+    await spawnBlocking(() => step(db, statement, "commit", turn));
     this.open = false;
   }
 
-  // Undoes everything the transaction did.
+  // Undoes everything the transaction did. It is undone before the connection runs anything else,
+  // even when the caller stops waiting for it.
   async rollback(this: Mut<this>): Promise<void> throws SqliteError {
     this.ongoing();
     this.open = false;
-    await this.db.exec("ROLLBACK");
+    const db = this.handle;
+    const statement = this.made();
+    unsafe {
+      fsh_rt_sqlite_forsake(this.id);
+    }
+    await spawnBlocking(() => step(db, statement, "rollback", null));
   }
 
   // What 'await using' a transaction awaits at the end of its scope: a rollback, unless it ended.
@@ -873,16 +978,32 @@ export class Transaction {
     } catch (_e) {}
   }
 
-  // ponytail: the ROLLBACK of a transaction dropped unfinished runs on the dropping thread, which
-  // waits there for any statement the connection is running; move it to the blocking pool if
-  // such drops turn up on busy connections.
+  // Never waits for the connection: a statement it is running rolls the transaction back as it ends.
   [Symbol.dispose](this: Mut<this>): void {
-    if (!this.open) return;
-    this.open = false;
-    const statement = unsafe { fsh_rt_sqlite_statement(this.handle) };
-    try {
-      script(this.handle, statement, "ROLLBACK");
-    } catch (_e) {}
+    if (this.open) {
+      this.open = false;
+      unsafe {
+        fsh_rt_sqlite_abandon(this.handle, this.id);
+      }
+    }
+    unsafe {
+      fsh_rt_sqlite_transaction_release(this.id);
+    }
+  }
+
+  private async once(
+    this: Ref<this>,
+    sql: string,
+    params: SqlParams,
+    wanted: i64,
+  ): Promise<Outcome> throws SqliteError {
+    this.ongoing();
+    const turn = await this.turns.acquire();
+    return await once(this.handle, this.made(), sql, params, wanted, turn);
+  }
+
+  private made(this: Ref<this>): i64 {
+    return unsafe { fsh_rt_sqlite_statement_in(this.handle, this.id) };
   }
 
   private ongoing(this: Ref<this>): void throws SqliteError {
@@ -1060,18 +1181,9 @@ export class SqliteQueue {
     queue: string,
   ): Promise<Job | null> throws SqliteError | RowError {
     const claim = __claimToken();
-    try {
-      await this.db.exec(
-        claimScript(queue, Date.now(), this.options.lease, claim),
-      );
-    } catch (e) {
-      // exec stops at the statement that failed, leaving the transaction open, unless BEGIN
-      // itself failed.
-      try {
-        await this.db.exec("ROLLBACK");
-      } catch (_none) {}
-      throw e;
-    }
+    await this.db.__whole(
+      claimScript(queue, Date.now(), this.options.lease, claim),
+    );
     return await this.db.queryOne<Job>(
       "SELECT id, queue, payload, attempts, max_attempts AS maxAttempts FROM fish_jobs WHERE claim = ?",
       [claim],

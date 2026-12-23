@@ -1,3 +1,4 @@
+import { take } from "std:mem";
 import type { CompiledQuery } from "std:query";
 import { DatabaseError, __numbered, type DbValue, type Dialect } from "std:db";
 import {
@@ -1944,6 +1945,12 @@ export class Replication {
   private conn: Conn;
   private relations: Map<i64, Relation> = new Map();
   private acked: i64 = 0;
+  // The transaction being read. It outlives a call to next cancelled part way, as one that loses a
+  // race is, so the next call goes on from there.
+  private xid: i64 = 0;
+  private changes: RowChange[] = [];
+  // Set once a message couldn't be read, since the transaction would come back without it.
+  private broken: boolean = false;
   readonly slot: string;
   readonly publication: string;
 
@@ -2018,13 +2025,16 @@ export class Replication {
     }
   }
 
-  // The next committed transaction, waiting for one. Keepalives asking for a reply are answered with
-  // the last acked position.
+  // The next committed transaction, waiting for one. A call dropped before it finishes, as one that
+  // loses a race with a timeout is, loses nothing: the next call goes on with what it had read.
+  // Keepalives asking for a reply are answered with the last acked position.
   async next(
     this: Mut<this>,
   ): Promise<CommittedChanges> throws PostgresError | IoError | AbortError {
-    let changes: RowChange[] = [];
-    let xid: i64 = 0;
+    if (this.broken)
+      throw new IoError(
+        "the replication stream sent a message that couldn't be read; connect again to go on from the last acked position",
+      );
     while (true) {
       const m = await this.conn.next();
       if (m.kind === 69) throw serverError(m.body);
@@ -2038,45 +2048,58 @@ export class Replication {
         continue;
       }
       if (tag !== 119) continue;
+      this.broken = true;
       wellFormed(m.body.length >= 26);
-      const data = m.body.slice(25, m.body.length as i64);
-      const kind = data[0];
-      if (kind === 66) {
-        wellFormed(data.length >= 21);
-        xid = get32(data, 17);
-        changes = [];
-      } else if (kind === 67) {
-        wellFormed(data.length >= 26);
-        const end = get64(data, 10);
-        const at = new Date(get64(data, 18) / 1000 + 946684800000);
-        return {
-          lsn: lsnText(end),
-          xid: xid,
-          committedAt: at,
-          changes: changes,
-        };
-      } else if (kind === 82) this.relation(data);
-      else if (kind === 73 || kind === 85 || kind === 68)
-        changes.push(this.change(data));
-      else if (kind === 84) {
-        wellFormed(data.length >= 6);
-        const count = get32(data, 1);
-        wellFormed((data.length as i64) >= 6 + count * 4);
-        for (let i: i64 = 0; i < count; i++) {
-          const rel = this.relations.get(get32(data, 6 + i * 4));
-          if (rel !== undefined)
-            changes.push(
-              new RowChange(
-                "truncate",
-                rel.schema.clone(),
-                rel.table.clone(),
-                "",
-                "",
-              ),
-            );
-        }
+      const done = this.take(m.body.slice(25, m.body.length as i64));
+      this.broken = false;
+      if (done !== null) return done;
+    }
+  }
+
+  // Adds a pgoutput message to the transaction being read, giving the transaction when it commits.
+  // Not async, so a cancelled next never leaves a message part handled.
+  private take(
+    this: Mut<this>,
+    data: Ref<u8[]>,
+  ): CommittedChanges | null throws IoError {
+    const kind = data[0];
+    if (kind === 66) {
+      wellFormed(data.length >= 21);
+      this.xid = get32(data, 17);
+      this.changes = [];
+    } else if (kind === 67) {
+      wellFormed(data.length >= 26);
+      const end = get64(data, 10);
+      const at = new Date(get64(data, 18) / 1000 + 946684800000);
+      return {
+        lsn: lsnText(end),
+        xid: this.xid,
+        committedAt: at,
+        changes: take(this.changes),
+      };
+    } else if (kind === 82) this.relation(data);
+    else if (kind === 73 || kind === 85 || kind === 68) {
+      const change = this.change(data);
+      this.changes.push(change);
+    } else if (kind === 84) {
+      wellFormed(data.length >= 6);
+      const count = get32(data, 1);
+      wellFormed((data.length as i64) >= 6 + count * 4);
+      for (let i: i64 = 0; i < count; i++) {
+        const rel = this.relations.get(get32(data, 6 + i * 4));
+        if (rel !== undefined)
+          this.changes.push(
+            new RowChange(
+              "truncate",
+              rel.schema.clone(),
+              rel.table.clone(),
+              "",
+              "",
+            ),
+          );
       }
     }
+    return null;
   }
 
   private relation(this: Mut<this>, data: Ref<u8[]>): void throws IoError {
