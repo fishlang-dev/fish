@@ -739,3 +739,147 @@ async function main(): Promise<void> {
   const us: U[] = [{ kind: "a", d: { v: 7, name: "pp" } }, { kind: "b", d: { v: 8, name: "qqq" }, k: 100 }];
   console.log(await sum(us));
 }
+// case: narrowed_mutable_replaced_while_borrowed
+// error: cannot change 's' while 'r' borrows 's' and is used later
+// Narrowed to several members, `s` is read as a copy whose text is still what `s` points at.
+function show(v: Ref<string | i64>): string {
+  return typeof v === "string" ? v : `${v}`;
+}
+function put(s: Mut<string | i64 | undefined>): void {
+  if (s === undefined) return;
+  const r: Ref<string | i64> = s;
+  s = 5;
+  console.log(show(r));
+}
+function main(): void {
+  let s: string | i64 | undefined = "k".repeat(40);
+  put(s);
+}
+// case: narrowed_mutable_replaced_while_in_array
+// error: cannot change 's' while 'r' borrows 's' and is used later
+function put(s: Mut<string | i64 | undefined>): void {
+  if (s === undefined) return;
+  const r: Ref<string | i64>[] = [s];
+  s = undefined;
+  for (const v of r) if (typeof v === "string") console.log(v);
+}
+function main(): void {
+  let s: string | i64 | undefined = "k".repeat(40);
+  put(s);
+}
+// case: narrowed_mutable_replaced_while_returned
+// error: cannot change 's' while 'r' borrows 's' and is used later
+function same(v: Ref<string | i64>): Ref<string | i64> {
+  return v;
+}
+function put(s: Mut<string | i64 | undefined>): void {
+  if (s === undefined) return;
+  const r = same(s!);
+  s = 5;
+  if (typeof r === "string") console.log(r);
+}
+function main(): void {
+  let s: string | i64 | undefined = "k".repeat(40);
+  put(s);
+}
+// case: narrowed_mutable_replaced_in_a_later_argument
+// error: cannot change 's' while 's' is lent to 'both' for this call
+function both(v: Ref<string | i64>, w: string | i64 | undefined): void {
+  if (typeof v === "string") console.log(v);
+}
+function put(s: Mut<string | i64 | undefined>): void {
+  if (s === undefined) return;
+  both(s, (s = 5));
+}
+function main(): void {
+  let s: string | i64 | undefined = "k".repeat(40);
+  put(s);
+}
+// case: narrowed_mutable_lent_mutably_while_borrowed
+// error: cannot mutably lend 's' while 'r' borrows 's' and is used later
+function clear(s: Mut<string | i64 | undefined>): void {
+  s = undefined;
+}
+function put(s: Mut<string | i64 | undefined>): void {
+  let r: Ref<string | i64>[] = [];
+  if (s !== undefined) r.push(s);
+  clear(s);
+  for (const v of r) if (typeof v === "string") console.log(v);
+}
+function main(): void {
+  let s: string | i64 | undefined = "k".repeat(40);
+  put(s);
+}
+// case: narrowed_capture_replaced_by_a_recursive_call
+// error: cannot mutably lend 's' while 'r' borrows 's' and is used later
+function text(): string | i64 | undefined {
+  return "k".repeat(40);
+}
+function main(): void {
+  let s = text();
+  function a<Q>(q: Q, n: i64): void {
+    if (n === 0) {
+      s = 5;
+      return;
+    }
+    if (s === undefined) return;
+    const r: Ref<string | i64> = s;
+    a(q, n - 1);
+    if (typeof r === "string") console.log(r);
+  }
+  a(1, 1);
+}
+// case: narrowed_mutable_field_replaced_while_borrowed
+// error: cannot change 'h.m' while 'r' borrows 'h.m' and is used later
+function main(): void {
+  let s: string | i64 | undefined = "k".repeat(40);
+  let h: { m: Mut<string | i64 | undefined> } = { m: s };
+  if (h.m === undefined) return;
+  const r: Ref<string | i64> = h.m;
+  h.m = 5;
+  if (typeof r === "string") console.log(r);
+}
+// case: narrowed_mutable_read_and_replaced_after
+// expect: word word word
+// expect: 0
+// expect: 1
+function show(v: Ref<string | i64>): string {
+  return typeof v === "string" ? v : `${v}`;
+}
+function put(s: Mut<string | i64 | undefined>): void {
+  for (let i = 0; i < 3; i++) {
+    if (s === undefined) return;
+    const r: Ref<string | i64> = s;
+    const again = [s];
+    if (i === 0) console.log(show(r), show(s), show(again[0]!));
+    else console.log(show(r));
+    s = i;
+  }
+}
+function main(): void {
+  let s: string | i64 | undefined = "word";
+  put(s);
+}
+// case: narrowed_mutable_local_replaced_while_borrowed
+// error: cannot change 'm' while 'r' borrows 'm' and is used later
+function main(): void {
+  let s: string | i64 | undefined = "k".repeat(40);
+  const m: Mut<string | i64 | undefined> = s;
+  if (m === undefined) return;
+  const r: Ref<string | i64> = m;
+  m = 5;
+  if (typeof r === "string") console.log(r);
+}
+// case: narrowed_mutable_by_kind_replaced_while_borrowed
+// error: cannot change 's' while 'r' borrows 's' and is used later
+type P = { k: "a"; v: string } | { k: "b"; v: string } | { k: "c" };
+function f(s: Mut<P>): void {
+  if (s.k === "c") return;
+  const r = s;
+  s = { k: "c" };
+  console.log(r.v);
+}
+function main(): void {
+  let s: P = { k: "a", v: "k".repeat(40) };
+  f(s);
+}

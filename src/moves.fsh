@@ -3191,7 +3191,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // mutable one lends itself, shared or mutably as it is passed on.
     // A mutable reference or nothing passed on lends itself as a mutable reference does.
     const ref = this.refMutability(cx, lentAs ?? type);
-    const held = this.refMutability(cx, type);
+    const held = this.heldMutably(cx, e);
     if (place === undefined || ref === undefined || held === false) return;
     out.push({ place, at: this.spot(cx, e), mutable: ref });
   }
@@ -3233,6 +3233,30 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (t === undefined) return undefined;
     const r = this.isRef(cx, t) ? t : cx.tables.typing.optionRef(t);
     return r === undefined ? undefined : cx.tables.typing.rec(r).mutable;
+  }
+
+  // `refMutability` of the reference the place `e` names holds. A mutable one narrowed to several
+  // members is read as a shared one, to a copy whose contents are still the place's.
+  heldMutably(
+    this: Mut<this>,
+    cx: Ref<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): boolean | undefined {
+    const read = this.refMutability(cx, cx.instance.types.get(e));
+    if (read !== false) return read;
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      return this.heldMutably(cx, e.expr) ?? read;
+    const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
+    const declared =
+      local !== undefined
+        ? cx.tables.arenas.localOf(local).type
+        : cx.instance.narrowedFields?.get(e);
+    return this.refMutability(cx, declared) ?? read;
   }
 
   // Whether `e` is a mutable reference met as itself.
