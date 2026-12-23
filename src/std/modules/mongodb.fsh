@@ -564,7 +564,17 @@ function valueJson(
   }
   if (kind === 9) {
     fits(at, 8, limit);
-    return ['{"$date":"' + new Date(get64(b, at)).toISOString() + '"}', at + 8];
+    const ms = get64(b, at);
+    // A Date panics on a time it can't hold.
+    if (ms < -8640000000000000 || ms > 8640000000000000)
+      throw new BsonError(
+        "the BSON date at byte " +
+          String(at) +
+          " is " +
+          String(ms) +
+          " milliseconds from 1970, further than a Date holds",
+      );
+    return ['{"$date":"' + new Date(ms).toISOString() + '"}', at + 8];
   }
   if (kind === 11) {
     let p = at;
@@ -886,6 +896,40 @@ function decoded(text: string): string {
   return new URLSearchParams("v=" + text.replaceAll("+", "%2B")).get("v") ?? "";
 }
 
+// A URL option's value, its name read in any case, as MongoDB's connection string rules have it.
+function option(params: Ref<URLSearchParams>, name: string): string | null {
+  for (const [key, value] of params.entries())
+    if (key.toLowerCase() === name.toLowerCase()) return value;
+  return null;
+}
+
+// Whether the URL asks for TLS, by tls or its older name ssl. Every certificate is verified, so
+// the options that loosen that are only checked for being well formed.
+function wantsTls(params: Ref<URLSearchParams>): boolean throws TypeError {
+  let given: string | null = null;
+  for (const [key, value] of params.entries()) {
+    const name = key.toLowerCase();
+    const switches = name === "tls" || name === "ssl";
+    if (
+      !switches &&
+      name !== "tlsinsecure" &&
+      name !== "tlsallowinvalidcertificates" &&
+      name !== "tlsallowinvalidhostnames"
+    )
+      continue;
+    if (value !== "true" && value !== "false")
+      throw new TypeError(key + " is 'true' or 'false', not " + __shown(value));
+    if (!switches) continue;
+    if (given !== null && given !== value)
+      throw new TypeError(
+        "the MongoDB URL gives tls or ssl as both 'true' and 'false'",
+      );
+    given = value;
+  }
+  if (given === null) __plainText(params, "", "tls=true");
+  return given === "true";
+}
+
 // A mongodb:// URL as what to connect to: user, password, host, port and database, then
 // authSource, tls (or ssl) and maxPoolSize from its query.
 function config(url: string): Config throws TypeError {
@@ -914,25 +958,25 @@ function config(url: string): Config throws TypeError {
   const database = decoded(
     u.pathname.startsWith("/") ? u.pathname.slice(1) : u.pathname,
   );
-  const maxText = u.searchParams.get("maxPoolSize") ?? "100";
+  const maxText = option(u.searchParams, "maxPoolSize") ?? "100";
   const max = /^[0-9]+$/.test(maxText) ? (parseInt(maxText) ?? 0) : 0;
   if (max < 1)
     throw new TypeError(
-      "maxPoolSize is a whole number of at least 1, not '" + maxText + "'",
+      "maxPoolSize is a whole number of at least 1, not " + __shown(maxText),
     );
-  const mechanism = u.searchParams.get("authMechanism") ?? "SCRAM-SHA-256";
+  const mechanism = option(u.searchParams, "authMechanism") ?? "SCRAM-SHA-256";
   if (mechanism !== "SCRAM-SHA-256")
     throw new TypeError(
-      "authMechanism '" +
-        mechanism +
-        "' isn't one Fish's driver speaks; it speaks SCRAM-SHA-256",
+      "authMechanism " +
+        __shown(mechanism) +
+        " isn't one Fish's driver speaks; it speaks SCRAM-SHA-256",
     );
-  const tls = u.searchParams.get("tls") ?? u.searchParams.get("ssl") ?? "false";
+  const tls = wantsTls(u.searchParams);
   const host = u.hostname.startsWith("[")
     ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
     : u.hostname;
   const authSource =
-    u.searchParams.get("authSource") ??
+    option(u.searchParams, "authSource") ??
     (database.length === 0 ? "admin" : database);
   return {
     host: host.length === 0 ? "localhost" : host,
@@ -941,7 +985,7 @@ function config(url: string): Config throws TypeError {
     password: decoded(u.password),
     database: database.length === 0 ? "test" : database,
     authSource: authSource,
-    tls: tls === "true",
+    tls: tls,
     max: max,
   };
 }
@@ -994,9 +1038,21 @@ export class MongoClient {
     what: string,
     body: Ref<u8[]>,
   ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
+    const asked = new Atomic(false);
+    return await this.asking(what, body, asked);
+  }
+
+  // The same, with asked set once the command may have reached the server; refused when it was
+  // set already.
+  async asking(
+    this: Ref<this>,
+    what: string,
+    body: Ref<u8[]>,
+    asked: Ref<Atomic<boolean>>,
+  ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
     let traced = __traceQuery("mongodb", what);
     try {
-      const out = await this.exchange(body);
+      const out = await this.exchange(body, asked);
       __traceDone(traced, null);
       return out;
     } catch (e) {
@@ -1008,6 +1064,7 @@ export class MongoClient {
   private async exchange(
     this: Ref<this>,
     body: Ref<u8[]>,
+    asked: Ref<Atomic<boolean>>,
   ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
@@ -1015,10 +1072,17 @@ export class MongoClient {
     let conn: Conn;
     if (idle === null) conn = await Conn.open(this.config);
     else conn = idle;
+    if (asked.exchange(true)) throw new IoError(PASSED);
     const reply = await conn.exchange(body);
     // The server answered, so the connection is whole and goes back to the pool.
     state.idle.update((cs) => cs.push(conn));
-    return checked(reply);
+    try {
+      return checked(reply);
+    } catch (e) {
+      // A command the server refused did nothing, so it may be asked again.
+      if (e instanceof MongoError) asked.store(false);
+      throw e;
+    }
   }
 }
 
@@ -1264,6 +1328,10 @@ export class Collection<T> {
     const reply = readAs<Updated>(replyJson);
     const upserted =
       reply.upserted === undefined ? 0 : (reply.upserted!.length as i64);
+    if (reply.n < upserted)
+      throw new BsonError(
+        "the MongoDB server's reply counts fewer documents than it upserted",
+      );
     return {
       matchedCount: reply.n - upserted,
       modifiedCount: reply.nModified,
@@ -1304,6 +1372,9 @@ export class Collection<T> {
   }
 }
 
+const PASSED =
+  "the next documents of this MongoDB cursor are lost: an earlier read was cancelled or failed part way, or a clone of the cursor read on; run the find again";
+
 // A find's documents, fetched a batch at a time: the first batch on the first read, then getMore
 // while the server holds the cursor open.
 export class FindCursor<T> {
@@ -1316,6 +1387,11 @@ export class FindCursor<T> {
   private started: boolean = false;
   // The batch not yet given out, in reverse, so the next document is popped off its end.
   private batch: T[] = [];
+  // Whether the batch after this one was asked for, which the server gives once. A clone holds the
+  // same flag until either reads on, so only one of them gets that batch and the other is told.
+  private after: shared<{ asked: Atomic<boolean> }> = shared({
+    asked: new Atomic(false),
+  });
 
   constructor(
     client: MongoClient,
@@ -1337,7 +1413,7 @@ export class FindCursor<T> {
   ): Promise<T | null> throws MongoError | BsonError | IoError | AbortError {
     while (this.batch.length === 0) {
       if (this.started && this.id === 0) return null;
-      await this.fetch();
+      await this.fetch(false);
     }
     return this.batch.pop();
   }
@@ -1348,9 +1424,9 @@ export class FindCursor<T> {
   ): Promise<T[]> throws MongoError | BsonError | IoError | AbortError {
     let all: T[] = [];
     while (true) {
-      const doc = await this.next();
-      if (doc === null) return all;
-      all.push(doc);
+      while (this.batch.length > 0) all.push(this.batch.pop()!);
+      if (this.started && this.id === 0) return all;
+      await this.fetch(all.length > 0);
     }
   }
 
@@ -1376,9 +1452,17 @@ export class FindCursor<T> {
     await this.client.run("killCursors " + this.collection, dBytes);
   }
 
+  // Fetches the next batch, holding saying whether the caller has documents it hasn't given out.
   private async fetch(
     this: Mut<this>,
+    holding: boolean,
   ): Promise<void> throws MongoError | BsonError | IoError | AbortError {
+    // A find starts a cursor of its own on the server, whatever its clones do.
+    if (!this.started) this.after = shared({ asked: new Atomic(false) });
+    const after = this.after.clone();
+    // What toArray gathered is lost with a fetch that fails, whether or not the server was asked.
+    if (holding ? after.asked.exchange(true) : after.asked.load())
+      throw new IoError(PASSED);
     let d = new Doc();
     const batchSize = this.options.batchSize;
     if (!this.started) {
@@ -1409,8 +1493,11 @@ export class FindCursor<T> {
     d.string("$db", this.database);
     const what = (this.started ? "getMore " : "find ") + this.collection;
     const dBytes = d.done();
-    const replyJson = await this.client.run(what, dBytes);
+    let replyJson = "";
+    if (holding) replyJson = await this.client.run(what, dBytes);
+    else replyJson = await this.client.asking(what, dBytes, after.asked);
     const reply = readAs<Cursor<T>>(replyJson);
+    this.after = shared({ asked: new Atomic(false) });
     this.started = true;
     this.id = reply.cursor.id;
     const first = reply.cursor.firstBatch;

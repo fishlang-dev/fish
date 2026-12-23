@@ -10,6 +10,7 @@ fsh_json_in *fsh_rt_json_in(fsh_str *s) {
   r->p = s == &s_view.s ? (const unsigned char *)r->small : (const unsigned char *)s->bytes;
   r->src = s == &s_view.s ? NULL : s;
   r->n = s->length;
+  r->exact = fsh_json_exactly();
   r->at = 0;
   r->depth = 0;
   r->path_room = 64;
@@ -327,7 +328,8 @@ int32_t fsh_rt_json_float(fsh_json_in *r, double *out, const char *what) {
     r->at = bad;
     return fsh_json_syntax(r);
   }
-  *out = fsh_js_strtod(r->p + r->at, length);
+  if (r->exact && length == 5 && memcmp(r->p + r->at, "2e999", 5) == 0) *out = NAN;
+  else *out = fsh_js_strtod(r->p + r->at, length);
   r->at += length;
   return 1;
 }

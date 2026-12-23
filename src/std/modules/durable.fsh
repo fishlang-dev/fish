@@ -1,5 +1,8 @@
 import { Database, type SqliteError } from "std:sqlite";
 
+// Has the next JSON.stringify or JSON.parse keep NaN, the infinities and -0, still as JSON text.
+declare function fsh_rt_json_exact(): void;
+
 // Where runs keep what they recorded. A store that can't read or write panics, since a run
 // that can't record can't be resumed.
 export interface DurableStore {
@@ -133,14 +136,17 @@ export class Durable {
   }
 
   // What the next await gave when it was recorded, read back as its type.
-  // ponytail: a recorded null of a type holding null reads back as no value, which panics.
   __replayed<T>(): T {
     const at = this.#next.add(1);
     const text = this.#saved.update((s) => s[at as usize]!.clone());
-    let found: T[] = [];
+    // Held in an object, as the array's pop would give a recorded null as no value.
+    let found: { value: T }[] = [];
     try {
+      unsafe {
+        fsh_rt_json_exact();
+      }
       const value = JSON.parse<T>(text);
-      found.push(value);
+      found.push({ value });
     } catch (e) {
       assert(
         false,
@@ -150,13 +156,17 @@ export class Durable {
           e.message,
       );
     }
-    return found.pop()!;
+    return found.pop()!.value;
   }
 
   // Records what the next await gave, then gives it on.
   async __recorded<T>(value: T): Promise<T> {
     const at = this.#next.add(1);
-    await this.#store.record(this.id, at, JSON.stringify(value));
+    unsafe {
+      fsh_rt_json_exact();
+    }
+    const text = JSON.stringify(value);
+    await this.#store.record(this.id, at, text);
     return value;
   }
 

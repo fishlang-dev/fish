@@ -295,6 +295,12 @@ function target(url: string): Target throws TypeError {
     );
   const tls = p === "mqtts:" || p === "wss:";
   const ws = p === "ws:" || p === "wss:";
+  if (!tls)
+    __plainText(
+      u.searchParams,
+      "",
+      ws ? "wss:// for ws://" : "mqtts:// for " + p + "//",
+    );
   const fallback =
     p === "mqtts:" ? 8883 : p === "wss:" ? 443 : p === "ws:" ? 80 : 1883;
   const port = u.port.length === 0 ? fallback : (parseInt(u.port) ?? fallback);

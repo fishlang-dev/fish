@@ -124,6 +124,132 @@ async function main(): Promise<void> throws SqliteError {
     console.log("caught", e);
   }
 }
+// case: durable_null_steps_replay
+// expect: work
+// expect: null {"id":1,"note":null,"next":{"n":null}} [1,null] null {"kind":"b","y":null} true null for null
+// expect: caught stop
+// expect: null {"id":1,"note":null,"next":{"n":null}} [1,null] null {"kind":"b","y":null} true null for null
+// expect: caught stop
+import { Durable, SqliteStore } from "std:durable";
+import type { SqliteError } from "std:sqlite";
+
+type Row = { id: i64; note: string | null; next: { n: i64 | null } | null };
+type Shape = { kind: "a"; x: i64 } | { kind: "b"; y: string | null } | null;
+
+async function nobody(): Promise<string | null> {
+  return null;
+}
+async function row(): Promise<Row> {
+  return { id: 1, note: null, next: { n: null } };
+}
+async function list(): Promise<(i64 | null)[]> {
+  return [1, null];
+}
+async function noShape(): Promise<Shape> {
+  return null;
+}
+async function shape(): Promise<Shape> {
+  return { kind: "b", y: null };
+}
+async function missing(): Promise<string | undefined> {
+  return undefined;
+}
+async function work(): Promise<void> {
+  console.log("work");
+}
+
+@durable
+async function flow(run: Durable, who: string | null): Promise<string | null> throws string {
+  const hit: string | null = await nobody();
+  const r: Row = await row();
+  const l: (i64 | null)[] = await list();
+  const none: Shape = await noShape();
+  const s: Shape = await shape();
+  const gone: string | undefined = await missing();
+  await work();
+  let last: string | null = "start";
+  last = await nobody();
+  console.log(hit, JSON.stringify(r), JSON.stringify(l), JSON.stringify(none), JSON.stringify(s), gone === undefined, last, "for", who);
+  if (l.length > 0) throw "stop";
+  return await nobody();
+}
+
+async function main(): Promise<void> throws SqliteError {
+  const store = await SqliteStore.open(":memory:");
+  for (const who of [null, "a later caller"]) {
+    try {
+      await flow(new Durable(store.clone(), "r"), who);
+    } catch (e) {
+      console.log("caught", e);
+    }
+  }
+}
+// case: durable_floats_json_cannot_write_replay
+// expect: NaN true [Infinity,-Infinity,NaN,0.5,null] NaN -Infinity [NaN,"2e999"] NaN 1e+300 for Infinity
+// expect: caught stop
+// expect: NaN true [Infinity,-Infinity,NaN,0.5,null] NaN -Infinity [NaN,"2e999"] NaN 1e+300 for Infinity
+// expect: caught stop
+// expect: recorded: {"limit":1e999}|2e999|-0|[1e999,-1e999,2e999,0.5,null]|{"at":{"x":2e999},"low":-1e999}|[2e999,"2e999"]|1e+300
+// expect: null null 0 Infinity
+// expect: caught old null
+import { Durable, SqliteStore } from "std:durable";
+import type { SqliteError } from "std:sqlite";
+
+type Point = { at: { x: f64 | null }; low: f32 };
+
+async function give<T>(value: T): Promise<T> {
+  return value;
+}
+function shown(x: f64 | null): string {
+  return x === null ? "null" : String(x);
+}
+
+@durable
+async function flow(run: Durable, limit: f64): Promise<void> throws string {
+  const nan: f64 = await give(0.0 / 0.0);
+  const zero: f64 = await give(-0.0);
+  const list: (f64 | null)[] = await give<(f64 | null)[]>([1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 0.5, null]);
+  const point: Point = await give<Point>({ at: { x: 0.0 / 0.0 }, low: -1.0 / 0.0 });
+  const mixed: (f64 | string)[] = await give<(f64 | string)[]>([0.0 / 0.0, "2e999"]);
+  const big: f64 = await give(1e300);
+  const [a, b] = [mixed[0], mixed[1]];
+  const both = (typeof a === "string" ? "text" : String(a)) + ',"' + (typeof b === "string" ? b : "number") + '"';
+  console.log(nan, 1.0 / zero < 0.0, "[" + list.map(shown).join(",") + "]", shown(point.at.x), point.low, "[" + both + "]", nan, big, "for", limit);
+  throw "stop";
+}
+
+@durable
+async function older(run: Durable): Promise<void> throws string {
+  const x: f64 | null = await give<f64 | null>(1.0);
+  throw "old " + shown(x);
+}
+
+async function main(): Promise<void> throws SqliteError {
+  const store = await SqliteStore.open(":memory:");
+  for (const limit of [1.0 / 0.0, 2.0]) {
+    try {
+      await flow(new Durable(store.clone(), "r"), limit);
+    } catch (e) {
+      console.log("caught", e);
+    }
+  }
+  const steps = await store.steps("r");
+  console.log("recorded:", steps.join("|"));
+  // JSON itself is as it was, and so is a run recorded with its null for NaN.
+  let read = 0.0;
+  try {
+    read = JSON.parse<f64>("2e999");
+  } catch (e) {
+    console.log(e.message);
+  }
+  console.log(JSON.stringify(0.0 / 0.0), JSON.stringify(1.0 / 0.0), JSON.stringify(-0.0), read);
+  await store.record("old", 0, "null");
+  try {
+    await older(new Durable(store.clone(), "old"));
+  } catch (e) {
+    console.log("caught", e);
+  }
+}
 // case: durable_not_async
 // error: '@durable' marks an async function, whose awaits it records
 import { Durable } from "std:durable";

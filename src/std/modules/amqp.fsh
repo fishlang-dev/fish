@@ -588,6 +588,7 @@ function config(url: string): Config throws TypeError {
       "an AMQP URL starts with amqp:// or amqps://, not " + u.protocol,
     );
   const tls = u.protocol === "amqps:";
+  if (!tls) __plainText(u.searchParams, "", "amqps:// for amqp://");
   const port =
     u.port.length === 0 ? (tls ? 5671 : 5672) : (parseInt(u.port) ?? 5672);
   const path = u.pathname.startsWith("/") ? u.pathname.slice(1) : u.pathname;

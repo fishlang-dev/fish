@@ -139,7 +139,7 @@ function getLenenc(bytes: Ref<u8[]>, at: i64): [i64, i64] throws IoError {
 // The length-encoded bytes at an index, and where what follows them starts.
 function getLenencBytes(bytes: Ref<u8[]>, at: i64): [u8[], i64] throws IoError {
   const [length, from] = getLenenc(bytes, at);
-  wellFormed(length >= 0 && from + length <= (bytes.length as i64));
+  wellFormed(length >= 0 && length <= (bytes.length as i64) - from);
   return [bytes.slice(from, from + length), from + length];
 }
 
@@ -198,10 +198,7 @@ function authData(
   }
   if (plugin === "caching_sha2_password") {
     const stage1 = sha256(password.clone());
-    return xor(
-      stage1,
-      sha256(joined(sha256(sha256(stage1.clone())), scramble)),
-    );
+    return xor(stage1, sha256(joined(sha256(stage1.clone()), scramble)));
   }
   if (plugin === "mysql_clear_password") {
     if (!tls)
@@ -969,19 +966,19 @@ function config(url: string): Config throws TypeError | IoError {
   const mode = (u.searchParams.get("ssl-mode") ?? "DISABLED").toUpperCase();
   if (mode !== "DISABLED" && mode !== "REQUIRED" && mode !== "VERIFY_IDENTITY")
     throw new TypeError(
-      "ssl-mode is 'DISABLED', 'REQUIRED' or 'VERIFY_IDENTITY', not '" +
-        mode +
-        "'",
+      "ssl-mode is 'DISABLED', 'REQUIRED' or 'VERIFY_IDENTITY', not " +
+        __shown(mode),
     );
+  if (mode === "DISABLED")
+    __plainText(u.searchParams, "ssl-mode", "ssl-mode=REQUIRED");
   const root = u.searchParams.get("ssl-ca");
   const ca = root === null ? "" : new TextDecoder().decode(fileReadSync(root));
   const maxText = u.searchParams.get("max") ?? "10";
   const max = parseInt(maxText) ?? 0;
   if (max < 1)
     throw new TypeError(
-      "max, the pool's size, is a whole number of at least 1, not '" +
-        maxText +
-        "'",
+      "max, the pool's size, is a whole number of at least 1, not " +
+        __shown(maxText),
     );
   const host = u.hostname.startsWith("[")
     ? u.hostname.slice(1, (u.hostname.length as i64) - 1)

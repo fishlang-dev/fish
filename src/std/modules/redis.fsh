@@ -177,12 +177,14 @@ function config(url: string, max: i64): Config throws TypeError {
     throw new TypeError(
       "a Redis URL starts with redis:// or rediss://, not " + u.protocol,
     );
+  if (u.protocol === "redis:")
+    __plainText(u.searchParams, "", "rediss:// for redis://");
   const port = u.port.length === 0 ? 6379 : (parseInt(u.port) ?? 6379);
   const path = u.pathname.startsWith("/") ? u.pathname.slice(1) : u.pathname;
   const database = path.length === 0 ? 0 : (parseInt(path) ?? -1);
   if (database < 0)
     throw new TypeError(
-      "a Redis URL's path is the database's number, not '" + path + "'",
+      "a Redis URL's path is the database's number, not " + __shown(path),
     );
   if (max < 1)
     throw new TypeError(

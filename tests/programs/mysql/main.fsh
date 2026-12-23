@@ -4,8 +4,10 @@
 // expect: TypeError: ssl-mode is 'DISABLED', 'REQUIRED' or 'VERIFY_IDENTITY', not 'PREFERRED'
 // expect: TypeError: max, the pool's size, is a whole number of at least 1, not '0'
 // expect: login native to no database
+// expect: caching_sha2_password: f490e76f66d9d86665ce54d98c78d0acfe2fb0b08b423da807144873d30b312c
 // expect: native: 1
 // expect: login shop to shop
+// expect: caching_sha2_password: f490e76f66d9d86665ce54d98c78d0acfe2fb0b08b423da807144873d30b312c
 // expect: 1 pen's "best" null true 1.25 [ 1, 2 ] 2024-05-06 07:08:09.500000 3.50
 // expect: 2 cup blue false -0.5 [] 1970-01-01 00:00:00 -1.00
 // expect: none: true
@@ -27,6 +29,10 @@
 // expect: fake: BEGIN
 // expect: fake: ROLLBACK
 // expect: std:db: mysql 2
+// expect: fake: SELECT too_long
+// expect: IoError: the MySQL server sent a malformed packet
+// expect: login shop to shop
+// expect: caching_sha2_password: f490e76f66d9d86665ce54d98c78d0acfe2fb0b08b423da807144873d30b312c
 // expect: closed: quit
 // expect: IoError: the pool is closed; connect a new one with Pool.connect
 // std:mysql against a small MySQL server in fake.fsh: caching_sha2_password and a switch to
@@ -112,6 +118,13 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | M
   }
   const portable = await query<Item>(pool, SELECT, [0]);
   console.log("std:db:", pool.dialect(), portable.length);
+  try {
+    await pool.exec("SELECT too_long");
+  } catch (e) {
+    console.log(e instanceof IoError ? "IoError: " + e.message : "other: " + e.message);
+  }
+  // Another connection for the pool to close, that one having broken.
+  await pool.query<Item>(SELECT, [0]);
   await pool.close();
   const quit = await quits.receive();
   console.log("closed:", quit);
