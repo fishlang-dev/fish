@@ -602,9 +602,17 @@ export class Lowering {
     this.emit(LDRX | (rd << 5) | rd);
   }
 
+  // Refuses a type that isn't a scalar of up to 64 bits where one register would hold it, so an
+  // operation with no lowering for an i128 never works on its low word alone.
+  oneWord(t: i64): void {
+    if (t === T_I128 || this.isAgg(t))
+      refuse("an i128 or an aggregate where one register holds the value");
+  }
+
   // A scalar operand of up to 64 bits into `rd`, zero-extended past its width; a float's bits.
   value(this: Mut<this>, o: i64, rd: i64): void {
     const k = this.opKind(o);
+    this.oneWord(this.opType(o));
     if (k === O_LOCAL) {
       const v = this.opValue(o);
       const g = this.reg[v as usize]!;
@@ -619,6 +627,10 @@ export class Lowering {
     } else if (k === O_INT) this.movImm(rd, this.opValue(o));
     else if (k === O_ZERO) this.movImm(rd, 0);
     else if (k === O_SYM) {
+      // Finding a thread-local clobbers x0 and x16, so only an instruction's own address, read
+      // into x16 before anything else, may be one.
+      if (rd !== X16 && this.ir.symTls[this.opValue(o) as usize]!)
+        refuse("a thread-local's address as a value");
       this.symbolAddress(rd, this.opValue(o));
       if (this.opExtra(o) !== 0) this.addImm(rd, rd, this.opExtra(o));
     } else refuse("a constant aggregate where a scalar was expected");
@@ -660,6 +672,7 @@ export class Lowering {
   // A scalar's word from `r` into value `v`'s register or slot; a float's bits go to its d register.
   store(this: Mut<this>, v: i64, r: i64): void {
     if (v < 0) return;
+    this.oneWord(this.ir.f.vty[v as usize]!);
     const g = this.reg[v as usize]!;
     if (g < 0) this.mem(STRX, r, SP, this.slotOf(v));
     // fmov s, w or d, x
@@ -2098,13 +2111,14 @@ export class Lowering {
       return;
     }
     if (to === T_I128) {
-      this.value(o0, X9);
-      if (from === T_I128) {
-        this.pair(o0, X9, X10);
-      } else if (k === C_SEXT) {
-        this.signExtend(X9, X9, this.bits(from));
-        this.asrImm(X10, X9, 63);
-      } else this.movImm(X10, 0);
+      if (from === T_I128) this.pair(o0, X9, X10);
+      else {
+        this.value(o0, X9);
+        if (k === C_SEXT) {
+          this.signExtend(X9, X9, this.bits(from));
+          this.asrImm(X10, X9, 63);
+        } else this.movImm(X10, 0);
+      }
       this.storePair(res, X9, X10);
       return;
     }
@@ -2120,13 +2134,14 @@ export class Lowering {
     this.store(res, X9);
   }
 
-  // A float to i128 through the compiler runtime, which saturates; a NaN gives 0 when `nanZero`.
+  // A float to i128 through the compiler runtime. When `saturates`, a NaN gives 0 and a signed
+  // result from 2^127 on the largest i128, which the runtime wraps to the smallest below 2^128.
   wideFromFloat(
     this: Mut<this>,
     signedTo: boolean,
     o: i64,
     res: i64,
-    nanZero: boolean,
+    saturates: boolean,
   ): void {
     const single = this.kind(this.opType(o)) === K_FLOAT;
     this.fvalue(o, 0, single);
@@ -2139,11 +2154,22 @@ export class Lowering {
           ? "__fixunssfti"
           : "__fixunsdfti",
     );
-    if (nanZero) {
+    if (saturates) {
       this.fvalue(o, D16, single);
       this.emit((single ? 0x1e202000 : 0x1e602000) | (D16 << 16) | (D16 << 5));
       this.csel(X0, ZR, X0, VS);
       this.csel(X1, ZR, X1, VS);
+      if (signedTo) {
+        this.movImm(X9, single ? 0x7f000000 : 0x47e0000000000000);
+        this.emit((single ? 0x1e270000 : 0x9e670000) | (X9 << 5) | D17);
+        this.emit(
+          (single ? 0x1e202000 : 0x1e602000) | (D17 << 16) | (D16 << 5),
+        );
+        this.movImm(X9, -1);
+        this.csel(X0, X9, X0, GE);
+        this.lsrImm(X9, X9, 1);
+        this.csel(X1, X9, X1, GE);
+      }
     }
     this.storePair(res, X0, X1);
   }
@@ -2292,8 +2318,19 @@ export class Lowering {
         this.returned(ty, SP, at, true);
       } else if (ty === T_I128) this.pair(o0, X0, X1);
       else if (this.isFloat(ty)) this.fvalue(o0, 0, this.kind(ty) === K_FLOAT);
-      else this.value(o0, X0);
+      else {
+        this.value(o0, X0);
+        // C reads a `signext` result as sign-extended already.
+        if (this.ir.f.returnsSigned) this.signExtend(X0, X0, this.bits(ty));
+      }
     }
+    this.epilogue();
+    this.emit(0xd65f03c0);
+  }
+
+  // The saved registers, the frame and the caller's fp and lr put back, x0-x17 and d0-d7 left
+  // as they are.
+  epilogue(this: Mut<this>): void {
     // ldp of each saved pair from where the prologue pushed it, below fp.
     for (let p: i64 = 0; p < this.xPairs; p++)
       this.emit(
@@ -2313,7 +2350,6 @@ export class Lowering {
       );
     this.emit(0x910003bf);
     this.emit(0xa8c17bfd);
-    this.emit(0xd65f03c0);
   }
 
   // ---- calls
@@ -2331,6 +2367,13 @@ export class Lowering {
     }
     const pl = this.arguments(i);
     const fixed = this.ir.f.iaux2[i as usize]!;
+    // A tail call's callee has the caller's prototype, so its stack arguments replace the caller's
+    // own, which `parameters` has already copied into this frame.
+    const tail = this.ir.f.iaux[i as usize]! === 1;
+    if (tail && (this.opKind(o0) !== O_SYM || this.isAgg(ty) || fixed >= 0))
+      refuse("a guaranteed tail call of this form");
+    const out = tail ? FP : SP;
+    const outAt: i64 = tail ? 16 : 0;
     // Aggregate arguments made from constants get their temporaries first, then the stack
     // arguments are stored, then the registers loaded, so nothing clobbers an argument register.
     let aggAt: i64[] = new Array(count as usize).fill(-1 as i64);
@@ -2346,20 +2389,25 @@ export class Lowering {
       const t = this.opType(o);
       if (this.isAgg(t))
         this.copy(
-          SP,
-          p - 64,
+          out,
+          outAt + p - 64,
           SP,
           aggAt[k as usize]! + pl.off[j]!,
           this.size(pl.type[j]!),
         );
       else if (t === T_I128) {
         this.pair(o, X9, X10);
-        this.mem(STRX, X9, SP, p - 64);
-        this.mem(STRX, X10, SP, p - 64 + 8);
+        this.mem(STRX, X9, out, outAt + p - 64);
+        this.mem(STRX, X10, out, outAt + p - 64 + 8);
       } else {
         this.value(o, X9);
         const variadic = fixed >= 0 && k >= fixed;
-        this.mem(variadic ? STRX : this.storeOp(this.size(t)), X9, SP, p - 64);
+        this.mem(
+          variadic ? STRX : this.storeOp(this.size(t)),
+          X9,
+          out,
+          outAt + p - 64,
+        );
       }
     }
     for (let j: usize = 0; j < pl.at.length; j++) {
@@ -2378,6 +2426,13 @@ export class Lowering {
         if (this.bits(t) < 32 && this.ir.f.signedArgs.includes(o))
           this.signExtend(p, p, this.bits(t));
       }
+    }
+    if (tail) {
+      this.epilogue();
+      this.reloc(this.opValue(o0), RELOC_BRANCH26);
+      this.emit(0x14000000);
+      this.page = -1;
+      return;
     }
     // An aggregate result that has no registers enough comes back through memory `x8` points at.
     let sretAt: i64 = -1;
@@ -2401,6 +2456,8 @@ export class Lowering {
     }
     const after = o0 + 1 + count;
     if (invoke) {
+      if (this.hasPhis(this.opValue(after + 1)))
+        refuse("a phi in a landing pad's block");
       this.siteAt.push(this.here() - 1);
       this.siteLabel.push(this.opValue(after + 1));
     }
