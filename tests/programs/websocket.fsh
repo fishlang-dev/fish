@@ -221,6 +221,61 @@ async function main(): Promise<void> throws IoError {
   }
   console.log("done", ws.readyState, ws.closeCode);
 }
+// case: websocket_client_reconnect_limit
+// expect: gave up after 3 true
+// expect: a lasting one starts the count over 4
+// A connection the server closes soon after it opens is a try that failed: the delay grows after
+// each and attempts limits them. One that lasted 5 seconds starts both over.
+async function opens(init: WebSocketReconnect, lasting: i64): Promise<i64> throws IoError {
+  const found = shared({ port: new Atomic(0), opens: new Atomic(0) });
+  const seen = found.clone();
+  const counted = found.clone();
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    const n = counted.opens.add(1) + 1;
+    if (n === lasting) await sleep(5100);
+    ws.close(1000);
+  });
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  let ws = new WebSocket("ws://127.0.0.1:" + String(found.port.load()) + "/", { reconnect: init });
+  for await (const m of ws) console.log(m);
+  assert(ws.readyState === 3, "the socket is closed");
+  return found.opens.load();
+}
+async function main(): Promise<void> throws IoError {
+  const start = performance.now();
+  const n = await opens({ attempts: 3, delay: 100 }, 0);
+  console.log("gave up after", n, performance.now() - start >= 299.0);
+  console.log("a lasting one starts the count over", await opens({ attempts: 2, delay: 1 }, 2));
+}
+// case: websocket_client_reconnect_messages
+// expect: message 1
+// expect: message 2
+// expect: message 3
+// expect: message 4
+// expect: the wait still grew true
+// A short connection that gave a message isn't a failed try, so attempts doesn't end the socket,
+// but the wait before the next goes on doubling.
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0), opens: new Atomic(0) });
+  const seen = found.clone();
+  const counted = found.clone();
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    ws.send("message " + String(counted.opens.add(1) + 1));
+    ws.close(1000);
+  });
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const start = performance.now();
+  let ws = new WebSocket("ws://127.0.0.1:" + String(found.port.load()) + "/", { reconnect: { attempts: 2, delay: 40 } });
+  for await (const m of ws) {
+    console.log(m);
+    if (m === "message 4") ws.close();
+  }
+  console.log("the wait still grew", performance.now() - start >= 279.0);
+}
 // case: websocket_client_refused
 // expect: can't open
 // expect: loop ended 3 1006
