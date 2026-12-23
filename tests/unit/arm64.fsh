@@ -349,20 +349,16 @@ entry:
 }
 `;
 
-test("a native object and a clang object call each other with aggregates", () => {
-  if (process.platform !== "darwin" || process.arch !== "arm64") return;
+// What the program linked from `unit` compiled by the native backend and `other` compiled by clang
+// prints, or undefined on another machine.
+function bothPrint(unit: string, other: string): string | undefined {
+  if (process.platform !== "darwin" || process.arch !== "arm64")
+    return undefined;
   const dir = scratch("fish-abi-");
   try {
-    writeFileSync(join(dir, "native.ll"), NATIVE_UNIT);
-    writeFileSync(join(dir, "clang.ll"), CLANG_UNIT);
+    writeFileSync(join(dir, "clang.ll"), other);
   } catch (e) {
-    assert(false, `can't write the units: ${e.message}`);
-  }
-  let unit: u8[] = [];
-  try {
-    unit = readFileSync(join(dir, "native.ll"));
-  } catch (e) {
-    assert(false, `can't read the native unit: ${e.message}`);
+    assert(false, `can't write the unit: ${e.message}`);
   }
   const native = spawnSync(
     fishcPath(),
@@ -374,7 +370,7 @@ test("a native object and a clang object call each other with aggregates", () =>
     `fishc native-object failed: ${text(native.stderr)}`,
   );
   const clang = spawnSync("clang", [
-    "-O0",
+    "-O2",
     "-Wno-override-module",
     "-c",
     join(dir, "clang.ll"),
@@ -391,5 +387,135 @@ test("a native object and a clang object call each other with aggregates", () =>
   assert(link.status === 0, `linking failed: ${text(link.stderr)}`);
   const run = spawnSync(join(dir, "both"), []);
   removed(dir);
-  same(text(run.stdout), "32 102 46 14\n", "output");
+  return text(run.stdout);
+}
+
+test("a native object and a clang object call each other with aggregates", () => {
+  const out = bothPrint(NATIVE_UNIT, CLANG_UNIT);
+  if (out !== undefined) same(out, "32 102 46 14\n", "output");
+});
+
+test("a musttail call jumps, a million deep, with arguments past the registers swapped", () => {
+  const out = bothPrint(
+    `define i64 @down(i64 %n, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %h, i64 %i, i32 %j, i32 %k, double %x) {
+entry:
+  %z = icmp eq i64 %n, 0
+  br i1 %z, label %done, label %more
+done:
+  %s = sub i64 %h, %i
+  %t = sub i32 %j, %k
+  %u = sext i32 %t to i64
+  %v = add i64 %s, %u
+  %w = fptosi double %x to i64
+  %r = add i64 %v, %w
+  ret i64 %r
+more:
+  %m = sub i64 %n, 1
+  %y = fadd double %x, 1.0
+  %a = musttail call i64 @down(i64 %m, i64 %b, i64 %c, i64 %d, i64 %e, i64 %f, i64 %g, i64 %i, i64 %h, i32 %k, i32 %j, double %y)
+  ret i64 %a
+}
+`,
+    `@fmt = private constant [6 x i8] c"%lld\\0A\\00"
+declare i32 @printf(ptr, ...)
+declare i64 @down(i64, i64, i64, i64, i64, i64, i64, i64, i64, i32, i32, double)
+define i32 @main() {
+entry:
+  %a = call i64 @down(i64 1000001, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 100, i64 300, i32 10, i32 40, double 0.0)
+  %n = call i32 (ptr, ...) @printf(ptr @fmt, i64 %a)
+  ret i32 0
+}
+`,
+  );
+  if (out !== undefined) same(out, "1000231\n", "output");
+});
+
+test("a signext result reaches C sign-extended", () => {
+  const out = bothPrint(
+    `define signext i16 @less(i16 signext %a) {
+entry:
+  %r = sub i16 0, %a
+  ret i16 %r
+}
+`,
+    `@fmt = private constant [4 x i8] c"%d\\0A\\00"
+declare i32 @printf(ptr, ...)
+declare signext i16 @less(i16 signext)
+define i32 @main() {
+entry:
+  %a = call signext i16 @less(i16 signext 5)
+  %w = sext i16 %a to i32
+  %n = call i32 (ptr, ...) @printf(ptr @fmt, i32 %w)
+  ret i32 0
+}
+`,
+  );
+  if (out !== undefined) same(out, "-5\n", "output");
+});
+
+test("fcmp's ugt, uge, ult and ule are its own, not icmp's", () => {
+  // cset x9 for hi, pl, lt and le, each true for a NaN too
+  const words: i64[] = [0x9a9f97e9, 0x9a9f47e9, 0x9a9fa7e9, 0x9a9fc7e9];
+  const names = ["ugt", "uge", "ult", "ule"];
+  for (let k: usize = 0; k < names.length; k++) {
+    const low = lowered(
+      `define i1 @f(double %a, double %b) {\nentry:\n  %c = fcmp ${names[k]!} double %a, %b\n  ret i1 %c\n}\n`,
+    );
+    assert(has(low, words[k]!), `fcmp ${names[k]!} has another condition`);
+  }
+});
+
+test("a unit holding what the backend can't lower is refused, never lowered wrong", () => {
+  const refused = [
+    "define i128 @f(i128 %a) {\n  %r = call i128 @llvm.ctpop.i128(i128 %a)\n  ret i128 %r\n}\n",
+    "define i128 @f(i128 %a) {\n  %r = call i128 @llvm.bswap.i128(i128 %a)\n  ret i128 %r\n}\n",
+    "define i128 @f(i128 %a) {\n  %r = call i128 @llvm.smax.i128(i128 %a, i128 7)\n  ret i128 %r\n}\n",
+    "define void @f(i128 %a) {\n  switch i128 %a, label %x [ i128 1, label %x ]\nx:\n  ret void\n}\n",
+    "define void @f(ptr byval(i64) %a) {\n  ret void\n}\n",
+    "define void @f() {\n  %a = alloca i8, align 64\n  ret void\n}\n",
+    '@g = global i8 0, section "__DATA,__mine"\n',
+  ];
+  for (const unit of refused) {
+    const dir = scratch("fish-refused-");
+    const run = spawnSync(
+      fishcPath(),
+      ["native-object", "-o", join(dir, "unit.o")],
+      { input: unit },
+    );
+    removed(dir);
+    assert(run.status === 3, `not refused: ${unit}`);
+  }
+});
+
+const TAILS_AND_BITS = `import { countOnes, leadingZeros, swapBytes, trailingZeros } from "std:math";
+function sum(n: i64, acc: i64): i64 {
+  if (n === 0) return acc;
+  return sum(n - 1, acc + n);
+}
+function main() {
+  console.log(sum(3000000, 0));
+  const ones: i128 = -1;
+  const one: i128 = 1;
+  console.log(countOnes(ones), leadingZeros(one), trailingZeros(one << 100), swapBytes(one));
+  const far: f64 = 2.0 ** 127.0;
+  console.log(far as i128);
+}
+`;
+
+test("tail calls and an i128's bits come out of the native backend as clang gives them", () => {
+  if (process.platform !== "darwin" || process.arch !== "arm64") return;
+  const dir = scratch("fish-tails-");
+  const file = join(dir, "main.fsh");
+  try {
+    writeFileSync(file, TAILS_AND_BITS);
+  } catch (e) {
+    assert(false, `can't write ${file}: ${e.message}`);
+  }
+  const run = spawnSync(fishcPath(), ["run", file, "--backend", "native"]);
+  removed(dir);
+  same(
+    text(run.stdout),
+    "4500001500000\n128 127 100 1329227995784915872903807060280344576\n170141183460469231731687303715884105727\n",
+    text(run.stderr),
+  );
 });
