@@ -212,6 +212,12 @@ function releaseCallFrom(s: Ref<State>, callAt: usize): State {
   return out;
 }
 
+// Whether a closure may change what one of its captures is or points at.
+function changesCaptured(of: Ref<Instance>, alias: LocalId): boolean {
+  if (of.changed !== undefined && of.changed.has(alias)) return true;
+  return of.lentOn !== undefined && of.lentOn.has(alias);
+}
+
 // The place an assignment used as a value leaves that value in, or the expression itself.
 function storedIn(e: Ref<Expr>): Ref<Expr> {
   if (e.kind === "assign" && e.op === "=") return e.target;
@@ -331,6 +337,7 @@ export function checkMoves<
   preempts: Set<usize>;
   moves: Set<usize>;
   lentAcross: Set<usize>;
+  lentOn: Set<string>;
 } {
   let cx = new MoveCx<T, B, I>(tables, f, statements, instance);
   let checker = new MoveChecker<T, B, I>(cx, origins);
@@ -343,6 +350,7 @@ export function checkMoves<
     preempts: checker.preempts,
     moves: checker.moveStarts,
     lentAcross: checker.lentAcross,
+    lentOn: checker.lentOn,
   };
 }
 
@@ -417,6 +425,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // The expressions lent as copies to a future or a generator that runs across a pause, by node
   // id: a coroutine keeps each copy in its frame, as a paused one keeps no other slot.
   lentAcross = new Set<usize>();
+  // In a closure, each place lent mutably, a copied mutable reference's included.
+  lentOn = new Set<string>();
   // The enclosing call argument currently being evaluated, for borrow-preferring diagnostics.
   callArg: { target: InstanceId; param: usize; argId: usize } | undefined =
     undefined;
@@ -2273,6 +2283,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.made(cx, e);
         return;
       case "object": {
+        this.sharedFields(cx, e);
         // One value can't hold a mutable borrow of a place beside another borrow of it.
         let lends: Part[] = [];
         for (const p of e.props) {
@@ -2850,6 +2861,62 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     } else if (k.owner !== undefined) this.hold(cx, k.owner, v);
   }
 
+  // A mutable reference put in a field the literal's met type declares shared can't be changed
+  // through there, so it is lent shared, as an argument for a `Ref` parameter is. A literal in
+  // a field meets that field's type.
+  sharedFields(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Extract<Expr, { kind: "object" }>>,
+  ): void {
+    for (const p of e.props) {
+      if (p.kind !== "property" || typeof p.key !== "string") continue;
+      const field = this.metField(cx, e, p.key);
+      if (field === undefined) continue;
+      const own = cx.instance.types.get(p.value);
+      const narrows =
+        p.value.kind === "object"
+          ? own !== undefined &&
+            cx.tables.typing.holdsMut(own) &&
+            !cx.tables.typing.holdsMut(field) &&
+            this.coercionOf(cx, p.value) === undefined
+          : this.mutableRef(cx, p.value) &&
+            this.refMutability(cx, field) === false;
+      if (narrows) this.coercions.set(p.value.id, field);
+    }
+  }
+
+  // The type of a literal's field in the type the literal meets, or its own when it meets none or
+  // a union whose members with that field can change what it refers to.
+  metField(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    literal: Ref<Expr>,
+    name: string,
+  ): Type | undefined {
+    const own = cx.instance.types.get(literal);
+    if (own === undefined || typeof own === "string") return undefined;
+    const kept = cx.tables.typing.field(own, name)?.type;
+    const as = this.coercionOf(cx, literal) ?? own;
+    const met = this.deref(cx, as);
+    if (!this.isUnion(cx, met))
+      return typeof met !== "string" && hasFields(cx.tables.typing, met)
+        ? cx.tables.typing.field(met, name)?.type
+        : kept;
+    let shared: Type | undefined = undefined;
+    const members: Type[] = [...cx.tables.typing.rec(met).members];
+    for (const m of members) {
+      const field =
+        typeof m !== "string" && hasFields(cx.tables.typing, m)
+          ? cx.tables.typing.field(m, name)?.type
+          : undefined;
+      if (field === undefined) continue;
+      if (cx.tables.typing.holdsMut(field)) return kept;
+      shared = field;
+    }
+    return shared ?? kept;
+  }
+
   // What a shorthand property lends: its variable, when the field takes a reference to it, or
   // a mutable reference it passes on, as a written `name: name` would.
   shorthandLent(
@@ -2860,12 +2927,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     out: Mut<Part[]>,
   ): void {
     const local = this.localAt(cx, p);
-    const of = cx.instance.types.get(literal);
-    if (local === undefined || of === undefined || typeof of === "string")
-      return;
-    const field = cx.tables.typing.field(of, p.name);
-    if (field === undefined) return;
-    const ref = this.refMutability(cx, field.type);
+    const field = this.metField(cx, literal, p.name);
+    if (local === undefined || field === undefined) return;
+    const ref = this.refMutability(cx, field);
     const held = this.refMutability(cx, cx.tables.arenas.localOf(local).type);
     const place = this.key(cx, p);
     if (place === undefined || ref === undefined || held === false) return;
@@ -3298,9 +3362,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         for (const alias of cx.instance.captures.keys())
           captures.push({
             alias,
-            changes:
-              cx.instance.changed !== undefined &&
-              cx.instance.changed.has(alias),
+            changes: changesCaptured(cx.instance, alias),
             key: 0,
           });
     } else {
@@ -3312,8 +3374,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         for (let i: usize = 0; i < built.env.length; i++)
           captures.push({
             alias: built.env[i]!,
-            changes:
-              inner.changed !== undefined && inner.changed.has(aliases[i]!),
+            changes: changesCaptured(inner, aliases[i]!),
             key: 0,
           });
       }
@@ -3542,7 +3603,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         shown: cx.tables.arenas.localOf(c.alias).name,
       };
       const place = String(cx.tables.arenas.localOf(c.alias).id);
+      // A call of itself lends on only what the rest of the function does.
+      const lent = this.lentOn.has(place);
       this.lend(cx, place, true, at, undefined, name, e.id, e.end - 1, c.key);
+      if (!lent && cx.tables.selfCalls.has(e)) this.lentOn.delete(place);
     }
     for (const c of calleeLoans) {
       if (!c.changes || this.state === null) continue;
@@ -4610,6 +4674,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): void {
     this.free(cx, place, use, mutable ? "lend mutably" : "lend", at);
     if (this.state === null) return;
+    if (mutable && cx.instance.captures !== undefined) this.lentOn.add(place);
     let holders = new Set<LocalId>();
     if (holder !== undefined) holders.add(holder);
     // A call's receiver and the variable given its result hold one loan between them.
@@ -4865,8 +4930,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             )
               this.lend(cx, place, false, at, holder);
             else if (cx.tables.typing.holdsRef(type)) {
+              const met = this.metField(cx, e, p.name);
+              const shared = this.refMutability(cx, met) === false;
               if (this.isRef(cx, type) && cx.tables.typing.rec(type).mutable)
-                this.lend(cx, place, true, at, holder);
+                this.lend(cx, place, !shared, at, holder);
               this.inheritFrom(cx, holder, localId);
             }
           }
@@ -5223,7 +5290,19 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): void {
     if (this.key(cx, e) !== undefined) this.inherit(cx, holder, e);
     else if (this.pops(cx, e)) this.holdGiven(cx, holder, e);
-    else this.hold(cx, holder, e);
+    else {
+      // The array is lent only while its elements are copied out of it, so one made for the
+      // statement isn't itself held, only what the elements it is read as holding refer to.
+      const lentAs = this.coercions.get(e.id);
+      const own = cx.instance.types.get(e);
+      if (lentAs !== undefined && own !== undefined && !this.isRef(cx, own))
+        this.coercions.set(e.id, this.deref(cx, lentAs));
+      try {
+        this.hold(cx, holder, e);
+      } finally {
+        if (lentAs !== undefined) this.coercions.set(e.id, lentAs);
+      }
+    }
   }
 
   // Whether an array's callbacks are handed a borrow of each element, not a copy.
@@ -8006,6 +8085,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (!c.held || copied) {
         const mutably = c.mutable || (c.held && this.reborrows(cx, c.from!));
         this.free(cx, c.place, c.at, mutably ? "lend mutably" : "read");
+        if (mutably && cx.instance.captures !== undefined)
+          this.lentOn.add(c.place);
       } else {
         this.free(cx, c.place, c.at, "move");
         const name = cx.tables.arenas.localOf(c.from!).name;
@@ -8059,7 +8140,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let i: usize = 0;
     for (const [alias, from] of inner.captures!) {
       const use = inner.captureUses!.get(alias);
-      const mutable = inner.changed!.has(alias);
+      const mutable = changesCaptured(inner, alias);
       const held = !this.isRef(cx, fields[i]!.type);
       i++;
       if (use === undefined) continue;
@@ -8105,7 +8186,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         place: String(cx.tables.arenas.localOf(id).id),
         at: { start: at.start, end: at.end, shown: name },
         from: id,
-        mutable: inner.changed!.has(aliases[i]!),
+        mutable: changesCaptured(inner, aliases[i]!),
         held: false,
       });
     }

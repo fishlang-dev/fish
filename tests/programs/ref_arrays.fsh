@@ -1629,7 +1629,7 @@ function main() {
 // error: cannot move 'b3' while 'ys' borrows 'b3' and is used
 // case: ref_arrays_copy_bad_concat_literal
 class B { s: string; constructor(s: string) { this.s = s; } }
-function eat(_b: B) {}
+export function eat(_b: B) {}
 function main() {
   let b1 = new B("a"); let b3 = new B("c");
   let rs: Ref<B>[] = [b1];
@@ -1637,7 +1637,7 @@ function main() {
   eat(b3);
   console.log(ys[1].s);
 }
-// error: 'ys' would keep borrowing this temporary, which is gone once its statement ends; give it
+// error: cannot move 'b3' while 'ys' borrows 'b3' and is used
 // case: ref_arrays_copy_bad_toReversed
 class B { s: string; constructor(s: string) { this.s = s; } }
 export function eat(_b: B) {}

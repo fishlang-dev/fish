@@ -466,6 +466,11 @@ export type Instance = {
   // The captures it changes, which it captures mutably, and those it moves out of itself.
   changed?: Set<LocalId>;
   moved?: Set<LocalId>;
+  // The captures whose mutable reference it copies or lends on, which its caller must see as
+  // changed, and the paths it does so at, set by its move check.
+  lentOn?: Map<LocalId, string[]>;
+  // The captures it may give a whole new value, which may be another member of their type.
+  replaced?: Set<LocalId>;
   // Each call or use as a value of a nested function by name, the function, and this body's
   // bindings for what it captures, in its environment's order, from which the call or the
   // value builds it.
@@ -509,6 +514,16 @@ export type Instance = {
   // instance shares.
   iterators?: NodeMap<Stmt, Expr>;
 };
+
+// The paths at which a closure's body lends on the mutable reference its capture `alias` holds.
+export function lentOnOf(
+  arenas: Ref<Arenas>,
+  closure: InstanceId,
+  alias: LocalId,
+): string[] {
+  const lent = arenas.instanceOf(closure).lentOn;
+  return lent !== undefined ? (lent.get(alias) ?? []) : [];
+}
 
 // A function to compile: a top-level function, a static method, or a class's constructor or
 // instance method, which gets its instance as `this` through a pointer. Only a constructor
@@ -572,6 +587,8 @@ export type Body = Span &
     // The locals of the body a function was lifted out of that it takes, by name, as parameters
     // after its own: each call passes them on, lent for the call.
     env?: string[];
+    // Those of them it, or a function it passes them to, may give another member.
+    replaces?: string[];
     // `owned`: a method declared `this: Own<this>` takes its object over. `interior`: one of std's
     // declared `this: Cell<this>` changes its object while a caller lends it read-only.
     self?: {
@@ -614,6 +631,8 @@ export type Body = Span &
       move: boolean;
       unsafe?: boolean;
       self?: string;
+      // The arrow it is written as, the same in each check of the body around it.
+      node: usize;
       made?: true;
       givesRefs?: true;
       jsThrows?: true;

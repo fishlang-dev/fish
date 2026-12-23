@@ -98,6 +98,8 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   state: Mut<BodyState>;
   // What the body a closure is written in knows of one of its bindings.
   outerNarrowed(this: Mut<this>, lId: LocalId): Type | undefined;
+  // Forgets where narrowings were lost whose scope has ended.
+  lostWith(this: Mut<this>): void;
   // The body being checked.
   f(): Ref<Body>;
   // What a call of a function with a type predicate or an assertion proves, as narrowing reads it.
@@ -346,6 +348,19 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   givesRef(this: Mut<this>, x: Ref<Expr>): boolean;
 }
 
+// A change a nested function makes to what it captures: the variable's name, the path inside it, and
+// whether it may leave another member there. One assumed only has what was known there forgotten.
+export type OwnChange = {
+  name: string;
+  path: string;
+  whole: boolean;
+  assumed?: boolean;
+};
+
+// A narrowed binding or field path that stopped being narrowed: which of the facts held it, and
+// where.
+export type Lost = Span & { key: string; level: usize };
+
 // What one body's check keeps while it runs. Its checker is a view over it and the Checker,
 // made where it is used, and a closure's checker reaches the state of the body it is written
 // in, and that body's expression state, through `outer` and `outerExprs`.
@@ -390,6 +405,11 @@ export class BodyState {
   // What the conditions guarding the code being checked prove, and what assignments set,
   // innermost last.
   facts: Facts[];
+  lost: Lost[];
+  // The changes this body makes to its captures, and once it calls itself, the captures and their
+  // paths known to be narrower at such a call.
+  ownChanges: OwnChange[];
+  knownAtSelf: Set<string> | undefined;
   // Each binding written so far, in order, and where: a write forgets what was known of it.
   written: { local: string; at: usize }[];
   // The names closures and nested functions in the body assign, which never narrow outside them.
@@ -471,6 +491,9 @@ export class BodyState {
     this.sight = 0;
     this.targets = [];
     this.facts = [];
+    this.lost = [];
+    this.ownChanges = [];
+    this.knownAtSelf = undefined;
     this.written = [];
     this.closureAssigned = new Set<string>();
     this.nestedLent = new Set<LocalId>();
