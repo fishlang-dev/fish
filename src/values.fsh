@@ -5,7 +5,14 @@ import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, noted, withFixes } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
-import type { BinaryOp, Expr, ObjectProp, Span, TypeNode } from "./parser.fsh";
+import type {
+  BinaryOp,
+  Expr,
+  ObjectProp,
+  Param,
+  Span,
+  TypeNode,
+} from "./parser.fsh";
 import { bindings, made } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
 import {
@@ -262,8 +269,25 @@ export class Expressions<C extends Context> implements Union<C> {
       return this.calls().callSpread(given);
     } catch (err) {
       if (!(err instanceof CompileError)) throw err;
+      this.lostMember(given.callee, err);
       throw missingMember(given.callee, err);
     }
+  }
+
+  // A member some of a union's members lack, read where a check no longer holds, says what ended it.
+  private lostMember(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    err: Mut<CompileError>,
+  ): void {
+    if (
+      e.kind === "member" &&
+      err.code === "E0502" &&
+      err.start === e.start &&
+      err.end === e.end &&
+      err.notes.length === 0
+    )
+      this.ctx.explainsLost(e.object, err);
   }
 
   /** @throws {CompileError} */
@@ -2383,6 +2407,7 @@ export class Expressions<C extends Context> implements Union<C> {
       )
         this.readOnlySubarray(list[i]!);
       const declared = cloneParam(written[i]!);
+      this.lendsLocal(list[i]!, type, targetBody, declared);
       // An inferred reference takes what the owned parameter it stands for took, and is named as
       // that was written.
       if (inferredRef(declared) && isRefType(this.typing(), expected)) {
@@ -2398,6 +2423,25 @@ export class Expressions<C extends Context> implements Union<C> {
         this.calls().defaultedArg(list[i]!, type, declared) ?? expected;
       this.calls().coerceArg(list[i]!, type, expected, shown);
     }
+  }
+
+  // A function lifted out of a body may give a variable it takes from there another member, which
+  // a check before the call would no longer say.
+  /** @throws {CompileError} */
+  private lendsLocal(
+    this: Mut<this>,
+    a: Ref<Expr>,
+    type: Type,
+    target: BodyId,
+    p: Ref<Param>,
+  ): void {
+    if (a.kind !== "ident" || p.pattern.kind !== "ident") return;
+    const replaces = this.ctx.view().arenas.bodyOf(target).replaces;
+    if (replaces === undefined || !replaces.includes(p.pattern.name)) return;
+    const id = this.ctx.held().locals.getById(a.id);
+    if (id === undefined || this.ctx.view().arenas.localOf(id).type === type)
+      return;
+    this.ctx.replaces(id, a);
   }
 
   // `coerce` with the catalog's message `key`, its arguments the two types shown then `args`, made
@@ -2469,6 +2513,13 @@ export class Expressions<C extends Context> implements Union<C> {
     return now !== undefined
       ? this.operations().valueKeyed(now)
       : this.operations().valueKeyed(given);
+  }
+
+  // A literal holds what it copies from here on, as what is wanted of it where something is.
+  /** @throws {CompileError} */
+  private literalRelends(this: Mut<this>, e: Ref<Expr>, type: Type): void {
+    const met = this.ctx.exprsState.meets.get(e.id);
+    this.ctx.relends(e, met !== undefined ? met : type);
   }
 
   // Whether a shorthand names a reference, or an Option of one, a check narrowed. A shorthand is
@@ -2627,6 +2678,7 @@ export class Expressions<C extends Context> implements Union<C> {
             );
         }
         this.expecting().pattern(e.pattern, subject, true, false);
+        this.expecting().bindingsRelend(e.pattern, e.expr, subject);
         return "boolean";
       }
       case "destructure":
@@ -2758,6 +2810,7 @@ export class Expressions<C extends Context> implements Union<C> {
           return this.operations().memberValue(e);
         } catch (err) {
           if (!(err instanceof CompileError)) throw err;
+          this.lostMember(e, err);
           throw missingMember(e, err);
         }
       case "object": {
@@ -2781,12 +2834,17 @@ export class Expressions<C extends Context> implements Union<C> {
           spans.push({ start: p.start, end: p.end });
         }
         const made = fields(props, spans);
-        return this.ctx.tables().typing.objectType(made);
+        const type = this.ctx.tables().typing.objectType(made);
+        this.literalRelends(e, type);
+        return type;
       }
       // An array literal holds its elements' types, each widened as a `let` widens; with none, a
       // declared type has to say what it holds.
-      case "array":
-        return this.operations().arrayValue(e);
+      case "array": {
+        const type = this.operations().arrayValue(e);
+        this.literalRelends(e, type);
+        return type;
+      }
       case "arrow":
         // A generic arrow, one taking a comptime parameter, or one taking an interface, is a family
         // of functions: a generic function value, named by the function it is lifted to.
@@ -3883,6 +3941,7 @@ export class Expressions<C extends Context> implements Union<C> {
       this.place(e)
     )
       this.changeable(e, "mutably borrow");
+    this.ctx.relends(e, to);
     if (
       type === to ||
       this.ctx.tables().typing.sameLowered(type, to) ||

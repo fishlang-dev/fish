@@ -180,6 +180,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       ends.set(local, this.host.narrowed(n as LocalId) ?? declaredType);
     }
     while (this.host.state.facts.length > before) this.host.state.facts.pop();
+    this.host.lostWith();
     return ends;
   }
 
@@ -1126,6 +1127,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             "expr.typeNotAssignable",
             [],
           );
+        else this.host.relends(d.init, type);
         const closure = recOf(this.host.cx.tables.typing, type);
         if (
           family !== undefined &&

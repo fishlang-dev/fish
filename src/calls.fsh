@@ -56,7 +56,7 @@ import {
 } from "./tomlread.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { foreignDefaults, holdsNull } from "./defaults.fsh";
-import type { BodyId, LocalId, Body } from "./arenas.fsh";
+import { type BodyId, type LocalId, type Body, lentOnOf } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import {
@@ -1482,6 +1482,7 @@ export class Calls<C extends Context> {
     let given: (Type | undefined)[] = [];
     for (let i: usize = 0; i < e.args.length; i++) {
       const a: Ref<Expr> = e.args[i]!;
+      this.meetsLater(a);
       given.push(
         this.isArrowNow(a)
           ? undefined
@@ -1600,6 +1601,19 @@ export class Calls<C extends Context> {
       this.expecting().borrowsAt(e, sources);
     }
     return { type, what: `'${target.name}'` };
+  }
+
+  // A literal given to a function copies references as the parameter it is met with then says,
+  // which may only share them.
+  private meetsLater(this: Mut<this>, a: Ref<Expr>): void {
+    if (a.kind !== "object" && a.kind !== "array") return;
+    this.ctx.exprsState.meets.set(a.id, "void");
+    if (a.kind === "array") {
+      for (const x of a.elements) if (x !== undefined) this.meetsLater(x);
+      return;
+    }
+    for (const p of a.props)
+      if (p.kind === "property") this.meetsLater(p.value);
   }
 
   // Whether an expression, as checking has it so far, is an arrow.
@@ -2137,6 +2151,11 @@ export class Calls<C extends Context> {
       const changed = this.ctx.view().arenas.instanceOf(called).changed;
       if (changed !== undefined && changed.has(alias))
         this.ctx.exprsChangesLocal(mine, "", "change", at, false);
+      for (const path of lentOnOf(this.ctx.view().arenas, called, alias))
+        this.ctx.changesPath(mine, path, "mutably borrow", at);
+      const replaced = this.ctx.view().arenas.instanceOf(called).replaced;
+      if (replaced !== undefined && replaced.has(alias))
+        this.ctx.replaces(mine, at);
       env.push(mine);
     }
     this.ctx.envOf(e, called, env);

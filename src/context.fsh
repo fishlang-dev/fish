@@ -607,6 +607,9 @@ export interface Context {
   narrowed(this: Mut<this>, l: LocalId): Type | undefined;
   forget(this: Mut<this>, l: LocalId, at: Ref<Span>): void;
   /** @throws {CompileError} */
+  replaces(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
+  explainsLost(this: Mut<this>, e: Ref<Expr>, err: Mut<CompileError>): void;
+  /** @throws {CompileError} */
   lendsWhole(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
   // Notes a read of a variable as narrowed.
   narrowRead(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
@@ -623,6 +626,9 @@ export interface Context {
     action: string,
     at: Ref<Expr>,
   ): void;
+  // Forgets what was known below each mutable reference `e` copies into a value of type `to`.
+  /** @throws {CompileError} */
+  relends(this: Mut<this>, e: Ref<Expr>, to: Type): void;
   // The instance being checked.
   instance(this: Mut<this>): Mut<Instance>;
   // False for a binding declared in another case of a switch, which entering this case skips.
@@ -1199,6 +1205,8 @@ export class ExpressionsState {
   wroteOut = false;
   // Shorthands whose field wants a reference to all their variable holds, lent where it lives.
   lentWhole = new Set<usize>();
+  // The type each literal written where one is wanted meets, by the literal's id.
+  meets = new Map<usize, Type>();
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.
   subarrays = new NodeMap<Expr, string>();
   // Variables read as declared, whatever a check or assignment narrowed them to.

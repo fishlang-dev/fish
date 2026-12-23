@@ -1097,6 +1097,8 @@ export class Receivers<C extends Context> {
   // known where the body is written.
   /** @throws {CompileError} */
   changesUnder(this: Mut<this>, e: Ref<Expr>, action: string): void {
+    const type = this.ctx.held().types.get(e);
+    if (type !== undefined) this.ctx.relends(e, type);
     if (this.wrapsShared(e, false))
       throw catalogued("E0212", "expr.changeWrapped", [action], e.start, e.end);
   }

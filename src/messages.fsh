@@ -1963,6 +1963,8 @@ export const ENGLISH: Record<string, string> = {
     "can't {0} '{1}' here: earlier in this loop a field it reaches was read as narrowed by what was known before the loop, and the next time round it may hold another member; check it inside the loop",
   "check.loopNarrowedLend":
     "can't lend '{0}' mutably here: earlier in this loop it was read as narrowed by what was known before the loop, and the next time round it may hold another member; check or assign it inside the loop",
+  "check.lostNarrowing":
+    "'{0}' may change from here on; check it again after this, or read it into a const before",
   "check.macroParamType":
     "a macro's parameter takes the declaration it is applied to, so its type is 'Ast' or 'AstStmt'",
   "check.macroParams":

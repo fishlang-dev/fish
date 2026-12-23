@@ -90,6 +90,18 @@ export const isTrue = (e: Ref<Expr>) => e.kind === "bool" && e.value;
 function collectAssigned(root: AnyNode): Set<string> {
   let names = new Set<string>();
   walk(root, (item) => {
+    // A loop's head without a declaration assigns each name in it.
+    if (item.of === "stmt") {
+      const s = item.node;
+      if (
+        (s.kind === "forOf" || s.kind === "forIn") &&
+        (s.left.kind === "ident" ||
+          s.left.kind === "array" ||
+          s.left.kind === "object")
+      )
+        for (const name of patternNames(s.left)) names.add(name);
+      return;
+    }
     if (item.of !== "expr") return;
     const n = item.node;
     if (n.kind === "assign" && n.target.kind === "ident")
@@ -291,6 +303,86 @@ export function assignsOwn(body: Ref<Stmt[]>, name: string): boolean {
 // Whether one statement assigns the variable `name` of its own.
 export function assignsOwnIn(s: Ref<Stmt>, name: string): boolean {
   return assignsOwnNode({ of: "stmt", node: s }, name);
+}
+
+// An expression without the marks around it that only change its type.
+function bare(e: Ref<Expr>): Ref<Expr> {
+  return e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies"
+    ? bare(e.expr)
+    : e;
+}
+
+// Whether these statements only read a variable: a field of it, or it itself in an operator, a
+// template or an argument lent shared. Anything else could change which member of a union it holds.
+// `shared` holds, for each function known to take some parameters as `Ref`, which those are, and
+// `console` when it is the global one.
+export function onlyReads(
+  body: Ref<Stmt[]>,
+  name: string,
+  shared: Ref<Map<string, boolean[]>>,
+): boolean {
+  let uses = 0;
+  let reads = 0;
+  const named = (e: Ref<Expr>) => {
+    const x = bare(e);
+    return x.kind === "ident" && x.name === name;
+  };
+  walk({ of: "stmts", node: body }, (n) => {
+    if (n.of === "stmt") {
+      const s = n.node;
+      if (
+        (s.kind === "forOf" || s.kind === "forIn") &&
+        (s.left.kind === "ident" ||
+          s.left.kind === "array" ||
+          s.left.kind === "object") &&
+        patternNames(s.left).includes(name)
+      )
+        uses++;
+      if (s.kind === "switch" && named(s.discriminant)) reads++;
+      return;
+    }
+    if (n.of !== "expr") return;
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "ident") {
+      if (e.name === name) uses++;
+    } else if (e.kind === "destructure") {
+      if (patternNames(e.pattern).includes(name)) uses++;
+    } else if (e.kind === "member") {
+      if (named(e.object)) reads++;
+    } else if (e.kind === "binary") {
+      // What `??` gives may be the variable itself.
+      if (e.op !== "??" && named(e.left)) reads++;
+      if (e.op !== "??" && named(e.right)) reads++;
+    } else if (e.kind === "template") {
+      for (const x of e.exprs) if (named(x)) reads++;
+    } else if (e.kind === "spread") {
+      if (named(e.value)) reads++;
+    } else if (e.kind === "tagged") {
+      // The tag is a function its template's values are lent to.
+      if (e.template.kind === "template")
+        for (const x of e.template.exprs) if (named(x)) uses++;
+    } else if (e.kind === "unary") {
+      if (e.op === "typeof" && named(e.operand)) reads++;
+    } else if (e.kind === "call") {
+      if (
+        e.callee.kind === "member" &&
+        e.callee.object.kind === "ident" &&
+        e.callee.object.name === "console" &&
+        shared.has("console")
+      ) {
+        for (const x of e.args) if (named(x)) reads++;
+      } else if (e.callee.kind === "ident") {
+        const lent = shared.get(e.callee.name);
+        if (lent !== undefined && !e.args.some((x) => x.kind === "spread"))
+          for (let i: usize = 0; i < e.args.length && i < lent.length; i++)
+            if (lent[i]! && named(e.args[i]!)) reads++;
+      }
+    } else if (e.kind === "object") {
+      for (const p of e.props)
+        if (p.kind === "shorthand" && p.name === name) uses++;
+    }
+  });
+  return uses === reads;
 }
 
 // The variables a destructuring pattern assigns.

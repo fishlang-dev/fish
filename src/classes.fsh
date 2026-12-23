@@ -2632,6 +2632,7 @@ export function cloneSignature(f: Ref<Body>): Body {
     out.scope = scope;
   }
   if (f.env !== undefined) out.env = [...f.env];
+  if (f.replaces !== undefined) out.replaces = [...f.replaces];
   if (f.self !== undefined) out.self = receiverFor(f.self, f.self.type);
   if (f.overloads !== undefined) out.overloads = [...f.overloads];
   if (f.overloadNames !== undefined) out.overloadNames = [...f.overloadNames];
@@ -2655,6 +2656,7 @@ export function cloneSignature(f: Ref<Body>): Body {
     let closure: NonNullable<Body["closure"]> = {
       parent: f.closure.parent,
       move: f.closure.move,
+      node: f.closure.node,
     };
     if (f.closure.value !== undefined)
       closure.value = cloneExpr(f.closure.value);
