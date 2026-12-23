@@ -697,6 +697,7 @@ export class Places<I extends Instance> {
     unwraps: boolean,
   ): boolean {
     let e: Ref<Expr> = unwrapping ? this.seenThrough(given) : bare(given);
+    if (this.plainPath(e, unwrapping)) return true;
     let through = false;
     for (
       ;
@@ -737,6 +738,7 @@ export class Places<I extends Instance> {
         )
       )
         return false;
+      if (this.pointsOut(at.object)) return true;
     }
     if (e.kind === "this") return true;
     if (unwraps) return true;
@@ -759,6 +761,84 @@ export class Places<I extends Instance> {
     const type = this.instance.types.has(e) ? this.typeOf(e) : undefined;
     const declared = this.seen(this.arenas.localOf(local).type);
     return type === declared || this.typing.kindOf(type) !== "union";
+  }
+
+  // Whether an expression is a path of fields no check narrowed, each of an object or an instance,
+  // from `this` or a variable that isn't a union, as most are: nothing more need be asked of it.
+  private plainPath(
+    this: Mut<this>,
+    given: Ref<Expr>,
+    unwrapping: boolean,
+  ): boolean {
+    let e: Ref<Expr> = given;
+    while (e.kind === "member") {
+      const at = e;
+      if (at.kind !== "member") return false;
+      if (
+        this.instance.calls.has(at) ||
+        this.instance.narrowedFields?.has(at) === true ||
+        !this.instance.types.has(at.object)
+      )
+        return false;
+      const held = this.typeOf(at.object);
+      const kind = this.typing.kindOf(this.typing.unfold(this.referent(held)));
+      if (kind !== "object" && kind !== "class") return false;
+      e = unwrapping ? this.seenThrough(partOf(e)) : bare(partOf(e));
+    }
+    if (e.kind === "this") return true;
+    if (e.kind !== "ident" || this.instance.copiesOut.has(e)) return false;
+    if (!this.instance.locals.has(e) || !this.instance.types.has(e))
+      return false;
+    const read = this.typeOf(e);
+    return this.typing.kindOf(read) !== "union";
+  }
+
+  // Whether a holder is read as a reference to the very place its field points at. A copy of what
+  // holds the reference still points there, so nothing further up the path matters.
+  private pointsOut(this: Mut<this>, given: Ref<Expr>): boolean {
+    const read = this.typeOf(given);
+    const to = this.typing.recOf(read);
+    if (to?.kind !== "ref") return false;
+    let e: Ref<Expr> = bare(given);
+    while (e.kind === "nonNull") e = bare(readsFrom(e));
+    if (e.kind !== "member" || this.instance.calls.has(e)) return false;
+    // A holder stored without the reference is only read, or never reached, so asking is no error.
+    const kept = this.keptIn(e);
+    const held = this.agreed(kept);
+    if (held === undefined) return false;
+    const narrowed = this.narrowedPointer(e);
+    if (narrowed !== undefined) return narrowed;
+    const pointee = this.pointeeIn(held);
+    return (
+      pointee !== undefined &&
+      this.typing.lower(pointee) === this.typing.lower(to.to)
+    );
+  }
+
+  // Whether a place is below a reference field that some stored holder has, but which is not known
+  // to be read as pointing where it does, so that a change there would be made to a copy.
+  copiesPointee(this: Mut<this>, given: Ref<Expr>): boolean {
+    let e: Ref<Expr> = this.seenThrough(given);
+    while (e.kind === "member" || e.kind === "index") {
+      const holder = partOf(e);
+      if (!this.instance.types.has(holder)) return false;
+      const type = this.typeOf(holder);
+      if (this.typing.kindOf(type) === "ref") {
+        let at: Ref<Expr> = bare(holder);
+        while (at.kind === "nonNull") at = bare(readsFrom(at));
+        return (
+          at.kind === "member" &&
+          !this.instance.calls.has(at) &&
+          this.keptIn(at).length > 0 &&
+          !this.pointsOut(holder)
+        );
+      }
+      // A growable array's elements are in its buffer, which a copy of the array shares.
+      if (e.kind === "index" && this.typing.kindOf(type) !== "fixed")
+        return false;
+      e = this.seenThrough(partOf(e));
+    }
+    return false;
   }
 
   // Whether a field a check narrowed is read where it lives, in its union's payload or as the whole
@@ -853,6 +933,8 @@ export class Places<I extends Instance> {
   // What a field read is stored as, in the type its holder is stored as.
   private heldAs(this: Mut<this>, e: Ref<Expr>): Type | undefined {
     if (e.kind !== "member") return undefined;
+    const reference = this.referenceKept(e);
+    if (reference !== undefined) return this.typing.unfolded(reference);
     const within = this.stored(e.object);
     const field = this.fieldIn(
       this.typing.unfold(this.referent(within)),
@@ -860,6 +942,68 @@ export class Places<I extends Instance> {
       e,
     );
     return field === undefined ? undefined : this.typing.unfolded(field);
+  }
+
+  // What a field read as a reference is stored as. The reference is read out of a copy of its
+  // holder, so the field needs no one place.
+  private referenceKept(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    const read = this.typeOf(e);
+    const to = this.pointeeIn(read);
+    if (to === undefined) return undefined;
+    // Narrowed to several members it points at a copy, where a change to a `Cell` would be lost.
+    if (
+      this.instance.narrowedFields?.has(e) === true &&
+      this.typing.kindOf(to) === "union" &&
+      this.typing.interiorMutable(to)
+    )
+      return undefined;
+    const kept = this.keptIn(e);
+    return this.agreed(kept);
+  }
+
+  // The types a value may be stored as where it is read from, whether or not it has one place
+  // there: under a union, a field is what each member that has it and fits what the holder is read
+  // as keeps it as. The members may lay out what is between the union and a reference differently,
+  // since the reference is read out of whichever the union holds.
+  private keptIn(this: Mut<this>, given: Ref<Expr>): Type[] {
+    const e = this.seenThrough(given);
+    if (e.kind === "nonNull") return this.keptIn(readsFrom(e));
+    if (e.kind === "index") return [this.placeType(e)];
+    if (e.kind !== "member" || this.instance.calls.has(e))
+      return [this.typeOf(e)];
+    let holders: Type[] = [];
+    for (const within of this.keptIn(e.object)) {
+      const whole = this.typing.unfold(this.referent(within));
+      const shared = this.typing.recOf(whole);
+      const holder = shared?.kind === "shared" ? shared.of : whole;
+      for (const m of membersOf(this.typing, holder))
+        holders.push(this.typing.unfold(this.typing.unboxed(m)));
+    }
+    const holderRead = this.typeOf(e.object);
+    const read = this.typing.unfold(this.referent(holderRead));
+    let found: Type[] = [];
+    for (const m of holders) {
+      if (!hasFields(this.typing, m)) continue;
+      if (holders.length > 1 && !this.typing.fits(m, read)) continue;
+      const f = this.typing.field(m as ObjectType | ClassType, e.name);
+      if (f !== undefined && !found.includes(f.type)) found.push(f.type);
+    }
+    return found;
+  }
+
+  // The first of the types a value may be stored as, where all keep it alike.
+  private agreed(this: Mut<this>, kept: Ref<Type[]>): Type | undefined {
+    if (kept.length === 0) return undefined;
+    for (const t of kept) if (!this.keptAlike(kept[0]!, t)) return undefined;
+    return kept[0]!;
+  }
+
+  // Whether two members keep a field alike: as one type, or as references to one.
+  private keptAlike(this: Mut<this>, a: Type, b: Type): boolean {
+    const [to, other] = [this.pointeeIn(a), this.pointeeIn(b)];
+    if (to === undefined || other === undefined)
+      return this.typing.lower(a) === this.typing.lower(b);
+    return this.typing.lower(to) === this.typing.lower(other);
   }
 
   // The type a holder stores a field as. A holder stored as a union with no field of that name
@@ -898,7 +1042,11 @@ export class Places<I extends Instance> {
     if (e.kind === "index") return this.placeType(e);
     if (e.kind !== "member" || this.instance.calls.has(e))
       return this.typeOf(e);
-    const within = this.stored(e.object);
+    const kept = this.referenceKept(e);
+    const holders: Type[] = kept !== undefined ? this.keptIn(e.object) : [];
+    if (kept !== undefined && holders.length > 1)
+      return this.inPayload(e) ? this.typeOf(e) : kept;
+    const within = holders.length === 1 ? holders[0]! : this.stored(e.object);
     const holder = this.typing.unfold(this.referent(within));
     // A shared value's field is stored in its block's value.
     const shared = this.typing.recOf(holder);
@@ -906,6 +1054,6 @@ export class Places<I extends Instance> {
     const common = sharedPlace(this.typing, object, e.name);
     if (common !== undefined) return common;
     if (this.inPayload(e)) return this.typeOf(e);
-    return this.fieldIn(object, e.name, e) ?? this.typeOf(e);
+    return kept ?? this.fieldIn(object, e.name, e) ?? this.typeOf(e);
   }
 }

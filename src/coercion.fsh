@@ -5,7 +5,13 @@ import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Expr, ObjectProp, Param, Span, TypeNode } from "./parser.fsh";
 import { made, missing } from "./match.fsh";
-import { keptAsRead, heldAsSeveral, partOf } from "./places.fsh";
+import {
+  keptAsRead,
+  heldAsSeveral,
+  partOf,
+  PlaceFaults,
+  Places,
+} from "./places.fsh";
 import { fields, interior } from "./resolve.fsh";
 import {
   type ParamRecord,
@@ -831,6 +837,35 @@ export class Coercion<C extends Context> {
       if (declared !== undefined && !this.storedAs(at, declared)) return false;
     }
     return true;
+  }
+
+  // Whether a place is reached through a field read as a reference, as few changed places are.
+  private belowReferenceField(this: Mut<this>, target: Ref<Expr>): boolean {
+    let at = bareOf(target);
+    while (at.kind === "member" || at.kind === "index") {
+      const type = this.ctx.instance().types.get(partOf(at));
+      if (type !== undefined && isRefType(this.typing(), type)) return true;
+      at = bareOf(partOf(at));
+    }
+    return false;
+  }
+
+  // Whether a place is below a reference codegen would read into a copy, as `Places` says.
+  private copiesPointee(this: Mut<this>, target: Ref<Expr>): boolean {
+    if (!this.belowReferenceField(target)) return false;
+    const checking = this.ctx.checking();
+    const tables = this.ctx.tables();
+    const instance = tables.arenas.instanceOf(checking);
+    let faults = new PlaceFaults();
+    return new Places(
+      tables.typing,
+      tables.arenas,
+      instance,
+      tables.boxedMembers,
+      tables.refinedAs,
+      false,
+      faults,
+    ).copiesPointee(target);
   }
 
   // Whether a place is read only where a check found what its storage never holds, as one that rules
@@ -2393,7 +2428,9 @@ export class Coercion<C extends Context> {
     if (
       (action !== "assign to" || setter || this.inInlineElement(target)) &&
       !this.changesShared(target, action) &&
-      (!this.holdersAsRead(target) || !this.narrowedInPlace(target)) &&
+      (!this.holdersAsRead(target) ||
+        !this.narrowedInPlace(target) ||
+        this.copiesPointee(target)) &&
       !this.neverHeld(target)
     ) {
       let part: Ref<Expr> = bareOf(target);
