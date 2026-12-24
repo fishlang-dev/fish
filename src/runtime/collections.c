@@ -103,7 +103,7 @@ typedef struct {
   int32_t strings;
   void (*drop_key)(void *);
   void (*drop_value)(void *);
-  int64_t (*hash_key)(void *);
+  void (*hash_key)(void *, void *);
   int32_t (*same_key)(void *, void *);
 } fsh_map;
 
@@ -213,54 +213,105 @@ __attribute__((constructor)) static void fsh_sim_boot(void) {
   fsh_sim_init();
 }
 
-// Set once before main, so every thread hashes with the same seed. A top-level const's table is
-// made by another constructor, which may run first, so whichever comes first seeds it.
-static uint64_t fsh_map_seed = 0;
+// SipHash's starting state under this process's key, set once before main, so every thread hashes
+// alike. A top-level const's table is made by another constructor, which may run first, so
+// whichever comes first sets it.
+static uint64_t fsh_map_key[4];
 
-__attribute__((constructor)) static void fsh_map_seeding(void) {
+__attribute__((constructor)) static void fsh_map_keying(void) {
+  if (fsh_map_key[0] != 0) return;
   fsh_sim_init();
-  if (fsh_map_seed != 0) return;
+  uint64_t k[2];
   if (FSH_VIRTUAL) {
     uint64_t st = fsh_sim_seed_val ^ 0x243f6a8885a308d3ULL;
-    fsh_map_seed = fsh_sim_splitmix64(&st) | 1;
-    return;
+    k[0] = fsh_sim_splitmix64(&st);
+    k[1] = fsh_sim_splitmix64(&st);
+  } else if (getentropy(k, sizeof k) != 0) {
+    uint64_t st = (uint64_t)(intptr_t)&k ^ (uint64_t)fsh_mono_ns();
+    k[0] = fsh_sim_splitmix64(&st);
+    k[1] = fsh_sim_splitmix64(&st);
   }
-  if (getentropy(&fsh_map_seed, sizeof fsh_map_seed) != 0) fsh_map_seed = (uint64_t)(intptr_t)&fsh_map_seed;
-  fsh_map_seed |= 1;
+  fsh_map_key[1] = k[1] ^ 0x646f72616e646f6dull;
+  fsh_map_key[2] = k[0] ^ 0x6c7967656e657261ull;
+  fsh_map_key[3] = k[1] ^ 0x7465646279746573ull;
+  fsh_map_key[0] = k[0] ^ 0x736f6d6570736575ull;
 }
 
-// ponytail: a seeded multiplicative hash, not SipHash; use SipHash-1-3 if hash flooding matters
-static uint64_t fsh_map_hash(fsh_map *m, int64_t bits) {
-  uint64_t h = fsh_map_seed;
-  if (m->hash_key) {
-    h ^= (uint64_t)m->hash_key((void *)(intptr_t)bits);
-  } else if (m->strings) {
-    // The bytes eight at a time, the last word padded with zeros, then the length, so a small
-    // string hashes from its word as the same text in a block does.
-    fsh_str *s = (fsh_str *)(intptr_t)bits;
-    int64_t length = fsh_len(s);
-    if (fsh_small(s)) {
-      if (length > 0) h = (h ^ (uint64_t)bits >> 8) * 0x9e3779b97f4a7c15ull;
-    } else {
-      int64_t i = 0;
-      for (; i + 8 <= length; i += 8) {
-        uint64_t w;
-        memcpy(&w, s->bytes + i, 8);
-        h = (h ^ w) * 0x9e3779b97f4a7c15ull;
-      }
-      if (i < length) {
-        uint64_t w = 0;
-        memcpy(&w, s->bytes + i, length - i);
-        h = (h ^ w) * 0x9e3779b97f4a7c15ull;
-      }
-    }
-    h ^= (uint64_t)length;
-  } else {
-    h ^= (uint64_t)bits;
+typedef struct {
+  uint64_t a, b, c, d;
+} fsh_sip;
+
+static inline fsh_sip fsh_sip_round(fsh_sip v) {
+  v.a += v.b;
+  v.b = fsh_sim_rotl64(v.b, 13) ^ v.a;
+  v.a = fsh_sim_rotl64(v.a, 32);
+  v.c += v.d;
+  v.d = fsh_sim_rotl64(v.d, 16) ^ v.c;
+  v.a += v.d;
+  v.d = fsh_sim_rotl64(v.d, 21) ^ v.a;
+  v.c += v.b;
+  v.b = fsh_sim_rotl64(v.b, 17) ^ v.c;
+  v.c = fsh_sim_rotl64(v.c, 32);
+  return v;
+}
+
+static inline fsh_sip fsh_sip_word(fsh_sip v, uint64_t w) {
+  v.d ^= w;
+  v = fsh_sip_round(v);
+  v.a ^= w;
+  return v;
+}
+
+static inline fsh_sip fsh_sip_start(void) {
+  return (fsh_sip){fsh_map_key[0], fsh_map_key[1], fsh_map_key[2], fsh_map_key[3]};
+}
+
+static inline uint64_t fsh_sip_end(fsh_sip v) {
+  v.c ^= 0xff;
+  v = fsh_sip_round(fsh_sip_round(fsh_sip_round(v)));
+  return v.a ^ v.b ^ v.c ^ v.d;
+}
+
+// The bytes eight at a time, the last word holding what is left and the length, so a small string
+// hashes from its word as the same text in a block does. Inlined, or a string key costs a tenth more.
+__attribute__((always_inline)) static inline fsh_sip fsh_sip_text(fsh_sip v, fsh_str *s) {
+  int64_t length = fsh_len(s);
+  uint64_t last = (uint64_t)length << 56;
+  if (fsh_small(s)) return fsh_sip_word(v, last | (length > 0 ? (uint64_t)(uintptr_t)s >> 8 : 0));
+  int64_t i = 0;
+  uint64_t w;
+  for (; i + 8 <= length; i += 8) {
+    memcpy(&w, s->bytes + i, 8);
+    v = fsh_sip_word(v, w);
   }
-  h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ull;
-  h = (h ^ (h >> 27)) * 0x94d049bb133111ebull;
-  return h ^ (h >> 31);
+  w = 0;
+  memcpy(&w, s->bytes + i, length - i);
+  return fsh_sip_word(v, last | w);
+}
+
+// SipHash-1-3, so nobody outside the process can pick keys that share a slot. A number is one
+// word of its own: no table holds both numbers and strings, so the two need no telling apart.
+static uint64_t fsh_map_hash(fsh_map *m, int64_t bits) {
+  if (m->hash_key) {
+    fsh_sip v = fsh_sip_start();
+    m->hash_key((void *)(intptr_t)bits, &v);
+    return fsh_sip_end(v);
+  }
+  if (m->strings) return fsh_sip_end(fsh_sip_text(fsh_sip_start(), (fsh_str *)(intptr_t)bits));
+  return fsh_sip_end(fsh_sip_word(fsh_sip_start(), (uint64_t)bits));
+}
+
+// One more word of a tuple, class or enum key, whose own function hashes its parts in turn.
+void fsh_rt_key_word(fsh_sip *v, int64_t word) {
+  *v = fsh_sip_word(*v, (uint64_t)word);
+}
+
+// A string in such a key. One of more than a word gives its length first, with a bit no shorter
+// one's word has, so where a string ends is never in doubt and ["ab", "c"] isn't ["a", "bc"].
+void fsh_rt_key_text(fsh_sip *v, fsh_str *s) {
+  int64_t length = fsh_len(s);
+  if (length > 7) *v = fsh_sip_word(*v, (uint64_t)length | 1ull << 63);
+  *v = fsh_sip_text(*v, s);
 }
 
 // A key's hash as a table of such keys hashes it, from its top half: a table picks its slot from
@@ -272,14 +323,14 @@ uint64_t fsh_rt_key_hash(int64_t bits, int32_t strings) {
 }
 
 // The hash a composite key's own function gives, as `fsh_rt_key_hash` gives a plain key's.
-uint64_t fsh_rt_key_hash_by(int64_t bits, int64_t (*hash)(void *)) {
+uint64_t fsh_rt_key_hash_by(int64_t bits, void (*hash)(void *, void *)) {
   fsh_map m = {0};
   m.hash_key = hash;
   return fsh_map_hash(&m, bits) >> 32;
 }
 
 // Gives a table its key type's hash and comparison, before any key goes in.
-void fsh_rt_map_keyed(fsh_map *m, int64_t (*hash)(void *), int32_t (*same)(void *, void *)) {
+void fsh_rt_map_keyed(fsh_map *m, void (*hash)(void *, void *), int32_t (*same)(void *, void *)) {
   m->hash_key = hash;
   m->same_key = same;
 }
@@ -316,16 +367,14 @@ static void fsh_map_reindex(fsh_map *m) {
 }
 
 fsh_map *fsh_rt_map_new(int64_t size, int64_t key_at, int64_t value_at, int32_t strings, void (*drop_key)(void *), void (*drop_value)(void *)) {
-  fsh_map_seeding();
+  fsh_map_keying();
   fsh_map *m = fsh_rt_alloc(sizeof(fsh_map));
   *m = (fsh_map){NULL, 0, 0, 0, NULL, 0, size, key_at, value_at, strings, drop_key, drop_value, NULL, NULL};
   return m;
 }
 
-// The entry holding a key, or -1.
-int64_t fsh_rt_map_find(fsh_map *m, int64_t bits) {
+static int64_t fsh_map_hashed(fsh_map *m, int64_t bits, uint64_t h) {
   if (m->live == 0) return -1;
-  uint64_t h = fsh_map_hash(m, bits);
   for (uint64_t at = h & (m->slots - 1); m->index[at]; at = (at + 1) & (m->slots - 1)) {
     fsh_entry *e = fsh_map_entry(m, m->index[at] - 1);
     if (e->state == 1 && e->hash == (int64_t)h && fsh_map_same(m, e, bits)) return m->index[at] - 1;
@@ -333,9 +382,15 @@ int64_t fsh_rt_map_find(fsh_map *m, int64_t bits) {
   return -1;
 }
 
+// The entry holding a key, or -1.
+int64_t fsh_rt_map_find(fsh_map *m, int64_t bits) {
+  return m->live == 0 ? -1 : fsh_map_hashed(m, bits, fsh_map_hash(m, bits));
+}
+
 // The entry for a key, made at the end when the key is new; *found says whether it was there.
 void *fsh_rt_map_insert(fsh_map *m, int64_t bits, int32_t *found) {
-  int64_t i = fsh_rt_map_find(m, bits);
+  uint64_t h = fsh_map_hash(m, bits);
+  int64_t i = fsh_map_hashed(m, bits, h);
   *found = i >= 0;
   if (i >= 0) return fsh_map_entry(m, i);
   if (m->used == m->cap) {
@@ -357,8 +412,8 @@ void *fsh_rt_map_insert(fsh_map *m, int64_t bits, int32_t *found) {
     fsh_map_reindex(m);
   }
   fsh_entry *e = fsh_map_entry(m, m->used);
-  *e = (fsh_entry){1, (int64_t)fsh_map_hash(m, bits), bits};
-  uint64_t at = (uint64_t)e->hash & (m->slots - 1);
+  *e = (fsh_entry){1, (int64_t)h, bits};
+  uint64_t at = h & (m->slots - 1);
   while (m->index[at]) at = (at + 1) & (m->slots - 1);
   m->index[at] = ++m->used;
   m->live++;

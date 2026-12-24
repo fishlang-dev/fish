@@ -1146,6 +1146,19 @@ typedef struct fsh_json_in {
   int64_t path_length, path_room;
   char *error;
   int64_t error_at;
-  int32_t weak;
+  int32_t weak, settled, forgot;
+  // Above 0 while a union's members are tried for one that reads, when no error is made: a union
+  // none of whose members read is read again for its error.
+  int32_t quiet;
+  // How many unions are being read, one inside another.
+  int32_t unions;
+  // How many of those may read the same place again: ones with several members left to try, or
+  // reading every member for its error.
+  int32_t retried;
+  // Set while a union inside another learns which of several members reads, when no value is kept.
+  int32_t dry;
+  // What is known of places read before, as fsh_json_note says.
+  struct fsh_json_note *notes;
+  int64_t noted, note_slots;
 } fsh_json_in;
 
