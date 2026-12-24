@@ -775,11 +775,20 @@ export class Places<I extends Instance> {
     }
     if (e.kind === "this") return true;
     if (unwraps) return true;
-    // A field of what a reference points at lives there, whatever expression gives the reference.
-    if (through && e.kind !== "ident") {
-      const given2 = this.typeOf(e);
-      if (this.typing.kindOf(given2) === "ref") return true;
-    }
+    // A field of what a reference points at lives there, whatever expression gives the reference. One
+    // of a top-level const is copied out, unless a copy could miss a change.
+    const given2 =
+      e.kind === "ident" && this.instance.locals.has(e)
+        ? undefined
+        : this.instance.types.get(e);
+    const read = given2 !== undefined ? this.seen(given2) : undefined;
+    if (
+      through &&
+      read !== undefined &&
+      this.typing.kindOf(read) === "ref" &&
+      (e.kind !== "ident" || this.typing.interiorMutable(this.referent(read)))
+    )
+      return true;
     // An array's element lives in its buffer, wherever the array itself is; one read through
     // `?.`, its own or one before it in the chain, may be no element at all.
     const last = e;

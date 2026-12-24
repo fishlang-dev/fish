@@ -2140,6 +2140,42 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
   }
 
+  // A part read through a reference no variable holds, as a top-level const's or what a call or a
+  // getter gives, is copied out. A change to a copy of an Atomic or a Lock would be lost.
+  /** @throws {CompileError} */
+  private changesInCopy(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+    const type = cx.instance.types.get(e);
+    if (type === undefined || cx.instance.calls.has(e) || this.isRef(cx, type))
+      return;
+    const inner = cx.tables.typing.holdsInterior(type);
+    if (inner === undefined) return;
+    if (!this.partOfPointee(cx, e)) return;
+    throw catalogued(
+      "E0202",
+      "moves.interiorCopied",
+      [
+        this.text(cx, e),
+        cx.tables.typing.rec(inner).which,
+        cx.tables.typing.show(type),
+      ],
+      e.start,
+      e.end,
+    );
+  }
+
+  // Whether a path of fields and elements starts at what a reference points at.
+  private partOfPointee(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    const holder = e.kind === "index" ? partOf(e) : readsFrom(e);
+    if (holder.id === e.id || cx.instance.calls.has(e)) return false;
+    // What a top-level pattern takes apart has no name to reach it by, so its parts are moved.
+    if (holder.kind === "ident" && holder.name.startsWith("{")) return false;
+    const read = cx.instance.types.get(holder);
+    return (
+      (read !== undefined && this.isRef(cx, read)) ||
+      this.partOfPointee(cx, holder)
+    );
+  }
+
   // A `match` expression, apart from `exprIn` so the stack each nested expression takes stays small.
   /** @throws {CompileError} */
   matchIn(
@@ -2391,6 +2427,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           }
           this.indexes(cx, e.object);
           this.use(cx, e, consume);
+          if (consume !== undefined) this.changesInCopy(cx, e);
           return;
         }
         // A field that only moves may not leave a temporary whose disposer runs on the whole of it;
@@ -2399,6 +2436,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const read = cx.instance.types.get(e)!;
           if (cx.tables.typing.holdsMoveOnly(read))
             this.outOfTemporary(cx, e, e, read);
+          this.changesInCopy(cx, e);
         }
         this.expr(cx, e.object);
         return;
@@ -2557,11 +2595,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             e.end,
           );
         }
-        if (this.key(cx, e) === undefined) this.expr(cx, e.object);
-        else {
+        if (this.key(cx, e) === undefined) {
+          if (consume !== undefined) this.changesInCopy(cx, e);
+          this.expr(cx, e.object);
+        } else {
           this.assignedUnder(cx, e.object);
           this.indexes(cx, e.object);
           this.use(cx, e, consume);
+          if (consume !== undefined) this.changesInCopy(cx, e);
         }
         const called = this.key(cx, e) === undefined;
         this.indexIn(cx, e, called);
@@ -5508,6 +5549,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.holdFrom(cx, holder, outer, e, undefined);
       return true;
     }
+    if (e.kind === "ident") return this.constInPlace(cx, e);
     if (e.kind === "member")
       return (
         !e.optional &&
@@ -5521,13 +5563,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return false;
   }
 
-  // Whether a field or element read through a reference a call gives is read in place.
+  // Whether `e` reads a top-level const holding a value that changes in place, whose parts are lent
+  // where the const lives, for as long as the program runs.
+  private constInPlace(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    if (e.kind !== "ident" || cx.instance.locals.has(e)) return false;
+    const type = cx.instance.types.get(e);
+    return (
+      type !== undefined &&
+      this.isRef(cx, type) &&
+      cx.tables.typing.interiorMutable(this.deref(cx, type))
+    );
+  }
+
+  // Whether a field or element read through a reference a call gives, or of a const, is read in place.
   readsReturned(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     e: Ref<Expr>,
   ): boolean {
     if (e.kind === "call") return this.isRef(cx, cx.instance.types.get(e)!);
+    if (e.kind === "ident") return this.constInPlace(cx, e);
     if (e.kind === "member")
       return (
         !e.optional &&
@@ -7135,6 +7190,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return this.isRef(cx, cx.instance.types.get(e)!)
         ? this.pointsInto(cx, e)
         : undefined;
+    if (e.kind === "ident") return this.constInPlace(cx, e) ? [] : undefined;
     if (e.kind === "member")
       return e.optional || cx.instance.calls.has(e)
         ? undefined

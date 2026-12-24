@@ -54,3 +54,30 @@ function main() {}
 const host = "a";
 const { host } = { host: "b" };
 function main() {}
+// case: const_destructuring_atomic
+// expect: 5 1
+// expect: 7
+// A part that changes in place is borrowed from the constant, not copied out of it.
+class Hits {
+  n = 1;
+  a: Atomic<i64> = new Atomic(3);
+}
+const hits: Hits = new Hits();
+const pair: [i64, Atomic<i64>] = [1, new Atomic(3)];
+function main() {
+  const { a, n } = hits;
+  a.add(2);
+  console.log(hits.a.load(), n);
+  const [, b] = pair;
+  b.add(4);
+  console.log(pair[1].load());
+}
+// case: const_destructuring_atomic_own
+// expect: 5 2
+// The parts of a value made for the pattern are the only ones there are.
+const { hits, misses } = { hits: new Atomic<i64>(3), misses: new Atomic<i64>(1) };
+function main() {
+  hits.add(2);
+  misses.add(1);
+  console.log(hits.load(), misses.load());
+}
