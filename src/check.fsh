@@ -7923,7 +7923,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   /** @throws {CompileError} */
   prepare(this: Mut<this>): void {
     // A closure returns the number type the function type it meets returns, so its literals
-    // take that type.
+    // take that type. An async one gives a Promise, so a number it is met with isn't its type.
     const expected = this.f().closure?.expected;
     const given =
       expected !== undefined
@@ -7951,7 +7951,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           : this.cx.tables.typing.stored(resolved);
     } else
       this.state.declared =
-        given !== undefined && isNumeric(given) ? given : undefined;
+        given !== undefined && isNumeric(given) && this.f().async !== true
+          ? given
+          : undefined;
     if (
       this.f().generator === true &&
       this.instance().generator === undefined

@@ -57,6 +57,13 @@ function main() {
   const again = lists.getOrSet("l", () => [3]);
   console.log(JSON.stringify(again), calls, first.length);
 }
+// case: cache_get_or_set_async_loader
+// error: argument of type '() => Promise<i64>' is not assignable to parameter of type '() => i64'
+import { Cache } from "std:cache";
+async function main() {
+  const c = new Cache<string, i64>();
+  console.log(await c.getOrSet("a", async () => { return 1; }));
+}
 // case: cache_stampede
 // expect: user 1
 // expect: user 1

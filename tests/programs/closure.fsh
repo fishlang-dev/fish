@@ -977,3 +977,26 @@ async function main(): Promise<void> {
   const res = await app.handle(new Request("http://h/hits"));
   console.log(await res.text());
 }
+// case: closure_async_where_a_number_is_returned
+// error: argument of type '() => Promise<i64>' is not assignable to parameter of type '() => i64'
+function run(f: () => i64): i64 {
+  return f();
+}
+function main() {
+  console.log(run(async () => { return 1; }));
+}
+// case: closure_async_stored_where_a_number_is_returned
+// error: type '() => Promise<i64>' is not assignable to type '() => i64'
+type Job = { size: () => i64 };
+function main() {
+  const job: Job = { size: async () => 1 };
+  console.log(job.size());
+}
+// case: closure_async_where_a_type_parameter_is_a_number
+// error: the type argument for 'V' can't be both 'i64' and 'Promise<i64>'
+function or<V>(value: V, make: () => V): V {
+  return value === value ? value : make();
+}
+function main() {
+  console.log(or(2, async () => { return 1; }));
+}
