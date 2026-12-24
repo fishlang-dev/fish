@@ -52,12 +52,18 @@ export function scopedWalk(
   if (w.stopped()) return;
   if (n.of === "stmts") {
     let declared: string[] = [];
-    for (const d of n.node) {
+    for (const s of n.node) {
+      const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
       if (d.kind === "let") {
         for (const x of d.declarations)
           for (const b of bindings(x.target)) declared.push(b);
-      } else if (d.kind === "function" || d.kind === "class")
+      } else if (
+        d.kind === "function" ||
+        d.kind === "class" ||
+        d.kind === "enum"
+      )
         for (const b of namesOf(d)) declared.push(b);
+      else if (d.kind === "namespace") declared.push(d.name.split(".")[0]!);
     }
     if (declared.some((d) => w.matters(d))) {
       const inner = joined(hidden, declared);

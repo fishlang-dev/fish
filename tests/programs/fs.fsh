@@ -293,6 +293,110 @@ function main(): void throws IoError {
   rmSync(dir, { recursive: true });
   console.log(existsSync(dir));
 }
+// case: fs_rm_deep_tree
+// expect: false kept.txt
+// expect: EACCES 1
+// expect: false
+// A removal goes deeper than the directories it holds open and removes a link, not what it leads
+// to; one that can't empty a directory stops there with the error.
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-rmdeep-");
+  mkdirSync(dir + "/outside");
+  writeFileSync(dir + "/outside/kept.txt", "");
+  let at = dir + "/tree";
+  for (let i = 0; i < 40; i++) {
+    mkdirSync(at + "/side" + "/s".repeat(i), { recursive: true });
+    writeFileSync(at + "/f", "");
+    symlinkSync(dir + "/outside", at + "/link");
+    at += "/d";
+  }
+  rmSync(dir + "/tree/", { recursive: true });
+  console.log(existsSync(dir + "/tree"), readdirSync(dir + "/outside").join(","));
+  mkdirSync(dir + "/a/b", { recursive: true });
+  writeFileSync(dir + "/a/b/f", "");
+  chmodSync(dir + "/a/b", 0o555);
+  try {
+    rmSync(dir + "/a", { recursive: true, force: true });
+  } catch (e) {
+    console.log(e.code, readdirSync(dir + "/a/b").length);
+  }
+  chmodSync(dir + "/a/b", 0o755);
+  rmSync(dir, { recursive: true });
+  console.log(existsSync(dir));
+}
+// case: fs_rm_swapped_for_link
+// expect: 3000
+// expect: false
+// A directory swapped for a link while a removal empties it leaves the link's target whole.
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+function filled(dir: string): void throws IoError {
+  mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < 3000; i++) writeFileSync(dir + "/" + i, "");
+}
+function swap(dir: string): void throws IoError {
+  const sub = dir + "/tree/sub";
+  try {
+    while (readdirSync(sub).length > 2900) {}
+    renameSync(sub, dir + "/moved");
+    symlinkSync(dir + "/outside", sub);
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+  }
+}
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-rmswap-");
+  filled(dir + "/outside");
+  filled(dir + "/tree/sub");
+  const tree = dir + "/tree";
+  const removing = spawnBlocking(() => {
+    try {
+      rmSync(tree, { recursive: true });
+    } catch (e) {
+      console.log(e.message);
+    }
+  });
+  const swapping = spawnBlocking(() => swap(dir));
+  await removing;
+  await swapping;
+  console.log(readdirSync(dir + "/outside").length);
+  rmSync(dir, { recursive: true });
+  console.log(existsSync(dir));
+}
+// case: fs_rm_two_removers
+// expect: 0 false
+// Removers of one deep tree at once each take what another removed as gone, also where the
+// directories they hold closed are the ones that went.
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-rmtwo-");
+  const tree = dir + "/tree";
+  let failed = 0;
+  for (let round = 0; round < 60; round++) {
+    let at = tree;
+    for (let i = 0; i < 60; i++) {
+      at += "/d";
+      mkdirSync(at, { recursive: true });
+      for (let j = 0; j < 4; j++) writeFileSync(at + "/f" + j, "");
+    }
+    let removers: JoinHandle<boolean>[] = [];
+    for (let i = 0; i < 3; i++)
+      removers.push(spawnBlocking((): boolean => {
+        try {
+          rmSync(tree, { recursive: true, force: true });
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }));
+    while (removers.length > 0) {
+      const remover = removers.pop()!;
+      if (!(await remover)) failed++;
+    }
+  }
+  console.log(failed, existsSync(tree));
+  rmSync(dir, { recursive: true });
+}
 // case: fs_directory_operations_async
 // expect: <dir>/a true
 // expect: x
