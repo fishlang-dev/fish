@@ -2746,6 +2746,7 @@ export class Expressions<C extends Context> implements Union<C> {
             );
           const index = this.value(e.index);
           this.coerceAs(e.index, index, "usize", "expr.fixedIndexUsize", []);
+          this.operations().stillNarrowed(e.object, e.index);
           const arg7803_1 = this.typing().rec(object).element;
           return this.ctx.tables().typing.unfolded(arg7803_1);
         }
@@ -2776,6 +2777,7 @@ export class Expressions<C extends Context> implements Union<C> {
           array ? "expr.arrayIndexUsize" : "expr.stringIndexUsize",
           [],
         );
+        this.operations().stillNarrowed(e.object, e.index);
         const read = array
           ? this.ctx
               .tables()

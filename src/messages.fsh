@@ -932,6 +932,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' changes its object, and this one is read through a Dyn, which gives a copy; change it through a method",
   "expr.mutateThroughOption":
     "can't call '{0}' through '{1}', which would change a copy; check '!== null' first, or call it with '?.'",
+  "expr.narrowingEnded":
+    "this may give '{0}' another member, so the check that narrowed it no longer holds where it is used; put this in a 'const' first, then check '{0}' again",
   "expr.needsUnsafe":
     "{0} can only happen inside 'unsafe { }': {1}, so you vouch for it there",
   "expr.negateUnsigned":

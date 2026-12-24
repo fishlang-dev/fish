@@ -192,6 +192,11 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     }
     if (p.kind === "ident" || p.kind === "expr") {
       const target = this.partTarget(p)!;
+      // What the target is reached through is in use until it is written, after every read.
+      walk({ of: "expr", node: target }, (n) => {
+        if (n.of === "expr" && n.node.kind === "ident")
+          this.host.cx.tables.heldUntil.set(cloneExpr(n.node), out.until);
+      });
       out.writes.push({
         id: nextId(this.host.cx.tables.ids),
         kind: "expr",

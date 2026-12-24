@@ -2277,6 +2277,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             const place = this.key(cx, e.object)!;
             this.usable(cx, at8, place);
           }
+          this.indexes(cx, e.object);
           this.use(cx, e, consume);
           return;
         }
@@ -2447,9 +2448,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (this.key(cx, e) === undefined) this.expr(cx, e.object);
         else {
           this.assignedUnder(cx, e.object);
+          this.indexes(cx, e.object);
           this.use(cx, e, consume);
         }
-        this.expr(cx, e.index);
+        const called = this.key(cx, e) === undefined;
+        this.indexIn(cx, e, called);
         if (base !== undefined) this.chainEnd(base!, before, owns);
         return;
       }
@@ -7476,11 +7479,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.expr(cx, target);
       const before1 = short ? join(this.state, null) : undefined;
       const shown1 = this.text(cx, target);
+      this.lendReached(cx, target, true, `the assignment to '${shown1}'`, e.id);
       this.expr(
         cx,
         e.value,
         consumer("moves.movedIntoPointee", [PLACE, shown1]),
       );
+      this.releaseCallAt(e.id);
       this.change(cx, target, e.end);
       if (
         cx.tables.typing.holdsRef(
@@ -7536,9 +7541,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       );
     }
     const shown3 = this.text(cx, target);
+    this.lendReached(cx, target, false, `the assignment to '${shown3}'`, e.id);
     this.expr(cx, e.value, consumer("moves.movedInto", [PLACE, shown3]));
-    if (held !== undefined && this.state !== null)
-      this.state.loans.delete(hold);
+    this.releaseCallAt(e.id);
     // The target changes once the value is ready, after the value's reads.
     this.assign(cx, target, e.end);
     const local =
@@ -7596,6 +7601,92 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.use(cx, target, consume);
     if (before !== undefined) this.state = join(before, this.state);
     return;
+  }
+
+  // Lends what the references a place `e` is found through point at, until `releaseCallAt(by)`:
+  // they are followed only once what runs before the place is used is over. `followed` says `e`
+  // is itself read through.
+  lendReached(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    followed: boolean,
+    name: string,
+    by: usize,
+  ): void {
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    ) {
+      this.lendReached(cx, e.expr, followed, name, by);
+      return;
+    }
+    if (e.kind === "member" || e.kind === "index") {
+      const type = cx.instance.types.get(e.object);
+      const through =
+        type !== undefined &&
+        (this.isRef(cx, type) ||
+          cx.tables.typing.optionRef(type) !== undefined);
+      const read = followed || through || cx.instance.calls.has(e);
+      this.lendReached(cx, e.object, read, name, by);
+      return;
+    }
+    let roots: LocalId[] = [];
+    if (e.kind === "call")
+      // A call in the place runs then too, with whatever it is given.
+      walkWhile({ of: "expr", node: e }, (n) => {
+        const id =
+          n.of === "expr" && n.node.kind === "ident"
+            ? cx.instance.locals.getById(n.node.id)
+            : undefined;
+        if (id !== undefined) roots.push(id);
+        return true;
+      });
+    else if (e.kind === "ident" && followed) {
+      const id = this.localAt(cx, e);
+      if (id !== undefined) roots.push(id);
+    }
+    if (roots.length === 0 || this.state === null) return;
+    let places: string[] = [];
+    for (const loan of this.state.loans.values())
+      if (
+        !places.includes(loan.place) &&
+        roots.some((root) => loan.holders.has(root))
+      )
+        places.push(loan.place);
+    const at = this.spot(cx, e);
+    let idx: { n: usize } = { n: 0 };
+    for (const p of places)
+      this.lendBorrowDirect(p, at, name, by, e.start, idx);
+  }
+
+  // An index runs once the array it is into is found, so it may not replace that array. `called`
+  // says a call finding it ran first, as in a read; an assignment's calls run after its indexes.
+  /** @throws {CompileError} */
+  indexIn(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+    called: boolean,
+  ): void {
+    if (e.index.kind === "int" || e.index.kind === "ident") {
+      this.expr(cx, e.index);
+      return;
+    }
+    const name = `the read of '${this.text(cx, e)}'`;
+    this.lendReached(cx, e, false, name, e.id);
+    if (called) {
+      let places: string[] = [];
+      this.collectProjectedPoints(cx, e.object, places);
+      const at = this.spot(cx, e.object);
+      let idx: { n: usize } = { n: 0 };
+      for (const p of places)
+        this.lendBorrowDirect(p, at, name, e.id, e.end, idx);
+    }
+    this.expr(cx, e.index);
+    this.releaseCallAt(e.id);
   }
 
   // Changing a place needs it free of loans; a setter changes the object it is called on.
@@ -8283,13 +8374,20 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // The indexes into arrays along a place's path, outermost first.
   /** @throws {CompileError} */
   indexes(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
-    if (e.kind === "nonNull" && redundantBang(e)) {
+    if (
+      (e.kind === "nonNull" && redundantBang(e)) ||
+      (projection(cx.tables.typing, cx.instance, this.coercions, e) &&
+        (e.kind === "nonNull" ||
+          e.kind === "as" ||
+          e.kind === "satisfies" ||
+          e.kind === "unsafe"))
+    ) {
       this.indexes(cx, e.expr);
       return;
     }
     if (e.kind !== "member" && e.kind !== "index") return;
     this.indexes(cx, e.object);
-    if (e.kind === "index" && this.element(cx, e)) this.expr(cx, e.index);
+    if (e.kind === "index" && this.element(cx, e)) this.indexIn(cx, e, false);
   }
 
   // Whether an expression is an index into an array.

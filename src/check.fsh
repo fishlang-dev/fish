@@ -9695,15 +9695,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const rootName = rootId === "this" ? rootId : this.cx.localOf(rootId).name;
     const cut = path.indexOf("[...]");
     const prefix = `${rootId === "this" ? rootId : String(rootId)}${cut < 0 ? path : path.slice(0, cut)}`;
-    if (!this.loopChange(prefix, action, `${rootName}${path}`, at)) return;
+    // An array given another element is still the array a check found.
+    const within = cut >= 0;
+    if (!this.loopChange(prefix, action, `${rootName}${path}`, at, within))
+      return;
     const kept =
       action !== "assign to" || this.exprsState.updating === at.id
         ? this.factOf(prefix)
         : undefined;
     const keeps =
-      kept !== undefined &&
-      kept === this.types().get(at) &&
-      this.cx.kindOf(kept) !== "union";
+      within ||
+      (kept !== undefined &&
+        kept === this.types().get(at) &&
+        this.cx.kindOf(kept) !== "union");
     if (!keeps) {
       this.forgetPaths(prefix, { start: at.start, end: at.end });
       return;

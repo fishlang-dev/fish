@@ -417,3 +417,125 @@ function main() {
   console.log(drained, grown);
   console.log(drain([name]));
 }
+// case: mut_replaced_by_the_value_assigned_through_it
+// errors: 10
+// error: cannot mutably lend 'a' while 'a.rows[...]' is lent to the assignment to 'q.t' for this call
+// error: cannot mutably lend 'a' while 'a.rows[...]' is lent to the assignment to 'q.t' for this call
+// error: cannot use 'a' while 'q' borrows 'a.rows[...]' mutably and is used later
+// error: cannot mutably lend 'a' while 'a.rows[...]' is lent to the assignment to 'q' for this call
+// error: cannot mutably lend 'a' while 'a.rows[...].t' is lent to the assignment to 'q' for this call
+// error: cannot mutably lend 'a' while 'a.rows' is lent to the read of 'q[...]' for this call
+// error: cannot mutably lend 'a' while 'a' is lent to the read of '(...)[...]' for this call
+// error: cannot mutably lend 'a' while 'a.rows' is lent to the assignment to 'q[0].t' for this call
+// error: cannot mutably lend 'v' while 'v.rows[...]' is lent to the assignment to 'q.t' for this call
+// error: cannot mutably lend 'a' while 'a.rows[...]' is lent to the assignment to 'q.t' for this call
+type Row = { t: string };
+type Rows = { rows: Row[]; n: i64 };
+function rows(): Rows {
+  return { rows: [{ t: "first ".repeat(9) }], n: 0 };
+}
+function clear(a: Mut<Rows>): string {
+  a.rows = [];
+  return "second ".repeat(9);
+}
+function none(a: Mut<Rows>): usize {
+  a.rows = [];
+  return 0;
+}
+async function later(a: Mut<Rows>): Promise<string> {
+  return clear(a);
+}
+function all(a: Mut<Rows>): Mut<Row[]> {
+  return a.rows;
+}
+function field() {
+  let a = rows();
+  let q: Mut<Row> = a.rows[0];
+  q.t = clear(a);
+}
+function updated() {
+  let a = rows();
+  let q: Mut<Row> = a.rows[0];
+  q.t += `${clear(a)}!`;
+}
+function taken() {
+  let a = rows();
+  let q: Mut<Row> = a.rows[0];
+  [q.t, a.n] = [clear(a), 1];
+}
+function whole() {
+  let a = rows();
+  let q: Mut<Row> = a.rows[0];
+  q = { t: clear(a) };
+}
+function text() {
+  let a = rows();
+  let q: Mut<string> = a.rows[0].t;
+  q = clear(a);
+}
+function read() {
+  let a = rows();
+  const q: Ref<Row[]> = a.rows;
+  console.log(q[none(a)].t);
+}
+function readFromCall() {
+  let a = rows();
+  console.log(all(a)[none(a)].t);
+}
+function element() {
+  let a = rows();
+  let q: Mut<Row[]> = a.rows;
+  q[0].t = clear(a);
+}
+function held() {
+  let a = new Lock(rows());
+  a.update((v) => {
+    let q: Mut<Row> = v.rows[0];
+    q.t = clear(v);
+  });
+}
+async function main() {
+  let a = rows();
+  let q: Mut<Row> = a.rows[0];
+  q.t = await later(a);
+}
+// case: mut_kept_by_the_value_assigned_through_it
+// expect: [ { n: 10, t: 'a!1' }, { n: 2, t: 'b' } ] 7
+// expect: [ { n: 2, t: 'a!1' }, { n: 2, t: 'c' } ] 7
+type Row = { t: string; n: i64 };
+type Rows = { rows: Row[]; n: i64 };
+function size(a: Ref<Rows>): i64 {
+  return a.rows.length as i64;
+}
+function bump(r: Mut<Row>): i64 {
+  r.n += 1;
+  return r.n;
+}
+function raise(n: Mut<i64>): i64 {
+  n += 6;
+  return n;
+}
+function last(a: Ref<Rows>): usize {
+  return a.rows.length - 1;
+}
+function main() {
+  let a: Rows = {
+    rows: [
+      { t: "a", n: 1 },
+      { t: "b", n: 2 },
+    ],
+    n: 1,
+  };
+  let q: Mut<Row> = a.rows[0];
+  q.t = q.t + "!";
+  q.t += `${a.n}`;
+  q.n = raise(a.n);
+  q.n = bump(q) + 2;
+  console.log(a.rows, a.n);
+  let first: Mut<Row> = a.rows[0];
+  first.n = size(a);
+  let all: Mut<Rows> = a;
+  all.rows[last(all)].t = "c";
+  all.rows[0].n = size(all);
+  console.log(a.rows, a.n);
+}
