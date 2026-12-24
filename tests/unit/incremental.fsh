@@ -1010,6 +1010,94 @@ test(
   { timeout: 120_000 },
 );
 
+const CLAIMED = `export function claim(y: i64): void {
+  assert(y > 5);
+}
+
+export function quiet(): i64 {
+  // fish-ignore-next-line W0001
+  const unused = 1;
+  return 2;
+}
+`;
+
+test(
+  "an edited body's assertion shows its condition, and a comment in it still turns a warning off",
+  () => {
+    const said = editedIn(
+      `import { claim, quiet } from "./lib.fsh";\nfunction main() {\n  claim(quiet() + 9);\n}\n`,
+      CLAIMED,
+      [
+        ["assert(y > 5)", "assert(y > 6)"],
+        ["return 2;", "return 3;"],
+        ["assert(y > 6)", "assert(y > 2 + 5)"],
+        ["  // fish-ignore-next-line W0001\n", ""],
+      ],
+    );
+    assert(
+      said.join(" | ") === "kept same | kept same | kept same | kept same",
+      said.join(" | "),
+    );
+  },
+  { timeout: 120_000 },
+);
+
+const HELD = `import { one, two } from "./lib.fsh";
+function main() {
+  one();
+  two();
+}
+`;
+
+const USED = `one(): void {
+  // a note
+  let m = new WeakMap<Rc<string>, i64[]>();
+  m.set(new Rc("k"), [1]);
+  console.log(new Box<i64>(3) === new Box<i64>(4), none("s") === undefined);
+}`;
+
+const HOLDS = `class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  equals(o: Ref<Box<T>>): boolean {
+    return true;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log("dropped");
+  }
+}
+
+function none<T>(_x: T): Box<T> | undefined {
+  return undefined;
+}
+
+export function one(): void {
+  let m = new WeakMap<Rc<string>, i64[]>();
+  m.set(new Rc("k"), [1]);
+  console.log(new Box<i64>(3) === new Box<i64>(4), none("s") === undefined);
+}
+
+export function two(): void {
+  let m = new WeakMap<Rc<string>, i64[]>();
+  m.set(new Rc("k"), [1]);
+  console.log(new Box<i64>(3) === new Box<i64>(4), none("s") === undefined);
+}
+`;
+
+test(
+  "a generic class keeps its disposer and equals whichever function using it is edited",
+  () => {
+    const said = editedIn(HELD, HOLDS, [
+      ["one(): void {", "one(): void {\n  // a note"],
+      [USED, 'one(): void {\n  console.log("none");\n}'],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
 test(
   "the first console.group in a program reaches the prints of functions it calls",
   () => {
