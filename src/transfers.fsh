@@ -1906,10 +1906,17 @@ export class Transfers<H extends CodegenHost> {
     const mark = this.host.handing.length;
     const result = make(this.host);
     const handed = this.host.handing.splice(mark as i64);
-    this.host.pending = this.host.pending.filter(
-      (entry) => !handed.some((h) => h.v === entry.v && h.type === entry.type),
-    );
+    for (const h of handed) this.unpend(h.v, h.type);
     return result;
+  }
+
+  // Takes one value something else now owns off those pending. Only one entry goes: a copy of a
+  // string has the name of the string it counts again, whose own entry waits for its release.
+  unpend(this: Mut<this>, v: string, type: Type): void {
+    const at = this.host.pending.findLastIndex(
+      (p) => p.v === v && p.type === type,
+    );
+    if (at >= 0) this.host.pending.splice(at, 1);
   }
 
   // A value handed over inside `delivered`: pending until whatever takes it is called.

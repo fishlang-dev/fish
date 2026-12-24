@@ -1550,18 +1550,26 @@ export class StdCalls<H extends CodegenHost> {
       // The compiler's `clone()`: a copy holding another reference to what the value owns.
       const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>)
         .object;
-      const get11 = this.host.typeAt(e)!;
-      if (isDyn(this.host.tables.typing, get11))
-        return this.dynamic().dynCloned({ start: e.start, end: e.end }, object);
-      const operand4 = this.host.value(object, false);
       // A link of an optional chain has already read what the Option holds.
-      const get3 = this.host.unwraps(object)
+      const from = this.host.unwraps(object)
         ? this.host.valueType(object)
         : this.host.typeAt(object)!;
-      const get4 = this.host.typeAt(e)!;
-      const convert2 = this.host.convert(operand4, get3, get4);
-      const get5 = this.host.typeAt(e)!;
-      return this.host.copied(convert2, get5);
+      const held = this.host.isRef(from)
+        ? this.host.tables.typing.rec(from as RefType).to
+        : from;
+      const dyn = isDyn(this.host.tables.typing, held);
+      const type = this.host.typed(e) && !dyn ? this.host.typeAt(e)! : held;
+      let copy: string;
+      if (dyn)
+        copy = this.dynamic().dynCloned({ start: e.start, end: e.end }, object);
+      else {
+        const operand = this.host.value(object, false);
+        const converted = this.host.convert(operand, from, type);
+        copy = this.host.copied(converted, type);
+      }
+      if (!this.host.typed(e) && this.host.needsDrop(type))
+        this.host.pending.push({ v: copy, type });
+      return dyn ? this.transfers().chained(e, copy, type) : copy;
     }
     const before = this.host.spills.length;
     // A nested function calling itself runs with the captures it was called with.
@@ -1615,9 +1623,7 @@ export class StdCalls<H extends CodegenHost> {
           ? 2
           : 1;
       // The frame takes the call's spilled receiver, which then drops nothing of its own.
-      this.host.pending = this.host.pending.filter(
-        (entry) => !mine.some((m) => m.v === entry.v && m.type === entry.type),
-      );
+      for (const m of mine) this.transfers().unpend(m.v, m.type);
       if (method === true) {
         const owns = this.host.bodyAt(target).self!.owned;
         let self: string;
@@ -1682,9 +1688,7 @@ export class StdCalls<H extends CodegenHost> {
     }
     // The call takes the copy; what it leaves, the parts of a derived instance its base's
     // method doesn't drop, is dropped once it returns or raises.
-    this.host.pending = this.host.pending.filter(
-      (entry) => !mine.some((m) => m.v === entry.v && m.type === entry.type),
-    );
+    for (const m of mine) this.transfers().unpend(m.v, m.type);
     // A function compiled once for every closure it is given takes each as its address and its
     // body's code, and leaves dropping it to the caller.
     const share = this.host.shares.get(target);

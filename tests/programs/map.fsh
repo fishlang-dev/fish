@@ -415,6 +415,29 @@ function main() {
   try { m.getOrInsertComputed("b", (k) => make(k)); } catch (e) { console.log("caught", e.message); }
   console.log(m.has("b"), m.size);
 }
+// case: map_get_or_insert_computed_keeps_its_key
+// expect: made
+// expect: aaaa
+// expect: true true
+// expect: 40 0
+// The callback drops the key it is given, and the Map and the key's owner keep theirs.
+class Page { path: string; constructor(path: string) { this.path = path; } }
+class No extends Error {}
+function refuse(k: string): string throws No { if (k.length > 0) throw new No(k); return k; }
+function main() {
+  const page = new Page("a".repeat(60));
+  let m = new Map<string, string>();
+  console.log(m.getOrInsertComputed(page.path.clone(), (_k) => "made"));
+  m.clear();
+  let other: string[] = [];
+  for (let i = 0; i < 4; i++) other.push("b".repeat(60));
+  console.log(page.path.slice(0, 4));
+  m.getOrInsertComputed("c".repeat(50), (k) => k);
+  for (let i = 0; i < 4; i++) other.push("d".repeat(50));
+  for (const [k, v] of m) console.log(k === "c".repeat(50), v === "c".repeat(50));
+  m.clear();
+  try { m.getOrInsertComputed("e".repeat(40), (k) => refuse(k)); } catch (e) { console.log(e.message.length, m.size); }
+}
 // case: map_get_or_insert_held
 // error: cannot use 'm' while 'r' borrows 'm' mutably and is used later
 function main() { let m = new Map<string, i64>(); let r = m.getOrInsert("a", 1); m.clear(); r += 1; }

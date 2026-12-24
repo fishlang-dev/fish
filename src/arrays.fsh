@@ -1109,11 +1109,8 @@ export class Arrays<H extends CodegenHost> {
       const removed = this.changed(e, "splice", array, copy)!;
       if (this.host.typed(e)) this.host.dispose(removed, array);
     }
-    this.host.pending = this.host.pending.filter(
-      (p) =>
-        !(p.v === held.v && p.type === held.type) &&
-        !(given !== undefined && p.v === given && p.type === element),
-    );
+    this.transfers().unpend(held.v, held.type);
+    if (given !== undefined) this.transfers().unpend(given, element);
     if (index !== undefined) {
       const [dataAt, data, slot, old] = [
         this.host.temp(),
