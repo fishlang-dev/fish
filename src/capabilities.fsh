@@ -2,20 +2,43 @@
 // reach, the check that each dependency stays within what the program grants it and what its own
 // fish.toml states, and `fishc capabilities`' report of them.
 import { lazyInit } from "./bodies.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import {
+  catalogued,
+  CompileError,
+  copyNote,
+  noted,
+  type Note,
+} from "./diag.fsh";
 import type { Package } from "./dependencies.fsh";
 import { knownKey, topKeys } from "./keys.fsh";
+import { barredKey, type Packages } from "./compilation.fsh";
 import { CAPABILITIES, type Capability, type Dependency } from "./manifest.fsh";
 import type { Loaded, Module, MacroCode } from "./modules.fsh";
 import { specifierOf } from "./modules.fsh";
-import type { Expr, Pattern, PropertyName, Span, Stmt } from "./parser.fsh";
+import type {
+  ClassMember,
+  Declarator,
+  Expr,
+  Func,
+  Param,
+  Pattern,
+  PropertyName,
+  Span,
+  Stmt,
+  TypeNode,
+} from "./parser.fsh";
+import { FILE_SPAN } from "./program.fsh";
 import { shapeOf } from "./printer.fsh";
+import { cloneStmt } from "./rebuild.fsh";
 import {
   bindings,
   boundNames,
+  headOf,
   joined,
+  namedOf,
   namesOf as namesBound,
   paramsOf,
+  typeParamsOf,
 } from "./scoping.fsh";
 import { STD, STD_MODULES } from "./std.fsh";
 import { forEachChild, type AnyNode } from "./walk.fsh";
@@ -30,6 +53,8 @@ type Use = {
   how: string;
   name: string;
   through?: string;
+  // Why a macro answers for what the program's own code does.
+  note?: Note;
 };
 type Uses = Map<Capability, Use>;
 
@@ -208,6 +233,7 @@ type Hit = {
   end: usize;
   how: string;
   name: string;
+  note?: Note;
 };
 
 function hit(
@@ -235,7 +261,9 @@ function gathered(hits: Ref<Hit[]>, m: usize, own: boolean): Uses {
     if (h.m !== m || capability === undefined || uses.has(capability)) continue;
     if (own && h.name === SETS_ENV) continue;
     const { start, end, how, name } = h;
-    uses.set(capability, { capability, start, end, how, name });
+    let use: Use = { capability, start, end, how, name };
+    if (h.note !== undefined) use.note = copyNote(h.note!);
+    uses.set(capability, use);
   }
   return uses;
 }
@@ -1022,17 +1050,16 @@ function walkReach(
   if (n.of === "stmts") {
     let before = joined(hidden, []);
     for (const s of n.node) {
-      if (!letOff(n, { of: "stmt", node: s }, skip))
-        walkReach(
-          { of: "stmt", node: s },
-          loaded,
-          r,
-          m,
-          skip,
-          before,
-          queue,
-          hits,
-        );
+      walkReach(
+        { of: "stmt", node: s },
+        loaded,
+        r,
+        m,
+        skip,
+        before,
+        queue,
+        hits,
+      );
       if (s.kind === "let" || s.kind === "function")
         for (const x of stdAmong(r, namesBound(s))) before.add(x);
     }
@@ -1100,7 +1127,7 @@ function walkReach(
   const made =
     n.of === "expr" && n.node.kind === "new" ? n.node.callee.id : undefined;
   forEachChild(n.clone(), (c) => {
-    if (letOff(n, c, skip)) return;
+    if (letOff(c, skip)) return;
     if (made !== undefined && c.of === "expr" && c.node.id === made)
       walkReach(c, loaded, r, m, skip, NOTHING, queue, hits);
     else if (bound.length > 0 && inBody(n, c))
@@ -1146,179 +1173,622 @@ function reachType(
       hit(hits, m, needs, start, end, "Name", head);
 }
 
-// The name of the function or method a node is.
-function functionName(n: Ref<AnyNode>): string | undefined {
-  if (n.of === "stmt" && n.node.kind === "function") return n.node.name;
-  if (n.of === "classMember" && n.node.kind === "method") {
-    const name: Ref<string | Expr> = n.node.name;
-    return typeof name === "string" ? name : undefined;
+// Whether a macro's code at `n` is a call it was handed as an argument, whose shapes `skip` holds.
+function letOff(n: Ref<AnyNode>, skip: Ref<Set<string>>): boolean {
+  if (skip.size === 0 || n.of !== "expr" || n.node.kind !== "call")
+    return false;
+  return skip.has(shapeOf(n.clone()));
+}
+
+// The body of a function or method the program gave a macro, as shapes, and what the macro's package
+// wrote around it, `own`. `calls` holds the functions that run the body once when called, `locals` the
+// arrows that do, `results` the constants holding what it gave, and `passed` the arguments that hand a
+// function's parameters on, undefined when a parameter isn't a plain name.
+type Around = {
+  body: string[];
+  passed: string[] | undefined;
+  async: boolean;
+  generator: boolean;
+  calls: Set<string>;
+  locals: Set<string>;
+  results: Set<string>;
+  own: Own;
+};
+// Code a macro's package wrote of its own, and the names of the constants it held the given code in or put
+// what that gave in.
+type Own = { statements: Stmt[]; holding: string[] };
+
+function around(
+  body: Ref<Stmt[]>,
+  params: Ref<Param[]>,
+  async: boolean,
+  generator: boolean,
+): Around {
+  let passed: string[] | undefined = undefined;
+  if (params.every((p) => p.pattern.kind === "ident"))
+    passed = params.map((p) => {
+      const name = p.pattern.kind === "ident" ? p.pattern.name : "";
+      return p.rest ? `...${name}` : name;
+    });
+  return {
+    body: body.map((s) => shapeOf({ of: "stmt", node: s })),
+    passed,
+    async,
+    generator,
+    calls: new Set(),
+    locals: new Set(),
+    results: new Set(),
+    own: { statements: [], holding: [] },
+  };
+}
+
+// Whether `n` may throw, or return anything but what `results` names, from the function it is in. What a
+// function written in it does is its own.
+function leaves(n: AnyNode, results: Ref<Set<string>>): boolean {
+  if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "function" || s.kind === "class") return false;
+    if (s.kind === "throw") return true;
+    if (s.kind === "return") {
+      if (s.value === undefined) return false;
+      const v: Ref<Expr> = s.value!;
+      return v.kind !== "ident" || !results.has(v.name);
+    }
   }
+  if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "arrow" || e.kind === "function" || e.kind === "class")
+      return false;
+    if (e.kind === "throw") return true;
+  }
+  let out = false;
+  forEachChild(n, (c) => {
+    if (!out) out = leaves(c, results);
+  });
+  return out;
+}
+
+// Whether `list` runs the given body whole and at most once. Code before it may leave early, as a function
+// it calls could panic, but none after it may throw or change the result: the program could run it again
+// for that. Notes the rest of the list as the macro's own.
+function runsOnce(list: Ref<Stmt[]>, to: Mut<Around>): boolean {
+  const count = to.body.length;
+  const shapes = list.map((s) => shapeOf({ of: "stmt", node: s }));
+  let given = new Set<usize>();
+  let first = list.length;
+  for (let i: usize = 0; i + count <= list.length && first === list.length; i++)
+    if (to.body.every((b, k) => shapes[i + (k as usize)] === b)) {
+      first = i;
+      for (let k: usize = 0; k < count; k++) given.add(i + k);
+    }
+  if (first === list.length) {
+    for (let i: usize = 0; i < list.length; i++)
+      if (heldArrow(list[i]!, to)) given.add(i);
+    for (let i: usize = 0; i < list.length && first === list.length; i++)
+      if (!given.has(i) && runsIn(list[i]!, to)) {
+        first = i;
+        given.add(i);
+      }
+  }
+  if (first === list.length) return false;
+  for (let i: usize = 0; i < list.length; i++) {
+    if (given.has(i)) continue;
+    const s: Ref<Stmt> = list[i]!;
+    const n: AnyNode = { of: "stmt", node: s };
+    if (i > first && leaves(n, to.results)) return false;
+    to.own.statements.push(cloneStmt(s));
+  }
+  return true;
+}
+
+// Whether `s` is `const f = () => { ... }` with a body that runs the given one.
+function heldArrow(s: Ref<Stmt>, to: Mut<Around>): boolean {
+  if (s.kind !== "let" || s.keyword !== "const") return false;
+  if (s.declarations.length !== 1) return false;
+  const d: Ref<Declarator> = s.declarations[0]!;
+  if (d.target.kind !== "ident" || d.init === undefined) return false;
+  if (!arrowRuns(d.init!, to)) return false;
+  to.locals.add(d.target.name);
+  to.own.holding.push(d.target.name);
+  return true;
+}
+
+function arrowRuns(e: Ref<Expr>, to: Mut<Around>): boolean {
+  if (e.kind !== "arrow" || e.async !== to.async || to.generator) return false;
+  if (e.params.length > 0 || e.typeParams.length > 0) return false;
+  return Array.isArray(e.body) && runsOnce(e.body, to);
+}
+
+// Whether the statement `s` runs the given body once: a block or a `try` around it, or a call that does.
+function runsIn(s: Ref<Stmt>, to: Mut<Around>): boolean {
+  if (s.kind === "block") return runsOnce(s.body, to);
+  if (s.kind === "expr") return callRuns(s.expr, false, to);
+  if (s.kind === "return")
+    return s.value !== undefined && callRuns(s.value!, true, to);
+  if (s.kind === "let") {
+    if (s.keyword !== "const" || s.declarations.length !== 1) return false;
+    const d: Ref<Declarator> = s.declarations[0]!;
+    if (d.target.kind !== "ident" || d.init === undefined) return false;
+    if (!callRuns(d.init!, false, to)) return false;
+    to.results.add(d.target.name);
+    to.own.holding.push(d.target.name);
+    return true;
+  }
+  if (s.kind !== "try" || !runsOnce(s.block, to)) return false;
+  if (s.handler !== undefined) {
+    // A pattern could run code of its own.
+    if (s.param !== undefined && s.param!.kind !== "ident") return false;
+    for (const x of s.handler!) to.own.statements.push(cloneStmt(x));
+  }
+  if (s.finalizer !== undefined) {
+    if (leaves({ of: "stmts", node: s.finalizer! }, to.results)) return false;
+    for (const x of s.finalizer!) to.own.statements.push(cloneStmt(x));
+  }
+  return true;
+}
+
+// Whether `e` is a call that runs the given body, handing on the parameters as they came. One of an
+// async function is awaited, or returned, so what follows it runs after.
+function callRuns(e: Ref<Expr>, returned: boolean, to: Mut<Around>): boolean {
+  if (e.kind === "unary" && e.op === "await")
+    return to.async && callRuns(e.operand, true, to);
+  if (e.kind !== "call" || e.optional || e.typeArgs.length > 0) return false;
+  if (to.generator || (to.async && !returned)) return false;
+  if (e.callee.kind === "arrow")
+    return e.args.length === 0 && arrowRuns(e.callee, to);
+  if (e.callee.kind !== "ident") return false;
+  if (to.locals.has(e.callee.name)) return e.args.length === 0;
+  if (!to.calls.has(e.callee.name) || to.passed === undefined) return false;
+  const args = e.args.map((a) =>
+    a.kind === "ident"
+      ? a.name
+      : a.kind === "spread" && a.value.kind === "ident"
+        ? `...${a.value.name}`
+        : "",
+  );
+  return (
+    args.length === to.passed!.length &&
+    args.every((a, i) => a === to.passed![i as usize])
+  );
+}
+
+// The decorators left on a declaration, each of which may change what it does.
+function marksOf(decorators: Ref<Expr[]>): string {
+  return decorators.map((d) => shapeOf({ of: "expr", node: d })).join("\n");
+}
+
+// A function's shape but for its name, its body and what it gives: how it is called.
+function calledAs(f: Ref<Func>): string {
+  let parts = [`${f.async} ${f.generator}`];
+  for (const t of f.typeParams)
+    parts.push(shapeOf({ of: "typeParam", node: t }));
+  for (const p of f.params) parts.push(shapeOf({ of: "param", node: p }));
+  return parts.join("\n");
+}
+
+// What a macro's package wrote of its own around the function `given`, when every function of `code`
+// that runs any of its body runs all of it once, given what that one was called with; undefined when
+// none does, or the one named as it was doesn't. `held` takes the names of those functions.
+function aroundFunction(
+  loaded: Ref<Loaded>,
+  given: Ref<Func>,
+  code: Ref<Stmt[]>,
+  held: Mut<Set<string>>,
+): Own | undefined {
+  if (given.body === undefined || given.body!.length === 0) return undefined;
+  let to = around(given.body!, given.params, given.async, given.generator);
+  const shape = calledAs(given);
+  let done = new Set<usize>();
+  // Again for each function found, for those that call it.
+  for (let more = true; more;) {
+    more = false;
+    for (let i: usize = 0; i < code.length; i++) {
+      const f = bare(code[i]!);
+      if (done.has(i) || f.kind !== "function" || f.body === undefined)
+        continue;
+      if (f.macro || calledAs(f) !== shape) continue;
+      // The one named as it was keeps the decorators the program wrote, and another has none.
+      const kept = f.name === given.name ? marksOf(given.decorators ?? []) : "";
+      if (marksOf(f.decorators ?? []) !== kept) continue;
+      const before = to.own.statements.length;
+      if (runsOnce(f.body!, to)) {
+        done.add(i);
+        to.calls.add(f.name);
+        more = true;
+      } else while (to.own.statements.length > before) to.own.statements.pop();
+    }
+  }
+  for (const x of to.calls) held.add(x);
+  if (to.calls.size === 0) return undefined;
+  let named = false;
+  for (let i: usize = 0; i < code.length; i++) {
+    if (done.has(i)) continue;
+    if (topNames([cloneStmt(code[i]!)]).has(given.name)) named = true;
+    to.own.statements.push(cloneStmt(code[i]!));
+  }
+  // Without that one, the decorators it had are gone.
+  if (!to.calls.has(given.name) && marksOf(given.decorators ?? []) !== "")
+    return undefined;
+  return named || !calledOnce(loaded, to) ? undefined : to.own;
+}
+
+// Whether the macro's own code names nothing that runs the given body but where that was found.
+function calledOnce(loaded: Ref<Loaded>, to: Ref<Around>): boolean {
+  let own = noNames();
+  ownNames(loaded, to.own, NOTHING, own);
+  return ![...to.calls, ...to.locals].some(
+    (x) => own.values.has(x) || own.shown.has(x),
+  );
+}
+
+// What a macro's package wrote of its own around the class `given`, when that has the members it had, as they
+// were but for code around a method's body; undefined when it is more changed than that.
+function aroundClass(
+  loaded: Ref<Loaded>,
+  given: Ref<Extract<Stmt, { kind: "class" }>>,
+  code: Ref<Stmt[]>,
+): Own | undefined {
+  let own: Own = { statements: [], holding: [] };
+  let found = false;
+  const header = classHeader(given);
+  for (const x of code) {
+    const c = bare(x);
+    if (c.kind !== "class" || c.name !== given.name) {
+      own.statements.push(cloneStmt(x));
+      continue;
+    }
+    if (found || classHeader(c) !== header) return undefined;
+    if (marksOf(c.decorators) !== marksOf(given.decorators)) return undefined;
+    if (c.members.length !== given.members.length) return undefined;
+    found = true;
+    for (let i: usize = 0; i < c.members.length; i++)
+      if (!sameMember(loaded, c.members[i]!, given.members[i]!, own))
+        return undefined;
+  }
+  return found ? own : undefined;
+}
+
+function classHeader(c: Ref<Stmt>): string {
+  if (c.kind !== "class") return "";
+  const head: Stmt = { ...c, members: [], decorators: [], marks: undefined };
+  return shapeOf({ of: "stmt", node: head });
+}
+
+// Whether the member `m` is `was`, or runs its body once with code around it, noted in `own`.
+function sameMember(
+  loaded: Ref<Loaded>,
+  m: Ref<ClassMember>,
+  was: Ref<ClassMember>,
+  own: Mut<Own>,
+): boolean {
+  if (
+    shapeOf({ of: "classMember", node: m }) ===
+    shapeOf({ of: "classMember", node: was })
+  )
+    return true;
+  if (marksOf(m.decorators) !== marksOf(was.decorators)) return false;
+  const body = memberBody(m);
+  const wrote = memberBody(was);
+  if (body === undefined || wrote === undefined || wrote.length === 0)
+    return false;
+  const head = memberHead(m);
+  if (head === undefined || head !== memberHead(was)) return false;
+  const none: Param[] = [];
+  let to = around(
+    wrote,
+    none,
+    was.modifiers.includes("async"),
+    was.kind === "method" && was.generator,
+  );
+  if (!runsOnce(body, to) || !calledOnce(loaded, to)) return false;
+  let names = noNames();
+  ownNames(loaded, to.own, NOTHING, names);
+  if (names.self) return false;
+  for (const x of to.own.statements) own.statements.push(cloneStmt(x));
+  for (const x of to.own.holding) own.holding.push(x);
+  return true;
+}
+
+function memberBody(m: Ref<ClassMember>): Ref<Stmt[]> | undefined {
+  if (m.kind === "method" && m.body !== undefined) return m.body!;
+  if (m.kind === "constructor" && m.body !== undefined) return m.body!;
   return undefined;
 }
 
-// Whether `s` only makes such a call, or returns what it gives.
-function plainStmt(s: Ref<Stmt>, skip: Ref<Set<string>>): boolean {
-  if (s.kind === "expr") return plainCall(s.expr, skip);
-  return (
-    s.kind === "return" && s.value !== undefined && plainCall(s.value!, skip)
+// The shape of a method or constructor but for its body and decorators.
+function memberHead(m: Ref<ClassMember>): string | undefined {
+  let head: ClassMember | undefined = undefined;
+  if (m.kind === "method") head = { ...m, body: [], decorators: [] };
+  if (m.kind === "constructor") head = { ...m, body: [], decorators: [] };
+  return head === undefined
+    ? undefined
+    : shapeOf({ of: "classMember", node: head });
+}
+
+// What some code names: `all` its names, those it `bound`, and those it reads as values, `shown` when
+// it only makes a copy of what they hold; `self` says it used `this`.
+type Names = {
+  all: Set<string>;
+  bound: Set<string>;
+  values: Set<string>;
+  shown: Set<string>;
+  self: boolean;
+};
+
+function noNames(): Names {
+  return {
+    all: new Set(),
+    bound: new Set(),
+    values: new Set(),
+    shown: new Set(),
+    self: false,
+  };
+}
+
+// Whether the function a quote pinned the name `callee` to takes its argument `at` as a primitive.
+function takesCopy(loaded: Ref<Loaded>, callee: Ref<Expr>, at: usize): boolean {
+  if (callee.kind !== "ident") return false;
+  const pin = pinnedTo(callee.name);
+  if (pin === undefined || pin.m >= loaded.modules.length) return false;
+  const name = pin.name;
+  const named = loaded.modules[pin.m]!.statements.filter((s) =>
+    namesBound(bare(s)).includes(name),
   );
+  if (named.length !== 1) return false;
+  const f = bare(named[0]!);
+  if (f.kind !== "function" || at >= f.params.length) return false;
+  const p: Ref<Param> = f.params[at]!;
+  return !p.rest && primitive(p.type);
 }
 
-// Whether `e` calls, with no arguments, a function whose calls `skip` lets off.
-function plainCall(e: Ref<Expr>, skip: Ref<Set<string>>): boolean {
-  if (e.kind === "unary" && e.op === "await") return plainCall(e.operand, skip);
-  return (
-    e.kind === "call" &&
-    e.callee.kind === "ident" &&
-    e.args.length === 0 &&
-    skip.has(`${e.callee.name}()`)
-  );
-}
-
-// Whether a macro's code at `c`, in `parent`, is what it was given: a whole statement or class member
-// left unchanged, a parameter or the return type of the function it was given, a call it was handed
-// as an argument, or a call of a function holding such code with no arguments, its result unused or
-// returned.
-function letOff(
-  parent: Ref<AnyNode>,
-  c: Ref<AnyNode>,
-  skip: Ref<Set<string>>,
-): boolean {
-  if (skip.size === 0) return false;
-  if (c.of === "stmt") {
-    const s = c.node;
-    if (plainStmt(s, skip)) return true;
-    return skip.has(shapeOf(c.clone()));
-  }
-  if (c.of === "classMember") return skip.has(shapeOf(c.clone()));
-  if (c.of === "expr")
-    return c.node.kind === "call" && skip.has(`=${shapeOf(c.clone())}`);
-  if (c.of !== "param" && c.of !== "typeNode") return false;
-  const name = functionName(parent);
-  return name !== undefined && skip.has(`${name}:${shapeOf(c.clone())}`);
-}
-
-// Adds what `letOff` may let off of the code a macro was given to `into`.
-function givenIn(n: AnyNode, into: Mut<Set<string>>): void {
-  if (n.of === "stmt" || n.of === "classMember") into.add(shapeOf(n.clone()));
-  const name = functionName(n);
-  if (name !== undefined)
-    forEachChild(n.clone(), (c) => {
-      if (c.of === "typeNode" || c.of === "param")
-        into.add(`${name}:${shapeOf(c.clone())}`);
-    });
-  forEachChild(n, (c) => givenIn(c, into));
-}
-
-// The names some code reads and the names it binds, `this` among them.
-type Names = { read: Set<string>; bound: Set<string> };
-
-function addNames(n: Ref<AnyNode>, to: Mut<Names>): void {
-  if (n.of === "expr") {
-    const e = n.node;
-    if (e.kind === "ident") to.read.add(e.name);
-    else if (e.kind === "this") to.read.add("this");
-  } else if (n.of === "objectProp") {
-    const p = n.node;
-    if (p.kind === "shorthand") to.read.add(p.name);
-  } else if (n.of === "pattern") {
-    const p = n.node;
-    if (p.kind === "ident") to.bound.add(p.name);
-  } else if (n.of === "stmt")
-    for (const x of namesBound(n.node)) to.bound.add(x);
-}
-
-function namesIn(n: AnyNode, to: Mut<Names>): void {
-  addNames(n, to);
-  forEachChild(n, (c) => namesIn(c, to));
-}
-
-// Notes the names of a macro's own code under `n`, a child of `parent`, in `made`, and in `free` those
-// the code it was given reads from around it. Gives whether any of that code is there.
-function parted(
-  parent: Ref<AnyNode>,
+// Adds what `n` names to `to`, but for the calls whose shapes are in `skip`. `copied` says what is at
+// `n` is only copied.
+function namesIn(
+  loaded: Ref<Loaded>,
   n: AnyNode,
   skip: Ref<Set<string>>,
-  made: Mut<Names>,
-  free: Mut<Set<string>>,
-): boolean {
-  if (letOff(parent, n, skip)) {
-    // It hands the function nothing, and whatever this code makes of its name is read itself.
-    if (n.of === "stmt" && plainStmt(n.node, skip)) return true;
-    let names: Names = { read: new Set(), bound: new Set() };
-    namesIn(n.clone(), names);
-    // What a statement declares is read by those after it, and a class's `this` is its own.
-    let after: string[] = [];
-    if (n.of === "stmt") {
-      after = namesBound(n.node);
-      if (n.node.kind === "class") names.bound.add("this");
-    }
-    for (const x of names.read) if (!names.bound.has(x)) free.add(x);
-    for (const x of after) free.add(x);
-    return n.of !== "typeNode" && n.of !== "param";
+  copied: boolean,
+  to: Mut<Names>,
+): void {
+  if (letOff(n, skip)) return;
+  const name = namedOf(n);
+  if (name !== undefined) to.all.add(headOf(name));
+  let bound: string[] = [];
+  const generic = typeParamsOf(n);
+  if (generic !== undefined) for (const p of generic) bound.push(p.name);
+  if (n.of === "stmt") {
+    for (const x of namesBound(n.node)) bound.push(x);
+    if (n.node.kind === "import")
+      for (const x of topNames([cloneStmt(n.node)])) bound.push(x);
   }
-  addNames(n, made);
-  if (n.of === "classMember") made.bound.add("this");
-  if (n.of === "expr" && n.node.kind === "this") made.bound.add("this");
-  // A value console only prints is changed by nothing.
-  const printed =
+  for (const x of bound) {
+    to.all.add(x);
+    to.bound.add(x);
+  }
+  if (n.of === "pattern" && n.node.kind === "ident") to.bound.add(n.node.name);
+  if (n.of === "objectProp" && n.node.kind === "shorthand") {
+    to.all.add(n.node.name);
+    to.values.add(n.node.name);
+  }
+  if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "ident") {
+      if (copied) to.shown.add(e.name);
+      else to.values.add(e.name);
+    } else if (e.kind === "this" || e.kind === "super") to.self = true;
+    else if (e.kind === "function" || e.kind === "class")
+      if (e.name !== undefined) to.bound.add(e.name!);
+  }
+  const copies =
     n.of === "expr" &&
-    n.node.kind === "call" &&
-    n.node.callee.kind === "member" &&
-    n.node.callee.object.kind === "ident" &&
-    n.node.callee.object.name === "console";
-  let held = false;
-  forEachChild(n.clone(), (c) => {
-    if (printed && c.of === "expr" && c.node.kind === "ident") return;
-    if (parted(n, c, skip, made, free)) held = true;
-  });
-  return held;
+    (n.node.kind === "template" ||
+      (n.node.kind === "binary" && n.node.op !== "??") ||
+      (n.node.kind === "member" && n.node.name === "length") ||
+      prints(n.node));
+  if (n.of === "expr" && n.node.kind === "call" && !copies) {
+    const e = n.node;
+    namesIn(loaded, { of: "expr", node: e.callee }, skip, false, to);
+    for (const t of e.typeArgs)
+      namesIn(loaded, { of: "typeNode", node: t }, skip, false, to);
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const given: AnyNode = { of: "expr", node: e.args[i]! };
+      namesIn(loaded, given, skip, takesCopy(loaded, e.callee, i), to);
+    }
+    return;
+  }
+  forEachChild(n, (c) => namesIn(loaded, c, skip, copies, to));
 }
 
-// What a macro is let off of the code it wrote at `w`. Nothing, when its own code could change what
-// the code it was given does: it binds or uses a variable that code reads, or calls a function
-// holding some of it with arguments of its own.
-function lettingOff(loaded: Ref<Loaded>, w: Ref<MacroCode>): Set<string> {
+// Adds what the code `own` names to `to`, as `namesIn` does.
+function ownNames(
+  loaded: Ref<Loaded>,
+  own: Ref<Own>,
+  skip: Ref<Set<string>>,
+  to: Mut<Names>,
+): void {
+  for (const s of own.statements)
+    namesIn(loaded, { of: "stmt", node: s }, skip, false, to);
+  for (const x of own.holding) to.bound.add(x);
+}
+
+// All a macro gave.
+function wholeCode(w: Ref<MacroCode>): Own {
+  const statements = w.code.map((s) => cloneStmt(s));
+  return { statements, holding: [] };
+}
+
+// Whether a call only writes out what it is given.
+function prints(e: Ref<Expr>): boolean {
+  return (
+    e.kind === "call" &&
+    e.callee.kind === "member" &&
+    e.callee.object.kind === "ident" &&
+    e.callee.object.name === "console"
+  );
+}
+
+const GLOBALS = new Set<string>([
+  "Array",
+  "BigInt",
+  "Boolean",
+  "Date",
+  "Error",
+  "Intl",
+  "JSON",
+  "Math",
+  "Number",
+  "Object",
+  "Promise",
+  "Reflect",
+  "RegExp",
+  "String",
+  "Symbol",
+  "clearInterval",
+  "clearTimeout",
+  "console",
+  "isFinite",
+  "isNaN",
+  "parseFloat",
+  "parseInt",
+  "queueMicrotask",
+  "setImmediate",
+  "setInterval",
+  "setTimeout",
+  "structuredClone",
+]);
+
+// Whether every file has `name` without declaring or importing it.
+function globalName(name: string): boolean {
+  return (
+    GLOBALS.has(name) ||
+    PRELUDE_NEEDS.has(name) ||
+    MEMBERS.has(name) ||
+    NEEDS.has(name)
+  );
+}
+
+// Whether `t` is written as a type whose values hold nothing that can be changed through a copy.
+function primitive(t: Ref<TypeNode | undefined>): boolean {
+  return t !== undefined && t.kind === "ref" && PRIMITIVES.has(t.name);
+}
+
+// The parameters of the code given, primitives that code around it may read a copy of.
+function plainParams(params: Ref<Param[]>, into: Mut<Set<string>>): void {
+  for (const p of params)
+    if (p.pattern.kind === "ident" && !p.optional && primitive(p.type))
+      into.add(p.pattern.name);
+}
+
+// What of a macro's code is its package's own: all of `w.code` but what it was given, when that runs as
+// the program wrote it, under its own conditions, in its order and with its values. `skip` holds the
+// calls among its arguments, which it may make where it likes. Both are given up when the macro's own
+// code could change what they do: it binds a name they read, or names a value of the program's. `why` is
+// the key of the note saying what the macro did to have them given up.
+function ownCode(
+  loaded: Ref<Loaded>,
+  r: Ref<Reaching>,
+  w: Ref<MacroCode>,
+): { own: Own; skip: Set<string>; why: string } {
   let skip = new Set<string>();
-  let given: Names = { read: new Set(), bound: new Set() };
-  for (const s of w.given) {
-    givenIn({ of: "stmt", node: s }, skip);
-    namesIn({ of: "stmt", node: s }, given);
-    for (const x of namesBound(bare(s))) skip.add(`${x}()`);
-  }
+  let handed = noNames();
   for (const a of w.args)
-    if (a.kind === "call") skip.add(`=${shapeOf({ of: "expr", node: a })}`);
-  for (const s of loaded.modules[w.at]!.statements) {
-    const d = bare(s);
-    if (d.kind === "let" && d.keyword !== "const")
-      for (const x of namesBound(d)) given.bound.add(x);
-  }
-  let made: Names = { read: new Set(), bound: new Set() };
-  let free = new Set<string>();
-  let holding: string[] = [];
-  // Read again once the functions holding given code are known, for the calls of those.
-  for (const _ of [1, 2]) {
-    made = { read: new Set(), bound: new Set() };
-    free = new Set();
-    holding = [];
-    for (const s of w.code)
+    if (a.kind === "call") {
+      skip.add(shapeOf({ of: "expr", node: a }));
+      namesIn(loaded, { of: "expr", node: a }, NOTHING, false, handed);
+    }
+  let given = noNames();
+  for (const s of w.given)
+    namesIn(loaded, { of: "stmt", node: s }, NOTHING, false, given);
+  const all = wholeCode(w);
+  let why = "capabilities.macroRuns";
+  if (w.given.length > 0) {
+    const d = bare(w.given[0]!);
+    let held = new Set<string>();
+    let plain = new Set<string>();
+    let kept: Own | undefined = undefined;
+    if (d.kind === "function") {
+      kept = aroundFunction(loaded, d, w.code, held);
+      plainParams(d.params, plain);
+    } else if (d.kind === "class") {
+      kept = aroundClass(loaded, d, w.code);
+      why = "capabilities.macroClass";
+    } else {
+      const shape = shapeOf({ of: "stmt", node: d });
+      const at = w.code.findIndex(
+        (s) => shapeOf({ of: "stmt", node: bare(s) }) === shape,
+      );
+      if (at >= 0) {
+        let rest = wholeCode(w);
+        rest.statements = rest.statements.filter((_, i) => i !== at);
+        kept = rest;
+      }
+    }
+    if (kept !== undefined) {
+      let own = noNames();
+      ownNames(loaded, kept!, skip, own);
+      const apart = ![...held].some(
+        (x) => !namesBound(d).includes(x) && given.all.has(x),
+      );
       if (
-        parted(
-          { of: "stmts", node: w.code },
-          { of: "stmt", node: s },
-          skip,
-          made,
-          free,
+        apart &&
+        namesApart(
+          loaded,
+          r,
+          w,
+          own,
+          NOTHING,
+          plain,
+          given,
+          (x) => given.all.has(x) || handed.all.has(x),
         )
       )
-        for (const x of namesBound(bare(s))) holding.push(x);
-    for (const x of holding) skip.add(`${x}()`);
+        return { own: kept!, skip, why };
+      why = "capabilities.macroNames";
+    }
   }
-  let safe = !holding.some((x) => made.read.has(x));
-  for (const x of free)
-    if (made.bound.has(x) || (made.read.has(x) && given.bound.has(x)))
-      safe = false;
-  return safe ? skip : new Set<string>();
+  let own = noNames();
+  ownNames(loaded, all, skip, own);
+  // The code given is in there too, and names what it likes but for what the arguments read.
+  const may = new Set<string>([...given.all].filter((x) => !handed.all.has(x)));
+  const apart = namesApart(loaded, r, w, own, may, may, given, (x) =>
+    handed.all.has(x),
+  );
+  return { own: all, skip: apart ? skip : new Set<string>(), why };
+}
+
+// Whether a macro's own code, naming `own`, binds none of the names `reads` says the code let off reads,
+// and names no value of the program's but those in `may` and copies of those in `plain`.
+function namesApart(
+  loaded: Ref<Loaded>,
+  r: Ref<Reaching>,
+  w: Ref<MacroCode>,
+  own: Ref<Names>,
+  may: Ref<Set<string>>,
+  plain: Ref<Set<string>>,
+  given: Ref<Names>,
+  reads: (name: string) => boolean,
+): boolean {
+  if (own.bound.has("console")) return false;
+  for (const x of own.bound) if (reads(x)) return false;
+  const app = loaded.modules[w.at]!.pkg;
+  const scope: Ref<Scope> = r.scopes[w.at]!;
+  const theirs = (x: string): boolean => {
+    if (own.bound.has(x)) return false;
+    const pin = pinnedTo(x);
+    if (pin !== undefined)
+      return pin.m >= loaded.modules.length
+        ? true
+        : loaded.modules[pin.m]!.pkg === app && isFile(loaded.modules[pin.m]!);
+    return (
+      scope.top.has(x) ||
+      scope.names.has(x) ||
+      scope.imports.has(x) ||
+      given.bound.has(x)
+    );
+  };
+  for (const x of own.values) if (theirs(x) && !may.has(x)) return false;
+  for (const x of own.shown) if (theirs(x) && !plain.has(x)) return false;
+  return true;
 }
 
 // A declaration without the `export` before it.
@@ -1389,9 +1859,20 @@ function reachedHits(loaded: Ref<Loaded>): Hit[] {
       if (preludeNeeds(name) === undefined) r.unlisted.add(name);
   let queue: Slot[] = [];
   let hits: Hit[] = [];
+  const app = filesOf(loaded, 0);
   for (let i: usize = 0; i < loaded.modules.length; i++) {
     const m: Ref<Module> = loaded.modules[i]!;
     if (!isFile(m)) continue;
+    if (!app.has(i))
+      typeStatics(
+        { of: "stmts", node: m.statements },
+        loaded,
+        r,
+        i,
+        false,
+        NOTHING,
+        hits,
+      );
     // A lazy const another file exports may be read here under any name.
     if (someLazy)
       for (const name of r.scopes[i]!.imports.keys()) lazies[i]!.add(name);
@@ -1428,6 +1909,15 @@ function reachedHits(loaded: Ref<Loaded>): Hit[] {
   let seen = new Set<string>();
   drain(loaded, r, queue, seen, hits);
   return hits;
+}
+
+// The places in `loaded.modules` of the files of the package the module at `of` is in.
+function filesOf(loaded: Ref<Loaded>, of: usize): Set<usize> {
+  let out = new Set<usize>();
+  for (let i: usize = 0; i < loaded.modules.length; i++)
+    if (loaded.modules[i]!.pkg === loaded.modules[of]!.pkg)
+      if (isFile(loaded.modules[i]!)) out.add(i);
+  return out;
 }
 
 // Whether a module is a file of the program's or a dependency's.
@@ -1492,6 +1982,114 @@ function drain(
   }
 }
 
+// What the code `own` of a macro uses, and what that code reaches.
+function walkMade(
+  loaded: Ref<Loaded>,
+  r: Ref<Reaching>,
+  w: Ref<MacroCode>,
+  own: Ref<Own>,
+  skip: Ref<Set<string>>,
+): Hit[] {
+  let queue: Slot[] = [];
+  let made: Hit[] = [];
+  let seen = new Set<string>();
+  const names: Ref<Map<string, usize[]>> = r.scopes[w.at]!.names;
+  let given = new Set<string>();
+  for (const s of w.given) for (const x of namesBound(bare(s))) given.add(x);
+  let hides = false;
+  for (const s of w.code)
+    for (const x of topNames([cloneStmt(s)])) {
+      if ((globalName(x) || r.unlisted.has(x)) && !given.has(x)) hides = true;
+      // Walked here, as the macro left it.
+      const at = names.get(x);
+      if (at !== undefined) for (const i of at) seen.add(`${w.at}:${i}`);
+    }
+  const walked = (n: AnyNode) => {
+    walkReach(n.clone(), loaded, r, w.at, skip, NOTHING, queue, made);
+    typeStatics(n, loaded, r, w.at, true, NOTHING, made);
+  };
+  // Each apart, since they may stand in different functions.
+  for (const s of own.statements) walked({ of: "stmt", node: s });
+  // A name every file has now means the macro's in all of this one.
+  if (hides) whole(loaded, w.at, queue);
+  drain(loaded, r, queue, seen, made);
+  return made;
+}
+
+// Charges calls in `n`, in the module at `m`, of a static method that an interface asks for, on a type
+// parameter or something no file declares, with what any class of std's having that method needs. The
+// checker holds each such call of a dependency's to the class it runs, finding the package by the call's
+// place, so this is for calls whose place, which a macro may choose, isn't in the package that holds
+// them, and for `all` in code a macro wrote. `generic` holds the type parameters in scope.
+function typeStatics(
+  n: AnyNode,
+  loaded: Ref<Loaded>,
+  r: Ref<Reaching>,
+  m: usize,
+  all: boolean,
+  generic: Ref<Set<string>>,
+  hits: Mut<Hit[]>,
+): void {
+  if (r.asked.size === 0) return;
+  const params = typeParamsOf(n);
+  let inner = new Set<string>();
+  if (params !== undefined)
+    inner = joined(
+      generic,
+      params.map((p) => p.name),
+    );
+  const scope: Ref<Set<string>> = params !== undefined ? inner : generic;
+  if (n.of === "expr" && n.node.kind === "call") {
+    const e = n.node;
+    const callee: Ref<Expr> = e.callee;
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
+      (scope.has(callee.object.name) ||
+        !r.scopes[m]!.top.has(callee.object.name)) &&
+      (r.asked.has(callee.name) || r.asked.has(ANY)) &&
+      (all || !placedIn(loaded, m, e.start))
+    )
+      hit(
+        hits,
+        m,
+        staticNeeds(callee.name),
+        e.start,
+        e.end,
+        "Name",
+        callee.name,
+      );
+  }
+  forEachChild(n, (c) => typeStatics(c, loaded, r, m, all, scope, hits));
+}
+
+// Whether the offset `at` is in a file of the package the module at `m` is in.
+function placedIn(loaded: Ref<Loaded>, m: usize, at: usize): boolean {
+  const file = at / (FILE_SPAN as usize);
+  return (
+    file < loaded.modules.length &&
+    isFile(loaded.modules[file]!) &&
+    loaded.modules[file]!.pkg === loaded.modules[m]!.pkg
+  );
+}
+
+// What the classes of std's with a static method `name` need.
+function staticNeeds(name: string): Capability[] {
+  const has = (src: string) =>
+    ["", "async "].some(
+      (a) =>
+        src.includes(`static ${a}${name}(`) ||
+        src.includes(`static ${a}${name}<`),
+    );
+  let all: Capability[] = [];
+  if (has(STD.src)) all.push("net");
+  for (const module of Object.keys(STD_MODULES))
+    if (has(STD_MODULES[module] ?? ""))
+      for (const c of moduleNeeds(module, "*") ?? [])
+        if (!all.includes(c)) all.push(c);
+  return all;
+}
+
 // What a dependency's macro wrote into another package's file, and what that code reaches there, is
 // the dependency's use, found at the macro, since the places it gives its code are its own to choose.
 function macroHits(
@@ -1500,30 +2098,42 @@ function macroHits(
   w: Ref<MacroCode>,
   hits: Mut<Hit[]>,
 ): void {
-  const skip = lettingOff(loaded, w);
-  const top: AnyNode = { of: "stmts", node: w.code };
-  let queue: Slot[] = [];
-  let made: Hit[] = [];
-  let seen = new Set<string>();
-  const names: Ref<Map<string, usize[]>> = r.scopes[w.at]!.names;
-  for (const s of w.code) {
-    const n: AnyNode = { of: "stmt", node: s };
-    if (!letOff(top, n, skip))
-      walkReach(n, loaded, r, w.at, skip, NOTHING, queue, made);
-    // Walked here, as the macro left it.
-    for (const x of namesBound(bare(s))) {
-      const at = names.get(x);
-      if (at !== undefined) for (const i of at) seen.add(`${w.at}:${i}`);
-    }
-  }
-  drain(loaded, r, queue, seen, made);
+  let made = walkMade(loaded, r, w, wholeCode(w), NOTHING);
+  if (made.length === 0) return;
+  const { own, skip, why } = ownCode(loaded, r, w);
+  made = walkMade(loaded, r, w, own, skip);
+  if (made.length === 0) return;
+  // What the program's own code does here, which the note explains being charged for.
+  const statements = w.given.map((s) => cloneStmt(s));
+  const theirs = walkMade(loaded, r, w, { statements, holding: [] }, NOTHING);
   const app = loaded.modules[w.at]!.pkg;
   for (const h of made) {
     const pkg = loaded.modules[h.m]!.pkg;
     if (pkg !== app) hits.push({ ...h });
     if (pkg !== loaded.modules[w.by]!.pkg)
-      hits.push({ ...h, m: w.by, start: w.start, end: w.end });
+      hits.push({
+        ...h,
+        m: w.by,
+        start: w.start,
+        end: w.end,
+        note: theirs.some((x) => x.need === h.need)
+          ? noteOf(w, why, h.need)
+          : undefined,
+      });
   }
+}
+
+// The note at what the macro of `w` was given saying why the macro answers for what that does.
+function noteOf(
+  w: Ref<MacroCode>,
+  why: string,
+  need: Capability | undefined,
+): Note | undefined {
+  if (w.given.length === 0 || need === undefined) return undefined;
+  const d = bare(w.given[0]!);
+  const names = namesBound(d);
+  if (names.length === 0) return undefined;
+  return noted(why, [w.name, names[0]!, need!], d.start, d.end);
 }
 
 // What each loaded module uses in reached code, by its place in `loaded.modules`.
@@ -1597,13 +2207,15 @@ function refusal(
   table: string = "dependencies",
 ): CompileError {
   const args = [pkg, c, u.name, quoted(wanted), u.through ?? "", table];
-  return catalogued(
+  let e = catalogued(
     "E0910",
     `capabilities.${kind}${u.how}${u.through !== undefined ? "Through" : ""}`,
     args,
     u.start,
     u.end,
   );
+  if (u.note !== undefined) e.notes.push(copyNote(u.note!));
+  return e;
 }
 
 // The refusal of a package whose fish.toml states no capabilities list using `c` at `u`, with the
@@ -1616,7 +2228,7 @@ function unlisted(
 ): CompileError {
   let args = [pkg, c, described(u), quoted(wanted)];
   if (u.through !== undefined) args.push(u.through!);
-  return catalogued(
+  let e = catalogued(
     "E0910",
     u.through !== undefined
       ? "capabilities.unlistedThrough"
@@ -1625,6 +2237,8 @@ function unlisted(
     u.start,
     u.end,
   );
+  if (u.note !== undefined) e.notes.push(copyNote(u.note!));
+  return e;
 }
 
 // The site of `u`, as `file:line, by <what>`, in the file its place is in: a use through a re-export
@@ -1673,10 +2287,93 @@ function ownUses(loaded: Ref<Loaded>, reached: Ref<Uses[]>): Map<string, Uses> {
 export function checkCapabilities(loaded: Ref<Loaded>): void {
   const packages: Ref<Package[] | undefined> = loaded.fish;
   if (packages === undefined || packages.length < 2) return;
-  const root: Ref<Package> = packages[0]!;
   const hits = reachedHits(loaded);
   refuseUnknown(loaded, hits);
-  const own = ownUses(loaded, usesByModule(loaded, hits));
+  refuseUses(packages, ownUses(loaded, usesByModule(loaded, hits)));
+}
+
+// Whether `n` holds an expression placed in one of the files `app` holds.
+function strays(n: AnyNode, app: Ref<Set<usize>>): boolean {
+  if (n.of === "expr" && app.has(n.node.start / (FILE_SPAN as usize)))
+    return true;
+  let found = false;
+  forEachChild(n, (c) => {
+    if (!found) found = strays(c, app);
+  });
+  return found;
+}
+
+// What the checker holds a dependency's code to: a type's static method is named by an interface, so
+// only the checker knows which class it is. Undefined for a program without dependencies.
+export function packagesOf(loaded: Ref<Loaded>): Packages | undefined {
+  const packages: Ref<Package[] | undefined> = loaded.fish;
+  if (packages === undefined || packages.length < 2) return undefined;
+  const app = filesOf(loaded, 0);
+  let placed = loaded.written === undefined;
+  let asking = false;
+  for (let i: usize = 0; i < loaded.modules.length; i++) {
+    const m: Ref<Module> = loaded.modules[i]!;
+    if (app.has(i) || !isFile(m)) continue;
+    if (m.src.includes("static")) asking = true;
+    if (placed && strays({ of: "stmts", node: m.statements }, app))
+      placed = false;
+  }
+  const root = packages[0]!.dir;
+  let barred = new Map<string, CompileError>();
+  if (asking) {
+    bar(packages, "", STD.src, barred);
+    for (const module of Object.keys(STD_MODULES))
+      bar(packages, module, STD_MODULES[module] ?? "", barred);
+  }
+  return { root, placed, barred };
+}
+
+// Adds to `barred` the refusal of each package using each class of std's `module`, "" for those every
+// file has, that needs what the package may not use.
+function bar(
+  packages: Ref<Package[]>,
+  module: string,
+  src: string,
+  barred: Mut<Map<string, CompileError>>,
+): void {
+  for (const m of src.matchAll(
+    /^(?:export )?(?:abstract )?class +([A-Za-z_$][\w$]*)/gm,
+  )) {
+    const name = m[1];
+    const needs =
+      module === ""
+        ? preludeNeeds(name)
+        : (moduleNeeds(module, name) ?? moduleNeeds(module, "*"));
+    if (needs === undefined || needs.length === 0) continue;
+    for (let i: usize = 1; i < packages.length; i++) {
+      const dir = packages[i]!.dir;
+      let uses: Uses = new Map();
+      for (const capability of needs)
+        uses.set(capability, {
+          capability,
+          start: 0,
+          end: 0,
+          how: "Name",
+          name,
+        });
+      let own = new Map<string, Uses>();
+      own.set(dir, uses);
+      try {
+        refuseUses(packages, own);
+      } catch (e) {
+        barred.set(barredKey(dir, module, name), e);
+      }
+    }
+  }
+}
+
+// Refuses what the packages use of their own code, `own`, by directory, and through their dependencies.
+/** @throws {CompileError} */
+function refuseUses(
+  packages: Ref<Package[]>,
+  own: Ref<Map<string, Uses>>,
+): void {
+  const root: Ref<Package> = packages[0]!;
   for (let i: usize = 1; i < packages.length; i++) {
     const p: Ref<Package> = packages[i]!;
     const uses = effective(p.dir, packages, own);

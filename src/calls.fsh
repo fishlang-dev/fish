@@ -1,6 +1,11 @@
-import { readsFor, type SqlSchemaFile, type Category } from "./compilation.fsh";
+import {
+  barredKey,
+  readsFor,
+  type SqlSchemaFile,
+  type Category,
+} from "./compilation.fsh";
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
-import { stdModuleAt, textAt } from "./program.fsh";
+import { FILE_SPAN, stdModuleAt, textAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { cloneSignature, inheritedId } from "./classes.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
@@ -2462,15 +2467,70 @@ export class Calls<C extends Context> {
     return true;
   }
 
-  // Whether a value of type `t` may be a Router, or a class extending one.
-  private mayRoute(t: Type): boolean {
+  // The directory of the package whose file holds the offset `at`, none for std's own code.
+  private packageAt(at: usize): string | undefined {
+    const files = this.ctx.view().files;
+    const f = files.findLast((x) => at >= x.base);
+    return f === undefined || f.std || at - f.base >= (FILE_SPAN as usize)
+      ? undefined
+      : f.pkg;
+  }
+
+  // Refuses a dependency's call at `e` of a static method, running `body` of the class a type
+  // it was given stands for, when that is one of std's needing what the dependency may not use.
+  /** @throws {CompileError} */
+  private heldTo(e: Ref<Call>, body: BodyId): void {
+    const dir = this.packageAt(e.start);
+    if (dir === undefined || this.ctx.view().packages === undefined) return;
+    const b = this.ctx.view().arenas.bodyOf(body);
+    const owner = b.declared ?? b.owner;
+    const start = b.start;
+    if (owner === undefined) return;
+    const shown = this.typing().show(owner).split("<")[0]!;
+    const tables = this.ctx.view();
+    const module = stdModuleAt(tables.files, start);
+    if (module === undefined && start < STD_BASE) return;
+    const from = module?.slice("std:".length as i64) ?? "";
+    const refused = tables.packages!.barred.get(barredKey(dir, from, shown));
+    if (refused === undefined) return;
+    let error = refused.clone();
+    error.start = e.start;
+    error.end = e.end;
+    throw error;
+  }
+
+  // Whether no value of type `t` can be called.
+  private onlyData(t: Type): boolean {
+    const r = recOf(this.typing(), t);
+    if (r?.kind === "union") return r.members.every((m) => this.onlyData(m));
+    return (
+      typeof t === "string" ||
+      ["literal", "object", "array", "map"].includes(
+        kindOf(this.typing(), t) ?? "",
+      )
+    );
+  }
+
+  // Whether a value of type `t`, used at `at`, may be a Router, or a class extending one, in code a
+  // dependency may have written.
+  private mayRoute(t: Type, at: usize): boolean {
+    const own = this.packageAt(at);
+    const tables = this.ctx.view();
+    if (tables.packages === undefined) return false;
+    if (tables.packages!.placed && own === tables.packages!.root) return false;
     const typing = this.typing();
     let left: Type[] = [t];
     while (left.length > 0) {
       const c = left.pop()!;
       const r = recOf(typing, c);
-      if (r?.kind === "param" || /^(State)?Router\b/.test(typing.show(c)))
-        return true;
+      if (r?.kind === "param") {
+        // No Router's when the bound gives it a type that can't be called.
+        const field = typing
+          .fieldsOf(c as Exclude<Type, string>)
+          .find((f) => f.name === "static");
+        if (field === undefined || !this.onlyData(field.type)) return true;
+      }
+      if (/^(State)?Router\b/.test(typing.show(c))) return true;
       if (r?.kind === "union") for (const m of r.members) left.push(m);
       if (r?.kind === "class" && r.base !== undefined) left.push(r.base);
     }
@@ -2499,7 +2559,7 @@ export class Calls<C extends Context> {
     notByHand(e);
     const name = this.ctx.knownKey(e.index);
     // What a dependency may do is read off the names it writes, so this one is written as a name.
-    if (name === "static" && this.mayRoute(object))
+    if (name === "static" && this.mayRoute(object, e.start))
       throw unknownKey(e.index, "keys.static", []);
     if (name === DISPOSE || name === ASYNC_DISPOSE)
       throw disposedByHand(e, name === ASYNC_DISPOSE);
@@ -2646,6 +2706,7 @@ export class Calls<C extends Context> {
       const access = own.access;
       const declaring = own.declared !== undefined ? own.declared! : own.owner!;
       this.expecting().visible(access, declaring, callee.name, callee);
+      this.heldTo(e, ownId);
       return this.calleeFound(e, ownId);
     }
     const r = recOf(this.typing(), t);
@@ -2723,6 +2784,7 @@ export class Calls<C extends Context> {
     )!;
     const targetId = target.bodyId;
     const async = target.async === true;
+    this.heldTo(e, targetId);
     let argTypes: Type[] = [];
     for (const a of e.args) {
       const coerced = this.ctx.held().coercions.get(a);

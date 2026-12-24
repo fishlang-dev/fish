@@ -22,7 +22,7 @@ import { liftsExplained } from "./lifts.fsh";
 // fails with the code and one that compiles.
 export type Explained = {
   title: string;
-  long?: { text: string; example: string; fixed: string };
+  long?: { text: string; example?: string; fixed?: string };
 };
 
 export const CODES: Record<string, Explained> = {
@@ -1002,6 +1002,15 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E0909: { title: "a source file larger than the compiler takes" },
   E0910: {
     title: "a dependency using a capability it doesn't state or isn't granted",
+    long: {
+      text: `A dependency may only reach outside the program, to files, the network, other processes, C or unsafe code, when its own fish.toml lists that capability and the program's fish.toml grants it. What a package reaches itself is charged to it: in its functions, in a static method it calls on a type it was given, and in what its macros write.
+
+What a package's functions return is trusted, as any library's is: the program chooses what to do with it. So is a macro that only stands around a function of the program's: it may log, time, check the arguments, answer for a body that failed, or return or throw first, and then the body never runs. What it calls after the body may throw too, so a caller that tries again runs the body again.
+
+A macro is charged for what the program's own function does when it takes the body apart, runs it in a loop or more than once, has a 'throw' of its own or gives another result after it, changes what it works with, or, in a class that acts, adds members or uses 'this'.
+
+To fix it, grant the capability if the package should have it, have the macro keep the body whole and in one place, or move the code that acts into a function without the macro.`,
+    },
   },
   E0911: {
     title:
@@ -1574,7 +1583,10 @@ export function explain(code: string): string | undefined {
       .join("\n");
   const fails = name.startsWith("W") ? "warns" : "fails";
   const lifts = name === "E0801" ? `\n\n${liftsExplained()}` : "";
-  return `${head}\n\n${found.long.text}\n\nFor example, this ${fails}:\n\n${indent(found.long.example)}\n\nand this compiles:\n\n${indent(found.long.fixed)}${lifts}`;
+  // One that takes several packages to show has no program here.
+  const { text, example, fixed } = found.long;
+  if (example === undefined || fixed === undefined) return `${head}\n\n${text}`;
+  return `${head}\n\n${text}\n\nFor example, this ${fails}:\n\n${indent(example)}\n\nand this compiles:\n\n${indent(fixed)}${lifts}`;
 }
 
 // The explanation of `code` without its examples, in markdown, as an editor's hover shows it, or
