@@ -1,7 +1,7 @@
 import { type InstanceId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
-import { ARRAY, DYN, Conversions } from "./layout.fsh";
+import { ARRAY, DYN, Conversions, returnOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   cEnumMembers,
@@ -109,7 +109,7 @@ export class Futures<H extends CodegenHost> {
     }
     if (this.host.inst(i).throws === undefined) {
       const part3 = this.host.inst(i).returns;
-      return this.host.llvm(part3);
+      return returnOf(this.host.tables.typing, part3);
     }
     const part4 = this.host.inst(i).returns;
     const part5 = this.host.inst(i).throws!;
@@ -2520,7 +2520,7 @@ export class Futures<H extends CodegenHost> {
     // A library's panics all unwind, the runtime's default, whichever way the build chose: the
     // abort happens here, before C sees the unwind.
     lines.push(
-      `  ${returns === "void" ? "" : "%r = "}invoke ${this.host.llvm(returns)} ${this.host.valueSymbol(i)}(${args.join(", ")}) to label %ok unwind label %pad`,
+      `  ${returns === "void" ? "" : "%r = "}invoke ${returnOf(this.host.tables.typing, returns)} ${this.host.valueSymbol(i)}(${args.join(", ")}) to label %ok unwind label %pad`,
     );
     lines.push("ok:");
     const given = cEnumMembers(this.host.tables.typing, returns);

@@ -2048,6 +2048,8 @@ export class Transfers<H extends CodegenHost> {
       held.reverse();
       for (const { slot, type } of held) {
         if (this.host.cleared(slot, type)) continue;
+        if (scope.loops === type && !this.host.padding)
+          this.host.leaving(scope.loops!, slot);
         const v = this.host.temp();
         this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${slot}`);
         this.host.emit(
@@ -2245,6 +2247,8 @@ export class Transfers<H extends CodegenHost> {
       );
     }
     this.repushPending(kept);
+    // A link that gives nothing is empty either way where its value is used.
+    if (result === undefined && type !== undefined) return "zeroinitializer";
     return result;
   }
 

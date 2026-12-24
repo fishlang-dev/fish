@@ -1208,14 +1208,10 @@ export class Cells<H extends CodegenHost> {
     });
     const returns = this.host.tables.typing.rec(closure).returns;
     const args = passed.slice(0, this.host.bodyAt(target).params.length as i64);
-    const gives = this.transfers().invoke(
-      target,
-      env,
-      args,
-      exprKey(e),
-      hooks,
-    )!;
-    const v = this.transfers().resultAs(gives, returns, valueType, {
+    const gives = this.transfers().invoke(target, env, args, exprKey(e), hooks);
+    // A callback giving nothing gives `undefined`.
+    const made = gives ?? "zeroinitializer";
+    const v = this.transfers().resultAs(made, returns, valueType, {
       start: callback.start,
       end: callback.end,
     });

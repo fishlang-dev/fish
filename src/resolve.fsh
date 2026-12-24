@@ -2360,7 +2360,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       );
     }
     const to = this.resolveType(t.args[0]!);
-    if (to === "void")
+    const written: Ref<TypeNode> = t.args[0]!;
+    if (to === "void" && written.kind === "ref" && written.name === "void")
       throw catalogued("E0118", "resolve.borrowVoid", [], t.start, t.end);
     if (this.kindOf(to) === "function")
       throw unsupported("unsupported.referencesToFunctions", t);
@@ -2409,6 +2410,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     option = false,
   ): Type {
     const t = this.resolveType(node);
+    // A type parameter standing for `void` is `undefined` here.
+    if (t === "void" && node.kind === "ref" && node.name !== "void")
+      return "null";
     if (t === "void")
       throw catalogued("E0118", "resolve.unionVoid", [], node.start, node.end);
     const r = this.recOf(t);
@@ -4650,7 +4654,11 @@ export function channel(
   const of = typing.heldArgument(given);
   const held = typing.lower(of);
   const h = typeof held === "string" ? undefined : typing.rec(held);
-  if ((h?.kind === "union" && h.members.includes("null")) || held === "null") {
+  if (
+    (h?.kind === "union" && h.members.includes("null")) ||
+    held === "null" ||
+    held === "void"
+  ) {
     throw catalogued(
       "E0116",
       "resolve.channelNull",

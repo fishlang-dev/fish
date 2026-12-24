@@ -1790,6 +1790,29 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               s.right.start,
               s.right.end,
             );
+          // `yield*` passes on what `next(x)` sends this generator.
+          const taken = this.host.cx.tables.typing.generatorSends(object);
+          const sent = this.host.state.sends;
+          if (
+            d.target.name === "%" &&
+            taken !== undefined &&
+            (sent !== undefined
+              ? !this.host.cx.tables.typing.fits(sent, taken)
+              : this.host.cx.tables.typing.sentVoid(this.host.state.declared) &&
+                !this.host.cx.tables.typing.hasUndefined(taken))
+          )
+            throw catalogued(
+              "E0606",
+              "control.yieldStarSends",
+              [
+                sent !== undefined
+                  ? this.host.cx.tables.typing.show(sent)
+                  : "void",
+                this.host.cx.tables.typing.show(taken),
+              ],
+              s.right.start,
+              s.right.end,
+            );
           const error = this.host.cx.tables.typing.generatorThrows(object);
           if (error !== undefined)
             this.host.raise(s.right, error, "this generator");
@@ -2417,6 +2440,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             );
             return undefined;
           }
+          // A type parameter standing for `void` returns nothing, once what gives it has run.
+          if (
+            s.value !== undefined &&
+            returned === undefined &&
+            trait === undefined &&
+            this.exprs().voidStands()
+          ) {
+            const t = this.exprs().value(s.value);
+            if (this.host.cx.tables.typing.lower(t) === "void")
+              return undefined;
+          }
           if (
             s.value !== undefined &&
             returned === undefined &&
@@ -2856,7 +2890,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         e.start,
         e.end,
       );
-    if (this.host.st.yieldable.has(e) && this.host.state.sends === undefined) {
+    if (
+      this.host.st.yieldable.has(e) &&
+      this.host.state.sends === undefined &&
+      !this.exprs().voidStands()
+    ) {
       const sofar = this.host.state.yielded;
       throw catalogued(
         "E0606",
@@ -2923,7 +2961,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       throw unsupported("unsupported.generatorsYieldingReferences", e.value);
     if (this.host.state.finalizing > 0)
       this.finalizes(this.host.state.generatorType!);
-    this.exprs().coerceAs(e.value, t, gives, "expr.generatorYields", [
+    const key = this.host.state.yieldsVoid
+      ? "expr.generatorYieldsVoid"
+      : "expr.generatorYields";
+    this.exprs().coerceAs(e.value, t, gives, key, [
       this.host.state.generatorName,
     ]);
     // `throw(e)` raises its error here, where the generator stopped.

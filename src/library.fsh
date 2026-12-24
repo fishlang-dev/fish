@@ -94,6 +94,7 @@ import {
   tuplePartsNow,
   typedElement,
   untypedMatches,
+  voidStands,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
@@ -1234,7 +1235,7 @@ export class Library<C extends Context> {
         callback.start,
         callback.end,
       );
-    if (name === "map" && gives === "void")
+    if (name === "map" && gives === "void" && !voidStands(this.ctx))
       throw catalogued(
         "E0506",
         "expr.mapCallbackValue",

@@ -394,6 +394,8 @@ export class BodyState {
   // one's statement, with the statements of its group, lifted together.
   groups = new Map<usize, Stmt[]>();
   generatorName: string;
+  // Whether it is declared to yield `void`, which `yielded` holds as `undefined`.
+  yieldsVoid: boolean;
   yielded: Type | undefined;
   // What `next(x)` sends, which a `yield` whose value is used gives.
   sends: Type | undefined;
@@ -506,6 +508,7 @@ export class BodyState {
     this.declared = undefined;
     this.generatorType = undefined;
     this.generatorName = "";
+    this.yieldsVoid = false;
     this.yielded = undefined;
     this.sends = undefined;
     this.returned = undefined;

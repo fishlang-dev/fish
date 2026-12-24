@@ -6674,7 +6674,7 @@ class Checker
       start: declared.start,
       end: declared.end,
     });
-    if (!this.tables.typing.fits(gives, wanted))
+    if (!this.tables.typing.resultFits(gives, wanted))
       throw why("check.abstractMustReturn", [
         this.tables.typing.show(wanted),
         this.tables.typing.show(gives),
@@ -7999,6 +7999,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         this.f().returnType!.start,
         this.f().returnType!.end,
       );
+    this.state.yieldsVoid = this.cx.tables.typing.yieldsVoid(
+      this.state.declared,
+    );
     if (this.state.generatorType !== undefined) this.state.declared = undefined;
     const yielded = this.state.yielded;
     if (
@@ -10507,7 +10510,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (d.type === undefined) return this.typedLater(s, d, name);
     const resolved = this.cx.resolver().resolveType(d.type);
     const type = this.cx.tables.typing.stored(resolved);
-    if (this.cx.tables.typing.lower(type) === "void")
+    if (
+      this.cx.tables.typing.lower(type) === "void" &&
+      !this.exprs().voidStands()
+    )
       throw catalogued("E0118", "check.letVoid", [name], d.start, d.end);
     if (this.cx.isInterface(type))
       throw catalogued("E0406", "check.letInterface", [name], d.start, d.end);

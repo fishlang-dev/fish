@@ -40,8 +40,8 @@ function primitive(t: string): string {
   if (t === "f32") return "float";
   if (t === "f64") return "double";
   if (t === "boolean") return "i1";
-  if (t === "void") return "void";
-  if (t === "null" || t === "never") return "{}";
+  // A type parameter may stand for `void`, whose one value is then held as `undefined` is.
+  if (t === "null" || t === "never" || t === "void") return "{}";
   return "ptr";
 }
 
@@ -876,6 +876,11 @@ export function llvmOf(typing: Ref<Typing>, t: Type): string {
   return layoutOf(typing, t);
 }
 
+// The LLVM type a function giving a `t` returns.
+export function returnOf(typing: Ref<Typing>, t: Type): string {
+  return t === "void" ? "void" : llvmOf(typing, t);
+}
+
 // How a value of `t` is laid out, as a named struct's definition writes it. An object is a struct
 // of its fields, in their sorted order. An instance is a struct of the base it embeds, if any,
 // then its own fields in declaration order. A union is its member's index, then enough 64-bit
@@ -1302,6 +1307,10 @@ export class Conversions<H extends Slots> {
     b: string,
     bType: Type,
   ): string {
+    if (this.host.tables.typing.lower(aType) === "void")
+      return this.equals(a, "null", b, bType);
+    if (this.host.tables.typing.lower(bType) === "void")
+      return this.equals(a, aType, b, "null");
     // A member that holds itself is compared as what its block holds, unless both sides are it.
     const aBlock = this.blockOf(aType);
     if (aBlock !== undefined && aType !== bType) {
@@ -1967,6 +1976,8 @@ export class Conversions<H extends Slots> {
     const lowFrom = this.host.tables.typing.lower(from);
     const lowTo = this.host.tables.typing.lower(to);
     if (lowFrom === lowTo) return v;
+    if (lowFrom === "void") return this.convert(v, "null", to);
+    if (lowTo === "void") return this.convert(v, from, "null");
     // A recursive type's value lives in its block: read where another type is wanted, it is
     // loaded, and a value meeting one moves into a new block.
     // A union holding the block itself takes it, or gives it, as is.
@@ -2307,6 +2318,8 @@ export class Conversions<H extends Slots> {
     option: Type,
     unless = false,
   ): string {
+    // A type parameter standing for `void` leaves an Option nothing to tell apart.
+    if (option === "null") return "zeroinitializer";
     const none = this.convert("zeroinitializer", "null", option);
     const result = this.host.temp();
     const ll = this.ll(option);

@@ -302,6 +302,24 @@ export function joinedScope(
   return out;
 }
 
+// Whether a type parameter this body is written over stands for `void`, here or around a closure:
+// its values are then used as the definition, checked for any type, uses them.
+export function voidStands<C extends Context>(ctx: Mut<C>): boolean {
+  let at = ctx.instance().id;
+  const tables = ctx.tables();
+  for (;;) {
+    const i = tables.arenas.instanceOf(at);
+    const body = tables.arenas.bodyOf(i.body);
+    let given = [...i.bindings.values()];
+    if (body.scope !== undefined)
+      for (const t of body.scope.values()) given.push(t);
+    const outer = body.closure?.parent;
+    if (given.some((t) => tables.typing.lower(t) === "void")) return true;
+    if (outer === undefined) return false;
+    at = outer;
+  }
+}
+
 // Whether a place is a name or `this`, or fields read from one without `?.`.
 export function namedPlace(x: Ref<Expr>): boolean {
   if (x.kind === "member" && !x.optional) return namedPlace(x.object);

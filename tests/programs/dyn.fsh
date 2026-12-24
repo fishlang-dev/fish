@@ -899,3 +899,23 @@ function main() {
   const shapes: Dyn<Shape>[] = [new Sq(3), new Rect(2, 2)];
   console.log(shapes[0]!.area(), shapes[1]!.area());
 }
+
+// case: dyn_void_method_for_undefined
+// error: types of method 'get' are incompatible
+interface Source<T> {
+  get(): T;
+}
+class Quiet {
+  n = 1;
+  get(): void {}
+}
+class Holder<T> {
+  constructor(public s: Dyn<Source<T>>) {}
+  go(): T {
+    return this.s.get();
+  }
+}
+function main(): void {
+  const h = new Holder<undefined>(new Quiet());
+  console.log(h.go() === undefined);
+}

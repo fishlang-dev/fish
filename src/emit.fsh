@@ -26,7 +26,7 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
-import { ARRAY, atNamesIn, llvmOf, nameAt } from "./layout.fsh";
+import { ARRAY, atNamesIn, llvmOf, nameAt, returnOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   idOf,
@@ -660,6 +660,7 @@ export interface CodegenHost extends PrintHost {
     returns?: Type,
     returned?: string,
   ): string;
+  leaving(this: Mut<this>, generator: GeneratorType, slot: string): void;
   // An error raised by a `throw` or a failed call, which goes to the innermost catch, or else
   // leaves the function with it.
   raised(this: Mut<this>, at: Ref<Expr | Stmt>, error: string): void;
@@ -1308,7 +1309,7 @@ export const crossing = (typing: Ref<Typing>, type: Type) =>
 
 export const crossed = (typing: Ref<Typing>, type: Type) =>
   extension(type) === ""
-    ? llvmOf(typing, type)
+    ? returnOf(typing, type)
     : `${extension(type)} ${llvmOf(typing, type)}`;
 
 // A C-like enum member's value, as IR writes it.
@@ -1492,8 +1493,10 @@ export type Emission = {
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which
 // ends with the expression, is transient: a C string's buffer goes to the block around it.
+// `loops` is the generator a `for...of` scope owns.
 export type Scope = {
   transient: boolean;
+  loops?: GeneratorType;
   held: { slot: string; type: Type }[];
 };
 
@@ -1513,6 +1516,10 @@ export type Pad = { label: string; caught: string };
 export const CLOSING = 536870912;
 // The bit it carries while `throw()` resumes it, below CLOSING and above every resume point.
 export const THROWING = 268435456;
+// The bit it carries beside CLOSING while its drop resumes it.
+export const DROPPING = 1073741824;
+// The bit it carries into its drop when a loop over it is left early, below THROWING.
+export const LEAVING = 134217728;
 export type Resume = {
   how: "branch" | "jump" | "return" | "error";
   to: string;

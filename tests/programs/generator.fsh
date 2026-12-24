@@ -2339,6 +2339,522 @@ function main(): void {
   console.log(new Named().held().cb());
 }
 // error: error[E0210]: this closure borrows 'this', but a stored callable owns what it captures; clone what it needs from 'this' into a const first, and use the const in a 'move' closure
+// case: generator_void_parameters
+// `void` as what `next` sends or a generator returns is nothing, however it is written.
+// expect: true
+// expect: false
+// expect: true
+// expect: a
+// expect: b
+// expect: 2
+// expect: 7
+// expect: false
+// expect: 4
+// expect: stop
+type Script<N> = Generator<string, void, N>;
+function* flags(): Generator<boolean, void, void> {
+  yield true;
+  yield false;
+}
+function* script(): Script<void> {
+  yield "a";
+  yield "b";
+}
+class Counter {
+  n: i64 = 2;
+  *each(): Generator<i64, void, void> {
+    yield this.n;
+  }
+}
+function* lengths<R, N>(from: string[], last: R): Generator<i64, R, N> {
+  yield from.length as i64 + 6;
+  return last;
+}
+class Holder<G extends Generator<string, void, void>> {
+  constructor(public held: G) {}
+}
+function run<G extends Generator<string, void, void>>(g: Mut<G>): void {
+  g.next();
+  g.return();
+}
+function main(): void {
+  for (const f of flags()) console.log(f);
+  let own = flags();
+  own.next();
+  own.next();
+  console.log(own.next().done);
+  for (const s of script()) console.log(s);
+  const counter = new Counter();
+  for (const n of counter.each()) console.log(n);
+  let counted = lengths<i64, void>(["x"], 4);
+  const first = counted.next();
+  if (first.done === false) console.log(first.value);
+  console.log(first.done);
+  const last = counted.next();
+  if (last.done === true) console.log(last.value);
+  let holder = new Holder(script());
+  run(holder.held);
+  console.log(holder.held.next().done ? "stop" : "on");
+}
+// case: generator_yields_void
+// A generator of `void` yields `undefined`.
+// expect: 2
+// expect: ran
+function* ticks(): Generator<void, void, void> {
+  yield undefined;
+  yield undefined;
+}
+function* none(): Generator<void> {
+  console.log("ran");
+}
+function main(): void {
+  let n: i64 = 0;
+  for (const _t of ticks()) n += 1;
+  console.log(n);
+  for (const _t of none()) console.log("never");
+}
+// case: generator_send_nothing_is_undefined
+// Resumed with nothing, a `yield` gives `undefined` where the type sent allows it, as in JavaScript.
+// expect: none
+// expect: sent sent
+// expect: none
+// expect: null
+function* asks(): Generator<i64, void, string | undefined> {
+  for (let i: i64 = 0; i < 3; i++) {
+    const got = yield i;
+    console.log(got ?? "none");
+  }
+}
+function* any(): Generator<i64, void, unknown> {
+  const got = yield 1;
+  console.log(got);
+}
+function main(): void {
+  let g = asks();
+  g.next();
+  g.next();
+  g.next("sent ".repeat(2).trim());
+  g.next();
+  for (const _x of any()) {}
+}
+// case: generator_void_sent_used
+// error: this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<string, void, string>'
+function* g(): Generator<string, void, void> {
+  const x = yield "a";
+}
+function main(): void {
+  for (const s of g()) console.log(s);
+}
+// case: generator_generic_void_calls
+// In a generic, a `yield` or `return` of a call giving `void` runs it.
+// expect: ran
+// expect: ran
+// expect: 2
+// expect: last
+// expect: true
+// expect: resumed
+function* twice<T>(f: () => T): Generator<T> {
+  yield f();
+  const x = f();
+  yield x;
+}
+function* ending<R>(f: () => R): Generator<i64, R> {
+  yield 1;
+  return f();
+}
+function* sent<N>(): Generator<i64, void, N> {
+  const _x = yield 1;
+  console.log("resumed");
+}
+function main(): void {
+  let n: i64 = 0;
+  for (const _x of twice<void>(() => console.log("ran"))) n += 1;
+  console.log(n);
+  let e = ending<void>(() => console.log("last"));
+  e.next();
+  console.log(e.next().done);
+  for (const _x of sent<void>()) {}
+}
+// case: generator_sent_void_needs_undefined
+// error: its 'next' takes 'string', not 'void'
+function show(g: Generator<string, void, void>): void {
+  for (const s of g) console.log(s);
+}
+function* asks(): Generator<string, void, string> {
+  const x = yield "a";
+  console.log(x);
+}
+function main(): void {
+  show(asks());
+}
+// case: generator_shows_void
+// error: parameter of type 'Generator<void>'
+function each(g: Generator<void>): void {}
+function* words(): Generator<string> {
+  yield "a";
+}
+function main(): void {
+  each(words());
+}
+// case: generator_delegate_sent
+// What `next(x)` sends goes to the generator `yield*` runs, as in JavaScript.
+// expect: name Ada
+// expect: age 36
+// expect: name skipped
+// expect: end done
+function* ask(q: string): Generator<string, void, string | undefined> {
+  const a = yield q;
+  console.log(q, a ?? "skipped");
+}
+function* form(): Generator<string, void, string> {
+  yield* ask("name");
+  yield* ask("age");
+}
+function* both(): Generator<string, void, string | undefined> {
+  yield* ask("name");
+  yield* ["end"];
+  const x = yield "end";
+  console.log("end", x ?? "skipped");
+}
+function main(): void {
+  let f = form();
+  f.next("");
+  f.next("Ada".slice(0));
+  f.next("36".slice(0));
+  let b = both();
+  b.next();
+  b.next();
+  b.next("lost".slice(0));
+  b.next("done".slice(0));
+}
+// case: generator_delegate_throw
+// `throw(e)` raises in the generator `yield*` runs, which may catch it and go on.
+// expect: caught one
+// expect: again
+// expect: caught two
+// expect: after
+function* worker(): Generator<string> throws string {
+  try {
+    yield "working";
+  } catch (e) {
+    console.log("caught " + e);
+    yield "again";
+  }
+}
+function* outer(): Generator<string> throws string {
+  try {
+    yield* worker();
+  } catch (e) {
+    console.log("caught " + e);
+  }
+  yield "after";
+}
+function main(): void throws string {
+  let g = outer();
+  g.next();
+  const a = g.throw("one");
+  if (a.done === false) console.log(a.value);
+  const b = g.throw("two");
+  if (b.done === false) console.log(b.value);
+}
+// case: generator_delegate_return
+// `return()` ends a generator `yield*` only borrows too.
+// expect: closed
+// expect: true
+function* rows(): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log("closed");
+  }
+}
+function* through<G extends Generator<i64>>(g: Mut<G>): Generator<i64> {
+  yield* g;
+}
+function main(): void {
+  let r = rows();
+  {
+    let t = through(r);
+    t.next();
+    t.return();
+  }
+  console.log(r.next().done);
+}
+// case: generator_delegate_sent_mismatch
+// error: 'yield*' passes on what 'next(x)' sends, a 'string', and this generator takes a 'i64'
+function* inner(): Generator<string, void, i64> {
+  const x = yield "a";
+  console.log(x);
+}
+function* outer(): Generator<string, void, string> {
+  yield* inner();
+}
+function main(): void {
+  let g = outer();
+  g.next("");
+}
+// case: generator_nested_void
+// Generators of `void` yielded by another, and passed on by `yield*`.
+// expect: i
+// expect: i
+// expect: 2
+function* i(): Generator<void> {
+  console.log("i");
+  yield undefined;
+}
+function* g(): Generator<Generator<void>, void, void> {
+  yield i();
+}
+function* h(): Generator<Generator<void>, void, void> {
+  yield* g();
+  yield* g();
+}
+function main(): void {
+  let n: i64 = 0;
+  for (const a of h()) for (const v of a) n += 1;
+  console.log(n);
+}
+// case: generator_nested_returns_void
+// expect: i end
+// expect: 1
+function* i(): Generator<void> {
+  yield undefined;
+  console.log("i end");
+}
+function* g(): Generator<i64, Generator<void>> {
+  yield 1;
+  return i();
+}
+function main(): void {
+  let it = g();
+  it.next();
+  const r = it.next();
+  if (r.done === true) {
+    let v = r.value;
+    let n: i64 = 0;
+    for (const x of v) n += 1;
+    console.log(n);
+  }
+}
+// case: generator_nested_generic_void
+// expect: x
+// expect: y
+// expect: false true
+// expect: z
+// expect: true
+// expect: false true
+function* i<T>(x: T, f: () => T): Generator<T, T, T> {
+  yield x;
+  return f();
+}
+function* g<T>(
+  f: () => T,
+  h: () => T,
+  last: () => T,
+): Generator<Generator<T, T, T>, T, T> {
+  yield i(f(), h);
+  return last();
+}
+function main(): void {
+  let it = g(
+    () => console.log("x"),
+    () => console.log("y"),
+    () => console.log("z"),
+  );
+  const a = it.next();
+  if (a.done === false) {
+    let b = a.value;
+    console.log(b.next().done, b.next().done);
+  }
+  console.log(it.next().done);
+  let n = g(
+    () => 1,
+    () => 2,
+    () => 3,
+  );
+  const c = n.next();
+  if (c.done === false) {
+    let d = c.value;
+    console.log(d.next().done, d.next(5).done);
+  }
+}
+// case: generator_nested_delegate_sent
+// `yield*` over a generator another yields passes on what each `next(x)` sends.
+// expect: oneoneoneoneoneone
+// expect: none
+function* i(s: string): Generator<string, void, string | undefined> {
+  const r = yield s;
+  console.log(r ?? "none");
+}
+function* g(): Generator<Generator<string, void, string | undefined>> {
+  yield i("a".repeat(20));
+  yield i("b".repeat(20));
+}
+function* h(): Generator<string, void, string | undefined> {
+  for (const x of g()) yield* x;
+}
+function main(): void {
+  let it = h();
+  it.next();
+  it.next("one".repeat(6));
+  it.next();
+  it.next("end");
+}
+// case: generator_nested_delegate_sent_outer
+// What is sent reaches the generator that yields generators, not the ones it yields.
+// expect: innerinnerinnerinner
+// expect: g outerouterouterouter
+// expect: bbbbbbbbbbbbbbbbbbbb
+// expect: h
+// expect: true
+function* i(s: string): Generator<string, void, string | undefined> {
+  const r = yield s;
+  console.log(r ?? "none");
+}
+function* g(): Generator<
+  Generator<string, void, string | undefined>,
+  void,
+  string | undefined
+> {
+  const r = yield i("a".repeat(20));
+  console.log("g " + (r ?? "none"));
+  yield i("b".repeat(20));
+}
+function* h(): Generator<
+  Generator<string, void, string | undefined>,
+  void,
+  string | undefined
+> {
+  yield* g();
+  console.log("h");
+}
+function main(): void {
+  let it = h();
+  const a = it.next();
+  if (a.done === false) {
+    let k = a.value;
+    k.next();
+    k.next("inner".repeat(4));
+  }
+  const b = it.next("outer".repeat(4));
+  if (b.done === false) {
+    let k = b.value;
+    const v = k.next();
+    if (v.done === false) console.log(v.value);
+  }
+  console.log(it.next("x").done);
+}
+// case: generator_nested_returns_no_void
+// errors: 2
+// error: error[E0101]: type 'T' is not assignable to the 'Generator<T>' this generator returns: type 'T' has no members
+// error: error[E0101]: type 'T' is not assignable to the 'Generator<void>' this generator returns: type 'T' has no members
+function* g<T>(f: () => T): Generator<i64, Generator<T>> {
+  yield 1;
+  return f();
+}
+function main(): void {
+  let it = g<void>(() => {});
+  it.next();
+  it.next();
+}
+// case: generator_nested_sent_mismatch
+// error: error[E0101]: type 'Generator<string>' is not assignable to the 'Generator<string, void, void>' this generator yields: its 'next' takes 'string', not 'void'
+function* i(): Generator<string, void, string> {
+  const x = yield "a";
+  console.log(x);
+}
+function* g(): Generator<Generator<string, void, void>> {
+  yield i();
+}
+function main(): void {
+  for (const x of g()) for (const y of x) console.log(y);
+}
+
+// case: generator_delegate_drop_keeps_borrowed
+// Dropping a generator that runs a borrowed one leaves it to its owner; `return()` and leaving a loop end it.
+// expect: logged
+// expect: head
+// expect: 3
+// expect: logged
+// expect: 0
+// expect: logged
+// expect: 0
+// expect: logged
+// expect: head
+// expect: 0
+// expect: logged
+// expect: 0
+function* lines(): Generator<string> {
+  yield "head";
+  yield "a";
+  yield "b";
+  yield "c";
+}
+function* logged<G extends Generator<string>>(g: Mut<G>): Generator<string> {
+  try {
+    yield* g;
+  } finally {
+    console.log("logged");
+  }
+}
+function dropped<G extends Generator<string>>(g: Mut<G>): string {
+  let a = logged(g);
+  const r = a.next();
+  return r.done === false ? r.value : "";
+}
+function returned<G extends Generator<string>>(g: Mut<G>): void {
+  let a = logged(g);
+  a.next();
+  a.return();
+}
+function broken<G extends Generator<string>>(g: Mut<G>): void {
+  for (const _x of logged(g)) break;
+}
+function first<G extends Generator<string>>(g: Mut<G>): string {
+  for (const x of logged(g)) return x;
+  return "";
+}
+function* twice<G extends Generator<string>>(g: Mut<G>): Generator<string> {
+  yield* logged(g);
+}
+function nested<G extends Generator<string>>(g: Mut<G>): void {
+  let a = twice(g);
+  a.next();
+  a.return();
+}
+function left<G extends Generator<string>>(g: Mut<G>): i64 {
+  let n = 0;
+  for (const _x of g) n++;
+  return n;
+}
+function main(): void {
+  let a = lines();
+  console.log(dropped(a));
+  console.log(left(a));
+  let b = lines();
+  returned(b);
+  console.log(left(b));
+  let c = lines();
+  broken(c);
+  console.log(left(c));
+  let d = lines();
+  console.log(first(d));
+  console.log(left(d));
+  let e = lines();
+  nested(e);
+  console.log(left(e));
+}
+
+// case: generator_yields_void_mismatch
+// error: type '"a"' is not assignable to the generator's 'Generator<void>'
+function* a(): Generator<void, void, void> {
+  yield "a";
+}
+function main(): void {
+  let g = a();
+  g.next();
+}
 // case: generator_closures_inferred_literals
 function* s() {
   yield () => "a";

@@ -638,6 +638,8 @@ export const ENGLISH: Record<string, string> = {
     "'throw' resumes its generator, so call it on a variable or a field",
   "expr.generatorThrowsNone":
     "'throw' raises an error inside the generator, and this one declares none; declare what it throws, as in 'function* g(): Generator<i64> throws string'",
+  "expr.generatorYieldsVoid":
+    "type '{0}' is not assignable to the generator's '{2}<void>'",
   "expr.generatorYields":
     "type '{0}' is not assignable to the generator's '{2}<{1}>'",
   "expr.groupByArgs":
@@ -2526,6 +2528,8 @@ export const ENGLISH: Record<string, string> = {
     "this generator already yields '{0}', and this function is '{1}'; give both the same types, or write a return type naming a function type they both fit",
   "control.yieldNeedsValue":
     "a generator's 'yield' gives a value, like 'yield x;'",
+  "control.yieldStarSends":
+    "'yield*' passes on what 'next(x)' sends, a '{0}', and this generator takes a '{1}'; declare both to take the same type",
   "control.yieldSentType":
     "this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<{0}, void, string>'",
   "control.pausingMatch":

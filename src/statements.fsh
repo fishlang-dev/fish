@@ -35,6 +35,8 @@ import {
 import {
   BY_POINTER,
   CLOSING,
+  DROPPING,
+  LEAVING,
   DROP_BY_POINTER,
   THROWING,
   type CodegenHost,
@@ -69,6 +71,19 @@ type Subject = {
   at: string | undefined;
   whole: Type | undefined;
 };
+
+// A value kept between two resumes, and whether there is one.
+type Slot = { at: string; has: string; type: Type };
+
+// What a generator stopped in a `yield*` was resumed with, for the generator that runs, and where
+// that is when it is only lent, so `return()` ends it as well.
+type Passing = {
+  sent: Slot | undefined;
+  error: Slot | undefined;
+  lent: Lent | undefined;
+};
+
+type Lent = { generator: GeneratorType; held: string; raising: Expr };
 
 // Statements: loops over every kind of source, generators' resumes, unwinding and cleanup,
 // `match` and its bindings, and what goes out of scope.
@@ -340,10 +355,20 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(line);
     } else {
       this.transfers().own(held, generator);
+      this.host.scopes[this.host.scopes.length - 1]!.loops = generator;
       const line2 = `store ${this.host.llvm(generator)} ${this.transfers().owned(right)}, ptr ${held}`;
       this.host.emit(line2);
     }
     this.transfers().settle();
+    const passing =
+      this.host.loc(local).name === "%"
+        ? this.passingOn(
+            generator,
+            held,
+            cloneExpr(right),
+            this.host.isRef(iterated),
+          )
+        : undefined;
     const [test, loop, end] = [
       this.host.label(),
       this.host.label(),
@@ -356,7 +381,10 @@ export class Statements<H extends CodegenHost> {
       at = this.host.temp();
       this.host.emit(`${at} = load ptr, ptr ${held}`);
     }
-    const result = this.resume(generator, at, right);
+    const result =
+      passing === undefined
+        ? this.resume(generator, at, right)
+        : this.passedOn(generator, at, right, passing);
     const returns = this.host.tables.typing.rec(generator).returns;
     const [finished, more] = this.nextShapes(
       this.host.tables.typing.rec(generator).yields,
@@ -414,7 +442,15 @@ export class Statements<H extends CodegenHost> {
     const part2 = this.host.loc(local).type;
     const line4 = `store ${this.host.llvm(part2)} ${v}, ptr ${this.slot(local)}`;
     this.host.emit(line4);
-    for (const each of s.body) this.host.statement(each);
+    for (const each of s.body) {
+      if (
+        passing !== undefined &&
+        each.kind === "expr" &&
+        each.expr.kind === "yield"
+      )
+        this.yielded(each.expr, false, passing.clone());
+      else this.host.statement(each);
+    }
     this.transfers().drop(this.host.scopes.length - 1);
     this.host.scopes.pop();
     this.host.emit(`br label %${test}`);
@@ -426,6 +462,104 @@ export class Statements<H extends CodegenHost> {
     this.host.startBlock(end);
     this.transfers().drop(this.host.scopes.length - 1);
     this.host.scopes.pop();
+  }
+
+  // Where `yield*` keeps what its own generator is resumed with until it resumes `inner` with it,
+  // or undefined when there is nothing to pass on. Nothing pauses in between, so the slots needn't
+  // be in the frame.
+  private passingOn(
+    this: Mut<this>,
+    inner: GeneratorType,
+    held: string,
+    raising: Expr,
+    borrowed: boolean,
+  ): Passing | undefined {
+    const outer = this.host.cur().generator;
+    if (outer === undefined) return undefined;
+    const { sends, throws } = this.host.tables.typing.rec(inner);
+    const own = this.host.tables.typing.rec(outer);
+    const sent =
+      sends !== undefined && own.sends !== undefined
+        ? this.emptySlot(sends)
+        : undefined;
+    const error =
+      this.throwable() && throws !== undefined && throws === own.throws
+        ? this.emptySlot(throws)
+        : undefined;
+    const lent =
+      borrowed &&
+      this.closable() &&
+      this.host.tables.typing.rec(inner).returns === undefined
+        ? { generator: inner, held, raising }
+        : undefined;
+    return sent === undefined && error === undefined && lent === undefined
+      ? undefined
+      : { sent, error, lent };
+  }
+
+  private emptySlot(this: Mut<this>, type: Type): Slot {
+    const [at, has] = [
+      this.host.alloca(this.host.llvm(type)),
+      this.host.alloca("i1"),
+    ];
+    const slot = { at, has, type };
+    this.emptied(slot);
+    return slot;
+  }
+
+  private emptied(this: Mut<this>, slot: Ref<Slot>) {
+    this.host.emit(
+      `store ${this.host.llvm(slot.type)} zeroinitializer, ptr ${slot.at}`,
+    );
+    this.host.emit(`store i1 false, ptr ${slot.has}`);
+  }
+
+  // Resumes the generator `yield*` runs with what `passing` holds: raising an error in it, or
+  // sending it a value or nothing.
+  private passedOn(
+    this: Mut<this>,
+    generator: GeneratorType,
+    at: string,
+    raising: Ref<Expr>,
+    passing: Ref<Passing>,
+  ): string {
+    const error = passing.error.clone();
+    const [raise, go, join] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    let threw = "";
+    let threwEnd = "";
+    if (error !== undefined) {
+      const has = this.taken(error.has, "boolean");
+      this.host.emit(`br i1 ${has}, label %${raise}, label %${go}`);
+      this.host.startBlock(raise);
+      const e = this.taken(error.at, error.type);
+      threw = this.throwGenerator(generator, at, raising, e);
+      threwEnd = this.host.block;
+      this.host.emit(`br label %${join}`);
+      this.host.startBlock(go);
+    }
+    const sent = passing.sent.clone();
+    let result: string;
+    if (sent === undefined) result = this.resume(generator, at, raising);
+    else {
+      const has = this.taken(sent.has, "boolean");
+      const v = this.taken(sent.at, sent.type);
+      result = this.resume(generator, at, raising, v, has);
+    }
+    if (error === undefined) return result;
+    const end = this.host.block;
+    this.host.emit(`br label %${join}`);
+    this.host.startBlock(join);
+    const either = this.host.temp();
+    const g = this.host.tables.typing.rec(generator);
+    const type = this.host.tables.typing.nextResult(g.yields, g.returns);
+    this.host.emit(
+      `${either} = phi ${this.host.llvm(type)} [ ${threw}, %${threwEnd} ], [ ${result}, %${end} ]`,
+    );
+    return either;
   }
 
   // `for await`: each pass awaits the next value in the loop's await slot, an async generator's
@@ -615,13 +749,14 @@ export class Statements<H extends CodegenHost> {
     at: string,
     raising: Ref<Expr>,
     sent?: string,
+    has: string = `${sent !== undefined}`,
   ): string {
     const target = this.host.generatorOf.get(generator)!;
     const result = this.host.temp();
     const g = this.host.tables.typing.rec(generator);
     const given =
       g.sends !== undefined
-        ? `, ${this.host.llvm(g.sends)} ${sent ?? "zeroinitializer"}, i1 ${sent !== undefined}`
+        ? `, ${this.host.llvm(g.sends)} ${sent ?? "zeroinitializer"}, i1 ${has}`
         : "";
     const line = `call ${this.host.resultType(target)} ${this.host.symbol(target)}(ptr ${at}${given})`;
     this.transfers().unwinding(line, result);
@@ -649,6 +784,7 @@ export class Statements<H extends CodegenHost> {
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "yield" }>>,
     used = false,
+    passing?: Passing,
   ): string {
     const v = this.transfers().owned(e.value!);
     this.transfers().settle();
@@ -665,14 +801,50 @@ export class Statements<H extends CodegenHost> {
     const line = `ret ${this.host.resultType(this.host.current)} ${this.futures().yieldedAs(result)}`;
     this.host.emit(line);
     this.host.startBlock(at);
-    this.closedHere();
-    this.thrownHere(e);
+    const into = passing?.sent;
+    const error = passing?.error;
+    // A resume enters the function anew, so what the slots held is gone.
+    if (into !== undefined) this.emptied(into);
+    if (error !== undefined) this.emptied(error);
+    const lent = passing?.lent;
+    this.closedHere(lent.clone());
+    this.thrownHere(e, error.clone(), lent);
+    if (into !== undefined) {
+      const [sent, has] = this.sentValue();
+      const [keep, on] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${has}, label %${keep}, label %${on}`);
+      this.host.startBlock(keep);
+      const v = this.host.convert(sent, resumedBy.sends!, into.type);
+      this.host.emit(`store ${this.host.llvm(into.type)} ${v}, ptr ${into.at}`);
+      this.host.emit(`store i1 true, ptr ${into.has}`);
+      this.host.emit(`br label %${on}`);
+      this.host.startBlock(on);
+      return "";
+    }
     if (!used) {
       this.dropSent();
       return "";
     }
+    // A type parameter standing for `void` is sent nothing, and has one value.
+    const sends = resumedBy.sends;
+    if (sends === undefined) return "zeroinitializer";
     const [sent, has] = this.sentValue();
-    // JavaScript gives `undefined` when nothing was sent, which no Fish type holds.
+    // JavaScript gives `undefined` when nothing was sent, as this does where the type has it.
+    if (
+      sends === "null" ||
+      (this.host.kindOf(sends) === "union" &&
+        this.host.tables.typing
+          .rec(sends as UnionType)
+          .members.includes("null"))
+    ) {
+      const none = this.host.convert("zeroinitializer", "null", sends);
+      const given = this.host.temp();
+      const shape = this.host.llvm(sends);
+      this.host.emit(
+        `${given} = select i1 ${has}, ${shape} ${sent}, ${shape} ${none}`,
+      );
+      return given;
+    }
     const [fail, ok] = [this.host.label(), this.host.label()];
     this.host.emit(`br i1 ${has}, label %${ok}, label %${fail}`);
     this.host.startBlock(fail);
@@ -700,11 +872,21 @@ export class Statements<H extends CodegenHost> {
 
   // Where a generator goes on, `return()` leaves instead, as a `return` there would: through
   // every `finally` around it, dropping what is live, with the value `return(v)` gave.
-  closedHere(this: Mut<this>) {
+  closedHere(this: Mut<this>, lent?: Lent) {
     if (!this.closable()) return;
     const [quit, go] = [this.host.label(), this.host.label()];
     this.host.emit(`br i1 %closing, label %${quit}, label %${go}`);
     this.host.startBlock(quit);
+    if (lent !== undefined) {
+      // One being dropped leaves what it borrows to its owner, as JavaScript does one it collects.
+      const dropped = this.onlyDropped();
+      const [close, leave] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${dropped}, label %${leave}, label %${close}`);
+      this.host.startBlock(close);
+      this.closeLent(lent);
+      this.host.emit(`br label %${leave}`);
+      this.host.startBlock(leave);
+    }
     const g = this.host.cur().generator!;
     const returns = this.host.tables.typing.rec(g).returns;
     const v =
@@ -713,8 +895,54 @@ export class Statements<H extends CodegenHost> {
     this.host.startBlock(go);
   }
 
+  // Whether what resumed the generator is its drop, and not that of a loop left early.
+  onlyDropped(this: Mut<this>): string {
+    const [bits, dropped] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${bits} = and i32 %resumed.raw, ${DROPPING + LEAVING}`);
+    this.host.emit(`${dropped} = icmp eq i32 ${bits}, ${DROPPING}`);
+    return dropped;
+  }
+
+  // A `for...of` left early ends its generator as `return()` does, so what drops it says so to one
+  // holding something borrowed, which a drop alone leaves be. One that finished, or that never
+  // started, stays as it is.
+  leaving(this: Mut<this>, generator: GeneratorType, slot: string) {
+    const g = this.host.tables.typing.rec(generator);
+    if (
+      g.async === true ||
+      g.finalizes !== true ||
+      !this.host.tables.typing.holdsRef(generator)
+    )
+      return;
+    const [state, was, suspended, left, now] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(
+      `${state} = getelementptr ${this.host.llvm(generator)}, ptr ${slot}, i32 0, i32 0`,
+    );
+    this.host.emit(`${was} = load i32, ptr ${state}`);
+    this.host.emit(`${suspended} = icmp sgt i32 ${was}, 0`);
+    // The loop's own generator being dropped is no way out of the loop.
+    let leaves = suspended;
+    if (this.closable()) {
+      const dropped = this.onlyDropped();
+      leaves = this.host.temp();
+      this.host.emit(
+        `${leaves} = select i1 ${dropped}, i1 false, i1 ${suspended}`,
+      );
+    }
+    this.host.emit(`${left} = or i32 ${was}, ${LEAVING}`);
+    this.host.emit(`${now} = select i1 ${leaves}, i32 ${left}, i32 ${was}`);
+    this.host.emit(`store i32 ${now}, ptr ${state}`);
+  }
+
   // Where a generator goes on after a `yield`, `throw()` raises its error instead.
-  thrownHere(this: Mut<this>, e: Ref<Expr>) {
+  // The error goes to the generator a `yield*` here runs when `into` is where it takes one.
+  thrownHere(this: Mut<this>, e: Ref<Expr>, into?: Slot, lent?: Lent) {
     if (!this.throwable()) return;
     const [raise, go] = [this.host.label(), this.host.label()];
     this.host.emit(`br i1 %throwing, label %${raise}, label %${go}`);
@@ -722,9 +950,23 @@ export class Statements<H extends CodegenHost> {
     const g = this.host.cur().generator!;
     const error = this.host.tables.typing.rec(g).throws!;
     const v = this.taken("%given.error", error);
+    if (into !== undefined) {
+      this.host.emit(`store ${this.host.llvm(error)} ${v}, ptr ${into.at}`);
+      this.host.emit(`store i1 true, ptr ${into.has}`);
+      this.host.emit(`br label %${go}`);
+      this.host.startBlock(go);
+      return;
+    }
+    if (lent !== undefined) this.closeLent(lent);
     // The raise is looked up by the node's id, so a copy of it finds the same one.
     this.futures().raised(cloneExpr(e), v);
     this.host.startBlock(go);
+  }
+
+  private closeLent(this: Mut<this>, lent: Lent) {
+    const at = this.host.temp();
+    this.host.emit(`${at} = load ptr, ptr ${lent.held}`);
+    this.closeGenerator(lent.generator, at, lent.raising);
   }
 
   // Moves what a frame field holds out, leaving zero, which dropping the generator skips.
@@ -829,7 +1071,7 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(`${suspended} = icmp sgt i32 ${was}, 0`);
     this.host.emit(`br i1 ${suspended}, label %${close}, label %${after}`);
     this.host.startBlock(close);
-    this.host.emit(`${closing} = or i32 ${was}, ${CLOSING}`);
+    this.host.emit(`${closing} = or i32 ${was}, ${CLOSING + DROPPING}`);
     this.host.emit(`store i32 ${closing}, ptr ${state}`);
     const target = this.host.generatorOf.get(generator)!;
     const given =

@@ -143,6 +143,7 @@ import {
   crossed,
   crossing,
   CLOSING,
+  LEAVING,
   THROWING,
   declared,
   definesIn,
@@ -1226,7 +1227,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               this.allocas.push("  %throwing = icmp ne i32 %throwing.bit, 0");
             }
             this.allocas.push(
-              `  %resumed = and i32 %resumed.raw, ${THROWING - 1}`,
+              `  %resumed = and i32 %resumed.raw, ${LEAVING - 1}`,
             );
           } else if (this.futures().closesAtAwaits()) {
             // A cancel at an `await` inside a `try` with a `finally` resumes it with CLOSING, to leave.
@@ -2546,6 +2547,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     returned?: string,
   ): string {
     return this.statements().answer(v, yields, returns, returned);
+  }
+
+  leaving(this: Mut<this>, generator: GeneratorType, slot: string): void {
+    this.statements().leaving(generator, slot);
   }
 
   // A lazy const read: the first read makes its value, once however many threads read it at once;

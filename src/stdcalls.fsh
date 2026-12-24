@@ -1,7 +1,7 @@
 import assert from "std:assert";
 import { type InstanceId } from "./arenas.fsh";
 import type { Expr, Span } from "./parser.fsh";
-import { ARRAY, DYN, Conversions } from "./layout.fsh";
+import { ARRAY, DYN, Conversions, returnOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
@@ -1788,7 +1788,7 @@ export class StdCalls<H extends CodegenHost> {
       for (const line of [
         head,
         "entry:",
-        `  ${result}call ${this.host.llvm(returns)} ${this.host.valueSymbol(i)}(${taken})`,
+        `  ${result}call ${returnOf(this.host.tables.typing, returns)} ${this.host.valueSymbol(i)}(${taken})`,
         done,
         "}",
         "",
@@ -1799,7 +1799,7 @@ export class StdCalls<H extends CodegenHost> {
     for (const line of [
       head,
       "entry:",
-      `  ${result}invoke ${this.host.llvm(returns)} ${this.host.valueSymbol(i)}(${taken}) to label %ok unwind label %pad`,
+      `  ${result}invoke ${returnOf(this.host.tables.typing, returns)} ${this.host.valueSymbol(i)}(${taken}) to label %ok unwind label %pad`,
       "ok:",
       done,
       "pad:",
