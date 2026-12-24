@@ -51,16 +51,18 @@ class GqlLoadStep<K, V> {
 export class DataLoader<K, V> {
   private state: shared<{
     batcher: Dyn<BatchLoad<K, V>>;
-    held: Lock<Map<i64, GqlLoads<K, V>>>;
+    held: Lock<Map<i64, shared<{ now: Lock<GqlLoads<K, V>> }>>>;
   }>;
 
   constructor(batcher: Dyn<BatchLoad<K, V>>) {
     this.state = shared<{
       batcher: Dyn<BatchLoad<K, V>>;
-      held: Lock<Map<i64, GqlLoads<K, V>>>;
+      held: Lock<Map<i64, shared<{ now: Lock<GqlLoads<K, V>> }>>>;
     }>({
       batcher,
-      held: new Lock<Map<i64, GqlLoads<K, V>>>(new Map<i64, GqlLoads<K, V>>()),
+      held: new Lock<Map<i64, shared<{ now: Lock<GqlLoads<K, V>> }>>>(
+        new Map<i64, shared<{ now: Lock<GqlLoads<K, V>> }>>(),
+      ),
     });
   }
 
@@ -77,32 +79,30 @@ export class DataLoader<K, V> {
       const now = await this.call(keys);
       return gqlLoaded(now);
     }
-    this.want(req, keys);
+    const loads = this.loads(req);
+    loads.now.update((s) => gqlWant(s, keys));
     // Every resolver of the level reaches its own loads before the first batch goes.
     await yieldNow();
     while (true) {
-      const step = this.state.held.update((m): GqlLoadStep<K, V> => {
-        let s = m.get(req) ?? new GqlLoads<K, V>();
+      const step = loads.now.update((s): GqlLoadStep<K, V> => {
         let out = new GqlLoadStep<K, V>();
         const running = s.running.clone();
         if (running !== null && !running.isClosed) {
           out.wait = running;
           return out;
         }
-        // A batch dropped before it ended took its keys with it, so what this load still lacks is
-        // asked for again.
         let lacks = false;
         for (const k of keys) {
           const value = s.done.get(k.clone());
           const failed = s.failed.get(k.clone());
           if (value !== undefined)
             for (const v of value) out.values.push(v.clone());
-          else if (failed === undefined) {
-            s.pending.add(k.clone());
-            lacks = true;
-          } else if (out.failed === null) out.failed = failed.clone();
+          else if (failed === undefined) lacks = true;
+          else if (out.failed === null) out.failed = failed.clone();
         }
         if (lacks) {
+          // One cleared since it was asked for is asked for again.
+          gqlWant(s, keys);
           let batch: K[] = [];
           for (const k of s.pending)
             if (!s.done.has(k.clone()) && !s.failed.has(k.clone()))
@@ -113,15 +113,14 @@ export class DataLoader<K, V> {
           out.batch = batch;
           out.done = done;
         }
-        m.set(req, s);
         return out;
       });
       const wait = step.wait;
       if (wait !== null) {
         await wait.receive();
-        // If the batch was dropped, every load that waited on it asks before the next one goes.
-        this.want(req, keys);
-        await yieldNow();
+        // A batch dropped before it ended took its keys with it: every load that waited on it asks
+        // again before the next one goes.
+        if (loads.now.update((s) => gqlWant(s, keys))) await yieldNow();
         continue;
       }
       const batch = step.batch;
@@ -132,8 +131,7 @@ export class DataLoader<K, V> {
       }
       using _done = new GqlBatchDone(step.done!);
       const got = await this.call(batch.clone());
-      this.state.held.update((m) => {
-        let s = m.get(req) ?? new GqlLoads<K, V>();
+      loads.now.update((s) => {
         let i: usize = 0;
         for (const v of got) {
           if (v instanceof Error)
@@ -142,25 +140,39 @@ export class DataLoader<K, V> {
           i++;
         }
         s.running = null;
-        m.set(req, s);
       });
     }
   }
 
-  // Puts the keys the request has no value for in its next batch.
-  private want(this: Ref<this>, req: i64, keys: Ref<K[]>): void {
-    const live = gqlLive.update((s) => s.clone());
-    this.state.held.update((m) => {
-      if (!m.has(req)) {
-        let gone: i64[] = [];
-        for (const k of m.keys()) if (!live.has(k)) gone.push(k);
-        for (const k of gone) m.delete(k);
+  // What the request has loaded, shared, so each load changes it in place.
+  private loads(
+    this: Ref<this>,
+    req: i64,
+  ): shared<{ now: Lock<GqlLoads<K, V>> }> {
+    // Dropped once both locks are released: a cached value's disposer may use a loader.
+    let gone: shared<{ now: Lock<GqlLoads<K, V>> }>[] = [];
+    return this.state.held.update((m) => {
+      const kept = m.get(req);
+      if (kept !== undefined) return kept.clone();
+      // Dropping the requests that ended waits until they outnumber the others running, so a new
+      // request doesn't look at every one of those. None may be live: a task a resolver left running
+      // loads after its own has ended.
+      const ended = gqlLive.update((live) => {
+        let ids: i64[] = [];
+        if (m.size + 2 > 2 * live.size)
+          for (const k of m.keys()) if (!live.has(k)) ids.push(k);
+        return ids;
+      });
+      for (const k of ended) {
+        const state = m.get(k);
+        if (state !== undefined) gone.push(state.clone());
+        m.delete(k);
       }
-      let s = m.get(req) ?? new GqlLoads<K, V>();
-      for (const k of keys)
-        if (!s.done.has(k.clone()) && !s.failed.has(k.clone()))
-          s.pending.add(k.clone());
-      m.set(req, s);
+      const made = shared<{ now: Lock<GqlLoads<K, V>> }>({
+        now: new Lock<GqlLoads<K, V>>(new GqlLoads<K, V>()),
+      });
+      m.set(req, made.clone());
+      return made;
     });
   }
 
@@ -168,12 +180,10 @@ export class DataLoader<K, V> {
   // mutation changed it.
   clear(this: Ref<this>, key: K) {
     const req = gqlRequest.getStore() ?? 0;
-    this.state.held.update((m) => {
-      let s = m.get(req);
-      if (s === undefined) return;
+    if (req === 0) return;
+    this.loads(req).now.update((s) => {
       s.done.delete(key.clone());
       s.failed.delete(key.clone());
-      m.set(req, s);
     });
   }
 
@@ -188,10 +198,8 @@ export class DataLoader<K, V> {
   prime(this: Ref<this>, key: K, value: V) {
     const req = gqlRequest.getStore() ?? 0;
     if (req === 0) return;
-    this.state.held.update((m) => {
-      let s = m.get(req) ?? new GqlLoads<K, V>();
+    this.loads(req).now.update((s) => {
       if (!s.done.has(key.clone())) s.done.set(key, [value]);
-      m.set(req, s);
     });
   }
 
@@ -211,6 +219,17 @@ export class DataLoader<K, V> {
   }
 }
 
+// Puts the keys the request has no value for in its next batch; gives whether there were any.
+function gqlWant<K, V>(s: Mut<GqlLoads<K, V>>, keys: Ref<K[]>): boolean {
+  let lacks = false;
+  for (const k of keys)
+    if (!s.done.has(k.clone()) && !s.failed.has(k.clone())) {
+      s.pending.add(k.clone());
+      lacks = true;
+    }
+  return lacks;
+}
+
 function gqlLoaded<V>(got: (V | Error)[]): V[] throws Error {
   let out: V[] = [];
   let xs = got;
@@ -221,6 +240,19 @@ function gqlLoaded<V>(got: (V | Error)[]): V[] throws Error {
     out.push(v);
   }
   return out;
+}
+
+// Takes a request out of the live ones when it ends, finished or dropped.
+class GqlLiveRequest {
+  private id: i64;
+  constructor(id: i64) {
+    this.id = id;
+  }
+  [Symbol.dispose](): void {
+    gqlLive.update((s) => {
+      s.delete(this.id);
+    });
+  }
 }
 
 // Runs a request's execution, or a subscription event's when one is given, under an id of its
@@ -239,7 +271,8 @@ async function gqlLoading(
   gqlLive.update((s) => {
     s.add(id);
   });
-  const out = await gqlRequest.run(id, async () => {
+  using _live = new GqlLiveRequest(id);
+  return await gqlRequest.run(id, async () => {
     if (event === null)
       return await gqlExecute(state, root, rootType, op, doc, types, vars);
     return await gqlExecuteEvent(
@@ -253,8 +286,4 @@ async function gqlLoading(
       event,
     );
   });
-  gqlLive.update((s) => {
-    s.delete(id);
-  });
-  return out;
 }

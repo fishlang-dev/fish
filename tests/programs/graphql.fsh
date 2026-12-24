@@ -1159,3 +1159,178 @@ async function main(): Promise<void> {
   const shared = await errors(schema, each(n, (i) => `query Q${i} { user { ...F } }`) + "fragment F on User { " + each(n, (i) => `a${i}: f(n: $v)`) + "}");
   console.log("shared:", shared.length > 10000 && shared.length < 30000 ? "over a mebibyte of errors is cut off:" : "unexpected", shared[shared.length - 1]);
 }
+
+// Loading many keys in one request takes time by how many there are, not by their square.
+// case: graphql_loader_many_keys
+// expect: batch of 10000
+// expect: 188910
+// expect: in time
+import { objectType, Schema, DataLoader } from "std:graphql";
+class Names {
+  async batch(ids: i64[]): Promise<(string | Error)[]> {
+    console.log("batch of", ids.length);
+    let out: (string | Error)[] = [];
+    for (const id of ids) out.push("u" + String(id));
+    return out;
+  }
+}
+@objectType
+class Post {
+  #id: i64;
+  #names: DataLoader<i64, string>;
+  constructor(id: i64, names: DataLoader<i64, string>) {
+    this.#id = id;
+    this.#names = names;
+  }
+  async author(): Promise<string> throws Error {
+    return await this.#names.load(this.#id);
+  }
+}
+@objectType
+class Query {
+  #names: DataLoader<i64, string>;
+  constructor(names: DataLoader<i64, string>) {
+    this.#names = names;
+  }
+  posts(): Post[] {
+    let out: Post[] = [];
+    for (let i = 0; i < 10000; i++) out.push(new Post(i, this.#names.clone()));
+    return out;
+  }
+}
+async function main() {
+  const schema = new Schema(new Query(new DataLoader<i64, string>(new Names())));
+  const from = performance.now();
+  const r = JSON.stringify(await schema.execute("{ posts { author } }"));
+  const took = performance.now() - from;
+  console.log(r.length);
+  console.log(took < 5000.0 ? "in time" : `took ${took} ms`);
+}
+
+// A task a resolver left running loads after its request ended, and the next request is answered.
+// case: graphql_loader_after_its_request
+// expect: {"data":{"go":"ok"}}
+// expect: later u7
+// expect: later p
+// expect: {"data":{"go":"ok"}}
+// expect: later u7
+// expect: later p
+import { objectType, Schema, DataLoader } from "std:graphql";
+class Names {
+  async batch(ids: i64[]): Promise<(string | Error)[]> {
+    let out: (string | Error)[] = [];
+    for (const id of ids) out.push("u" + String(id));
+    return out;
+  }
+}
+async function later(names: DataLoader<i64, string>, done: Channel<i64>): Promise<void> {
+  await sleep(20);
+  try {
+    console.log("later", await names.load(7));
+    names.clear(7);
+    names.clearAll();
+    names.prime(8, "p");
+    console.log("later", await names.load(8));
+  } catch (e) {
+    console.log(e.message);
+  }
+  await done.send(1);
+}
+@objectType
+class Query {
+  #names: DataLoader<i64, string>;
+  #done: Channel<i64>;
+  constructor(names: DataLoader<i64, string>, done: Channel<i64>) {
+    this.#names = names;
+    this.#done = done;
+  }
+  async go(): Promise<string> {
+    spawn(later(this.#names.clone(), this.#done.clone()));
+    return "ok";
+  }
+}
+async function main() {
+  const done = new Channel<i64>(1);
+  const schema = new Schema(new Query(new DataLoader<i64, string>(new Names()), done.clone()));
+  for (let i = 0; i < 2; i++) {
+    console.log(JSON.stringify(await schema.execute("{ go }")));
+    const _ended = await done.receive();
+  }
+}
+
+// A cached value's disposer may use a loader, this one or another, while an ended request's go.
+// case: graphql_loader_value_whose_disposer_loads
+// expect: ok
+// expect: disposed
+// expect: ok
+// expect: disposed
+// expect: ok
+import { objectType, Schema, DataLoader } from "std:graphql";
+class Uses {
+  names: Lock<DataLoader<i64, i64> | null> = new Lock<DataLoader<i64, i64> | null>(null);
+  files: Lock<DataLoader<i64, shared<{ file: File }>[]> | null> = new Lock<DataLoader<i64, shared<{ file: File }>[]> | null>(null);
+}
+class File {
+  #uses: shared<{ all: Uses }>;
+  constructor(uses: shared<{ all: Uses }>) {
+    this.#uses = uses;
+  }
+  [Symbol.dispose](): void {
+    const names = this.#uses.all.names.update((x) => x.clone());
+    if (names === null) return;
+    names.prime(1, 1);
+    const files = this.#uses.all.files.update((x) => x.clone());
+    if (files !== null) files.clear(1);
+    console.log("disposed");
+  }
+}
+class Files {
+  #uses: shared<{ all: Uses }>;
+  constructor(uses: shared<{ all: Uses }>) {
+    this.#uses = uses;
+  }
+  async batch(ids: i64[]): Promise<(shared<{ file: File }>[] | Error)[]> {
+    let out: (shared<{ file: File }>[] | Error)[] = [];
+    for (const _id of ids) out.push([shared({ file: new File(this.#uses.clone()) })]);
+    return out;
+  }
+}
+class Names {
+  async batch(ids: i64[]): Promise<(i64 | Error)[]> {
+    let out: (i64 | Error)[] = [];
+    for (const id of ids) out.push(id);
+    return out;
+  }
+}
+@objectType
+class Query {
+  #files: DataLoader<i64, shared<{ file: File }>[]>;
+  constructor(files: DataLoader<i64, shared<{ file: File }>[]>) {
+    this.#files = files;
+  }
+  async read(): Promise<string> throws Error {
+    const _file = await this.#files.load(1);
+    return "ok";
+  }
+}
+async function main() {
+  const uses = shared({ all: new Uses() });
+  const files = new DataLoader<i64, shared<{ file: File }>[]>(new Files(uses.clone()));
+  uses.all.names.update((x) => {
+    x = new DataLoader<i64, i64>(new Names());
+  });
+  uses.all.files.update((x) => {
+    x = files.clone();
+  });
+  const schema = new Schema(new Query(files.clone()));
+  for (let i = 0; i < 3; i++) {
+    const answer = JSON.stringify(await schema.execute("{ read }"));
+    console.log(answer.includes("ok") ? "ok" : answer);
+  }
+  uses.all.names.update((x) => {
+    x = null;
+  });
+  uses.all.files.update((x) => {
+    x = null;
+  });
+}
