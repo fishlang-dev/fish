@@ -1633,6 +1633,15 @@ export class Typing {
     return r.kind === "union" && r.members.includes("null");
   }
 
+  // Whether a type is an Option of a reference a check left several members, or one it lends
+  // mutably. Only a copy laid out as those members could be read as that, which nothing keeps
+  // while the Option may be empty, so what holds one is read as declared.
+  widelyLent(t: Type): boolean {
+    const ref = this.optionRef(t);
+    if (ref === undefined) return false;
+    return this.rec(ref).mutable || this.kindOf(this.rec(ref).to) === "union";
+  }
+
   // The reference a `Ref<T> | null` holds when it isn't empty.
   optionRef(t: Type | undefined): RefType | undefined {
     if (t === undefined || !this.isOption(t)) return undefined;

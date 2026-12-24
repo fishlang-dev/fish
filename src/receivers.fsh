@@ -674,7 +674,13 @@ export class Receivers<C extends Context> {
         );
       return option;
     }
-    const inner = this.held(option);
+    // A builtin's string or number is read out of a reference the Option holds, as of any other.
+    const held = this.held(option);
+    const to = isRefType(this.typing(), held)
+      ? this.typing().rec(held).to
+      : held;
+    const low = this.ctx.tables().typing.lower(to);
+    const inner = low === "string" || isNumeric(low) ? to : held;
     this.ctx.coercions().set(object, inner);
     return inner;
   }

@@ -898,12 +898,15 @@ export class StdCalls<H extends CodegenHost> {
       if (this.host.tables.asserts.has(e)) return this.numbers().assertCall(e);
       if (this.host.tables.panics.has(e))
         return this.numbers().explicitPanic(e, this.host.tables.panics.get(e)!);
-      if (this.host.tables.fixedPrints.has(e)) return this.numbers().toFixed(e);
-      if (this.host.tables.precisionPrints.has(e))
-        return this.numbers().precisionText(
-          e,
-          this.host.tables.precisionPrints.get(e)!,
-        );
+      if (this.host.tables.fixedPrints.has(e)) {
+        const text = this.numbers().toFixed(e);
+        return this.transfers().chained(e, text, "string");
+      }
+      if (this.host.tables.precisionPrints.has(e)) {
+        const name = this.host.tables.precisionPrints.get(e)!;
+        const text = this.numbers().precisionText(e, name);
+        return this.transfers().chained(e, text, "string");
+      }
       if (this.host.tables.integerCalls.has(e))
         return this.numbers().integerMethodCall(e);
       if (this.host.tables.integerConversions.has(e))
@@ -934,7 +937,7 @@ export class StdCalls<H extends CodegenHost> {
             : `${found} = call i32 @fsh_rt_regex_test(ptr ${re}, ptr ${text})`;
         this.host.emit(line7);
         this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
-        return yes;
+        return this.transfers().chained(e, yes, "boolean");
       }
       if (e.callee.kind === "ident" && e.callee.name === "fill length") {
         const n = this.host.value(e.args[0]!, false);

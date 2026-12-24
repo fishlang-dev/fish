@@ -3747,6 +3747,29 @@ export class Expressions<C extends Context> implements Union<C> {
       : undefined;
   }
 
+  // What the variable `e`, narrowed to `type`, reads as where `to` wants what its reference was
+  // declared to point at, and it or `to` is an Option: the reference, still in the Option it is
+  // declared as unless a check found one there.
+  private declaredReference(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type,
+    to: Type,
+  ): Type | undefined {
+    if (e.kind !== "ident") return undefined;
+    const typing = this.typing();
+    const option = typing.optionRef(type);
+    if (option === undefined && !isRefType(typing, type)) return undefined;
+    const local = this.ctx.held().locals.getById(e.id);
+    if (local === undefined) return undefined;
+    const declared = this.ctx.view().arenas.localOf(local).type;
+    const inOption = typing.optionRef(declared) !== undefined;
+    if (!inOption && typing.optionRef(to) === undefined) return undefined;
+    const held = this.heldReference(declared, to);
+    const read = held !== undefined && option !== undefined ? declared : held;
+    return read === type ? undefined : read;
+  }
+
   // What the variable `e` names is declared as, when that is an Option of a reference in this
   // instance, or any Option in an async function, and the shared reference `to` points at it.
   private wholeOption(
@@ -3814,6 +3837,12 @@ export class Expressions<C extends Context> implements Union<C> {
       if (handed === declared) this.ctx.instance().narrowedFields?.delete(e);
       this.ctx.types().set(e, handed);
       type = handed;
+    }
+    // So does a variable, where it holds its reference in an Option or goes into one.
+    const known = this.declaredReference(e, type, to);
+    if (known !== undefined) {
+      this.ctx.types().set(e, known);
+      type = known;
     }
     // So does a variable holding an Option of a reference, where a reference to that whole Option
     // is wanted: the reference a check found in it has no such Option to point at. An async

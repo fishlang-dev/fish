@@ -255,7 +255,11 @@ export class Transfers<H extends CodegenHost> {
     // So is a stored callable held in one that throws more.
     const dyn =
       this.host.tables.boxedMembers.get(e) ??
-      (to !== undefined && isDyn(this.host.tables.typing, to) ? to : undefined);
+      (to !== undefined &&
+      isDyn(this.host.tables.typing, to) &&
+      !this.host.unwraps(e)
+        ? to
+        : undefined);
     const given = this.host.typeAt(e);
     if (
       to !== undefined &&

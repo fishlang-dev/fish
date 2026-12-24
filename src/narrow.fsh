@@ -2,7 +2,13 @@ import type { LocalId } from "./arenas.fsh";
 import type { CompileError } from "./diag.fsh";
 import type { Expr } from "./parser.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
-import { isNumeric, type Type, type TypeMap, type Typing } from "./typing.fsh";
+import {
+  isNumeric,
+  type RefType,
+  type Type,
+  type TypeMap,
+  type Typing,
+} from "./typing.fsh";
 import { NodeMap } from "./nodes.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 
@@ -154,6 +160,7 @@ export interface GuardHost {
   tables(this: Mut<this>): Mut<Tables>;
   typeChecked(e: Ref<Expr>): Type | undefined;
   localRead(e: Ref<Expr>): LocalId | undefined;
+  factOf(key: string): Type | undefined;
   narrowableId(this: Mut<this>, lId: LocalId): boolean;
   /** @throws {CompileError} */
   pathKey(this: Mut<this>, e: Ref<Expr>): string | undefined;
@@ -274,12 +281,12 @@ export function guard<H extends GuardHost>(
     // `a && b` is true when both are, and false when either is; `||` the other way round.
     return e.op === "&&"
       ? {
-          yes: both(a.yes, b.yes),
+          yes: both(host.tables().typing, a.yes, b.yes),
           no: either(host.tables().typing, a.no, b.no),
         }
       : {
           yes: either(host.tables().typing, a.yes, b.yes),
-          no: both(a.no, b.no),
+          no: both(host.tables().typing, a.no, b.no),
         };
   }
   if (e.op === "instanceof") {
@@ -354,10 +361,13 @@ function compared<H extends GuardHost>(
     );
     if (host.pathKey(subject) !== undefined)
       return {
-        yes: both(own.yes, unreachable(whole.yes)),
-        no: both(own.no, unreachable(whole.no)),
+        yes: both(host.tables().typing, own.yes, unreachable(whole.yes)),
+        no: both(host.tables().typing, own.no, unreachable(whole.no)),
       };
-    return { yes: both(own.yes, whole.yes), no: both(own.no, whole.no) };
+    return {
+      yes: both(host.tables().typing, own.yes, whole.yes),
+      no: both(host.tables().typing, own.no, whole.no),
+    };
   }
   const value = literalValue(other);
   if (value === undefined) return undefined;
@@ -376,8 +386,8 @@ function compared<H extends GuardHost>(
       positive,
     );
     return {
-      yes: both(own.yes, unreachable(whole.yes)),
-      no: both(own.no, unreachable(whole.no)),
+      yes: both(host.tables().typing, own.yes, unreachable(whole.yes)),
+      no: both(host.tables().typing, own.no, unreachable(whole.no)),
     };
   }
   if (subject.kind === "member")
@@ -409,12 +419,28 @@ function split<H extends GuardHost>(
       : subject.kind === "member"
         ? host.pathKey(subject)
         : undefined;
-  const type = host.typeChecked(subject);
-  if (key === undefined || type === undefined) return nothing();
+  const checked = host.typeChecked(subject);
+  if (key === undefined || checked === undefined) return nothing();
+  // What earlier checks left of an Option read as declared, as `widelyLent` says.
+  const holder = host.tables().typing.optionRef(checked);
+  const known =
+    holder !== undefined && !host.tables().typing.rec(holder).mutable
+      ? host.factOf(key)
+      : undefined;
+  const type =
+    known !== undefined && host.tables().typing.widelyLent(known)
+      ? known
+      : checked;
   // A reference narrows to a reference to fewer members; a mutable one only to a single
-  // member, which it can point to inside the union.
+  // member, which it can point to inside the union. What an Option of a reference points to is
+  // looked at too, apart from whether it is empty, which `x === null` asks alone.
+  const option =
+    test.kind === "null" || test.kind === "fits" || test.kind === "pattern"
+      ? undefined
+      : host.tables().typing.optionRef(type);
+  const whole = option ?? type;
   const t =
-    typeof type === "string" ? undefined : host.tables().typing.rec(type);
+    typeof whole === "string" ? undefined : host.tables().typing.rec(whole);
   const ref = t !== undefined && t.kind === "ref" ? t : undefined;
   // A type parameter bounded by a union or primitive splits as what it stands for.
   const read = ref !== undefined ? ref.to : type;
@@ -432,7 +458,11 @@ function split<H extends GuardHost>(
   const h =
     typeof held === "string" ? undefined : host.tables().typing.rec(held);
   if (h !== undefined && h.kind === "unknown") {
-    if (unknownTo === undefined) return nothing();
+    if (
+      unknownTo === undefined ||
+      (option !== undefined && unknownTo === "null")
+    )
+      return nothing();
     // A number may be held as another kind, so a mutable reference to one can't point at it.
     const facts: Guard = {
       yes: new Map([
@@ -495,6 +525,7 @@ function split<H extends GuardHost>(
     key,
     ref !== undefined ? ref.mutable : undefined,
     ruledOut,
+    option,
   );
   const no = kept(
     host.tables().typing,
@@ -504,12 +535,32 @@ function split<H extends GuardHost>(
     key,
     ref !== undefined ? ref.mutable : undefined,
     ruledOut,
+    option,
   );
   return positive ? { yes, no } : { yes: no, no: yes };
 }
 
+// The members a type parameter among a union's stands for in an instance, where `test` asks what
+// kind of value it holds, or undefined.
+function standsFor(
+  typing: Mut<Typing>,
+  test: Ref<Test>,
+  m: Type,
+): Type[] | undefined {
+  if (
+    typeof m === "string" ||
+    (test.kind !== "category" && test.kind !== "instance" && test.kind !== "of")
+  )
+    return undefined;
+  const r = typing.rec(m);
+  if (r.kind !== "param" || r.concrete === undefined) return undefined;
+  const concrete = typing.lowerKeepingBrands(m);
+  return membersOf(typing, concrete);
+}
+
 // The facts for the members whose verdict isn't `drop`, under `key`. A mutable reference can
-// point at one member inside the union, but to several only through a shared copy.
+// point at one member inside the union, but to several only through a shared copy. `option` is the
+// reference of an Option of one, which may be empty besides.
 function kept(
   typing: Mut<Typing>,
   members: Ref<Type[]>,
@@ -518,9 +569,19 @@ function kept(
   key: string,
   mutable: boolean | undefined,
   ruledOut: boolean,
+  option: RefType | undefined,
 ): Facts {
   let left: Type[] = [];
   for (const m of members) {
+    const stands = members.length > 1 ? standsFor(typing, test, m) : undefined;
+    if (stands !== undefined) {
+      // Where the check fails, what is left may still be any of `T`.
+      const held = stands.filter((x) => verdict(typing, test, x) !== "no");
+      if (drop === "yes" || (held.length > 1 && held.length === stands.length))
+        left.push(m);
+      else for (const x of held) if (!left.includes(x)) left.push(x);
+      continue;
+    }
     const v = verdict(typing, test, m);
     if (v === drop) continue;
     // A string that may match a pattern is a T where it does.
@@ -528,16 +589,24 @@ function kept(
       test.kind === "pattern" && drop === "no" && v === "both" ? test.type : m,
     );
   }
-  if (left.length === 0)
-    return ruledOut ? new Map([[key, "never"]]) : new Map();
+  const empty = option !== undefined && verdict(typing, test, "null") !== drop;
+  // What a `Mut` points to may change through it while an Option holds it, so only what is left
+  // once it is known to be there, as the one member it can point at, is recorded.
+  if (option !== undefined && mutable === true && left.length > 0) {
+    if (empty) return new Map();
+    if (left.length > 1) return new Map([[key, option]]);
+  }
+  if (left.length === 0) {
+    if (ruledOut) return new Map([[key, empty ? "null" : "never"]]);
+    return new Map();
+  }
   const single = left.length === 1;
+  const all = left.length === members.length;
   const union = typing.unionType(left);
-  return new Map([
-    [
-      key,
-      mutable !== undefined ? typing.refType(union, mutable && single) : union,
-    ],
-  ]);
+  let found: Type =
+    mutable !== undefined ? typing.refType(union, mutable && single) : union;
+  if (option !== undefined && all) found = option;
+  return new Map([[key, empty ? typing.unionType([found, "null"]) : found]]);
 }
 
 // Whether `test` holds for a member `m`: always, never, or for some of its values.
@@ -627,7 +696,13 @@ export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
   let out: Facts = new Map([...x, ...y]);
   for (const [key, t] of x) {
     const other = y.get(key);
-    // Either fact alone holds; a reference's members are left as the first check gave them.
+    // Either fact alone holds; a reference's members are left as the first check gave them,
+    // unless an Option holds it.
+    const lent = other === undefined ? undefined : lentBoth(typing, t, other);
+    if (lent !== undefined) {
+      out.set(key, lent);
+      continue;
+    }
     if (
       other === undefined ||
       typing.recOf(t)?.kind === "ref" ||
@@ -641,6 +716,39 @@ export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
     out.set(key, left.length === 0 ? "never" : typing.unionType(left));
   }
   return out;
+}
+
+// What two checks that both hold leave of an Option of a reference, or undefined where neither
+// left one: the members both left, and empty only where both say it may be.
+function lentBoth(typing: Mut<Typing>, x: Type, y: Type): Type | undefined {
+  const [option, theirOption] = [typing.optionRef(x), typing.optionRef(y)];
+  if (option === undefined && theirOption === undefined) return undefined;
+  const [ref, theirRef] = [heldRef(typing, x), heldRef(typing, y)];
+  if (ref === undefined || theirRef === undefined) {
+    const other = ref === undefined ? x : y;
+    return other === "null" || other === "never" ? other : undefined;
+  }
+  const [r, their] = [{ ...typing.rec(ref) }, { ...typing.rec(theirRef) }];
+  // One that may hold several of a `Mut`'s members is read as declared, so what it points to may
+  // have changed before the second check, which read it again.
+  if (option !== undefined && !r.mutable && their.mutable) return y;
+  const theirs = membersOf(typing, their.to);
+  const left = membersOf(typing, r.to).filter((m) => theirs.includes(m));
+  const empty = option !== undefined && theirOption !== undefined;
+  if (left.length === 0) return empty ? "null" : "never";
+  const to = typing.unionType(left);
+  const lent = typing.refType(to, r.mutable && their.mutable, r.life);
+  return empty ? typing.unionType([lent, "null"]) : lent;
+}
+
+// The reference a type is, or that an Option of one holds.
+function heldRef(
+  typing: Ref<Typing>,
+  t: Type | undefined,
+): RefType | undefined {
+  return t !== undefined && typing.recOf(t)?.kind === "ref"
+    ? (t as RefType)
+    : typing.optionRef(t);
 }
 
 function membersOf(typing: Ref<Typing>, t: Type): Type[] {
@@ -690,8 +798,14 @@ export function covered(
   });
 }
 
-function both(x: Ref<Facts>, y: Ref<Facts>): Facts {
-  return new Map([...x, ...y]);
+function both(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
+  let out: Facts = new Map([...x, ...y]);
+  for (const [key, t] of x) {
+    const other = y.get(key);
+    const lent = other === undefined ? undefined : lentBoth(typing, t, other);
+    if (lent !== undefined) out.set(key, lent);
+  }
+  return out;
 }
 
 function is(
@@ -773,24 +887,24 @@ export function either(
   for (const [local, t] of x) {
     const other = y.get(local);
     if (other === undefined) continue;
-    const tr = typing.recOf(t);
-    const or = typing.recOf(other);
-    if (
-      tr !== undefined &&
-      tr.kind === "ref" &&
-      or !== undefined &&
-      or.kind === "ref"
-    ) {
+    const [ref, theirRef] = [heldRef(typing, t), heldRef(typing, other)];
+    if (ref !== undefined && theirRef !== undefined) {
+      const [tr, or] = [typing.rec(ref), typing.rec(theirRef)];
       const to = typing.unionType([tr.to, or.to]);
-      out.set(
-        local,
-        typing.refType(
-          to,
-          tr.mutable && or.mutable && tr.to === or.to,
-          tr.life === or.life ? tr.life : undefined,
-        ),
+      const both = typing.refType(
+        to,
+        tr.mutable && or.mutable && tr.to === or.to,
+        tr.life === or.life ? tr.life : undefined,
       );
-    } else out.set(local, typing.unionType([t, other]));
+      const empty = typing.isOption(t) || typing.isOption(other);
+      // As `kept` says, nothing is known of a `Mut` an Option may hold.
+      if (empty && (tr.mutable || or.mutable)) continue;
+      out.set(local, empty ? typing.unionType([both, "null"]) : both);
+    } else {
+      const ref = heldRef(typing, t) ?? heldRef(typing, other);
+      if (ref !== undefined && typing.rec(ref).mutable) continue;
+      out.set(local, typing.unionType([t, other]));
+    }
   }
   return out;
 }

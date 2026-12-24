@@ -1685,7 +1685,8 @@ export class Dynamic<H extends CodegenHost> {
     if (this.host.tables.optionalCalls.has(e))
       return this.slotted(e, fn, m.returns, called);
     const v = called(this.host);
-    return this.transfers().chained(e, v, m.returns);
+    const gives = this.host.tables.typing.stored(m.returns);
+    return this.transfers().chained(e, v, gives);
   }
 
   // `f?.(x)` on an Option of a stored callable: the call when one is there, the empty Option or
@@ -1748,7 +1749,9 @@ export class Dynamic<H extends CodegenHost> {
     // A `Promise<T>` comes back as its boxed future.
     const gives =
       this.host.tables.typing.promiseElement(m.returns) !== undefined
-        ? this.host.typeAt(e)!
+        ? this.transfers().linkedCall(e)
+          ? this.host.tables.typing.stored(m.returns)
+          : this.host.typeAt(e)!
         : m.returns;
     const returns =
       m.throws !== undefined

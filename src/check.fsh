@@ -9657,7 +9657,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   // What the innermost facts that know of `key` say of it.
-  private factOf(key: string): Type | undefined {
+  factOf(key: string): Type | undefined {
     for (let i = this.state.facts.length; i > 0; i--) {
       const t = this.state.facts[i - 1]!.get(key);
       if (t !== undefined) return t;
@@ -9669,7 +9669,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   narrowedField(this: Mut<this>, e: Ref<Expr>): Type | undefined {
     const key = this.pathKey(e);
     const t = key === undefined ? undefined : this.factOf(key);
-    if (t !== undefined) this.state.narrowReads.push({ local: key!, at: e.id });
+    if (t === undefined || this.cx.tables.typing.widelyLent(t))
+      return undefined;
+    this.state.narrowReads.push({ local: key!, at: e.id });
     return t;
   }
 
@@ -12459,7 +12461,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   narrowed(this: Mut<this>, lId: LocalId): Type | undefined {
     const outside = this.outsideOf(lId);
     const known = this.factOf(bindingKey(lId));
-    if (known !== undefined) return known;
+    if (known !== undefined)
+      return this.cx.tables.typing.widelyLent(known) ? undefined : known;
     if (
       outside === undefined ||
       outside === "this" ||

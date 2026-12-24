@@ -6810,6 +6810,9 @@ export class Interop<C extends Context> {
     const fn = this.typing().callableOf.get(arg10396_1)!;
     // A field holding it is read as any field is.
     if (!this.ctx.held().types.has(callee)) this.ctx.value(callee);
+    // Read by a link of an optional chain, it is an Option, called only where it holds one.
+    if (callee.kind === "member" && this.receivers().linked(callee))
+      this.ctx.coercions().set(callee, t);
     if (e.typeArgs.length > 0)
       throw catalogued(
         "E0106",
