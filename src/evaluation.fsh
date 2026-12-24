@@ -37,7 +37,7 @@ import {
   type Type,
 } from "./typing.fsh";
 import { heldAsSeveral, membersOf, sharedPlace } from "./places.fsh";
-import { isDyn, MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
+import { bodyWritten, isDyn, MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
 import {
   COMPARISON,
   type CodegenHost,
@@ -411,7 +411,7 @@ export class Evaluation<H extends CodegenHost> {
             this.host.pureInitializer(read) &&
             !makingProven(this.host.tables, read, this.host.runtimeConsts)
           ) {
-            const name = this.host.bodyAt(this.host.current).name.clone();
+            const name = bodyWritten(this.host.bodyAt(this.host.current));
             this.host.deferred(
               catalogued(
                 "E0609",

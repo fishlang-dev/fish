@@ -77,3 +77,21 @@ interface Shape {
   area(): i64;
 }
 function main() {}
+
+// case: hints_nested
+// mode: llvm
+// ir: define internal i64 @"fsh.main.closure0"(ptr %env, i64 %"x.arg") noinline cold
+function main() {
+  @inline("never")
+  @cold
+  function slow(x: i64): i64 {
+    return x - 1;
+  }
+  console.log(slow(1));
+}
+
+// case: hints_declared
+// error: '@inline' and '@cold' mark a function with a body
+@cold
+declare function abs(x: i32): i32;
+function main() {}

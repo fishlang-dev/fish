@@ -484,7 +484,15 @@ function memberFor(
     return undefined;
   }
   if (v.kind !== "node" && v.kind !== "record") {
-    for (const m of all) if (typeof m === "string" && m !== "null") return m;
+    for (const m of all) {
+      if (typeof m === "string") {
+        if (m !== "null") return m;
+        continue;
+      }
+      const r = typing.rec(m);
+      if (v.kind === "boolean" && r.kind === "literal" && r.value === v.value)
+        return m;
+    }
     return undefined;
   }
   const kind = kindOf(v);

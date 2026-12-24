@@ -8,6 +8,7 @@ import {
   type InstanceId,
   type LocalId,
   type DynTable,
+  type Marks,
 } from "./arenas.fsh";
 import {
   copyNames,
@@ -521,6 +522,8 @@ export type Tables = {
   // The arrows nested function declarations became, with their names; they lend what they capture
   // per call.
   nestedFunctions: NodeMap<Expr, string>;
+  // The marks written on those declarations, by their arrows' ids.
+  nestedMarks: Map<usize, Marks>;
   // The bindings nested function declarations make, and closures' captures of them.
   nestedBindings: Set<LocalId>;
   // Those of them something calls or passes on, outside the function itself.
@@ -950,6 +953,7 @@ export function newTables({
     numberKeys: new Map<LocalId, string>(),
     keyed: new Set<usize>(),
     nestedFunctions: new NodeMap<Expr, string>(),
+    nestedMarks: new Map<usize, Marks>(),
     nestedBindings: new Set<LocalId>(),
     nestedUsed: new Set<LocalId>(),
     changed: new Set<LocalId>(),

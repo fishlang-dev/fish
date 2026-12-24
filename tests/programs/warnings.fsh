@@ -682,3 +682,26 @@ function main() {
   r.n = 9;
   console.log(m.get("b")!.n, r.n);
 }
+// case: warn_must_use_nested
+// expect: 1
+// warning: warn_must_use_nested.fsh:17:3: warning[W0008]: the result of 'next' is dropped, but '@mustUse' says to use it: it changes nothing
+// warning: warn_must_use_nested.fsh:18:3: warning[W0008]: the result of 'pair' is dropped
+// warning: warn_must_use_nested.fsh:20:5: warning[W0008]: the result of 'abs' is dropped
+@mustUse
+declare function abs(x: i32): i32;
+function main() {
+  @mustUse("it changes nothing")
+  function next(n: i64): i64 {
+    return n + 1;
+  }
+  @mustUse
+  function pair<T>(x: T): T[] {
+    return [x];
+  }
+  console.log(next(0));
+  next(1);
+  pair("a");
+  unsafe {
+    abs(1);
+  }
+}

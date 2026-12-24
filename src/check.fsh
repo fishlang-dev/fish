@@ -4925,7 +4925,7 @@ class Checker
     return this.kindOf(t) === "ref";
   }
   addBody(this: Mut<this>, f: Func): BodyId {
-    return this.tables.arenas.addBody(f).bodyId;
+    return addBodyTo(this.tables, f);
   }
   bodyNamed(this: Mut<this>, name: string) {
     return this.tables.arenas.bodyOf(this.byName.get(name));
@@ -10239,6 +10239,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       ? true
       : undefined;
     const name = this.f().name;
+    const marks = this.cx.tables.nestedMarks.get(e.id);
     const bodyId = this.cx.tables.arenas.addBody({
       id: bodyNodeId,
       name,
@@ -10249,6 +10250,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       start: e.start,
       end: e.end,
       async: e.async ? true : undefined,
+      blocking: marks?.blocking,
+      noPanic: marks?.noPanic,
+      hints: marks?.hints?.slice(),
+      mustUse: marks?.mustUse,
       closure: {
         value,
         parent,

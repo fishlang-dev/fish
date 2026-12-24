@@ -190,6 +190,14 @@ const REFUSED: [string, string][] = [
     "'@noPanic' on something other than a function",
   ],
   [
+    "tests/programs/nopanic.fsh > nopanic_declared",
+    "a function without a body has nothing to prove",
+  ],
+  [
+    "tests/programs/hints.fsh > hints_declared",
+    "a function without a body has nothing to inline",
+  ],
+  [
     "tests/programs/hints.fsh > hints_bad_inline",
     'an \'@inline\' argument that isn\'t "always" or "never"',
   ],
