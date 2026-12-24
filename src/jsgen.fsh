@@ -41,6 +41,7 @@ import {
   type Type,
   type Typing,
   undigested,
+  takenFrom,
 } from "./typing.fsh";
 import { jsRuntime } from "./jsruntime.fsh";
 import { printStream } from "./context.fsh";
@@ -862,6 +863,9 @@ class JsEmitter {
         return this.expr(e.expr);
       case "nonNull": {
         const inner = this.expr(e.expr);
+        const array = takenFrom(e);
+        if (array !== undefined)
+          return `(${this.expr(array)}.length === 0 ? $fsh.some(null, ${JSON.stringify(e.reason!)}, ${this.place(e)}) : ${inner})`;
         const t = this.typeOf(e.expr);
         if (
           e.redundant === true ||

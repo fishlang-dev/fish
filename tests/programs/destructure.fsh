@@ -811,3 +811,85 @@ class P { n: i64 = 1; }
 export function eat(_p: P) {}
 function mk(): P[][] { return [[new P()]]; }
 function main() { for (const [p] of mk()) { console.log(p.n); eat(p); } }
+
+// case: destructure_generic_elements_holding_null
+// expect: 1 2
+// expect: 3 null
+// expect: null null
+// expect: null x
+// expect: 3 7 null
+// expect: 3 null
+// expect: null null
+// expect: 3 | 7 null
+// expect: null | 7 null
+function own<T>(v: T): T {
+  return v;
+}
+function pair<T>(x: T, y: T): void {
+  const [a, b] = [own(x), own(y)];
+  console.log(a, b);
+}
+function skip<T>(x: T, y: T): void {
+  let [a, n, b] = [own(x), 7, own(y)];
+  console.log(a, n, b);
+}
+function nested<T>(x: T, y: T): void {
+  const [[a], [b]] = [[own(x)], [own(y)]];
+  console.log(a, b);
+}
+function rest<T>(x: T): void {
+  const [a, ...others] = [own(x), 7, null];
+  console.log(a, "|", others[0], others[1]);
+}
+function main(): void {
+  pair<i64>(1, 2);
+  pair<i64 | null>(3, null);
+  pair<null>(null, null);
+  pair<string | null>(null, "x");
+  skip<i64 | null>(3, null);
+  nested<i64 | null>(3, null);
+  nested<null>(null, null);
+  rest<i64 | null>(3);
+  rest<null>(null);
+}
+
+// case: destructure_taken_elements_holding_null
+// expect: true 2
+// expect: empty
+// expect: 1 true
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function boxes(): (Box | null)[] {
+  return [null, new Box(2)];
+}
+function first(n: i64): i64 {
+  const [a, b] = [n > 0 ? new Box(n) : null, null];
+  return a === null || b !== null ? 0 : a.v;
+}
+function main(): void {
+  const [a, b] = boxes();
+  console.log(a === null, b === null ? 0 : b.v);
+  const [c] = [boxes()[0] === null ? null : new Box(3)];
+  console.log(c === null ? "empty" : "full");
+  console.log(first(1), first(0) === 0);
+}
+
+// case: destructure_past_the_end_of_elements_holding_null
+// expect: true
+// panic: index out of bounds: the array has no element at index 1
+class Box {
+  v: i64 = 1;
+}
+function boxes(): (Box | null)[] {
+  return [null];
+}
+function main(): void {
+  const [a] = boxes();
+  console.log(a === null);
+  const [b, c] = boxes();
+  console.log(b === null, c === null);
+}

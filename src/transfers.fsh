@@ -2085,14 +2085,6 @@ export class Transfers<H extends CodegenHost> {
   }
 
   // Returns the call's result, or undefined for a call that returns nothing.
-  compare(this: Mut<this>, type: string, a: string, b: string): string {
-    const result = this.host.temp();
-    this.host.emit(
-      `${result} = ${type === "float" || type === "double" ? "fcmp oeq" : "icmp eq"} ${type} ${a}, ${b}`,
-    );
-    return result;
-  }
-
   // A method's receiver runs before its arguments, as in JavaScript. A method called in an
   // optional chain runs only when the chain isn't empty.
   call(

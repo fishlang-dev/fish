@@ -1558,7 +1558,6 @@ export class Statements<H extends CodegenHost> {
         const held = this.host.pending.slice(this.host.floor as i64);
         let entries: [string, string][] = [];
         const subjectType = this.host.valueType(s.discriminant);
-        const type = this.host.llvm(subjectType);
         const bodies = s.cases.map(() => this.host.label());
         const end = this.host.label();
         this.host.exits.set(stmtKey(s), {
@@ -1604,22 +1603,12 @@ export class Statements<H extends CodegenHost> {
           iAt++;
           if (c.test === undefined) continue;
           const test = this.host.value(c.test, false);
-          // Anything but two values of one primitive type, such as a union or an enum member,
-          // compares by value.
-          const testType = this.host.valueType(c.test);
-          const primitive =
-            typeof subjectType === "string" &&
-            testType === subjectType &&
-            subjectType !== "string" &&
-            subjectType !== "bigint";
-          const equal = primitive
-            ? this.transfers().compare(type, subject, test)
-            : new Conversions(this.host).equals(
-                subject,
-                subjectType,
-                test,
-                testType,
-              );
+          const equal = new Conversions(this.host).equals(
+            subject,
+            subjectType,
+            test,
+            this.host.valueType(c.test),
+          );
           this.transfers().settle(this.host.floor + held.length);
           const next = this.host.label();
           const line7 = `br i1 ${equal}, label %${this.dynamic().enterCase(held.length > 0, entries, bodies[i]!)}, label %${next}`;

@@ -710,6 +710,17 @@ export function redundantBang(e: Ref<Expr>): boolean {
   return e.kind === "nonNull" && e.redundant === true;
 }
 
+// The array a destructuring takes its next element out of with `x.shift()!`, the one `!` on a call
+// given a reason. The element is there while the array holds any, even one that is null.
+export function takenFrom<A extends Lifetime>(
+  e: Ref<Expr, A>,
+): Ref<Expr, A> | undefined {
+  if (e.kind !== "nonNull" || e.reason === undefined) return undefined;
+  if (e.expr.kind !== "call" || e.expr.callee.kind !== "member")
+    return undefined;
+  return e.expr.callee.object;
+}
+
 // An expression with its redundant `!`s taken off.
 export function bare<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
   if (e.kind === "nonNull" && redundantBang(e)) return bare(e.expr);
