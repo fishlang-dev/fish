@@ -1006,3 +1006,49 @@ async function main(): Promise<void> {
   for await (const g of s()) for await (const n of g) console.log(n);
 }
 // error: give it the results of one function, which can loop over the others with 'for await' and yield their values
+// case: async_generic_class_held_in_another_class
+class Held<G> {
+  g: G;
+  constructor(g: G) {
+    this.g = g;
+  }
+}
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  async get(): Promise<T> {
+    await sleep(1);
+    return this.v.clone();
+  }
+  async *each(): AsyncGenerator<T> {
+    yield this.v.clone();
+  }
+  got() {
+    return new Held(this.get());
+  }
+  *gots() {
+    yield this.got();
+  }
+  async show(): Promise<void> {
+    const w = this.got();
+    console.log("got", await w.g);
+    const e = new Held(this.each());
+    for await (const x of e.g) console.log("each", x);
+  }
+}
+async function main(): Promise<void> {
+  const s = new Box("s" + 1);
+  const n = new Box(2);
+  await s.show();
+  await n.show();
+  for (const w of n.gots()) console.log(await w.g);
+  for (const w of s.gots()) console.log(await w.g);
+}
+// expect: got s1
+// expect: each s1
+// expect: got 2
+// expect: each 2
+// expect: 2
+// expect: s1

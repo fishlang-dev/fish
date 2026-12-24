@@ -2348,3 +2348,137 @@ function main(): void {
   for (const f of s()) console.log(f());
 }
 // error: write its return type, like 'Generator<() => string>', to yield both
+// case: generator_generic_class_held_in_another_class
+class Held<G> {
+  g: G;
+  constructor(g: G) {
+    this.g = g;
+  }
+}
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  *one(): Generator<T> {
+    yield this.v.clone();
+  }
+  wrap() {
+    return new Held(this.one());
+  }
+  get twice() {
+    return new Held(new Held(this.one()));
+  }
+  *all() {
+    yield this.wrap();
+    yield this.wrap();
+  }
+  show(): void {
+    const w = this.wrap();
+    for (const x of w.g) console.log("show", x);
+    const t = this.twice;
+    for (const x of t.g.g) console.log("twice", x);
+  }
+}
+class Sub<T> extends Box<T[]> {
+  *subs() {
+    yield this.wrap();
+  }
+}
+function main(): void {
+  const s = new Box("s" + 1);
+  const n = new Box(2);
+  for (const w of s.all()) for (const x of w.g) console.log(x);
+  for (const w of n.all()) for (const x of w.g) console.log(x);
+  n.show();
+  s.show();
+  const sub = new Sub([3, 4]);
+  for (const w of sub.subs()) for (const x of w.g) console.log(x.length);
+}
+// expect: s1
+// expect: s1
+// expect: 2
+// expect: 2
+// expect: show 2
+// expect: twice 2
+// expect: show s1
+// expect: twice s1
+// expect: 2
+// case: generator_generic_class_two_union_members
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  *one(): Generator<T> {
+    yield this.v.clone();
+  }
+  *size(): Generator<i64> {
+    yield 7;
+  }
+  tagged(k: boolean) {
+    return k ? { t: "a" as const, g: this.one() } : { t: "b" as const, g: this.size() };
+  }
+  named(k: boolean) {
+    return k ? { g: this.one() } : { h: this.one() };
+  }
+  *all() {
+    yield this.tagged(true);
+    yield this.tagged(false);
+  }
+  *others() {
+    yield this.named(true);
+    yield this.named(false);
+  }
+}
+function show<T>(b: Ref<Box<T>>): void {
+  for (const o of b.all()) {
+    if (o.t === "a") for (const x of o.g) console.log("a", x);
+    else for (const x of o.g) console.log("b", x + 1);
+  }
+  for (const o of b.others()) {
+    if ("g" in o) for (const x of o.g) console.log("g", x);
+    else for (const x of o.h) console.log("h", x);
+  }
+}
+function main(): void {
+  show(new Box("s" + 1));
+  show(new Box(2));
+}
+// expect: a s1
+// expect: b 8
+// expect: g s1
+// expect: h s1
+// expect: a 2
+// expect: b 8
+// expect: g 2
+// expect: h 2
+// case: generator_generic_class_yields_its_closures
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  *makers() {
+    const v = this.v.clone();
+    yield move () => v.clone();
+  }
+  *fives() {
+    yield () => 5;
+  }
+  *again() {
+    for (const f of this.fives()) yield f;
+  }
+  show(): void {
+    for (const f of this.makers()) console.log(f());
+    for (const f of this.again()) console.log(f());
+  }
+}
+function main(): void {
+  new Box("s" + 1).show();
+  new Box(2).show();
+}
+// expect: s1
+// expect: 5
+// expect: 2
+// expect: 5
