@@ -114,7 +114,7 @@ class PbReader {
   }
 
   fixed(this: Mut<this>, n: usize): u64 throws GrpcError {
-    if (this.at + n > this.bytes.length)
+    if (n > this.bytes.length - this.at)
       throw new GrpcError(
         13,
         "a protobuf fixed-width value runs past the message",
@@ -146,7 +146,8 @@ class PbReader {
 
   bytesField(this: Mut<this>): u8[] throws GrpcError {
     const n = this.varint() as usize;
-    if (this.at + n > this.bytes.length)
+    // Compared without adding: the length is the sender's and can be near the u64 maximum.
+    if (n > this.bytes.length - this.at)
       throw new GrpcError(
         13,
         "a protobuf length-delimited value runs past the message",

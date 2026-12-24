@@ -1359,6 +1359,7 @@ class Interpreter<H extends ComptimeHost> {
       // An Error made while compiling has no frames of the program to record.
       if (name === "__stackCapture" && body.start >= STD_BASE)
         return { kind: "array", items: [] };
+      if (name === "__stackShort" && body.start >= STD_BASE) return false;
       const crypto =
         RANDOM.has(named) &&
         stdModuleAt(this.host.tables.files, body.start) === "std:crypto";

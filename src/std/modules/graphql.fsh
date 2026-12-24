@@ -1589,11 +1589,12 @@ function gqlRequestError(message: string, status: i64): GqlAnswer {
 
 function gqlErrorsJson(source: string, errors: Ref<GqlError[]>): Json[] {
   let out: Json[] = [];
+  const lines = gqlLines(source);
   for (const e of errors) {
     let m = new Map<string, Json>();
     m.set("message", e.message.clone());
     if (e.start >= 0) {
-      const at: Json[] = [gqlLocation(source, e.start)];
+      const at: Json[] = [gqlLocation(lines, e.start)];
       m.set("locations", at);
     }
     out.push(m);

@@ -279,7 +279,7 @@ export class Text {
     count: usize = 1,
   ): void throws CrdtError {
     const length = this.length;
-    if (index + count > length)
+    if (index > length || count > length - index)
       throw new CrdtError(
         `can't delete ${count} at ${index} in text of length ${length}`,
       );

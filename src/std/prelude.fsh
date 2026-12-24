@@ -814,6 +814,12 @@ function __stackCapture(): u64[] {
   }
   return out;
 }
+declare function fsh_rt_stack_short(): i32;
+// Whether little of this thread's stack is left, which std's readers of nested input ask before going
+// a level deeper. Comptime counts its calls and a JS engine throws by itself, so there it is false.
+function __stackShort(): boolean {
+  return unsafe { fsh_rt_stack_short() } !== 0;
+}
 // An Error's stack as V8 writes one: its name and message, then a line per frame.
 function __stackText(
   name: Ref<string>,

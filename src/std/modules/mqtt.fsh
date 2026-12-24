@@ -175,6 +175,9 @@ async function written(
   whole.over = true;
 }
 
+// The longest WebSocket frame taken, several times MQTT's longest packet of 256 MiB.
+const MAX_FRAME = 1073741824;
+
 // What the reader has taken from the socket: raw bytes still to be unframed, and MQTT's bytes.
 type Incoming = { stream: TcpStream; raw: u8[]; data: u8[] };
 
@@ -212,7 +215,11 @@ async function more(
       }
       const maskAt = at;
       if (masked) at += 4;
-      if ((into.raw.length as i64) < at + n) break;
+      if (n < 0 || n > MAX_FRAME)
+        throw new IoError(
+          "the server sent a WebSocket frame length this client can't read",
+        );
+      if ((into.raw.length as i64) - at < n) break;
       let payload = into.raw.slice(at, at + n);
       if (masked)
         for (let i: usize = 0; i < payload.length; i++)
@@ -737,6 +744,21 @@ async function reading(
   done.close();
 }
 
+// Where the properties starting at an index end, or -1 when their length takes more than the four
+// bytes MQTT allows or runs past the packet.
+function pastProperties(b: Ref<u8[]>, from: i64): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < 4 && from + i < (b.length as i64); i++) {
+    const x = b[(from + i) as usize] as i64;
+    n = n | ((x & 127) << (i * 7));
+    if (x < 128) {
+      const end = from + i + 1 + n;
+      return end <= (b.length as i64) ? end : -1;
+    }
+  }
+  return -1;
+}
+
 // Reads the broker's packets until the connection ends; why it ended.
 async function dispatch(
   start: Incoming,
@@ -766,19 +788,9 @@ async function dispatch(
         at += 2;
       }
       if (state.version === 5) {
-        let n: i64 = 0;
-        let shift: i64 = 0;
-        while (at < (b.length as i64)) {
-          const x = b[at as usize] as i64;
-          n = n | ((x & 127) << shift);
-          shift += 7;
-          at += 1;
-          if (x < 128) break;
-        }
-        at += n;
+        at = pastProperties(b, at);
+        if (at < 0) return "the broker sent a PUBLISH this client can't read";
       }
-      if ((b.length as i64) < at)
-        return "the broker sent a PUBLISH this client can't read";
       // ponytail: a full queue stalls the reader until messages() is read; a bounded queue that
       // reports what it drops would keep acknowledgements flowing.
       await incoming.send({
@@ -804,16 +816,9 @@ async function dispatch(
         if (b.length > 2) codes.push(b[2] as i64);
       } else {
         if (state.version === 5 && b.length > 2) {
-          let n: i64 = 0;
-          let shift: i64 = 0;
-          while (at < (b.length as i64)) {
-            const x = b[at as usize] as i64;
-            n = n | ((x & 127) << shift);
-            shift += 7;
-            at += 1;
-            if (x < 128) break;
-          }
-          at += n;
+          at = pastProperties(b, at);
+          if (at < 0)
+            return "the broker sent an acknowledgement this client can't read";
         }
         for (let i = at; i < (b.length as i64); i++)
           codes.push(b[i as usize] as i64);

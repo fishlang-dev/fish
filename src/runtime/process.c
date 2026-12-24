@@ -6,6 +6,10 @@
 #if defined(_WIN32) || defined(__wasi__)
 static void fsh_stack_guard(const char *name) {}
 #else
+#ifdef __linux__
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#endif
 static _Thread_local uintptr_t fsh_stack_low = 0;
 static _Thread_local const char *fsh_stack_name = NULL;
 static struct sigaction fsh_stack_segv, fsh_stack_bus;
@@ -37,7 +41,40 @@ static void fsh_stack_start(void) {
   sigaction(SIGBUS, &caught, &fsh_stack_bus);
 }
 
+// The low end of this thread's stack and its size, both 0 when they can't be read.
+static void fsh_stack_bounds(uintptr_t *low, uintptr_t *size) {
+  *low = *size = 0;
+#ifdef __APPLE__
+  pthread_t self = pthread_self();
+  *size = pthread_get_stacksize_np(self);
+  *low = (uintptr_t)pthread_get_stackaddr_np(self) - *size;
+#else
+  pthread_attr_t attr;
+  void *start;
+  size_t length;
+  if (pthread_getattr_np(pthread_self(), &attr) != 0) return;
+  if (pthread_attr_getstack(&attr, &start, &length) == 0) {
+    *low = (uintptr_t)start;
+    *size = length;
+    // musl gives only the part of the main thread's stack in use so far, which grows to the limit.
+    struct rlimit limit;
+    if (getpid() == (pid_t)syscall(SYS_gettid) && getrlimit(RLIMIT_STACK, &limit) == 0) {
+      uintptr_t most = limit.rlim_cur < 1 << 30 ? limit.rlim_cur : 1 << 30;
+      if (most > length) {
+        *low -= most - length;
+        *size = most;
+      }
+    }
+  }
+  pthread_attr_destroy(&attr);
+#endif
+}
+
+int32_t fsh_rt_stack_short(void);
+
 static void fsh_stack_guard(const char *name) {
+  // Finds the thread's limit now, since a sandbox entered later may refuse the calls that read it.
+  fsh_rt_stack_short();
   // A sanitizer reports overflows itself, and frees each thread's alternate stack as its own.
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
@@ -51,20 +88,36 @@ static void fsh_stack_guard(const char *name) {
   alt.ss_sp = malloc(alt.ss_size);
   alt.ss_flags = 0;
   if (!alt.ss_sp || sigaltstack(&alt, NULL) != 0) return;
-#ifdef __APPLE__
-  pthread_t self = pthread_self();
-  fsh_stack_low = (uintptr_t)pthread_get_stackaddr_np(self) - pthread_get_stacksize_np(self);
-#else
-  pthread_attr_t attr;
-  void *low;
-  size_t size;
-  if (pthread_getattr_np(pthread_self(), &attr) != 0) return;
-  if (pthread_attr_getstack(&attr, &low, &size) == 0) fsh_stack_low = (uintptr_t)low;
-  pthread_attr_destroy(&attr);
-#endif
+  uintptr_t size;
+  fsh_stack_bounds(&fsh_stack_low, &size);
   fsh_stack_name = name;
 }
 #endif
+
+// Whether little of this thread's stack is left, which a reader of nested input asks before it goes
+// a level deeper: what a level takes depends on the program's types, so no count of levels is safe
+// for all of them. A quarter of the stack, 1 MiB at most, is kept for the next level's frame and
+// what it calls.
+int32_t fsh_rt_stack_short(void) {
+#ifdef __wasi__
+  return 0;
+#else
+  static _Thread_local uintptr_t least = 0;
+  if (least == 0) {
+    uintptr_t low, size;
+#ifdef _WIN32
+    ULONG_PTR start, end;
+    GetCurrentThreadStackLimits(&start, &end);
+    low = start;
+    size = end - start;
+#else
+    fsh_stack_bounds(&low, &size);
+#endif
+    least = low + (size / 4 < 1 << 20 ? size / 4 : 1 << 20) + 1;
+  }
+  return (uintptr_t)__builtin_frame_address(0) < least;
+#endif
+}
 
 // The program's arguments, kept from main for process.argv, which holds the runtime's
 // path, the script's, then the arguments; a Fish program is both, so its path comes twice.

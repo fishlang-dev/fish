@@ -951,3 +951,95 @@ async function main() {
   console.log(JSON.stringify(await schema.execute("{ quick(id: 1) a: user(id: 2) b: user(id: 3) c: user(id: 4) }")));
   console.log(JSON.stringify(await schema.execute("{ a: user(id: 2) b: user(id: 3) }")));
 }
+// case: graphql_nesting_limit
+// expect: selections: Syntax Error: The document nests over 512 levels deep.
+// expect: inline fragments: Syntax Error: The document nests over 512 levels deep.
+// expect: list: Syntax Error: The document nests over 512 levels deep.
+// expect: object: Syntax Error: The document nests over 512 levels deep.
+// expect: type: Syntax Error: The document nests over 512 levels deep.
+// expect: unclosed: Syntax Error: The document nests over 512 levels deep.
+// expect: fragments: The response nests over 512 levels deep.
+// expect: 500 deep: no error
+// A request nesting past the limit is answered with an error, where the parser would otherwise run
+// out of stack and take the server down; fragments spreading one another nest the response the same.
+import { objectType, Schema } from "std:graphql";
+@objectType class User {
+  id: string = "u";
+  tags(xs: i64[][] = []): i64 { return xs.length as i64; }
+  next(): User { return new User(); }
+}
+@objectType class Query {
+  user(): User { return new User(); }
+}
+async function show(schema: Ref<Schema>, label: string, source: string) {
+  const r = JSON.stringify(await schema.execute(source));
+  const found = r.match(/"message":"([^"]*)"/);
+  console.log(label + ":", found !== null ? found[1] : "no error");
+}
+async function main(): Promise<void> {
+  const schema = new Schema(new Query());
+  const n: usize = 200000;
+  await show(schema, "selections", "{ user " + "{ next ".repeat(n) + "{ id }" + "}".repeat(n + 1));
+  await show(schema, "inline fragments", "{ user { " + "... { ".repeat(n) + "id " + "}".repeat(n + 2));
+  await show(schema, "list", "{ user { tags(xs: " + "[".repeat(n) + "]".repeat(n) + ") } }");
+  await show(schema, "object", "{ user { tags(xs: " + "{a:".repeat(n) + "1" + "}".repeat(n) + ") } }");
+  await show(schema, "type", "query($v: " + "[".repeat(n) + "Int" + "]".repeat(n) + ") { user { id } }");
+  await show(schema, "unclosed", "{ user { tags(xs: " + "[".repeat(n));
+  let chain = "{ user { ...F0 } }";
+  for (let i = 0; i < 6; i++) chain += " fragment F" + String(i) + " on User { " + "next { ".repeat(100) + "...F" + String(i + 1) + " }".repeat(101);
+  await show(schema, "fragments", chain + " fragment F6 on User { id }");
+  await show(schema, "500 deep", "{ user " + "{ next ".repeat(500) + "{ id }" + "}".repeat(501));
+}
+// case: graphql_large_documents
+// expect: chain: 0 errors
+// expect: loop: 2001 errors, first Cannot spread fragment "F0" within itself.
+// expect: into a loop: 3 errors, first Cannot spread fragment "B" within itself.
+// expect: aliases: 0 errors
+// expect: variables: 2000 errors, first Variable "$v0" is not defined.
+// expect: arguments: 1999 errors, first There can be only one argument named "n".
+// expect: shared: over a mebibyte of errors is cut off: Too many validation errors, error limit reached. Validation aborted.
+// Checking and running a request takes time in proportion to its size, so a request of a few
+// hundred kilobytes can't hold the server for minutes.
+import { objectType, Schema } from "std:graphql";
+@objectType class User {
+  id: string = "u";
+  f(n: i64 = 0): i64 { return n; }
+  next(): User { return new User(); }
+}
+@objectType class Query {
+  user(): User { return new User(); }
+}
+function each(n: i64, f: (i: i64) => string): string {
+  let out = "";
+  for (let i = 0; i < n; i++) out += f(i) + " ";
+  return out;
+}
+async function errors(schema: Ref<Schema>, source: string): Promise<string[]> {
+  const r = await schema.execute(source);
+  let out: string[] = [];
+  if (!(r instanceof Map)) return out;
+  const found = r.get("errors");
+  if (Array.isArray(found))
+    for (const e of found) {
+      const message = e instanceof Map ? e.get("message") : undefined;
+      if (typeof message === "string") out.push(message.clone());
+    }
+  return out;
+}
+async function show(schema: Ref<Schema>, label: string, source: string) {
+  const es = await errors(schema, source);
+  console.log(label + ":", es.length, es.length > 0 ? "errors, first " + es[0] : "errors");
+}
+async function main(): Promise<void> {
+  const schema = new Schema(new Query());
+  const n = 2000;
+  const chain = "{ user { ...F0 } } " + each(n, (i) => `fragment F${i} on User { id ...F${i + 1} }`) + `fragment F${n} on User { `;
+  await show(schema, "chain", chain + "id }");
+  await show(schema, "loop", chain + "...F0 }");
+  await show(schema, "into a loop", "{ user { ...A } } fragment A on User { ...B } fragment B on User { ...C ...D } fragment C on User { ...B } fragment D on User { id next { ...D } }");
+  await show(schema, "aliases", "{ user { " + each(5 * n, (i) => `a${i}: id`) + "} }");
+  await show(schema, "variables", "{ user { " + each(n, (i) => `a${i}: f(n: $v${i})`) + "} }");
+  await show(schema, "arguments", "{ user { f(" + each(n, (_i) => "n: 1") + ") } }");
+  const shared = await errors(schema, each(n, (i) => `query Q${i} { user { ...F } }`) + "fragment F on User { " + each(n, (i) => `a${i}: f(n: $v)`) + "}");
+  console.log("shared:", shared.length > 10000 && shared.length < 30000 ? "over a mebibyte of errors is cut off:" : "unexpected", shared[shared.length - 1]);
+}
