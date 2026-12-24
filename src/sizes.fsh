@@ -126,6 +126,7 @@ export function boxMembers(typing: Mut<Typing>): void {
     const all = typing.unionTypes();
     if (seen === all.length) break;
     for (const t of all.slice(seen as i64)) {
+      typing.orderAsLowered(t);
       const large = largeMembers(typing, t, memo);
       if (large.length > 0) typing.boxIn(t, large);
     }

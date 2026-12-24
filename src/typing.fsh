@@ -4549,6 +4549,7 @@ export class Typing {
       this.unions.set(key, t);
       // One codegen makes holds each member as every other union does.
       if (this.boxing) {
+        this.orderAsLowered(t as UnionType);
         let large: Type[] = [];
         for (const m of this.membersOf(t)) {
           const low = this.lower(m);
@@ -4770,6 +4771,27 @@ export class Typing {
   // Whether unions hold their large members as `boxOf` gives them, as they do while codegen runs.
   boxing = false;
 
+  // Has a union hold its members in the order the union it lowers to does. Two types that lower to
+  // one are laid out alike, so a value of either is read as the other, tag and all, but lowering
+  // drops the `?`s and brands its members were sorted by. `unboxIn` puts them back, for the next
+  // check of a program kept between builds.
+  orderAsLowered(this: Mut<this>, t: UnionType): void {
+    const low = this.lower(t);
+    if (low === t || this.kindOf(low) !== "union") return;
+    let r = this.rec(t);
+    if (r.unknown === true) return;
+    this.reordered.set(t, r.members.slice());
+    const lowered = r.members.map((m) => this.lower(m));
+    r.members = this.recUnion(low as UnionType).members.map((m): Type => {
+      const at = lowered.indexOf(this.unboxed(m));
+      return at < 0 ? this.unboxed(m) : r.members[at as usize]!;
+    });
+    this.setRec(t, r);
+  }
+
+  // The members, as written, of each union `orderAsLowered` changed.
+  private reordered = new TypeMap<UnionType, Type[]>();
+
   // Has a union hold the members `large` as pointers to them.
   boxIn(this: Mut<this>, t: UnionType, large: Ref<Type[]>): void {
     let r = this.rec(t);
@@ -4789,6 +4811,14 @@ export class Typing {
 
   // Has a union hold its members as they are written again.
   unboxIn(this: Mut<this>, t: UnionType): void {
+    const written = this.reordered.get(t);
+    if (written !== undefined) {
+      let r = this.rec(t);
+      r.members = written.slice();
+      this.setRec(t, r);
+      this.reordered.delete(t);
+      return;
+    }
     if (!this.recUnion(t).members.some((m) => this.unboxed(m) !== m)) return;
     let r = this.rec(t);
     r.members = r.members.map((m) => this.unboxed(m));
@@ -6241,7 +6271,8 @@ export class Typing {
           ? `Set<${this.shapeKey(r.key)}>`
           : `${r.dict === true ? "Dict" : "Map"}<${this.shapeKey(r.key)},${this.shapeKey(r.value)}>`;
       else if (r.kind === "union")
-        found = `(${r.members.map((t) => this.shapeKey(t)).join("|")})`;
+        // Kept past codegen, so it is of the members as written.
+        found = `(${(this.reordered.get(t as UnionType) ?? r.members).map((t) => this.shapeKey(t)).join("|")})`;
       else if (r.kind === "ref")
         found = `${r.mutable ? "mut" : "ref"} ${this.shapeKey(r.to)}${r.life !== undefined ? ` ${r.life}` : ""}`;
       // A type parameter standing for a concrete type has that type's shape.
