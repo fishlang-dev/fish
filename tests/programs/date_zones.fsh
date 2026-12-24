@@ -84,3 +84,28 @@ function main() {
 function main() {
   console.log(new Date(0).toLocaleString("en-US", { timeZone: "Nope/Zone" }));
 }
+// case: date_zones_beside_children
+// Children that share the program's output start while other tasks read time zones.
+// mode: release
+// expect: done
+import { spawnSync } from "std:child_process";
+async function format(): Promise<void> {
+  for (let i = 0; i < 6000; i++) {
+    const at = new Date(i * 86400000);
+    at.toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
+    if (i % 50 === 0) await yieldNow();
+  }
+}
+async function start(): Promise<void> {
+  for (let i = 0; i < 150; i++) {
+    spawnSync("true", [], { stdio: "inherit" });
+    await yieldNow();
+  }
+}
+async function main() {
+  let tasks: JoinHandle<void>[] = [];
+  for (let k = 0; k < 10; k++) tasks.push(spawn(format()));
+  for (let k = 0; k < 2; k++) tasks.push(spawn(start()));
+  while (tasks.length > 0) await tasks.pop()!;
+  console.log("done");
+}

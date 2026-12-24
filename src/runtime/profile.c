@@ -455,7 +455,7 @@ static _Thread_local char *fsh_panic_text = NULL;
 static _Thread_local size_t fsh_panic_text_length = 0;
 
 static void fsh_panic_at(const char *at) {
-  fflush(NULL);
+  fflush(stdout);
   fsh_panic_line = at;
   fsh_panic_held = 1;
 }
@@ -719,7 +719,8 @@ _Noreturn void fsh_rt_panic(const char *message) {
   // The locks it held stay held, poisoned, under the token it gives up.
   fsh_order_depth = 0;
 #endif
-  fflush(NULL);
+  // Not every stream: other threads go on after a caught panic, and one may hold its own for long.
+  fflush(stdout);
   if (fsh_panic_held) {
     fputs(fsh_panic_line, stderr);
     if (fsh_panic_text_length > 0) fwrite(fsh_panic_text, 1, fsh_panic_text_length, stderr);

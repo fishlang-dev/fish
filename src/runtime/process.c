@@ -244,15 +244,16 @@ static void fsh_crash_report(const char *message) {
   int64_t n = __atomic_add_fetch(&reports, 1, __ATOMIC_RELAXED);
   char path[PATH_MAX];
   snprintf(path, sizeof path, "%s%s%s-%lld-%lld.crash", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", name, (long long)getpid(), (long long)n);
-  FILE *f = fopen(path, "wx");
-  if (!f) return;
+  // Not a FILE: closing one while another thread flushes them all can leave that thread waiting for good.
+  int f = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+  if (f < 0) return;
   size_t length = strlen(message);
   // A panic whose place was printed first, as an index out of bounds is, gives only its reason.
   const char *at = fsh_panic_line && strncmp(message, "panicked at ", 12) != 0 ? fsh_panic_line : "";
-  fprintf(f, "fish crash report\nfishc: %s\nbuild id: %s\nload address: 0x%llx\nmessage:\n%s%s%s", FSH_FISHC, image.id[0] ? image.id : "none", (unsigned long long)image.base, at, message, length > 0 && message[length - 1] == '\n' ? "" : "\n");
-  fputs("backtrace:\n", f);
-  for (int i = 0; i < trace.n; i++) fprintf(f, "  0x%llx\n", (unsigned long long)trace.at[i]);
-  fclose(f);
+  dprintf(f, "fish crash report\nfishc: %s\nbuild id: %s\nload address: 0x%llx\nmessage:\n%s%s%s", FSH_FISHC, image.id[0] ? image.id : "none", (unsigned long long)image.base, at, message, length > 0 && message[length - 1] == '\n' ? "" : "\n");
+  dprintf(f, "backtrace:\n");
+  for (int i = 0; i < trace.n; i++) dprintf(f, "  0x%llx\n", (unsigned long long)trace.at[i]);
+  close(f);
   fprintf(stderr, "crash report written to %s\n", path);
 }
 #endif
