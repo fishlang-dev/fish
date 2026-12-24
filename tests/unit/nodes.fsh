@@ -423,7 +423,7 @@ test("no Map, WeakMap, Set or WeakSet in the checker is keyed by anything but st
       /\b(?:Weak)?(?:Map|Set)<\s*([A-Za-z_][\w.]*(?:\[\])?|"[^"]*")/g,
     )) {
       if (
-        /^(?:string|usize|isize|[iu](?:8|16|32|64|128)|f32|f64|number|bigint|boolean|BinaryOp|(?:Instance|Body|Local|Class)Id|[KT]|"[^"]*")$/.test(
+        /^(?:string|usize|isize|[iu](?:8|16|32|64|128)|f32|f64|number|bigint|boolean|BinaryOp|(?:Instance|Body|Local|Class|Tree)Id|[KT]|"[^"]*")$/.test(
           m[1],
         )
       )

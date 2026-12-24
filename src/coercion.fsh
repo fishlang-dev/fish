@@ -1881,7 +1881,7 @@ export class Coercion<C extends Context> {
       if (!this.redundant(target, this.ctx.held().types.get(target.expr)!))
         throw catalogued(
           "E0003",
-          "expr.assignTarget",
+          "expr.assignMayBeNull",
           [],
           target.start,
           target.end,
@@ -2052,7 +2052,7 @@ export class Coercion<C extends Context> {
     if (!this.ctx.place(target))
       throw catalogued(
         "E0003",
-        "expr.assignTarget",
+        this.throughNull(target) ? "expr.assignMayBeNull" : "expr.assignTarget",
         [],
         target.start,
         target.end,
@@ -2372,6 +2372,14 @@ export class Coercion<C extends Context> {
   placeNow(this: Mut<this>, e: Ref<Expr>): boolean {
     const bare = this.expecting().bare(e);
     return this.placeIn(bare);
+  }
+
+  // Whether what is assigned to would be a place but for a `!` on what may be null.
+  private throughNull(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "nonNull") return this.ctx.place(e.expr);
+    return (
+      (e.kind === "member" || e.kind === "index") && this.throughNull(e.object)
+    );
   }
 
   private placeIn(this: Mut<this>, e: Ref<Expr>): boolean {

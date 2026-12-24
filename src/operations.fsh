@@ -1785,18 +1785,18 @@ export class Operations<C extends Context> {
   // for `b`, the result may still be empty.
   /** @throws {CompileError} */
   orElse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type {
-    // A destructuring default in a generic instance meets the Option its type parameter is.
     const left = this.ctx.read(e.left);
-    const option = this.ctx.view().unusedDefaults.has(e)
-      ? this.ctx.tables().typing.lower(left)
-      : left;
+    // A destructuring default in a generic instance meets the Option its type parameter is, in a
+    // declaration too when the instance lowers a body of its own.
+    const held = this.ctx.tables().typing.lower(left);
+    const part =
+      this.ctx.view().unusedDefaults.has(e) ||
+      (this.typing().kindOf(left) === "param" && this.typing().isOption(held));
+    const option = part ? held : left;
     // A default a destructuring assignment adds is only for an Option's absence.
     // Its default is still checked, as TypeScript checks it.
     const loweredOption = this.ctx.tables().typing.lower(option);
-    if (
-      !this.typing().isOption(loweredOption) &&
-      this.ctx.view().unusedDefaults.has(e)
-    ) {
+    if (!this.typing().isOption(loweredOption) && part) {
       this.ctx.value(e.right);
       return option;
     }
@@ -1839,7 +1839,7 @@ export class Operations<C extends Context> {
     if (
       to === option &&
       !unknown &&
-      !this.ctx.view().unusedDefaults.has(e) &&
+      !part &&
       !this.ctx.tables().typing.fits(fallback, option)
     ) {
       try {

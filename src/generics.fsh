@@ -4,6 +4,7 @@ import {
   type BodyId,
   type ClassId,
   type InstanceId,
+  type TreeId,
   emptyTables,
   type Instance,
   type Body,
@@ -1260,6 +1261,10 @@ export class InstancingState {
   // inferred, which a recheck compares with what the edited program infers.
   borrowCandidates: Candidate[] = [];
   inferredBorrows: string = "";
+  // Generic bodies holding closures, as written, by their tree, and those a check started over on,
+  // which each instance checks from a copy of its own.
+  written = new Map<TreeId, Stmt[]>();
+  startedOver = new Set<TreeId>();
   // Class members so checked, by where they are written, which every instance of a generic class
   // shares, so each instance's own body for the member sees its class's type arguments too.
   perInstanceMembers = new Set<usize>();
@@ -1272,6 +1277,8 @@ export class InstancingState {
   // instances a program has are those its roots reach through these.
   requestFrom: usize[] = [];
   requestTo: usize[] = [];
+  // Those only a pass thrown away asked for, never checked.
+  abandoned = new Set<InstanceId>();
   // Why each instance a generic's call made exists, which an instantiation that never ends lists.
   causes = new Map<InstanceId, Cause>();
 
@@ -1727,6 +1734,8 @@ export class Instancing<H extends InstancingHost> {
     if (known !== undefined) {
       this.host.instancingState.requestFrom.push(asking);
       this.host.instancingState.requestTo.push(known as usize);
+      if (this.host.instancingState.abandoned.delete(known))
+        this.host.instancingState.pending.push(known);
       return this.host.tables.arenas.instanceOf(known);
     }
     // Every type parameter, implicit ones included, needs a concrete binding to compile.

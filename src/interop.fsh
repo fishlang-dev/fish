@@ -2350,15 +2350,13 @@ export class Interop<C extends Context> {
         callee.object.kind === "ident"
           ? this.ctx.lookup(callee.object.name, undefined)
           : undefined;
-      if (!this.ctx.view().linkCalls.has(e)) {
-        this.ctx.tables().linkCalls.addId(e.id);
-        this.ctx.tables().served.push({
+      if (!this.ctx.view().served.has(e.id))
+        this.ctx.tables().served.set(e.id, {
           router,
           path: at.kind === "string" ? at.value : undefined,
           prefix:
             callee.name === "static" || callee.name === "__staticEmbedded",
         });
-      }
     }
     if (swapped)
       return named === "Router"

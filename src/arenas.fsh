@@ -633,8 +633,6 @@ export type Body = Span &
       move: boolean;
       unsafe?: boolean;
       self?: string;
-      // The arrow it is written as, the same in each check of the body around it.
-      node: usize;
       made?: true;
       givesRefs?: true;
       jsThrows?: true;

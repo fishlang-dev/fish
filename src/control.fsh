@@ -151,10 +151,20 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       this.host.state.after = [];
       const mark = this.host.state.changed.length;
       if (this.host.ruledOut()) this.host.markUnreached(s);
-      const after = top ? this.host.topStatement(s) : this.host.statement(s);
+      const standing = this.host.standing();
+      let after: Facts | undefined = undefined;
+      let stopped = false;
+      try {
+        after = top ? this.host.topStatement(s) : this.host.statement(s);
+      } catch (e) {
+        if (!(e instanceof CompileError) || !this.host.goesOn(s, e, standing))
+          throw e;
+        stopped = true;
+      }
       let added = this.host.state.after.splice(0);
       this.host.state.walking = outerWalking;
       this.host.state.after = outerAfter;
+      if (stopped) continue;
       let at = i + 1;
       while (added.length > 0) list.splice(at++ as i64, 0, added.shift()!);
       if (after !== undefined) {

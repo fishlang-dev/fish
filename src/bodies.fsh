@@ -119,6 +119,15 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   topStatement(this: Mut<this>, s: Ref<Stmt>): Facts | undefined;
   pushScope(this: Mut<this>, scope: Map<string, LocalId>): void;
   popScope(this: Mut<this>): void;
+  standing(this: Mut<this>): Standing;
+  // Whether the check goes on past a statement that failed with `e`, as one in a pass that is to be
+  // thrown away does, so one pass finds what every closure has the next one assume.
+  goesOn(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    e: Ref<CompileError>,
+    from: Ref<Standing>,
+  ): boolean;
   // The bindings the innermost scope holds.
   innerLocals(): LocalId[];
   narrowableId(this: Mut<this>, lId: LocalId): boolean;
@@ -352,11 +361,13 @@ export interface BodyHost<X extends CheckerHost> extends Context {
 
 // A change a nested function makes to what it captures: the variable's name, the path inside it, and
 // whether it may leave another member there. One assumed only has what was known there forgotten.
+// `at` is where a closure makes one that a check outside it doesn't survive.
 export type OwnChange = {
   name: string;
   path: string;
   whole: boolean;
   assumed?: boolean;
+  at?: Span;
 };
 
 // A narrowed binding or field path that stopped being narrowed: which of the facts held it, and
@@ -412,6 +423,12 @@ export class BodyState {
   // paths known to be narrower at such a call.
   ownChanges: OwnChange[];
   knownAtSelf: Set<string> | undefined;
+  // The captures read as a check outside this closure narrowed them, and where the closure may give
+  // each of its captures another member.
+  trusted: Set<LocalId>;
+  replacedAt: Map<LocalId, Span>;
+  // The place a closure in this body changes that keeps the member it holds.
+  keepsMember: usize | undefined;
   // Each binding written so far, in order, and where: a write forgets what was known of it.
   written: { local: string; at: usize }[];
   // The names closures and nested functions in the body assign, which never narrow outside them.
@@ -466,6 +483,11 @@ export class BodyState {
   params: Type[];
   // A field initializer runs before the constructor's body, out of reach of its parameters.
   hidden: boolean;
+  // Whether a statement here, or in a closure written here, failed in a pass that goes on only to
+  // find what else the next one is to assume.
+  stopped: boolean;
+  // Why the first such statement of this body's own giving a value failed.
+  gaveNone: CompileError | undefined;
 
   constructor(
     instanceId: InstanceId,
@@ -496,6 +518,9 @@ export class BodyState {
     this.lost = [];
     this.ownChanges = [];
     this.knownAtSelf = undefined;
+    this.trusted = new Set<LocalId>();
+    this.replacedAt = new Map<LocalId, Span>();
+    this.keepsMember = undefined;
     this.written = [];
     this.closureAssigned = new Set<string>();
     this.nestedLent = new Set<LocalId>();
@@ -523,8 +548,25 @@ export class BodyState {
     this.errorType = undefined;
     this.params = [];
     this.hidden = false;
+    this.stopped = false;
+    this.gaveNone = undefined;
   }
 }
+
+// How deep a body's check stands where a statement of it starts, for one that fails part way.
+export type Standing = {
+  facts: usize;
+  targets: usize;
+  handlers: usize;
+  floors: usize;
+  loops: usize;
+  matching: usize;
+  scopes: usize;
+  finalizing: usize;
+  finalizers: usize;
+  comptimeDepth: usize;
+  unsafeDepth: usize;
+};
 
 // A function with a body; overload signatures and `declare function` are rejected first.
 export type Func = Declared & { body: Stmt[] };

@@ -712,6 +712,67 @@ export function place(n: i64): i64 {
   { timeout: 120_000 },
 );
 
+test(
+  "an edit to a body checked again for what a closure in it replaces matches a clean build",
+  () => {
+    const uses = `import { plain, shown } from "./lib.fsh";
+
+function main() {
+  plain();
+  shown(1);
+  shown("x");
+}
+`;
+    const lib = `function clear(s: Mut<string | null>): void {
+  s = null;
+}
+
+function word(): string | null {
+  return "kept";
+}
+
+export function plain(): void {
+  let s = word();
+  if (s === null) return;
+  const c = (): void => {
+    console.log("plain", typeof s, s);
+    clear(s);
+  };
+  c();
+  c();
+}
+
+export function shown<T>(x: Ref<T>): void {
+  let s = word();
+  if (s === null) return;
+  const c = (): void => {
+    console.log("shown", typeof s, s, x);
+    clear(s);
+  };
+  c();
+  c();
+}
+`;
+    const said = editedIn(uses, lib, [
+      ['"plain", typeof s, s', '"again", s, typeof s'],
+      ['"shown", typeof s, s, x', '"again", x, s, typeof s'],
+      [
+        '"again", s, typeof s);\n    clear(s);',
+        '"last", s);\n    let t = word();\n    clear(t);',
+      ],
+      [
+        '"again", x, s, typeof s);\n    clear(s);',
+        '"last", x, s);\n    let t = word();\n    clear(t);',
+      ],
+    ]);
+    assert(
+      said.join("; ") === "kept same; kept same; kept same; kept same",
+      said.join("; "),
+    );
+  },
+  { timeout: 300_000 },
+);
+
 const SHAPED = `import { scale, sum, Box } from "./lib.fsh";
 
 function main() {
