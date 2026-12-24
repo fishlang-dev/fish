@@ -135,6 +135,9 @@ export function jsRuntime(release: boolean): string {
     "    for (const k of G.Object.keys(v)) o[k] = clone(v[k]);",
     "    return o;",
     "  }",
+    "  function put(o, k, v, place) {",
+    "    return (o[ix(o, k, place)] = v);",
+    "  }",
     "  function upd(o, k, f, post) {",
     "    const old = o[k];",
     "    const v = f(old);",
@@ -175,7 +178,7 @@ export function jsRuntime(release: boolean): string {
     "      ended(e);",
     "    }",
     "  }",
-    "  return { Panic, panic, ar, sh, bit, not, cast, at, ix, some, check, parse, copy, clone, upd, dict, raise, pass, once, text, main };",
+    "  return { Panic, panic, ar, sh, bit, not, cast, at, ix, some, check, parse, copy, clone, put, upd, dict, raise, pass, once, text, main };",
     "})();",
     "",
   ].join("\n");

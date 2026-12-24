@@ -1234,6 +1234,13 @@ class JsEmitter {
   /** @throws {CompileError} */
   update(this: Mut<this>, e: Ref<Extract<Expr, { kind: "update" }>>): string {
     const t = this.integer(this.typeOf(e.operand));
+    // An element is read through a call, which '++' can't take.
+    if (t === undefined && e.operand.kind === "index")
+      return this.changed(
+        e.operand,
+        (old: string) => `${e.op}${old}`,
+        !e.prefix,
+      );
     if (t === undefined)
       return e.prefix
         ? `(${e.op}${this.expr(e.operand)})`
@@ -1249,6 +1256,7 @@ class JsEmitter {
 
   // A target changed through `step`, which reads it: an update or a compound assignment. A member
   // or element goes through `$fsh.upd`, so its object and key run once.
+  // `jsName` gives no local a name starting with `$fsh`, so these parameters hide none.
   /** @throws {CompileError} */
   changed(
     this: Mut<this>,
@@ -1257,17 +1265,18 @@ class JsEmitter {
     post: boolean,
   ): string {
     if (target.kind === "member")
-      return `$fsh.upd(${this.expr(target.object)}, ${JSON.stringify(target.name.replace(/@.*$/, ""))}, ($old) => ${step("$old")}, ${post ? "true" : "false"})`;
+      return `$fsh.upd(${this.expr(target.object)}, ${JSON.stringify(target.name.replace(/@.*$/, ""))}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
     if (target.kind === "index") {
       const held = this.kind(this.typeOf(target.object));
       const object = this.expr(target.object);
       const index = this.expr(target.index);
       if (held === "array" || held === "fixed")
-        return `(($o, $k) => $fsh.upd($o, $fsh.ix($o, $k, ${this.place(target)}), ($old) => ${step("$old")}, ${post ? "true" : "false"}))(${object}, ${index})`;
-      return `$fsh.upd(${object}, ${index}, ($old) => ${step("$old")}, ${post ? "true" : "false"})`;
+        return `(($fshO, $fshK) => $fsh.upd($fshO, $fsh.ix($fshO, $fshK, ${this.place(target)}), ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"}))(${object}, ${index})`;
+      return `$fsh.upd(${object}, ${index}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
     }
     const name = this.expr(target);
-    if (post) return `(($old) => (${name} = ${step("$old")}, $old))(${name})`;
+    if (post)
+      return `(($fshOld) => (${name} = ${step("$fshOld")}, $fshOld))(${name})`;
     return `(${name} = ${step(name)})`;
   }
 
@@ -1379,10 +1388,15 @@ class JsEmitter {
     if (target.kind === "index") {
       const held = this.kind(this.typeOf(target.object));
       const object = this.expr(target.object);
-      left =
-        held === "array" || held === "fixed"
-          ? `${object}[$fsh.ix(${object}, ${this.expr(target.index)}, ${this.place(target)})]`
-          : `${object}[${this.expr(target.index)}]`;
+      const index = this.expr(target.index);
+      if (held === "array" || held === "fixed") {
+        const place = this.place(target);
+        // The value runs outside any function made here, where an `await` in it may pause.
+        if (op === "=")
+          return `$fsh.put(${object}, ${index}, ${this.value(e.value)}, ${place})`;
+        return `(($fshO, $fshK) => ($fshO[$fsh.ix($fshO, $fshK, ${place})] ${op} ${this.value(e.value)}))(${object}, ${index})`;
+      }
+      left = `${object}[${index}]`;
     } else left = this.expr(target);
     return `(${left} ${op} ${this.value(e.value)})`;
   }

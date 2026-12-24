@@ -358,6 +358,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // The function's shared cleanup blocks, keyed by the values live where they're reached.
   pads: Map<string, Pad>;
   handing: { v: string; type: Type }[];
+  // What an assignment ran of its target before the value, by node: read again, it isn't run again.
   fixed: NodeMap<Expr, string>;
   proven: Set<usize>;
   texts: Map<string, string>;
@@ -4112,7 +4113,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           ? through(this, e.expr)
           : this.memberPlaced(e, e.expr, mutable);
       case "assign":
-        return this.arrays().fixing(e.target, (cg) => {
+        return this.arrays().fixing(e.target, e.op !== "=", (cg) => {
           cg.invocation().assign(e);
           return cg.borrowed(e.target, type);
         });
@@ -4458,6 +4459,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // The calls an expression makes are made from its site, once its operands' own calls are done.
   evaluate(this: Mut<this>, e: Ref<Expr>): string {
+    const ran = this.fixed.get(e);
+    if (ran !== undefined) return ran;
     const outer = this.siteNow();
     this.site = { start: e.start, end: e.end };
     const v = this.evaluation().evaluated(e);

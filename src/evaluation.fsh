@@ -773,7 +773,7 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "assign":
-        return this.arrays().fixing(e.target, (cg) =>
+        return this.arrays().fixing(e.target, e.op !== "=", (cg) =>
           new Invocation(cg).assign(e),
         );
       case "yield":
@@ -816,7 +816,7 @@ export class Evaluation<H extends CodegenHost> {
           });
           return e.prefix ? result : old;
         }
-        return this.arrays().fixing(e.operand, (cg) => {
+        return this.arrays().fixing(e.operand, true, (cg) => {
           const old = cg.value(e.operand, false);
           const type = cg.typeAt(e)!;
           if (type === "bigint") {

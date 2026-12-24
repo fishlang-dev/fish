@@ -222,6 +222,78 @@ test("a js module prints as the native build does under Node", () => {
   removed(dir);
 });
 
+test("an assignment's calls run once under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `class W {
+  xs: string[] = ["a", "b"];
+  ns: i64[] = [1, 2];
+  all(this: Mut<this>): Mut<string[]> {
+    console.log("all");
+    return this.xs;
+  }
+  nums(this: Mut<this>): Mut<i64[]> {
+    console.log("nums");
+    return this.ns;
+  }
+}
+
+function at(i: usize): usize {
+  console.log("at", i);
+  return i;
+}
+
+function main() {
+  let w = new W();
+  w.all()[at(1)] += "c";
+  w.xs[at(0)] = "d";
+  w.nums()[at(1)] += 3;
+  w.nums()[at(0)]++;
+  console.log(w.xs.join(","), w.ns.join(","));
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(ran.err, "", "node's stderr");
+  same(
+    ran.out,
+    "all\nat 1\nat 0\nnums\nat 1\nnums\nat 0\nd,bc 2,5\n",
+    "node's output",
+  );
+  removed(dir);
+});
+
+test("an element's change hides no name of the program's under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const dir = builtJs(
+    `function main() {
+  let $o = ["q"];
+  let $k: usize = 0;
+  let $old: i64 = 5;
+  let xs = ["a", "b"];
+  let ns: i64[] = [1, 2];
+  let fs: number[] = [1.5];
+  xs[1] += $o[0];
+  xs[$k] += $o[$k];
+  ns[1] += $old;
+  $old++;
+  console.log(xs.join(","), ns.join(","), $old);
+  console.log(fs[0]++, --fs[0], fs[0]);
+}
+`,
+    [],
+  );
+  const ran = node(dir, "main.js");
+  same(ran.err, "", "node's stderr");
+  same(ran.out, "aq,bq 1,7 6\n1.5 1.5 1.5\n", "node's output");
+  removed(dir);
+});
+
 test("an i64 past the safe-integer range panics as an overflow under Node", () => {
   if (!nodeReady()) {
     skip("running js modules needs FISH_TEST_NODE=1 and node");
