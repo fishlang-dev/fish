@@ -2241,6 +2241,11 @@ export function writtenAs(symbol: string): string {
     : symbol.slice(symbol.lastIndexOf(".", plus) + 1, plus);
 }
 
+// A body's name as written. A nested function's closure is named for the function around it.
+export function bodyWritten(b: Ref<Body>): string {
+  return b.closure?.self ?? writtenAs(b.name);
+}
+
 export function recOf<T extends Type>(typing: Ref<Typing>, t: T | undefined) {
   return t === undefined || typeof t === "string"
     ? undefined

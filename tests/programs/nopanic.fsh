@@ -1079,3 +1079,195 @@ function main() {
   let b = [2];
   console.log(first(a, b, false));
 }
+// case: nopanic_nested
+// error: '@noPanic' function 'first' may panic here
+function main() {
+  @noPanic
+  function first(xs: Ref<i64[]>): i64 {
+    return xs[0];
+  }
+  console.log(first([]));
+}
+// case: nopanic_nested_async
+// error: '@noPanic' function 'first' may panic here
+async function main(): Promise<void> {
+  const xs: i64[] = [];
+  @noPanic
+  async function first(): Promise<i64> {
+    return xs[0];
+  }
+  console.log(await first());
+}
+// case: nopanic_nested_changed_later
+// error: '@noPanic' function 'share' may panic here
+function main() {
+  let n = 1;
+  @noPanic
+  function share(): i64 {
+    return 10 / n;
+  }
+  n = 0;
+  console.log(share());
+}
+// case: nopanic_nested_call_changes
+// error: '@noPanic' function 'share' may panic here
+@noPanic
+function share(n: i64): i64 {
+  let by = n;
+  @noPanic
+  function clear() {
+    by = 0;
+  }
+  @noPanic
+  function clearing() {
+    clear();
+  }
+  if (by > 0) {
+    clearing();
+    return 10 / by;
+  }
+  return 0;
+}
+function main() {
+  console.log(share(3));
+}
+// case: nopanic_nested_value_changes
+// error: '@noPanic' function 'share' may panic here
+@noPanic
+function share(n: i64): i64 {
+  let by = n;
+  @noPanic
+  function clear() {
+    by = 0;
+  }
+  if (by > 0) {
+    const later = clear;
+    later();
+    return 10 / by;
+  }
+  return 0;
+}
+function main() {
+  console.log(share(3));
+}
+// case: nopanic_nested_self_changes
+// error: '@noPanic' function 'down' may panic here
+function main() {
+  let by = 1;
+  @noPanic
+  function down(n: i64): i64 {
+    if (n <= 0) {
+      by = 0;
+      return 0;
+    }
+    if (by > 0) {
+      down(n - 1);
+      return 10 / by;
+    }
+    return 0;
+  }
+  console.log(down(1));
+}
+// case: nopanic_nested_counter
+// error: '@noPanic' function 'count' may panic here
+@noPanic
+function count(xs: Ref<i64[]>): i64 {
+  let n = 0;
+  @noPanic
+  function jump() {
+    n = 9223372036854775807;
+  }
+  for (let i = 0; i < xs.length; i++) {
+    n++;
+    jump();
+  }
+  return n;
+}
+function main() {
+  console.log(count([1, 2]));
+}
+// case: nopanic_nested_arrow
+// error: '@noPanic' function 'first' may panic here: an arrow function can't be proven; write it as a function marked '@noPanic'
+@noPanic
+function first(xs: Ref<i64[]>): i64 {
+  const read = () => xs[0];
+  return read();
+}
+function main() {
+  console.log(first([]));
+}
+// case: nopanic_nested_proven
+// expect: 7 3 -1 2
+@noPanic
+function share(n: i64): i64 {
+  let by = n;
+  @noPanic
+  function clear() {
+    by = 0;
+  }
+  @noPanic
+  function small(): boolean {
+    return by < 5;
+  }
+  if (by > 0) {
+    const answer = small();
+    if (answer) return 10 / by;
+  }
+  clear();
+  return by > 0 ? 10 / by : 7;
+}
+@noPanic
+function count(xs: Ref<i64[]>): i64 {
+  let n = 0;
+  let seen = false;
+  @noPanic
+  function note() {
+    seen = true;
+  }
+  for (let i = 0; i < xs.length; i++) {
+    n++;
+    note();
+  }
+  return n;
+}
+function main() {
+  let xs = [1];
+  @noPanic
+  function first(): i64 {
+    return xs.length > 0 ? xs[0] : -1;
+  }
+  xs = [];
+  console.log(share(9), share(3), first(), count([1, 2]));
+}
+// case: nopanic_declared
+// error: '@noPanic' marks a function with a body, which the checker proves can't panic
+@noPanic
+declare function abs(x: i32): i32;
+function main() {
+  console.log(unsafe { abs(-1) });
+}
+// case: nopanic_macro
+// error: '@noPanic' function 'first' may panic here
+macro function same(f: Ast): Ast {
+  return f;
+}
+@same
+@noPanic
+function first(xs: Ref<i64[]>): i64 {
+  return xs[0];
+}
+function main() {
+  console.log(first([]));
+}
+// case: nopanic_quoted
+// error: '@noPanic' function 'first' may panic here
+macro function withFirst(f: Ast): Ast[] {
+  return [
+    f,
+    quote`@noPanic function ${ident("first")}(xs: Ref<i64[]>): i64 { return xs[0]; }`,
+  ];
+}
+@withFirst
+function main() {
+  console.log(first([]));
+}

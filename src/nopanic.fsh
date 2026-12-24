@@ -1,12 +1,13 @@
 import {
   bodyOf,
+  lentOnOf,
   statementsOf,
   type Instance,
   type InstanceId,
   type LocalId,
 } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
-import { integerMethod } from "./context.fsh";
+import { bodyWritten, integerMethod } from "./context.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { walk } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
@@ -124,7 +125,7 @@ export function checkNoPanic(
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
     if (b.noPanic !== true) continue;
-    let p = prover(b.name, false);
+    let p = prover(bodyWritten(b), false);
     prove(p, tables, id);
     if (
       p.refusal !== undefined &&
@@ -144,6 +145,9 @@ function prove(p: Mut<Prover>, tables: Ref<Tables>, id: InstanceId): void {
     const local = i.locals.getById(param.id);
     if (local !== undefined) hold(p, tables, start, local!);
   }
+  // A closure owning what it captures drops it as its own.
+  if (b.closure !== undefined && b.closure!.move && i.captures !== undefined)
+    for (const alias of i.captures!.keys()) hold(p, tables, start, alias);
   if (b.self !== undefined && b.self!.owned === true) {
     const type = b.self!.type;
     if (risky(p, tables, type)) refuse(p, b, "nopanic.drop", ["this"]);
@@ -170,7 +174,7 @@ function proven(p: Mut<Prover>, tables: Ref<Tables>, id: InstanceId): boolean {
   // One that runs itself again can't panic there if nothing else in it can.
   const [mark, dropped] = [p.proofs.length, p.drops.length];
   p.proofs.push({ id, holds: true });
-  let inner = prover(b.name, true);
+  let inner = prover(bodyWritten(b), true);
   inner.proofs = p.proofs.splice(0);
   inner.drops = p.drops.splice(0);
   prove(inner, tables, id);
@@ -915,6 +919,7 @@ function value(
     known ?? (given === undefined ? undefined : typeRange(tables, given!));
   const passing = passes(e);
   if (!passing || p.quiet) p.pending = mark;
+  for (const l of stirred(tables, i, e)) forget(p, s, String(l));
   if (i.raises.has(e)) raise(p, tables, i, s, e);
   const place = e.kind === "ident" || e.kind === "member" || e.kind === "index";
   const key = place || e.kind === "this" ? keyOf(tables, i, e) : undefined;
@@ -944,6 +949,45 @@ function value(
   )
     refuse(p, { start: e.start, end: e.end }, "nopanic.dropValue");
   p.pending = p.pending + 1;
+  return out;
+}
+
+// The locals of this body that a nested function called or given as a value by `e` may change.
+function stirred(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  e: Ref<Expr>,
+): LocalId[] {
+  let out: LocalId[] = [];
+  let run: { of: InstanceId; env: (LocalId | "this")[] }[] = [];
+  const built = i.envs?.get(e);
+  if (built !== undefined) run.push({ of: built.of, env: [...built.env] });
+  const made = e.kind === "arrow" ? i.made?.get(e) : undefined;
+  if (made !== undefined)
+    for (const m of made) run.push({ of: m.of, env: [...m.env] });
+  const target = e.kind === "call" ? i.calls.get(e) : undefined;
+  if (built === undefined && target !== undefined) {
+    const f = tables.arenas.instanceOf(target!);
+    const b = bodyOf(tables.arenas, f);
+    if (f.captures !== undefined && target === i.id)
+      run.push({ of: target!, env: [...f.captures!.keys()] });
+    else if (f.captures !== undefined && b.closure?.parent === i.id)
+      run.push({ of: target!, env: [...f.captures!.values()] });
+  }
+  for (const r of run) {
+    const f = tables.arenas.instanceOf(r.of);
+    let at: usize = 0;
+    for (const alias of f.captures!.keys()) {
+      const here = r.env[at]!;
+      at++;
+      if (
+        here !== "this" &&
+        (f.changed!.has(alias) ||
+          lentOnOf(tables.arenas, r.of, alias).length > 0)
+      )
+        out.push(here);
+    }
+  }
   return out;
 }
 
@@ -1899,7 +1943,9 @@ function callee(
 ): void {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(target));
   if (b.noPanic === true || (p.implicit && proven(p, tables, target))) return;
-  refuse(p, at, "nopanic.callee", [b.name]);
+  if (b.closure !== undefined && b.closure!.self === undefined)
+    refuse(p, at, "nopanic.calleeArrow");
+  else refuse(p, at, "nopanic.callee", [bodyWritten(b)]);
 }
 
 function cast(
@@ -2908,6 +2954,8 @@ function noteStep(
   }
   if (n.of !== "expr") return;
   const e = n.node;
+  for (const l of stirred(tables, i, e))
+    seen.blocked.push(tables.arenas.localOf(l).name);
   if (e.kind === "destructure") {
     walk({ of: "pattern", node: e.pattern }, (m) => {
       if (m.of === "pattern") {

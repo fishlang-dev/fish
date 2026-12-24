@@ -119,3 +119,36 @@ function main() throws IoError {
   console.log(readFileSync("/tmp/fish_blocking_sync_main.txt").length);
   const unused = 1;
 }
+// case: blocking_nested
+// expect: 1 2 1 0
+// warning: blocking_nested.fsh:26:12: warning[W0004]: 'pause' blocks the thread this async function runs on; call it inside 'spawnBlocking(() => ...)'
+// warning: blocking_nested.fsh:28:15: warning[W0004]: 'pause' blocks the thread this async function runs on; call it inside 'spawnBlocking(() => ...)'
+// warning: blocking_nested.fsh:28:33: warning[W0004]: 'waits' blocks the thread this async function runs on, by calling 'pause' (waits -> pause)
+function waits(): i64 {
+  @blocking
+  function pause(): i64 {
+    return 1;
+  }
+  return pause();
+}
+function quiet(): i64 {
+  @blocking
+  function _pause(): i64 {
+    return 1;
+  }
+  return 0;
+}
+async function run(): Promise<void> {
+  @blocking
+  function pause(): i64 {
+    return 1;
+  }
+  function twice(): i64 {
+    // Warned here, not where 'twice' is called.
+    return pause() * 2;
+  }
+  console.log(pause(), twice(), waits(), quiet());
+}
+async function main(): Promise<void> {
+  await run();
+}

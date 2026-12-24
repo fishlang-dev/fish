@@ -10,6 +10,7 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
+import { markNote } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import { nextId, renumberExpr, someNode } from "./nodes.fsh";
 import {
@@ -1283,6 +1284,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const arrow: Expr = lowered;
         this.host.cx.tables.nestedFunctions.set(cloneExpr(arrow), s.name);
         this.host.cx.tables.arrowNames.setId(arrowId, s.name);
+        this.host.cx.tables.nestedMarks.set(arrowId, {
+          blocking: s.blocking,
+          noPanic: s.noPanic,
+          hints: s.hints === undefined ? undefined : s.hints!.slice(),
+          mustUse: markNote(s.marks, "mustUse"),
+        });
         // The body is the arrow's now; the statement holds nothing else, or walks over it would find
         // the body twice, as an async function's frame did, taking the function's loops and awaits
         // for its own.

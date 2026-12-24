@@ -639,6 +639,14 @@ export type Body = Span &
     };
   };
 
+// The marks written on a nested function, for the closure it becomes.
+export type Marks = {
+  blocking?: true;
+  noPanic?: true;
+  hints?: string[];
+  mustUse?: string;
+};
+
 // A field as declared: its annotation, its initializer, or both give its type.
 // `written` is an optional field's type as written, before `?` made it nullable.
 // `written`: an optional field's type before `?` made it nullable; `undefinedSpelled`: a field

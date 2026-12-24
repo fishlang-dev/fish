@@ -64,7 +64,7 @@ export const ENGLISH: Record<string, string> = {
     "the JSDoc says '@throws {{0}}' but the function says 'throws {1}'; make them the same type, or keep one",
   "parser.blocking": "'@blocking' marks a function",
   "parser.noPanic":
-    "'@noPanic' marks a function, whose body the checker proves can't panic",
+    "'@noPanic' marks a function with a body, which the checker proves can't panic",
   "parser.throwLineBreak":
     "a line break is not allowed after 'throw'; put the value thrown on the same line",
   "parser.pipeTopic": "the right side of '|>' must use the topic '%'",
@@ -4594,6 +4594,8 @@ export const ENGLISH: Record<string, string> = {
     "'@noPanic' function '{0}' may panic here: only '@noPanic' functions and std operations that can't panic may be called in a '@noPanic' function",
   "nopanic.callee":
     "'@noPanic' function '{0}' may panic here: '{1}' isn't '@noPanic', so it may panic; mark it '@noPanic' to have it proven too",
+  "nopanic.calleeArrow":
+    "'@noPanic' function '{0}' may panic here: an arrow function can't be proven; write it as a function marked '@noPanic', as in '@noPanic function name() { ... }'",
   "nopanic.drop":
     "'@noPanic' function '{0}' may panic here: '{1}' may still hold a value here whose drop may panic, as a '[Symbol.dispose]' that can't be proven does; return it, hand it to a place that outlives the call, or take a parameter as a 'Ref' to it",
   "nopanic.dropCaught":
