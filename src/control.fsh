@@ -12,7 +12,13 @@ import type {
 } from "./parser.fsh";
 import { markNote } from "./parser.fsh";
 import { bindings } from "./match.fsh";
-import { nextId, renumberExpr, someNode } from "./nodes.fsh";
+import {
+  holdsNode,
+  nextId,
+  nodeIdOf,
+  renumberExpr,
+  someNode,
+} from "./nodes.fsh";
 import {
   cloneDeclarator,
   cloneExpr,
@@ -131,10 +137,21 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const before = this.host.state.facts.length;
     const writes = this.host.state.written.length;
     const open = this.host.state.awaited.length;
+    // A read before a pause that can't be kept, by its node's id, and its error, given once the
+    // statement it is in is checked with no error of its own.
+    let unkept: { read: usize; error: CompileError } | undefined = undefined;
     for (let i = 0; i < list.length; i++) {
-      // Each puts what it settled in this place, or leaves the next statement there.
-      while (i < list.length && this.host.earlySettled(list, i));
-      if (i >= list.length) break;
+      const early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
+      try {
+        if (this.host.earlySettled(list, i)) {
+          i--;
+          continue;
+        }
+      } catch (e) {
+        if (!(e instanceof CompileError) || early === undefined) throw e;
+        if (unkept === undefined) unkept = { read: early, error: e };
+        continue;
+      }
       if (this.host.state.awaited.length > 0) this.disposedBefore(list, i);
       const inserted = this.host.cx.tables.insertedAfter.get(list[i]!);
       if (
@@ -164,6 +181,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       let added = this.host.state.after.splice(0);
       this.host.state.walking = outerWalking;
       this.host.state.after = outerAfter;
+      if (unkept !== undefined) {
+        const read = unkept.read as i64;
+        const within = holdsNode(
+          { of: "stmt", node: s },
+          (n) => nodeIdOf(n) === read,
+        );
+        if (within && !stopped) throw unkept.error;
+        if (within) unkept = undefined;
+      }
       if (stopped) continue;
       let at = i + 1;
       while (added.length > 0) list.splice(at++ as i64, 0, added.shift()!);
@@ -173,6 +199,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       }
       this.awaitedFrom(list, i);
     }
+    if (unkept !== undefined) throw unkept.error;
     this.host.state.awaited.splice(open as i64);
     if (
       list.length !== given.length ||

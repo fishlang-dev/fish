@@ -20,10 +20,12 @@ import {
   cloneExpr,
   cloneJsName,
   cloneParam,
+  clonePattern,
   cloneStmt,
   cloneStmts,
   cloneTypeNode,
   cloneTypeParam,
+  idOfExpr,
   rebuiltParam,
   rebuiltStmts,
   rebuiltTypeNode,
@@ -59,6 +61,7 @@ import { deprecation, unstability } from "./docs.fsh";
 import { writtenName } from "./defaults.fsh";
 import {
   holdsNode,
+  holdsPause,
   forEachChild,
   nextId,
   NodeSet,
@@ -2503,11 +2506,13 @@ export function copyFor(
   copy.copyOf = bodyId;
   copy.id = nextId(tables.ids);
   // Whether a `!` can fail is marked on its node, and one subclass's type arguments may answer
-  // otherwise than another's.
-  const marked = holdsNode(
-    { of: "stmts", node: copy.body },
-    (n) => n.of === "expr" && n.node.kind === "nonNull",
-  );
+  // otherwise than another's. So may what is read before a pause be settled otherwise.
+  const marked =
+    holdsPause({ of: "stmts", node: copy.body }) ||
+    holdsNode(
+      { of: "stmts", node: copy.body },
+      (n) => n.of === "expr" && n.node.kind === "nonNull",
+    );
   if (names.size > 0 || marked)
     renumbered(tables.ids, tables.defaulted, tables.prologues, f, copy, names);
   const added = tables.arenas.addBody(copy).bodyId;
@@ -2597,6 +2602,35 @@ export function freshNodes(
     tables.links.delete(id);
   }
   return made.tree;
+}
+
+// Puts into a generic body's statements as written what checking its definition decided for every
+// instance, by their nodes' ids: a `!` marked redundant or not, a wrapper taken off its place and a
+// destructuring default left out.
+export function decided(tables: Ref<Tables>, statements: Mut<Stmt[]>): void {
+  let marks = new Rewrites();
+  walk({ of: "stmts", node: statements }, (n) => {
+    if (n.of === "pattern" && n.node.kind === "default") {
+      if (tables.droppedDefaults.has(n.node.id))
+        marks.replacePattern(n.node, clonePattern(n.node.target));
+    }
+    if (n.of !== "expr") return;
+    const now = decidedExpr(tables, n.node);
+    if (now !== undefined) marks.replaceAt(idOfExpr(n.node), now);
+  });
+  rebuiltStmts(statements, marks);
+}
+
+function decidedExpr(tables: Ref<Tables>, e: Ref<Expr>): Expr | undefined {
+  const now = tables.rewrites.rewritten(e);
+  if (now === undefined) return undefined;
+  if (e.kind === "nonNull") {
+    if (now.kind !== "nonNull" || now.redundant === undefined) return undefined;
+    return { ...e, redundant: now.redundant };
+  }
+  if (e.kind !== "as" && e.kind !== "satisfies") return undefined;
+  if (!tables.unwrapped.has(e.id) || now.kind === e.kind) return undefined;
+  return decidedExpr(tables, e.expr) ?? cloneExpr(e.expr);
 }
 
 // A body for one instance of the function `bodyId` is, made from its statements as written.

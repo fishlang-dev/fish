@@ -15,7 +15,9 @@ import {
   nextId,
   renumberExpr,
   walk,
+  walkWhile,
   type AnyNode,
+  type Rewrites,
 } from "./nodes.fsh";
 import { pausesBefore, type EarlyRead, type ReadUse } from "./awaits.fsh";
 import {
@@ -26,6 +28,7 @@ import {
   clonePatternProp,
   cloneStmt,
   cloneTypeNode,
+  rebuiltExpr,
   withIdExpr,
 } from "./rebuild.fsh";
 import { assignsOwn } from "./flow.fsh";
@@ -123,7 +126,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
   }
 
   private freshPart(this: Mut<this>): string {
-    return `destructured ${this.host.state.parts++}`;
+    return `${PART}${this.host.state.parts++}`;
   }
 
   partIdent(this: Mut<this>, name: string, at: Ref<Span>): Expr {
@@ -682,27 +685,50 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const found = this.host.cx.tables.earlyReads.get(id);
     if (found === undefined || s.kind !== "let") return false;
     const early = copyEarly(found);
-    const init = cloneExpr(s.declarations[0]!.init!);
+    let init = cloneExpr(s.declarations[0]!.init!);
+    const reached = this.indexesKept(early.e);
+    if (reached !== undefined) {
+      init = reached;
+      const d = {
+        ...cloneDeclarator(s.declarations[0]!),
+        init: cloneExpr(init),
+      };
+      const at = { start: s.start, end: s.end };
+      list.splice(i as i64, 1, letOf(id, "const", d, at));
+    }
+    const yields = list.some(
+      (x) => x.id === early.last && nameOf(x).startsWith("yielded "),
+    );
     // An earlier check of the closure it is in may read the constant already.
-    const lends = this.readsEarly(early)
+    const again = this.readsEarly(early);
+    const settled = again
       ? undefined
-      : this.lentAcross(
-          copyEarly(early),
-          cloneExpr(init),
-          list.some(
-            (x) => x.id === early.last && nameOf(x).startsWith("yielded "),
-          ),
-        );
+      : this.lentAcross(copyEarly(early), cloneExpr(init), yields);
     const before = this.copyName(early);
+    // Lending what others may change keeps no one from changing it.
+    const shared = settled !== undefined && settled.copied;
+    const lends = settled?.lends;
     // A choice kept as it is would move out of what it picks from.
     const copies =
       lends === undefined
-        ? choice(rootOf(init)) && placesIn(init).length > 0
-        : lends.length > 0;
+        ? !again && choice(rootOf(init)) && !this.ownsAll(init)
+        : shared || lends.length > 0;
+    const plain =
+      early.use === "value" || early.use === "object" || early.use === "update";
+    const use =
+      plain && (shared || before !== undefined) ? "picked" : early.use;
     const copy =
       before !== undefined || copies
-        ? this.copyBefore(early.use, cloneExpr(init))
+        ? this.copyBefore(use, cloneExpr(init))
         : undefined;
+    if (shared && copy === undefined)
+      throw catalogued(
+        "E0801",
+        "expr.pauseMayChange",
+        [yields ? "yield" : "await"],
+        early.pause.start,
+        early.pause.end,
+      );
     if (lends !== undefined && copy === undefined) {
       list.splice(i as i64, 1);
       if (lends.length === 0) return true;
@@ -745,7 +771,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       // A statement without a pause only borrows one of several places, so its copy is lent too. A
       // choice that may give what a call makes can be taken, and no reference outlives a yield.
       if (
-        early.use === "picked" &&
+        use === "picked" &&
         this.host.f().generator !== true &&
         (lends !== undefined || before === `lent ${early.e.id}`)
       ) {
@@ -808,6 +834,23 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       }
     }
     return false;
+  }
+
+  // A path read before a pause, reaching each element by the constant its index is kept in, or
+  // nothing for one with no index kept.
+  private indexesKept(this: Mut<this>, e: Ref<Expr>): Expr | undefined {
+    if (choice(rootOf(e))) return undefined;
+    const rewrites: Ref<Rewrites> = this.host.cx.tables.rewrites;
+    let kept = false;
+    walk({ of: "expr", node: e }, (n) => {
+      if (n.of !== "expr" || n.node.id === e.id) return;
+      const now = rewrites.rewritten(n.node);
+      if (now?.kind === "ident" && now.name === `early ${n.node.id}`)
+        kept = true;
+    });
+    if (!kept) return undefined;
+    const read = rebuiltExpr(cloneExpr(e), this.host.cx.tables.rewrites);
+    return renumberExpr(read, () => nextId(this.host.cx.tables.ids));
   }
 
   // Whether what `early` was is already read from its constant.
@@ -930,15 +973,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
 
   // What is lent while a pause runs so that a read before it, `read` as its constant holds it, finds
   // the same afterwards: nothing for one the pause can't change or that names no place. Undefined
-  // for one whose value the constant keeps instead.
+  // for one whose value the constant keeps instead. `copied` is set for one that isn't known to stay
+  // the same however it is lent.
   /** @throws {CompileError} */
   private lentAcross(
     this: Mut<this>,
     early: EarlyRead,
     read: Expr,
     yields: boolean,
-  ): Expr[] | undefined {
+  ): Settled | undefined {
     const use = early.use;
+    const none = (): Settled => ({ lends: [], copied: false });
     const changes = this.disturbed(read, early.names);
     const root = rootOf(read);
     if (choice(root))
@@ -948,33 +993,64 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         changes,
         yields,
       );
-    if (root.kind !== "ident" && root.kind !== "this") return [];
-    let through = false;
-    // A top-level const never changes, and an enum or a module isn't a value.
-    if (root.kind === "ident") {
-      const local = this.host.lookup(root.name, undefined);
-      if (local === undefined) return [];
-      through = this.byReference(root);
-    }
+    if (root.kind !== "ident" && root.kind !== "this") return none();
+    // A function, a class or a global such as `console` holds nothing a pause can change.
+    if (
+      read.kind === "ident" &&
+      this.host.lookup(read.name, undefined) === undefined &&
+      !this.host.cx.byName.has(`const ${read.name}`) &&
+      !this.host.cx.byName.has(`lazy ${read.name}`)
+    )
+      return none();
+    const through = this.byReference(root);
     try {
       if (
         read.kind === "member" &&
         this.methodOf(cloneExpr(read.object), read.name)
       )
-        return [];
+        return none();
       const type = this.exprs().value(read);
       const held = this.host.cx.tables.typing.lower(this.referred(type));
+      const reach = this.reachOf(read);
+      const shared = reach === "shared";
+      const whole = use === "whole" || use === "fields" || use === "elements";
+      const inside = whole && this.changesInside(held, use === "whole");
+      // A top-level const never changes but in what it shares, and an enum or a module isn't a value.
+      if (
+        root.kind === "ident" &&
+        !inside &&
+        !shared &&
+        this.host.lookup(root.name, undefined) === undefined
+      )
+        return none();
       const made = this.host.calls().has(read);
       // A getter may do more than read, so it runs where it is written.
-      const whole = use === "whole" || use === "fields" || use === "elements";
       if (made && (use === "value" || whole))
-        return this.host.cx.tables.typing.holdsRef(type) ? [] : undefined;
-      if (!changes && !through && !this.reachesOut(read)) return [];
+        return yields && this.host.cx.tables.typing.holdsRef(type)
+          ? { lends: [read], copied: true }
+          : undefined;
+      if (!changes && !inside && !through && reach === "none") return none();
+      if (!inside && !through && this.neverWritten(read)) return none();
       if (cheap(this.host.cx.tables.typing, held))
         return use === "update" &&
           kindOf(this.host.cx.tables.typing, held) === "union"
-          ? []
+          ? none()
           : undefined;
+      const written =
+        use === "update" ||
+        (use === "object" &&
+          early.method !== undefined &&
+          this.changedBy(held, early.method));
+      // Reading out of a shared value copies already, so the copy is only made sooner.
+      if (shared && !written) {
+        // A reference a getter gives is kept as it is, but for one no yield may keep.
+        const kept = made
+          ? !yields || !this.host.cx.tables.typing.holdsRef(type)
+          : this.givesOwn(read);
+        return kept && use !== "whole"
+          ? undefined
+          : { lends: [read], copied: true };
+      }
       // What a call changes is reached once its arguments are known, as what is assigned to is.
       if (
         made ||
@@ -982,11 +1058,13 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         (use === "object" &&
           (early.method === undefined || this.changedBy(held, early.method)))
       )
-        return [];
-      return changes && (whole || read.kind !== "ident") ? [read] : [];
+        return none();
+      return (changes || inside) && (whole || read.kind !== "ident")
+        ? { lends: [read], copied: false }
+        : none();
     } catch {
       // Where the expression itself is checked, its error is reported.
-      return [];
+      return none();
     }
   }
 
@@ -1000,7 +1078,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     read: Expr,
     changes: boolean,
     yields: boolean,
-  ): Expr[] | undefined {
+  ): Settled | undefined {
+    const none = (): Settled => ({ lends: [], copied: false });
     let runs = false;
     let closures = false;
     walk({ of: "expr", node: read }, (n) => {
@@ -1017,25 +1096,38 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       )
         runs = true;
     });
+    const places = placesIn(read);
     // What is read through a reference may change under a name the pause doesn't write.
-    if (
-      !runs &&
-      !changes &&
-      !placesIn(read).some((p) => this.byReference(rootOf(p)))
-    )
-      return [];
+    const still =
+      !runs && !changes && !places.some((p) => this.byReference(rootOf(p)));
+    const reached = this.readsShared(read);
+    let shared = reached;
+    if (still && closures && !shared) return none();
     // A closure is checked once, where it is.
     if (!closures) {
       try {
         const type = this.exprs().value(cloneExpr(read));
         const held = this.host.cx.tables.typing.lower(this.referred(type));
-        if (cheap(this.host.cx.tables.typing, held)) return undefined;
+        const test = cheap(this.host.cx.tables.typing, held);
+        const inside = test || early.use !== "value";
+        shared ||= places.some((p) => {
+          const t = this.host.types().get(p);
+          return inside && t !== undefined && this.changesInside(t, test);
+        });
+        if (still && !shared) return none();
+        if (test) return undefined;
+        if (shared && !runs && early.use !== "whole" && this.ownsAll(read))
+          return this.holdsEmpty(held)
+            ? { lends: places, copied: reached }
+            : undefined;
         if (
           runs &&
           !this.host.cx.tables.typing.holdsRef(type) &&
           !this.holdsEmpty(held)
         )
-          return undefined;
+          return shared && !this.ownsAll(read)
+            ? { lends: [], copied: true }
+            : undefined;
       } catch {
         // It may have a type only where it is used.
       }
@@ -1050,12 +1142,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       );
     }
     let out: Expr[] = [];
-    for (const p of placesIn(read)) {
-      if (!this.disturbed(p, early.names)) continue;
+    for (const p of places) {
+      if (
+        !this.disturbed(p, early.names) &&
+        (!shared || !this.host.types().has(p))
+      )
+        continue;
       const found = this.placeOf(cloneExpr(p));
       if (found !== undefined) out.push(found);
     }
-    return out;
+    // What only its own function reaches is lent when it can't be copied, whatever it holds.
+    return { lends: out, copied: reached };
   }
 
   // Whether a choice gives an empty array, whose elements' type is known only where it is used.
@@ -1092,6 +1189,15 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     return at;
   }
 
+  // Whether an expression is a variable nothing assigns to once it is made.
+  private neverWritten(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "ident") return false;
+    const local = this.host.lookup(e.name, undefined);
+    return (
+      local !== undefined && !this.host.cx.tables.arenas.localOf(local).mutable
+    );
+  }
+
   // Whether a path's root is a variable holding a reference.
   private byReference(this: Mut<this>, root: Ref<Expr>): boolean {
     if (root.kind !== "ident") return false;
@@ -1105,18 +1211,120 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     );
   }
 
-  // Whether a checked path goes through a reference or a value others may share.
-  private reachesOut(this: Mut<this>, e: Ref<Expr>): boolean {
+  // Whether something else may change what a value of type `t` holds while this one stays where it
+  // is: a Cell or a lock in it, or, where all it leads to is read, a value it shares.
+  private changesInside(this: Mut<this>, t: Type, deep: boolean): boolean {
+    const typing: Ref<Typing> = this.host.cx.tables.typing;
+    return typing.holdsPart(t, (u) => {
+      const kind = kindOf(typing, u);
+      return kind === "interior" || (deep && kind === "shared");
+    });
+  }
+
+  // What may change what an expression reads while a pause runs, but for what the pause names. Only
+  // fields and elements of values nothing else holds are known to stay; through a reference, what
+  // it is lent from may be written once it is given back.
+  private reachOf(this: Mut<this>, e: Ref<Expr>): Reach {
+    let reach: Reach = "none";
+    for (const p of pathsIn(e)) {
+      const step = this.stepReach(p);
+      if (step === "shared") return step;
+      if (step === "borrowed") reach = step;
+    }
+    return reach;
+  }
+
+  // The same for the last step of a path alone.
+  private stepReach(this: Mut<this>, e: Ref<Expr>): Reach {
+    // A getter gives what it likes each time it runs.
+    if (this.host.calls().has(e)) return "shared";
+    const holder = this.host.types().get(partOf(e));
+    const read = this.host.types().get(e);
+    // A static field, an enum's member or a module's name never changes.
+    if (holder === undefined) return "none";
+    const held = this.referred(holder);
+    const typing: Ref<Typing> = this.host.cx.tables.typing;
+    switch (kindOf(typing, typing.unfold(held))) {
+      case "shared":
+        // What holds a Cell, a lock or the like is borrowed where it lives, and no `update` may put
+        // another in its place.
+        return read !== undefined && typing.interiorMutable(read)
+          ? "none"
+          : "shared";
+      case undefined:
+      case "object":
+      case "class":
+      case "union":
+      case "variant":
+      case "array":
+      case "fixed":
+      case "map":
+      case "literal":
+      case "pattern":
+      case "brand":
+      // A type parameter may stand for a class with a getter, or for an Rc. Each instance settles
+      // its own reads, once the type it stands for is known.
+      case "param":
+      case "interface":
+        return isRefType(typing, holder) ? "borrowed" : "none";
+      default:
+        return "shared";
+    }
+  }
+
+  // Whether an expression reads what others may change, checking each path in it that hasn't been,
+  // as in a choice whose type is known only where it is used.
+  private readsShared(this: Mut<this>, e: Ref<Expr>): boolean {
+    for (const p of pathsIn(e))
+      if (!this.host.types().has(p)) {
+        try {
+          this.exprs().value(p);
+        } catch {
+          // Its error is reported where it is checked.
+        }
+      }
+    return this.reachOf(e) === "shared";
+  }
+
+  // Whether a checked path gives a value of its own: a field copied as it is read out of a value
+  // others share, or what a getter makes.
+  private givesOwn(this: Mut<this>, e: Ref<Expr>): boolean {
     const below = belowOf(e);
     if (below.id === e.id) return false;
-    const type = this.host.types().get(below);
-    const kind = kindOf(this.host.cx.tables.typing, type);
-    return (
-      kind === "ref" ||
-      kind === "shared" ||
-      kind === "dyn" ||
-      this.reachesOut(below)
-    );
+    const read = this.host.types().get(e);
+    if (read === undefined) return false;
+    if (this.host.calls().has(e))
+      return !this.host.cx.tables.typing.holdsRef(read);
+    const holder = this.host.types().get(below);
+    if (e.kind === "member" && holder !== undefined) {
+      const held = this.referred(holder);
+      const typing: Ref<Typing> = this.host.cx.tables.typing;
+      if (kindOf(typing, typing.unfold(held)) === "shared")
+        return !typing.interiorMutable(read);
+    }
+    return e.kind !== "index" && this.givesOwn(below);
+  }
+
+  // Whether a checked choice gives a value of its own, whichever it picks.
+  private ownsAll(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind === "conditional")
+      return this.ownsAll(e.then) && this.ownsAll(e.else);
+    if (e.kind === "binary" && e.op === "??")
+      return this.ownsAll(e.left) && this.ownsAll(e.right);
+    if (e.kind === "match") {
+      for (const a of e.arms)
+        if (a.body.kind === "block" || !this.ownsAll(cloneExpr(a.body)))
+          return false;
+      return true;
+    }
+    if (this.givesOwn(e)) return true;
+    const below = belowOf(e);
+    if (below.id !== e.id && e.kind !== "member" && e.kind !== "index")
+      return this.ownsAll(below);
+    const type = this.host.types().get(e);
+    if (type === undefined) return false;
+    const held = this.host.cx.tables.typing.lower(this.referred(type));
+    return cheap(this.host.cx.tables.typing, held) || MAKES.has(e.kind);
   }
 
   // What a tuple's elements are read as from `place`, or from a value of type `held`.
@@ -1309,7 +1517,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       if (lends || d.target.name.startsWith("early ")) {
         const read = this.exprs().value(d.init!);
         const held = this.referred(read);
-        return lends ? this.host.cx.tables.typing.refType(held, false) : held;
+        if (lends) return this.host.cx.tables.typing.refType(held, false);
+        // A reference a getter gave is kept as one.
+        return cheap(this.host.cx.tables.typing, held) ? held : read;
       }
     }
     const demanded = this.host.cx.demands.get(d);
@@ -2090,21 +2300,25 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const u = recOf(this.host.cx.tables.typing, t);
     const empty =
       t === "null" || (u?.kind === "union" && u.members.includes("null"));
-    parts.push([
-      clonePattern(target.target),
-      empty
-        ? {
-            id: nextId(this.host.cx.tables.ids),
-            kind: "binary",
-            op: "??",
-            left: read,
-            right: cloneExpr(target.value),
-            start: target.start,
-            end: target.end,
-          }
-        : read,
-      t,
-    ]);
+    if (!empty) {
+      this.host.cx.tables.droppedDefaults.add(target.id);
+      parts.push([clonePattern(target.target), read, t]);
+      return;
+    }
+    this.host.cx.tables.droppedDefaults.delete(target.id);
+    const or: Expr = {
+      id: nextId(this.host.cx.tables.ids),
+      kind: "binary",
+      op: "??",
+      left: read,
+      right: cloneExpr(target.value),
+      start: target.start,
+      end: target.end,
+    };
+    // The null a part of an assignment is read with isn't one the program wrote.
+    if (target.target.kind === "ident" && target.target.name.startsWith(PART))
+      this.host.cx.tables.unusedDefaults.add(cloneExpr(or));
+    parts.push([clonePattern(target.target), or, t]);
   }
 
   // Where a destructured part is read from: the place itself, read again at `at`, or the
@@ -2862,6 +3076,32 @@ function sharedFields(typing: Ref<Typing>, members: Ref<Type[]>): string[] {
   }
   return out;
 }
+
+// Each step of each path in an expression, but for those in a function or a class it makes.
+function pathsIn(e: Ref<Expr>): Expr[] {
+  let out: Expr[] = [];
+  walkWhile({ of: "expr", node: e }, (n) => {
+    if (n.of !== "expr") return true;
+    const kind = n.node.kind;
+    if (kind === "member" || kind === "index") out.push(cloneExpr(n.node));
+    return kind !== "arrow" && kind !== "function" && kind !== "class";
+  });
+  return out;
+}
+
+// What a variable holding a part of a destructuring assignment is named by, which no program can
+// write.
+const PART = "destructured ";
+
+// The expressions that make the value they give.
+const MAKES = new Set<string>(["array", "object", "template", "call", "new"]);
+
+// What a read before a pause needs done to it, as `lentAcross` says.
+type Settled = { lends: Expr[]; copied: boolean };
+
+// How far what an expression reads is from being its function's alone: `shared` with others that may
+// change it at any time, or `borrowed`.
+type Reach = "none" | "borrowed" | "shared";
 
 function copyEarly(x: Ref<EarlyRead>): EarlyRead {
   return {

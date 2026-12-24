@@ -9,6 +9,7 @@ import {
   type Instance,
   type Body,
   type ClassInfo,
+  sameFunction,
 } from "./arenas.fsh";
 import {
   cloneSignature,
@@ -201,7 +202,7 @@ function wrapsForever<H extends InstancingHost>(
   let same: usize = 0;
   let cur: InstanceId | undefined = id;
   for (let i: usize = 0; cur !== undefined && i < 1000; i++) {
-    if (arenas.instanceOf(cur!).body === instance.body) same++;
+    if (sameFunction(arenas, cur!, id)) same++;
     cur =
       host.instancingState.causes.get(cur!)?.from ??
       bodyOf(arenas, arenas.instanceOf(cur!)).closure?.parent;
@@ -266,7 +267,7 @@ function instanceChain<H extends InstancingHost>(
     const body = host.tables.arenas.instanceOf(steps[i]!).body;
     let before: InstanceId | undefined = undefined;
     for (let j = i + 1; j < steps.length && before === undefined; j++)
-      if (host.tables.arenas.instanceOf(steps[j]!).body === body)
+      if (sameFunction(host.tables.arenas, steps[j]!, steps[i]!))
         before = steps[j]!;
     const shown = argumentsShown(host, steps[i]!, before);
     const name = host.tables.arenas.bodyOf(body).name;
@@ -2388,11 +2389,13 @@ export class Instancing<H extends InstancingHost> {
   // callers get a copy they may add to.
   /** @throws {CompileError} */
   private explicitPlaceholders(this: Mut<this>, id: BodyId): Map<string, Type> {
-    // An instance's own copy of a function checked per instance has its original's parameters.
-    const original = this.host.tables.arenas.bodyOf(id).copyOf;
+    // An instance's own copy of a function has its original's parameters.
+    const arenas: Ref<Arenas> = this.host.tables.arenas;
+    const original = arenas.bodyOf(id).copyOf;
     if (
       original !== undefined &&
-      perInstanceBody(this.host.tables, this.host.instancingState, original)
+      (arenas.bodyOf(original).id === arenas.bodyOf(id).id ||
+        perInstanceBody(this.host.tables, this.host.instancingState, original))
     )
       return this.explicitPlaceholders(original);
     let made = this.host.instancingState.explicit.get(id);

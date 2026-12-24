@@ -1326,3 +1326,56 @@ test(
   },
   { timeout: 300_000 },
 );
+
+const WAITS = `import { waits } from "./lib.fsh";
+
+async function main() {
+  await waits();
+}
+`;
+
+const WAITING = `type Kept = { xs: string[]; n: i64 };
+
+async function added(r: Rc<Kept>): Promise<string> {
+  await sleep(0);
+  r.update((k) => {
+    k.xs = [...k.xs, "more"];
+  });
+  return "added";
+}
+
+function shown(xs: Ref<string[]>, by: string): void {
+  console.log(xs.join(), by);
+}
+
+async function plain(r: Rc<Kept>, y: boolean): Promise<void> {
+  shown(r.xs, await added(r.clone()));
+  console.log(y ? r.xs : [], await added(r.clone()));
+}
+
+async function each<T>(x: T, r: Rc<Kept>): Promise<T> {
+  shown(r.xs, await added(r.clone()));
+  return x;
+}
+
+export async function waits(): Promise<void> {
+  const r = new Rc<Kept>({ xs: ["a"], n: 1 });
+  await plain(r.clone(), true);
+  console.log(await each(1, r.clone()), await each("x", r.clone()));
+}
+`;
+
+test(
+  "an edit beside a function that keeps a read across an await builds what a clean build does",
+  () => {
+    const said = editedIn(WAITS, WAITING, [
+      [
+        "  console.log(xs.join(), by);",
+        "  const s = xs.join();\n  console.log(s, by);",
+      ],
+      ["  return x;", '  console.log("each");\n  return x;'],
+    ]);
+    assert(said.join("; ") === "kept same; kept same", said.join("; "));
+  },
+  { timeout: 300_000 },
+);

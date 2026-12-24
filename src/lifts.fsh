@@ -370,6 +370,7 @@ export const LIFTS: Lift[] = [
     keys: [
       "expr.awaitHere",
       "expr.yieldHere",
+      "expr.pauseMayChange",
       "control.awaitAssign",
       "control.yieldAssign",
       "control.pausingMatch",

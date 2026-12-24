@@ -202,9 +202,16 @@ function fixed(e: Ref<Expr>): boolean {
 // What is assigned to is reached before the value is: the object it is in, and an element's index.
 function assigned(found: Mut<Found>, e: Ref<Expr>): void {
   if (e.kind === "ident") return;
-  if (e.kind === "member") visitExpr(found, e.object, "object");
+  // A write goes where the object is, never into a copy of it.
+  const use: ReadUse =
+    e.kind === "member" || e.kind === "index"
+      ? picks(e.object)
+        ? "object"
+        : "update"
+      : "value";
+  if (e.kind === "member") visitExpr(found, e.object, use);
   else if (e.kind === "index") {
-    visitExpr(found, e.object, "object");
+    visitExpr(found, e.object, use);
     visitExpr(found, e.index, "value");
   } else if (e.kind === "nonNull") assigned(found, e.expr);
   else if (e.kind === "as" || e.kind === "satisfies") assigned(found, e.expr);
@@ -218,13 +225,23 @@ function visitExpr(
   method?: string,
 ): void {
   if (use !== "value" && picks(e)) reads(found, e, pickedAs(use));
-  else if ((e.kind === "member" || e.kind === "index") && pure(e))
+  else if ((e.kind === "member" || e.kind === "index") && pure(e)) {
+    indexes(found, e);
     reads(found, e, use, undefined, method);
-  else if (e.kind === "ident") reads(found, e, use, undefined, method);
+  } else if (e.kind === "ident") reads(found, e, use, undefined, method);
   else if (e.kind === "nonNull") visitExpr(found, e.expr, use, method);
   else if (e.kind === "as" || e.kind === "satisfies")
     visitExpr(found, e.expr, use, method);
   else visit(found, { of: "expr", node: e }, undefined);
+}
+
+// The indexes a path is read with, each before what it is read from is used: a pause may change one
+// while what it named stays where it is.
+function indexes(found: Mut<Found>, e: Ref<Expr>): void {
+  const inner = unwrapped(e);
+  if (inner.kind !== "member" && inner.kind !== "index") return;
+  indexes(found, inner.object);
+  if (inner.kind === "index") visitExpr(found, inner.index, "value");
 }
 
 // Whether `e` picks one of the values it names, with no pause in it.
@@ -252,14 +269,11 @@ function unwrapped(e: Ref<Expr>): Ref<Expr> {
 
 // Whether `e` is a choice, or a path from one that only reads places.
 function picks(e: Ref<Expr>): boolean {
-  return chooses(unwrapped(e)) || (pure(e) && chooses(startOf(e)));
-}
-
-// Where a path starts.
-function startOf(e: Ref<Expr>): Ref<Expr> {
   const inner = unwrapped(e);
-  const below = partOf(inner);
-  return below.id === inner.id ? inner : startOf(below);
+  if (chooses(inner)) return true;
+  if (inner.kind !== "member" && inner.kind !== "index") return false;
+  if (inner.kind === "index" && !pure(inner.index)) return false;
+  return picks(inner.object);
 }
 
 // A call borrows a copy of what a choice picks, but for `c ? a : b`, which lends it `a` or `b`.
@@ -394,12 +408,17 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       reads(found, e, "value");
       return;
     case "member":
-      if (pure(e)) reads(found, e, "value");
+      if (picks(e)) reads(found, e, "value");
+      else if (pure(e)) visitExpr(found, e, "value");
       else visitExpr(found, e.object, "object");
       return;
     case "index":
-      if (pure(e)) {
+      if (picks(e)) {
         reads(found, e, "value");
+        return;
+      }
+      if (pure(e)) {
+        visitExpr(found, e, "value");
         return;
       }
       visitExpr(found, e.object, "object");

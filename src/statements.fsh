@@ -1245,11 +1245,11 @@ export class Statements<H extends CodegenHost> {
     // Its number follows a dot, as no other name in a function's IR puts one. Quoted unless
     // plain, so any name a variable may have, `café` or a pattern's `[a, b]`, is a valid one.
     const written = this.host.loc(local).name;
-    // An await's or yield's own variable is named by a node's id, which a rebuild numbers anew.
+    // A variable kept for an await or a yield is named by a node's id, which a rebuild numbers anew.
     const plain =
       written === "%"
         ? "topic"
-        : written.replace(/^(awaited|yielded) \d+$/, "$1");
+        : written.replace(/^(awaited|yielded|early|copied|lent) \d+$/, "$1");
     const name = `${plain}.${n}`;
     return /^[-\w$.]+$/.test(name) ? `%${name}` : `%"${name}"`;
   }

@@ -42,6 +42,17 @@ export function bodyOf<A extends Lifetime>(
     : arenas.bodyOf(instance.body);
 }
 
+// Whether two instances are of one function as written, though each may have its own copy of the body.
+export function sameFunction(
+  arenas: Ref<Arenas>,
+  a: InstanceId,
+  b: InstanceId,
+): boolean {
+  const x = bodyOf(arenas, arenas.instanceOf(a));
+  const y = bodyOf(arenas, arenas.instanceOf(b));
+  return x.name === y.name && x.start === y.start;
+}
+
 // The statements of the body an instance checks.
 export function statementsOf<A extends Lifetime>(
   arenas: Ref<Arenas, A>,
