@@ -1668,6 +1668,7 @@ class Interpreter<H extends ComptimeHost> {
     if (
       mutable(this.host.tables.typing, target) &&
       !mutable(this.host.tables.typing, own) &&
+      own !== "null" &&
       (e.kind === "ident" ||
         e.kind === "member" ||
         e.kind === "index" ||
@@ -2839,7 +2840,12 @@ class Interpreter<H extends ComptimeHost> {
     f: usize,
     e: Ref<Extract<Expr, { kind: "assign" }>>,
   ): Value {
-    const at = this.place(f, e.target);
+    // An assignment to an Option of a `Mut` replaces it, where one a check narrowed is through it.
+    const whole =
+      e.op === "=" &&
+      this.host.tables.typing.optionRef(this.inst(f).types.get(e.target)) !==
+        undefined;
+    const at = this.place(f, e.target, undefined, whole);
     if (e.op === "=") {
       const v = this.expr(f, e.value);
       this.write(at, copyValue(v));
@@ -2874,13 +2880,15 @@ class Interpreter<H extends ComptimeHost> {
   }
 
   // Where an expression's value lives: a variable, a `Mut` parameter's place, an object's field,
-  // or an array's element, its index read once.
+  // or an array's element, its index read once. With `whole`, a `Mut` held there is itself the
+  // value, not the place it points to.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private place(
     this: Mut<this>,
     f: usize,
     target: Ref<Expr>,
     object?: Value,
+    whole = false,
   ): Place {
     if (target.kind === "nonNull" && redundantBang(target))
       return this.place(f, target.expr, object);
@@ -2894,7 +2902,7 @@ class Interpreter<H extends ComptimeHost> {
       if (local === undefined || !this.frames[f]!.locals.has(local))
         throw stopped("comptime.runtimeTarget", [target.name], span(target));
       const held = this.frames[f]!.locals.get(local);
-      if (isPlace(held)) return held;
+      if (isPlace(held) && !whole) return held;
       return { kind: "place", of: "local", frame: f, local, path: [] };
     }
     if (target.kind === "member" && this.inst(f).setters.has(target)) {
@@ -2915,7 +2923,7 @@ class Interpreter<H extends ComptimeHost> {
       const holder = this.readValue(base);
       if (isRecord(holder)) {
         const held = holder.fields.get(target.name);
-        if (isPlace(held)) return held;
+        if (isPlace(held) && !whole) return held;
         return this.extend(base, { kind: "field", name: target.name });
       }
       // A part of a value that isn't an object's, like an array's length, which is only read.
@@ -4286,10 +4294,18 @@ function checkedIndex<S extends Span>(
     );
 }
 
+// Whether a type is a `Mut`, or an Option of one.
 function mutable(typing: Ref<Typing>, t: Type | undefined): boolean {
   if (t === undefined || typeof t === "string") return false;
+  const lent = typing.optionRef(t);
+  if (lent !== undefined) return typing.rec(lent).mutable;
   const r = typing.rec(t);
   return r.kind === "ref" && r.mutable;
+}
+
+// Whether a value is an empty Option, through any union tag it is in.
+function empty(v: Ref<Value>): boolean {
+  return isMember(v) ? empty(payload(v)) : v === null || v === undefined;
 }
 
 // The kind of a type's record, for a type that has one.
@@ -4319,6 +4335,13 @@ function retag(
 ): Value {
   // A `Mut` held in a field stays the place it points at.
   if (isPlace(value)) return value;
+  // An Option of a reference that isn't empty is what the reference points to, as a reference is.
+  const [lent, into] = [typing.optionRef(from), typing.optionRef(to)];
+  if ((lent !== undefined || into !== undefined) && !empty(value)) {
+    const was = lent !== undefined ? typing.rec(lent).to : from;
+    const wanted = into !== undefined ? typing.rec(into).to : to;
+    return retag(typing, value, was, wanted);
+  }
   const toKind = kindOf(typing, to);
   if (to === undefined || from === to)
     return toKind === "union" ? value : unwrapped(value);
@@ -4617,6 +4640,13 @@ export function memberOf(
   value: Ref<Value>,
   union: UnionType,
 ): Type {
+  const lent = typing.optionRef(union);
+  if (lent !== undefined && !empty(value)) {
+    const to = typing.rec(lent).to;
+    return kindOf(typing, to) === "union"
+      ? memberOf(typing, value, to as UnionType)
+      : to;
+  }
   const m = membersOf(typing, union);
   if (isMember(value) && m.includes(value.type)) return value.type;
   if (isMember(value)) return memberOf(typing, payload(value), union);

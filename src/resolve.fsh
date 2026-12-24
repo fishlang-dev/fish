@@ -1196,6 +1196,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       : t;
   }
 
+  // A function that a function type or an interface's method gives back is a stored callable too,
+  // as one a declared function returns is.
+  /** @throws {CompileError} */
+  private givenBack(this: Mut<this>, node: Ref<TypeNode>): Type {
+    const t = this.resolveType(node);
+    const r = this.recOf(t);
+    return r?.kind === "function" && r.generic === undefined
+      ? this.host.tables.typing.stored(t)
+      : t;
+  }
+
   // What a function type's `throws` clause names, as a declared function's may name.
   /** @throws {CompileError} */
   private thrownBy(
@@ -1418,7 +1429,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
           let params: Type[] = [];
           for (const p of t.params) names.push(signatureName(p));
           for (const p of t.params) params.push(this.callbackParam(p));
-          const returns = this.resolveType(t.returns);
+          const returns = this.givenBack(t.returns);
           fn = this.host.tables.typing.functionType(names, params, returns);
         } finally {
           this.host.resolverState.scope = outer;
@@ -1441,7 +1452,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         this.host.tables.typing.setRec(fn, r);
         return fn;
       }
-      const returns = this.resolveType(t.returns);
+      const returns = this.givenBack(t.returns);
       let names: string[] = [];
       for (const p of t.params) names.push(signatureName(p));
       let params: Type[] = [];
@@ -3139,7 +3150,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       try {
         for (let k: usize = self ? 1 : 0; k < m.params.length; k++)
           params.push(this.paramType(m.params[k]!));
-        result = this.resolveType(returns);
+        // What a JS method gives back is JS's own.
+        result =
+          i.js !== undefined
+            ? this.resolveType(returns)
+            : this.givenBack(returns);
         if (m.throws !== undefined) throws = this.resolveType(m.throws);
       } finally {
         this.host.resolverState.scope = outer;
@@ -3279,7 +3294,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     );
     try {
       for (const p of m.params) params.push(this.paramType(p));
-      result = this.resolveType(m.returns!);
+      result = this.givenBack(m.returns!);
       if (m.throws !== undefined) throws = this.resolveType(m.throws!);
     } finally {
       this.host.resolverState.scope = outer;
