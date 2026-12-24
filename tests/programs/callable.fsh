@@ -407,3 +407,29 @@ function main() {
   const f: () => void = async () => console.log("ran");
   f();
 }
+// case: callable_from_each_holder
+type Op = { kind: "run"; f: () => i64 } | { kind: "no" };
+function main(): void {
+  const xs: (() => i64)[] = [() => 1, () => 2];
+  for (const f of xs) console.log(f(), f());
+  const m = new Map<string, () => i64>([["a", () => 3]]);
+  for (const [k, f] of m) console.log(k, f());
+  const pairs: [string, () => i64][] = [["b", () => 4]];
+  for (const [k, f] of pairs) console.log(k, f());
+  const os: { run: () => i64 }[] = [{ run: () => 5 }];
+  for (const o of os) console.log(o.run());
+  const ops: Op[] = [{ kind: "run", f: () => 6 }, { kind: "no" }];
+  for (const o of ops) {
+    console.log(match (o) {
+      case { kind: "run", f } => f(),
+      case { kind: "no" } => 0,
+    });
+  }
+}
+// expect: 1 1
+// expect: 2 2
+// expect: a 3
+// expect: b 4
+// expect: 5
+// expect: 6
+// expect: 0

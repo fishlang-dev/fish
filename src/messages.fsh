@@ -2488,6 +2488,8 @@ export const ENGLISH: Record<string, string> = {
   "control.var": "'var' is not supported; use 'let' or 'const'",
   "control.yieldAssign":
     "'yield' can only be assigned with '=' to a variable or a field for now; yield into a 'const' first, then use it",
+  "control.yieldClosures":
+    "this generator already yields another function; write its return type, like '{0}<{1}>', to yield both",
   "control.yieldNeedsValue":
     "a generator's 'yield' gives a value, like 'yield x;'",
   "control.yieldSentType":

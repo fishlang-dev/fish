@@ -1834,7 +1834,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
               "unsupported.generatorsReturningReferences",
               written,
             );
-          returned = r;
+          returned = this.host.tables.typing.stored(r);
         }
       }
       const sends =
@@ -1844,10 +1844,15 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
           "unsupported.referencesSentIntoGenerators",
           t.args[2]!,
         );
-      const yields = this.resolveType(t.args[0]!);
+      // What a generator yields, returns or is sent is a value it holds, so a function type there
+      // is a stored callable.
+      const of = this.resolveType(t.args[0]!);
+      const yields = this.host.tables.typing.stored(of);
+      const sent =
+        sends === undefined ? undefined : this.host.tables.typing.stored(sends);
       return t.name === "Generator"
-        ? this.host.tables.typing.generatorInterface(yields, sends, returned)
-        : this.host.tables.typing.asyncGeneratorInterface(yields, sends);
+        ? this.host.tables.typing.generatorInterface(yields, sent, returned)
+        : this.host.tables.typing.asyncGeneratorInterface(yields, sent);
     }
     if (t.name === "Option") {
       if (t.args.length !== 1)
@@ -2057,11 +2062,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
           t.start,
           t.end,
         );
+      const gives = this.host.tables.typing.stored(args[0]!);
       if (t.name.startsWith("Async"))
-        return this.host.tables.typing.asyncGeneratorInterface(args[0]!);
+        return this.host.tables.typing.asyncGeneratorInterface(gives);
       return t.name === "Iterable"
-        ? this.host.tables.typing.iterableInterface(args[0]!)
-        : this.host.tables.typing.generatorInterface(args[0]!);
+        ? this.host.tables.typing.iterableInterface(gives)
+        : this.host.tables.typing.generatorInterface(gives);
     }
     if (t.name === "this")
       throw catalogued("E0105", "resolve.thisType", [], t.start, t.end);
