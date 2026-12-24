@@ -679,10 +679,25 @@ static void fsh_panic_hook_run(void) {
   free(frames);
 }
 
-_Noreturn void fsh_rt_panic(const char *message) {
+// Unwinds a panic already reported to whoever catches it, or ends the program.
+static _Noreturn void fsh_unwind(void) {
 #ifndef __wasi__
   static _Thread_local struct _Unwind_Exception exception;
 #endif
+#ifndef __wasi__
+  exception.exception_class = 0x46495348; // "FISH"
+#ifdef FSH_ASAN
+  // The frames unwound never return, so ASan clears what it marked in them, as it does for a
+  // throw it intercepts; the pads would run on a stack it still calls poisoned.
+  __asan_handle_no_return();
+#endif
+  _Unwind_ForcedUnwind(&exception, fsh_unwound, NULL);
+#endif
+  fsh_panic_began = 1;
+  exit(101);
+}
+
+_Noreturn void fsh_rt_panic(const char *message) {
   if (!fsh_reason_given) {
     const char *nl = strncmp(message, "panicked ", 9) == 0 ? strchr(message, '\n') : NULL;
     const char *reason = nl ? nl + 1 : message;
@@ -753,17 +768,24 @@ _Noreturn void fsh_rt_panic(const char *message) {
     fsh_panic_began = 1;
     exit(101);
   }
-#ifndef __wasi__
-  exception.exception_class = 0x46495348; // "FISH"
-#ifdef FSH_ASAN
-  // The frames unwound never return, so ASan clears what it marked in them, as it does for a
-  // throw it intercepts; the pads would run on a stack it still calls poisoned.
-  __asan_handle_no_return();
-#endif
-  _Unwind_ForcedUnwind(&exception, fsh_unwound, NULL);
-#endif
-  fsh_panic_began = 1;
-  exit(101);
+  fsh_unwind();
+}
+
+// Keeps in `first` the reason of the panic just caught, or unwinding here, unless it holds an
+// earlier one's.
+void fsh_rt_cancel_failed(char **first) {
+  if (!*first) *first = strdup(fsh_reason);
+}
+
+// Once every sibling is cancelled: the first panic's reason is the one reported, and it goes on
+// unwinding, by the caller's own pad when that is `padding`.
+void fsh_rt_cancel_end(char **first, int32_t padding) {
+  if (!*first) return;
+  fsh_panic_reason(*first, strlen(*first));
+  fsh_reason_given = 0;
+  free(*first);
+  *first = NULL;
+  if (!padding) fsh_unwind();
 }
 
 typedef struct { char *data; int64_t length; int64_t capacity; } fsh_array;

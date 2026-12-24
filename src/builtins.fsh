@@ -3279,7 +3279,7 @@ export class Builtins<C extends Context> {
   }
 
   // `handle.join()`: the task's handle, awaited as giving its value or throwing a TaskPanic.
-  // `handle.abort()` drops the task where it waits, through a borrow of the handle.
+  // `handle.abort()` cancels the task where it waits, through a borrow of the handle.
   /** @throws {CompileError} */
   handleCall(
     this: Mut<this>,

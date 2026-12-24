@@ -160,7 +160,7 @@ export class Dynamic<H extends CodegenHost> {
       this.host.tables.typing.rec(t).which === "TaskGroup"
     ) {
       const future = this.host.valueType(e.args[0]!) as FutureType;
-      const [poll, drop, dropOutput] = this.host.taskGlue(future);
+      const [poll, drop, dropOutput] = this.host.taskGlue(future, true);
       const frame = this.host.alloca(this.host.llvm(future));
       const line6 = `store ${this.host.llvm(future)} ${this.transfers().owned(e.args[0]!)}, ptr ${frame}`;
       this.host.emit(line6);

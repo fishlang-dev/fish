@@ -1079,7 +1079,9 @@ static void fsh_js_file_settled(JSContext *cx, fsh_js_file *f, int32_t outcome, 
   fsh_rt_free(f->bytes.data);
 }
 
-static int32_t fsh_js_file_poll(fsh_task *task, void *frame) {
+// Nothing holds its handle, so it is never aborted.
+static int32_t fsh_js_file_poll(fsh_task *task, void *frame, int32_t aborted) {
+  (void)aborted;
   fsh_js_file *f = frame;
   fsh_array out = { 0 };
   fsh_str *parts[4] = { 0 };

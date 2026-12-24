@@ -3,8 +3,8 @@ void fsh_rt_handle_retain(fsh_task *t) {
   if (t) __atomic_fetch_add(&t->refs, 1, __ATOMIC_RELAXED);
 }
 
-// 'handle.abort()': the task is dropped where it waits, at its next poll, which a wake brings on
-// now unless it is being polled, and ends aborted; a finished task is left as it is. As tokio's
+// 'handle.abort()': the task is cancelled where it waits, running each `finally` it is inside, then
+// dropped, at its next poll, which a wake brings on now unless it is being polled, and ends aborted; a finished task is left as it is. As tokio's
 // abort, a task can't be stopped in the middle of a poll, nor a blocking one once it runs.
 void fsh_rt_task_abort(fsh_task *t) {
   if (!t) return;

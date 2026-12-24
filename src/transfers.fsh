@@ -180,6 +180,18 @@ export class Transfers<H extends CodegenHost> {
   ): void {
     const padding = this.host.padding;
     this.host.padding = true;
+    let thrown = caught;
+    let kept = "";
+    if (hooks.after !== undefined || hooks.unwound !== undefined) {
+      // A cancel run here may catch a panic of its own, and a pad loses half of a pair carried in.
+      kept = this.host.alloca("{ ptr, i32 }");
+      this.host.emit(`store { ptr, i32 } ${caught}, ptr ${kept}`);
+      // At -O0 on AArch64, LLVM reads a function's second argument in a pad from the register the
+      // unwinder wrote over; in a block after it, from the stack.
+      const work = this.host.label();
+      this.host.emit(`br label %${work}`);
+      this.host.startBlock(work);
+    }
     hooks.after?.(this.host);
     hooks.unwound?.(this.host);
     for (let i = held.length; i > 0; i--) {
@@ -192,7 +204,11 @@ export class Transfers<H extends CodegenHost> {
     }
     this.drop(0);
     this.host.padding = padding;
-    this.host.emit(`resume { ptr, i32 } ${caught}`);
+    if (kept !== "") {
+      thrown = this.host.temp();
+      this.host.emit(`${thrown} = load { ptr, i32 }, ptr ${kept}`);
+    }
+    this.host.emit(`resume { ptr, i32 } ${thrown}`);
   }
 
   // What `as`, `satisfies` and `unsafe` wrappers that convert nothing wrap.

@@ -447,6 +447,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   sharedRefs = new Set<string>();
   // An async function's loops whose back-edges lend nothing, so a task may stop there.
   preempts = new Set<usize>();
+  // How many `finally` blocks enclose the statement being checked.
+  finalizing: usize = 0;
   // Active fresh `match` expressions whose temporary subject is dropped when the match ends.
   matchTemps: { place: string; start: usize; end: usize }[] = [];
   // The names pointing into a subject a paused match keeps, and what took a copy of one, with the
@@ -1807,13 +1809,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // Whether a task may stop at a loop's back-edge, at `at`, to let others run: in a written async
-  // function, not a generator, with nothing lent that is used after.
+  // function, not a generator, with nothing lent that is used after. Not in a `finally`, which a
+  // cancel runs to its end with no later poll to go on in.
   preemptible(cx: Ref<MoveCx<T, B, I>>, at: usize): boolean {
     if (
       this.state === null ||
       cx.f.async !== true ||
       cx.f.generator === true ||
-      cx.f.start >= STD_BASE
+      cx.f.start >= STD_BASE ||
+      this.finalizing > 0
     )
       return false;
     for (const loan of this.state.loans.values())
@@ -7697,7 +7701,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           ? s.block[s.block.length - 1]!.end
           : s.start;
     this.dropped(cx, gone, tail);
+    this.finalizing++;
     this.statements(cx, s.finalizer!);
+    this.finalizing--;
     ends.push([join(from, null), join(this.state, null)]);
     return join(this.state, null);
   }
