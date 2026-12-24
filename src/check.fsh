@@ -81,7 +81,7 @@ import {
   type Suppression,
 } from "./suppress.fsh";
 import { bindings, lowerPattern, made } from "./match.fsh";
-import { needsDrop, PlaceFaults, Places } from "./places.fsh";
+import { needsDrop, PlaceFaults, Places, type Given } from "./places.fsh";
 import {
   inferable,
   inferModes,
@@ -190,6 +190,7 @@ import {
   GIVEN_SENT_HAS,
   FRAME_AT,
   KEPT_SUBJECT,
+  LOOP_OWN,
   idOf,
   TypeSet,
   TypeMap,
@@ -527,6 +528,7 @@ function copyScope(scope: Ref<Map<string, Type>>): Map<string, Type> {
 // array's layout that owns nothing, so dropping the frame leaves the array to its owner, and
 // moving the generator doesn't leave a pointer to the frame behind.
 function iterated(tables: Mut<Tables>, id: InstanceId, e: Ref<Expr>): Type {
+  const chosen = chosenIn(tables, id, e) !== undefined;
   if (loopedInPlace(tables, id, e))
     return tables.typing.refType(
       tables.arenas.instanceOf(id).types.get(e)!,
@@ -536,13 +538,14 @@ function iterated(tables: Mut<Tables>, id: InstanceId, e: Ref<Expr>): Type {
   const type = instance.coercions.get(e) ?? instance.types.get(e)!;
   if (typeof type === "string") return type;
   const r = tables.typing.rec(type);
+  if (chosen && r.kind === "fixed") return tables.typing.refType(type, false);
   // A Map or a Set it borrows is kept as its table's pointer, owning nothing.
   if (r.kind === "map")
-    return borrowed(instance, e) || type !== instance.types.get(e)
+    return chosen || borrowed(instance, e) || type !== instance.types.get(e)
       ? tables.typing.refType(type, false)
       : type;
   // One reached through a reference a call gave is read where that points, as one named is.
-  const lent = tables.typing.kindOf(instance.types.get(e)) === "ref";
+  const lent = chosen || tables.typing.kindOf(instance.types.get(e)) === "ref";
   if (r.kind !== "array" || !(lent || borrowed(instance, e))) return type;
   const element = tables.typing.refType(r.element, false);
   return tables.typing.objectType([
@@ -570,6 +573,25 @@ function loopedInPlace(
     instance.concrete,
     faults,
   ).loopsInPlace(e);
+}
+
+// What a choice may give that is read where it lives, as `Places` says.
+function chosenIn(
+  tables: Mut<Tables>,
+  id: InstanceId,
+  e: Ref<Expr>,
+): Given | undefined {
+  const instance = tables.arenas.instanceOf(id);
+  let faults = new PlaceFaults();
+  return new Places(
+    tables.typing,
+    tables.arenas,
+    instance,
+    tables.boxedMembers,
+    tables.refinedAs,
+    instance.concrete,
+    faults,
+  ).given(e);
 }
 
 // A generator's frame, everything it keeps between `next()` calls: its state, its parameters
@@ -740,6 +762,9 @@ function frameOf(
       } else {
         fields.push({ name: "loop", type: kept });
         fields.push({ name: "at", type: "i64" });
+        if (viaIterator === undefined)
+          for (const own of chosenIn(tables, id, s.right)?.made ?? [])
+            fields.push({ name: LOOP_OWN, type: own.type });
       }
     }
     loops.set(s, at);
@@ -867,6 +892,7 @@ function lendsWhilePaused(
   id: InstanceId,
   e: Ref<Extract<Expr, { kind: "match" }>>,
 ): boolean {
+  if (chosenIn(tables, id, e.subject) !== undefined) return false;
   const inst = tables.arenas.instanceOf(id);
   if (
     !needsDrop(tables.typing, inst.types.get(e.subject)) ||

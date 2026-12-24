@@ -436,6 +436,10 @@ export const FRAME_AT = "frame at";
 // The frame field owning a match's subject kept outside the frame, as the one element of an array.
 export const KEPT_SUBJECT = "kept subject";
 
+// The frame field of a value made by a loop's choice of what to run over, which the loop owns. A
+// loop's come after its position, in the order `Places.given` finds them.
+export const LOOP_OWN = "loop own";
+
 export const INTEGERS: Record<Integer, { bits: usize; signed: boolean }> = {
   i8: { bits: 8, signed: true },
   i16: { bits: 16, signed: true },
