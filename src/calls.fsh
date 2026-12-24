@@ -853,13 +853,7 @@ export class Calls<C extends Context> {
         e.start,
         e.end,
       );
-    // The prelude holds std's TLS helper, so a program would otherwise reach it; only std calls it.
-    const stdOnly =
-      callee.kind === "ident" &&
-      callee.name === "__tlsClient" &&
-      e.start < STD_BASE &&
-      stdModuleAt(this.ctx.tables().files, e.start) === undefined;
-    if (target === undefined || stdOnly) {
+    if (target === undefined) {
       if (
         callee.kind === "ident" &&
         this.ctx.byName().has(`const ${callee.name}`)
@@ -2575,6 +2569,7 @@ export class Calls<C extends Context> {
       throw unsupported("unsupported.optionalIndexExpressions", e);
     const parts = { ...e };
     const tables = this.ctx.tables();
+    if (name.startsWith("__")) tables.keyed.add(e.end);
     tables.rewrites.replace(e, {
       id: 0,
       kind: "member",

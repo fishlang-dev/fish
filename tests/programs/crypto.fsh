@@ -170,6 +170,33 @@ function main() {
   console.log(createHmac("sha256", "key").update("The quick brown fox").digest("base64url"));
   console.log(createHmac("sha1", "k".repeat(100)).update("x").digest("hex"));
 }
+// case: crypto_hash_class
+// expect: true true
+// expect: true true
+// 'new Hash' takes what createHash and createHmac do, and a copy goes on apart from its original.
+import { createHash, createHmac, Hash } from "node:crypto";
+function main() {
+  console.log(
+    new Hash("sha384").update("ab").digest("hex") === createHash("sha384").update("ab").digest("hex"),
+    new Hash("sha1", "key").update("ab").digest("hex") === createHmac("sha1", "key").update("ab").digest("hex"),
+  );
+  let mac = new Hash("sha512", "key");
+  mac.update("a");
+  let copy = mac.copy();
+  copy.update("b");
+  console.log(
+    copy.digest("hex") === createHmac("sha512", "key").update("ab").digest("hex"),
+    mac.digest("hex") === createHmac("sha512", "key").update("a").digest("hex"),
+  );
+}
+// case: crypto_hash_class_state
+// error: expected 1-2 arguments, but got 3
+// The state C reads is the runtime's own, never one a program gives.
+import { Hash } from "node:crypto";
+function main() {
+  let h = new Hash(0, [1], [1, 2, 3]);
+  h.update("abc");
+}
 // case: crypto_create_hash_pieces
 // expect: true true true
 // expect: true true

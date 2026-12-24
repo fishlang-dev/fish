@@ -469,6 +469,10 @@ export function declareClass(
   }
   if (ctor !== undefined && ctor.throws !== undefined)
     ctorBody.throws = cloneTypeNode(ctor.throws);
+  for (const m of node.members)
+    if (m.kind === "constructor")
+      if (m.modifiers.includes("private")) ctorBody.access = "private";
+      else if (m.modifiers.includes("protected")) ctorBody.access = "protected";
   // As in TypeScript, `new C()` is a use of a deprecated class as much as of its constructor.
   const deprecated = deprecation(
     node.name,
@@ -1740,7 +1744,13 @@ function inheritConstructor(
     { id: nextId(tables.ids), kind: "expr", expr: call, ...span },
   ];
   for (const st of c.prelude) body.push(cloneStmt(st));
+  const { access, declared } = tables.arenas.bodyOf(base.constructor);
+  const declaring = declared ?? base.type;
   let ctor = tables.arenas.bodyMut(ctorId);
+  if (access !== undefined) {
+    ctor.access = access;
+    ctor.declared = declaring;
+  }
   if (scope !== undefined) ctor.scope = scope;
   ctor.params = params;
   const tree = ctor.tree;

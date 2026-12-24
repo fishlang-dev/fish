@@ -81,6 +81,7 @@ import {
   STD_MODULES,
   STD_NAME_ONLY,
   STD_ONLY,
+  STD_SOURCE,
   STD_VALUES,
   stdModule,
   stdModuleNames,
@@ -102,6 +103,7 @@ import {
 } from "./namespaces.fsh";
 import {
   bindings,
+  boundNames as boundIn,
   Edits,
   isEncoding,
   joined,
@@ -194,6 +196,9 @@ export type Module = {
   spaced?: true;
   stripped?: true;
   embedded?: true;
+  // Whether it is a program's file with macros or decorators, which may still declare or drop names
+  // it uses.
+  expands?: true;
 };
 // `packages`: each package specifier the program imports, by the directory its import resolves
 // from, its index naming it in the bundle.
@@ -447,7 +452,14 @@ class Loader {
         cx.session.build !== undefined
           ? buildFor(cx.session.build, undefined, cx.session.build!.release)
           : { triple: "", release: false, flags: [] };
-      return this.visit(cx, read, "std:build", buildModule(info), "std:build");
+      return this.visit(
+        cx,
+        read,
+        "std:build",
+        buildModule(info),
+        "std:build",
+        true,
+      );
     }
     const text = STD_MODULES[name];
     return this.visit(
@@ -456,6 +468,7 @@ class Loader {
       `std:${name}`,
       text !== undefined ? text : "",
       name === "Bun" ? "bun" : name.startsWith("bun:") ? name : `std:${name}`,
+      true,
     );
   }
 
@@ -466,9 +479,11 @@ class Loader {
     read: Ref<Reader>,
     path: string,
     text: string,
-    file: string,
+    name: string,
+    std = false,
   ): Module {
-    const std = path.startsWith("std:");
+    // A program's own file may be named `std:x.fsh`; its key is a full path, and it is shown apart.
+    const file = !std && name.startsWith("std:") ? `./${name}` : name;
     const memory = path.startsWith(MEMORY) || path === BUILD_MODULE;
     if (!std && !memory) cx.looked.push(resolve(path));
     const key = std || memory ? path : realpathSync(path);
@@ -522,6 +537,9 @@ class Loader {
     if (!std) lowerMemos(cx, parsed, text, base);
     if (!std) lowerStates(cx.ids, parsed);
     const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
+    const late = parsed.some((s) => decorated(s));
+    if (!std && !cx.session.engineHook)
+      refuseStdNames(parsed, text, base, late ? "macros" : "all");
     if (lowered !== undefined)
       for (const [path, space] of lowered.spaces)
         for (const m of space.members)
@@ -571,6 +589,7 @@ class Loader {
       globals: new Map<string, Module>(),
       pkg,
     };
+    if (late && !std) made.expands = true;
     if (lowered !== undefined) {
       made.spaces = lowered.exported;
       made.spaced = true;
@@ -737,11 +756,18 @@ class Loader {
     specifier: string,
     importing: Ref<Stmt[]>,
   ): Module {
-    const std = path.startsWith("std:");
+    const std = key.startsWith("std:");
     if (specifier === "std:engine") {
       if (!cx.session.engineHook)
         throw catalogued("E0903", "modules.engineHook", [], s.start, s.end);
-      return this.visit(cx, read, "std:engine", ENGINE_HOOK, "std:engine");
+      return this.visit(
+        cx,
+        read,
+        "std:engine",
+        ENGINE_HOOK,
+        "std:engine",
+        true,
+      );
     }
     if (path === BUILD_MODULE && stdModule(specifier) === undefined)
       throw new CompileError(
@@ -1042,7 +1068,7 @@ class Loader {
       for (const w of made.warnings) all.push(w.clone());
       cx.editionWarnings = all;
     }
-    return this.visit(cx, read, "std:i18n", made.text, "std:i18n");
+    return this.visit(cx, read, "std:i18n", made.text, "std:i18n", true);
   }
 
   // The relative specifier `specifier` stands for under the `[paths]` of the package holding `path`.
@@ -2500,9 +2526,8 @@ function specifierAt(s: Ref<Stmt>, name: string): Span {
   return { start: s.start, end: s.end };
 }
 
-// The std modules a file uses as globals: a member of a std module's name, as `os.hostname`,
-// where the file neither declares nor imports that name.
-function globalsIn(statements: Ref<Stmt[]>): string[] {
+// The names a file declares or imports at its top level.
+function topNames(statements: Ref<Stmt[]>): Set<string> {
   let bound = new Set<string>();
   for (const s of statements) {
     if (s.kind === "import") {
@@ -2513,8 +2538,191 @@ function globalsIn(statements: Ref<Stmt[]>): string[] {
           bound.add(sp.alias !== undefined ? sp.alias : sp.name);
     } else if (s.kind === "export")
       for (const n of namesOf(s.body)) bound.add(n);
+    else if (s.kind === "exportDefault" && s.declaration !== undefined)
+      for (const n of namesOf(s.declaration)) bound.add(n);
     else for (const n of namesOf(s)) bound.add(n);
   }
+  return bound;
+}
+
+// Whether std declares `name` for its own code, or the checker knows it by name there.
+function namedInStd(name: string): boolean {
+  const names = (text: string): boolean => {
+    for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1))
+      if (
+        !/^[\w$]/.test(text.slice(at + (name.length as i64))) &&
+        !(at > 0 && /[\w$]/.test(text[(at - 1) as usize]))
+      )
+        return true;
+    return false;
+  };
+  return (
+    names(STD_SOURCE) || Object.values(STD_MODULES).some((text) => names(text))
+  );
+}
+
+// The start of each family of std's own helpers that JSX, derives, actors and lifted tests name in
+// the code they write. A program's macros can name them too, so none may take an address or a handle.
+const WRITTEN = [
+  "__html",
+  "__bin",
+  "__mp",
+  "__cbor",
+  "__pack",
+  "__prop",
+  "__actor",
+  "__Actor",
+  "__FatalTextDecoder",
+];
+
+// Whether `name` is of one of those families.
+export function isWritten(name: string): boolean {
+  return name.startsWith("__") && WRITTEN.some((w) => name.startsWith(w));
+}
+
+// Finds where code names what std keeps to itself without importing it, as `__tlsClient`, which a
+// section of std puts in every file's reach: a name starting `__` that the code declares nowhere.
+class StdNames implements Scoping {
+  // The file's text and where it starts in the program, which tell a name the program wrote from
+  // one the parser did, as JSX's helpers.
+  src: string;
+  base: usize;
+  // The names declared at the file's top level.
+  given: Set<string>;
+  // Whether macros have run, so a name not in the text may be one's.
+  expanded: boolean;
+  // Local types, type parameters and the names 'infer' and mapped types bind, which a scoped walk
+  // doesn't keep.
+  types: Set<string> = new Set<string>();
+  found: { name: string; at: Span } | undefined = undefined;
+
+  constructor(src: string, base: usize, given: Set<string>, expanded: boolean) {
+    this.src = src;
+    this.base = base;
+    this.given = given;
+    this.expanded = expanded;
+  }
+
+  matters(name: string): boolean {
+    return name.startsWith("__");
+  }
+
+  stopped(): boolean {
+    return this.found !== undefined;
+  }
+
+  visit(this: Mut<this>, x: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean {
+    if (x.of === "matchArm") {
+      const { pattern, guard, body } = x.node;
+      const inner = joined(hidden, bindings(pattern));
+      if (guard !== undefined)
+        scopedWalk(this, { of: "expr", node: guard }, inner);
+      if (body.kind === "block")
+        scopedWalk(this, { of: "stmt", node: body }, inner);
+      else scopedWalk(this, { of: "expr", node: body }, inner);
+      return true;
+    }
+    if (x.of === "objectProp") {
+      const p = x.node;
+      if (p.kind === "shorthand") this.named(p.name, p, hidden);
+    } else if (x.of === "typeNode") {
+      const t = x.node;
+      if (t.kind === "ref" && !this.types.has(t.name) && this.wrote(t.name, t))
+        this.named(t.name, t, hidden);
+    } else if (x.of === "expr") {
+      const e = x.node;
+      if (e.kind === "ident") {
+        if (this.wrote(e.name, e)) this.named(e.name, e, hidden);
+      } else if (e.kind === "destructure") {
+        let targets: { name: string; start: usize; end: usize }[] = [];
+        boundIn(e.pattern, targets);
+        for (const t of targets) this.named(t.name, t, hidden);
+      }
+    } else if (x.of === "stmt") {
+      const s = x.node;
+      if (s.kind === "exportNamed" && s.module === undefined)
+        for (const sp of s.specifiers) this.named(sp.name, sp, hidden);
+      // A `matches` test binds its names in the branch it proves alone.
+      if (s.kind === "if" && s.cond.kind === "matchesPattern") {
+        const inner = joined(hidden, bindings(s.cond.pattern));
+        scopedWalk(this, { of: "expr", node: s.cond }, hidden);
+        scopedWalk(this, { of: "stmts", node: s.then }, inner);
+        if (s.else !== undefined)
+          scopedWalk(this, { of: "stmts", node: s.else! }, hidden);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  wrote(name: string, at: Ref<Span>): boolean {
+    if (!name.startsWith("__")) return false;
+    if (
+      at.start >= this.base &&
+      this.src.startsWith(name, (at.start - this.base) as i64)
+    )
+      return true;
+    return this.expanded && !isWritten(name);
+  }
+
+  named(
+    this: Mut<this>,
+    written: string,
+    at: Ref<Span>,
+    hidden: Ref<Set<string>>,
+  ): void {
+    if (this.found !== undefined || !written.startsWith("__")) return;
+    const name = written.split(".")[0]!;
+    if (hidden.has(name) || this.given.has(name) || !namedInStd(name)) return;
+    this.found = { name, at: { start: at.start, end: at.end } };
+  }
+
+  statement(this: Mut<this>, s: Ref<Stmt>): void {
+    walk({ of: "stmt", node: s }, (x) => {
+      if (x.of === "typeParam") this.types.add(x.node.name);
+      if (x.of === "typeNode") {
+        const t = x.node;
+        if (t.kind === "infer" || t.kind === "mapped") this.types.add(t.name);
+      }
+      if (x.of !== "stmt") return;
+      const d = x.node;
+      if (d.kind === "typeAlias" || d.kind === "interface")
+        this.types.add(d.name);
+    });
+    scopedWalk(this, { of: "stmt", node: s }, new Set<string>());
+  }
+}
+
+// Refuses a file naming what std keeps to itself: all of it, or its "macros" alone, as they may yet
+// declare or drop names the rest uses, or, once "expanded", what they made too.
+/** @throws {CompileError} */
+export function refuseStdNames(
+  code: Ref<Stmt[]>,
+  text: string,
+  base: usize,
+  part: "all" | "macros" | "expanded",
+): void {
+  if (part !== "expanded" && !/\b__[A-Za-z]/.test(text)) return;
+  let w = new StdNames(text, base, topNames(code), part === "expanded");
+  // A macro or a lint is gone once it has run, and with it what its name hides.
+  for (const s of code) {
+    const d = innerOf(s);
+    if (d.kind === "function" && d.macro) w.given.delete(d.name);
+  }
+  for (const s of code) {
+    const d = innerOf(s);
+    if (part !== "macros" || (d.kind === "function" && d.macro)) w.statement(s);
+  }
+  if (w.found !== undefined) {
+    const { name, at } = w.found!;
+    throw catalogued("E0401", "modules.stdName", [name], at.start, at.end);
+  }
+}
+
+// The std modules a file uses as globals: a member of a std module's name, as `os.hostname`,
+// where the file neither declares nor imports that name.
+function globalsIn(statements: Ref<Stmt[]>): string[] {
+  const bound = topNames(statements);
   let found: string[] = [];
   let seen = new Set<string>();
   walk({ of: "stmts", node: statements }, (x) => {
@@ -2647,9 +2855,17 @@ function nearFile(path: string, specifier: string): string {
 // A top-level declaration, under the name it has program-wide. A `fixed` one keeps its name: a C
 // function, which two files may both declare, and the entry's `main` and exported functions.
 // `file` is the index of the file declaring it, which with its name tells it from any other.
-type Decl = { name: string; unique: string; fixed: boolean; file: usize };
+// `type`: a program's own type starting '__', always told apart, since a value of its name may be std's.
+type Decl = {
+  name: string;
+  unique: string;
+  fixed: boolean;
+  file: usize;
+  type: boolean;
+};
 // What an import binds: the module's index among the program's, and the name it exports.
-type Import = { from: usize; name: string; at: Span };
+// `made`: linking wrote it, as for `process.env.HOME = v`, so it may name what std keeps to itself.
+type Import = { from: usize; name: string; at: Span; made: boolean };
 export type Linked = {
   path: string;
   file: string;
@@ -2698,6 +2914,10 @@ export function flatten(
     for (const [alias, imp] of l.imports) {
       const name = imp.name;
       const at: Ref<Span> = imp.at;
+      if (!imp.made && !l.path.startsWith("std:")) {
+        const kept = keptByStd(all, imp.from, name, new Set<string>());
+        if (kept !== undefined) throw stdInternal(kept!.name, kept!.file, at);
+      }
       if (l.own.has(alias))
         throw catalogued(
           "E0907",
@@ -2762,7 +2982,12 @@ export function flatten(
           name,
           hidden !== ""
             ? hidden
-            : didYouMean(name, [...all[imp.from]!.exports.keys()]),
+            : didYouMean(
+                name,
+                [...all[imp.from]!.exports.keys()].filter(
+                  (e) => !e.startsWith("__"),
+                ),
+              ),
         ],
         at.start,
         at.end,
@@ -2920,6 +3145,7 @@ export function reparsedFile(
   // What a macro made of the file is in the program, which the file as written isn't.
   if (parsed.some((s) => decorated(s)))
     return { statements: [], fallback: "the file has decorators or macros" };
+  refuseStdNames(parsed, text, m.base, "all");
   const known = m.targets.ids();
   let at: usize = 0;
   for (let i: usize = 0; i < parsed.length; i++) {
@@ -3056,7 +3282,7 @@ function uniquesOf(links: Ref<Linked[]>): string {
 // Whether two links of a file declare, import and export the same names.
 function sameLink(a: Ref<Linked>, b: Ref<Linked>): boolean {
   const own = (l: Ref<Linked>) =>
-    [...l.own].map(([n, d]) => `${n}=${d.name}:${d.fixed}`).join(",");
+    [...l.own].map(([n, d]) => `${n}=${d.name}:${d.fixed}:${d.type}`).join(",");
   const imports = (l: Ref<Linked>) =>
     [...l.imports].map(([n, i]) => `${n}=${i.from}.${i.name}`).join(",");
   const exports = (l: Ref<Linked>) =>
@@ -3091,7 +3317,7 @@ function settledUniques(all: Mut<Linked[]>): Set<string> {
           !sameDecl(local(all, o.index, d.name, new Set<string>()), d),
       );
       const unique =
-        d.fixed || (!elsewhere && !taken.has(d.name))
+        !d.type && (d.fixed || (!elsewhere && !taken.has(d.name)))
           ? d.name
           : apart(d.name, li);
       taken.add(unique);
@@ -3100,6 +3326,7 @@ function settledUniques(all: Mut<Linked[]>): Set<string> {
         unique,
         fixed: d.fixed,
         file: d.file,
+        type: d.type,
       });
     }
   }
@@ -3189,6 +3416,48 @@ function exported(
   return undefined;
 }
 
+// The std module, and its name starting `__`, that `name` exported by the module at `m` comes from, if
+// it does: directly, or passed on by files of the program under any name.
+function keptByStd(
+  all: Ref<Linked[]>,
+  m: usize,
+  name: string,
+  seen: Mut<Set<string>>,
+): { name: string; file: string } | undefined {
+  const l: Ref<Linked> = all[m]!;
+  if (l.path.startsWith("std:"))
+    return name.startsWith("__") && l.exports.has(name)
+      ? { name, file: l.file }
+      : undefined;
+  const key = `${l.path}\0${name}`;
+  if (seen.has(key)) return undefined;
+  seen.add(key);
+  const e = l.exports.get(name);
+  if (e !== undefined) {
+    if (!("local" in e)) return keptByStd(all, e.from, e.name, seen);
+    const imported = l.imports.get(e.local);
+    return imported !== undefined
+      ? keptByStd(all, imported.from, imported.name, seen)
+      : undefined;
+  }
+  if (name === "default") return undefined;
+  for (const star of l.stars) {
+    const found = keptByStd(all, star, name, seen);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function stdInternal(name: string, owner: string, at: Ref<Span>): CompileError {
+  return catalogued(
+    "E0903",
+    "modules.stdInternal",
+    [name, owner],
+    at.start,
+    at.end,
+  );
+}
+
 // The declaration `name` means in a file: its own, or what it imports under that name.
 function local(
   all: Ref<Linked[]>,
@@ -3234,6 +3503,7 @@ function bindIn(
   from: usize,
   name: string,
   at: Ref<Span>,
+  made = false,
 ): void {
   if (imports.has(alias))
     throw catalogued(
@@ -3243,7 +3513,12 @@ function bindIn(
       at.start,
       at.end,
     );
-  imports.set(alias, { from, name, at: { start: at.start, end: at.end } });
+  imports.set(alias, {
+    from,
+    name,
+    at: { start: at.start, end: at.end },
+    made,
+  });
 }
 
 /** @throws {CompileError} */
@@ -3269,11 +3544,16 @@ function declareIn(
       inner.end,
     );
   }
-  const names = inner.kind === "declare" ? namesOf(inner.body) : namesOf(inner);
+  const named: Ref<Stmt> = inner.kind === "declare" ? inner.body : inner;
+  const names = namesOf(named);
+  const type =
+    (named.kind === "typeAlias" || named.kind === "interface") &&
+    named.name.startsWith("__") &&
+    !l.path.startsWith("std:");
   l.body.push(s);
   for (const name of names) {
     if (!l.own.has(name))
-      l.own.set(name, { name, unique: name, fixed, file: l.index });
+      l.own.set(name, { name, unique: name, fixed, file: l.index, type });
   }
 }
 
@@ -3454,11 +3734,19 @@ function linkOf(
         throw unsupported("unsupported.namespaceReExportsExportNameFrom", s);
       l.stars.push(to);
     } else if (s.kind === "exportNamed") {
-      for (const sp of s.specifiers)
+      for (const sp of s.specifiers) {
+        if (
+          from !== undefined &&
+          modules[to]!.path.startsWith("std:") &&
+          sp.name.startsWith("__") &&
+          !module.path.startsWith("std:")
+        )
+          throw stdInternal(sp.name, modules[to]!.file, sp);
         l.exports.set(
           sp.alias !== undefined ? sp.alias : sp.name,
           from !== undefined ? { from, name: sp.name } : { local: sp.name },
         );
+      }
       if (entry && library)
         for (const sp of s.specifiers)
           listed.push({
@@ -3537,6 +3825,7 @@ function linkOf(
         name: d.name,
         unique: d.unique,
         fixed: true,
+        type: d.type,
         file: d.file,
       });
   }
@@ -3622,7 +3911,13 @@ function unnamed(f: Ref<Func>): boolean {
   return name === undefined;
 }
 
-type Bind = { alias: string; from: usize; name: string; at: Span };
+type Bind = {
+  alias: string;
+  from: usize;
+  name: string;
+  at: Span;
+  made?: boolean;
+};
 // What turning a std module's members into imports needs of the module bound whole: its file,
 // whether it is a package's, its exports, and how its members are read.
 // `own`: a Fish file's module, whose exports the linker checks, through its re-exports too.
@@ -3670,6 +3965,7 @@ class Spaces implements Scoping {
     from: usize,
     name: string,
     at: Ref<Span>,
+    made = false,
   ): void {
     if (!this.bound.has(alias))
       this.binds.push({
@@ -3677,6 +3973,7 @@ class Spaces implements Scoping {
         from,
         name,
         at: { start: at.start, end: at.end },
+        made,
       });
     this.bound.add(alias);
   }
@@ -3704,7 +4001,7 @@ class Spaces implements Scoping {
     args: Expr[],
   ): boolean {
     const alias = `${t.owner}:${fn}`;
-    this.bind(alias, t.from, fn, { start: n.start, end: n.end });
+    this.bind(alias, t.from, fn, { start: n.start, end: n.end }, true);
     const callee: Expr = {
       id: nextId(this.ids),
       kind: "ident",
@@ -4103,6 +4400,13 @@ class Spaces implements Scoping {
     const space = this.spaces.get(owner);
     if (n.kind !== "member" || space === undefined) return false;
     const name = n.name;
+    // Refused here too, as linking's own import of the name would hide the program's.
+    if (
+      space.path.startsWith("std:") &&
+      name.startsWith("__") &&
+      space.exports.includes(name)
+    )
+      return this.fail(stdInternal(name, space.file, n));
     if (!space.own && !space.exports.includes(name)) {
       // A package's module holds only the members the file uses, so what else it has isn't listed.
       if (space.explicit && space.whole)
@@ -4120,7 +4424,14 @@ class Spaces implements Scoping {
           catalogued(
             "E0902",
             "modules.noExportListed",
-            [space.file, name, space.exports.map((e) => `'${e}'`).join(", ")],
+            [
+              space.file,
+              name,
+              space.exports
+                .filter((e) => !e.startsWith("__"))
+                .map((e) => `'${e}'`)
+                .join(", "),
+            ],
             n.start,
             n.end,
           ),
@@ -4206,7 +4517,8 @@ function throughSpaces(
   scopedWalk(w, { of: "stmts", node: body }, new Set<string>());
   ids.last = w.ids.last;
   if (w.failure !== undefined) throw w.failure;
-  for (const b of w.binds) bindIn(imports, b.alias, b.from, b.name, b.at);
+  for (const b of w.binds)
+    bindIn(imports, b.alias, b.from, b.name, b.at, b.made === true);
   rebuiltStmts(body, w.rewrites);
 }
 
@@ -4330,7 +4642,7 @@ function byEncoding(
   }
   scopedWalk(w, { of: "stmts", node: body }, new Set<string>());
   if (w.failure !== undefined) throw w.failure;
-  for (const b of w.binds) bindIn(imports, b.alias, b.from, b.name, b.at);
+  for (const b of w.binds) bindIn(imports, b.alias, b.from, b.name, b.at, true);
   rebuiltStmts(body, w.edits);
 }
 
@@ -4499,7 +4811,7 @@ function optionLinks(
   if (w.files.size === 0) return;
   scopedWalk(w, { of: "stmts", node: body }, new Set<string>());
   if (w.failure !== undefined) throw w.failure;
-  for (const b of w.binds) bindIn(imports, b.alias, b.from, b.name, b.at);
+  for (const b of w.binds) bindIn(imports, b.alias, b.from, b.name, b.at, true);
   rebuiltStmts(body, w.edits);
 }
 
@@ -4591,7 +4903,7 @@ function timerShapes(
   }
   if (w.files.size === 0) return;
   scopedWalk(w, { of: "stmts", node: body }, new Set<string>());
-  for (const b of w.binds) bindIn(imports, b.alias, b.from, b.name, b.at);
+  for (const b of w.binds) bindIn(imports, b.alias, b.from, b.name, b.at, true);
   rebuiltStmts(body, w.edits);
 }
 

@@ -210,6 +210,27 @@ export class Registry<H extends RegistryHost> {
       );
     path.add(type);
     this.link(base, path);
+    const made = this.host.tables.arenas.bodyOf(
+      this.host.tables.arenas.classOf(base).constructor,
+    );
+    if (made.access === "private") {
+      const at =
+        made.declared !== undefined ? this.classIdOf(made.declared) : base;
+      const declaring = this.host.tables.arenas.classNodeOf(at);
+      const own = this.host.tables.arenas.classNodeOf(c);
+      if (own.start < declaring.start || own.end > declaring.end)
+        throw catalogued(
+          "E0709",
+          "registry.extendsPrivate",
+          [
+            this.host.tables.typing.rec(
+              this.host.tables.arenas.classOf(base).type,
+            ).name,
+          ],
+          extendsAt.start,
+          extendsAt.end,
+        );
+    }
     // What each name of the class's scope means as one of the program's types.
     let names: string[] = [];
     for (const n of this.host.tables.arenas.classOf(c).scope.keys())

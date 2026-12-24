@@ -1493,6 +1493,8 @@ export function buildDev(
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, undefined, false, handlers);
+  // The host's program is fishc's own, and calls std's internal server.
+  core.engineHook = !handlers;
   // The handlers are checked with std's dev section, which no other build of the program shares.
   core.checkCache = false;
   const made = compiledIn(

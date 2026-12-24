@@ -183,7 +183,7 @@ test(
     const run = fishc(tmp, ["build", file, "-o", join(tmp, "helper")]);
     assert(run.code !== 0, "the build succeeded");
     assert(
-      /: error\[E\d+\]: unknown function '__tlsClient'/.test(run.err),
+      /: error\[E0401\]: '__tlsClient' is internal to std/.test(run.err),
       `not a compile error about '__tlsClient':\n${run.err}`,
     );
     removed(tmp);

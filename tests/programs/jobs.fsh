@@ -73,17 +73,23 @@ async function main(): Promise<void> throws SqliteError | RowError | TypeError {
 // expect: delays 1000 2000 4000 3600000
 // A failed job waits out its backoff, doubling with each attempt up to an hour.
 import { Database, RowError, SqliteError, SqliteQueue } from "std:sqlite";
-import { __retryDelay } from "std:jobs";
 
 async function main(): Promise<void> throws SqliteError | RowError | TypeError {
   const db = await Database.open(":memory:");
-  const queue = await SqliteQueue.open(db, { backoff: 60_000 });
-  await queue.enqueue("q", "p");
-  const job = await queue.claim("q");
-  if (job !== null) await queue.fail(job, "later");
+  const queue = await SqliteQueue.open(db.clone(), { backoff: 1000 });
+  await queue.enqueue("q", "p", { maxAttempts: 50 });
+  let delays: i64[] = [];
+  for (const attempt of [1, 2, 3, 40]) {
+    await db.run("UPDATE fish_jobs SET attempts = ?, run_at = 0", [attempt - 1]);
+    const job = await queue.claim("q");
+    const from = Date.now();
+    if (job !== null) await queue.fail(job, "later");
+    const rows = await db.query<{ run_at: i64 }>("SELECT run_at FROM fish_jobs");
+    delays.push((rows[0].run_at - from) / 1000 * 1000);
+  }
   const due = await queue.claim("q");
   console.log("retry due", due !== null);
-  console.log("delays", __retryDelay(1000, 1), __retryDelay(1000, 2), __retryDelay(1000, 3), __retryDelay(1000, 40));
+  console.log("delays", delays.join(" "));
 }
 // case: jobs_sqlite_lease_runs_out
 // expect: claimed 1
