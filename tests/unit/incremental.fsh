@@ -408,6 +408,23 @@ test(
 );
 
 test(
+  "a union codegen laid out in another order is checked as written after the build",
+  () => {
+    const uses = `import { show } from "./lib.fsh";\nfunction main() {\n  show();\n}\n`;
+    const lib = `type A = { k: Brand<string, "a">; n: i64 };\ntype Z = { k: Brand<string, "b">; n: i64 };\ntype K = A | Z | i64;\ntype U = { a?: i64; s: string } | { a: string | null };\nfunction made(n: i64): K {\n  if (n === 0) return { k: ("a" + String(n)) as Brand<string, "a">, n };\n  if (n === 1) return { k: ("b" + String(n)) as Brand<string, "b">, n };\n  return n;\n}\nfunction mixed(n: i64): U {\n  return n === 0 ? { a: "x" + String(n) } : { a: 7, s: "s" + String(n) };\n}\nexport function show(): void {\n  console.log(made(0), made(1), made(2), mixed(0), mixed(1));\n}\n`;
+    const print = "  console.log(made(0)";
+    const said = [
+      `const z: K = { k: "b9" as Brand<string, "b">, n: 9 };\n  console.log(z);`,
+      "const r: A | i64 = made(1);\n  console.log(r);",
+      "const q: boolean = mixed(0);\n  console.log(q);",
+    ].flatMap((line) => editedIn(uses, lib, [[print, `  ${line}\n${print}`]]));
+    const want = ["kept same", "error same", "error same"];
+    assert(said.join(" | ") === want.join(" | "), said.join(" | "));
+  },
+  { timeout: 300_000 },
+);
+
+test(
   "a build with debug info emits every function again, as its lines are all marked",
   () => {
     const dir = scratch("fish-incremental-");

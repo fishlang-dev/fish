@@ -81,3 +81,73 @@ type Held = { r: Res };
 type Both = { r: Res; also: Res };
 function held(u: Held | Both): Held { return u; }
 function main() { console.log(held({ r: new Res("kept"), also: new Res("extra") }).r.k); }
+
+// case: a_field_whose_members_sort_apart_without_their_optional_marks
+type U = { a?: i64; s: string } | { a: string | null };
+class H {
+  u: U = { a: "x" + String(1) };
+}
+enum V {
+  Held(U),
+  Empty,
+}
+function main() {
+  let h = new H();
+  console.log(h);
+  h.u = { a: 7, s: "seven" + String(7) };
+  console.log(h.clone());
+  console.log(V.Held({ a: "y" + String(2) }), V.Held({ a: 8, s: "s" + String(3) }).clone());
+}
+// expect: H { u: { a: 'x1' } }
+// expect: H { u: { a: 7, s: 'seven7' } }
+// expect: Held({ a: 'y2' }) Held({ a: 8, s: 's3' })
+
+// case: a_union_holding_itself_whose_members_sort_apart_without_their_optional_marks
+type P =
+  | { a?: i64; s: string; n: P | null }
+  | { a: string | null; n: P | null };
+function main() {
+  const z: P = { a: "x" + String(1), n: null };
+  const y: P = { a: 7, s: "seven" + String(7), n: z };
+  const x: P = { a: "w" + String(1), n: y };
+  console.log(x);
+  const c = x.clone();
+  console.log(c.n);
+}
+// expect: { a: 'w1', n: { a: 7, n: { a: 'x1', n: null }, s: 'seven7' } }
+// expect: { a: 7, n: { a: 'x1', n: null }, s: 'seven7' }
+
+// case: a_union_holding_itself_whose_members_sort_apart_without_their_brands
+type J = Brand<string, "id"> | boolean | { n: J | null };
+function main() {
+  const id: J = ("abc" + String(1)) as Brand<string, "id">;
+  const x: J = { n: id };
+  const w: J = { n: true };
+  console.log(x, w, w.clone(), x.clone());
+}
+// expect: { n: 'abc1' } { n: true } { n: true } { n: 'abc1' }
+
+// case: a_parsed_union_holding_itself_is_dropped_as_the_member_it_was_read_as
+enum Tag {
+  A = "tag-a",
+  B = "tag-b",
+}
+@derive(Json)
+class C {
+  id: i64 = 1;
+  nx: C | null = null;
+  m: "y" = "y";
+}
+type L = { l: false | 1; v: i8 | boolean } | { v: true };
+type T =
+  | { kind: f32 | f64; v: T | null; a: L }
+  | { kind: f32 | f64; v?: Tag | C; a?: L };
+function main(): void throws JsonError {
+  const v = JSON.parse<T>(
+    '{"kind":2,"v":{"a":null,"v":{"id":1,"nx":null,"m":"y"},"kind":0.5},"a":{"l":false,"v":true}}',
+  );
+  console.log(JSON.stringify(v));
+  console.log(JSON.stringify(v.clone()));
+}
+// expect: {"kind":2,"v":{"kind":0.5,"v":{"id":1,"nx":null,"m":"y"},"a":null},"a":{"l":false,"v":true}}
+// expect: {"kind":2,"v":{"kind":0.5,"v":{"id":1,"nx":null,"m":"y"},"a":null},"a":{"l":false,"v":true}}
