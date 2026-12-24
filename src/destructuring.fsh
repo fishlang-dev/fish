@@ -563,12 +563,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       this.host.f().self !== undefined
     ) {
       const selfType = this.host.f().self!.type as ClassType;
-      return this.host.cx.tables.typing
+      const field = this.host.cx.tables.typing
         .allFields(selfType)
         .find((x) => x.name === target.name)?.type;
+      if (field !== undefined) return field;
     }
-    // A target with only a setter can't be read for its type; its part keeps its own.
     try {
+      const written = renumberExpr(cloneExpr(target), () =>
+        nextId(this.host.cx.tables.ids),
+      );
+      const taken = this.exprs().coercion().setterType(written);
+      if (taken !== undefined) return taken;
       const read = renumberExpr(cloneExpr(target), () =>
         nextId(this.host.cx.tables.ids),
       );

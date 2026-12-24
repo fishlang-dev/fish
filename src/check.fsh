@@ -3795,10 +3795,14 @@ class Checker
           { ...sig.params[i]!, default: undefined },
           sig.self !== undefined && sig.self.constructor,
         );
-      return this.paramType(
+      const type = this.paramType(
         sig.params[i]!,
         sig.self !== undefined && sig.self.constructor,
       );
+      // A setter has no instance per closure given: like a field, it takes the stored callable.
+      return sig.accessor === true
+        ? this.tables.typing.heldArgument(type)
+        : type;
     } finally {
       this.resolverState.scope = outerScope;
       this.resolverState.sight = outerSight;

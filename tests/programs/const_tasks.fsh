@@ -766,3 +766,25 @@ async function w(): Promise<void> {
 async function main(): Promise<void> throws TaskPanic {
   await spawn(w()).join();
 }
+// case: const_in_a_callable_given_to_a_setter
+// error: const_in_a_callable_given_to_a_setter.fsh:18:5: error[E0303]: this can run beside another task, so it can't read 'N', whose 'Cell<i64>' changes without a lock
+const N: Cell<i64> = new Cell<i64>(0);
+class Hooks {
+  private list: (() => void)[] = [];
+  set hook(f: () => void) {
+    this.list.push(f);
+  }
+  run(): void {
+    for (const f of this.list) f();
+  }
+}
+async function w(h: Hooks): Promise<void> {
+  h.run();
+}
+async function main(): Promise<void> throws TaskPanic {
+  let h = new Hooks();
+  h.hook = () => {
+    N.set(1);
+  };
+  await spawn(w(h)).join();
+}

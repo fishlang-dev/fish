@@ -2247,6 +2247,17 @@ export class Coercion<C extends Context> {
     return type;
   }
 
+  // The type a setter takes, when assigning to `target` runs one.
+  /** @throws {CompileError} */
+  setterType(this: Mut<this>, target: Ref<Expr>): Type | undefined {
+    if (target.kind !== "member") return undefined;
+    const found = this.expecting().staticProperty(target);
+    const setter = found !== undefined ? found.setter : this.accessor(target);
+    if (setter === undefined) return undefined;
+    const instance = this.ctx.instanceOf(setter, undefined);
+    return this.ctx.paramTypes(instance)[0]!;
+  }
+
   // A write through a setter that throws raises at the assignment, apart from the read a compound
   // update makes of the same place, which a getter that throws raises at the place itself.
   /** @throws {CompileError} */

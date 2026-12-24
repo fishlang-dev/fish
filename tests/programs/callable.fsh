@@ -433,3 +433,229 @@ function main(): void {
 // expect: 5
 // expect: 6
 // expect: 0
+// case: callable_given_to_a_setter
+// expect: hi
+// expect: a-b
+// expect: named
+// expect: m1
+// expect: t1
+// expect: double 4
+class Hooks {
+  protected list: ((n: i64) => void)[] = [];
+  set hook(f: (n: i64) => void) {
+    this.list.push(f);
+  }
+  add(this: Mut<this>, s: string): void {
+    this.hook = () => {
+      console.log(s);
+    };
+  }
+  run(n: i64): void {
+    for (const f of this.list) f(n);
+  }
+}
+class Loud extends Hooks {}
+function double(n: i64): void {
+  console.log("double", n * 2);
+}
+function put(h: Mut<Hooks>, s: string): void {
+  h.hook = () => {
+    console.log(s);
+  };
+}
+function filled(): Hooks {
+  let h = new Hooks();
+  let words: string[] = ["a", "b"];
+  h.hook = () => {
+    console.log("hi");
+  };
+  h.hook = () => {
+    console.log(words.join("-"));
+  };
+  const named = () => {
+    console.log("named");
+  };
+  h.hook = named;
+  put(h, "m1");
+  h.add("t1");
+  return h;
+}
+function main(): void {
+  const h = filled();
+  h.run(1);
+  let l = new Loud();
+  l.hook = double;
+  l.run(2);
+}
+// case: callable_called_in_a_setter
+// expect: 8 one null
+// expect: now
+// expect: a-b
+// expect: a-b
+class Calls {
+  n: i64 = 0;
+  text: string | null = "";
+  set sum(f: () => i64) {
+    this.n = f() + f();
+  }
+  set wide(f: (n: i64) => string | null) {
+    this.text = f(this.n);
+  }
+  set failing(f: () => void throws Error) throws Error {
+    f();
+  }
+  static set twice(f: () => void) {
+    f();
+    f();
+  }
+}
+function main(): void {
+  let c = new Calls();
+  const k = 4;
+  c.sum = () => k;
+  c.wide = (n) => (n === 8 ? "one" : null);
+  const first = c.text;
+  c.wide = () => null;
+  console.log(c.n, first, c.text);
+  try {
+    c.failing = () => {
+      throw new Error("now");
+    };
+  } catch (e) {
+    console.log(e.message);
+  }
+  let words: string[] = ["a", "b"];
+  Calls.twice = () => {
+    console.log(words.join("-"));
+  };
+}
+// case: callable_given_to_a_generic_class_setter
+// expect: >in
+// expect: 4
+// expect: 6
+class Each<T> {
+  private list: ((t: T) => void)[] = [];
+  set each(f: (t: T) => void) {
+    this.list.push(f);
+  }
+  run(v: Ref<T>): void {
+    for (const f of this.list) f(v.clone());
+  }
+}
+class Doubled extends Each<i64> {
+  set each(f: (t: i64) => void) {
+    f(4);
+    f(6);
+  }
+}
+function main(): void {
+  let e = new Each<string>();
+  const mark = ">" + "";
+  e.each = (s) => {
+    console.log(mark + s);
+  };
+  e.run("in");
+  let d = new Doubled();
+  d.each = (n) => {
+    console.log(n);
+  };
+}
+// case: async_callable_given_to_a_setter
+// expect: late
+class Jobs {
+  private list: (() => Promise<void>)[] = [];
+  set job(f: () => Promise<void>) {
+    this.list.push(f);
+  }
+  async run(): Promise<void> {
+    for (const f of this.list) await f();
+  }
+}
+async function main(): Promise<void> {
+  let j = new Jobs();
+  const s = "la" + "te";
+  j.job = async () => {
+    await sleep(1);
+    console.log(s);
+  };
+  await j.run();
+}
+// case: callable_destructured_into_a_setter
+// expect: a-b
+// expect: 3
+// expect: static
+// expect: own
+class Hook {
+  private f: () => void = () => {};
+  static set now(f: () => void) {
+    f();
+  }
+  set hook(f: () => void) {
+    this.f = f;
+  }
+  own(this: Mut<this>, s: string): void {
+    [this.hook] = [
+      () => {
+        console.log(s);
+      },
+    ];
+  }
+  run(): void {
+    this.f();
+  }
+}
+function main(): void {
+  let h = new Hook();
+  let n = 0;
+  let words: string[] = ["a", "b"];
+  ({ f: h.hook, n } = {
+    f: () => {
+      console.log(words.join("-"));
+    },
+    n: 3,
+  });
+  h.run();
+  console.log(n);
+  const s = "sta" + "tic";
+  ({ f: Hook.now } = {
+    f: () => {
+      console.log(s);
+    },
+  });
+  h.own("own");
+  h.run();
+}
+// case: setter_callable_moves_what_it_captures
+// error: setter_callable_moves_what_it_captures.fsh:14:15: error[E0201]: 'words.length' can't be used here because 'words' was moved
+class Hooks {
+  private list: (() => void)[] = [];
+  set hook(f: () => void) {
+    this.list.push(f);
+  }
+}
+function main(): void {
+  let h = new Hooks();
+  let words: string[] = ["a"];
+  h.hook = () => {
+    console.log(words.join());
+  };
+  console.log(words.length);
+}
+// case: setter_refuses_a_borrowing_callable
+// error: error[E0210]: this closure borrows 'words', but a stored callable owns what it captures
+class Hooks {
+  private list: (() => void)[] = [];
+  set hook(f: () => void) {
+    this.list.push(f);
+  }
+}
+function main(): void {
+  let h = new Hooks();
+  {
+    let words: string[] = ["a"];
+    const show = () => {
+      console.log(words.join());
+    };
+    h.hook = show;
+  }
+}
