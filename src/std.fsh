@@ -1344,7 +1344,12 @@ export function stdFor(
   const atobUsed = uses(compilation, seen, atob, ["atob"]);
   const readingUsed =
     (httpUsed && edgeBuild) ||
-    uses(compilation, seen, reading, ["readLine", "__stdinTake", "prompt"]);
+    uses(compilation, seen, reading, [
+      "readLine",
+      "__stdinTake",
+      "__stdinNext",
+      "prompt",
+    ]);
   // The checker turns 'bytes.toBase64()' and 'u8.fromHex(s)' into calls of these helpers, and
   // btoa, atob and Buffer call them too.
   const encoding =

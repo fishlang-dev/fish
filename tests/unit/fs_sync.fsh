@@ -576,6 +576,7 @@ async function main(): Promise<void> throws IoError {
   const fifo = openSync("fifo", "r+");
   const fh = await open("a", "w");
   const other = fh.clone();
+  const asked = fh.clone();
   let hogs: JoinHandle<i64>[] = [];
   for (let i = 0; i < 520; i++) hogs.push(spawn(async () => { const n = await spawnBlocking(() => hold(fifo)); return n; }));
   await sleep(200);
@@ -583,8 +584,13 @@ async function main(): Promise<void> throws IoError {
     const r = await other.write("SECRET");
     return r.bytesWritten;
   });
+  const stats = spawn(async () => {
+    const s = await asked.stat();
+    return s.size;
+  });
   await sleep(50);
-  await fh.close();
+  const closing = spawn(async () => { await fh.close(); });
+  await sleep(50);
   const b = openSync("b", "w");
   writeSync(fifo, new Uint8Array(520));
   while (hogs.length > 0) {
@@ -594,6 +600,8 @@ async function main(): Promise<void> throws IoError {
   try {
     const n = await writer;
     console.log("wrote", n);
+    await closing;
+    await stats;
   } catch (e) {
     console.log(e.message, e.code, e.syscall);
   }
@@ -746,10 +754,11 @@ test(
 );
 
 // A call queued on the blocking pool when another task closes the handle must not run on the
-// descriptor's number, which the next open reuses. The pool's threads are first all held by reads
-// of a FIFO, so the write waits in the queue across the close and the open.
+// descriptor's number, which the next open reuses: a write is waited for, and any other call fails.
+// The pool's threads are first all held by reads of a FIFO, so both wait in the queue across the
+// close and the open.
 test(
-  "a FileHandle call queued across close() fails instead of writing to the file that reuses its descriptor",
+  "a FileHandle call queued across close() never reaches the file that reuses its descriptor",
   () => {
     const dir = scratch("fish-fs-sync-");
     assert(
@@ -759,7 +768,7 @@ test(
     const out = built(dir, "main", queuedProgram());
     const run = spawnSync("env", ["FISH_LEAKS=1", out], { cwd: dir });
     same(text(run.stderr), "", "the program's stderr");
-    same(text(run.stdout), "file closed EBADF write\n0 0\n", "the output");
+    same(text(run.stdout), "wrote 6\nfile closed EBADF fstat\n0 6\n", "the output");
     removed(dir);
   },
   { timeout: 30_000 },

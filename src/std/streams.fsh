@@ -5,7 +5,8 @@ type ReadableStreamReadResult<T> = { done: true } | { done: false; value: T };
 // values come from, whether a reader holds it, and for a stream made from an underlying source,
 // the values queued and not yet read, its state (0 open, 1 close requested, 2 errored, 3 closed),
 // the error it reported, its cancel callback, the one-shot channel a reader waiting on an empty
-// queue is woken through, and how many enqueued values no read has taken yet. Written out in place rather than named, and one level deep, since a type
+// queue is woken through, how many enqueued values no read has taken yet, and the turn a read
+// holds, so one waits for the one before it. Written out in place rather than named, and one level deep, since a type
 // argument inside an alias or a shared inside a shared isn't carried into a generic class's
 // instances.
 class ReadableStream<T> {
@@ -22,6 +23,7 @@ class ReadableStream<T> {
     cancel: Lock<((reason: string) => void)[]>;
     wake: Lock<Channel<boolean>[]>;
     unread: Atomic<i64>;
+    turn: Semaphore;
   }>;
 
   constructor(source?: UnderlyingSource<T>) {
@@ -36,6 +38,7 @@ class ReadableStream<T> {
       cancel: Lock<((reason: string) => void)[]>;
       wake: Lock<Channel<boolean>[]>;
       unread: Atomic<i64>;
+      turn: Semaphore;
     }>({
       source: new Lock(generators),
       locked: new Atomic(0),
@@ -45,6 +48,7 @@ class ReadableStream<T> {
       cancel: new Lock(cancels),
       wake: new Lock<Channel<boolean>[]>([]),
       unread: new Atomic(0),
+      turn: new Semaphore(1),
     });
     if (source !== null) {
       const start = source.start;
@@ -105,8 +109,8 @@ class ReadableStream<T> {
     return this.state.source.update((s) => s.pop());
   }
 
-  __push(g: Dyn<AsyncGenerator<T>>) {
-    this.state.source.update((s) => s.push(g));
+  __turn(): Ref<Semaphore> {
+    return this.state.turn;
   }
 
   __lock(): void throws TypeError {
@@ -133,11 +137,11 @@ class ReadableStream<T> {
 
   // Drops the stream's generator unread and runs its source's cancel, once.
   __cancel(reason: string) {
+    if (this.state.closed.compareExchange(0, 3) !== 0)
+      this.state.closed.compareExchange(1, 3);
     this.state.source.update((s) => {
       while (s.length > 0) s.pop();
     });
-    if (this.state.closed.compareExchange(0, 3) !== 0)
-      this.state.closed.compareExchange(1, 3);
     const woken = this.state.wake.update((w) => w.pop());
     if (woken !== null) woken.settle(true);
     const cancel = this.state.cancel.update((c) => c.pop());
@@ -148,8 +152,9 @@ class ReadableStream<T> {
     this.state.locked.store(0);
   }
 
-  // A controller of the stream, which a transform stream's writable side feeds it through: only
-  // for a stream made from an underlying source, whose generator reads what is queued.
+  // A controller of the stream, which a read puts its generator back through, and a transform
+  // stream's writable side feeds one made from an underlying source through, whose generator reads
+  // what is queued.
   __controller(): ReadableStreamDefaultController<T> {
     return new ReadableStreamDefaultController<T>(this.state.clone());
   }
@@ -163,7 +168,7 @@ class ReadableStream<T> {
     );
     this.state.locked.store(1);
     const g = this.state.source.update((s) => s.pop());
-    if (g === null) return __streamNone<T>();
+    if (g === null) return __streamRest<T>(this.__handle());
     return g;
   }
 
@@ -223,7 +228,35 @@ class ReadableStream<T> {
   }
 }
 
-async function* __streamNone<T>(): AsyncGenerator<T> {}
+// The values of a stream whose generator a read still has, once that read lets it go; none when
+// it was cancelled.
+async function* __streamRest<T>(stream: ReadableStream<T>): AsyncGenerator<T> {
+  const _turn = await stream.__turn().acquire();
+  const taken = stream.__pop();
+  if (taken === null) return;
+  let source = taken;
+  for await (const value of source) yield value;
+}
+
+// A stream's generator while a read runs it, put back when the read ends or is dropped where it
+// waits, so the next one goes on from there. A stream cancelled meanwhile lets it go.
+class __StreamTaken<T> {
+  source: Dyn<AsyncGenerator<T>>[];
+  private controller: ReadableStreamDefaultController<T>;
+
+  constructor(
+    source: Dyn<AsyncGenerator<T>>,
+    controller: ReadableStreamDefaultController<T>,
+  ) {
+    this.source = [source];
+    this.controller = controller;
+  }
+
+  [Symbol.dispose](this: Mut<this>) {
+    const source = this.source.pop();
+    if (source !== null) this.controller.__putBack(source);
+  }
+}
 
 // The readable side of a pair, with the pipe into its writable side started on the first read,
 // where a task can be spawned. A generator a stream holds can't throw, so the error the readable
@@ -287,6 +320,38 @@ async function __streamTeeRead<T>(
   return r;
 }
 
+// Closes its channel when a tee's branch ends or is dropped, so the read it started ends too.
+class __StreamTeeEnd {
+  private gone: Channel<boolean>;
+  constructor(gone: Channel<boolean>) {
+    this.gone = gone;
+  }
+  [Symbol.dispose]() {
+    this.gone.close();
+  }
+}
+
+async function __streamTeeGone<T>(
+  gone: Channel<boolean>,
+): Promise<ReadableStreamReadResult<T>> throws Error {
+  await gone.receive();
+  return { done: true };
+}
+
+// __streamTeeRead in a task of its own: a branch whose reader stopped waiting is paused, and one
+// paused with the turn would hold up the other branch.
+async function __streamTeeTurn<T>(
+  source: ReadableStream<T>,
+  tee: shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>,
+  side: i64,
+  gone: Channel<boolean>,
+): Promise<ReadableStreamReadResult<T>> throws Error {
+  return await Promise.race([
+    __streamTeeRead<T>(source, tee, side),
+    __streamTeeGone<T>(gone),
+  ]);
+}
+
 // One of a tee's branches. A generator a stream holds can't throw, so the source's error is kept
 // where both branches' reads look for it, and the branch ends.
 async function* __streamBranch<T>(
@@ -295,6 +360,8 @@ async function* __streamBranch<T>(
   failure: shared<{ failed: Lock<string[]> }>,
   side: i64,
 ): AsyncGenerator<T> {
+  const gone = new Channel<boolean>(1);
+  using _end = new __StreamTeeEnd(gone.clone());
   while (true) {
     const queued = __streamTaken<T>(tee, side);
     if (queued !== null) {
@@ -302,7 +369,9 @@ async function* __streamBranch<T>(
       continue;
     }
     try {
-      const r = await __streamTeeRead<T>(source, tee, side);
+      const r = await spawn(
+        __streamTeeTurn<T>(source.__handle(), tee.clone(), side, gone.clone()),
+      );
       if (r.done === true) return;
       yield r.value;
     } catch (e) {
@@ -322,17 +391,39 @@ async function* __streamBranch<T>(
 async function __streamRead<T>(
   s: Ref<ReadableStream<T>>,
 ): Promise<ReadableStreamReadResult<T>> throws Error {
-  const taken = s.__pop();
-  if (taken === null) {
+  const controller = s.__controller();
+  // A cancelled stream has ended, though a read from before may still wait. The generator of one
+  // that closed is let go, as it holds the stream that holds it.
+  if (controller.__closed() === 3) {
+    s.__pop();
     s.__failed();
     return { done: true };
   }
-  let g = taken;
-  const step = await g.next();
-  s.__push(g);
+  const _turn = await s.__turn().acquire();
+  const source = s.__pop();
+  if (source === null) {
+    s.__failed();
+    return { done: true };
+  }
+  using taken = new __StreamTaken<T>(source, controller);
+  const step = await taken.source[0].next();
   if (step.done === false) return { done: false, value: step.value };
   s.__failed();
   return { done: true };
+}
+
+// A pipe's locks on its streams, let go when the pipe ends or is dropped where it waits.
+class __StreamPiping<T> {
+  private from: Ref<ReadableStream<T>>;
+  private to: Ref<WritableStream<T>>;
+  constructor(from: Ref<ReadableStream<T>>, to: Ref<WritableStream<T>>) {
+    this.from = from;
+    this.to = to;
+  }
+  [Symbol.dispose](this: Mut<this>) {
+    this.to.__unlock();
+    this.from.__unlock();
+  }
 }
 
 // Writes each of a stream's values into the destination and closes it; a failure aborts the
@@ -348,6 +439,7 @@ async function __streamPipe<T>(
     from.__unlock();
     throw e;
   }
+  using _locks = new __StreamPiping<T>(from, to);
   try {
     while (true) {
       const r = await __streamRead<T>(from);
@@ -356,13 +448,9 @@ async function __streamPipe<T>(
     }
   } catch (e) {
     to.__abort(e.message);
-    to.__unlock();
-    from.__unlock();
     throw e;
   }
   to.__close();
-  to.__unlock();
-  from.__unlock();
 }
 
 class ReadableStreamDefaultReader<T> {
@@ -586,6 +674,7 @@ class ReadableStreamDefaultController<T> {
     cancel: Lock<((reason: string) => void)[]>;
     wake: Lock<Channel<boolean>[]>;
     unread: Atomic<i64>;
+    turn: Semaphore;
   }>;
 
   constructor(
@@ -598,6 +687,7 @@ class ReadableStreamDefaultController<T> {
       cancel: Lock<((reason: string) => void)[]>;
       wake: Lock<Channel<boolean>[]>;
       unread: Atomic<i64>;
+      turn: Semaphore;
     }>,
   ) {
     this.state = state;
@@ -652,6 +742,15 @@ class ReadableStreamDefaultController<T> {
     this.__wake();
   }
 
+  // The generator a read took out, unless the stream was cancelled since: __cancel says so before
+  // it empties the source, so one of the two sees the other.
+  __putBack(g: Dyn<AsyncGenerator<T>>) {
+    const state = this.state.clone();
+    this.state.source.update((s) => {
+      if (state.closed.load() !== 3) s.push(g);
+    });
+  }
+
   __copy(): ReadableStreamDefaultController<T> {
     return new ReadableStreamDefaultController<T>(this.state.clone());
   }
@@ -671,8 +770,12 @@ class ReadableStreamDefaultController<T> {
   }
 
   // A value handed to a read: the last one left after a close request closes the stream.
+  // Under the queue's lock, as an enqueue and a close are, so neither comes between the two.
   __took() {
-    if (this.state.unread.sub(1) === 1) this.state.closed.compareExchange(1, 3);
+    const state = this.state.clone();
+    this.state.items.update((_xs) => {
+      if (state.unread.sub(1) === 1) state.closed.compareExchange(1, 3);
+    });
   }
 
   __empty(): boolean {
@@ -707,6 +810,9 @@ async function* __streamPulled<T>(
   if (start !== null) start(controller.__copy());
   let queued: T[] = [];
   while (true) {
+    // Looked at before the queue: nothing is enqueued once it is closed, so a queue found empty
+    // after it has no value left to come.
+    const closed = controller.__closed();
     if (queued.length === 0) queued = controller.__drain();
     if (queued.length > 0) {
       // An error drops what was queued, the batch taken out included.
@@ -715,7 +821,7 @@ async function* __streamPulled<T>(
       yield queued.pop()!;
       continue;
     }
-    if (controller.__closed() !== 0) return;
+    if (closed !== 0) return;
     if (pull !== null) pull(controller.__copy());
     // The waiter is in place before the queue is looked at, so an enqueue from another task
     // between the two still wakes it.

@@ -264,6 +264,12 @@ static double fsh_stat_ms(struct timespec t) {
   return (double)t.tv_sec * 1000 + (double)t.tv_nsec / 1e6;
 }
 
+// Whether a descriptor's file keeps a position a read can leave where it was, as a pipe doesn't.
+int32_t fsh_rt_fd_seekable(int64_t fd) {
+  struct stat st;
+  return fstat((int)fd, &st) == 0 && (S_ISREG(st.st_mode) || S_ISBLK(st.st_mode));
+}
+
 // What Stats holds: size, mode, kind (1 a file, 2 a directory, 3 a link, 0 anything else), nlink,
 // dev, ino, uid and gid in out, and the modification, access, change and birth times in
 // milliseconds in times. Linux's stat has no birth time, so it is 0 there, as on any
@@ -427,7 +433,13 @@ void fsh_rt_mmap_unmap(int64_t at, int64_t length) {
 // holds the descriptor in flight from just before its system call until just after, so a close
 // from another task can't free the number for reuse under it: the close then falls to the last
 // call to finish.
-typedef struct fsh_fd { int64_t count; int64_t fd; int64_t busy; int32_t closing; pthread_mutex_t lock; } fsh_fd;
+typedef struct fsh_fd {
+  int64_t count;
+  int64_t fd;
+  int64_t busy;
+  int32_t closing;
+  pthread_mutex_t lock;
+} fsh_fd;
 
 fsh_fd *fsh_rt_fd_hold(int64_t fd) {
   fsh_fd *f = fsh_rt_alloc(sizeof *f);
@@ -437,6 +449,18 @@ fsh_fd *fsh_rt_fd_hold(int64_t fd) {
   f->closing = 0;
   pthread_mutex_init(&f->lock, NULL);
   return f;
+}
+
+// The file's own position, moved by `by` when it is still at from, or from is below 0; -2 when it
+// is elsewhere, and -1 for a file closed or with no position.
+int64_t fsh_rt_fd_move(fsh_fd **f, int64_t by, int64_t from) {
+  pthread_mutex_lock(&(*f)->lock);
+  int fd = (int)(*f)->fd;
+  off_t at = fd < 0 ? -1 : lseek(fd, 0, SEEK_CUR);
+  if (at >= 0 && from >= 0 && at != (off_t)from) at = -2;
+  else if (at >= 0 && by != 0) at = lseek(fd, (off_t)by, SEEK_CUR);
+  pthread_mutex_unlock(&(*f)->lock);
+  return at;
 }
 
 // The descriptor, or -1 once close was called. A borrowed block crosses as the place holding it.

@@ -157,12 +157,26 @@ export function rawMode(): RawMode throws PromptError {
 }
 
 // The keys pressed, read as standard input gives them; it ends with input. Meant for raw mode,
-// where each key arrives as it is pressed.
+// where each key arrives as it is pressed. A loop left early leaves the keys after its last to the
+// next reader of standard input.
 export async function* keys(): AsyncGenerator<Key> {
   while (true) {
-    const chunk = await spawnBlocking(() => __stdinTake(2));
+    let taken = unsafe { fsh_rt_stdin_skip(0, -1) };
+    const chunk = await __stdinNext(3);
     if (chunk === null) return;
-    for (const k of parseKeys(new TextDecoder().decode(chunk))) yield k.clone();
+    const text = new TextDecoder().decode(chunk);
+    // Bytes that aren't UTF-8 don't decode to keys of their own lengths, so they are taken at once.
+    const exact = new TextEncoder().encode(text).length === chunk.length;
+    if (!exact)
+      taken = unsafe { fsh_rt_stdin_skip(chunk.length as i64, taken) };
+    for (const k of parseKeys(text)) {
+      if (exact) {
+        const n = new TextEncoder().encode(k.sequence).length as i64;
+        taken = unsafe { fsh_rt_stdin_skip(n, taken) };
+      }
+      if (taken < 0) break;
+      yield k.clone();
+    }
   }
 }
 

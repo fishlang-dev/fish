@@ -2651,8 +2651,12 @@ export class Coercion<C extends Context> {
         e.start,
         e.end,
       );
-    // A Dyn's copy is the compiler's, which an instance with a disposer never gets.
-    if (this.typing().holdsPart(held, (u) => this.typing().disposable(u))) {
+    // A Dyn's copy is the compiler's, which an instance with a disposer never gets. A generator is
+    // never copied, so its frame may hold one, as a boxed future's may.
+    if (
+      this.typing().kindOf(held) !== "generator" &&
+      this.typing().holdsPart(held, (u) => this.typing().disposable(u))
+    ) {
       throw unsupported(
         this.typing().callableOf.has(this.typing().rec(to).of)
           ? "unsupported.closuresHoldingDisposableAsValues"

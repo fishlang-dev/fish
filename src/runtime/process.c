@@ -704,15 +704,23 @@ uint64_t fsh_rt_xxhash64(uint64_t seed, const uint8_t *p, int64_t length) {
 // alike, and stdin's flags stay as they are, since a terminal shares them with the shell and
 // O_NONBLOCK on it would break the shell after the program exits. Every reader takes from one
 // buffer, so lines and whole-input reads interleave without losing bytes. The unread bytes are
-// those from start to len.
+// those from start to len, the first scanned of them known to hold no newline. One thread at a
+// time reads, with the lock let go, so what is buffered can be taken meanwhile; reads counts them.
 static pthread_mutex_t fsh_stdin_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t fsh_stdin_read = PTHREAD_COND_INITIALIZER;
 static uint8_t *fsh_stdin_buf = NULL;
-static size_t fsh_stdin_start = 0, fsh_stdin_len = 0, fsh_stdin_cap = 0;
-static int fsh_stdin_eof = 0;
+static size_t fsh_stdin_start = 0, fsh_stdin_len = 0, fsh_stdin_cap = 0, fsh_stdin_scanned = 0;
+static int64_t fsh_stdin_reads = 0, fsh_stdin_taken = 0;
+static int fsh_stdin_reading = 0, fsh_stdin_eof = 0;
 
-// Reads one more chunk onto the buffer; 0 once input has ended. An error reading ends it too.
-static int fsh_stdin_fill(void) {
-  if (fsh_stdin_eof) return 0;
+// Adds one more chunk to the buffer, or waits for the one another thread is reading. Called with
+// the lock held, and lets it go while it waits. An error reading ends the input.
+static void fsh_stdin_more(void) {
+  if (fsh_stdin_reading) {
+    int64_t seen = fsh_stdin_reads;
+    while (fsh_stdin_reads == seen) pthread_cond_wait(&fsh_stdin_read, &fsh_stdin_lock);
+    return;
+  }
   if (fsh_stdin_start > 0) {
     memmove(fsh_stdin_buf, fsh_stdin_buf + fsh_stdin_start, fsh_stdin_len - fsh_stdin_start);
     fsh_stdin_len -= fsh_stdin_start;
@@ -723,10 +731,14 @@ static int fsh_stdin_fill(void) {
     fsh_stdin_buf = realloc(fsh_stdin_buf, fsh_stdin_cap);
     if (!fsh_stdin_buf) fsh_rt_panic("out of memory reading standard input\n");
   }
+  // Only a reading thread moves the buffer or writes past len, so this place stays its own.
+  uint8_t *at = fsh_stdin_buf + fsh_stdin_len;
+  size_t room = fsh_stdin_cap - fsh_stdin_len;
+  fsh_stdin_reading = 1;
+  pthread_mutex_unlock(&fsh_stdin_lock);
+  ssize_t got;
   for (;;) {
-    // Reading under the stdin lock is meant: the lock is what orders the readers of the one stdin.
-    ssize_t got;
-    FSH_ANALYZER_MEANT got = read(0, fsh_stdin_buf + fsh_stdin_len, fsh_stdin_cap - fsh_stdin_len);
+    got = read(0, at, room);
     if (got < 0 && errno == EINTR) continue;
     // A stdin some other process left non-blocking: wait for it rather than spin.
     if (got < 0 && errno == EAGAIN) {
@@ -734,49 +746,84 @@ static int fsh_stdin_fill(void) {
       poll(&p, 1, -1);
       continue;
     }
-    if (got <= 0) {
-      fsh_stdin_eof = 1;
-      return 0;
-    }
-    fsh_stdin_len += (size_t)got;
-    return 1;
+    break;
   }
+  pthread_mutex_lock(&fsh_stdin_lock);
+  if (got > 0) fsh_stdin_len += (size_t)got;
+  else fsh_stdin_eof = 1;
+  fsh_stdin_reading = 0;
+  fsh_stdin_reads++;
+  pthread_cond_broadcast(&fsh_stdin_read);
+}
+
+static void fsh_stdin_drop(size_t n) {
+  fsh_stdin_start += n;
+  fsh_stdin_taken += (int64_t)n;
+  if (n > 0) fsh_stdin_scanned = 0;
 }
 
 // The next line's length with its newline, with whole 1 everything left, and with whole 2 what
 // has arrived, waiting for a read when nothing has; -1 when nothing is left. Its bytes are copied
 // to at and taken only when they fit in cap, so a caller whose buffer is too small asks again
-// with one of the length given.
-int64_t fsh_rt_stdin_take(uint8_t *at, int64_t cap, int64_t whole) {
+// with one of the length given; whole 3 is 2 with the bytes left for fsh_rt_stdin_skip to take.
+// Without wait it never blocks: when that takes another read, it gives -2 less the reads made so
+// far, for fsh_rt_stdin_fill.
+int64_t fsh_rt_stdin_take(uint8_t *at, int64_t cap, int64_t whole, int32_t wait) {
   pthread_mutex_lock(&fsh_stdin_lock);
-  size_t n = 0, seen = 0;
+  size_t n = 0;
   for (;;) {
-    if (whole == 2 && fsh_stdin_len > fsh_stdin_start) {
-      n = fsh_stdin_len - fsh_stdin_start;
+    size_t left = fsh_stdin_len - fsh_stdin_start;
+    if (whole >= 2 && left > 0) {
+      n = left;
       break;
     }
-    if (whole == 0) {
+    if (whole == 0 && left > fsh_stdin_scanned) {
       uint8_t *from = fsh_stdin_buf + fsh_stdin_start;
-      size_t left = fsh_stdin_len - fsh_stdin_start - seen;
-      uint8_t *nl = left > 0 ? memchr(from + seen, '\n', left) : NULL;
+      uint8_t *nl = memchr(from + fsh_stdin_scanned, '\n', left - fsh_stdin_scanned);
       if (nl) {
         n = (size_t)(nl - from) + 1;
         break;
       }
-      seen = fsh_stdin_len - fsh_stdin_start;
+      fsh_stdin_scanned = left;
     }
-    if (!fsh_stdin_fill()) {
-      n = fsh_stdin_len - fsh_stdin_start;
+    if (fsh_stdin_eof) {
+      n = left;
       break;
     }
+    if (!wait) {
+      int64_t asked = -2 - fsh_stdin_reads;
+      pthread_mutex_unlock(&fsh_stdin_lock);
+      return asked;
+    }
+    fsh_stdin_more();
   }
   int64_t result = n == 0 ? -1 : (int64_t)n;
   if (n > 0 && (int64_t)n <= cap) {
     memcpy(at, fsh_stdin_buf + fsh_stdin_start, n);
-    fsh_stdin_start += n;
+    if (whole != 3) fsh_stdin_drop(n);
   }
   pthread_mutex_unlock(&fsh_stdin_lock);
   return result;
+}
+
+// Takes n bytes a reader has looked at, unless something has been taken since the count given; the
+// bytes taken so far, or -1. With n 0 and a count below 0, only that.
+int64_t fsh_rt_stdin_skip(int64_t n, int64_t taken) {
+  pthread_mutex_lock(&fsh_stdin_lock);
+  int64_t result = -1;
+  if (taken < 0 || taken == fsh_stdin_taken) {
+    fsh_stdin_drop((size_t)n);
+    result = fsh_stdin_taken;
+  }
+  pthread_mutex_unlock(&fsh_stdin_lock);
+  return result;
+}
+
+// Waits for the read after the first `reads`, taking nothing: at once when it is already made.
+void fsh_rt_stdin_fill(int64_t reads) {
+  pthread_mutex_lock(&fsh_stdin_lock);
+  if (fsh_stdin_reads == reads && !fsh_stdin_eof) fsh_stdin_more();
+  pthread_mutex_unlock(&fsh_stdin_lock);
 }
 
 // Math.random(): 53 random bits as a double in [0, 1), from words each thread reads in bulk.

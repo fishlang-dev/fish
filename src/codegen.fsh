@@ -1226,6 +1226,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             );
           } else this.allocas.push("  %resumed = load i32, ptr %state");
           this.relocateFrame();
+          // A run that panics leaves its generator finished, since a next() may still come to one
+          // held where the panic didn't drop it; a run that pauses says where it goes on from.
+          if (resumed.kind === "generator")
+            this.allocas.push("  store i32 -1, ptr %state");
           this.allocas.push(
             `  switch i32 %resumed, label %${finished} [ ${resumes} ]`,
           );
