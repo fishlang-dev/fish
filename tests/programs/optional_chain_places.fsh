@@ -124,7 +124,8 @@ function main() {
   xs.pop()?.set("2");
   console.log(xs.length);
   let ys = [new U("1")];
-  ys.at(0)?.set("2");
+  let y = ys.at(0);
+  y?.set("2");
   console.log(ys[0]!.s);
 }
 // case: optional_chain_method_on_a_chained_element

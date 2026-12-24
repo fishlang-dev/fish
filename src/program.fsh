@@ -41,10 +41,11 @@ export function stdModuleAt(
   files: Ref<SourceFile[]>,
   offset: usize,
 ): string | undefined {
-  const f = files.findLast((f) => offset >= f.base);
-  return f !== undefined && f.std && offset - f.base < (FILE_SPAN as usize)
-    ? f.file
-    : undefined;
+  // By index, since `findLast` would copy the whole file, its syntax tree included.
+  const i = files.findLastIndex((f) => offset >= f.base);
+  if (i < 0) return undefined;
+  const f: Ref<SourceFile> = files[i as usize];
+  return f.std && offset - f.base < (FILE_SPAN as usize) ? f.file : undefined;
 }
 
 // The source text a span covers in the program last loaded; std's prelude is in none of its files.

@@ -112,7 +112,7 @@ import {
   writtenEmpty,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
-import { Receivers } from "./receivers.fsh";
+import { isLookup, Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
@@ -684,7 +684,11 @@ export class Coercion<C extends Context> {
         "E0206",
         through === "?:" || through === "match"
           ? "expr.lendThroughChoice"
-          : "expr.lendThroughOption",
+          : through === "[key]"
+            ? "expr.lendThroughKey"
+            : isLookup(through)
+              ? "expr.lendThroughLookup"
+              : "expr.lendThroughOption",
         [through],
         e.start,
         e.end,
@@ -2326,7 +2330,11 @@ export class Coercion<C extends Context> {
     target: Ref<Extract<Expr, { kind: "member" }>>,
   ): BodyId | undefined {
     const read = this.ctx.value(target.object);
-    const object = this.ctx.tables().typing.lower(read);
+    const object = this.ctx
+      .tables()
+      .typing.lower(
+        isRefType(this.typing(), read) ? this.typing().rec(read).to : read,
+      );
     const or = recOf(this.typing(), object);
     if (
       or?.kind !== "class" ||
@@ -2462,6 +2470,9 @@ export class Coercion<C extends Context> {
     // reference, as long as nothing above it is shared.
     let throughMut = false;
     let refused: CompileError | undefined = undefined;
+    // A setter has no place of its own: what it may change is the whole object it is called on.
+    // A field written through a Dyn is stored in its slot.
+    const calling = setter && !this.ctx.view().computed.has(target);
     while (true) {
       const root = cur;
       if (root.kind === "nonNull") {
@@ -2503,6 +2514,7 @@ export class Coercion<C extends Context> {
       }
       if (
         this.ctx.st.sharing &&
+        !(calling && named === undefined) &&
         this.typing().interiorMutable(this.ctx.held().types.get(root)!) &&
         this.isParamPath(root)
       ) {
@@ -2550,7 +2562,11 @@ export class Coercion<C extends Context> {
       cur = this.expecting().bare(root.object);
     }
     const root = cur;
-    if (this.ctx.st.sharing && path === "" && this.isParamPath(root)) {
+    if (
+      this.ctx.st.sharing &&
+      (path === "" || (calling && path === named)) &&
+      this.isParamPath(root)
+    ) {
       const whole = this.ctx.held().types.get(root)!;
       const wr = recOf(this.typing(), whole);
       if (this.typing().interiorMutable(wr?.kind === "ref" ? wr.to : whole)) {
@@ -2559,7 +2575,12 @@ export class Coercion<C extends Context> {
           this.ctx.st.counting
             ? "expr.changeWholeBorrowed"
             : "expr.changeWholeUnlocked",
-          [action, this.receivers().placeText(target)],
+          calling && target.kind === "member"
+            ? [
+                `call the setter of '${target.name}' on`,
+                this.receivers().placeText(target.object),
+              ]
+            : [action, this.receivers().placeText(target)],
           target.start,
           target.end,
         );
