@@ -139,9 +139,40 @@ async function write(
   link: Ref<Link>,
   bytes: u8[],
 ): Promise<void> throws IoError | AbortError {
-  const _permit = await link.gate.acquire();
-  if (link.ws) await link.stream.write(frame(2, bytes));
-  else await link.stream.write(bytes);
+  const permit = await link.gate.acquire();
+  await spawn(written(link.clone(), bytes, permit));
+}
+
+// Ends the connection when a write stops part way, by a panic, as nothing sent after it could be read.
+class Whole {
+  stream: TcpStream;
+  over: boolean = false;
+
+  constructor(stream: TcpStream) {
+    this.stream = stream;
+  }
+
+  [Symbol.dispose](): void {
+    if (!this.over) this.stream.shutdown("both");
+  }
+}
+
+// A write holding the link's turn. It runs as a task of its own, so a caller that stops waiting part
+// way doesn't leave the broker with part of a packet that the next one would continue.
+async function written(
+  link: Link,
+  bytes: u8[],
+  _permit: Permit,
+): Promise<void> throws IoError | AbortError {
+  using whole = new Whole(link.stream.clone());
+  try {
+    if (link.ws) await link.stream.write(frame(2, bytes));
+    else await link.stream.write(bytes);
+  } catch (e) {
+    whole.over = true;
+    throw e;
+  }
+  whole.over = true;
 }
 
 // What the reader has taken from the socket: raw bytes still to be unframed, and MQTT's bytes.
@@ -357,29 +388,7 @@ export class MqttClient {
   }
 
   private open(this: Ref<this>): void throws MqttError {
-    const failure = this.state.failure.update((f) => f.join(""));
-    if (failure.length > 0)
-      throw new MqttError("the connection closed: " + failure);
-  }
-
-  // Sends a packet that has an id, and waits for its acknowledgement.
-  private async acked(
-    this: Ref<this>,
-    id: i64,
-    bytes: u8[],
-  ): Promise<Ack> throws MqttError | IoError | AbortError {
-    const answer = new Channel<Ack>(1);
-    const p: Pending = { id: id, answer: answer.clone() };
-    this.state.pending.update((ps) => ps.push(p));
-    await write(this.link, bytes);
-    const ack = await answer.receive();
-    if (ack === null) {
-      this.open();
-      throw new MqttError(
-        "the connection closed before the broker acknowledged",
-      );
-    }
-    return ack;
+    stillOpen(this.state);
   }
 
   private nextId(this: Ref<this>): i64 {
@@ -413,7 +422,7 @@ export class MqttClient {
       await write(this.link, bytes);
       return;
     }
-    const ack = await this.acked(id, bytes);
+    const ack = await acked(this.link.clone(), this.state.clone(), id, bytes);
     const code = ack.codes.length > 0 ? ack.codes[0] : 0;
     if (code >= 0x80)
       throw new MqttError(
@@ -448,7 +457,12 @@ export class MqttClient {
       putString(body, t);
       body.push(qos as u8);
     }
-    const ack = await this.acked(id, packet(SUBSCRIBE, 2, body));
+    const ack = await acked(
+      this.link.clone(),
+      this.state.clone(),
+      id,
+      packet(SUBSCRIBE, 2, body),
+    );
     let out: Granted[] = [];
     for (let i: usize = 0; i < list.length; i++) {
       const code = i < ack.codes.length ? ack.codes[i] : 128;
@@ -471,7 +485,15 @@ export class MqttClient {
     let body: u8[] = [((id >> 8) & 255) as u8, (id & 255) as u8];
     if (this.state.version === 5) body.push(0);
     for (const t of list) putString(body, t);
-    await this.acked(id, packet(UNSUBSCRIBE, 2, body));
+    // A task of its own, so a caller that stops waiting is still unsubscribed.
+    await spawn(
+      acked(
+        this.link.clone(),
+        this.state.clone(),
+        id,
+        packet(UNSUBSCRIBE, 2, body),
+      ),
+    );
   }
 
   // Every message of the client's subscriptions as it comes, until the connection closes.
@@ -482,14 +504,46 @@ export class MqttClient {
   // Disconnects cleanly, so the broker doesn't publish the will, and waits for the reader to end.
   async endAsync(this: Ref<this>): Promise<void> throws IoError | AbortError {
     const failure = this.state.failure.update((f) => f.join(""));
-    if (failure.length === 0) {
-      try {
-        await write(this.link, packet(DISCONNECT, 0, []));
-      } catch (e) {}
-      this.link.stream.shutdown("both");
-    }
+    if (failure.length === 0) await spawn(ended(this.link.clone()));
     await this.done.receive();
   }
+}
+
+// Disconnects, as a task of its own so a caller that stops waiting still ends the connection.
+async function ended(link: Link): Promise<void> {
+  try {
+    await write(link, packet(DISCONNECT, 0, []));
+  } catch (_e) {}
+  link.stream.shutdown("both");
+}
+
+function stillOpen(state: Ref<shared<State>>): void throws MqttError {
+  const failure = state.failure.update((f) => f.join(""));
+  if (failure.length > 0)
+    throw new MqttError("the connection closed: " + failure);
+}
+
+// Sends a packet that has an id, and waits for its acknowledgement.
+async function acked(
+  link: Link,
+  state: shared<State>,
+  id: i64,
+  bytes: u8[],
+): Promise<Ack> throws MqttError | IoError | AbortError {
+  const answer = new Channel<Ack>(1);
+  const p: Pending = { id: id, answer: answer.clone() };
+  // The id is listed only once its packet is sure to be sent, or a call dropped while it waited
+  // would leave it there to take the answer of a later packet given the same one.
+  const permit = await link.gate.acquire();
+  state.pending.update((ps) => ps.push(p));
+  stillOpen(state);
+  await spawn(written(link.clone(), bytes, permit));
+  const ack = await answer.receive();
+  if (ack === null) {
+    stillOpen(state);
+    throw new MqttError("the connection closed before the broker acknowledged");
+  }
+  return ack;
 }
 
 // Connects to the broker a URL names, mqtt:// or mqtts:// over TCP and ws:// or wss:// over

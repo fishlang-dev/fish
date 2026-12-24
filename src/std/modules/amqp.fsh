@@ -94,7 +94,19 @@ type Reply = {
   message: Message[];
   code: i64;
   text: string;
+  settling: shared<{ permit: Permit }> | null;
 };
+
+// A channel's turn to call a method, and the hold on settled that a get's reply carries until its
+// message has a taker or is back on the queue.
+type Turn = shared<{ gate: Semaphore; settled: Semaphore }>;
+
+function newTurn(): Turn {
+  return shared<{ gate: Semaphore; settled: Semaphore }>({
+    gate: new Semaphore(1),
+    settled: new Semaphore(1),
+  });
+}
 
 // A channel's queues, which the connection's reader fills: replies to its methods and deliveries
 // to its consumer.
@@ -104,16 +116,21 @@ type Route = {
   serial: i64;
   replies: Channel<Reply>;
   deliveries: Channel<Message>;
+  turn: Turn;
 };
 
-// What a connection's handles share: its channels' routes, the turn to write a frame, and the
-// largest frame the server takes.
+// What a connection's handles share: its channels' routes, the turn to write a frame, the
+// largest frame the server takes, and, once the reader has ended, why.
 type Shared = {
   routes: Lock<Route[]>;
+  ended: Lock<Ended[]>;
   writing: Semaphore;
   frameMax: i64;
   serials: Atomic<i64>;
 };
+
+// Why a connection ended: the server's code and text, or 0 when it was closed on purpose.
+type Ended = { code: i64; text: string };
 
 function put16(out: Mut<u8[]>, n: i64) {
   out.push(((n >> 8) & 255) as u8);
@@ -293,8 +310,180 @@ async function send(
   state: Ref<shared<Shared>>,
   bytes: u8[],
 ): Promise<void> throws IoError | AbortError {
-  const _turn = await state.writing.acquire();
-  await stream.write(bytes);
+  const turn = await state.writing.acquire();
+  await spawn(written(stream.clone(), bytes, turn));
+}
+
+// Ends the connection when a write stops part way, by a panic, as nothing sent after it could be read.
+class Whole {
+  stream: TcpStream;
+  over: boolean = false;
+
+  constructor(stream: TcpStream) {
+    this.stream = stream;
+  }
+
+  [Symbol.dispose](): void {
+    if (!this.over) this.stream.shutdown("both");
+  }
+}
+
+// A write holding the connection's turn. It runs as a task of its own, so a caller that stops waiting
+// part way doesn't leave the server with part of a frame that the next one would continue.
+async function written(
+  stream: TcpStream,
+  bytes: u8[],
+  _turn: Permit,
+): Promise<void> throws IoError | AbortError {
+  using whole = new Whole(stream.clone());
+  try {
+    await stream.write(bytes);
+  } catch (e) {
+    whole.over = true;
+    throw e;
+  }
+  whole.over = true;
+}
+
+// Writes a channel's frames, unless the channel was closed, whose number another may have now.
+async function sendOn(
+  stream: Ref<TcpStream>,
+  state: Ref<shared<Shared>>,
+  serial: i64,
+  bytes: u8[],
+): Promise<void> throws IoError | AbortError {
+  const open = state.routes.update((rs) => rs.some((r) => r.serial === serial));
+  if (!open) throw new IoError("the AMQP channel is closed");
+  await send(stream, state, bytes);
+}
+
+// Sends a method and waits for its reply, with the channel's turn held. Replies are told apart only
+// by their order, so this runs in a task of its own: a caller that stops waiting leaves it to take
+// the reply, rather than the channel's next call.
+async function exchanged(
+  stream: Ref<TcpStream>,
+  state: Ref<shared<Shared>>,
+  route: Ref<Route>,
+  bytes: u8[],
+): Promise<Reply> throws AmqpError | IoError | AbortError {
+  await sendOn(stream, state, route.serial, bytes);
+  const reply = await route.replies.receive();
+  if (reply === null) throw new IoError("the AMQP channel is closed");
+  if (reply.code !== 0) throw new AmqpError(reply.text, reply.code);
+  return reply;
+}
+
+async function called(
+  stream: TcpStream,
+  state: shared<Shared>,
+  route: Route,
+  bytes: u8[],
+  _turn: Permit,
+): Promise<Reply> throws AmqpError | IoError | AbortError {
+  return await exchanged(stream, state, route, bytes);
+}
+
+// Closed as a call's scope ends. A call that got as far as handing its result over sends true first,
+// so a task receiving null knows the caller stopped waiting.
+class Hold {
+  kept: Channel<boolean>;
+
+  constructor(kept: Channel<boolean>) {
+    this.kept = kept;
+  }
+
+  [Symbol.dispose](): void {
+    this.kept.close();
+  }
+}
+
+// A get's reply, its message put back on the queue when the caller stopped waiting for it, as the
+// server would otherwise hold it for an acknowledgement until the channel closes.
+async function got(
+  stream: TcpStream,
+  state: shared<Shared>,
+  route: Route,
+  bytes: u8[],
+  turn: Permit,
+  kept: Channel<boolean>,
+): Promise<Reply> throws AmqpError | IoError | AbortError {
+  const reply = await exchanged(stream, state, route, bytes);
+  if (reply.message.length > 0)
+    spawn(
+      requeued(
+        stream,
+        state,
+        route.serial,
+        nacked(route.id, reply.message[0].fields.deliveryTag, 2),
+        kept,
+        reply.settling?.clone() ?? null,
+        turn,
+      ),
+    );
+  return reply;
+}
+
+// Holds the channel's turn until the message has a taker or its nack is sent, so the next get finds
+// it, and settling, so an ack of every message up to a later one doesn't count it.
+async function requeued(
+  stream: TcpStream,
+  state: shared<Shared>,
+  serial: i64,
+  nack: u8[],
+  kept: Channel<boolean>,
+  _settling: shared<{ permit: Permit }> | null,
+  _turn: Permit,
+): Promise<void> {
+  const held = await kept.receive();
+  if (held === true) return;
+  try {
+    await sendOn(stream, state, serial, nack);
+  } catch (_e) {}
+}
+
+// Basic.Nack's bytes: bit 1 of flags for every message up to the tag, bit 2 to requeue.
+function nacked(channel: i64, tag: i64, flags: i64): u8[] {
+  let args: u8[] = [];
+  put64(args, tag);
+  args.push(flags as u8);
+  return method(channel, 60, 120, args);
+}
+
+// Closes a channel whose createChannel was dropped before it gave it to anyone, freeing its number.
+async function abandoned(
+  ch: AmqpChannel,
+  kept: Channel<boolean>,
+): Promise<void> {
+  const held = await kept.receive();
+  if (held === true) return;
+  try {
+    await ch.close();
+  } catch (_e) {}
+}
+
+// Closes a channel and ends its route, as one task, so the route doesn't outlive a caller that stops
+// waiting for the server's answer.
+async function closed(
+  stream: TcpStream,
+  state: shared<Shared>,
+  route: Route,
+): Promise<void> throws AmqpError | IoError | AbortError {
+  const _turn = await route.turn.gate.acquire();
+  const args = closing();
+  await exchanged(stream, state, route, method(route.id, 20, 40, args));
+  const gone = takeRoutes(state, route.id);
+  await closeRoutes(gone, 0, "");
+}
+
+// Closes the connection, as a task of its own so a caller that stops waiting still closes it.
+async function quit(
+  stream: TcpStream,
+  state: shared<Shared>,
+): Promise<void> throws IoError | AbortError {
+  const zero = routesOf(state, 0);
+  const args = closing();
+  await send(stream, state, method(0, 10, 50, args));
+  for (const r of zero) await r.replies.receive();
 }
 
 // A message's properties as a content header's flags and fields.
@@ -423,6 +612,7 @@ async function closeRoutes(
         message: [],
         code: code,
         text: text.clone(),
+        settling: null,
       });
     r.replies.close();
     r.deliveries.close();
@@ -512,6 +702,7 @@ async function reading(
           message: [],
           code: 0,
           text: "",
+          settling: null,
         };
         for (const r of routesOf(state, id))
           await r.replies.send(reply.clone());
@@ -548,7 +739,8 @@ async function reading(
       const id = fr.channel;
       for (const r of routesOf(state, id)) {
         if (message.kind === 60) await r.deliveries.send(whole.clone());
-        else
+        else {
+          const permit = await r.turn.settled.acquire();
           await r.replies.send({
             classId: 60,
             methodId: 71,
@@ -556,10 +748,15 @@ async function reading(
             message: [whole.clone()],
             code: 0,
             text: "",
+            settling: shared<{ permit: Permit }>({ permit: permit }),
           });
+        }
       }
     }
   } catch (_e) {}
+  // Before the routes go, so a channel made after this finds why.
+  const why: Ended = { code: code, text: text.clone() };
+  state.ended.update((e) => e.push(why));
   const all = takeRoutes(state, -1);
   await closeRoutes(all, code, text);
 }
@@ -700,10 +897,12 @@ export async function connect(
     serial: 0,
     replies: new Channel<Reply>(16),
     deliveries: new Channel<Message>(1),
+    turn: newTurn(),
   };
   const routes: Route[] = [zero];
   const state = shared<Shared>({
     routes: new Lock<Route[]>(routes),
+    ended: new Lock<Ended[]>([]),
     writing: new Semaphore(1),
     frameMax: frameMax,
     serials: new Atomic(0),
@@ -729,11 +928,13 @@ export class Connection {
     const replies = new Channel<Reply>(16);
     const deliveries = new Channel<Message>(256);
     const serial = this.state.serials.add(1) + 1;
+    const turn = newTurn();
     const route: Route = {
       id: 0,
       serial: serial,
       replies: replies.clone(),
       deliveries: deliveries.clone(),
+      turn: turn.clone(),
     };
     const id = this.state.routes.update((rs) => {
       let n: i64 = 1;
@@ -743,6 +944,14 @@ export class Connection {
       rs.push(r);
       return n;
     });
+    // The reader sets this before it ends the routes, so one listed too late for it is seen here.
+    const ended = this.state.ended.update((e) => e.clone());
+    if (ended.length > 0) {
+      takeRoutes(this.state, id);
+      if (ended[0].code !== 0)
+        throw new AmqpError(ended[0].text, ended[0].code);
+      throw new IoError("the AMQP connection is closed");
+    }
     let ch = new AmqpChannel(
       id,
       serial,
@@ -750,9 +959,14 @@ export class Connection {
       this.state.clone(),
       replies,
       deliveries,
+      turn,
     );
+    const kept = new Channel<boolean>(1);
+    using _hold = new Hold(kept.clone());
+    spawn(abandoned(ch.clone(), kept.clone()));
     let none: u8[] = [0];
     await ch.call(20, 10, none, 11);
+    kept.trySend(true);
     return ch;
   }
 
@@ -760,10 +974,7 @@ export class Connection {
   async close(
     this: Ref<this>,
   ): Promise<void> throws AmqpError | IoError | AbortError {
-    const zero = routesOf(this.state, 0);
-    const args = closing();
-    await send(this.stream, this.state, method(0, 10, 50, args));
-    for (const r of zero) await r.replies.receive();
+    await spawn(quit(this.stream.clone(), this.state.clone()));
   }
 }
 
@@ -779,7 +990,7 @@ export class AmqpChannel {
   private state: shared<Shared>;
   private replies: Channel<Reply>;
   private deliveries: Channel<Message>;
-  private turn: shared<{ gate: Semaphore }>;
+  private turn: Turn;
 
   constructor(
     id: i64,
@@ -788,6 +999,7 @@ export class AmqpChannel {
     state: shared<Shared>,
     replies: Channel<Reply>,
     deliveries: Channel<Message>,
+    turn: Turn,
   ) {
     this.id = id;
     this.serial = serial;
@@ -795,20 +1007,30 @@ export class AmqpChannel {
     this.state = state;
     this.replies = replies;
     this.deliveries = deliveries;
-    this.turn = shared<{ gate: Semaphore }>({ gate: new Semaphore(1) });
+    this.turn = turn;
   }
 
-  // Writes a channel's frames, unless the channel was closed, whose number another may have now.
   private async write(
     this: Ref<this>,
     bytes: u8[],
   ): Promise<void> throws IoError | AbortError {
-    const serial = this.serial;
-    const open = this.state.routes.update((rs) =>
-      rs.some((r) => r.serial === serial),
-    );
-    if (!open) throw new IoError("the AMQP channel is closed");
-    await send(this.stream, this.state, bytes);
+    await sendOn(this.stream, this.state, this.serial, bytes);
+  }
+
+  private route(this: Ref<this>): Route {
+    return {
+      id: this.id,
+      serial: this.serial,
+      replies: this.replies.clone(),
+      deliveries: this.deliveries.clone(),
+      turn: this.turn.clone(),
+    };
+  }
+
+  // Waits until a get's message the server gave before this has a taker or is back on the queue.
+  private async settled(this: Ref<this>): Promise<void> {
+    const turn = this.turn.clone();
+    const _permit = await turn.settled.acquire();
   }
 
   // Sends a method and gives the reply, which must be methodId of the same class.
@@ -820,11 +1042,16 @@ export class AmqpChannel {
     answer: i64,
   ): Promise<Reply> throws AmqpError | IoError | AbortError {
     const turn = this.turn.clone();
-    const _turn = await turn.gate.acquire();
-    await this.write(method(this.id, classId, methodId, args));
-    const reply = await this.replies.receive();
-    if (reply === null) throw new IoError("the AMQP channel is closed");
-    if (reply.code !== 0) throw new AmqpError(reply.text, reply.code);
+    const mine = await turn.gate.acquire();
+    const reply = await spawn(
+      called(
+        this.stream.clone(),
+        this.state.clone(),
+        this.route(),
+        method(this.id, classId, methodId, args),
+        mine,
+      ),
+    );
     if (reply.classId !== classId || reply.methodId !== answer)
       throw new IoError(
         "the AMQP server answered method " +
@@ -1000,11 +1227,22 @@ export class AmqpChannel {
     putShort(args, queue);
     args.push(options.noAck === true ? 1 : 0);
     const turn = this.turn.clone();
-    const _turn = await turn.gate.acquire();
-    await this.write(method(this.id, 60, 70, args));
-    const reply = await this.replies.receive();
-    if (reply === null) throw new IoError("the AMQP channel is closed");
-    if (reply.code !== 0) throw new AmqpError(reply.text, reply.code);
+    const mine = await turn.gate.acquire();
+    const kept = new Channel<boolean>(1);
+    using _hold = new Hold(kept.clone());
+    // With noAck the server forgets a message as it sends it, so there is nothing to put back.
+    if (options.noAck === true) kept.trySend(true);
+    const reply = await spawn(
+      got(
+        this.stream.clone(),
+        this.state.clone(),
+        this.route(),
+        method(this.id, 60, 70, args),
+        mine,
+        kept.clone(),
+      ),
+    );
+    kept.trySend(true);
     if (reply.methodId === 72) return null;
     let found = reply.message;
     return found.pop();
@@ -1019,6 +1257,7 @@ export class AmqpChannel {
     let args: u8[] = [];
     put64(args, message.fields.deliveryTag);
     args.push(allUpTo ? 1 : 0);
+    if (allUpTo) await this.settled();
     await this.write(method(this.id, 60, 80, args));
   }
 
@@ -1029,19 +1268,20 @@ export class AmqpChannel {
     allUpTo: boolean = false,
     requeue: boolean = true,
   ): Promise<void> throws IoError | AbortError {
-    let args: u8[] = [];
-    put64(args, message.fields.deliveryTag);
-    args.push(((allUpTo ? 1 : 0) | (requeue ? 2 : 0)) as u8);
-    await this.write(method(this.id, 60, 120, args));
+    if (allUpTo) await this.settled();
+    await this.write(
+      nacked(
+        this.id,
+        message.fields.deliveryTag,
+        (allUpTo ? 1 : 0) | (requeue ? 2 : 0),
+      ),
+    );
   }
 
   // Closes the channel; its consumer's loop ends.
   async close(
     this: Ref<this>,
   ): Promise<void> throws AmqpError | IoError | AbortError {
-    const args = closing();
-    await this.call(20, 40, args, 41);
-    const gone = takeRoutes(this.state, this.id);
-    await closeRoutes(gone, 0, "");
+    await spawn(closed(this.stream.clone(), this.state.clone(), this.route()));
   }
 }

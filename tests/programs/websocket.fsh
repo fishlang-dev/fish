@@ -544,3 +544,46 @@ async function main(): Promise<void> throws IoError | AbortError | ZlibError {
   console.log("close", ((closing.payload[0] as i64) << 8) | (closing.payload[1] as i64));
   server.stop();
 }
+// case: websocket_flush_cancelled
+// expect: flush: gave up
+// expect: first whole: true, then bbbbbbbbbb
+// A handler that stops waiting for a flush part way, as one losing a race with a timeout does, leaves
+// the message it was writing to be finished before the next.
+async function flushed(ws: Ref<ServerWebSocket>): Promise<string> {
+  await ws.flush();
+  return "flushed";
+}
+async function late(ms: i64): Promise<string> {
+  await sleep(ms);
+  return "gave up";
+}
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0), read: new Atomic(false) });
+  const seen = found.clone();
+  let app = new Router();
+  app.ws("/", { maxBuffered: 40000000 }, async (ws, _req) => {
+    ws.send("a".repeat(20000000));
+    console.log("flush:", await Promise.race([flushed(ws), late(100)]));
+    ws.send("b".repeat(10));
+    seen.read.store(true);
+    await ws.flush();
+  });
+  const opened = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { opened.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const conn = await TcpStream.connect("127.0.0.1", found.port.load());
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
+  while (!found.read.load()) await sleep(1);
+  // After the handshake's answer: 10 bytes of head and the first message, then 2 and the second.
+  let got: u8[] = [];
+  let head: i64 = -1;
+  while (head < 0 || (got.length as i64) < head + 20000022) {
+    const more = await conn.read(65536);
+    if (more.length === 0) break;
+    for (const b of more) got.push(b);
+    if (head < 0) head = new TextDecoder().decode(got.slice(0, 1000)).indexOf("\r\n\r\n") + 4;
+  }
+  const first = got.slice(head + 10, head + 20000010).every((b) => b === 97);
+  const second = got.slice(head + 20000012, head + 20000022);
+  console.log("first whole: " + String(first) + ", then", new TextDecoder().decode(second));
+}

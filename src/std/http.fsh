@@ -5387,7 +5387,8 @@ class WebSocketSender {
   }
 
   async flush(): Promise<void> {
-    await __wsFlush(this.#state.clone());
+    // A task of its own, so a handler that stops waiting doesn't leave the client part of a frame.
+    await spawn(__wsFlush(this.#state.clone()));
   }
 
   get bufferedAmount(): i64 {
