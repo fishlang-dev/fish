@@ -107,6 +107,10 @@ export interface CodegenHost extends PrintHost {
   self: ClassType | undefined;
   captured: Map<LocalId, string>;
   known: NodeMap<Expr, string>;
+  // Where the Option an optional chain's link reads through lives, and what it is stored as.
+  homes: Map<usize, [string, Type]>;
+  // The operand of the `!` or narrowing `as` being evaluated as where its member lives.
+  placing: usize | undefined;
   recording: Map<usize, Recording>;
   handlers: { label: string; slot: string; depth: usize; floor: usize }[];
   finallies: Region[];
@@ -399,6 +403,16 @@ export interface CodegenHost extends PrintHost {
   // gets a slot. A method that `owns` its object drops it: one in place is left empty, and one
   // in a slot is a copy of its own.
   receiver(this: Mut<this>, object: Ref<Expr>, owns: boolean): string;
+  receiverOf(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    owns: boolean,
+    mutable: boolean,
+  ): string;
+  // A pointer to a value lent as a `to`, and where one that a copy would change apart from lives.
+  borrowed(this: Mut<this>, e: Ref<Expr>, to: Type): string;
+  borrowedAs(this: Mut<this>, e: Ref<Expr>, to: Type, mutable: boolean): string;
+  placed(this: Mut<this>, e: Ref<Expr>): string | undefined;
   // A closure made for its call, as in `(() => f(xs))()`, moves into the slot the call runs on.
   // Its body may move a capture out of that slot, so what it leaves is dropped from the slot
   // once the call returns, not from the value as it was made.

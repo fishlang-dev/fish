@@ -96,8 +96,9 @@ export class Constants<H extends CodegenHost> {
         tagged,
         type as UnionType,
       );
-      const bake2 = this.bake(plain(tagged), member);
-      return this.host.convert(bake2, member, type);
+      const held = this.host.tables.typing.unboxed(member);
+      const bake2 = this.bake(plain(tagged), held);
+      return this.host.convert(bake2, held, type);
     }
     const v = plain(tagged);
     // A literal type, or the empty value, takes no space.

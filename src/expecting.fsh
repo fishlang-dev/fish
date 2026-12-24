@@ -1526,7 +1526,8 @@ export class Expecting<C extends Context> {
   private steady(this: Mut<this>, e: Ref<Expr>): boolean {
     if (!this.ctx.place(e) || this.runsGetter(e, false)) return false;
     let steps: PlaceStep[] = [];
-    this.placeRoot(e, steps);
+    const root = this.placeRoot(e, steps);
+    if (root.kind !== "ident" && root.kind !== "this") return false;
     for (const step of steps)
       if (step.index !== "" && step.index !== "int" && step.index !== "ident")
         return false;

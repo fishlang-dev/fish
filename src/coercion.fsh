@@ -682,7 +682,9 @@ export class Coercion<C extends Context> {
     if (through !== undefined)
       throw catalogued(
         "E0206",
-        "expr.lendThroughOption",
+        through === "?:" || through === "match"
+          ? "expr.lendThroughChoice"
+          : "expr.lendThroughOption",
         [through],
         e.start,
         e.end,
@@ -691,7 +693,10 @@ export class Coercion<C extends Context> {
       throw catalogued("E0211", "expr.lendDynCopy", [], e.start, e.end);
     // A shared borrow of anything but such a place lends a copy, but a mutable one of anything
     // that isn't a temporary must reach the place.
-    if (this.typing().rec(to).mutable && this.builtins().rooted(e)) {
+    if (
+      this.typing().rec(to).mutable &&
+      (this.builtins().rooted(e) || this.ctx.place(e))
+    ) {
       if (!this.ctx.place(e) || !this.inPlace(e, to)) {
         throw catalogued(
           "E0101",
@@ -2406,10 +2411,12 @@ export class Coercion<C extends Context> {
       (typeof held !== "string" && this.typing().kindOf(held) === "union")
     )
       return false;
-    // A field of what a call's reference points at lives there, as one through a variable does.
     const base = this.expecting().bare(object);
-    if (base.kind === "call")
-      return t !== undefined && isRefType(this.typing(), t);
+    // A field of what a reference points at lives there, whatever expression gives the reference.
+    if (t !== undefined && isRefType(this.typing(), t)) {
+      const mutable = this.typing().rec(t).mutable;
+      if (!mutable || base.kind === "call") return true;
+    }
     return this.placeIn(base);
   }
 
@@ -2462,8 +2469,9 @@ export class Coercion<C extends Context> {
         continue;
       }
       if (
-        root.kind !== "member" &&
-        !(root.kind === "index" && this.receivers().element(root))
+        (root.kind !== "member" &&
+          !(root.kind === "index" && this.receivers().element(root))) ||
+        (named !== undefined && this.ctx.held().calls.has(root))
       ) {
         cur = root;
         break;
@@ -2579,7 +2587,7 @@ export class Coercion<C extends Context> {
     if (refused !== undefined) throw refused;
     // Through a mutable reference a call gives, what it refers to may change; a shared one was
     // refused on the way up.
-    if (root.kind === "call") return;
+    if (root.kind !== "ident") return;
     const id = this.ctx
       .view()
       .arenas.localOf(this.ctx.held().locals.getById(idOfExpr(root)))!.localId;

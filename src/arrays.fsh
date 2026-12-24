@@ -2,12 +2,13 @@ import type { Expr } from "./parser.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { membersOf } from "./places.fsh";
+import { membersOf, partOf } from "./places.fsh";
 import {
   type ClosureType,
   type DynType,
   type FixedType,
   type FutureType,
+  bare,
   integerInfo,
   type ArrayType,
   isFloat,
@@ -17,6 +18,7 @@ import {
   type RecursiveType,
   type Type,
   type Typing,
+  readsFrom,
 } from "./typing.fsh";
 import { isDyn } from "./context.fsh";
 import { type CodegenHost, exprKey, unwrappedConsume, Hooks } from "./emit.fsh";
@@ -2042,11 +2044,69 @@ export class Arrays<H extends CodegenHost> {
     return result;
   }
 
-  // A pointer to an array's element, after the bounds check.
-  // An array that is a place is read after the index runs, which may change it; a temporary
-  // one runs first, as JavaScript runs an index's object. An index an assignment already ran is
-  // reused, with the bounds checked again.
+  // Runs an assignment to a target, having first run the indexes into arrays along its path,
+  // outermost first, so each runs once and before the value, as in JavaScript.
+  fixing(
+    this: Mut<this>,
+    target: Ref<Expr>,
+    run: (cg: Mut<H>) => string,
+  ): string {
+    const nodes = this.indexesOf(target);
+    for (const index of nodes) {
+      const operand = this.host.value(index, false);
+      this.host.fixed.set(exprKey(index), operand);
+    }
+    const result = run(this.host);
+    for (const index of nodes) this.host.fixed.delete(index);
+    return result;
+  }
+
+  // The indexes into arrays along a path, outermost first, up to what an optional chain or a check
+  // has read already.
+  private indexesOf<A extends Lifetime>(
+    this: Mut<this>,
+    target: Ref<Expr, A>,
+  ): Ref<Expr, A>[] {
+    let nodes: Ref<Expr, A>[] = [];
+    let walk: Ref<Expr, A> = bare(target);
+    while (!this.host.known.has(walk)) {
+      const e = walk;
+      if (e.kind === "index") {
+        const held = this.host.valueType(e.object);
+        if (this.host.indexes(held)) nodes.unshift(e.index);
+      }
+      if (e.kind === "member" || e.kind === "index") walk = bare(partOf(walk));
+      else if (
+        e.kind === "nonNull" ||
+        e.kind === "as" ||
+        e.kind === "satisfies" ||
+        e.kind === "unsafe"
+      )
+        walk = bare(readsFrom(walk));
+      else break;
+    }
+    return nodes;
+  }
+
+  // Where an element lives. The indexes of a path from a variable run first, outermost first, as in
+  // JavaScript. `elementPlace` runs what any other path starts at before its indexes; the move
+  // check keeps that where it is until the last index has run.
   element(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): string {
+    if (
+      this.host.fixed.has(e.index) ||
+      this.host.places().pathStart(e.object) !== undefined ||
+      this.indexesOf(e.object).length === 0
+    )
+      return this.elementPlace(e);
+    return this.fixing(e, (cg) => new Arrays(cg).elementPlace(e));
+  }
+
+  // An element's address, after the bounds check. An index already run is reused, with the bounds
+  // checked again. An array that is a place is read after the index, which may change it.
+  private elementPlace(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+  ): string {
     const held = this.host.typeAt(e.object)!;
     const inline = this.host.recOf(this.host.referent(held));
     if (inline?.kind === "fixed")
@@ -2054,7 +2114,23 @@ export class Arrays<H extends CodegenHost> {
     const type = this.host.valueType(e.object) as ArrayType;
     let index = this.host.fixed.get(e.index);
     let array: string;
-    if (index === undefined && !this.host.lendable(e.object, false)) {
+    // What a path not from a variable starts at runs before the index, which may still change the
+    // array it finds, so that is read after.
+    const first =
+      index === undefined &&
+      this.host.places().pathStart(e.object) !== undefined;
+    let home: string | undefined = undefined;
+    if (!this.host.lendable(e.object, false)) home = this.host.placed(e.object);
+    else if (first && !this.host.known.has(e.object)) {
+      const at = this.host.address(e.object);
+      const stored = this.host.stored(e.object);
+      home = new Conversions(this.host).lend(at, stored, type);
+    }
+    if (home !== undefined) {
+      if (index === undefined) index = this.host.value(e.index, false);
+      array = this.host.temp();
+      this.host.emit(`${array} = load ${ARRAY}, ptr ${home}`);
+    } else if (index === undefined && !this.host.lendable(e.object, false)) {
       array = this.host.value(e.object, false);
       index = this.host.value(e.index, false);
     } else {
@@ -2285,13 +2361,16 @@ export class Arrays<H extends CodegenHost> {
       base = this.host.evaluate(e.object);
       if (index === undefined) index = this.host.value(e.index, false);
     } else if (lent || this.host.lendable(e.object, false)) {
-      if (index === undefined) index = this.host.value(e.index, false);
+      if (
+        index === undefined &&
+        this.host.places().pathStart(e.object) === undefined
+      )
+        index = this.host.value(e.index, false);
       base = this.host.address(e.object);
-    } else {
-      const v = this.host.value(e.object, false);
       if (index === undefined) index = this.host.value(e.index, false);
-      base = this.host.alloca(this.host.llvm(type));
-      this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${base}`);
+    } else {
+      base = this.host.borrowedAs(e.object, type, true);
+      if (index === undefined) index = this.host.value(e.index, false);
     }
     this.host.bounds(
       String(this.host.tables.typing.rec(type).size),

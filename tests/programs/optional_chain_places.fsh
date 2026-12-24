@@ -135,3 +135,243 @@ function main() {
   m.a?.[0]?.set(3);
   console.log(m.a![0]!.n);
 }
+
+// case: index_after_an_optional_chain_that_found_nothing
+// expect: none none
+// expect: none -1 none
+// expect: 0 none none
+// expect: a a
+// expect: a 7 a1
+// expect: 1 A y
+type Row = { name: string; tags: string[] };
+type Page = {
+  items: Row[];
+  grid: i64[][];
+  word: string;
+  many: Map<string, Row[]>;
+};
+function row(name: string): Row {
+  return { name, tags: [name + "1"] };
+}
+function find(id: i64): Page | null {
+  if (id > 5) return null;
+  return {
+    items: [row("a")],
+    grid: [[7]],
+    word: "xyz",
+    many: new Map([["k", [row("m")]]]),
+  };
+}
+function show(p: Page | null): void {
+  console.log(
+    p?.items[0].name ?? "none",
+    p?.grid[0][0] ?? -1,
+    p?.items[0].tags[0] ?? "none",
+  );
+  console.log(
+    p?.items[0].name.length ?? 0,
+    p?.items[0].name.toUpperCase() ?? "none",
+    p?.word[1] ?? "none",
+  );
+}
+
+function main() {
+  for (const id of [9, 1]) {
+    console.log(
+      find(id)?.items[0].name ?? "none",
+      find(id)?.items[0].name ?? "none",
+    );
+    const p = find(id);
+    show(p);
+  }
+}
+
+// case: index_after_an_optional_chain_across_an_await
+// expect: none -1
+// expect: none
+// expect: a 7
+// expect: a1
+type Row = { name: string; tags: string[] };
+type Page = {
+  items: Row[];
+  grid: i64[][];
+  word: string;
+  many: Map<string, Row[]>;
+};
+function row(name: string): Row {
+  return { name, tags: [name + "1"] };
+}
+function find(id: i64): Page | null {
+  if (id > 5) return null;
+  return {
+    items: [row("a")],
+    grid: [[7]],
+    word: "xyz",
+    many: new Map([["k", [row("m")]]]),
+  };
+}
+function show(p: Page | null): void {
+  console.log(
+    p?.items[0].name ?? "none",
+    p?.grid[0][0] ?? -1,
+    p?.items[0].tags[0] ?? "none",
+  );
+  console.log(
+    p?.items[0].name.length ?? 0,
+    p?.items[0].name.toUpperCase() ?? "none",
+    p?.word[1] ?? "none",
+  );
+}
+
+async function later(id: i64): Promise<Page | null> {
+  await sleep(1);
+  return find(id);
+}
+async function main() {
+  for (const id of [9, 1]) {
+    const p = await later(id);
+    await sleep(1);
+    console.log(p?.items[0].name ?? "none", p?.grid[0][0] ?? -1);
+    console.log((await later(id))?.items[0].tags[0] ?? "none");
+  }
+}
+
+// case: index_past_the_end_after_an_optional_chain
+// expect: a
+// panic: the len is 1 but the index is 4
+type Row = { name: string; tags: string[] };
+type Page = {
+  items: Row[];
+  grid: i64[][];
+  word: string;
+  many: Map<string, Row[]>;
+};
+function row(name: string): Row {
+  return { name, tags: [name + "1"] };
+}
+function find(id: i64): Page | null {
+  if (id > 5) return null;
+  return {
+    items: [row("a")],
+    grid: [[7]],
+    word: "xyz",
+    many: new Map([["k", [row("m")]]]),
+  };
+}
+function show(p: Page | null): void {
+  console.log(
+    p?.items[0].name ?? "none",
+    p?.grid[0][0] ?? -1,
+    p?.items[0].tags[0] ?? "none",
+  );
+  console.log(
+    p?.items[0].name.length ?? 0,
+    p?.items[0].name.toUpperCase() ?? "none",
+    p?.word[1] ?? "none",
+  );
+}
+
+function main() {
+  const p = find(1);
+  console.log(p?.items[0].name ?? "none");
+  console.log(p?.items[4].name ?? "none");
+}
+
+// case: shared_state_indexed_after_an_optional_chain
+// expect: none -1 none none
+// expect: ss 2 s ss
+// expect: 2 1 2 h1
+class Hits {
+  seen: Cell<string[]> = new Cell<string[]>([]);
+  n: Atomic<i64> = new Atomic(0);
+  name: string = "h" + "1";
+  put(): void {
+    this.n.add(1);
+    this.seen.set(["s".repeat(this.n.load() as usize)]);
+  }
+  count(): i64 {
+    return this.n.load();
+  }
+  last(): string {
+    const seen = this.seen.replace([]);
+    const last = seen.join("+");
+    this.seen.set(seen);
+    return last;
+  }
+}
+type Pool = { hits: Hits[]; grid: Hits[][]; rows: { h: Hits }[] };
+function pool(id: i64): Pool | null {
+  if (id > 5) return null;
+  return {
+    hits: [new Hits()],
+    grid: [[new Hits()]],
+    rows: [{ h: new Hits() }],
+  };
+}
+
+function main() {
+  for (const id of [9, 1]) {
+    const p = pool(id);
+    p?.hits[0].put();
+    p?.hits[0].put();
+    p?.grid[0][0].put();
+    p?.rows[0].h.put();
+    p?.rows[0].h.put();
+    console.log(
+      p?.hits[0].last() ?? "none",
+      p?.hits[0].count() ?? -1,
+      p?.grid[0][0].last() ?? "none",
+      p?.rows[0].h.last() ?? "none",
+    );
+    if (p !== null)
+      console.log(
+        p.hits[0].n.load(),
+        p.grid[0][0].n.load(),
+        p.rows[0].h.n.load(),
+        p.hits[0].name,
+      );
+  }
+}
+
+// case: shared_state_indexed_after_an_optional_chain_across_an_await
+// expect: none
+// expect: ss
+// expect: 2
+class Hits {
+  seen: Cell<string[]> = new Cell<string[]>([]);
+  n: Atomic<i64> = new Atomic(0);
+  name: string = "h" + "1";
+  put(): void {
+    this.n.add(1);
+    this.seen.set(["s".repeat(this.n.load() as usize)]);
+  }
+  count(): i64 {
+    return this.n.load();
+  }
+  last(): string {
+    const seen = this.seen.replace([]);
+    const last = seen.join("+");
+    this.seen.set(seen);
+    return last;
+  }
+}
+type Pool = { hits: Hits[]; grid: Hits[][]; rows: { h: Hits }[] };
+function pool(id: i64): Pool | null {
+  if (id > 5) return null;
+  return {
+    hits: [new Hits()],
+    grid: [[new Hits()]],
+    rows: [{ h: new Hits() }],
+  };
+}
+
+async function main() {
+  for (const id of [9, 1]) {
+    const p = pool(id);
+    p?.hits[0].put();
+    await sleep(1);
+    p?.hits[0].put();
+    console.log(p?.hits[0].last() ?? "none");
+    if (p !== null) console.log(p.hits[0].n.load());
+  }
+}

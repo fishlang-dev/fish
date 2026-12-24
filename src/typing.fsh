@@ -1568,6 +1568,8 @@ export class Typing {
     this.moveKnown.forget();
     this.interiorKnown.forget();
     this.recursiveKnown.forget();
+    this.splitKnown.forget();
+    this.apartKnown.forget();
   }
 
   // The record of a type that isn't a primitive, or undefined for a primitive or no type.
@@ -1964,12 +1966,59 @@ export class Typing {
     );
   }
 
-  // Whether a value holds a member of a union that leads back to itself.
+  // Whether a value holds a member of a union that leads back to itself, as it is written: a
+  // pointer codegen keeps a member behind is none.
   holdsRecursive(t: Type): boolean {
     if (typeof t === "string") return false;
     return this.recursiveKnown.of(t, () =>
-      this.holdsPart(t, (u) => this.kindOf(u) === "recursive"),
+      this.holdsPart(
+        t,
+        (u) => this.kindOf(u) === "recursive" && this.unboxed(u) === u,
+      ),
     );
+  }
+
+  // Whether a copy of a value's bytes would change apart from it: a Cell, a Lock or an Atomic is
+  // kept in the value itself. A union keeps a member that does behind a pointer, so it holds none.
+  splits(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.splitKnown.of(t, () => {
+      const r = this.recRef(t);
+      if (r.kind === "interior") return true;
+      if (r.kind === "param")
+        return r.concrete !== undefined && this.splits(r.concrete);
+      if (r.kind === "fixed") return r.size > 0 && this.splits(r.element);
+      if (r.kind === "generator" || r.kind === "future")
+        return r.frame.some((f) => this.splits(f.type));
+      if (r.kind === "class" && r.base !== undefined && this.splits(r.base))
+        return true;
+      return (
+        (r.kind === "class" ||
+          r.kind === "object" ||
+          r.kind === "closure" ||
+          r.kind === "variant") &&
+        r.fields.some((f) => this.splits(f.type))
+      );
+    });
+  }
+
+  // Whether a union keeps a member behind a pointer because its bytes can't be copied.
+  keptWhole(m: Type): boolean {
+    const kind = this.kindOf(this.unboxed(m));
+    return (
+      (kind === "object" ||
+        kind === "class" ||
+        kind === "interior" ||
+        kind === "fixed") &&
+      this.splits(this.unboxed(m))
+    );
+  }
+
+  // Whether a copy of a value, however deep, would change apart from it, as one owning a Cell, a
+  // Lock or an Atomic would.
+  changesApart(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.apartKnown.of(t, () => this.holdsInterior(t) !== undefined);
   }
 
   // What the questions codegen and the checker ask over and over found; `recordsChanged` empties
@@ -1979,6 +2028,8 @@ export class Typing {
   private moveKnown = new Answers();
   private interiorKnown = new Answers();
   private recursiveKnown = new Answers();
+  private splitKnown = new Answers();
+  private apartKnown = new Answers();
 
   isCopy(t: Type): boolean {
     if (typeof t === "string") return true;
@@ -4660,14 +4711,14 @@ export class Typing {
       // One codegen makes holds each member as every other union does.
       if (this.boxing) {
         this.orderAsLowered(t as UnionType);
+        const recursive = this.holdsRecursive(t);
         let large: Type[] = [];
         for (const m of this.membersOf(t)) {
           const low = this.lower(m);
-          if (this.boxedLowered.has(low)) large.push(m);
+          if ((recursive && this.boxedLowered.has(low)) || this.keptWhole(m))
+            large.push(m);
         }
-        const recursive = (p: Type) => this.kindOf(p) === "recursive";
-        if (large.length > 0 && this.holdsPart(t, recursive))
-          this.boxIn(t as UnionType, large);
+        if (large.length > 0) this.boxIn(t as UnionType, large);
       }
     }
     return t;
@@ -4891,7 +4942,7 @@ export class Typing {
     let r = this.rec(t);
     if (r.unknown === true) return;
     this.reordered.set(t, r.members.slice());
-    const lowered = r.members.map((m) => this.lower(m));
+    const lowered = r.members.map((m) => this.lower(this.unboxed(m)));
     r.members = this.recUnion(low as UnionType).members.map((m): Type => {
       const at = lowered.indexOf(this.unboxed(m));
       return at < 0 ? this.unboxed(m) : r.members[at as usize]!;
@@ -4907,7 +4958,11 @@ export class Typing {
     let r = this.rec(t);
     let members: Type[] = [];
     for (const m of r.members) {
-      if (typeof m === "string" || !large.includes(m)) {
+      if (
+        typeof m === "string" ||
+        !large.includes(m) ||
+        this.unboxed(m) !== m
+      ) {
         members.push(m);
         continue;
       }
@@ -4922,17 +4977,16 @@ export class Typing {
   // Has a union hold its members as they are written again.
   unboxIn(this: Mut<this>, t: UnionType): void {
     const written = this.reordered.get(t);
-    if (written !== undefined) {
-      let r = this.rec(t);
-      r.members = written.slice();
-      this.setRec(t, r);
-      this.reordered.delete(t);
+    if (
+      written === undefined &&
+      !this.recUnion(t).members.some((m) => this.unboxed(m) !== m)
+    )
       return;
-    }
-    if (!this.recUnion(t).members.some((m) => this.unboxed(m) !== m)) return;
     let r = this.rec(t);
-    r.members = r.members.map((m) => this.unboxed(m));
+    // One made while codegen ran may have been written with members already behind pointers.
+    r.members = (written ?? r.members).map((m) => this.unboxed(m));
     this.setRec(t, r);
+    this.reordered.delete(t);
   }
 
   // Whether two recursive types point at blocks holding the same type, so either's pointer is the
@@ -6382,7 +6436,7 @@ export class Typing {
           : `${r.dict === true ? "Dict" : "Map"}<${this.shapeKey(r.key)},${this.shapeKey(r.value)}>`;
       else if (r.kind === "union")
         // Kept past codegen, so it is of the members as written.
-        found = `(${(this.reordered.get(t as UnionType) ?? r.members).map((t) => this.shapeKey(t)).join("|")})`;
+        found = `(${(this.reordered.get(t as UnionType) ?? r.members).map((t) => this.shapeKey(this.unboxed(t))).join("|")})`;
       else if (r.kind === "ref")
         found = `${r.mutable ? "mut" : "ref"} ${this.shapeKey(r.to)}${r.life !== undefined ? ` ${r.life}` : ""}`;
       // A type parameter standing for a concrete type has that type's shape.

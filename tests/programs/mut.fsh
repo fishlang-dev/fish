@@ -947,3 +947,716 @@ function main(): void {
 }
 // expect: 9 9
 // expect: 14 9
+// case: field_of_a_choice_lent_mutably
+// error: E0206
+// error: can't lend this mutably through a '?:', which would lend a copy; lend it in each branch
+type Row = { xs: i64[] };
+function add(xs: Mut<i64[]>): void {
+  xs.push(9);
+}
+function main(): void {
+  let a: Row = { xs: [1, 2, 3] };
+  let b: Row = { xs: [4] };
+  add((a.xs.length > 2 ? a : b).xs);
+  console.log(a.xs.length, b.xs.length);
+}
+// case: field_of_a_wrapped_nested_choice_lent_mutably
+// error: E0206
+// error: can't lend this mutably through a '?:'
+type Row = { xs: i64[] };
+function add(xs: Mut<i64[]>): void {
+  xs.push(9);
+}
+function main(): void {
+  let a: Row = { xs: [1, 2, 3] };
+  let b: Row = { xs: [4] };
+  const c = a.xs.length > 2;
+  add(((c ? (c ? a : b) : b) satisfies Row).xs);
+  console.log(a.xs.length, b.xs.length);
+}
+// case: field_of_a_match_lent_mutably
+// error: E0206
+// error: can't lend this mutably through a 'match', which would lend a copy; lend it in each branch
+type Row = { xs: i64[] };
+function add(xs: Mut<i64[]>): void {
+  xs.push(9);
+}
+function main(): void {
+  let a: Row = { xs: [1, 2, 3] };
+  let b: Row = { xs: [4] };
+  add(
+    match (a.xs.length) {
+      case 3 => a,
+      case _ => b,
+    }.xs,
+  );
+  console.log(a.xs.length, b.xs.length);
+}
+// case: field_of_a_wrapped_default_lent_mutably
+// error: E0206
+// error: can't lend this mutably through '??'
+type Row = { xs: i64[] };
+function add(xs: Mut<i64[]>): void {
+  xs.push(9);
+}
+function main(): void {
+  let a: Row | null = { xs: [1, 2, 3] };
+  let b: Row = { xs: [4] };
+  add(((a ?? b) satisfies Row).xs);
+  console.log(b.xs.length);
+}
+// case: field_of_a_choice_changed_by_a_method
+// error: E0212
+// error: can't call 'grow' on a '?:', which would change a copy; call it in each branch
+class Pile {
+  xs: i64[] = [1];
+  grow(this: Mut<this>): void {
+    this.xs.push(9);
+  }
+}
+function main(): void {
+  let a = { pile: new Pile() };
+  let b = { pile: new Pile() };
+  (a.pile.xs.length > 0 ? a : b).pile.grow();
+  console.log(a.pile.xs.length, b.pile.xs.length);
+}
+// case: field_of_a_choice_of_references_lent_mutably
+// error: E0206
+// error: can't lend this mutably through a '?:'
+type Row = { xs: i64[] };
+function add(xs: Mut<i64[]>): void {
+  xs.push(9);
+}
+function either(a: Mut<Row>, b: Mut<Row>): void {
+  add((a.xs.length > 2 ? a : b).xs);
+}
+function main(): void {
+  let a: Row = { xs: [1, 2, 3] };
+  let b: Row = { xs: [4] };
+  either(a, b);
+}
+// case: constant_changed_through_a_reference_a_call_gives
+// error: E0206
+// error: cannot mutably borrow '(...).xs' because '(...)' is a shared reference ('Ref'), which only reads
+type Row = { xs: i64[] };
+function add(xs: Mut<i64[]>): void {
+  xs.push(9);
+}
+function pick(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+function main(): void {
+  const a: Row = { xs: [1] };
+  add(pick(a).xs);
+  console.log(a.xs.length);
+}
+// case: part_of_a_value_just_made_lent_mutably
+// expect: 3 4
+// expect: 3
+// expect: 3
+// expect: made 3
+// expect: kept 3 1
+class Pile {
+  xs: i64[] = [1, 2];
+  grow(this: Mut<this>): i64 {
+    this.xs.push(9);
+    return this.xs.length as i64;
+  }
+}
+class Loud {
+  name: string = "ma" + "de";
+  xs: i64[] = [1, 2];
+  [Symbol.dispose](this: Mut<this>): void {
+    console.log(this.name, this.xs.length);
+  }
+}
+type Row = { xs: i64[]; pile: Pile };
+function row(n: i64): Row {
+  return { xs: [n, n], pile: new Pile() };
+}
+function add(xs: Mut<i64[]>): i64 {
+  xs.push(9);
+  return xs.length as i64;
+}
+function main(): void {
+  let a = row(1);
+  const c = a.xs.length > 1;
+  console.log(add(row(2).xs), add([...row(3).xs, 4]));
+  console.log(row(4).pile.grow());
+  console.log(add((c ? row(5) : row(6)).pile.xs));
+  add(new Loud().xs);
+  add((a = row(7)).xs);
+  let b: Row = { xs: [], pile: new Pile() };
+  add(c ? b.xs : a.xs);
+  console.log("kept", a.xs.length, b.xs.length);
+}
+// case: element_of_a_fixed_array_just_made_lent_mutably
+// expect: 2 3
+// expect: 2 2
+class Pile {
+  xs: i64[] = [1, 2];
+  grow(this: Mut<this>): usize {
+    this.xs.push(9);
+    return this.xs.length;
+  }
+}
+type Row = { piles: FixedArray<Pile, 2> };
+function rows(): FixedArray<i64[], 2> {
+  return [[1], [2]];
+}
+function row(): Row {
+  return { piles: [new Pile(), new Pile()] };
+}
+function grid(): FixedArray<FixedArray<i64[], 2>, 2> {
+  return [rows(), rows()];
+}
+function add(xs: Mut<i64[]>): usize {
+  xs.push(9);
+  return xs.length;
+}
+function main(): void {
+  console.log(add(rows()[1]), row().piles[1].grow());
+  let kept = grid();
+  console.log(add(kept[1][0]), add(grid()[0][1]));
+}
+// case: name_a_match_binds_over_an_outer_one_lent_mutably
+// expect: 1
+function add(xs: Mut<i64[]>): void {
+  xs.push(9);
+}
+function made(): { xs: i64[] } {
+  return { xs: [1, 2] };
+}
+function main(): void {
+  const xs = [1];
+  add(
+    match (made()) {
+      case { xs } => xs,
+    },
+  );
+  console.log(xs.length);
+}
+// case: lend_through_a_bang_on_a_returned_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  add(find(a, 1)!.xs);
+  console.log(a[0].xs.length);
+}
+// case: lend_through_a_satisfies_on_a_returned_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  add((same(a[0]) satisfies Ref<Row>).xs);
+  console.log(a[0].xs.length);
+}
+// case: lend_through_an_unsafe_giving_a_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  add((unsafe { same(a[0]) }).xs);
+  console.log(a[0].xs.length);
+}
+// case: lend_through_a_getter_giving_a_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  const b = new Box();
+  add(b.held.xs);
+  console.log(a[0].xs.length);
+}
+// case: lend_through_a_fallback_of_a_returned_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  add((find(a, 1) ?? same(a[0])).xs);
+  console.log(a[0].xs.length);
+}
+// case: method_through_a_returned_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  find(a, 1)!.pile.grow();
+  console.log(a[0].xs.length);
+}
+// case: setter_through_a_returned_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  find(a, 1)!.pile.size = 0;
+  console.log(a[0].xs.length);
+}
+// case: length_set_through_a_returned_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  find(a, 1)!.xs.length = 0;
+  console.log(a[0].xs.length);
+}
+// case: element_set_through_a_returned_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  find(a, 1)!.xs[0] = "z";
+  console.log(a[0].xs.length);
+}
+// case: field_set_through_a_returned_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  find(a, 1)!.id = 2;
+  console.log(a[0].xs.length);
+}
+// case: push_through_a_returned_reference
+// error: E0206
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function main(): void {
+  const a: Row[] = [row()];
+  find(a, 1)!.xs.push("z");
+  console.log(a[0].xs.length);
+}
+// case: changes_through_returned_mutable_references
+// expect: 2
+// expect: 2
+// expect: 3
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+  set size(n: i64) {
+    this.xs.length = n;
+  }
+  get size(): usize {
+    return this.xs.length;
+  }
+}
+type Row = { id: i64; xs: string[]; pile: Pile };
+function row(): Row {
+  return { id: 1, xs: ["q".repeat(40)], pile: new Pile() };
+}
+function add(xs: Mut<string[]>): void {
+  xs.push("more");
+}
+function find(rows: Ref<Row[]>, id: i64): Ref<Row> | null {
+  for (const r of rows) if (r.id === id) return r;
+  return null;
+}
+function same(r: Ref<Row>): Ref<Row> {
+  return r;
+}
+class Box {
+  row: Row = row();
+  get held(): Ref<Row> {
+    return this.row;
+  }
+}
+
+function pick(rows: Mut<Row[]>, id: i64): Mut<Row> | null {
+  if (rows[0].id === id) return rows[0];
+  return null;
+}
+function whole(r: Mut<Row>): Mut<Row> {
+  return r;
+}
+function main(): void {
+  let a: Row[] = [row()];
+  add(pick(a, 1)!.xs);
+  console.log(a[0].xs.length);
+  pick(a, 1)!.pile.grow();
+  console.log(a[0].pile.xs.length);
+  add(whole(a[0]).xs);
+  console.log(a[0].xs.length);
+}
+// case: reference_a_call_gives_piped_twice
+// expect: 1
+// expect: 2
+type Row = { xs: string[] };
+function same(r: Ref<Row>): Ref<Row> {
+  console.log(1);
+  return r;
+}
+function main(): void {
+  const a: Row = { xs: ["a"] };
+  console.log(same(a).xs |> %.length + %.length);
+}
+// case: method_through_a_link_on_a_returned_mutable_reference
+// expect: new1+new2
+class Pile {
+  xs: string[] = ["p" + "1"];
+  grow(this: Mut<this>): void {
+    this.xs = ["new" + "1", "new" + "2"];
+  }
+}
+type Row = { pile: Pile | null };
+function pick(rows: Mut<Row[]>): Mut<Row> | null {
+  if (rows.length > 0) return rows[0];
+  return null;
+}
+function main(): void {
+  let a: Row[] = [{ pile: new Pile() }];
+  pick(a)!.pile?.grow();
+  console.log(a[0].pile?.xs.join("+") ?? "none");
+}
