@@ -796,7 +796,7 @@ function sampled(folder: string): Program[] {
       // a cassette recorded by the first build and replayed by the second.
       if (src.includes("// env:")) continue;
       // Tasks racing to a panic report it in whichever order they reach it, so stderr can't match.
-      if (src.includes("// panic:") && src.includes("spawn(")) continue;
+      if (/\/\/ panic:|panic\(/.test(src) && src.includes("spawn(")) continue;
       // A task dump shows each task's age, which differs from run to run.
       if (src.includes("SIGQUIT")) continue;
       cases.push({ file: `${f.slice(0, -4)}-${i - 1}`, src });
