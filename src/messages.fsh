@@ -838,6 +838,10 @@ export const ENGLISH: Record<string, string> = {
   "expr.lendShorthand": "{0}: write '{1}: {1}' to lend '{1}' here",
   "expr.lendThroughChoice":
     "can't lend this mutably through a '{0}', which would lend a copy; lend it in each branch",
+  "expr.lendThroughKey":
+    "can't lend this mutably through '[key]', which gives a copy, so a change to that copy would be lost; put it in a 'let', lend that, then store it back, as in 'r[key] = changed'",
+  "expr.lendThroughLookup":
+    "can't lend this mutably through '{0}', which gives a copy, so a change to that copy would be lost; change it where it is held, as 'xs[i]' or a Map's 'update' does, or put the copy in a 'let' first",
   "expr.lendThroughOption":
     "can't lend this mutably through '{0}', which would lend a copy; check '!== null' first and lend the variable",
   "expr.lengthSet":
@@ -936,6 +940,10 @@ export const ENGLISH: Record<string, string> = {
     "can't call '{0}' on a '{1}', which would change a copy; call it in each branch",
   "expr.mutateThroughDyn":
     "'{0}' changes its object, and this one is read through a Dyn, which gives a copy; change it through a method",
+  "expr.mutateThroughKey":
+    "'{0}' can change its object, and '[key]' gives a copy, so a change to that copy would be lost; put it in a 'let', call '{0}' on that, then store it back, as in 'r[key] = changed'",
+  "expr.mutateThroughLookup":
+    "'{0}' can change its object, and '{1}' gives a copy, so a change to that copy would be lost; change it where it is held, as 'xs[i]' or a Map's 'update' does, or put the copy in a 'let' first",
   "expr.mutateThroughOption":
     "can't call '{0}' through '{1}', which would change a copy; check '!== null' first, or call it with '?.'",
   "expr.narrowingEnded":
