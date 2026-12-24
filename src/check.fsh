@@ -2546,6 +2546,12 @@ function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
   };
 }
 
+// Which types belong to a check thrown away, as far as is known, and the instance each future polls.
+type Gone = {
+  known: TypeMap<Type, boolean>;
+  polls: TypeMap<Type, InstanceId>;
+};
+
 class Checker
   implements
     CheckerHost,
@@ -4279,6 +4285,57 @@ class Checker
     this.tables.disposers.set(type, made);
   }
 
+  // Whether a type is, or is made from, a closure whose body a later pass over the body it is
+  // written in checked anew, as its own closure, or one written in a function made for such a
+  // closure, or the future of either. Nothing compiled holds such a value.
+  private discarded(t: Type, gone: Mut<Gone>): boolean {
+    if (typeof t === "string") return false;
+    const had = gone.known.get(t);
+    if (had !== undefined) return had;
+    gone.known.set(t, false);
+    const r = this.tables.typing.recRef(t);
+    let parts: Type[] = [];
+    if (r.kind === "closure") {
+      const run = this.closureBodies.get(t as ClosureType);
+      if (run !== undefined && this.leftOver(run, gone)) {
+        gone.known.set(t, true);
+        return true;
+      }
+    } else if (r.kind === "class") {
+      if (r.generic !== undefined) parts = [...r.generic.args];
+    } else if (r.kind === "variant" || r.kind === "recursive")
+      parts = [...r.args];
+    else if (r.kind === "ref") parts = [r.to];
+    else if (r.kind === "param") {
+      if (r.concrete !== undefined) parts = [r.concrete];
+    } else if (r.kind === "union") parts = [...r.members];
+    else if (r.kind === "array" || r.kind === "fixed") parts = [r.element];
+    else if (r.kind === "map") parts = [r.key, r.value];
+    else if (r.kind === "interior" || r.kind === "shared") parts = [r.of];
+    else if (r.kind === "handle") parts = [r.gives];
+    else if (r.kind === "object") parts = r.fields.map((f) => f.type);
+    else if (r.kind === "generator" || r.kind === "future")
+      parts = r.params.map((f) => f.type);
+    const polls = gone.polls.get(t);
+    const found =
+      parts.some((p) => this.discarded(p, gone)) ||
+      (polls !== undefined && this.leftOver(polls, gone));
+    gone.known.set(t, found);
+    return found;
+  }
+
+  // Whether an instance was made for such a closure: by its own type arguments, its class's, or
+  // those of the instance it is written in.
+  private leftOver(id: InstanceId, gone: Mut<Gone>): boolean {
+    const i = this.tables.arenas.instanceOf(id);
+    if (i.retired === true) return true;
+    const b = bodyOf(this.tables.arenas, i);
+    if ([...i.bindings.values()].some((t) => this.discarded(t, gone)))
+      return true;
+    if (b.self !== undefined && this.discarded(b.self.type, gone)) return true;
+    return b.closure !== undefined && this.leftOver(b.closure.parent, gone);
+  }
+
   // Reads every body's results once every body is checked, giving the instances to compile and
   // the warnings.
   /** @throws {CompileError} */
@@ -4337,6 +4394,15 @@ class Checker
       }
     }
     // So is an instance made for an abstract class, which only a template's check makes.
+    // Nor is one made for a closure of a pass over a body that was checked again.
+    let gone: Gone = {
+      known: new TypeMap<Type, boolean>(),
+      polls: new TypeMap<Type, InstanceId>(),
+    };
+    for (let k: usize = 1; k <= this.tables.arenas.instanceCount(); k++) {
+      const future = this.tables.arenas.instanceOf(k as InstanceId).future;
+      if (future !== undefined) gone.polls.set(future, k as InstanceId);
+    }
     let compiledIds: InstanceId[] = [];
     for (const id of this.instancing().all()) {
       const i = this.tables.arenas.instanceOf(id);
@@ -4351,13 +4417,15 @@ class Checker
         i.concrete &&
         compiled.has(as) &&
         b.js === undefined &&
-        !checkedOnly(this.tables, i)
+        !checkedOnly(this.tables, i) &&
+        !this.leftOver(id, gone)
       )
         compiledIds.push(id);
     }
     for (const c of this.closures) {
       const i = this.tables.arenas.instanceOf(c);
-      if (i.concrete && !checkedOnly(this.tables, i)) compiledIds.push(c);
+      if (i.concrete && !checkedOnly(this.tables, i) && !this.leftOver(c, gone))
+        compiledIds.push(c);
     }
     // A resumed check keeps the instances an edit stopped asking for; a fresh one never made them.
     if (this.resumedCheck) {
@@ -8899,6 +8967,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         at.end,
       );
     }
+    // A pass that made a demand is thrown away, so the tree stays as written for the next one: put
+    // in place, what replaces an await in a closure would name a constant only this pass declared.
+    if (this.cx.demanded > 0 && this.f().closure === undefined) return;
     // From here on the body is read as a plain tree, its replacements in place. They are put in
     // place once, by the first check of the body to finish; an instance whose check replaces
     // more after that reads a copy of its own, and the body's tree is never written again.
@@ -12123,6 +12194,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void {
     this.destructuring().pausesApart(list);
+  }
+
+  /** @throws {CompileError} */
+  earlySettled(this: Mut<this>, list: Mut<Stmt[]>, i: usize): boolean {
+    return this.destructuring().earlySettled(list, i);
   }
 
   /** @throws {CompileError} */

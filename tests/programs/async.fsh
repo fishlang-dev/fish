@@ -1612,3 +1612,440 @@ async function main() { const o = new Outer<string>("p", "q"); const r = await o
 class Inner<T> { v: T; constructor(v: T) { this.v = v; } async get(): Promise<T> { return this.v.clone(); } }
 async function both<T>(a: Ref<Inner<T>>, b: Ref<Inner<T>>): Promise<[T, T]> { const r = await Promise.all([a.get(), b.get()]); return r; }
 async function main() { const a = new Inner<string>("p"); const b = new Inner<string>("q"); const r = await both(a, b); console.log(r[0], r[1]); }
+// case: async_reads_operands_before_an_await
+// expect: 12
+// expect: 11 21 21
+// expect: a-a!-a!
+// expect: 41
+// expect: 21 31 31
+// expect: 62
+// expect: [ 41, 51 ] 51
+// expect: 1 11
+type S = { n: i64; name: string };
+async function inc(s: Mut<S>): Promise<i64> {
+  s.n += 10;
+  return s.n;
+}
+async function shout(s: Mut<S>): Promise<string> {
+  s.name += "!";
+  return s.name;
+}
+async function main() {
+  let s: S = { n: 1, name: "a" };
+  console.log(1 * s.n + (await inc(s)));
+  console.log(s.n, await inc(s), s.n);
+  console.log(`${s.name}-${await shout(s)}-${s.name}`);
+  s.n -= 11;
+  const o = { a: s.n, b: await inc(s), c: s.n };
+  s.n += 1 + (await inc(s)) - 10;
+  console.log(s.n);
+  s.n = 21;
+  console.log(o.a + 11, await inc(s), s.n);
+  s.n = 21;
+  s.n += (await inc(s)) + 10;
+  console.log(s.n);
+  s.n = 41;
+  const xs = [s.n, await inc(s)];
+  console.log(xs, s.n);
+  let t: S = { n: 1, name: "t" };
+  const r: Mut<S> = t;
+  console.log(r.n, await inc(r));
+}
+// case: async_reads_this_before_an_await
+// expect: 12
+// expect: 22
+// expect: 43
+// expect: 1,11,31
+class Counter {
+  count: i64 = 1;
+  seen: i64[] = [1];
+  get total(): i64 {
+    return this.count;
+  }
+  async more(this: Mut<this>): Promise<i64> {
+    this.count += 10;
+    return this.count;
+  }
+  async peek(): Promise<i64> {
+    return this.count;
+  }
+  async run(this: Mut<this>): Promise<void> {
+    console.log(this.count + (await this.more()));
+    console.log(this.total + (await this.peek()));
+    this.seen.push(await this.peek());
+    this.count += await this.more();
+    this.count += (await this.peek()) - 21;
+    console.log(this.count);
+    this.count = 21;
+    this.seen.push(await this.more());
+    console.log(this.seen.join(","));
+  }
+}
+async function main() {
+  let c = new Counter();
+  await c.run();
+}
+// case: async_reads_a_narrowed_field_before_an_await
+// expect: q:11
+type S = { n: i64; name: string | null };
+async function clear(s: Mut<S>): Promise<i64> {
+  s.name = null;
+  s.n += 10;
+  return s.n;
+}
+function joined(a: string, b: i64): string {
+  return a + ":" + b;
+}
+async function main() {
+  let s: S = { n: 1, name: "q" };
+  if (s.name !== null) console.log(joined(s.name, await clear(s)));
+}
+// case: async_lends_an_object_read_before_an_await
+// expect: 501
+// expect: 203
+// expect: 111
+type S = { n: i64; o: { k: i64 }; xs: i64[] };
+async function look(s: Ref<S>): Promise<i64> {
+  return s.n;
+}
+async function inc(s: Mut<S>): Promise<i64> {
+  s.n += 10;
+  return s.n;
+}
+async function three(): Promise<i64> {
+  return 3;
+}
+function shown(o: { k: i64 }, n: i64): i64 {
+  return o.k * 100 + n;
+}
+function counted(xs: i64[], n: i64): i64 {
+  return (xs.length as i64) * 100 + n;
+}
+function whole(s: S, n: i64): i64 {
+  return s.n * 10 + n - 10;
+}
+async function main() {
+  let s: S = { n: 1, o: { k: 5 }, xs: [1, 2] };
+  console.log(shown(s.o, await look(s)));
+  console.log(counted(s.xs, await three()));
+  console.log(whole(s, await inc(s)));
+}
+// case: async_changes_an_object_read_before_an_await
+// error: 's.o' is read before this pause, as JavaScript reads it, so it can't change or move until then
+type S = { n: i64; o: { k: i64 } };
+async function swap(s: Mut<S>): Promise<i64> {
+  s.o = { k: 9 };
+  return s.n;
+}
+function shown(o: { k: i64 }, n: i64): i64 {
+  return o.k * 100 + n;
+}
+async function main() {
+  let s: S = { n: 1, o: { k: 5 } };
+  console.log(shown(s.o, await swap(s)));
+}
+// case: async_moves_an_object_read_before_an_await
+// expect: 1 5
+// expect: a,b:7
+type S = { n: i64; o: { k: i64 }; tags: string[] };
+async function look(n: i64): Promise<i64> {
+  return n;
+}
+async function main() {
+  let s: S = { n: 1, o: { k: 5 }, tags: ["a", "b"] };
+  const q = { o: s.o, n: await look(s.n) };
+  console.log(q.n, q.o.k);
+  s.n = 7;
+  const rest: [string[], i64] = [s.tags, await look(s.n)];
+  console.log(rest[0].join(",") + ":" + rest[1]);
+}
+// case: async_arrow_awaits_in_a_body_checked_again
+// expect: 9
+// expect: 14
+// expect: 2
+async function same(n: i64): Promise<i64> {
+  return n;
+}
+async function main() {
+  const sum = async (a: i64) => a + (await same(a)) + a;
+  const twice = async (a: i64) => {
+    a += await same(a);
+    const all = a + (await same(a)) - 2;
+    return all;
+  };
+  console.log(await sum(3));
+  console.log(await twice(4));
+  const text = "ab";
+  let k = 0;
+  while (k < text.length) k += 1;
+  console.log(k);
+}
+// case: async_chooses_a_value_before_an_await
+// expect: 12
+// expect: 14
+// expect: true true
+// expect: yes 31 no
+// expect: 3 3
+type S = { n: i64; on: boolean; opt: i64 | null };
+async function inc(s: Mut<S>): Promise<i64> {
+  s.n += 10;
+  s.on = !s.on;
+  s.opt = 9;
+  return s.n;
+}
+async function same(n: i64): Promise<i64> {
+  return n;
+}
+async function main() {
+  let s: S = { n: 1, on: true, opt: null };
+  console.log((s.on ? s.n : 0) + (await inc(s)));
+  s.opt = null;
+  s.n = -1;
+  console.log((s.opt ?? 5) + (await inc(s)));
+  s.n = 11;
+  console.log((s.n > 5 && s.on) === (await inc(s)) > 0, !s.on);
+  s.on = true;
+  console.log(s.on ? "yes" : "no", await inc(s), s.on ? "yes" : "no");
+  const k = 2;
+  const chosen = [k > 1 ? 3 : 4, await same(3)];
+  console.log(chosen[0], chosen[1]);
+}
+// case: async_makes_a_choice_before_an_await
+// expect: 1 2 left 2
+// expect: pick
+// expect: size
+// expect: 12
+// expect: make 1
+// expect: size
+// expect: 1 2
+// expect: ready
+// expect: size
+// expect: true 2
+type Conn = { id: i64 };
+class Pool {
+  free: Conn[] = [{ id: 1 }];
+  size: i64 = 1;
+  take(this: Mut<this>): Conn | null {
+    return this.free.pop() ?? null;
+  }
+  async grow(this: Mut<this>): Promise<i64> {
+    this.size += 1;
+    this.free.push({ id: this.size });
+    return this.size;
+  }
+  async open(this: Mut<this>): Promise<string> {
+    const r = { c: this.take() ?? { id: 0 }, size: await this.grow() };
+    return `${r.c.id} ${r.size} left ${this.free.map((f) => f.id).join(",")}`;
+  }
+}
+function say(text: string): boolean {
+  console.log(text);
+  return true;
+}
+function make(id: i64): Conn {
+  console.log("make", id);
+  return { id };
+}
+async function size(): Promise<i64> {
+  console.log("size");
+  return 2;
+}
+function shown(c: Ref<Conn>, n: i64): i64 {
+  return c.id * 10 + n;
+}
+async function main() {
+  let pool = new Pool();
+  console.log(await pool.open());
+  const a: Conn = { id: 1 };
+  const b: Conn = { id: 5 };
+  console.log(shown(say("pick") ? a : b, await size()));
+  const c = pool.size > 0;
+  const made = { conn: c ? make(1) : make(2), n: await size() };
+  console.log(made.conn.id, made.n);
+  console.log(c && say("ready"), await size());
+}
+// case: async_changes_what_a_choice_reads_before_an_await
+// error: 'c.on' is read before this pause, as JavaScript reads it, so it can't change or move until then
+type S = { on: boolean };
+type O = { n: i64 };
+async function off(c: Mut<S>): Promise<i64> {
+  c.on = false;
+  return 1;
+}
+function shown(o: Ref<O>, n: i64): i64 {
+  return o.n * 10 + n;
+}
+async function main() {
+  let c: S = { on: true };
+  const a: O = { n: 1 };
+  const b: O = { n: 2 };
+  console.log(shown(c.on ? a : b, await off(c)));
+}
+// case: async_clears_what_a_choice_falls_back_from
+// error: 'h.v' is read before this pause, as JavaScript reads it, so it can't change or move until then
+type H = { v: { xs: i64[] } | null };
+async function clear(h: Mut<H>): Promise<i64> {
+  h.v = null;
+  return 1;
+}
+async function main() {
+  let h: H = { v: { xs: [1] } };
+  const d = { xs: [2] };
+  console.log([...(h.v ?? d).xs, await clear(h)]);
+}
+// case: async_matches_a_value_before_an_await
+// expect: 1 11
+// expect: 47 27 [ 4, 7 ]
+type S = { n: i64; k: "a" | "b" };
+type O = { n: i64; xs: i64[] };
+type H = { a: O | null; b: O; k: i64 };
+async function inc(s: Mut<S>): Promise<i64> {
+  s.n += 10;
+  s.k = "b";
+  return s.n;
+}
+async function look(h: Ref<H>): Promise<i64> {
+  return h.k;
+}
+function shown(o: Ref<O>, n: i64): i64 {
+  return o.n * 10 + n;
+}
+async function main() {
+  let s: S = { n: 1, k: "a" };
+  console.log(match (s.k) { case "a" => s.n, case "b" => -s.n }, await inc(s));
+  const h: H = { a: { n: 4, xs: [4] }, b: { n: 2, xs: [2] }, k: 7 };
+  const first = shown(h.a !== null ? h.a : h.b, await look(h));
+  const second = shown(h.a === null ? h.b : h.b, await look(h));
+  const all = [...(h.a ?? h.b).xs, await look(h)];
+  console.log(first, second, all);
+}
+// case: async_tests_a_value_before_an_await
+// expect: false 1 true
+// expect: false true 1
+// expect: false 1 true
+// expect: true 1 false
+// expect: true 1 [ 8 ]
+class K {
+  v: i64 = 1;
+}
+class J {
+  w: i64 = 1;
+}
+type Z = {
+  q: { k: i64 } | null;
+  u: i64 | string;
+  o?: i64;
+  held: K | J;
+  xs: i64[];
+};
+function made(): Z {
+  return { q: { k: 1 }, u: 3, held: new K(), xs: [1] };
+}
+async function change(z: Mut<Z>): Promise<i64> {
+  z.q = null;
+  z.u = "s";
+  z.o = 4;
+  z.held = new J();
+  z.xs = [8];
+  return 1;
+}
+async function main() {
+  let a = made();
+  console.log(a.q === null, await change(a), a.q === null);
+  let b = made();
+  const isText = typeof b.u === "string";
+  console.log(isText, typeof b.u === "number", await change(b));
+  let d = made();
+  console.log("o" in d, await change(d), "o" in d);
+  let e = made();
+  console.log(e.held instanceof K, await change(e), e.held instanceof K);
+  let f = made();
+  console.log(f.o === undefined, await change(f), f.xs);
+}
+// case: async_runs_a_getter_before_an_await
+// expect: get
+// expect: say
+// expect: 6
+class C {
+  n: i64 = 5;
+  get next(): i64 {
+    console.log("get");
+    return this.n;
+  }
+}
+async function say(): Promise<i64> {
+  console.log("say");
+  return 1;
+}
+async function main() {
+  const c = new C();
+  console.log(c.next + (await say()));
+}
+// case: async_replaces_the_receiver_of_a_reading_method
+// error: 'h.m' is read before this pause, as JavaScript reads it, so it can't change or move until then
+type H = { m: Map<string, i64> };
+async function reload(h: Mut<H>): Promise<string> {
+  h.m = new Map([["a", 2]]);
+  return "a";
+}
+async function main() {
+  let h: H = { m: new Map([["a", 1]]) };
+  console.log(h.m.get(await reload(h)));
+}
+// case: async_changes_a_place_as_it_is_after_an_await
+// expect: b,x
+// expect: 7 9
+// expect: 9
+// expect: i1,i3 i2 2
+interface Sink {
+  put(this: Mut<this>, s: string): void;
+}
+class Kept {
+  all: string[] = [];
+  put(this: Mut<this>, s: string): void {
+    this.all.push(s);
+  }
+}
+class Queue<S extends Sink> {
+  out: S;
+  items: string[] = [];
+  sizes: Map<string, i64> = new Map();
+  n: i64 = 0;
+  constructor(out: S) {
+    this.out = out;
+  }
+  async next(this: Mut<this>): Promise<string> {
+    this.n += 1;
+    return `i${this.n}`;
+  }
+  async count(this: Mut<this>): Promise<i64> {
+    return this.items.length as i64;
+  }
+  async run(this: Mut<this>): Promise<void> {
+    this.items.push(await this.next());
+    this.out.put(await this.next());
+    this.items.push(await this.next());
+    this.sizes.set("n", await this.count());
+  }
+}
+type H = { items: string[]; xs: i64[] };
+async function reload(h: Mut<H>): Promise<string> {
+  h.items = ["b"];
+  return "x";
+}
+async function replace(h: Mut<H>): Promise<i64> {
+  h.xs = [9, 9];
+  return 0;
+}
+async function main() {
+  let h: H = { items: ["a"], xs: [1] };
+  h.items.push(await reload(h));
+  console.log(h.items.join(","));
+  h.xs[0] = (await replace(h)) + 7;
+  console.log(h.xs[0], h.xs[1]);
+  h.xs = [1];
+  console.log(h.xs[(await replace(h)) as usize]);
+  let q = new Queue(new Kept());
+  await q.run();
+  console.log(q.items.join(","), q.out.all.join(","), q.sizes.get("n") ?? 0);
+}

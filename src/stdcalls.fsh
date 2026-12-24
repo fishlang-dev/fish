@@ -1092,12 +1092,16 @@ export class StdCalls<H extends CodegenHost> {
         e.callee.name === "shared" &&
         this.host.localAt(e.callee) === undefined
       ) {
-        const made = this.dynamic().sharedNew(
-          e,
-          this.host.valueType(e) as SharedType,
+        // Made as its own type, which the caller converts to a wider one, as a union with null.
+        // Nothing reads the value of a statement, so its type isn't kept.
+        const own = this.host.typeAt(e) as SharedType | undefined;
+        if (own !== undefined) return this.dynamic().sharedNew(e, own);
+        const holds = this.host.tables.typing.lower(
+          this.host.valueType(e.args[0]!),
         );
-        if (!this.host.typed(e))
-          this.host.pending.push({ v: made, type: this.host.valueType(e) });
+        const type = this.host.tables.typing.sharedType(holds);
+        const made = this.dynamic().sharedNew(e, type);
+        this.host.pending.push({ v: made, type });
         return made;
       }
       // `TcpListener.bind` and `TcpStream.connect` make a future holding the address, and the Unix

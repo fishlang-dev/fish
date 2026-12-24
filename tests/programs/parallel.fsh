@@ -70,3 +70,17 @@ async function main() {
   for (const n of lengths) total += n;
   console.log(total);
 }
+// case: parallel_maps_before_an_indexed_loop
+// expect: 2
+// expect: 4
+// expect: 0
+function fib(n: i64): i64 {
+  return n < 2 ? n : fib(n - 1) + fib(n - 2);
+}
+async function main() {
+  const empty: i64[] = [];
+  const doubled = await parallel([1, 2]).map((x) => x * 2);
+  const none = await parallel(empty).map(fib);
+  for (let i = 0; i < 2; i++) console.log(doubled[i]);
+  console.log(none.length);
+}

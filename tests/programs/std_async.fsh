@@ -428,3 +428,24 @@ async function main() {
   console.log(await told(4, 9));
   console.log(await told(9, 3));
 }
+
+// case: std_async_one_function_mapped_twice
+// expect: 2
+// expect: 4
+// expect: 2
+// expect: 4
+// expect: 6
+import { mapConcurrent, mapStream } from "std:async";
+
+async function double(x: i64): Promise<i64> {
+  return x * 2;
+}
+async function* source(): AsyncGenerator<i64> {
+  yield 1;
+  yield 2;
+}
+async function main() {
+  for await (const x of mapStream(source(), 2, double)) console.log(x);
+  const all = await mapConcurrent([1, 2, 3], 2, double);
+  for (let i = 0; i < all.length; i++) console.log(all[i]);
+}

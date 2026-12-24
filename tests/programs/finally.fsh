@@ -343,3 +343,56 @@ function main() {
   for (const n of count()) console.log(n);
   console.log("after");
 }
+// case: finally_uses_what_return_moved
+// error: returning it hands it to the caller; return 'out.clone()' to keep a copy
+function run(): string[] {
+  const out = ["a"];
+  try {
+    return out;
+  } finally {
+    console.log(out);
+  }
+}
+function main() {
+  console.log(run());
+}
+// case: finally_uses_a_field_return_moved
+// error: 'r.xs' was moved, so it can't be used here
+type R = { xs: string[]; n: i64 };
+function run(r: R): string[] {
+  for (let i: i64 = 0; i < 3; i++) {
+    try {
+      if (i === 1) return r.xs;
+    } finally {
+      console.log(r.xs);
+    }
+  }
+  return [];
+}
+function main() {
+  console.log(run({ xs: ["a"], n: 1 }));
+}
+// case: finally_replaces_a_returned_value
+// expect: [ 'b' ]
+// expect: 1
+// expect: [ 'c' ]
+function other(): string[] {
+  const out = ["a"];
+  try {
+    return out;
+  } finally {
+    return ["b"];
+  }
+}
+function copied(): string[] {
+  const out = ["c"];
+  try {
+    return out.clone();
+  } finally {
+    console.log(out.length);
+  }
+}
+function main() {
+  console.log(other());
+  console.log(copied());
+}
