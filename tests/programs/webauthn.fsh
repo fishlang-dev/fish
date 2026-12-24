@@ -408,3 +408,22 @@ function main(): void throws TypeError {
   console.log("login signature not base64url: " + login(b64(auth), "!", pem));
   console.log("a stored key that is none: " + login(b64(auth), "AQI", "a key").split(" ")[0]);
 }
+// case: webauthn_with_no_other_crypto_import
+// expect: example.com 43 -7 -8
+// expect: malformed
+import { registrationOptions, verifyAuthentication, WebAuthnError } from "std:webauthn";
+function main(): void {
+  const o = registrationOptions({ rpId: "example.com", rpName: "Example", userId: "7", userName: "ann" });
+  console.log(o.rp.id, o.challenge.length, o.pubKeyCredParams[0].alg, o.pubKeyCredParams[1].alg);
+  try {
+    verifyAuthentication({
+      response: { id: "other", rawId: "other", type: "public-key", response: { clientDataJSON: "", authenticatorData: "", signature: "" } },
+      expectedChallenge: o.challenge,
+      expectedOrigin: "https://example.com",
+      expectedRpId: "example.com",
+      passkey: { id: "mine", publicKey: "", algorithm: -7, signCount: 0 },
+    });
+  } catch (e) {
+    console.log(e.code);
+  }
+}

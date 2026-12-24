@@ -346,6 +346,12 @@ test(
       ),
       "createHash links OpenSSL",
     );
+    assert(
+      !linksOpenSsl(
+        'import { ulid } from "std:ulid";\nfunction main() { console.log(ulid().length); }\n',
+      ),
+      "a std module that takes random bytes from std:crypto links OpenSSL",
+    );
   },
   { timeout: 60_000 },
 );

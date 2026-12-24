@@ -372,7 +372,6 @@ function withoutUnusedOpenSsl(modules: Mut<Module[]>): void {
   let wanted = false;
   for (const m of modules) {
     if (wanted) break;
-    if (m.path.startsWith("std:")) continue;
     let using = m.globals.has("crypto");
     for (const s of m.statements) {
       const specifier = specifierOf(s);
@@ -387,7 +386,9 @@ function withoutUnusedOpenSsl(modules: Mut<Module[]>): void {
         for (const sp of s.specifiers)
           if (CRYPTO_OPENSSL_NAMES.has(sp.name)) wanted = true;
     }
-    if (!using || wanted) continue;
+    // A std module must import what it uses of the OpenSSL half by name: its other names, as
+    // std:auth's own, don't count.
+    if (!using || wanted || m.path.startsWith("std:")) continue;
     walk({ of: "stmts", node: m.statements }, (n) => {
       const name =
         n.of === "expr" && n.node.kind === "ident"
