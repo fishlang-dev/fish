@@ -112,7 +112,7 @@ import {
   collectIdsNode,
   forEachChild,
   nodeIdOf,
-  visitAt,
+  visitFrom,
   type AnyNode,
   type NodeTypes,
 } from "./walk.fsh";
@@ -124,7 +124,7 @@ export type NodeOf<K extends keyof NodeTypes> = NodeTypes[K];
 // The node types a walk can start from: nodes, or arrays of them.
 export type RootKind = Exclude<keyof NodeTypes, "stmts">;
 
-// Reborrows `root` so `visitAt` can be called repeatedly in a loop.
+// Reborrows `root` so `visitFrom` can be called repeatedly in a loop.
 export function reborrowNode(root: Ref<AnyNode>): AnyNode {
   if (root.of === "typeNode") return { of: "typeNode", node: root.node };
   if (root.of === "expr") return { of: "expr", node: root.node };
@@ -155,19 +155,12 @@ export function reborrowNode(root: Ref<AnyNode>): AnyNode {
 // returning false skips those. Lists of statements are walked through, not given.
 export function walkWhile(root: AnyNode, each: (n: AnyNode) => boolean): void {
   let steps: usize[] = [];
-  while (true) {
-    const r = visitAt(reborrowNode(root), steps, 0, (n) => each(n));
-    if (r === 0) {
-      if (steps.length === 0) return;
-      const last = steps.pop()!;
-      steps.push(last + 1);
-    } else {
-      if (steps.length === 0) return;
-      steps.pop();
-      if (steps.length === 0) return;
-      const prev = steps.pop()!;
-      steps.push(prev + 1);
-    }
+  // A walk's calls nest as it moves on, so it starts again from the root now and then. Going at
+  // least as far each time as the way down is long keeps that from costing more than the walk.
+  let more = true;
+  while (more) {
+    const moves = steps.length + 64;
+    more = visitFrom(reborrowNode(root), steps, moves, (n) => each(n));
   }
 }
 

@@ -137,7 +137,7 @@ class Walkgen {
         ];
       default:
         return [
-          `if (i === k) return visitAt({ of: ${JSON.stringify(of)}, node: ${val} }, steps, d + 1, each);`,
+          `if (i === k) return visitAt({ of: ${JSON.stringify(of)}, node: ${val} }, { of: "under", at: here }, steps, d + 1, left, each);`,
           `i += 1;`,
         ];
     }
@@ -167,7 +167,7 @@ class Walkgen {
         if (ef.kind === "node" && mode === "step") {
           const of = JSON.stringify(method(ef.name));
           return [
-            `if (k >= i && k < i + ${value}.length) return visitAt({ of: ${of}, node: ${value}[k - i]! }, steps, d + 1, each);`,
+            `if (k >= i && k < i + ${value}.length) return visitAt({ of: ${of}, node: ${value}[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);`,
             `i += ${value}.length;`,
           ];
         }
@@ -179,8 +179,8 @@ class Walkgen {
             const of = JSON.stringify(method(inner.name));
             return [
               `if (k >= i && k < i + ${value}.length) {`,
-              `  if (${value}[k - i] === undefined) return 0;`,
-              `  return visitAt({ of: ${of}, node: ${value}[k - i]! }, steps, d + 1, each);`,
+              `  if (${value}[k - i] === undefined) return after({ of: "under", at: here }, steps, left, each);`,
+              `  return visitAt({ of: ${of}, node: ${value}[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);`,
               `}`,
               `i += ${value}.length;`,
             ];
@@ -858,7 +858,7 @@ class Walkgen {
       const body =
         types[idx]! === "Stmt[]"
           ? [
-              `if (k < node.length) return visitAt({ of: "stmt", node: node[k]! }, steps, d + 1, each);`,
+              `if (k < node.length) return visitAt({ of: "stmt", node: node[k]! }, { of: "under", at: here }, steps, d + 1, left, each);`,
             ]
           : this.children("step", types[idx]!, "node");
       // Every step calls `each` or hands it on: one that didn't would keep the others' checks
@@ -866,23 +866,27 @@ class Walkgen {
       if (body.length === 0) {
         append(dispatch, [
           `    case ${JSON.stringify(tag)}:`,
-          `      return stepped(steps, d, k);`,
+          `      return after(reborrowUp(here.up), steps, left, each);`,
         ]);
         continue;
       }
       if (tag === "stmts")
-        listed = `  if (n.of === "stmts") return ${name}(n.node, steps, d, k, each);`;
+        listed = `  if (n.of === "stmts") return ${name}(n.node, here, steps, d, k, left, each);`;
       else
         append(dispatch, [
           `    case ${JSON.stringify(tag)}:`,
-          `      return ${name}(n.node, steps, d, k, each);`,
+          `      return ${name}(n.node, here, steps, d, k, left, each);`,
         ]);
       steppers.push(
-        `function ${name}(node: Ref<${types[idx]!}>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {`,
+        `function ${name}(node: Ref<${types[idx]!}>, here: Ref<Above>, steps: Mut<usize[]>, d: usize, k: usize, left: usize, each: (n: AnyNode) => boolean): boolean {`,
       );
       if (tag !== "stmts") steppers.push(`  let i: usize = 0;`);
       append(steppers, indented(body, "  "));
-      append(steppers, [`  return stepped(steps, d, k);`, `}`, ``]);
+      append(steppers, [
+        `  return after(reborrowUp(here.up), steps, left, each);`,
+        `}`,
+        ``,
+      ]);
     }
     const nodeIdCases = this.idCases(tags, types, "n.node.id as i64", "-1");
     const spanKeyCases = this.idCases(
@@ -939,31 +943,78 @@ class Walkgen {
       `  return { of: "stmts", node: n.node };`,
       `}`,
       ``,
-      `// Walks down \`steps\` from \`n\`, calling \`each\` on every first child along the way until a leaf`,
-      `// or a node \`each\` skips is reached, or gives -1 when \`steps[d]\` is past the last child at \`d\`.`,
-      `export function visitAt(n: AnyNode, steps: Mut<usize[]>, d: usize, each: (n: AnyNode) => boolean): i32 {`,
-      `  if (d === steps.length) {`,
-      `    if (n.of !== "stmts" && !each(reborrowAnyNode(n))) return 0;`,
-      `    steps.push(0);`,
+      `// Where a walk came down from: nothing at its root, or the node above.`,
+      `type Up = { of: "top" } | { of: "under"; at: Ref<Above> };`,
+      ``,
+      `// A node a walk is inside of, with which of its children it is at. A class, since a type alias`,
+      `// that refers to itself is kept on the heap.`,
+      `class Above {`,
+      `  node: AnyNode;`,
+      `  k: usize;`,
+      `  up: Up;`,
+      `  constructor(node: AnyNode, k: usize, up: Up) {`,
+      `    this.node = node;`,
+      `    this.k = k;`,
+      `    this.up = up;`,
       `  }`,
-      `  const k = steps[d]!;`,
+      `}`,
+      ``,
+      `function reborrowUp(up: Ref<Up>): Up {`,
+      `  if (up.of === "under") return { of: "under", at: up.at };`,
+      `  return { of: "top" };`,
+      `}`,
+      ``,
+      `// Walks on from where \`steps\` leads down from \`n\`, calling \`each\` on every node it comes to and`,
+      `// skipping what is under one \`each\` gives false for. Gives whether it stopped before the end,`,
+      `// once it has moved \`left\` times, leaving in \`steps\` where to walk on from.`,
+      `//`,
+      `// \`each\` can be handed on once but not taken back, so a node's next sibling is reached by calling`,
+      `// on, never by returning: \`up\` leads to the nodes above, held by the callers' frames.`,
+      `function visitAt(n: AnyNode, up: Up, steps: Mut<usize[]>, d: usize, left: usize, each: (n: AnyNode) => boolean): boolean {`,
+      `  if (d < steps.length) {`,
+      `    const k = steps[d]!;`,
+      `    return stepAt(n, k, up, steps, d, left, each);`,
+      `  }`,
+      `  const less = left > 0 ? left - 1 : left;`,
+      `  if (n.of !== "stmts" && !each(reborrowAnyNode(n))) return after(up, steps, less, each);`,
+      `  return stepAt(n, 0, up, steps, d, less, each);`,
+      `}`,
+      ``,
+      `// \`visitAt\` from the root of a walk.`,
+      `export function visitFrom(root: AnyNode, steps: Mut<usize[]>, left: usize, each: (n: AnyNode) => boolean): boolean {`,
+      `  return visitAt(root, { of: "top" }, steps, 0, left, each);`,
+      `}`,
+      ``,
+      `// Walks on from the end of the node that \`up\` came down to.`,
+      `function after(up: Up, steps: Mut<usize[]>, left: usize, each: (n: AnyNode) => boolean): boolean {`,
+      `  if (up.of === "top") return false;`,
+      `  if (left === 0) {`,
+      `    steps.length = 0;`,
+      `    pathTo(up.at, steps);`,
+      `    const last = steps.pop()!;`,
+      `    steps.push(last + 1);`,
+      `    return true;`,
+      `  }`,
+      `  const d = steps.length;`,
+      `  return stepAt(reborrowAnyNode(up.at.node), up.at.k + 1, reborrowUp(up.at.up), steps, d, left - 1, each);`,
+      `}`,
+      ``,
+      `function pathTo(at: Ref<Above>, steps: Mut<usize[]>): void {`,
+      `  if (at.up.of === "under") pathTo(at.up.at, steps);`,
+      `  steps.push(at.k);`,
+      `}`,
+      ``,
+      `// Walks on from the child at \`k\` of \`n\`, or from the end of \`n\` when it has none there.`,
+      `function stepAt(n: AnyNode, k: usize, up: Up, steps: Mut<usize[]>, d: usize, left: usize, each: (n: AnyNode) => boolean): boolean {`,
+      `  const here = new Above(reborrowAnyNode(n), k, up);`,
       listed,
       `  switch (n.of) {`,
       ...dispatch,
       `  }`,
-      `  return -1;`,
+      `  return false;`,
       `}`,
       ``,
       ...steppers,
-      `// What \`visitAt\` gives at a node with no child at \`steps[d]\`.`,
-      `function stepped(steps: Mut<usize[]>, d: usize, k: usize): i32 {`,
-      `  if (d + 1 === steps.length && k === 0) {`,
-      `    steps.pop();`,
-      `    return 0;`,
-      `  }`,
-      `  return -1;`,
-      `}`,
-      ``,
       `// The id of \`n\`, or -1 when \`n\` has no id.`,
       `export function nodeIdOf(n: Ref<AnyNode>): i64 {`,
       `  switch (n.of) {`,
