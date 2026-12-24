@@ -35,11 +35,14 @@ import {
   rebuiltStmts,
 } from "./rebuild.fsh";
 import { closureAssigned, patternNames } from "./flow.fsh";
+import { made } from "./match.fsh";
+import { partOf } from "./places.fsh";
 import { type Facts } from "./narrow.fsh";
 import { type RegistryHost } from "./registry.fsh";
 import { lowerDefaults } from "./defaults.fsh";
 import { lowerThisParams } from "./thisparams.fsh";
 import {
+  readsFrom,
   TypeMap,
   type InterfaceType,
   type ObjectType,
@@ -896,14 +899,39 @@ export function patternText(p: Ref<Pattern>): string {
   return "_";
 }
 
-// Whether an expression reads a value where it lives rather than making one.
-export function borrowed(instance: Ref<Instance>, e: Ref<Expr>): boolean {
-  if (e.kind === "ident" || e.kind === "this") return true;
-  if (e.kind === "member")
-    return !instance.calls.has(e) && borrowed(instance, e.object);
-  if (e.kind === "index" || e.kind === "nonNull")
-    return borrowed(instance, e.kind === "index" ? e.object : e.expr);
-  return false;
+// Whether a loop owns what it goes over, because it or something it is read out of is made where it
+// is read, as a field of an `Rc` is, and would be gone before the first pass. Anything else stays
+// lent to the loop where it lives. A frame's layout and codegen both ask here.
+export function loopOwns(
+  tables: Mut<Tables>,
+  id: InstanceId,
+  given: Ref<Expr>,
+): boolean {
+  const instance = tables.arenas.instanceOf(id);
+  let e: Ref<Expr> = given;
+  while (true) {
+    // What a reference points at lives where it points, wherever the reference came from.
+    if (tables.typing.kindOf(instance.types.get(e)) === "ref") return false;
+    if (
+      made(
+        tables.typing,
+        instance.types,
+        instance.coercions,
+        instance.calls,
+        instance.copiesOut,
+        tables.computed,
+        tables.jsMembers,
+        tables.jsStatics,
+        tables.jsExports,
+        tables.rewrites,
+        cloneExpr(e),
+      )
+    )
+      return true;
+    if (e.kind === "index") e = partOf(e);
+    else if (readsFrom(e).id === e.id) return false;
+    else e = readsFrom(e);
+  }
 }
 
 // The name of the function a statement declares, its own or an `export default`'s.

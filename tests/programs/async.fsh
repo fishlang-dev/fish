@@ -2309,3 +2309,57 @@ async function main() {
   await q.run();
   console.log(q.items.join(","), q.out.all.join(","), q.sizes.get("n") ?? 0);
 }
+// case: async_for_over_what_an_rc_holds
+// expect: alpha!alpha!alpha!alpha!alpha!alpha! beta!beta!beta!beta!beta!beta!beta!
+// expect: gamma!gamma!gamma!gamma!gamma!gamma! 1
+// expect: delta!delta!delta!delta!delta!delta!
+// expect: alpha!alpha!alpha!alpha!alpha!alpha! beta!beta!beta!beta!beta!beta!beta!
+type Held = { xs: string[]; m: Map<string, i64>; s: Set<string>; inner: { xs: string[] } };
+
+function held(): Held {
+  const xs = ["alpha!".repeat(6), "beta!".repeat(7)];
+  return {
+    xs: xs.clone(),
+    m: new Map([["gamma!".repeat(6), 1]]),
+    s: new Set(["delta!".repeat(6)]),
+    inner: { xs },
+  };
+}
+
+async function change(r: Rc<Held>): Promise<void> {
+  await yieldNow();
+  const other = "other!".repeat(6);
+  r.update((h) => {
+    h.xs = [other, other];
+    h.m = new Map([[other, 2]]);
+    h.s = new Set([other]);
+    h.inner = { xs: [other, other] };
+  });
+}
+
+async function walk(r: Rc<Held>): Promise<void> {
+  let seen: string[] = [];
+  for (const x of r.xs) seen.push(x);
+  console.log(seen.join(" "));
+  // Each loop goes over what the field held as it began, whatever changes it at an await.
+  for (const [k, n] of r.m) {
+    await change(r.clone());
+    console.log(k, n);
+  }
+  const again = new Rc<Held>(held());
+  for (const x of again.s) {
+    await change(again.clone());
+    console.log(x);
+  }
+  const last = new Rc<Held>(held());
+  seen = [];
+  for (const x of last.inner.xs) {
+    await change(last.clone());
+    seen.push(x);
+  }
+  console.log(seen.join(" "));
+}
+
+async function main(): Promise<void> {
+  await walk(new Rc<Held>(held()));
+}

@@ -1,4 +1,5 @@
 import assert from "std:assert";
+import { loopOwns } from "./bodies.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
@@ -1253,7 +1254,7 @@ export class Cells<H extends CodegenHost> {
     } else if (
       kept !== undefined
         ? this.host.kindOf(kept) === "map"
-        : this.host.fresh(s.right)
+        : loopOwns(this.host.tables, this.host.current, s.right)
     ) {
       this.transfers().own(held, t);
       const line = `store ptr ${this.transfers().owned(s.right)}, ptr ${held}`;

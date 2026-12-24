@@ -269,7 +269,6 @@ import {
   TIMER_GLOBALS,
   Target,
   arrowFunction,
-  borrowed,
   declaredIn,
   declaredNames,
   endsAwaited,
@@ -278,6 +277,7 @@ import {
   keyId,
   keyText,
   lazyInit,
+  loopOwns,
   lowerFunctionExpressions,
   lowerSequenceStatements,
   lowered,
@@ -546,12 +546,10 @@ function iterated(tables: Mut<Tables>, id: InstanceId, e: Ref<Expr>): Type {
   if (chosen && r.kind === "fixed") return tables.typing.refType(type, false);
   // A Map or a Set it borrows is kept as its table's pointer, owning nothing.
   if (r.kind === "map")
-    return chosen || borrowed(instance, e) || type !== instance.types.get(e)
+    return chosen || !loopOwns(tables, id, e)
       ? tables.typing.refType(type, false)
       : type;
-  // One reached through a reference a call gave is read where that points, as one named is.
-  const lent = chosen || tables.typing.kindOf(instance.types.get(e)) === "ref";
-  if (r.kind !== "array" || !(lent || borrowed(instance, e))) return type;
+  if (r.kind !== "array" || (!chosen && loopOwns(tables, id, e))) return type;
   const element = tables.typing.refType(r.element, false);
   return tables.typing.objectType([
     { name: "a", type: element },
