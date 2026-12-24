@@ -3111,8 +3111,16 @@ export class Statements<H extends CodegenHost> {
       );
       value = next;
     }
+    // A name that borrows the rest leaves its parts with the subject, which drops them.
+    let borrows = false;
+    const local = this.host.cur().locals.getById(named.id);
+    if (local !== undefined) {
+      const bound = this.host.loc(local).type;
+      borrows = this.host.isRef(bound);
+    }
     if (
       !move ||
+      borrows ||
       stored === undefined ||
       holderAt === undefined ||
       holderAt === ""

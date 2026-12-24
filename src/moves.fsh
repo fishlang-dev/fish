@@ -2236,13 +2236,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // A part read through a reference no variable holds, as a top-level const's or what a call or a
-  // getter gives, is copied out. A change to a copy of an Atomic or a Lock would be lost.
+  // getter gives, is copied out. A change to a copy of an Atomic or a Lock would be lost, and a
+  // copy of a `Mut` would change what a shared reference only lends to be read.
   /** @throws {CompileError} */
   private changesInCopy(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     const type = cx.instance.types.get(e);
     if (type === undefined || cx.instance.calls.has(e) || this.isRef(cx, type))
       return;
     const inner = cx.tables.typing.holdsInterior(type);
+    if (
+      inner === undefined &&
+      cx.tables.typing.holdsMut(type) &&
+      this.reachedShared(cx, e)
+    )
+      throw catalogued(
+        "E0202",
+        "moves.mutCopied",
+        [this.text(cx, e), cx.tables.typing.show(type)],
+        e.start,
+        e.end,
+      );
     if (inner === undefined) return;
     if (!this.partOfPointee(cx, e)) return;
     throw catalogued(
@@ -2256,6 +2269,50 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       e.start,
       e.end,
     );
+  }
+
+  // Whether `e` is, or a choice in it may give, what is only reached through a shared reference.
+  private reachedShared(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    const type = cx.instance.types.get(e);
+    const ref =
+      type === undefined
+        ? undefined
+        : this.isRef(cx, type)
+          ? type
+          : cx.tables.typing.optionRef(type);
+    if (ref !== undefined) return !cx.tables.typing.rec(ref).mutable;
+    switch (e.kind) {
+      case "member":
+        return !cx.instance.calls.has(e) && this.reachedShared(cx, e.object);
+      case "index":
+        return this.reachedShared(cx, e.object);
+      case "nonNull":
+      case "as":
+      case "satisfies":
+      case "unsafe":
+        return this.reachedShared(cx, e.expr);
+      case "conditional":
+        return this.reachedShared(cx, e.then) || this.reachedShared(cx, e.else);
+      case "binary":
+        return (
+          e.op === "??" &&
+          (this.reachedShared(cx, e.left) || this.reachedShared(cx, e.right))
+        );
+      case "match":
+        return e.arms.some(
+          (a) => a.body.kind !== "block" && this.reachedShared(cx, a.body),
+        );
+      case "this":
+      case "super":
+        return !(
+          cx.f.self?.mutable === true ||
+          cx.f.self?.owned === true ||
+          cx.f.self?.constructor === true ||
+          cx.f.self?.interior === true
+        );
+      default:
+        return false;
+    }
   }
 
   // Whether a path of fields and elements starts at what a reference points at.
@@ -3793,7 +3850,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.lentInto(cx, s, out);
     if (!this.isRef(cx, cx.instance.types.get(s)!))
       this.givenInto(cx, s, mutable, out);
-    if (out.length === before) this.choiceInto(cx, s, out);
+    let chosen: Part[] = [];
+    this.choiceInto(cx, s, chosen);
+    addUnlent(out, chosen);
     if (
       out.length > before ||
       place === undefined ||
@@ -4123,9 +4182,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       parts = this.lent(cx, object);
       this.choiceInto(cx, object, parts);
     }
-    if (object !== undefined && place === undefined && parts.length === 0)
+    if (object !== undefined && place === undefined) {
+      let given: Part[] = [];
       for (const p of this.givenPlaces(cx, storedIn(object)))
-        parts.push({ place: p, at: this.spot(cx, object), mutable: true });
+        given.push({ place: p, at: this.spot(cx, object), mutable: true });
+      addUnlent(parts, given);
+    }
     for (let i: usize = 0; i < parts.length; i++)
       this.lend(
         cx,
@@ -9545,6 +9607,17 @@ function fieldCall(
 // equal those.
 function partKey(start: usize, i: usize): f64 {
   return (start as f64) + ((i as f64) + 1) / 8192;
+}
+
+// Adds to `out` each of `parts` whose place it doesn't hold yet. A place either lends mutably is
+// lent mutably.
+function addUnlent(out: Mut<Part[]>, parts: Part[]): void {
+  while (parts.length > 0) {
+    const part = parts.shift()!;
+    const at = out.findIndex((p) => p.place === part.place);
+    if (at < 0) out.push(part);
+    else if (part.mutable) out[at as usize]!.mutable = true;
+  }
 }
 
 function copyPasses(passes: Ref<Map<usize, usize>>): Map<usize, usize> {

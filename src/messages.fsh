@@ -1758,6 +1758,8 @@ export const ENGLISH: Record<string, string> = {
     "this alternative doesn't bind '{0}', which the first does; every alternative of a pattern binds the same names",
   "expr.alternativeTwice":
     "this alternative binds a name more than once; every alternative of a pattern binds the same names, once each",
+  "expr.restCopied":
+    "'...{0}' would copy the {1} this value holds into a new object, and a change made there would be lost; name the fields to use instead, as in '{ first, second }'",
   "expr.restOneShape":
     "'...' takes the other fields of one shape, and this pattern can match several; add a literal field that picks one, as in '{ kind: \"a\", ...rest }'",
   "expr.tupleAtLeast":
@@ -3138,6 +3140,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is dropped here, at the end of its block; declare it outside the block, or give {1} an owned value",
   "moves.interiorCopied":
     "'{0}' can't be copied, since '{1}' changes in place and a change to a copy would be lost; use '{0}' where it is, or lend it to a 'Ref<{2}>' parameter",
+  "moves.mutCopied":
+    "'{0}' can't be copied out of a shared reference, since the 'Mut' it holds could then change what is only lent to be read; use '{0}' where it is, or lend it to a 'Ref<{1}>' parameter",
   "moves.keepInCapture":
     "keeping references in '{0}', which this closure captures, is not supported yet; keep them in a variable of the closure's own",
   "moves.keepThroughReference":
