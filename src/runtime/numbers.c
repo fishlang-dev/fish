@@ -1160,5 +1160,7 @@ typedef struct fsh_json_in {
   // What is known of places read before, as fsh_json_note says.
   struct fsh_json_note *notes;
   int64_t noted, note_slots;
+  // Set once the stack ran short: nothing more is read, and that error is the one given.
+  int32_t spent;
 } fsh_json_in;
 

@@ -2,6 +2,8 @@
 // option if real data nests deeper
 #define FSH_JSON_DEPTH 512
 
+int32_t fsh_rt_stack_short(void);
+
 // An error's message, which every union it fails notes: a count of who holds it, then its text.
 static char *fsh_json_message(int64_t size) {
   int64_t *block = fsh_rt_alloc(sizeof(int64_t) + size);
@@ -35,7 +37,7 @@ fsh_json_in *fsh_rt_json_in(fsh_str *s) {
   r->path_length = 1;
   r->error = NULL;
   r->error_at = -1;
-  r->weak = r->settled = r->forgot = r->quiet = r->unions = r->retried = r->dry = 0;
+  r->weak = r->settled = r->forgot = r->quiet = r->unions = r->retried = r->dry = r->spent = 0;
   r->notes = NULL;
   r->noted = r->note_slots = 0;
   return r;
@@ -160,7 +162,7 @@ static void fsh_json_forget(fsh_json_in *r) {
 // Keeps an error made at the reading position, unless one from further on is kept. A weak
 // error, a value of another kind than wanted, gives way to another at the same place.
 static int32_t fsh_json_kept(fsh_json_in *r, char *message, int32_t weak) {
-  if (!r->error || r->at > r->error_at || (r->at == r->error_at && r->weak && !weak)) {
+  if (!r->spent && (!r->error || r->at > r->error_at || (r->at == r->error_at && r->weak && !weak))) {
     fsh_json_unsaid(r->error);
     r->error = message;
     r->error_at = r->at;
@@ -512,6 +514,16 @@ int32_t fsh_rt_json_open(fsh_json_in *r, int32_t open, const char *what) {
     char *message = fsh_json_message(64);
     snprintf(message, 64, "JSON nested more than %d deep at position %lld", FSH_JSON_DEPTH, (long long)r->at);
     return fsh_json_error(r, message);
+  }
+  // A level of a type with many fields can take far more stack than the limit above allows for. A
+  // union's smaller member might still fit and drop what the larger one holds, so reading ends here.
+  if (fsh_rt_stack_short()) {
+    if (r->spent) return 0;
+    fsh_json_unsaid(r->error);
+    r->error = fsh_json_message(80);
+    snprintf(r->error, 80, "JSON nested too deep for the stack at position %lld", (long long)r->at);
+    r->spent = 1;
+    return 0;
   }
   r->depth++;
   r->at++;
@@ -878,6 +890,13 @@ static int fsh_json_again(fsh_json_in *r, fsh_json_union *u) {
 
 // The next member to read, or -1 once each was read for its error.
 static int32_t fsh_json_after(fsh_json_in *r, fsh_json_union *u, const char *of, const char *what) {
+  if (r->spent) {
+    if (u->loud) fsh_json_unsaid(u->error);
+    else r->quiet--;
+    if (u->dry) r->dry = 0;
+    fsh_json_leave(r, u);
+    return -1;
+  }
   int32_t m = fsh_json_next(u);
   if (m >= 0) return m;
   if (!u->loud) {

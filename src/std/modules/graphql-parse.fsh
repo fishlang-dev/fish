@@ -84,6 +84,9 @@ export class GqlDocument {
   // The places in fragments of the ones with each name.
   named: Map<string, i64[]> = new Map<string, i64[]>();
   sets: GqlSelection[][] = [];
+  // How many values the source writes, those inside lists and input objects too, and what their
+  // texts add.
+  values: i64 = 0;
 }
 
 class GqlToken {
@@ -554,6 +557,7 @@ class GqlParser {
 
   // A value; a constant one, as a variable's default is, can't name a variable.
   value(this: Mut<this>, constant: boolean): GqlValue throws GqlError {
+    this.doc.values++;
     let v = new GqlValue();
     v.start = this.tok.start;
     const t = this.tok.kind;
@@ -582,6 +586,7 @@ class GqlParser {
     } else if (t === "int" || t === "float" || t === "string") {
       v.kind = t;
       v.text = this.tok.text;
+      this.doc.values += gqlTextCount(v.text);
       this.next();
     } else if (t === "name") {
       const n = this.tok.text;
@@ -598,6 +603,11 @@ class GqlParser {
     }
     return v;
   }
+}
+
+// How much a text adds to what a response takes: one for each 64 characters.
+export function gqlTextCount(text: Ref<string>): i64 {
+  return (text.length as i64) / 64;
 }
 
 function gqlHex(s: string): i64 {

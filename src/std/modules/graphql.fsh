@@ -1387,6 +1387,7 @@ class GqlState {
   queryType: string;
   mutationType: string;
   subscriptionType: string = "";
+  maxFields: i64 = 250000;
   constructor(
     query: shared<GqlHeld>,
     mutation: shared<GqlHeld>[],
@@ -1418,6 +1419,14 @@ function gqlDocumentErrors(source: string, errors: Ref<GqlError[]>): GqlAnswer {
   return a;
 }
 
+// maxFields is how much one response may take, 250,000 unless given. One is counted for each field
+// of each object, each item of a list, each value given to a field's argument beyond those the
+// request writes once, each key in an error's path, and each fragment or skipped selection as it is
+// walked, and one more for each 64 characters of a response key or of a string argument. A request
+// that takes more gets an error and no data. Raise it for a response as large as 10,000 rows of 25
+// fields, or a list of 250,000 numbers.
+export type SchemaOptions = { maxFields?: i64 };
+
 // A GraphQL schema: the query root's type and every type it reaches, and the mutation and
 // subscription roots'. One schema serves many requests at once; resolvers read the roots, so
 // shared state they change is held in a Lock or an Atomic, as anywhere else. A subscription root's
@@ -1429,6 +1438,7 @@ export class Schema {
     query: Dyn<GqlObject>,
     mutation?: Dyn<GqlObject>,
     subscription?: Dyn<GqlObject>,
+    options: SchemaOptions = {},
   ) {
     let types = new GqlTypes();
     const queryType = query.__gqlTypes(types);
@@ -1455,6 +1465,9 @@ export class Schema {
     );
     st.subscription = streams;
     st.subscriptionType = subscriptionType;
+    // Clamped, as what the request itself holds is added to it.
+    const most = options.maxFields ?? st.maxFields;
+    st.maxFields = Math.max(0, Math.min(most, Number.MAX_SAFE_INTEGER as i64));
     this.#state = shared(st);
   }
 
@@ -1477,6 +1490,7 @@ export class Schema {
     );
     next.subscription = streams;
     next.subscriptionType = st.subscriptionType.clone();
+    next.maxFields = st.maxFields;
     this.#state = shared(next);
   }
 
