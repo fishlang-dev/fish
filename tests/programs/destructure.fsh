@@ -893,3 +893,225 @@ function main(): void {
   const [b, c] = boxes();
   console.log(b === null, c === null);
 }
+
+// case: destructure_literal_each_name_its_own_type
+// expect: 1 true 2
+// expect: 1 null
+// expect: 6 4
+// expect: 3 1
+// expect: 4 true 1 9
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function maybe(v: i64): Box | null {
+  return v > 1 ? new Box(v) : null;
+}
+function parts(): [Box, Box | null] {
+  const [a, b] = [new Box(3), maybe(1)];
+  return [a, b];
+}
+function main(): void {
+  const [a, b, c] = [new Box(1), maybe(1), maybe(2)];
+  console.log(a.v, b === null, c === null ? 0 : c.v);
+  const [s, n] = ["x", null];
+  console.log(s.length, n);
+  const [add, m] = [(x: i64) => x + 1, 4];
+  console.log(add(5), m);
+  const [p, q] = parts();
+  console.log(p.v, q === null ? 1 : q.v);
+  let [d, e] = [new Box(1), maybe(2)];
+  d = new Box(4);
+  e = null;
+  const [f, g = 9] = ["x"];
+  console.log(d.v, e === null, f.length, g);
+}
+
+// case: destructure_literal_nested_spread_and_rest
+// expect: 1 true x
+// expect: 1 5 6 2
+// expect: 1 2 0
+// expect: 1 7
+// expect: 1 1 7
+// expect: 1 2 3
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function maybe(v: i64): Box | null {
+  return v > 1 ? new Box(v) : null;
+}
+function boxes(): Box[] {
+  return [new Box(5), new Box(6)];
+}
+function main(): void {
+  const [[a, b], c] = [[new Box(1), maybe(1)], "x"];
+  console.log(a.v, b === null, c);
+  const [s, t, u, ...rest] = ["s", ...boxes(), new Box(7), new Box(8)];
+  console.log(s.length, t.v, u.v, rest.length);
+  const [d, e, ...none] = [new Box(1), maybe(2)];
+  console.log(d.v, e === null ? 0 : e.v, none.length);
+  let [f, ...more] = ["f", 6];
+  more.push(7);
+  console.log(f.length, more[1]);
+  const {
+    p: [g, h = 7],
+    q,
+  } = { p: [new Box(1)], q: "q" };
+  console.log(g.v, q.length, h);
+  const [[i, ...js], k] = [[new Box(1), new Box(9), new Box(9)], 3];
+  console.log(i.v, js.length, k);
+}
+
+// case: destructure_literal_nested_arrays_moved_out
+// expect: 5 6 x
+// expect: 5 1 null
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function boxes(): Box[] {
+  return [new Box(5), new Box(6)];
+}
+function pair(): [Box[], string] {
+  return [boxes(), "x"];
+}
+function main(): void {
+  const [[a, b], c] = pair();
+  console.log(a.v, b.v, c);
+  const [[d, ...rest], e] = [boxes(), null];
+  console.log(d.v, rest.length, e);
+}
+
+// case: destructure_literal_order_and_drops
+// expect: make a
+// expect: make b
+// expect: make c
+// expect: make d
+// expect: a c
+// expect: make e
+// expect: make f
+// expect: caught
+// expect: 6 6
+const made = new Atomic(0);
+const gone = new Atomic(0);
+class Named {
+  name: string;
+  constructor(name: string) {
+    console.log("make", name);
+    made.add(1);
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    gone.add(1);
+  }
+}
+function fails(): Named throws Error {
+  throw new Error("no");
+}
+function kept(): void {
+  const [a, , [c]] = [
+    new Named("a"),
+    new Named("b"),
+    [new Named("c"), new Named("d")],
+  ];
+  console.log(a.name, c.name);
+}
+function thrown(): void throws Error {
+  const [a, [b, c]] = [new Named("e"), [new Named("f"), fails()]];
+  console.log(a.name, b.name, c.name);
+}
+function main(): void {
+  kept();
+  try {
+    thrown();
+  } catch {
+    console.log("caught");
+  }
+  console.log(made.load(), gone.load());
+}
+
+// case: destructure_literal_in_a_generic_function
+// expect: s 2
+// expect: null 3
+// expect: 5 4
+// expect: 1
+// expect: 1 7 8
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function first<T>(x: T, n: i64): T {
+  const [a, b] = [x, n + 1];
+  console.log(b);
+  return a;
+}
+function shown<T>(x: T, n: i64): void {
+  const [[a], b] = [[x], n + 1];
+  console.log(a, b);
+}
+function split<T, U>(x: T, ys: U[]): U[] {
+  const [_x, ...rest] = [x, ...ys];
+  return rest;
+}
+function main(): void {
+  shown("s", 1);
+  shown<i64 | null>(null, 2);
+  const [box, n] = [new Box(5), 4];
+  console.log(box.v, n);
+  const [y, z] = split(box, [7, 8]);
+  console.log(first(1, 0) === 1 ? 1 : 0, y, z);
+}
+
+// case: destructure_literal_rows_of_a_loop
+// expect: 1 false
+// expect: 3 true
+// expect: 1 2
+// expect: 2 0
+// expect: 1 x 3
+// expect: 2 y 4
+class Box {
+  v: i64;
+  constructor(v: i64) {
+    this.v = v;
+  }
+}
+function maybe(v: i64): Box | null {
+  return v > 1 ? new Box(v) : null;
+}
+function main(): void {
+  for (const [a, b] of [
+    [new Box(1), maybe(2)],
+    [new Box(3), null],
+  ])
+    console.log(a.v, b === null);
+  for (const [a, ...rest] of [["x", 1, 2], ["yy"]])
+    console.log(a.length, rest.length);
+  for (const [[a, b], c] of [
+    [[new Box(1), "x"], 2],
+    [[new Box(2), "y"], 3],
+  ])
+    console.log(a.v, b, c + 1);
+}
+
+// case: destructure_literal_too_short_a_spread
+// expect: 1
+// panic: index out of bounds: the array has no element at index 1
+class Box {
+  v: i64 = 1;
+}
+function main(): void {
+  const none: Box[] = [];
+  const [a] = [new Box(), ...none];
+  console.log(a.v);
+  const [b, c] = [new Box(), ...none];
+  console.log(b.v, c.v);
+}
