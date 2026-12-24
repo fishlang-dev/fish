@@ -2454,8 +2454,13 @@ export class Coercion<C extends Context> {
     // Through a mutable reference anything below it may change, whatever variable holds the
     // reference, as long as nothing above it is shared.
     let throughMut = false;
+    let refused: CompileError | undefined = undefined;
     while (true) {
       const root = cur;
+      if (root.kind === "nonNull") {
+        cur = this.expecting().bare(root.expr);
+        continue;
+      }
       if (
         root.kind !== "member" &&
         !(root.kind === "index" && this.receivers().element(root))
@@ -2517,27 +2522,9 @@ export class Coercion<C extends Context> {
         typeof holder !== "string" &&
         kindOf(this.typing(), holder) === "ref"
       ) {
-        const sharedRoot = this.expecting().bare(root.object);
-        const shownRoot = this.receivers().placeText(sharedRoot);
-        let fixes: Fix[] = [];
-        if (sharedRoot.kind === "ident") {
-          const lid = this.ctx
-            .view()
-            .arenas.localOf(
-              this.ctx.held().locals.getById(sharedRoot.id),
-            )?.localId;
-          if (lid !== undefined) fixes = this.receivers().paramRefToMutFix(lid);
-        }
-        throw withFixes(
-          catalogued(
-            "E0206",
-            "expr.changeThroughRef",
-            [action, this.receivers().placeText(target), shownRoot],
-            target.start,
-            target.end,
-          ),
-          fixes,
-        );
+        // One a `Mut` was read as is refused at the shared reference it was read through.
+        refused = this.throughShared(root, target, action);
+        if (!this.ctx.exprsState.readShared.has(root.object.id)) throw refused;
       }
       // A rest tuple's element is named by its place in the tuple, its array left unsaid.
       if (
@@ -2589,6 +2576,7 @@ export class Coercion<C extends Context> {
       this.ctx.exprsChangesThis(path, action, target);
       return;
     }
+    if (refused !== undefined) throw refused;
     // Through a mutable reference a call gives, what it refers to may change; a shared one was
     // refused on the way up.
     if (root.kind === "call") return;
@@ -2596,6 +2584,34 @@ export class Coercion<C extends Context> {
       .view()
       .arenas.localOf(this.ctx.held().locals.getById(idOfExpr(root)))!.localId;
     this.ctx.exprsChangesLocal(id, path, action, target, throughMut);
+  }
+
+  // The refusal of a change below `root`, whose holder is a shared reference.
+  private throughShared(
+    this: Mut<this>,
+    root: Ref<Extract<Expr, { kind: "member" | "index" }>>,
+    target: Ref<Expr>,
+    action: string,
+  ): CompileError {
+    const sharedRoot = this.expecting().bare(root.object);
+    const shownRoot = this.receivers().placeText(sharedRoot);
+    let fixes: Fix[] = [];
+    if (sharedRoot.kind === "ident") {
+      const lid = this.ctx
+        .view()
+        .arenas.localOf(this.ctx.held().locals.getById(sharedRoot.id))?.localId;
+      if (lid !== undefined) fixes = this.receivers().paramRefToMutFix(lid);
+    }
+    return withFixes(
+      catalogued(
+        "E0206",
+        "expr.changeThroughRef",
+        [action, this.receivers().placeText(target), shownRoot],
+        target.start,
+        target.end,
+      ),
+      fixes,
+    );
   }
 
   // A value moved into a new `Dyn`: its type implements the interface, and owns everything and

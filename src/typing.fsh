@@ -1651,6 +1651,19 @@ export class Typing {
     return this.kindOf(ref) === "ref" ? (ref as RefType) : undefined;
   }
 
+  // What a type is read as through a shared reference, which lends nothing mutably: a `Mut`, or
+  // an Option of one, is a `Ref` there.
+  readShared(this: Mut<this>, t: Type): Type {
+    const option = this.optionRef(t);
+    const ref =
+      option ?? (this.kindOf(t) === "ref" ? (t as RefType) : undefined);
+    if (ref === undefined) return t;
+    const { to, mutable, life } = this.rec(ref);
+    if (!mutable) return t;
+    const lent = this.refType(to, false, life);
+    return option !== undefined ? this.unionType([lent, "null"]) : lent;
+  }
+
   // The shape a JS handle's declaration gives it, when it has one.
   jsShape(t: Type): InterfaceType | ObjectType | undefined {
     const r = this.recOf(t);

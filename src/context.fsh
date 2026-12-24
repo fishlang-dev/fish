@@ -398,6 +398,8 @@ export class ContextState {
   // Whether this is a closure owning what it captures: async, or `move`.
   owning: boolean = false;
   self: Body["self"] = undefined;
+  // Whether `this` is only read here, in a closure as where it was made.
+  readsThis = false;
   // The class whose constructor or method this is, which may reach its non-public members.
   owner: ClassType | undefined = undefined;
   // A derived constructor's `super(...)`, the one place a base constructor may be called.
@@ -1211,6 +1213,8 @@ export class ExpressionsState {
   meets = new Map<usize, Type>();
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.
   subarrays = new NodeMap<Expr, string>();
+  // Reads of a `Mut` through a shared reference, which give a `Ref`.
+  readShared = new Set<usize>();
   // Variables read as declared, whatever a check or assignment narrowed them to.
   asDeclared = new Set<usize>();
   // Names used as the object of a field read, an index or a method call.

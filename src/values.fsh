@@ -2737,7 +2737,8 @@ export class Expressions<C extends Context> implements Union<C> {
               e.expr.end,
             );
         }
-        this.expecting().pattern(e.pattern, subject, true, false);
+        const shared = this.expecting().sharedPlace(e.expr);
+        this.expecting().pattern(e.pattern, subject, true, false, shared);
         this.expecting().bindingsRelend(e.pattern, e.expr, subject);
         return "boolean";
       }
@@ -2838,11 +2839,15 @@ export class Expressions<C extends Context> implements Union<C> {
           [],
         );
         this.operations().stillNarrowed(e.object, e.index);
-        const read = array
+        const held = array
           ? this.ctx
               .tables()
               .typing.unfolded(this.typing().rec(object as ArrayType).element)
           : "string";
+        const lent = this.ctx.tables().typing.readShared(held);
+        const shared = lent !== held && this.expecting().sharedPlace(e.object);
+        if (shared) this.ctx.exprsState.readShared.add(e.id);
+        const read = shared ? lent : held;
         return linked
           ? this.receivers().optional(read, { start: e.start, end: e.end })
           : read;
@@ -3884,6 +3889,21 @@ export class Expressions<C extends Context> implements Union<C> {
   ): void {
     let type = given;
     const tk = kindOf(this.typing(), to);
+    const wants = tk === "ref" ? (to as RefType) : this.typing().optionRef(to);
+    if (wants !== undefined && this.typing().rec(wants).mutable)
+      this.expecting().lendsShared(e);
+    // Lent as a whole, an Option of a `Mut` is the slot it is in, as declared.
+    if (wants !== undefined && this.ctx.exprsState.readShared.has(e.id)) {
+      const slot = this.typing().rec(wants).to;
+      if (
+        slot !== type &&
+        this.ctx.tables().typing.optionRef(slot) !== undefined &&
+        this.ctx.tables().typing.readShared(slot) === type
+      ) {
+        this.ctx.types().set(e, slot);
+        type = slot;
+      }
+    }
     // A tuple's length is a 'usize', and also the literal of its count where that is known, as
     // in 'const n: 2 = t.length'.
     if (tk === "literal" && this.coercion().tupleLength(e) === to) {

@@ -1197,6 +1197,83 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return false;
   }
 
+  // Lends mutably to each name a pattern binds to a copy of a `Mut` the part of `place` it is in,
+  // which every one of them must find free before any holds it.
+  /** @throws {CompileError} */
+  private lendMuts(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    p: Ref<Pattern>,
+    subject: Ref<Expr>,
+    place: string,
+  ): void {
+    let muts: [LocalId, string][] = [];
+    this.mutNames(cx, p, place, muts);
+    const spot = this.spot(cx, subject);
+    for (const [, part] of muts) this.free(cx, part, spot, "lend mutably");
+    for (const [name, part] of muts) {
+      if (this.state === null) return;
+      if (cx.instance.captures !== undefined) this.lentOn.add(part);
+      const key = -(cx.tables.arenas.localOf(name).id as f64) - 1_000_000;
+      this.state.loans.set(key, {
+        place: part,
+        mutable: true,
+        start: subject.start,
+        end: subject.end,
+        holders: new Set<LocalId>([name]),
+      });
+    }
+  }
+
+  // The names of a pattern met at `place` that copy a `Mut` out of it, each with where it is.
+  private mutNames(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    p: Ref<Pattern>,
+    place: string,
+    out: Mut<[LocalId, string][]>,
+  ): void {
+    const info = cx.instance.patterns.getById(p.id);
+    if (info === undefined) return;
+    switch (info.kind) {
+      case "any": {
+        const local = cx.instance.locals.getById(p.id);
+        if (local === undefined) return;
+        const type = cx.tables.arenas.localOf(local).type;
+        const ref = this.isRef(cx, type)
+          ? type
+          : cx.tables.typing.optionRef(type);
+        if (ref !== undefined && cx.tables.typing.rec(ref as RefType).mutable)
+          out.push([local, place]);
+        return;
+      }
+      case "or":
+        for (const alt of info.alternatives) this.mutNames(cx, alt, place, out);
+        return;
+      case "at":
+        this.mutNames(cx, info.pattern, place, out);
+        this.mutNames(cx, info.target, place, out);
+        return;
+      case "some":
+      case "typed":
+        this.mutNames(cx, info.arg, place, out);
+        return;
+      case "object":
+        for (const [key, sub] of info.fields)
+          this.mutNames(cx, sub, `${place}.${key}`, out);
+        return;
+      case "array":
+        for (const item of info.items)
+          this.mutNames(cx, item, `${place}.[]`, out);
+        return;
+      case "variant":
+        for (const arg of info.args) this.mutNames(cx, arg, place, out);
+        return;
+      default:
+        return;
+    }
+  }
+
   // The names a `matches` test binds, each new as a match arm's are, and each borrowing one
   // holding a loan of the place tested.
   /** @throws {CompileError} */
@@ -1213,11 +1290,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
     for (const local of bound)
       this.revive(cx, String(cx.tables.arenas.localOf(local).id));
+    if (place !== undefined) this.lendMuts(cx, e.pattern, e.expr, place);
     for (const holder of bound) {
       const type = cx.tables.arenas.localOf(holder).type;
       if (!cx.tables.typing.holdsRef(type)) continue;
       const key = -(cx.tables.arenas.localOf(holder).id as f64) - 1_000_000;
-      if (this.isRef(cx, type) && place !== undefined && this.state !== null)
+      if (
+        this.isRef(cx, type) &&
+        place !== undefined &&
+        this.state !== null &&
+        this.state.loans.get(key)?.mutable !== true
+      )
         this.state.loans.set(key, {
           place,
           mutable: false,
@@ -2081,11 +2164,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (cx.tables.typing.holdsRef(cx.tables.arenas.localOf(l).type))
             borrowing.push(l);
         let pointing: LocalId[] = [];
+        if (place !== undefined)
+          this.lendMuts(cx, arm.pattern, e.subject, place);
         for (const holderId of borrowing) {
           const byRef = this.isRef(cx, cx.tables.arenas.localOf(holderId).type);
           const key =
             -(cx.tables.arenas.localOf(holderId).id as f64) - 1_000_000;
-          if (byRef && place !== undefined && this.state !== null)
+          if (
+            byRef &&
+            place !== undefined &&
+            this.state !== null &&
+            this.state.loans.get(key)?.mutable !== true
+          )
             this.state.loans.set(key, {
               place,
               mutable: false,

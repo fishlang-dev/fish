@@ -539,3 +539,411 @@ function main() {
   all.rows[0].n = size(all);
   console.log(a.rows, a.n);
 }
+
+// case: mut_read_through_shared_is_shared
+// A `Mut` read out of a holder borrowed as shared gives a `Ref`, whatever reads it.
+// errors: 10
+// error: cannot assign to 'm.rows' because 'm' is a shared reference ('Ref'), which only reads
+// error: cannot call 'fill' on 'm' because it is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'm.n' because 'm' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'q.rows' because 'q' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'r.m.rows' because 'r.m' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'c.m.rows' because 'c.m' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'xs[0].rows' because 'xs[0]' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'first.rows' because 'first' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'left.rows' because 'left' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'picked.rows' because 'picked' is a shared reference ('Ref'), which only reads
+class S {
+  rows: string[] = ["a".repeat(30), "c".repeat(30)]
+  n: i64 = 1
+  fill(this: Mut<this>): void {
+    this.rows = ["b".repeat(40)]
+  }
+}
+type H = { m: Mut<S>; k: i64 }
+
+function byConst(h: Ref<H>): void {
+  const m = h.m
+  m.rows = ["b".repeat(40)]
+}
+function byLet(h: Ref<H>): void {
+  let m = h.m
+  m.fill()
+}
+function byCapture(h: Ref<H>): void {
+  const change = (): void => {
+    const m = h.m
+    m.n = 2
+  }
+  change()
+}
+function byPattern(h: Ref<H>): void {
+  const { m: q } = h
+  q.rows = ["b".repeat(40)]
+}
+function byRest(h: Ref<H>): void {
+  const { k, ...r } = h
+  r.m.rows = ["b".repeat(40)]
+}
+function byLiteral(h: Ref<H>): void {
+  const c = { m: h.m }
+  c.m.rows = ["b".repeat(40)]
+}
+function byArray(h: Ref<H>): void {
+  const xs = [h.m]
+  xs[0].rows = ["b".repeat(40)]
+}
+function byElement(h: Ref<Mut<S>[]>): void {
+  const first = h[0]
+  first.rows = ["b".repeat(40)]
+}
+function byTuple(h: Ref<[Mut<S>, i64]>): void {
+  const [left] = h
+  left.rows = ["b".repeat(40)]
+}
+function byChoice(h: Ref<H>, o: Ref<H>): void {
+  const picked = h.k > 0 ? h.m : o.m
+  picked.rows = ["b".repeat(40)]
+}
+
+function main(): void {
+  let s = new S()
+  const h: H = { m: s, k: 1 }
+  const seen: Ref<string> = h.m.rows[1]
+  byConst(h)
+  console.log(seen)
+}
+
+// case: mut_read_through_shared_option_is_shared
+// So does one an Option holds, checked or unwrapped, and one a match or a pattern test binds.
+// errors: 6
+// error: cannot assign to 'checked.rows' because 'checked' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'opened.rows' because 'opened' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'other.rows' because 'other' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'linked.rows' because 'linked' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'node.rows' because 'node' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'tested.rows' because 'tested' is a shared reference ('Ref'), which only reads
+class S {
+  rows: string[] = ["a".repeat(30), "c".repeat(30)]
+}
+type O = { m: Mut<S> | null }
+type U = { kind: "a"; m: Mut<S> } | { kind: "b" }
+
+function byCheck(h: Ref<O>): void {
+  const checked = h.m
+  if (checked !== null) checked.rows = ["b".repeat(40)]
+}
+function byBang(h: Ref<O>): void {
+  const opened = h.m!
+  opened.rows = ["b".repeat(40)]
+}
+function byDefault(h: Ref<O>, t: Mut<S>): void {
+  const other = h.m ?? t
+  other.rows = ["b".repeat(40)]
+}
+function byLink(h: Ref<{ m: Mut<S> }> | null): void {
+  const linked = h?.m
+  if (linked !== undefined) linked.rows = ["b".repeat(40)]
+}
+function byMatch(u: Ref<U>): void {
+  match (u) {
+    case { kind: "a", m: node } => {
+      node.rows = ["b".repeat(40)]
+    },
+    case _ => {},
+  }
+}
+function byTest(u: Ref<U>): void {
+  if (u matches { kind: "a", m: tested }) tested.rows = ["b".repeat(40)]
+}
+
+function main(): void {
+  let s = new S()
+  byCheck({ m: s })
+}
+
+// case: mut_read_through_shared_lent
+// Lending one on as a `Mut` is refused at the shared reference it was read through.
+// errors: 6
+// error: cannot mutably borrow 'h.m' because 'h' is a shared reference ('Ref'), which only reads
+// error: cannot mutably borrow 'o.m' because 'o' is a shared reference ('Ref'), which only reads
+// error: cannot mutably borrow 'p.m' because 'p' is a shared reference ('Ref'), which only reads
+// error: cannot mutably borrow 'xs[0]' because 'xs' is a shared reference ('Ref'), which only reads
+// error: cannot mutably borrow 'q.m' because 'q' is a shared reference ('Ref'), which only reads
+// error: because 'w' is a shared reference ('Ref'), which only reads
+class S {
+  n: i64 = 1
+}
+type H = { m: Mut<S> }
+type O = { m: Mut<S> | null }
+
+function change(m: Mut<S>): void {
+  m.n = 2
+}
+function changeAny(m: Mut<S> | null): void {
+  if (m !== null) m.n = 2
+}
+function byLiteral(h: Ref<H>): void {
+  const c: H = { m: h.m }
+  c.m.n = 2
+}
+function byBang(o: Ref<O>): void {
+  change(o.m!)
+}
+function byOption(p: Ref<O>): void {
+  changeAny(p.m)
+}
+function byElement(xs: Ref<Mut<S>[]>): void {
+  changeAny(xs[0])
+}
+function byReturn(q: Ref<O>): Mut<S> | null {
+  return q.m
+}
+function byBangAbove(w: Ref<{ h: H | null }>): void {
+  change(w.h!.m)
+}
+
+function main(): void {
+  let s = new S()
+  byLiteral({ m: s })
+}
+
+// case: mut_read_through_shared_this
+// errors: 2
+// error: cannot assign to 'm.n' because 'm' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'held.n' because 'held' is a shared reference ('Ref'), which only reads
+class S {
+  n: i64 = 1
+}
+class View<L extends Lifetime> {
+  m: Mut<S, L>
+  constructor(m: Mut<S, L>) {
+    this.m = m
+  }
+  change(): void {
+    const m = this.m
+    m.n = 2
+  }
+  later(): void {
+    const run = (): void => {
+      const held = this.m
+      held.n = 3
+    }
+    run()
+  }
+}
+
+function main(): void {
+  let s = new S()
+  const v = new View(s)
+  v.change()
+  v.later()
+}
+
+// case: mut_read_through_shared_reads
+// What only reads one runs as it did, and holds it twice at once.
+class S {
+  rows: string[] = ["a", "c"]
+  n: i64 = 1
+}
+type H = { m: Mut<S>; k: i64 }
+type U = { kind: "a"; m: Mut<S> } | { kind: "b" }
+
+function total(m: Ref<S>): i64 {
+  return m.n
+}
+function reads(h: Ref<H>): i64 {
+  const m = h.m
+  const { m: q, ...r } = h
+  const xs = [h.m, m]
+  return m.n + q.n + r.k + xs[0].n + xs[1].n + total(h.m) + total(m)
+}
+function part(h: Ref<H>): Ref<string> {
+  const m = h.m
+  return m.rows[1]
+}
+function option(h: Ref<{ m: Mut<S> | null }>): i64 {
+  const m = h.m
+  if (h.m !== null && m !== null) return h.m.n + m.n + total(h.m)
+  return -1
+}
+function tuple(t: Ref<[i64, Mut<S>, Mut<S>]>): i64 {
+  const [k, ...rest] = t
+  return k + rest[0].n + rest[1].n
+}
+function matched(u: Ref<U>): i64 {
+  return match (u) {
+    case { kind: "a", m } => m.n,
+    case _ => 0,
+  }
+}
+
+function main(): void {
+  let s = new S()
+  let t = new S()
+  t.n = 10
+  console.log(reads({ m: s, k: 1 }))
+  const h: H = { m: s, k: 1 }
+  console.log(part(h))
+  console.log(option({ m: t }), option({ m: null }))
+  console.log(tuple([5, s, t]))
+  console.log(matched({ kind: "a", m: t }), matched({ kind: "b" }))
+}
+// expect: 7
+// expect: c
+// expect: 30 -1
+// expect: 16
+// expect: 10 0
+
+// case: mut_read_through_mutable
+// Through a holder that is itself lent mutably, or owned, a `Mut` read out of it still changes.
+class S {
+  n: i64 = 1
+}
+type H = { m: Mut<S> }
+type O = { m: Mut<S> | null }
+
+class View<L extends Lifetime> {
+  m: Mut<S, L>
+  constructor(m: Mut<S, L>) {
+    this.m = m
+  }
+  change(this: Mut<this>): void {
+    const m = this.m
+    m.n += 1
+    const run = (): void => {
+      const held = this.m
+      held.n += 1
+    }
+    run()
+  }
+}
+function through(h: Mut<H>): void {
+  const { m } = h
+  m.n += 1
+}
+function option(h: Mut<O>): void {
+  const m = h.m
+  if (m !== null) m.n += 1
+}
+
+function main(): void {
+  let s = new S()
+  let h: H = { m: s }
+  through(h)
+  const own = h.m
+  own.n += 1
+  let o: O = { m: s }
+  option(o)
+  let v = new View(s)
+  v.change()
+  const kept: H = { m: s }
+  const m = kept.m
+  m.n += 1
+  console.log(s.n)
+}
+// expect: 7
+
+// case: mut_read_by_a_match_is_lent
+// A `Mut` a pattern binds is lent mutably until its last use, as one a `const` copies is.
+// errors: 5
+// error: cannot mutably lend 'h' while 'seen' borrows 'h.m.rows[...]' and is used later
+// error: cannot mutably lend 'h' while 'seen' borrows 'h.m.rows[...]' and is used later
+// error: cannot use 'h.m.rows[1]' while 'm' borrows 'h.m' mutably and is used later
+// error: cannot use 'o' while 'seen' borrows 'o.m' mutably and is used later
+// error: cannot mutably lend 'h' while 'seen' borrows 'h.m.rows[...]' and is used later
+class S {
+  rows: string[] = ["a".repeat(30), "c".repeat(30)]
+}
+type H = { m: Mut<S> }
+type O = { m: Mut<S> | null }
+
+function whole(h: Mut<H>): void {
+  const seen: Ref<string> = h.m.rows[1]
+  match (h) {
+    case { m } => {
+      m.rows = []
+    },
+  }
+  console.log(seen)
+}
+function tested(h: Mut<H>): void {
+  const seen: Ref<string> = h.m.rows[1]
+  if (h matches { m }) m.rows = []
+  console.log(seen)
+}
+function inside(h: Mut<H>): void {
+  match (h) {
+    case { m } => {
+      const seen: Ref<string> = h.m.rows[1]
+      m.rows = []
+      console.log(seen)
+    },
+  }
+}
+function optional(o: Mut<O>): void {
+  const q = o.m
+  if (q === null) return
+  const seen: Ref<string> = q.rows[1]
+  match (o) {
+    case { m: Some(m) } => {
+      m.rows = []
+    },
+    case _ => {},
+  }
+  console.log(seen)
+}
+function closed(h: Mut<H>): void {
+  const seen: Ref<string> = h.m.rows[1]
+  const change = (): void => {
+    match (h) {
+      case { m } => {
+        m.rows = []
+      },
+    }
+  }
+  change()
+  console.log(seen)
+}
+
+function main(): void {
+  let s = new S()
+  let h: H = { m: s }
+  whole(h)
+}
+
+// case: mut_read_by_a_match_changes
+class S {
+  n: i64 = 1
+}
+type D = { a: Mut<S>; b: Mut<S>; k: i64 }
+
+function both(xs: Mut<S>[]): void {
+  match (xs) {
+    case [a, b] => {
+      a.n = b.n + 5
+      b.n = 9
+    },
+    case _ => {},
+  }
+}
+
+function main(): void {
+  let s = new S()
+  let t = new S()
+  const d: D = { a: s, b: t, k: 4 }
+  match (d) {
+    case { a, b, k } if (d.k > 0) => {
+      a.n = b.n + k
+      b.n = a.n + d.k
+    },
+    case _ => {},
+  }
+  for (const i of [1, 2]) if (d matches { a }) a.n += i
+  d.a.n += 1
+  console.log(d.a.n, d.b.n)
+  both([s, t])
+  console.log(s.n, t.n)
+}
+// expect: 9 9
+// expect: 14 9
