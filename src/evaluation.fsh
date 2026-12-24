@@ -13,6 +13,7 @@ import { Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   literalText,
+  type Field,
   type FixedType,
   integerInfo,
   type ArrayType,
@@ -970,7 +971,8 @@ export class Evaluation<H extends CodegenHost> {
   // is converted to the field's type.
   // An object literal with spreads, built in order: each part's fields go in as it runs, a named
   // source cloned then and there, before a later part could change or move it, and a source made
-  // for the literal taken apart. A field a later part replaces is dropped; until the object is
+  // for the literal taken apart. A field a later part replaces isn't cloned, since its type may be
+  // one that is only moved, and is dropped when it was made for the literal; until the object is
   // made, every value gathered is dropped if a later part panics. A spread gives an instance's
   // public fields only.
   spreadObject(
@@ -990,6 +992,16 @@ export class Evaluation<H extends CodegenHost> {
       cg.pending.push({ v, type: t });
       got.set(name, { v, type: t });
     };
+    let last = new Map<string, usize>();
+    for (const p of e.props) {
+      if (p.kind === "spread") {
+        const source = this.spreadSource(p.value);
+        for (const f of this.spreadFields(source))
+          if ((f.access ?? "public") === "public") last.set(f.name, p.id);
+      } else if (p.kind === "shorthand") last.set(p.name, p.id);
+      else if (p.kind === "property" && typeof p.key === "string")
+        last.set(p.key, p.id);
+    }
     for (const p of e.props) {
       if (p.kind === "property") {
         const owned2 = this.transfers().owned(p.value);
@@ -1018,9 +1030,7 @@ export class Evaluation<H extends CodegenHost> {
         continue;
       }
       const held = this.host.typeAt(p.value)!;
-      // The source's own type in this instance, its fields laid out as this instance has them.
-      const source = this.host.tables.typing.lower(this.host.referent(held)) as
-        ObjectType | ClassType;
+      const source = this.spreadSource(p.value);
       const taken = this.host.fresh(p.value);
       let whole = taken
         ? this.transfers().owned(p.value)
@@ -1032,11 +1042,8 @@ export class Evaluation<H extends CodegenHost> {
         );
         whole = read;
       }
-      const fields =
-        this.host.tables.typing.kindOf(source) === "class"
-          ? this.host.tables.typing.allFields(source as ClassType)
-          : this.host.tables.typing.rec(source).fields;
-      for (const f of fields) {
+      for (const f of this.spreadFields(source)) {
+        if (!taken && last.get(f.name) !== p.id) continue;
         const v = this.host.temp();
         this.host.emit(
           `${v} = extractvalue ${this.host.llvm(source)} ${whole}, ${this.host.tables.typing.fieldPath(source, f.name).join(", ")}`,
@@ -1067,6 +1074,25 @@ export class Evaluation<H extends CodegenHost> {
       (entry) => !made.some((m) => m.v === entry.v && m.type === entry.type),
     );
     return result;
+  }
+
+  // A spread's own type in this instance, its fields laid out as this instance has them.
+  private spreadSource(
+    this: Mut<this>,
+    value: Ref<Expr>,
+  ): ObjectType | ClassType {
+    return this.host.tables.typing.lower(
+      this.host.referent(this.host.typeAt(value)!),
+    ) as ObjectType | ClassType;
+  }
+
+  private spreadFields(
+    this: Mut<this>,
+    source: ObjectType | ClassType,
+  ): Field[] {
+    return this.host.tables.typing.kindOf(source) === "class"
+      ? this.host.tables.typing.allFields(source as ClassType)
+      : this.host.tables.typing.rec(source).fields;
   }
 
   property(
