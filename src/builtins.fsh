@@ -242,7 +242,7 @@ export class Builtins<C extends Context> {
     const ref = held !== t;
     if (
       this.ctx.tables().typing.iteratedBy(held) === undefined &&
-      recOf(this.typing(), held)?.kind !== "class"
+      this.ctx.iteratorCall(source, held) === undefined
     )
       throw catalogued(
         "E0119",

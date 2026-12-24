@@ -2317,12 +2317,26 @@ export class Expressions<C extends Context> implements Union<C> {
       this.typing().iterableElement(t) === undefined
         ? recOf(this.typing(), r.bound)
         : undefined;
-    let has = false;
-    if (isClassType(this.typing(), t))
-      has = this.expecting().inheritedOf(t, "methods", name) !== undefined;
-    else if (bound !== undefined && bound.kind === "interface")
-      for (const m of bound.methods) if (m.name === name) has = true;
-    if (!has) return undefined;
+    let gives: Type | undefined = undefined;
+    if (isClassType(this.typing(), t)) {
+      const method = this.expecting().inheritedOf(t, "methods", name)?.bodyId;
+      if (method !== undefined)
+        gives = this.ctx
+          .members()
+          .returnOf(method, { start: source.start, end: source.end });
+    } else if (bound !== undefined && bound.kind === "interface")
+      for (const m of bound.methods) if (m.name === name) gives = m.returns;
+    if (gives === undefined) return undefined;
+    // JavaScript would call `next` on what the method gives. Looping over that instead would call
+    // the method again, without end when it gives its own class.
+    if (this.iterates(gives, name) || this.iterates(gives, "next"))
+      throw catalogued(
+        "E0119",
+        name === ITERATOR ? "expr.iteratorGives" : "expr.asyncIteratorGives",
+        [this.typing().show(t), this.typing().show(gives)],
+        source.start,
+        source.end,
+      );
     const id = nextId(this.ctx.tables().ids);
     const callee: Expr = {
       id: nextId(this.ctx.tables().ids),
@@ -2343,6 +2357,26 @@ export class Expressions<C extends Context> implements Union<C> {
       start: source.start,
       end: source.end,
     };
+  }
+
+  // Whether `given`, or what it refers to, is a class or an interface with the method `name`, other
+  // than a generator's.
+  /** @throws {CompileError} */
+  private iterates(this: Mut<this>, given: Type, name: string): boolean {
+    const t = this.ctx.tables().typing.lower(given);
+    if (
+      this.typing().yieldsOf(t) !== undefined ||
+      this.typing().yieldsOf(t, true) !== undefined
+    )
+      return false;
+    if (isClassType(this.typing(), t))
+      return this.expecting().inheritedOf(t, "methods", name) !== undefined;
+    let r = recOf(this.typing(), t);
+    if (r?.kind === "ref") return this.iterates(r.to, name);
+    if (r?.kind === "param") r = recOf(this.typing(), r.bound);
+    if (r?.kind === "dyn") r = recOf(this.typing(), r.of);
+    if (r?.kind !== "interface") return false;
+    return r.methods.some((m) => m.name === name);
   }
 
   // The Map or Set a class extending one embeds, which iterating the class iterates unless the
