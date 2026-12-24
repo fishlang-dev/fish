@@ -1,3 +1,4 @@
+import type { EarlyRead } from "./awaits.fsh";
 import type { Reads } from "./reads.fsh";
 import { spawnSync } from "std:child_process";
 import { readFileSync } from "std:fs";
@@ -554,6 +555,9 @@ export type Tables = {
   // Each `as` and `satisfies` replaced by the place it wraps, by its id, for a later check of the
   // same expression under other types, where it may convert.
   unwrapped: Map<usize, Expr>;
+  // The reads written before an await or yield that are kept in a constant while it runs, by the
+  // constant's declaration, until a check knows their types and says whether each has to be.
+  earlyReads: Map<usize, EarlyRead>;
   // Each expression on the path of what is called, changed, lent or looped over, by its id.
   placesActedOn: Set<usize>;
   timerMains: NodeSet<Declared>;
@@ -959,6 +963,7 @@ export function newTables({
     numericAs: new NodeSet<Expr>(),
     refinedAs: new NodeSet<Expr>(),
     unwrapped: new Map<usize, Expr>(),
+    earlyReads: new Map<usize, EarlyRead>(),
     placesActedOn: new Set<usize>(),
     timerMains: new NodeSet<Declared>(),
     selfCalls: new NodeSet<Expr>(),

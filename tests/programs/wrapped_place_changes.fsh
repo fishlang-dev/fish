@@ -511,3 +511,35 @@ function main() {
   for (const n of (o as H).a!) keep.push(n);
   for (const n of keep) console.log(n.v, n.name);
 }
+// case: wrapped_place_changes_loop_counter_converted
+// error: can only assign to a variable or a field
+function main() {
+  const xs = [1, 2, 3];
+  for (let i = 0; i < xs.length; i++) {
+    (i as i64) += 1;
+  }
+}
+// case: wrapped_place_changes_loop_counter_stepped
+// error: can only assign to a variable or a field
+function main() {
+  const xs = [1, 2, 3];
+  for (let i = 0; i < xs.length; (i as i64)++) console.log(xs[i]);
+}
+// case: wrapped_place_changes_loop_counter_set
+// error: can only assign to a variable or a field
+function main() {
+  const xs = [1, 2, 3];
+  for (let i = 0; i < xs.length; i++) {
+    (<i64>i) = 5;
+  }
+}
+// case: wrapped_place_changes_loop_counter_as_itself
+// expect: 1
+// expect: 3
+function main() {
+  const xs = [1, 2, 3];
+  for (let i = 0; i < xs.length; i++) {
+    (i as usize)! += 1;
+    console.log(i);
+  }
+}

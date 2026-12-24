@@ -1322,9 +1322,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   statement(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Stmt>): void {
     switch (s.kind) {
-      case "expr":
+      case "expr": {
         this.expr(cx, s.expr, undefined, true);
+        // A read lent while a pause runs is made once it has, though it is written before it.
+        const read: Ref<Expr> =
+          s.expr.kind === "unary" ? s.expr.operand : s.expr;
+        if (read.kind === "ident" && read.name.startsWith("lent "))
+          this.release(cx, this.localAt(cx, read)!);
         return;
+      }
       case "let": {
         const d: Ref<Declarator> = s.declarations[0]!;
         const name = d.target.kind === "ident" ? d.target.name : "";
@@ -1714,7 +1720,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           return;
         }
         if (s.value !== undefined) {
-          this.expr(cx, s.value, "");
+          this.expr(cx, s.value, consumer("moves.movedReturn", [PLACE]));
           // An arrow's expression body may be a call returning nothing.
           if (cx.instance.types.has(s.value)) this.returned(cx, s.value);
         }
@@ -4211,7 +4217,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         kind: "move",
         start: e.start,
         end: e.end,
-        text: note === "" ? "" : moveNote(note, e.start, e.end).message,
+        text: moveNote(note, e.start, e.end).message,
       });
     this.moveStarts.add(e.start);
     if (this.state !== null)
@@ -4632,13 +4638,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       if (keeper !== undefined) {
         const end = keeper.at as usize;
+        const name = cx.tables.arenas.localOf(keeper.id).name;
         out.notes.push(
-          noted(
-            "moves.stillUsedHere",
-            [cx.tables.arenas.localOf(keeper.id).name, lent],
-            end - 1,
-            end,
-          ),
+          name.startsWith("lent ")
+            ? noted("moves.readBeforePause", [lent], end - 1, end)
+            : noted("moves.stillUsedHere", [name, lent], end - 1, end),
         );
       }
     }

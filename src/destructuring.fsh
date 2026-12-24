@@ -10,11 +10,18 @@ import type {
   Stmt,
   TypeNode,
 } from "./parser.fsh";
-import { nextId, renumberExpr } from "./nodes.fsh";
-import { pausesBefore } from "./awaits.fsh";
+import {
+  forEachChild,
+  nextId,
+  renumberExpr,
+  walk,
+  type AnyNode,
+} from "./nodes.fsh";
+import { pausesBefore, type EarlyRead, type ReadUse } from "./awaits.fsh";
 import {
   cloneDeclarator,
   cloneExpr,
+  cloneObjectProp,
   clonePattern,
   clonePatternProp,
   cloneStmt,
@@ -29,11 +36,19 @@ import {
   type Type,
   type Typing,
 } from "./typing.fsh";
+import { innerOf, partOf } from "./places.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { Expressions } from "./values.fsh";
-import { type LocalId } from "./arenas.fsh";
+import { type BodyId, type LocalId } from "./arenas.fsh";
 import { inheritedId } from "./classes.fsh";
-import { kindOf, recOf, isRefType } from "./context.fsh";
+import {
+  assignedWith,
+  isRefType,
+  kindOf,
+  MAP_CHANGES,
+  recOf,
+  SUBARRAY_WRITES,
+} from "./context.fsh";
 import {
   type BodyHost,
   type CheckerHost,
@@ -554,36 +569,36 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const peeked = this.host.cx.tables.rewrites.getStmt(list[i]!.id);
       const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
       let parts: Stmt[] = [];
-      for (const a of pausesBefore(s, awaits, yields)) {
-        if (this.host.cx.tables.rewrites.rewritten(a) !== undefined) continue;
+      let pausedBy = new Map<usize, usize>();
+      const found = pausesBefore(s, awaits, yields);
+      // A statement checked before has its pauses in the list already, and what they need kept with
+      // them, but for one in a closure, whose list is copied again from the arrow as written.
+      const again = found.some(
+        (x) =>
+          x.kind === "pause" &&
+          list.some((o) => declares(o, this.pausedName(x.e))),
+      );
+      if (again) continue;
+      for (const x of found) {
+        const a: Ref<Expr> = x.e;
         const at = { start: a.start, end: a.end };
-        const name = `${a.kind === "yield" ? "yielded" : "awaited"} ${a.id}`;
+        if (x.kind === "read") {
+          const read = renumberExpr(cloneExpr(a), () =>
+            nextId(this.host.cx.tables.ids),
+          );
+          const kept = this.keptConst(`early ${a.id}`, read, at);
+          this.host.cx.tables.earlyReads.set(kept.id, copyEarly(x));
+          parts.push(kept);
+          continue;
+        }
+        const name = this.pausedName(a);
         const init = withIdExpr(
           cloneExpr(a),
           nextId(this.host.cx.tables.ids),
           0,
         );
-        const target: Pattern = {
-          id: nextId(this.host.cx.tables.ids),
-          kind: "ident",
-          name,
-          ...at,
-        };
-        parts.push({
-          id: nextId(this.host.cx.tables.ids),
-          kind: "let",
-          keyword: "const",
-          declarations: [
-            {
-              id: nextId(this.host.cx.tables.ids),
-              target,
-              type: undefined,
-              init,
-              ...at,
-            },
-          ],
-          ...at,
-        });
+        parts.push(this.keptConst(name, init, at));
+        pausedBy.set(a.id, parts[parts.length - 1]!.id);
         this.host.cx.tables.rewrites.replaceAt(a.id, {
           id: a.id,
           kind: "ident",
@@ -591,10 +606,437 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           ...at,
         });
       }
+      for (const p of parts) {
+        const early = this.host.cx.tables.earlyReads.get(p.id);
+        if (early === undefined) continue;
+        const last = pausedBy.get(early.last) ?? 0;
+        this.host.cx.tables.earlyReads.set(p.id, { ...copyEarly(early), last });
+      }
       let at = i;
       while (parts.length > 0) list.splice(at++ as i64, 0, parts.shift()!);
     }
   }
+
+  private pausedName(e: Ref<Expr>): string {
+    return `${e.kind === "yield" ? "yielded" : "awaited"} ${e.id}`;
+  }
+
+  private keptConst(
+    this: Mut<this>,
+    name: string,
+    init: Expr,
+    at: Ref<Span>,
+  ): Stmt {
+    const target: Pattern = {
+      id: nextId(this.host.cx.tables.ids),
+      kind: "ident",
+      name,
+      start: at.start,
+      end: at.end,
+    };
+    return letOf(
+      nextId(this.host.cx.tables.ids),
+      "const",
+      {
+        id: nextId(this.host.cx.tables.ids),
+        target,
+        type: undefined,
+        init,
+        start: at.start,
+        end: at.end,
+      },
+      at,
+    );
+  }
+
+  // Settles the read before a pause that `list[i]` keeps, once what it reads is declared: whether
+  // it was taken out of the list, being one the pause can't change. A value that is cheap to copy
+  // is read from the constant after the pause, and so is one a call makes. An object is a reference
+  // to JavaScript, so it is read where it is, and lent until the pause is over so that no other
+  // takes its place.
+  /** @throws {CompileError} */
+  earlySettled(this: Mut<this>, list: Mut<Stmt[]>, i: usize): boolean {
+    const s: Ref<Stmt> = list[i]!;
+    const id = s.id;
+    const found = this.host.cx.tables.earlyReads.get(id);
+    if (found === undefined || s.kind !== "let") return false;
+    const early = copyEarly(found);
+    const init = cloneExpr(s.declarations[0]!.init!);
+    // An earlier check of the closure it is in may read the constant already.
+    const lends = this.readsEarly(early)
+      ? undefined
+      : this.lentAcross(
+          copyEarly(early),
+          cloneExpr(init),
+          list.some(
+            (x) => x.id === early.last && nameOf(x).startsWith("yielded "),
+          ),
+        );
+    if (lends !== undefined) {
+      list.splice(i as i64, 1);
+      if (lends.length === 0) return true;
+      let after = list.findIndex((x) => x.id === early.last);
+      const end = after < 0 ? early.e.end : list[after as usize]!.end;
+      if (after < 0) after = i as i64;
+      for (const x of lends) {
+        const name = `lent ${x.id}`;
+        const at = { start: x.start, end: x.end };
+        this.host.cx.tables.names.madeUp.set(
+          name,
+          "the expression this pause is in",
+        );
+        list.splice(i as i64, 0, this.keptConst(name, cloneExpr(x), at));
+        after++;
+        list.splice(after + 1, 0, {
+          id: nextId(this.host.cx.tables.ids),
+          kind: "expr",
+          expr: {
+            id: nextId(this.host.cx.tables.ids),
+            kind: "unary",
+            op: "void",
+            operand: this.partIdent(name, { start: end - 1, end }),
+            start: end - 1,
+            end,
+          },
+          start: end - 1,
+          end,
+        });
+      }
+      return true;
+    }
+    const at = { start: early.e.start, end: early.e.end };
+    this.host.cx.tables.earlyReads.delete(id);
+    const name = `early ${early.e.id}`;
+    this.host.cx.tables.names.madeUp.set(
+      name,
+      "the expression the next pause is in",
+    );
+    const kept = this.partIdent(name, at);
+    if (early.within === undefined) {
+      this.host.cx.tables.rewrites.replaceAt(early.e.id, kept);
+      return false;
+    }
+    const within = cloneExpr(
+      this.host.cx.tables.rewrites.rewritten(early.within) ?? early.within,
+    );
+    if (within.kind === "object") {
+      const props = within.props.map((p): ObjectProp =>
+        p.id === early.e.id && p.kind === "shorthand"
+          ? {
+              id: nextId(this.host.cx.tables.ids),
+              kind: "property",
+              key: p.name,
+              value: cloneExpr(kept),
+              start: p.start,
+              end: p.end,
+            }
+          : cloneObjectProp(p),
+      );
+      this.host.cx.tables.rewrites.replaceAt(within.id, { ...within, props });
+    } else if (within.kind === "assign") {
+      const op = assignedWith(within.op);
+      const made =
+        op === undefined || op === "="
+          ? cloneExpr(within)
+          : this.host.cx.tables.rewrites.replaceAt(within.id, {
+              ...within,
+              op: "=",
+              value: {
+                id: nextId(this.host.cx.tables.ids),
+                kind: "binary",
+                op,
+                left: kept,
+                right: cloneExpr(within.value),
+                start: within.start,
+                end: within.end,
+              },
+            });
+      for (let k: usize = i; k < list.length; k++) {
+        const x: Ref<Stmt> = list[k]!;
+        if (x.kind === "expr" && x.expr.id === made.id)
+          list[k] = {
+            id: x.id,
+            kind: "expr",
+            expr: cloneExpr(made),
+            start: x.start,
+            end: x.end,
+          };
+      }
+    }
+    return false;
+  }
+
+  // Whether what `early` was is already read from its constant.
+  private readsEarly(early: Ref<EarlyRead>): boolean {
+    const now = this.host.cx.tables.rewrites.rewritten(early.within ?? early.e);
+    if (now === undefined) return false;
+    if (now.kind === "assign") return now.op === "=";
+    if (now.kind === "object")
+      return !now.props.some((p) => p.id === early.e.id);
+    return now.kind === "ident" && now.name === `early ${early.e.id}`;
+  }
+
+  // Whether what runs before the statement goes on could change what `e` reads, by a variable they
+  // both name or through a value that reaches others.
+  private disturbed(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    names: Ref<Set<string>>,
+  ): boolean {
+    return (
+      placesIn(e).some((p) => {
+        const root = rootOf(p);
+        return names.has(root.kind === "ident" ? root.name : "this");
+      }) || [...names].some((n) => this.changesOthers(n))
+    );
+  }
+
+  // What is lent while a pause runs so that a read before it, `read` as its constant holds it, finds
+  // the same afterwards: nothing for one the pause can't change or that names no place. Undefined
+  // for one whose value the constant keeps instead.
+  /** @throws {CompileError} */
+  private lentAcross(
+    this: Mut<this>,
+    early: EarlyRead,
+    read: Expr,
+    yields: boolean,
+  ): Expr[] | undefined {
+    const use = early.use;
+    const changes = this.disturbed(read, early.names);
+    const root = rootOf(read);
+    if (choice(root))
+      return this.choiceLent(
+        copyEarly(early),
+        cloneExpr(read),
+        changes,
+        yields,
+      );
+    if (root.kind !== "ident" && root.kind !== "this") return [];
+    let through = false;
+    // A top-level const never changes, and an enum or a module isn't a value.
+    if (root.kind === "ident") {
+      const local = this.host.lookup(root.name, undefined);
+      if (local === undefined) return [];
+      through = isRefType(
+        this.host.cx.tables.typing,
+        this.host.cx.tables.arenas.localOf(local).type,
+      );
+    }
+    try {
+      if (
+        read.kind === "member" &&
+        this.methodOf(cloneExpr(read.object), read.name)
+      )
+        return [];
+      const type = this.exprs().value(read);
+      const held = this.host.cx.tables.typing.lower(this.referred(type));
+      const made = this.host.calls().has(read);
+      // A getter may do more than read, so it runs where it is written.
+      if (made && (use === "value" || use === "whole"))
+        return this.host.cx.tables.typing.holdsRef(type) ? [] : undefined;
+      if (!changes && !through && !this.reachesOut(read)) return [];
+      if (cheap(this.host.cx.tables.typing, held))
+        return use === "update" &&
+          kindOf(this.host.cx.tables.typing, held) === "union"
+          ? []
+          : undefined;
+      // What a call changes is reached once its arguments are known, as what is assigned to is.
+      if (
+        made ||
+        use === "update" ||
+        (use === "object" &&
+          (early.method === undefined || this.changedBy(held, early.method)))
+      )
+        return [];
+      return changes && (use === "whole" || read.kind !== "ident")
+        ? [read]
+        : [];
+    } catch {
+      // Where the expression itself is checked, its error is reported.
+      return [];
+    }
+  }
+
+  // The same for a choice or a test: a value cheap to copy is kept, and so is one a call in it
+  // makes, as the call runs before the pause. Any other takes its type from where it is used, so
+  // the choice is made there, each place it reads lent until then.
+  /** @throws {CompileError} */
+  private choiceLent(
+    this: Mut<this>,
+    early: EarlyRead,
+    read: Expr,
+    changes: boolean,
+    yields: boolean,
+  ): Expr[] | undefined {
+    let runs = false;
+    let closures = false;
+    walk({ of: "expr", node: read }, (n) => {
+      if (n.of !== "expr") return;
+      const k = n.node.kind;
+      if (k === "arrow" || k === "function" || k === "class") closures = true;
+      if (
+        k === "call" ||
+        k === "new" ||
+        k === "tagged" ||
+        k === "assign" ||
+        k === "destructure" ||
+        k === "update"
+      )
+        runs = true;
+    });
+    if (!runs && !changes) return [];
+    // A closure is checked once, where it is.
+    if (!closures) {
+      try {
+        const type = this.exprs().value(cloneExpr(read));
+        const held = this.host.cx.tables.typing.lower(this.referred(type));
+        if (cheap(this.host.cx.tables.typing, held)) return undefined;
+        if (
+          runs &&
+          !this.host.cx.tables.typing.holdsRef(type) &&
+          !this.holdsEmpty(held)
+        )
+          return undefined;
+      } catch {
+        // It may have a type only where it is used.
+      }
+    }
+    if (runs) {
+      throw catalogued(
+        "E0801",
+        yields ? "expr.yieldHere" : "expr.awaitHere",
+        [],
+        early.pause.start,
+        early.pause.end,
+      );
+    }
+    let out: Expr[] = [];
+    for (const p of placesIn(read)) {
+      if (!this.disturbed(p, early.names)) continue;
+      const found = this.placeOf(cloneExpr(p));
+      if (found !== undefined) out.push(found);
+    }
+    return out;
+  }
+
+  // Whether a choice gives an empty array, whose elements' type is known only where it is used.
+  private holdsEmpty(held: Type): boolean {
+    if (typeof held === "string") return false;
+    const r = this.host.cx.tables.typing.recRef(held);
+    if (r.kind === "union") return r.members.some((m) => this.holdsEmpty(m));
+    return r.kind === "array" && r.element === "never";
+  }
+
+  // The longest part of a path that names a place wherever it is read: one of a choice's branches
+  // may be there only once the choice is made.
+  private placeOf(this: Mut<this>, path: Expr): Expr | undefined {
+    const root = rootOf(path);
+    if (
+      root.kind === "ident" &&
+      this.host.lookup(root.name, undefined) === undefined
+    )
+      return undefined;
+    let at = cloneExpr(path);
+    while (at.id !== root.id) {
+      if (at.kind === "member" && !at.optional) {
+        try {
+          if (!this.methodOf(cloneExpr(at.object), at.name)) {
+            this.exprs().value(cloneExpr(at));
+            if (!this.host.calls().has(at)) return at;
+          }
+        } catch {
+          // Its object is lent instead.
+        }
+      }
+      at = cloneExpr(belowOf(at));
+    }
+    return at;
+  }
+
+  // Whether a checked path goes through a reference or a value others may share.
+  private reachesOut(this: Mut<this>, e: Ref<Expr>): boolean {
+    const below = belowOf(e);
+    if (below.id === e.id) return false;
+    const type = this.host.types().get(below);
+    const kind = kindOf(this.host.cx.tables.typing, type);
+    return (
+      kind === "ref" ||
+      kind === "shared" ||
+      kind === "dyn" ||
+      this.reachesOut(below)
+    );
+  }
+
+  // The type a reference refers to, or the type itself.
+  private referred(t: Type): Type {
+    return isRefType(this.host.cx.tables.typing, t)
+      ? this.host.cx.tables.typing.rec(t).to
+      : t;
+  }
+
+  // Whether using the variable `name` may change another one: a closure, which may change what it
+  // captured, or a value holding a mutable reference.
+  private changesOthers(this: Mut<this>, name: string): boolean {
+    const local = this.host.lookup(name, undefined);
+    if (local === undefined) return false;
+    const type = this.host.cx.tables.arenas.localOf(local).type;
+    return (
+      kindOf(this.host.cx.tables.typing, type) === "closure" ||
+      this.host.cx.tables.typing.holdsMut(type)
+    );
+  }
+
+  // Whether a member read names a method, which makes a closure of it.
+  /** @throws {CompileError} */
+  private methodOf(this: Mut<this>, object: Expr, name: string): boolean {
+    const t = this.exprs().value(object);
+    const held = this.host.cx.tables.typing.lower(this.referred(t));
+    return this.classMethod(held, name) !== undefined;
+  }
+
+  /** @throws {CompileError} */
+  private classMethod(
+    this: Mut<this>,
+    held: Type,
+    name: string,
+  ): BodyId | undefined {
+    if (kindOf(this.host.cx.tables.typing, held) !== "class") return undefined;
+    const classId = this.host.classOf(held as ClassType);
+    return inheritedId(
+      this.host.cx.tables.arenas,
+      this.host.cx.tables.arenas.classOf(classId),
+      "methods",
+      name,
+    );
+  }
+
+  // Whether a method changes or takes the value it is called on.
+  /** @throws {CompileError} */
+  private changedBy(this: Mut<this>, held: Type, method: string): boolean {
+    const found = this.classMethod(held, method);
+    if (found !== undefined) {
+      const self = this.host.cx.tables.arenas.bodyOf(found).self;
+      return self?.mutable === true || self?.owned === true;
+    }
+    const typing: Ref<Typing> = this.host.cx.tables.typing;
+    if (typeof held === "string") return false;
+    const r = typing.recRef(held);
+    if (r.kind === "generator") return true;
+    if (r.kind === "param" || r.kind === "dyn" || r.kind === "interface") {
+      const of: Type | undefined =
+        r.kind === "param" ? r.bound : r.kind === "dyn" ? r.of : held;
+      if (of === undefined || typeof of === "string") return false;
+      const b = typing.recRef(of);
+      return (
+        b.kind === "interface" &&
+        b.methods.some(
+          (m) => m.name === method && (m.mutable === true || m.owned === true),
+        )
+      );
+    }
+    return SUBARRAY_WRITES.has(method) || MAP_CHANGES.has(method);
+  }
+
   // A declaration of several names as one for each, in order.
   private perName(this: Mut<this>, s: Ref<Stmt>): Stmt[] {
     let split: Stmt[] = [];
@@ -692,6 +1134,15 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     // A value held for a `return` while disposers are awaited is the function's result.
     if (d.target.kind === "ident" && d.target.name.startsWith("returned "))
       return this.host.state.declared;
+    // A read kept across a pause holds the value itself, or lends the place it is in.
+    if (d.target.kind === "ident" && d.init !== undefined) {
+      const lends = d.target.name.startsWith("lent ");
+      if (lends || d.target.name.startsWith("early ")) {
+        const read = this.exprs().value(d.init!);
+        const held = this.referred(read);
+        return lends ? this.host.cx.tables.typing.refType(held, false) : held;
+      }
+    }
     const demanded = this.host.cx.demands.get(d);
     return demanded !== undefined ? demanded : this.partType(s);
   }
@@ -2231,4 +2682,92 @@ function sharedFields(typing: Ref<Typing>, members: Ref<Type[]>): string[] {
       out.push(f.name);
   }
   return out;
+}
+
+function copyEarly(x: Ref<EarlyRead>): EarlyRead {
+  return {
+    kind: "read",
+    e: cloneExpr(x.e),
+    use: x.use,
+    within: x.within === undefined ? undefined : cloneExpr(x.within),
+    method: x.method,
+    names: new Set([...x.names]),
+    last: x.last,
+    pause: { start: x.pause.start, end: x.pause.end },
+  };
+}
+
+// What a path of fields, elements, `!`s and wrappers reads from, or the expression itself.
+function belowOf(e: Ref<Expr>): Ref<Expr> {
+  if (e.kind === "nonNull") return e.expr;
+  return e.kind === "as" || e.kind === "satisfies" ? innerOf(e) : partOf(e);
+}
+
+function choice(e: Ref<Expr>): boolean {
+  return (
+    e.kind === "conditional" ||
+    e.kind === "binary" ||
+    e.kind === "unary" ||
+    e.kind === "match"
+  );
+}
+
+// Each variable, and path from one, an expression reads.
+function placesIn(e: Ref<Expr>): Expr[] {
+  let out: Expr[] = [];
+  placesOf({ of: "expr", node: e }, out);
+  return out;
+}
+
+function placesOf(n: AnyNode, out: Mut<Expr[]>): void {
+  if (n.of === "objectProp" && n.node.kind === "shorthand") {
+    const p = n.node;
+    out.push({
+      id: p.id,
+      kind: "ident",
+      name: p.name,
+      start: p.start,
+      end: p.end,
+    });
+    return;
+  }
+  if (n.of === "expr") {
+    const root = rootOf(n.node);
+    if (root.kind === "ident" || root.kind === "this") {
+      out.push(cloneExpr(n.node));
+      indexesOf(n.node, out);
+      return;
+    }
+  }
+  forEachChild(n, (c) => placesOf(c, out));
+}
+
+function indexesOf(path: Ref<Expr>, out: Mut<Expr[]>): void {
+  if (path.kind === "index") placesOf({ of: "expr", node: path.index }, out);
+  const below = belowOf(path);
+  if (below.id !== path.id) indexesOf(below, out);
+}
+
+function rootOf(e: Ref<Expr>): Ref<Expr> {
+  const below = belowOf(e);
+  return below.id === e.id ? e : rootOf(below);
+}
+
+// Whether a value is a number, a string or the like, which copying costs next to nothing.
+function cheap(typing: Ref<Typing>, t: Type): boolean {
+  if (typeof t === "string") return t !== "void";
+  const r = typing.recRef(t);
+  if (r.kind === "union") return r.members.every((m) => cheap(typing, m));
+  return r.kind === "literal" || r.kind === "pattern";
+}
+
+function declares(s: Ref<Stmt>, name: string): boolean {
+  return nameOf(s) === name;
+}
+
+// The variable a statement declares, or nothing.
+function nameOf(s: Ref<Stmt>): string {
+  if (s.kind !== "let") return "";
+  const target: Ref<Pattern> = s.declarations[0]!.target;
+  return target.kind === "ident" ? target.name : "";
 }

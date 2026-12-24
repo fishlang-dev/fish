@@ -931,3 +931,49 @@ function main() {
     console.log(e.message);
   }
 }
+// case: closure_held_by_a_generic_class_in_a_body_checked_again
+// expect: 2 3 15
+// expect: 1
+// expect: 2
+class Job<T, U> {
+  run: (x: T) => U;
+  constructor(run: (x: T) => U) {
+    this.run = run;
+  }
+}
+function call<T, U>(x: T, f: (x: T) => U): U {
+  const job = new Job<T, U>(f);
+  return job.run(x);
+}
+function next(x: i64): i64 {
+  return x + 1;
+}
+function main() {
+  const xs = [1, 2];
+  console.log(
+    call(1, next),
+    call(2, next),
+    call(3, (x) => x * 5),
+  );
+  for (let i = 0; i < 2; i++) console.log(xs[i]);
+}
+// case: closure_async_handlers_in_a_body_checked_again
+// expect: 2
+// expect: hits 1
+type App = shared<{ hits: Atomic<i64> }>;
+async function main(): Promise<void> {
+  const text = "ab";
+  let k = 0;
+  while (k < text.length) k += 1;
+  console.log(k);
+  const initial: App = shared({ hits: new Atomic(0) });
+  let app = new Router().state(initial);
+  app.use(async (req, state, next) => {
+    state.hits.add(1);
+    const r = await next(req);
+    return r;
+  });
+  app.get("/hits", async (_req, state) => new Response(`hits ${state.hits.load()}`));
+  const res = await app.handle(new Request("http://h/hits"));
+  console.log(await res.text());
+}

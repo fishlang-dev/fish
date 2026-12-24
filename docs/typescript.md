@@ -156,6 +156,13 @@ making a greeting for ada
 hello, ada
 ```
 
+What a statement reads before an `await` is read first, as in TypeScript: `total + (await next())`
+adds to the `total` from before the wait. An object read there, or one a method reads, as in
+`cache.items.get(await next())`, can't be replaced or changed through its owner during the wait, and
+the error says so. What the statement changes or looks into is reached once the wait is over:
+`this.items.push(await next())`, `xs[0] = await next()` and `xs[await next()]` use the array that is
+there then, where TypeScript would use the one from before.
+
 ## Errors are values, declared with `throws`
 
 `throw`, `try` and `catch` look the same, but a function that can throw says what in its

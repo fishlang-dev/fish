@@ -1,5 +1,5 @@
-import type { Expr, Stmt } from "./parser.fsh";
-import { forEachChild, type AnyNode } from "./nodes.fsh";
+import type { Expr, Span, Stmt } from "./parser.fsh";
+import { forEachChild, walk, type AnyNode } from "./nodes.fsh";
 import { partOf } from "./places.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 
@@ -10,8 +10,33 @@ import { cloneExpr } from "./rebuild.fsh";
 // call or an assignment, that pausing first would put after it. A pause the state machine already
 // stops at, one making up a whole statement, initializer or `=` assignment's value, or a return's
 // await, stays where it is.
+//
+// JavaScript reads what is written before a pause first, so a read the pause could change is given
+// too, in its place among the pauses, for its value to be kept across them.
+
+// How what is read before a pause is used after it: as a `value`; for an object's parts, a
+// `whole`, as a spread or a template reads one; as the `object` a call, or a longer path a pause is
+// in, reaches into, `method` naming the one called on it; or as what a compound assignment updates.
+export type ReadUse = "value" | "whole" | "object" | "update";
+
+// A variable, a path of fields and elements, a choice such as `a ?? b`, or a test such as
+// `a === b`, read before a pause. `within` is the assignment updating it, or the object literal it
+// is a shorthand property of, and `names` every variable the pauses after it name, with `this`. The
+// last of those pauses is `last`, written at `pause`.
+export type EarlyRead = {
+  kind: "read";
+  e: Expr;
+  use: ReadUse;
+  within?: Expr;
+  method?: string;
+  names: Set<string>;
+  last: usize;
+  pause: Span;
+};
+export type Early = { kind: "pause"; e: Expr } | EarlyRead;
+
 type Found = {
-  pauses: Expr[];
+  early: Early[];
   effects: boolean;
   awaits: boolean;
   yields: boolean;
@@ -21,8 +46,8 @@ export function pausesBefore(
   s: Ref<Stmt>,
   awaits: boolean,
   yields: boolean,
-): Expr[] {
-  let found: Found = { pauses: [], effects: false, awaits, yields };
+): Early[] {
+  let found: Found = { early: [], effects: false, awaits, yields };
   if (s.kind === "expr") statementExpr(found, s.expr);
   else if (s.kind === "let") {
     for (const d of s.declarations) {
@@ -36,7 +61,166 @@ export function pausesBefore(
   else if (s.kind === "if") root(found, s.cond, false);
   else if (s.kind === "switch") root(found, s.discriminant, false);
   else if (s.kind === "forOf" && !s.await) root(found, s.right, false);
-  return found.pauses;
+  return beforePauses(found.early);
+}
+
+// Those of `early` that come before its last pause, each read knowing the pauses after it.
+function beforePauses(early: Ref<Early[]>): Early[] {
+  let out: Early[] = [];
+  let names = new Set<string>();
+  let last: usize | undefined = undefined;
+  let pause: Span = { start: 0, end: 0 };
+  for (let k = early.length; k > 0; k--) {
+    const x: Ref<Early> = early[k - 1]!;
+    if (x.kind === "pause") {
+      if (last === undefined) {
+        last = x.e.id;
+        pause = { start: x.e.start, end: x.e.end };
+      }
+      walk({ of: "expr", node: x.e }, (n) => {
+        if (n.of === "objectProp" && n.node.kind === "shorthand")
+          names.add(n.node.name);
+        if (n.of !== "expr") return;
+        if (n.node.kind === "ident") names.add(n.node.name);
+        if (n.node.kind === "this" || n.node.kind === "super")
+          names.add("this");
+      });
+      out.push({ kind: "pause", e: cloneExpr(x.e) });
+    } else if (last !== undefined) {
+      out.push({
+        kind: "read",
+        e: cloneExpr(x.e),
+        use: x.use,
+        within: x.within === undefined ? undefined : cloneExpr(x.within),
+        method: x.method,
+        names: new Set([...names]),
+        last,
+        pause: { start: pause.start, end: pause.end },
+      });
+    }
+  }
+  out.reverse();
+  return out;
+}
+
+// Whether reading `e` runs nothing and waits for nothing, but for a getter.
+function pure(e: Ref<Expr>): boolean {
+  switch (e.kind) {
+    case "ident":
+    case "this":
+    case "int":
+    case "float":
+    case "string":
+    case "bool":
+    case "null":
+      return true;
+    case "unary":
+      return e.op !== "await" && e.op !== "delete" && pure(e.operand);
+    case "member":
+      return pure(e.object);
+    case "index":
+      return pure(e.object) && pure(e.index);
+    case "nonNull":
+    case "as":
+    case "satisfies":
+      return pure(e.expr);
+    case "binary":
+      return pure(e.left) && pure(e.right);
+    default:
+      return false;
+  }
+}
+
+function reads(
+  found: Mut<Found>,
+  e: Ref<Expr>,
+  use: ReadUse,
+  within?: Expr,
+  method?: string,
+): void {
+  found.early.push({
+    kind: "read",
+    e: cloneExpr(e),
+    use,
+    within,
+    method,
+    names: new Set<string>(),
+    last: 0,
+    pause: { start: 0, end: 0 },
+  });
+}
+
+// Whether an expression pauses in a part of itself.
+function pauses(e: Ref<Expr>): boolean {
+  let found = false;
+  walk({ of: "expr", node: e }, (n) => {
+    if (n.of === "expr" && (n.node.kind === "yield" || awaited(n.node)))
+      found = true;
+  });
+  return found;
+}
+
+// Whether `e` only tells something about its operands, whose values aren't needed once it has.
+function tests(e: Ref<Expr>): boolean {
+  if (e.kind === "unary") return e.op === "typeof" && pure(e);
+  return e.kind === "binary" && TESTS.has(e.op) && pure(e);
+}
+
+const TESTS = new Set<string>([
+  "===",
+  "!==",
+  "==",
+  "!=",
+  "<",
+  ">",
+  "<=",
+  ">=",
+  "in",
+  "instanceof",
+]);
+
+// A literal takes the type of what it is used with, and never changes.
+function fixed(e: Ref<Expr>): boolean {
+  switch (e.kind) {
+    case "int":
+    case "float":
+    case "string":
+    case "bool":
+      return true;
+    case "unary":
+      return fixed(e.operand);
+    case "conditional":
+      return fixed(e.then) && fixed(e.else);
+    default:
+      return false;
+  }
+}
+
+// What is assigned to is reached before the value is: the object it is in, and an element's index.
+function assigned(found: Mut<Found>, e: Ref<Expr>): void {
+  if (e.kind === "ident") return;
+  if (e.kind === "member") visitExpr(found, e.object, "object");
+  else if (e.kind === "index") {
+    visitExpr(found, e.object, "object");
+    visitExpr(found, e.index, "value");
+  } else if (e.kind === "nonNull") assigned(found, e.expr);
+  else if (e.kind === "as" || e.kind === "satisfies") assigned(found, e.expr);
+  else visitExpr(found, e, "value");
+}
+
+function visitExpr(
+  found: Mut<Found>,
+  e: Ref<Expr>,
+  use: ReadUse,
+  method?: string,
+): void {
+  if ((e.kind === "member" || e.kind === "index") && pure(e))
+    reads(found, e, use, undefined, method);
+  else if (e.kind === "ident") reads(found, e, use, undefined, method);
+  else if (e.kind === "nonNull") visitExpr(found, e.expr, use, method);
+  else if (e.kind === "as" || e.kind === "satisfies")
+    visitExpr(found, e.expr, use, method);
+  else visit(found, { of: "expr", node: e }, undefined);
 }
 
 // An expression statement: `x = await e` stops where it is, as a bare `await e` does.
@@ -47,7 +231,7 @@ function statementExpr(found: Mut<Found>, e: Ref<Expr>): void {
     pause(found, e.value) &&
     rooted(e.target)
   ) {
-    root(found, e.target, false);
+    assigned(found, e.target);
     root(found, e.value, true);
   } else {
     const stays = pause(found, e);
@@ -98,6 +282,10 @@ function linkOf(e: Ref<Expr>): Ref<Expr> | undefined {
 
 function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
   if (n.of === "stmt" || n.of === "stmts") return;
+  if (n.of === "objectProp" && n.node.kind === "spread") {
+    visitExpr(found, n.node.value, "whole");
+    return;
+  }
   if (n.of !== "expr") {
     forEachChild(n, (c) => visit(found, c, undefined));
     return;
@@ -107,12 +295,18 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
     case "function":
     case "arrow":
     case "class":
-    case "match":
     case "comptime":
+      return;
+    case "match":
+      if (!pauses(e)) reads(found, e, "value");
       return;
     case "unary":
     case "yield":
       if (!pause(found, e)) {
+        if (tests(e)) {
+          reads(found, e, "value");
+          return;
+        }
         if (e.kind === "unary") break;
         forEachChild(n, (c) => visit(found, c, undefined));
         found.effects = true;
@@ -125,35 +319,88 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       // Past an effect, pausing first would reorder the statement, so the pause is left to be
       // refused.
       if (found.effects) return;
+      const outside = found.early.length;
       forEachChild(n, (c) => visit(found, c, undefined));
-      found.pauses.push(cloneExpr(e));
+      // What it reads itself, after any pause inside it, is read as it starts.
+      while (
+        found.early.length > outside &&
+        found.early[found.early.length - 1]!.kind === "read"
+      )
+        found.early.pop();
+      found.early.push({ kind: "pause", e: cloneExpr(e) });
       found.effects = false;
       return;
     case "binary":
+      if (tests(e)) {
+        reads(found, e, "value");
+        return;
+      }
       if (e.op !== "&&" && e.op !== "||" && e.op !== "??") break;
-      visit(found, { of: "expr", node: e.left }, undefined);
+      if (!pauses(e)) reads(found, e, "value");
+      else visit(found, { of: "expr", node: e.left }, undefined);
       return;
     case "conditional":
-      visit(found, { of: "expr", node: e.cond }, undefined);
+      if (!(fixed(e.then) && fixed(e.else)) && !pauses(e))
+        reads(found, e, "value");
+      else visit(found, { of: "expr", node: e.cond }, undefined);
+      return;
+    case "ident":
+      reads(found, e, "value");
       return;
     case "member":
-      visit(found, { of: "expr", node: e.object }, undefined);
+      if (pure(e)) reads(found, e, "value");
+      else visitExpr(found, e.object, "object");
       return;
     case "index":
-      visit(found, { of: "expr", node: e.object }, undefined);
+      if (pure(e)) {
+        reads(found, e, "value");
+        return;
+      }
+      visitExpr(found, e.object, "object");
       if (!chained(e)) visit(found, { of: "expr", node: e.index }, undefined);
       return;
+    case "spread":
+      visitExpr(found, e.value, "whole");
+      return;
+    case "template":
+      for (const x of e.exprs) visitExpr(found, x, "whole");
+      return;
+    case "object":
+      for (const p of e.props) {
+        if (p.kind === "shorthand")
+          reads(
+            found,
+            {
+              id: p.id,
+              kind: "ident",
+              name: p.name,
+              start: p.start,
+              end: p.end,
+            },
+            "value",
+            cloneExpr(e),
+          );
+        else visit(found, { of: "objectProp", node: p }, undefined);
+      }
+      return;
     case "call":
-      visit(found, { of: "expr", node: e.callee }, undefined);
+      // A function called by name is no value to keep, and a method's object is reached as it is.
+      if (e.callee.kind === "member")
+        visitExpr(found, e.callee.object, "object", e.callee.name);
+      else if (e.callee.kind === "index") assigned(found, e.callee);
+      else if (e.callee.kind !== "ident")
+        visit(found, { of: "expr", node: e.callee }, undefined);
       if (!chained(e))
         for (const a of e.args)
           visit(found, { of: "expr", node: a }, undefined);
       found.effects = true;
       return;
     case "assign":
-      visit(found, { of: "expr", node: e.target }, undefined);
-      if (e.op !== "&&=" && e.op !== "||=" && e.op !== "??=")
+      assigned(found, e.target);
+      if (e.op !== "&&=" && e.op !== "||=" && e.op !== "??=") {
+        if (e.op !== "=") reads(found, e.target, "update", cloneExpr(e));
         visit(found, { of: "expr", node: e.value }, undefined);
+      }
       found.effects = true;
       return;
     case "new":

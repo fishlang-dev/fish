@@ -3186,6 +3186,10 @@ export const ENGLISH: Record<string, string> = {
   "moves.movedReceiver":
     "'{0}' moved here: {1} takes its object over; call it on '{0}.clone()' to keep a copy",
   "moves.movedReceiverBare": "'{0}' moved here: {1} takes its object over",
+  "moves.movedReturn":
+    "'{0}' moved here: returning it hands it to the caller; return '{0}.clone()' to keep a copy",
+  "moves.movedReturnBare":
+    "'{0}' moved here: returning it hands it to the caller",
   "moves.movedRust": "'{0}' moved here: {1} hands over the Rust value it holds",
   "moves.movedThrow": "'{0}' moved here: throwing it hands it on",
   "moves.movedUnknown":
@@ -3241,6 +3245,8 @@ export const ENGLISH: Record<string, string> = {
     "a closure given to the generator this 'yield*' runs captures '{0}', which moves with this generator between 'next()' calls; pass '{0}' to that generator as an argument instead of capturing it",
   "moves.returnLocal":
     "can't return a reference to '{0}', which belongs to this function and is gone once it returns; return an owned value instead",
+  "moves.readBeforePause":
+    "'{0}' is read before this pause, as JavaScript reads it, so it can't change or move until then; to read '{0}' afterwards, put what is waited for in a 'const' before this statement, or to use it as it was, put '{0}.clone()' in one",
   "moves.returnTemporary":
     "can't return a reference to a temporary or a copy, which is gone once the function returns; return an owned value instead",
   "moves.returnedPointsInto":

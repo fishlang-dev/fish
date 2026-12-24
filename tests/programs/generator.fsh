@@ -1662,3 +1662,62 @@ function main() { let it = g(); it.throw("x"); }
 // error: is not assignable to parameter of type 'string'
 function* g(): Generator<i64> throws string { yield 1; }
 function main(): void throws string { let it = g(); it.throw(true); }
+// case: generator_reads_operands_before_a_yield
+// expect: 1
+// expect: 6
+// expect: 1 1 9
+function* g(): Generator<i64, void, i64> {
+  let c = { n: 1 };
+  const held: Mut<{ n: i64 }> = c;
+  const sum = held.n + (yield 1);
+  console.log(sum);
+  function set(n: i64): i64 {
+    k = n;
+    return n;
+  }
+  let k: i64 = 1;
+  const all = [k, yield set(9), k];
+  console.log(all[0], all[1], all[2]);
+}
+function main() {
+  let it = g();
+  it.next(0);
+  console.log(1);
+  it.next(5);
+  it.next(1);
+}
+// case: generator_makes_a_choice_before_a_yield
+// expect: pick
+// expect: resumed
+// expect: 15
+function pick(): boolean {
+  console.log("pick");
+  return true;
+}
+function shown(o: Ref<{ n: i64 }>, n: i64): i64 {
+  return o.n * 10 + n;
+}
+function* g(): Generator<i64, void, i64> {
+  const a = { n: 1 };
+  const b = { n: 2 };
+  console.log(shown(pick() ? a : b, yield 1));
+}
+function main() {
+  let it = g();
+  it.next(0);
+  console.log("resumed");
+  it.next(5);
+}
+// case: generator_takes_a_choices_type_from_its_use
+// error: 'yield' isn't supported here yet
+function one(): i64 {
+  return 1;
+}
+function* g(some: boolean): Generator<i64, void, i64> {
+  const all: i64[][] = [some ? [one()] : [], [yield 1]];
+  console.log(all.length);
+}
+function main() {
+  let it = g(true);
+  it.next(0);
+}

@@ -257,9 +257,18 @@ export class Operations<C extends Context> {
 
   /** @throws {CompileError} */
   private unwrappedPart(this: Mut<this>, given: Ref<Expr>): Expr | undefined {
-    if (!holdsWrapper(given)) return undefined;
+    // One an earlier check took off may convert now, as on a loop counter made `usize` since.
+    const again =
+      this.ctx.tables().unwrapped.size > 0 &&
+      this.ctx.checksWritten() &&
+      pathIds(given).some((id) => this.ctx.tables().unwrapped.has(id));
+    if (!again && !holdsWrapper(given)) return undefined;
     const now = this.ctx.tables().rewrites.current(cloneExpr(given));
-    if (now.kind !== "as" && now.kind !== "satisfies")
+    if (
+      now.kind !== "as" &&
+      now.kind !== "satisfies" &&
+      !(again && this.ctx.tables().unwrapped.has(now.id))
+    )
       return this.unwrapped(now);
     this.ctx.value(now);
     const after = this.ctx.tables().rewrites.current(now);
