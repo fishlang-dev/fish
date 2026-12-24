@@ -17,7 +17,13 @@ import type {
   TypeParam,
 } from "./parser.fsh";
 import { made, missing } from "./match.fsh";
-import { fields, counted, interior, shareable } from "./resolve.fsh";
+import {
+  fields,
+  counted,
+  interior,
+  shareable,
+  unsentPart,
+} from "./resolve.fsh";
 import { substituted } from "./generics.fsh";
 import {
   TypeMap,
@@ -6163,54 +6169,8 @@ export class Interop<C extends Context> {
     return this.ctx.view().arenas.classOf(made!).type;
   }
 
-  // What keeps a value from moving to another thread: a reference, which borrows from the
-  // thread that made it, a raw pointer, which nothing checks, a Cell, which changes unlocked, or
-  // an Rc or a Weak, whose counts do.
   unsent(this: Mut<this>, t: Type): Type | undefined {
-    let seen = new TypeSet<Type>();
-    return this.unsentIn(t, seen);
-  }
-
-  private unsentIn(
-    this: Mut<this>,
-    t: Type,
-    seen: Mut<TypeSet<Type>>,
-  ): Type | undefined {
-    // A type holding itself is looked into once.
-    if (typeof t === "string" || seen.has(t)) return undefined;
-    seen.add(t);
-    const r = this.typing().rec(t);
-    if (
-      r.kind === "ref" ||
-      r.kind === "pointer" ||
-      (r.kind === "interior" && r.which === "Cell") ||
-      (r.kind === "shared" && r.which !== "shared") ||
-      (r.kind === "dyn" && this.ctx.tables().typing.borrowing.has(r.of))
-    )
-      return t;
-    // A Rust type is Send, which the shim asserts, unless it is `@rust.local`.
-    const rust = rustClassOf(this.ctx.tables().typing, t);
-    if (rust !== undefined) return rust.local ? t : undefined;
-    let parts: Type[] = [];
-    if (r.kind === "interior") parts.push(r.of);
-    else if (r.kind === "future" || r.kind === "generator") {
-      for (const f of r.params) parts.push(f.type);
-      // What an async generator's `next(x)` sends waits in its frame for the `yield` to take it.
-      if (r.kind === "generator" && r.sends !== undefined) parts.push(r.sends);
-    } else if (r.kind === "union") for (const m of r.members) parts.push(m);
-    else if (r.kind === "array" || r.kind === "fixed") parts.push(r.element);
-    else if (r.kind === "map") {
-      parts.push(r.key);
-      parts.push(r.value);
-    } else if (r.kind === "class" && r.base !== undefined) {
-      parts.push(r.base);
-      for (const f of r.fields) parts.push(f.type);
-    } else for (const f of this.typing().fieldsOf(t)) parts.push(f.type);
-    for (const part of parts) {
-      const found = this.unsentIn(part, seen);
-      if (found !== undefined) return found;
-    }
-    return undefined;
+    return unsentPart(this.typing(), t);
   }
 
   // `g.next()` runs a generator to its next `yield`, changing it, so it needs a place. An async

@@ -107,7 +107,7 @@ const MEMBERS = new Map<string, Row[]>([
       [["fs", "net", "spawn"], "__envSet __envDelete"],
       [
         [],
-        "argv env platform arch build execPath cwd nextTick on once signals pid ppid uptime hrtime memoryUsage resourceUsage getResourceLimit setResourceLimit stdout stdin stderr shutdown exitCode exit __envEntries __envKeys __envObject __hrtimeBigint __exitCodeSet",
+        "argv env platform arch build execPath cwd nextTick on once signals pid ppid uptime hrtime memoryUsage resourceUsage getResourceLimit setResourceLimit stdout stdin stderr shutdown exitCode exit __envEntries __envKeys __envObject __hrtimeBigint __exitCodeSet __onExit",
       ],
     ],
   ],

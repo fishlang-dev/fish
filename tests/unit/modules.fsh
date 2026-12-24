@@ -484,6 +484,7 @@ function checkerReaches(): string[] {
     "comptrace",
     "context",
     "control",
+    "crossings",
     "css",
     "csv",
     "deadstores",
