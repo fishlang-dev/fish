@@ -4750,7 +4750,7 @@ class Checker
             (kinds[0] === "generator" && kinds[1] === "generator") ||
             (kinds[0] === "future" && kinds[1] === "future")
           )
-            this.tables.typing.pairMade(had, gives, swap);
+            swap.set(had, gives);
         }
         if (swap.size === 0) continue;
         changed = true;
@@ -4832,7 +4832,6 @@ class Checker
       let frame = this.tables.typing.rec(framed).frame.slice();
       for (let i: usize = 0; i < frame.length; i++)
         frame[i] = { ...frame[i]!, type: this.replaced(frame[i]!.type, swap) };
-      this.remadeWithin(framed, swap);
       this.tables.typing.setFrame(framed, frame);
     }
     let instance = this.tables.arenas.instanceMut(id);
@@ -5659,34 +5658,11 @@ class Checker
         instance.spelled?.setId(x, type);
       }
     }
-    // A generator a member of a class made from a type parameter gives is the one its counterpart
-    // gives, which is the one compiled.
-    let made = new TypeMap<Type, Type>();
-    let targets: InstanceId[] = [];
-    const called = this.tables.arenas.instanceOf(id).calls;
-    for (const target of called.values()) targets.push(target);
-    for (const target of targets) {
-      const to = this.counterpart(target);
-      if (to === target) continue;
-      const from = this.tables.arenas.instanceOf(target);
-      const given: Type = from.generator ?? from.returns;
-      if (!this.tables.typing.holdsMade(given)) continue;
-      // The counterpart's generator is made by its check, which nothing else may have asked for
-      // yet; without it a caller would see the generator of the type parameter's class.
-      if (!this.inProgress.has(to)) this.checkBody(to);
-      const into = this.tables.arenas.instanceOf(to);
-      this.tables.typing.pairMade(given, into.generator ?? into.returns, made);
-    }
-    // What a generator yields and returns, or a future gives, may be another member's too.
-    const own = this.tables.arenas.instanceOf(id);
-    const framed: GeneratorType | FutureType | undefined =
-      own.generator !== undefined ? own.generator : own.future;
-    if (framed !== undefined && made.size > 0) this.remadeWithin(framed, made);
     let types: [usize, Type][] = [];
     for (const k of this.tables.arenas.instanceOf(id).types.ids())
       types.push([k, this.tables.arenas.instanceOf(id).types.getById(k)!]);
     for (let i: usize = 0; i < types.length; i++)
-      types[i]![1] = this.lowerMade(types[i]![1], made);
+      types[i]![1] = this.tables.typing.lower(types[i]![1]);
     let coercions: [usize, Type][] = [];
     for (const k of this.tables.arenas.instanceOf(id).coercions.ids())
       coercions.push([
@@ -5694,7 +5670,7 @@ class Checker
         this.tables.arenas.instanceOf(id).coercions.getById(k)!,
       ]);
     for (let i: usize = 0; i < coercions.length; i++)
-      coercions[i]![1] = this.lowerMade(coercions[i]![1], made);
+      coercions[i]![1] = this.tables.typing.lower(coercions[i]![1]);
     {
       let instance = this.tables.arenas.instanceMut(id);
       for (const [k, t] of types) instance.types.setValueById(k, t);
@@ -5790,20 +5766,17 @@ class Checker
           this.tables.typing.lowerKeepingBrands(local.type, patterns),
         );
     }
-    // A caller reads these returns, so they take the counterparts' generators as the lowered ones do.
-    const keptBrands = this.tables.typing.lowerKeepingBrands(
+    const brandedReturns = this.tables.typing.lowerKeepingBrands(
       this.tables.arenas.instanceOf(id).returns,
       patterns,
     );
-    const brandedReturns =
-      made.size > 0 ? this.replaced(keptBrands, made) : keptBrands;
     {
       let made = this.tables.arenas.instanceMut(id);
       made.branded = { params, returns: brandedReturns };
     }
     for (const l of localIds) {
       const declaredType = this.tables.arenas.localOf(l).type;
-      const lowered = this.lowerMade(declaredType, made);
+      const lowered = this.tables.typing.lower(declaredType);
       let binding = this.tables.arenas.localMut(l);
       binding.type = lowered;
     }
@@ -5819,45 +5792,13 @@ class Checker
     for (let i: usize = 0; i < setters.length; i++)
       setters[i]![1] = this.counterpart(setters[i]![1]);
     const unlowered = this.tables.arenas.instanceOf(id).returns;
-    const returns = this.lowerMade(unlowered, made);
+    const returns = this.tables.typing.lower(unlowered);
     let instance = this.tables.arenas.instanceMut(id);
     while (setters.length > 0) {
       const [e, target] = setters.shift()!;
       instance.setters.set(e, target);
     }
     instance.returns = returns;
-  }
-
-  // Replaces what a generator yields and returns, or a future gives, with the types `swap` names.
-  /** @throws {CompileError} */
-  private remadeWithin(
-    this: Mut<this>,
-    t: GeneratorType | FutureType,
-    swap: Ref<TypeMap<Type, Type>>,
-  ): void {
-    const r = this.tables.typing.rec(t);
-    if (r.kind === "future") {
-      const gives = this.replaced(r.gives, swap);
-      this.tables.typing.setRec(t as FutureType, { ...r, gives });
-      return;
-    }
-    if (r.kind !== "generator") return;
-    const yields = this.replaced(r.yields, swap);
-    const returns =
-      r.returns === undefined ? undefined : this.replaced(r.returns, swap);
-    this.tables.typing.setRec(t as GeneratorType, { ...r, yields, returns });
-  }
-
-  // A type lowered, with each generator a member of a class made from a type parameter gives
-  // replaced by its counterpart's.
-  /** @throws {CompileError} */
-  private lowerMade(
-    this: Mut<this>,
-    t: Type,
-    made: Ref<TypeMap<Type, Type>>,
-  ): Type {
-    const lowered = this.tables.typing.lower(t);
-    return made.size > 0 ? this.replaced(lowered, made) : lowered;
   }
 
   // A member of a generic class made from a type parameter runs as the same member of the
@@ -6492,10 +6433,11 @@ class Checker
     for (const [name, t] of site) bindings.set(name, t);
     const declared = this.instancing().returnTypeOf(f, bindings);
     if (declared !== undefined && !this.describes(declared)) return declared;
-    const own = this.instancing().scopeOf(id);
+    const run = this.counterpart(id);
+    const own = this.instancing().scopeOf(run);
     let swap = new TypeMap<Type, Type>();
     for (const [name, t] of site) swap.set(own.get(name)!, t);
-    return this.replaced(this.views.get(id) ?? returns, swap);
+    return this.replaced(this.views.get(run) ?? returns, swap);
   }
 
   // Each member a class writes that implements an abstract member takes what the declaration
@@ -6743,6 +6685,10 @@ class Checker
       return f.comptime === "const" && f.async === true
         ? (this.tables.typing.promiseElement(declared) ?? declared)
         : declared;
+    // What a body gives may hold types it makes itself, as a generator, a future or a closure is, so
+    // it is read from the body that is compiled.
+    const run = this.counterpart(id);
+    if (run !== id) return this.returnOf(run, at);
     if (this.inProgress.has(id)) {
       if (f.generator === true)
         throw catalogued(

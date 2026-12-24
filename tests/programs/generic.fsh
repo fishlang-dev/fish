@@ -1724,3 +1724,35 @@ function main(): void {
   walkT(t, f);
   console.log(sum);
 }
+// case: generic_method_result_of_its_own_class
+class Held<G> {
+  g: G;
+  constructor(g: G) {
+    this.g = g;
+  }
+}
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  with<U>(f: (v: T) => U) {
+    return f(this.v.clone());
+  }
+  *pairs<U>(u: U) {
+    yield { v: this.v.clone(), u: u.clone() };
+  }
+  show(): void {
+    const w = this.with((x) => new Held(x));
+    console.log(w.g);
+    for (const p of this.pairs([this.v.clone()])) console.log(p.v, p.u.length);
+  }
+}
+function main(): void {
+  new Box("a").show();
+  new Box(3).show();
+}
+// expect: a
+// expect: a 1
+// expect: 3
+// expect: 3 1
