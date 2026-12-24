@@ -361,6 +361,7 @@ const SOURCES: string[] = [
   "src/mcp.fsh",
   "src/mcu.fsh",
   "src/memo.fsh",
+  "src/mentions.fsh",
   "src/messages.fsh",
   "src/migrate.fsh",
   "src/mobile.fsh",
@@ -414,6 +415,7 @@ const SOURCES: string[] = [
   "src/registry.fsh",
   "src/registry_index.fsh",
   "src/rendering.fsh",
+  "src/rename.fsh",
   "src/repl.fsh",
   "src/resolve.fsh",
   "src/roles.fsh",
@@ -978,6 +980,8 @@ test("src/mcp.fsh formats keeping its comments, parses back to the same tree and
   roundTrips("src/mcp.fsh"));
 test("src/mcu.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/mcu.fsh"));
+test("src/mentions.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
+  roundTrips("src/mentions.fsh"));
 test("src/messages.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/messages.fsh"));
 test("src/migrate.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
@@ -1076,6 +1080,8 @@ test("src/registry_index.fsh formats keeping its comments, parses back to the sa
   roundTrips("src/registry_index.fsh"));
 test("src/rendering.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/rendering.fsh"));
+test("src/rename.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
+  roundTrips("src/rename.fsh"));
 test("src/repl.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/repl.fsh"));
 test("src/resolve.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>

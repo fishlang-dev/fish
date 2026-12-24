@@ -21,6 +21,7 @@ import type {
   Interface,
   Param,
   Pattern,
+  Specifier,
   Stmt,
   TypeNode,
 } from "./parser.fsh";
@@ -33,6 +34,8 @@ import {
 } from "./typing.fsh";
 import { builtinMembers } from "./context.fsh";
 import { inheritedId } from "./classes.fsh";
+import type { PatternInfo } from "./match.fsh";
+import { Mentions, type Mention, type Scoped } from "./mentions.fsh";
 import { STD_BASE } from "./std.fsh";
 
 // A declaration, by where its name is written.
@@ -81,11 +84,39 @@ export class Index {
   // Where each shorthand property or destructured name, as in `{ x }`, starts: its key and its
   // value are one name, so renaming one keeps the other by writing `x: y`.
   shorthands: Set<usize>;
+  // Where each name starts that no declaration here is what it means: a property of an object type,
+  // or a member of a value of std's. `keys` are those of object literals.
+  others: Set<usize>;
+  keys: Set<usize>;
+  // The declarations of two members that have one name because one overrides the other, or because
+  // one name of the source's reads both.
+  together: [usize, usize][];
+  // The declaration of each member a rest pattern or, for `only`'s names, a spread takes by name.
+  gathered: Set<usize>;
+  // The names files give what they import, a name of its own even when it reads the same.
+  aliases: Set<usize>;
+  // Every member of a class, an interface or an enum, by its declaration.
+  members: Set<usize>;
+  // Those an interface declares.
+  wanted: Set<usize>;
+  // The names a type makes optional or text gives as a string where a property is named.
+  spelled: Set<string>;
+  // The declarations another file can import.
+  shared: Set<usize>;
+  // Where each interface and enum is declared, by the name the check has for it.
+  private lowered: Map<string, usize>;
+  // The base of the one file read, or undefined for every one.
+  private within: usize | undefined;
+  // The names looked for, or undefined for every one.
+  private only: Set<string> | undefined;
 
   constructor(
     checked: Ref<Checked>,
     modules: Ref<Module[]>,
     sources: Ref<Source[]>,
+    only: Set<string> | undefined = undefined,
+    lowered: Map<string, usize> = new Map<string, usize>(),
+    within?: usize,
   ) {
     this.typed = [];
     this.uses = [];
@@ -96,9 +127,60 @@ export class Index {
     this.links = [];
     this.typeDecls = new Map<usize, Declared>();
     this.shorthands = new Set<usize>();
+    this.others = new Set<usize>();
+    this.keys = new Set<usize>();
+    this.together = [];
+    this.gathered = new Set<usize>();
+    this.aliases = new Set<usize>();
+    this.members = new Set<usize>();
+    this.wanted = new Set<usize>();
+    this.spelled = new Set<string>();
+    this.shared = new Set<usize>();
+    this.lowered = lowered;
+    this.only = only;
+    this.within = within;
     for (const f of sources)
       this.files.push({ base: f.base, src: f.src, file: f.file });
     this.read(checked, modules, sources);
+  }
+
+  // Whether the body at `id` is written in a file that isn't read.
+  apart(arenas: Ref<Arenas>, modules: Ref<Module[]>, id: BodyId): boolean {
+    if (this.within === undefined) return false;
+    const at = arenas.bodyOf(id).start;
+    return moduleAt(modules, at)?.base !== this.within;
+  }
+
+  // What the program's own files write that the check keeps nothing of, read from their text now.
+  mentioned(this: Mut<this>, modules: Ref<Module[]>, sources: Ref<Source[]>) {
+    let out = new Mentions(this.lowered.clone());
+    for (const m of modules) {
+      if (m.path.startsWith("std:") || !m.file.endsWith(".fsh")) continue;
+      if (this.within !== undefined && m.base !== this.within!) continue;
+      let src = m.src;
+      for (const f of sources) if (f.base === m.base) src = f.src;
+      if (
+        this.only !== undefined &&
+        ![...this.only!].some((n) => src.includes(n))
+      )
+        continue;
+      try {
+        out.file(m.base, src);
+      } catch (_e) {
+        // A macro may write what doesn't parse here; its names stay unknown.
+        continue;
+      }
+    }
+    for (const named of out.members.values())
+      for (const [, w] of named) this.members.add(w.start);
+    for (const at of out.others) if (!this.members.has(at)) this.others.add(at);
+    for (const at of out.keys) this.keys.add(at);
+    for (const at of out.shorthands) this.shorthands.add(at);
+    for (const at of out.wanted) this.wanted.add(at);
+    for (const at of out.exports) this.shared.add(at);
+    for (const at of out.aliases) this.aliases.add(at);
+    for (const name of out.spelled) this.spelled.add(name);
+    return out;
   }
 
   // A generic body's definition and its instances share nodes; the definition's types win, since
@@ -115,8 +197,13 @@ export class Index {
       classes.set(arenas.classOf(c as ClassId).type, c as ClassId);
     let typedAt = new Map<usize, [usize, boolean]>();
     let localDecls = new Map<usize, Declared>();
+    // The variable a closure's binding for one it captures stands for.
+    let captured = new Map<usize, usize>();
+    // Where each name starts that the checker found a variable for.
+    let variables = new Set<usize>();
     for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
       const instance = arenas.instanceOf(i as InstanceId);
+      if (this.apart(arenas, modules, instance.body)) continue;
       const definition = !instance.concrete;
       for (const [e, t] of instance.types.entries()) {
         const was = typedAt.get(e.id);
@@ -135,41 +222,43 @@ export class Index {
           typedAt.set(e.id, [was![0], definition]);
         }
       }
+      if (instance.captures !== undefined)
+        for (const [inside, outer] of instance.captures!)
+          if (outer !== "this") captured.set(inside, outer);
       for (const [node, local] of instance.locals.entries()) {
         if (!checked.tables.declarations.has(node.id)) continue;
-        localDecls.set(
-          local,
-          named(
-            modules,
-            sources,
-            node.start,
-            node.end,
-            arenas.localOf(local).name,
-          ),
-        );
+        const name = sourceName(arenas.localOf(local).name);
+        // A destructured value is held in a binding named as its pattern reads.
+        if (!this.wants(name) || /^[[{]/.test(name)) continue;
+        // What a catch names comes after a block that may name another the same.
+        const from =
+          "kind" in node && node.kind === "try"
+            ? (node.param?.start ?? node.start)
+            : node.start;
+        const decl = named(modules, sources, from, node.end, name);
+        this.declare(decl.clone());
+        variables.add(decl.start);
+        localDecls.set(local, decl);
       }
     }
+    const mentions = this.mentioned(modules, sources);
     let seen = new Set<string>();
     for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
       const instance = arenas.instanceOf(i as InstanceId);
+      if (this.apart(arenas, modules, instance.body)) continue;
       const caller = callerOf(arenas, instance.body, modules, sources);
       for (const [e, t] of instance.types.entries())
-        this.statics(seen, checked, modules, sources, e, t);
+        this.statics(seen, checked, modules, sources, mentions, e, t);
       for (const [node, local] of instance.locals.entries()) {
         if (checked.tables.declarations.has(node.id)) continue;
-        const decl = localDecls.get(local);
-        if (decl !== undefined)
-          this.use(
-            seen,
-            named(
-              modules,
-              sources,
-              node.start,
-              node.end,
-              arenas.localOf(local).name,
-            ),
-            decl!,
-          );
+        const name = sourceName(arenas.localOf(local).name);
+        if (!this.wants(name)) continue;
+        let of: usize = local;
+        while (!localDecls.has(of) && captured.has(of)) of = captured.get(of)!;
+        const at = named(modules, sources, node.start, node.end, name);
+        if (at.end > at.start) variables.add(at.start);
+        const decl = localDecls.get(of);
+        if (decl !== undefined) this.use(seen, at, decl!);
       }
       for (const [site, called] of instance.calls.entries()) {
         const target = targetOf(arenas, called, modules, sources);
@@ -178,6 +267,9 @@ export class Index {
         if (at === undefined) continue;
         // Reading a top-level constant runs the function computing it, which is no call of the source's.
         if (site.kind === "ident") {
+          const decl: Ref<Declared> = target!.decl;
+          const text = textOf(modules, decl.start, decl.end);
+          if (text === target!.name) variables.add(at!.start);
           this.use(seen, at!, target!.decl);
           continue;
         }
@@ -192,45 +284,89 @@ export class Index {
         this.call(seen, caller, target!, at!.clone());
         this.use(seen, at!, target!.decl);
       }
-      for (const [e] of instance.types.entries()) {
+      for (const [e, t] of instance.types.entries()) {
+        // A pattern's read of a property is where the pattern writes it.
         if (
-          e.kind !== "member" ||
-          e.object === undefined ||
-          e.name === undefined ||
-          instance.calls.getById(e.id) !== undefined
-        )
-          continue;
-        const object = instance.types.getById(e.object!.id);
-        if (object === undefined) continue;
-        const field = fieldOf(checked, sources, classes, object!, e.name!);
-        if (field !== undefined)
-          this.use(
-            seen,
-            named(modules, sources, e.object!.end, e.end, e.name!),
-            field!,
-          );
+          e.kind === "member" &&
+          e.object !== undefined &&
+          e.name !== undefined
+        ) {
+          const start = here(sources, e.start);
+          const rest = mentions.rests.has(start);
+          if (this.wants(e.name!) && (rest || mentions.keyed.has(start))) {
+            const object = instance.types.getById(e.object!.id);
+            if (object !== undefined)
+              this.member(
+                seen,
+                { start, end: rest ? start : start + e.name!.length },
+                membersNamed(
+                  checked,
+                  sources,
+                  modules,
+                  classes,
+                  mentions,
+                  object!,
+                  e.name!,
+                ),
+              );
+          }
+        }
+        const reads = mentions.reads.get(here(sources, e.end));
+        if (reads === undefined) continue;
+        for (const w of reads!)
+          if (w.from === here(sources, e.start) && this.wants(w.name))
+            this.member(
+              seen,
+              spanOf(w),
+              membersNamed(
+                checked,
+                sources,
+                modules,
+                classes,
+                mentions,
+                t,
+                w.name,
+              ),
+            );
       }
+      for (const [p, info] of instance.patterns.entries())
+        this.matched(
+          seen,
+          checked,
+          modules,
+          sources,
+          classes,
+          mentions,
+          p,
+          info,
+        );
     }
-    for (const m of modules) {
-      this.imports(seen, modules, sources, m);
-      this.types(seen, modules, sources, m);
-      if (m.path.startsWith("std:")) continue;
-      let found: usize[] = [];
-      for (const s of m.statements) {
-        walk({ of: "stmt", node: s }, (n) => {
-          if (n.of === "objectProp" && n.node.kind === "shorthand")
-            found.push(n.node.start);
-          if (n.of !== "patternProp" || typeof n.node.key !== "string") return;
-          const value: Ref<Pattern> =
-            n.node.value.kind === "default"
-              ? n.node.value.target
-              : n.node.value;
-          if (value.kind === "ident" && value.start === n.node.start)
-            found.push(value.start);
-        });
-      }
-      for (const at of found) this.shorthands.add(here(sources, at));
-    }
+    let spreading = new Set<string>();
+    if (this.only !== undefined) spreading = this.only!.clone();
+    if (spreading.size > 0 && mentions.spreads.size > 0)
+      for (let i: usize = 1; i <= arenas.instanceCount(); i++)
+        for (const [e, t] of arenas.instanceOf(i as InstanceId).types.entries())
+          if (
+            mentions.spreads.get(here(sources, e.start)) ===
+            here(sources, e.end)
+          )
+            for (const name of spreading)
+              this.member(
+                seen,
+                { start: 0, end: 0 },
+                membersNamed(
+                  checked,
+                  sources,
+                  modules,
+                  classes,
+                  mentions,
+                  t,
+                  name,
+                ),
+              );
+    this.overrides(checked, modules, sources, mentions);
+    for (const m of modules) this.imports(seen, modules, sources, m);
+    this.names(seen, modules, sources, mentions, variables);
     this.implementations(checked, modules, sources, classes);
     this.typeNames(checked, modules, sources);
   }
@@ -417,23 +553,22 @@ export class Index {
     checked: Ref<Checked>,
     modules: Ref<Module[]>,
     sources: Ref<Source[]>,
+    mentions: Ref<Mentions>,
     e: Ref<Site>,
     t: Type,
   ) {
     if (e.kind !== "member" || e.name === undefined || e.object === undefined)
       return;
+    if (!this.wants(e.name!)) return;
     const at = named(modules, sources, e.object!.end, e.end, e.name!);
     const r = checked.tables.typing.recOf(t);
     if (r?.kind === "literal" && r.owner !== undefined) {
-      const member = enumMembers(modules, r.owner!.enum).find(
-        (m) => m.name === r.owner!.member,
-      );
-      if (member !== undefined)
-        this.use(
-          seen,
-          at,
-          named(modules, sources, member!.start, member!.end, member!.name),
-        );
+      const owner = ownerNamed(mentions, r.owner!.enum);
+      const member =
+        owner === undefined
+          ? undefined
+          : memberAt(mentions, owner!, r.owner!.member);
+      if (member !== undefined) this.use(seen, at, member!);
       return;
     }
     const owner = textOf(modules, e.start, e.object!.end);
@@ -455,6 +590,11 @@ export class Index {
   }
 
   use(this: Mut<this>, seen: Mut<Set<string>>, at: Declared, decl: Declared) {
+    if (at.end === at.start) return;
+    if (at.start === decl.start) {
+      this.declare(decl);
+      return;
+    }
     const key = `${at.start}:${decl.start}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -499,7 +639,10 @@ export class Index {
     sources: Ref<Source[]>,
     m: Ref<Module>,
   ) {
+    if (m.path.startsWith("std:")) return;
     for (const s of m.statements) {
+      if (s.kind === "exportNamed" || s.kind === "exportAll")
+        this.reexports(seen, modules, sources, m, s);
       if (s.kind !== "import") continue;
       const target = loadedAt(modules, m.targets.get(s)?.base);
       if (target === undefined) continue;
@@ -508,13 +651,18 @@ export class Index {
       this.use(seen, quoted, { start: base, end: base });
       if (s.named !== undefined) {
         for (const spec of s.named!) {
-          const decl = exported(modules, sources, target!, spec.name, 0);
-          if (decl !== undefined)
-            this.use(
-              seen,
-              named(modules, sources, spec.start, spec.end, spec.name),
-              decl!,
+          const at = named(modules, sources, spec.start, spec.end, spec.name);
+          for (const stop of [false, true]) {
+            const decl = exported(
+              modules,
+              sources,
+              target!,
+              spec.name,
+              0,
+              stop,
             );
+            if (decl !== undefined) this.use(seen, at.clone(), decl!);
+          }
         }
       }
       if (s.default !== undefined) {
@@ -529,41 +677,218 @@ export class Index {
     }
   }
 
-  // Each type a module writes, as in `let x: Foo`, `implements Foo`, `type A = Foo` or a class's
-  // `extends Foo`, names its declaration in the module or in the file it is imported from; a
-  // re-export's module string names its file, and each name it re-exports that file's declaration.
-  // std's modules are left out: nothing navigates into them by their types.
-  types(
+  // Each name the check keeps nothing of, by its declaration: a type, a label, a function or class
+  // named as a value, a member of an enum or a namespace. `variables` are those it does know.
+  names(
     this: Mut<this>,
     seen: Mut<Set<string>>,
     modules: Ref<Module[]>,
     sources: Ref<Source[]>,
-    m: Ref<Module>,
+    mentions: Ref<Mentions>,
+    variables: Ref<Set<usize>>,
   ) {
-    if (m.path.startsWith("std:")) return;
-    for (const s of m.statements) {
-      if (s.kind === "exportNamed" || s.kind === "exportAll") {
-        this.reexports(seen, modules, sources, m, s);
+    let known = new Set<usize>();
+    for (const u of this.uses) known.add(u.start);
+    // The check has no variable for a parameter of a function's type or of a signature, and a match
+    // pattern's name may be an enum's member.
+    for (const named of mentions.scoped.values())
+      for (const s of named)
+        if (s.space !== "variable" || !known.has(s.start))
+          this.declare(spanOf(s));
+    for (const [a, b] of mentions.twins) this.together.push([a, b]);
+    // A pattern reads a property that nothing found a declaration of from an object type.
+    for (const at of mentions.props.values())
+      if (!known.has(at)) this.others.add(at);
+    for (const named of mentions.members.values())
+      for (const [, w] of named) this.declare(spanOf(w));
+    for (const w of mentions.mentions) {
+      if (!this.wants(w.name)) continue;
+      const known = variables.has(w.from);
+      if (w.path === undefined) {
+        if (known && w.space === "value") continue;
+        const decl = meaning(mentions, modules, sources, w, w.name);
+        if (decl !== undefined) this.use(seen, spanOf(w), decl!);
         continue;
       }
-      let refs: { name: string; start: usize; end: usize }[] = [];
-      let params = new Set<string>();
-      walk({ of: "stmt", node: s }, (n) => {
-        if (n.of === "typeParam") params.add(n.node.name);
-        const ref = written(n);
-        if (ref !== undefined) refs.push(ref!);
-      });
-      // ponytail: a type parameter anywhere in the statement hides a top-level type of its name
-      // throughout it; scoping each parameter to its own declaration would need a scoped walk.
-      for (const r of refs) {
-        if (params.has(r.name)) continue;
-        const decl = declaredFor(modules, sources, m, r.name);
-        if (decl !== undefined)
-          this.use(
+      if (known) continue;
+      const path: Ref<string[]> = w.path!;
+      let of = meaning(mentions, modules, sources, w, path[0]!);
+      const builtin =
+        of === undefined
+          ? !(mentions.scoped.get(path[0]!) ?? []).some(
+              (s) => w.from >= s.from && w.from < s.to,
+            )
+          : of!.start >= STD_BASE;
+      for (let i: usize = 1; i <= path.length && of !== undefined; i++) {
+        const next = i < path.length ? path[i]! : w.name;
+        const owner = of!.start;
+        of = memberAt(mentions, owner, next);
+        const whole = mentions.modules.find((m) => m[0] === owner);
+        if (of === undefined && whole !== undefined) {
+          const target = moduleNamed(modules, whole![1], whole![2]);
+          if (target !== undefined)
+            of = exported(modules, sources, target!, next, 0, true);
+        }
+      }
+      if (of !== undefined) this.use(seen, spanOf(w), of!);
+      // `log` in `console.log`, whose owner is no declaration the check keeps.
+      else if (builtin) this.others.add(w.start);
+    }
+  }
+
+  wants(name: string): boolean {
+    return this.only === undefined || this.only!.has(name);
+  }
+
+  declare(this: Mut<this>, decl: Declared) {
+    if (decl.end > decl.start && !this.decls.has(decl.start))
+      this.decls.set(decl.start, { start: decl.start, end: decl.end });
+  }
+
+  // A member read at `at`, or gathered by a rest pattern when it isn't written.
+  member(
+    this: Mut<this>,
+    seen: Mut<Set<string>>,
+    at: Declared,
+    found: { decls: Declared[]; other: boolean },
+  ) {
+    const written = at.end > at.start;
+    if (found.other && written) this.others.add(at.start);
+    for (const d of found.decls) {
+      if (written) this.use(seen, { start: at.start, end: at.end }, d.clone());
+      else this.gathered.add(d.start);
+      this.together.push([found.decls[0]!.start, d.start]);
+    }
+  }
+
+  // The members a match's or a declaration's pattern names: an enum's, or a value's.
+  matched(
+    this: Mut<this>,
+    seen: Mut<Set<string>>,
+    checked: Ref<Checked>,
+    modules: Ref<Module[]>,
+    sources: Ref<Source[]>,
+    classes: Ref<TypeMap<ClassType, ClassId>>,
+    mentions: Ref<Mentions>,
+    p: Ref<Pattern>,
+    info: Ref<PatternInfo>,
+  ) {
+    const typing: Ref<Typing> = checked.tables.typing;
+    if (info.kind === "object") {
+      if (info.rest !== undefined)
+        for (const shape of info.shapes)
+          for (const name of this.only ?? new Set<string>())
+            this.member(
+              seen,
+              { start: 0, end: 0 },
+              membersNamed(
+                checked,
+                sources,
+                modules,
+                classes,
+                mentions,
+                shape,
+                name,
+              ),
+            );
+      for (const [name, value] of info.fields) {
+        if (!this.wants(name)) continue;
+        const start = mentions.props.get(here(sources, value.start));
+        if (start === undefined) continue;
+        for (const shape of info.shapes)
+          this.member(
             seen,
-            named(modules, sources, r.start, r.end, r.name),
-            decl!,
+            { start: start!, end: start! + name.length },
+            membersNamed(
+              checked,
+              sources,
+              modules,
+              classes,
+              mentions,
+              shape,
+              name,
+            ),
           );
+      }
+      return;
+    }
+    if (p.kind !== "ident" && p.kind !== "variant") return;
+    let of: string | undefined = undefined;
+    if (info.kind === "variant") {
+      const v = typing.recOf(info.variant);
+      if (v?.kind === "variant") of = v.enum;
+    } else if (info.kind === "literal" && info.member !== undefined) {
+      const l = typing.recOf(info.member!);
+      if (l?.kind === "literal" && l.owner !== undefined) of = l.owner!.enum;
+    }
+    if (of === undefined || p.name.includes(".") || !this.wants(p.name)) return;
+    const at = named(modules, sources, p.start, p.end, p.name);
+    const owner = ownerNamed(mentions, of!);
+    const decl =
+      owner === undefined ? undefined : memberAt(mentions, owner!, p.name);
+    if (decl !== undefined) this.use(seen, at, decl!);
+    else if (owner === undefined) this.others.delete(at.start);
+    else this.others.add(at.start);
+  }
+
+  // Every member the program's classes declare, and which of them have one name as an override and
+  // what it overrides do, or a getter and its setter.
+  overrides(
+    this: Mut<this>,
+    checked: Ref<Checked>,
+    modules: Ref<Module[]>,
+    sources: Ref<Source[]>,
+    mentions: Ref<Mentions>,
+  ) {
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    let done = new Set<usize>();
+    for (let c: usize = 1; c <= arenas.classCount(); c++) {
+      const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
+      const node = arenas.classNodeOf(c as ClassId);
+      if (node.start >= STD_BASE || done.has(node.id)) continue;
+      done.add(node.id);
+      for (const name of memberNames(info)) {
+        if (!this.wants(name.replace(/^static /, ""))) continue;
+        const own = ownMembers(arenas, modules, sources, info, name);
+        let first: usize | undefined = undefined;
+        for (const d of own) {
+          this.declare({ start: d.start, end: d.end });
+          this.members.add(d.start);
+          if (first === undefined) first = d.start;
+          this.together.push([first!, d.start]);
+        }
+        let base = info.base;
+        while (base !== undefined && first !== undefined) {
+          const above: Ref<ClassInfo> = arenas.classOf(base!);
+          for (const d of ownMembers(arenas, modules, sources, above, name))
+            this.together.push([first!, d.start]);
+          base = above.base;
+        }
+      }
+      for (const t of node.implements) {
+        if (t.kind !== "ref") continue;
+        const from = here(sources, t.start);
+        const wanted: Mention = {
+          name: t.name.clone(),
+          start: from,
+          from,
+          space: "type",
+        };
+        const plain = plainName(t.name);
+        const owner = meaning(mentions, modules, sources, wanted, plain)?.start;
+        if (owner === undefined) continue;
+        let at: ClassId | undefined = c as ClassId;
+        while (at !== undefined) {
+          const of: Ref<ClassInfo> = arenas.classOf(at!);
+          for (const name of memberNames(of)) {
+            if (!this.wants(name)) continue;
+            const wanted = memberAt(mentions, owner!, name);
+            if (wanted !== undefined)
+              for (const d of ownMembers(arenas, modules, sources, of, name))
+                this.together.push([wanted!.start, d.start]);
+          }
+          at = of.base;
+        }
       }
     }
   }
@@ -595,18 +920,17 @@ export class Index {
       });
     }
     for (const spec of s.specifiers) {
-      const decl =
-        s.module === undefined
-          ? declaredFor(modules, sources, m, spec.name)
-          : target === undefined
-            ? undefined
-            : exported(modules, sources, target!, spec.name, 0);
-      if (decl !== undefined)
-        this.use(
-          seen,
-          named(modules, sources, spec.start, spec.end, spec.name),
-          decl!,
-        );
+      const at = named(modules, sources, spec.start, spec.end, spec.name);
+      if (spec.alias !== undefined) this.declare(aliasOf(sources, spec));
+      for (const stop of [false, true]) {
+        const decl =
+          s.module === undefined
+            ? declaredFor(modules, sources, m, spec.name, 0, stop)
+            : target === undefined
+              ? undefined
+              : exported(modules, sources, target!, spec.name, 0, stop);
+        if (decl !== undefined) this.use(seen, at.clone(), decl!);
+      }
     }
   }
 
@@ -628,26 +952,26 @@ export class Index {
 
   // The declaration named at `offset`: by the use there, or the declaration's own name.
   declAt(offset: usize): Declared | undefined {
-    let best: i64 = -1;
-    for (let i: usize = 0; i < this.uses.length; i++) {
-      const u: Ref<Use> = this.uses[i]!;
-      if (u.start > offset || offset > u.end) continue;
-      if (
-        best < 0 ||
-        u.end - u.start <
-          this.uses[best as usize]!.end - this.uses[best as usize]!.start
-      )
-        best = i as i64;
-    }
-    if (best >= 0)
-      return {
-        start: this.uses[best as usize]!.decl.start,
-        end: this.uses[best as usize]!.decl.end,
-      };
+    // One whose name isn't written, such as a constructor a class leaves out, spans all of it.
+    let least: Declared | undefined = undefined;
+    let size: usize = 0;
     for (const d of this.decls.values())
       if (d.start <= offset && offset <= d.end && d.end > d.start)
-        return { start: d.start, end: d.end };
-    return undefined;
+        if (least === undefined || d.end - d.start < size) {
+          size = d.end - d.start;
+          least = { start: d.start, end: d.end };
+        }
+    let used = false;
+    for (const u of this.uses)
+      if (u.start <= offset && offset <= u.end) {
+        const long = u.end - u.start;
+        if (least !== undefined && (used ? long >= size : long > size))
+          continue;
+        used = true;
+        size = long;
+        least = { start: u.decl.start, end: u.decl.end };
+      }
+    return least;
   }
 
   // The function whose name is written at `offset`, or which the name there calls.
@@ -892,8 +1216,9 @@ function memberName(name: string): string {
   const parts = name.split(".");
   const last = parts[parts.length - 1]!;
   for (const prefix of ["static ", "get ", "set ", "const "])
-    if (last.startsWith(prefix)) return last.slice(prefix.length as i64);
-  return last;
+    if (last.startsWith(prefix))
+      return plainName(last.slice(prefix.length as i64));
+  return plainName(last);
 }
 
 // The body an instance runs, by the member it copies when it is a copy, as a function; undefined
@@ -956,14 +1281,201 @@ function siteCallee(
     if (c.kind === "member" && c.objectEnd !== undefined)
       return named(modules, sources, c.objectEnd!, c.end, c.name ?? name);
     if (c.kind === "ident" || c.kind === "super")
-      return { start: here(sources, c.start), end: here(sources, c.end) };
+      return namedOr(modules, sources, c, name);
     return undefined;
   }
   if (s.kind === "member" && s.object !== undefined)
     return named(modules, sources, s.object!.end, s.end, s.name ?? name);
-  if (s.kind === "ident")
-    return { start: here(sources, s.start), end: here(sources, s.end) };
+  if (s.kind === "ident") return namedOr(modules, sources, s, name);
   return undefined;
+}
+
+// Where `name` is written in `at`, as a module's member is in `lib.f`, or all of it.
+function namedOr(
+  modules: Ref<Module[]>,
+  sources: Ref<Source[]>,
+  at: Ref<{ start: usize; end: usize }>,
+  name: string,
+): Declared {
+  const found = named(modules, sources, at.start, at.end, name);
+  return found.end > found.start
+    ? found
+    : { start: here(sources, at.start), end: here(sources, at.end) };
+}
+
+function spanOf(w: Ref<{ name: string; start: usize }>): Declared {
+  return { start: w.start, end: w.start + w.name.length };
+}
+
+// Where a specifier writes the other name it gives.
+function aliasOf(sources: Ref<Source[]>, s: Ref<Specifier>): Declared {
+  const end = here(sources, s.end);
+  return { start: end - (s.alias ?? s.name).length, end };
+}
+
+// What `name` means where `w` is: what the nearest scope around it declares, or what the file
+// imports; undefined for a variable, which is the check's to tell.
+function meaning(
+  mentions: Ref<Mentions>,
+  modules: Ref<Module[]>,
+  sources: Ref<Source[]>,
+  w: Ref<Mention>,
+  name: string,
+): Declared | undefined {
+  let best: Scoped | undefined = undefined;
+  for (const s of mentions.scoped.get(name) ?? []) {
+    if (w.from < s.from || w.from >= s.to) continue;
+    if (w.space === "type" && ["variable", "value"].includes(s.space)) continue;
+    if ((w.space === "label") !== (s.space === "label")) continue;
+    if (best === undefined || s.to - s.from < best!.to - best!.from)
+      best = s.clone();
+  }
+  if (best !== undefined)
+    return best!.space === "variable" && w.space !== "param"
+      ? undefined
+      : spanOf(best!);
+  if (w.space === "label" || w.space === "param") return undefined;
+  const m = moduleAt(modules, w.from);
+  return m === undefined
+    ? undefined
+    : declaredFor(modules, sources, m!, name, 0, true);
+}
+
+// The member `name` of the enum, namespace or interface whose name is at `owner`, or that one it
+// extends has.
+function memberAt(
+  mentions: Ref<Mentions>,
+  owner: usize,
+  name: string,
+  depth: usize = 0,
+): Declared | undefined {
+  for (const [of, w] of mentions.members.get(name) ?? [])
+    if (of === owner) return spanOf(w);
+  if (depth > 16) return undefined;
+  for (const [of, bases] of mentions.owners) {
+    if (of.start !== owner) continue;
+    for (const b of bases) {
+      const above = ownerNamed(mentions, b);
+      const found =
+        above === undefined
+          ? undefined
+          : memberAt(mentions, above!, name, depth + 1);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+// The name as its declaration writes it: linking and lifting write `N-fsh2`, `N@3` and `Space::N`
+// for one written `N`.
+function plainName(name: string): string {
+  return name
+    .replace(/<[^]*$/, "")
+    .replace(/^.*(::|\.)/, "")
+    .replace(/(@\d+|-fsh\d+)+$/, "");
+}
+
+// A local's name as the source writes it: linking renames one that hides an import too.
+function sourceName(name: string): string {
+  return name.includes("-fsh") ? plainName(name) : name;
+}
+
+// Where each interface and enum of `program`, a checked one, is declared, by the name linking and
+// lifting gave it.
+export function loweredNames(
+  modules: Ref<Module[]>,
+  sources: Ref<Source[]>,
+  program: Ref<Stmt[]>,
+): Map<string, usize> {
+  let out = new Map<string, usize>();
+  for (const s of program)
+    if (
+      (s.kind === "interface" || s.kind === "enum" || s.kind === "typeAlias") &&
+      s.start < STD_BASE
+    )
+      out.set(
+        s.name.clone(),
+        named(modules, sources, s.start, s.end, plainName(s.name)).start,
+      );
+  return out;
+}
+
+// Where the only enum or interface the check calls `name` is declared.
+function ownerNamed(mentions: Ref<Mentions>, name: string): usize | undefined {
+  const known = mentions.lowered.get(name);
+  if (known !== undefined) return known;
+  const plain = plainName(name);
+  const found = mentions.owners.filter((o) => o[0].name === plain);
+  return found.length === 1 ? found[0]![0].start : undefined;
+}
+
+// The file the module at `base` names as `specifier`.
+function moduleNamed(
+  modules: Ref<Module[]>,
+  base: usize,
+  specifier: string,
+): Ref<Module> | undefined {
+  const m = loadedAt(modules, base);
+  if (m === undefined) return undefined;
+  for (const s of m!.statements)
+    if (s.kind === "import" && s.module === specifier)
+      return loadedAt(modules, m!.targets.get(s)?.base);
+  return undefined;
+}
+
+// The names of the members a class itself declares, a static one's after `static `.
+function memberNames(info: Ref<ClassInfo>): Set<string> {
+  let out = new Set<string>();
+  for (const f of info.fields) out.add(f.name);
+  for (const a of info.abstracts) out.add(a.name);
+  for (const name of info.methods.keys()) out.add(name);
+  for (const name of info.getters.keys()) out.add(name);
+  for (const name of info.setters.keys()) out.add(name);
+  for (const name of info.staticFields.keys()) out.add(`static ${name}`);
+  for (const name of info.statics.keys())
+    out.add(`static ${name.replace(/^[gs]et /, "")}`);
+  return out;
+}
+
+// Where a class itself declares `name`, as `memberNames` writes it.
+function ownMembers(
+  arenas: Ref<Arenas>,
+  modules: Ref<Module[]>,
+  sources: Ref<Source[]>,
+  info: Ref<ClassInfo>,
+  name: string,
+): Declared[] {
+  let out: Declared[] = [];
+  const fixed = name.startsWith("static ");
+  const plain = fixed ? name.slice("static ".length as i64) : name;
+  const bodies = fixed
+    ? [
+        info.statics.get(plain),
+        info.statics.get(`get ${plain}`),
+        info.statics.get(`set ${plain}`),
+      ]
+    : [
+        info.methods.get(plain),
+        info.getters.get(plain),
+        info.setters.get(plain),
+      ];
+  for (const b of bodies) {
+    if (b === undefined) continue;
+    const decl = fnOf(arenas, b!, modules, sources)?.decl;
+    if (decl !== undefined) out.push(decl!);
+  }
+  const field = fixed ? info.staticFields.get(plain) : undefined;
+  if (field !== undefined)
+    out.push(named(modules, sources, field!.start, field!.end, plain));
+  if (!fixed) {
+    for (const f of info.fields)
+      if (f.name === plain)
+        out.push(named(modules, sources, f.start, f.end, plain));
+    for (const a of info.abstracts)
+      if (a.name === plain)
+        out.push(named(modules, sources, a.start, a.end, plain));
+  }
+  return out.filter((d) => d.end > d.start);
 }
 
 // Where a call, `new` or accessor read names what it runs.
@@ -997,31 +1509,53 @@ function calleeOf(
   return undefined;
 }
 
-// The class field `name` a value of type `t` reads, by its declaration, through references and
-// the classes it extends.
-function fieldOf(
+// The declarations a read of `name` off a value of type `t` may name, through references, unions and
+// what a type parameter is bounded by; `other` when it may be an object type's property or std's.
+function membersNamed(
   checked: Ref<Checked>,
   sources: Ref<Source[]>,
+  modules: Ref<Module[]>,
   classes: Ref<TypeMap<ClassType, ClassId>>,
+  mentions: Ref<Mentions>,
   t: Type,
   name: string,
-): Declared | undefined {
+): { decls: Declared[]; other: boolean } {
   const typing: Ref<Typing> = checked.tables.typing;
-  let at: Type = t;
-  const r = typing.recOf(at);
-  if (r?.kind === "ref") at = r.to;
-  if (typing.kindOf(at) !== "class") return undefined;
-  let id = classes.get(at as ClassType);
-  while (id !== undefined) {
-    const info: Ref<ClassInfo> = checked.tables.arenas.classOf(id!);
-    for (const f of info.fields) {
-      if (f.name !== name) continue;
-      const start = here(sources, f.start);
-      return { start, end: start + f.name.length };
-    }
-    id = info.base;
+  const arenas: Ref<Arenas> = checked.tables.arenas;
+  let decls: Declared[] = [];
+  let other = false;
+  let next: Type[] = [t];
+  for (let i: usize = 0; i < next.length && i < 64; i++) {
+    const r = typing.recOf(next[i]!);
+    if (r === undefined) {
+      if (next[i]! !== "null" && next[i]! !== "void") other = true;
+    } else if (r.kind === "ref") next.push(r.to);
+    else if (r.kind === "dyn" || r.kind === "shared") next.push(r.of);
+    else if (r.kind === "union") for (const m of r.members) next.push(m);
+    else if (r.kind === "param") {
+      if (r.bound !== undefined) next.push(r.bound!);
+      if (r.concrete !== undefined) next.push(r.concrete!);
+    } else if (r.kind === "interface") {
+      const owner = ownerNamed(mentions, r.generic?.name ?? r.name);
+      const found =
+        owner === undefined ? undefined : memberAt(mentions, owner!, name);
+      if (found !== undefined) decls.push(found!);
+      else if (owner !== undefined) other = true;
+    } else if (r.kind === "class") {
+      let id = classes.get(next[i]! as ClassType);
+      let found = false;
+      while (id !== undefined && !found) {
+        const info: Ref<ClassInfo> = arenas.classOf(id!);
+        for (const d of ownMembers(arenas, modules, sources, info, name)) {
+          found = true;
+          decls.push(d.clone());
+        }
+        id = info.base;
+      }
+      if (!found) other = true;
+    } else other = true;
   }
-  return undefined;
+  return { decls, other };
 }
 
 // The check's text from `first` to `last`, within one module.
@@ -1062,6 +1596,20 @@ function named(
     const lo = (start - m.base) as i64;
     const hi = (Math.min(end, m.base + src.length) - m.base) as i64;
     for (let at = lo; at + (name.length as i64) <= hi; at++) {
+      const c = src.charAt(at);
+      if (c === "/" && (src.startsWith("//", at) || src.startsWith("/*", at))) {
+        const line = src.startsWith("//", at);
+        const past = src.indexOf(line ? "\n" : "*/", at + 2);
+        if (past < 0) break;
+        at = past;
+        continue;
+      }
+      if (!quoted && (c === '"' || c === "'")) {
+        const past = src.indexOf(c, at + 1);
+        if (past < 0) break;
+        at = past;
+        continue;
+      }
       if (!src.startsWith(name, at)) continue;
       const before = at === lo ? "" : src.charAt(at - 1);
       const after =
@@ -1134,43 +1682,15 @@ function typeNamed(
   return undefined;
 }
 
-// The type name a node writes: a type reference's first name, or a class's `extends` base.
-function written(
-  n: AnyNode,
-): { name: string; start: usize; end: usize } | undefined {
-  if (n.of === "typeNode" && n.node.kind === "ref")
-    return {
-      name: n.node.name.split(".")[0]!,
-      start: n.node.start,
-      end: n.node.end,
-    };
-  if (
-    n.of === "stmt" &&
-    n.node.kind === "class" &&
-    n.node.extends !== undefined
-  )
-    return heritage(n.node.extends!);
-  if (n.of === "classNode" && n.node.extends !== undefined)
-    return heritage(n.node.extends!);
-  return undefined;
-}
-
-function heritage(
-  e: Ref<Expr>,
-): { name: string; start: usize; end: usize } | undefined {
-  if (e.kind === "ident") return { name: e.name, start: e.start, end: e.end };
-  if (e.kind === "instantiation") return heritage(e.expr);
-  return undefined;
-}
-
 // What `name` names in module `m`: its own top-level declaration, or the declaration of the name it
-// imports as `name`.
+// imports as `name`; `renamed` stops at the first import or export giving it another name.
 export function declaredFor(
   modules: Ref<Module[]>,
   sources: Ref<Source[]>,
   m: Ref<Module>,
   name: string,
   depth: usize = 0,
+  renamed = false,
 ): Declared | undefined {
   const own = topLevel(modules, sources, m, name);
   if (own !== undefined) return own;
@@ -1180,7 +1700,9 @@ export function declaredFor(
     if (target === undefined) continue;
     for (const spec of s.named!)
       if ((spec.alias ?? spec.name) === name)
-        return exported(modules, sources, target!, spec.name, depth + 1);
+        return renamed && spec.alias !== undefined
+          ? aliasOf(sources, spec)
+          : exported(modules, sources, target!, spec.name, depth + 1, renamed);
   }
   return undefined;
 }
@@ -1193,6 +1715,7 @@ function exported(
   m: Ref<Module>,
   name: string,
   depth: usize,
+  renamed = false,
 ): Declared | undefined {
   const own = topLevel(modules, sources, m, name);
   if (own !== undefined || depth > 16) return own;
@@ -1200,19 +1723,27 @@ function exported(
     if (s.kind === "exportNamed") {
       for (const spec of s.specifiers) {
         if ((spec.alias ?? spec.name) !== name) continue;
+        if (renamed && spec.alias !== undefined) return aliasOf(sources, spec);
         const target = loadedAt(modules, m.targets.get(s)?.base);
         if (s.module === undefined)
-          return declaredFor(modules, sources, m, spec.name, depth + 1);
+          return declaredFor(
+            modules,
+            sources,
+            m,
+            spec.name,
+            depth + 1,
+            renamed,
+          );
         return target === undefined
           ? undefined
-          : exported(modules, sources, target!, spec.name, depth + 1);
+          : exported(modules, sources, target!, spec.name, depth + 1, renamed);
       }
     } else if (s.kind === "exportAll" && s.alias === undefined) {
       const target = loadedAt(modules, m.targets.get(s)?.base);
       const found =
         target === undefined
           ? undefined
-          : exported(modules, sources, target!, name, depth + 1);
+          : exported(modules, sources, target!, name, depth + 1, renamed);
       if (found !== undefined) return found;
     }
   }
@@ -1232,7 +1763,7 @@ function loadedAt(
 }
 
 // A module's top-level declaration of `name`, exported or not.
-function topLevel(
+export function topLevel(
   modules: Ref<Module[]>,
   sources: Ref<Source[]>,
   m: Ref<Module>,
@@ -1252,7 +1783,7 @@ function topLevel(
   return undefined;
 }
 
-function declares(s: Ref<Stmt>, name: string): boolean {
+export function declares(s: Ref<Stmt>, name: string): boolean {
   if (s.kind === "export") return declares(s.body, name);
   if (s.kind === "exportDefault") return name === "default";
   if (
