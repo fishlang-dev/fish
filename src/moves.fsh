@@ -8853,18 +8853,21 @@ function lastUses(
     reads: new Map<LocalId, f64>(),
     loops: [],
     declared: new Map<LocalId, usize[]>(),
+    paused: 0,
   };
   for (const x of body) stmtUses(tables, instance, st, x);
   return st;
 }
 
 // The last use of each reference variable so far; the loops around the statement being read,
-// innermost last, each by its id and end; and the loops each variable was declared inside.
+// innermost last, each by its id and end; the loops each variable was declared inside; and just
+// past the last pause moved out ahead of its statement.
 type LastUseState = {
   last: Map<LocalId, f64>;
   reads: Map<LocalId, f64>;
   loops: { id: usize; end: usize }[];
   declared: Map<LocalId, usize[]>;
+  paused: usize;
 };
 
 // An argument lent to the call, as a reference or a value holding references, is in use
@@ -8891,7 +8894,8 @@ function markUsed(
   )
     return;
   const inside = st.declared.get(id);
-  let outer: usize = at;
+  // What is written before a pause that was moved out ahead of it is used once the pause is over.
+  let outer = Math.max(at, st.paused);
   for (const l of st.loops) {
     if (inside !== undefined && inside.includes(l.id)) continue;
     outer = l.end;
@@ -8916,6 +8920,11 @@ function stmtUses(
       st.declared.set(instance.locals.get(s)!, loopIds(st.loops));
       const d: Ref<Declarator> = s.declarations[0]!;
       if (d.init !== undefined) exprUses(tables, instance, st, d.init);
+      if (
+        d.target.kind === "ident" &&
+        /^(awaited|yielded) /.test(d.target.name)
+      )
+        st.paused = Math.max(st.paused, s.end + 1);
       return;
     }
     case "if":
