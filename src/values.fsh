@@ -127,6 +127,7 @@ import {
   withArgs,
   withKey,
   integerNamed,
+  voidStands,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
@@ -150,6 +151,16 @@ export class Expressions<C extends Context> implements Union<C> {
 
   typing(): Ref<Typing> {
     return this.ctx.typing();
+  }
+
+  private isParam(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "ident") return false;
+    const local = this.ctx.peek(e.name);
+    return local !== undefined && this.ctx.view().arenas.localOf(local).param;
+  }
+
+  voidStands(this: Mut<this>): boolean {
+    return voidStands(this.ctx);
   }
 
   expecting(this: Mut<this>): Expecting<C> {
@@ -2765,8 +2776,13 @@ export class Expressions<C extends Context> implements Union<C> {
         if (this.coercion().redundant(e, given)) return given;
         const loaded = this.coercion().loaded(e.expr, given);
         // A value narrowed here past what its written check saw holds no Option to open.
-        if (!this.typing().isOption(loaded)) return given;
-        return this.receivers().held(loaded as UnionType);
+        if (this.typing().isOption(loaded))
+          return this.receivers().held(loaded as UnionType);
+        // Where `T` stands for `void`, a `T | undefined` can't say it is empty, and `!` gives the
+        // `T`. A parameter may be one a call left out, which is only ever empty.
+        if (loaded === "null" && voidStands(this.ctx) && !this.isParam(e.expr))
+          return "void";
+        return given;
       }
       case "bool":
         return "boolean";
@@ -2970,7 +2986,7 @@ export class Expressions<C extends Context> implements Union<C> {
         }
       case "call": {
         const { type, what } = this.call(e);
-        if (type === "void")
+        if (type === "void" && !voidStands(this.ctx))
           throw catalogued(
             "E0118",
             "expr.noReturnValue",
@@ -3014,7 +3030,7 @@ export class Expressions<C extends Context> implements Union<C> {
       case "unary": {
         if (e.op === "await") {
           const gives = this.expecting().awaited(e);
-          if (gives === "void")
+          if (gives === "void" && !voidStands(this.ctx))
             throw catalogued("E0305", "expr.awaitNothing", [], e.start, e.end);
           return gives;
         }

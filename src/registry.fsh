@@ -497,7 +497,7 @@ export class Registry<H extends RegistryHost> {
       this.related(replaced.returns, got)
     )
       return;
-    if (!this.host.tables.typing.fits(got, replaced.returns))
+    if (!this.host.tables.typing.resultFits(got, replaced.returns))
       throw catalogued(
         "E0704",
         "registry.overrideReturnType",

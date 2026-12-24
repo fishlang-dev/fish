@@ -432,7 +432,7 @@ export class Glue<H extends CodegenHost> {
         type,
       );
     // Empty values are always equal.
-    if (type === "null") return String(e.op === "===");
+    if (type === "null" || type === "void") return String(e.op === "===");
     // Raw pointers compare by address.
     if (this.host.kindOf(type) === "pointer") {
       const same = this.host.temp();

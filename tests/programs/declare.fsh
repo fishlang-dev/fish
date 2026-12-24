@@ -268,6 +268,6 @@ async function main() {
   try { take(c); await bad(1); } catch (e) { console.log(c.xs.length); }
 }
 // case: deferred_void
-// error: 'y' can't be of type 'void', which no value has
+// expect: 1
 function f<T>(): i64 { let y: T; return 1; }
 function main() { console.log(f<void>()); }

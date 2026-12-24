@@ -649,12 +649,7 @@ export function infer(
           at,
         );
     }
-    if (
-      a.returns !== "void" ||
-      node.returns.kind !== "ref" ||
-      !names.has(node.returns.name)
-    )
-      infer(tables, declared, node.returns, a.returns, names, bindings, at);
+    infer(tables, declared, node.returns, a.returns, names, bindings, at);
     if (node.throws !== undefined && a.throws !== undefined)
       infer(tables, declared, node.throws, a.throws, names, bindings, at);
     return;

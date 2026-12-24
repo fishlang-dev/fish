@@ -1788,7 +1788,7 @@ export class Typing {
   }
 
   private uninspectableIn(t: Type, seen: Mut<TypeSet<Type>>): Type | undefined {
-    if (typeof t === "string") return t === "void" ? t : undefined;
+    if (typeof t === "string") return undefined;
     if (seen.has(t)) return undefined;
     seen.add(t);
     const r = this.rec(t);
@@ -4191,20 +4191,29 @@ export class Typing {
 
   // `Generator<T>`: anything whose `next()` gives `T`s, as TypeScript's type of a generator is.
   // `Generator<T, void, N>` is one whose `next(x)` takes `N`s too, and `Generator<T, R>` one whose
-  // last `next()` gives what it returned.
+  // last `next()` gives what it returned. `void`, as itself or what a type parameter stands for, has
+  // no value: one sending or returning it sends or returns nothing, and one yielding it yields
+  // `undefined`, as in JavaScript.
   generatorInterface(
     this: Mut<this>,
-    t: Type,
-    sends?: Type,
-    returned?: Type,
+    yielded: Type,
+    sending?: Type,
+    returning?: Type,
   ): InterfaceType {
-    const key = `${this.part(t)}${returned === undefined ? "" : ` returns ${this.part(returned)}`}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
+    const none = this.lower(yielded) === "void";
+    const t: Type = none ? "null" : yielded;
+    const sends = this.valued(sending);
+    const returned = this.valued(returning);
+    // One written to be sent `void` is resumed with nothing, which one taking values may not allow.
+    const unsent = sending !== undefined && sends === undefined;
+    const key = `${none ? "void" : this.part(t)}${unsent ? " sends void" : ""}${returned === undefined ? "" : ` returns ${this.part(returned)}`}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
     let found = this.generators.get(key);
     if (found === undefined) {
-      let args = [this.show(t)];
-      if (returned !== undefined || sends !== undefined)
+      let args = [none ? "void" : this.show(t)];
+      if (returned !== undefined || sending !== undefined)
         args.push(returned === undefined ? "void" : this.show(returned));
-      if (sends !== undefined) args.push(this.show(sends));
+      if (sending !== undefined)
+        args.push(sends === undefined ? "void" : this.show(sends));
       found = this.interfaceType(`Generator<${args.join(", ")}>`);
       const returns = this.nextResult(t, returned);
       let ir = this.rec(found);
@@ -4212,10 +4221,48 @@ export class Typing {
       this.setRec(found, ir);
       this.generators.set(key, found);
       this.elements.set(found, t);
+      if (none) this.yieldsNone.add(found);
+      if (unsent) this.unsent.add(found);
       if (sends !== undefined) this.sent.set(found, sends);
       if (returned !== undefined) this.returned.set(found, returned);
     }
     return found;
+  }
+
+  // The generator interfaces written to yield `void`, and those written to be sent it.
+  private yieldsNone = new TypeSet<InterfaceType>();
+  private unsent = new TypeSet<InterfaceType>();
+
+  // Whether a generator interface was written as one that is sent `void`.
+  sentVoid(t?: Type): boolean {
+    return (
+      t !== undefined &&
+      this.kindOf(t) === "interface" &&
+      this.unsent.has(t as InterfaceType)
+    );
+  }
+
+  // Whether a generator interface was written as one that yields `void`.
+  yieldsVoid(t?: Type): boolean {
+    return (
+      t !== undefined &&
+      this.kindOf(t) === "interface" &&
+      this.yieldsNone.has(t as InterfaceType)
+    );
+  }
+
+  // Whether `undefined` is one of a type's values.
+  hasUndefined(this: Mut<this>, t: Type): boolean {
+    const low = this.lower(t);
+    if (low === "null" || low === "void" || this.isUnknown(low)) return true;
+    return (
+      this.kindOf(low) === "union" &&
+      this.recUnion(low as UnionType).members.includes("null")
+    );
+  }
+
+  private valued(this: Mut<this>, t?: Type): Type | undefined {
+    return t === undefined || this.lower(t) === "void" ? undefined : t;
   }
 
   // The generator or promise interface `of` stands for with what it yields or gives lowered, or
@@ -4239,12 +4286,16 @@ export class Typing {
     }
     const sends = this.sent.get(of);
     const sendsLowered = sends === undefined ? undefined : this.lower(sends);
+    const sending: Type | undefined = this.unsent.has(of)
+      ? "void"
+      : sendsLowered;
+    const none = this.yieldsNone.has(of);
     const yieldsAsync = this.asyncElements.get(of);
     if (yieldsAsync !== undefined) {
       const lowered = this.lower(yieldsAsync);
       return lowered === yieldsAsync && sendsLowered === sends
         ? undefined
-        : this.asyncGeneratorInterface(lowered, sendsLowered);
+        : this.asyncGeneratorInterface(none ? "void" : lowered, sending);
     }
     const yields = this.elements.get(of);
     if (yields === undefined) return undefined;
@@ -4258,23 +4309,32 @@ export class Typing {
       returnedLowered === returned
     )
       return undefined;
-    return this.generatorInterface(lowered, sendsLowered, returnedLowered);
+    return this.generatorInterface(
+      none ? "void" : lowered,
+      sending,
+      returnedLowered,
+    );
   }
 
   // `AsyncGenerator<T>`: anything whose awaited `next()` gives `T`s. `AsyncGenerator<T, void, N>`
   // is one whose `next(x)` takes `N`s too.
   asyncGeneratorInterface(
     this: Mut<this>,
-    t: Type,
-    sends?: Type,
+    yielded: Type,
+    sending?: Type,
   ): InterfaceType {
-    const key = `async ${this.part(t)}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
+    const none = this.lower(yielded) === "void";
+    const t: Type = none ? "null" : yielded;
+    const sends = this.valued(sending);
+    const unsent = sending !== undefined && sends === undefined;
+    const key = `async ${none ? "void" : this.part(t)}${unsent ? " sends void" : ""}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
     let found = this.generators.get(key);
     if (found === undefined) {
+      const gives = none ? "void" : this.show(t);
       const shown =
-        sends === undefined
-          ? this.show(t)
-          : `${this.show(t)}, void, ${this.show(sends)}`;
+        sending === undefined
+          ? gives
+          : `${gives}, void, ${sends === undefined ? "void" : this.show(sends)}`;
       found = this.interfaceType(`AsyncGenerator<${shown}>`);
       const next = this.nextResult(t);
       const returns = this.promiseInterface(next);
@@ -4283,6 +4343,8 @@ export class Typing {
       this.setRec(found, ir);
       this.generators.set(key, found);
       this.asyncElements.set(found, t);
+      if (none) this.yieldsNone.add(found);
+      if (unsent) this.unsent.add(found);
       if (sends !== undefined) this.sent.set(found, sends);
     }
     return found;
@@ -4591,7 +4653,7 @@ export class Typing {
       const r = typeof p === "string" ? undefined : this.recRef(p);
       if (r !== undefined && r.kind === "union")
         for (const m of r.members) flattened.push(this.unboxed(m));
-      else flattened.push(this.unboxed(p));
+      else flattened.push(p === "void" ? "null" : this.unboxed(p));
     }
     const allNever = flattened.every((q) => q === "never");
     let flat: Type[] = flattened.filter((p) => p !== "never" || allNever);
@@ -4659,6 +4721,7 @@ export class Typing {
   membersFor(this: Mut<this>, type: Type, union: UnionType): Type[] {
     const members = this.recUnion(union).members.slice();
     if (members.includes(type)) return [type];
+    if (type === "void" && members.includes("null")) return ["null"];
     if (this.boxing) {
       const own = this.unboxed(type);
       const held = members.find((m) => this.unboxed(m) === own);
@@ -6399,6 +6462,20 @@ export class Typing {
     return { name, type, optional };
   }
 
+  // Whether a function giving `from` may be called as one giving `to`.
+  private givesAs(this: Mut<this>, from: Type, to: Type): boolean {
+    return to === "void" || this.resultFits(from, to);
+  }
+
+  // Whether a method giving `from` may stand for one giving `to`. One giving nothing has no result
+  // to read, so it isn't one giving `undefined`.
+  resultFits(this: Mut<this>, from: Type, to: Type): boolean {
+    return (
+      this.fits(from, to) &&
+      (this.lower(from) === "void") === (this.lower(to) === "void")
+    );
+  }
+
   // Whether a value of `from` fits where `to` is declared: the same type, or an object or
   // instance with at least the fields of the object type `to`, each fitting in turn.
   private assumed = new Set<string>();
@@ -6434,6 +6511,9 @@ export class Typing {
       this.sameCallable(from, to)
     )
       return true;
+    // `undefined` is the one value `void` has where a type parameter stands for it.
+    if (from === "null" && target === "void") return true;
+    if (from === "void" && target === "null") return true;
     // Each branch copies only the record it reads, and only once it knows the kind: every branch
     // calls back into `fits` or `lower`, so neither record can be read in place across it.
     const fk = this.kindOf(from);
@@ -6596,7 +6676,7 @@ export class Typing {
             this.sameKept(p, tr.params[i as usize]!) ||
             this.sameCallable(p, tr.params[i as usize]!),
         ) &&
-        (tr.returns === "void" || this.fits(sig.returns, tr.returns)) &&
+        this.givesAs(sig.returns, tr.returns) &&
         caught
       );
     }
@@ -6887,7 +6967,7 @@ export class Typing {
           args: [`${i + 1}`, this.show(p), this.show(to), this.show(q)],
         };
     }
-    if (tr.returns !== "void" && !this.fits(sig.returns, tr.returns))
+    if (!this.givesAs(sig.returns, tr.returns))
       return {
         key: "fit.returns",
         args: [this.show(sig.returns), this.show(to), this.show(tr.returns)],

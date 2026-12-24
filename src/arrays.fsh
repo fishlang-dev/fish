@@ -402,7 +402,7 @@ export class Arrays<H extends CodegenHost> {
     const building =
       method === "map" || method === "filter" || method === "flatMap";
     const out =
-      result === "void" ? "" : this.host.alloca(this.host.llvm(result));
+      method === "forEach" ? "" : this.host.alloca(this.host.llvm(result));
     if (out !== "") this.transfers().own(out, result);
     const [lengthAt, dataAt, length, data, index] = [
       this.host.temp(),
@@ -525,7 +525,7 @@ export class Arrays<H extends CodegenHost> {
       this.host.bodyAt(target).params.length as i64,
     );
     const machine = this.host.inst(target).future;
-    const gives =
+    const ran =
       machine !== undefined
         ? this.started(target, env, slice2, machine)
         : this.transfers().invoke(
@@ -535,6 +535,9 @@ export class Arrays<H extends CodegenHost> {
             exprKey(e),
             new Hooks<H>(undefined, undefined),
           );
+    // One giving what a type parameter standing for `void` does gives the empty value.
+    const gives =
+      ran === undefined && method !== "forEach" ? "zeroinitializer" : ran;
     if (method === "map") {
       // A future is boxed as the `Promise<T>` the array holds.
       const kept = this.host.tables.typing.rec(result as ArrayType).element;
@@ -623,7 +626,7 @@ export class Arrays<H extends CodegenHost> {
       const unstash3 = this.futures().unstash(env, closure);
       this.host.dispose(unstash3, closure);
     }
-    if (result === "void") {
+    if (method === "forEach") {
       this.host.scopes.pop();
       return undefined;
     }

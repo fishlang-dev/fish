@@ -71,6 +71,7 @@ import {
   stringLike,
   stringMethods,
   unnarrowed,
+  voidStands,
   wrapsPlace,
   writtenEmpty,
 } from "./context.fsh";
@@ -1867,6 +1868,12 @@ export class Operations<C extends Context> {
     if (!this.typing().isOption(loweredOption) && part) {
       this.ctx.value(e.right);
       return option;
+    }
+    // A call a chain may skip, giving what a type parameter standing for `void` does, gives nothing
+    // either way.
+    if (loweredOption === "void" && voidStands(this.ctx)) {
+      this.ctx.value(e.right);
+      return "null";
     }
     // An unknown may hold null, and is still an unknown once a default replaces it.
     const unknown = this.typing().isUnknown(option);

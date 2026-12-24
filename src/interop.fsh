@@ -106,6 +106,7 @@ import {
   refName,
   renumbered,
   routerState,
+  voidStands,
   writtenAs,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
@@ -6740,7 +6741,11 @@ export class Interop<C extends Context> {
         callback.start,
         callback.end,
       );
-    if (name === "map" && (gives === "void" || this.typing().holdsRef(gives)))
+    if (
+      name === "map" &&
+      ((gives === "void" && !voidStands(this.ctx)) ||
+        this.typing().holdsRef(gives))
+    )
       throw catalogued(
         "E0506",
         "expr.mapCallbackValue",

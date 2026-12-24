@@ -991,6 +991,127 @@ async function main(): Promise<void> {
 // expect: s1
 // expect: s1
 // expect: 2
+// case: async_generator_void_parameters
+// expect: a
+// expect: b
+// expect: a
+// expect: true
+// expect: none
+// expect: sent
+async function* lines(): AsyncGenerator<string, void, void> {
+  yield "a";
+  await sleep(1);
+  yield "b";
+}
+class Feed<N> {
+  async *first(): AsyncGenerator<string, void, N> {
+    yield "a";
+  }
+}
+async function* asks(): AsyncGenerator<i64, void, string | undefined> {
+  for (let i: i64 = 0; i < 2; i++) {
+    const got = yield i;
+    console.log(got ?? "none");
+  }
+}
+async function show(g: AsyncGenerator<string, void, void>): Promise<void> {
+  for await (const s of g) console.log(s);
+}
+async function main(): Promise<void> {
+  await show(lines());
+  const feed = new Feed<void>();
+  let own = feed.first();
+  const first = await own.next();
+  if (first.done === false) console.log(first.value);
+  console.log((await own.next()).done);
+  let g = asks();
+  await g.next();
+  await g.next();
+  await g.next("sent".slice(0));
+}
+// case: async_generator_delegate_sent
+// expect: name Ada
+// expect: age skipped
+// expect: end done
+function* ask(q: string): Generator<string, void, string | undefined> {
+  const a = yield q;
+  console.log(q, a ?? "skipped");
+}
+async function* form(): AsyncGenerator<string, void, string | undefined> {
+  yield* ask("name");
+  await sleep(1);
+  yield* ask("age");
+  const x = yield "end";
+  console.log("end", x ?? "skipped");
+}
+async function main(): Promise<void> {
+  let f = form();
+  await f.next();
+  await f.next("Ada".slice(0));
+  await f.next();
+  await f.next("done".slice(0));
+}
+// case: async_generator_sent_void_needs_undefined
+// error: its 'next' takes 'string', not 'void'
+async function show(g: AsyncGenerator<string, void, void>): Promise<void> {
+  for await (const s of g) console.log(s);
+}
+async function* asks(): AsyncGenerator<string, void, string> {
+  const x = yield "a";
+  console.log(x);
+}
+async function main(): Promise<void> {
+  await show(asks());
+}
+// case: async_generator_nested_void
+// expect: x
+// expect: 1
+async function* i<T>(f: () => T): AsyncGenerator<T, void, T> {
+  yield f();
+}
+async function* g<T>(
+  f: () => T,
+): AsyncGenerator<AsyncGenerator<T, void, T>, void, T> {
+  yield i<T>(f);
+}
+async function main(): Promise<void> {
+  let n: i64 = 0;
+  for await (const a of g<void>(() => console.log("x")))
+    for await (const v of a) n += 1;
+  console.log(n);
+}
+// case: async_generator_nested_delegate_sent
+// expect: aaaaaaaaaaaaaaaaaaaa
+// expect: sentsentsentsentsent
+// expect: true
+function* i(s: string): Generator<string, void, void> {
+  yield s;
+}
+function* g(): Generator<
+  Generator<string, void, void>,
+  void,
+  string | undefined
+> {
+  const r = yield i("a".repeat(20));
+  console.log(r ?? "none");
+}
+async function* h(): AsyncGenerator<
+  Generator<string, void, void>,
+  void,
+  string | undefined
+> {
+  yield* g();
+}
+async function main(): Promise<void> {
+  let it = h();
+  const a = await it.next();
+  if (a.done === false) {
+    let k = a.value;
+    for (const v of k) console.log(v);
+  }
+  const r = await it.next("sent".repeat(5));
+  console.log(r.done);
+}
 // case: async_generator_yields_two_generators
 async function* a(): AsyncGenerator<i64> {
   yield 1;

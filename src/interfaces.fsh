@@ -89,7 +89,7 @@ export function familyMismatch(
   if (
     !members
       .typing()
-      .fits(givenReplaced, members.typingView().rec(family).returns)
+      .resultFits(givenReplaced, members.typingView().rec(family).returns)
   )
     return `it returns '${members.typingView().show(givenReplaced)}', where '${members.typingView().show(family)}' returns '${members.typingView().show(members.typingView().rec(family).returns)}'`;
   return undefined;
@@ -279,6 +279,13 @@ function check(
         members.typing().lower(t.sends) !== members.typing().lower(sends))
     )
       return `its 'next' takes ${t.sends === undefined ? "nothing" : `'${members.typingView().show(t.sends)}'`}, not '${members.typingView().show(sends)}'`;
+    // One sent `void` is resumed with nothing, so it takes only one that allows it.
+    if (
+      members.typingView().sentVoid(trait) &&
+      t.sends !== undefined &&
+      !members.typing().hasUndefined(t.sends)
+    )
+      return `its 'next' takes '${members.typingView().show(t.sends)}', not 'void'`;
     // What the last `next()` gives is part of its result's layout, so it must match exactly.
     const returned = members.typingView().generatorReturns(trait);
     const returnedNow =
@@ -304,7 +311,7 @@ function check(
       return undefined;
     return members.typing().lower(t.yields) === members.typing().lower(element)
       ? undefined
-      : `it yields '${members.typingView().show(t.yields)}', not '${members.typingView().show(element)}'`;
+      : `it yields '${members.typingView().show(t.yields)}', not '${members.typingView().yieldsVoid(trait) ? "void" : members.typingView().show(element)}'`;
   }
   const c =
     t !== undefined && t.kind === "class"
@@ -632,7 +639,7 @@ function returnsFit(
       : members.typingView().rec(expected);
   return r?.kind === "interface"
     ? unsatisfied(actual, expected as InterfaceType, members, at) === undefined
-    : members.typing().fits(actual, expected);
+    : members.typing().resultFits(actual, expected);
 }
 
 // The catalog's message `key`: the member `name` of `trait` is missing in `type`.

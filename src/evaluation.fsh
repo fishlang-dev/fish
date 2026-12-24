@@ -364,6 +364,7 @@ export class Evaluation<H extends CodegenHost> {
         // An optional interface parameter a call left out is only ever empty.
         if (this.host.valueType(e.expr) === "null") {
           this.host.value(e.expr, false);
+          if (this.host.typeAt(e) === "void") return "zeroinitializer";
           new Lowering(this.host).panicIf(
             "true",
             e.reason ?? "called `Option::unwrap()` on a `None` value",
@@ -716,6 +717,8 @@ export class Evaluation<H extends CodegenHost> {
         const folded = this.folded(e);
         if (folded !== undefined) return folded;
         const result = this.transfers().call(e);
+        if (result === undefined && this.host.typeAt(e) === "void")
+          return "zeroinitializer";
         if (result === undefined || result === "") {
           assert(false, "internal error: void call used as a value");
           return "undef";
@@ -725,7 +728,8 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "unary": {
-        if (e.op === "await") return this.futures().awaitFuture(e)!;
+        if (e.op === "await")
+          return this.futures().awaitFuture(e) ?? "zeroinitializer";
         const type = this.host.typeAt(e)!;
         // A negative literal is a constant, which may be the type's minimum.
         if (
@@ -911,6 +915,13 @@ export class Evaluation<H extends CodegenHost> {
           const lowered = this.host.tables.typing.lower(
             this.host.valueType(e.left),
           );
+          // One that can only be absent, as a type parameter standing for `void` leaves it.
+          if (lowered === "null" || lowered === "void") {
+            this.host.value(e.left, false);
+            return this.host.needsDrop(this.host.typeAt(e)!)
+              ? this.transfers().owned(e.right)
+              : this.host.value(e.right, false);
+          }
           if (!this.host.tables.typing.isOption(lowered))
             return this.transfers().owned(e.left);
         }

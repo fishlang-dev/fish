@@ -284,12 +284,10 @@ export class Invocation<H extends CodegenHost> {
     const getter = this.host.callOf(e);
     if (getter !== undefined) {
       const thisPointer2 = this.thisPointer(getter, e.object);
-      const invoke2 = this.transfers().invoke(
-        getter,
-        thisPointer2,
-        [],
-        exprKey(e),
-      )!;
+      // One giving nothing gives what a type parameter standing for `void` does.
+      const invoke2 =
+        this.transfers().invoke(getter, thisPointer2, [], exprKey(e)) ??
+        "zeroinitializer";
       const part = this.host.inst(getter).returns;
       const get3 = this.host.typeAt(e)!;
       return this.transfers().resultAs(invoke2, part, get3, {
