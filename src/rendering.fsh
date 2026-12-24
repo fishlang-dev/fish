@@ -45,6 +45,33 @@ import { Cells } from "./cells.fsh";
 import { Invocation } from "./invocation.fsh";
 import { Glue } from "./glue.fsh";
 
+// The kinds of JSON value a type can start with, a bit each, as fsh_json_kind in the runtime gives
+// them for a byte.
+const JSON_OBJECT: usize = 1;
+const JSON_ARRAY: usize = 2;
+const JSON_STRING: usize = 4;
+const JSON_NUMBER: usize = 8;
+const JSON_BOOL: usize = 16;
+const JSON_NULL: usize = 32;
+// Added to a field's kinds when an object can't leave it out.
+const JSON_NEEDED: usize = 64;
+
+// A number as the runtime's fsh_json_count reads it: six bits a character, the lowest first, with
+// 64 added to each but the last.
+function jsonCount(n: usize): string {
+  let out = "";
+  let left = n;
+  while (left >= 64) {
+    out += String.fromCharCode((64 + (left % 64)) as u16);
+    left = left / 64;
+  }
+  return out + String.fromCharCode(left as u16);
+}
+
+function jsonNamed(text: string): string {
+  return jsonCount(new TextEncoder().encode(text).length) + text;
+}
+
 // Values as text and back: printing and inspecting values, JS text, error trees, and reading
 // JSON into a type.
 export class Rendering<H extends CodegenHost> {
@@ -2141,14 +2168,110 @@ export class Rendering<H extends CodegenHost> {
     return agg;
   }
 
-  // A union's value: each member tried in turn from the same place, the first that reads
-  // winning; when none does, the error kept is from the one that read furthest. An enum's
-  // members are read together, tagged as the enum is.
+  // The kinds of JSON value `t` is read from.
+  jsonStarts(this: Mut<this>, t: Type): usize {
+    const type = this.host.tables.typing.lower(t);
+    if (type === "null") return JSON_NULL;
+    if (type === "boolean") return JSON_BOOL;
+    if (type === "string") return JSON_STRING;
+    if (typeof type === "string") return JSON_NUMBER;
+    const r = this.host.tables.typing.rec(type);
+    if (r.kind === "literal")
+      return typeof r.value === "string"
+        ? JSON_STRING
+        : typeof r.value === "boolean"
+          ? JSON_BOOL
+          : JSON_NUMBER;
+    if (r.kind === "brand") return this.jsonStarts(r.base);
+    if (r.kind === "recursive") return this.jsonStarts(r.of);
+    if (r.kind === "variant") return JSON_STRING | JSON_OBJECT;
+    if (r.kind === "union") {
+      let kinds: usize = 0;
+      for (const m of r.members) kinds = kinds | this.jsonStarts(m);
+      return kinds;
+    }
+    if (
+      r.kind === "array" ||
+      r.kind === "fixed" ||
+      (r.kind === "object" && this.host.tables.typing.isTuple(type))
+    )
+      return JSON_ARRAY;
+    return JSON_OBJECT;
+  }
+
+  // The literals a value of `t` must be one of, each as its kind and text, or none when it may
+  // be another value.
+  jsonLiterals(this: Mut<this>, t: Type): string[] {
+    const type = this.host.tables.typing.lower(t);
+    if (type === "null") return [jsonCount(JSON_NULL) + jsonNamed("null")];
+    if (typeof type === "string") return [];
+    const r = this.host.tables.typing.rec(type);
+    if (r.kind === "literal") {
+      const text =
+        typeof r.value === "string" ? `${r.value}` : literalText(r.value);
+      return [jsonCount(this.jsonStarts(type)) + jsonNamed(text)];
+    }
+    let out: string[] = [];
+    if (r.kind === "union")
+      for (const m of r.members) {
+        const of = this.jsonLiterals(m);
+        if (of.length === 0) return [];
+        out.push(...of);
+      }
+    return out;
+  }
+
+  // What the runtime needs to rule out members of a union before one is read, in the form its
+  // fsh_json_look reads: the kinds of value each starts with and an object's fields. `id` is the
+  // union's own, so that no two share a description's address.
+  unionParts(this: Mut<this>, members: Ref<Type[]>, id: string): string {
+    let out = jsonCount(members.length);
+    for (const m of members) {
+      let body = "";
+      let count: usize = 0;
+      for (const f of this.jsonFieldsRead(m)) {
+        if (f.skip === true) continue;
+        count++;
+        const lower = this.host.tables.typing.lower(f.type);
+        const needed =
+          f.fallback === undefined && !this.host.tables.typing.isOption(lower);
+        const literals = this.jsonLiterals(f.type);
+        body +=
+          jsonCount(this.jsonStarts(f.type) | (needed ? JSON_NEEDED : 0)) +
+          jsonCount(literals.length) +
+          jsonNamed(f.name) +
+          literals.join("");
+      }
+      out += jsonCount(this.jsonStarts(m)) + jsonNamed(jsonCount(count) + body);
+    }
+    return out + id;
+  }
+
+  // The fields readObject reads `t` by, when that is how it is read.
+  jsonFieldsRead(this: Mut<this>, t: Type): JsonField[] {
+    const type = this.host.tables.typing.lower(t);
+    if (typeof type === "string") return [];
+    const r = this.host.tables.typing.rec(type);
+    if (r.kind === "recursive") return this.jsonFieldsRead(r.of);
+    if (r.kind === "class")
+      return this.host.jsonFields(type as ClassType, true, true);
+    let fields: JsonField[] = [];
+    if (r.kind === "object" && !this.host.tables.typing.isTuple(type))
+      for (let i: usize = 0; i < r.fields.length; i++)
+        fields.push({
+          name: r.fields[i]!.name,
+          type: r.fields[i]!.type,
+          path: [i],
+        });
+    return fields;
+  }
+
+  // A union's value: each member that could be the one tried in turn from the same place, the
+  // first that reads winning; when none does, the error kept is from the one that read furthest.
+  // The runtime picks the member to try, `next`. An enum's members are read together, tagged as
+  // the enum is.
   readMember(this: Mut<this>, r: string, t: UnionType): string {
-    const mark = this.host.alloca("[3 x i64]");
     const result = this.host.alloca(this.host.llvm(t));
-    const done = this.host.label();
-    this.host.emit(`call void @fsh_rt_json_save(ptr ${r}, ptr ${mark})`);
     // Each member in order, an enum's members together where its first one is.
     let groups = new Map<string, Type[]>();
     let parts: { member: Type; group: string }[] = [];
@@ -2167,24 +2290,78 @@ export class Rendering<H extends CodegenHost> {
       }
       groups.set(variant.enum, [...groups.get(variant.enum)!, m]);
     }
-    for (const part of parts) {
-      const m =
-        part.group === ""
-          ? part.member
-          : this.host.tables.typing.unionType([...groups.get(part.group)!]);
+    const members = parts.map((part) =>
+      part.group === ""
+        ? part.member
+        : this.host.tables.typing.unionType([...groups.get(part.group)!]),
+    );
+    const described = this.host.tables.typing.described(t);
+    const id = this.host.stableId("json.union", described, typeOwner(t));
+    const parted = this.unionParts(members, id);
+    const of = this.host.cString(parted);
+    const what = this.host.cString(this.host.tables.typing.show(t));
+    // The runtime's fsh_json_union: 88 bytes, then one for each member.
+    const state = this.host.alloca(`[${11 + (members.length + 7) / 8} x i64]`);
+    const next = this.host.alloca("i32");
+    const [first, head, passed, lost, failed, done] = [
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(
+      `${first} = call i32 @fsh_rt_json_union(ptr ${r}, ptr ${state}, ptr ${of}, ptr ${what})`,
+    );
+    this.host.emit(`store i32 ${first}, ptr ${next}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const reads = members.map(() => this.host.label());
+    const at = this.host.temp();
+    this.host.emit(`${at} = load i32, ptr ${next}`);
+    this.host.emit(
+      `switch i32 ${at}, label %${failed} [ ${reads.map((l, i) => `i32 ${i}, label %${l}`).join(" ")} i32 ${members.length}, label %${passed} ]`,
+    );
+    for (let i: usize = 0; i < members.length; i++) {
+      const m = members[i]!;
+      this.host.startBlock(reads[i]!);
       const [ok, v] = this.jsonRead(r, m);
-      const [won, lost] = [this.host.label(), this.host.label()];
+      const [won, again, kept] = [
+        this.host.label(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      const [keep, drop] = [this.host.label(), this.host.label()];
       this.host.emit(`br i1 ${ok}, label %${won}, label %${lost}`);
       this.host.startBlock(won);
-      this.host.emit(`call void @fsh_rt_json_forget(ptr ${r})`);
+      this.host.emit(
+        `${again} = call i32 @fsh_rt_json_won(ptr ${r}, ptr ${state}, ptr ${of})`,
+      );
+      this.host.emit(`${kept} = icmp slt i32 ${again}, 0`);
+      this.host.emit(`br i1 ${kept}, label %${keep}, label %${drop}`);
+      this.host.startBlock(drop);
+      this.host.dispose(v, m);
+      this.host.emit(`store i32 ${again}, ptr ${next}`);
+      this.host.emit(`br label %${head}`);
+      this.host.startBlock(keep);
       const line = `store ${this.host.llvm(t)} ${this.host.convert(v, m, t)}, ptr ${result}`;
       this.host.emit(line);
       this.host.emit(`br label %${done}`);
-      this.host.startBlock(lost);
-      this.host.emit(`call void @fsh_rt_json_restore(ptr ${r}, ptr ${mark})`);
     }
-    const line2 = `call void @fsh_rt_json_settle(ptr ${r}, ptr ${mark}, ptr ${this.host.cString(this.host.tables.typing.show(t))})`;
-    this.host.emit(line2);
+    // A value a dry run passed over stands as a union holding no member, which dropping leaves alone.
+    this.host.startBlock(passed);
+    this.host.emit(`store ${this.host.llvm(t)} zeroinitializer, ptr ${result}`);
+    this.host.emit(`store i32 -1, ptr ${result}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(lost);
+    const another = this.host.temp();
+    this.host.emit(
+      `${another} = call i32 @fsh_rt_json_lost(ptr ${r}, ptr ${state}, ptr ${of}, ptr ${what})`,
+    );
+    this.host.emit(`store i32 ${another}, ptr ${next}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(failed);
     this.host.emit("ret i1 false");
     this.host.startBlock(done);
     const v = this.host.temp();

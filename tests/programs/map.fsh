@@ -490,3 +490,26 @@ function main() {
   const groups = new Map<string, i64[]>();
   groups.get("a")!.push(1);
 }
+// case: map_keys_picked_to_share_a_hash
+// Strings alike but for the last byte of each eight, and pairs whose second part undoes the first
+// under a hash that isn't keyed: a table whose slots could be told from outside takes seconds.
+// expect: 200000 true
+// expect: 40000 true
+function main() {
+  const letters =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  let keys: string[] = [];
+  for (let i = 0; i < 200000; i++)
+    keys.push(
+      `aaaaaaa${letters.charAt(i % 64)}aaaaaaa${letters.charAt((i / 64) % 64)}aaaaaaa${letters.charAt(i / 4096)}`,
+    );
+  let started = performance.now();
+  let names = new Set<string>();
+  for (const k of keys) names.add(k);
+  console.log(names.size, performance.now() - started < 1500);
+  started = performance.now();
+  let pairs = new Map<[i64, i64], i64>();
+  for (let i = 0; i < 40000; i++)
+    pairs.set([i, i.wrappingMul(-7046029254386353131) ^ 12345], i);
+  console.log(pairs.size, performance.now() - started < 1500);
+}

@@ -1235,3 +1235,90 @@ function main() {
     console.log(e.message);
   }
 }
+
+// case: json_recursive_union_time
+// Each level's members are told apart only after the level inside it, so trying each member in full
+// would take twice as long for every level more.
+// expect: tagged ok true
+// expect: escaped ok true
+// expect: twice ok true
+// expect: untagged ok true
+// expect: alike ok true
+// expect: missing missing field 'kind' at $.child true
+// expect: cut Unexpected end of JSON input true
+// expect: bad expected "b" at $.child.kind true
+type Tagged =
+  { child: Tagged | null; kind: "a" } | { child: Tagged | null; kind: "b" };
+type Untagged = { c: Untagged | null; x: i64 } | { c: Untagged | null; y: i64 };
+type Alike = { c: Alike | null; v: i64[] } | { c: Alike | null; v: string[] };
+function read<T>(name: string, open: string, close: string, last: string) {
+  const text = open.repeat(200) + "null" + close.repeat(199) + last;
+  const started = performance.now();
+  let result = "ok";
+  try {
+    const _read = JSON.parse<T>(text);
+  } catch (e) {
+    result = e.message
+      .replaceAll(".child.child", "")
+      .replaceAll("$.child.child", "$");
+  }
+  console.log(name, result, performance.now() - started < 1500);
+}
+function main() {
+  const kind = ',"kind":"b"}';
+  read<Tagged>("tagged", '{"child":', kind, kind);
+  read<Tagged>("escaped", '{"child":', ',"kin\\u0064":"\\u0062"}', kind);
+  read<Tagged>("twice", '{"kind":"b","child":', kind, kind);
+  read<Untagged>("untagged", '{"c":', ',"y":3}', ',"y":3}');
+  read<Alike>("alike", '{"c":', ',"v":["a"]}', ',"v":["a"]}');
+  read<Tagged>("missing", '{"child":', "}", kind);
+  read<Tagged>("cut", '{"child":', kind, "");
+  read<Tagged>("bad", '{"child":', ',"kind":"c"}', kind);
+}
+
+// case: json_union_members_ruled_out
+// What decides a member is only how long it takes to find: the first that reads still wins, and
+// when none does the error is still that of the one which read furthest.
+// expect: {"kind":1,"v":[true]}
+// expect: {"kind":2,"v":["x"]}
+// expect: {"kind":true,"v":null}
+// expect: {"kind":null}
+// expect: {"kind":null}
+// expect: {"a":1,"b":2}
+// expect: {"a":"s"}
+// expect: expected i64 at $.b
+// expect: missing field 'b' at $
+// expect: expected 1 at $.kind
+// expect: expected string at $.v[1]
+// expect: expected boolean at $.v[0]
+// expect: Unexpected token ] in JSON at position 11
+// expect: expected null at $.kind
+type Keyed =
+  | { kind: 1; v: boolean[] }
+  | { kind: 2; v: string[] }
+  | { kind: true; v: null }
+  | { kind: null; v?: i64 };
+type Loose = { a: i64; b: i64 } | { a: string };
+function read<T>(text: string) {
+  try {
+    console.log(JSON.stringify(JSON.parse<T>(text)));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function main() {
+  read<Keyed>('{"v":[true],"kind":1.0}');
+  read<Keyed>('{"v":[ "x" ] , "\\u006bind" : 2 , "else": {"kind":1}}');
+  read<Keyed>('{"v":null,"kind":true}');
+  read<Keyed>('{"kind":null}');
+  read<Keyed>('{"v":null,"kind":null}');
+  read<Loose>('{"a":1,"b":2}');
+  read<Loose>('{"b":2,"a":"s"}');
+  read<Loose>('{"a":1,"b":"2"}');
+  read<Loose>('{"a":1}');
+  read<Keyed>('{"kind":1,"kind":3}');
+  read<Keyed>('{"v":["a",1],"kind":2}');
+  read<Keyed>('{"kind":1,"v":["a"]}');
+  read<Keyed>('{"v":[true,],"kind":1}');
+  read<Keyed>('{"v":7,"kind":"no"}');
+}
