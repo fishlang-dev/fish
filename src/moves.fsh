@@ -282,6 +282,8 @@ const ARRAY_CALLBACKS = new Set(["map", "reduce", "reduceRight"]);
 // starts, a holder gathering what it will hold from twice this by its own id, and `this`'s
 // holder at three times this, above any variable's id.
 const SYNTHETIC: usize = 1_000_000_000_000;
+// Where the keys of the loans on what a choice gives begin, past those of a value's own parts.
+const GIVEN: usize = 4096;
 // A last use after every other, for what stays held to the end of the body.
 const FOREVER: f64 = 1e300;
 // The place a temporary or a copy stands for: a reference into one can't be returned.
@@ -1217,41 +1219,99 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return false;
   }
 
-  // Lends mutably to each name a pattern binds to a copy of a `Mut` the part of `place` it is in,
-  // which every one of them must find free before any holds it.
+  // Lends mutably to each name a pattern binds to a copy of a `Mut` the part of the subject it is
+  // in, wherever the subject may be, which every one of them must find free before any holds it.
+  // Another name an `@` gives that part, or what it is in, reaches the same `Mut`, so the name is
+  // lent the part through that one too.
   /** @throws {CompileError} */
   private lendMuts(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     p: Ref<Pattern>,
     subject: Ref<Expr>,
-    place: string,
+    places: Ref<string[]>,
   ): void {
+    let named: [LocalId, string][] = [];
+    this.mutNames(cx, p, "", named);
     let muts: [LocalId, string][] = [];
-    this.mutNames(cx, p, place, muts);
+    for (const place of places)
+      for (const [name, part] of named) muts.push([name, `${place}${part}`]);
     const spot = this.spot(cx, subject);
     for (const [, part] of muts) this.free(cx, part, spot, "lend mutably");
+    this.namedTwice(cx, p, muts);
+    let i: usize = 0;
     for (const [name, part] of muts) {
       if (this.state === null) return;
       if (cx.instance.captures !== undefined) this.lentOn.add(part);
-      const key = -(cx.tables.arenas.localOf(name).id as f64) - 1_000_000;
-      this.state.loans.set(key, {
+      this.state.loans.set(this.patternKey(cx, name, i), {
         place: part,
         mutable: true,
         start: subject.start,
         end: subject.end,
         holders: new Set<LocalId>([name]),
       });
+      i++;
     }
   }
 
-  // The names of a pattern met at `place` that copy a `Mut` out of it, each with where it is.
+  // The key of the i-th loan a pattern's name holds of its own on the subject, or on another name.
+  private patternKey(cx: Ref<MoveCx<T, B, I>>, name: LocalId, i: usize): f64 {
+    const id = cx.tables.arenas.localOf(name).id as f64;
+    return -partKey(id as usize, i) - 1_000_000;
+  }
+
+  // Adds, for each `@` in a pattern, every `Mut` a name on one side copies, as the names on the
+  // other side reach it.
+  private namedTwice(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    p: Ref<Pattern>,
+    out: Mut<[LocalId, string][]>,
+  ): void {
+    const info = cx.instance.patterns.getById(p.id);
+    if (info === undefined) return;
+    if (info.kind === "at") {
+      let left: [LocalId, string][] = [];
+      let right: [LocalId, string][] = [];
+      this.mutNames(cx, info.pattern, "", left, true);
+      this.mutNames(cx, info.target, "", right, true);
+      for (const [a, at] of left)
+        for (const [b, bt] of right) {
+          const x = cx.tables.arenas.localOf(a);
+          const y = cx.tables.arenas.localOf(b);
+          if (bt.startsWith(at) && this.mutHeld(cx, y.type))
+            out.push([b, `${x.id}${bt.slice(at.length as i64)}`]);
+          if (at.startsWith(bt) && this.mutHeld(cx, x.type))
+            out.push([a, `${y.id}${at.slice(bt.length as i64)}`]);
+        }
+      this.namedTwice(cx, info.pattern, out);
+      this.namedTwice(cx, info.target, out);
+    } else if (info.kind === "or")
+      for (const alt of info.alternatives) this.namedTwice(cx, alt, out);
+    else if (info.kind === "some" || info.kind === "typed")
+      this.namedTwice(cx, info.arg, out);
+    else if (info.kind === "object")
+      for (const [, sub] of info.fields) this.namedTwice(cx, sub, out);
+    else if (info.kind === "array")
+      for (const item of info.items) this.namedTwice(cx, item, out);
+    else if (info.kind === "variant")
+      for (const arg of info.args) this.namedTwice(cx, arg, out);
+  }
+
+  // Whether a type is a `Mut`, or an Option of one.
+  private mutHeld(cx: Ref<MoveCx<T, B, I>>, type: Type): boolean {
+    return this.refMutability(cx, type) === true;
+  }
+
+  // The names of a pattern met at `place` that copy a `Mut` out of it, each with where it is; and
+  // with `whole`, those lent a part that holds one.
   private mutNames(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     p: Ref<Pattern>,
     place: string,
     out: Mut<[LocalId, string][]>,
+    whole = false,
   ): void {
     const info = cx.instance.patterns.getById(p.id);
     if (info === undefined) return;
@@ -1260,34 +1320,35 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const local = cx.instance.locals.getById(p.id);
         if (local === undefined) return;
         const type = cx.tables.arenas.localOf(local).type;
-        const ref = this.isRef(cx, type)
-          ? type
-          : cx.tables.typing.optionRef(type);
-        if (ref !== undefined && cx.tables.typing.rec(ref as RefType).mutable)
+        if (
+          this.mutHeld(cx, type) ||
+          (whole && cx.tables.typing.holdsMut(this.deref(cx, type)))
+        )
           out.push([local, place]);
         return;
       }
       case "or":
-        for (const alt of info.alternatives) this.mutNames(cx, alt, place, out);
+        for (const alt of info.alternatives)
+          this.mutNames(cx, alt, place, out, whole);
         return;
       case "at":
-        this.mutNames(cx, info.pattern, place, out);
-        this.mutNames(cx, info.target, place, out);
+        this.mutNames(cx, info.pattern, place, out, whole);
+        this.mutNames(cx, info.target, place, out, whole);
         return;
       case "some":
       case "typed":
-        this.mutNames(cx, info.arg, place, out);
+        this.mutNames(cx, info.arg, place, out, whole);
         return;
       case "object":
         for (const [key, sub] of info.fields)
-          this.mutNames(cx, sub, `${place}.${key}`, out);
+          this.mutNames(cx, sub, `${place}.${key}`, out, whole);
         return;
       case "array":
         for (const item of info.items)
-          this.mutNames(cx, item, `${place}.[]`, out);
+          this.mutNames(cx, item, `${place}.[]`, out, whole);
         return;
       case "variant":
-        for (const arg of info.args) this.mutNames(cx, arg, place, out);
+        for (const arg of info.args) this.mutNames(cx, arg, place, out, whole);
         return;
       default:
         return;
@@ -1310,7 +1371,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
     for (const local of bound)
       this.revive(cx, String(cx.tables.arenas.localOf(local).id));
-    if (place !== undefined) this.lendMuts(cx, e.pattern, e.expr, place);
+    const places = this.givenPlaces(cx, e.expr);
+    this.lendMuts(cx, e.pattern, e.expr, places);
     for (const holder of bound) {
       const type = cx.tables.arenas.localOf(holder).type;
       if (!cx.tables.typing.holdsRef(type)) continue;
@@ -1319,7 +1381,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.isRef(cx, type) &&
         place !== undefined &&
         this.state !== null &&
-        this.state.loans.get(key)?.mutable !== true
+        !this.mutHeld(cx, type)
       )
         this.state.loans.set(key, {
           place,
@@ -1691,6 +1753,25 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           // Over a temporary, the variable refers into it, and it is dropped as the loop ends.
           this.lendTemporary(s, each);
         }
+        // Through a `Mut` in whichever holder a choice gives, the loop reads that holder's array.
+        let read: f64[] = [];
+        if (place === undefined && !text)
+          for (const given of this.givenPlaces(cx, s.right)) {
+            const spot = this.spot(cx, s.right);
+            this.free(cx, given, spot, "lend");
+            const key = partKey(s.right.start, read.length);
+            read.push(key);
+            if (this.state !== null)
+              this.state.loans.set(key, {
+                place: given,
+                mutable: false,
+                start: s.right.start,
+                end: s.right.end,
+                holders: new Set(),
+                call: "the loop",
+                loop: true,
+              });
+          }
         // Each pass may end the loop, like a condition that may be false. Each pass gives a
         // string's variable a new string, and a Channel's the value it received, which it owns.
         const revived = owning
@@ -1718,6 +1799,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.state.loans.get(s.right.start as f64)?.loop === true
         )
           this.state.loans.delete(s.right.start as f64);
+        for (const key of read)
+          if (this.state !== null) this.state.loans.delete(key);
         const done = this.loopHolders.get(s.id);
         if (done !== undefined) this.release(cx, done);
         this.release(cx, each);
@@ -2188,6 +2271,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind !== "match") return;
     this.expr(cx, e.subject);
     const place = this.key(cx, e.subject);
+    const places = this.givenPlaces(cx, e.subject);
     const subjectType = cx.instance.types.get(e.subject);
     const freshSubject =
       place === undefined &&
@@ -2220,8 +2304,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (cx.tables.typing.holdsRef(cx.tables.arenas.localOf(l).type))
             borrowing.push(l);
         let pointing: LocalId[] = [];
-        if (place !== undefined)
-          this.lendMuts(cx, arm.pattern, e.subject, place);
+        this.lendMuts(cx, arm.pattern, e.subject, places);
         for (const holderId of borrowing) {
           const byRef = this.isRef(cx, cx.tables.arenas.localOf(holderId).type);
           const key =
@@ -2230,7 +2313,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             byRef &&
             place !== undefined &&
             this.state !== null &&
-            this.state.loans.get(key)?.mutable !== true
+            !this.mutHeld(cx, cx.tables.arenas.localOf(holderId).type)
           )
             this.state.loans.set(key, {
               place,
@@ -2258,6 +2341,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const borrowsSubject =
             byRef && (patType === undefined || patType !== localType);
           if (freshSubject && borrowsSubject) pointing.push(holderId);
+          // A name lent part of a holder a choice gave reaches the `Mut` still in that holder.
+          if (place === undefined && !this.mutHeld(cx, localType))
+            for (let i: usize = 0; i < places.length; i++)
+              if (this.state !== null)
+                this.state.loans.set(this.patternKey(cx, holderId, i), {
+                  place: places[i]!,
+                  mutable: false,
+                  start: e.subject.start,
+                  end: e.subject.end,
+                  holders: new Set([holderId]),
+                });
           if (freshSubject && borrowsSubject && this.state !== null) {
             this.state.loans.set(key - 0.5, {
               place: subjectPlace,
@@ -3344,11 +3438,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind === "conditional") {
       if (cx.instance.types.has(e.then)) this.lentInto(cx, e.then, out);
       if (cx.instance.types.has(e.else)) this.lentInto(cx, e.else, out);
+      const mutable = this.refMutability(cx, lentAs);
+      this.givenInto(cx, e, mutable, out);
       return;
     }
     if (e.kind === "binary" && this.choosing(cx, e)) {
       this.lentInto(cx, e.left, out);
       this.lentInto(cx, e.right, out);
+      const mutable = this.refMutability(cx, lentAs);
+      this.givenInto(cx, e, mutable, out);
       return;
     }
     // A literal lends what each of its parts does, nested literals included.
@@ -3379,6 +3477,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           });
       return;
     }
+    // A `Mut` read out of whichever holder a choice gives, or copied with what it is in, is still
+    // there, so each holder lends its own.
+    const read = cx.instance.types.get(e);
+    const copied =
+      this.refMutability(cx, lentAs ?? read) ??
+      (read !== undefined && cx.tables.typing.holdsMut(read)
+        ? true
+        : undefined);
+    this.givenInto(cx, e, copied, out);
     // A field, element or unwrapped Option of a returned reference reaches into what that
     // reference borrows, so it lends what the reference does.
     if (
@@ -3442,6 +3549,52 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (place === undefined || ref === undefined || (held === false && !whole))
       return;
     out.push({ place, at: this.spot(cx, e), mutable: ref });
+  }
+
+  // Adds each place a choice may give, lent `mutable`, but none for a value that lends nothing.
+  private givenInto(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    mutable: boolean | undefined,
+    out: Mut<Part[]>,
+  ): void {
+    if (mutable === undefined || this.key(cx, e) !== undefined) return;
+    for (const place of this.givenPlaces(cx, e))
+      if (!out.some((p) => p.place === place))
+        out.push({ place, at: this.spot(cx, e), mutable });
+  }
+
+  // `givenInto`, lent to a holder that doesn't hold the place yet.
+  /** @throws {CompileError} */
+  private lendGiven(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+    mutable: boolean | undefined,
+  ): void {
+    let parts: Part[] = [];
+    this.givenInto(cx, e, mutable, parts);
+    for (let i: usize = 0; i < parts.length; i++) {
+      if (this.state === null) return;
+      const p: Ref<Part> = parts[i]!;
+      let held = false;
+      for (const l of this.state.loans.values())
+        if (l.place === p.place && l.holders.has(holder)) held = true;
+      if (!held)
+        this.lend(
+          cx,
+          p.place,
+          p.mutable,
+          p.at,
+          holder,
+          undefined,
+          undefined,
+          p.at.start,
+          partKey(p.at.start, i + GIVEN),
+        );
+    }
   }
 
   // Whether the place `e` is lent whole, as `lentAs`.
@@ -3568,6 +3721,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
     const before = out.length;
     this.lentInto(cx, s, out);
+    if (!this.isRef(cx, cx.instance.types.get(s)!))
+      this.givenInto(cx, s, mutable, out);
     if (out.length === before) this.choiceInto(cx, s, out);
     if (
       out.length > before ||
@@ -3898,6 +4053,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       parts = this.lent(cx, object);
       this.choiceInto(cx, object, parts);
     }
+    if (object !== undefined && place === undefined && parts.length === 0)
+      for (const p of this.givenPlaces(cx, storedIn(object)))
+        parts.push({ place: p, at: this.spot(cx, object), mutable: true });
     for (let i: usize = 0; i < parts.length; i++)
       this.lend(
         cx,
@@ -3944,7 +4102,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       for (let i: usize = 0; i < through.n; i++)
         this.state.loans.delete(partKey(e.end, i));
     if (object !== undefined && changes) {
-      if (this.state !== null) this.state.loans.delete(object.start as f64);
+      if (this.state !== null) {
+        this.state.loans.delete(object.start as f64);
+        for (let i: usize = 0; i < parts.length; i++)
+          this.state.loans.delete(partKey(parts[i]!.at.start, i));
+      }
       this.change(cx, object);
     }
     if (
@@ -5134,11 +5296,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind === "conditional") {
       if (cx.instance.types.has(e.then)) this.hold(cx, holder, e.then);
       if (cx.instance.types.has(e.else)) this.hold(cx, holder, e.else);
+      const mutable = this.refMutability(cx, heldAs);
+      this.lendGiven(cx, holder, e, mutable);
       return;
     }
     if (e.kind === "binary" && this.choosing(cx, e)) {
       this.hold(cx, holder, e.left);
       this.hold(cx, holder, e.right);
+      const mutable = this.refMutability(cx, heldAs);
+      this.lendGiven(cx, holder, e, mutable);
       return;
     }
     if (this.lentTemporary(cx, outer))
@@ -5189,9 +5355,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         } else if (
           cx.tables.typing.holdsRef(t) &&
           (this.isRef(cx, t) || this.key(cx, s) === undefined)
-        )
+        ) {
           this.hold(cx, holder, s);
-        else if (this.key(cx, s) !== undefined) {
+          const shared = this.isRef(cx, result) && this.takenShared(cx, e, s);
+          if (!this.isRef(cx, t))
+            this.lendGiven(cx, holder, s, mutable && !shared);
+        } else if (this.key(cx, s) !== undefined) {
           const place = this.key(cx, s)!;
           const at = this.spot(cx, s);
           const shared = this.isRef(cx, result) && this.takenShared(cx, e, s);
@@ -5294,6 +5463,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         }
       } else {
         this.lendTo(cx, holder, outer);
+        // A holder copied out through a reference leaves its `Mut` in the one referred to.
+        const place = this.key(cx, e);
+        if (
+          place !== undefined &&
+          this.isRef(cx, type) &&
+          cx.tables.typing.holdsMut(to)
+        ) {
+          const at = this.spot(cx, e);
+          this.lend(cx, place, true, at, holder);
+        }
         this.inherit(cx, holder, e);
       }
       return;
@@ -8122,10 +8301,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     changed: Ref<Expr>,
     at: usize,
   ): void {
-    const place = this.key(cx, changed);
-    if (place === undefined) return;
     const at2 = this.spot(cx, changed);
-    this.free(cx, place, at2, "change", at);
+    for (const place of this.givenPlaces(cx, changed))
+      this.free(cx, place, at2, "change", at);
   }
 
   // Assigning a place gives it a value again, along with everything inside it, but nothing
@@ -8514,6 +8692,61 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return object === undefined
       ? undefined
       : this.placeOf(cx, e, `${object}.${e.name}`);
+  }
+
+  // Every place `e` may name: its own, or, through a choice between holders of a `Mut`, the one in
+  // each holder, since a copy of a holder reaches what the `Mut` still in it does.
+  givenPlaces(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+  ): string[] {
+    const own = this.key(cx, e);
+    let out: string[] = [];
+    if (own !== undefined) out.push(own);
+    else this.choicePlaces(cx, e, "", out);
+    return out;
+  }
+
+  private choicePlaces(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    path: string,
+    out: Mut<string[]>,
+  ): void {
+    const type = cx.instance.types.get(e);
+    if (type === undefined) return;
+    const own = this.key(cx, e);
+    if (own !== undefined) {
+      const place = `${own}${path}`;
+      if (
+        (cx.tables.typing.holdsMut(type) ||
+          cx.tables.typing.holdsMut(this.deref(cx, type))) &&
+        !out.includes(place)
+      )
+        out.push(place);
+    } else if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      this.choicePlaces(cx, e.expr, path, out);
+    else if (e.kind === "conditional") {
+      this.choicePlaces(cx, e.then, path, out);
+      this.choicePlaces(cx, e.else, path, out);
+    } else if (
+      e.kind === "binary" &&
+      (e.op === "??" || e.op === "||" || e.op === "&&")
+    ) {
+      this.choicePlaces(cx, e.left, path, out);
+      this.choicePlaces(cx, e.right, path, out);
+    } else if (e.kind === "assign") this.choicePlaces(cx, e.target, path, out);
+    else if (e.kind === "member" && !cx.instance.calls.has(e))
+      this.choicePlaces(cx, e.object, `.${e.name}${path}`, out);
+    else if (e.kind === "index" && this.element(cx, e))
+      this.choicePlaces(cx, e.object, `.[]${path}`, out);
   }
 
   // `place`, the key of field or element `e`, noted when it holds a shared reference.
