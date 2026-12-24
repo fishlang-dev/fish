@@ -4,6 +4,10 @@
 // What fsh_rt_zone_offset gives for a name that is no zone: no offset is near a billion seconds.
 #define FSH_NO_ZONE 1000000000
 
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+
 static int64_t fsh_zone_days(int64_t y, int64_t m, int64_t d) {
   // Howard Hinnant's days_from_civil, the month from 1.
   y -= m <= 2;
@@ -204,13 +208,17 @@ static int fsh_zone_valid(const uint8_t *name, int64_t len) {
 }
 
 static int64_t fsh_zone_file(const char *path, int64_t at) {
-  FILE *f = fopen(path, "rb");
-  if (!f) return FSH_NO_ZONE;
+  // Not a FILE: closing one while another thread flushes them all can leave that thread waiting for good.
+  int f = open(path, O_RDONLY | O_CLOEXEC);
+  if (f < 0) return FSH_NO_ZONE;
   // A zone's file is a few kilobytes; anything near this is no zone.
   size_t cap = 1 << 20;
   uint8_t *b = malloc(cap);
-  size_t n = b ? fread(b, 1, cap, f) : 0;
-  fclose(f);
+  size_t n = 0;
+  ssize_t took = 0;
+  while (b && n < cap && ((took = read(f, b + n, cap - n)) > 0 || (took < 0 && errno == EINTR)))
+    if (took > 0) n += (size_t)took;
+  close(f);
   int64_t got = n > 0 && n < cap ? fsh_zone_tzif(b, n, at) : FSH_NO_ZONE;
   free(b);
   return got;

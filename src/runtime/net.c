@@ -184,7 +184,7 @@ int64_t fsh_rt_restart_spawn(int64_t port) {
 #ifdef __APPLE__
   posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
 #endif
-  fflush(NULL);
+  fflush(stdout);
   pid_t pid = 0;
   int failure = posix_spawn(&pid, fsh_exe, &actions, &attributes, argv, envp);
   fsh_env_release();

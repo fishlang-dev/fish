@@ -107,6 +107,7 @@ export const UNICODE_NATIVE =
 // calls it, as std's Date does for a program naming timeZone: the system's TZif files read, and
 // the IANA table generated into tzdata.c for a zone the system lacks.
 export const ZONES_NATIVE =
-  "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n" +
+  "#include <errno.h>\n#include <fcntl.h>\n#include <stdint.h>\n#include <stdio.h>\n" +
+  "#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n" +
   readText("src/runtime/tzdata.c") +
   readText("src/runtime/zones.c");

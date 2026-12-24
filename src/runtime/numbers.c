@@ -528,7 +528,7 @@ void fsh_rt_big_release(fsh_big *b) {
 }
 
 static _Noreturn void fsh_big_panic(const char *where, const char *reason) {
-  fflush(NULL);
+  fflush(stdout);
   fputs(where, stderr);
   fsh_rt_panic(reason);
 }
