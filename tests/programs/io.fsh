@@ -179,3 +179,115 @@ async function main(): Promise<void> throws IoError | TypeError {
   await w.flush();
   console.log(JSON.stringify(chunks.seen.update((s) => s.slice(0))));
 }
+
+// case: buf_reader_dropped_while_waiting
+// expect: timeout
+// expect: [hello]
+// expect: timeout
+// expect: [world!]
+// A line or an exact count dropped part way keeps what it had read for the next read.
+import { BufReader } from "std:io";
+class Slow {
+  parts: string[] = ["he", "llo\n", "wor", "ld!"];
+  waits: boolean = false;
+  async read(this: Mut<this>, _max: i64): Promise<u8[] | IoError> {
+    if (this.waits) await sleep(40);
+    const part = this.parts.shift();
+    this.waits = !this.waits;
+    return new TextEncoder().encode(part ?? "");
+  }
+}
+
+async function late(): Promise<string | null> {
+  await sleep(5);
+  return "timeout";
+}
+
+async function exact(
+  r: Mut<BufReader<Slow>>,
+): Promise<string | null> throws IoError {
+  const bytes = await r.readExact(6);
+  return new TextDecoder().decode(bytes);
+}
+
+async function main(): Promise<void> throws IoError {
+  let r = new BufReader(new Slow());
+  console.log(await Promise.race([r.readLine(), late()]));
+  const line = await r.readLine();
+  console.log(`[${line ?? "none"}]`);
+  console.log(await Promise.race([exact(r), late()]));
+  const word = await exact(r);
+  console.log(`[${word ?? "none"}]`);
+}
+// case: io_buf_writer_cancelled
+// expect: ab
+// expect: stopped
+// expect: an earlier write was cancelled part way, so how much of it was written isn't known
+// expect: ECANCELED
+// After a flush cancelled part way, a write fails rather than lose or repeat bytes.
+import { BufWriter } from "std:io";
+class Slow {
+  async write(bytes: u8[]): Promise<IoError | null> {
+    console.log(new TextDecoder().decode(bytes.slice(0, 2)));
+    await sleep(200);
+    console.log(new TextDecoder().decode(bytes.slice(2)));
+    return null;
+  }
+}
+async function flushed(w: Mut<BufWriter<Slow>>): Promise<string> throws IoError {
+  await w.flush();
+  return "flushed";
+}
+async function stop(): Promise<string> {
+  await sleep(20);
+  return "stopped";
+}
+async function main(): Promise<void> throws IoError {
+  let w = new BufWriter(new Slow());
+  await w.write("abcd");
+  const first = await Promise.race([flushed(w), stop()]);
+  console.log(first);
+  try {
+    await w.write("ef");
+  } catch (e) {
+    console.log(e.message);
+  }
+  try {
+    await w.flush();
+  } catch (e) {
+    console.log(e.code);
+  }
+}
+// case: io_file_read_that_lost_a_race
+// expect: dropped
+// expect: one
+// expect: two
+import { BufReader, FileIo } from "std:io";
+import { open } from "std:fs/promises";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+async function next(
+  r: Mut<BufReader<FileIo>>,
+): Promise<string> throws IoError {
+  const line = await r.readLine();
+  return line ?? "end";
+}
+async function late(): Promise<string> {
+  return "dropped";
+}
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-io-"));
+  const path = join(dir, "lines.txt");
+  writeFileSync(path, "one\ntwo\n");
+  const file = await open(path);
+  let r = new BufReader(new FileIo(file));
+  const first = await Promise.race([next(r), late()]);
+  console.log(first);
+  await sleep(30);
+  const a = await next(r);
+  console.log(a);
+  const b = await next(r);
+  console.log(b);
+  rmSync(dir, { recursive: true });
+}

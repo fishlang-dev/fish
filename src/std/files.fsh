@@ -276,18 +276,16 @@ export function readSync(
   return readInto(fd, buffer, offset, n, position ?? -1);
 }
 
-// A read's checks, offset, buffer, length then position, then the read.
-function readInto(
-  fd: i64,
-  buffer: Mut<u8[]>,
+// A read's checks, offset, buffer, length then position; false when it asks for nothing.
+function readable(
+  size: i64,
   offset: i64,
   n: i64,
   position: i64,
-): i64 throws IoError {
+): boolean throws IoError {
   if (offset < 0 || offset > SAFE)
     throw outOfRange("offset", ">= 0 && <= 9007199254740991", offset);
-  const size = buffer.length as i64;
-  if (n === 0) return 0;
+  if (n === 0) return false;
   if (size === 0)
     throw invalid(
       "The argument 'buffer' is empty and cannot be written. Received Uint8Array(0) []",
@@ -298,6 +296,17 @@ function readInto(
     throw outOfRange("length", "<= " + String(size - offset), n);
   if (position < -1 || position > SAFE)
     throw outOfRange("position", ">= -1 && <= 9007199254740991", position);
+  return true;
+}
+
+function readInto(
+  fd: i64,
+  buffer: Mut<u8[]>,
+  offset: i64,
+  n: i64,
+  position: i64,
+): i64 throws IoError {
+  if (!readable(buffer.length as i64, offset, n, position)) return 0;
   const got = unsafe {
     fsh_rt_fd_read(fd, mutPtrOf(buffer[offset as usize]), n, position)
   };

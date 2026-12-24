@@ -29,12 +29,20 @@ export class BufReader<R extends Reader> {
   // Refills an empty buffer from the source; false at the end of the stream.
   private async fill(this: Mut<this>): Promise<boolean> throws IoError {
     if (this.pos < (this.buf.length as i64)) return true;
+    const more = await this.more();
+    return more;
+  }
+
+  // One more read of the source onto the end of the buffer; false at the end of the stream. What
+  // a longer read has so far stays buffered, so one dropped while it waits has lost nothing.
+  private async more(this: Mut<this>): Promise<boolean> throws IoError {
     const got = await this.inner.read(this.capacity);
     if (got instanceof IoError) throw got;
-    const more = got.length > 0;
-    this.buf = got;
+    if (got.length === 0) return false;
+    this.buf.splice(0, this.pos);
     this.pos = 0;
-    return more;
+    for (const b of got) this.buf.push(b);
+    return true;
   }
 
   // Takes up to n buffered bytes.
@@ -48,16 +56,14 @@ export class BufReader<R extends Reader> {
   // The bytes up to and including the next `byte`, or to the end of the stream when there is
   // none; empty only at the end.
   async readUntil(this: Mut<this>, byte: u8): Promise<u8[]> throws IoError {
-    let out: u8[] = [];
+    let seen: i64 = 0;
     while (true) {
-      const more = await this.fill();
-      if (!more) break;
-      const at = this.buf.indexOf(byte, this.pos);
-      const part = this.take(at < 0 ? this.capacity : at - this.pos + 1);
-      for (const b of part) out.push(b);
-      if (at >= 0) break;
+      const at = this.buf.indexOf(byte, this.pos + seen);
+      if (at >= 0) return this.take(at - this.pos + 1);
+      seen = (this.buf.length as i64) - this.pos;
+      const more = await this.more();
+      if (!more) return this.take(seen);
     }
-    return out;
   }
 
   // The next line as UTF-8 without its "\n" or "\r\n", or null at the end of the stream.
@@ -74,19 +80,18 @@ export class BufReader<R extends Reader> {
   // Exactly n bytes. A stream ending first throws ERR_STREAM_PREMATURE_CLOSE, the bytes read
   // before it consumed.
   async readExact(this: Mut<this>, n: i64): Promise<u8[]> throws IoError {
-    let out: u8[] = [];
-    while ((out.length as i64) < n) {
-      const more = await this.fill();
+    while ((this.buf.length as i64) - this.pos < n) {
+      const more = await this.more();
       if (!more) {
+        const short = this.take(n);
         let e = new IoError(
-          `the stream ended after ${out.length} of ${n} bytes`,
+          `the stream ended after ${short.length} of ${n} bytes`,
         );
         e.code = "ERR_STREAM_PREMATURE_CLOSE";
         throw e;
       }
-      for (const b of this.take(n - (out.length as i64))) out.push(b);
     }
-    return out;
+    return this.take(Math.max(n, 0));
   }
 
   // Up to max bytes: what is buffered, or one read of the source when nothing is.
@@ -102,11 +107,14 @@ export class BufReader<R extends Reader> {
 }
 
 // Gathers small writes into one write of the Writer per buffer, as Rust's BufWriter does. A write
-// at least as large as the buffer goes straight through. `await using` flushes at the end of its
+// at least as large as the buffer goes straight through. A write or flush cancelled part way leaves
+// no telling how much the Writer took, so those after it fail rather than lose or repeat bytes. `await using` flushes at the end of its
 // scope; a plain drop can't wait for a write, so call flush() before one.
 export class BufWriter<W extends Writer> {
   private inner: W;
   private buf: u8[] = [];
+  // Whether a write to the Writer is under way, which stays so when its caller stops waiting.
+  private sending: boolean = false;
   readonly capacity: i64;
 
   constructor(inner: W, capacity: i64 = IO_CAPACITY) {
@@ -121,11 +129,11 @@ export class BufWriter<W extends Writer> {
   ): Promise<void> throws IoError {
     const bytes =
       typeof data === "string" ? new TextEncoder().encode(data) : data;
+    this.whole();
     if ((this.buf.length as i64) + (bytes.length as i64) > this.capacity)
       await this.flush();
     if ((bytes.length as i64) >= this.capacity) {
-      const failed = await this.inner.write(bytes);
-      if (failed !== null) throw failed;
+      await this.send(bytes);
       return;
     }
     for (const b of bytes) this.buf.push(b);
@@ -133,9 +141,25 @@ export class BufWriter<W extends Writer> {
 
   // Writes out what is buffered.
   async flush(this: Mut<this>): Promise<void> throws IoError {
+    this.whole();
     if (this.buf.length === 0) return;
     const out = this.buf.splice(0, this.buf.length as i64);
+    await this.send(out);
+  }
+
+  private whole(): void throws IoError {
+    if (!this.sending) return;
+    let e = new IoError(
+      "an earlier write was cancelled part way, so how much of it was written isn't known",
+    );
+    e.code = "ECANCELED";
+    throw e;
+  }
+
+  private async send(this: Mut<this>, out: u8[]): Promise<void> throws IoError {
+    this.sending = true;
     const failed = await this.inner.write(out);
+    this.sending = false;
     if (failed !== null) throw failed;
   }
 

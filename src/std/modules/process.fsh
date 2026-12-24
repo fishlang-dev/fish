@@ -537,7 +537,7 @@ export function stdout(): WriteStream {
 // has given since the last chunk, each read on the blocking pool.
 export async function* stdin(): AsyncGenerator<u8[]> {
   while (true) {
-    const chunk = await spawnBlocking(() => __stdinTake(2));
+    const chunk = await __stdinNext(2);
     if (chunk === null) return;
     yield chunk;
   }

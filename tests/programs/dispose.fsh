@@ -6289,3 +6289,29 @@ async function work(): Promise<void> {
 async function main() {
   try { await spawn(work()).join(); } catch (e) { console.log("caught", e.message); }
 }
+// case: dispose_in_a_generator_held_in_dyn
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](this: Mut<this>): void { console.log(`dispose ${this.name}`); }
+}
+async function* counts(name: string): AsyncGenerator<i64> {
+  using _res = new Res(name);
+  yield 1;
+  yield 2;
+}
+async function first(all: Dyn<AsyncGenerator<i64>>): Promise<void> {
+  let source = all;
+  const x = await source.next();
+  if (x.done === false) console.log(x.value);
+}
+async function main() {
+  await first(counts("left early"));
+  let whole: Dyn<AsyncGenerator<i64>> = counts("read whole");
+  for await (const n of whole) console.log(n);
+}
+// expect: 1
+// expect: dispose left early
+// expect: 1
+// expect: 2
+// expect: dispose read whole

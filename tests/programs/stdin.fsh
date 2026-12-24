@@ -122,3 +122,88 @@ async function main(): Promise<void> throws IoError {
   console.log(rest.length, `[${new TextDecoder().decode(rest).trim()}]`);
   console.log(readFileSync(0, "utf8").length);
 }
+
+// case: stdin_line_a_dropped_read_waited_for
+// stdin: "first\nsecond\nrest\n"
+// expect: lost
+// expect: first
+// expect: second
+// expect: [rest]
+// A read dropped while it waits takes nothing: the next one gives what it would have given.
+async function lost(): Promise<string | null> {
+  return "lost";
+}
+
+async function main() {
+  const a = await Promise.race([readLine(), lost()]);
+  console.log(a ?? "none");
+  await sleep(50);
+  const b = await readLine();
+  console.log(b ?? "none");
+  await Promise.race([stdin.text(), lost()]);
+  await sleep(50);
+  const c = await readLine();
+  console.log(c ?? "none");
+  const d = await stdin.text();
+  console.log(`[${d.trim()}]`);
+}
+
+// case: stdin_readers_at_once
+// stdin: "a\nb\nc\n"
+// expect: a b c none
+async function main() {
+  const [a, b, c, d] = await Promise.all([readLine(), readLine(), readLine(), readLine()]);
+  console.log(a ?? "none", b ?? "none", c ?? "none", d ?? "none");
+}
+// case: stdin_lines_paused_while_waiting
+// stdin: "one\ntwo\n"
+// expect: late
+// expect: one
+// expect: two
+// A generator left waiting for a line holds up no other reader, and takes nothing until it goes on.
+import { lines } from "std:stdin";
+
+async function next(g: Mut<AsyncGenerator<string>>): Promise<string> {
+  const step = await g.next();
+  return step.done === false ? step.value : "end";
+}
+
+async function late(): Promise<string> {
+  return "late";
+}
+
+async function main() {
+  let g = lines();
+  const first = await Promise.race([next(g), late()]);
+  console.log(first);
+  await sleep(30);
+  const line = await readLine();
+  console.log(line ?? "none");
+  const second = await next(g);
+  console.log(second);
+}
+// case: stdin_keys_left_early
+// stdin: "a\u001b[Bbname\nlast"
+// expect: a
+// expect: down
+// expect: bname
+// expect: l
+// expect: a s t
+// A loop over keys left early leaves what was typed after its last key to the next reader.
+import { keys } from "std:cli";
+
+async function main() {
+  for await (const k of keys()) {
+    console.log(k.name);
+    if (k.name === "down") break;
+  }
+  const line = await readLine();
+  console.log(line ?? "none");
+  for await (const k of keys()) {
+    console.log(k.name);
+    break;
+  }
+  let rest: string[] = [];
+  for await (const k of keys()) rest.push(k.name);
+  console.log(rest.join(" "));
+}

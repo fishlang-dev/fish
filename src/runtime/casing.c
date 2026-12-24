@@ -142,7 +142,8 @@ struct fsh_task {
   int32_t outcome;
   // Polled on the blocking pool rather than by a worker: a spawnBlocking call's task.
   int32_t blocking;
-  // Set by its JoinHandle's abort(): its next poll drops its frame instead, and it ends with 4.
+  // Set by its JoinHandle's abort(): its next poll cancels what it awaits, its frame is
+  // dropped, and it ends with 4.
   int32_t aborted;
   int64_t refs;
   fsh_poll_fn poll;

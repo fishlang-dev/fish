@@ -847,3 +847,50 @@ async function main() {
   const t = await total(ch);
   console.log(t);
 }
+
+// case: async_generator_ended_by_a_panic
+// expect: 1
+// expect: caught index out of bounds: the len is 1 but the index is 3
+// expect: done
+// A generator held where a panic doesn't drop it is finished by one of its own.
+type Held = shared<{ all: Lock<Dyn<AsyncGenerator<i64>>[]> }>;
+async function* counts(): AsyncGenerator<i64> {
+  const name = "own" + "ed";
+  yield 1;
+  await yieldNow();
+  const xs: i64[] = [1];
+  let i: usize = 3;
+  yield xs[i] + (name.length as i64);
+}
+
+class Back {
+  source: Dyn<AsyncGenerator<i64>>[];
+  held: Held;
+  constructor(source: Dyn<AsyncGenerator<i64>>, held: Held) {
+    this.source = [source];
+    this.held = held;
+  }
+  [Symbol.dispose](this: Mut<this>) {
+    const source = this.source.pop();
+    if (source !== null) this.held.all.update((x) => x.push(source));
+  }
+}
+
+async function read(held: Held): Promise<string> {
+  const source = held.all.update((x) => x.pop())!;
+  using taken = new Back(source, held.clone());
+  const step = await taken.source[0].next();
+  return step.done === true ? "done" : String(step.value);
+}
+
+async function main() {
+  const source: Dyn<AsyncGenerator<i64>> = counts();
+  const held: Held = shared({ all: new Lock([source]) });
+  console.log(await read(held.clone()));
+  try {
+    console.log(await spawn(read(held.clone())).join());
+  } catch (e) {
+    console.log("caught", e.message);
+  }
+  console.log(await read(held.clone()));
+}

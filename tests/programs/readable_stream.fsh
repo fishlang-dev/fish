@@ -565,3 +565,219 @@ async function main(): Promise<void> throws TypeError {
   await drain(a, "a");
   await drain(b, "b");
 }
+
+// case: readable_stream_read_that_lost_a_race
+// A read dropped while it waits leaves its stream where it was.
+// expect: 1
+// expect: timeout
+// expect: 2 3 END
+type Reader = ReadableStreamDefaultReader<i64>;
+async function* values(gate: Channel<boolean>): AsyncGenerator<i64> {
+  yield 1;
+  await gate.receive();
+  yield 2;
+  yield 3;
+}
+
+async function shown(r: Ref<Reader>): Promise<string> throws Error | TypeError {
+  const x = await r.read();
+  return x.done === true ? "END" : String(x.value);
+}
+
+async function late(): Promise<string> {
+  await sleep(10);
+  return "timeout";
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const gate = new Channel<boolean>(1);
+  const r = ReadableStream.from(values(gate.clone())).getReader();
+  console.log(await shown(r));
+  console.log(await Promise.race([shown(r), late()]));
+  gate.trySend(true);
+  const a = await shown(r);
+  const b = await shown(r);
+  const c = await shown(r);
+  console.log(a, b, c);
+}
+
+// case: readable_stream_overlapping_reads
+// expect: 1 2 3 END
+async function* values(): AsyncGenerator<i64> {
+  for (let i: i64 = 1; i <= 3; i++) {
+    await sleep(1);
+    yield i;
+  }
+}
+
+async function shown(
+  r: Ref<ReadableStreamDefaultReader<i64>>,
+): Promise<string> throws Error | TypeError {
+  const x = await r.read();
+  return x.done === true ? "END" : String(x.value);
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const r = ReadableStream.from(values()).getReader();
+  const [a, b, c, d] = await Promise.all([shown(r), shown(r), shown(r), shown(r)]);
+  console.log(a, b, c, d);
+}
+
+// case: readable_stream_tee_branch_that_lost_a_race
+// A read of one branch dropped while it waits holds up neither branch.
+// expect: timeout
+// expect: right 1 2 END
+// expect: left 1 2 END
+type Reader = ReadableStreamDefaultReader<i64>;
+async function* values(): AsyncGenerator<i64> {
+  await sleep(40);
+  yield 1;
+  yield 2;
+}
+
+async function shown(r: Ref<Reader>): Promise<string> throws Error | TypeError {
+  const x = await r.read();
+  return x.done === true ? "END" : String(x.value);
+}
+
+async function late(): Promise<string> {
+  await sleep(10);
+  return "timeout";
+}
+
+async function rest(name: string, r: Ref<Reader>): Promise<void> throws Error | TypeError {
+  const a = await shown(r);
+  const b = await shown(r);
+  const c = await shown(r);
+  console.log(name, a, b, c);
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const [a, b] = ReadableStream.from(values()).tee();
+  const left = a.getReader();
+  const right = b.getReader();
+  console.log(await Promise.race([shown(left), late()]));
+  await rest("right", right);
+  await rest("left", left);
+}
+
+// case: readable_stream_pipe_dropped_unlocks
+// A pipe dropped while it waits lets both streams go, with nothing read lost.
+// expect: wrote 1
+// expect: timeout false false
+// expect: 2
+async function* values(gate: Channel<boolean>): AsyncGenerator<i64> {
+  yield 1;
+  await gate.receive();
+  yield 2;
+}
+
+async function piped(
+  from: Ref<ReadableStream<i64>>,
+  to: Ref<WritableStream<i64>>,
+): Promise<string> throws Error | TypeError {
+  await from.pipeTo(to);
+  return "piped";
+}
+
+async function late(): Promise<string> {
+  await sleep(10);
+  return "timeout";
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const gate = new Channel<boolean>(1);
+  const from = ReadableStream.from(values(gate.clone()));
+  const to = new WritableStream<i64>({
+    write: (n: i64) => console.log("wrote", n),
+  });
+  const r = await Promise.race([piped(from, to), late()]);
+  console.log(r, from.locked, to.locked);
+  gate.trySend(true);
+  const reader = from.getReader();
+  const x = await reader.read();
+  if (x.done === false) console.log(x.value);
+}
+
+// case: readable_stream_closed_as_the_queue_is_looked_at
+// mode: release
+// Another task enqueues and closes at every point of a read's look at the queue: no value is lost.
+// expect: lost 0
+type Controller = ReadableStreamDefaultController<i64>;
+async function feed(
+  held: shared<{ c: Lock<Controller[]> }>,
+  spin: i64,
+): Promise<void> {
+  while (held.c.update((x) => x.length) === 0) {}
+  const c = held.c.update((x) => x.pop())!;
+  let n: i64 = 0;
+  for (let i: i64 = 0; i < spin; i++) n = blackBox(n + 1);
+  for (let i: i64 = 0; i < 9; i++) c.enqueue(i);
+  c.close();
+}
+
+async function rounds(seed: i64): Promise<i64> throws Error | TypeError {
+  let lost: i64 = 0;
+  for (let i: i64 = 0; i < 50000; i++) {
+    const held: shared<{ c: Lock<Controller[]> }> = shared({
+      c: new Lock<Controller[]>([]),
+    });
+    const kept = held.clone();
+    const s = new ReadableStream<i64>({
+      start: (c: Controller) => {
+        kept.c.update((x) => x.push(c));
+      },
+    });
+    const r = s.getReader();
+    const feeding = spawn(feed(held, (i * 7 + seed) % 400));
+    await yieldNow();
+    let got: i64 = 0;
+    while (true) {
+      const x = await r.read();
+      if (x.done === true) break;
+      got++;
+    }
+    await feeding;
+    if (got !== 9) lost++;
+  }
+  return lost;
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const [a, b] = await Promise.all([spawn(rounds(0)), spawn(rounds(3))]);
+  console.log("lost", a + b);
+}
+
+// case: readable_stream_from_a_generator_reading_another
+// expect: 2 4 END
+async function* doubled(s: ReadableStream<i64>): AsyncGenerator<i64> {
+  try {
+    const r = s.getReader();
+    while (true) {
+      const x = await r.read();
+      if (x.done === true) return;
+      yield x.value * 2;
+    }
+  } catch (_e) {}
+}
+
+async function* values(): AsyncGenerator<i64> {
+  yield 1;
+  yield 2;
+}
+
+async function shown(
+  r: Ref<ReadableStreamDefaultReader<i64>>,
+): Promise<string> throws Error | TypeError {
+  const x = await r.read();
+  return x.done === true ? "END" : String(x.value);
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const s = ReadableStream.from(doubled(ReadableStream.from(values())));
+  const r = s.getReader();
+  const a = await shown(r);
+  const b = await shown(r);
+  const c = await shown(r);
+  console.log(a, b, c);
+}

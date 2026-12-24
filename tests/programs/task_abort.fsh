@@ -457,3 +457,99 @@ async function main() {
   await check("array panicked:", spawn(arrayPanicked(c.clone())), c.clone(), false);
   await check("group panicked:", spawn(groupPanicked(c.clone())), c.clone(), false);
 }
+// case: task_abort_while_waiting_for_a_permit
+// expect: second
+async function pass(gate: shared<{ s: Semaphore }>): Promise<void> {
+  const _permit = await gate.s.acquire();
+}
+async function named(gate: shared<{ s: Semaphore }>, name: string): Promise<string> {
+  await pass(gate);
+  return name;
+}
+async function late(): Promise<string> { await sleep(5000); return "nobody"; }
+async function main() {
+  const gate = shared({ s: new Semaphore(0) });
+  const first = spawn(named(gate.clone(), "first"));
+  await sleep(20);
+  const second = spawn(named(gate.clone(), "second"));
+  await sleep(20);
+  first.abort();
+  while (!first.isFinished) await sleep(1);
+  gate.s.addPermits(1);
+  console.log(await Promise.race([second, late()]));
+}
+
+// case: task_abort_while_receiving
+// expect: second got a value
+async function take(from: Channel<string>, name: string): Promise<string> {
+  const v = await from.receive();
+  return `${name} got ${v ?? "nothing"}`;
+}
+async function late(): Promise<string> { await sleep(5000); return "nobody"; }
+async function main() {
+  const c = new Channel<string>(1);
+  const first = spawn(take(c.clone(), "first"));
+  await sleep(20);
+  const second = spawn(take(c.clone(), "second"));
+  await sleep(20);
+  first.abort();
+  while (!first.isFinished) await sleep(1);
+  await c.send("a value");
+  console.log(await Promise.race([second, late()]));
+}
+
+// case: task_abort_runs_finally_while_asleep
+// expect: cleaned up
+// expect: true
+async function work(): Promise<void> {
+  try {
+    await sleep(60000);
+    console.log("never");
+  } finally {
+    console.log("cleaned up");
+  }
+}
+async function main() {
+  const h = spawn(work());
+  await sleep(20);
+  h.abort();
+  while (!h.isFinished) await sleep(1);
+  console.log(h.isFinished);
+}
+
+// case: task_abort_leaves_a_generator_to_go_on
+// expect: 1
+type Held = shared<{ values: Lock<Dyn<AsyncGenerator<i64>>[]> }>;
+class Lent {
+  values: Dyn<AsyncGenerator<i64>>[];
+  held: Held;
+  constructor(values: Dyn<AsyncGenerator<i64>>, held: Held) {
+    this.values = [values];
+    this.held = held;
+  }
+  [Symbol.dispose](this: Mut<this>) {
+    const values = this.values.pop();
+    if (values !== null) this.held.values.update((v) => v.push(values));
+  }
+}
+async function* counts(): AsyncGenerator<i64> {
+  await sleep(200);
+  yield 1;
+}
+async function next(held: Held): Promise<i64> {
+  const values = held.values.update((v) => v.pop());
+  if (values === null) return -1;
+  using lent = new Lent(values, held.clone());
+  const step = await lent.values[0].next();
+  return step.done === false ? step.value : 0;
+}
+async function late(): Promise<i64> { await sleep(5000); return -2; }
+async function main() {
+  const values: Dyn<AsyncGenerator<i64>> = counts();
+  const held: Held = shared({ values: new Lock([values]) });
+  const h = spawn(next(held.clone()));
+  await sleep(20);
+  h.abort();
+  while (!h.isFinished) await sleep(1);
+  console.log(await Promise.race([late(), next(held)]));
+}
