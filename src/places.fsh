@@ -1,7 +1,8 @@
 import type { Arenas, Instance } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import type { NodeMap, NodeSet } from "./nodes.fsh";
-import type { Expr } from "./parser.fsh";
+import { bindings } from "./match.fsh";
+import type { Expr, MatchArm } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
 import {
   bare,
@@ -416,6 +417,59 @@ function inUnion(typing: Mut<Typing>, held: Type, read: Type): boolean {
     else if (typing.fits(typing.unfold(member), read)) return false;
   }
   return found;
+}
+
+// Whether what an arm of a match gives is one of `names`, or part of one.
+export function givesOne(given: Ref<Expr>, names: Ref<string[]>): boolean {
+  switch (given.kind) {
+    case "ident":
+      return names.includes(given.name);
+    case "member":
+    case "index":
+      return givesOne(given.object, names);
+    case "nonNull":
+    case "as":
+    case "satisfies":
+    case "unsafe":
+      return givesOne(given.expr, names);
+    case "conditional":
+      return givesOne(given.then, names) || givesOne(given.else, names);
+    case "binary":
+      return givesOne(given.left, names) || givesOne(given.right, names);
+    case "match":
+      return given.arms.some(
+        (a) => a.body.kind !== "block" && givesOne(a.body, names),
+      );
+    // The reference a call gives may point into what it was lent.
+    case "call":
+      return (
+        givesOne(given.callee, names) ||
+        given.args.some((a) => givesOne(a, names))
+      );
+    default:
+      return false;
+  }
+}
+
+// What a choice gives, as `?:`, `??` and a `match` do: whether it may be a place, whether some of it
+// lives no longer than the choice, and each value the choice makes, with the type it is lent as.
+export type Given = {
+  place: boolean;
+  passing: boolean;
+  made: { id: usize; type: Type }[];
+};
+
+function joined(a: Given, b: Given): Given {
+  return {
+    place: a.place || b.place,
+    passing: a.passing || b.passing,
+    made: [...a.made, ...b.made],
+  };
+}
+
+// A choice codegen could only read as a copy, though what it chooses changes where it is shared.
+export function choiceCopied(at: Ref<Expr>): CompileError {
+  return catalogued("E0212", "places.choiceCopied", [], at.start, at.end);
 }
 
 // One body's places, read from its instance's tables. Made where it is asked.
@@ -1120,5 +1174,153 @@ export class Places<I extends Instance> {
     if (common !== undefined) return common;
     if (this.inPayload(e)) return this.typeOf(e);
     return kept ?? this.fieldIn(object, e.name, e) ?? this.typeOf(e);
+  }
+
+  // What a choice gives that may be a place, when a copy of what lives there would change apart from
+  // it, as one holding a Cell would: it is read where it lives. Undefined for anything else.
+  given(this: Mut<this>, e: Ref<Expr>): Given | undefined {
+    const type = this.instance.types.get(e);
+    if (
+      !this.chooses(e) ||
+      type === undefined ||
+      !this.typing.changesApart(type) ||
+      this.typing.kindOf(type) === "ref" ||
+      this.instance.coercions.has(e)
+    )
+      return undefined;
+    const to = this.seen(type);
+    const given = this.gives(e, to, []);
+    return given.place ? given : undefined;
+  }
+
+  // Whether an arm gives a name it binds that lives no longer than the arm.
+  givesBound(this: Mut<this>, subject: Ref<Expr>, arm: Ref<MatchArm>): boolean {
+    return (
+      arm.body.kind !== "block" && givesOne(arm.body, this.passed(subject, arm))
+    );
+  }
+
+  // The names an arm binds that live no longer than the arm: those holding their part rather than
+  // pointing at it, or pointing into a subject made for the match.
+  private passed(
+    this: Mut<this>,
+    subject: Ref<Expr>,
+    arm: Ref<MatchArm>,
+  ): string[] {
+    const passing = this.passes(subject);
+    let names: string[] = [];
+    for (const b of bindings(arm.pattern)) {
+      const local = this.instance.locals.getById(b.id);
+      const type =
+        local !== undefined ? this.arenas.localOf(local).type : undefined;
+      if (passing || this.typing.kindOf(type) !== "ref") names.push(b.name);
+    }
+    return names;
+  }
+
+  // Whether an expression gives what its operand is, or a member of it.
+  private opens(e: Ref<Expr>): boolean {
+    return (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    );
+  }
+
+  // Whether an expression picks one of several values, itself or in what it unwraps.
+  private chooses(this: Mut<this>, given: Ref<Expr>): boolean {
+    const e = bare(given);
+    if (this.opens(e)) return this.chooses(readsFrom(e));
+    return (
+      e.kind === "conditional" ||
+      e.kind === "match" ||
+      (e.kind === "binary" && e.op === "??")
+    );
+  }
+
+  // What `given` is, lent as `to`. A name in `held` lives in an arm around it, so is no place.
+  private gives(
+    this: Mut<this>,
+    given: Ref<Expr>,
+    to: Type,
+    held: Ref<string[]>,
+  ): Given {
+    let out: Given = { place: false, passing: false, made: [] };
+    const type = this.instance.types.get(given);
+    if (type === undefined || type === "never") return out;
+    if (this.typing.kindOf(type) === "ref") return { ...out, place: true };
+    const e = bare(given);
+    if (this.opens(e) && this.chooses(e))
+      return this.givesWhole(readsFrom(e), held);
+    if (e.kind === "conditional")
+      return joined(this.gives(e.then, to, held), this.gives(e.else, to, held));
+    if (e.kind === "binary" && e.op === "??")
+      return joined(
+        this.givesWhole(e.left, held),
+        this.gives(e.right, to, held),
+      );
+    if (e.kind === "match") {
+      for (const arm of e.arms) {
+        if (arm.body.kind === "block")
+          out.made.push({ id: arm.body.id, type: to });
+        else {
+          const names = [...held, ...this.passed(e.subject, arm)];
+          out = joined(out, this.gives(arm.body, to, names));
+        }
+      }
+      return out;
+    }
+    if (this.makes(e))
+      return {
+        place: false,
+        passing: this.typing.lower(type) !== this.typing.lower(to),
+        made: [{ id: given.id, type: to }],
+      };
+    const own = givesOne(e, held);
+    return { place: !own, passing: own || this.passes(e), made: [] };
+  }
+
+  private givesWhole(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    held: Ref<string[]>,
+  ): Given {
+    const type = this.instance.types.get(e) ?? "never";
+    const to = this.seen(type);
+    return this.gives(e, to, held);
+  }
+
+  // Whether an expression makes its value, rather than reading one that lives somewhere.
+  private makes(this: Mut<this>, given: Ref<Expr>): boolean {
+    const e = bare(given);
+    if (this.typing.kindOf(this.instance.types.get(e)) === "ref") return false;
+    switch (e.kind) {
+      case "ident":
+      case "this":
+      case "super":
+      case "index":
+      case "assign":
+        return false;
+      case "member":
+        return this.instance.calls.has(e);
+      default:
+        return !this.opens(e) || this.makes(readsFrom(e));
+    }
+  }
+
+  // Whether what an expression reads is, or is part of, a value made for it.
+  private passes(this: Mut<this>, given: Ref<Expr>): boolean {
+    const e = bare(given);
+    if (this.typing.kindOf(this.instance.types.get(e)) === "ref") return false;
+    if (this.chooses(e)) {
+      const out = this.givesWhole(e, []);
+      return out.passing || out.made.length > 0;
+    }
+    if (this.makes(e)) return true;
+    if (e.kind === "member" || e.kind === "index")
+      return this.passes(partOf(e));
+    if (this.opens(e)) return this.passes(readsFrom(e));
+    return false;
   }
 }

@@ -73,7 +73,7 @@ import type {
   ClassInfo,
 } from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
-import { splitsDisposer } from "./places.fsh";
+import { PlaceFaults, Places, splitsDisposer } from "./places.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, someNode } from "./nodes.fsh";
 import {
@@ -1214,6 +1214,27 @@ export class Expecting<C extends Context> {
     }
   }
 
+  // Whether a choice may give what lives elsewhere, which a match then borrows, as `Places` says.
+  private choosesPlace(this: Mut<this>, e: Expr): boolean {
+    const checking = this.ctx.checking();
+    const tables = this.ctx.tables();
+    const instance = tables.arenas.instanceOf(checking);
+    const type = instance.types.get(e);
+    if (type === undefined || !tables.typing.changesApart(type)) return false;
+    const plain = rebuiltExpr(e, tables.rewrites);
+    let faults = new PlaceFaults();
+    const given = new Places(
+      tables.typing,
+      tables.arenas,
+      instance,
+      tables.boxedMembers,
+      tables.refinedAs,
+      false,
+      faults,
+    ).given(plain);
+    return given !== undefined;
+  }
+
   // `match`: the subject is read once, then each arm's pattern is tried in order, binding names
   // in the arm's own scope, then its guard. Every value of the subject's type must be covered.
   // Used as a statement, its arms may give nothing. Matching a value just made, the bindings own
@@ -1225,22 +1246,25 @@ export class Expecting<C extends Context> {
     wanted: boolean,
   ): Type {
     const subject = this.ctx.read(e.subject);
+    const chosen = this.choosesPlace(cloneExpr(e.subject));
     const checkingNow = this.ctx.checking();
     const tbNow = this.ctx.tables();
     const instNow = tbNow.arenas.instanceOf(checkingNow);
-    const owning = made(
-      tbNow.typing,
-      instNow.types,
-      instNow.coercions,
-      instNow.calls,
-      instNow.copiesOut,
-      tbNow.computed,
-      tbNow.jsMembers,
-      tbNow.jsStatics,
-      tbNow.jsExports,
-      tbNow.rewrites,
-      cloneExpr(e.subject),
-    );
+    const owning =
+      !chosen &&
+      made(
+        tbNow.typing,
+        instNow.types,
+        instNow.coercions,
+        instNow.calls,
+        instNow.copiesOut,
+        tbNow.computed,
+        tbNow.jsMembers,
+        tbNow.jsStatics,
+        tbNow.jsExports,
+        tbNow.rewrites,
+        cloneExpr(e.subject),
+      );
     this.readsShared = !owning && this.sharedPlace(e.subject);
     let given: [Expr, Type][] = [];
     // Its arms may stop where nothing else is pending, and its subject stays where it was read

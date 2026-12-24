@@ -259,6 +259,8 @@ export interface CodegenHost extends PrintHost {
   // Sets the function being emitted aside and starts an empty one, which keeps no frame and
   // carries no debug marks.
   setAside(this: Mut<this>): Emission;
+  // The slot a value a loop's choice makes is kept in while the loop runs, by its expression's id.
+  loopHomes: Map<usize, string>;
   // Sets aside the instructions of the function being emitted, keeping what it has pending and
   // its scopes, while a helper with no values of its own is made.
   setAsideBody(this: Mut<this>): Emission;

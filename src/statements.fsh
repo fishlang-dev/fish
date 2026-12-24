@@ -102,6 +102,27 @@ export class Statements<H extends CodegenHost> {
       : this.host.alloca(type);
   }
 
+  // Where what a loop's choice gives lives, when a copy of it would change apart: in a place of its
+  // own, or in a slot the loop owns until it ends.
+  loopChosen(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    right: Ref<Expr>,
+  ): string | undefined {
+    const given = this.host.places().given(right);
+    if (given === undefined) return undefined;
+    let i: usize = 2;
+    for (const own of given.made) {
+      const slot = this.loopSlot(s, i, this.host.llvm(own.type));
+      this.transfers().own(slot, own.type);
+      this.host.loopHomes.set(own.id, slot);
+      i++;
+    }
+    const at = this.host.borrowed(right, this.host.typeAt(right)!);
+    for (const own of given.made) this.host.loopHomes.delete(own.id);
+    return at;
+  }
+
   // Where a loop comes round in an async function, the task may stop for others to run, as at
   // an `await`, and go on from here at a later poll: the move check marked the loops where
   // nothing lent would be held over the stop.
@@ -155,11 +176,12 @@ export class Statements<H extends CodegenHost> {
     const lent =
       kept !== undefined
         ? this.host.isRef(kept)
-        : this.host.places().loopsInPlace(s.right);
+        : this.host.places().loopsInPlace(s.right) ||
+          this.host.places().given(s.right) !== undefined;
     const held = this.loopSlot(s, 0, lent ? "ptr" : this.host.llvm(type));
     if (lent) {
       const get3 = this.host.typeAt(s.right)!;
-      const line = `store ptr ${this.host.isRef(get3) ? this.host.evaluate(s.right) : this.host.address(s.right)}, ptr ${held}`;
+      const line = `store ptr ${this.host.isRef(get3) ? this.host.evaluate(s.right) : (this.loopChosen(s, s.right) ?? this.host.address(s.right))}, ptr ${held}`;
       this.host.emit(line);
     } else {
       this.transfers().own(held, type);
@@ -1171,7 +1193,12 @@ export class Statements<H extends CodegenHost> {
         ];
         // In a generator, the frame says whether the loop owns its array.
         const kept = this.frameKept(s);
-        if (
+        const chosen = this.loopChosen(s, s.right);
+        if (chosen !== undefined) {
+          const v = this.host.temp();
+          this.host.emit(`${v} = load ${ARRAY}, ptr ${chosen}`);
+          this.host.emit(`store ${ARRAY} ${v}, ptr ${held}`);
+        } else if (
           kept !== undefined
             ? this.host.kindOf(kept) === "array"
             : this.host.fresh(s.right)
@@ -1686,7 +1713,9 @@ export class Statements<H extends CodegenHost> {
     let subject: string;
     let at: string | undefined;
     let whole: Type | undefined = undefined;
-    const owning = this.host.fresh(e.subject);
+    const owning =
+      this.host.fresh(e.subject) &&
+      this.host.places().given(e.subject) === undefined;
     // A match whose arms pause keeps what lives across the pause in the frame.
     const kept =
       this.host.resuming !== undefined
@@ -1780,12 +1809,15 @@ export class Statements<H extends CodegenHost> {
           exit: given,
           depth: this.host.scopes.length,
         });
-        // Lent, what a block gives is a value of its own, which lasts the statement.
+        // Lent, what a block gives is a value of its own, which lasts the statement, or the loop
+        // it is made for.
+        const home = this.host.loopHomes.get(arm.body.id);
         const own =
-          lent !== undefined
+          home ??
+          (lent !== undefined
             ? this.host.alloca(this.host.llvm(lent))
-            : undefined;
-        if (own !== undefined) {
+            : undefined);
+        if (own !== undefined && home === undefined) {
           this.host.allocas.push(
             `  store ${this.host.llvm(lent!)} zeroinitializer, ptr ${own}`,
           );

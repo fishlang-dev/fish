@@ -50,6 +50,8 @@ import {
 } from "./typing.fsh";
 import { nextId, holdsNode, walkWhile, type AnyNode } from "./nodes.fsh";
 import {
+  choiceCopied,
+  givesOne,
   hasFields,
   holdsAll,
   PlaceFaults,
@@ -1661,6 +1663,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.record(cx, taken)?.kind === "fixed" &&
           !this.places(cx).loopsInPlace(s.right);
         const place = copied ? undefined : this.key(cx, s.right);
+        const chosen = this.places(cx).given(s.right);
+        if (chosen?.passing === true) throw choiceCopied(s.right);
         const each = cx.instance.locals.getById(s.left.id)!;
         const eachRef = cx.tables.typing.holdsRef(
           cx.tables.arenas.localOf(each).type,
@@ -1719,6 +1723,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             const within = taken !== undefined && this.lendsBuffer(cx, taken);
             this.inherit(cx, each, s.right, within);
           }
+        } else if (chosen !== undefined) {
+          // The loop and its variable borrow each place the choice may give, and its variable
+          // points into what the choice makes, which is dropped as the loop ends.
+          const holder = this.loopHolder(cx, s);
+          this.holdChosen(cx, s.right, holder, undefined);
+          if (eachRef)
+            this.holdChosen(cx, s.right, each, -(s.start as f64) - 1);
+          if (eachRef && chosen.made.length > 0) this.lendTemporary(s, each);
         } else if (
           this.state !== null &&
           !text &&
@@ -1754,13 +1766,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.lendTemporary(s, each);
         }
         // Through a `Mut` in whichever holder a choice gives, the loop reads that holder's array.
-        let read: f64[] = [];
+        let read: usize = 0;
         if (place === undefined && !text)
           for (const given of this.givenPlaces(cx, s.right)) {
             const spot = this.spot(cx, s.right);
             this.free(cx, given, spot, "lend");
-            const key = partKey(s.right.start, read.length);
-            read.push(key);
+            const key = partKey(s.right.start, read);
+            read += 1;
             if (this.state !== null)
               this.state.loans.set(key, {
                 place: given,
@@ -1794,13 +1806,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (place === undefined) this.loopTempKept(cx, temp);
         // Only the loop's own loan ends with it: a receiver's loan sits at the same offset, and
         // stays for whatever the body kept once the loop and its variable let go of it.
-        if (
-          this.state !== null &&
-          this.state.loans.get(s.right.start as f64)?.loop === true
-        )
-          this.state.loans.delete(s.right.start as f64);
-        for (const key of read)
-          if (this.state !== null) this.state.loans.delete(key);
+        if (this.state !== null) {
+          let own: f64[] = [];
+          for (const [at, loan] of this.state.loans)
+            if (loan.loop === true && Math.floor(at) === (s.right.start as f64))
+              own.push(at);
+          for (const at of own) this.state.loans.delete(at);
+        }
         const done = this.loopHolders.get(s.id);
         if (done !== undefined) this.release(cx, done);
         this.release(cx, each);
@@ -2273,8 +2285,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const place = this.key(cx, e.subject);
     const places = this.givenPlaces(cx, e.subject);
     const subjectType = cx.instance.types.get(e.subject);
+    const chosen = this.places(cx).given(e.subject);
+    // What a choice made is dropped once the match's statement ends, so no name outlives it.
     const freshSubject =
       place === undefined &&
+      (chosen === undefined || chosen.passing || chosen.made.length > 0) &&
       (subjectType === undefined || !this.isRef(cx, subjectType));
     const subjectPlace = `${MATCH_TEMP}${e.id}`;
     let entry = join(this.state, null);
@@ -2322,6 +2337,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
               end: e.subject.end,
               holders: new Set([holderId]),
             });
+          if (chosen !== undefined)
+            this.holdChosen(cx, e.subject, holderId, key, false);
           // Through a reference, the binding holds what that reference borrows, a reference a
           // call gave included.
           const items =
@@ -3356,6 +3373,49 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.chosenInto(cx, given, false, out);
   }
 
+  // `holder` borrows every place the choice `e` may give, or its elements for a loop's variable, and
+  // holds what a reference it is reached through does. The loans are kept below `key`; without one,
+  // they are the loop's own. They start at `GIVEN`, past those on a holder's `Mut`.
+  /** @throws {CompileError} */
+  private holdChosen(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    holder: LocalId,
+    key: f64 | undefined,
+    elements = true,
+  ): void {
+    let parts: Part[] = [];
+    this.choiceInto(cx, e, parts);
+    for (let i: usize = 0; i < parts.length; i++) {
+      const place = parts[i]!.place;
+      const start = parts[i]!.at.start;
+      const end = parts[i]!.at.end;
+      this.free(cx, place, parts[i]!.at, "lend");
+      if (this.state === null) return;
+      const part = partKey(0, i + GIVEN);
+      this.state.loans.set(
+        key !== undefined ? key - part : (e.start as f64) + part,
+        {
+          place: key !== undefined && elements ? `${place}.[]` : place,
+          mutable: false,
+          start,
+          end,
+          holders: new Set<LocalId>(key !== undefined ? [holder] : []),
+          call: key !== undefined ? undefined : "the loop",
+          loop: key === undefined,
+        },
+      );
+      const n = parseInt(place.split(".")[0]!);
+      const root = n !== undefined ? this.byId.get(n as usize) : undefined;
+      if (
+        root !== undefined &&
+        cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type)
+      )
+        this.inheritFrom(cx, holder, root);
+    }
+  }
+
   // Whether `e` is read from a choice that gives a value of its own, taken before anything
   // after it runs, rather than one lent where it lives.
   choiceCopied(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
@@ -3406,8 +3466,18 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.chosenInto(cx, e.left, true, out);
       this.chosenInto(cx, e.right, true, out);
     } else if (e.kind === "match") {
-      for (const arm of e.arms)
-        if (arm.body.kind !== "block") this.chosenInto(cx, arm.body, true, out);
+      for (const arm of e.arms) {
+        if (arm.body.kind === "block") continue;
+        // A name an arm binds points into the subject.
+        if (
+          givesOne(
+            arm.body,
+            bindings(arm.pattern).map((b) => b.name),
+          )
+        )
+          this.chosenInto(cx, e.subject, true, out);
+        this.chosenInto(cx, arm.body, true, out);
+      }
     } else if (chosen) this.lentInto(cx, e, out);
   }
 

@@ -1249,7 +1249,12 @@ export class Cells<H extends CodegenHost> {
       this.statements().loopSlot(s, 1, "i64"),
     ];
     const kept = this.statements().frameKept(s);
-    if (
+    const chosen = this.statements().loopChosen(s, s.right);
+    if (chosen !== undefined) {
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ptr, ptr ${chosen}`);
+      this.host.emit(`store ptr ${v}, ptr ${held}`);
+    } else if (
       kept !== undefined
         ? this.host.kindOf(kept) === "map"
         : this.host.fresh(s.right)

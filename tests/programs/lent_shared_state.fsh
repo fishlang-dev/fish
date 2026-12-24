@@ -724,7 +724,29 @@ function main(): void {
 }
 
 // case: shared_state_of_a_match_giving_what_it_binds
-// expect: 3 0
+// expect: 3
+type Held = { h: Hits; k: i64 };
+class Hits {
+  n: Cell<i64> = new Cell(0);
+  name: string = "h" + "h";
+  hit(by: i64): i64 {
+    this.n.set(this.n.get() + by);
+    return this.n.get();
+  }
+}
+function held(n: i64): Held {
+  return { h: new Hits(), k: n };
+}
+function main(): void {
+  const n = match (held(1)) {
+    case { h, k: 1 } => h,
+    case _ => new Hits(),
+  }.hit(3);
+  console.log(n);
+}
+
+// case: shared_state_of_a_match_giving_what_it_binds_or_a_place
+// error: this choice may give a value that is changed in place wherever it is shared, and here it could only be read as a copy
 type Held = { h: Hits; k: i64 };
 class Hits {
   n: Cell<i64> = new Cell(0);

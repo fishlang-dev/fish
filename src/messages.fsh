@@ -4892,6 +4892,8 @@ export const ENGLISH: Record<string, string> = {
     "'var' belongs to the whole function, and here that matters: it is used before its declaration; rename or move it, then use 'let' or 'const'",
   "migrate.varScopedUsedOutside":
     "'var' belongs to the whole function, and here that matters: it is used outside the block it is declared in; rename or move it, then use 'let' or 'const'",
+  "places.choiceCopied":
+    "this choice may give a value that is changed in place wherever it is shared, and here it could only be read as a copy; give each value it chooses from a name first, as in 'const xs = ...;'",
   "places.heldAsSeveral":
     "reaching the field '{0}' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's",
   "places.partLentAsCopy":

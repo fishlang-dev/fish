@@ -50,6 +50,7 @@ import {
   GIVEN_SENT_HAS,
   FRAME_AT,
   KEPT_SUBJECT,
+  LOOP_OWN,
   LIVE,
   type RecordOf,
   TypeMap,
@@ -83,13 +84,14 @@ import { NodeMap, NodeSet, walk, walkWhile } from "./nodes.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
 import {
   boxes,
+  choiceCopied,
   heldAsSeveral,
   needsDrop,
   partsOf,
   PlaceFaults,
   Places,
 } from "./places.fsh";
-import { assignedNames, closureAssigned, patternNames } from "./flow.fsh";
+import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough, type Uses } from "./callbacks.fsh";
 import {
   fileEnd,
@@ -227,38 +229,6 @@ const PURE_READS = new Set([
   "version",
 ]);
 
-// Whether what an arm of a match gives is one of `names`, or part of one.
-function givesOne(given: Ref<Expr>, names: Ref<string[]>): boolean {
-  switch (given.kind) {
-    case "ident":
-      return names.includes(given.name);
-    case "member":
-    case "index":
-      return givesOne(given.object, names);
-    case "nonNull":
-    case "as":
-    case "satisfies":
-    case "unsafe":
-      return givesOne(given.expr, names);
-    case "conditional":
-      return givesOne(given.then, names) || givesOne(given.else, names);
-    case "binary":
-      return givesOne(given.left, names) || givesOne(given.right, names);
-    case "match":
-      return given.arms.some(
-        (a) => a.body.kind !== "block" && givesOne(a.body, names),
-      );
-    // The reference a call gives may point into what it was lent.
-    case "call":
-      return (
-        givesOne(given.callee, names) ||
-        given.args.some((a) => givesOne(a, names))
-      );
-    default:
-      return false;
-  }
-}
-
 // Lowers a checked program to LLVM IR text. The module names no target triple, so clang uses the host's.
 // User functions live under `fsh.` so the C entry point `main` can wrap Fish's `main()`.
 // Release builds wrap on overflow; debug builds panic.
@@ -381,6 +351,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   keepingWords: usize = 0;
   keepingLast: string = "";
   keepingLastType: Type = "void";
+  // The slot a value a loop's choice makes is kept in while the loop runs, by its expression's id.
+  loopHomes: Map<usize, string> = new Map<usize, string>();
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;
@@ -1026,6 +998,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             const slot3 = this.statements().slot(local);
             field(this, slot3, i);
           }
+          const frameFields = this.tables.typing.rec(machine!).frame;
+          for (let i: usize = 0; i < frameFields.length; i++)
+            if (frameFields[i]!.name === LOOP_OWN) field(this, `%loop${i}`, i);
           // A `for await` loop's third field is the future it awaits.
           const loops2 = this.inst(instance).frame!.loops;
           for (const [s, i] of loops2) {
@@ -1046,7 +1021,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           for (const i of copies2.values()) field(this, `%copy${i}`, i);
           const lent2 = this.inst(instance).frame!.lent;
           for (const i of lent2.values()) field(this, `%copy${i}`, i);
-          const frameFields = this.tables.typing.rec(machine!).frame;
           for (let i: usize = 0; i < frameFields.length; i++) {
             if (frameFields[i]!.name === GIVEN_RETURN)
               field(this, "%given.return", i);
@@ -4027,6 +4001,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // Refuses to lend a copy of a value that changes while it is shared, as one holding a `Cell` does,
   // where the original is behind a reference: the change would be lost with the copy.
   private sharesCopy(this: Mut<this>, e: Ref<Expr>, type: Type): void {
+    if (this.places().given(e) !== undefined) this.deferred(choiceCopied(e));
     if (!this.tables.typing.interiorMutable(type)) return;
     const at = this.places().seenThrough(e);
     if (at.kind === "member" && this.places().copiesPointee(at))
@@ -4166,15 +4141,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         );
       }
       case "match":
-        // One whose arms pause keeps what they give in the frame, and a name an arm binds lives no
-        // longer than the arm.
+        // One whose arms pause keeps what they give in the frame.
         return (this.resuming !== undefined &&
           this.cur().frame!.matches.get(e) !== undefined) ||
-          e.arms.some(
-            (a) =>
-              a.body.kind !== "block" &&
-              givesOne(a.body, patternNames(a.pattern)),
-          )
+          e.arms.some((a) => this.places().givesBound(e.subject, a))
           ? undefined
           : this.statements().lowerMatch(e, true, type);
       default:
@@ -4364,6 +4334,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       if (this.keeping !== undefined && this.keepingTaken === "")
         this.keepingTaken = "placed";
       return lent;
+    }
+    const home = this.loopHomes.get(e.id);
+    if (home !== undefined) {
+      const kept = this.transfers().owned(e);
+      this.emit(`store ${this.llvm(to)} ${kept}, ptr ${home}`);
+      return home;
     }
     // A temporary that `to` keeps only some of, or one member of it, is lent from its own slot.
     if (
