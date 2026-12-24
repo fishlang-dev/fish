@@ -32,20 +32,20 @@ class GqlHeld {
   }
 }
 
-// An object waiting to be resolved: its type, the selection sets merged for it, the node its
-// fields fill and its path in the response.
+// An object waiting to be resolved: its type, the selection sets merged for it as their place in the
+// run's groups, the node its fields fill and its place in the response.
 class GqlWork {
   obj: shared<GqlHeld>;
   type: string;
-  sets: i64[];
+  sets: usize;
   node: usize;
-  path: Json[];
+  path: usize;
   constructor(
     obj: shared<GqlHeld>,
     type: string,
-    sets: i64[],
+    sets: usize,
     node: usize,
-    path: Json[],
+    path: usize,
   ) {
     this.obj = obj;
     this.type = type;
@@ -77,12 +77,64 @@ class GqlTask {
   }
 }
 
+// How much more a response may take, as SchemaOptions' maxFields counts it: a few fragments can ask
+// for one that doubles at each level. The resolvers running together share it.
+class GqlBudget {
+  left: Atomic<i64>;
+  constructor(left: i64) {
+    this.left = new Atomic(left);
+  }
+}
+
+// Resolves a field unless the response already takes too much, counting the items it gives at once,
+// so a level of long lists stops at the first past the limit.
 async function gqlResolveOn(
   held: shared<GqlHeld>,
   f: GqlField,
+  budget: shared<GqlBudget>,
 ): Promise<GqlOut> {
+  if (budget.left.load() < 0) return new GqlOut();
   const out = await held.obj.__gqlResolve(f);
+  budget.left.add(-gqlItems(out));
   return out;
+}
+
+// How many list items a resolver gave.
+function gqlItems(out: Ref<GqlOut>): i64 {
+  return out.list ? (out.objs.length as i64) : gqlCount(out.leaf, false) - 1;
+}
+
+// A place in the response: a key or an index under another place, 0 being the response itself.
+// Objects hold their place as a number, since a copy of the path for each would grow with depth.
+class GqlPlace {
+  up: usize;
+  key: Json;
+  depth: i64;
+  // What writing out the path to it adds to what the response takes.
+  size: i64;
+  constructor(up: usize, key: Json, depth: i64, size: i64) {
+    this.up = up;
+    this.key = key;
+    this.depth = depth;
+    this.size = size;
+  }
+}
+
+// How many values v holds, itself and each inside it, and with texts what its strings add.
+function gqlCount(v: Ref<Json>, texts: boolean): i64 {
+  let n: i64 = 1;
+  if (typeof v === "string") return texts ? n + gqlTextCount(v) : n;
+  if (Array.isArray(v)) for (const x of v) n += gqlCount(x, texts);
+  else if (v instanceof Map) for (const [_, x] of v) n += gqlCount(x, texts);
+  return n;
+}
+
+// How many values an argument written as v takes, a variable in it as many as its value holds.
+function gqlArgCount(v: Ref<GqlValue>, sizes: Ref<Map<string, i64>>): i64 {
+  if (v.kind === "variable") return sizes.get(v.text) ?? 1;
+  let n = 1 + gqlTextCount(v.text);
+  for (const x of v.items) n += gqlArgCount(x, sizes);
+  return n;
 }
 
 class GqlRun {
@@ -94,6 +146,17 @@ class GqlRun {
   nodes: GqlNode[] = [new GqlNode()];
   queue: GqlWork[] = [];
   errors: Json[] = [];
+  // How many values each variable holds.
+  sizes: Map<string, i64>;
+  budget: shared<GqlBudget>;
+  // Whether a mutation's fields have begun to run.
+  mutated: boolean = false;
+  places: GqlPlace[] = [new GqlPlace(0, null, 0, 0)];
+  // The lists of selection sets merged for objects, each kept once, and where each is.
+  groups: i64[][] = [];
+  grouped: Map<string, usize> = new Map<string, usize>();
+  // The fields each type takes from each group, so a list's objects don't each walk its selections.
+  fields: Map<string, GqlCollected[]> = new Map<string, GqlCollected[]>();
 
   constructor(
     state: shared<GqlState>,
@@ -101,20 +164,59 @@ class GqlRun {
     types: GqlTypes,
     vars: Map<string, Json>,
   ) {
+    let sizes = new Map<string, i64>();
+    // Each value the request itself holds is given once for free, however large the request.
+    let left = state.maxFields + doc.values;
+    for (const [name, v] of vars) {
+      const n = gqlCount(v, true);
+      sizes.set(name.clone(), n);
+      left += n;
+    }
+    this.budget = shared(new GqlBudget(left));
+    this.sizes = sizes;
     this.state = state;
     this.doc = doc;
     this.types = types;
     this.vars = vars;
   }
 
-  error(this: Mut<this>, message: string, start: i64, path: Ref<Json[]>) {
+  over(this: Ref<this>): boolean {
+    return this.budget.left.load() < 0;
+  }
+
+  place(this: Mut<this>, up: usize, key: Json): usize {
+    const above: Ref<GqlPlace> = this.places[up];
+    const size = above.size + gqlCount(key, true);
+    const depth = above.depth + 1;
+    this.places.push(new GqlPlace(up, key, depth, size));
+    return this.places.length - 1;
+  }
+
+  group(this: Mut<this>, sets: i64[]): usize {
+    const key = sets.join(",");
+    const at = this.grouped.get(key) ?? this.groups.length;
+    if (at === this.groups.length) {
+      this.groups.push(sets);
+      this.grouped.set(key, at);
+    }
+    return at;
+  }
+
+  error(this: Mut<this>, message: string, start: i64, path: usize) {
+    // The path is written out in full, so each key in it counts.
+    this.budget.left.add(-this.places[path].size);
+    if (this.over()) return;
+    let keys: Json[] = [];
+    for (let at = path; at > 0; at = this.places[at].up)
+      keys.push(this.places[at].key.clone());
+    keys.reverse();
     let e = new Map<string, Json>();
     e.set("message", message);
     if (start >= 0) {
       const at: Json[] = [gqlLocation(this.doc.lines, start)];
       e.set("locations", at);
     }
-    e.set("path", path.clone());
+    e.set("path", keys);
     this.errors.push(e);
   }
 
@@ -161,7 +263,10 @@ class GqlRun {
       stack.push(set);
       stack.push(item + 1);
       const s: Ref<GqlSelection> = list[item as usize];
-      if (!gqlIncluded(s.directives, this.vars, this.types)) continue;
+      const included = gqlIncluded(s.directives, this.vars, this.types);
+      // A field is counted for each object it is resolved on, anything else as it is walked.
+      if (!included || s.kind !== "field") this.budget.left.add(-1);
+      if (!included) continue;
       if (s.kind === "field") {
         order.push(set);
         order.push(item);
@@ -209,11 +314,12 @@ class GqlRun {
       if (
         type === this.types.root &&
         (sel.name === "__schema" || sel.name === "__type")
-      )
+      ) {
         t.out = gqlMetaRoot(this.state.clone(), this.types, f);
-      else {
+        this.budget.left.add(-gqlItems(t.out));
+      } else {
         t.running = running.length as i64;
-        running.push(gqlResolveOn(held.clone(), f));
+        running.push(gqlResolveOn(held.clone(), f, this.budget.clone()));
       }
     } catch (e) {
       t.out = gqlFail(e.message);
@@ -225,8 +331,6 @@ class GqlRun {
     const sel: Ref<GqlSelection> =
       this.doc.sets[t.c.refs[0] as usize][t.c.refs[1] as usize];
     if (t.skip) return;
-    let here = w.path.clone();
-    here.push(t.c.key.clone());
     if (t.typename) {
       let slot = new GqlSlot();
       slot.json = w.type.clone();
@@ -243,7 +347,10 @@ class GqlRun {
         this.doc.sets[t.c.refs[k] as usize][t.c.refs[k + 1] as usize];
       if (s.set >= 0) sub.push(s.set);
     }
-    const done = this.complete(out, fieldType, where, sel.start, here, sub);
+    const start = sel.start;
+    const group = this.group(sub);
+    const here = this.place(w.path, t.c.key.clone());
+    const done = this.complete(out, fieldType, where, start, here, group);
     this.nodes[w.node].keys.push(t.c.key.clone());
     this.nodes[w.node].vals.push(done);
   }
@@ -262,6 +369,7 @@ class GqlRun {
     }
     let outs: GqlOut[] = [];
     if (running.length > 0) outs = await Promise.all(running);
+    if (this.over()) return;
     outs.reverse();
     ts.reverse();
     while (ts.length > 0) {
@@ -274,12 +382,25 @@ class GqlRun {
     }
   }
 
-  // The fields of every object of a level, in order.
-  tasksOf(this: Ref<this>, works: Ref<GqlWork[]>): GqlTask[] {
+  // The fields of every object of a level, in order, or none once they are more than are left.
+  tasksOf(this: Mut<this>, works: Ref<GqlWork[]>): GqlTask[] {
     let tasks: GqlTask[] = [];
     for (let i: usize = 0; i < works.length; i++) {
-      const fields = this.collect(works[i].type, works[i].sets);
-      for (const c of fields) tasks.push(new GqlTask(i, c.clone()));
+      const key = works[i].type + " " + String(works[i].sets);
+      if (!this.fields.has(key)) {
+        const sets: Ref<i64[]> = this.groups[works[i].sets];
+        const fields = this.collect(works[i].type, sets);
+        this.fields.set(key.clone(), fields);
+      }
+      for (const c of this.fields.get(key) ?? []) {
+        let n = (c.refs.length as i64) / 2 + gqlTextCount(c.key);
+        const sel: Ref<GqlSelection> =
+          this.doc.sets[c.refs[0] as usize][c.refs[1] as usize];
+        for (const a of sel.args) n += gqlArgCount(a.value, this.sizes);
+        this.budget.left.add(-n);
+        if (this.over()) return [];
+        tasks.push(new GqlTask(i, c.clone()));
+      }
     }
     return tasks;
   }
@@ -291,8 +412,8 @@ class GqlRun {
     type: string,
     where: string,
     start: i64,
-    path: Ref<Json[]>,
-    sub: Ref<i64[]>,
+    path: usize,
+    sub: usize,
   ): GqlSlot {
     let slot = new GqlSlot();
     slot.nonNull = gqlNonNull(type);
@@ -316,8 +437,7 @@ class GqlRun {
     const item = gqlItem(type);
     let i: i64 = 0;
     while (objs.length > 0) {
-      let p = path.clone();
-      p.push(i as number);
+      const p = this.place(path, i as number);
       slot.items.push(this.enqueue(objs.pop()!, named, item, sub, p, start));
       i++;
     }
@@ -330,8 +450,8 @@ class GqlRun {
     obj: Dyn<GqlObject>,
     named: string,
     type: string,
-    sub: Ref<i64[]>,
-    path: Ref<Json[]>,
+    sub: usize,
+    path: usize,
     start: i64,
   ): GqlSlot {
     let slot = new GqlSlot();
@@ -351,7 +471,7 @@ class GqlRun {
       return slot;
     }
     // Fragments spreading one another nest a response deeper than any one selection set.
-    if ((path.length as i64) > GQL_MAX_DEPTH) {
+    if (this.places[path].depth > GQL_MAX_DEPTH) {
       this.error(
         "The response nests over " + String(GQL_MAX_DEPTH) + " levels deep.",
         start,
@@ -364,13 +484,7 @@ class GqlRun {
     slot.node = this.nodes.length;
     this.nodes.push(new GqlNode());
     this.queue.push(
-      new GqlWork(
-        shared(new GqlHeld(obj)),
-        concrete,
-        sub.clone(),
-        slot.node,
-        path.clone(),
-      ),
+      new GqlWork(shared(new GqlHeld(obj)), concrete, sub, slot.node, path),
     );
     return slot;
   }
@@ -382,7 +496,7 @@ class GqlRun {
     type: string,
     where: string,
     start: i64,
-    path: Ref<Json[]>,
+    path: usize,
   ): GqlSlot {
     let slot = new GqlSlot();
     slot.nonNull = gqlNonNull(type);
@@ -411,8 +525,7 @@ class GqlRun {
       const item = gqlItem(type);
       let i: i64 = 0;
       for (const x of v) {
-        let p = path.clone();
-        p.push(i as number);
+        const p = this.place(path, i as number);
         slot.items.push(this.leaf(x.clone(), item, where, start, p));
         i++;
       }
@@ -436,8 +549,30 @@ class GqlRun {
     while (this.queue.length > 0) {
       const works = this.queue.splice(0);
       const tasks = this.tasksOf(works);
+      if (this.over()) return;
       await this.level(works, tasks);
     }
+  }
+
+  // The response: what was resolved, or only an error when that is more than a response may take.
+  response(this: Mut<this>): Json {
+    if (this.over()) {
+      let e = new Map<string, Json>();
+      e.set(
+        "message",
+        "The response takes over " +
+          String(this.state.maxFields) +
+          " fields, list items and argument values, the most the schema's maxFields option allows." +
+          (this.mutated
+            ? " Fields of the mutation before that may already have run."
+            : ""),
+      );
+      return gqlResponse([e], null, true);
+    }
+    let top = new GqlSlot();
+    top.kind = GQL_NODE;
+    const data = gqlEmit(this.nodes, top);
+    return gqlResponse(this.errors.splice(0), data.value, true);
   }
 }
 
@@ -544,21 +679,20 @@ async function gqlExecute(
   vars: Map<string, Json>,
 ): Promise<Json> {
   let run = new GqlRun(state, doc, types, vars);
-  const works: GqlWork[] = [new GqlWork(root, rootType, [op.set], 0, [])];
+  const group = run.group([op.set]);
+  const works: GqlWork[] = [new GqlWork(root, rootType, group, 0, 0)];
   let tasks = run.tasksOf(works);
   if (op.kind === "mutation") {
     tasks.reverse();
-    while (tasks.length > 0) {
+    while (tasks.length > 0 && !run.over()) {
       const one: GqlTask[] = [tasks.pop()!];
+      run.mutated = true;
       await run.level(works, one);
       await run.drain();
     }
   } else await run.level(works, tasks);
   await run.drain();
-  let top = new GqlSlot();
-  top.kind = GQL_NODE;
-  const data = gqlEmit(run.nodes, top);
-  return gqlResponse(run.errors, data.value, true);
+  return run.response();
 }
 
 // Runs a subscription's operation for one event: its one root field's value is the event, completed
@@ -574,14 +708,13 @@ async function gqlExecuteEvent(
   event: GqlOut,
 ): Promise<Json> {
   let run = new GqlRun(state, doc, types, vars);
-  const works: GqlWork[] = [new GqlWork(root, rootType, [op.set], 0, [])];
+  const group = run.group([op.set]);
+  const works: GqlWork[] = [new GqlWork(root, rootType, group, 0, 0)];
   const tasks = run.tasksOf(works);
-  if (tasks.length > 0) run.finish(works[0], tasks[0], event);
+  run.budget.left.add(-gqlItems(event));
+  if (tasks.length > 0 && !run.over()) run.finish(works[0], tasks[0], event);
   await run.drain();
-  let top = new GqlSlot();
-  top.kind = GQL_NODE;
-  const data = gqlEmit(run.nodes, top);
-  return gqlResponse(run.errors, data.value, true);
+  return run.response();
 }
 
 // The response: errors first when there are any, then data unless the request never ran.

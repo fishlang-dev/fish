@@ -990,6 +990,122 @@ async function main(): Promise<void> {
   await show(schema, "fragments", chain + " fragment F6 on User { id }");
   await show(schema, "500 deep", "{ user " + "{ next ".repeat(500) + "{ id }" + "}".repeat(501));
 }
+// case: graphql_response_limit
+// expect: 90 items of 10 fields: no error
+// expect: doubling: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a list variable copied: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a list variable used once: no error
+// expect: many lists: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a repeated field: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: selections skipped for each object: no error
+// expect: skipped at each doubling: no error
+// expect: errors far down: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long key: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long key in error paths: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long string copied: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long string variable copied: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: a long string used once: no error
+// expect: ran 1
+// expect: ran 2
+// expect: a mutation cut off: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows. Fields of the mutation before that may already have run.
+// expect: a mutation never begun: data null, The response takes over 1000 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: maxFields 3, 3 taken: {"data":{"a":0,"b":0,"c":0}}
+// expect: maxFields 3, 4 taken: {"errors":[{"message":"The response takes over 3 fields, list items and argument values, the most the schema's maxFields option allows."}],"data":null}
+// expect: the largest maxFields: {"data":{"sum":2}}
+// expect: the smallest maxFields: data null, The response takes over 0 fields, list items and argument values, the most the schema's maxFields option allows.
+// expect: {"type":"connection_ack"}
+// expect: {"id":"1","type":"next","payload":{"data":{"rows":[1,2]}}}
+// expect: {"id":"1","type":"next","payload":{"errors":[{"message":"The response takes over 3 fields, list items and argument values, the most the schema's maxFields option allows."}],"data":null}}
+// expect: {"id":"1","type":"next","payload":{"data":{"rows":[1]}}}
+// expect: {"id":"1","type":"complete"}
+// A small request can ask for a response that doubles at each level, or has a list, a long string or
+// a long key copied for each field. Each is refused while it is counted, before the memory is taken.
+import { objectType, Schema } from "std:graphql";
+@objectType class Item { a: i64 = 1; b: string = "b"; }
+@objectType class User {
+  id: string = "u";
+  next(): User { return new User(); }
+  len(s: string): i64 { return s.length as i64; }
+  bad(): string throws Error { throw new Error("bad"); }
+}
+@objectType class Query {
+  user(): User { return new User(); }
+  users(n: i64): User[] { return new Array(n as usize).fill(0).map((_x: i64): User => new User()); }
+  items(n: i64): Item[] { return new Array(n as usize).fill(0).map((_x: i64): Item => new Item()); }
+  sum(xs: i64[] = []): i64 { return xs.length as i64; }
+  len(s: string): i64 { return s.length as i64; }
+}
+@objectType class Mutation {
+  step(k: i64): i64[] { console.log("ran", k); return new Array(k === 2 ? 1000 : 1).fill(k); }
+}
+@objectType class Subscription {
+  async *rows(): AsyncGenerator<i64[]> { yield [1, 2]; yield [1, 2, 3]; yield [1]; }
+}
+async function show(schema: Ref<Schema>, label: string, source: string, variables: Json = null) {
+  const r = JSON.stringify(await schema.execute(source, variables));
+  const found = r.match(/"message":"([^"]*)"/);
+  console.log(label + ":", found === null ? "no error" : (r.endsWith('"data":null}') ? "data null, " : "data, ") + found[1]);
+}
+function doubling(levels: i64, last: string): string {
+  let doc = "";
+  for (let i = 0; i < levels; i++) {
+    const next = "next { ...F" + String(i + 1) + " }";
+    doc += " fragment F" + String(i) + " on User { a: " + next + " b: " + next + " }";
+  }
+  return doc + " fragment F" + String(levels) + " on User { " + last + " }";
+}
+function aliases(n: i64, field: string): string {
+  let doc = "";
+  for (let i = 0; i < n; i++) doc += " a" + String(i) + ": " + field;
+  return doc;
+}
+async function main(): Promise<void> throws IoError {
+  const schema = new Schema(new Query(), new Mutation(), undefined, { maxFields: 1000 });
+  await show(schema, "90 items of 10 fields", "{ items(n: 90) {" + aliases(10, "a") + " } }");
+  await show(schema, "doubling", "{ user { ...F0 } }" + doubling(9, "id"));
+  let xs: Json[] = [];
+  for (let i = 0; i < 1200; i++) xs.push(1);
+  let vars = new Map<string, Json>();
+  vars.set("xs", xs);
+  await show(schema, "a list variable copied", "query($xs: [Int!]!) {" + aliases(3, "sum(xs: $xs)") + " }", vars.clone());
+  await show(schema, "a list variable used once", "query($xs: [Int!]!) { sum(xs: $xs) }", vars);
+  await show(schema, "many lists", "{" + aliases(6, "items(n: 200) { a }") + " }");
+  await show(schema, "a repeated field", "{ items(n: 50) { " + "a ".repeat(30) + "} }");
+  const skipped = "id @skip(if: true) ".repeat(50);
+  await show(schema, "selections skipped for each object", "{ users(n: 300) { " + skipped + "id } }");
+  await show(schema, "skipped at each doubling", "{ user { ...F0 } }" + doubling(6, skipped + "id"));
+  await show(schema, "errors far down", "{ user { " + "next { ".repeat(60) + "...F0" + " }".repeat(62) + doubling(4, "bad"));
+  const long = "k".repeat(6400);
+  await show(schema, "a long key", "{ users(n: 10) { " + long + ": id } }");
+  await show(schema, "a long key in error paths", "{ " + long + ": users(n: 10) { bad } }");
+  await show(schema, "a long string copied", "{ user { ...F0 } } fragment F0 on User { " + aliases(12, "next { ...F1 }") + " } fragment F1 on User { len(s: \"" + long + "\") }");
+  let texts = new Map<string, Json>();
+  texts.set("s", long);
+  await show(schema, "a long string variable copied", "query($s: String!) {" + aliases(12, "len(s: $s)") + " }", texts);
+  await show(schema, "a long string used once", "{ len(s: \"" + long.repeat(20) + "\") }");
+  await show(schema, "a mutation cut off", "mutation { a: step(k: 1) b: step(k: 2) c: step(k: 3) }");
+  await show(schema, "a mutation never begun", "mutation {" + aliases(1001, "step(k: 1)") + " }");
+  const small = new Schema(new Query(), undefined, new Subscription(), { maxFields: 3 });
+  console.log("maxFields 3, 3 taken:", JSON.stringify(await small.execute("{ a: sum b: sum c: sum }")));
+  console.log("maxFields 3, 4 taken:", JSON.stringify(await small.execute("{ a: sum b: sum c: sum d: sum }")));
+  const largest = new Schema(new Query(), undefined, undefined, { maxFields: 9223372036854775807 });
+  console.log("the largest maxFields:", JSON.stringify(await largest.execute("{ sum(xs: [1, 2]) }")));
+  const smallest = new Schema(new Query(), undefined, undefined, { maxFields: -9223372036854775807 });
+  await show(smallest, "the smallest maxFields", "{ sum }");
+  let app = new Router();
+  app.ws("/g", small.ws(), { protocols: ["graphql-transport-ws"] });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (req) => await app.handle(req));
+  const ws = new WebSocket("ws://127.0.0.1:" + String(server.port) + "/g", { protocols: ["graphql-transport-ws"] });
+  await ws.opened();
+  ws.send('{"type":"connection_init"}');
+  ws.send('{"id":"1","type":"subscribe","payload":{"query":"subscription { rows }"}}');
+  let n = 0;
+  for await (const m of ws) {
+    if (typeof m === "string") console.log(m);
+    n++;
+    if (n === 5) ws.close();
+  }
+}
 // case: graphql_large_documents
 // expect: chain: 0 errors
 // expect: loop: 2001 errors, first Cannot spread fragment "F0" within itself.

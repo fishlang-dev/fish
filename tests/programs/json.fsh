@@ -709,6 +709,86 @@ function main() throws JsonError {
     console.log(e.message);
   }
 }
+// case: json_wide_nesting
+// expect: 20
+// expect: JSON nested too deep for the stack
+// expect: 20
+// A type of 512 strings fills a sync main's stack before its values nest 512 deep.
+@derive(Json) class A { a: string = ""; b: string = ""; c: string = ""; d: string = ""; e: string = ""; f: string = ""; g: string = ""; h: string = ""; }
+@derive(Json) class B { a: A = new A(); b: A = new A(); c: A = new A(); d: A = new A(); e: A = new A(); f: A = new A(); g: A = new A(); h: A = new A(); }
+@derive(Json) class C { a: B = new B(); b: B = new B(); c: B = new B(); d: B = new B(); e: B = new B(); f: B = new B(); g: B = new B(); h: B = new B(); }
+@derive(Json) class Tree { c: C = new C(); kids: Tree[] = []; }
+function depth(t: Ref<Tree>): i64 { return t.kids.length === 0 ? 0 : 1 + depth(t.kids[0]); }
+// How deep the value read from `n` objects around one is, or the error with its position left off.
+function read(n: usize): string {
+  const leaf = JSON.stringify(new Tree());
+  const at = leaf.indexOf('"kids":[') + 8;
+  try {
+    return String(depth(JSON.parse<Tree>(leaf.slice(0, at).repeat(n) + leaf + leaf.slice(at).repeat(n))));
+  } catch (e) { return e.message.slice(0, e.message.indexOf(" at position")); }
+}
+function main() {
+  console.log(read(20));
+  console.log(read(400));
+  console.log(read(20));
+}
+// case: json_wide_nesting_union
+// expect: 20
+// expect: lost: []
+// expect: JSON nested too deep for the stack
+// A union's smaller member would fit in the stack left where the wide one doesn't, and drop its
+// fields without a word, so running short ends the whole read.
+@derive(Json) class A { a: string = ""; b: string = ""; c: string = ""; d: string = ""; e: string = ""; f: string = ""; g: string = ""; h: string = ""; }
+@derive(Json) class B { a: A = new A(); b: A = new A(); c: A = new A(); d: A = new A(); e: A = new A(); f: A = new A(); g: A = new A(); h: A = new A(); }
+@derive(Json) class C { a: B = new B(); b: B = new B(); c: B = new B(); d: B = new B(); e: B = new B(); f: B = new B(); g: B = new B(); h: B = new B(); }
+@derive(Json) class Tree { c: C = new C(); kids: (Tree | Wee)[] = []; }
+@derive(Json) class Wee { leaf?: i64; }
+function depth(t: Ref<Tree>): i64 {
+  if (t.kids.length === 0) return 0;
+  const kid: Ref<Tree | Wee> = t.kids[0];
+  return kid instanceof Tree ? 1 + depth(kid) : 1000;
+}
+// How deep the value read from `n` objects around one is, or the error with its position left off.
+function read(n: usize): string {
+  const leaf = JSON.stringify(new Tree());
+  const at = leaf.indexOf('"kids":[') + 8;
+  try {
+    return String(depth(JSON.parse<Tree>(leaf.slice(0, at).repeat(n) + leaf + leaf.slice(at).repeat(n))));
+  } catch (e) { return e.message.slice(0, e.message.indexOf(" at position")); }
+}
+function main() {
+  console.log(read(20));
+  let lost: string[] = [];
+  for (let n: usize = 70; n <= 250; n += 60) {
+    const got = read(n);
+    if (got !== String(n) && got !== "JSON nested too deep for the stack") lost.push(String(n) + ": " + got);
+  }
+  console.log("lost:", lost);
+  console.log(read(400));
+}
+// case: json_wider_nesting_worker
+// expect: 20
+// expect: JSON nested too deep for the stack
+// expect: 20
+// A type of 2,048 strings does the same to a worker's stack.
+@derive(Json) class A { a: string = ""; b: string = ""; c: string = ""; d: string = ""; e: string = ""; f: string = ""; g: string = ""; h: string = ""; }
+@derive(Json) class B { a: A = new A(); b: A = new A(); c: A = new A(); d: A = new A(); e: A = new A(); f: A = new A(); g: A = new A(); h: A = new A(); }
+@derive(Json) class C { a: B = new B(); b: B = new B(); c: B = new B(); d: B = new B(); e: B = new B(); f: B = new B(); g: B = new B(); h: B = new B(); }
+@derive(Json) class Tree { a: C = new C(); b: C = new C(); c: C = new C(); d: C = new C(); kids: Tree[] = []; }
+function depth(t: Ref<Tree>): i64 { return t.kids.length === 0 ? 0 : 1 + depth(t.kids[0]); }
+// How deep the value read from `n` objects around one is, or the error with its position left off.
+function read(n: usize): string {
+  const leaf = JSON.stringify(new Tree());
+  const at = leaf.indexOf('"kids":[') + 8;
+  try {
+    return String(depth(JSON.parse<Tree>(leaf.slice(0, at).repeat(n) + leaf + leaf.slice(at).repeat(n))));
+  } catch (e) { return e.message.slice(0, e.message.indexOf(" at position")); }
+}
+async function main(): Promise<void> {
+  console.log(read(20));
+  console.log(read(400));
+  console.log(read(20));
+}
 // case: json_depth_limit
 // expect: parsed JSON nested more than 512 deep at position 512
 // expect: parsed JSON nested more than 512 deep at position 512
