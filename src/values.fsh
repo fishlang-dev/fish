@@ -4366,8 +4366,6 @@ export class Expressions<C extends Context> implements Union<C> {
     this.ctx.coercions().set(e, to);
   }
 
-  // A value meeting a union: boxed into its one Dyn when no member takes it as it is, or put
-  // into the member it fits.
   // Notes the Dyn a value becomes on its way into a union.
   private boxesInto(this: Mut<this>, e: Ref<Expr>, dyn: DynType): void {
     let instance = this.ctx.instance();
@@ -4376,6 +4374,8 @@ export class Expressions<C extends Context> implements Union<C> {
     instance.boxedMembers?.setId(e.id, dyn);
   }
 
+  // A value meeting a union: boxed into its one Dyn when no member takes it as it is, or put
+  // into the member it fits.
   /** @throws {CompileError} */
   coerceUnion(
     this: Mut<this>,

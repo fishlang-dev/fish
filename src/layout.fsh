@@ -63,10 +63,20 @@ type Shape = { text: string; inner: Type[] };
 function shapeOf(typing: Ref<Typing>, t: Type): Shape {
   if (typeof t === "string") return { text: t, inner: [] };
   const r = typing.recRef(t);
-  if (r.kind === "class")
-    return r.generic !== undefined
-      ? { text: `class ${r.generic.name}<>`, inner: [...r.generic.args] }
-      : { text: `class ${r.name}`, inner: [] };
+  // A generic class's arguments don't settle its layout: a field's type may ask whether one is a
+  // given brand or a Map of something. So it is colored by its base and fields too, and by which
+  // arguments are branded, as `nameFrom` names those apart from what they are based on.
+  if (r.kind === "class" && r.generic !== undefined) {
+    const args: Ref<Type[]> = r.generic.args;
+    let inner: Type[] = [...args];
+    if (r.base !== undefined) inner.push(r.base);
+    for (const f of r.fields) inner.push(f.type);
+    return {
+      text: `class ${r.generic.name}<${args.map((a) => (unbranded(typing, a) !== a ? "#" : "")).join(",")}>`,
+      inner,
+    };
+  }
+  if (r.kind === "class") return { text: `class ${r.name}`, inner: [] };
   if (r.kind === "object")
     return {
       text: `{${r.fields.map((f) => f.name).join(",")}}${r.tuple === true ? "t" : ""}`,
@@ -528,7 +538,8 @@ function hashed(text: string, base: i64, prime: i64): i64 {
 
 // The name of the named struct a value of `t` is held as, for a class, object or union, from the
 // colors of the types it reaches; undefined for a type written out where it is used. A class is
-// named by its name and type arguments, an object or union by its color.
+// named by its name and type arguments, an object or union by its color. Types colored alike get
+// one name, so a class's name says nothing its color doesn't hold.
 function nameFrom(
   typing: Ref<Typing>,
   t: Type,
@@ -539,13 +550,12 @@ function nameFrom(
   const color = colorText(colors, t);
   if (r.kind !== "class")
     return `%"<${r.kind === "union" ? "u" : r.kind === "object" ? "o" : "f"}.${color}>"`;
-  // A type argument is shown by its name when it has one a reader knows, else by its color.
+  // A type argument is shown by its name when it has one a reader knows, else by the class's color,
+  // since the argument's own leaves out what a brand, a Map or a function type holds.
   const shown = (a: Type): string => {
     if (typeof a === "string") return a;
     const x = typing.rec(a);
-    return x.kind === "class" && x.generic === undefined
-      ? x.name
-      : `#${colorText(colors, a)}`;
+    return x.kind === "class" && x.generic === undefined ? x.name : `#${color}`;
   };
   const text =
     r.generic !== undefined

@@ -146,3 +146,61 @@ function main() {
   const b: Big = s
 }
 // error: type 'i64 & Range<0, 10>' is not assignable to type 'i64 & Range<0, 100>'
+// case: refinement_and_its_base_as_class_arguments
+type Age = i64 & Range<0, 150>;
+type Name = string & MinLength<1>;
+class Se<T> {
+  constructor(public v: T) {}
+}
+async function later<T>(x: T): Promise<{ s: Se<T>; g: i64 }> {
+  return { s: new Se<T>(x), g: 1 };
+}
+async function main(): Promise<void> {
+  const a = { s: new Se<i64>(1), g: 1 };
+  const b = { s: new Se<Age>(2 as Age), g: 1 };
+  const c = new Se<Name>("n" as Name);
+  console.log(a, b, c);
+  const m = new Map<string, Se<Age>>([["k", new Se<Age>(3 as Age)]]);
+  const n = new Map<string, Se<i64>>([["k", new Se<i64>(4)]]);
+  console.log(m, n);
+  const t: [Se<Age>, i64] = [new Se<Age>(5 as Age), 1];
+  const u: [Se<i64>, i64] = [new Se<i64>(6), 1];
+  console.log(t, u);
+  const x = new Se<Se<Age>>(new Se<Age>(7 as Age));
+  const y = new Se<Se<i64>>(new Se<i64>(8));
+  console.log(x.v.v, y.v.v);
+  console.log(await later<Name>("p" as Name), await later<string>("q"));
+}
+// expect: { g: 1, s: Se { v: 1 } } { g: 1, s: Se { v: 2 } } Se { v: 'n' }
+// expect: Map(1) { 'k' => Se { v: 3 } } Map(1) { 'k' => Se { v: 4 } }
+// expect: [ Se { v: 5 }, 1 ] [ Se { v: 6 }, 1 ]
+// expect: 7 8
+// expect: { g: 1, s: Se { v: 'p' } } { g: 1, s: Se { v: 'q' } }
+// case: refinement_as_a_class_argument_is_checked_apart_from_its_base
+type Age = i64 & Range<0, 150>;
+@derive(Json)
+class Se<T> {
+  constructor(public v: T) {}
+}
+function whole(s: string): void {
+  try {
+    console.log(JSON.parse<{ s: Se<i64>; g: i64 }>(s).s.v);
+  } catch (e) {
+    console.log("refused");
+  }
+}
+function aged(s: string): void {
+  try {
+    console.log(JSON.parse<{ s: Se<Age>; g: i64 }>(s).s.v);
+  } catch (e) {
+    console.log("refused");
+  }
+}
+function main(): void {
+  whole('{"s":{"v":900},"g":1}');
+  aged('{"s":{"v":900},"g":1}');
+  aged('{"s":{"v":90},"g":1}');
+}
+// expect: 900
+// expect: refused
+// expect: 90

@@ -74,3 +74,43 @@ function main() {
   run(c, { after: (x) => { x.n += 2; }, unwound: (x) => { x.n += 10; } });
   console.log(c.n);
 }
+// case: conditional_field_laid_out_by_a_class_argument
+type Uid = Brand<string, "Uid">;
+class Loud {
+  constructor(public n: string) {}
+  [Symbol.dispose](): void {
+    console.log("loud", this.n);
+  }
+}
+class Soft {
+  constructor(public n: string) {}
+  [Symbol.dispose](): void {
+    console.log("soft", this.n);
+  }
+}
+class Held<T> {
+  w: T extends Uid ? Loud : Soft;
+  constructor(w: T extends Uid ? Loud : Soft) {
+    this.w = w;
+  }
+}
+class Pick<T> {
+  w: T extends Map<string, i64> | Uid[] | (() => i64) ? boolean : i64;
+  constructor(w: T extends Map<string, i64> | Uid[] | (() => i64) ? boolean : i64) {
+    this.w = w;
+  }
+}
+function main(): void {
+  console.log(new Pick<Map<string, i64>>(true).w, new Pick<Map<string, string>>(1).w);
+  console.log(new Pick<Uid[]>(true).w, new Pick<string[]>(2).w);
+  console.log(new Pick<() => i64>(true).w, new Pick<() => string>(3).w);
+  const a = { s: new Held<Uid>(new Loud("a")), g: 1 };
+  const b = { s: new Held<string>(new Soft("b")), g: 1 };
+  console.log(a.s.w.n, b.s.w.n);
+}
+// expect: true 1
+// expect: true 2
+// expect: true 3
+// expect: a b
+// expect: soft b
+// expect: loud a
