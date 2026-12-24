@@ -4558,8 +4558,12 @@ export const ENGLISH: Record<string, string> = {
     "request data reaches the text of an SQL query, where it can change what the query does; pass it as a bound parameter instead, '?' or '$1' with the value in the parameters, or wrap a value the program has checked in 'trusted(value, reason)'",
   "nopanic.assertion":
     "'@noPanic' function '{0}' may panic here: this assertion can't be proven to hold",
+  "nopanic.await":
+    "'@noPanic' function '{0}' may panic here: awaiting this runs code that may panic; only a call of a '@noPanic' async function, or the promise one gave, may be awaited",
+  "nopanic.bigintPower":
+    "'@noPanic' function '{0}' may panic here: this power may pass a bigint's largest size; check that its base is between two bounds first",
   "nopanic.bigintShift":
-    "'@noPanic' function '{0}' may panic here: a bigint shift can't be proven in range",
+    "'@noPanic' function '{0}' may panic here: this shift may pass a bigint's largest size; check that the value and the amount are each between two bounds first",
   "nopanic.byMinusOneDividing":
     "'@noPanic' function '{0}' may panic here: dividing may overflow {1}: its least value by -1; check that the divisor isn't -1 first",
   "nopanic.byMinusOneRemainder":
@@ -4578,12 +4582,26 @@ export const ENGLISH: Record<string, string> = {
     "'@noPanic' function '{0}' may panic here: only '@noPanic' functions and std operations that can't panic may be called in a '@noPanic' function",
   "nopanic.callee":
     "'@noPanic' function '{0}' may panic here: '{1}' isn't '@noPanic', so it may panic; mark it '@noPanic' to have it proven too",
+  "nopanic.drop":
+    "'@noPanic' function '{0}' may panic here: '{1}' may still hold a value here whose drop may panic, as a '[Symbol.dispose]' that can't be proven does; return it, hand it to a place that outlives the call, or take a parameter as a 'Ref' to it",
+  "nopanic.dropCaught":
+    "'@noPanic' function '{0}' may panic here: an error caught here is dropped, and its '[Symbol.dispose]' may panic; let the error pass, or catch one with nothing to dispose of",
+  "nopanic.dropOld":
+    "'@noPanic' function '{0}' may panic here: assigning here drops the old value, whose '[Symbol.dispose]' may panic; move the old value out first, or return the new one",
+  "nopanic.dropValue":
+    "'@noPanic' function '{0}' may panic here: this value is dropped here, and its '[Symbol.dispose]' may panic; keep it in a variable and return it, or lend a value the caller keeps",
+  "nopanic.dynField":
+    "'@noPanic' function '{0}' may panic here: '{1}' may be an accessor of the class this Dyn holds, whose code can't be proven",
+  "nopanic.equals":
+    "'@noPanic' function '{0}' may panic here: comparing these runs an 'equals' that can't be proven; compare their fields instead",
   "nopanic.exponent":
     "'@noPanic' function '{0}' may panic here: this power can't be proven in range: its exponent may be {1}",
   "nopanic.exponentRange":
     "'@noPanic' function '{0}' may panic here: this power can't be proven in range: its exponent may be from {1} to {2}",
   "nopanic.forOf":
     "'@noPanic' function '{0}' may panic here: a 'for...of' over this runs its iterator's code, which a '@noPanic' function can't prove",
+  "nopanic.from":
+    "'@noPanic' function '{0}' may panic here: raising this error wraps it with a 'from' that can't be proven; declare the error it raises in 'throws' instead",
   "nopanic.indexAtLeast":
     "'@noPanic' function '{0}' may panic here: the index may be {2}, outside a length of at least {1}; check it against '.length' first",
   "nopanic.indexAtLeastRange":
@@ -4594,6 +4612,8 @@ export const ENGLISH: Record<string, string> = {
     "'@noPanic' function '{0}' may panic here: the index may be from {2} to {3}, outside a length of {1}; check it against '.length' first",
   "nopanic.indexUnknown":
     "'@noPanic' function '{0}' may panic here: this index can't be proven inside what it reads",
+  "nopanic.lazy":
+    "'@noPanic' function '{0}' may panic here: reading '{1}' for the first time makes its value, which can't be proven; pass the value in as a parameter",
   "nopanic.loop":
     "'@noPanic' function '{0}' may panic here: this loop's ranges didn't settle, so it can't be proven",
   "nopanic.methodByZero":

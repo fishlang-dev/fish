@@ -2610,6 +2610,9 @@ export function cloneSignature(f: Ref<Body>): Body {
   if (f.async !== undefined) out.async = f.async;
   if (f.foreign !== undefined) out.foreign = f.foreign;
   if (f.variadic !== undefined) out.variadic = f.variadic;
+  if (f.blocking !== undefined) out.blocking = f.blocking;
+  if (f.noPanic !== undefined) out.noPanic = f.noPanic;
+  if (f.hints !== undefined) out.hints = [...f.hints];
   if (f.probe !== undefined) out.probe = f.probe;
   if (f.js !== undefined) out.js = cloneJsName(f.js);
   if (f.rust !== undefined)
