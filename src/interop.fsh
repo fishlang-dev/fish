@@ -114,6 +114,16 @@ import { Receivers } from "./receivers.fsh";
 // The Router methods serving a path with no route of their own.
 const SERVES = ["static", "__staticEmbedded", "docs", "openapi", "ws"];
 
+// An async arrow taking nothing is what a timer keeps, so its captures are made once.
+function keptAsWritten(callback: Ref<Expr>): boolean {
+  return (
+    callback.kind === "arrow" &&
+    callback.async &&
+    callback.params.length === 0 &&
+    Array.isArray(callback.body)
+  );
+}
+
 // Async code and the outside world: tasks and task groups, promises and timers, routes and their
 // handlers, values crossing to and from JavaScript packages, overloads, and shared, reference
 // counted and locked values.
@@ -1915,7 +1925,8 @@ export class Interop<C extends Context> {
         );
     // The callback runs inside an async arrow the timer keeps, which owns what it captures. It is
     // named or written in place, so making that arrow evaluates nothing early or late.
-    const callback = this.timerCallback(e.args[0]!, passed, name);
+    const written: Ref<Expr> = e.args[0]!;
+    const callback = this.timerCallback(written, passed, name);
     const span = { start: callback.start, end: callback.end };
     // Each run passes its own copy of a value that doesn't copy, as each of node's runs passes it.
     let given: Expr[] = [];
@@ -1941,19 +1952,14 @@ export class Interop<C extends Context> {
           end: span.end,
         }
       : run;
-    // An async arrow taking nothing is what the timer keeps, so its captures are made once.
-    const own =
-      callback.kind === "arrow" &&
-      callback.async &&
-      callback.params.length === 0 &&
-      Array.isArray(callback.body);
+    const own = keptAsWritten(callback);
     const promised = this.givesPromise(callback);
     const kept: Expr = own
       ? callback
       : {
           id: nextId(this.ctx.tables().ids),
           kind: "arrow",
-          move: false,
+          move: written.kind === "arrow" && written.move,
           async: true,
           typeParams: [],
           params: [],
@@ -2109,7 +2115,12 @@ export class Interop<C extends Context> {
     }
     const arrow = cloneExpr(callback);
     if (arrow.kind !== "arrow") return arrow;
-    return this.ctx.tables().rewrites.replace(callback, { ...arrow, params });
+    // Inside the arrow the timer keeps, which takes what `move` says to, it only borrows, so it can
+    // run any number of times.
+    const move = arrow.move && keptAsWritten(arrow);
+    return this.ctx
+      .tables()
+      .rewrites.replace(callback, { ...arrow, params, move });
   }
 
   // What a timer passes its callback on each run: a name of a value that doesn't copy is cloned.

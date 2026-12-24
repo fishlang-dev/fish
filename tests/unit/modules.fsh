@@ -545,6 +545,7 @@ function checkerReaches(): string[] {
     "semver",
     "sizes",
     "sql",
+    "stalecopies",
     "startup",
     "std",
     "suggest",

@@ -1266,6 +1266,36 @@ function main() {
 }`,
     },
   },
+  W0022: {
+    title: "a change a closure that took its copy earlier doesn't see",
+    long: {
+      text: `An async arrow, a timer's callback and a closure kept to run later each take their own copy of
+a number, a string or another value that copies, when they are made. In TypeScript they read the
+variable itself, so a change made to it afterwards reaches them. Here it doesn't, and something
+after this change runs such a closure. It is a warning, so the program still builds; turn it off as
+'stale-copy'.
+
+Once an async closure has been called, only what it reads after its first 'await' warns, as
+TypeScript's has read the rest by then.
+
+To fix it, keep the value in an 'Atomic', or a 'Lock' for one that isn't an integer or a boolean, in
+a 'shared' value: the closure holds a 'clone()' of it, so both use the same one. Write 'move' before
+the closure if it is meant to keep the value it had.`,
+      example: `async function main(): Promise<void> {
+  let count: i64 = 0;
+  const report = async () => console.log(count);
+  count = 5;
+  await report();
+}`,
+      fixed: `async function main(): Promise<void> {
+  const state = shared({ count: new Atomic(0) });
+  const seen = state.clone();
+  const report = async () => console.log(seen.count.load());
+  state.count.store(5);
+  await report();
+}`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1374,7 +1404,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup' or 'lost-copy', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy' or 'stale-copy', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.

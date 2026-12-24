@@ -4532,6 +4532,9 @@ export const ENGLISH: Record<string, string> = {
     "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
   "warnings.lostCopy":
     "'{0}' is a copy of the value in the Map, and its changes are lost; change the value in place, as 'm.get(key)!.field = value' does, or put it back with 'set'",
+  "warnings.staleCopy":
+    "a closure that runs after this change reads the copy of '{0}' it took when it was made; keep '{0}' in a 'shared' value both use, as 'shared({ {0}: new {1}({0}) })', or write 'move' before the closure if it is to keep the value it had",
+  "warnings.staleCopyTaken": "the closure takes its copy of '{0}' here",
   "warnings.couldBeConst":
     "'{0}' is never reassigned or changed; declare it with 'const'",
   "warnings.unusedDeclaration":
