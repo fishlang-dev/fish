@@ -1896,8 +1896,9 @@ export class Calls<C extends Context> {
       const want = this.ctx.tables().typing.jsTakes(param);
       this.ctx.expect(a, want);
     }
-    // An arrow for an optional callback, or a union holding one callable, is stored as that
-    // callable. A function generic only through other parameters still writes this one's type.
+    // An arrow for an optional callback, a static setter's callable, or a union holding one
+    // callable, is stored as that callable. A function generic only through other parameters still
+    // writes this one's type.
     const callee = this.ctx.view().arenas.bodyOf(target);
     const plain =
       !isKnown &&
@@ -1922,8 +1923,9 @@ export class Calls<C extends Context> {
     if (
       a.kind === "arrow" &&
       optional !== undefined &&
-      optional.kind === "union" &&
-      optional.members.some((m) => this.expecting().isCallable(m))
+      (optional.kind === "union"
+        ? optional.members.some((m) => this.expecting().isCallable(m))
+        : this.expecting().isCallable(callback!))
     )
       this.ctx.expect(a, callback!);
     // In a generic function, an arrow for a parameter written as an optional function is stored,
