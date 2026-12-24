@@ -113,7 +113,21 @@ export type Compilation = {
   css?: SqlSchemaFile;
   topology?: SqlSchemaFile;
   tests?: boolean;
+  packages?: Packages;
 };
+// For a program with dependencies: its own package's directory, and whether the place of code tells
+// which package wrote it. `barred` holds the refusal of a package using a class of std's that needs
+// what the package may not use, by `barredKey`.
+export type Packages = {
+  root: string;
+  placed: boolean;
+  barred: Map<string, CompileError>;
+};
+
+export function barredKey(dir: string, module: string, name: string): string {
+  return `${dir}\0${module}\0${name}`;
+}
+
 export type ReadsAt = { base: usize; reads?: Reads }[];
 
 // What a compilation numbers as it goes, from 0, so the same program is numbered the same way
@@ -473,6 +487,7 @@ export type Tables = {
   css?: SqlSchemaFile;
   topology?: SqlSchemaFile;
   tests?: boolean;
+  packages?: Packages;
   // The classes the program's JSX writes as literals, checked against `css`, which
   // `Html.stylesheet()` keeps the rules of.
   cssUsed: Set<string>;
@@ -882,6 +897,7 @@ export function newTables({
   css,
   topology,
   tests,
+  packages,
   typing,
   arenas,
   upcasts,
@@ -909,6 +925,7 @@ export function newTables({
     css,
     topology,
     tests,
+    packages,
     cssUsed: new Set<string>(),
     comptimeNotes: [],
     typing,

@@ -3844,6 +3844,12 @@ export const ENGLISH: Record<string, string> = {
     "the stylesheet '{0}' that fish.toml names under [jsx] has a block on line {1} that isn't closed",
   "css.unclosedComment":
     "the stylesheet '{0}' that fish.toml names under [jsx] has a comment on line {1} that isn't closed",
+  "capabilities.macroClass":
+    "the macro '{0}' gives '{1}' back with more changed than code around its methods' bodies, or with 'this' used in that code, and '{1}' uses {2}",
+  "capabilities.macroNames":
+    "the macro '{0}' writes code that uses what '{1}' works with, or hides a name it uses, so it could change what '{1}' does, which uses {2}",
+  "capabilities.macroRuns":
+    "the macro '{0}' decides whether or how often '{1}' runs, or changes its body, parameters or decorators, and '{1}' uses {2}",
   "capabilities.unclassified":
     "the package '{0}' uses '{1}' here, a part of std that fishc doesn't know to be safe for a dependency, so no capabilities list allows it; use what std documents instead",
   "capabilities.undeclaredCFunction":
@@ -4290,6 +4296,10 @@ export const ENGLISH: Record<string, string> = {
     "'@durable' marks an async function, whose awaits it records",
   "macros.eqCollection":
     "'derive(Eq)' can't compare a class extending '{0}': a {0} isn't compared by value; write the class's 'equals', comparing its entries",
+  "macros.forgedHints":
+    "the macro '{0}' gave a function the hint '{1}', which no decorator asks for; leave 'hints' as it was given",
+  "macros.forgedJs":
+    "the macro '{0}' gave a declaration with '{1}', which only an npm package's own declarations have; import the package's function and call it",
   "macros.forgedName":
     "the macro '{0}' gave the name '{1}', which no program can write; 'ident' makes a name as written in the program",
   "macros.gaveNoClass":

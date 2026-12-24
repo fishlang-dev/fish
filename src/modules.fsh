@@ -215,6 +215,7 @@ export type Loaded = {
 // Code the macro at `start`..`end` in the module at `by` wrote into another package's file, at `at`:
 // what it made, and what it was given, its arguments among it.
 export type MacroCode = {
+  name: string;
   by: usize;
   at: usize;
   start: usize;

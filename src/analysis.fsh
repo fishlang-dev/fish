@@ -1,5 +1,5 @@
 // A program loaded, its macros expanded and its files linked, as every compile and check starts.
-import { checkCapabilities } from "./capabilities.fsh";
+import { checkCapabilities, packagesOf } from "./capabilities.fsh";
 import { check, type Checked } from "./check.fsh";
 import {
   newCompilation,
@@ -105,6 +105,7 @@ export function expanded(
   }
   // After macros, so what a dependency's own macros write is held to its capabilities too.
   checkCapabilities(loaded);
+  compilation.packages = packagesOf(loaded);
   deadCode(compilation, loaded, uses);
   stageEnd(compilation.session, "macros", started);
   started = stageStart(compilation.session);

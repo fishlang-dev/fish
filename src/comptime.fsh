@@ -3863,7 +3863,7 @@ function spanPart(v: Ref<Value>): string {
 
 // A copy of a value owning all its parts, as reading a value out of where it lives hands one over;
 // a quote's value keeps naming its entries in the quote tables, and a `Mut` its place.
-function copyValue(v: Ref<Value>): Value {
+export function copyValue(v: Ref<Value>): Value {
   if (v === null || typeof v !== "object") return v;
   switch (v.kind) {
     case "record": {
