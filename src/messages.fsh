@@ -3309,6 +3309,8 @@ export const ENGLISH: Record<string, string> = {
     "the returned reference points into '{0}', but its lifetime ties it to {1}; give '{0}' that lifetime, or return an owned value",
   "moves.returnedPointsIntoNothing":
     "the returned reference points into '{0}', but its lifetime ties it to nothing it was given; give '{0}' that lifetime, or return an owned value",
+  "moves.valueFirst":
+    "changed before the assignment has its value; take the value into a 'const' first, then assign it",
   "moves.yieldLocal":
     "can't yield a reference to '{0}', which lives in the generator's own frame and moves with it between 'next()' calls; yield a reference into a parameter or 'this', or an owned value",
   "moves.yieldTemporary":

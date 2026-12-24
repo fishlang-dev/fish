@@ -2045,28 +2045,37 @@ export class Arrays<H extends CodegenHost> {
   }
 
   // Runs an assignment to a target, having first run the indexes into arrays along its path,
-  // outermost first, so each runs once and before the value, as in JavaScript.
+  // outermost first, so each runs once and before the value, as in JavaScript. One that `reads`
+  // its target first runs the call its path starts at too, before the indexes.
   fixing(
     this: Mut<this>,
     target: Ref<Expr>,
+    reads: boolean,
     run: (cg: Mut<H>) => string,
   ): string {
-    const nodes = this.indexesOf(target);
-    for (const index of nodes) {
-      const operand = this.host.value(index, false);
-      this.host.fixed.set(exprKey(index), operand);
+    const [nodes, called] = this.indexesOf(target, reads);
+    for (let i: usize = 0; i < nodes.length; i++) {
+      const node: Ref<Expr> = nodes[i]!;
+      // The call's reference is kept as it is, for each read and write to go through.
+      const operand =
+        called && i === 0
+          ? this.host.evaluate(node)
+          : this.host.value(node, false);
+      this.host.fixed.set(exprKey(node), operand);
     }
     const result = run(this.host);
-    for (const index of nodes) this.host.fixed.delete(index);
+    for (const node of nodes) this.host.fixed.delete(node);
     return result;
   }
 
   // The indexes into arrays along a path, outermost first, up to what an optional chain or a check
-  // has read already.
+  // has read already. With `calls`, the call giving a reference the path goes through ends it and
+  // comes first, and the boolean says there is one.
   private indexesOf<A extends Lifetime>(
     this: Mut<this>,
     target: Ref<Expr, A>,
-  ): Ref<Expr, A>[] {
+    calls: boolean,
+  ): [Ref<Expr, A>[], boolean] {
     let nodes: Ref<Expr, A>[] = [];
     let walk: Ref<Expr, A> = bare(target);
     while (!this.host.known.has(walk)) {
@@ -2084,8 +2093,23 @@ export class Arrays<H extends CodegenHost> {
       )
         walk = bare(readsFrom(walk));
       else break;
+      if (calls && this.pointed(walk)) {
+        nodes.unshift(walk);
+        return [nodes, true];
+      }
     }
-    return nodes;
+    return [nodes, false];
+  }
+
+  // Whether `e` is a call giving a reference. One through a Dyn or a closure has no instance, which
+  // only a getter is known by.
+  private pointed(this: Mut<this>, e: Ref<Expr>): boolean {
+    const type = this.host.typeAt(e);
+    return (
+      (e.kind === "call" || this.host.called(e)) &&
+      type !== undefined &&
+      this.host.isRef(type)
+    );
   }
 
   // Where an element lives. The indexes of a path from a variable run first, outermost first, as in
@@ -2095,10 +2119,10 @@ export class Arrays<H extends CodegenHost> {
     if (
       this.host.fixed.has(e.index) ||
       this.host.places().pathStart(e.object) !== undefined ||
-      this.indexesOf(e.object).length === 0
+      this.indexesOf(e.object, false)[0].length === 0
     )
       return this.elementPlace(e);
-    return this.fixing(e, (cg) => new Arrays(cg).elementPlace(e));
+    return this.fixing(e, false, (cg) => new Arrays(cg).elementPlace(e));
   }
 
   // An element's address, after the bounds check. An index already run is reused, with the bounds

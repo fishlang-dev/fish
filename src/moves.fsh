@@ -195,6 +195,8 @@ function given(method: string): usize {
 const NEW_OBJECT = "the new object";
 const NEW_ARRAY = "the new array";
 const COMPARING = "a comparison";
+// What a place an assignment writes through is lent to while its value runs begins with this.
+const ASSIGNING = "the assignment to ";
 const SWITCHING = "a 'switch'";
 const INDEXING = "the read of ";
 
@@ -4890,6 +4892,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         loan.end,
       ),
     );
+    if (loan.call?.startsWith(ASSIGNING) === true)
+      out.notes.push(noted("moves.valueFirst", [], use.start, use.end));
     // The holder whose later use keeps the loan live, at the last character of that use.
     if (until === "LastUse") {
       let keeper: { id: LocalId; at: f64 } | undefined = undefined;
@@ -7749,7 +7753,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.expr(cx, target);
       const before1 = short ? join(this.state, null) : undefined;
       const shown1 = this.text(cx, target);
-      this.lendReached(cx, target, true, `the assignment to '${shown1}'`, e.id);
+      if (e.op !== "=")
+        this.lendCalled(cx, target, `${ASSIGNING}'${shown1}'`, e.id);
+      this.lendReached(cx, target, true, `${ASSIGNING}'${shown1}'`, e.id);
       this.expr(
         cx,
         e.value,
@@ -7778,10 +7784,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (before1 !== undefined) this.state = join(before1, this.state);
       return;
     }
-    if (e.op !== "=") this.expr(cx, target);
+    const shown3 = this.text(cx, target);
     // A target's indexes run before the value, as in JavaScript.
-    else this.indexes(cx, target);
+    if (e.op === "=") this.indexes(cx, target);
+    else this.expr(cx, target);
     const before = short ? join(this.state, null) : undefined;
+    if (e.op !== "=")
+      this.lendCalled(cx, target, `${ASSIGNING}'${shown3}'`, e.id);
     // A place inside a variable is found before the value runs, so a nested function the
     // value calls can't replace the variable from under it.
     const nested =
@@ -7804,18 +7813,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         false,
         root!.at,
         undefined,
-        `the assignment to '${shown2}'`,
+        `${ASSIGNING}'${shown2}'`,
         e.id,
         root!.at.start,
         hold,
       );
     }
-    const shown3 = this.text(cx, target);
-    this.lendReached(cx, target, false, `the assignment to '${shown3}'`, e.id);
+    this.lendReached(cx, target, false, `${ASSIGNING}'${shown3}'`, e.id);
     this.expr(cx, e.value, consumer("moves.movedInto", [PLACE, shown3]));
     this.releaseCallAt(e.id);
     // The target changes once the value is ready, after the value's reads.
-    this.assign(cx, target, e.end);
+    this.assign(cx, target, e.end, e.op !== "=");
     const local =
       target.kind === "ident" ? this.localAt(cx, target) : undefined;
     // Pointing a reference elsewhere lets go of what it held; a value holding references
@@ -7871,6 +7879,31 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.use(cx, target, consume);
     if (before !== undefined) this.state = join(before, this.state);
     return;
+  }
+
+  // Lends what the call a place `e` starts at points into, until `releaseCallAt(by)`: an assignment
+  // that reads its target first calls it once, and writes there after the value has run.
+  /** @throws {CompileError} */
+  lendCalled(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    name: string,
+    by: usize,
+  ): void {
+    if (e.kind !== "member" && e.kind !== "index") return;
+    const called = startOf(e);
+    if (called.kind !== "call") return;
+    const at = this.spot(cx, called);
+    let idx: { n: usize } = { n: 0 };
+    const parts = this.lent(cx, called);
+    for (const p of parts) {
+      this.free(cx, p.place, p.at, "lend");
+      this.lendBorrowDirect(p.place, p.at, name, by, e.end, idx);
+    }
+    let places: string[] = [];
+    this.collectProjectedPoints(cx, e.object, places);
+    for (const p of places) this.lendBorrowDirect(p, at, name, by, e.end, idx);
   }
 
   // Lends what the references a place `e` is found through point at, until `releaseCallAt(by)`:
@@ -7933,7 +7966,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // An index runs once the array it is into is found, so it may not replace or move it. `called`
-  // says a call finding it ran first, as in a read; an assignment's calls run after its indexes.
+  // says a call finding it ran first, as in a read; a plain assignment's calls run after its indexes.
   /** @throws {CompileError} */
   indexIn(
     this: Mut<this>,
@@ -8047,10 +8080,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Mut<MoveCx<T, B, I>>,
     target: Ref<Expr>,
     at: usize,
+    ran: boolean,
   ): void {
     const place = this.key(cx, target);
     if (place === undefined || cx.instance.setters.has(target)) {
-      if (target.kind === "member") this.expr(cx, target.object);
+      // One read first, as `+=` reads it, has run what it is found through.
+      if (target.kind === "member" && !ran) this.expr(cx, target.object);
       this.change(cx, target, at);
       return;
     }
@@ -9626,6 +9661,12 @@ function pauses(at: AnyNode): boolean {
     return found.length === 0;
   });
   return found.length > 0;
+}
+
+// What a path of fields and elements starts at.
+function startOf(e: Ref<Expr>): Ref<Expr> {
+  const from = readFrom(e);
+  return from.kind === "member" ? startOf(from.object) : from;
 }
 
 // Whether a node is a function written inside the body, which pauses on its own.
