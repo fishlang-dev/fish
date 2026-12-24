@@ -6,6 +6,8 @@ import {
   inherited,
   inheritedId,
   instanceCopy,
+  writtenCopy,
+  freshNodes,
   instantiated,
   isLifetime,
   shownName,
@@ -232,6 +234,7 @@ import {
   type ClassId,
   type InstanceId,
   type LocalId,
+  type TreeId,
   type Body,
   type ClassInfo,
   type DynTable,
@@ -252,6 +255,7 @@ import {
   type BodyHost,
   BodyState,
   type OwnChange,
+  type Standing,
   type CheckerHost,
   Func,
   Jump,
@@ -2606,10 +2610,17 @@ class Checker
   // instance being checked.
   firstTypes: Map<usize, Type>;
   // What each nested function calling itself was found to change of what it knew there, in the
-  // instance being checked, by its arrow.
+  // instance being checked, by where it is written: each pass gives its arrow another id.
   selfChanges: Map<usize, OwnChange[]>;
   // How many new demands the body being checked made itself, not counting its callees'.
   demanded: usize;
+  // Whether one of them is of `selfChanges`, so the pass read types the next one won't.
+  misled = false;
+  // The captures a failed check in a closure may be there for, should the closure give them another
+  // member: what the next pass is to assume when this one finds no change that explains it.
+  suspects: { node: usize; name: string }[] = [];
+  // Each function lifted out of a body, by the instance whose check lifted it.
+  liftedIn: { root: InstanceId; symbol: string }[] = [];
   instancingState: InstancingState;
   querying: Set<string>;
   // Whether a generic function's definition is being checked, where a type computed per instance
@@ -3059,7 +3070,7 @@ class Checker
         body.throws = f.throws;
         if (body.typeParams !== undefined) body.typeParams = f.typeParams;
         const tree = body.tree;
-        if (f.body !== undefined) this.tables.arenas.setTree(tree, f.body!);
+        if (f.body !== undefined) this.readAgain(tree, f.body!);
         this.failed.delete(id);
         named.add(r.name);
         for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++)
@@ -3069,7 +3080,7 @@ class Checker
       }
       for (const id of ids) {
         const tree = this.tables.arenas.bodyOf(id).tree;
-        this.tables.arenas.setTree(tree, cloneStmts(r.statements));
+        this.readAgain(tree, cloneStmts(r.statements));
         this.failed.delete(id);
         for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++)
           if (this.tables.arenas.instanceOf(i as InstanceId).body === id)
@@ -3154,6 +3165,14 @@ class Checker
     this.rechecked = done;
     this.resumedCheck = true;
     return undefined;
+  }
+
+  // Puts a body's statements, read again, in place of those its tree held.
+  private readAgain(this: Mut<this>, tree: TreeId, statements: Stmt[]): void {
+    this.tables.arenas.setTree(tree, statements);
+    this.tables.rewrites.startOver(tree);
+    this.instancingState.written.delete(tree);
+    this.instancingState.startedOver.delete(tree);
   }
 
   // Drops what an instance and the closures written in it asked for, before it is checked again.
@@ -4336,6 +4355,18 @@ class Checker
     return b.closure !== undefined && this.leftOver(b.closure.parent, gone);
   }
 
+  private goneTypes(): Gone {
+    let gone: Gone = {
+      known: new TypeMap<Type, boolean>(),
+      polls: new TypeMap<Type, InstanceId>(),
+    };
+    for (let k: usize = 1; k <= this.tables.arenas.instanceCount(); k++) {
+      const future = this.tables.arenas.instanceOf(k as InstanceId).future;
+      if (future !== undefined) gone.polls.set(future, k as InstanceId);
+    }
+    return gone;
+  }
+
   // Reads every body's results once every body is checked, giving the instances to compile and
   // the warnings.
   /** @throws {CompileError} */
@@ -4395,14 +4426,7 @@ class Checker
     }
     // So is an instance made for an abstract class, which only a template's check makes.
     // Nor is one made for a closure of a pass over a body that was checked again.
-    let gone: Gone = {
-      known: new TypeMap<Type, boolean>(),
-      polls: new TypeMap<Type, InstanceId>(),
-    };
-    for (let k: usize = 1; k <= this.tables.arenas.instanceCount(); k++) {
-      const future = this.tables.arenas.instanceOf(k as InstanceId).future;
-      if (future !== undefined) gone.polls.set(future, k as InstanceId);
-    }
+    let gone = this.goneTypes();
     let compiledIds: InstanceId[] = [];
     for (const id of this.instancing().all()) {
       const i = this.tables.arenas.instanceOf(id);
@@ -4418,6 +4442,7 @@ class Checker
         compiled.has(as) &&
         b.js === undefined &&
         !checkedOnly(this.tables, i) &&
+        !this.instancingState.abandoned.has(id) &&
         !this.leftOver(id, gone)
       )
         compiledIds.push(id);
@@ -6714,7 +6739,12 @@ class Checker
       perInstanceBody(this.tables, this.instancingState, f.copyOf)
     )
       return undefined;
-    let body = f.bodyId;
+    // An instance's copy of the body as written is of the body its definition checks.
+    const own = f.copyOf;
+    let body =
+      own !== undefined && this.tables.arenas.bodyOf(own).id === f.id
+        ? own
+        : f.bodyId;
     const { start, end } = f;
     const generic =
       f.scope !== undefined && f.owner !== undefined
@@ -6808,6 +6838,8 @@ class Checker
     }
     const outer = this.beingChecked;
     const outerDemanded = this.demanded;
+    const outerMisled = this.misled;
+    const outerSuspects = this.suspects.splice(0);
     const outerFirst = new Map<usize, Type>([...this.firstTypes]);
     this.firstTypes.clear();
     let outerChanges = new Map<usize, OwnChange[]>();
@@ -6837,11 +6869,16 @@ class Checker
       ) {
         const apart = instanceCopy(this.tables, shared);
         this.tables.arenas.instanceMut(id).body = apart;
-      }
+      } else this.keepsWritten(id);
       // A pass whose body made a new demand is thrown away, whatever it concluded, and the body
       // is checked again with the demanded types; each pass adds one, so this ends.
       for (;;) {
         this.demanded = 0;
+        this.misled = false;
+        this.suspects = [];
+        const failedBefore = new Set<BodyId>([...this.failed.keys()]);
+        const madeBefore = this.tables.arenas.instanceCount();
+        const askedBefore = this.instancingState.requestTo.length;
         try {
           // A body sees its own names, not those of a body whose check needed it.
           const outerSight = this.resolver().enterSight(undefined);
@@ -6857,6 +6894,7 @@ class Checker
             this.resolverState.scope = outerScope;
             this.resolverState.sight = outerSight;
           }
+          this.assumesSuspects();
         } catch (e) {
           this.inProgress.delete(id);
           // An assumption made by a check that failed is no result, for whoever reads it next.
@@ -6864,6 +6902,7 @@ class Checker
           if (stopped.keeps === false) stopped.keeps = undefined;
           const body = this.tables.arenas.instanceOf(id).body;
           if (!(e instanceof CompileError)) throw e;
+          this.assumesSuspects();
           // An instance made with a definition's placeholders that needs a type only a concrete
           // instance can compute, or of a body checked only per instance, stands for no code: each
           // concrete instance is checked itself.
@@ -6899,14 +6938,141 @@ class Checker
           this.shed(id);
           return;
         }
+        const misled = this.misled;
+        // A function the pass called may have failed only for a type the next one doesn't give it.
+        for (const f of [...this.failed.keys()])
+          if (!failedBefore.has(f)) this.failed.delete(f);
         this.forget(id);
+        if (misled) {
+          this.abandons(id, madeBefore, askedBefore);
+          this.startsOver(id);
+        }
       }
     } finally {
       this.beingChecked = outer;
       this.demanded = outerDemanded;
+      this.misled = outerMisled;
+      this.suspects = outerSuspects;
       this.firstTypes = outerFirst;
       this.selfChanges = outerChanges;
     }
+  }
+
+  // Keeps a generic body as written before its first check, when it holds closures: that check puts
+  // what it lowered in the tree every instance shares. An instance of one some check started over
+  // on has a body of its own from the start.
+  private keepsWritten(this: Mut<this>, id: InstanceId): void {
+    const instance = this.tables.arenas.instanceOf(id);
+    const f = bodyOf(this.tables.arenas, instance);
+    if (instance.bindings.size === 0 || f.closure !== undefined) return;
+    const tree = f.tree;
+    if (this.instancingState.startedOver.has(tree)) this.ownBody(id, tree);
+    if (
+      this.instancingState.written.has(tree) ||
+      this.tables.rewrites.lowered(tree)
+    )
+      return;
+    const statements = this.tables.arenas.treeOf(tree);
+    if (
+      holdsNode(
+        { of: "stmts", node: statements },
+        (n) =>
+          (n.of === "expr" && n.node.kind === "arrow") ||
+          (n.of === "stmt" && n.node.kind === "function"),
+      )
+    )
+      this.instancingState.written.set(tree, cloneStmts(statements));
+  }
+
+  // Leaves the instances only a discarded pass over `root` asked for out of the program, unless a
+  // later one asks for them: its types, and so theirs, may be wrong.
+  private abandons(
+    this: Mut<this>,
+    root: InstanceId,
+    madeBefore: usize,
+    askedBefore: usize,
+  ): void {
+    let others = new Set<usize>();
+    for (let k = askedBefore; k < this.instancingState.requestTo.length; k++)
+      if (this.instancingState.requestFrom[k]! !== (root as usize))
+        others.add(this.instancingState.requestTo[k]!);
+    let kept: InstanceId[] = [];
+    const waiting = this.instancingState.pending.slice();
+    for (const p of waiting)
+      if ((p as usize) <= madeBefore || others.has(p as usize)) kept.push(p);
+      else this.instancingState.abandoned.add(p);
+    this.instancingState.pending = kept;
+  }
+
+  // Has the next pass over a body decide everything again: what the pass before it replaced and
+  // recorded is kept by its nodes' ids, so the next one reads the body as written, with fresh ids.
+  private startsOver(this: Mut<this>, id: InstanceId): void {
+    const tree = bodyOf(
+      this.tables.arenas,
+      this.tables.arenas.instanceOf(id),
+    ).tree;
+    this.dropLifted(id);
+    const written = this.instancingState.written.has(tree);
+    if (
+      !this.tables.rewrites.lowered(tree) &&
+      !this.tables.rewrites.inCheck(tree)
+    ) {
+      const statements = this.tables.arenas.takeTree(tree);
+      const fresh = freshNodes(this.tables, statements);
+      this.tables.arenas.setTree(tree, fresh);
+      this.tables.rewrites.startOver(tree);
+    } else if (written) this.ownBody(id, tree);
+    if (written) this.instancingState.startedOver.add(tree);
+  }
+
+  private assumesSuspects(this: Mut<this>): void {
+    const suspects = this.suspects.splice(0);
+    if (this.misled) return;
+    for (const { node, name } of suspects) {
+      let found = (this.selfChanges.get(node) ?? []).slice();
+      if (found.some((c) => c.whole && c.name === name)) continue;
+      found.push({ name, path: "", whole: true, at: undefined });
+      this.selfChanges.set(node, found);
+      this.demanded++;
+      this.misled = true;
+    }
+  }
+
+  noteLifted(this: Mut<this>, symbol: string): void {
+    const root = this.beingChecked;
+    if (root !== undefined) this.liftedIn.push({ root, symbol });
+  }
+
+  // Forgets the functions a discarded pass over a body lifted out of it, which take the locals they
+  // capture as that pass typed them: the next one lifts them again.
+  private dropLifted(this: Mut<this>, root: InstanceId): void {
+    let gone: BodyId[] = [];
+    for (const l of this.liftedIn)
+      if (l.root === root) {
+        gone.push(this.byName.get(l.symbol)!);
+        this.byName.delete(l.symbol);
+      }
+    if (gone.length === 0) return;
+    this.liftedIn = this.liftedIn.filter((l) => l.root !== root);
+    const funcs = this.funcs.filter((f) => !gone.includes(f));
+    this.funcs = funcs;
+    for (const body of gone) {
+      this.instancingState.instances.delete(body);
+      this.instancingState.definitions.delete(body);
+      this.failed.delete(body);
+    }
+    const pending = this.instancingState.pending.filter(
+      (p) => !gone.includes(this.tables.arenas.instanceOf(p).body),
+    );
+    this.instancingState.pending = pending;
+  }
+
+  // Gives an instance a copy of its body as written.
+  private ownBody(this: Mut<this>, id: InstanceId, tree: TreeId): void {
+    const body = this.tables.arenas.instanceOf(id).body;
+    const statements = cloneStmts(this.instancingState.written.get(tree)!);
+    const own = writtenCopy(this.tables, body, statements);
+    this.tables.arenas.instanceMut(id).body = own;
   }
 
   // What a closure is to a body that only calls it: what it takes, gives and throws, whether it
@@ -7244,6 +7410,8 @@ class Checker
     instance.predicates = undefined;
     instance.narrowedFields = undefined;
     instance.absent = undefined;
+    instance.unreached = undefined;
+    instance.iterators = undefined;
     // A closure checked within a discarded pass isn't in progress any more either.
     let inside: InstanceId[] = [];
     for (const c of this.inProgress) if (this.within(c, id)) inside.push(c);
@@ -7260,10 +7428,24 @@ class Checker
       const body = this.tables.arenas.instanceOf(c).body;
       this.dropStatementsOf(body);
     }
+    if (retired.length > 0) this.dropLenders();
     if (apart !== undefined) this.tables.arenas.dropLowered(apart);
     this.views.delete(id);
     this.done.delete(id);
     this.inProgress.delete(id);
+  }
+
+  // Has no later instance take the check of one made for a closure since checked anew: its calls
+  // run what was made for that closure, which is never compiled.
+  private dropLenders(this: Mut<this>): void {
+    if (this.lentBy.size === 0 && this.waitingLenders.size === 0) return;
+    let gone = this.goneTypes();
+    for (const [key, from] of [...this.lentBy])
+      if (this.leftOver(from, gone)) this.lentBy.delete(key);
+    for (const [body, waiting] of [...this.waitingLenders]) {
+      const kept = waiting.filter((w) => !this.leftOver(w, gone));
+      if (kept.length < waiting.length) this.waitingLenders.set(body, kept);
+    }
   }
 
   // Whether an instance is `root`, or a closure written inside it.
@@ -7373,6 +7555,20 @@ class Checker
     checker.prepare();
     checker.check();
   }
+}
+
+// Whether a statement returns or yields a value from the body it is written in.
+function givesValue(s: Ref<Stmt>): boolean {
+  let found = false;
+  walkWhile({ of: "stmt", node: s }, (n) => {
+    if (found || (n.of === "expr" && n.node.kind === "arrow")) return false;
+    if (n.of === "stmt" && n.node.kind === "function") return false;
+    if (n.of === "stmt" && n.node.kind === "return")
+      found = n.node.value !== undefined;
+    if (n.of === "expr" && n.node.kind === "yield") found = true;
+    return !found;
+  });
+  return found;
 }
 
 // A class's members, for interface satisfaction, read through the checker.
@@ -7779,6 +7975,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.state.lost = [];
     this.state.ownChanges = [];
     this.state.knownAtSelf = undefined;
+    this.state.trusted = new Set<LocalId>();
+    this.state.replacedAt = new Map<LocalId, Span>();
+    this.state.keepsMember = undefined;
     this.state.written = [];
     this.state.closureAssigned = closureAssigned(this.statementsHere());
     this.state.nestedLent = new Set();
@@ -8773,14 +8972,14 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   check(this: Mut<this>) {
     const top = this.statementsHere().slice();
     // Named apart from the body, as the bodies sharing these statements share their edited list.
-    try {
-      this.statements(0, "top", top, true);
-    } catch (e) {
-      if (e instanceof CompileError && e.code === "E0112")
-        this.assumesChanged();
-      throw e;
-    }
-    this.exprs().finish();
+    this.statements(0, "top", top, true);
+    if (!this.state.stopped) this.exprs().finish();
+    // The body's tree stays as written for the pass that takes this one's place.
+    if (
+      this.state.outer === undefined &&
+      (this.cx.demanded > 0 || this.cx.suspects.length > 0)
+    )
+      return;
     const stale = this.state.copiedParams.find((c) =>
       this.st.changedParams.has(c.local.localId),
     );
@@ -8899,6 +9098,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         : future !== undefined
           ? future
           : gives;
+    // What its statements that failed hold is unknown, so nothing more is read from them.
+    if (this.state.stopped) {
+      if (
+        this.state.gaveNone !== undefined &&
+        this.state.declared === undefined
+      )
+        throw this.state.gaveNone!.clone();
+      this.replacesTrusted();
+      this.instance().returns = type;
+      this.cx.done.add(this.state.instanceId);
+      this.cx.inProgress.delete(this.state.instanceId);
+      return;
+    }
     // A Promise given out of a lock's callback would use its borrow of the locked value after the
     // lock is released: the borrow would be held across the await that runs it.
     const locked = this.st.locked;
@@ -9023,6 +9235,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (this.lendsOn(moved.lentOn) && this.f().closure?.self !== undefined)
       moved = this.movesChecked(origins);
     this.changesKnown(moved.lentOn);
+    this.replacesTrusted();
     let checked = this.instance();
     for (const id of moved.captures)
       if (checked.moved !== undefined) checked.moved.add(id);
@@ -9079,6 +9292,69 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   popScope(this: Mut<this>): void {
     this.cx.resolverState.sights[this.state.sight]!.scopes.pop();
+  }
+
+  standing(this: Mut<this>): Standing {
+    return {
+      facts: this.state.facts.length,
+      targets: this.state.targets.length,
+      handlers: this.state.handlers.length,
+      floors: this.state.floors.length,
+      loops: this.state.loops.length,
+      matching: this.st.matching.length,
+      scopes: this.scopeList().length,
+      finalizing: this.state.finalizing,
+      finalizers: this.state.finalizers,
+      comptimeDepth: this.state.comptimeDepth,
+      unsafeDepth: this.exprsState.unsafeDepth,
+    };
+  }
+
+  goesOn(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    e: Ref<CompileError>,
+    from: Ref<Standing>,
+  ): boolean {
+    this.assumesFrom(e);
+    if (!this.cx.misled && this.cx.suspects.length === 0) return false;
+    if (this.state.gaveNone === undefined && givesValue(s))
+      this.state.gaveNone = e.clone();
+    this.state.facts.splice(from.facts as i64);
+    this.lostWith();
+    this.state.targets.splice(from.targets as i64);
+    this.state.handlers.splice(from.handlers as i64);
+    this.state.floors.splice(from.floors as i64);
+    this.state.loops.splice(from.loops as i64);
+    this.st.matching.splice(from.matching as i64);
+    while (this.scopeList().length > from.scopes) this.popScope();
+    this.state.finalizing = from.finalizing;
+    this.state.finalizers = from.finalizers;
+    this.state.comptimeDepth = from.comptimeDepth;
+    this.state.whole = undefined;
+    this.state.exempt = undefined;
+    this.state.keepsMember = undefined;
+    this.exprsState.unsafeDepth = from.unsafeDepth;
+    this.exprsState.writing = undefined;
+    this.exprsState.updating = undefined;
+    this.exprsState.statementAssign = undefined;
+    this.exprsState.bindingTest = undefined;
+    this.stops();
+    return true;
+  }
+
+  // Marks this body and those it is written in as holding a statement that failed.
+  stops(this: Mut<this>): void {
+    this.state.stopped = true;
+    if (this.state.outer !== undefined) this.outerChecker().stops();
+  }
+
+  // Has the next pass assume what an error about a check already decided says it should, in this
+  // closure and in those it is written in, any of which may change what the check reads.
+  assumesFrom(this: Mut<this>, e: Ref<CompileError>): void {
+    if (e.code === "E0112") this.assumesChanged();
+    if (["E0108", "E0112", "E0607"].includes(e.code)) this.assumesReplaced();
+    if (this.state.outer !== undefined) this.outerChecker().assumesFrom(e);
   }
 
   // The bindings the innermost scope holds.
@@ -9252,7 +9528,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   replaces(this: Mut<this>, lId: LocalId, at: Ref<Expr>): void {
     let inst = this.instance();
     if (inst.captures !== undefined && inst.captures.has(lId)) {
-      this.replacedHere(lId);
+      this.replacedHere(lId, at);
       const outside = this.outsideOf(lId)!;
       if (
         outside !== "this" &&
@@ -9280,7 +9556,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.drop((k) => k === key, at.start, at.end);
   }
 
-  private replacedHere(this: Mut<this>, alias: LocalId): void {
+  private replacedHere(this: Mut<this>, alias: LocalId, at: Ref<Expr>): void {
+    if (!this.state.replacedAt.has(alias))
+      this.state.replacedAt.set(alias, { start: at.start, end: at.end });
     let inst = this.instance();
     if (inst.replaced === undefined) inst.replaced = new Set<LocalId>();
     if (inst.replaced !== undefined) inst.replaced.add(alias);
@@ -9503,7 +9781,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const id = e.kind === "ident" ? this.locals().get(e) : undefined;
       if (id !== undefined && this.capturesHas(id) && this.holdsMember(to)) {
         const name = this.cx.localOf(id).name;
-        this.replacedHere(id);
+        this.replacedHere(id, e);
         this.state.ownChanges.push({ name, path: "", whole: true });
       }
       const key = this.pathKey(e);
@@ -9815,9 +10093,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // which an earlier check of the body found where they reach what was known at such a call.
   /** @throws {CompileError} */
   private selfChanged(this: Mut<this>, at: Ref<Expr>): void {
-    const changes = (
-      this.cx.selfChanges.get(this.f().closure!.node) ?? []
-    ).slice();
+    const changes = (this.cx.selfChanges.get(this.f().start) ?? []).slice();
     let known = new Set<string>();
     if (this.state.knownAtSelf !== undefined)
       for (const k of this.state.knownAtSelf!) known.add(k);
@@ -9844,7 +10120,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // nothing known across such a call.
   private assumesChanged(this: Mut<this>): void {
     if (this.state.knownAtSelf === undefined) return;
-    const node = this.f().closure!.node;
+    const node = this.f().start;
     if (this.cx.selfChanges.has(node)) return;
     let assumed: OwnChange[] = [];
     for (const k of this.state.knownAtSelf!) {
@@ -9859,13 +10135,14 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (assumed.length === 0) return;
     this.cx.selfChanges.set(node, assumed);
     this.cx.demanded++;
+    this.cx.misled = true;
   }
 
   // Once a nested function calling itself is checked, what it changes is known. Changes reaching
   // what it knew of a capture at a call of itself have the body around it checked again.
   private changesKnown(this: Mut<this>, lentOn: Ref<Set<string>>): void {
     if (this.state.knownAtSelf === undefined) return;
-    const node = this.f().closure!.node;
+    const node = this.f().start;
     let found = (this.cx.selfChanges.get(node) ?? []).slice();
     const before = found.length;
     let known = [...this.state.knownAtSelf!];
@@ -9902,6 +10179,48 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (found.length === before) return;
     this.cx.selfChanges.set(node, found);
     this.cx.demanded++;
+    this.cx.misled = true;
+  }
+
+  // Reports each trusted capture this closure was found to give another member.
+  private replacesTrusted(this: Mut<this>): void {
+    for (const [alias, at] of [...this.state.replacedAt])
+      this.outlivesCheck(alias, { ...at });
+  }
+
+  // A closure can be called again after it gave a capture another member, so a check outside it says
+  // nothing of what it reads there. The body around it is checked again with it reading that capture
+  // as declared.
+  private outlivesCheck(this: Mut<this>, alias: LocalId, at: Span): void {
+    if (!this.state.trusted.has(alias)) return;
+    const node = this.f().start;
+    const name = this.cx.localOf(alias).name;
+    let found = (this.cx.selfChanges.get(node) ?? []).slice();
+    if (found.some((c) => c.whole && c.name === name)) return;
+    found.push({ name, path: "", whole: true, at });
+    this.cx.selfChanges.set(node, found);
+    this.cx.demanded++;
+    this.cx.misled = true;
+  }
+
+  // A check in a closure, refused as already decided by one outside it, may be there because the
+  // closure goes on to give what it reads another member.
+  private assumesReplaced(this: Mut<this>): void {
+    if (this.cx.misled) return;
+    const node = this.f().start;
+    const known = this.cx.selfChanges.get(node) ?? [];
+    const trusted = [...this.state.trusted].filter((alias) => {
+      const name = this.cx.localOf(alias).name;
+      return !known.some((c) => c.whole && c.name === name);
+    });
+    if (trusted.length === 0) return;
+    const bodies = [this.statementsHere().slice()];
+    const shared = this.takesShared(calledIn(bodies, []));
+    for (const alias of trusted) {
+      const name = this.cx.localOf(alias).name;
+      if (!onlyReads(bodies[0]!, name, shared))
+        this.cx.suspects.push({ node, name });
+    }
   }
 
   // Whether a variable of this type, or what it refers to, holds one member of several.
@@ -10174,7 +10493,20 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const key = this.writtenKey(e);
     if (key === undefined || this.factOf(key) !== undefined) return;
     const last = this.state.lost.findLast((l) => l.key === key);
-    if (last === undefined) return;
+    if (last === undefined) {
+      const id = e.kind === "ident" ? this.locals().get(e) : undefined;
+      const at = id !== undefined ? this.replacedInside(id) : undefined;
+      if (at !== undefined)
+        err.notes.push(
+          noted(
+            "check.closureReplaces",
+            [this.cx.localOf(id!).name],
+            at.start,
+            at.end,
+          ),
+        );
+      return;
+    }
     const root = key.split(/[.[]/)[0]!;
     const name = root === "this" ? root : this.cx.localOf(keyId(root)).name;
     err.notes.push(
@@ -10261,7 +10593,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         move: e.move || owning,
         unsafe,
         self,
-        node: e.id,
         made,
         givesRefs,
         jsThrows,
@@ -10660,7 +10991,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
     // Its future holds the captures as it holds parameters, for what crosses threads.
     const innerFuture = this.cx.tables.arenas.instanceOf(innerId).future;
-    if (innerFuture !== undefined) {
+    if (innerFuture !== undefined && !this.state.stopped) {
       let r = { ...this.cx.tables.typing.rec(innerFuture) };
       r.frame[1] = { name: "env", type };
       r.params.unshift({ name: "env", type });
@@ -11435,7 +11766,12 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   liftSymbol(this: Mut<this>, name: string, start: usize): string {
     const enclosing = this.f();
     const symbol = `${enclosing.name}.${name !== "" ? name : "arrow"}+${start - enclosing.start}`;
-    return this.cx.byName.has(symbol) ? `${symbol}@${start}` : symbol;
+    if (!this.cx.byName.has(symbol)) return symbol;
+    let apart = `${symbol}@${start}`;
+    // Each instance with a body of its own lifts the function anew.
+    for (let k = 2; this.cx.byName.has(apart); k++)
+      apart = `${symbol}@${start}.${k}`;
+    return apart;
   }
 
   // Adds a lifted function as `symbol`, taking the locals `env` names after its own parameters.
@@ -11455,6 +11791,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     replaces: Ref<string[]>,
   ): void {
     const id = nextId(this.cx.tables.ids);
+    let rewrites = new Rewrites();
     walk({ of: "stmts", node: fn.body }, (n) => {
       if (
         n.of === "expr" &&
@@ -11473,7 +11810,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
             start: callee.start,
             end: callee.end,
           });
-        this.cx.tables.rewrites.replace(n.node, {
+        rewrites.replace(n.node, {
           ...n.node,
           callee: { ...callee, name: to.symbol },
           args,
@@ -11486,11 +11823,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         n.node.callee.kind === "ident" &&
         n.node.callee.name === implFrom
       )
-        this.cx.tables.rewrites.replace(n.node.callee, {
+        rewrites.replace(n.node.callee, {
           ...n.node.callee,
           name: implTo,
         });
     });
+    let statements = fn.body.slice();
+    rebuiltStmts(statements, rewrites);
     this.cx.tables.liftedFunctions.set(key, { name, symbol });
     let params: Param[] = fn.params.slice();
     let scope = new Map<string, Type>();
@@ -11537,7 +11876,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         ...at,
       });
     }
-    const added = this.cx.addBody({ ...fn, id, name: symbol, params });
+    const added = this.cx.addBody({
+      ...fn,
+      id,
+      name: symbol,
+      params,
+      body: statements,
+    });
     if (env.length > 0) {
       let body = this.cx.tables.arenas.bodyMut(added);
       body.scope = scope;
@@ -11546,6 +11891,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
     this.cx.byName.set(symbol, added);
     this.cx.funcs.push(added);
+    this.cx.noteLifted(symbol);
   }
 
   // Whether `this` may be used: a constructor's can't until every field is assigned, nor can
@@ -11577,8 +11923,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       path === "" &&
       ((action === "assign to" && this.exprsState.updating !== target.id) ||
         (action === "mutably borrow" &&
-          (given === undefined || this.holdsMember(given))));
-    if (whole) this.replacedHere(alias);
+          (given === undefined || this.holdsMember(given)))) &&
+      this.state.keepsMember !== target.id;
+    if (whole) this.replacedHere(alias, target);
     if (this.f().closure?.self !== undefined)
       this.state.ownChanges.push({
         name: this.cx.localOf(alias).name,
@@ -11634,7 +11981,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         "unsupported.closuresPointCapturedReferencesElsewhere",
         target,
       );
-    this.outerChecker().changesLocal(held, path, action, target, throughMut);
+    // The body around has no type for what is written in here.
+    let outer = this.outerChecker();
+    outer.state.keepsMember = path === "" && !whole ? target.id : undefined;
+    outer.changesLocal(held, path, action, target, throughMut);
   }
 
   // A `move` closure's change to its copy of a variable, which only a `let` may make, so the
@@ -12113,7 +12463,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     )
       return undefined;
     // One a function calling itself replaces is no longer as it was where the function was made.
-    const node = this.f().closure!.node;
+    const node = this.f().start;
     const name = this.cx.localOf(lId).name;
     if (
       (this.cx.selfChanges.get(node) ?? []).some(
@@ -12121,9 +12471,30 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       )
     )
       return undefined;
-    return !this.outerChecker().reassigned(outside)
+    const told = !this.outerChecker().reassigned(outside)
       ? this.outerChecker().narrowed(outside)
       : undefined;
+    if (told !== undefined) this.state.trusted.add(lId);
+    return told;
+  }
+
+  // Where a closure gives a variable it captures another member, which a check outside it doesn't
+  // survive: this closure, or one it is written in.
+  private replacedInside(this: Mut<this>, lId: LocalId): Span | undefined {
+    const outside = this.outsideOf(lId);
+    if (
+      outside === undefined ||
+      outside === "this" ||
+      this.state.outer === undefined
+    )
+      return undefined;
+    const node = this.f().start;
+    const name = this.cx.localOf(lId).name;
+    const change = (this.cx.selfChanges.get(node) ?? []).find(
+      (c) => c.at !== undefined && c.name === name,
+    );
+    if (change !== undefined) return { ...change.at! };
+    return this.outerChecker().replacedInside(outside);
   }
 
   // A closure's body reads a variable it captures through a binding of its own, standing

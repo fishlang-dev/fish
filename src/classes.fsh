@@ -66,6 +66,7 @@ import {
   renumberParam,
   renumberStmts,
   renumberTypeNode,
+  renumberWithIds,
   Rewrites,
   walk,
   walkWhile,
@@ -2566,6 +2567,43 @@ export function instanceCopy(tables: Mut<Tables>, bodyId: BodyId): BodyId {
   return tables.arenas.addBody(copy).bodyId;
 }
 
+// Statements with fresh ids, what was marked on their nodes before any check of them carried over
+// and the calls a check of them recorded for the whole program forgotten.
+export function freshNodes(tables: Mut<Tables>, statements: Stmt[]): Stmt[] {
+  const made = renumberWithIds(statements, () => nextId(tables.ids));
+  const ids: Ref<Map<usize, usize>> = made.ids;
+  tables.nestedFunctions.carry(ids);
+  tables.arrowNames.carry(ids);
+  tables.defaulted.carry(ids);
+  tables.fallbacks.carry(ids);
+  tables.renamed.carry(ids);
+  tables.declaredTypes.carry(ids);
+  tables.prologues.carry(ids);
+  tables.arrowValues.carry(ids);
+  tables.generated.carry(ids);
+  for (const id of ids.keys()) {
+    tables.routes.deleteId(id);
+    tables.served.delete(id);
+    tables.links.delete(id);
+  }
+  return made.tree;
+}
+
+// A body for one instance of the function `bodyId` is, made from its statements as written.
+export function writtenCopy(
+  tables: Mut<Tables>,
+  bodyId: BodyId,
+  statements: Stmt[],
+): BodyId {
+  const body = freshNodes(tables, statements);
+  const f = tables.arenas.bodyOf(bodyId);
+  let copy = { ...cloneSignature(f), body };
+  copy.copyOf = f.copyOf ?? bodyId;
+  // It keeps the body's node id, which the arena would otherwise find the body by.
+  copy.bodyId = (tables.arenas.bodyCount() + 1) as BodyId;
+  return tables.arenas.addBody(copy).bodyId;
+}
+
 // A copy of a body's statements, keeping their nodes' ids, for a copy of the body. Those a generic
 // class's instances share may hold what the first to be checked lowered, so a copy of them is made
 // from the class as written.
@@ -2669,7 +2707,6 @@ export function cloneSignature(f: Ref<Body>): Body {
     let closure: NonNullable<Body["closure"]> = {
       parent: f.closure.parent,
       move: f.closure.move,
-      node: f.closure.node,
     };
     if (f.closure.value !== undefined)
       closure.value = cloneExpr(f.closure.value);

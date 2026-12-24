@@ -54,7 +54,7 @@ function targetsOf(tables: Ref<Tables>): Target[] | undefined {
       method: o.method,
       body: o.route.body,
     });
-  for (const s of tables.served) {
+  for (const s of tables.served.values()) {
     if (s.path === undefined || unplaced(tables, s.router)) return undefined;
     if (!routers.includes(s.router!)) routers.push(s.router!);
     const prefixes = prefixesOf(s.router!, mounts, 0);
@@ -182,11 +182,11 @@ function linkErrorsOf(
 // The errors in the program's JSX links, in the order they are written.
 export function linkErrors(tables: Ref<Tables>): CompileError[] {
   let out: CompileError[] = [];
-  if (tables.links.length === 0) return out;
+  if (tables.links.size === 0) return out;
   const targets = targetsOf(tables);
   if (targets === undefined) return out;
   let links: Link[] = [];
-  for (const l of tables.links) links.push({ ...l });
+  for (const l of tables.links.values()) links.push({ ...l });
   links.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   for (const l of links) linkErrorsOf(tables, l, targets!, out);
   return out;

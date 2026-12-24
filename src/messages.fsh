@@ -177,6 +177,8 @@ export const ENGLISH: Record<string, string> = {
     "'assert' takes a condition and an optional message, as in 'assert(n > 0, \"n is positive\")'",
   "expr.assertMessage": "an assertion's message is a string, not '{0}'",
   "expr.assignTarget": "can only assign to a variable or a field",
+  "expr.assignMayBeNull":
+    "can't assign through '!' to what may be null here; check that it isn't null first, as in 'if (x !== null)', and leave out the '!'",
   "expr.assignThroughUnion":
     "can't assign to '{0}' through '{1}'; narrow it to one member first",
   "expr.assignUsing":
@@ -1868,6 +1870,8 @@ export const ENGLISH: Record<string, string> = {
     "a 'clone' method must take no parameters and return '{0}', since it replaces the compiler's copy",
   "check.closureConstant":
     "cannot {0} '{1}{2}' in this closure because '{1}' is a constant; declare it with 'let'",
+  "check.closureReplaces":
+    "this closure may give '{0}' another member here, and a call after that would read it, so a check made outside the closure doesn't hold in it; check '{0}' again inside the closure",
   "check.closureExtraParam":
     "'{0}' passes {1} arguments, so this closure can't take '{2}'",
   "check.closureExtraParamOne":

@@ -1675,14 +1675,13 @@ export class Builtins<C extends Context> {
   /** @throws {CompileError} */
   htmlRoute(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     const value: Ref<Expr> = e.args[0]!;
-    if (!this.ctx.view().linkCalls.has(e)) {
-      this.ctx.tables().linkCalls.addId(e.id);
+    if (!this.ctx.view().links.has(e.id)) {
       let path = "";
       if (value.kind === "string") path = value.value;
       else if (value.kind === "template") path = value.quasis.join("\0");
       const method: Ref<Expr> = e.args[1]!;
       const complete: Ref<Expr> = e.args[2]!;
-      this.ctx.tables().links.push({
+      this.ctx.tables().links.set(e.id, {
         path,
         method: method.kind === "string" ? method.value : "",
         complete: complete.kind === "bool" && complete.value,

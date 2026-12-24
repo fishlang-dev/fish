@@ -702,10 +702,9 @@ export type Tables = {
   // The routes added with a string method and path straight in the body declaring their router,
   // of each router mounted in no other, as `fishc routes` lists them.
   routeTable: RouteRow[];
-  served: Served[];
-  links: Link[];
-  // The calls `served` and `links` were recorded from, each recorded once however often it is checked.
-  linkCalls: NodeSet<Expr>;
+  // By the id of the call each was recorded from, once however often it is checked.
+  served: Map<usize, Served>;
+  links: Map<usize, Link>;
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
@@ -1036,9 +1035,8 @@ export function newTables({
     parsedArgs: new NodeSet<Expr>(),
     routes: new NodeMap<Expr, Route>(),
     routeTable: [],
-    served: [],
-    links: [],
-    linkCalls: new NodeSet<Expr>(),
+    served: new Map<usize, Served>(),
+    links: new Map<usize, Link>(),
     printed: new NodeSet<Expr>(),
     jsonArgs: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),

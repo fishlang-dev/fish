@@ -681,6 +681,17 @@ export function renumberStmts(
   return tree;
 }
 
+// As `renumberStmts`, giving each node's fresh id by the one it had as well.
+export function renumberWithIds(
+  tree: Stmt[],
+  next: () => usize,
+): { tree: Stmt[]; ids: Map<usize, usize> } {
+  let given = tree;
+  const a = makeRenumber({ of: "stmts", node: given }, next);
+  rebuiltStmts(given, a);
+  return { tree: given, ids: new Map<usize, usize>([...a.assigned]) };
+}
+
 export function renumberParam(tree: Param, next: () => usize): Param {
   const a = makeRenumber({ of: "param", node: tree }, next);
   return rebuiltParam(tree, a);
@@ -817,6 +828,15 @@ export class NodeMap<K extends Id, V> {
     this.nodeValues[0]!.set(id, value);
   }
 
+  // Gives each node of a renumbered tree, by the id it had, what its old id holds.
+  carry(this: Mut<this>, ids: Ref<Map<usize, usize>>): void {
+    if (this.size === 0) return;
+    for (const [from, to] of ids) {
+      const value = this.getById(from);
+      if (value !== undefined) this.setId(to, value);
+    }
+  }
+
   // The ids held, in the order they were first stored.
   ids(): usize[] {
     return this.nodeValues.length > 0 ? this.nodeValues[0]!.ids() : [];
@@ -829,7 +849,10 @@ export class NodeMap<K extends Id, V> {
   }
 
   delete(this: Mut<this>, node: Ref<K>): boolean {
-    const id = idOf(node);
+    return this.deleteId(idOf(node));
+  }
+
+  deleteId(this: Mut<this>, id: usize): boolean {
     if (this.nodes !== undefined) this.nodes.delete(id);
     return this.nodeValues.length > 0 && this.nodeValues[0]!.delete(id);
   }
@@ -917,6 +940,12 @@ export class NodeSet<K extends Id> {
     if (this.bare !== undefined) this.bare.add(id);
   }
 
+  // Marks each node of a renumbered tree whose old id is held.
+  carry(this: Mut<this>, ids: Ref<Map<usize, usize>>): void {
+    if (this.size === 0) return;
+    for (const [from, to] of ids) if (this.hasId(from)) this.addId(to);
+  }
+
   delete(this: Mut<this>, node: Ref<K>): boolean {
     const id = idOf(node);
     const bare = this.bare !== undefined && this.bare.delete(id);
@@ -985,6 +1014,12 @@ export class Generated {
 
   addId(this: Mut<this>, id: usize): void {
     this.nodes.add(id);
+  }
+
+  // Marks each node of a renumbered tree whose old id is held.
+  carry(this: Mut<this>, ids: Ref<Map<usize, usize>>): void {
+    if (this.nodes.size === 0) return;
+    for (const [from, to] of ids) if (this.hasId(from)) this.addId(to);
   }
 
   // Registers `site`, giving the number `at` takes for it.
@@ -1113,6 +1148,24 @@ export class Rewrites implements Replacements {
   // Whether `body`'s tree has been rebuilt, after which nothing writes to it.
   lowered(body: usize): boolean {
     return this.loweredAt.has(body);
+  }
+
+  // Whether a check of `body` is in progress.
+  inCheck(body: usize): boolean {
+    return this.checking.includes(body);
+  }
+
+  // Forgets the lists checking edited in `body`, and that its tree was rebuilt, once other
+  // statements take the place of those it held.
+  startOver(this: Mut<this>, body: usize): void {
+    this.loweredAt.delete(body);
+    const keys = this.listKeys.get(body);
+    if (keys === undefined) return;
+    for (const k of keys.slice()) {
+      this.lists.delete(k);
+      this.listAt.delete(k);
+    }
+    this.listKeys.delete(body);
   }
 
   // Whether the check in progress read its body other than as the body's tree holds it.
