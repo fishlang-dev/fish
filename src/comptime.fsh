@@ -1378,6 +1378,7 @@ class Interpreter<H extends ComptimeHost> {
         this.refuse("comptime.refusedPackage", at, [name, js]);
       if (!this.host.ensureChecked(callee))
         throw stopped("comptime.stillChecking", [name], span(at));
+      this.host.tables.ranWhileCompiling.add(callee);
       this.serials++;
       let frame: Frame = {
         instance: callee,

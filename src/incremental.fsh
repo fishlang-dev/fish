@@ -159,7 +159,7 @@ export function spillFrom(
 // them at the parameter, outside the body's text, so they can't be moved with it.
 export function takenBodies(
   given: Stmt[],
-  wanted: Ref<{ owner: string | undefined; name: string; whole: boolean }[]>,
+  wanted: Ref<{ owner: string | undefined; name: string }[]>,
   prologues: Ref<NodeSet<Stmt>>,
 ): Replaced[] | undefined {
   let statements = given;
@@ -173,11 +173,8 @@ export function takenBodies(
       const w = wanted.find((w) => w.owner === undefined && w.name === named);
       if (w === undefined) continue;
       if (d.body === undefined) return undefined;
-      if (w!.whole)
-        out.push({ owner: undefined, name: named, statements: [], func: d });
-      else if (d.body!.length > 0 && prologues.has(d.body![0]!))
-        return undefined;
-      else out.push({ owner: undefined, name: named, statements: d.body! });
+      if (d.body!.length > 0 && prologues.has(d.body![0]!)) return undefined;
+      out.push({ owner: undefined, name: named, statements: d.body! });
       continue;
     }
     if (d.kind !== "class" || d.name === undefined) continue;

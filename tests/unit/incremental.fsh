@@ -1,8 +1,9 @@
 // `fishc watch` keeps each build's check for the next: a rebuild of a program whose files all read
-// as they did checks nothing again, and one after an edit checks afresh.
+// as they did checks nothing again, one after an edit callers can't see checks the edited bodies
+// alone, and one after any other checks afresh.
 import { spawnSync } from "std:child_process";
-import { writeFileSync } from "std:fs";
-import { join } from "std:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { type Kept } from "../../src/incremental.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { builtKept, cleanDifference, compiledKept } from "../../src/main.fsh";
@@ -13,6 +14,7 @@ import { removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {
   try {
+    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, contents);
   } catch (e) {
     assert(false, `can't write ${path}: ${e.message}`);
@@ -500,7 +502,6 @@ test(
       ],
     ]))
       said.push(each);
-    // The task's poll, which is kept, names a cancel that goes by the awaits its body has now.
     const spawning = `export async function inner(n: i64): Promise<i64> {\n  await sleep(1);\n  return n * 2;\n}\n\nexport async function outer(): Promise<i64> {\n  const h = spawn(inner(2));\n  h.abort();\n  return 1;\n}\n`;
     for (const each of editedIn(raced, spawning, [
       [
@@ -532,10 +533,11 @@ test(
       [["return n * 2;", "return n * 3;"]],
     ))
       said.push(each);
-    assert(
-      said.every((each) => each === "kept same"),
-      said.join(" | "),
+    // What an async function's frame holds is part of each frame holding its future.
+    const want = said.map((_each, i) =>
+      i >= 2 && i <= 4 ? "afresh same" : "kept same",
     );
+    assert(said.join(" | ") === want.join(" | "), said.join(" | "));
   },
   { timeout: 300_000 },
 );
@@ -554,6 +556,145 @@ test(
     );
   },
   { timeout: 120_000 },
+);
+
+test(
+  "an edit to a body the check lowers, as one destructuring or awaiting within an expression, is compiled as edited",
+  () => {
+    const uses = `import { split, both, Box, first } from "./lib.fsh";\nasync function main() {\n  console.log(split(1), new Box().get(), first(1), first("a"));\n  await both(1);\n}\n`;
+    const lib = `export function split(n: i64): string {\n  const [a, b] = [n, 2];\n  return \`one \${a} \${b}\`;\n}\n\nexport class Box {\n  v: i64 = 4;\n  get(): i64 {\n    const { x } = { x: this.v };\n    return x + 1;\n  }\n}\n\nexport function first<T>(x: T): T {\n  const { a, n } = { a: x, n: 10 };\n  console.log(n);\n  return a;\n}\n\nasync function quick(n: i64): Promise<i64> {\n  await sleep(1);\n  return n * 2;\n}\n\nexport async function both(n: i64): Promise<void> {\n  const [a, b] = await Promise.all([quick(n), quick(3)]);\n  console.log("one", a, b, await quick(4));\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["`one ", "`two "],
+      ["[n, 2]", "[n, 3]"],
+      ["const [a, b] = [n, 3]", "const [a, b, c] = [n, 3, 4]"],
+      ["return x + 1;", "return x + 5;"],
+      ["n: 10", "n: 20"],
+      ['"one", a', '"two", a'],
+      ["quick(3)]", "quick(30)]"],
+      ["split(n: i64): string", "split(n: i64, k = 7): string"],
+      ["[n, 3, 4]", "[n, k, 4]"],
+      ["k = 7", "k = 8"],
+    ]);
+    assert(
+      said.every((each) => each.endsWith(" same")) &&
+        said.slice(0, 7).every((each) => each === "kept same"),
+      said.join(" | "),
+    );
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "a caller the check lowered is checked as written when its callee's type changes",
+  () => {
+    const uses = `import { v } from "./lib.fsh";\nasync function w() {\n  await sleep(1);\n  return v();\n}\nfunction pair() {\n  return [v(), v()];\n}\nclass C {\n  m(): string {\n    const { a } = { a: v() };\n    return \`m\${a}\`;\n  }\n}\nasync function main() {\n  const [a, b] = await Promise.all([w(), w()]);\n  const [c, d] = pair();\n  const f = () => {\n    const [e] = [v()];\n    return e;\n  };\n  console.log(await w(), a, b, c, d, f(), new C().m());\n}\n`;
+    const lib = `export function v() {\n  return 7;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return 7", "return 2.5"],
+      ["return 2.5", 'return "text"'],
+      ['return "text"', "return true"],
+      ["return true", "return 7"],
+      ["return 7", "return 8"],
+    ]);
+    assert(
+      said.every((each) => each.endsWith(" same")),
+      said.join(" | "),
+    );
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "a check answered from a type, and a '!' it made needless, are read again when the type changes",
+  () => {
+    const uses = `import { v, H } from "./lib.fsh";\nfunction kind<T>(x: T): string {\n  const s = v();\n  console.log(x);\n  return typeof s;\n}\nfunction narrowed() {\n  const s = v();\n  if (typeof s === "string") console.log(s);\n  else console.log("none", s);\n}\nfunction main() {\n  narrowed();\n  const s = v();\n  console.log(typeof s, s!, new H().f!, kind(1), kind("a"));\n  if (typeof s === "string") console.log("text", s.length);\n}\n`;
+    const lib = `export function v(): string {\n  return "text";\n}\n\nexport class H {\n  f = v();\n}\n`;
+    const said = editedIn(uses, lib, [
+      ['string {\n  return "text"', "i64 | null {\n  return 5"],
+      ["i64 | null {\n  return 5", 'string | null {\n  return "five"'],
+      ['string | null {\n  return "five"', 'string {\n  return "six"'],
+      ['return "six"', 'return "seven"'],
+    ]);
+    assert(
+      said.every((each) => each.endsWith(" same")),
+      said.join(" | "),
+    );
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "an edit to what comptime, a macro or a type read is checked afresh",
+  () => {
+    const uses = `import { v, made } from "./lib.fsh";\nmacro function described(input: AstStmt): Ast[] {\n  return [input, made()];\n}\n@described\nfunction own(): void {}\nclass H {\n  static readonly f = v();\n}\nfunction at(comptime n: i64): i64 {\n  return n * 10;\n}\ntype Got = ReturnType<typeof v>;\nfunction same(x: Got): Got {\n  return x;\n}\nfunction main(): void {\n  own();\n  console.log(H.f, at(v()), same(v()), describe());\n}\n`;
+    const lib = `export function v() {\n  return 7;\n}\n\nexport function made(): AstStmt {\n  return quote\`function \${ident("describe")}(): string { return "one"; }\`;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return 7", "return 8"],
+      ['"one"', '"two"'],
+    ]);
+    assert(
+      said.every((each) => each === "afresh same"),
+      said.join(" | "),
+    );
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "an edited route reaches the API document and the check of the program's links",
+  () => {
+    const uses = `import { served } from "./lib.fsh";\nasync function main() {\n  await served();\n}\n`;
+    const lib = `function link(): string {\n  return "read";\n}\n\nexport async function served(): Promise<void> {\n  let app = new Router();\n  app.get("/users", async (_req) => new Response("users"));\n  app.openapi("/openapi.json");\n  const res = await app.handle(new Request("http://h/openapi.json"));\n  console.log(await res.text(), link());\n}\n`;
+    const said = editedIn(uses, lib, [
+      ['get("/users"', 'get("/people"'],
+      ['return "read"', 'return <a href="/people">all</a>.toString()'],
+      ['get("/people"', 'get("/users"'],
+    ]);
+    const want = ["afresh same", "afresh same", "error same"];
+    assert(said.join(" | ") === want.join(" | "), said.join(" | "));
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "a change to what an async function or a generator gives reaches everything awaiting or reading it",
+  () => {
+    const uses = `import { v } from "./lib.fsh";\nasync function w() {\n  await sleep(1);\n  return v();\n}\nfunction* g() {\n  yield v();\n}\nasync function main() {\n  const x = await w();\n  console.log(x);\n  for (const y of g()) console.log(y);\n}\n`;
+    const lib = `export function v() {\n  return 7;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return 7", "return 8"],
+      ["return 8", 'return "text"'],
+      ['return "text"', "return 2.5"],
+      ["return 2.5", "return 9.5"],
+    ]);
+    assert(
+      said.every((each) => each.endsWith(" same")) &&
+        said[0] === "kept same" &&
+        said[3] === "kept same",
+      said.join(" | "),
+    );
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "an edit first naming a part of std the program was checked without checks it afresh",
+  () => {
+    const uses = `import { f } from "./lib.fsh";\nfunction main(): void {\n  console.log(f());\n}\n`;
+    const lib = `export function f(): string {\n  return "a";\n}\n`;
+    const said = editedIn(uses, lib, [
+      ['return "a"', 'return "b"'],
+      ['return "b"', "return new Date(0).toISOString()"],
+      ["Date(0)", "Date(1)"],
+      [
+        "return new Date(1).toISOString()",
+        'return new TextEncoder().encode("hi").toBase64()',
+      ],
+    ]);
+    const want = ["kept same", "afresh same", "kept same", "afresh same"];
+    assert(said.join(" | ") === want.join(" | "), said.join(" | "));
+  },
+  { timeout: 300_000 },
 );
 
 test(
@@ -629,21 +770,11 @@ function main() {
 `;
 
 test(
-  "a body whose inferred result changes is checked again in every caller that read it",
+  "an edit changing what a function gives, or its signature, is checked afresh",
   () => {
     const said = editedIn(CALLS, CHAIN, [
       ["  return n * 2;", "  return `${n}`;"],
       ["  return `${n}`;", "  return n + 1;"],
-    ]);
-    assert(said.join("; ") === "kept same; kept same", said.join("; "));
-  },
-  { timeout: 120_000 },
-);
-
-test(
-  "a function's signature edit is checked again with every body naming it",
-  () => {
-    const said = editedIn(CALLS, CHAIN, [
       [
         "export function label(n: i64) {",
         "export function label(n: i64): i64 {",
@@ -653,61 +784,103 @@ test(
         "export function label(k: i64, j: i64 = 1): i64 {\n  const n = k * j;",
       ],
     ]);
-    assert(said.join("; ") === "kept same; kept same", said.join("; "));
+    assert(
+      said.every((each) => each === "afresh same"),
+      said.join("; "),
+    );
   },
   { timeout: 120_000 },
 );
 
 test(
-  "a signature edit to a function whose parameters ownership inference may lend checks afresh",
+  "a changed type reaches a caller by two paths, one of them longer",
   () => {
-    const uses = `import { size } from "./lib.fsh";
-
-function main() {
-  console.log(size([1, 2]));
-}
-`;
-    const lib = `export function size(xs: i64[]): i64 {
-  return xs.length as i64;
-}
-`;
+    const uses = `import { b, c } from "./lib.fsh";\nfunction main() {\n  console.log(b());\n  const x = c();\n  console.log(typeof x, x);\n}\n`;
+    const lib = `export function b() {\n  return 2;\n}\n\nexport function a() {\n  return b();\n}\n\nexport function c() {\n  return a();\n}\n`;
     const said = editedIn(uses, lib, [
-      [
-        "size(xs: i64[]): i64 {\n  return xs.length",
-        "size(ys: i64[]): i64 {\n  return ys.length",
-      ],
+      ["return 2;", "return 2.5;"],
+      ["return 2.5;", 'return "s";'],
     ]);
-    assert(said.join("; ") === "afresh same", said.join("; "));
+    assert(
+      said.every((each) => each === "afresh same"),
+      said.join(" | "),
+    );
   },
   { timeout: 120_000 },
 );
 
 test(
-  "a closure naming an edited signature is checked again with the body it is written in",
+  "an instance passed as an interface is checked against it again when its method's type changes",
   () => {
-    const uses = `import { place } from "./lib.fsh";
-
-function main() {
-  console.log(place(3));
-}
-`;
-    const lib = `export function moved(offset: i64): i64 {
-  return offset + 1;
-}
-
-export function place(n: i64): i64 {
-  const regions = [1, 2, 3];
-  const at = (k: i64) => moved(k) + (regions.length as i64);
-  return at(n);
-}
-`;
-    const said = editedIn(uses, lib, [
-      [
-        "export function moved(offset: i64): i64 {\n  return offset + 1;",
-        "export function moved(at: i64): i64 {\n  return at + 1;",
-      ],
+    const uses = `import { v } from "./lib.fsh";\nclass A {\n  get() {\n    return v();\n  }\n}\nfunction use(x: { get(): i64 }): i64 {\n  return x.get() + 1;\n}\nfunction main() {\n  console.log(use(new A()));\n}\n`;
+    const said = editedIn(uses, `export function v() {\n  return 7;\n}\n`, [
+      ["return 7;", 'return "t";'],
     ]);
-    assert(said.join("; ") === "kept same", said.join("; "));
+    assert(said.join(" | ") === "error same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "an edit to a generator another delegates to reaches the one delegating",
+  () => {
+    const uses = `import { gn } from "./lib.fsh";\nfunction* over(): Generator<i64> {\n  yield* gn(2);\n  yield 100;\n}\nfunction main() {\n  console.log([...over()]);\n}\n`;
+    const lib = `export function* gn(n: i64): Generator<i64> {\n  const { a } = { a: n };\n  yield a;\n  yield a + 1;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["yield a + 1;", "yield a + 2;"],
+      [
+        "  const { a } = { a: n };\n  yield a;\n  yield a + 2;",
+        "  yield n * 2;",
+      ],
+      ["yield n * 2;", "for (let i = 0; i < n; i++) yield i;"],
+    ]);
+    assert(
+      said.join(" | ") === "kept same | afresh same | afresh same",
+      said.join(" | "),
+    );
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "an edit keeps the instance a call through an intersection runs",
+  () => {
+    const uses = `import { f } from "./lib.fsh";\nfunction main() {\n  console.log(f<{ b: boolean }>({ a: 3, b: true }));\n}\n`;
+    const lib = `export function f<T>(t: T & { a: i64 }): i64 {\n  return t.a;\n}\n`;
+    const said = editedIn(uses, lib, [["return t.a;", "return t.a + 1;"]]);
+    assert(said.join(" | ") === "kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a dependency's edited code is held to its capabilities",
+  () => {
+    const dir = scratch("fish-incremental-");
+    const entry = join(dir, "main.fsh");
+    const lib = join(dir, "dep", "src", "lib.fsh");
+    write(
+      join(dir, "fish.toml"),
+      `[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "dep" }\n`,
+    );
+    write(
+      join(dir, "dep", "fish.toml"),
+      `[package]\nname = "dep"\nversion = "0.1.0"\ncapabilities = []\n`,
+    );
+    write(
+      entry,
+      `import { one } from "dep";\nfunction main() {\n  console.log(one());\n}\n`,
+    );
+    write(lib, `export function one(): i64 {\n  return 1;\n}\n`);
+    const first = compiledFrom(entry, undefined);
+    assert(first.kept !== undefined, "the first build failed");
+    write(lib, `export function one(): i64 {\n  return unsafe { 2 };\n}\n`);
+    const next = compiledFrom(entry, first.kept);
+    assert(
+      next.made instanceof CompileError && next.made.code === "E0910",
+      "the edit was built",
+    );
+    removed(dir);
   },
   { timeout: 120_000 },
 );
@@ -812,8 +985,7 @@ test(
       ],
     ]);
     assert(
-      said.join("; ") ===
-        "afresh same; afresh same; afresh same; afresh same; afresh same; afresh same; kept same",
+      said.every((each) => each === "afresh same"),
       said.join("; "),
     );
   },

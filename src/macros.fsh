@@ -207,6 +207,12 @@ export function expandMacros(
     const [code, forCheck] = dup(
       macroProgram(program, macros, linked, constants),
     );
+    let files = [...(loaded.macroFiles ?? [])];
+    for (const s of code) {
+      const file = s.start / (FILE_SPAN as usize);
+      if (s.start < STD_BASE && !files.includes(file)) files.push(file);
+    }
+    loaded.macroFiles = files;
     // Checked here rather than in a helper, as a function value can't be lent to one.
     let checked: MacroHost | undefined = undefined;
     try {
