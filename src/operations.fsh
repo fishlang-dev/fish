@@ -1504,6 +1504,9 @@ export class Operations<C extends Context> {
           e.end,
         );
     }
+    if (op !== "=") this.stillNarrowed(place, e.value);
+    if (place.kind === "member" || place.kind === "index")
+      this.stillNarrowed(place.object, e.value);
     const found =
       place.kind === "ident"
         ? this.ctx
@@ -1532,6 +1535,67 @@ export class Operations<C extends Context> {
       this.ctx.rewritten(local.localId, e);
     if (local !== undefined && op === "=") this.ctx.forget(local.localId, e);
     return target;
+  }
+
+  // Refuses a place found through a check of a union that `ran`, evaluated since, may have ended:
+  // the union may hold another member by the time the place is used.
+  /** @throws {CompileError} */
+  stillNarrowed(this: Mut<this>, written: Ref<Expr>, ran: Ref<Expr>): void {
+    const now = this.ctx.tables().rewrites.getExpr(written.id);
+    const e: Ref<Expr> = now !== undefined ? now : written;
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    ) {
+      this.stillNarrowed(e.expr, ran);
+      return;
+    }
+    // A type with a name of its own, such as `string`, is laid out alike however it is narrowed.
+    let lost = false;
+    if (e.kind === "ident") {
+      const id = this.ctx.held().locals.get(e);
+      if (id !== undefined) {
+        const declared = this.ctx.view().arenas.localOf(id).type;
+        lost =
+          typeof declared !== "string" &&
+          this.ctx.held().types.get(e) !== declared &&
+          this.ctx.narrowed(id) === undefined;
+      }
+    } else if (
+      e.kind === "member" &&
+      this.ctx.instance().narrowedFields?.has(e) === true &&
+      this.ctx.narrowedField(e) === undefined
+    ) {
+      const object = this.ctx
+        .tables()
+        .typing.lower(this.ctx.held().types.get(e.object) ?? "void");
+      const r = recOf(this.typing(), object);
+      const holder =
+        r?.kind === "ref" ? this.ctx.tables().typing.lower(r.to) : object;
+      lost =
+        typeof holder === "string" ||
+        typeof this.typing().field(holder, e.name)?.type !== "string";
+    }
+    if (lost) {
+      let out = catalogued(
+        "E0109",
+        "expr.narrowingEnded",
+        [this.receivers().placeText(e)],
+        ran.start,
+        ran.end,
+      );
+      this.ctx.explainsLost(e, out);
+      throw out;
+    }
+    if (e.kind === "index" || e.kind === "member")
+      this.stillNarrowed(e.object, ran);
+    // A call in the place runs once the value is there.
+    else if (e.kind === "call") {
+      if (e.callee.kind === "member") this.stillNarrowed(e.callee.object, ran);
+      for (const a of e.args) this.stillNarrowed(a, ran);
+    }
   }
 
   // The first value assigned to a `let` with neither a type nor a value gives its type, widened

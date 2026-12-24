@@ -803,3 +803,220 @@ function main() {
   print(mixed({ tag: 1, note: null }))
 }
 // error: 4:31: error[E0103]: operator '+' cannot be applied to types 'i64 | string' and 'i64'
+// case: narrowing_fields_ended_by_the_value_assigned
+// errors: 8
+type Shape =
+  | { kind: "text"; body: string; lines: string[]; width: i64 }
+  | { kind: "gap"; height: i64 };
+type Page = { shape: Shape; size: i64 | string; last: { name: string } | null };
+function clear(p: Mut<Page>): string {
+  p.shape = { kind: "gap", height: 5 };
+  p.size = "none";
+  p.last = null;
+  return "cleared";
+}
+function first(p: Mut<Page>): usize {
+  clear(p);
+  return 0;
+}
+function count(p: Mut<Page>): i64 {
+  clear(p);
+  return 1;
+}
+function assigned(p: Mut<Page>): void {
+  // error: this may give 'p.shape' another member, so the check that narrowed it no longer holds where it is used
+  if (p.shape.kind === "text") p.shape.body = clear(p);
+}
+function added(p: Mut<Page>): void {
+  // error: this may give 'p.shape' another member
+  if (p.shape.kind === "text") p.shape.width += count(p);
+}
+function updated(p: Mut<Page>): void {
+  // error: this may give 'p.size' another member
+  if (typeof p.size !== "string") p.size += count(p);
+}
+function element(p: Mut<Page>): void {
+  // error: this may give 'p.shape' another member
+  if (p.shape.kind === "text") p.shape.lines[0] = clear(p);
+}
+function indexed(p: Mut<Page>): void {
+  // error: this may give 'p.shape' another member
+  if (p.shape.kind === "text") p.shape.lines[first(p)] = "x";
+}
+function read(p: Mut<Page>): void {
+  // error: this may give 'p.shape' another member
+  if (p.shape.kind === "text") console.log(p.shape.lines[first(p)]);
+}
+function present(p: Mut<Page>): void {
+  // error: this may give 'p.last' another member
+  if (p.last !== null) p.last.name = clear(p);
+}
+function variable(): void {
+  let s: { name: string } | null = { name: "a" };
+  const drop = (o: Mut<{ name: string } | null>): string => {
+    o = null;
+    return "dropped";
+  };
+  // error: this may give 's' another member
+  if (s !== null) s.name = drop(s);
+}
+function main() {
+  let p: Page = { shape: { kind: "gap", height: 1 }, size: 1, last: null };
+  assigned(p);
+  added(p);
+  updated(p);
+  element(p);
+  indexed(p);
+  read(p);
+  present(p);
+  variable();
+}
+// case: narrowing_fields_ended_by_a_method_or_an_await
+// errors: 3
+class Tag {
+  #text: string = "t";
+  get text(): string {
+    return this.#text;
+  }
+  set text(v: string) {
+    this.#text = v;
+  }
+}
+class Shelf {
+  tag: Tag | null = new Tag();
+}
+function strip(s: Mut<Shelf>): string {
+  s.tag = null;
+  return "stripped";
+}
+class Box {
+  held: { name: string } | null = { name: "a" };
+  empty(this: Mut<this>): string {
+    this.held = null;
+    return "emptied";
+  }
+  fill(this: Mut<this>): void {
+    // error: this may give 'this.held' another member
+    if (this.held !== null) this.held.name = this.empty();
+  }
+}
+function relabel(): void {
+  let shelf = new Shelf();
+  // error: this may give 'shelf.tag' another member
+  if (shelf.tag !== null) shelf.tag.text += strip(shelf);
+}
+async function later(b: Mut<Box>): Promise<string> {
+  return b.empty();
+}
+async function main(): Promise<void> {
+  let b = new Box();
+  b.fill();
+  // error: this may give 'b.held' another member
+  if (b.held !== null) b.held.name = await later(b);
+  relabel();
+}
+// case: narrowing_fields_kept_by_the_value_assigned
+type Text = { kind: "text"; body: string; lines: string[] };
+type Doc = { shape: Text | { kind: "gap"; height: i64 }; size: i64 | string };
+function look(d: Ref<Doc>): string {
+  return d.shape.kind;
+}
+function trim(t: Mut<Text>): string {
+  return t.lines.pop() ?? "none";
+}
+function clear(d: Mut<Doc>): string {
+  d.shape = { kind: "gap", height: 5 };
+  return "cleared";
+}
+async function wait(s: string): Promise<string> {
+  return s;
+}
+async function main(): Promise<void> {
+  let d: Doc = {
+    shape: { kind: "text", body: "b", lines: ["x", "y", "z"] },
+    size: 1,
+  };
+  let other: Doc = { shape: { kind: "gap", height: 1 }, size: 2 };
+  if (typeof d.size !== "string") d.size += d.size;
+  if (d.shape.kind === "text") {
+    d.shape.body = look(d);
+    d.shape.body += clear(other);
+    d.shape.lines[d.shape.lines.length - 2] = trim(d.shape);
+    d.shape.lines[0] = await wait(d.shape.body);
+    // expect: textcleared [ 'textcleared', 'z' ] 2
+    console.log(d.shape.body, d.shape.lines, d.size);
+    const body = clear(d);
+    if (d.shape.kind === "text") d.shape.body = body;
+  }
+  // expect: 5
+  if (d.shape.kind === "gap") console.log(d.shape.height);
+}
+// case: narrowing_fields_kept_by_an_element_assigned
+// expect: [ 'z!', 'y' ]
+// expect: [ { n: 12 } ]
+// expect: [ 7, 7 ]
+// expect: oldb
+type Row = { n: i64 };
+type Held = {
+  names: string[] | null;
+  rows?: Row[];
+  mixed: i64[] | string;
+  label: string;
+};
+function relabel(h: Mut<Held>): string {
+  h.label = "a";
+  return "b";
+}
+function main(): void {
+  let h: Held = {
+    names: ["a", "b"],
+    rows: [{ n: 1 }],
+    mixed: [1, 2],
+    label: "old",
+  };
+  if (h.names !== null) {
+    h.names[0] = "z";
+    h.names[1] = "y";
+    h.names[0] += "!";
+  }
+  console.log(h.names);
+  if (h.rows !== undefined) {
+    h.rows[0].n = 5;
+    h.rows[0] = { n: h.rows[0].n + 6 };
+    h.rows[0].n++;
+    console.log(h.rows);
+  }
+  if (typeof h.mixed !== "string") {
+    h.mixed[0] = 7;
+    h.mixed[1] = h.mixed[0];
+    console.log(h.mixed);
+  }
+  if (h.label !== "") h.label += relabel(h);
+  console.log(h.label);
+}
+// case: narrowing_fields_ended_before_a_call_in_the_place_runs
+// error: this may give 'this.u' another member
+class Row {
+  t: i64 = 1;
+}
+class View {
+  row: Row = new Row();
+  at(this: Mut<this>): Mut<Row> {
+    return this.row;
+  }
+}
+type U = { kind: "x"; v: View } | { kind: "y"; a: string; b: i64 };
+class Holder {
+  u: U = { kind: "x", v: new View() };
+  next(this: Mut<this>): i64 {
+    this.u = { kind: "y", a: "hello", b: 6 };
+    return 5;
+  }
+  go(this: Mut<this>): void {
+    if (this.u.kind === "x") this.u.v.at().t = this.next();
+  }
+}
+function main(): void {
+  let h = new Holder();
+  h.go();
+}
