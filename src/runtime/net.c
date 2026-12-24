@@ -394,38 +394,42 @@ int32_t fsh_rt_tcp_accept(fsh_socket *listener, fsh_task *task, fsh_socket **out
   return fsh_io_failed(message, "can't accept a connection", "accept");
 }
 
-// A task's wait on a socket was aborted: it is no longer woken when the socket is ready. A
-// connect aborted before its first poll has no socket yet.
-void fsh_rt_socket_leave(fsh_socket *s, fsh_task *task) {
+// A task's wait on a socket was aborted, a write's or one that reads, accepts or connects: it is no
+// longer woken when the socket is ready, and that direction's deadline is dropped. A connect aborted
+// before its first poll has no socket yet. The task may wait on the same socket elsewhere, as in a
+// Promise.all of a write and a read, and its waits aren't told apart: two reads share one, and a TLS
+// read can wait to write. So all of them go, and the task is polled again for the others to wait anew.
+void fsh_rt_socket_leave(fsh_socket *s, fsh_task *task, int32_t writing) {
   if (!s) return;
   fsh_connect_untimed(s, task);
-  if (s->read_deadline) {
-    fsh_timer_cancel(task, &s->read_deadline, NULL);
-    s->read_deadline = 0;
+  int64_t *deadline = writing ? &s->write_deadline : &s->read_deadline;
+  if (*deadline) {
+    fsh_timer_cancel(task, deadline, NULL);
+    *deadline = 0;
   }
-  if (s->write_deadline) {
-    fsh_timer_cancel(task, &s->write_deadline, NULL);
-    s->write_deadline = 0;
-  }
+  int32_t count = 0;
   if (s->sim) {
     fsh_waiters *w = &s->sim->waiters;
     for (fsh_waiter *n = w->head; n;) {
       fsh_waiter *next = n->next;
-      if (n->task == task) fsh_task_release(fsh_waiter_out(w, n, NULL));
+      if (n->task == task) {
+        fsh_waiter_out(w, n, NULL);
+        count++;
+      }
       n = next;
     }
-    return;
+  } else {
+    pthread_mutex_t *lock = fsh_io_lock_of(s->fd);
+    pthread_mutex_lock(lock);
+    fsh_interests *in = fsh_io_interests(s->fd, 0);
+    for (int32_t i = 0; in && i < in->count;) {
+      if (in->items[i].task != task) { i++; continue; }
+      count++;
+      in->items[i] = in->items[--in->count];
+    }
+    pthread_mutex_unlock(lock);
   }
-  pthread_mutex_t *lock = fsh_io_lock_of(s->fd);
-  pthread_mutex_lock(lock);
-  fsh_interests *in = fsh_io_interests(s->fd, 0);
-  int32_t count = 0;
-  for (int32_t i = 0; in && i < in->count;) {
-    if (in->items[i].task != task) { i++; continue; }
-    count++;
-    in->items[i] = in->items[--in->count];
-  }
-  pthread_mutex_unlock(lock);
+  if (count > 0) fsh_rt_wake(task);
   for (int32_t i = 0; i < count; i++) fsh_task_release(task);
 }
 
@@ -484,7 +488,7 @@ static int32_t fsh_socket_timed(fsh_socket *s, int32_t r, int64_t timeout, int64
   fsh_timer_cancel(task, deadline, NULL);
   *deadline = 0;
   // The cancel gave up the timer's reference to the task; the poll still holds its own.
-  FSH_ANALYZER_MEANT fsh_rt_socket_leave(s, task);
+  FSH_ANALYZER_MEANT fsh_rt_socket_leave(s, task, deadline == &s->write_deadline);
   errno = ETIMEDOUT;
   return fsh_io_failed(message, doing, call);
 }

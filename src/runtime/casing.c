@@ -163,6 +163,8 @@ struct fsh_task {
   int64_t created_ns;
   int64_t polls;
   uint32_t wait_seq;
+  // Whether its last poll was stopped at a loop's back-edge.
+  int32_t stopped;
   const char *awaiting;
   const char *await_site;
   int64_t await_target;

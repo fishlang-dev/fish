@@ -332,3 +332,58 @@ async function main(): Promise<void> throws IoError | AbortError {
     console.log("fingerprint:", peer.fingerprint256);
   }
 }
+// case: tls_cancelled_read
+// expect: raced 8000000
+// A TLS read that loses a race leaves its task's write on the same stream waiting for room.
+import { readFileSync } from "node:fs";
+
+const SIZE = 8000000;
+async function drain(
+  listener: TlsListener,
+  lost: Channel<boolean>,
+): Promise<i64> throws IoError | AbortError {
+  const conn = await listener.accept();
+  let total: i64 = (await conn.read(1)).length as i64;
+  await lost.receive();
+  while (total < SIZE) {
+    const got = await conn.read(65536);
+    if (got.length === 0) break;
+    total += got.length as i64;
+  }
+  return total;
+}
+async function read(conn: Ref<TcpStream>): Promise<string> throws IoError {
+  const got = await conn.read(10);
+  return `read ${got.length}`;
+}
+async function late(): Promise<string> {
+  await sleep(20);
+  return "raced";
+}
+async function raced(
+  conn: Ref<TcpStream>,
+  lost: Channel<boolean>,
+): Promise<string> throws IoError {
+  const first = await Promise.race([read(conn), late()]);
+  await lost.send(true);
+  return first;
+}
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = "tests/fixtures/tls/";
+  const listener = await tls.listen("127.0.0.1", 0, {
+    cert: readFileSync(dir + "server.pem", "utf8"),
+    key: readFileSync(dir + "server-key.pem", "utf8"),
+  });
+  const lost = new Channel<boolean>(1);
+  const drained = spawn(drain(listener.clone(), lost.clone()));
+  const conn = await tls.connect("127.0.0.1", listener.port, {
+    ca: readFileSync(dir + "ca.pem", "utf8"),
+    serverName: "localhost",
+  });
+  await conn.write([7]);
+  const [, first] = await Promise.all([
+    conn.write(new Array<u8>(SIZE - 1).fill(7)),
+    raced(conn, lost.clone()),
+  ]);
+  console.log(first, await drained);
+}

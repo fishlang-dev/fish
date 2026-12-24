@@ -274,3 +274,41 @@ async function main(): Promise<void> throws IoError {
   const peer = a.peerAddr();
   console.log("peer", peer.host, peer.port === b.port);
 }
+// case: udp_cancelled_receive
+// expect: got 4, raced
+// Of two receives one task waits on, the one that loses a race doesn't end the other's wait.
+async function receive(socket: Ref<UdpSocket>): Promise<string> throws IoError {
+  const got = await socket.receiveFrom();
+  return `got ${got.bytes.length}`;
+}
+async function late(): Promise<string> {
+  await sleep(20);
+  return "raced";
+}
+async function raced(
+  socket: Ref<UdpSocket>,
+  lost: Channel<boolean>,
+): Promise<string> throws IoError {
+  const first = await Promise.race([receive(socket), late()]);
+  await lost.send(true);
+  return first;
+}
+async function send(
+  port: i64,
+  lost: Channel<boolean>,
+): Promise<void> throws IoError {
+  await lost.receive();
+  const socket = await UdpSocket.bind("127.0.0.1", 0);
+  await socket.sendTo([1, 2, 3, 4], "127.0.0.1", port);
+}
+async function main(): Promise<void> throws IoError {
+  const socket = await UdpSocket.bind("127.0.0.1", 0);
+  const lost = new Channel<boolean>(1);
+  const sent = spawn(send(socket.port, lost.clone()));
+  const [one, two] = await Promise.all([
+    receive(socket),
+    raced(socket, lost.clone()),
+  ]);
+  await sent;
+  console.log(`${one}, ${two}`);
+}

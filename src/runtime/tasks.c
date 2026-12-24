@@ -66,20 +66,35 @@ static void fsh_schedule(fsh_task *t) {
 
 // Queues a task that stopped at a loop's back-edge to let others run behind what waits on the
 // shared queue: on its worker's own it would be the next run again, so Go likewise puts a
-// preempted goroutine on its global queue.
+// preempted goroutine on its global queue. One kept on its worker goes back there, and the
+// worker is told to run one of the others first.
+static _Thread_local int32_t fsh_kept_stopped = 0;
+
 static void fsh_schedule_behind(fsh_task *t) {
-  if (fsh_sim_active || t->blocking || fsh_worker < 0) return fsh_schedule(t);
+  int32_t kept = __atomic_load_n(&t->home, __ATOMIC_RELAXED) >= 0;
+  if (kept) fsh_kept_stopped = 1;
+  if (kept || fsh_sim_active || t->blocking || fsh_worker < 0) return fsh_schedule(t);
   if (!fsh_push_checked(&fsh_injected, t, 1)) return;
   __atomic_fetch_add(&fsh_queued, 1, __ATOMIC_SEQ_CST);
   fsh_notify();
 }
 
-// An async function's loops ask at each back-edge whether to stop there for other tasks. The
-// clock is read once every FSH_PREEMPT_TICKS asks, and a poll that has run FSH_PREEMPT_SLICE
-// since the first read is told to stop, as Go preempts a goroutine running 10 ms.
+// An async function's loops ask at each back-edge whether to stop there for other tasks. A poll
+// that has run FSH_PREEMPT_SLICE since its first read of the clock is told to stop, as Go preempts
+// a goroutine running 10 ms. The first read waits for FSH_PREEMPT_FIRST asks, so a poll of a few
+// passes never reads it, unless the task's last poll was stopped too. The second comes one ask
+// later, to time a pass, and the next are aimed FSH_PREEMPT_LOOK apart at the speed of the passes
+// since the last read, up to FSH_PREEMPT_TICKS asks apart. So a loop with a slow body may run some
+// FSH_PREEMPT_FIRST passes before it is first stopped, and one that turns slow is noticed only at
+// the next read.
+#define FSH_PREEMPT_FIRST 16
+#define FSH_PREEMPT_GROWTH 64
 #define FSH_PREEMPT_TICKS 1024
 #define FSH_PREEMPT_SLICE 10000000
-static _Thread_local int32_t fsh_preempt_ticks = FSH_PREEMPT_TICKS;
+#define FSH_PREEMPT_LOOK 1000000
+static _Thread_local int32_t fsh_preempt_ticks = FSH_PREEMPT_FIRST;
+static _Thread_local int32_t fsh_preempt_batch = 1;
+static _Thread_local int64_t fsh_preempt_read = 0;
 static _Thread_local int64_t fsh_preempt_began = 0;
 static _Thread_local int32_t fsh_preempted = 0;
 
@@ -90,13 +105,21 @@ static int64_t fsh_now(void);
 // polled outside any task has none to queue.
 int32_t fsh_rt_preempt(void) {
   if (--fsh_preempt_ticks > 0) return 0;
-  fsh_preempt_ticks = FSH_PREEMPT_TICKS;
-  if (!fsh_current || fsh_current->blocking) return 0;
-  int64_t now = fsh_now();
-  if (fsh_preempt_began == 0) {
-    fsh_preempt_began = now;
+  if (!fsh_current || fsh_current->blocking) {
+    fsh_preempt_ticks = FSH_PREEMPT_TICKS;
     return 0;
   }
+  int64_t now = fsh_now(), since = now - fsh_preempt_read;
+  fsh_preempt_read = now;
+  if (fsh_preempt_began == 0) {
+    fsh_preempt_began = now;
+    fsh_preempt_ticks = fsh_preempt_batch = 1;
+    return 0;
+  }
+  int64_t next = fsh_preempt_batch * (int64_t)FSH_PREEMPT_GROWTH;
+  if (next > FSH_PREEMPT_TICKS) next = FSH_PREEMPT_TICKS;
+  if (since * next > fsh_preempt_batch * (int64_t)FSH_PREEMPT_LOOK) next = fsh_preempt_batch * (int64_t)FSH_PREEMPT_LOOK / since;
+  fsh_preempt_ticks = fsh_preempt_batch = next > 1 ? (int32_t)next : 1;
   if (now - fsh_preempt_began < FSH_PREEMPT_SLICE) return 0;
   fsh_preempted = 1;
   return 1;
@@ -240,16 +263,18 @@ static void fsh_run(fsh_task *t) {
   int32_t timed = t->budget && !t->blocking;
   int64_t began = timed ? fsh_now() : 0;
   // A poll started inside another's, as `spawn_now` makes, has a slice of its own.
-  int32_t ticks = fsh_preempt_ticks, preempted = fsh_preempted;
-  int64_t slice = fsh_preempt_began;
-  fsh_preempt_ticks = FSH_PREEMPT_TICKS;
+  int32_t ticks = fsh_preempt_ticks, batch = fsh_preempt_batch, preempted = fsh_preempted;
+  int64_t slice = fsh_preempt_began, read = fsh_preempt_read;
+  fsh_preempt_ticks = t->stopped ? 1 : FSH_PREEMPT_FIRST;
   fsh_preempt_began = 0;
   fsh_preempted = 0;
   int64_t traced = fsh_tl_now();
   int32_t result = __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE) ? 4 : t->poll(t, t->memory);
-  int32_t stopped = fsh_preempted;
+  int32_t stopped = t->stopped = fsh_preempted;
   fsh_preempt_ticks = ticks;
+  fsh_preempt_batch = batch;
   fsh_preempt_began = slice;
+  fsh_preempt_read = read;
   fsh_preempted = preempted;
   fsh_budget_now = budget;
   fsh_rt_frames = frames;
@@ -322,11 +347,21 @@ int32_t fsh_rt_task_pin(void) {
 }
 
 // The next task for a worker: one kept on it, else its own queue's first, else the shared
-// queue's, else one taken from another worker's queue holding at least least tasks.
-static fsh_task *fsh_next_task(int64_t me, int64_t least) {
-  fsh_task *kept = fsh_pop(&fsh_homes[me], 1);
-  if (kept) return kept;
-  fsh_task *t = fsh_pop(&fsh_queues[me], 1);
+// queue's, else one taken from another worker's queue holding at least least tasks. Tasks that
+// keep waking each other never empty a worker's own queues, so once every FSH_FAIR_PICKS picks,
+// which pick counts, as often as in Go, the shared queue comes first, where timers and sockets wake
+// tasks, and halfway between its own queue does, both of them before the tasks kept on it.
+#define FSH_FAIR_PICKS 61
+static fsh_task *fsh_next_task(int64_t me, int64_t least, int32_t pick) {
+  fsh_task *t = NULL;
+  if (pick == 0) t = fsh_pop(&fsh_injected, 1);
+  if (!t && (pick == 0 || pick == FSH_FAIR_PICKS / 2)) t = fsh_pop(&fsh_queues[me], 1);
+  if (!t && pick == FSH_FAIR_PICKS / 2) t = fsh_pop(&fsh_injected, 1);
+  if (!t) {
+    fsh_task *kept = fsh_pop(&fsh_homes[me], 1);
+    if (kept) return kept;
+    t = fsh_pop(&fsh_queues[me], 1);
+  }
   if (!t) t = fsh_pop(&fsh_injected, 1);
   for (int64_t i = 1; !t && i < fsh_workers; i++) t = fsh_pop(&fsh_queues[(me + i) % fsh_workers], least);
   if (t) __atomic_fetch_sub(&fsh_queued, 1, __ATOMIC_SEQ_CST);
@@ -351,7 +386,7 @@ static fsh_task *fsh_search(int64_t me) {
   for (int64_t spins = 0;; spins++) {
     int64_t waited = spins % 64 == 63 ? fsh_now() - start : 0;
     if (waited > 50000 || __atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) return NULL;
-    fsh_task *t = fsh_next_task(me, waited > 10000 ? 1 : 2);
+    fsh_task *t = fsh_next_task(me, waited > 10000 ? 1 : 2, 1);
     if (t) return t;
     for (int i = 0; i < 8; i++) fsh_relax();
   }
@@ -360,13 +395,19 @@ static fsh_task *fsh_search(int64_t me) {
 static void *fsh_work(void *arg) {
   fsh_stack_guard("worker");
   fsh_worker = (int64_t)arg;
-  int32_t searching = 0;
+  int32_t searching = 0, pick = 0;
 #ifdef FSH_PROFILE
   int prof_slot = fsh_prof_register();
 #endif
   // A stopping runtime runs nothing more, however much is queued.
   while (!__atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) {
-    fsh_task *t = fsh_next_task(fsh_worker, 2);
+    // After a kept task's slice the next pick is one of the two that pass kept tasks over, in turn.
+    if (fsh_kept_stopped) {
+      fsh_kept_stopped = 0;
+      pick = pick > FSH_FAIR_PICKS / 2 ? 0 : FSH_FAIR_PICKS / 2;
+    }
+    fsh_task *t = fsh_next_task(fsh_worker, 2, pick);
+    if (++pick == FSH_FAIR_PICKS) pick = 0;
     // At most two workers look at once; the rest park.
     if (!t && (searching || __atomic_load_n(&fsh_searching, __ATOMIC_SEQ_CST) < 2)) {
       if (!searching) __atomic_fetch_add(&fsh_searching, 1, __ATOMIC_SEQ_CST);
@@ -430,6 +471,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->created_ns = fsh_now();
   t->polls = 0;
   t->wait_seq = 0;
+  t->stopped = 0;
   t->awaiting = NULL;
   t->await_site = NULL;
   t->await_target = 0;

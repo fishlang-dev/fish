@@ -65,3 +65,66 @@ function count(limit: i64): i64 {
 async function main() {
   console.log(count(10));
 }
+// case: preempt_slow_body
+// env: FISH_WORKERS=1
+// expect: tick
+// A loop is timed by the clock, not by how often it comes round: one with a slow body stops too.
+function work(ms: i64): i64 {
+  const start = Date.now();
+  let n = 0;
+  while (Date.now() - start < ms) n++;
+  return n;
+}
+async function spin(): Promise<i64> {
+  let n = 0;
+  for (let i = 0; i < 200; i++) n += work(5);
+  return n;
+}
+async function main() {
+  const spinning = spawn(spin());
+  const began = Date.now();
+  await sleep(20);
+  console.log(Date.now() - began < 500 ? "tick" : "late");
+  await spinning;
+}
+// case: preempt_busy_queue
+// env: FISH_WORKERS=1
+// expect: woken
+// expect: answered hello
+// Two tasks that keep waking each other never leave their worker without work, and a timer, a
+// blocking task's end and a socket still wake others there. The two run until main ends.
+async function pass(from: Channel<i64>, to: Channel<i64>): Promise<void> {
+  while (true) {
+    const n = await from.receive();
+    if (n === undefined) return;
+    await to.send(n);
+  }
+}
+async function echo(listener: TcpListener): Promise<void> throws IoError {
+  const conn = await listener.accept();
+  const got = await conn.read(10);
+  await conn.write(got);
+}
+async function main(): Promise<void> throws IoError {
+  const there = new Channel<i64>(2);
+  const back = new Channel<i64>(2);
+  spawn(pass(there.clone(), back.clone()));
+  spawn(pass(back.clone(), there.clone()));
+  await there.send(1);
+  for (let i = 0; i < 5; i++) await sleep(2);
+  await spawnBlocking(() => work(2));
+  console.log("woken");
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const echoed = spawn(echo(listener.clone()));
+  const conn = await TcpStream.connect("127.0.0.1", listener.port);
+  await conn.write(new TextEncoder().encode("hello"));
+  const got = await conn.read(10);
+  console.log("answered", new TextDecoder().decode(got));
+  await echoed;
+}
+function work(ms: i64): i64 {
+  const start = Date.now();
+  let n = 0;
+  while (Date.now() - start < ms) n++;
+  return n;
+}
