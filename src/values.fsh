@@ -69,7 +69,7 @@ import {
   unionComparison,
   type Union,
 } from "./unions.fsh";
-import { nextId, renumberExpr } from "./nodes.fsh";
+import { nextId, NodeMap, renumberExpr } from "./nodes.fsh";
 import {
   cloneExpr,
   cloneObjectProp,
@@ -4368,6 +4368,14 @@ export class Expressions<C extends Context> implements Union<C> {
 
   // A value meeting a union: boxed into its one Dyn when no member takes it as it is, or put
   // into the member it fits.
+  // Notes the Dyn a value becomes on its way into a union.
+  private boxesInto(this: Mut<this>, e: Ref<Expr>, dyn: DynType): void {
+    let instance = this.ctx.instance();
+    if (instance.boxedMembers === undefined)
+      instance.boxedMembers = new NodeMap<Expr, DynType>();
+    instance.boxedMembers?.setId(e.id, dyn);
+  }
+
   /** @throws {CompileError} */
   coerceUnion(
     this: Mut<this>,
@@ -4390,7 +4398,7 @@ export class Expressions<C extends Context> implements Union<C> {
       !this.typing().callableOf.has(this.typing().rec(dyns[0]!).of)
     ) {
       this.coercion().boxing(e, type, dyns[0]!, message);
-      this.ctx.tables().boxedMembers.setId(e.id, dyns[0]!);
+      this.boxesInto(e, dyns[0]!);
       this.ctx.coercions().set(e, to);
       return;
     }
@@ -4408,7 +4416,7 @@ export class Expressions<C extends Context> implements Union<C> {
       callables.length === 1
     ) {
       this.coercion().boxing(e, type, callables[0]!, message);
-      this.ctx.tables().boxedMembers.setId(e.id, callables[0]!);
+      this.boxesInto(e, callables[0]!);
       this.ctx.coercions().set(e, to);
       return;
     }
@@ -4419,7 +4427,7 @@ export class Expressions<C extends Context> implements Union<C> {
         promises.push(d);
     if (kind === "future" && promises.length === 1) {
       this.coercion().boxing(e, type, promises[0]!, message);
-      this.ctx.tables().boxedMembers.setId(e.id, promises[0]!);
+      this.boxesInto(e, promises[0]!);
       this.ctx.coercions().set(e, to);
       return;
     }

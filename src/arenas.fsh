@@ -21,10 +21,12 @@ import type {
   Access,
   ClassType,
   ClosureType,
+  DynType,
   FunctionType,
   FutureType,
   GeneratorType,
   Type,
+  UnionType,
 } from "./typing.fsh";
 
 export type { BodyId, ClassId, InstanceId, LocalId, TreeId } from "./ids.fsh";
@@ -493,6 +495,17 @@ export type Instance = {
   // Each field read a check narrowed, and the type it reads as declared. Narrowed to one member,
   // its place is inside its union's payload; to several, its value is a copy.
   narrowedFields?: NodeMap<Expr, Type>;
+  // What a check decided from its own types, which another instance's check may decide otherwise.
+  // A value boxed into a union's one Dyn member on its way into the union: the Dyn it becomes first.
+  boxedMembers?: NodeMap<Expr, DynType>;
+  // `f?.(x)` on an Option of a stored callable: the union `f` is read as.
+  optionalCallables?: NodeMap<Expr, UnionType>;
+  // Each `as` making a refinement from a value only known while the program runs, which checks it.
+  refinedAs?: NodeSet<Expr>;
+  // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.
+  jsonArgs?: NodeSet<Expr>;
+  // The `v === null` and `v === undefined` tests of a JsValue: what is tested, and for which.
+  jsEmptyTests?: NodeMap<Expr, [Expr, "null" | "undefined"]>;
   // A closure's own type.
   closure?: ClosureType;
   // A C function's parameter types, for its declaration.

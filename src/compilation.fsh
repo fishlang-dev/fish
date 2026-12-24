@@ -41,10 +41,8 @@ import {
   TypeMap,
   Typing,
   type ClassType,
-  type DynType,
   type LiteralType,
   type Type,
-  type UnionType,
   type ObjectType,
   type VariantType,
   type MapType,
@@ -556,8 +554,6 @@ export type Tables = {
   // The `as f64` a `Number` predicate writes around its argument, which converts whichever number
   // a union of numbers holds rather than requiring an `f64`.
   numericAs: NodeSet<Expr>;
-  // Each `as` making a refinement from a value only known while the program runs, which checks it.
-  refinedAs: NodeSet<Expr>;
   // Each `as` and `satisfies` replaced by the place it wraps, by its id, for a later check of the
   // same expression under other types, where it may convert.
   unwrapped: Map<usize, Expr>;
@@ -590,7 +586,9 @@ export type Tables = {
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
-  // By pattern id, the member each typed arm of the match a method call on a union of classes became tests for.
+  // By pattern id, the member each typed arm of the match a method call on a union of classes became
+  // tests for. Made by a generic body's first check, it and the T below name its placeholders,
+  // which each instance swaps for what it binds them to.
   unionArms: Map<usize, Type>;
   // By match id, the T a method call on a union of classes proves, its members' `this is T`.
   thisPredicates: Map<usize, Type>;
@@ -708,8 +706,6 @@ export type Tables = {
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
-  // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.
-  jsonArgs: NodeSet<Expr>;
   // The `Date.now()`, `performance.now()` and `Math.random()` calls, by which each is: each reads
   // the world outside the program, so none has a value while compiling.
   clocks: NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">;
@@ -764,8 +760,6 @@ export type Tables = {
   // each interface method runs, then for each field the getter supplying it, or none when it is
   // a field. And each method call through a Dyn, with the receiver its interface declares.
   dynMembers: Map<string, DynTable>;
-  // A value boxed into a union's one Dyn member on its way into the union: the Dyn it becomes first.
-  boxedMembers: NodeMap<Expr, DynType>;
   // A rewritten call of a prelude promise helper whose T, in a generic body, may be void in an
   // instance: its name and type arguments for a T that isn't, the void helper taking the rest.
   promiseVariants: NodeMap<Expr, { name: string; typeArgs: TypeNode[] }>;
@@ -787,8 +781,6 @@ export type Tables = {
   jsEvaluations: NodeSet<Expr>;
   // std's `exitHookSet` calls, which hand a listener to the runtime.
   exitHooks: NodeSet<Expr>;
-  // The `v === null` and `v === undefined` tests of a JsValue: what is tested, and for which.
-  jsEmptyTests: NodeMap<Expr, [Expr, "null" | "undefined"]>;
   // The reads of a package's consts, by the export each reads.
   jsExports: NodeMap<Expr, JsName>;
   // The calls of a package's functions, by the export each calls, with the signature checked.
@@ -812,8 +804,6 @@ export type Tables = {
   >;
   // The `h.m?.()` calls of an interface's optional methods.
   optionalCalls: NodeSet<Expr>;
-  // `f?.(x)` on an Option of a stored callable: the union `f` is read as.
-  optionalCallables: NodeMap<Expr, UnionType>;
   // Each test of whether an optional method is there, `h.m !== undefined` or
   // `typeof h.m === "function"`: the receiver, the method, and what the test gives when it is.
   presenceTests: NodeMap<Expr, { object: Expr; name: string; when: boolean }>;
@@ -971,7 +961,6 @@ export function newTables({
     wrappedIn: new NodeMap<Stmt, Stmt>(),
     unusedDefaults: new NodeSet<Expr>(),
     numericAs: new NodeSet<Expr>(),
-    refinedAs: new NodeSet<Expr>(),
     unwrapped: new Map<usize, Expr>(),
     earlyReads: new Map<usize, EarlyRead>(),
     placesActedOn: new Set<usize>(),
@@ -1041,7 +1030,6 @@ export function newTables({
     served: new Map<usize, Served>(),
     links: new Map<usize, Link>(),
     printed: new NodeSet<Expr>(),
-    jsonArgs: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
@@ -1066,7 +1054,6 @@ export function newTables({
     restStarts: new NodeMap<Expr, usize>(),
     computed: new NodeSet<Expr>(),
     dynMembers: new Map<string, DynTable>(),
-    boxedMembers: new NodeMap<Expr, DynType>(),
     promiseVariants: new NodeMap<
       Expr,
       { name: string; typeArgs: TypeNode[] }
@@ -1080,7 +1067,6 @@ export function newTables({
     timerCalls: new NodeMap<Expr, "timerSet" | "timerNext" | "timerClear">(),
     jsEvaluations: new NodeSet<Expr>(),
     exitHooks: new NodeSet<Expr>(),
-    jsEmptyTests: new NodeMap<Expr, [Expr, "null" | "undefined"]>(),
     jsExports: new NodeMap<Expr, JsName>(),
     jsCalls: new NodeMap<Expr, JsName>(),
     jsGiven: new NodeSet<Expr>(),
@@ -1095,7 +1081,6 @@ export function newTables({
       { index: usize; mutable: boolean; owned: boolean; callable?: Expr }
     >(),
     optionalCalls: new NodeSet<Expr>(),
-    optionalCallables: new NodeMap<Expr, UnionType>(),
     presenceTests: new NodeMap<
       Expr,
       { object: Expr; name: string; when: boolean }

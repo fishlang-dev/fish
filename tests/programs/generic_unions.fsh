@@ -591,3 +591,63 @@ function main() {
   console.log(pick(2.5), pickNumber(1.5), absent(2.5));
 }
 // expect: 2.5 1.5 ok
+// case: method_of_a_union_of_classes_made_from_a_type_parameter
+class A<T> {
+  constructor(public v: T) {}
+  get(): T {
+    return this.v.clone();
+  }
+  isA(): this is A<T> {
+    return true;
+  }
+}
+class B<T> {
+  constructor(public n: i64, public v: T) {}
+  get(): T {
+    return this.v.clone();
+  }
+  isA(): this is A<T> {
+    return false;
+  }
+}
+function get<T>(x: A<T> | B<T>): T {
+  return x.get();
+}
+function which<T>(x: A<T> | B<T>): string {
+  if (x.isA()) return "A";
+  return "B";
+}
+function main(): void {
+  console.log(get<i64>(new A<i64>(1)), get<i64>(new B<i64>(0, 2)));
+  console.log(get<string>(new A<string>("a")), get<string>(new B<string>(0, "b")));
+  console.log(which<i64>(new A<i64>(1)), which<string>(new B<string>(0, "b")));
+}
+// expect: 1 2
+// expect: a b
+// expect: A B
+// case: value_boxed_into_an_optional_dyn_of_a_type_parameter
+interface Get<T> {
+  get(): T;
+}
+class C<T> {
+  constructor(public v: T) {}
+  get(): T {
+    return this.v.clone();
+  }
+}
+class Holder<T> {
+  held: Dyn<Get<T>> | undefined;
+  constructor(v: T) {
+    this.held = new C<T>(v);
+  }
+}
+function boxed<T>(v: T, d: T): T {
+  const g: Dyn<Get<T>> | undefined = new C<T>(v);
+  return g !== undefined ? g.get() : d;
+}
+function main(): void {
+  console.log(boxed<i64>(1, 2), boxed<string>("a", "b"));
+  console.log(new Holder<i64>(4).held?.get(), new Holder<string>("c").held?.get());
+}
+// expect: 1 a
+// expect: 4 c

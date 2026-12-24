@@ -144,9 +144,10 @@ export class Evaluation<H extends CodegenHost> {
       case "satisfies":
         return this.host.value(e.expr, true);
       case "as": {
-        const refined = this.host.tables.refinedAs.has(e)
-          ? this.host.cur().spelled?.get(e)
-          : undefined;
+        const refined =
+          this.host.cur().refinedAs?.has(e) === true
+            ? this.host.cur().spelled?.get(e)
+            : undefined;
         if (refined !== undefined) return this.numbers().refinedAs(e, refined);
         const [from, to] = [
           this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!,
@@ -944,7 +945,7 @@ export class Evaluation<H extends CodegenHost> {
           const b = this.host.value(e.right, false);
           return this.numbers().simdBinary(e.op, a, b, vectorType!);
         }
-        const empty = this.host.tables.jsEmptyTests.get(e);
+        const empty = this.host.cur().jsEmptyTests?.get(e);
         if (empty !== undefined) {
           const [found, same] = [this.host.temp(), this.host.temp()];
           let box = this.host.value(empty[0], false);

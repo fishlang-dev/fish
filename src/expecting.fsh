@@ -1239,8 +1239,6 @@ export class Expecting<C extends Context> {
       tables.typing,
       tables.arenas,
       instance,
-      tables.boxedMembers,
-      tables.refinedAs,
       false,
       faults,
     ).given(plain);
@@ -1986,7 +1984,9 @@ export class Expecting<C extends Context> {
       case "typed": {
         const preset = this.ctx.tables().unionArms.get(p.id);
         const wanted =
-          preset !== undefined ? preset : this.ctx.resolveType(p.type);
+          preset !== undefined
+            ? this.ctx.typeHere(preset)
+            : this.ctx.resolveType(p.type);
         let held: Type[] = [];
         for (const m of members)
           if (this.ctx.tables().typing.fits(m, wanted)) held.push(m);

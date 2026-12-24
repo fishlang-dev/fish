@@ -1595,7 +1595,7 @@ export class Arrays<H extends CodegenHost> {
           // the kept projection into the Dyn box and leaves `inner` intact to drop its own fields.
           const handed = this.handedOn(a);
           const topDyn =
-            this.host.tables.boxedMembers.get(handed) !== undefined ||
+            this.host.cur().boxedMembers?.has(handed) === true ||
             isDyn(this.host.tables.typing, atype);
           if (topDyn && handed.id !== inner.id) {
             const v = this.transfers().owned(a);

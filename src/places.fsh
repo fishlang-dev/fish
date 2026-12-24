@@ -1,6 +1,5 @@
 import type { Arenas, Instance } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
-import type { NodeMap, NodeSet } from "./nodes.fsh";
 import { bindings } from "./match.fsh";
 import type { Expr, MatchArm } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
@@ -477,10 +476,6 @@ export class Places<I extends Instance> {
   typing: Mut<Typing>;
   arenas: Ref<Arenas>;
   instance: Ref<I>;
-  // The values the program boxes into a Dyn where they stand.
-  boxed: Ref<NodeMap<Expr, DynType>>;
-  // Each `as` that checks a refinement as the program runs, so it is no place's plain read.
-  refined: Ref<NodeSet<Expr>>;
   // Whether the instance's tables hold each type parameter as the type it stands for, as they do
   // once its body is checked. The move check runs before that, and reads each type lowered.
   concrete: boolean;
@@ -490,8 +485,6 @@ export class Places<I extends Instance> {
     typing: Mut<Typing>,
     arenas: Ref<Arenas>,
     instance: Ref<I>,
-    boxed: Ref<NodeMap<Expr, DynType>>,
-    refined: Ref<NodeSet<Expr>>,
     concrete: boolean,
     faults: Mut<PlaceFaults>,
   ) {
@@ -499,8 +492,6 @@ export class Places<I extends Instance> {
     this.typing = typing;
     this.arenas = arenas;
     this.instance = instance;
-    this.boxed = boxed;
-    this.refined = refined;
     this.concrete = concrete;
   }
 
@@ -619,7 +610,7 @@ export class Places<I extends Instance> {
     if (to !== undefined) {
       const type = this.typeOf(e);
       const dyn =
-        this.boxed.get(e) ??
+        this.instance.boxedMembers?.get(e) ??
         (this.typing.kindOf(to) === "dyn" ? (to as DynType) : undefined);
       const lent = this.typing.kindOf(to) === "ref";
       // A value boxed into a Dyn, or moved into or out of a recursive type's block, is taken out
@@ -664,7 +655,8 @@ export class Places<I extends Instance> {
   // Whether a wrapper gives the type its operand is read as, with nothing converted or checked.
   unchanged(this: Mut<this>, e: Ref<Expr>): boolean {
     const inner = innerOf(e);
-    if (this.refined.has(e)) return false;
+    // An `as` that checks a refinement as the program runs is no place's plain read.
+    if (this.instance.refinedAs?.has(e) === true) return false;
     const from = this.instance.types.get(inner);
     const to = this.instance.types.get(e);
     if (from === undefined || to === undefined) return false;

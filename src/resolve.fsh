@@ -1319,21 +1319,26 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     );
   }
 
+  // A type made while checking a generic body's definition, with each placeholder it names
+  // swapped for what the instance being checked binds it to.
+  /** @throws {CompileError} */
+  typeHere(this: Mut<this>, made: Type): Type {
+    let swap = new TypeMap<Type, Type>();
+    for (const u of this.host.tables.typing.partsOf(made, true)) {
+      const r = this.recOf(u);
+      const bound =
+        r?.kind === "param"
+          ? this.host.resolverState.scope.get(r.name)
+          : undefined;
+      if (bound !== undefined && bound !== u) swap.set(u, bound);
+    }
+    return swap.size > 0 ? this.host.replaced(made, swap) : made;
+  }
+
   /** @throws {CompileError} */
   resolveType(this: Mut<this>, t: Ref<TypeNode>): Type {
     const preset = this.host.tables.presetTypes.get(t);
-    if (preset !== undefined) {
-      let swap = new TypeMap<Type, Type>();
-      for (const u of this.host.tables.typing.partsOf(preset, true)) {
-        const r = this.recOf(u);
-        const bound =
-          r?.kind === "param"
-            ? this.host.resolverState.scope.get(r.name)
-            : undefined;
-        if (bound !== undefined && bound !== u) swap.set(u, bound);
-      }
-      return swap.size > 0 ? this.host.replaced(preset, swap) : preset;
-    }
+    if (preset !== undefined) return this.typeHere(preset);
     // `readonly T[]` is a shared borrow of an array.
     if (
       t.kind === "operator" &&

@@ -1264,7 +1264,7 @@ export class Glue<H extends CodegenHost> {
             : {
                 text: true,
                 depth: 4,
-                json: this.host.tables.jsonArgs.has(args[from + i]!),
+                json: this.host.cur().jsonArgs?.has(args[from + i]!) === true,
               },
         );
       return needs;

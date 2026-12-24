@@ -160,6 +160,9 @@ export interface GuardHost {
   tables(this: Mut<this>): Mut<Tables>;
   typeChecked(e: Ref<Expr>): Type | undefined;
   localRead(e: Ref<Expr>): LocalId | undefined;
+  // A type an earlier check of a generic body gave, as this instance has it.
+  /** @throws {CompileError} */
+  typeHere(this: Mut<this>, t: Type): Type;
   factOf(key: string): Type | undefined;
   narrowableId(this: Mut<this>, lId: LocalId): boolean;
   /** @throws {CompileError} */
@@ -181,6 +184,7 @@ export interface GuardHost {
     no: boolean,
   ): void;
   // The same for a `this is T` method called on a union of classes, noted on each arm's call.
+  /** @throws {CompileError} */
   receiverNarrows(
     this: Mut<this>,
     call: Ref<Extract<Expr, { kind: "match" }>>,
@@ -226,9 +230,10 @@ export function guard<H extends GuardHost>(
   }
   // `pet.isFish()` on a union of classes whose methods say `this is Fish` is a match on pet, and
   // narrows it as `isFish(pet)` would.
-  const onThis =
+  const proves =
     e.kind === "match" ? host.tables().thisPredicates.get(e.id) : undefined;
-  if (onThis !== undefined && e.kind === "match") {
+  if (proves !== undefined && e.kind === "match") {
+    const onThis = host.typeHere(proves);
     const facts = split(
       host,
       e.subject,

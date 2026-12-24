@@ -213,6 +213,8 @@ import {
   type LiteralType,
   shortened,
   undigested,
+  type DynType,
+  type UnionType,
 } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import {
@@ -568,8 +570,6 @@ function loopedInPlace(
     tables.typing,
     tables.arenas,
     instance,
-    tables.boxedMembers,
-    tables.refinedAs,
     instance.concrete,
     faults,
   ).loopsInPlace(e);
@@ -587,8 +587,6 @@ function chosenIn(
     tables.typing,
     tables.arenas,
     instance,
-    tables.boxedMembers,
-    tables.refinedAs,
     instance.concrete,
     faults,
   ).given(e);
@@ -5701,11 +5699,12 @@ class Checker
       if (type !== undefined) spelled.push([x.id, type]);
     }
     // An `as` checking a refinement while the program runs names the refinement it checks.
-    for (const k of this.tables.refinedAs.ids()) {
-      const made = typed.types.getById(k);
-      if (made !== undefined)
-        spelled.push([k, this.tables.typing.lowerKeepingBrands(made)]);
-    }
+    if (typed.refinedAs !== undefined)
+      for (const k of typed.refinedAs.ids()) {
+        const made = typed.types.getById(k);
+        if (made !== undefined)
+          spelled.push([k, this.tables.typing.lowerKeepingBrands(made)]);
+      }
     for (const k of this.tables.printed.ids()) {
       if (typed.types.getById(k) === undefined) continue;
       const type = typed.coercions.getById(k) ?? typed.types.getById(k);
@@ -5806,6 +5805,25 @@ class Checker
       const thrown = instance.throws;
       if (thrown !== undefined)
         instance.throws = this.tables.typing.lower(thrown);
+    }
+    let boxed: [usize, DynType][] = [];
+    let unions: [usize, UnionType][] = [];
+    const decided = this.tables.arenas.instanceOf(id);
+    if (decided.boxedMembers !== undefined)
+      for (const k of decided.boxedMembers.ids())
+        boxed.push([k, decided.boxedMembers.getById(k)!]);
+    if (decided.optionalCallables !== undefined)
+      for (const k of decided.optionalCallables.ids())
+        unions.push([k, decided.optionalCallables.getById(k)!]);
+    for (const [k, t] of boxed) {
+      const lowered = this.tables.typing.lower(t) as DynType;
+      this.tables.arenas.instanceMut(id).boxedMembers?.setValueById(k, lowered);
+    }
+    for (const [k, t] of unions) {
+      const lowered = this.tables.typing.lower(t) as UnionType;
+      this.tables.arenas
+        .instanceMut(id)
+        .optionalCallables?.setValueById(k, lowered);
     }
     let localIds: LocalId[] = [];
     let seenLocals = new Set<LocalId>();
@@ -7520,6 +7538,11 @@ class Checker
     instance.made = undefined;
     instance.predicates = undefined;
     instance.narrowedFields = undefined;
+    instance.boxedMembers = undefined;
+    instance.optionalCallables = undefined;
+    instance.refinedAs = undefined;
+    instance.jsonArgs = undefined;
+    instance.jsEmptyTests = undefined;
     instance.absent = undefined;
     instance.unreached = undefined;
     instance.iterators = undefined;
@@ -8924,6 +8947,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   /** @throws {CompileError} */
+  typeHere(this: Mut<this>, t: Type): Type {
+    return this.cx.resolver().typeHere(t);
+  }
+
+  /** @throws {CompileError} */
   implicitOf(this: Mut<this>, fId: BodyId): Map<usize, Bound> {
     return this.cx.instancing().implicitOf(fId);
   }
@@ -10038,6 +10066,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Each arm calls the method on the member it matched, so whether that member is a T is known
   // here, and codegen checks only the answer.
+  /** @throws {CompileError} */
   receiverNarrows(
     this: Mut<this>,
     call: Ref<Extract<Expr, { kind: "match" }>>,
@@ -10048,8 +10077,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (!yes && !no) return;
     const place = placeText(call.subject);
     for (const arm of call.arms) {
-      const member = this.cx.tables.unionArms.get(arm.pattern.id);
-      if (member === undefined || arm.body.kind !== "call") continue;
+      const made = this.cx.tables.unionArms.get(arm.pattern.id);
+      if (made === undefined || arm.body.kind !== "call") continue;
+      const member = this.typeHere(made);
       const holds = this.cx.tables.typing.fits(member, type);
       const held = this.cx.tables.typing.show(member);
       this.noteNarrowing(arm.body, {

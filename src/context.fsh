@@ -698,6 +698,9 @@ export interface Context {
   // A written type, as this body sees it.
   /** @throws {CompileError} */
   resolveType(this: Mut<this>, t: Ref<TypeNode>): Type;
+  // A type an earlier check of a generic body gave, as this instance has it.
+  /** @throws {CompileError} */
+  typeHere(this: Mut<this>, t: Type): Type;
   // An arrow function's type, its body checked; and the instance a closure type runs.
   // A closure written inside `unsafe` is checked inside it too.
   /** @throws {CompileError} */

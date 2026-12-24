@@ -64,7 +64,7 @@ import type {
 } from "./arenas.fsh";
 import { literalValue } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
-import { nextId } from "./nodes.fsh";
+import { nextId, NodeMap, NodeSet } from "./nodes.fsh";
 import {
   cloneExpr,
   cloneObjectProp,
@@ -871,8 +871,6 @@ export class Coercion<C extends Context> {
       tables.typing,
       tables.arenas,
       instance,
-      tables.boxedMembers,
-      tables.refinedAs,
       false,
       faults,
     ).copiesPointee(target);
@@ -3927,7 +3925,10 @@ export class Coercion<C extends Context> {
       this.typing().promiseElement(this.typing().rec(fn).returns) !== undefined
     )
       throw unsupported("unsupported.optionalCallsFunctionsGivingPromise", e);
-    this.ctx.tables().optionalCallables.setId(e.id, read);
+    let instance = this.ctx.instance();
+    if (instance.optionalCallables === undefined)
+      instance.optionalCallables = new NodeMap<Expr, UnionType>();
+    instance.optionalCallables?.setId(e.id, read);
     return this.interop().callableCall(e, callee, held);
   }
 
@@ -4289,8 +4290,12 @@ export class Coercion<C extends Context> {
         refined.refine !== undefined &&
         from !== to
       ) {
-        if (!this.refinedLiteral(e.expr, to))
-          this.ctx.tables().refinedAs.addId(e.id);
+        if (!this.refinedLiteral(e.expr, to)) {
+          let instance = this.ctx.instance();
+          if (instance.refinedAs === undefined)
+            instance.refinedAs = new NodeSet<Expr>();
+          instance.refinedAs?.addId(e.id);
+        }
       }
       if (tb !== to && this.ctx.adapt(e.expr, tb)) return to;
       if (isNumeric(fb) && isNumeric(tb)) return to;
