@@ -211,6 +211,14 @@ export function on(signal: string | i64, listener?: (code: i64) => void): void {
   }
 }
 
+// on and once given "exit" or "beforeExit" as a literal, which the loader links here: apart from
+// them because their listener may run on the timers' thread, and an exit's only where the program
+// exits.
+export function __onExit(signal: string, listener?: (code: i64) => void): void {
+  if (listener === undefined) return;
+  exitHookSet(listener, signal === "beforeExit");
+}
+
 // Node's process.once: listener runs on the next delivery only; an exit listener runs once anyway.
 export function once(
   signal: string | i64,

@@ -267,6 +267,7 @@ const SOURCES: string[] = [
   "src/context.fsh",
   "src/control.fsh",
   "src/coverage.fsh",
+  "src/crossings.fsh",
   "src/css.fsh",
   "src/csv.fsh",
   "src/daemon.fsh",
@@ -808,6 +809,8 @@ test("src/control.fsh formats keeping its comments, parses back to the same tree
   roundTrips("src/control.fsh"));
 test("src/coverage.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/coverage.fsh"));
+test("src/crossings.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
+  roundTrips("src/crossings.fsh"));
 test("src/css.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/css.fsh"));
 test("src/csv.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>

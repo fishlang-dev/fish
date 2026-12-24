@@ -4822,6 +4822,7 @@ function optionLinks(
 // which only then can throw. An `undefined` or `null` value is dropped, as Node passes on nothing.
 // std:http's createServer given an async listener written in place is linked to createServerAsync,
 // as a function type can't be either sync or async.
+// std:process's on and once given "exit" or "beforeExit" as a literal are linked to __onExit.
 class TimerShapes implements Scoping {
   files: Map<string, { from: usize; name: string }> = new Map<
     string,
@@ -4860,6 +4861,13 @@ class TimerShapes implements Scoping {
         listener.async
       )
         name = "createServerAsync";
+    } else if (target.name === "on" || target.name === "once") {
+      const signal: Ref<Expr> = n.args[0]!;
+      if (
+        signal.kind === "string" &&
+        (signal.value === "exit" || signal.value === "beforeExit")
+      )
+        name = "__onExit";
     } else if (n.args.length >= 2) {
       const given: Ref<Expr> = n.args[1]!;
       const value = !(
@@ -4900,7 +4908,11 @@ function timerShapes(
       (imp.name === "setTimeout" || imp.name === "setInterval")
     )
       w.files.set(alias, { from: imp.from, name: imp.name });
-    if (modules[imp.from]!.path === "std:http" && imp.name === "createServer")
+    if (
+      (modules[imp.from]!.path === "std:http" && imp.name === "createServer") ||
+      (modules[imp.from]!.path === "std:process" &&
+        (imp.name === "on" || imp.name === "once"))
+    )
       w.files.set(alias, { from: imp.from, name: imp.name });
   }
   if (w.files.size === 0) return;

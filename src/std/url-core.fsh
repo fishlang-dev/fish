@@ -887,13 +887,14 @@ function __urlBefore(a: string, b: string): boolean {
   return a.length < b.length;
 }
 
-// A URL's query as name and value pairs, or form data on its own. The pairs sit in a Cell, so
-// a URL's searchParams change in place while the URL keeps them read-only.
+// A URL's query as name and value pairs, or form data on its own. The pairs sit in a Lock, so
+// a URL's searchParams change in place while the URL keeps them read-only, and tasks may share
+// one. No callback runs under the lock.
 class URLSearchParams {
   // Each name, then its value.
-  private pairs: Cell<string[]> = new Cell<string[]>([]);
+  private pairs: Lock<string[]>;
   // Whether the pairs have changed, which makes them the query of the URL they belong to.
-  __urlChanged: Cell<boolean> = new Cell<boolean>(false);
+  __urlChanged: Atomic<boolean> = new Atomic<boolean>(false);
 
   constructor(
     init?:
@@ -920,7 +921,7 @@ class URLSearchParams {
         }
       }
     }
-    this.pairs.set(pairs);
+    this.pairs = new Lock<string[]>(pairs);
   }
 
   *[Symbol.iterator](): Generator<[string, string]> {
@@ -929,154 +930,148 @@ class URLSearchParams {
 
   // Takes the pairs of a query set on the URL these belong to, which stand until they change.
   __urlReset(query: string) {
-    this.pairs.set(__urlFormPairs(query));
-    this.__urlChanged.set(false);
+    const pairs = __urlFormPairs(query);
+    this.pairs.update((p) => {
+      p = pairs;
+    });
+    this.__urlChanged.store(false);
   }
 
   get size(): i64 {
-    const pairs = this.pairs.replace([]);
-    const n = (pairs.length / 2) as i64;
-    this.pairs.set(pairs);
-    return n;
+    return this.pairs.update((p): i64 => (p.length / 2) as i64);
   }
 
   append(name: string, value: string) {
-    let pairs = this.pairs.replace([]);
-    pairs.push(name);
-    pairs.push(value);
-    this.changed(pairs);
+    this.pairs.update((p) => {
+      p.push(name);
+      p.push(value);
+    });
+    this.__urlChanged.store(true);
   }
 
   // Drops every pair with the name, or only those also holding the value given.
   delete(name: string, value?: string) {
-    const pairs = this.pairs.replace([]);
-    let kept: string[] = [];
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2) {
-      if (pairs[i] === name && (value === null || pairs[i + 1] === value))
-        continue;
-      kept.push(pairs[i]);
-      kept.push(pairs[i + 1]);
-    }
-    this.changed(kept);
+    this.pairs.update((p) => {
+      let kept: string[] = [];
+      for (let i: usize = 0; i + 1 < p.length; i += 2) {
+        if (p[i] === name && (value === null || p[i + 1] === value)) continue;
+        kept.push(p[i]);
+        kept.push(p[i + 1]);
+      }
+      p = kept;
+    });
+    this.__urlChanged.store(true);
   }
 
   get(name: string): string | null {
-    const pairs = this.pairs.replace([]);
-    let found: string | null = null;
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2) {
-      if (pairs[i] === name) {
-        found = pairs[i + 1];
-        break;
-      }
-    }
-    this.pairs.set(pairs);
-    return found;
+    return this.pairs.update((p): string | null => {
+      for (let i: usize = 0; i + 1 < p.length; i += 2)
+        if (p[i] === name) return p[i + 1];
+      return null;
+    });
   }
 
   getAll(name: string): string[] {
-    const pairs = this.pairs.replace([]);
-    let out: string[] = [];
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2) {
-      if (pairs[i] === name) out.push(pairs[i + 1]);
-    }
-    this.pairs.set(pairs);
-    return out;
+    return this.pairs.update((p): string[] => {
+      let out: string[] = [];
+      for (let i: usize = 0; i + 1 < p.length; i += 2)
+        if (p[i] === name) out.push(p[i + 1]);
+      return out;
+    });
   }
 
   has(name: string, value?: string): boolean {
-    const pairs = this.pairs.replace([]);
-    let found = false;
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2) {
-      if (pairs[i] === name && (value === null || pairs[i + 1] === value))
-        found = true;
-    }
-    this.pairs.set(pairs);
-    return found;
+    return this.pairs.update((p): boolean => {
+      for (let i: usize = 0; i + 1 < p.length; i += 2)
+        if (p[i] === name && (value === null || p[i + 1] === value))
+          return true;
+      return false;
+    });
   }
 
   // The first pair with the name takes the value, and the rest with it go.
   set(name: string, value: string) {
-    const pairs = this.pairs.replace([]);
-    let kept: string[] = [];
-    let found = false;
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2) {
-      if (pairs[i] !== name) {
-        kept.push(pairs[i]);
-        kept.push(pairs[i + 1]);
-      } else if (!found) {
-        found = true;
+    this.pairs.update((p) => {
+      let kept: string[] = [];
+      let found = false;
+      for (let i: usize = 0; i + 1 < p.length; i += 2) {
+        if (p[i] !== name) {
+          kept.push(p[i]);
+          kept.push(p[i + 1]);
+        } else if (!found) {
+          found = true;
+          kept.push(name.clone());
+          kept.push(value.clone());
+        }
+      }
+      if (!found) {
         kept.push(name.clone());
         kept.push(value.clone());
       }
-    }
-    if (!found) {
-      kept.push(name);
-      kept.push(value);
-    }
-    this.changed(kept);
+      p = kept;
+    });
+    this.__urlChanged.store(true);
   }
 
   // Orders the pairs by name, by UTF-16 code units, keeping pairs of one name in their order.
   sort() {
-    const pairs = this.pairs.replace([]);
-    const count = (pairs.length / 2) as i64;
-    let order: i64[] = [];
-    for (let i: i64 = 0; i < count; i++) {
-      let j = i;
-      while (
-        j > 0 &&
-        __urlBefore(
-          pairs[(2 * i) as usize],
-          pairs[(2 * order[(j - 1) as usize]) as usize],
+    this.pairs.update((p) => {
+      const count = (p.length / 2) as i64;
+      let order: i64[] = [];
+      for (let i: i64 = 0; i < count; i++) {
+        let j = i;
+        while (
+          j > 0 &&
+          __urlBefore(
+            p[(2 * i) as usize],
+            p[(2 * order[(j - 1) as usize]) as usize],
+          )
         )
-      )
-        j--;
-      order.splice(j, 0, i);
-    }
-    let sorted: string[] = [];
-    for (const i of order) {
-      sorted.push(pairs[(2 * i) as usize]);
-      sorted.push(pairs[(2 * i + 1) as usize]);
-    }
-    this.changed(sorted);
+          j--;
+        order.splice(j, 0, i);
+      }
+      let sorted: string[] = [];
+      for (const i of order) {
+        sorted.push(p[(2 * i) as usize]);
+        sorted.push(p[(2 * i + 1) as usize]);
+      }
+      p = sorted;
+    });
+    this.__urlChanged.store(true);
   }
 
   toString(): string {
-    const pairs = this.pairs.replace([]);
-    let out: u8[] = [];
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2) {
-      if (i > 0) out.push(38);
-      __urlFormPut(out, pairs[i]);
-      out.push(61);
-      __urlFormPut(out, pairs[i + 1]);
-    }
-    this.pairs.set(pairs);
-    return __urlText(out);
+    return this.pairs.update((p): string => {
+      let out: u8[] = [];
+      for (let i: usize = 0; i + 1 < p.length; i += 2) {
+        if (i > 0) out.push(38);
+        __urlFormPut(out, p[i]);
+        out.push(61);
+        __urlFormPut(out, p[i + 1]);
+      }
+      return __urlText(out);
+    });
   }
 
-  // Over the live list, as WHATWG URL iterates: the pairs are back in place while the callback
-  // runs, so it reads and changes them, and a pair it appends is visited.
+  // Over the live list, as WHATWG URL iterates: the callback may read and change the pairs, and
+  // a pair it appends is visited.
   forEach(callback: (value: string, name: string) => void) {
     for (let i: usize = 0; ; i += 2) {
-      const pairs = this.pairs.replace([]);
-      if (i + 1 >= pairs.length) {
-        this.pairs.set(pairs);
-        return;
-      }
-      const name = pairs[i];
-      const value = pairs[i + 1];
-      this.pairs.set(pairs);
-      callback(value, name);
+      const pair = this.pairs.update((p): [string, string] | null =>
+        i + 1 < p.length ? [p[i], p[i + 1]] : null,
+      );
+      if (pair === null) return;
+      callback(pair[1], pair[0]);
     }
   }
 
   entries(): [string, string][] {
-    const pairs = this.pairs.replace([]);
-    let out: [string, string][] = [];
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2)
-      out.push([pairs[i], pairs[i + 1]]);
-    this.pairs.set(pairs);
-    return out;
+    return this.pairs.update((p): [string, string][] => {
+      let out: [string, string][] = [];
+      for (let i: usize = 0; i + 1 < p.length; i += 2)
+        out.push([p[i], p[i + 1]]);
+      return out;
+    });
   }
 
   keys(): string[] {
@@ -1088,26 +1083,20 @@ class URLSearchParams {
 
   // Every name, or every value.
   private every(at: usize): string[] {
-    const pairs = this.pairs.replace([]);
-    let out: string[] = [];
-    for (let i: usize = at; i < pairs.length; i += 2) out.push(pairs[i]);
-    this.pairs.set(pairs);
-    return out;
+    return this.pairs.update((p): string[] => {
+      let out: string[] = [];
+      for (let i: usize = at; i < p.length; i += 2) out.push(p[i]);
+      return out;
+    });
   }
 
   // A copy whose pairs change apart from these.
   clone(): URLSearchParams {
-    const pairs = this.pairs.replace([]);
-    const copy = new URLSearchParams();
-    copy.pairs.set(pairs.clone());
-    copy.__urlChanged.set(this.__urlChanged.get());
-    this.pairs.set(pairs);
+    const pairs = this.pairs.update((p): string[] => p.clone());
+    let copy = new URLSearchParams();
+    copy.pairs = new Lock<string[]>(pairs);
+    copy.__urlChanged.store(this.__urlChanged.load());
     return copy;
-  }
-
-  private changed(pairs: string[]) {
-    this.pairs.set(pairs);
-    this.__urlChanged.set(true);
   }
 }
 

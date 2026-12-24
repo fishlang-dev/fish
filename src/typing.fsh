@@ -6150,6 +6150,25 @@ export class Typing {
     return out.join("");
   }
 
+  // Every type, by the short key `keyId` gives it.
+  typesByKey(): Map<string, Type> {
+    let out = new Map<string, Type>();
+    for (const [t, n] of this.keyNumbers) out.set(`#${n}`, t);
+    return out;
+  }
+
+  // What each type lowers to, for those that aren't lowered already.
+  loweredTypes(this: Mut<this>): TypeMap<Type, Type> {
+    let all: Type[] = [];
+    for (const t of this.keyNumbers.keys()) all.push(t);
+    let out = new TypeMap<Type, Type>();
+    for (const t of all) {
+      const low = this.lower(t);
+      if (low !== t) out.set(t, low);
+    }
+    return out;
+  }
+
   // A short string that is the same exactly when `keyOf` is: the number of the type's key. It
   // follows the order types are made in, so it is never part of what is emitted.
   keyId(t: Type): string {

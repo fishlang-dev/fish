@@ -1928,6 +1928,18 @@ export const ENGLISH: Record<string, string> = {
     "the const's type passes {0} argument, so this arrow can't take '{1}'",
   "check.constArrowExtraOne":
     "the const's type passes {0} argument, so this arrow can't take this parameter",
+  "check.constCrosses":
+    "this can run beside another task, so it can't read '{0}', whose '{1}' only one thread may use; make one in each task",
+  "check.constCrossesCounted":
+    "this can run beside another task, so it can't read '{0}', whose '{1}' counts its owners without atomics; use a 'shared' value instead, or make one in each task",
+  "check.constCrossesHere":
+    "this can run on another thread, beside the rest of the program",
+  "check.constCrossesOwn":
+    "this can run beside another task, so it can't read '{0}', whose type '{1}' only one thread may use; make one in each task",
+  "check.constCrossesThrough":
+    "this can run on another thread, beside the rest of the program, and reads it through '{0}'",
+  "check.constCrossesUnlocked":
+    "this can run beside another task, so it can't read '{0}', whose '{1}' changes without a lock; use an 'Atomic' or a 'Lock' instead, or make one in each task",
   "check.constNameTaken":
     "'{0}' already names something every program has; call the const something else",
   "check.constThrowsUndeclared":
