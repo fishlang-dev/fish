@@ -337,3 +337,73 @@ function main(): void {
 }
 // expect: 8
 // expect: 10
+// case: callable_void_given_async
+// An async function stored as one giving nothing starts at each call, its first part run before the
+// call returns, and the program waits for it. What it gives is dropped.
+// expect: field x
+// expect: called
+// expect: ab x
+// expect: listed x
+// expect: gives 1
+// expect: end
+// expect: field later x
+type Held = { run: () => void; list: ((a: string, b: string) => void)[] };
+class Holder {
+  constructor(public gives: () => void) {}
+}
+async function count(): Promise<string> {
+  console.log("gives", 1);
+  return "one".slice(0);
+}
+async function main(): Promise<void> {
+  const s = "x".repeat(1);
+  const held: Held = {
+    run: async () => {
+      console.log("field", s);
+      await sleep(400);
+      console.log("field later", s);
+    },
+    list: [
+      async (a, b) => {
+        console.log(a + b, s);
+        await sleep(1);
+      },
+      async (_a) => {
+        await sleep(4);
+        console.log("listed", s);
+      },
+    ],
+  };
+  held.run();
+  console.log("called");
+  for (const f of held.list) f("a".repeat(1), "b".repeat(1));
+  await sleep(150);
+  const holder = new Holder(() => count());
+  holder.gives();
+  console.log("end");
+}
+// case: callable_void_given_async_throws
+// error: this async function can throw 'Error', but nothing awaits it when it is given as '() => void'; catch the error inside it with try/catch
+async function fails(): Promise<void> throws Error {
+  await sleep(1);
+  throw new Error("lost");
+}
+async function main(): Promise<void> {
+  const f: () => void = () => fails();
+  f();
+}
+// case: callable_void_given_stored_promise
+// error: it would never run; await it in an async arrow, as in 'async () => { await f(); }'
+async function main(): Promise<void> {
+  const later: () => Promise<void> = async () => {
+    await sleep(1);
+  };
+  const f: () => void = () => later();
+  f();
+}
+// case: callable_void_given_async_needs_the_runtime
+// error: an async function given as '() => void' needs the runtime running; make 'main' an 'async' function
+function main() {
+  const f: () => void = async () => console.log("ran");
+  f();
+}

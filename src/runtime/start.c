@@ -9,6 +9,31 @@ static void fsh_run_start_hook(void) {
   if (fsh_start_hook) fsh_start_hook();
 }
 
+// Whether nothing keeps the program running once main has returned: its timer task is done, or was
+// never claimed, one claimed but not yet registered being waited for, and so is every started task.
+static int fsh_nothing_left(void) {
+  int32_t claimed = __atomic_load_n(&fsh_timeouts_claimed, __ATOMIC_ACQUIRE);
+  int done = fsh_timeouts_task ? __atomic_load_n(&fsh_timeouts_task->state, __ATOMIC_ACQUIRE) == FSH_DONE : !claimed;
+  return done && fsh_rt_started() == 0;
+}
+
+// Where an async main's output holds the exit code it gives, or -1 for a main giving none.
+static int64_t fsh_main_code_at = -1;
+void fsh_rt_main_code_at(int64_t at) {
+  fsh_main_code_at = at;
+}
+
+// Runs beforeExit's listeners while the runtime still does, so what an async one starts is waited
+// for, giving 0 once there are none to run.
+static int fsh_before_exit(void) {
+  if (!fsh_before_exit_waits()) return 0;
+  if (fsh_main_code_at >= 0) fsh_rt_exit_code_set(1, *(int32_t *)((char *)fsh_output(fsh_main_task) + fsh_main_code_at));
+  fsh_main_code_at = -1;
+  fsh_exit_code_given = 1;
+  while (fsh_exit_hook_next(1)) {}
+  return 1;
+}
+
 // Single-threaded deterministic simulation executor: no worker, timer, reactor, or pool threads.
 static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, void *out, const char *name, const char *site) {
   fsh_sim_stopping = 0;
@@ -23,9 +48,9 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
       if (fsh_panicked) break;
       fsh_sim_tick();
       if (phase == 0 && __atomic_load_n(&fsh_main_task->state, __ATOMIC_ACQUIRE) == FSH_DONE) break;
-      if (phase == 1) {
-        int32_t claimed = __atomic_load_n(&fsh_timeouts_claimed, __ATOMIC_ACQUIRE);
-        if (fsh_timeouts_task ? __atomic_load_n(&fsh_timeouts_task->state, __ATOMIC_ACQUIRE) == FSH_DONE : !claimed) break;
+      if (phase == 1 && fsh_nothing_left()) {
+        if (!fsh_before_exit()) break;
+        continue;
       }
       fsh_sim_fire_due();
       if (fsh_sim_ready_count > 0) {
@@ -58,9 +83,9 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
         continue;
       }
       if (phase == 0 && __atomic_load_n(&fsh_main_task->state, __ATOMIC_ACQUIRE) == FSH_DONE) break;
-      if (phase == 1) {
-        int32_t claimed = __atomic_load_n(&fsh_timeouts_claimed, __ATOMIC_ACQUIRE);
-        if (fsh_timeouts_task ? __atomic_load_n(&fsh_timeouts_task->state, __ATOMIC_ACQUIRE) == FSH_DONE : !claimed) break;
+      if (phase == 1 && fsh_nothing_left()) {
+        if (!fsh_before_exit()) break;
+        continue;
       }
       if (fsh_sim_real) fputs("fish: deadlock: every task waits, and no timer or network event can wake one\n", stderr);
       else fprintf(stderr, "fish sim deadlock (seed %llu) at %lldms: no runnable tasks, timers, or network events\n",
@@ -76,10 +101,7 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
   }
   fsh_sim_stopping = 1;
   fsh_sim_drain_events();
-  while (fsh_timer_count > 0) fsh_timer_fire(fsh_timer_take(), 0);
-  free(fsh_timers);
-  fsh_timers = NULL;
-  fsh_timer_capacity = 0;
+  fsh_timers_end();
   for (;;) {
     fsh_task *t = NULL;
     for (int sh = 0; sh < FSH_ALIVE_SHARDS && !t; sh++) t = fsh_alive[sh].head;
@@ -108,6 +130,7 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
     fsh_task_release(fsh_main_task);
     exit(101);
   }
+  fsh_ended = 1;
   int32_t outcome = fsh_main_task->outcome;
   memcpy(out, fsh_output(fsh_main_task), output_size);
   fsh_main_task->outcome = 0;
@@ -195,18 +218,15 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   pthread_mutex_lock(&fsh_alive_lock);
   while (__atomic_load_n(&fsh_main_task->state, __ATOMIC_ACQUIRE) != FSH_DONE && !fsh_panicked) pthread_cond_wait(&fsh_finished, &fsh_alive_lock);
   pthread_mutex_unlock(&fsh_alive_lock);
-  // Pending timers keep the program alive: the timer task runs them, then ends. A
-  // main that failed ends the program with its error, its timers dropped with the other tasks;
-  // a timer task claimed but not yet registered is waited for.
+  // Pending timers and started tasks keep the program alive: the timer task runs its timers, then
+  // ends. A main that failed ends the program with its error, those dropped with the other tasks.
   if (fsh_main_task->outcome != 2) {
     fsh_timeouts_main_returned();
-    pthread_mutex_lock(&fsh_alive_lock);
-    while (!fsh_panicked) {
-      int32_t claimed = __atomic_load_n(&fsh_timeouts_claimed, __ATOMIC_ACQUIRE);
-      if (fsh_timeouts_task ? __atomic_load_n(&fsh_timeouts_task->state, __ATOMIC_ACQUIRE) == FSH_DONE : !claimed) break;
-      pthread_cond_wait(&fsh_finished, &fsh_alive_lock);
-    }
-    pthread_mutex_unlock(&fsh_alive_lock);
+    do {
+      pthread_mutex_lock(&fsh_alive_lock);
+      while (!fsh_panicked && !fsh_nothing_left()) pthread_cond_wait(&fsh_finished, &fsh_alive_lock);
+      pthread_mutex_unlock(&fsh_alive_lock);
+    } while (!fsh_panicked && fsh_before_exit());
   }
   pthread_mutex_lock(&fsh_park);
   __atomic_store_n(&fsh_stopping, 1, __ATOMIC_SEQ_CST);
@@ -245,8 +265,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   pthread_join(fsh_timer_thread, NULL);
   fsh_io_stop();
   fsh_inspector_stop(0);
-  while (fsh_timer_count > 0) fsh_timer_fire(fsh_timer_take(), 0);
-  free(fsh_timers);
+  fsh_timers_end();
   if (fsh_shutdown_end) {
     fsh_shutdown_end();
     fsh_shutdown_end = NULL;
@@ -306,6 +325,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
     fsh_task_release(fsh_main_task);
     exit(101);
   }
+  fsh_ended = 1;
   int32_t outcome = fsh_main_task->outcome;
   memcpy(out, fsh_output(fsh_main_task), output_size);
   fsh_main_task->outcome = 0;

@@ -503,3 +503,144 @@ function main() {
   process.on("exit", () => console.log("never"));
   panic("stop");
 }
+// case: process_async_signal_listeners
+// An async listener runs as a task of its own with what it captured, once per delivery, each
+// registration keeping its own.
+// expect: end of main
+// expect: first 1 kept cc
+// expect: again 1 kept
+class Named {
+  constructor(public name: string) {}
+}
+async function main(): Promise<void> throws IoError {
+  let n: i64 = 1;
+  const began = shared({ n: new Atomic<i64>(0) });
+  const [one, two] = [began.clone(), began.clone()];
+  const word = "kept".slice(0);
+  const held = new Named("c".repeat(2));
+  process.once("SIGUSR1", async () => {
+    one.n.add(1);
+    await sleep(100);
+    console.log("first", n, word, held.name);
+  });
+  const again = word.clone();
+  process.on("SIGUSR1", async () => {
+    two.n.add(1);
+    await sleep(400);
+    console.log("again", n, again);
+  });
+  process.kill(process.pid, "SIGUSR1");
+  while (began.n.load() < 2) await sleep(1);
+  console.log("end of main");
+}
+// case: process_async_signal_each_delivery
+// expect: 1 SIGUSR1
+// expect: 1 SIGUSR2
+// expect: 2 SIGUSR1
+// expect: 2 SIGUSR2
+async function main(): Promise<void> throws IoError {
+  const done = shared({ n: new Atomic<i64>(0) });
+  const names: ("SIGUSR1" | "SIGUSR2")[] = ["SIGUSR1", "SIGUSR2"];
+  const [one, two] = [done.clone(), done.clone()];
+  process.on("SIGUSR1", async () => {
+    await sleep(1);
+    console.log(one.n.load() / 2 + 1, "SIGUSR1");
+    one.n.add(1);
+  });
+  process.on("SIGUSR2", async () => {
+    await sleep(1);
+    console.log(two.n.load() / 2 + 1, "SIGUSR2");
+    two.n.add(1);
+  });
+  for (let i: i64 = 0; i < 4; i++) {
+    process.kill(process.pid, names[(i % 2) as usize]);
+    while (done.n.load() < i + 1) await sleep(1);
+  }
+}
+// case: process_async_signal_named_function
+// expect: stopping
+// exit: 3
+async function stop(): Promise<void> {
+  await sleep(1);
+  console.log("stopping");
+  process.exit(3);
+}
+async function main(): Promise<void> throws IoError {
+  process.on("SIGTERM", stop);
+  process.kill(process.pid, "SIGTERM");
+  await sleep(5000);
+  console.log("never");
+}
+// case: process_async_signal_throws
+// error: this async function can throw 'Error', but nothing awaits it when it is given as '(code: i64) => void'; catch the error inside it with try/catch
+async function main(): Promise<void> {
+  process.on("SIGTERM", async () => {
+    await sleep(1);
+    throw new Error("lost");
+  });
+}
+// case: process_async_exit_listeners
+// What an async beforeExit listener starts runs to its end; an exit listener runs only to its first
+// wait, as in Node.
+// expect: end of main
+// expect: before 0 kept
+// expect: exit 4 kept
+// exit: 4
+async function main(): Promise<void> {
+  const word = "kept".slice(0);
+  process.on("beforeExit", async (code) => {
+    await sleep(2);
+    console.log("before", code, word);
+    process.exitCode = 4;
+  });
+  process.on("exit", async (code) => {
+    console.log("exit", code, word);
+    await sleep(2);
+    console.log("never", word);
+  });
+  console.log("end of main");
+}
+// case: process_before_exit_main_returns
+// expect: before 5
+// expect: exit 6
+// exit: 6
+async function main(): Promise<i32> {
+  process.on("beforeExit", (code) => {
+    console.log("before", code);
+    process.exitCode = 6;
+  });
+  process.on("exit", (code) => console.log("exit", code));
+  await sleep(1);
+  return 5;
+}
+// case: process_async_listeners_sync_main
+// expect: main
+// expect: before kept
+// expect: before waited
+// expect: exit kept
+function main() {
+  const word = "kept".slice(0);
+  const other = word.slice(0);
+  process.on("beforeExit", async () => {
+    console.log("before", word);
+    await sleep(1);
+    console.log("before waited");
+  });
+  process.on("exit", async () => {
+    console.log("exit", other);
+    await sleep(1);
+    console.log("never reached");
+  });
+  console.log("main");
+}
+// case: process_next_tick_async
+// expect: end of main
+// expect: ticked kept
+async function main(): Promise<void> {
+  const word = "kept".slice(0);
+  process.nextTick(async () => {
+    await sleep(1);
+    console.log("ticked", word);
+  });
+  console.log("end of main");
+}

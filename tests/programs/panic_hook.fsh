@@ -72,3 +72,23 @@ function main() {
 }
 // stderr: thread panicked while processing panic. aborting.
 // panic: again after first
+// case: panic_hook_async
+// expect: hook lost kept
+// expect: caught
+// expect: later kept
+async function main(): Promise<void> {
+  const word = "kept".slice(0);
+  setPanicHook(async (info) => {
+    console.log("hook", info.message, word);
+    await sleep(200);
+    console.log("later", word);
+  });
+  const task = spawn(async () => {
+    panic("lost");
+  });
+  try {
+    await task.join();
+  } catch (e) {
+    console.log("caught");
+  }
+}

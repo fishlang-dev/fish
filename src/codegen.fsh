@@ -3313,6 +3313,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.allocas.push(`  ${out} = alloca ${type}`);
     this.emit("call void @fsh_rt_args(i32 %argc, ptr %argv)");
     const mainName = this.taskName(future);
+    if (this.tables.typing.rec(future).gives === "i32")
+      this.emit(
+        `call void @fsh_rt_main_code_at(i64 ptrtoint (ptr getelementptr (${type}, ptr null, i32 0, i32 1) to i64))`,
+      );
     this.emit(
       `${outcome} = call i32 @fsh_rt_run(ptr ${poll}, ptr ${drop}, ptr ${dropOutput}, ptr ${frame}, i64 ${this.sizeOf(this.llvm(future))}, i64 ${this.sizeOf(type)}, ptr ${out}, ptr ${mainName}, ptr null)`,
     );

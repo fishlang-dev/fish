@@ -330,3 +330,17 @@ async function main(): Promise<void> {
   clearTimeout(t);
   console.log(t.hasRef());
 }
+// case: timeout_async_panic_ends
+// A panic in an async callback ends its task alone, and the program doesn't wait for it any longer.
+// expect: end
+// stderr: index out of bounds: the len is 1 but the index is 3
+async function main(): Promise<void> {
+  const xs: i64[] = [1];
+  setTimeout(async () => {
+    await sleep(1);
+    let i: usize = 3;
+    console.log(xs[i]);
+  }, 1);
+  await sleep(20);
+  console.log("end");
+}

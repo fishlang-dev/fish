@@ -1033,6 +1033,8 @@ static fsh_exit_hook *fsh_exit_hooks = NULL;
 static int64_t fsh_exit_hook_count = 0, fsh_exit_hook_capacity = 0;
 // Set once the exit listeners start, so process.exit() inside one exits at once.
 static int32_t fsh_exit_hooks_running = 0;
+// Set once an async main's own exit code was taken, before its beforeExit listeners ran.
+static int32_t fsh_exit_code_given = 0;
 
 // Drops the listeners no exit ran, unrun.
 static void fsh_exit_hooks_drop(void) {
@@ -1052,6 +1054,16 @@ void fsh_rt_exit_hook(void *block, void **vtable, int32_t before) {
   }
   fsh_exit_hooks[fsh_exit_hook_count++] = (fsh_exit_hook){ block, vtable, before };
   pthread_mutex_unlock(&fsh_exit_hooks_lock);
+}
+
+// Whether a beforeExit listener is waiting to run.
+static int fsh_before_exit_waits(void) {
+  pthread_mutex_lock(&fsh_exit_hooks_lock);
+  int64_t at = 0;
+  while (at < fsh_exit_hook_count && !fsh_exit_hooks[at].before) at++;
+  int waits = at < fsh_exit_hook_count;
+  pthread_mutex_unlock(&fsh_exit_hooks_lock);
+  return waits;
 }
 
 // Runs and drops the first listener of the kind wanted, giving 0 once none is left.
@@ -1079,7 +1091,7 @@ static void fsh_exit_hooks_run(void) {
 // listeners run and then exit's, each given the code, and the code process.exitCode then holds,
 // which a listener may have changed, is the one to exit with.
 int32_t fsh_rt_exiting(int32_t returned, int32_t code) {
-  if (returned) fsh_rt_exit_code_set(1, code);
+  if (returned && !fsh_exit_code_given) fsh_rt_exit_code_set(1, code);
   if (!fsh_exit_hooks_running)
     while (fsh_exit_hook_next(1)) {}
   fsh_exit_hooks_run();

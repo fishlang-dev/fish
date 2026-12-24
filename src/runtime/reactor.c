@@ -133,6 +133,8 @@ static void fsh_io_arm(int fd, int32_t writing) {
 // A task waits for a socket to be ready. Several may wait on one socket, as tasks sharing a
 // cloned listener do, and each is woken.
 static void fsh_io_wait(int fd, int32_t writing, fsh_task *task) {
+  // Once the runtime has stopped nothing wakes a waiter, whose task is dropped where it waits.
+  if (fsh_ended) return;
   pthread_mutex_t *lock = fsh_io_lock_of(fd);
   pthread_mutex_lock(lock);
   fsh_interests *in = fsh_io_interests(fd, 1);

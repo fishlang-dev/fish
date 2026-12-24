@@ -286,6 +286,7 @@ static void fsh_run(fsh_task *t) {
   if (t->budget) fsh_budget_polled(t->budget, timed ? fsh_now() - began : 0);
   // The timer task registers itself in its own poll, so this sees it set by now.
   int32_t announced = t == fsh_main_task || t == __atomic_load_n(&fsh_timeouts_task, __ATOMIC_ACQUIRE);
+  int32_t started = t->started;
   if (result == 3 && announced) {
     pthread_mutex_lock(&fsh_alive_lock);
     fsh_panic_began = 1;
@@ -314,7 +315,8 @@ static void fsh_run(fsh_task *t) {
   t->joiner = NULL;
   pthread_mutex_unlock(&shard->lock);
   // Announced after it is done, so a wait that saw it not done is already waiting.
-  if (announced) {
+  if (started) __atomic_sub_fetch(&fsh_started_tasks, 1, __ATOMIC_SEQ_CST);
+  if (announced || started) {
     pthread_mutex_lock(&fsh_alive_lock);
     pthread_cond_broadcast(&fsh_finished);
     pthread_mutex_unlock(&fsh_alive_lock);
@@ -456,6 +458,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->drop_output = drop_output;
   t->outcome = 0;
   t->blocking = blocking;
+  t->started = 0;
   t->home = -1;
   t->aborted = 0;
   t->refs = 2;
@@ -496,6 +499,11 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
 }
 
 static void fsh_rt_start_background(void);
+static void fsh_timers_end(void);
+
+int64_t fsh_rt_started(void) {
+  return __atomic_load_n(&fsh_started_tasks, __ATOMIC_SEQ_CST);
+}
 
 // The same, queued. In a library nothing started the runtime, so its first spawn does.
 fsh_task *fsh_rt_spawn(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, const char *name, const char *site) {
@@ -515,10 +523,23 @@ fsh_task *fsh_rt_spawn_blocking(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn 
 }
 
 // The same, its first poll run here and now, as a JS callback's first part runs where it is
-// called; the task is queued only if that poll waits.
+// called; the task is queued only if that poll waits. Nothing awaits it, so the program stays
+// until it is done. Once the runtime has stopped, as when an 'exit' listener runs, only that
+// first part runs, as in Node.
 fsh_task *fsh_rt_spawn_now(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, const char *name, const char *site) {
+  if (!fsh_queues && !fsh_sim_active) fsh_rt_start_background();
   fsh_task *t = fsh_task_new(poll, drop, drop_output, frame, frame_size, output_size, name, site, 0);
+  t->started = 1;
+  __atomic_add_fetch(&fsh_started_tasks, 1, __ATOMIC_SEQ_CST);
   fsh_run(t);
+  if (fsh_ended && __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != FSH_DONE) {
+    fsh_timers_end();
+    // Not done, so both references are still held.
+    FSH_ANALYZER_MEANT fsh_unlink(t);
+    __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
+    t->drop(t->memory);
+    fsh_task_release(t);
+  }
   // The run dropped one of the two references the task was made with; the other is the caller's.
   FSH_ANALYZER_MEANT return t;
 }
@@ -871,6 +892,14 @@ static void fsh_timer_fire(fsh_timer t, int32_t fire) {
   }
   if (fire) fsh_rt_wake(t.task);
   fsh_task_release(t.task);
+}
+
+// Drops every timer left, once nothing is there to fire them.
+static void fsh_timers_end(void) {
+  while (fsh_timer_count > 0) fsh_timer_fire(fsh_timer_take(), 0);
+  free(fsh_timers);
+  fsh_timers = NULL;
+  fsh_timer_capacity = 0;
 }
 
 static void *fsh_timing(void *arg) {

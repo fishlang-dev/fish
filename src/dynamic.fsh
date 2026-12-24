@@ -1147,6 +1147,12 @@ export class Dynamic<H extends CodegenHost> {
       name,
       returns,
       (cg) => {
+        if (m.returns === "void" && new Dynamic(cg).givesFuture(target)) {
+          new Dynamic(cg).startTask(type, m, target);
+          if (m.throws !== undefined) new Dynamic(cg).succeeded(m, undefined);
+          else cg.emit("ret void");
+          return;
+        }
         const owner = cg.bodyAt(target).owner;
         const r = cg.recOf(type);
         const upcasts =
@@ -1394,64 +1400,111 @@ export class Dynamic<H extends CodegenHost> {
       name,
       DYN,
       (cg) => {
-        const taken = closure
-          ? cg.bodyAt(target).params.length
-          : m.params.length;
-        for (let i: usize = taken; i < m.params.length; i++)
-          cg.dispose(`%a${i}`, m.params[i]!);
-        let made: string;
-        let future: FutureType;
-        if (cg.inst(target).future !== undefined) {
-          future = cg.inst(target).future!;
-          let frame = cg.temp();
-          if (closure) {
-            const env = cg.temp();
-            const part2 = cg.inst(target).closure!;
-            const line3 = `${env} = load ${cg.llvm(part2)}, ptr %p`;
-            cg.emit(line3);
-            const part = cg.inst(target).closure!;
-            const part3 = cg.inst(target).closure!;
-            const line = `${frame} = insertvalue ${cg.llvm(future)} zeroinitializer, ${cg.llvm(part3)} ${cg.copied(env, part)}, 1`;
-            cg.emit(line);
-          } else {
-            const owner = cg.bodyAt(target).owner;
-            const r = cg.recOf(type);
-            const self =
-              r?.kind === "class" && owner !== undefined && owner !== type
-                ? cg.upcast("%p", type as ClassType, owner)
-                : "%p";
-            cg.emit(
-              `${frame} = insertvalue ${cg.llvm(future)} zeroinitializer, ptr ${self}, 1`,
-            );
-          }
-          let iAt: usize = 0;
-          for (const p of [
-            ...params.slice(0, taken as i64),
-            ...new Dynamic(cg).leftOut(target, m.params.length),
-          ]) {
-            const i = iAt;
-            iAt++;
-            const next = cg.temp();
-            cg.emit(
-              `${next} = insertvalue ${cg.llvm(future)} ${frame}, ${p}, ${i + 2}`,
-            );
-            frame = next;
-          }
-          made = frame;
-        } else {
-          future = cg.inst(target).returns as FutureType;
-          const args = [
-            ...params.slice(0, taken as i64),
-            ...new Dynamic(cg).leftOut(target, m.params.length),
-          ];
-          made = new Transfers(cg).invoke(target, "%p", args)!;
-        }
+        const [made, future] = new Dynamic(cg).slotFuture(type, m, target);
         const line2 = `ret ${DYN} ${cg.box(made, future, to)}`;
         cg.emit(line2);
       },
       [...params],
     );
     return name;
+  }
+
+  private givesFuture(this: Mut<this>, target: InstanceId): boolean {
+    if (this.host.inst(target).future !== undefined) return true;
+    const returns = this.host.inst(target).returns;
+    return this.host.recOf(returns)?.kind === "future";
+  }
+
+  // An async function stored as one giving nothing: what it makes is a task of its own, started at
+  // each call as JavaScript starts one, its first part run before the call returns.
+  private startTask(
+    this: Mut<this>,
+    type: Type,
+    m: Ref<Method>,
+    target: InstanceId,
+  ): void {
+    const [made, future] = this.slotFuture(type, m, target);
+    const [poll, drop, dropOutput] = this.host.taskGlue(future, true);
+    const held = this.host.llvm(future);
+    const [frame, task] = [this.host.alloca(held), this.host.temp()];
+    this.host.emit(`store ${held} ${made}, ptr ${frame}`);
+    const [start, end] = [
+      this.host.bodyAt(target).start,
+      this.host.bodyAt(target).end,
+    ];
+    const [taskName, taskSite] = [
+      this.host.taskName(future),
+      this.host.taskSite({ start, end }),
+    ];
+    this.transfers().unwinding(
+      `call ptr @fsh_rt_spawn_now(ptr ${poll}, ptr ${drop}, ptr ${dropOutput}, ptr ${frame}, i64 ${this.host.sizeOf(held)}, i64 ${this.host.sizeOf(this.host.pollType(future))}, ptr ${taskName}, ptr ${taskSite})`,
+      task,
+    );
+    this.host.emit(`call void @fsh_rt_handle_drop(ptr ${task})`);
+  }
+
+  // The future a slot's method or async arrow makes from what the slot is given, and its type.
+  private slotFuture(
+    this: Mut<this>,
+    type: Type,
+    m: Ref<Method>,
+    target: InstanceId,
+  ): [string, FutureType] {
+    const closure = this.host.bodyAt(target).closure !== undefined;
+    const params = m.params.map((p, i) => `${this.host.llvm(p)} %a${i}`);
+    const taken = closure
+      ? this.host.bodyAt(target).params.length
+      : m.params.length;
+    for (let i: usize = taken; i < m.params.length; i++)
+      this.host.dispose(`%a${i}`, m.params[i]!);
+    let made: string;
+    let future: FutureType;
+    if (this.host.inst(target).future !== undefined) {
+      future = this.host.inst(target).future!;
+      let frame = this.host.temp();
+      if (closure) {
+        const env = this.host.temp();
+        const part2 = this.host.inst(target).closure!;
+        const line3 = `${env} = load ${this.host.llvm(part2)}, ptr %p`;
+        this.host.emit(line3);
+        const part = this.host.inst(target).closure!;
+        const part3 = this.host.inst(target).closure!;
+        const line = `${frame} = insertvalue ${this.host.llvm(future)} zeroinitializer, ${this.host.llvm(part3)} ${this.host.copied(env, part)}, 1`;
+        this.host.emit(line);
+      } else {
+        const owner = this.host.bodyAt(target).owner;
+        const r = this.host.recOf(type);
+        const self =
+          r?.kind === "class" && owner !== undefined && owner !== type
+            ? this.host.upcast("%p", type as ClassType, owner)
+            : "%p";
+        this.host.emit(
+          `${frame} = insertvalue ${this.host.llvm(future)} zeroinitializer, ptr ${self}, 1`,
+        );
+      }
+      let iAt: usize = 0;
+      for (const p of [
+        ...params.slice(0, taken as i64),
+        ...this.leftOut(target, m.params.length),
+      ]) {
+        const i = iAt;
+        iAt++;
+        const next = this.host.temp();
+        this.host.emit(
+          `${next} = insertvalue ${this.host.llvm(future)} ${frame}, ${p}, ${i + 2}`,
+        );
+        frame = next;
+      }
+      made = frame;
+    } else {
+      future = this.host.inst(target).returns as FutureType;
+      const args = [
+        ...params.slice(0, taken as i64),
+        ...this.leftOut(target, m.params.length),
+      ];
+      made = this.transfers().invoke(target, "%p", args)!;
+    }
+    return [made, future];
   }
 
   // A field's slot: a copy of the field, or what the getter supplying it gives.
