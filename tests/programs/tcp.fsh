@@ -613,3 +613,171 @@ async function main(): Promise<void> throws IoError {
   const c = await TcpStream.connect("127.0.0.1", listener.port);
   c.setReadTimeout(true);
 }
+// case: tcp_cancelled_read
+// expect: write raced 20000000
+// expect: timed out: can't read: Operation timed out 20000000
+// expect: other read 3 raced
+// expect: can't write: Operation timed out, raced
+// A read that loses a race leaves its task's other waits on the same socket as they were: a write
+// waiting for room and its timeout, or another read. The peer does nothing until the race is lost.
+const SIZE = 20000000;
+async function late(): Promise<string> {
+  await sleep(20);
+  return "raced";
+}
+async function read(conn: Ref<TcpStream>): Promise<string> throws IoError {
+  const got = await conn.read(10);
+  return `read ${got.length}`;
+}
+async function raced(
+  conn: Ref<TcpStream>,
+  lost: Channel<boolean>,
+): Promise<string> throws IoError {
+  const first = await Promise.race([read(conn), late()]);
+  await lost.send(true);
+  return first;
+}
+async function timed(
+  conn: Ref<TcpStream>,
+  lost: Channel<boolean>,
+): Promise<string> {
+  let said = "";
+  try {
+    said = await read(conn);
+  } catch (e) {
+    said = e.message;
+  }
+  await lost.send(true);
+  return said;
+}
+async function failing(conn: Ref<TcpStream>): Promise<string> {
+  try {
+    await conn.write(new Array<u8>(SIZE).fill(7));
+    return "wrote";
+  } catch (e) {
+    return e.message;
+  }
+}
+async function drain(
+  conn: TcpStream,
+  lost: Channel<boolean>,
+): Promise<i64> throws IoError {
+  await lost.receive();
+  let total: i64 = 0;
+  while (total < SIZE) {
+    const got = await conn.read(65536);
+    if (got.length === 0) break;
+    total += got.length as i64;
+  }
+  return total;
+}
+async function answer(
+  conn: TcpStream,
+  lost: Channel<boolean>,
+): Promise<TcpStream> throws IoError {
+  await lost.receive();
+  await conn.write([1, 2, 3]);
+  return conn;
+}
+async function main(): Promise<void> throws IoError {
+  const lost = new Channel<boolean>(4);
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const a = await TcpStream.connect("127.0.0.1", listener.port);
+  const drained = spawn(drain(await listener.accept(), lost.clone()));
+  const [, first] = await Promise.all([
+    a.write(new Array<u8>(SIZE).fill(7)),
+    raced(a, lost.clone()),
+  ]);
+  console.log("write", first, await drained);
+
+  const b = await TcpStream.connect("127.0.0.1", listener.port);
+  b.setReadTimeout(20);
+  const again = spawn(drain(await listener.accept(), lost.clone()));
+  const [, second] = await Promise.all([
+    b.write(new Array<u8>(SIZE).fill(7)),
+    timed(b, lost.clone()),
+  ]);
+  console.log("timed out:", second, await again);
+
+  const c = await TcpStream.connect("127.0.0.1", listener.port);
+  const answered = spawn(answer(await listener.accept(), lost.clone()));
+  const [other, third] = await Promise.all([read(c), raced(c, lost.clone())]);
+  console.log("other", other, third);
+  const kept = await answered;
+
+  const d = await TcpStream.connect("127.0.0.1", listener.port);
+  const idle = await listener.accept();
+  d.setWriteTimeout(100);
+  const [failed, fourth] = await Promise.all([
+    failing(d),
+    raced(d, lost.clone()),
+  ]);
+  console.log(`${failed}, ${fourth}`);
+}
+// case: tcp_cancelled_accept
+// expect: accepted, raced
+// Of two accepts one task waits on, the one that loses a race doesn't end the other's wait.
+async function accept(
+  listener: Ref<TcpListener>,
+): Promise<string> throws IoError {
+  const conn = await listener.accept();
+  return "accepted";
+}
+async function late(): Promise<string> {
+  await sleep(20);
+  return "raced";
+}
+async function raced(
+  listener: Ref<TcpListener>,
+  lost: Channel<boolean>,
+): Promise<string> throws IoError {
+  const first = await Promise.race([accept(listener), late()]);
+  await lost.send(true);
+  return first;
+}
+async function dial(
+  port: i64,
+  lost: Channel<boolean>,
+): Promise<TcpStream> throws IoError {
+  await lost.receive();
+  return await TcpStream.connect("127.0.0.1", port);
+}
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const lost = new Channel<boolean>(1);
+  const dialed = spawn(dial(listener.port, lost.clone()));
+  const [one, two] = await Promise.all([
+    accept(listener),
+    raced(listener, lost.clone()),
+  ]);
+  const conn = await dialed;
+  console.log(`${one}, ${two}`);
+}
+// case: tcp_cancelled_read_simulated
+// env: FISH_SIM_SEED=1
+// expect: read 3, raced
+// The simulated network's waits are told apart no more than the system's, and are waited anew.
+async function read(conn: Ref<TcpStream>): Promise<string> throws IoError {
+  const got = await conn.read(10);
+  return `read ${got.length}`;
+}
+async function late(): Promise<string> {
+  await sleep(20);
+  return "raced";
+}
+async function raced(conn: Ref<TcpStream>): Promise<string> throws IoError {
+  return await Promise.race([read(conn), late()]);
+}
+async function answer(listener: TcpListener): Promise<void> throws IoError {
+  const conn = await listener.accept();
+  await sleep(100);
+  await conn.write([1, 2, 3]);
+}
+async function main(): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const answered = spawn(answer(listener.clone()));
+  const conn = await TcpStream.connect("127.0.0.1", listener.port);
+  const [one, two] = await Promise.all([read(conn), raced(conn)]);
+  await answered;
+  console.log(`${one}, ${two}`);
+}

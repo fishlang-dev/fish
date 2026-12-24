@@ -35,6 +35,11 @@ import { Transfers } from "./transfers.fsh";
 import { START_UP } from "./startup.fsh";
 import { cloneParam } from "./rebuild.fsh";
 
+// Which way a socket's wait goes, as the runtime's `writing` takes it.
+function sending(method: string): string {
+  return method === "write" || method === "sendTo" ? "1" : "0";
+}
+
 // Async code: polls and suspends, combined and grouped futures, cancellation, and each poll's
 // step.
 export class Futures<H extends CodegenHost> {
@@ -1431,7 +1436,7 @@ export class Futures<H extends CodegenHost> {
         leaf.method,
       )
     ) {
-      const line5 = `call void @fsh_rt_socket_leave(ptr ${load(this.host, 1, "ptr")[1]}, ptr %cx)`;
+      const line5 = `call void @fsh_rt_socket_leave(ptr ${load(this.host, 1, "ptr")[1]}, ptr %cx, i32 ${sending(leaf.method)})`;
       this.host.emit(line5);
     } else if (leaf?.method === "next") {
       const instance = this.host.generatorOf.get(leaf.of as GeneratorType)!;
@@ -1811,7 +1816,7 @@ export class Futures<H extends CodegenHost> {
           this.host.emit(`call void @fsh_rt_sleep_cancel(ptr %cx, ptr ${at})`);
         if (socket)
           this.host.emit(
-            `call void @fsh_rt_socket_leave(ptr ${handle}, ptr %cx)`,
+            `call void @fsh_rt_socket_leave(ptr ${handle}, ptr %cx, i32 ${sending(leaf.method)})`,
           );
         this.host.emit(
           `call void @fsh_rt_signal_leave(ptr ${sig}, ptr ${flag}, ptr %cx)`,
