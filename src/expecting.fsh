@@ -1739,7 +1739,8 @@ export class Expecting<C extends Context> {
         }
       }
       case "literal": {
-        if (p.value.kind === "null") {
+        // `undefined` is the one name a literal pattern holds.
+        if (p.value.kind === "null" || p.value.kind === "ident") {
           if (!optional) throw this.neverMatches(p, type);
           this.ctx.value(p.value);
           {

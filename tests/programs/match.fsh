@@ -2600,3 +2600,94 @@ function main() {
   console.log(f([1, 2]));
 }
 // error: this pattern can never match a '[i64, i64]'
+// case: match_undefined
+// 'undefined' is the absent value, as 'null' is, not a name to bind.
+// expect: some none none some
+// expect: none none a some
+// expect: on off 7
+function plain(s: string | undefined): string {
+  return match (s) { case undefined => "none", case _ => "some" };
+}
+function nullable(s: string | null): string {
+  return match (s) { case undefined => "none", case x: string => x.clone() };
+}
+function either(s: string | null | undefined): string {
+  return match (s) { case null | undefined => "none", case "a" => "a", case _ => "some" };
+}
+function guarded(n: i64 | undefined, on: boolean): string {
+  return match (n) {
+    case undefined if (on) => "on",
+    case undefined => "off",
+    case n: i64 => `${n}`,
+  };
+}
+function main() {
+  console.log(plain("x"), plain(undefined), nullable(null), nullable("some"));
+  console.log(either(null), either(undefined), either("a"), either("x"));
+  console.log(guarded(undefined, true), guarded(undefined, false), guarded(7, true));
+}
+// case: match_undefined_nested
+// expect: both a b none
+// expect: one first second rest
+// expect: u1 a2
+// expect: H- H4 B- B+
+type Part = { a?: string; b: i64 | undefined };
+enum Held { Has(i64 | undefined), Both(string | undefined, i64) }
+function fields(p: Part): string {
+  return match (p) {
+    case { a: undefined, b: undefined } => "both",
+    case { a: undefined } => "a",
+    case { b: undefined } => "b",
+    case _ => "none",
+  };
+}
+function items(xs: (i64 | undefined)[]): string {
+  return match (xs) {
+    case [undefined] => "one",
+    case [undefined, _] => "first",
+    case [_, undefined] => "second",
+    case _ => "rest",
+  };
+}
+function tuple(t: [string | undefined, i64]): string {
+  return match (t) { case [undefined, n] => `u${n}`, case [s: string, n] => `${s}${n}` };
+}
+function variant(h: Held): string {
+  return match (h) {
+    case Has(undefined) => "H-",
+    case Has(n: i64) => `H${n}`,
+    case Both(undefined, _) => "B-",
+    case Both(_, _) => "B+",
+  };
+}
+function main() {
+  console.log(fields({ b: undefined }), fields({ b: 1 }), fields({ a: "x", b: undefined }), fields({ a: "x", b: 1 }));
+  console.log(items([undefined]), items([undefined, 1]), items([1, undefined]), items([1, 2]));
+  console.log(tuple([undefined, 1]), tuple(["a", 2]));
+  console.log(variant(Held.Has(undefined)), variant(Held.Has(4)), variant(Held.Both(undefined, 1)), variant(Held.Both("x", 1)));
+}
+// case: match_undefined_missing
+// error: this match doesn't cover every 'null | string'; add 'case _ =>' for the rest
+function f(s: string | undefined): string {
+  return match (s) { case undefined => "none" };
+}
+function main() {
+  console.log(f("x"));
+}
+// case: match_undefined_never
+// error: this pattern can never match a 'string'
+function f(s: string): string {
+  return match (s) { case undefined => "none", case _ => "some" };
+}
+function main() {
+  console.log(f("x"));
+}
+// case: match_undefined_shorthand
+// A field called 'undefined' is bound under another name, as '{ undefined: value }'.
+// error: expected ':', found '}'
+function f(o: { undefined: i64 }): i64 {
+  return match (o) { case { undefined } => 1 };
+}
+function main() {
+  console.log(f({ undefined: 1 }));
+}
