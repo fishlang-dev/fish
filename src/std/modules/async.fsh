@@ -261,7 +261,7 @@ export function debounce<A>(fn: (arg: A) => void, ms: i64): (arg: A) => void {
   return (arg: A) => {
     const mine = latest.gen.add(1) + 1;
     const seen = latest.clone();
-    const run = fn.clone();
+    const run: (arg: A) => void = fn.clone();
     setTimeout(
       (v: A) => {
         if (seen.gen.load() === mine) run(v);
@@ -349,13 +349,14 @@ function throttleLeave<A>(window: Ref<Window<A>>, ms: i64): A | undefined {
 // the window ends. fn takes one argument, as debounce's does.
 export function throttle<A>(fn: (arg: A) => void, ms: i64): (arg: A) => void {
   const window = newWindow<A>();
+  const call: (arg: A) => void = fn;
   return (arg: A) => {
     let go = throttleEnter<A>(window, ms, arg);
     const first = go.lead.pop();
-    if (first !== undefined) fn(first);
+    if (first !== undefined) call(first);
     if (go.wait <= 0) return;
     const s = window.clone();
-    const run = fn.clone();
+    const run = call.clone();
     setTimeout(() => {
       const last = throttleLeave<A>(s, ms);
       if (last !== undefined) run(last);

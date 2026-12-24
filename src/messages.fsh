@@ -1439,6 +1439,14 @@ export const ENGLISH: Record<string, string> = {
   "expr.storedDefaults":
     "a closure with default parameter values can't be stored as a value yet, since calls through it pass every argument; give the parameters no defaults",
   "expr.storedFunctionTypeArgs": "a stored function takes no type arguments",
+  "expr.startedHolds":
+    "an async function given as '{0}' runs as a task of its own, on any thread, so it can't hold a '{1}'",
+  "expr.startedPromise":
+    "nothing awaits the Promise this function gives when it is given as '{0}', and Fish's promises are lazy, so it would never run; await it in an async arrow, as in 'async () => { await f(); }'",
+  "expr.startedRuntime":
+    "an async function given as '{0}' needs the runtime running; make 'main' an 'async' function",
+  "expr.startedThrows":
+    "this async function can throw '{0}', but nothing awaits it when it is given as '{1}'; catch the error inside it with try/catch",
   "expr.storedFutureHolds":
     "a stored '{0}' may be awaited on any thread, so its future can't hold a '{1}'",
   "expr.storedFutureThrows":

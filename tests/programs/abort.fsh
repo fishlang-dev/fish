@@ -693,3 +693,21 @@ async function main(): Promise<void> throws AbortError {
     console.log("any aborted");
   }
 }
+// case: abort_listener_async
+// expect: aborted
+// expect: onabort kept
+// expect: listener kept
+async function main(): Promise<void> {
+  const word = "kept".slice(0);
+  const controller = new AbortController();
+  controller.signal.addEventListener("abort", async () => {
+    await sleep(200);
+    console.log("listener", word);
+  });
+  controller.signal.onabort = async () => {
+    await sleep(1);
+    console.log("onabort", word);
+  };
+  controller.abort();
+  console.log("aborted");
+}

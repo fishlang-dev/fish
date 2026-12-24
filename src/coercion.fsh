@@ -2998,6 +2998,7 @@ export class Coercion<C extends Context> {
       const arg10180_1 = this.typing().rec(this.typing().rec(to).of).methods[0]!
         .returns;
       this.futureTable(body, arg10180_1, false, e);
+      if (arg10180_1 === "void") this.startedTask(body, to, e);
       return { methods: [body], fields: [], clone: fixed ? undefined : "copy" };
     }
     const wanted = this.typing().rec(this.typing().rec(to).of).methods.slice();
@@ -3568,6 +3569,61 @@ export class Coercion<C extends Context> {
       fields: [],
       clone: undefined,
     });
+  }
+
+  // An async function stored as one giving nothing starts a task at each call, which nothing awaits:
+  // it needs the runtime, runs on any thread, and has nobody to give an error to.
+  /** @throws {CompileError} */
+  private startedTask(
+    this: Mut<this>,
+    target: InstanceId,
+    to: DynType,
+    at: Ref<Expr>,
+  ): void {
+    const future = this.ctx.view().arenas.instanceOf(target).future;
+    const given = future !== undefined ? future : this.ctx.returnOf(target, at);
+    const made = this.ctx.tables().typing.lower(given);
+    const shown = this.typing().show(to);
+    const r = recOf(this.typing(), made);
+    if (r?.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined)
+      throw catalogued(
+        "E0302",
+        "expr.startedPromise",
+        [shown],
+        at.start,
+        at.end,
+      );
+    if (r?.kind !== "future") return;
+    if (
+      !this.ctx.st.runtime &&
+      !this.ctx.st.async &&
+      !this.ctx.library() &&
+      at.start < STD_BASE
+    )
+      throw catalogued(
+        "E0301",
+        "expr.startedRuntime",
+        [shown],
+        at.start,
+        at.end,
+      );
+    if (r.throws !== undefined)
+      throw catalogued(
+        "E0602",
+        "expr.startedThrows",
+        [this.typing().show(r.throws), shown],
+        at.start,
+        at.end,
+      );
+    const blocker = this.interop().unsent(made);
+    if (blocker !== undefined)
+      throw catalogued(
+        "E0303",
+        "expr.startedHolds",
+        [shown, this.typing().show(blocker)],
+        at.start,
+        at.end,
+      );
   }
 
   // A method call through a Dyn: the interface's method, run through its slot.

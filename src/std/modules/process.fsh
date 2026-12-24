@@ -180,7 +180,8 @@ function listened(n: i64): i64 {
 // Node's process.nextTick: callback runs once the code that queued it is done, before any
 // microtask queued meanwhile and before timers, on the timer task as setTimeout's do.
 export function nextTick(callback: () => void): void {
-  __nextTick(callback);
+  const run: () => void = callback;
+  __nextTick(run);
 }
 
 // Node's process.on: listener runs on every delivery of the signal from now on, which no longer

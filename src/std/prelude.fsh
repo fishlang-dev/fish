@@ -1021,7 +1021,7 @@ async function __timerLoop(): Promise<void> {
     } else {
       // An async callback still running may set another timer, so the program waits for it.
       // ponytail: polled every millisecond; wake the loop from the callback's end if that shows up
-      if (__timerRunning.load() === 0) return;
+      if (unsafe { fsh_rt_started() } === 0) return;
       await sleep(1);
     }
   }
@@ -1029,16 +1029,14 @@ async function __timerLoop(): Promise<void> {
 // An async callback runs as a task of its own, as JavaScript's runs on while later timers fire,
 // so one awaiting another timer doesn't stop the timer task that would fire it. Its first part
 // runs at once, so timers due together still run in the order they were set.
-const __timerRunning = new Atomic(0);
+declare function fsh_rt_started(): i64;
 function __timerDetached(callback: () => Promise<void>): () => Promise<void> {
   return async () => {
-    __timerRunning.add(1);
     __timerSpawn(__timerRun(callback()));
   };
 }
 async function __timerRun(running: Promise<void>): Promise<void> {
   await running;
-  __timerRunning.sub(1);
 }
 function __timeoutClear(id: Timeout | null): void {
   if (id !== null) timerClear(id);
