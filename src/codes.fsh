@@ -758,7 +758,7 @@ async function main(): Promise<void> {
     title:
       "request data reaching the text of an SQL query, a shell command or raw HTML",
     long: {
-      text: `A value read from a request, its URL, headers, parameters or body, reaches a place that reads text as code: the SQL text of std:sqlite's and std:postgres's queries, the command 'execSync' gives a shell, or the markup 'Html.raw' takes as it is. Whoever sends the request then decides what the query, the command or the page does. Data is followed through variables, concatenation, templates, arrays, objects, the functions it is passed to and the closures that capture it. A value whose type can hold no text, such as a number parsed from the request, or one chosen from literals, holds none of it.
+      text: `A value read from a request, its URL, headers, parameters or body, reaches a place that reads text as code: the SQL text of a query std:sqlite, bun:sqlite, std:postgres or std:mysql runs, a transaction's too, the command 'execSync' or 'spawnSync("sh", ["-c", command])' gives a shell (seen only where the shell, its options and the array are literals in the call), or the markup 'Html.raw' takes as it is. Whoever sends the request then decides what the query, the command or the page does. Data is followed through variables, concatenation, templates, arrays, objects, the functions it is passed to and the closures that capture it. A value whose type can hold no text, such as a number parsed from the request, or one chosen from literals, holds none of it.
 
 TypeScript checks no such thing; injection there is found by review, linters or at run time.
 

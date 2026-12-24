@@ -47,49 +47,51 @@ const ESCAPED: i64 = 0x2aaaaaaaaaaaaaaa;
 const REQUEST: i64 = 3;
 const ORIGINS: i64 = 30;
 
-// std's functions taking text whose second argument and after are bound, never read as code: the
-// first argument is the sink. By module ("" for the prelude) and name.
-const SINKS = new Map<string, SinkKind>([
-  ["std:sqlite|Database.exec", "sql"],
-  ["std:sqlite|Database.run", "sql"],
-  ["std:sqlite|Database.query", "sql"],
-  ["std:sqlite|Database.queryOne", "sql"],
-  ["std:sqlite|Database.prepare", "sql"],
-  ["std:postgres|Pool.exec", "sql"],
-  ["std:postgres|Pool.execute", "sql"],
-  ["std:postgres|Pool.query", "sql"],
-  ["std:postgres|Pool.queryOne", "sql"],
-  ["std:postgres|Conn.run", "sql"],
-  ["std:postgres|Conn.simple", "sql"],
-  ["std:child_process|execSync", "shell"],
-  ["std:child_process|execSyncText", "shell"],
-  ["|Html.static raw", "html"],
+// Every std function is a sink where a parameter of one of these names is: std names a parameter so
+// when it runs the text given for it as code, its values being bound through others.
+export const SINK_PARAMS = new Map<string, SinkKind>([
+  ["sql", "sql"],
+  ["migrations", "sql"],
+  ["shellCommand", "shell"],
 ]);
 
-// std's calls that run a query of their own beside those taking SQL text: a prepared statement's,
-// and a std:query builder's compiled query.
-const READS = new Set([
+// std's calls that query a database, by module and name.
+const QUERIES = new Set([
+  "std:sqlite|Database.exec",
+  "std:sqlite|Database.run",
+  "std:sqlite|Database.query",
+  "std:sqlite|Database.queryOne",
+  "std:sqlite|Database.prepare",
+  "std:sqlite|Database.executeQuery",
   "std:sqlite|Statement.all",
   "std:sqlite|Statement.get",
   "std:sqlite|Statement.run",
   "std:sqlite|Statement.iterate",
-  "std:sqlite|Database.executeQuery",
+  "std:postgres|Pool.exec",
+  "std:postgres|Pool.execute",
+  "std:postgres|Pool.query",
+  "std:postgres|Pool.queryOne",
   "std:postgres|Pool.executeQuery",
+  "std:postgres|Conn.run",
+  "std:postgres|Conn.simple",
 ]);
 
 // Whether a call of `callee` is a round trip to a database: std:sqlite's or std:postgres's.
 export function isQueryCall(tables: Ref<Tables>, callee: InstanceId): boolean {
   if (!stdBody(tables, callee)) return false;
-  const key = `${stdModuleAt(tables.files, bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).start) ?? ""}|${stdName(tables, callee)}`;
-  return SINKS.get(key) === "sql" || READS.has(key);
+  return QUERIES.has(
+    `${stdModuleAt(tables.files, bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).start) ?? ""}|${stdName(tables, callee)}`,
+  );
 }
 
 // A std function's name as its symbol gives it, without an instance's number or a module's suffix.
 function stdName(tables: Ref<Tables>, callee: InstanceId): string {
-  return undigested(tables.arenas.instanceOf(callee).symbol).replace(
-    /-fsh\d+/g,
-    "",
-  );
+  return unsuffixed(undigested(tables.arenas.instanceOf(callee).symbol));
+}
+
+// Linking gives a module's top-level names a suffix wherever they are bound, a parameter's too.
+function unsuffixed(name: string): string {
+  return name.replace(/-fsh\d+/g, "");
 }
 
 // What escapes text for HTML, which clears it for 'Html.raw' alone.
@@ -364,6 +366,8 @@ function parts(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
       const ctor = i.calls.get(e);
       if (ctor !== undefined && !stdBody(tables, ctor))
         called(tables, st, ctor, args);
+      else if (ctor !== undefined && e.args !== undefined)
+        stdSinks(tables, st, ctor, e.args, args);
       let t = none();
       for (const a of args) t = joined(t, a);
       return t;
@@ -561,15 +565,12 @@ function call(
     const module = stdModuleAt(tables.files, b.start) ?? "";
     name = stdName(tables, callee);
     if (module === "" && b.name === "trusted") return none();
+    stdSinks(tables, st, callee, e.args, args);
+    if (module === "" && name === "Html.static raw" && args.length > 0)
+      reach(st, "html", at(e.args[0]!), args[0]!);
     if (module === "std:query") return none();
-    const sink = SINKS.get(`${module}|${name}`);
-    if (sink !== undefined && args.length > 0)
-      reach(
-        st,
-        sink,
-        { start: e.args[0]!.start, end: e.args[0]!.end },
-        args[0]!,
-      );
+    if (module === "std:child_process" || module === "bun")
+      shellText(tables, st, e.args);
   }
   if (e.callee.kind === "member" && STORES.has(e.callee.name)) {
     let stored = none();
@@ -593,6 +594,85 @@ function call(
   }
   return ESCAPES.has(name) ? escapedOf(given) : given;
 }
+
+function at(e: Ref<Expr>): Span {
+  return { start: e.start, end: e.end };
+}
+
+// Checks what a call gives each of a std function's parameters that is run as code. A spread
+// argument may hold what any parameter from its own on takes.
+function stdSinks(
+  tables: Ref<Tables>,
+  st: Mut<State>,
+  callee: InstanceId,
+  exprs: Ref<Expr[]>,
+  args: Ref<Taint[]>,
+): void {
+  const params = bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).params;
+  for (let k: usize = 0; k < params.length; k++) {
+    const p: Ref<Pattern> = params[k]!.pattern;
+    const kind =
+      p.kind === "ident" ? SINK_PARAMS.get(unsuffixed(p.name)) : undefined;
+    if (kind === undefined) continue;
+    for (let j: usize = 0; j <= k && j < args.length; j++)
+      if (j === k || exprs[j]!.kind === "spread")
+        reach(st, kind, at(exprs[j]!), args[j]!);
+  }
+}
+
+// `spawnSync("sh", ["-c", text])` and Bun's `spawn(["sh", "-c", text])` run `text` as execSync
+// does. The words after it are the script's own arguments, which no shell reads.
+// It is seen only with the shell, its options and the array written in the call.
+function shellText(
+  tables: Ref<Tables>,
+  st: Mut<State>,
+  args: Ref<Expr[]>,
+): void {
+  let line: ShellLine = { next: "program", runs: false };
+  for (let k: usize = 0; k < args.length && k < 2; k++) {
+    const a: Ref<Expr> = args[k]!;
+    if (a.kind !== "array") {
+      shellWord(tables, st, a, line);
+      continue;
+    }
+    for (const x of a.elements)
+      if (x !== undefined) shellWord(tables, st, x, line);
+    return;
+  }
+}
+
+// A shell's command line read a word at a time: what the next word is, and whether `-c` was given.
+type ShellLine = {
+  next: "program" | "option" | "value" | "nothing";
+  runs: boolean;
+};
+
+function shellWord(
+  tables: Ref<Tables>,
+  st: Mut<State>,
+  w: Ref<Expr>,
+  line: Mut<ShellLine>,
+): void {
+  const text = w.kind === "string" ? w.value : "";
+  if (line.next === "program") {
+    line.next = SHELL.test(text) ? "option" : "nothing";
+  } else if (line.next === "value") line.next = "option";
+  else if (line.next === "option") {
+    if (/^[-+]./.test(text)) {
+      if (/^-[A-Za-z]*c/.test(text)) line.runs = true;
+      // `-o` takes the next word, as in `-o pipefail`.
+      if (/^[-+][A-Za-z]*o$/.test(text)) line.next = "value";
+      return;
+    }
+    if (line.runs) {
+      const t = value(tables, st, w);
+      reach(st, "shell", at(w), t);
+    }
+    line.next = "nothing";
+  }
+}
+
+const SHELL = /(^|\/)(ba|da|z|k|a|c|tc|fi)?sh$/;
 
 // The closure written at `e` in the instance `id`, when it is one.
 function closureAt(

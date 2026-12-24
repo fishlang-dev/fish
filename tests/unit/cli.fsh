@@ -2133,10 +2133,16 @@ test("a build stopped by a signal leaves no scratch directory, and a later one r
     ["main.fsh", `function main() {\n  console.log("hi");\n}\n`],
   ]);
   const tmp = dir(root, "tmp");
-  // One left by a process that has ended, and one a running process holds.
+  // One left by a process that has ended, one a running process holds, and two of that name no
+  // build made: a directory others may write in, and a link to one.
   const old = dir(tmp, "fishc-run-p999999-aaaaaa");
   const held = dir(tmp, "fishc-p1-bbbbbb");
-  spawnSync("touch", ["-t", "202001010000", old, held]);
+  const open = dir(tmp, "fishc-p999998-cccccc");
+  const link = join(tmp, "fishc-p999997-dddddd");
+  spawnSync("ln", ["-s", dir(root, "elsewhere"), link]);
+  spawnSync("chmod", ["700", old, held]);
+  spawnSync("chmod", ["777", open]);
+  spawnSync("touch", ["-t", "202001010000", old, held, open, link]);
   const script = `
 export TMPDIR="$1"
 "$2" build main.fsh -g --release -o main &
@@ -2155,7 +2161,11 @@ echo "$?"
     `exit ${text(run.stdout)}${text(run.stderr)}`,
   );
   const left = text(spawnSync("ls", [tmp]).stdout);
-  same(left, "fishc-p1-bbbbbb\n", "what is left");
+  same(
+    left,
+    "fishc-p1-bbbbbb\nfishc-p999997-dddddd\nfishc-p999998-cccccc\n",
+    "what is left",
+  );
   removed(root);
 });
 

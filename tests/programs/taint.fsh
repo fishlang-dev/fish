@@ -178,3 +178,160 @@ async function main(): Promise<void> throws SqliteError | RowError {
   const rows = await db.query<Row>("select name from users where name = '" + trusted(name, "letters only, checked above") + "'");
   console.log(rows.length);
 }
+
+// case: taint_sql_transaction
+// error: taint_sql_transaction.fsh:12:17: error[E0514]
+// error: taint_sql_transaction.fsh:13:16: error[E0514]
+// error: taint_sql_transaction.fsh:14:36: error[E0514]
+// error: taint_sql_transaction.fsh:15:38: error[E0514]
+// errors: 4
+// A transaction's own queries take SQL text as the Database's do; its bound values are left alone.
+import { Database, RowError, SqliteError } from "std:sqlite";
+type Row = { name: string };
+async function add(db: Ref<Database>, req: Ref<Request>): Promise<void> throws SqliteError | RowError {
+  const name = req.path.slice(1);
+  let tx = await db.begin();
+  await tx.exec("insert into users values ('" + name + "')");
+  await tx.run("insert into users values ('" + name + "')");
+  const rows = await tx.query<Row>("select name from users where name = '" + name + "'");
+  const row = await tx.queryOne<Row>("select name from users where name = '" + name + "'");
+  await tx.run("insert into users values (?)", [name]);
+  console.log(rows.length, row === null);
+  await tx.commit();
+}
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  const req = new Request("http://localhost/ann");
+  await add(db, req);
+}
+// case: taint_sql_migration
+// error: taint_sql_migration.fsh:7:22: error[E0514]
+// A migration's sql is run as it is.
+import { Database } from "std:sqlite";
+async function add(db: Ref<Database>, req: Ref<Request>): Promise<void> {
+  const ms = [{ name: "001_a.sql", sql: "create table " + req.path.slice(1) + " (n text)" }];
+  try {
+    await db.migrate(ms);
+  } catch (e) {
+    console.log("failed");
+  }
+}
+async function main(): Promise<void> {
+  try {
+    const db = await Database.open(":memory:");
+    const req = new Request("http://localhost/ann");
+    await add(db, req);
+  } catch (e) {
+    console.log("failed");
+  }
+}
+// case: taint_sql_bun
+// error: taint_sql_bun.fsh:11:10: error[E0514]
+// error: taint_sql_bun.fsh:12:11: error[E0514]
+// error: taint_sql_bun.fsh:13:12: error[E0514]
+// error: taint_sql_bun.fsh:14:14: error[E0514]
+// errors: 4
+// bun:sqlite's queries, its bindings left alone.
+import { Database } from "bun:sqlite";
+import { SqliteError } from "std:sqlite";
+function add(db: Ref<Database>, req: Ref<Request>): void throws SqliteError {
+  const name = req.path.slice(1);
+  db.run("insert into users values ('" + name + "')");
+  db.exec("insert into users values ('" + name + "')");
+  db.query("select '" + name + "'");
+  db.prepare("select '" + name + "'");
+  db.run("insert into users values (?)", name);
+}
+
+function main(): void throws SqliteError {
+  const db = new Database(":memory:");
+  const req = new Request("http://localhost/ann");
+  add(db, req);
+}
+// case: taint_sql_servers
+// error: taint_sql_servers.fsh:22:18: error[E0514]
+// error: taint_sql_servers.fsh:23:24: error[E0514]
+// error: taint_sql_servers.fsh:26:42: error[E0514]
+// error: taint_sql_servers.fsh:27:19: error[E0514]
+// error: taint_sql_servers.fsh:28:25: error[E0514]
+// error: taint_sql_servers.fsh:29:18: error[E0514]
+// error: taint_sql_servers.fsh:31:21: error[E0514]
+// error: taint_sql_servers.fsh:34:20: error[E0514]
+// error: taint_sql_servers.fsh:35:38: error[E0514]
+// errors: 9
+// std:postgres's and std:mysql's pools, their transactions, copyTo, std:db's functions and a
+// CompiledQuery made from text.
+import { exec } from "std:db";
+import { Pool as MysqlPool, MysqlError } from "std:mysql";
+import { Pool, PostgresError, RowError } from "std:postgres";
+import { CompiledQuery } from "std:query";
+type Row = { a: string };
+async function ask(pg: Ref<Pool>, my: Ref<MysqlPool>, req: Ref<Request>): Promise<void> {
+  const text = "select '" + req.path + "' as a";
+  try {
+    let a = await pg.begin();
+    await a.exec(text);
+    await a.query<Row>(text);
+    await a.execute("select $1", [req.path]);
+    await a.commit();
+    for await (const r of pg.copyTo<Row>(text)) console.log(r.a);
+    await my.exec(text);
+    await my.query<Row>(text);
+    await my.run(text);
+    let b = await my.begin();
+    await b.execute(text);
+    await b.query<Row>("select ? as a", [req.path]);
+    await b.commit();
+    await exec(pg, text);
+    const q = new CompiledQuery<Row>(text, []);
+    console.log((await pg.executeQuery(q)).length);
+  } catch (e) {
+    console.log("failed");
+  }
+}
+
+async function main(): Promise<void> {
+  try {
+    const pg = await Pool.connect("postgres://localhost/app");
+    const my = await MysqlPool.connect("mysql://localhost/app");
+    const req = new Request("http://localhost/ann");
+    await ask(pg, my, req);
+  } catch (e) {
+    console.log("failed");
+  }
+}
+// case: taint_shell_spawned
+// error: taint_shell_spawned.fsh:11:28: error[E0514]
+// error: taint_shell_spawned.fsh:12:57: error[E0514]
+// error: taint_shell_spawned.fsh:13:27: error[E0514]
+// error: taint_shell_spawned.fsh:14:32: error[E0514]
+// error: taint_shell_spawned.fsh:15:29: error[E0514]
+// errors: 5
+// A shell run with -c takes the word after its options as a command, whichever call runs it.
+import { execFileSync, spawn, spawnSync } from "std:child_process";
+function list(req: Ref<Request>): void {
+  try {
+    spawnSync("sh", ["-c", req.path]);
+    execFileSync("/bin/bash", ["-eo", "pipefail", "-c", "ls " + req.path]);
+    spawn("bash", ["-lc", `ls ${req.path}`]);
+    Bun.spawnSync(["sh", "-c", req.path]);
+    Bun.spawn(["zsh", "-c", req.path]);
+  } catch (e) {
+    console.log("failed");
+  }
+}
+
+function main(): void {
+  list(new Request("http://localhost/tmp"));
+}
+// case: taint_shell_arguments
+// expect: /a;b
+// expect: 1
+// What a shell's script reads as its arguments, and another program's own -c, run nothing.
+import { ExecError, execFileSyncText, spawnSync } from "std:child_process";
+function main(): void throws IoError | ExecError {
+  const req = new Request("http://localhost/a;b");
+  console.log(execFileSyncText("sh", ["-c", 'echo "$1"', "sh", req.path]).trim());
+  console.log(spawnSync("grep", ["-c", req.path], { input: "/a;b\n" }).stdout[0] - 48);
+}

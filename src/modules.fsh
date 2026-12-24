@@ -101,8 +101,10 @@ import {
   type Spaces as Namespaces,
 } from "./namespaces.fsh";
 import {
+  bindings,
   Edits,
   isEncoding,
+  joined,
   namesOf,
   renameIn,
   scopedWalk,
@@ -122,6 +124,7 @@ import {
   nextId,
   someNode,
   nodeIdOf,
+  reborrowNode,
   NodeMap,
   Rewrites,
   shiftSpansStmt,
@@ -4704,22 +4707,15 @@ function foldBuildConditions(
     build !== undefined
       ? buildFor(build, undefined, build.release)
       : { triple: "", release: false, flags: [] };
+  let folds = new BuildFolds(names, info);
+  scopedWalk(folds, { of: "stmts", node: statements }, new Set<string>());
+  if (folds.decided.size === 0) return;
   let rewrites = new Rewrites();
   walk({ of: "stmts", node: statements }, (x) => {
-    if (
-      x.of !== "stmt" ||
-      x.node.kind !== "if" ||
-      !someNode(
-        { of: "expr", node: x.node.cond },
-        (n) => n.of === "expr" && n.node.kind === "comptime",
-      )
-    )
-      return;
-    const decided = decide(x.node.cond, names, info);
-    if (decided === undefined || typeof decided.value !== "boolean") return;
-    const taken: Ref<Stmt[] | undefined> = decided.value
-      ? x.node.then
-      : x.node.else;
+    if (x.of !== "stmt" || x.node.kind !== "if") return;
+    const decided = folds.decided.get(x.node.id);
+    if (decided === undefined) return;
+    const taken: Ref<Stmt[] | undefined> = decided ? x.node.then : x.node.else;
     const at = { start: x.node.start, end: x.node.end };
     if (taken === undefined)
       rewrites.replaceStmt(x.node, { id: nextId(ids), kind: "empty", ...at });
@@ -4732,6 +4728,80 @@ function foldBuildConditions(
       });
   });
   rebuiltStmts(statements, rewrites);
+}
+
+// Finds each `if` that `std:build` decides, by its id, a name an enclosing scope binds again being
+// that scope's.
+class BuildFolds implements Scoping {
+  names: Map<string, string>;
+  info: BuildInfo;
+  decided: Map<usize, boolean> = new Map<usize, boolean>();
+
+  constructor(names: Map<string, string>, info: BuildInfo) {
+    this.names = names;
+    this.info = info;
+  }
+
+  matters(name: string): boolean {
+    return this.names.has(name);
+  }
+
+  stopped(): boolean {
+    return false;
+  }
+
+  visit(this: Mut<this>, n: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean {
+    const own = boundInside(n);
+    if (own.some((o) => this.matters(o) && !hidden.has(o))) {
+      const inner = joined(hidden, own);
+      forEachChild(reborrowNode(n), (c) => scopedWalk(this, c, inner));
+      return true;
+    }
+    if (n.of !== "stmt" || n.node.kind !== "if") return false;
+    // A tested pattern's names reach the first branch alone.
+    if (n.node.cond.kind === "matchesPattern") {
+      scopedWalk(this, { of: "expr", node: n.node.cond }, hidden);
+      const inner = joined(hidden, bindings(n.node.cond.pattern));
+      scopedWalk(this, { of: "stmts", node: n.node.then }, inner);
+      if (n.node.else !== undefined)
+        scopedWalk(this, { of: "stmts", node: n.node.else! }, hidden);
+      return true;
+    }
+    let names = new Map<string, string>();
+    for (const [alias, name] of this.names)
+      if (!hidden.has(alias)) names.set(alias, name);
+    const cond: Ref<Expr> = n.node.cond;
+    const read = someNode(
+      { of: "expr", node: cond },
+      (c) => c.of === "expr" && c.node.kind === "comptime",
+    );
+    const d = read ? decide(cond, names, this.info) : undefined;
+    if (d !== undefined && typeof d.value === "boolean")
+      this.decided.set(n.node.id, d.value);
+    return false;
+  }
+}
+
+// The names a match arm, a switch's cases or a function or class expression binds for what is
+// inside it.
+function boundInside(n: Ref<AnyNode>): string[] {
+  if (n.of === "matchArm") return bindings(n.node.pattern);
+  if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "function" || e.kind === "class") {
+      const name = e.name;
+      return name !== undefined ? [name.clone()] : [];
+    }
+  }
+  if (n.of !== "stmt") return [];
+  const s = n.node;
+  let found: string[] = [];
+  if (s.kind === "switch")
+    for (const c of s.cases)
+      for (const b of c.body)
+        if (b.kind !== "typeAlias" && b.kind !== "interface")
+          for (const name of namesOf(b)) found.push(name);
+  return found;
 }
 
 // Which of `target` and `flags` an expression names: by the name imported, or through the namespace.
