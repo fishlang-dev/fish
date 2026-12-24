@@ -2998,3 +2998,29 @@ function main(): void {
 // expect: 5
 // expect: 2
 // expect: 5
+// case: generator_for_over_what_an_rc_holds
+// expect: alpha!alpha!alpha!alpha!alpha!alpha!
+// expect: beta!beta!beta!beta!beta!beta!beta!
+// expect: gamma!gamma!gamma!gamma!gamma!gamma!
+type Held = { xs: string[]; m: Map<string, i64> };
+
+function* walk(r: Rc<Held>): Generator<string> {
+  for (const x of r.xs) yield `${x}`;
+  for (const [k] of r.m) yield `${k}`;
+}
+
+function main(): void {
+  const r = new Rc<Held>({
+    xs: ["alpha!".repeat(6), "beta!".repeat(7)],
+    m: new Map([["gamma!".repeat(6), 1]]),
+  });
+  for (const s of walk(r.clone())) {
+    const other = "other!".repeat(6);
+    // What the loop has begun to go over stays as it was.
+    if (s.startsWith("alpha")) r.update((h) => { h.xs = [other, other]; });
+    console.log(s);
+  }
+  // A generator dropped part way drops what its loop goes over.
+  let some = walk(r.clone());
+  some.next();
+}

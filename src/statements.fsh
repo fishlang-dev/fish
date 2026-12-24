@@ -1,6 +1,7 @@
 import assert from "std:assert";
 import { type InstanceId, type LocalId } from "./arenas.fsh";
 import { dropSymbol, rustClassOf } from "./rust.fsh";
+import { loopOwns } from "./bodies.fsh";
 import { CompileError } from "./diag.fsh";
 import type { Expr, MatchArm, Pattern, Stmt, SwitchCase } from "./parser.fsh";
 import { cloneExpr } from "./rebuild.fsh";
@@ -1443,7 +1444,7 @@ export class Statements<H extends CodegenHost> {
         } else if (
           kept !== undefined
             ? this.host.kindOf(kept) === "array"
-            : this.host.fresh(s.right)
+            : loopOwns(this.host.tables, this.host.current, s.right)
         ) {
           this.transfers().own(held, type);
           const line = `store ${ARRAY} ${this.transfers().owned(s.right)}, ptr ${held}`;
