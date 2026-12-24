@@ -2469,12 +2469,16 @@ export class Conversions<H extends Slots> {
     return out;
   }
 
-  // Whether a member that holds itself, which narrowing opened up, gives a member `to` holds
-  // through what its block holds.
+  // Whether a reference, or a member that holds itself, which narrowing opened up, gives a member
+  // `to` holds through what it points to. One going into an optional reference is lent, not read.
   opened(this: Mut<this>, m: Type, to: UnionType): boolean {
-    const of = this.blockOf(m);
-    if (of === undefined || !this.isUnion(of)) return false;
+    const lent = this.host.tables.typing.optionRef(to) !== undefined;
+    if (lent && this.refTo(m) !== undefined) return true;
+    const of = this.heldIn(m);
+    if (of === undefined) return false;
     if (this.host.tables.typing.membersFor(m, to).length > 0) return false;
+    if (!this.isUnion(of))
+      return this.host.tables.typing.membersFor(of, to).length > 0;
     for (const x of this.membersOf(of))
       if (this.host.tables.typing.membersFor(x, to).length > 0) return true;
     return false;
@@ -2496,11 +2500,22 @@ export class Conversions<H extends Slots> {
       const into = this.host.tables.typing.membersFor(m, to);
       const direct = into.length > 0;
       const through = !direct && this.opened(m, to);
-      if (!direct && !through) continue;
+      if (!direct && !through) {
+        // Narrowing leaves a member out, but never what a reference points to.
+        assert(
+          this.refTo(m) === undefined,
+          "internal error: a reference is left out of the union it is read as",
+        );
+        continue;
+      }
       held.push(m);
       open.push(through);
       same.push(direct && into[0]! === m);
     }
+    assert(
+      held.length > 0,
+      "internal error: a union is read as one that holds none of its members",
+    );
     if (held.length > 0 && same.every((x) => x)) {
       let kept = true;
       for (const m of held)
@@ -2558,9 +2573,13 @@ export class Conversions<H extends Slots> {
         made = this.reworded(v, from, to, `${targets.indexOf(member)}`);
       else {
         const part = this.payload(v, from, member);
-        made = open[i]!
-          ? this.convert(part, member, to)
-          : this.inject(part, member, to);
+        const lent = this.host.tables.typing.optionRef(to);
+        if (!open[i]!) made = this.inject(part, member, to);
+        else if (lent === undefined) made = this.convert(part, member, to);
+        else {
+          const pointer = this.convert(part, member, lent);
+          made = this.inject(pointer, lent, to);
+        }
       }
       incoming.push(`[ ${made}, %${this.host.block} ]`);
       this.host.emit(`br label %${end}`);

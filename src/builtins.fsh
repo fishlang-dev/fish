@@ -43,7 +43,7 @@ import type {
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { textAt } from "./program.fsh";
-import { comparable, objectsMeet } from "./unions.fsh";
+import { comparable, lookedAt, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
 import {
@@ -191,7 +191,8 @@ export class Builtins<C extends Context> {
     )
       throw catalogued("E0504", "expr.errorIsErrorArgs", [], e.start, e.end);
     const v: Ref<Expr> = e.args[0]!;
-    const t = this.ctx.read(v);
+    const found = this.ctx.read(v);
+    const t = lookedAt(this.ctx, v, found);
     const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
     const r = recOf(this.typing(), held);
     if (r?.kind === "dyn" || this.typing().holdsPlainJs(held))
@@ -307,7 +308,9 @@ export class Builtins<C extends Context> {
     if (callee.name === "isArray") {
       if (e.typeArgs.length > 0 || e.args.length !== 1)
         throw catalogued("E0504", "expr.arrayIsArrayArgs", [], e.start, e.end);
-      this.ctx.read(e.args[0]!);
+      const v: Ref<Expr> = e.args[0]!;
+      const found = this.ctx.read(v);
+      lookedAt(this.ctx, v, found);
       this.ctx.tables().kindTests.setId(e.id, "Array");
       return { type: "boolean", what: "'Array.isArray'" };
     }

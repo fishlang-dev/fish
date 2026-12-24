@@ -678,7 +678,8 @@ export class Invocation<H extends CodegenHost> {
   thisPointer(this: Mut<this>, target: InstanceId, object: Ref<Expr>): string {
     let held: Type;
     if (this.host.unwraps(object)) {
-      held = this.host.coercionAt(object)!;
+      const to = this.host.coercionAt(object)!;
+      held = this.host.tables.typing.unfold(this.host.referent(to));
     } else {
       const get2 = this.host.typeAt(object)!;
       held = this.host.tables.typing.unfold(this.host.referent(get2));

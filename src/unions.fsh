@@ -387,6 +387,20 @@ export function unionField(
   return typing.unionType(found);
 }
 
+// An operand a check only looks at, read through the reference an Option of one holds.
+export function lookedAt<B extends UnionContext>(
+  ctx: Mut<B>,
+  e: Ref<Expr>,
+  t: Type,
+): Type {
+  const ref = ctx.tables().typing.optionRef(t);
+  if (ref === undefined) return t;
+  const to = ctx.tables().typing.rec(ref).to;
+  const held = ctx.tables().typing.unionType([to, "null"]);
+  ctx.coercions().set(e, held);
+  return held;
+}
+
 // `x instanceof C` checks whether x holds an instance of C or of a class extending it; each
 // keeps its own type when narrowed, its base's fields reached through the base it embeds.
 /** @throws {CompileError} */
@@ -394,7 +408,8 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(
   e: Ref<Extract<Expr, { kind: "binary" }>>,
   host: Mut<H>,
 ): Type {
-  const left = host.read(e.left);
+  const read = host.read(e.left);
+  const left = lookedAt(host.ctx, e.left, read);
   const l =
     typeof left === "string" ? undefined : host.ctx.tables().typing.rec(left);
   const held = l !== undefined && l.kind === "ref" ? l.to : left;
@@ -507,7 +522,8 @@ export function keyCheck<B extends UnionContext, H extends Union<B>>(
   const known = host.ctx.tables().keyTests.get(e);
   let verdicts = known !== undefined ? known : new TypeMap<Type, Verdict>();
   let visiting = new TypeSet<Type>();
-  const right = host.read(e.right);
+  const read = host.read(e.right);
+  const right = lookedAt(host.ctx, e.right, read);
   keyVerdict<B, H>(host, e, key, right, verdicts, visiting);
   host.ctx.tables().keyTests.set(cloneExpr(e), verdicts);
   return "boolean";
@@ -873,7 +889,8 @@ export function typeofComparison<B extends UnionContext, H extends Union<B>>(
 ): Type | undefined {
   const test = typeofTest(e);
   if (test === undefined) return undefined;
-  const tested = host.read(test.operand);
+  const read = host.read(test.operand);
+  const tested = lookedAt(host.ctx, test.operand, read);
   const t =
     typeof tested === "string"
       ? undefined

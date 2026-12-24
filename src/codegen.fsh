@@ -3580,6 +3580,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // has it as a member, or as that member alone, as a caller's value may be.
     if (this.unwraps(object)) {
       const held = this.coercionAt(object)!;
+      // A reference in it points where the receiver lives.
+      const option = this.typeAt(object)!;
+      const inside = this.tables.typing.optionRef(option);
+      const lent: RefType | undefined =
+        inside !== undefined && this.isRef(held) ? (held as RefType) : inside;
+      if (lent !== undefined) {
+        const raw = this.known.get(object) ?? this.evaluate(object);
+        const pointer = this.convert(raw, option, lent);
+        return this.transfers().blockOf(
+          pointer,
+          this.tables.typing.rec(lent).to,
+        );
+      }
       if (this.evaluation().lendable(object, true)) {
         const stored = this.evaluation().stored(object);
         if (
@@ -3619,7 +3632,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       // A temporary Option moves into a slot, where a `Mut<this>` method changes it and it is
       // released from.
-      const option = this.typeAt(object)!;
       const given = this.known.get(object);
       const made = owns ? -1 : this.pending.findLastIndex((p) => p.v === given);
       if (made >= 0 && this.evaluation().holdsMember(option, held)) {
@@ -3839,7 +3851,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     const dyn =
       this.tables.boxedMembers.get(e) ??
-      (to !== undefined && isDyn(this.tables.typing, to) ? to : undefined);
+      (to !== undefined && isDyn(this.tables.typing, to) && !this.unwraps(e)
+        ? to
+        : undefined);
     if (
       to !== undefined &&
       dyn !== undefined &&

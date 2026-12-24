@@ -101,6 +101,7 @@ import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
+import { lookedAt } from "./unions.fsh";
 import type { Arenas, InstanceId } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
@@ -3215,7 +3216,8 @@ export class Library<C extends Context> {
     )
       throw catalogued("E0504", "expr.jsonIsRawArgs", [], e.start, e.end);
     const v: Ref<Expr> = e.args[0]!;
-    const t = this.ctx.read(v);
+    const found = this.ctx.read(v);
+    const t = lookedAt(this.ctx, v, found);
     const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
     const r = recOf(this.typing(), held);
     if (r?.kind === "dyn" || this.typing().holdsPlainJs(held))
