@@ -2081,8 +2081,11 @@ function __sseLine(value: string): string {
 
 type ServeInfo = { hostname: string; port: i64 };
 // Body sizes are in bytes and timeouts in milliseconds; a timeout of 0 is none. maxHeaderSize
-// caps an HTTP/1 request's head, and its trailers, answering one past it with 431; writeTimeout
-// is how long a client may take to read what one write sends, past which its connection closes.
+// caps a request's head, and its trailers, answering one past it with 431: an HTTP/1 one as sent,
+// an HTTP/2 one as the names and values it decodes to and 32 bytes for each. writeTimeout is how
+// long a client may take to read what one write sends, past which its connection closes, or to
+// widen a shut HTTP/2 window, past which its stream is reset. idleTimeout is the longest gap
+// between requests, and between reads of one's body.
 // unix is a socket path to serve on in place of a port, removed when serve stops. tls has the
 // server speak HTTPS with a PEM certificate chain and its private key; listener serves on a TLS
 // listener from tls.listen in place of all three, so a clone of it can reload the certificate

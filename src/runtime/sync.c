@@ -972,6 +972,9 @@ typedef struct fsh_signal {
   // The callables addEventListener and onabort gave it, each run once as it aborts; at most one is
   // the onabort handler.
   fsh_listener *listeners; int64_t nlisteners, caplisteners;
+  // Whether 'AbortSignal.timeout' made it, and then its timer's place in the heap, kept under the
+  // timers' lock.
+  int32_t timed; int64_t timer;
 } fsh_signal;
 
 fsh_signal *fsh_rt_signal_new(void) {
@@ -987,6 +990,8 @@ fsh_signal *fsh_rt_signal_new(void) {
   s->reason = NULL;
   s->listeners = NULL;
   s->nlisteners = s->caplisteners = 0;
+  s->timed = 0;
+  s->timer = -1;
   return s;
 }
 

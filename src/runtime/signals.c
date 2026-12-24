@@ -53,8 +53,23 @@ static void fsh_signal_push(fsh_signal_stack *st, fsh_signal *s) {
   st->at[st->n++] = s;
 }
 
+// Gives up a count on a signal, saying whether it was the last. Once only its timer still holds a
+// timeout's signal, and no listener waits for it, nothing can see it abort, so the timer goes too:
+// a program putting a limit on every write would else hold each one's signal until its limit.
+static int32_t fsh_signal_left(fsh_signal *s) {
+  if (!s->timed) return __atomic_sub_fetch(&s->count, 1, __ATOMIC_ACQ_REL) == 0;
+  pthread_mutex_lock(&fsh_timer_lock);
+  int64_t left = __atomic_sub_fetch(&s->count, 1, __ATOMIC_ACQ_REL);
+  if (left == 1 && s->timer >= 0 && s->nlisteners == 0) {
+    fsh_timer_remove(s->timer);
+    left = 0;
+  }
+  pthread_mutex_unlock(&fsh_timer_lock);
+  return left == 0;
+}
+
 void fsh_rt_signal_release(fsh_signal *s) {
-  if (!s || __atomic_sub_fetch(&s->count, 1, __ATOMIC_ACQ_REL) > 0) return;
+  if (!s || !fsh_signal_left(s)) return;
   fsh_signal_stack dead = { NULL, 0, 0 };
   for (;;) {
     for (int64_t i = 0; i < s->nsources; i++) {
@@ -73,7 +88,7 @@ void fsh_rt_signal_release(fsh_signal *s) {
         from->capdeps = 0;
       }
       pthread_mutex_unlock(&from->lock);
-      if (__atomic_sub_fetch(&from->count, 1, __ATOMIC_ACQ_REL) == 0) fsh_signal_push(&dead, from);
+      if (fsh_signal_left(from)) fsh_signal_push(&dead, from);
     }
     fsh_rt_free(s->sources);
     fsh_rt_free(s->places);
@@ -116,13 +131,14 @@ void fsh_rt_signal_leave(fsh_signal *s, int32_t *waiting, fsh_task *task) {
 }
 
 // 'AbortSignal.timeout(ms)': a signal the timer thread aborts after ms, holding a count on it
-// until then.
+// until then, or until nothing else holds it.
 fsh_signal *fsh_rt_signal_timeout(int64_t ms) {
   fsh_signal *s = fsh_rt_signal_new();
   s->count = 2;
+  s->timed = 1;
   int64_t now = fsh_now();
   ms = ms > 0 ? ms : 0;
-  fsh_timer_add(ms > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + ms * 1000000, NULL, s, NULL);
+  fsh_timer_add(ms > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + ms * 1000000, NULL, s, &s->timer);
   return s;
 }
 
