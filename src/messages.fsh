@@ -2111,7 +2111,7 @@ export const ENGLISH: Record<string, string> = {
     "this 'throw' throws '{0}', which isn't the '{1}' that {2} throws; convert it, or have '{4}' implement 'From<{0}>'",
   "check.throwsVoid": "a function can't throw 'void'; throw a value",
   "check.timerCapturedChange":
-    "a timer's function owns what it captures, so changing '{0}' would change only its own copy; keep that state in an 'Atomic' or a 'Lock'",
+    "a timer's function owns what it captures, so changing '{0}' would change only its own copy; keep that state in a shared value, like 'shared({ count: new Atomic(0) })'",
   "check.topConstValue": "a top-level 'const' needs its value",
   "check.topLet":
     "a top-level 'let' would be a global that changes; use 'const', whose value is computed while compiling, or a const holding an Atomic or a Lock",

@@ -11163,6 +11163,21 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         at.end,
       );
     }
+    // Each run of a timer's function would start from the closures it holds as they were given.
+    if (this.cx.tables.timerWrappers.has(e))
+      for (const [alias, from] of captured) {
+        const lost =
+          from === "this" ? undefined : this.changedInside(from.type);
+        if (lost === undefined) continue;
+        const at = this.captureSpan(innerId, alias.localId, e);
+        throw catalogued(
+          "E0210",
+          "check.timerCapturedChange",
+          [lost],
+          at.start,
+          at.end,
+        );
+      }
     // Each call's future works on its own copy of the captures, so a change would be lost.
     const changed =
       e.async && this.cx.tables.arenas.instanceOf(innerId).changed!.size > 0
@@ -12435,6 +12450,26 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       );
     }
     this.raised(at, { from: type, to: errorType, ...wrappers[0]! });
+  }
+
+  // The name of what a closure of the type changes of its own, or one it holds does.
+  private changedInside(this: Mut<this>, type: Type): string | undefined {
+    const held = this.cx.tables.typing.lower(type);
+    if (this.cx.tables.typing.recOf(held)?.kind !== "closure") return undefined;
+    const of = this.cx.closureBodies.get(held as ClosureType);
+    if (of === undefined) return undefined;
+    const inner = this.cx.tables.arenas.instanceOf(of);
+    if (inner.changed !== undefined)
+      for (const l of inner.changed) return this.cx.localOf(l).name.clone();
+    let types: Type[] = [];
+    if (inner.captures !== undefined)
+      for (const from of inner.captures.values())
+        if (from !== "this") types.push(this.cx.localOf(from).type);
+    for (const t of types) {
+      const lost = this.changedInside(t);
+      if (lost !== undefined) return lost;
+    }
+    return undefined;
   }
 
   // Notes the captures among the places a closure's body lent mutably, whether there are any.

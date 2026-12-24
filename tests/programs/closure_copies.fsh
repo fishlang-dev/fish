@@ -534,3 +534,430 @@ async function main(): Promise<void> {
   await sleep(20);
   clearInterval(t);
 }
+
+// case: stale_copy_task_timer
+// expect: 1
+// expect: 1
+// expect: 1
+// expect: 1 2
+// expect: late 1
+// expect: 1
+// expect: lost 1
+// warning: stale_copy_task_timer.fsh:21:3: warning[W0022]: a closure that runs after this change reads the copy of 'n'
+// warning: stale_copy_task_timer.fsh:34:3: warning[W0022]: a closure that runs after this change reads the copy of 'k'
+// warning: stale_copy_task_timer.fsh:57:3: warning[W0022]: a closure that runs after this change reads the copy of 'm'
+// warning: stale_copy_task_timer.fsh:71:3: warning[W0022]: a closure that runs after this change reads the copy of 'q'
+// A timer set in a task still running at the change, or that the task left behind. One whose task
+// has finished doesn't warn, nor one the task cleared.
+async function main(): Promise<void> {
+  let n: i64 = 1;
+  const f = async () =>
+    await new Promise<i64>((resolve) => {
+      setTimeout(() => resolve(n), 5);
+    });
+  const t = f();
+  n = 2;
+  console.log(await t);
+  let k: i64 = 1;
+  const g = async () => {
+    const id = setTimeout(() => console.log("slow"), 1000);
+    const p = new Promise<i64>((resolve) => {
+      setTimeout(() => resolve(k), 5);
+    });
+    const got = await p;
+    clearTimeout(id);
+    return got;
+  };
+  const u = g();
+  k = 2;
+  console.log(await u);
+  let done: i64 = 1;
+  const h = async () => {
+    const id = setTimeout(() => console.log("slow", done), 1000);
+    try {
+      return await new Promise<i64>((resolve) => {
+        setTimeout(() => resolve(done), 5);
+      });
+    } finally {
+      clearTimeout(id);
+    }
+  };
+  const before = await h();
+  console.log(before);
+  done = 2;
+  console.log(before, done);
+  let m: i64 = 1;
+  const left = async () => {
+    setTimeout(() => console.log("late", m), 20);
+    await sleep(1);
+  };
+  await left();
+  m = 2;
+  await sleep(50);
+  let q: i64 = 1;
+  const raced = async () =>
+    await Promise.race([
+      new Promise<i64>((resolve) => resolve(1)),
+      new Promise<i64>((resolve) => {
+        setTimeout(() => {
+          console.log("lost", q);
+          resolve(q);
+        }, 20);
+      }),
+    ]);
+  console.log(await raced());
+  q = 2;
+  await sleep(50);
+}
+
+// case: stale_copy_task_forever
+// expect: group 1
+// expect: 2
+// expect: 1
+// warning: stale_copy_task_forever.fsh:27:3: warning[W0022]: a closure that runs after this change reads the copy of 'k'
+// What follows a call of an async closure that never finishes is still looked at, and a task group
+// has finished what it started.
+async function main(): Promise<void> {
+  let n: i64 = 1;
+  const poll = async () => {
+    while (true) {
+      await sleep(5);
+      if (n > 5) continue;
+    }
+  };
+  spawn(poll());
+  let r: i64 = 1;
+  await taskGroup(async (group) => {
+    group.spawn(async () => {
+      await sleep(1);
+      console.log("group", r);
+    });
+  });
+  r = 2;
+  console.log(r);
+  let k: i64 = 1;
+  const a = async () => console.log(k);
+  k = 2;
+  await a();
+}
+
+// case: stale_copy_settles_divided
+// expect: 1
+// expect: 2
+// warning: stale_copy_settles_divided.fsh:13:3: warning[W0022]: a closure that runs after this change reads the copy of 'd'
+// Dividing by the copy may panic, which shows however the promise settles.
+async function main(): Promise<void> {
+  let d: i64 = 1;
+  const got = await Promise.race([
+    new Promise<i64>((resolve) => resolve(1)),
+    new Promise<i64>((resolve) => {
+      setTimeout(() => resolve(10 / d), 10);
+    }),
+  ]);
+  d = 2;
+  console.log(got);
+  await sleep(30);
+  console.log(d);
+}
+
+// case: timer_named_changed
+// error: timer_named_changed.fsh:8:25: error[E0210]: a timer's function owns what it captures, so changing 'k' would change only its own copy
+// A 'move' closure given by name starts over on each run too.
+async function main(): Promise<void> {
+  let k: i64 = 0;
+  const go = move () => {
+    k += 1;
+  };
+  const t = setInterval(go, 3);
+  await sleep(20);
+  clearInterval(t);
+}
+
+// case: timer_named_changed_inside
+// error: timer_named_changed_inside.fsh:9:32: error[E0210]: a timer's function owns what it captures, so changing 'xs' would change only its own copy
+// So does one another closure holds, wherever the timer's function calls it.
+async function main(): Promise<void> {
+  let xs: string[] = ["a"];
+  const go = move () => {
+    xs.push("b");
+    return xs.length;
+  };
+  setTimeout(() => console.log(go()), 3);
+  await sleep(20);
+}
+
+// case: timer_named_kept
+// expect: 1
+// expect: 2
+// expect: 0
+// expect: 1 1
+// expect: 2 1
+// Called directly it keeps its changes, and one that changes nothing of its own may be a timer's.
+async function main(): Promise<void> {
+  let k: i64 = 0;
+  const go = move () => {
+    k += 1;
+    console.log(k);
+  };
+  go();
+  go();
+  console.log(k);
+  const xs: i64[] = [1];
+  const runs = shared({ count: new Atomic(0) });
+  const seen = runs.clone();
+  const tick = move () => {
+    if (seen.count.load() === 2) return;
+    seen.count.add(1);
+    console.log(seen.count.load(), xs.length);
+  };
+  const t = setInterval(tick, 3);
+  while (runs.count.load() < 2) await sleep(3);
+  clearInterval(t);
+}
+
+// case: stale_copy_finally
+// expect: 0
+// expect: failed
+// expect: 2
+// expect: inner
+// expect: 7
+// expect: inner
+// expect: failed
+// expect: 7
+// expect: handled
+// expect: failed
+// expect: last 1
+// warning: stale_copy_finally.fsh:105:3: warning[W0022]: a closure that runs after this change reads the copy of 'last'
+// A timer cleared in a `finally` is gone however the `try` is left: by its end, a throw, a return, a
+// `break` or a `continue`, in a task or in place, and through another `finally` around it. Only the
+// change at the end is reported.
+async function get(n: i64): Promise<i64> throws Error {
+  await sleep(1);
+  if (n === 1) throw new Error("down");
+  return n;
+}
+async function main(): Promise<void> {
+  let n: i64 = 0;
+  const load = async () => {
+    const id = setTimeout(() => console.log("slow", n), 1000);
+    try {
+      return await get(n);
+    } finally {
+      clearTimeout(id);
+    }
+  };
+  try {
+    console.log(await load());
+  } catch {
+    console.log("failed");
+  }
+  n = 5;
+  let k: i64 = 1;
+  try {
+    const id = setTimeout(() => console.log("slow", k), 1000);
+    try {
+      console.log(await get(k));
+    } finally {
+      console.log("failed");
+      clearTimeout(id);
+    }
+  } catch {}
+  k = 5;
+  let tries: i64 = 1;
+  while (true) {
+    const at = tries;
+    const id = setTimeout(() => console.log("slow", tries), 1000);
+    try {
+      console.log(await get(at + 1));
+      break;
+    } catch {
+      continue;
+    } finally {
+      clearTimeout(id);
+    }
+  }
+  tries = 5;
+  let m: i64 = 7;
+  const nested = async (of: i64) => {
+    const id = setTimeout(() => console.log("slow", m), 1000);
+    try {
+      try {
+        return await get(of);
+      } finally {
+        console.log("inner");
+      }
+    } finally {
+      clearTimeout(id);
+    }
+  };
+  for (const of of [7, 1]) {
+    try {
+      console.log(await nested(of));
+    } catch {
+      console.log("failed");
+    }
+  }
+  m = 5;
+  let r: i64 = 7;
+  const again = async (of: i64) => {
+    const id = setTimeout(() => console.log("slow", r), 1000);
+    try {
+      return await get(of);
+    } catch {
+      console.log("handled");
+      return await get(of);
+    } finally {
+      clearTimeout(id);
+    }
+  };
+  for (const of of [7, 1]) {
+    try {
+      console.log(await again(of));
+    } catch {
+      console.log("failed");
+    }
+  }
+  r = 5;
+  let last: i64 = 1;
+  setTimeout(() => console.log("last", last), 1);
+  last = 2;
+  await sleep(10);
+}
+
+// case: stale_copy_finally_left
+// expect: failed
+// expect: trying
+// expect: failed
+// expect: failed
+// expect: some 1
+// expect: thrown 1
+// expect: plain 1
+// warning: stale_copy_finally_left.fsh:36:3: warning[W0022]: a closure that runs after this change reads the copy of 'n'
+// warning: stale_copy_finally_left.fsh:52:3: warning[W0022]: a closure that runs after this change reads the copy of 'k'
+// warning: stale_copy_finally_left.fsh:65:3: warning[W0022]: a closure that runs after this change reads the copy of 'm'
+// A timer the `finally` leaves on one of its ways out may still run: one cleared only sometimes, one
+// a throw in the `finally` itself passes over, and one set before a call that throws.
+async function get(n: i64): Promise<i64> throws Error {
+  await sleep(1);
+  if (n === 1) throw new Error("down");
+  return n;
+}
+function flush(n: i64): void throws Error {
+  if (n === 1) throw new Error("full");
+}
+async function main(): Promise<void> {
+  let n: i64 = 1;
+  const some = async (keep: boolean) => {
+    const id = setTimeout(() => console.log("some", n), 20);
+    try {
+      return await get(n);
+    } finally {
+      if (!keep) clearTimeout(id);
+    }
+  };
+  try {
+    console.log(await some(true));
+  } catch {
+    console.log("failed");
+  }
+  n = 2;
+  let k: i64 = 1;
+  const thrown = async () => {
+    const id = setTimeout(() => console.log("thrown", k), 20);
+    try {
+      console.log("trying");
+    } finally {
+      flush(k);
+      clearTimeout(id);
+    }
+  };
+  try {
+    await thrown();
+  } catch {
+    console.log("failed");
+  }
+  k = 2;
+  let m: i64 = 1;
+  const plain = async () => {
+    const id = setTimeout(() => console.log("plain", m), 20);
+    const got = await get(m);
+    clearTimeout(id);
+    return got;
+  };
+  try {
+    console.log(await plain());
+  } catch {
+    console.log("failed");
+  }
+  m = 2;
+  await sleep(60);
+}
+
+// case: stale_copy_thrown_deep
+// expect: read 1
+// expect: changed 1
+// warning: stale_copy_thrown_deep.fsh:21:3: warning[W0022]: a closure that runs after this change reads the copy of 'n'
+// warning: stale_copy_thrown_deep.fsh:29:3: warning[W0022]: a closure that runs after this change reads the copy of 'k'
+// What throws inside an index or a getter's chain still reaches the `catch`, and what follows it.
+class Row {
+  a: i64 = 1;
+}
+function at(n: i64): i64 throws Error {
+  if (n > 0) throw new Error("down");
+  return n;
+}
+async function main(): Promise<void> {
+  const rows = [new Row()];
+  let n: i64 = 1;
+  try {
+    console.log(rows[at(1) as usize]!.a);
+  } catch {
+    setTimeout(() => console.log("read", n), 5);
+  }
+  n = 2;
+  let xs: i64[] = [1];
+  let k: i64 = 1;
+  try {
+    xs[at(1) as usize]++;
+  } catch {
+    setTimeout(() => console.log("changed", k), 15);
+  }
+  k = 2;
+  await sleep(40);
+}
+
+// case: stale_copy_thrown_loop
+// expect: 1
+// expect: late 1
+// expect: pass 1
+// expect: pass 1
+// warning: stale_copy_thrown_loop.fsh:24:5: warning[W0022]: a closure that runs after this change reads the copy of 'n'
+// warning: stale_copy_thrown_loop.fsh:31:5: warning[W0022]: a closure that runs after this change reads the copy of 'k'
+// What a loop throws between its passes reaches the `catch` with the timers set so far.
+function* once(): Generator<i64> throws Error {
+  yield 1;
+  throw new Error("down");
+}
+function next(k: i64): i64 throws Error {
+  if (k > 0) throw new Error("done");
+  return k + 1;
+}
+async function main(): Promise<void> {
+  let n: i64 = 1;
+  try {
+    for (const x of once()) {
+      setTimeout(() => console.log("late", n), 5);
+      console.log(x);
+    }
+  } catch {
+    n = 2;
+  }
+  let k: i64 = 1;
+  try {
+    for (let j: i64 = 0; ; j = next(j))
+      setTimeout(() => console.log("pass", k), 15);
+  } catch {
+    k = 2;
+  }
+  await sleep(40);
+}
