@@ -950,3 +950,59 @@ async function main(): Promise<void> {
 // expect: c1
 // expect: d1
 // expect: e1
+// case: async_generator_yields_generators_in_generic_class
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  async *one(): AsyncGenerator<T> {
+    await sleep(1);
+    yield this.v.clone();
+  }
+  static async *of<U>(u: U): AsyncGenerator<U> {
+    yield u;
+  }
+  *all(): Generator<AsyncGenerator<T>> {
+    yield this.one();
+    yield this.one();
+  }
+  async *copies(): AsyncGenerator<AsyncGenerator<T>> {
+    yield Box.of(this.v.clone());
+  }
+  async get(): Promise<T> {
+    return this.v.clone();
+  }
+  *gets() {
+    yield this.get();
+  }
+}
+async function main(): Promise<void> {
+  const s = new Box("s" + 1);
+  const n = new Box(2);
+  for (const g of n.all()) for await (const x of g) console.log(x);
+  for (const g of s.all()) for await (const x of g) console.log(x);
+  for await (const g of s.copies()) for await (const x of g) console.log(x);
+  for (const p of n.gets()) console.log(await p);
+}
+// expect: 2
+// expect: 2
+// expect: s1
+// expect: s1
+// expect: s1
+// expect: 2
+// case: async_generator_yields_two_generators
+async function* a(): AsyncGenerator<i64> {
+  yield 1;
+}
+async function* b(): AsyncGenerator<i64> {
+  yield 2;
+}
+async function* s(): AsyncGenerator<AsyncGenerator<i64>> {
+  yield a();
+  yield b();
+}
+async function main(): Promise<void> {
+  for await (const g of s()) for await (const n of g) console.log(n);
+}
+// error: give it the results of one function, which can loop over the others with 'for await' and yield their values

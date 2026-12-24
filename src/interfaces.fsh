@@ -241,7 +241,7 @@ function check(
       describes(members, iterable) &&
       returnsFit(members, at, gives, iterable)
     )
-      return `it gives '${members.typingView().show(gives)}', only one of the types '${members.typingView().show(iterable)}' describes; take an 'Iterable<T>' with 'T extends ${members.typingView().show(iterable)}'`;
+      return `it gives '${members.typingView().show(gives)}', only one of the types '${members.typingView().show(iterable)}' describes; a parameter can take them as 'Iterable<T>' with 'T extends ${members.typingView().show(iterable)}'${members.typingView().kindOf(gives) === "generator" ? "" : `, and anywhere can name the one type, as 'Iterable<${members.typingView().show(gives)}>'`}`;
     return `it gives '${members.typingView().show(gives)}', not '${members.typingView().show(iterable)}'`;
   }
   const t =
@@ -286,7 +286,9 @@ function check(
     const returnsIt =
       t.returns !== undefined &&
       describes(members, returned) &&
-      returnsFit(members, at.clone(), t.returns, returned!);
+      (t.returns === "never" ||
+        boxes(members, t.returns, returned!) ||
+        returnsFit(members, at.clone(), t.returns, returned!));
     if (
       !returnsIt &&
       (returned === undefined
@@ -608,6 +610,12 @@ function settled(members: Mut<Members>, t: Type): Type {
 
 function describes(members: Ref<Members>, t: Type | undefined): boolean {
   return t !== undefined && members.typingView().kindOf(t) === "interface";
+}
+
+// Whether a type is the `Dyn` of an interface, whose members it has.
+function boxes(members: Ref<Members>, t: Type, of: Type): boolean {
+  const r = members.typingView().recOf(t);
+  return r?.kind === "dyn" && r.of === of;
 }
 
 // A return type fits an interface method's when it fits, or, for an interface, satisfies it.
