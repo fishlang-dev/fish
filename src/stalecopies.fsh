@@ -54,7 +54,8 @@ type Stale = { name: string; kind: string; changed: Place; at: Place };
 type Walk = {
   // The variable each closure's name for a capture stands for.
   aliases: Map<LocalId, LocalId>;
-  // Closures given a name, which borrow what they capture and run where they are called.
+  // Closures given a name, which run where they are called: those that borrow what they capture, and
+  // async ones, for the timers they set.
   named: Map<LocalId, InstanceId>;
   state: State;
   breaks: Map<usize, State>;
@@ -489,10 +490,17 @@ function enter(
   if (site === undefined && at !== undefined) w.site = at.clone();
   w.entered.push(id);
   const outer = w.returned.clone();
+  const before = w.state.clone();
+  const finals = w.finals.map((f) => f.clone());
+  w.finals = [];
   w.returned = nowhere();
   stmts(tables, i, w, statementsOf(tables.arenas, i));
   w.state = join(w.state, w.returned);
+  // An async closure that never finishes still gives its caller a promise.
+  if (!w.state.reached && bodyOf(tables.arenas, i).async === true)
+    w.state = before;
   w.returned = outer;
+  w.finals = finals;
   w.entered.pop();
   w.site = site;
 }
@@ -678,9 +686,10 @@ function stmts(
 ): void {
   for (const s of list) {
     if (!w.state.reached) return;
-    mayThrow(w);
+    const throws = w.thrown.length > 0 && raises(i, { of: "stmt", node: s });
+    if (throws) mayThrow(w);
     stmt(tables, i, w, s);
-    mayThrow(w);
+    if (throws) mayThrow(w);
     // A copy nothing holds is gone with the statement that made it.
     if (w.entered.length > 0) continue;
     let gone: string[] = [];
@@ -690,7 +699,21 @@ function stmts(
   }
 }
 
-// What is here may be thrown out of to the nearest `try`.
+// Whether `n` can throw, leaving out the statements in it, which are each asked as they are
+// followed: a timer set before a `try` that clears it isn't left by what throws inside.
+function raises(i: Ref<Instance>, n: AnyNode): boolean {
+  if (n.of === "typeNode") return false;
+  if (n.of === "expr" && i.raises.getById(n.node.id) !== undefined) return true;
+  if (n.of === "stmt" && i.raises.getById(n.node.id) !== undefined) return true;
+  const nests = n.of === "stmt" || n.of === "switchCase";
+  let found = false;
+  forEachChild(n, (c) => {
+    if (!found && !(nests && c.of === "stmts") && raises(i, c)) found = true;
+  });
+  return found;
+}
+
+// What is here may be thrown out of to the nearest `try`, or to its `finally`.
 function mayThrow(w: Mut<Walk>): void {
   if (w.thrown.length === 0) return;
   const last = w.thrown.length - 1;
@@ -768,8 +791,10 @@ function stmt(
       if (w.finals.length > 0) {
         const last = w.finals.length - 1;
         w.finals[last] = join(w.finals[last]!, w.state);
-      } else if (w.entered.length === 0) timersRun(w);
-      w.returned = join(w.returned, w.state);
+      } else {
+        if (w.entered.length === 0) timersRun(w);
+        w.returned = join(w.returned, w.state);
+      }
       w.state = nowhere();
       return;
     }
@@ -793,25 +818,52 @@ function stmt(
       return;
     }
     case "try": {
+      const before = w.state.clone();
       w.thrown.push(nowhere());
-      if (s.finalizer !== undefined) w.finals.push(nowhere());
+      const breaks = w.breaks.clone();
+      const continues = w.continues.clone();
+      if (s.finalizer !== undefined) {
+        w.finals.push(nowhere());
+        w.breaks = new Map();
+        w.continues = new Map();
+      }
       stmts(tables, i, w, s.block);
-      const thrown = w.thrown.pop()!;
+      let thrown = w.thrown.pop()!;
       let after = w.state.clone();
       if (s.handler !== undefined) {
+        // Something in the block throws, or the 'catch' would have been refused.
+        if (!thrown.reached) thrown = join(before, after);
         w.state = thrown.clone();
+        if (s.finalizer !== undefined) w.thrown.push(nowhere());
         stmts(tables, i, w, s.handler);
+        if (s.finalizer !== undefined) thrown = w.thrown.pop()!;
         after = join(after, w.state);
       }
       w.state = after.clone();
       if (s.finalizer !== undefined) {
         const returned = w.finals.pop()!;
+        const broke = w.breaks.clone();
+        const continued = w.continues.clone();
+        w.breaks = breaks;
+        w.continues = continues;
         w.state = join(join(after, returned), thrown);
+        for (const left of broke.values()) w.state = join(w.state, left);
+        for (const left of continued.values()) w.state = join(w.state, left);
         stmts(tables, i, w, s.finalizer);
-        if (!after.reached) {
-          if (returned.reached && w.entered.length === 0) timersRun(w);
-          w.state = nowhere();
+        // Every way out of the 'try' leaves with what the finalizer left.
+        if (thrown.reached) mayThrow(w);
+        for (const to of broke.keys())
+          w.breaks.set(to, join(w.breaks.get(to) ?? nowhere(), w.state));
+        for (const to of continued.keys())
+          w.continues.set(to, join(w.continues.get(to) ?? nowhere(), w.state));
+        if (returned.reached) {
+          const outer = w.finals.length;
+          if (outer > 0)
+            w.finals[outer - 1] = join(w.finals[outer - 1]!, w.state);
+          else if (w.entered.length > 0) w.returned = join(w.returned, w.state);
+          else if (!after.reached) timersRun(w);
         }
+        if (!after.reached) w.state = nowhere();
       }
       return;
     }
@@ -828,10 +880,12 @@ function bound(
   init: Ref<Expr>,
   l: LocalId | undefined,
 ): void {
-  if (init.kind === "arrow" && !init.async && l !== undefined) {
+  if (init.kind === "arrow" && l !== undefined) {
     const id = i.calls.get(init);
     if (id === undefined) return;
-    if (!owns(tables, tables.arenas.instanceOf(id))) {
+    if (init.async) {
+      if (!init.move) w.named.set(l, id);
+    } else if (!owns(tables, tables.arenas.instanceOf(id))) {
       if (!init.move) w.named.set(l, id);
       return;
     }
@@ -889,8 +943,11 @@ function loop(
         const l = localOf(i, w, s.init.id);
         if (l !== undefined) declared(w, l);
       }
-      if (s.update !== undefined && w.state.reached)
+      if (s.update !== undefined && w.state.reached) {
         expr(tables, i, w, s.update);
+        // A loop with no test has no end for this to be counted at.
+        if (raises(i, { of: "expr", node: s.update })) mayThrow(w);
+      }
     }
     const back = join(head, w.state);
     if (same(back, head)) break;
@@ -1051,17 +1108,17 @@ function visit(
       const awaited: Ref<Expr> = e.operand;
       if (awaited.kind !== "call") return;
       const callee: Ref<Expr> = awaited.callee;
-      if (
+      const raced =
         callee.kind === "member" &&
-        (callee.name === "race" || callee.name === "any")
-      )
-        return;
+        (callee.name === "race" || callee.name === "any");
       const inPlace =
         callee.kind === "ident" && callee.name.startsWith("promise await");
       for (const [k, c] of w.state.copies.clone())
         if ((inPlace || c.settles) && !before.copies.has(k)) {
           let run = c.clone();
-          run.timer = false;
+          // A loser that shows something still does once the task that raced it is done.
+          if (raced) run.settles = !c.timer;
+          else run.timer = false;
           w.state.copies.set(k, run);
         }
       return;
@@ -1137,6 +1194,14 @@ function settlesIn(
         if (typeof on !== "string") seen.visible = true;
       } else if (callee.kind !== "arrow") seen.visible = true;
     }
+    // Dividing by a copy that is zero panics.
+    if (
+      e.kind === "binary" &&
+      (e.op === "/" || e.op === "%") &&
+      e.right.kind !== "int" &&
+      isInteger(i.types.get(e.right) ?? "void")
+    )
+      seen.visible = true;
     // A constructor of the program's own may print; std's, as an Error's, only makes its value.
     if (e.kind === "new") {
       const made = i.calls.get(e);
@@ -1234,6 +1299,16 @@ function call(
     }
   }
   for (const a of e.args) expr(tables, i, w, a);
+  // One given something is a task group's, which waits for what it starts.
+  if (
+    callee.kind === "arrow" &&
+    callee.async &&
+    !callee.move &&
+    e.args.length === 0
+  ) {
+    const run = i.calls.get(callee);
+    if (run !== undefined) enter(tables, w, run);
+  }
   nested(tables, i, w, e);
   // A task group's `spawn` starts a task as the global one does.
   if (

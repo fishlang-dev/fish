@@ -31,6 +31,10 @@ const REFUSED: [string, string][] = [
     "a template pattern's hole that isn't a name",
   ],
   [
+    "tests/programs/match.fsh > match_undefined_shorthand",
+    "a field called 'undefined' bound under its own name",
+  ],
+  [
     "tests/programs/regex.fsh > regex_unterminated",
     "an unterminated regular expression",
   ],
@@ -439,6 +443,7 @@ const SOURCES: string[] = [
   "src/split.fsh",
   "src/sql.fsh",
   "src/startup.fsh",
+  "src/stalecopies.fsh",
   "src/statements.fsh",
   "src/states.fsh",
   "src/std.fsh",
@@ -1123,6 +1128,8 @@ test("src/split.fsh formats keeping its comments, parses back to the same tree a
   roundTrips("src/split.fsh"));
 test("src/sql.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/sql.fsh"));
+test("src/stalecopies.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
+  roundTrips("src/stalecopies.fsh"));
 test("src/statements.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/statements.fsh"));
 test("src/std.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
