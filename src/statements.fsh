@@ -1678,8 +1678,10 @@ export class Statements<H extends CodegenHost> {
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "match" }>>,
     wanted: boolean,
+    lent?: Type,
   ): string | undefined {
     const type = this.host.valueType(e.subject);
+    let lasting: { slot: string; type: Type }[] = [];
     this.host.scopes.push({ transient: true, held: [] });
     let subject: string;
     let at: string | undefined;
@@ -1725,7 +1727,8 @@ export class Statements<H extends CodegenHost> {
         : undefined;
     const slot =
       result !== undefined
-        ? (keptSlot ?? this.host.alloca(this.host.llvm(result)))
+        ? (keptSlot ??
+          this.host.alloca(lent !== undefined ? "ptr" : this.host.llvm(result)))
         : undefined;
     const end = this.host.label();
     // Many arms of string literals before any other are entered by the subject's hash, at the
@@ -1777,10 +1780,21 @@ export class Statements<H extends CodegenHost> {
           exit: given,
           depth: this.host.scopes.length,
         });
+        // Lent, what a block gives is a value of its own, which lasts the statement.
+        const own =
+          lent !== undefined
+            ? this.host.alloca(this.host.llvm(lent))
+            : undefined;
+        if (own !== undefined) {
+          this.host.allocas.push(
+            `  store ${this.host.llvm(lent!)} zeroinitializer, ptr ${own}`,
+          );
+          lasting.push({ slot: own, type: lent! });
+        }
         this.host.arms.set(
           stmtKey(arm.body),
           result !== undefined && slot !== undefined && slot !== ""
-            ? { slot, type: result }
+            ? { slot: own ?? slot, type: result }
             : undefined,
         );
         const outer = this.host.floor;
@@ -1789,6 +1803,11 @@ export class Statements<H extends CodegenHost> {
         this.host.floor = outer;
         this.host.emit(`br label %${given}`);
         this.host.startBlock(given);
+        if (own !== undefined) this.host.emit(`store ptr ${own}, ptr ${slot!}`);
+      } else if (lent !== undefined) {
+        const at = this.host.borrowed(arm.body, lent);
+        this.host.emit(`store ptr ${at}, ptr ${slot!}`);
+        this.transfers().hoistPending(mark, lasting);
       } else {
         if (result !== undefined && slot !== undefined && slot !== "") {
           const line = `store ${this.host.llvm(result)} ${this.host.needsDrop(result) ? this.transfers().owned(arm.body) : this.host.value(arm.body, false)}, ptr ${slot}`;
@@ -1808,6 +1827,11 @@ export class Statements<H extends CodegenHost> {
     if (result === undefined || slot === undefined || slot === "")
       return undefined;
     const v = this.host.temp();
+    if (lent !== undefined) {
+      this.host.emit(`${v} = load ptr, ptr ${slot}`);
+      this.transfers().repushPending(lasting);
+      return v;
+    }
     this.host.emit(`${v} = load ${this.host.llvm(result)}, ptr ${slot}`);
     // Taken out, so a drop of the frame doesn't drop it again.
     if (slot === keptSlot)
@@ -1987,6 +2011,13 @@ export class Statements<H extends CodegenHost> {
 
   // A value tested where it has no place of its own.
   private unplaced(this: Mut<this>, e: Ref<Expr>): Subject {
+    const type = this.host.valueType(e);
+    if (!this.host.known.has(e) && this.host.tables.typing.changesApart(type)) {
+      const at = this.host.borrowed(e, type);
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${at}`);
+      return { v, at, whole: undefined };
+    }
     return { v: this.host.value(e, false), at: undefined, whole: undefined };
   }
 

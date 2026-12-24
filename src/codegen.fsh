@@ -75,6 +75,8 @@ import {
   type Type,
   type TypeRecord,
   readsFrom,
+  bare,
+  redundantBang,
   shortened,
 } from "./typing.fsh";
 import { NodeMap, NodeSet, walk, walkWhile } from "./nodes.fsh";
@@ -87,7 +89,7 @@ import {
   PlaceFaults,
   Places,
 } from "./places.fsh";
-import { assignedNames, closureAssigned } from "./flow.fsh";
+import { assignedNames, closureAssigned, patternNames } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough, type Uses } from "./callbacks.fsh";
 import {
   fileEnd,
@@ -225,6 +227,38 @@ const PURE_READS = new Set([
   "version",
 ]);
 
+// Whether what an arm of a match gives is one of `names`, or part of one.
+function givesOne(given: Ref<Expr>, names: Ref<string[]>): boolean {
+  switch (given.kind) {
+    case "ident":
+      return names.includes(given.name);
+    case "member":
+    case "index":
+      return givesOne(given.object, names);
+    case "nonNull":
+    case "as":
+    case "satisfies":
+    case "unsafe":
+      return givesOne(given.expr, names);
+    case "conditional":
+      return givesOne(given.then, names) || givesOne(given.else, names);
+    case "binary":
+      return givesOne(given.left, names) || givesOne(given.right, names);
+    case "match":
+      return given.arms.some(
+        (a) => a.body.kind !== "block" && givesOne(a.body, names),
+      );
+    // The reference a call gives may point into what it was lent.
+    case "call":
+      return (
+        givesOne(given.callee, names) ||
+        given.args.some((a) => givesOne(a, names))
+      );
+    default:
+      return false;
+  }
+}
+
 // Lowers a checked program to LLVM IR text. The module names no target triple, so clang uses the host's.
 // User functions live under `fsh.` so the C entry point `main` can wrap Fish's `main()`.
 // Release builds wrap on overflow; debug builds panic.
@@ -284,6 +318,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   self: ClassType | undefined;
   captured: Map<LocalId, string>;
   known: NodeMap<Expr, string>;
+  homes: Map<usize, [string, Type]>;
+  placing: usize | undefined = undefined;
   recording: Map<usize, Recording>;
   handlers: { label: string; slot: string; depth: usize; floor: usize }[];
   finallies: Region[];
@@ -335,11 +371,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // Set while an `Object.is` or `isDeepStrictEqual` compares: floats compare as SameValue does.
   sameValue: boolean;
   lending = false;
+  reading = false;
   // While an expression lent as a copy across a pause is evaluated: the frame field of the buffer
   // that keeps the copy, what has taken it, the words it holds, and the last copy made from the
   // one it holds, with its type.
   keeping: usize | undefined = undefined;
-  keepingTaken: "" | "borrowed" | "converted" = "";
+  keepingTaken: "" | "borrowed" | "converted" | "placed" = "";
   keepingWords: usize = 0;
   keepingLast: string = "";
   keepingLastType: Type = "void";
@@ -503,6 +540,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     // The value of an Option an optional chain's link has already evaluated, to read through.
     this.known = new NodeMap<Expr, string>();
+    this.homes = new Map<usize, [string, Type]>();
 
     // The parts of an assertion's condition being emitted whose values its failure shows.
     this.recording = new Map<usize, Recording>();
@@ -3585,6 +3623,16 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // gets a slot. A method that `owns` its object drops it: one in place is left empty, and one
   // in a slot is a copy of its own.
   receiver(this: Mut<this>, object: Ref<Expr>, owns: boolean): string {
+    return this.receiverOf(object, owns, false);
+  }
+
+  // `receiver` for a method that may change it when `mutable`.
+  receiverOf(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    owns: boolean,
+    mutable: boolean,
+  ): string {
     if (object.kind === "super") {
       const get2 = this.typeAt(object) as ClassType;
       return this.upcast("%this", this.self!, get2);
@@ -3612,6 +3660,21 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           pointer,
           this.tables.typing.rec(lent).to,
         );
+      }
+      const home = this.homes.get(object.id);
+      if (home !== undefined && this.evaluation().holdsMember(home[1], held))
+        return this.evaluation().narrowedPlace(home[0], home[1], held);
+      if (
+        home !== undefined &&
+        this.tables.typing.lower(home[1]) === this.tables.typing.lower(held)
+      )
+        return this.transfers().blockOf(home[0], home[1]);
+      const found = this.known.get(object);
+      if (found !== undefined && !owns && this.tables.typing.splits(held)) {
+        const from = this.typeAt(object)!;
+        const at = this.alloca(this.llvm(from));
+        this.emit(`store ${this.llvm(from)} ${found}, ptr ${at}`);
+        return this.conversions().lend(at, from, held);
       }
       if (this.evaluation().lendable(object, true)) {
         const stored = this.evaluation().stored(object);
@@ -3678,6 +3741,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.transfers().blockOf(address2, stored2);
     }
     const get5 = this.typeAt(object)!;
+    const at = owns ? undefined : this.placedAs(object, mutable);
+    if (at !== undefined) return at;
     this.sharesCopy(object, get5);
     const type = this.llvm(get5);
     const spilled = this.alloca(type);
@@ -3819,7 +3884,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const ref = this.recOf(to);
     const given = this.recOf(type);
     if (ref?.kind === "ref" && given?.kind !== "ref")
-      return this.borrowed(e, ref.to);
+      return this.borrowedAs(e, ref.to, ref.mutable);
     // A narrowed reference read at the type it was declared with is the pointer it holds.
     if (
       ref?.kind === "ref" &&
@@ -3855,9 +3920,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.tables.typing.optionRef(type) === undefined &&
       given?.kind !== "ref"
     ) {
-      const borrowed2 = this.borrowed(e, this.tables.typing.rec(lent).to);
+      const borrowed2 = this.borrowedAs(
+        e,
+        this.tables.typing.rec(lent).to,
+        this.tables.typing.rec(lent).mutable,
+      );
       return this.convert(borrowed2, lent, to!);
     }
+    // Read as a union that keeps it behind a pointer, a value a place holds is pointed at there.
+    const box =
+      to !== undefined && !consume
+        ? this.conversions().linkedAs(type, to)
+        : undefined;
+    const place = box !== undefined ? this.placed(e) : undefined;
+    if (place !== undefined) return this.convert(place, box!, to!);
     const result = this.known.get(e) ?? this.evaluate(e);
     // Nothing runs after a value of `never`, so it stands for any value at all.
     if (type === "never") return "undef";
@@ -3865,7 +3941,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // as what it became.
     if (to !== undefined && this.boxes(type, to)) {
       const boxed = this.convert(result, type, to);
-      if (!consume && this.arrays().fresh(e) && !this.known.has(e))
+      if (
+        !consume &&
+        !this.known.has(e) &&
+        (this.arrays().fresh(e) ||
+          (this.tables.typing.splits(type) && this.arrays().madeFresh(e)))
+      )
         this.pending.push({ v: boxed, type: to });
       return boxed;
     }
@@ -3948,9 +4029,314 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.deferred(heldAsSeveral(at.name, at));
   }
 
+  // Refuses to lend a `to` made from part of a `from` that holds a Cell, a Lock or an Atomic.
+  refusesCopy(this: Mut<this>, from: Type, to: Type): void {
+    const held =
+      this.tables.typing.holdsInterior(to) ??
+      this.tables.typing.holdsInterior(from);
+    const which =
+      held !== undefined ? this.tables.typing.rec(held).which : "Cell";
+    const kept =
+      which === "Cell"
+        ? "an 'Rc<{ n: Cell<i64> }>'"
+        : `a 'shared<{ n: ${which}<i64> }>'`;
+    const at = this.siteNow();
+    this.deferred(
+      catalogued(
+        "E0801",
+        "places.partLentAsCopy",
+        [
+          this.tables.typing.show(from),
+          this.tables.typing.show(to),
+          which,
+          kept,
+        ],
+        at === undefined ? 0 : at.start,
+        at === undefined ? 0 : at.end,
+      ),
+    );
+  }
+
+  placed(this: Mut<this>, e: Ref<Expr>): string | undefined {
+    return this.placedAs(e, false);
+  }
+
+  // Where what `e` gives lives, when it holds a Cell, a Lock or an Atomic a copy would keep apart:
+  // in its place, in the member a `!` or an `as` reads, or in whichever a choice gives. Undefined
+  // for a value made here, or one a copy loses nothing of. Lent as `mutable`, a part of a value made
+  // here lives inside it too, since the value still releases what the part holds.
+  private placedAs(
+    this: Mut<this>,
+    given: Ref<Expr>,
+    mutable: boolean,
+  ): string | undefined {
+    const e = bare(given);
+    const type = this.typeAt(e);
+    if (
+      type === undefined ||
+      this.isRef(type) ||
+      this.known.has(e) ||
+      (!this.tables.typing.changesApart(type) &&
+        (!mutable || !["member", "assign", "nonNull", "as"].includes(e.kind)))
+    )
+      return undefined;
+    if (this.evaluation().lendable(e, true)) {
+      const at = this.evaluation().address(e);
+      const stored = this.evaluation().stored(e);
+      return this.conversions().lend(at, stored, type);
+    }
+    // What a wrapper gives is its operand, as far as it is where the operand is.
+    const through = (cg: Mut<Codegen>, x: Ref<Expr>): string | undefined => {
+      if (cg.isRef(cg.typeAt(x)!)) return cg.borrowed(x, type);
+      const at = cg.placedAs(x, mutable);
+      const from = cg.typeAt(x)!;
+      return at === undefined
+        ? undefined
+        : cg.conversions().lend(at, from, type);
+    };
+    switch (e.kind) {
+      case "ident":
+        return this.constPlaced(e, type);
+      case "satisfies":
+        return through(this, e.expr);
+      case "unsafe":
+        return through(this, e.expr);
+      case "as":
+        return this.numbers().widens(e)
+          ? through(this, e.expr)
+          : this.narrowsUnion(e)
+            ? this.memberPlaced(e, e.expr, mutable)
+            : undefined;
+      case "nonNull":
+        return redundantBang(e)
+          ? through(this, e.expr)
+          : this.memberPlaced(e, e.expr, mutable);
+      case "assign":
+        return this.arrays().fixing(e.target, (cg) => {
+          cg.invocation().assign(e);
+          return cg.borrowed(e.target, type);
+        });
+      case "member":
+        return this.fieldPlaced(e, type, mutable);
+      case "conditional": {
+        if (!this.typed(e.then) || !this.typed(e.else)) return undefined;
+        const cond = this.value(e.cond, false);
+        const [then, otherwise] = [this.label(), this.label()];
+        this.numbers().branchOn(e.cond, cond, then, otherwise);
+        return this.chosen(
+          then,
+          (cg) => cg.borrowed(e.then, type),
+          otherwise,
+          (cg) => cg.borrowed(e.else, type),
+        );
+      }
+      case "binary": {
+        if (e.op !== "??") return undefined;
+        const option = this.valueType(e.left);
+        const lowered = this.tables.typing.lower(option);
+        if (!this.tables.typing.isOption(lowered)) return through(this, e.left);
+        const at = this.borrowed(e.left, option);
+        const v = this.temp();
+        this.emit(`${v} = load ${this.llvm(option)}, ptr ${at}`);
+        const none = this.conversions().holds(v, option as UnionType, ["null"]);
+        const [some, empty] = [this.label(), this.label()];
+        this.emit(`br i1 ${none}, label %${empty}, label %${some}`);
+        const held = this.tables.typing.unionType(
+          this.tables.typing
+            .rec(option as UnionType)
+            .members.filter((m) => m !== "null"),
+        );
+        const to = this.tables.typing.recOf(held);
+        return this.chosen(
+          some,
+          (cg) => {
+            const inner = cg.conversions().lend(at, option, held);
+            if (to?.kind !== "ref")
+              return cg.conversions().lend(inner, held, type);
+            const pointer = cg.temp();
+            cg.emit(`${pointer} = load ptr, ptr ${inner}`);
+            return cg.conversions().lend(pointer, to.to, type);
+          },
+          empty,
+          (cg) => cg.borrowed(e.right, type),
+        );
+      }
+      case "match":
+        // One whose arms pause keeps what they give in the frame, and a name an arm binds lives no
+        // longer than the arm.
+        return (this.resuming !== undefined &&
+          this.cur().frame!.matches.get(e) !== undefined) ||
+          e.arms.some(
+            (a) =>
+              a.body.kind !== "block" &&
+              givesOne(a.body, patternNames(a.pattern)),
+          )
+          ? undefined
+          : this.statements().lowerMatch(e, true, type);
+      default:
+        return undefined;
+    }
+  }
+
+  // Where a top-level const lives: its global.
+  private constPlaced(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type,
+  ): string | undefined {
+    const read = this.localAt(e) === undefined ? this.callOf(e) : undefined;
+    if (read === undefined) return undefined;
+    const body = this.bodyAt(read);
+    const lazily =
+      (body.comptime === undefined && body.name.startsWith("lazy ")) ||
+      this.runtimeConsts.has(read);
+    if (!lazily && body.comptime !== "const") return undefined;
+    if (body.comptime === "const" && body.start < STD_BASE)
+      this.ranComptime.add(this.current);
+    const held = this.inst(read).returns;
+    const at = lazily ? this.lazyRead(read) : this.constantGlobal(read);
+    return this.conversions().lend(at, held, type);
+  }
+
+  // Where the member a `!` or a narrowing `as` checks for lives, its operand having no place that
+  // keeps it: in the block the operand's value points to.
+  private memberPlaced(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    operand: Ref<Expr>,
+    mutable: boolean,
+  ): string | undefined {
+    const at = this.coerced(operand)
+      ? undefined
+      : this.placedAs(operand, mutable);
+    if (at !== undefined) {
+      const v = this.temp();
+      this.emit(`${v} = load ${this.llvm(this.typeAt(operand)!)}, ptr ${at}`);
+      this.known.set(exprKey(operand), v);
+    } else if (this.arrays().madeFresh(operand)) return undefined;
+    const outer = this.placing;
+    this.placing = operand.id;
+    const found = this.evaluation().evaluated(e);
+    this.placing = outer;
+    if (at === undefined) return found;
+    this.known.delete(operand);
+    const held = this.typeAt(e)!;
+    return this.tables.typing.changesApart(held)
+      ? found
+      : this.conversions().lend(at, this.typeAt(operand)!, held);
+  }
+
+  // Where a field of what has no place itself lives: in the slot a temporary is lent from, or
+  // where a choice or a `!` finds the object.
+  private fieldPlaced(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "member" }>>,
+    type: Type,
+    mutable: boolean,
+  ): string | undefined {
+    if (
+      this.arrays().madeFresh(e) ||
+      this.unwraps(e.object) ||
+      !this.typed(e.object) ||
+      this.places().neverHeld(e)
+    )
+      return undefined;
+    let holder = this.tables.typing.unfold(
+      this.referent(this.valueType(e.object)),
+    );
+    // A field a check narrowed may be stored as another type that fits what it is read as, which
+    // keeps the part somewhere of its own.
+    let own: string | undefined = undefined;
+    const from = this.places().seenThrough(e.object);
+    if (
+      from.kind === "member" &&
+      this.cur().narrowedFields?.has(from) === true &&
+      this.evaluation().lendable(from.object, true)
+    ) {
+      const stored = this.evaluation().stored(from);
+      const within = this.tables.typing.unfold(stored);
+      const held = this.kindOf(within);
+      if (
+        (held === "object" || held === "class") &&
+        this.tables.typing.field(within as ObjectType | ClassType, e.name) !==
+          undefined
+      ) {
+        holder = within;
+        const at = this.evaluation().address(from);
+        own = this.transfers().blockOf(at, stored);
+      }
+    }
+    const kind = this.kindOf(holder);
+    if (kind === "union") {
+      const kept = this.evaluation().sharedPlace(holder, e.name);
+      if (kept === undefined) return undefined;
+      const at = this.borrowedAs(e.object, holder, mutable);
+      const field = this.statements().sharedAddress(at, holder, holder, e.name);
+      return this.conversions().lend(field, kept, type);
+    }
+    if (kind !== "object" && kind !== "class") return undefined;
+    const at = own ?? this.borrowedAs(e.object, holder, mutable);
+    const field = this.temp();
+    const path = this.tables.typing
+      .fieldPath(holder as ObjectType | ClassType, e.name)
+      .map((i) => `i32 ${i}`)
+      .join(", ");
+    this.emit(
+      `${field} = getelementptr ${this.llvm(holder)}, ptr ${at}, i32 0, ${path}`,
+    );
+    const kept = this.tables.typing.field(
+      holder as ObjectType | ClassType,
+      e.name,
+    )!.type;
+    return this.conversions().lend(field, kept, type);
+  }
+
+  // Whichever of two addresses the branch taken gives. What a side makes lasts the statement.
+  private chosen(
+    this: Mut<this>,
+    first: string,
+    one: (cg: Mut<Codegen>) => string,
+    second: string,
+    other: (cg: Mut<Codegen>) => string,
+  ): string {
+    let kept: { slot: string; type: Type }[] = [];
+    const end = this.label();
+    const mark = this.pending.length;
+    this.startBlock(first);
+    const a = one(this);
+    this.transfers().hoistPending(mark, kept);
+    const aEnd = this.block;
+    this.emit(`br label %${end}`);
+    this.startBlock(second);
+    const b = other(this);
+    this.transfers().hoistPending(mark, kept);
+    const bEnd = this.block;
+    this.emit(`br label %${end}`);
+    this.startBlock(end);
+    const at = this.temp();
+    this.emit(`${at} = phi ptr [ ${a}, %${aEnd} ], [ ${b}, %${bEnd} ]`);
+    this.transfers().repushPending(kept);
+    return at;
+  }
+
   // A pointer to a value lent to a reference: where a place holding exactly that type lives,
   // or else a slot holding a copy converted to it.
   borrowed(this: Mut<this>, e: Ref<Expr>, to: Type): string {
+    return this.borrowedAs(e, to, false);
+  }
+
+  // `borrowed` for a reference that may change it when `mutable`.
+  borrowedAs(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    to: Type,
+    mutable: boolean,
+  ): string {
+    const given = this.typeAt(e)!;
+    if (this.isRef(given)) {
+      const pointer = this.evaluate(e);
+      return this.conversions().lend(pointer, this.referent(given), to);
+    }
     let direct = false;
     if (this.evaluation().lendable(e, true)) {
       const held = this.evaluation().stored(e);
@@ -3965,6 +4351,25 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.transfers().blockOf(address2, stored2);
     }
     const get2 = this.typeAt(e)!;
+    const shares =
+      this.tables.typing.changesApart(get2) || this.tables.typing.splits(to);
+    const at = shares || mutable ? this.placedAs(e, mutable) : undefined;
+    if (at !== undefined) {
+      const lent = this.conversions().lend(at, get2, to);
+      // One lent across a pause is where a reference in the frame points, with no copy to keep.
+      if (this.keeping !== undefined && this.keepingTaken === "")
+        this.keepingTaken = "placed";
+      return lent;
+    }
+    // A temporary that `to` keeps only some of, or one member of it, is lent from its own slot.
+    if (
+      this.tables.typing.lower(get2) !== this.tables.typing.lower(to) &&
+      (this.tables.typing.splits(get2) || this.tables.typing.splits(to)) &&
+      !this.transfers().keepsAll(get2, to)
+    ) {
+      const whole = this.borrowed(e, get2);
+      return this.conversions().lend(whole, get2, to);
+    }
     // A large member of `to`, lent from where it lives, is the pointer `to` keeps it as.
     if (
       this.kindOf(get2) === "object" &&
@@ -3980,11 +4385,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.sharesCopy(e, to);
     const slot = this.copySlot(to, true);
     const made = this.evaluate(e);
-    const fresh = this.arrays().fresh(e);
-    // Released as what it was made as, a temporary leaves the blocks this makes to the frame.
+    const fresh =
+      this.arrays().fresh(e) || (shares && this.arrays().madeFresh(e));
+    // Released as what it was made as, a temporary leaves the blocks this makes to the frame. One
+    // that changes apart from a copy moves instead.
     const whole =
       fresh &&
-      this.tables.typing.holdsRecursive(to) &&
+      (this.tables.typing.holdsRecursive(to) || (shares && get2 !== to)) &&
       this.transfers().keepsAll(get2, to);
     const converted = !fresh
       ? this.lentCopy(made, get2, to, slot)

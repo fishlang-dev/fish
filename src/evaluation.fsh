@@ -166,7 +166,7 @@ export class Evaluation<H extends CodegenHost> {
           return this.host.numberOf(held, from as UnionType, to as Numeric);
         }
         if (this.host.kindOf(from) === "union") {
-          const taken = this.host.fresh(e.expr);
+          const taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
           const v = this.host.value(e.expr, taken);
           const held = taken && this.holding(v, from);
           const declared = this.host.recOf(to);
@@ -334,7 +334,7 @@ export class Evaluation<H extends CodegenHost> {
             this.host.valueType(e.expr),
             this.host.typeAt(e)!,
           ];
-          const taken = this.host.fresh(e.expr);
+          const taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
           const v = this.host.value(e.expr, taken);
           if (from === to) return v;
           const held = taken && this.holding(v, from);
@@ -773,7 +773,7 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "assign":
-        return this.invocation().fixing(e.target, (cg) =>
+        return this.arrays().fixing(e.target, (cg) =>
           new Invocation(cg).assign(e),
         );
       case "yield":
@@ -816,7 +816,7 @@ export class Evaluation<H extends CodegenHost> {
           });
           return e.prefix ? result : old;
         }
-        return this.invocation().fixing(e.operand, (cg) => {
+        return this.arrays().fixing(e.operand, (cg) => {
           const old = cg.value(e.operand, false);
           const type = cg.typeAt(e)!;
           if (type === "bigint") {
@@ -1450,14 +1450,13 @@ export class Evaluation<H extends CodegenHost> {
     const type = this.host.typeAt(e);
     if (this.host.indexes(object)) {
       const held = this.host.referent(object) as ArrayType | FixedType;
+      const element = this.host.tables.typing.rec(held).element;
+      const at = this.arrays().element(e);
+      const box = new Conversions(this.host).linkedAs(element, type!);
+      if (box !== undefined) return this.host.convert(at, box, type!);
       const v = this.host.temp();
-      const line = `${v} = load ${this.host.llvm(this.host.tables.typing.rec(held).element)}, ptr ${this.arrays().element(e)}`;
-      this.host.emit(line);
-      return this.host.convert(
-        v,
-        this.host.tables.typing.rec(held).element,
-        type!,
-      );
+      this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
+      return this.host.convert(v, element, type!);
     }
     const s = this.transfers().operandBefore(e.object, e.index);
     const index = this.host.value(e.index, false);
@@ -1661,6 +1660,11 @@ export class Evaluation<H extends CodegenHost> {
     from: UnionType,
     to: Type,
   ): string {
+    if (this.host.placing === e.id) {
+      const at = this.host.alloca(this.host.llvm(from));
+      this.host.emit(`store ${this.host.llvm(from)} ${v}, ptr ${at}`);
+      return new Conversions(this.host).lend(at, from, to);
+    }
     const out = this.host.convert(v, from, to);
     if (this.host.fresh(e) && !this.host.known.has(e))
       this.transfers().freeBlocks(v, from, to);

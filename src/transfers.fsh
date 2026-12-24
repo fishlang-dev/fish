@@ -60,6 +60,13 @@ import {
   unwrappedConsume,
 } from "./emit.fsh";
 
+// Whether a place is a variable or a field below one, which nothing runs to find.
+function plainPath(given: Ref<Expr>): boolean {
+  const e = bare(given);
+  if (e.kind === "member") return plainPath(e.object);
+  return e.kind === "ident" || e.kind === "this";
+}
+
 // Ownership as emitted: what a value hands over or keeps, copies into places, moves out of
 // temporaries, drops, and Rust shims.
 export class Transfers<H extends CodegenHost> {
@@ -2163,6 +2170,35 @@ export class Transfers<H extends CodegenHost> {
     return this.host.convert(v, type, this.host.typeAt(e)!);
   }
 
+  // The Option a link of an optional chain reads through. One in a place that running code finds,
+  // as an element's or a field of what a call gives, is found once, for what reads it and for the
+  // receiver a method changes there.
+  private chainBase(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    option: UnionType,
+  ): string {
+    const pure = plainPath(object);
+    let at: string | undefined = undefined;
+    let stored: Type = option;
+    if (!pure && !this.host.known.has(object)) {
+      if (this.host.lendable(object, true)) {
+        at = this.host.address(object);
+        stored = this.host.stored(object);
+      } else at = this.host.placed(object);
+    }
+    if (at !== undefined) {
+      this.host.homes.set(object.id, [at, stored]);
+      const held = this.host.temp();
+      this.host.emit(`${held} = load ${this.host.llvm(stored)}, ptr ${at}`);
+      return this.host.convert(held, stored, option);
+    }
+    const raw = this.host.evaluate(object);
+    if (this.host.fresh(object))
+      this.host.pending.push({ v: raw, type: option });
+    return raw;
+  }
+
   // A link of an optional chain: empty when the Option it reads through is, and otherwise
   // `compute`, which reads what the Option holds. Its result is already the link's Option.
   link(
@@ -2172,9 +2208,7 @@ export class Transfers<H extends CodegenHost> {
     compute: (cg: Mut<H>) => string | undefined,
   ): string | undefined {
     const option = this.host.typeAt(object) as UnionType;
-    const raw = this.host.evaluate(object);
-    if (this.host.fresh(object))
-      this.host.pending.push({ v: raw, type: option });
+    const raw = this.chainBase(object, option);
     this.host.known.set(exprKey(object), raw);
     const type = this.host.typeAt(e);
     const lent = type !== undefined && this.host.tables.typing.holdsRef(type);
@@ -2202,6 +2236,7 @@ export class Transfers<H extends CodegenHost> {
     this.host.emit(`br label %${end}`);
     this.host.startBlock(end);
     this.host.known.delete(object);
+    this.host.homes.delete(object.id);
     let result: string | undefined = undefined;
     if (got !== undefined && type !== undefined && empty !== undefined) {
       result = this.host.temp();

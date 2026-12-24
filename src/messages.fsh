@@ -836,6 +836,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.lendReadOnly":
     "'{0}' is read-only here, so it can't be lent mutably as '{1}', which could change it",
   "expr.lendShorthand": "{0}: write '{1}: {1}' to lend '{1}' here",
+  "expr.lendThroughChoice":
+    "can't lend this mutably through a '{0}', which would lend a copy; lend it in each branch",
   "expr.lendThroughOption":
     "can't lend this mutably through '{0}', which would lend a copy; check '!== null' first and lend the variable",
   "expr.lengthSet":
@@ -931,7 +933,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.mutateChainedElement":
     "can't call '{0}' on an element read through '?.', which would change a copy; check the array with '!== undefined' first, then call it on the element",
   "expr.mutateConditional":
-    "can't call '{0}' on a '?:', which would change a copy; call it in each branch",
+    "can't call '{0}' on a '{1}', which would change a copy; call it in each branch",
   "expr.mutateThroughDyn":
     "'{0}' changes its object, and this one is read through a Dyn, which gives a copy; change it through a method",
   "expr.mutateThroughOption":
@@ -3095,6 +3097,8 @@ export const ENGLISH: Record<string, string> = {
     "cannot {0} '{1}' while {3} borrow '{2}' and are used later",
   "moves.conflictHoldersMutably":
     "cannot {0} '{1}' while {3} borrow '{2}' mutably and are used later",
+  "moves.conflictIndex":
+    "cannot {0} '{1}' while '{2}' is lent to {3} for this call; take the index into a 'const' first, which runs it before '{2}' is read",
   "moves.conflictLoopChanging":
     "cannot {0} '{1}' while a 'for...of' loop is changing '{2}'",
   "moves.conflictLoopReading":
@@ -4878,6 +4882,8 @@ export const ENGLISH: Record<string, string> = {
     "'var' belongs to the whole function, and here that matters: it is used outside the block it is declared in; rename or move it, then use 'let' or 'const'",
   "places.heldAsSeveral":
     "reaching the field '{0}' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's",
+  "places.partLentAsCopy":
+    "lending this '{0}' as a '{1}' would lend a copy of the {2} it holds, and a change made through the copy would be lost; take a '{0}' where it is lent to, or keep the {2} behind a pointer, as {3} does",
   "transfers.partOfNeverCopied":
     "converting a '{0}' to a '{1}', which keeps only some fields of a value that is never copied, is not supported yet; check which member it holds first, then convert that",
   "eval.noDefault":

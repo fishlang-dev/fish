@@ -171,7 +171,12 @@ export function needsDrop(
   const r = typing.recRef(type);
   // A pattern is a string, owned as one.
   if (r.kind === "handle" || r.kind === "pattern") return true;
-  if (r.kind === "union") return r.members.some((m) => needsDrop(typing, m));
+  // A member kept behind a pointer owns the block that points to.
+  if (r.kind === "union")
+    return r.members.some(
+      (m) =>
+        needsDrop(typing, m) || (r.unknown !== true && typing.keptWhole(m)),
+    );
   if (
     r.kind === "array" ||
     r.kind === "map" ||
@@ -627,6 +632,34 @@ export class Places<I extends Instance> {
     return e;
   }
 
+  // What a path of fields and elements is read out of, when that may run something or choose between
+  // places. Undefined for a path from a variable or `this`.
+  pathStart<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+  ): Ref<Expr, A> | undefined {
+    let e: Ref<Expr, A> = this.seenThrough(given);
+    for (;;) {
+      const at = e;
+      if (at.kind === "member") {
+        if (at.optional || this.instance.calls.has(e)) return e;
+        e = this.seenThrough(partOf(e));
+      } else if (at.kind === "index") {
+        const held = this.valueType(at.object);
+        if (at.optional || !this.indexes(held)) return e;
+        e = this.seenThrough(partOf(e));
+      } else if (
+        (at.kind === "nonNull" || at.kind === "as") &&
+        this.typing.kindOf(this.instance.types.get(e)) !== "ref"
+      )
+        e = this.seenThrough(readsFrom(e));
+      else break;
+    }
+    return e.kind === "ident" || e.kind === "this" || e.kind === "super"
+      ? undefined
+      : e;
+  }
+
   // Whether a loop over a fixed array reads it where it lives, rather than from a copy the loop
   // owns. The move check, a frame's layout and codegen all ask here.
   loopsInPlace(this: Mut<this>, given: Ref<Expr>): boolean {
@@ -742,17 +775,18 @@ export class Places<I extends Instance> {
     }
     if (e.kind === "this") return true;
     if (unwraps) return true;
-    // A field of what a call's reference points at lives there, as one through a variable does.
-    if (through && e.kind === "call") {
+    // A field of what a reference points at lives there, whatever expression gives the reference.
+    if (through && e.kind !== "ident") {
       const given2 = this.typeOf(e);
       if (this.typing.kindOf(given2) === "ref") return true;
     }
     // An array's element lives in its buffer, wherever the array itself is; one read through
-    // `?.` may be no element at all.
+    // `?.`, its own or one before it in the chain, may be no element at all.
     const last = e;
     if (last.kind === "index") {
-      const indexed = this.valueType(partOf(last));
-      return !last.optional && this.indexes(indexed);
+      const from = partOf(last);
+      const indexed = this.valueType(from);
+      return !last.optional && !this.linked(from) && this.indexes(indexed);
     }
     // A JsValue read out of JS lives nowhere until the read makes it.
     if (this.instance.copiesOut.has(e)) return false;
@@ -761,6 +795,13 @@ export class Places<I extends Instance> {
     const type = this.instance.types.has(e) ? this.typeOf(e) : undefined;
     const declared = this.seen(this.arenas.localOf(local).type);
     return type === declared || this.typing.kindOf(type) !== "union";
+  }
+
+  // Whether an expression is an Option the next link of an optional chain reads through.
+  private linked(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (!this.instance.coercions.has(e)) return false;
+    const type = this.typeOf(e);
+    return this.typing.isOption(type);
   }
 
   // Whether an expression is a path of fields no check narrowed, each of an object or an instance,
@@ -928,6 +969,21 @@ export class Places<I extends Instance> {
     if (this.typing.kindOf(read) === "union") return false;
     const held = this.heldAs(e);
     return held !== undefined && inUnion(this.typing, held, read);
+  }
+
+  // Whether a check found in a field what its storage never holds, as an instance's caller may
+  // store it: what reads the field there never runs.
+  neverHeld(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (this.instance.narrowedFields?.has(e) !== true) return false;
+    const held = this.heldAs(e);
+    if (held === undefined) return false;
+    const type = this.typeOf(e);
+    const read = membersOf(this.typing, type);
+    return !membersOf(this.typing, held).some((h) =>
+      read.some((r) =>
+        this.typing.fits(this.typing.unboxed(h), this.typing.unboxed(r)),
+      ),
+    );
   }
 
   // What a field read is stored as, in the type its holder is stored as.

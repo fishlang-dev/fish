@@ -3,7 +3,7 @@ import assert from "std:assert";
 import { category, ofKind, typeofTest } from "./narrow.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { byteSize, placedParts, sizeOf, words } from "./sizes.fsh";
+import { byteSize, placedParts, pointsAt, sizeOf, words } from "./sizes.fsh";
 import { handsBlock } from "./places.fsh";
 import { isWasm } from "./target.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
@@ -954,8 +954,14 @@ export interface Slots extends Builder {
   lentSlot(this: Mut<this>, type: Type): string;
   // Refuses a copy lent across a pause that the frame can't keep.
   unkept(this: Mut<this>): void;
+  // Refuses to lend a `to` made from part of a `from` that holds a Cell, a Lock or an Atomic.
+  refusesCopy(this: Mut<this>, from: Type, to: Type): void;
   // The frame field of the buffer keeping the copy being made, lent across a pause.
   keeping: usize | undefined;
+  // Whether what is being converted is only read, so a copy made of it is never changed.
+  reading: boolean;
+  // `v` as a `to` nothing will drop, so the blocks codegen alone makes for it are in the frame.
+  lentConvert(this: Mut<this>, v: string, from: Type, to: Type): string;
   // `v`, a `from` some place holds, as the `to` that `slot` is about to lend it as.
   lentCopy(
     this: Mut<this>,
@@ -1204,7 +1210,13 @@ export class Conversions<H extends Slots> {
         return String(this.host.tables.typing.isSubclass(type, c));
       let sub: Type[] = [];
       for (const m of this.membersOf(type))
-        if (this.host.tables.typing.isSubclass(m, c)) sub.push(m);
+        if (
+          this.host.tables.typing.isSubclass(
+            this.host.tables.typing.unboxed(m),
+            c,
+          )
+        )
+          sub.push(m);
       return this.holds(v, type as UnionType, sub);
     }
     if (e.op !== "===" && e.op !== "!==") return undefined;
@@ -1495,7 +1507,8 @@ export class Conversions<H extends Slots> {
             "fixed",
             "map",
             "dyn",
-          ].includes(this.kindOf(m)))
+            "interior",
+          ].includes(this.kindOf(this.host.tables.typing.unboxed(m))))
       )
         continue;
       if (empty || literalOf(this.host.tables.typing, m) === undefined)
@@ -1615,6 +1628,8 @@ export class Conversions<H extends Slots> {
         this.host.emit(
           `${at} = getelementptr ${this.ll(of)}, ptr ${part}, i32 0, ${path}`,
         );
+        const box = this.linkedAs(type, to);
+        if (box !== undefined) return this.convert(at, box, to);
         this.host.emit(`${read} = load ${this.ll(type)}, ptr ${at}`);
         return this.convert(read, type, to);
       }
@@ -1958,6 +1973,15 @@ export class Conversions<H extends Slots> {
     if (this.host.tables.typing.sameBlock(from, to)) return v;
     const fromBlock = this.blockOf(from);
     const toBlock = this.blockOf(to);
+    // Lent as less of itself, a block whose bytes can't be copied is still that block.
+    if (
+      this.host.lending &&
+      fromBlock !== undefined &&
+      toBlock !== undefined &&
+      this.host.tables.typing.splits(toBlock) &&
+      pointsAt(this.host.tables.typing, fromBlock, toBlock)
+    )
+      return v;
     // So does a union in a block of its own.
     const handed = handsBlock(this.host.tables.typing, from, to);
     if (fromBlock !== undefined && !handed && !this.within(from, to)) {
@@ -1969,6 +1993,12 @@ export class Conversions<H extends Slots> {
       // One codegen made, for a value only lent, is in the frame, as the value is.
       const framed =
         this.host.lending && this.host.tables.typing.unboxed(to) !== to;
+      if (
+        framed &&
+        !this.host.reading &&
+        this.host.tables.typing.splits(toBlock)
+      )
+        this.host.refusesCopy(from, toBlock);
       // A block on the stack is gone at a pause, which a copy kept across one would point at.
       if (framed && this.host.keeping !== undefined) this.host.unkept();
       const block = framed
@@ -2168,6 +2198,21 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${block} = load ptr, ptr ${v}`);
       return this.lend(block, of, to);
     }
+    // What a `Ref<T> | null` found to hold a reference points at is lent from where it lives.
+    const held = this.refTo(this.host.tables.typing.optionRef(from) ?? "null");
+    if (
+      held !== undefined &&
+      this.refTo(to) === undefined &&
+      !this.isUnion(to)
+    ) {
+      const at = this.host.temp();
+      this.host.emit(
+        `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
+      );
+      const place = this.host.temp();
+      this.host.emit(`${place} = load ptr, ptr ${at}`);
+      return this.lend(place, held, to);
+    }
     // An unknown narrowed to a number may hold another kind of number, converted on its way out.
     if (this.isUnion(from) && this.lendsPayload(from as UnionType, to)) {
       const at = this.host.temp();
@@ -2194,21 +2239,39 @@ export class Conversions<H extends Slots> {
         return this.lend(block, within, to);
       }
     }
+    const split = this.host.tables.typing.splits(from);
+    if (split && pointsAt(this.host.tables.typing, from, to)) return v;
     const slot = this.host.lentSlot(to);
     // A member the union `to` keeps behind a pointer is lent as that pointer, to where it is.
     const box =
       this.isUnion(to) && !this.isUnion(from)
-        ? this.boxHolding(to as UnionType, from)
+        ? (this.boxHolding(to as UnionType, from) ??
+          (split ? this.boxStarting(to as UnionType, from) : undefined))
         : undefined;
     let made: string;
     if (box !== undefined) made = this.convert(v, box, to);
     else {
+      // Lent as a type that holds none of what can't be copied, it is only read.
+      if (
+        this.host.tables.typing.splits(to) ||
+        (split && this.host.tables.typing.changesApart(to))
+      )
+        this.host.refusesCopy(from, to);
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(from)}, ptr ${v}`);
       made = this.host.lentCopy(loaded, from, to, slot);
     }
     this.host.emit(`store ${this.ll(to)} ${made}, ptr ${slot}`);
     return slot;
+  }
+
+  // The member of a union kept behind a pointer that `from` starts with.
+  boxStarting(this: Mut<this>, union: UnionType, from: Type): Type | undefined {
+    for (const m of this.membersOf(union)) {
+      const held = this.host.tables.typing.unboxed(m);
+      if (held !== m && pointsAt(this.host.tables.typing, from, held)) return m;
+    }
+    return undefined;
   }
 
   // Whether a union's payload is already a `to`: it holds `to`, or an object laid out alike,
@@ -2281,6 +2344,37 @@ export class Conversions<H extends Slots> {
         this.alike(typing.unboxed(m), to, new Map<string, boolean>()),
       )
     );
+  }
+
+  // The pointer an Option read by a link of an optional chain holds what a place keeps as: where
+  // it is, as a copy would change apart from it. Undefined where a copy is read.
+  linkedAs(type: Type, option: Type): Type | undefined {
+    return this.isUnion(option) && this.host.tables.typing.splits(type)
+      ? this.boxHolding(option as UnionType, type)
+      : undefined;
+  }
+
+  // `v`, read from a place that still holds it, as a `to`. The blocks unions in it keep members
+  // behind pointers in are in the frame, as nothing frees them.
+  readAs(this: Mut<this>, v: string, from: Type, to: Type): string {
+    const splits = this.host.tables.typing.splits(from);
+    if (!splits) return this.convert(v, from, to);
+    this.host.reading = true;
+    let read = "";
+    const into: Type[] = this.isUnion(to)
+      ? this.host.tables.typing.membersFor(from, to as UnionType)
+      : [];
+    const held =
+      into.length === 1 ? this.host.tables.typing.unboxed(into[0]!) : undefined;
+    if (held !== undefined && held !== into[0]!) {
+      if (this.host.keeping !== undefined) this.host.unkept();
+      const block = this.host.alloca(this.ll(held));
+      const inner = this.host.lentConvert(v, from, held);
+      this.host.emit(`store ${this.ll(held)} ${inner}, ptr ${block}`);
+      read = this.convert(block, into[0]!, to);
+    } else read = this.host.lentConvert(v, from, to);
+    this.host.reading = false;
+    return read;
   }
 
   // Whether two types are laid out alike: a union holding itself keeps its own records for

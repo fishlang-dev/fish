@@ -41,6 +41,7 @@ import {
   type Body,
   type ClassInfo,
 } from "./arenas.fsh";
+import { patternNames } from "./flow.fsh";
 import { typeofTest } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
@@ -71,6 +72,7 @@ import {
   unnarrowed,
   valueParam,
   writtenEmpty,
+  rootName,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 
@@ -1057,7 +1059,7 @@ export class Receivers<C extends Context> {
       throw catalogued(
         "E0212",
         "expr.mutateConditional",
-        [name],
+        [name, "?:"],
         object.start,
         object.end,
       );
@@ -1067,7 +1069,9 @@ export class Receivers<C extends Context> {
     if (through !== undefined)
       throw catalogued(
         "E0212",
-        "expr.mutateThroughOption",
+        through === "?:" || through === "match"
+          ? "expr.mutateConditional"
+          : "expr.mutateThroughOption",
         [name, through],
         object.start,
         object.end,
@@ -1162,8 +1166,8 @@ export class Receivers<C extends Context> {
     return this.ctx.tables().typing.sameLowered(from, to);
   }
 
-  // The `!` or `??` a place is read through, if any, which gives a copy of what the place holds,
-  // so a change through it would be lost. A temporary has no place to change.
+  // The `!`, `??`, `?:` or `match` a place is read through, if any, which gives a copy of what the
+  // place holds, so a change through it would be lost. A temporary has no place to change.
   copied(
     this: Mut<this>,
     given: Ref<Expr>,
@@ -1190,6 +1194,10 @@ export class Receivers<C extends Context> {
         return this.element(e) ? this.copied(e.object, through) : undefined;
       case "nonNull":
         return this.copied(e.expr, redundantBang(e) ? through : "!");
+      case "satisfies":
+        return this.copied(e.expr, through);
+      case "unsafe":
+        return this.copied(e.expr, through);
       case "as": {
         const coerced = this.ctx.held().coercions.get(e.expr);
         const from =
@@ -1208,13 +1216,29 @@ export class Receivers<C extends Context> {
         return left !== undefined ? left : this.copied(e.right, "??");
       }
       case "conditional": {
+        const by = through ?? "?:";
         const then = this.ctx.held().types.has(e.then)
-          ? this.copied(e.then, through)
+          ? this.copied(e.then, by)
           : undefined;
         if (then !== undefined) return then;
         return this.ctx.held().types.has(e.else)
-          ? this.copied(e.else, through)
+          ? this.copied(e.else, by)
           : undefined;
+      }
+      case "match": {
+        const by = through ?? "match";
+        for (const arm of e.arms) {
+          if (arm.body.kind === "block") continue;
+          // What the arm binds is part of the subject.
+          const root = rootName(arm.body);
+          const bound =
+            root !== undefined && patternNames(arm.pattern).includes(root);
+          const found = bound
+            ? this.copied(e.subject, by)
+            : this.copied(arm.body, by);
+          if (found !== undefined) return found;
+        }
+        return undefined;
       }
       case "this":
         return through;
@@ -1224,8 +1248,13 @@ export class Receivers<C extends Context> {
           this.ctx.lookup(e.name, undefined) !== undefined
           ? through
           : undefined;
-      default:
-        return undefined;
+      default: {
+        // What a reference points at is a place too.
+        const type = this.ctx.held().types.get(e);
+        return type !== undefined && isRefType(this.typing(), type)
+          ? through
+          : undefined;
+      }
     }
   }
 
