@@ -2065,6 +2065,54 @@ export class Library<C extends Context> {
     });
   }
 
+  // A literal that is a tuple of what it holds, as an array pattern or a `Map` reads it.
+  /** @throws {CompileError} */
+  pairLiteral(this: Mut<this>, e: Ref<Expr>): Type {
+    const pair = this.pairType([cloneExpr(e)]);
+    return this.tupleLiteral(e, pair);
+  }
+
+  // The tuple type of literals taken apart alike: each position joins what they hold there, the
+  // literals nested in them position by position too.
+  /** @throws {CompileError} */
+  pairType(this: Mut<this>, rows: Ref<Expr[]>): ObjectType {
+    let columns: Expr[][] = [];
+    for (const row of rows) {
+      let i: usize = 0;
+      for (const x of this.tupleParts(row)) {
+        if (i === columns.length) columns.push([]);
+        if (x !== undefined) columns[i]!.push(cloneExpr(x));
+        i++;
+      }
+    }
+    let parts: Type[] = [];
+    for (const cells of columns) {
+      if (cells.every((x) => this.ctx.view().pairs.has(x))) {
+        parts.push(this.pairType(cells));
+        continue;
+      }
+      let types: Type[] = [];
+      let empty: Expr[] = [];
+      for (const x of cells) {
+        if (this.ctx.view().emptyRests.has(x)) {
+          empty.push(cloneExpr(x));
+          continue;
+        }
+        const read = this.ctx.value(x);
+        this.ctx.exprsState.once.add(x.id);
+        types.push(this.typing().widenLet(read));
+      }
+      if (types.length === 0) {
+        const before = this.ctx.tables().typing.unionType(parts.slice());
+        types.push(this.ctx.tables().typing.arrayType(before));
+      }
+      const joined = this.ctx.tables().typing.unionType(types);
+      for (const x of empty) this.ctx.expect(x, joined);
+      parts.push(joined);
+    }
+    return this.ctx.tables().typing.tupleType(parts);
+  }
+
   // The types a tuple literal's parts have, widened as a `let` widens them.
   /** @throws {CompileError} */
   partTypes(this: Mut<this>, e: Ref<Expr>): Type[] {

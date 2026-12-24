@@ -1125,17 +1125,13 @@ export class Operations<C extends Context> {
     const tuple = this.ctx.exprsState.tuples.get(e);
     if (tuple !== undefined) return this.library().tupleLiteral(e, tuple);
     // A pair in `new Map([[k, v]])` is a tuple of what it holds.
-    if (this.ctx.view().pairs.has(e)) {
-      let parts: Type[] = [];
-      for (const x of e.elements) {
-        if (x === undefined) continue;
-        const read = this.ctx.value(x);
-        const t = this.typing().widenLet(read);
-        this.ctx.exprsState.once.add(x.id);
-        parts.push(t);
-      }
-      const pair = this.ctx.tables().typing.tupleType(parts);
-      return this.library().tupleLiteral(e, pair);
+    if (this.ctx.view().pairs.has(e)) return this.library().pairLiteral(e);
+    if (this.ctx.view().pairLists.has(e)) {
+      let rows: Expr[] = [];
+      for (const x of e.elements) if (x !== undefined) rows.push(cloneExpr(x));
+      const row = this.library().pairType(rows);
+      const list = this.ctx.tables().typing.arrayType(row);
+      this.ctx.expect(e, list);
     }
     // `Array.of<T>(...)`: an array of T, its elements checked against it.
     const written = this.ctx.view().ofElements.get(e);

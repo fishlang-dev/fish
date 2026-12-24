@@ -2906,11 +2906,10 @@ export class Expressions<C extends Context> implements Union<C> {
       case "object": {
         const tuple = this.ctx.exprsState.tuples.get(e);
         if (tuple !== undefined) return this.library().tupleLiteral(e, tuple);
-        if (
-          (this.ctx.exprsState.shaped.has(e.id) ||
-            this.ctx.view().pairs.has(e)) &&
-          this.ctx.view().tupleLiterals.has(e)
-        ) {
+        const isTuple = this.ctx.view().tupleLiterals.has(e);
+        if (isTuple && this.ctx.view().pairs.has(e))
+          return this.library().pairLiteral(e);
+        if (isTuple && this.ctx.exprsState.shaped.has(e.id)) {
           const parts = this.library().partTypes(e);
           const shaped = this.library().shapedTuple(e, parts);
           return this.library().tupleLiteral(e, shaped);

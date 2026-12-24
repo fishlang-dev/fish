@@ -603,8 +603,13 @@ export type Tables = {
   filling: NodeSet<Expr>;
   // Calls whose trailing arguments have been packed into their rest parameter's array.
   packed: NodeSet<Expr>;
-  // The pairs of a `new Map([[k, v]])` given no types, each a tuple of what it holds.
+  // The pairs of a `new Map([[k, v]])` given no types, and the array literals an array pattern
+  // takes apart, each a tuple of what it holds.
   pairs: NodeSet<Expr>;
+  // The literals of those a loop's pattern takes apart, all tuples of one type.
+  pairLists: NodeSet<Expr>;
+  // The empty arrays the rest of such a pattern takes, typed by the elements before it.
+  emptyRests: NodeSet<Expr>;
   // The `FixedArray.filled` calls, by the fixed array each makes.
   fixedFills: NodeSet<Expr>;
   // `Array.from(fixed)` calls, an array of clones of a fixed array's elements.
@@ -987,6 +992,8 @@ export function newTables({
     filling: new NodeSet<Expr>(),
     packed: new NodeSet<Expr>(),
     pairs: new NodeSet<Expr>(),
+    pairLists: new NodeSet<Expr>(),
+    emptyRests: new NodeSet<Expr>(),
     fixedFills: new NodeSet<Expr>(),
     fixedArrays: new NodeSet<Expr>(),
     fixedFroms: new NodeSet<Expr>(),

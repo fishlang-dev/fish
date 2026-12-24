@@ -93,6 +93,29 @@ function restCopies(typing: Mut<Typing>, part: Type, rest: Ref<Pattern>): void {
   );
 }
 
+// A pattern and the literal it takes apart, rewritten so that each array literal is a tuple: the
+// ids of those, those of the empty arrays a rest takes, and how they nest, which rows taken apart
+// by one pattern have to share.
+type TakenApart = {
+  target: Pattern;
+  value: Expr;
+  pairs: usize[];
+  emptyRests: usize[];
+  shape: string;
+};
+
+function partsJoined(out: Mut<TakenApart>, inner: Ref<TakenApart>): void {
+  out.pairs.push(...inner.pairs);
+  out.emptyRests.push(...inner.emptyRests);
+  out.shape += inner.shape;
+}
+
+function clonedRest(
+  p: Ref<Extract<Pattern, { kind: "array" | "object" }>>,
+): Pattern | undefined {
+  return p.rest === undefined ? undefined : clonePattern(p.rest!);
+}
+
 // Destructuring: a `let`, an assignment or a loop's binding taken apart into the parts it reads
 // and writes, tuples looped over, and what an assignment settles.
 export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
@@ -1571,6 +1594,173 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     d: Ref<Declarator>,
     pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>,
   ): undefined {
+    if (d.init !== undefined && d.type === undefined) {
+      const apart = this.takenApart(pattern, d.init!);
+      if (apart.pairs.length > 0) {
+        this.pairsMarked(apart);
+        const { target, value } = apart;
+        const made: Declarator = { ...cloneDeclarator(d), init: value };
+        if (target.kind === "array" || target.kind === "object")
+          return this.destructuredFrom(s, made, target);
+      }
+    }
+    return this.destructuredFrom(s, d, pattern);
+  }
+
+  // An array literal under an array pattern is a tuple, as TypeScript reads one there, so each
+  // name takes its own element's type. What the pattern's rest takes, or its names after a
+  // spread, is an array of its own, last in the tuple: `[a, ...r] = [x, y, z]` is read as
+  // `[a, r] = [x, [y, z]]`. Only how the two are written decides it, which every instance of a
+  // generic function shares.
+  private takenApart(
+    this: Mut<this>,
+    p: Ref<Pattern>,
+    e: Ref<Expr>,
+  ): TakenApart {
+    let out: TakenApart = {
+      target: clonePattern(p),
+      value: cloneExpr(e),
+      pairs: [],
+      emptyRests: [],
+      shape: "",
+    };
+    if (p.kind === "object" && e.kind === "object") {
+      let props: PatternProp[] = [];
+      let values: ObjectProp[] = [];
+      for (const x of e.props) values.push(cloneObjectProp(x));
+      for (const q of p.props) {
+        const at = values.findIndex(
+          (x) => x.kind === "property" && x.key === q.key,
+        );
+        const plain =
+          typeof q.key === "string" &&
+          at >= 0 &&
+          e.props.filter((x) => x.kind !== "property" || x.key === q.key)
+            .length === 1;
+        const x = plain ? cloneObjectProp(values[at as usize]!) : undefined;
+        if (x === undefined || x.kind !== "property") {
+          props.push(clonePatternProp(q));
+          continue;
+        }
+        const inner = this.takenApart(q.value, x.value);
+        partsJoined(out, inner);
+        props.push({ ...clonePatternProp(q), value: inner.target });
+        values[at as usize] = { ...x, value: inner.value };
+      }
+      if (out.pairs.length === 0) return out;
+      out.target = { ...p, props, rest: clonedRest(p) };
+      out.value = { ...e, props: values };
+      return out;
+    }
+    if (p.kind !== "array" || e.kind !== "array") return out;
+    if (e.elements.some((x) => x === undefined)) return out;
+    const spread = e.elements.findIndex((x) => x!.kind === "spread");
+    const fixed = spread < 0 ? e.elements.length : (spread as usize);
+    const named = p.elements.length;
+    const head = fixed < named ? fixed : named;
+    if (named === 0 || spread === 0) return out;
+    // An element the literal doesn't have panics as an array's does, unless a default stands in.
+    if (
+      spread < 0 &&
+      fixed < named &&
+      (p.rest !== undefined ||
+        p.elements
+          .slice(fixed as i64)
+          .some((q) => q !== undefined && q.kind !== "default"))
+    )
+      return out;
+    const at = { start: p.start, end: p.end };
+    let target = arrayPatternOf(p.id, at);
+    let value = arrayExprOf(e.id, { start: e.start, end: e.end });
+    for (let i: usize = 0; i < head; i++) {
+      const x: Ref<Expr> = e.elements[i]!;
+      if (p.elements[i] === undefined) {
+        target.elements.push(undefined);
+        value.elements.push(cloneExpr(x));
+        out.shape += ",";
+        continue;
+      }
+      const inner = this.takenApart(p.elements[i]!, x);
+      partsJoined(out, inner);
+      target.elements.push(inner.target);
+      value.elements.push(inner.value);
+      out.shape += ",";
+    }
+    if (p.rest === undefined && spread < 0) {
+      for (let i = head; i < named; i++)
+        target.elements.push(
+          p.elements[i] === undefined
+            ? undefined
+            : clonePattern(p.elements[i]!),
+        );
+      for (let i = head; i < fixed; i++) {
+        value.elements.push(cloneExpr(e.elements[i]!));
+        out.shape += ",";
+      }
+    } else {
+      let tail = arrayExprOf(nextId(this.host.cx.tables.ids), {
+        start: e.start,
+        end: e.end,
+      });
+      for (let i = head; i < e.elements.length; i++)
+        tail.elements.push(cloneExpr(e.elements[i]!));
+      if (tail.elements.length === 0) out.emptyRests.push(tail.id);
+      let rest: Pattern | undefined = clonedRest(p);
+      if (head < named) {
+        let names = arrayPatternOf(nextId(this.host.cx.tables.ids), at);
+        for (let i = head; i < named; i++)
+          names.elements.push(
+            p.elements[i] === undefined
+              ? undefined
+              : clonePattern(p.elements[i]!),
+          );
+        names.rest = rest;
+        this.host.cx.tables.restStarts.setId(names.id, head);
+        rest = names;
+      }
+      if (rest === undefined) {
+        value.elements.push(tail);
+      } else {
+        const inner = this.takenApart(rest, tail);
+        partsJoined(out, inner);
+        target.elements.push(inner.target);
+        value.elements.push(inner.value);
+      }
+      out.shape += "...";
+    }
+    out.shape = `[${out.shape}]`;
+    // The pattern is marked too, since a default may stand in for an element the tuple lacks.
+    out.pairs.push(value.id);
+    out.pairs.push(target.id);
+    out.target = target;
+    out.value = value;
+    return out;
+  }
+
+  private pairsMarked(this: Mut<this>, apart: Ref<TakenApart>): void {
+    for (const id of apart.pairs) this.host.cx.tables.pairs.addId(id);
+    for (const id of apart.emptyRests) this.host.cx.tables.emptyRests.addId(id);
+  }
+
+  // Whether a pattern's part reads a value held only for the pattern, through nothing but tuples,
+  // so an array in it may be taken apart as a temporary is.
+  private heldPart(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "index") return false;
+    const object: Ref<Expr> = e.object;
+    const t = this.host.types().get(object);
+    if (t === undefined || !this.host.cx.tables.typing.isTuple(t)) return false;
+    return object.kind === "ident"
+      ? object.name.startsWith("[")
+      : this.heldPart(object);
+  }
+
+  /** @throws {CompileError} */
+  private destructuredFrom(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "let" }>>,
+    d: Ref<Declarator>,
+    pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>,
+  ): undefined {
     if (this.host.state.walking !== s.id)
       throw unsupported("unsupported.destructuringPatternsHere", pattern);
     // A place is read part by part where it is, so only the parts named move out of it, as in
@@ -1792,7 +1982,12 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           pattern.rest !== undefined)
       )
         throw unsupported("unsupported.patternsPastTupleRest", pattern);
-      if (pattern.elements.length > elements.length && many === undefined)
+      const paired = this.host.cx.tables.pairs.hasId(pattern.id);
+      if (
+        pattern.elements.length > elements.length &&
+        many === undefined &&
+        !paired
+      )
         throw catalogued(
           "E0117",
           "expr.tupleIndex",
@@ -1822,6 +2017,11 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         if (pattern.elements[i] === undefined) continue;
         const p: Ref<Pattern> = pattern.elements[i]!;
         const at = { start: p.start, end: p.end };
+        if (i >= elements.length && paired) {
+          if (p.kind === "default")
+            parts.push([clonePattern(p.target), cloneExpr(p.value), "null"]);
+          continue;
+        }
         // With a default, an element past the fixed ones may be missing, so it is read as
         // `.at(i)` on the rest, which an array pattern's default reads too.
         if (i >= elements.length && p.kind === "default") {
@@ -1966,11 +2166,15 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       }
     } else if (
       w?.kind === "array" &&
-      !inPlace &&
+      (!inPlace || this.heldPart(init)) &&
       !borrowed &&
       !this.host.cx.tables.typing.isCopy(w.element)
     ) {
-      let taken = this.takenParts(s.keyword, pattern, held);
+      const from = this.partFrom(source, indexes, held, {
+        start: pattern.start,
+        end: pattern.end,
+      });
+      let taken = this.takenParts(s.keyword, pattern, held, from);
       while (taken.length > 0) hoisted.push(taken.shift()!);
     } else if (w?.kind === "array") {
       const element = w.element;
@@ -2088,23 +2292,44 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           (global &&
             this.host.cx.tables.typing.holdsInterior(partType) !==
               undefined)) &&
-        target.kind === "ident" &&
         ((partInit.kind === "member" && !computed.has(partInit.id)) ||
           (partInit.kind === "index" &&
             (this.host.cx.tables.typing.isTuple(whole) ||
               (w?.kind === "array" &&
                 !this.host.cx.tables.typing.isCopy(w.element)))));
-      // Only a tuple's rest is made as an array literal, which its type keeps a tuple.
+      // A tuple's rest, made as an array literal, is kept a tuple by its type.
       const annotated =
-        partInit.kind === "array" ? this.tuplePreset(partType, at) : undefined;
+        partInit.kind === "array" &&
+        this.host.cx.tables.typing.isTuple(partType)
+          ? this.tuplePreset(partType, at)
+          : undefined;
+      const named = target.kind === "ident";
+      const nested = target.kind === "array" || target.kind === "object";
+      // A pattern inside one reads its part through a reference to it, so its names are lent too.
+      const through =
+        lent && nested && !this.host.cx.tables.typing.isCopy(partType)
+          ? patternText(target)
+          : undefined;
+      if (through !== undefined) {
+        const whole: Declarator = {
+          id: nextId(this.host.cx.tables.ids),
+          target: this.partName(through, at),
+          type: undefined,
+          init: cloneExpr(partInit),
+          ...at,
+        };
+        this.host.cx.tables.loopParts.add({ ...whole });
+        lets.push(letOf(nextId(this.host.cx.tables.ids), "const", whole, at));
+      }
       const declarator: Declarator = {
         id: nextId(this.host.cx.tables.ids),
         target,
         type: annotated,
-        init: partInit,
+        init:
+          through !== undefined ? this.host.partIdent(through, at) : partInit,
         ...at,
       };
-      if (lent) this.host.cx.tables.loopParts.add({ ...declarator });
+      if (lent && named) this.host.cx.tables.loopParts.add({ ...declarator });
       lets.push(
         letOf(nextId(this.host.cx.tables.ids), s.keyword, declarator, at),
       );
@@ -2131,8 +2356,10 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     keyword: "let" | "const" | "var" | "using" | "await using",
     pattern: Ref<Extract<Pattern, { kind: "array" }>>,
     held: string,
+    from: Expr,
   ): Stmt[] {
     let out: Stmt[] = [];
+    const first = this.host.cx.tables.restStarts.getById(pattern.id) ?? 0;
     const taken = `${held} taken`;
     const whole = { start: pattern.start, end: pattern.end };
     out.push(
@@ -2148,7 +2375,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
             ...whole,
           },
           type: undefined,
-          init: this.host.partIdent(held, whole),
+          init: from,
           ...whole,
         },
         whole,
@@ -2182,7 +2409,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
               kind: "nonNull",
               expr: shift,
               redundant: false,
-              reason: `index out of bounds: the array has no element at index ${i}`,
+              reason: `index out of bounds: the array has no element at index ${first + i}`,
               ...at,
             };
       const target =
@@ -2221,6 +2448,16 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       );
     }
     return out;
+  }
+
+  private partName(this: Mut<this>, name: string, at: Ref<Span>): Pattern {
+    return {
+      id: nextId(this.host.cx.tables.ids),
+      kind: "ident",
+      name,
+      start: at.start,
+      end: at.end,
+    };
   }
 
   private shiftOf(this: Mut<this>, taken: string, at: Ref<Span>): Expr {
@@ -2653,6 +2890,52 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
 
   /** @throws {CompileError} */
   loopPattern(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    d: Ref<Declarator>,
+    pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>,
+  ): Stmt {
+    const rows = this.rowsApart(s, pattern);
+    if (rows !== undefined) {
+      const { target, right } = rows;
+      if (target.kind === "array" || target.kind === "object")
+        return this.loopParts({ ...s, right }, d, target);
+    }
+    return this.loopParts(s, d, pattern);
+  }
+
+  // `for (const [a, b] of [[x, y], [z, w]])`: the literals written in place are tuples of one
+  // type, when the pattern takes them all apart alike.
+  private rowsApart(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    pattern: Ref<Pattern>,
+  ): { target: Pattern; right: Expr } | undefined {
+    if (s.kind !== "forOf" || s.right.kind !== "array") return undefined;
+    let right = arrayExprOf(s.right.id, {
+      start: s.right.start,
+      end: s.right.end,
+    });
+    let made: TakenApart[] = [];
+    for (const x of s.right.elements) {
+      if (x === undefined || x.kind !== "array") return undefined;
+      const apart = this.takenApart(pattern, x);
+      if (
+        apart.shape === "" ||
+        (made.length > 0 && made[0]!.shape !== apart.shape)
+      )
+        return undefined;
+      right.elements.push(cloneExpr(apart.value));
+      made.push(apart);
+    }
+    if (made.length === 0) return undefined;
+    for (const apart of made) this.pairsMarked(apart);
+    this.host.cx.tables.pairLists.addId(right.id);
+    return { target: made.shift()!.target, right };
+  }
+
+  /** @throws {CompileError} */
+  private loopParts(
     this: Mut<this>,
     s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
     d: Ref<Declarator>,
