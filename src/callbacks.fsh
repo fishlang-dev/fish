@@ -7,6 +7,7 @@ import {
   type Arenas,
   type InstanceId,
   type LocalId,
+  sameFunction,
 } from "./arenas.fsh";
 import { walk, walkWhile, type AnyNode } from "./nodes.fsh";
 import type { Expr, Param } from "./parser.fsh";
@@ -212,16 +213,6 @@ function usesOf(
   });
   // A parameter nothing uses is only dropped, which its pair does as well.
   return { ok: uses === calls && runs.size <= 1 && plain, to };
-}
-
-export function sameFunction(
-  arenas: Ref<Arenas>,
-  a: InstanceId,
-  b: InstanceId,
-): boolean {
-  const x = bodyOf(arenas, arenas.instanceOf(a));
-  const y = bodyOf(arenas, arenas.instanceOf(b));
-  return x.name === y.name && x.start === y.start;
 }
 
 // Whether the closure `c` captures the binding `of` of the body it is written in.

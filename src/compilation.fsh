@@ -562,6 +562,9 @@ export type Tables = {
   earlyReads: Map<usize, EarlyRead>;
   // Each expression on the path of what is called, changed, lent or looped over, by its id.
   placesActedOn: Set<usize>;
+  // Each default in a declaration's pattern whose part is never empty, so it was left out, by the
+  // pattern's id.
+  droppedDefaults: Set<usize>;
   timerMains: NodeSet<Declared>;
   // A nested function's calls of itself, which run with the calling closure's own captures.
   selfCalls: NodeSet<Expr>;
@@ -964,6 +967,7 @@ export function newTables({
     unwrapped: new Map<usize, Expr>(),
     earlyReads: new Map<usize, EarlyRead>(),
     placesActedOn: new Set<usize>(),
+    droppedDefaults: new Set<usize>(),
     timerMains: new NodeSet<Declared>(),
     selfCalls: new NodeSet<Expr>(),
     cCallbacks: new NodeMap<Expr, InstanceId>(),

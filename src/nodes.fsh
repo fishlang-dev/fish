@@ -1833,3 +1833,14 @@ export function holdsNode(
   });
   return hit;
 }
+
+// Whether a tree holds an await or a yield, in the functions written in it too.
+export function holdsPause(at: AnyNode): boolean {
+  return holdsNode(
+    at,
+    (n) =>
+      n.of === "expr" &&
+      (n.node.kind === "yield" ||
+        (n.node.kind === "unary" && n.node.op === "await")),
+  );
+}

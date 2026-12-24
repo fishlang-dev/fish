@@ -1856,12 +1856,13 @@ export class Operations<C extends Context> {
   /** @throws {CompileError} */
   orElse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type {
     const left = this.ctx.read(e.left);
-    // A destructuring default in a generic instance meets the Option its type parameter is, in a
-    // declaration too when the instance lowers a body of its own.
+    // A destructuring default in a generic instance meets the Option, or the null, its type
+    // parameter is, in a declaration too when the instance lowers a body of its own.
     const held = this.ctx.tables().typing.lower(left);
     const part =
       this.ctx.view().unusedDefaults.has(e) ||
-      (this.typing().kindOf(left) === "param" && this.typing().isOption(held));
+      (this.typing().kindOf(left) === "param" &&
+        (this.typing().isOption(held) || held === "null"));
     const option = part ? held : left;
     // A default a destructuring assignment adds is only for an Option's absence.
     // Its default is still checked, as TypeScript checks it.

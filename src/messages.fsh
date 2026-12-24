@@ -1090,6 +1090,8 @@ export const ENGLISH: Record<string, string> = {
     "'partitionPoint' takes a function telling whether an element comes before the point, like '(x) => x < 10'",
   "expr.pathString": "a path is a 'string', not '{0}'",
   "expr.patternNeverMatches": "this pattern can never match a '{0}'",
+  "expr.pauseMayChange":
+    "what this statement reads before this '{0}' may change while it waits, and can't be copied; give this value a name in a statement of its own first, as in 'const x = {0} ...;'",
   "expr.permitNoMethod":
     "'{0}' has no method '{1}'; dropping it gives its slot back",
   "expr.pipeReference":

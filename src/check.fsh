@@ -5,6 +5,7 @@ import {
   declareClass,
   inherited,
   inheritedId,
+  decided,
   instanceCopy,
   writtenCopy,
   freshNodes,
@@ -105,6 +106,7 @@ import {
   type Generated,
   type Ids,
   holdsNode,
+  holdsPause,
   someNode,
 } from "./nodes.fsh";
 import { boundNames } from "./scoping.fsh";
@@ -5898,7 +5900,11 @@ class Checker
     const ownClass = this.registry().classOf(owner).classId;
     const theirs = this.registry().bodiesOf(toClass);
     const mine = this.registry().bodiesOf(ownClass);
-    const bodyId = theirs[mine.indexOf(written) as usize]!;
+    // An instance checked on a copy of its own is found by the body it copied.
+    const listed = mine.includes(written)
+      ? written
+      : (this.tables.arenas.bodyOf(written).copyOf ?? written);
+    const bodyId = theirs[mine.indexOf(listed) as usize]!;
     const body = cloneSignature(this.tables.arenas.bodyOf(bodyId));
     let implicit: string[] = [];
     for (const i of this.instancing().implicitOf(bodyId).keys())
@@ -6931,9 +6937,10 @@ class Checker
     this.tables.arenas.setTree(tree, []);
   }
 
-  // Whether an instance's body holds a `!` whose redundancy the body as written decides, or a
-  // wrapper it decides whether to take off, and that isn't checked yet. It is checked before the instance: one check of a body inside another
-  // replaces nodes the outer check has recorded types for.
+  // Whether an instance's body holds a `!` whose redundancy the body as written decides, a wrapper
+  // it decides whether to take off, or a default it decides whether to leave out, and that isn't
+  // checked yet. It is checked before the instance: one check of a body inside another replaces
+  // nodes the outer check has recorded types for.
   /** @throws {CompileError} */
   private marksWait(this: Mut<this>, id: InstanceId): boolean {
     const f = bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id));
@@ -6945,9 +6952,10 @@ class Checker
     return holdsNode(
       { of: "stmts", node: this.tables.arenas.treeOf(tree) },
       (n) =>
-        n.of === "expr" &&
-        ((n.node.kind === "nonNull" && n.node.redundant === undefined) ||
-          wrapsPlace(n.node)),
+        (n.of === "expr" &&
+          ((n.node.kind === "nonNull" && n.node.redundant === undefined) ||
+            wrapsPlace(n.node))) ||
+        (n.of === "pattern" && n.node.kind === "default"),
     );
   }
 
@@ -7089,7 +7097,9 @@ class Checker
 
   // Keeps a generic body as written before its first check, when it holds closures: that check puts
   // what it lowered in the tree every instance shares. An instance of one some check started over
-  // on has a body of its own from the start.
+  // on has a body of its own from the start, and so has one of a body that pauses, since what is
+  // read before a pause is kept as the instance's own types need.
+  /** @throws {CompileError} */
   private keepsWritten(this: Mut<this>, id: InstanceId): void {
     const instance = this.tables.arenas.instanceOf(id);
     const f = bodyOf(this.tables.arenas, instance);
@@ -7102,7 +7112,9 @@ class Checker
     )
       return;
     const statements = this.tables.arenas.treeOf(tree);
+    const paused = holdsPause({ of: "stmts", node: statements });
     if (
+      paused ||
       holdsNode(
         { of: "stmts", node: statements },
         (n) =>
@@ -7111,6 +7123,7 @@ class Checker
       )
     )
       this.instancingState.written.set(tree, cloneStmts(statements));
+    if (paused) this.instancingState.startedOver.add(tree);
   }
 
   // Leaves the instances only a discarded pass over `root` asked for out of the program, unless a
@@ -7135,6 +7148,7 @@ class Checker
 
   // Has the next pass over a body decide everything again: what the pass before it replaced and
   // recorded is kept by its nodes' ids, so the next one reads the body as written, with fresh ids.
+  /** @throws {CompileError} */
   private startsOver(this: Mut<this>, id: InstanceId): void {
     const tree = bodyOf(
       this.tables.arenas,
@@ -7148,6 +7162,7 @@ class Checker
     ) {
       const statements = this.tables.arenas.takeTree(tree);
       const fresh = freshNodes(this.tables, statements, this.firstTypes);
+      if (written) this.instancingState.written.set(tree, cloneStmts(fresh));
       this.tables.arenas.setTree(tree, fresh);
       this.tables.rewrites.startOver(tree);
     } else if (written) this.ownBody(id, tree);
@@ -7196,12 +7211,23 @@ class Checker
     this.instancingState.pending = pending;
   }
 
-  // Gives an instance a copy of its body as written.
+  // Gives an instance a copy of its body as written, with what the body's definition decided for
+  // every instance.
+  /** @throws {CompileError} */
   private ownBody(this: Mut<this>, id: InstanceId, tree: TreeId): void {
     const body = this.tables.arenas.instanceOf(id).body;
-    const statements = cloneStmts(this.instancingState.written.get(tree)!);
+    const defines = this.writtenOf(id) === id;
+    let statements = cloneStmts(this.instancingState.written.get(tree)!);
+    if (!defines) decided(this.tables, statements);
     const own = writtenCopy(this.tables, body, statements, this.firstTypes);
     this.tables.arenas.instanceMut(id).body = own;
+    // What a definition decides is found by its nodes' ids, so later copies are made from its own.
+    if (defines) this.instancingState.written.set(tree, this.statementsOf(own));
+  }
+
+  private statementsOf(id: BodyId): Stmt[] {
+    const arenas: Ref<Arenas> = this.tables.arenas;
+    return cloneStmts(arenas.treeOf(arenas.bodyOf(id).tree));
   }
 
   // What a closure is to a body that only calls it: what it takes, gives and throws, whether it

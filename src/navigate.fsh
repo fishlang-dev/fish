@@ -1170,7 +1170,11 @@ function usedAs(
   for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
     const instance = arenas.instanceOf(i as InstanceId);
     if (!instance.concrete) continue;
-    const definition = definitions.get(instance.body);
+    // An instance checked on a copy of its own has the definition of the body it copied.
+    const copied = arenas.bodyOf(instance.body).copyOf;
+    const definition =
+      definitions.get(instance.body) ??
+      (copied !== undefined ? definitions.get(copied!) : undefined);
     if (definition !== undefined) {
       for (const [name, placeholder] of arenas.instanceOf(definition!)
         .bindings) {
