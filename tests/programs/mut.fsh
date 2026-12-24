@@ -1660,3 +1660,229 @@ function main(): void {
   pick(a)!.pile?.grow();
   console.log(a[0].pile?.xs.join("+") ?? "none");
 }
+// case: mut_read_through_a_choice_is_lent
+// A `Mut` read out of whichever holder a choice gives is lent by each holder it may be.
+// errors: 10
+// error: while 'm' borrows 'h.m' mutably and is used later
+// error: while 'm' borrows 'g.m' mutably and is used later
+// error: while 'seen' borrows 'h.m.rows[...]' and is used later
+// error: while 'seen' borrows 'h.m.rows[...]' and is used later
+// error: while 'm' borrows 'h.m' mutably and is used later
+// error: while 'w' borrows 'h' and is used later
+// error: while 'm' borrows 'h.m' mutably and is used later
+// error: while a 'for...of' loop is reading 'h.m.rows'
+// error: while 'h' is lent to 'forEach'
+// error: while 'm' borrows 'p' mutably and is used later
+class S {
+  rows: string[] = ["a".repeat(30), "c".repeat(30)];
+}
+type H = { m: Mut<S>; k: i64 };
+
+function clear(m: Mut<S>): void {
+  m.rows = [];
+}
+function first(s: Mut<S>, t: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  const m = (h.k > 0 ? h : g).m;
+  const seen: Ref<string> = h.m.rows[1];
+  clear(m);
+  console.log(seen);
+}
+function second(s: Mut<S>, t: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  const m = (h.k > 0 ? h : g).m;
+  const seen: Ref<string> = g.m.rows[1];
+  clear(m);
+  console.log(seen);
+}
+function passed(s: Mut<S>, t: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  const seen: Ref<string> = h.m.rows[1];
+  clear((h.k > 0 ? h : g).m);
+  console.log(seen);
+}
+function absent(s: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const none: H | null = null;
+  const seen: Ref<string> = h.m.rows[1];
+  clear((none ?? h).m);
+  console.log(seen);
+}
+function matched(s: Mut<S>, t: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  match (h.k > 0 ? h : g) {
+    case { m } => {
+      const seen: Ref<string> = h.m.rows[1];
+      m.rows = [];
+      console.log(seen);
+    },
+  };
+}
+function whole(s: Mut<S>, t: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  match (h.k > 0 ? h : g) {
+    case w => {
+      const seen: Ref<string> = h.m.rows[1];
+      clear((h.k > 0 ? h : g).m);
+      console.log(seen, w.k);
+    },
+  };
+}
+function kept(s: Mut<S>, t: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  const m = h.k > 0 ? (h.k > 1 ? g : h).m : g.m;
+  const seen: Ref<string> = h.m.rows[1];
+  m.rows = [];
+  console.log(seen);
+}
+function looped(s: Mut<S>, t: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  for (const row of (h.k > 0 ? h : g).m.rows) {
+    h.m.rows = [];
+    console.log(row);
+  }
+}
+function each(s: Mut<S>, t: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  (h.k > 0 ? h : g).m.rows.forEach((row) => {
+    h.m.rows = [];
+    console.log(row);
+  });
+}
+
+function unpacked(s: Mut<S>, t: Mut<S>): void {
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  let p: Mut<H> = h;
+  const c = p.k > 0;
+  const { m } = c ? p : g;
+  const seen: Ref<string> = p.m.rows[1];
+  m.rows = [];
+  console.log(seen);
+}
+
+function main(): void {
+  let s = new S();
+  let t = new S();
+  first(s, t);
+  second(s, t);
+  passed(s, t);
+  absent(s);
+  matched(s, t);
+  whole(s, t);
+  kept(s, t);
+  looped(s, t);
+  each(s, t);
+  unpacked(s, t);
+}
+// case: mut_named_twice_in_a_pattern
+// Both names an `@` gives reach the same `Mut`, so neither is read while the other may write.
+// errors: 4
+// error: cannot use 'w.m.rows[1]' while 'm' borrows 'w.m' mutably and is used later
+// error: cannot use 'w.m.rows[1]' while 'm' borrows 'w.m' mutably and is used later
+// error: cannot use 'a.rows[1]' while 'b' borrows 'a' mutably and is used later
+// error: cannot use 'w.h.m.rows[1]' while 'm' borrows 'w.h.m' mutably and is used later
+class S {
+  rows: string[] = ["a".repeat(30), "c".repeat(30)];
+}
+type H = { m: Mut<S> };
+type N = { h: H };
+
+function whole(h: Mut<H>): void {
+  match (h) {
+    case w @ { m } => {
+      const seen: Ref<string> = w.m.rows[1];
+      m.rows = [];
+      console.log(seen);
+    },
+  };
+}
+function tested(h: Mut<H>): void {
+  if (h matches w @ { m }) {
+    const seen: Ref<string> = w.m.rows[1];
+    m.rows = [];
+    console.log(seen);
+  }
+}
+function part(h: Mut<H>): void {
+  match (h) {
+    case { m: a @ b } => {
+      const seen: Ref<string> = a.rows[1];
+      b.rows = [];
+      console.log(seen);
+    },
+  };
+}
+function below(n: Mut<N>): void {
+  match (n) {
+    case w @ { h: { m } } => {
+      const seen: Ref<string> = w.h.m.rows[1];
+      m.rows = [];
+      console.log(seen);
+    },
+  };
+}
+
+function main(): void {
+  let s = new S();
+  let h: H = { m: s };
+  whole(h);
+  tested(h);
+  part(h);
+  let t = new S();
+  let n: N = { h: { m: t } };
+  below(n);
+}
+// case: mut_through_a_choice_changes
+class S {
+  n: i64 = 1;
+  rows: i64[] = [3, 4];
+}
+type H = { m: Mut<S>; k: i64 };
+
+function add(m: Mut<S>): void {
+  m.n += 5;
+}
+
+function main(): void {
+  let s = new S();
+  let t = new S();
+  let h: H = { m: s, k: 1 };
+  const g: H = { m: t, k: 2 };
+  const m = (h.k > 0 ? h : g).m;
+  h.k = 0;
+  add(m);
+  add((h.k > 0 ? h : g).m);
+  const same = (h.k > 0 ? h : h).m;
+  same.n += 1;
+  console.log(h.m.n, g.m.n, h.k);
+  const row = h.m.rows[0];
+  for (const x of (h.k > 0 ? h : g).m.rows) console.log(x + row + h.m.n);
+  match (h) {
+    case w @ { m } => {
+      m.n = 40;
+      console.log(w.m.n, w.k);
+    },
+  };
+  match (h.k > 0 ? h : g) {
+    case { m, k } => {
+      m.n += k;
+      console.log(h.m.n);
+    },
+  };
+  console.log(g.m.n);
+}
+// expect: 7 6 0
+// expect: 13
+// expect: 14
+// expect: 40 0
+// expect: 40
+// expect: 8
