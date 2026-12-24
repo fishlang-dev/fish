@@ -776,9 +776,10 @@ export class Operations<C extends Context> {
         : undefined;
     if (shared !== undefined) {
       this.loadThrough(e, object, through);
+      const read = this.expecting().readFrom(e.id, e.object, shared);
       return this.receivers().linked(e)
-        ? this.receivers().optional(shared, { start: e.start, end: e.end })
-        : shared;
+        ? this.receivers().optional(read, { start: e.start, end: e.end })
+        : read;
     }
     if (orKind === "class") this.expecting().cls(object as ClassType);
     // A dictionary's property is the entry under that key, as `o[k]` reads it.
@@ -1046,7 +1047,10 @@ export class Operations<C extends Context> {
       this.ctx.calls().set(e, instance);
     }
     if (!this.ctx.held().calls.has(e)) this.loadThrough(e, object, through);
-    const unfolded = this.ctx.tables().typing.unfolded(found.type);
+    const field = this.ctx.tables().typing.unfolded(found.type);
+    const unfolded = this.ctx.held().calls.has(e)
+      ? field
+      : this.expecting().readFrom(e.id, e.object, field);
     if (this.receivers().linked(e))
       return this.receivers().optional(unfolded, {
         start: e.start,

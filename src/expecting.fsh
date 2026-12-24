@@ -167,6 +167,8 @@ export class Expecting<C extends Context> {
   ctx: Mut<C>;
   // Above 0 while a pattern's later alternative is checked, whose names are the first's.
   aliasing: usize = 0;
+  // Whether the value being matched is reached through a shared reference.
+  readsShared = false;
 
   constructor(ctx: Mut<C>) {
     this.ctx = ctx;
@@ -205,6 +207,63 @@ export class Expecting<C extends Context> {
     const id = now.id;
     const off = bareOf(now);
     return off.id === id ? off : this.bare(off);
+  }
+
+  // Whether a checked place is reached through a shared reference, a `this` only read included.
+  sharedPlace(given: Ref<Expr>): boolean {
+    const now = this.ctx.view().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.sharedPlaceNow(now)
+      : this.sharedPlaceNow(given);
+  }
+
+  private sharedPlaceNow(e: Ref<Expr>): boolean {
+    const held = this.ctx.held().types.get(e);
+    if (held !== undefined) {
+      const typing = this.ctx.typing();
+      const ref = isRefType(typing, held) ? held : typing.optionRef(held);
+      if (ref !== undefined) return !typing.rec(ref).mutable;
+    }
+    switch (e.kind) {
+      case "member":
+        return !this.ctx.held().calls.has(e) && this.sharedPlace(e.object);
+      case "index":
+        return this.sharedPlace(e.object);
+      case "nonNull":
+      case "as":
+      case "satisfies":
+      case "unsafe":
+        return this.sharedPlace(e.expr);
+      case "this":
+      case "super":
+        return this.ctx.st.readsThis;
+      default:
+        return false;
+    }
+  }
+
+  // What `id`, a field or an element of `object`, is read as.
+  readFrom(this: Mut<this>, id: usize, object: Ref<Expr>, type: Type): Type {
+    const read = this.ctx.tables().typing.readShared(type);
+    if (read === type || !this.sharedPlace(object)) return type;
+    this.ctx.exprsState.readShared.add(id);
+    return read;
+  }
+
+  // Refuses to lend mutably a `Mut` read through a shared reference.
+  /** @throws {CompileError} */
+  lendsShared(this: Mut<this>, given: Ref<Expr>): void {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    if (now !== undefined) this.lendsSharedNow(now);
+    else this.lendsSharedNow(given);
+  }
+
+  /** @throws {CompileError} */
+  private lendsSharedNow(this: Mut<this>, e: Ref<Expr>): void {
+    if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies")
+      this.lendsShared(e.expr);
+    else if (this.ctx.exprsState.readShared.has(e.id))
+      this.ctx.changeable(e, "mutably borrow", false);
   }
 
   // An expression's value checked under what a condition proved: its value, or as an operand.
@@ -1182,6 +1241,7 @@ export class Expecting<C extends Context> {
       tbNow.rewrites,
       cloneExpr(e.subject),
     );
+    this.readsShared = !owning && this.sharedPlace(e.subject);
     let given: [Expr, Type][] = [];
     // Its arms may stop where nothing else is pending, and its subject stays where it was read
     // across the pause: a value it owns, or a place rooted at a variable.
@@ -1644,10 +1704,15 @@ export class Expecting<C extends Context> {
   pattern(
     this: Mut<this>,
     p: Ref<Pattern>,
-    type: Type,
+    declared: Type,
     borrowing: boolean,
     noMove: boolean,
+    shared = false,
   ): void {
+    if (shared) this.readsShared = true;
+    const type = this.readsShared
+      ? this.ctx.tables().typing.readShared(declared)
+      : declared;
     const whole = recOf(this.typing(), type);
     const members: Type[] =
       whole?.kind === "union" ? whole.members.slice() : [type];

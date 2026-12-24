@@ -1103,6 +1103,23 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     );
   }
 
+  // What a tuple's elements are read as from `place`, or from a value of type `held`.
+  private partsRead(
+    this: Mut<this>,
+    place: Ref<Expr> | undefined,
+    held: Type,
+    parts: Type[],
+  ): Type[] {
+    const shared =
+      place !== undefined
+        ? this.exprs().expecting().sharedPlace(place)
+        : isRefType(this.host.cx.tables.typing, held) &&
+          !this.host.cx.tables.typing.rec(held).mutable;
+    return shared
+      ? parts.map((t) => this.host.cx.tables.typing.readShared(t))
+      : parts;
+  }
+
   // The type a reference refers to, or the type itself.
   private referred(t: Type): Type {
     return isRefType(this.host.cx.tables.typing, t)
@@ -1663,12 +1680,15 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
             ...at,
           });
         }
+        const read = this.partsRead(
+          inPlace ? init : undefined,
+          destructuring,
+          elements.slice(pattern.elements.length as i64),
+        );
         parts.push([
           clonePattern(rest),
           left,
-          this.host.cx.tables.typing.tupleType(
-            elements.slice(pattern.elements.length as i64),
-          ),
+          this.host.cx.tables.typing.tupleType(read),
         ]);
       } else if (pattern.rest !== undefined) {
         const rest: Ref<Pattern> = pattern.rest!;
@@ -2144,8 +2164,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
   ): Stmt {
     const rest = this.host.cx.tables.typing.rec(tuple).rest;
     const fixed = this.host.cx.tables.typing.elementsOf(tuple);
-    let parts: Type[] = [...fixed];
-    if (rest !== undefined) parts.push(rest);
+    let whole: Type[] = [...fixed];
+    if (rest !== undefined) whole.push(rest);
+    const parts = this.partsRead(s.right, tuple, whole);
     if (this.host.cx.tables.typing.tailOf(tuple).length > 0)
       throw unsupported("unsupported.forOfOverTupleTail", s.right);
     if (parts.length === 0)

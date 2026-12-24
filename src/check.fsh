@@ -8039,6 +8039,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
               mutable: own.mutable || own.interior === true,
             }
           : undefined;
+    const seen = enclosing ?? own;
+    this.st.readsThis =
+      seen !== undefined &&
+      !seen.mutable &&
+      !seen.constructor &&
+      seen.owned !== true &&
+      seen.interior !== true;
     this.st.owning =
       this.f().closure !== undefined &&
       (this.f().async === true || this.f().closure!.move === true);
