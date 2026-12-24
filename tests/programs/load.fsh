@@ -83,3 +83,15 @@ function main(): void {
   const summary = { durations: [0.5, 0.6, 0.7, 0.705], seconds: 2.0, vusMax: 2, checks: [{ name: "status is 200", passes: 2, fails: 0 }, { name: "fast", passes: 1, fails: 1 }], errors: [{ message: "refused", count: 1 }] };
   console.log(report(summary));
 }
+// case: load_iteration_panics
+// expect: 1 2 no user 2
+// A panic in an iteration ends that user and is counted as an error; the run still ends.
+import { LoadError, run } from "std:load";
+async function main(): Promise<void> throws LoadError {
+  const n = shared({ c: new Atomic(0) });
+  const seen = n.clone();
+  const s = await run({ vus: 3 }, async () => {
+    if (seen.c.add(1) < 2) panic("no user");
+  });
+  console.log(s.durations.length, s.errors[0].count, s.errors[0].message, n.c.load() - 1);
+}

@@ -2844,6 +2844,22 @@ function httpsRedirect(port?: i64): ServeHandler {
 // std:health's /readyz fails while any is.
 const __serveDraining = new Atomic(0);
 
+// Uncounts a connection when its task ends. A panic in a streamed body comes in that task, whose
+// watcher still holds the connection, so it is shut for the client to see the body cut short.
+class __ServeCounted {
+  live: shared<{ count: Atomic<i64> }>;
+  conn: TcpStream;
+  over: boolean = false;
+  constructor(live: shared<{ count: Atomic<i64> }>, conn: TcpStream) {
+    this.live = live;
+    this.conn = conn;
+  }
+  [Symbol.dispose]() {
+    if (!this.over) this.conn.shutdown("both");
+    this.live.count.sub(1);
+  }
+}
+
 // serve's accept loop, until its stop signal, then the drain: ended closes once the last
 // connection has ended and the last requests' spans are sent.
 // With several listeners, each has a loop of its own, and the last to stop drains for them all.
@@ -6102,8 +6118,9 @@ class Http1 {
     try {
       mine.peer = conn.peerAddr().host;
     } catch (e) {}
+    using counted = new __ServeCounted(live, conn.clone());
     await serveConnection(conn, handler, host, stop, mine);
-    live.count.sub(1);
+    counted.over = true;
   }
 
   // A serve option's value, or its default when it isn't given; serve refuses a negative one.

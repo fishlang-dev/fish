@@ -846,7 +846,10 @@ async function reading(
 ): Promise<void> {
   let failure = "";
   try {
-    failure = await dispatch(stream, buffer, writer, state);
+    // A task of its own, so a panic over what the server sent still wakes everyone waiting.
+    failure = await spawn(
+      dispatch(stream, buffer, writer, state.clone()),
+    ).join();
   } catch (e) {
     failure = e.message;
   }
@@ -870,11 +873,12 @@ async function reading(
 // Reads the server's lines until it goes, handing out messages and answering PINGs; the error
 // that ended it, or "" when the connection simply closed.
 async function dispatch(
-  stream: Ref<TcpStream>,
-  buffer: Mut<u8[]>,
-  writer: Ref<Writer>,
-  state: Ref<shared<State>>,
+  stream: TcpStream,
+  start: u8[],
+  writer: Writer,
+  state: shared<State>,
 ): Promise<string> throws IoError | AbortError {
+  let buffer = start;
   while (true) {
     const l = await line(stream, buffer);
     if (l === null) return "";

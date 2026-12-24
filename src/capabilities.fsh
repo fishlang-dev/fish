@@ -147,7 +147,8 @@ const WRITTEN = [
   "__cbor",
   "__pack",
   "__prop",
-  "__actorStart",
+  "__actor",
+  "__Actor",
   "__FatalTextDecoder",
 ];
 

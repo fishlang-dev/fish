@@ -26,10 +26,11 @@ import { markGenerated } from "./warnings.fsh";
 
 // `@actor class C { ... }`, lowered as its macro round applies it. The class as written becomes
 // the actor's state, `C state`, a name no program can write, its methods taking `this` mutably.
-// `C` becomes the handle: its one field is the mailbox std's `__actorStart` serves on a task of
+// `C` becomes the handle: its fields are the mailbox std's `__actorStart` serves on a task of
 // its own, and each public method sends a job to it that takes the state, runs the method, sends
 // what it gave back to the caller and hands the state back. One job holds the state at a time,
 // so calls run one after another and the state needs no lock. Clones of a handle share the actor.
+// A call that panics ends the actor: it, the calls waiting and every later one panic in their callers.
 
 const STATE = "__ActorState";
 const RETURN = "__ActorReturn";
@@ -222,32 +223,22 @@ function isThis(p: Ref<Param>): boolean {
 }
 
 // The source of the handle's method forwarding `f`, the `i`th, its parameters given after parsing.
+// One giving nothing replies `true`.
 function forwardSource(f: Ref<Forwarded>, i: usize): string {
   const call = `${f.awaited ? "await " : ""}__actorSelf.${f.name}(${f.args})`;
-  if (f.gives === undefined) {
-    return `async ${f.name}(): Promise<void> {
-    const __actorReply = new Channel<boolean>(1);
-    const __actorBack = __actorReply.clone();
+  const nothing = f.gives === undefined;
+  const gives = nothing ? "boolean" : `${RETURN}${i}`;
+  return `async ${f.name}(): Promise<${nothing ? "void" : gives}> {
+    const __actorGot = new Channel<{ value: ${gives} }>(1);
+    const __actorReply = shared(new __ActorReply<${gives}>(__actorGot.clone()));
     await this.__actorJobs.send(async (__actorTaken: ${STATE}): Promise<${STATE}> => {
+      const __actorBack = __actorReply.clone();
       let __actorSelf = __actorTaken;
-      ${call};
-      __actorBack.close();
+      ${nothing ? `${call};\n      const __actorValue = true` : `const __actorValue = ${call}`};
+      __actorBack.ch.trySend({ value: __actorValue });
       return __actorSelf;
     });
-    await __actorReply.receive();
-  }`;
-  }
-  return `async ${f.name}(): Promise<${RETURN}${i}> {
-    const __actorReply = new Channel<{ value: ${RETURN}${i} }>(1);
-    const __actorBack = __actorReply.clone();
-    await this.__actorJobs.send(async (__actorTaken: ${STATE}): Promise<${STATE}> => {
-      let __actorSelf = __actorTaken;
-      const __actorValue = ${call};
-      await __actorBack.send({ value: __actorValue });
-      return __actorSelf;
-    });
-    const __actorGot = await __actorReply.receive();
-    return __actorGot!.value;
+    ${nothing ? "" : "return "}await __actorReplied<${gives}>(__actorGot, this.__actorEnd.clone());
   }`;
 }
 
@@ -268,8 +259,11 @@ function handleClass(
     methods.push(forwardSource(forwarded[i]!, i));
   const text = `class ${d.name ?? ""} {
   __actorJobs: Channel<(state: ${STATE}) => Promise<${STATE}>>;
+  __actorEnd: shared<__ActorEnd>;
   constructor() {
-    this.__actorJobs = __actorStart<${STATE}>(new ${STATE}(${ctorArgs}));
+    const __actorEnd = shared(new __ActorEnd());
+    this.__actorEnd = __actorEnd.clone();
+    this.__actorJobs = __actorStart<${STATE}>(new ${STATE}(${ctorArgs}), __actorEnd);
   }
   ${methods.join("\n  ")}
 }`;
