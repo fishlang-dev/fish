@@ -1205,6 +1205,8 @@ export class ExpressionsState {
   wroteOut = false;
   // Shorthands whose field wants a reference to all their variable holds, lent where it lives.
   lentWhole = new Set<usize>();
+  // Variables a lifted function takes and only reads, lent mutably without losing what is known.
+  keepsHeld = new Set<usize>();
   // The type each literal written where one is wanted meets, by the literal's id.
   meets = new Map<usize, Type>();
   // A typed array's `subarray` calls, each by the place it copies, which a write can't reach.

@@ -54,7 +54,7 @@ import {
 import { keyParts, leafOf } from "./keys.fsh";
 import { isRegexEscape, parsePattern } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
-import { inferredRef } from "./ownership.fsh";
+import { inferredRef, takesLocal } from "./ownership.fsh";
 import type { BodyId, ClassId, InstanceId, LocalId } from "./arenas.fsh";
 import { category, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import {
@@ -2399,7 +2399,7 @@ export class Expressions<C extends Context> implements Union<C> {
       .params.map((p) => cloneParam(p));
     arity(list.length, written, at);
     for (let i: usize = 0; i < list.length; i++) {
-      const type = argTypes[i]!;
+      const given = argTypes[i]!;
       const expected = params[i]!;
       if (
         isRefType(this.typing(), expected) &&
@@ -2407,7 +2407,8 @@ export class Expressions<C extends Context> implements Union<C> {
       )
         this.readOnlySubarray(list[i]!);
       const declared = cloneParam(written[i]!);
-      this.lendsLocal(list[i]!, type, targetBody, declared);
+      this.lendsLocal(list[i]!, given, targetBody, declared);
+      const type = this.handedOn(list[i]!, given, declared, expected);
       // An inferred reference takes what the owned parameter it stands for took, and is named as
       // that was written.
       if (inferredRef(declared) && isRefType(this.typing(), expected)) {
@@ -2425,8 +2426,29 @@ export class Expressions<C extends Context> implements Union<C> {
     }
   }
 
+  // A lifted function calling itself, or another beside it, hands on the reference it took a local
+  // through, whatever a check found there.
+  private handedOn(
+    this: Mut<this>,
+    a: Ref<Expr>,
+    given: Type,
+    p: Ref<Param>,
+    to: Type,
+  ): Type {
+    if (a.kind !== "ident" || !takesLocal(p)) return given;
+    const id = this.ctx.held().locals.getById(a.id);
+    if (
+      id === undefined ||
+      given === to ||
+      this.ctx.view().arenas.localOf(id).type !== to
+    )
+      return given;
+    this.ctx.types().set(a, to);
+    return to;
+  }
+
   // A function lifted out of a body may give a variable it takes from there another member, which
-  // a check before the call would no longer say.
+  // a check before the call would no longer say. One it only reads keeps what a check said of it.
   /** @throws {CompileError} */
   private lendsLocal(
     this: Mut<this>,
@@ -2437,7 +2459,11 @@ export class Expressions<C extends Context> implements Union<C> {
   ): void {
     if (a.kind !== "ident" || p.pattern.kind !== "ident") return;
     const replaces = this.ctx.view().arenas.bodyOf(target).replaces;
-    if (replaces === undefined || !replaces.includes(p.pattern.name)) return;
+    if (replaces === undefined) return;
+    if (!replaces.includes(p.pattern.name)) {
+      if (takesLocal(p)) this.ctx.exprsState.keepsHeld.add(a.id);
+      return;
+    }
     const id = this.ctx.held().locals.getById(a.id);
     if (id === undefined || this.ctx.view().arenas.localOf(id).type === type)
       return;
@@ -3770,8 +3796,9 @@ export class Expressions<C extends Context> implements Union<C> {
     return read === type ? undefined : read;
   }
 
-  // What the variable `e` names is declared as, when that is an Option of a reference in this
-  // instance, or any Option in an async function, and the shared reference `to` points at it.
+  // What the variable `e` names is declared as, when the reference `to` points at all of it: for a
+  // shared one, when that is an Option of a reference in this instance, and in an async function
+  // whatever it is, unless it holds a reference and `to` is mutable.
   private wholeOption(
     this: Mut<this>,
     e: Ref<Expr>,
@@ -3779,11 +3806,12 @@ export class Expressions<C extends Context> implements Union<C> {
   ): Type | undefined {
     if (e.kind !== "ident") return undefined;
     const r = recOf(this.typing(), to);
-    if (r?.kind !== "ref" || r.mutable) return undefined;
+    if (r?.kind !== "ref") return undefined;
     const target = this.ctx.tables().typing.lower(r.to);
     if (
-      this.typing().optionRef(target) === undefined &&
-      !(this.ctx.st.async && this.typing().isOption(target))
+      this.ctx.st.async
+        ? r.mutable && this.typing().holdsRef(target)
+        : r.mutable || this.typing().optionRef(target) === undefined
     )
       return undefined;
     const local = this.ctx.held().locals.getById(e.id);
@@ -3846,7 +3874,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // So does a variable holding an Option of a reference, where a reference to that whole Option
     // is wanted: the reference a check found in it has no such Option to point at. An async
-    // function lends any Option so, since it can't keep the copy.
+    // function lends any variable so, since it can't keep the copy.
     const whole = this.wholeOption(e, to);
     if (whole !== undefined && whole !== type) {
       this.ctx.types().set(e, whole);

@@ -627,7 +627,8 @@ export class Coercion<C extends Context> {
       !this.typing().holdsRef(lentType) &&
       this.ctx.tables().typing.sameLowered(lentType, this.typing().rec(to).to)
     ) {
-      this.ctx.lendsWhole(lentId, e);
+      if (!this.ctx.exprsState.keepsHeld.has(e.id))
+        this.ctx.lendsWhole(lentId, e);
       this.ctx.types().set(e, lentType);
       type = lentType;
     }
