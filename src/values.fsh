@@ -3808,8 +3808,8 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // What the variable `e`, narrowed to `type`, reads as where `to` wants what its reference was
-  // declared to point at, and it or `to` is an Option: the reference, still in the Option it is
-  // declared as unless a check found one there.
+  // declared to point at, and it, `to` or what it points at is an Option: the reference, still in
+  // the Option it is declared as unless a check found one there.
   private declaredReference(
     this: Mut<this>,
     e: Ref<Expr>,
@@ -3823,7 +3823,10 @@ export class Expressions<C extends Context> implements Union<C> {
     const local = this.ctx.held().locals.getById(e.id);
     if (local === undefined) return undefined;
     const declared = this.ctx.view().arenas.localOf(local).type;
-    const inOption = typing.optionRef(declared) !== undefined;
+    const r = typing.recOf(declared);
+    const inOption =
+      typing.optionRef(declared) !== undefined ||
+      (r?.kind === "ref" && typing.optionRef(r.to) !== undefined);
     if (!inOption && typing.optionRef(to) === undefined) return undefined;
     const held = this.heldReference(declared, to);
     const read = held !== undefined && option !== undefined ? declared : held;

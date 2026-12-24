@@ -462,6 +462,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Where each loan a closure takes by borrowing a variable starts: its environment points at the
   // variable itself, even one holding a reference.
   slotLoans = new Set<usize>();
+  // Where each loan of a place lent whole, as a reference to the `Ref<T> | null` it keeps, starts.
+  wholeLoans = new Set<usize>();
   // The holders of loops running a generator they own, which keeps what it borrows where no
   // resume of the frame reaches; true for a loop written as `yield*`.
   generatorLoops = new Map<LocalId, boolean>();
@@ -2943,9 +2945,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const field = this.metField(cx, literal, p.name);
     if (local === undefined || field === undefined) return;
     const ref = this.refMutability(cx, field);
-    const held = this.refMutability(cx, cx.tables.arenas.localOf(local).type);
+    const type = cx.tables.arenas.localOf(local).type;
+    const held = this.refMutability(cx, type);
+    const whole = this.optionWhole(cx, type, field);
     const place = this.key(cx, p);
-    if (place === undefined || ref === undefined || held === false) return;
+    if (whole) this.wholeLoans.add(p.start);
+    if (place === undefined || ref === undefined || (held === false && !whole))
+      return;
     out.push({ place, at: this.spot(cx, p), mutable: ref });
   }
 
@@ -3205,8 +3211,44 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A mutable reference or nothing passed on lends itself as a mutable reference does.
     const ref = this.refMutability(cx, lentAs ?? type);
     const held = this.heldMutably(cx, e);
-    if (place === undefined || ref === undefined || held === false) return;
+    const whole = this.lentWhole(cx, e, lentAs);
+    if (whole) this.wholeLoans.add(e.start);
+    if (place === undefined || ref === undefined || (held === false && !whole))
+      return;
     out.push({ place, at: this.spot(cx, e), mutable: ref });
+  }
+
+  // Whether the place `e` is lent whole, as `lentAs`.
+  lentWhole(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    lentAs: Type | undefined,
+  ): boolean {
+    if (lentAs === undefined || !this.isRef(cx, lentAs)) return false;
+    const at = this.places(cx).seenThrough(e);
+    const local = at.kind === "ident" ? this.localAt(cx, at) : undefined;
+    const kept =
+      local !== undefined
+        ? cx.tables.arenas.localOf(local).type
+        : this.storedType(cx, at);
+    return this.optionWhole(cx, kept, lentAs);
+  }
+
+  // Whether a place keeping a `Ref<T> | null` as `kept` is lent as a reference to that Option,
+  // which borrows the place itself, not only what the reference in it points to.
+  optionWhole(
+    cx: Mut<MoveCx<T, B, I>>,
+    kept: Type | undefined,
+    lentAs: Type,
+  ): boolean {
+    if (kept === undefined || !this.isRef(cx, lentAs)) return false;
+    const target = cx.tables.typing.lower(cx.tables.typing.rec(lentAs).to);
+    const held = cx.tables.typing.lower(kept);
+    return (
+      cx.tables.typing.optionRef(target) !== undefined &&
+      cx.tables.typing.optionRef(held) !== undefined
+    );
   }
 
   // Whether a call takes a source its returned reference borrows from by shared reference: the
@@ -4962,9 +5004,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
               field !== undefined &&
               this.isRef(cx, field.type) &&
               !this.isRef(cx, type)
-            )
+            ) {
+              if (this.optionWhole(cx, type, field.type))
+                this.wholeLoans.add(at.start);
               this.lend(cx, place, false, at, holder);
-            else if (cx.tables.typing.holdsRef(type)) {
+              if (cx.tables.typing.holdsRef(type))
+                this.inheritFrom(cx, holder, localId);
+            } else if (cx.tables.typing.holdsRef(type)) {
               const met = this.metField(cx, e, p.name);
               const shared = this.refMutability(cx, met) === false;
               if (this.isRef(cx, type) && cx.tables.typing.rec(type).mutable)
@@ -6810,7 +6856,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             !this.isRef(cx, type)
           )
             out.push(String(cx.tables.arenas.localOf(local).id));
-          else for (const q of this.heldBy(cx, local)) out.push(q);
+          for (const q of this.heldBy(cx, local)) out.push(q);
         }
         return out;
       }
@@ -6835,7 +6881,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const returned = this.throughReturned(cx, e, to);
       return returned !== undefined ? returned : [TEMPORARY];
     }
-    return this.within(cx, e);
+    let out = this.within(cx, e);
+    // `within` gives what a variable keeping a reference holds, not the variable.
+    const at = this.places(cx).seenThrough(e);
+    if (at.kind === "ident" && this.lentWhole(cx, at, to)) {
+      const place = this.key(cx, at);
+      if (place !== undefined) out.push(place);
+    }
+    return out;
   }
 
   // Where a field or element read through a reference a call gives lives: where that reference
@@ -6893,7 +6946,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (
         at !== apart &&
         l.holders.has(root) &&
-        !refs.has(l.place.split(".")[0]!)
+        (!refs.has(l.place.split(".")[0]!) || this.wholeLoans.has(l.start))
       )
         out.push(l.place);
     return out;

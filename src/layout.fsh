@@ -2013,14 +2013,22 @@ export class Conversions<H extends Slots> {
     }
     // A reference read where its value is wanted loads it; a mutable one lent as shared is the
     // same pointer.
-    // A reference going into a `Ref<T> | null` is its pointer, as the payload.
+    // A reference going into a `Ref<T> | null` is its pointer, as the payload, unless it points at
+    // such an Option, which is what is read.
     const fromTo = this.refTo(from);
     if (
       fromTo !== undefined &&
-      this.host.tables.typing.optionRef(to) === undefined
+      (this.host.tables.typing.optionRef(to) === undefined ||
+        (this.host.tables.typing.optionRef(fromTo) !== undefined &&
+          this.host.tables.typing.membersFor(from, to as UnionType).length ===
+            0))
     ) {
       const toTo = this.refTo(to);
-      if (toTo !== undefined) return this.lend(v, fromTo, toTo);
+      // A check that found a reference in such an Option reads that reference.
+      const taken =
+        this.host.tables.typing.optionRef(fromTo) !== undefined &&
+        this.host.tables.typing.optionRef(toTo) === undefined;
+      if (toTo !== undefined && !taken) return this.lend(v, fromTo, toTo);
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.ll(fromTo)}, ptr ${v}`);
       return this.convert(loaded, fromTo, to);
