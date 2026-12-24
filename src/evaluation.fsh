@@ -9,7 +9,7 @@ import {
   toFloat,
 } from "./comptime.fsh";
 import type { Expr, ObjectProp } from "./parser.fsh";
-import { Conversions } from "./layout.fsh";
+import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { makingProven } from "./nopanic.fsh";
 import {
@@ -25,6 +25,7 @@ import {
   isFloat,
   isInteger,
   redundantBang,
+  takenFrom,
   bare,
   type ClassType,
   type Integer,
@@ -362,6 +363,38 @@ export class Evaluation<H extends CodegenHost> {
           return this.narrowed(e.expr, v, union, to);
         }
         if (redundantBang(e)) return this.host.value(e.expr, false);
+        const array = takenFrom(e);
+        const element = this.host.tables.typing.lower(this.host.typeAt(e)!);
+        // An element that may be null can't say by being null that there was none.
+        if (
+          array !== undefined &&
+          (element === "null" ||
+            element === "void" ||
+            this.host.tables.typing.isOption(element))
+        ) {
+          const at = this.address(array);
+          const [lengthAt, length, none] = [
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+          ];
+          this.host.emit(
+            `${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`,
+          );
+          this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
+          this.host.emit(`${none} = icmp eq i64 ${length}, 0`);
+          new Lowering(this.host).panicIf(none, e.reason!, {
+            start: e.start,
+            end: e.end,
+          });
+          const fresh = this.host.fresh(e.expr);
+          const v = this.host.value(e.expr, fresh);
+          const [from, to] = [
+            this.host.valueType(e.expr),
+            this.host.typeAt(e)!,
+          ];
+          return this.host.convert(v, from, to);
+        }
         // An optional interface parameter a call left out is only ever empty.
         if (this.host.valueType(e.expr) === "null") {
           this.host.value(e.expr, false);

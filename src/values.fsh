@@ -32,6 +32,7 @@ import {
   type SharedType,
   type InteriorType,
   type InterfaceType,
+  takenFrom,
   type Typing,
 } from "./typing.fsh";
 import type {
@@ -2774,6 +2775,12 @@ export class Expressions<C extends Context> implements Union<C> {
           return this.interop().narrowedReturn(e.expr, e.narrows);
         const given = this.value(e.expr);
         if (this.coercion().redundant(e, given)) return given;
+        const array = takenFrom(e);
+        if (array !== undefined) {
+          const held = this.ctx.held().types.get(array)!;
+          const element = this.typing().rec(held as ArrayType).element;
+          return this.ctx.tables().typing.unfolded(element);
+        }
         const loaded = this.coercion().loaded(e.expr, given);
         // A value narrowed here past what its written check saw holds no Option to open.
         if (this.typing().isOption(loaded))
