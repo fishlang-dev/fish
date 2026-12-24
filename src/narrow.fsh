@@ -419,8 +419,9 @@ function split<H extends GuardHost>(
       : subject.kind === "member"
         ? host.pathKey(subject)
         : undefined;
-  const checked = host.typeChecked(subject);
-  if (key === undefined || checked === undefined) return nothing();
+  const written = host.typeChecked(subject);
+  if (key === undefined || written === undefined) return nothing();
+  const checked = borrowedOption(host.tables().typing, written) ?? written;
   // What earlier checks left of an Option read as declared, as `widelyLent` says.
   const holder = host.tables().typing.optionRef(checked);
   const known =
@@ -538,6 +539,19 @@ function split<H extends GuardHost>(
     option,
   );
   return positive ? { yes, no } : { yes: no, no: yes };
+}
+
+// The Option a `Ref<Ref<T> | null>` or `Mut` of one points at, which a check of it looks into. A
+// `Mut` in one is only lent, so it is read as a `Ref`.
+function borrowedOption(typing: Mut<Typing>, t: Type): Type | undefined {
+  const r = typing.recOf(t);
+  if (r?.kind !== "ref") return undefined;
+  const inside = typing.optionRef(r.to);
+  if (inside === undefined) return undefined;
+  const lent = typing.rec(inside);
+  if (!lent.mutable) return r.to;
+  const shared = typing.refType(lent.to, false, lent.life);
+  return typing.unionType([shared, "null"]);
 }
 
 // The members a type parameter among a union's stands for in an instance, where `test` asks what
