@@ -313,3 +313,769 @@ function bump(x: u8): u8 {
 function main() {
   console.log(bump(5));
 }
+// case: nopanic_alias_literal
+// error: may panic here: adding may overflow i64
+@noPanic
+function next(): i64 {
+  let n: i64 = 1;
+  if (n < 10) {
+    let box: { r: Mut<i64> } = { r: n };
+    box.r = 9223372036854775807;
+  }
+  return n + 1;
+}
+
+function main() {
+  console.log(next());
+}
+// case: nopanic_alias_conditional
+// error: may panic here: adding may overflow i64
+@noPanic
+function next(first: boolean): i64 {
+  let a: i64 = 1;
+  let b: i64 = 2;
+  {
+    let r: Mut<i64> = first ? a : b;
+    r = 9223372036854775807;
+  }
+  return a + 1;
+}
+
+function main() {
+  console.log(next(true));
+}
+// case: nopanic_alias_type_name
+// error: may panic here: adding may overflow i64
+type Count = Mut<i64>;
+
+@noPanic
+function fill(n: Count): void {
+  n = 9223372036854775807;
+}
+
+@noPanic
+function next(): i64 {
+  let n: i64 = 1;
+  fill(n);
+  return n + 1;
+}
+
+function main() {
+  console.log(next());
+}
+// case: nopanic_condition_changes
+// error: dividing may be by zero
+@noPanic
+function reset(n: Mut<i64>): boolean {
+  n = 0;
+  return true;
+}
+
+@noPanic
+function share(by: i64): i64 {
+  let n = by;
+  if (n > 0 && reset(n)) return 10 / n;
+  return 0;
+}
+
+function main() {
+  console.log(share(2));
+}
+// case: nopanic_finally_changes
+// error: outside a length of at least 0
+@noPanic
+function first(): i64 {
+  let xs: i64[] = [1];
+  if (xs.length < 1) return 0;
+  for (let i = 0; i < 2; i++) {
+    try {
+      continue;
+    } finally {
+      xs = [];
+    }
+  }
+  return xs[0];
+}
+
+function main() {
+  console.log(first());
+}
+// case: nopanic_assigned_value_changes
+// error: outside a length of at least 0
+@noPanic
+function clear(xs: Mut<i64[]>): i64 {
+  xs = [];
+  return 1;
+}
+
+@noPanic
+function set(xs: Mut<i64[]>): void {
+  if (xs.length > 0) xs[0] = clear(xs);
+}
+
+function main() {
+  let xs: i64[] = [1];
+  set(xs);
+}
+// case: nopanic_guard_changes
+// error: outside a length of at least 0
+@noPanic
+function clear(xs: Mut<i64[]>): boolean {
+  xs = [];
+  return false;
+}
+
+@noPanic
+function pick(v: i64): i64 {
+  let xs: i64[] = [1];
+  return match (v) {
+    case 1 if clear(xs) => 0,
+    case _ => {
+      const first = xs[0];
+      return first;
+    },
+  };
+}
+
+function main() {
+  console.log(pick(1));
+}
+// case: nopanic_truncated_check
+// error: outside a length of at least 1
+@noPanic
+function at(xs: Ref<i64[]>, i: i64): i64 {
+  if (i >= 0 && (i as u8 as usize) < xs.length) return xs[i as usize];
+  return 0;
+}
+
+function main() {
+  console.log(at([1], 256));
+}
+// case: nopanic_exact_cast_check
+// expect: 7
+@noPanic
+function at(xs: Ref<i64[]>, i: i64): i64 {
+  if (i >= 0 && (i as usize) < xs.length) return xs[i as usize];
+  return 0;
+}
+
+function main() {
+  console.log(at([7], 0));
+}
+// case: nopanic_dispose_parameter
+// error: 'h' may still hold a value here whose drop may panic
+class Handle {
+  id: i64 = 0;
+  [Symbol.dispose]() {
+    const xs: i64[] = [];
+    console.log(xs[0]);
+  }
+}
+
+@noPanic
+function id(h: Handle): i64 {
+  return h.id;
+}
+
+function main() {
+  console.log(id(new Handle()));
+}
+// case: nopanic_dispose_overwritten
+// error: assigning here drops the old value
+class Handle {
+  id: i64 = 0;
+  [Symbol.dispose]() {
+    const xs: i64[] = [];
+    console.log(xs[0]);
+  }
+}
+
+@noPanic
+function set(o: Mut<{ h: Handle }>, h: Handle): void {
+  o.h = h;
+}
+
+function main() {
+  let o = { h: new Handle() };
+  set(o, new Handle());
+}
+// case: nopanic_dispose_on_error
+// error: '[Symbol.dispose]' may panic
+class Handle {
+  id: i64 = 0;
+  [Symbol.dispose]() {
+    const xs: i64[] = [];
+    console.log(xs[0]);
+  }
+}
+
+@noPanic
+function check(bad: boolean): i64 throws string {
+  if (bad) throw "bad";
+  return 1;
+}
+
+@noPanic
+function pair(h: Handle): { h: Handle; n: i64 } throws string {
+  return { h, n: check(true) };
+}
+
+function main() {
+  try {
+    pair(new Handle());
+  } catch (e) {
+    console.log("caught");
+  }
+}
+// case: nopanic_dispose_shared
+// error: 'h' may still hold a value here whose drop may panic
+class Handle {
+  id: i64 = 0;
+  [Symbol.dispose]() {
+    const xs: i64[] = [];
+    console.log(xs[0]);
+  }
+}
+
+@noPanic
+function one(h: shared<Handle>): i64 {
+  return 1;
+}
+
+function main() {
+  console.log(one(shared(new Handle())));
+}
+// case: nopanic_dispose_passed_on
+// expect: 3
+// expect: closed
+// expect: closed
+class Handle {
+  id: i64 = 0;
+  [Symbol.dispose]() {
+    console.log("closed");
+  }
+}
+
+@noPanic
+function pass(h: Handle): Handle {
+  return h;
+}
+
+@noPanic
+function wrap(
+  h: Handle,
+  other: Handle | null,
+): { h: Handle; other: Handle | null; n: i64 } {
+  let kept = pass(h);
+  for (let i = 0; i < 2; i++) kept = pass(kept);
+  if (other === null) return { h: kept, other: null, n: 1 };
+  return { h: kept, other, n: 3 };
+}
+
+function main() {
+  const w = wrap(new Handle(), new Handle());
+  console.log(w.n);
+}
+// case: nopanic_dispose_proven
+// expect: 0
+class Handle {
+  id: i64 = 0;
+  [Symbol.dispose](this: Mut<this>) {
+    this.id = 0;
+  }
+}
+
+@noPanic
+function swap(o: Mut<{ h: Handle }>, h: Handle, spare: Handle): i64 {
+  o.h = h;
+  return spare.id;
+}
+
+function main() {
+  let o = { h: new Handle() };
+  console.log(swap(o, new Handle(), new Handle()));
+}
+// case: nopanic_equals
+// error: comparing these runs an 'equals' that can't be proven
+class Rule {
+  id: i64 = 1;
+  equals(o: Ref<Rule>): boolean {
+    const xs: i64[] = [];
+    return xs[0] === o.id;
+  }
+}
+
+@noPanic
+function same(a: Ref<Rule[]>, b: Ref<Rule[]>): boolean {
+  return a === b;
+}
+
+function main() {
+  console.log(same([new Rule()], [new Rule()]));
+}
+// case: nopanic_equals_proven
+// expect: true
+class Rule {
+  id: i64 = 1;
+  equals(o: Ref<Rule>): boolean {
+    return this.id === o.id;
+  }
+}
+
+@noPanic
+function same(a: Ref<Rule>, b: Ref<Rule>): boolean {
+  return a === b;
+}
+
+function main() {
+  console.log(same(new Rule(), new Rule()));
+}
+// case: nopanic_error_from
+// error: raising this error wraps it with a 'from' that can't be proven
+class DbError {
+  code: i64 = 1;
+}
+class ApiError implements From<DbError> {
+  code: i64;
+  constructor(code: i64) {
+    this.code = code;
+  }
+  static from(e: DbError): ApiError {
+    const codes: i64[] = [];
+    return new ApiError(codes[0]);
+  }
+}
+
+@noPanic
+function query(e: DbError): i64 throws DbError {
+  throw e;
+}
+
+@noPanic
+function serve(e: DbError): i64 throws ApiError {
+  return query(e);
+}
+
+function main() {
+  try {
+    serve(new DbError());
+  } catch (e) {
+    console.log("caught");
+  }
+}
+// case: nopanic_accessor_in_dyn
+// error: 'n' may be an accessor of the class this Dyn holds
+interface Counted {
+  n: i64;
+}
+class Late implements Counted {
+  get n(): i64 {
+    const xs: i64[] = [];
+    return xs[0];
+  }
+  set n(v: i64) {}
+}
+
+@noPanic
+function read(c: Ref<Dyn<Counted>>): i64 {
+  return c.n;
+}
+
+function main() {
+  const c: Dyn<Counted> = new Late();
+  console.log(read(c));
+}
+// case: nopanic_await_unproven
+// error: awaiting this runs code that may panic
+async function boom(): Promise<i64> {
+  const xs: i64[] = [];
+  return xs[0];
+}
+
+@noPanic
+async function wait(p: Promise<i64>): Promise<i64> {
+  return await p;
+}
+
+async function main(): Promise<void> {
+  console.log(await wait(boom()));
+}
+// case: nopanic_await_proven
+// expect: 3
+@noPanic
+async function one(n: i32): Promise<i32> {
+  return n;
+}
+
+@noPanic
+async function both(): Promise<i64> {
+  const later = one(1);
+  const now = await one(2);
+  return (now as i64) + ((await later) as i64);
+}
+
+async function main(): Promise<void> {
+  console.log(await both());
+}
+// case: nopanic_lazy_const
+// error: reading 'first' for the first time makes its value
+const first = lazy(() => {
+  const xs: i64[] = [];
+  return xs[0];
+});
+
+@noPanic
+function read(): i64 {
+  return first;
+}
+
+function main() {
+  console.log(read());
+}
+// case: nopanic_run_time_const
+// error: reading 'share' for the first time makes its value
+const count = process.argv.length;
+const share = 10 / (count - count);
+
+@noPanic
+function read(): usize {
+  return share;
+}
+
+function main() {
+  console.log(read());
+}
+// case: nopanic_run_time_const_proven
+// expect: true
+const count = process.argv.length;
+
+@noPanic
+function some(): boolean {
+  return count > 0;
+}
+
+function main() {
+  console.log(some());
+}
+// case: nopanic_union_ref_as
+// error: this 'as' panics when the union holds another member
+@noPanic
+function count(v: Ref<string | i64>): i64 {
+  return v as i64;
+}
+
+function main() {
+  console.log(count("a"));
+}
+// case: nopanic_bigint_unbounded
+// error: dividing may be by zero
+@noPanic
+function share(n: bigint): bigint {
+  return (
+    1n / (n - 3213876088517980551083924184682325205044405987565585670602752n)
+  );
+}
+
+function main() {
+  console.log(share(1n << 201n));
+}
+// case: nopanic_nullish_divisor
+// error: dividing may be by zero
+@noPanic
+function share(by: i64 | null, other: i64): i64 {
+  return 10 / (by ?? other);
+}
+
+function main() {
+  console.log(share(null, 0));
+}
+// case: nopanic_discarded_result
+// error: this value is dropped here, and its '[Symbol.dispose]' may panic
+class Handle {
+  id: i64 = 0;
+  [Symbol.dispose]() {
+    const xs: i64[] = [];
+    console.log(xs[0]);
+  }
+}
+
+@noPanic
+function pass(h: Handle): Handle {
+  return h;
+}
+
+@noPanic
+function lose(h: Handle): void {
+  pass(h);
+}
+
+function main() {
+  lose(new Handle());
+}
+// case: nopanic_equals_recursive
+// expect: true
+class Tree {
+  id: i64 = 1;
+  under: Tree[] = [];
+  equals(o: Ref<Tree>): boolean {
+    return this.id === o.id && this.under === o.under;
+  }
+}
+
+@noPanic
+function same(a: Ref<Tree>, b: Ref<Tree>): boolean {
+  return a === b;
+}
+
+function main() {
+  console.log(same(new Tree(), new Tree()));
+}
+// case: nopanic_truncated_length
+// expect: 3
+@noPanic
+function last(xs: Ref<i64[]>): i64 {
+  let out: i64 = 0;
+  for (let i: i32 = 0; i < (xs.length as i32); i++) out = xs[i as usize];
+  return out;
+}
+
+function main() {
+  console.log(last([1, 2, 3]));
+}
+// case: nopanic_bigint_shift
+// expect: 5n 40n 81n
+@noPanic
+function half(x: bigint): bigint {
+  return x >> 1n;
+}
+
+@noPanic
+function scaled(x: bigint): bigint {
+  if (x < 0n || x > 1000n) return 0n;
+  return x << 2n;
+}
+
+@noPanic
+function squared(x: bigint): bigint {
+  if (x < 0n || x > 1000n) return 0n;
+  return x ** 2n;
+}
+
+function main() {
+  console.log(half(10n), scaled(10n), squared(9n));
+}
+// case: nopanic_bigint_shift_unbounded
+// error: this shift may pass a bigint's largest size
+@noPanic
+function scaled(x: bigint, by: bigint): bigint {
+  return x << by;
+}
+
+function main() {
+  console.log(scaled(1n, 1n << 31n));
+}
+// case: nopanic_dispose_union_narrowed
+// expect: closed
+// expect: done
+class Handle {
+  id: i64 = 0;
+  [Symbol.dispose]() {
+    console.log("closed");
+  }
+}
+
+@noPanic
+function pass(v: Handle | i64): Handle | i64 {
+  if (v instanceof Handle) return v;
+  return v;
+}
+
+function main() {
+  pass(new Handle());
+  console.log("done");
+}
+// case: nopanic_lend_through_bang
+// error: '@noPanic' function 'share' may panic here
+@noPanic
+function zero(n: Mut<i64>): void {
+  n = 0;
+}
+
+@noPanic
+function share(v: i64 | null): i64 {
+  let n = v;
+  if (n === null || n < 1) return 0;
+  zero(n!);
+  return 10 / n;
+}
+
+function main() {
+  console.log(share(3));
+}
+// case: nopanic_write_through_bang
+// error: '@noPanic' function 'first' may panic here
+type Outer = { inner: { xs: i64[] } | null };
+
+@noPanic
+function first(o: Mut<Outer>): i64 {
+  if (o.inner !== null && o.inner.xs.length > 0) {
+    o.inner!.xs = [];
+    return o.inner.xs[0];
+  }
+  return 0;
+}
+
+function main() {
+  let o: Outer = { inner: { xs: [1] } };
+  console.log(first(o));
+}
+// case: nopanic_counter_lent_through_bang
+// error: '@noPanic' function 'count' may panic here
+@noPanic
+function fill(n: Mut<i64>): void {
+  n = 9223372036854775807;
+}
+
+@noPanic
+function count(xs: Ref<i64[]>): i64 {
+  let n: i64 = 0;
+  for (let i = 0; i < xs.length; i++) {
+    n++;
+    fill(n!);
+  }
+  return n;
+}
+
+function main() {
+  console.log(count([1, 2]));
+}
+// case: nopanic_default_before_case
+// error: '@noPanic' function 'pick' may panic here
+@noPanic
+function pick(k: i64): i64 {
+  let n: i64 = 1;
+  switch (k) {
+    default:
+      return n + 1;
+    case (n = 9223372036854775807):
+      return 0;
+  }
+}
+
+function main() {
+  console.log(pick(3));
+}
+// case: nopanic_places_proven
+// expect: 4
+// expect: 3
+// expect: 1
+type Outer = { inner: { xs: i64[] } | null };
+
+@noPanic
+function first(o: Ref<Outer>): i64 {
+  if (o.inner !== null && o.inner!.xs.length > 0) return o.inner.xs[0];
+  return 0;
+}
+
+@noPanic
+function set(n: Mut<i64>): void {
+  n = 3;
+}
+
+@noPanic
+function last(xs: Mut<i64[]>): i64 {
+  let out: i64 = 0;
+  for (let i: usize = 0; i < xs.length; i++) {
+    set(xs[i]);
+    out = xs[i];
+  }
+  return out;
+}
+
+@noPanic
+function pick(k: i64): i64 {
+  let n: i64 = 1;
+  switch (k) {
+    case 5:
+      return n;
+    default:
+      n = 2;
+    case (n = 7):
+      return n + 1;
+  }
+}
+
+function main() {
+  console.log(first({ inner: { xs: [4] } }));
+  let xs = [1, 2];
+  console.log(last(xs));
+  console.log(pick(5));
+}
+// case: nopanic_counter_lent_by_shorthand
+// error: '@noPanic' function 'count' may panic here
+@noPanic
+function count(xs: Ref<i64[]>, n: Mut<i64>): void {
+  n = 0;
+  for (let i = 0; i < xs.length; i++) {
+    n++;
+    let held: { n: Mut<i64> } = { n };
+    held.n = 9223372036854775807;
+  }
+}
+
+function main() {
+  let n = 1;
+  count([1, 2], n);
+  console.log(n);
+}
+// case: nopanic_after_pattern_through_bang
+// error: '@noPanic' function 'share' may panic here
+type Outer = { inner: { xs: i64[] } | null };
+
+@noPanic
+function share(o: Mut<Outer>, parts: i64): i64 {
+  if (o.inner !== null) [o.inner!.xs] = [[]];
+  return 10 / parts;
+}
+
+function main() {
+  let o: Outer = { inner: { xs: [1] } };
+  console.log(share(o, 0));
+}
+// case: nopanic_lend_either_keeps_others
+// expect: 3
+@noPanic
+function count(xs: Ref<i64[]>, a: Mut<i64[]>, b: Mut<i64[]>): i64 {
+  let n: i64 = 0;
+  for (let i: usize = 0; i + 1 < xs.length; i++) {
+    {
+      let either: Mut<i64[]> = xs[i] > 0 ? a : b;
+      either = [];
+    }
+    n = xs[i + 1];
+  }
+  return n;
+}
+
+function main() {
+  let a = [1];
+  let b = [2];
+  console.log(count([1, 2, 3], a, b));
+}
+// case: nopanic_lend_either
+// error: '@noPanic' function 'first' may panic here
+@noPanic
+function first(a: Mut<i64[]>, b: Mut<i64[]>, left: boolean): i64 {
+  if (b.length < 1) return 0;
+  {
+    let either: Mut<i64[]> = left ? a : b;
+    either = [];
+  }
+  return b[0];
+}
+
+function main() {
+  let a = [1];
+  let b = [2];
+  console.log(first(a, b, false));
+}

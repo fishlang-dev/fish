@@ -880,7 +880,19 @@ or more, a division or remainder by zero or of the least value by -1, an index o
 proof holds for debug builds, where overflow panics, so the mark means the same in release.
 
 A '@noPanic' function may call only other '@noPanic' functions, each proven on its own, and std's
-integer 'wrapping', 'checked' and 'saturating' methods, 'Math.min' and 'Math.max'.
+integer 'wrapping', 'checked' and 'saturating' methods, 'Math.min' and 'Math.max'. An 'await' must
+be of a '@noPanic' async function's promise.
+
+What the language calls by itself counts too: a '[Symbol.dispose]' as a value is dropped or
+overwritten, an 'equals' behind '===', a 'from' that wraps an error, the first read of a 'lazy'
+const. These can't be marked, so each is proven where it runs. A value whose disposer can't be
+proven may still pass through, as long as it is returned or handed on rather than dropped.
+A parameter only read can be taken as a 'Ref', which drops nothing.
+
+Reading a top-level const made on its first read, since it couldn't be computed while compiling,
+is refused by 'fishc build'; 'fishc check' doesn't compute consts, so it doesn't report it.
+
+What a check proved is forgotten once the value is changed or lent as 'Mut'.
 
 The ranges come from integer types, 'Range<min, max>' refinements, constants, conditions checked
 on the way, and array lengths compared against. Running out of memory or stack isn't a panic and

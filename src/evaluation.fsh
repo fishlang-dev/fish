@@ -1,7 +1,7 @@
 import assert from "std:assert";
 import { type LocalId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import {
   comptimeBody,
   comptimeFold,
@@ -11,6 +11,7 @@ import {
 import type { Expr, ObjectProp } from "./parser.fsh";
 import { Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
+import { makingProven } from "./nopanic.fsh";
 import {
   literalText,
   type Field,
@@ -403,6 +404,24 @@ export class Evaluation<H extends CodegenHost> {
             this.host.bodyAt(read).comptime === undefined) ||
             this.host.runtimeConsts.has(read))
         ) {
+          // Made here for the first time, unless what it does had it made at start-up.
+          if (
+            this.host.bodyAt(this.host.current).noPanic === true &&
+            this.host.runtimeConsts.has(read) &&
+            this.host.pureInitializer(read) &&
+            !makingProven(this.host.tables, read, this.host.runtimeConsts)
+          ) {
+            const name = this.host.bodyAt(this.host.current).name.clone();
+            this.host.deferred(
+              catalogued(
+                "E0609",
+                "nopanic.lazy",
+                [name, e.name],
+                e.start,
+                e.end,
+              ),
+            );
+          }
           const at = this.host.lazyRead(read);
           const get18 = this.host.typeAt(e)!;
           if (this.host.isRef(get18)) return at;
