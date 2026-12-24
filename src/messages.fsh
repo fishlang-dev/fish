@@ -1456,11 +1456,11 @@ export const ENGLISH: Record<string, string> = {
   "expr.storedFutureThrows":
     "a stored '{0}' can't throw yet, and this one can throw '{1}'; await it where it is made, or catch inside the async function",
   "expr.storedKeepsBorrow":
-    "this closure borrows '{0}', but a stored callable owns what it captures; clone what it needs from '{0}' into a const first, and use the const in the closure",
+    "this closure borrows '{0}', but a stored callable owns what it captures; clone what it needs from '{0}' into a const first, and use the const in a 'move' closure",
   "expr.storedReturnsGenerator":
     "a stored function can't return '{0}', since each function returns a type of its own for it; call it where its values are read and pass those on, or leave out a variable's type so it keeps this closure's own",
   "expr.storedReturnsInterface":
-    "a stored function can't return the interface '{0}', since each function returns a type of its own for it; have it return 'Dyn<{0}>'",
+    "a stored function can't return the interface '{0}', since each function returns a type of its own for it; have it and the closure return 'Dyn<{0}>', as in '(): Dyn<{0}> => ...'",
   "expr.storedMovesOut":
     "this closure moves '{0}' out of what it captures, so it can run only once, but a stored callable may run any number of times; clone '{0}' inside it instead",
   "expr.stringArgs": "'String' takes 1 argument",
@@ -2502,6 +2502,8 @@ export const ENGLISH: Record<string, string> = {
     "'yield' can only be assigned with '=' to a variable or a field for now; yield into a 'const' first, then use it",
   "control.generatorGivesReason":
     "type '{0}' is not assignable to the '{1}' this generator {2}: {3}",
+  "control.oneAsyncGenerator":
+    "each async generator function's result is a type of its own, and this generator already {0} another function's; give it the results of one function, which can loop over the others with 'for await' and yield their values",
   "control.oneGenerator":
     "each generator function's result is a type of its own, and this generator already {0} another function's; give it the results of one function, which can 'yield*' the others",
   "control.oneIterable":
@@ -2511,7 +2513,7 @@ export const ENGLISH: Record<string, string> = {
   "control.yieldClosures":
     "this generator already yields another function; write its return type, like '{0}<{1}>', to yield both",
   "control.yieldClosuresApart":
-    "this generator already yields '{0}', and this function is '{1}'; the functions it yields must take and give the same types",
+    "this generator already yields '{0}', and this function is '{1}'; give both the same types, or write a return type naming a function type they both fit",
   "control.yieldNeedsValue":
     "a generator's 'yield' gives a value, like 'yield x;'",
   "control.yieldSentType":

@@ -2938,7 +2938,8 @@ export class Coercion<C extends Context> {
     const borrowed = c.fields.find((f) => isRefType(this.typing(), f.type));
     // One that already owns what it can is left borrowing `this` or a reference, which doesn't move.
     const owns =
-      e.kind === "arrow" && (e.move || this.ctx.exprsState.owning.has(e.id));
+      borrowed?.name === "this" ||
+      this.ctx.view().arenas.bodyOf(closureBody).closure?.move === true;
     if (borrowed !== undefined)
       throw catalogued(
         "E0210",

@@ -4348,6 +4348,80 @@ export class Typing {
     return this.yieldsOf(held) ?? this.iterableElement(held);
   }
 
+  // Whether a type is or holds a generator or a future, each of which its own function makes.
+  holdsMade(this: Ref<this>, t: Type): boolean {
+    let seen = new TypeSet<Type>();
+    return this.holdsMadeIn(t, seen);
+  }
+
+  private holdsMadeIn(t: Type, seen: Mut<TypeSet<Type>>): boolean {
+    if (typeof t === "string" || seen.has(t)) return false;
+    seen.add(t);
+    const r = this.recRef(t);
+    if (r.kind === "generator" || r.kind === "future") return true;
+    if (r.kind === "array" || r.kind === "fixed")
+      return this.holdsMadeIn(r.element, seen);
+    if (r.kind === "map") return this.holdsMadeIn(r.value, seen);
+    if (r.kind === "object") {
+      for (const f of r.fields) if (this.holdsMadeIn(f.type, seen)) return true;
+      return false;
+    }
+    if (r.kind === "union")
+      for (const m of r.members) if (this.holdsMadeIn(m, seen)) return true;
+    return false;
+  }
+
+  // Pairs each generator and future `from` holds or gives with the one in its place in `into`,
+  // the same type as another instance of its function made it.
+  pairMade(
+    this: Ref<this>,
+    from: Type,
+    into: Type,
+    made: Mut<TypeMap<Type, Type>>,
+  ): void {
+    let seen = new TypeSet<Type>();
+    this.pairMadeIn(from, into, made, seen);
+  }
+
+  private pairMadeIn(
+    from: Type,
+    into: Type,
+    made: Mut<TypeMap<Type, Type>>,
+    seen: Mut<TypeSet<Type>>,
+  ): void {
+    if (from === into || typeof from === "string" || typeof into === "string")
+      return;
+    if (made.has(from) || seen.has(from)) return;
+    seen.add(from);
+    const a = this.recRef(from);
+    const b = this.recRef(into);
+    if (a.kind === "generator" && b.kind === "generator") {
+      made.set(from, into);
+      this.pairMadeIn(a.yields, b.yields, made, seen);
+      if (a.returns !== undefined && b.returns !== undefined)
+        this.pairMadeIn(a.returns, b.returns, made, seen);
+    } else if (a.kind === "future" && b.kind === "future") {
+      made.set(from, into);
+      this.pairMadeIn(a.gives, b.gives, made, seen);
+    } else if (
+      (a.kind === "array" && b.kind === "array") ||
+      (a.kind === "fixed" && b.kind === "fixed")
+    )
+      this.pairMadeIn(a.element, b.element, made, seen);
+    else if (a.kind === "map" && b.kind === "map")
+      this.pairMadeIn(a.value, b.value, made, seen);
+    else if (a.kind === "object" && b.kind === "object") {
+      for (let i: usize = 0; i < a.fields.length && i < b.fields.length; i++)
+        this.pairMadeIn(a.fields[i]!.type, b.fields[i]!.type, made, seen);
+    } else if (a.kind === "union" && b.kind === "union") {
+      // Members are ordered by id, so only one such member on each side can be told apart.
+      const x = a.members.filter((m) => this.holdsMade(m));
+      const y = b.members.filter((m) => this.holdsMade(m));
+      if (x.length === 1 && y.length === 1)
+        this.pairMadeIn(x[0]!, y[0]!, made, seen);
+    }
+  }
+
   // Whether an interface is a `Generator<T>`, an `AsyncGenerator<T>` or an `Iterable<T>`.
   generated(t: Type): boolean {
     return (

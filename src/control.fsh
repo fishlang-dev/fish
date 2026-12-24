@@ -2899,16 +2899,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       kindOf(this.host.cx.tables.typing, now) === "closure" &&
       kindOf(this.host.cx.tables.typing, t) === "closure"
     ) {
-      const alike =
-        this.host.cx.tables.typing.heldArgument(now) ===
-        this.host.cx.tables.typing.heldArgument(t);
+      const held = this.host.cx.tables.typing.heldArgument(now);
+      const alike = held === this.host.cx.tables.typing.heldArgument(t);
       throw catalogued(
         "E0101",
         alike ? "control.yieldClosures" : "control.yieldClosuresApart",
         alike
           ? [
               this.host.state.generatorName,
-              this.host.cx.tables.typing.show(now),
+              this.host.cx.tables.typing.show(held),
             ]
           : [
               this.host.cx.tables.typing.show(now),
@@ -2965,7 +2964,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       );
     if (had === undefined) return gives;
     if (kindOf(this.host.cx.tables.typing, gives) === "generator")
-      throw catalogued("E0101", "control.oneGenerator", [verb], e.start, e.end);
+      throw catalogued(
+        "E0101",
+        this.host.cx.tables.typing.yieldsOf(gives, true) !== undefined
+          ? "control.oneAsyncGenerator"
+          : "control.oneGenerator",
+        [verb],
+        e.start,
+        e.end,
+      );
     throw catalogued(
       "E0101",
       this.host.cx.tables.typing.generated(trait)

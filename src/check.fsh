@@ -4640,7 +4640,7 @@ class Checker
             (kinds[0] === "generator" && kinds[1] === "generator") ||
             (kinds[0] === "future" && kinds[1] === "future")
           )
-            swap.set(had, gives);
+            this.tables.typing.pairMade(had, gives, swap);
         }
         if (swap.size === 0) continue;
         changed = true;
@@ -4722,6 +4722,7 @@ class Checker
       let frame = this.tables.typing.rec(framed).frame.slice();
       for (let i: usize = 0; i < frame.length; i++)
         frame[i] = { ...frame[i]!, type: this.replaced(frame[i]!.type, swap) };
+      this.remadeWithin(framed, swap);
       this.tables.typing.setFrame(framed, frame);
     }
     let instance = this.tables.arenas.instanceMut(id);
@@ -5556,15 +5557,21 @@ class Checker
     for (const target of called.values()) targets.push(target);
     for (const target of targets) {
       const to = this.counterpart(target);
-      const from = this.tables.arenas.instanceOf(target).generator;
+      if (to === target) continue;
+      const from = this.tables.arenas.instanceOf(target);
+      const given: Type = from.generator ?? from.returns;
+      if (!this.tables.typing.holdsMade(given)) continue;
       // The counterpart's generator is made by its check, which nothing else may have asked for
       // yet; without it a caller would see the generator of the type parameter's class.
-      if (from !== undefined && to !== target && !this.inProgress.has(to))
-        this.checkBody(to);
-      const into = this.tables.arenas.instanceOf(to).generator;
-      if (from !== undefined && into !== undefined && from !== into)
-        made.set(from, into);
+      if (!this.inProgress.has(to)) this.checkBody(to);
+      const into = this.tables.arenas.instanceOf(to);
+      this.tables.typing.pairMade(given, into.generator ?? into.returns, made);
     }
+    // What a generator yields and returns, or a future gives, may be another member's too.
+    const own = this.tables.arenas.instanceOf(id);
+    const framed: GeneratorType | FutureType | undefined =
+      own.generator !== undefined ? own.generator : own.future;
+    if (framed !== undefined && made.size > 0) this.remadeWithin(framed, made);
     let types: [usize, Type][] = [];
     for (const k of this.tables.arenas.instanceOf(id).types.ids())
       types.push([k, this.tables.arenas.instanceOf(id).types.getById(k)!]);
@@ -5709,6 +5716,26 @@ class Checker
       instance.setters.set(e, target);
     }
     instance.returns = returns;
+  }
+
+  // Replaces what a generator yields and returns, or a future gives, with the types `swap` names.
+  /** @throws {CompileError} */
+  private remadeWithin(
+    this: Mut<this>,
+    t: GeneratorType | FutureType,
+    swap: Ref<TypeMap<Type, Type>>,
+  ): void {
+    const r = this.tables.typing.rec(t);
+    if (r.kind === "future") {
+      const gives = this.replaced(r.gives, swap);
+      this.tables.typing.setRec(t as FutureType, { ...r, gives });
+      return;
+    }
+    if (r.kind !== "generator") return;
+    const yields = this.replaced(r.yields, swap);
+    const returns =
+      r.returns === undefined ? undefined : this.replaced(r.returns, swap);
+    this.tables.typing.setRec(t as GeneratorType, { ...r, yields, returns });
   }
 
   // A type lowered, with each generator a member of a class made from a type parameter gives
@@ -9031,8 +9058,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       r.yields = this.instance().concrete
         ? this.cx.tables.typing.lowerKeepingBrands(yielded)
         : yielded;
-      const returned = this.state.returned;
-      if (this.state.returnedTrait !== undefined && returned !== undefined)
+      const returns = this.state.returnedTrait;
+      // One whose body never ends returns no value, but a caller's code may still use one: it is
+      // a 'Dyn', which has the interface, or `never` for a type 'Dyn' can't hold.
+      const returned: Type =
+        this.state.returned ??
+        (returns === undefined ||
+        this.cx.tables.typing.promiseElement(returns) !== undefined ||
+        this.cx.tables.typing.generatorElement(returns) !== undefined
+          ? "never"
+          : this.cx.tables.typing.dynType(returns));
+      if (returns !== undefined)
         r.returns = this.instance().concrete
           ? this.cx.tables.typing.lowerKeepingBrands(returned)
           : returned;

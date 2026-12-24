@@ -2164,7 +2164,7 @@ function all(xs: Iterable<Generator<i64>>): void {}
 function main(): void {
   all(s());
 }
-// error: it gives 'Generator<i64>', only one of the types 'Generator<i64>' describes; take an 'Iterable<T>' with 'T extends Generator<i64>'
+// error: it gives 'Generator<i64>', only one of the types 'Generator<i64>' describes; a parameter can take them as 'Iterable<T>' with 'T extends Generator<i64>'
 // case: generator_returned_by_stored_function
 function* s(): Generator<i64> {
   yield 1;
@@ -2182,7 +2182,7 @@ function* s() {
 function main(): void {
   for (const f of s()) console.log(f());
 }
-// error: error[E0101]: this generator already yields '() => i64', and this function is '() => "a"'; the functions it yields must take and give the same types
+// error: error[E0101]: this generator already yields '() => i64', and this function is '() => "a"'; give both the same types, or write a return type naming a function type they both fit
 // case: generator_closure_borrows_parameter
 function* sizes(xs: Ref<string[]>): Generator<() => usize> {
   yield () => xs.length;
@@ -2191,4 +2191,160 @@ function main(): void {
   const xs = ["a"];
   for (const f of sizes(xs)) console.log(f());
 }
-// error: error[E0210]: this closure borrows 'xs', but a stored callable owns what it captures; clone what it needs from 'xs' into a const first, and use the const in the closure
+// error: error[E0210]: this closure borrows 'xs', but a stored callable owns what it captures; clone what it needs from 'xs' into a const first, and use the const in a 'move' closure
+// case: generator_yields_generators_in_generic_class
+class Box<T> {
+  v: T;
+  constructor(v: T) {
+    this.v = v;
+  }
+  *one(): Generator<T> {
+    yield this.v.clone();
+  }
+  get first(): Generator<T> {
+    return this.one();
+  }
+  *all(): Generator<Generator<T>> {
+    yield this.one();
+    yield this.first;
+  }
+  *ends(): Generator<i64, Generator<T>> {
+    yield 1;
+    return this.one();
+  }
+  *plain() {
+    yield this.one();
+  }
+}
+class Sub<T> extends Box<T> {
+  constructor(v: T) {
+    super(v);
+  }
+  *more(): Generator<Generator<T>> {
+    yield* this.all();
+    yield this.one();
+  }
+}
+class Outer<T> {
+  b: Box<T>;
+  constructor(v: T) {
+    this.b = new Box(v);
+  }
+  show(): void {
+    for (const g of this.b.all()) for (const x of g) console.log(x);
+  }
+}
+function main(): void {
+  const s = new Sub("s" + 1);
+  const n = new Sub(2);
+  for (const g of n.more()) for (const x of g) console.log(x);
+  for (const g of s.more()) for (const x of g) console.log(x);
+  for (const g of s.plain()) for (const x of g) console.log(x);
+  new Outer("o" + 1).show();
+  new Outer(3).show();
+  let k = n.ends();
+  k.next();
+  const r = k.next();
+  if (r.done === true) for (const x of r.value) console.log(x + 40);
+}
+// expect: 2
+// expect: 2
+// expect: 2
+// expect: s1
+// expect: s1
+// expect: s1
+// expect: s1
+// expect: o1
+// expect: o1
+// expect: 3
+// expect: 3
+// expect: 42
+// case: generator_never_returns_its_interface
+interface Shape {
+  area(): i64;
+}
+function* count(): Generator<i64, Shape> {
+  let i = 0;
+  while (true) {
+    yield i;
+    i++;
+  }
+}
+function same(): Generator<i64, Shape> {
+  return count();
+}
+function show(g: Generator<i64, Shape>): void {
+  for (const x of g) {
+    if (x > 1) break;
+    console.log(x);
+  }
+}
+function last(g: Generator<i64, Shape>): void {
+  let k = g;
+  const r = k.next();
+  if (r.done === true) console.log(r.value.area());
+  else console.log(r.value);
+}
+function main(): void {
+  show(same());
+  last(count());
+}
+// expect: 0
+// expect: 1
+// expect: 0
+// case: iterable_returned_of_an_interface
+interface Shape {
+  area(): i64;
+}
+class Dot implements Shape {
+  area(): i64 {
+    return 0;
+  }
+}
+function dots(): Iterable<Shape> {
+  return [new Dot()];
+}
+function main(): void {
+  for (const x of dots()) console.log(x.area());
+}
+// error: it gives 'Dot', only one of the types 'Shape' describes; a parameter can take them as 'Iterable<T>' with 'T extends Shape', and anywhere can name the one type, as 'Iterable<Dot>'
+// case: stored_function_returning_an_interface
+interface Shape {
+  area(): i64;
+}
+class Dot implements Shape {
+  area(): i64 {
+    return 0;
+  }
+}
+function main(): void {
+  const h: () => Shape = () => new Dot();
+  console.log(h().area());
+}
+// error: have it and the closure return 'Dyn<Shape>', as in '(): Dyn<Shape> => ...'
+// case: closure_moved_borrowing_this
+class Held {
+  cb: () => string;
+  constructor(cb: () => string) {
+    this.cb = cb;
+  }
+}
+class Named {
+  name: string = "n" + 1;
+  held(): Held {
+    return new Held(move () => this.name);
+  }
+}
+function main(): void {
+  console.log(new Named().held().cb());
+}
+// error: error[E0210]: this closure borrows 'this', but a stored callable owns what it captures; clone what it needs from 'this' into a const first, and use the const in a 'move' closure
+// case: generator_closures_inferred_literals
+function* s() {
+  yield () => "a";
+  yield () => "b";
+}
+function main(): void {
+  for (const f of s()) console.log(f());
+}
+// error: write its return type, like 'Generator<() => string>', to yield both
