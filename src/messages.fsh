@@ -3132,6 +3132,8 @@ export const ENGLISH: Record<string, string> = {
   "moves.declaredWithoutValue": "'{0}' is declared here without a value",
   "moves.droppedAtBlockEnd":
     "'{0}' is dropped here, at the end of its block; declare it outside the block, or give {1} an owned value",
+  "moves.interiorCopied":
+    "'{0}' can't be copied, since '{1}' changes in place and a change to a copy would be lost; use '{0}' where it is, or lend it to a 'Ref<{2}>' parameter",
   "moves.keepInCapture":
     "keeping references in '{0}', which this closure captures, is not supported yet; keep them in a variable of the closure's own",
   "moves.keepThroughReference":

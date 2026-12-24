@@ -1849,9 +1849,12 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const [target, partInit, partType] = parts.shift()!;
       const at = { start: target.start, end: target.end };
       // A part of a borrowed value is borrowed too, as a loop's pattern's parts are; an array's
-      // parts copy.
+      // parts copy. So is a const's part that changes in place, since a copy would take the change.
       const lent =
-        borrowed &&
+        (borrowed ||
+          (global &&
+            this.host.cx.tables.typing.holdsInterior(partType) !==
+              undefined)) &&
         target.kind === "ident" &&
         ((partInit.kind === "member" && !computed.has(partInit.id)) ||
           (partInit.kind === "index" &&

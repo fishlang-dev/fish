@@ -700,7 +700,7 @@ function optionalClosure<B extends UnionContext, H extends Union<B>>(
   then: Type,
   otherwise: Type,
 ): Type {
-  const typing = host.ctx.tables().typing;
+  const typing: Ref<Typing> = host.ctx.tables().typing;
   const closure = then === "null" ? otherwise : then;
   const fn = typing.rec(closure as ClosureType);
   if (

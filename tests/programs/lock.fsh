@@ -252,3 +252,85 @@ function main() {
   const n = new Lock<i64>(0);
   const got = n.tryLock((v): i64 | null => null);
 }
+// case: lock_const_field
+// expect: 2 2 b
+// expect: 1
+class Names {
+  n = 1;
+  list: Lock<string[]> = new Lock<string[]>([]);
+  read: RwLock<string[]> = new RwLock<string[]>([]);
+  count: Cell<i64> = new Cell(0);
+}
+const names: Names = new Names();
+function add(s: string) {
+  names.list.update((l) => {
+    l.push(s);
+  });
+  names.read.update((l) => {
+    l.push(s);
+  });
+}
+function main() {
+  add("a");
+  add("b");
+  console.log(
+    names.list.update((l) => l.length),
+    names.read.read((l) => l.length),
+    names.list.update((l) => l[1].clone()),
+  );
+  names.count.set(1);
+  console.log(names.count.get());
+}
+// case: lock_wider_union
+// expect: 2 2 2 2
+class Names {
+  list: Lock<string[]> = new Lock<string[]>([]);
+  count: Cell<i64> = new Cell(0);
+}
+const kept: Names = new Names();
+function named(x: Ref<Names | string>) {
+  if (typeof x === "string") return;
+  x.list.update((l) => {
+    l.push("a");
+  });
+  x.count.set(x.count.get() + 1);
+}
+function maybe(x: Ref<Names | null>) {
+  if (x === null) return;
+  x.list.update((l) => {
+    l.push("b");
+  });
+  x.count.set(x.count.get() + 1);
+}
+function main() {
+  const own = new Names();
+  named(own);
+  maybe(own);
+  named(kept);
+  maybe(kept);
+  console.log(
+    own.list.update((l) => l.length),
+    own.count.get(),
+    kept.list.update((l) => l.length),
+    kept.count.get(),
+  );
+}
+// case: lock_const_fixed_loop
+// expect: 1 1
+class Names {
+  each: FixedArray<Lock<string[]>, 2> = [
+    new Lock<string[]>([]),
+    new Lock<string[]>([]),
+  ];
+}
+const names: Names = new Names();
+function main() {
+  for (const l of names.each)
+    l.update((q) => {
+      q.push("a");
+    });
+  console.log(
+    names.each[0].update((q) => q.length),
+    names.each[1].update((q) => q.length),
+  );
+}
