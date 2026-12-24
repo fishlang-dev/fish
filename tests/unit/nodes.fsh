@@ -507,6 +507,7 @@ function inPlace(): string[] {
     "destructuring.fsh: list[i] = block;",
     "destructuring.fsh: while (parts.length > 0) list.splice(",
     "destructuring.fsh: list[i] = cloneStmt(wrapped);",
+    "destructuring.fsh: list[k] = {",
     "control.fsh: list.splice(",
     "control.fsh: while (added.length > 0) list.splice(",
     "control.fsh: const rest = list.splice(",
