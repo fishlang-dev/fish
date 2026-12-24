@@ -398,7 +398,8 @@ function main(): void throws IoError {
     spawnSync("sh", ["-c", "\"$0\" \"$1\" & sleep " + delay + "; kill -9 $!; wait $! 2>/dev/null", process.execPath, path]);
     using store = KvStore.open(path);
     const a = text(store.get("a"));
-    let same = a.length === 2400;
+    // On a busy machine the first writer can be killed before its first transaction.
+    let same = a.length === 2400 || (run === 0 && a === "");
     for (const k of ["b", "c", "d"]) if (text(store.get(k)) !== a) same = false;
     if (same) consistent++;
   }

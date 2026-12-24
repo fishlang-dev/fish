@@ -768,7 +768,11 @@ test(
     const out = built(dir, "main", queuedProgram());
     const run = spawnSync("env", ["FISH_LEAKS=1", out], { cwd: dir });
     same(text(run.stderr), "", "the program's stderr");
-    same(text(run.stdout), "wrote 6\nfile closed EBADF fstat\n0 6\n", "the output");
+    same(
+      text(run.stdout),
+      "wrote 6\nfile closed EBADF fstat\n0 6\n",
+      "the output",
+    );
     removed(dir);
   },
   { timeout: 30_000 },
