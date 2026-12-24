@@ -1886,3 +1886,147 @@ function main(): void {
 // expect: 40 0
 // expect: 40
 // expect: 8
+
+// case: mut_in_a_choice_of_shared_holders_only_reads
+// A choice that may give a holder lent to be read gives its `Mut` to be read, as each holder does.
+// errors: 10
+// error: cannot assign to 'm.rows' because 'm' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'm.rows' because 'm' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'm.rows' because 'm' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'w.m.rows' because 'w' is a shared reference ('Ref'), which only reads
+// error: cannot assign to 'm.rows' because 'm' is a shared reference ('Ref'), which only reads
+// error: argument of type 'Ref<S>' is not assignable to parameter of type 'Mut<S>'
+// error: cannot assign to 'q.m.rows' because 'q' is a shared reference ('Ref'), which only reads
+// error: '(...).h' can't be copied out of a shared reference, since the 'Mut' it holds could then change
+// error: '(...).h' can't be copied out of a shared reference, since the 'Mut' it holds could then change
+// error: cannot assign to 'm.rows' because 'm' is a shared reference ('Ref'), which only reads
+class S {
+  rows: string[] = ["a".repeat(30), "c".repeat(30)];
+}
+type H = { m: Mut<S>; k: i64 };
+type W = { h: H; other: H | null };
+
+function clear(m: Mut<S>): void {
+  m.rows = [];
+}
+function same(a: Ref<W>): Ref<W> {
+  return a;
+}
+function read(a: Ref<W>, b: Ref<W>): void {
+  const m = (a.h.k > 0 ? a.h : b.h).m;
+  m.rows = [];
+}
+function fallback(a: Ref<W>, b: Ref<W>): void {
+  const m = (a.other ?? b.h).m;
+  m.rows = [];
+}
+function matched(a: Ref<W>, b: Ref<W>): void {
+  match (a.h.k > 0 ? a.h : b.h) {
+    case { m } => {
+      m.rows = [];
+    },
+  };
+}
+function whole(a: Ref<W>, b: Ref<W>): void {
+  match (a.h.k > 0 ? a.h : b.h) {
+    case w => {
+      w.m.rows = [];
+    },
+  };
+}
+function mixed(a: Ref<W>, own: Mut<S>): void {
+  const m = (a.h.k > 0 ? a.h : { m: own, k: 1 }).m;
+  m.rows = [];
+}
+function passed(a: Ref<W>, b: Ref<W>): void {
+  clear((a.h.k > 0 ? (b.h.k > 0 ? a.h : b.h) : b.h).m);
+}
+function left(a: Ref<W>, b: Ref<W>): void {
+  match (a.h.k > 0 ? a.h : b.h) {
+    case { k, ...q } => {
+      q.m.rows = [];
+    },
+  };
+}
+function copied(a: Ref<W>, b: Ref<W>): void {
+  const h = (a.h.k > 0 ? a : b).h;
+  h.m.rows = [];
+}
+function given(a: Ref<W>): void {
+  const h = same(a).h;
+  h.m.rows = [];
+}
+class Pair {
+  one: H;
+  two: H;
+  constructor(one: H, two: H) {
+    this.one = one;
+    this.two = two;
+  }
+  clear(): void {
+    const m = (this.one.k > 0 ? this.one : this.two).m;
+    m.rows = [];
+  }
+}
+function main(): void {}
+
+// case: mut_in_a_choice_of_shared_holders_is_read
+class S {
+  rows: string[] = ["a".repeat(30), "c".repeat(30)];
+}
+type H = { m: Mut<S>; k: i64; name: string };
+type W = { h: H };
+
+function named(h: Ref<H>): string {
+  return `${h.name}${h.m.rows.length}`;
+}
+function lens(a: Ref<W>, b: Ref<W>): string {
+  const m = (a.h.k > 0 ? a.h : b.h).m;
+  const n = match (a.h.k > 1 ? a.h : b.h) {
+    case { m, name } => `${m.rows.length}${name}`
+  };
+  const all = match (a.h.k > 0 ? a.h : b.h) {
+    case w => `${w.m.rows.length}${w.name}`
+  };
+  return `${m.rows.length} ${n} ${all} ${named((a.h.k > 0 ? a : b).h)}`;
+}
+function clear(a: Mut<W>, b: Mut<W>): void {
+  match (a.h.k > 0 ? a.h : b.h) {
+    case { m } => {
+      m.rows = [];
+    },
+  };
+}
+class Pair {
+  one: H;
+  two: H;
+  constructor(one: H, two: H) {
+    this.one = one;
+    this.two = two;
+  }
+  clear(this: Mut<this>): void {
+    const m = (this.one.k > 1 ? this.one : this.two).m;
+    m.rows = [];
+  }
+}
+function main(): void {
+  let s = new S();
+  let t = new S();
+  t.rows.push("d");
+  {
+    let a: W = { h: { m: s, k: 1, name: "s".repeat(3) } };
+    let b: W = { h: { m: t, k: 1, name: "t".repeat(3) } };
+    console.log(lens(a, b));
+    clear(a, b);
+  }
+  console.log(s.rows.length, t.rows.length);
+  let pair = new Pair(
+    { m: s, k: 1, name: "s" },
+    { m: t, k: 1, name: "t" },
+  );
+  pair.clear();
+  console.log(s.rows.length, t.rows.length);
+}
+// expect: 2 3ttt 2sss sss2
+// expect: 0 3
+// expect: 0 0

@@ -209,7 +209,8 @@ export class Expecting<C extends Context> {
     return off.id === id ? off : this.bare(off);
   }
 
-  // Whether a checked place is reached through a shared reference, a `this` only read included.
+  // Whether a checked place is reached through a shared reference, a `this` only read included, or
+  // may be, when a choice gives it.
   sharedPlace(given: Ref<Expr>): boolean {
     const now = this.ctx.view().rewrites.rewritten(given);
     return now !== undefined
@@ -234,6 +235,17 @@ export class Expecting<C extends Context> {
       case "satisfies":
       case "unsafe":
         return this.sharedPlace(e.expr);
+      case "conditional":
+        return this.sharedPlace(e.then) || this.sharedPlace(e.else);
+      case "binary":
+        return (
+          (e.op === "??" || e.op === "||" || e.op === "&&") &&
+          (this.sharedPlace(e.left) || this.sharedPlace(e.right))
+        );
+      case "match":
+        return e.arms.some(
+          (a) => a.body.kind !== "block" && this.sharedPlace(a.body),
+        );
       case "this":
       case "super":
         return this.ctx.st.readsThis;
@@ -1265,7 +1277,7 @@ export class Expecting<C extends Context> {
         tbNow.rewrites,
         cloneExpr(e.subject),
       );
-    this.readsShared = !owning && this.sharedPlace(e.subject);
+    this.readsShared = this.sharedPlace(e.subject);
     let given: [Expr, Type][] = [];
     // Its arms may stop where nothing else is pending, and its subject stays where it was read
     // across the pause: a value it owns, or a place rooted at a variable.
@@ -1809,7 +1821,12 @@ export class Expecting<C extends Context> {
             false,
             true,
           );
-        const mustBorrow = borrowing || (noMove && nonCopyable);
+        // A choice's value may be a copy of a holder only lent to be read, whose `Mut` a name
+        // owning it could change through.
+        const mustBorrow =
+          borrowing ||
+          (noMove && nonCopyable) ||
+          (this.readsShared && typingNow.holdsMut(type));
         const bound =
           mustBorrow && !this.typing().isCopy(type)
             ? this.ctx.tables().typing.refType(type, false)
@@ -2361,6 +2378,17 @@ export class Expecting<C extends Context> {
         named.end,
       );
     const restType = this.restOf(shapes[0]!, keys, named);
+    // The object is a new one, so what is only borrowed goes into it as a copy.
+    const inner =
+      borrowing || cantMove ? this.typing().holdsInterior(restType) : undefined;
+    if (inner !== undefined)
+      throw catalogued(
+        "E0212",
+        "expr.restCopied",
+        [named.name, this.typing().rec(inner).which],
+        named.start,
+        named.end,
+      );
     this.pattern(named, restType, borrowing, cantMove);
     return {
       kind: "object",

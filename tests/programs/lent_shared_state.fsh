@@ -893,3 +893,59 @@ function main(): void {
   go(p);
   console.log(p.o.w.c.get());
 }
+
+// case: part_of_a_choice_beside_a_call_stays_lent
+// A choice between a made holder and a named one lends the named one too.
+// errors: 3
+// error: cannot mutably lend 'h' while 'h' is lent to 'show' for this call
+// error: cannot mutably lend 'h' while 'h' is lent to 'show' for this call
+// error: cannot mutably lend 'h' while 'h' is lent to 'join' for this call
+class S {
+  rows: string[] = ["a".repeat(30)];
+}
+class H<L extends Lifetime> {
+  s: Ref<S, L>;
+  xs: string[] = ["x".repeat(30), "y".repeat(30)];
+  c: Cell<i64> = new Cell(1);
+  constructor(s: Ref<S, L>) {
+    this.s = s;
+  }
+  second(): Ref<string> {
+    return this.xs[1];
+  }
+  all(): Ref<string[]> {
+    return this.xs;
+  }
+}
+function make<L extends Lifetime>(s: Ref<S, L>): H<L> {
+  return new H(s);
+}
+function some<L extends Lifetime>(s: Ref<S, L>): H<L> | null {
+  return s.rows.length > 5 ? new H(s) : null;
+}
+function clear(h: Mut<H>): string {
+  h.xs = ["q".repeat(40)];
+  return ",";
+}
+function show(a: Ref<string>, b: string): void {
+  console.log(a, b);
+}
+function called(s: Ref<S>): void {
+  let h = new H(s);
+  let u = new S();
+  show((h.c.get() < 0 ? make(u) : h).second(), clear(h));
+}
+function fallback(s: Ref<S>): void {
+  let h = new H(s);
+  let u = new S();
+  show((some(u) ?? h).second(), clear(h));
+}
+function joined(s: Ref<S>): void {
+  let h = new H(s);
+  let u = new S();
+  console.log((h.c.get() < 0 ? make(u) : h).all().join(clear(h)));
+}
+function main(): void {
+  const s = new S();
+  called(s);
+}

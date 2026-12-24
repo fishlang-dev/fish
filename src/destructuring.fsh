@@ -75,6 +75,22 @@ import {
   withoutInit,
 } from "./bodies.fsh";
 
+// A top-level const stays whole, so its pattern's rest takes a copy of a `part`, which can't be one
+// changed in place.
+/** @throws {CompileError} */
+function restCopies(typing: Mut<Typing>, part: Type, rest: Ref<Pattern>): void {
+  const inner = typing.holdsInterior(part);
+  if (inner === undefined) return;
+  const name = rest.kind === "ident" ? `${rest.name}` : "";
+  throw catalogued(
+    "E0212",
+    "expr.restCopied",
+    [name, typing.rec(inner).which],
+    rest.start,
+    rest.end,
+  );
+}
+
 // Destructuring: a `let`, an assignment or a loop's binding taken apart into the parts it reads
 // and writes, tuples looped over, and what an assignment settles.
 export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
@@ -1514,6 +1530,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         for (const f of fields) {
           if (taken.has(f.name) || (f.access ?? "public") !== "public")
             continue;
+          if (global) restCopies(this.host.cx.tables.typing, f.type, rest);
           const object = this.partFrom(source, indexes, held, {
             start: rest.start,
             end: rest.end,
@@ -1666,6 +1683,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const at = { start: rest.start, end: rest.end };
         let left = arrayExprOf(nextId(this.host.cx.tables.ids), at);
         for (let i = pattern.elements.length; i < elements.length; i++) {
+          if (global)
+            restCopies(this.host.cx.tables.typing, elements[i]!, rest);
           left.elements.push({
             id: nextId(this.host.cx.tables.ids),
             kind: "index",
