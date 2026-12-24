@@ -1003,9 +1003,7 @@ export class Evaluation<H extends CodegenHost> {
     const put = (cg: Mut<H>, name: string, v: string, t: Type) => {
       const old = got.get(name);
       if (old !== undefined) {
-        cg.pending = cg.pending.filter(
-          (entry) => !(entry.v === old.v && entry.type === old.type),
-        );
+        new Transfers(cg).unpend(old.v, old.type);
         cg.dispose(old.v, old.type);
       }
       cg.pending.push({ v, type: t });
@@ -1088,10 +1086,7 @@ export class Evaluation<H extends CodegenHost> {
       this.host.emit(line);
       result = next;
     }
-    const made = [...got.values()];
-    this.host.pending = this.host.pending.filter(
-      (entry) => !made.some((m) => m.v === entry.v && m.type === entry.type),
-    );
+    for (const made of got.values()) this.transfers().unpend(made.v, made.type);
     return result;
   }
 
@@ -1271,8 +1266,7 @@ export class Evaluation<H extends CodegenHost> {
   // Keeps a value being assigned pending while its target's path runs, which may panic. Gives
   // whether it waits, for `letGo`.
   holding(this: Mut<this>, v: string, type: Type): boolean {
-    if (!this.host.needsDrop(type) || this.host.pending.some((p) => p.v === v))
-      return false;
+    if (!this.host.needsDrop(type)) return false;
     this.host.pending.push({ v, type });
     return true;
   }

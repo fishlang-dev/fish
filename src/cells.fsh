@@ -1195,10 +1195,13 @@ export class Cells<H extends CodegenHost> {
       const held = this.host.alloca(kt);
       this.host.emit(`store ${kt} ${key}, ptr ${held}`);
       passed.push(`ptr ${held}`);
-    } else if (given.length > 0)
+    } else if (given.length > 0) {
+      // The callback drops the key it takes, and the map keeps this one.
+      const copy = this.host.copied(key, keyType);
       passed.push(
-        `${this.host.llvm(given[0]!)} ${this.host.convert(key, keyType, given[0]!)}`,
+        `${this.host.llvm(given[0]!)} ${this.host.convert(copy, keyType, given[0]!)}`,
       );
+    }
     const hooks = new Hooks<H>(undefined, move (cg: Mut<H>) => {
       cg.dispose(key, keyType);
       new Dynamic(cg).dropStashed(env, closure);
