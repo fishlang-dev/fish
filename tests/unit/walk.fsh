@@ -61,6 +61,39 @@ test("children come in the order their type lists the fields, each list of state
   );
 });
 
+function spanOf(n: Ref<AnyNode>): string {
+  if (n.of === "expr") return `${n.node.kind} ${n.node.start}-${n.node.end}`;
+  if (n.of === "stmt") return `${n.node.kind} ${n.node.start}-${n.node.end}`;
+  return n.of;
+}
+
+function skips(n: Ref<AnyNode>): boolean {
+  return n.of === "expr" && n.node.kind === "call" && n.node.start % 3 === 0;
+}
+
+function inOrder(n: AnyNode, found: Mut<string[]>): void {
+  if (n.of !== "stmts") found.push(spanOf(n));
+  if (!skips(n)) forEachChild(n, (c) => inOrder(c, found));
+}
+
+// A walk stops and takes up again from the root now and then, which must not show.
+test("a long or deep walk comes to each node once, in order, past holes and skipped nodes", () => {
+  const deep = `${"a && ".repeat(300)}a`;
+  const holes = `[${",".repeat(150)}b, , f(c, d), ${"g(x), ".repeat(90)}]`;
+  const nested = `${"[, ".repeat(80)}() => { h(y); }${", z]".repeat(80)}`;
+  for (const src of [deep, holes, nested, `[${deep}, ${holes}, ${nested}]`]) {
+    const e = parsed(src);
+    let want: string[] = [];
+    inOrder({ of: "expr", node: e }, want);
+    let got: string[] = [];
+    walkWhile({ of: "expr", node: e }, (n) => {
+      got.push(spanOf(n));
+      return !skips(n);
+    });
+    same(got.join("\n"), want.join("\n"), "the walk");
+  }
+});
+
 test("a rebuild puts each replacement where its node was, under that node's id, replacements within replacements too", () => {
   const e = parsed("f(a, g(b))");
   if (e.kind !== "call") {
@@ -146,7 +179,6 @@ test("each step of a walk hands its callback on", () => {
   assert(steps.length > 2);
   for (const step of steps.slice(1)) {
     const name = step.slice(0, step.indexOf("("));
-    if (name === "ped") continue;
     const body = step.slice(step.indexOf("{\n"), step.indexOf("\n}\n"));
     assert(body.includes("each)"), `step${name} does not use 'each'`);
   }

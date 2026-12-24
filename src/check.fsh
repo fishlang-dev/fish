@@ -9579,14 +9579,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     );
     // A variable compared as declared, in a check it was already narrowed past, stays as narrow.
     let declared = new Set<LocalId>();
-    walk({ of: "expr", node: e }, (n) => {
-      if (
-        n.of === "expr" &&
-        n.node.kind === "ident" &&
-        this.exprsState.asDeclared.has(n.node.id)
-      )
-        declared.add(this.locals().get(n.node)!);
-    });
+    // Each `&&` of a chain asks this of all of the chain before it, so it looks only when it may
+    // find one.
+    if (this.exprsState.asDeclared.size > 0)
+      walk({ of: "expr", node: e }, (n) => {
+        if (
+          n.of === "expr" &&
+          n.node.kind === "ident" &&
+          this.exprsState.asDeclared.has(n.node.id)
+        )
+          declared.add(this.locals().get(n.node)!);
+      });
     if (inside.length === 0 && declared.size === 0) return proven;
     const yes = this.keptFacts(proven.yes, inside, declared);
     const no = this.keptFacts(proven.no, inside, declared);
