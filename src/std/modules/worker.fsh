@@ -8,21 +8,41 @@ import { tmpdir } from "std:os";
 import { env, execPath, exit } from "std:process";
 import { spawn as spawnProcess, Subprocess } from "bun";
 
+// An end's socket and its turn to write, shut down once the last channel holding it closes or is
+// dropped: a dropped send may still be writing, and holds the stream too.
+class End {
+  stream: UnixStream;
+  gate: Semaphore = new Semaphore(1);
+
+  constructor(stream: UnixStream) {
+    this.stream = stream;
+  }
+
+  [Symbol.dispose](): void {
+    this.stream.shutdown("both");
+  }
+}
+
 // One end of a worker's connection: send gives the other end a message, and receive waits for the
 // next, null once the other end has closed it or its process has ended.
 export class WorkerChannel<Send, Receive> {
-  #stream: UnixStream | null;
+  // Empty once closed.
+  #end: shared<End>[];
   #pending: u8[] = [];
 
   constructor(stream: UnixStream) {
-    this.#stream = stream;
+    this.#end = [shared(new End(stream))];
   }
 
+  // A send dropped part way, as one losing a race with a timeout is, still finishes its message, and
+  // the next one waits for that.
   async send(this: Mut<this>, message: Send): Promise<void> throws IoError {
     const line = new TextEncoder().encode(JSON.stringify(message) + "\n");
-    const stream: Ref<UnixStream | null> = this.#stream;
-    if (stream === null) throw new IoError("the worker channel is closed");
-    await stream.write(line);
+    if (this.#end.length === 0)
+      throw new IoError("the worker channel is closed");
+    const end: Ref<shared<End>> = this.#end[0];
+    const permit = await end.gate.acquire();
+    await spawn(written(end.stream.clone(), line, permit));
   }
 
   async receive(
@@ -35,9 +55,9 @@ export class WorkerChannel<Send, Receive> {
         this.#pending = this.#pending.slice(at + 1);
         return JSON.parse<Receive>(line);
       }
-      const stream: Ref<UnixStream | null> = this.#stream;
-      if (stream === null) return null;
-      const more = await stream.read(65536);
+      if (this.#end.length === 0) return null;
+      const end: Ref<shared<End>> = this.#end[0];
+      const more = await end.stream.read(65536);
       if (more.length === 0) return null;
       for (const b of more) this.#pending.push(b);
     }
@@ -45,8 +65,37 @@ export class WorkerChannel<Send, Receive> {
 
   // Closes this end; the other end's receive then gives null.
   close(this: Mut<this>): void {
-    this.#stream = null;
+    this.#end = [];
   }
+}
+
+// Ends the connection when a write stops part way, by a panic, as nothing sent after it could be read.
+class Whole {
+  stream: UnixStream;
+  over: boolean = false;
+
+  constructor(stream: UnixStream) {
+    this.stream = stream;
+  }
+
+  [Symbol.dispose](): void {
+    if (!this.over) this.stream.shutdown("both");
+  }
+}
+
+async function written(
+  stream: UnixStream,
+  line: u8[],
+  _permit: Permit,
+): Promise<void> throws IoError {
+  using whole = new Whole(stream.clone());
+  try {
+    await stream.write(line);
+  } catch (e) {
+    whole.over = true;
+    throw e;
+  }
+  whole.over = true;
 }
 
 // A worker spawnWorker started: its channel's send, receive and close, and its process's exit.

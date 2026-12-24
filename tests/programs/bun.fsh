@@ -186,6 +186,46 @@ async function main(): Promise<void> throws IoError {
   const out = await response.text();
   console.log(sent, out.length);
 }
+// case: bun_spawn_stdin_flush_cancelled
+// expect: flush: gave up
+// expect: flush: flushed
+// expect: abc
+// expect: flush: gave up
+// expect: 1000000
+// A flush a caller stops waiting for part way, as one losing a race with a timeout is, keeps its
+// turn until its bytes are in the pipe, so a later flush doesn't mix with it nor end cut it short.
+import { spawn as run, Subprocess } from "bun";
+
+async function late(ms: i64): Promise<string> {
+  await sleep(ms);
+  return "gave up";
+}
+
+async function flushed(child: Ref<Subprocess>): Promise<string> {
+  try {
+    await child.stdin.flush();
+    return "flushed";
+  } catch (e) {
+    return e.message;
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const runs = run(["sh", "-c", "sleep 0.4; tr -s a-z"], { stdin: "pipe", stdout: "pipe" });
+  runs.stdin.write("a".repeat(1000000));
+  console.log("flush:", await Promise.race([flushed(runs), late(50)]));
+  runs.stdin.write("b".repeat(1000000));
+  console.log("flush:", await flushed(runs));
+  runs.stdin.write("c");
+  await runs.stdin.end();
+  for await (const text of runs.stdout) console.log(text);
+
+  const count = run(["sh", "-c", "sleep 0.4; wc -c"], { stdin: "pipe", stdout: "pipe" });
+  count.stdin.write("a".repeat(1000000));
+  console.log("flush:", await Promise.race([flushed(count), late(50)]));
+  await count.stdin.end();
+  for await (const text of count.stdout) console.log(text.trim());
+}
 // case: bun_spawn_stdin_closed
 // expect: EPIPE
 // expect: EPIPE

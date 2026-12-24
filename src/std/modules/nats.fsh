@@ -39,8 +39,39 @@ async function send(
   w: Ref<Writer>,
   bytes: u8[],
 ): Promise<void> throws IoError | AbortError {
-  const _permit = await w.gate.acquire();
-  await w.stream.write(bytes);
+  const permit = await w.gate.acquire();
+  await spawn(written(w.clone(), bytes, permit));
+}
+
+// Ends the connection when a write stops part way, by a panic, as nothing sent after it could be read.
+class Whole {
+  stream: TcpStream;
+  over: boolean = false;
+
+  constructor(stream: TcpStream) {
+    this.stream = stream;
+  }
+
+  [Symbol.dispose](): void {
+    if (!this.over) this.stream.shutdown("both");
+  }
+}
+
+// A write holding the writer's turn. It runs as a task of its own, so a caller that stops waiting
+// part way doesn't leave the server with part of a frame that the next one would continue.
+async function written(
+  w: Writer,
+  bytes: u8[],
+  _permit: Permit,
+): Promise<void> throws IoError | AbortError {
+  using whole = new Whole(w.stream.clone());
+  try {
+    await w.stream.write(bytes);
+  } catch (e) {
+    whole.over = true;
+    throw e;
+  }
+  whole.over = true;
 }
 
 // A message received, as nats.js's Msg gives it: the payload as bytes and as text, its headers,
@@ -296,8 +327,6 @@ export class NatsConnection {
     const sid = this.state.next.add(1) + 1;
     const inbox = new Channel<Msg>(256);
     const max = options.max ?? -1;
-    const sub: Sub = { sid: sid, inbox: inbox.clone(), left: max };
-    this.state.subs.update((s) => s.push(sub));
     const queue = options.queue;
     const line =
       queue === null || queue === undefined
@@ -311,7 +340,25 @@ export class NatsConnection {
           "\r\n";
     let text = line;
     if (max > 0) text += "UNSUB " + String(sid) + " " + String(max) + "\r\n";
-    await send(this.writer, new TextEncoder().encode(text));
+    const permit = await this.writer.gate.acquire();
+    const sub: Sub = { sid: sid, inbox: inbox.clone(), left: max };
+    this.state.subs.update((s) => s.push(sub));
+    this.open();
+    const kept = new Channel<boolean>(1);
+    using _hold = new Hold(kept.clone());
+    spawn(
+      abandoned(
+        this.writer.clone(),
+        this.state.clone(),
+        sid,
+        inbox.clone(),
+        kept.clone(),
+      ),
+    );
+    await spawn(
+      written(this.writer.clone(), new TextEncoder().encode(text), permit),
+    );
+    kept.trySend(true);
     return new Subscription(
       subject,
       sid,
@@ -331,22 +378,29 @@ export class NatsConnection {
   ): Promise<Msg> throws NatsError | IoError | AbortError {
     this.open();
     const prefix = this.state.prefix.clone();
-    const inboxSid = this.state.inboxSid.load();
-    if (inboxSid === 0) {
-      const sid = this.state.next.add(1) + 1;
-      // Two first requests at once may both subscribe; the later sid simply goes unused.
-      if (this.state.inboxSid.load() === 0) this.state.inboxSid.store(sid);
-      await send(
-        this.writer,
-        new TextEncoder().encode(
-          "SUB " + prefix + ".* " + String(sid) + "\r\n",
-        ),
-      );
+    if (this.state.inboxSid.load() === 0) {
+      const permit = await this.writer.gate.acquire();
+      // Kept only with the turn to write in hand, so its SUB is sure to be sent, and first.
+      if (this.state.inboxSid.load() === 0) {
+        const sid = this.state.next.add(1) + 1;
+        this.state.inboxSid.store(sid);
+        await spawn(
+          written(
+            this.writer.clone(),
+            new TextEncoder().encode(
+              "SUB " + prefix + ".* " + String(sid) + "\r\n",
+            ),
+            permit,
+          ),
+        );
+      }
     }
     const token = String(this.state.next.add(1) + 1);
     const answer = new Channel<Msg>(1);
     const p: Pending = { token: token.clone(), answer: answer.clone() };
     this.state.pending.update((ps) => ps.push(p));
+    // The reader may have ended while this waited its turn, and won't look at the list again.
+    this.open();
     const timeout = options.timeout ?? 5000;
     spawn(expire(this.state.clone(), token.clone(), timeout));
     const bytes = payload(data);
@@ -391,8 +445,9 @@ export class NatsConnection {
     this.open();
     const pong = new Channel<boolean>(1);
     const mine: Waiter = { pong: pong.clone(), ending: [] };
-    this.state.pongs.update((ps) => ps.push(mine));
-    await send(this.writer, new TextEncoder().encode("PING\r\n"));
+    const permit = await this.writer.gate.acquire();
+    this.open();
+    await pinged(this.writer, this.state, "PING\r\n", mine, permit);
     const ok = await pong.receive();
     if (ok !== true)
       throw new NatsError(
@@ -421,6 +476,79 @@ export class NatsConnection {
         "the connection closed: " + failure,
         "CONNECTION_CLOSED",
       );
+  }
+}
+
+// Closed as a call's scope ends. A call that got as far as handing its result over sends true first,
+// so a task receiving null knows the caller stopped waiting.
+class Hold {
+  kept: Channel<boolean>;
+
+  constructor(kept: Channel<boolean>) {
+    this.kept = kept;
+  }
+
+  [Symbol.dispose](): void {
+    this.kept.close();
+  }
+}
+
+// Ends a subscription whose subscribe was dropped before it gave it to anyone, as its unread
+// messages would fill its queue and stall the reader.
+async function abandoned(
+  w: Writer,
+  state: shared<State>,
+  sid: i64,
+  inbox: Channel<Msg>,
+  kept: Channel<boolean>,
+): Promise<void> {
+  const held = await kept.receive();
+  if (held === true) return;
+  unsubscribed(state, sid);
+  // The reader may be waiting for room to add one more.
+  while (inbox.tryReceive() !== null) {}
+  try {
+    await send(w, new TextEncoder().encode("UNSUB " + String(sid) + "\r\n"));
+  } catch (_e) {}
+}
+
+// Takes a subscription out of the list, giving its queue, or null when it is gone already.
+function unsubscribed(
+  state: Ref<shared<State>>,
+  sid: i64,
+): Channel<Msg> | null {
+  return state.subs.update((s): Channel<Msg> | null => {
+    for (let i: usize = 0; i < s.length; i++) {
+      if (s[i].sid !== sid) continue;
+      const found = s[i].inbox.clone();
+      s.splice(i as i64, 1);
+      return found;
+    }
+    return null;
+  });
+}
+
+// Sends text, which ends in a PING, with the turn to write in hand, so a waiter is only ever
+// queued for a PING that goes out, and in the order the PINGs do.
+async function pinged(
+  w: Ref<Writer>,
+  state: Ref<shared<State>>,
+  text: string,
+  waiter: Waiter,
+  permit: Permit,
+): Promise<void> throws IoError | AbortError {
+  state.pongs.update((ps) => ps.push(waiter));
+  // The reader may have ended while this waited its turn, and won't look at the list again.
+  if (state.failure.update((f) => f.length) > 0) endPongs(state);
+  await spawn(written(w.clone(), new TextEncoder().encode(text), permit));
+}
+
+// Ends every wait for a PONG, once no more will come.
+function endPongs(state: Ref<shared<State>>): void {
+  const pongs = state.pongs.update((ps) => ps.splice(0));
+  for (const w of pongs) {
+    w.pong.close();
+    for (const c of w.ending) c.close();
   }
 }
 
@@ -480,28 +608,32 @@ export class Subscription {
   async unsubscribe(
     this: Ref<this>,
   ): Promise<void> throws IoError | AbortError {
-    const sid = this.sid;
-    const gone = this.state.subs.update((s) => {
-      for (let i: usize = 0; i < s.length; i++) {
-        if (s[i].sid === sid) {
-          const rest = s.splice(i as i64);
-          for (let j: usize = 1; j < rest.length; j++) s.push(rest[j].clone());
-          return true;
-        }
-      }
-      return false;
-    });
-    if (!gone) return;
-    const ending: Waiter = {
-      pong: new Channel<boolean>(1),
-      ending: [this.inbox.clone()],
-    };
-    this.state.pongs.update((ps) => ps.push(ending));
-    await send(
-      this.writer,
-      new TextEncoder().encode("UNSUB " + String(sid) + "\r\nPING\r\n"),
+    // Out of the list at once, as a caller that stops waiting reads no more, and messages nobody reads
+    // would stall the reader.
+    const inbox = unsubscribed(this.state, this.sid);
+    if (inbox === null) return;
+    await spawn(
+      stopped(this.writer.clone(), this.state.clone(), this.sid, inbox),
     );
   }
+}
+
+// Sends a subscription's UNSUB, and has its queue closed once the server has seen it.
+async function stopped(
+  w: Writer,
+  state: shared<State>,
+  sid: i64,
+  inbox: Channel<Msg>,
+): Promise<void> throws IoError | AbortError {
+  const permit = await w.gate.acquire();
+  const ending: Waiter = { pong: new Channel<boolean>(1), ending: [inbox] };
+  await pinged(
+    w,
+    state,
+    "UNSUB " + String(sid) + "\r\nPING\r\n",
+    ending,
+    permit,
+  );
 }
 
 // A URL's user or password with its percent escapes decoded.
@@ -731,15 +863,7 @@ async function reading(
     return out;
   });
   for (const a of pending) a.close();
-  const pongs = state.pongs.update((ps) => {
-    let out: Waiter[] = [];
-    while (ps.length > 0) out.push(ps.pop()!);
-    return out;
-  });
-  for (const w of pongs) {
-    w.pong.close();
-    for (const c of w.ending) c.close();
-  }
+  endPongs(state);
   done.close();
 }
 

@@ -387,15 +387,17 @@ export class FileSink {
 
   // Sends what write kept, giving how many bytes that was.
   async flush(): Promise<i64> throws IoError {
-    return await sinkSend(this.#state.clone(), false);
+    return await spawn(sinkSend(this.#state.clone(), false));
   }
 
   // Sends what write kept and closes the child's stdin, giving how many bytes were sent.
   async end(): Promise<i64> throws IoError {
-    return await sinkSend(this.#state.clone(), true);
+    return await spawn(sinkSend(this.#state.clone(), true));
   }
 }
 
+// Run as a task of its own, so a caller that stops waiting doesn't give up the turn while the
+// blocking pool is still writing to the pipe.
 async function sinkSend(
   state: shared<ChildState>,
   closing: boolean,
