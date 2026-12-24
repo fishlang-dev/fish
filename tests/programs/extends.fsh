@@ -287,6 +287,33 @@ class Kept extends Held<i64> { static make(): Kept { return new Kept(6); } }
 function main() {
   console.log(Square.make().sides, Tri.make().sides, Square.base().sides, Tri.make().copies()[0], Kept.make().held);
 }
+// case: protected_constructor_in_a_subclass_field
+// expect: 5 6 9
+// The subclass writes no constructor, and its field is still its own code: it reads its own private
+// static too.
+class Shape { protected constructor(readonly sides: i64) {} }
+class Square extends Shape {
+  private static mine(): i64 { return 9; }
+  a = new Shape(5).sides;
+  b = Square.mine();
+  get c(): i64 { return new Shape(6).sides; }
+  static make(): Square { return new Square(4); }
+}
+function main() {
+  const s = Square.make();
+  console.log(s.a, s.c, s.b);
+}
+// case: private_static_of_a_base_in_a_field
+// error: property 'hidden' is private and only accessible within class 'Shape'
+class Shape {
+  protected constructor(readonly sides: i64) {}
+  private static hidden(): i64 { return 7; }
+}
+class Square extends Shape {
+  a = Shape.hidden();
+  static make(): Square { return new Square(4); }
+}
+function main() { console.log(Square.make().a); }
 // case: protected_constructor_beside_a_subclass
 // error: the constructor of class 'Shape' is protected
 class Shape { protected constructor(readonly sides: i64) {} }

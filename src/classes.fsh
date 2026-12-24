@@ -1744,12 +1744,12 @@ function inheritConstructor(
     { id: nextId(tables.ids), kind: "expr", expr: call, ...span },
   ];
   for (const st of c.prelude) body.push(cloneStmt(st));
-  const { access, declared } = tables.arenas.bodyOf(base.constructor);
-  const declaring = declared ?? base.type;
+  const { access, accessOf } = tables.arenas.bodyOf(base.constructor);
+  const declaring = accessOf ?? base.type;
   let ctor = tables.arenas.bodyMut(ctorId);
   if (access !== undefined) {
     ctor.access = access;
-    ctor.declared = declaring;
+    ctor.accessOf = declaring;
   }
   if (scope !== undefined) ctor.scope = scope;
   ctor.params = params;

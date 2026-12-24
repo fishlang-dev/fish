@@ -617,6 +617,8 @@ export type Body = Span &
     // Such a copy: the member it copies, and the class it was written in, whose access rules it keeps.
     copyOf?: BodyId;
     declared?: ClassType;
+    // The class whose constructor this one inherits the `access` of, when it isn't its own.
+    accessOf?: ClassType;
     // An arrow function's body, checked inside the instance it is written in. An expression body
     // is a `return` of it, `value`.
     // `expected`, the function type it is given to, types parameters it leaves unwritten.

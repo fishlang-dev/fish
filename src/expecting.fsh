@@ -3337,7 +3337,7 @@ export class Expecting<C extends Context> {
     const body = this.ctx.view().arenas.bodyOf(ctor);
     const access = body.access;
     if (access === undefined || access === "public") return;
-    const declaring = body.declared ?? made;
+    const declaring = body.accessOf ?? made;
     const { start, end } = this.clsNode(declaring);
     if (at.start >= start && at.end <= end) return;
     if (access === "protected" && this.extending(declaring)) return;

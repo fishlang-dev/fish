@@ -215,7 +215,7 @@ export class Registry<H extends RegistryHost> {
     );
     if (made.access === "private") {
       const at =
-        made.declared !== undefined ? this.classIdOf(made.declared) : base;
+        made.accessOf !== undefined ? this.classIdOf(made.accessOf) : base;
       const declaring = this.host.tables.arenas.classNodeOf(at);
       const own = this.host.tables.arenas.classNodeOf(c);
       if (own.start < declaring.start || own.end > declaring.end)
