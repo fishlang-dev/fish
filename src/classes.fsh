@@ -2568,8 +2568,13 @@ export function instanceCopy(tables: Mut<Tables>, bodyId: BodyId): BodyId {
 }
 
 // Statements with fresh ids, what was marked on their nodes before any check of them carried over
-// and the calls a check of them recorded for the whole program forgotten.
-export function freshNodes(tables: Mut<Tables>, statements: Stmt[]): Stmt[] {
+// and the calls a check of them recorded for the whole program forgotten. `firstTypes` holds the
+// types this check found for its `let`s, by their nodes' ids.
+export function freshNodes(
+  tables: Mut<Tables>,
+  statements: Stmt[],
+  firstTypes: Mut<Map<usize, Type>>,
+): Stmt[] {
   const made = renumberWithIds(statements, () => nextId(tables.ids));
   const ids: Ref<Map<usize, usize>> = made.ids;
   tables.nestedFunctions.carry(ids);
@@ -2581,6 +2586,11 @@ export function freshNodes(tables: Mut<Tables>, statements: Stmt[]): Stmt[] {
   tables.prologues.carry(ids);
   tables.arrowValues.carry(ids);
   tables.generated.carry(ids);
+  const found = [...firstTypes];
+  for (const [from, type] of found) {
+    const to = ids.get(from);
+    if (to !== undefined) firstTypes.set(to, type);
+  }
   for (const id of ids.keys()) {
     tables.routes.deleteId(id);
     tables.served.delete(id);
@@ -2594,8 +2604,9 @@ export function writtenCopy(
   tables: Mut<Tables>,
   bodyId: BodyId,
   statements: Stmt[],
+  firstTypes: Mut<Map<usize, Type>>,
 ): BodyId {
-  const body = freshNodes(tables, statements);
+  const body = freshNodes(tables, statements, firstTypes);
   const f = tables.arenas.bodyOf(bodyId);
   let copy = { ...cloneSignature(f), body };
   copy.copyOf = f.copyOf ?? bodyId;

@@ -2612,6 +2612,8 @@ class Checker
   demanded: usize;
   // Whether one of them is of `selfChanges`, so the pass read types the next one won't.
   misled = false;
+  // Whether it found the type of a `let` that has none written, which it read as holding nothing.
+  typedLate = false;
   // The captures a failed check in a closure may be there for, should the closure give them another
   // member: what the next pass is to assume when this one finds no change that explains it.
   suspects: { node: usize; name: string }[] = [];
@@ -6795,6 +6797,7 @@ class Checker
     const outer = this.beingChecked;
     const outerDemanded = this.demanded;
     const outerMisled = this.misled;
+    const outerTypedLate = this.typedLate;
     const outerSuspects = this.suspects.splice(0);
     const outerFirst = new Map<usize, Type>([...this.firstTypes]);
     this.firstTypes.clear();
@@ -6831,6 +6834,7 @@ class Checker
       for (;;) {
         this.demanded = 0;
         this.misled = false;
+        this.typedLate = false;
         this.suspects = [];
         const failedBefore = new Set<BodyId>([...this.failed.keys()]);
         const madeBefore = this.tables.arenas.instanceCount();
@@ -6899,7 +6903,10 @@ class Checker
         for (const f of [...this.failed.keys()])
           if (!failedBefore.has(f)) this.failed.delete(f);
         this.forget(id);
-        if (misled) {
+        // What it took a first value's type from may have been narrowed by a check that doesn't
+        // hold.
+        if (misled) this.firstTypes.clear();
+        if (misled || this.typedLate) {
           this.abandons(id, madeBefore, askedBefore);
           this.startsOver(id);
         }
@@ -6908,6 +6915,7 @@ class Checker
       this.beingChecked = outer;
       this.demanded = outerDemanded;
       this.misled = outerMisled;
+      this.typedLate = outerTypedLate;
       this.suspects = outerSuspects;
       this.firstTypes = outerFirst;
       this.selfChanges = outerChanges;
@@ -6974,7 +6982,7 @@ class Checker
       !this.tables.rewrites.inCheck(tree)
     ) {
       const statements = this.tables.arenas.takeTree(tree);
-      const fresh = freshNodes(this.tables, statements);
+      const fresh = freshNodes(this.tables, statements, this.firstTypes);
       this.tables.arenas.setTree(tree, fresh);
       this.tables.rewrites.startOver(tree);
     } else if (written) this.ownBody(id, tree);
@@ -7027,7 +7035,7 @@ class Checker
   private ownBody(this: Mut<this>, id: InstanceId, tree: TreeId): void {
     const body = this.tables.arenas.instanceOf(id).body;
     const statements = cloneStmts(this.instancingState.written.get(tree)!);
-    const own = writtenCopy(this.tables, body, statements);
+    const own = writtenCopy(this.tables, body, statements, this.firstTypes);
     this.tables.arenas.instanceMut(id).body = own;
   }
 
@@ -8828,6 +8836,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (this.cx.firstTypes.has(s.id)) return;
     this.cx.firstTypes.set(s.id, to);
     this.cx.demanded++;
+    this.cx.typedLate = true;
   }
 
   // A closure's change to what it captures, which a call of it could make at any time, so all
