@@ -471,6 +471,7 @@ import {
   type Type,
   type Typing,
   shortened,
+  fullDigest,
 } from "./typing.fsh";
 import { rustShim, type Shim } from "./rustshim.fsh";
 import { Functions, split } from "./split.fsh";
@@ -582,6 +583,7 @@ import {
   symbolNames,
   type Emitted,
   type Options,
+  itemName,
 } from "./emit.fsh";
 
 export type Panic = "unwind" | "abort";
@@ -2498,6 +2500,8 @@ export function cleanDifference(
   if (wantWarnings !== gotWarnings)
     return `the warnings differ:\n--- clean\n${wantWarnings}\n--- kept\n${gotWarnings}`;
   if (want.ir === got.ir) return undefined;
+  if (namedByCode(want.ir).join("\n") === namedByCode(got.ir).join("\n"))
+    return undefined;
   const named = functionDifference(want.ir, got.ir);
   if (named !== undefined) return named;
   // Told where the texts part, by the first piece one has that the other lacks.
@@ -2533,6 +2537,45 @@ function functionDifference(clean: string, kept: string): string | undefined {
     if (!want.has(name))
       return `the IR differs from a clean build's, first in function ${name}, which only the kept build defines`;
   return undefined;
+}
+
+// The IR's pieces, sorted, with each instance named by its code. Instances of one function given
+// closures shaped alike are numbered in the order they were checked, which an edit changes, so two
+// builds may give the same functions each other's numbers; what is made for one, an instance or a
+// helper, is named by a hash of a description holding that number.
+function namedByCode(ir: string): string[] {
+  const pieces = irPieces(ir);
+  const plain = (name: string): string =>
+    name
+      .replace(/#\w+(\.\d+)?/g, "#")
+      .replace(/^(@(?:fsh)?\.[\w.]*?\.)[0-9a-z]{9,13}(?:\.\d+)?(?=\.|$)/, "$1");
+  let codes = new Map<string, string>();
+  for (const piece of pieces) {
+    const name = itemName(piece);
+    if (name !== undefined && (name.includes("#") || plain(name) !== name))
+      codes.set(name, piece);
+  }
+  let named = new Map<string, string>();
+  for (const name of codes.keys()) named.set(name, plain(name));
+  // Each round tells apart the instances whose code names ones the last round told apart.
+  for (let known: usize = 0; ;) {
+    let next = new Map<string, string>();
+    for (const [name, code] of codes)
+      next.set(name, `${plain(name)}~${fullDigest(renamed(code, named))}`);
+    named = next;
+    const apart = new Set<string>([...named.values()]).size;
+    if (apart === known) break;
+    known = apart;
+  }
+  return pieces.map((piece) => renamed(piece, named)).toSorted();
+}
+
+// IR text with each `@` name `named` holds given as it says.
+function renamed(text: string, named: Ref<Map<string, string>>): string {
+  return text.replace(
+    /@(?:"(?:[^"\\]|\\.)*"|[\w.$-]+)/g,
+    (name) => named.get(name) ?? name,
+  );
 }
 
 // The IR's top-level pieces, each function whole and each other line on its own, sorted.

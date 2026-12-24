@@ -45,6 +45,7 @@ import {
   exprKey,
   onPath,
   placeName,
+  namesIn,
   pointerSymbol,
   quoted,
 } from "./emit.fsh";
@@ -2312,8 +2313,10 @@ export class StdCalls<H extends CodegenHost> {
     return false;
   }
 
-  // What a function's callers' code reads of it beyond its symbol: the LLVM types it gives, and
-  // the frame its future or generator keeps.
+  // What a function's callers' code reads of it beyond its symbol: the LLVM types it gives, the
+  // frame its future or generator keeps, and whose code it runs with which closures passed as an
+  // address and code, which an edit to any function calling it can change. The instance is named
+  // too, as another may be given its symbol.
   face(this: Mut<this>, i: InstanceId): string {
     // A caller passes a parameter the body borrows differently from one it owns.
     const lent =
@@ -2328,7 +2331,7 @@ export class StdCalls<H extends CodegenHost> {
     const machine: Type | undefined =
       x.generator !== undefined ? x.generator : x.future;
     const returns = x.returns;
-    return `${this.host.llvm(returns)} ${machine !== undefined ? this.host.llvm(machine!) : ""} ${lent}`;
+    return `${i} ${this.host.llvm(returns)} ${machine !== undefined ? this.host.llvm(machine!) : ""} ${lent} ${this.sharedKey(i)}`;
   }
 
   // Every name in the last build's module whose define can't be taken: a function's whose face
@@ -2346,7 +2349,10 @@ export class StdCalls<H extends CodegenHost> {
       faces.set(this.host.symbol(i), this.face(i));
     }
     let functions = new Set<string>();
-    for (const made of prior.made.values()) functions.add(made.symbol);
+    for (const made of prior.made.values()) {
+      functions.add(made.symbol);
+      functions.add(pointerSymbol(made.symbol));
+    }
     let stale = new Set<string>();
     let queue: string[] = [];
     for (const made of prior.made.values()) {
@@ -2362,6 +2368,15 @@ export class StdCalls<H extends CodegenHost> {
     let users = new Map<string, string[]>();
     for (const [name, uses] of prior.uses) {
       for (const used of uses) {
+        if (used === name) continue;
+        let list: string[] = users.has(used) ? users.get(used)! : [];
+        list.push(name);
+        users.set(used, list);
+      }
+    }
+    for (const [name, item] of prior.items) {
+      if (item.place !== "global") continue;
+      for (const used of namesIn(item.line)) {
         if (used === name) continue;
         let list: string[] = users.has(used) ? users.get(used)! : [];
         list.push(name);
@@ -2417,7 +2432,11 @@ export class StdCalls<H extends CodegenHost> {
     const symbol = this.host.symbol(instance);
     if (symbol !== made.symbol) return this.refused("renamed");
     if (made.shared !== this.sharedKey(instance)) return this.refused("shared");
-    if (this.host.stale.has(symbol)) return this.refused("stale");
+    if (
+      this.host.stale.has(symbol) ||
+      this.host.stale.has(pointerSymbol(symbol))
+    )
+      return this.refused("stale");
     // A function taking large values through pointers is its body; its entry taking them as values
     // is made again or taken as what names it asks.
     const named = prior.defines.has(pointerSymbol(symbol))

@@ -3006,6 +3006,17 @@ class Checker
     }
     const borrows = this.borrowsAfter(replaced);
     if (borrows !== undefined) return borrows;
+    // Read while each tree still holds the statements its instances were checked from.
+    let before = new Map<InstanceId, string>();
+    for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
+      const x = i as InstanceId;
+      const body = this.tables.arenas.instanceOf(x).body;
+      if (!this.done.has(x) || !targets.some((ids) => ids.includes(body)))
+        continue;
+      const own = this.framed(x);
+      const frame = own === undefined ? "" : frameOf(this.tables.typing, own);
+      before.set(x, this.visible(x, frame));
+    }
     let again: InstanceId[] = [];
     let at: usize = 0;
     while (replaced.length > 0) {
@@ -3055,17 +3066,83 @@ class Checker
     if (again.some((i) => this.tables.ranWhileCompiling.has(i)))
       return "code run while compiling calls what the edit changed";
     const placed = this.routesRead();
+    const styled = this.stylesheetRead();
+    const grouped = this.tables.consoleGroups.size > 0;
     if (placed && this.addsRoutes(again))
       return "the program's links or API document read the routes the edit is among";
-    let before: string[] = [];
-    for (const i of again) {
+    if (styled && this.addsClasses(again))
+      return "the program's stylesheet keeps the rules of the classes the edit is among";
+    let due = [...again];
+    while (due.length > 0) {
+      this.checksAgain(due);
+      due = this.lenderless();
+      for (const i of due) again.push(i);
+    }
+    // A clean check never makes the instances nothing asks for, whose errors are no one's.
+    if (this.errors.length > 0) {
+      const live = this.instancesReached();
+      if (
+        again.some(
+          (i) => this.tables.arenas.instanceOf(i).concrete && !live.has(i),
+        )
+      )
+        return "an instance the edit's function no longer has may be what failed";
+    }
+    if (!grouped && this.tables.consoleGroups.size > 0)
+      return "the program's first console.group makes every print indent";
+    if (placed && this.addsRoutes(again))
+      return "the program's links or API document read the routes the edit is among";
+    if (styled && this.addsClasses(again))
+      return "the program's stylesheet keeps the rules of the classes the edit is among";
+    // Not of one checked for its lender's sake: its own body is as it was, and lending promises
+    // its own check says the same to callers.
+    for (const [i, was] of before) {
       const own = this.framed(i);
       const frame = own === undefined ? "" : frameOf(this.tables.typing, own);
-      before.push(this.visible(i, frame));
+      if (this.visible(i, frame) !== was)
+        return "the edit changes what callers read of its function";
     }
+    this.rechecked = new Set(again);
+    this.resumedCheck = true;
+    return undefined;
+  }
+
+  // The instances in use that took their check from one nothing asks for any more: what they hold
+  // is typed by that one's closures, and only it asked for what they call. No later instance takes
+  // its check from one of those either.
+  private lenderless(this: Mut<this>): InstanceId[] {
+    const live = this.instancesReached();
+    for (const [key, from] of [...this.lentBy])
+      if (!live.has(from)) this.lentBy.delete(key);
+    let out: InstanceId[] = [];
+    for (let k: usize = 1; k <= this.tables.arenas.instanceCount(); k++) {
+      const id = k as InstanceId;
+      if (!live.has(id)) continue;
+      const from = this.tables.arenas.instanceOf(id).lentFrom;
+      if (from !== undefined && !live.has(from)) out.push(id);
+    }
+    return out;
+  }
+
+  // Checks instances anew, then what they ask for.
+  /** @throws {CompileError} */
+  private checksAgain(this: Mut<this>, again: Ref<InstanceId[]>): void {
     for (const i of again) {
       this.forget(i);
       this.forgetRequests(i);
+      // Set again by a body that still can stop inside a `try` with a `finally`.
+      const t = this.framed(i);
+      const r = this.tables.typing.recOf(t);
+      if (r?.kind === "future" && r.finalizes === true)
+        this.tables.typing.setRec(t as FutureType, {
+          ...r,
+          finalizes: undefined,
+        });
+      if (r?.kind === "generator" && r.finalizes === true)
+        this.tables.typing.setRec(t as GeneratorType, {
+          ...r,
+          finalizes: undefined,
+        });
     }
     for (const i of again) {
       try {
@@ -3076,17 +3153,6 @@ class Checker
       }
     }
     this.drain();
-    if (placed && this.addsRoutes(again))
-      return "the program's links or API document read the routes the edit is among";
-    for (let k: usize = 0; k < again.length; k++) {
-      const own = this.framed(again[k]!);
-      const frame = own === undefined ? "" : frameOf(this.tables.typing, own);
-      if (this.visible(again[k]!, frame) !== before[k]!)
-        return "the edit changes what callers read of its function";
-    }
-    this.rechecked = new Set(again);
-    this.resumedCheck = true;
-    return undefined;
   }
 
   // Puts a body's statements, read again, in place of those its tree held.
@@ -3180,6 +3246,36 @@ class Checker
     return false;
   }
 
+  // Whether something compiled reads the stylesheet, which has only the rules of the classes the
+  // program's JSX writes.
+  private stylesheetRead(): boolean {
+    if (this.tables.css === undefined) return false;
+    for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
+      const f = bodyOf(
+        this.tables.arenas,
+        this.tables.arenas.instanceOf(i as InstanceId),
+      );
+      if (f.name === "Html.static stylesheet") return true;
+    }
+    return false;
+  }
+
+  // Whether one of `round`, or a closure written in one, writes JSX.
+  private addsClasses(round: Ref<InstanceId[]>): boolean {
+    for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
+      const x = this.tables.arenas.instanceOf(i as InstanceId);
+      if (x.retired === true || !round.includes(this.outermost(x.id))) continue;
+      for (const callee of x.calls.values()) {
+        const name = bodyOf(
+          this.tables.arenas,
+          this.tables.arenas.instanceOf(callee),
+        ).name;
+        if (name === "__htmlOf" || name === "__htmlClass") return true;
+      }
+    }
+    return false;
+  }
+
   // Whether one of `round`, or a closure written in one, calls a method of std's routers.
   private addsRoutes(round: Ref<InstanceId[]>): boolean {
     for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
@@ -3206,8 +3302,13 @@ class Checker
 
   // What other functions' checks and code read of an instance's check, as one text to compare: what
   // it gives and throws, the types its parameters keep their brands as, whether it keeps what it
-  // borrows, and what its future or generator gives and holds in its frame, which a caller's own
-  // frame may hold. Locals and nodes are numbered anew by each check, so none is compared.
+  // borrows, which closures it is given it only calls, and what its future or generator gives and
+  // holds in its frame, which a caller's own frame may hold, and whether dropping it runs a
+  // `finally`. Locals and nodes are numbered anew by each check, so none is compared.
+  // Anything new that a check or codegen works out from a function's body and reads while it handles
+  // another function belongs here. What codegen also works out from the rest of the program, as
+  // which instances share code, belongs in `face` (`src/stdcalls.fsh`) too, since that changes with
+  // no edit to the function. What every build works out again for the whole program needs neither.
   private visible(id: InstanceId, frame: string): string {
     const x = this.tables.arenas.instanceOf(id);
     const key = (t: Type | undefined) =>
@@ -3219,10 +3320,19 @@ class Checker
     const keeps = x.keeps === undefined ? "" : x.keeps ? "keeps" : "lends";
     const r = this.tables.typing.recOf(this.framed(id));
     let gives = "";
-    if (r?.kind === "future") gives = `${key(r.gives)}|${key(r.throws)}`;
+    if (r?.kind === "future")
+      gives = `${key(r.gives)}|${key(r.throws)}|${r.finalizes === true}`;
     if (r?.kind === "generator")
-      gives = `${key(r.yields)}|${key(r.returns)}|${key(r.sends)}|${key(r.throws)}`;
-    return `${key(x.returns)}|${branded}|${key(x.throws)}|${keeps}|${gives}|${frame}`;
+      gives = `${key(r.yields)}|${key(r.returns)}|${key(r.sends)}|${key(r.throws)}|${r.finalizes === true}`;
+    let known = new Map<string, Uses>();
+    const called = callbacksOnlyCalled(
+      this.tables.arenas,
+      this.tables.typing,
+      id,
+      (j) => this.done.has(j),
+      known,
+    );
+    return `${key(x.returns)}|${branded}|${key(x.throws)}|${keeps}|${[...called.at].join(",")}|${gives}|${frame}`;
   }
 
   // A generic class's `static readonly` fields are top-level consts as a class's are, made once
@@ -7226,6 +7336,7 @@ class Checker
     copy.depth = this.tables.arenas.instanceOf(id).depth;
     copy.inner = undefined;
     copy.keepsAssumedBy = undefined;
+    copy.lentFrom = from;
     let closures = new Map<InstanceId, InstanceId>();
     let theirs: Type[] = [];
     let ours: Type[] = [];
@@ -7395,6 +7506,7 @@ class Checker
     instance.throws = undefined;
     const apart = instance.lowered;
     instance.lowered = undefined;
+    instance.lentFrom = undefined;
     instance.envs = undefined;
     instance.dyns = undefined;
     instance.made = undefined;
