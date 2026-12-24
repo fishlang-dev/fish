@@ -2157,6 +2157,22 @@ export class Typing {
     return out;
   }
 
+  // The parts of a type, through the references it holds too, looking into none already in `seen`.
+  partsBeyond(t: Type, seen: Mut<TypeSet<Type>>): Type[] {
+    let out: Type[] = [];
+    this.holdsPartIn(
+      t,
+      (u) => {
+        out.push(u);
+        return false;
+      },
+      true,
+      false,
+      seen,
+    );
+    return out;
+  }
+
   holdsPart(
     t: Type,
     found: (t: Type) => boolean,

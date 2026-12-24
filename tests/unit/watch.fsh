@@ -7,6 +7,7 @@ import { spawnSync } from "std:child_process";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -316,6 +317,55 @@ test(
     removed(root);
   },
   { timeout: 120_000 },
+);
+
+// How many files a process has open, 0 where it can't be told.
+function openFiles(pid: i64): usize {
+  try {
+    if (existsSync(`/proc/${pid}/fd`))
+      return readdirSync(`/proc/${pid}/fd`).length;
+  } catch (_e) {
+    return 0;
+  }
+  return text(spawnSync("lsof", ["-p", `${pid}`]).stdout).split("\n").length;
+}
+
+async function rebuiltTimes(
+  w: Ref<Watcher>,
+  d: string,
+  open: Mut<usize[]>,
+): Promise<string> {
+  for (let k = 0; k < 6; k++) {
+    if (k > 0) write(join(d, "word.fsh"), word("word", `"w${k}"`));
+    const f = await until(w, `w${k}\n`);
+    if (f !== "") return f;
+    // A watch the rebuild ended closes on another thread.
+    await sleep(500);
+    open.push(openFiles(w.child.pid));
+  }
+  return "";
+}
+
+test(
+  "fishc watch has no more files open after many rebuilds than after the first",
+  async () => {
+    const root = scratch("fish-watch-");
+    const d = dir(root, "pkg", [
+      ["fish.toml", manifest("many")],
+      ["main.fsh", sleepy(`import { word } from "./word.fsh";\n`, "word()")],
+      ["word.fsh", word("word", `"w0"`)],
+    ]);
+    for (let k = 0; k < 40; k++) write(join(d, `${k}.txt`), "");
+    const w = watcher(d, [], "watch");
+    let open: usize[] = [];
+    const failure = await rebuiltTimes(w, d, open);
+    await ended(w, "SIGTERM");
+    assert(failure === "", failure);
+    // Each watch opens every file of the directory, 40 and more.
+    assert(open[5]! < open[0]! + 40, `open after each: ${open.join(", ")}`);
+    removed(root);
+  },
+  { timeout: 240_000 },
 );
 
 async function newImport(w: Ref<Watcher>, d: string): Promise<string> {

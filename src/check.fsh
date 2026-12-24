@@ -3210,7 +3210,8 @@ class Checker
   }
 
   // The instances the program's roots reach through what each asked for, closures through the
-  // instance they are written in.
+  // instance they are written in. Only the first to use a generic class's instance asks for it, and
+  // an edit may take that one away, so a class is also reached from whatever holds a value of it.
   private instancesReached(): Set<InstanceId> {
     let asked = new Map<usize, usize[]>();
     const state: Ref<InstancingState> = this.instancingState;
@@ -3230,9 +3231,16 @@ class Checker
       asked.set(parent, list);
     }
     let seen = new Set<InstanceId>();
+    let types = new TypeSet<Type>();
     let stack: usize[] = [0];
     while (stack.length > 0) {
       const at = stack.pop()!;
+      if (at !== 0 && at < CLASS_ASKER)
+        for (const c of this.classesHeld(at as InstanceId, types)) {
+          if (seen.has(c as InstanceId)) continue;
+          seen.add(c as InstanceId);
+          stack.push(c);
+        }
       const next = asked.get(at);
       if (next === undefined) continue;
       for (const n of next) {
@@ -3242,6 +3250,34 @@ class Checker
       }
     }
     return seen;
+  }
+
+  // The classes, as askers, of the values an instance's code holds, but for those in `seen`.
+  private classesHeld(id: InstanceId, seen: Mut<TypeSet<Type>>): usize[] {
+    const x = this.tables.arenas.instanceOf(id);
+    let held: Type[] = [
+      x.returns,
+      ...x.types.values(),
+      ...x.coercions.values(),
+    ];
+    if (x.throws !== undefined) held.push(x.throws!);
+    for (const l of x.locals.values())
+      held.push(this.tables.arenas.localOf(l).type);
+    let out: usize[] = [];
+    while (held.length > 0) {
+      const t = held.pop()!;
+      if (typeof t === "string" || seen.has(t)) continue;
+      for (const part of this.tables.typing.partsBeyond(t, seen)) {
+        const r = this.tables.typing.recOf(part);
+        if (r === undefined) continue;
+        if (r.kind === "class") {
+          const c = this.registryState.infoOf.get(part as ClassType);
+          if (c !== undefined) out.push(CLASS_ASKER + (c as usize));
+        } else if (r.kind === "shared" || r.kind === "block") held.push(r.of);
+        else if (r.kind === "handle") held.push(r.gives);
+      }
+    }
+    return out;
   }
 
   // The instance a closure is written in, through every closure around it; an instance that isn't

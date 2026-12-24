@@ -57,6 +57,7 @@ import {
 } from "./edits.fsh";
 import {
   composedMoves,
+  keptText,
   loadedContents,
   reloaded,
   spillFrom,
@@ -415,6 +416,9 @@ function rechecked(
       bodies.push({ owner: body.owner, name: body.name, statements: moved });
     }
     if (spill >= (FILE_SPAN as usize)) return spent(k);
+    const held = k.checked.tables.files.findIndex((x) => x.base === base);
+    if (held >= 0)
+      k.checked.tables.files[held as usize]!.src = keptText(now, moves);
     k.loaded.sources[s]!.src = now;
     k.loaded.sources[s]!.moves = moves;
     k.contents.set(k.loaded.modules[index]!.path, now);
