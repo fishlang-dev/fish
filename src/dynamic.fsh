@@ -1722,7 +1722,7 @@ export class Dynamic<H extends CodegenHost> {
     object: Ref<Expr>,
   ): string | undefined {
     const info = this.host.tables.dynCalls.get(e)!;
-    const optional = this.host.tables.optionalCallables.get(e);
+    const optional = this.host.cur().optionalCallables?.get(e);
     if (optional !== undefined)
       return this.optionalCallableCall(e, object, optional, info.index);
     const t = this.host.referent(this.host.valueType(object)) as DynType;

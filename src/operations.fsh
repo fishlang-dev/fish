@@ -194,7 +194,8 @@ export class Operations<C extends Context> {
     operand: Ref<Expr>,
   ): boolean {
     const tables = this.ctx.tables();
-    if (tables.numericAs.has(e) || tables.refinedAs.has(e)) return false;
+    if (tables.numericAs.has(e)) return false;
+    if (this.ctx.held().refinedAs?.has(e) === true) return false;
     const from = this.ctx.held().types.get(operand);
     const to = this.ctx.held().types.get(e);
     if (from === undefined || to === undefined) return false;
@@ -2026,7 +2027,10 @@ export class Operations<C extends Context> {
       cloneExpr(subject),
       other.kind === "null" ? "null" : "undefined",
     ];
-    this.ctx.tables().jsEmptyTests.setId(e.id, test);
+    let instance = this.ctx.instance();
+    if (instance.jsEmptyTests === undefined)
+      instance.jsEmptyTests = new NodeMap<Expr, [Expr, "null" | "undefined"]>();
+    instance.jsEmptyTests?.setId(e.id, test);
     return "boolean";
   }
 

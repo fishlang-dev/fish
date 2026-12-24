@@ -138,3 +138,79 @@ function main() {
   const o: Outer = {};
   o.inner?.f?.();
 }
+// case: optional_function_called_with_two_type_arguments
+class P {
+  constructor(public n: i64) {}
+}
+class Q {
+  constructor(public n: i64) {}
+}
+function pick<T>(f: (() => T) | undefined, g: () => T): T {
+  return f?.() ?? g();
+}
+function main(): void {
+  console.log(pick<i64>(() => 1, () => 2));
+  console.log(pick<string>(undefined, () => "b"));
+  console.log(pick<P>(() => new P(3), () => new P(4)).n);
+  console.log(pick<Q>(undefined, () => new Q(5)).n);
+  console.log(pick<string>(() => "a", () => "b"));
+}
+// expect: 1
+// expect: b
+// expect: 3
+// expect: 5
+// expect: a
+// case: optional_function_giving_each_instance_its_own_union
+function go<T>(f: (() => T) | undefined, d: T): T {
+  return f?.() ?? d;
+}
+function main(): void {
+  console.log(go<i64 | string>(() => "a", 1));
+  console.log(go<string | undefined>(() => "b", undefined));
+  console.log(go<i64 | undefined>(() => undefined, 3));
+}
+// expect: a
+// expect: b
+// expect: 3
+// case: optional_function_in_a_generic_class_generator_closure_and_async_function
+class Box<T> {
+  f: ((x: T) => T) | undefined = undefined;
+  get(d: T): T {
+    return this.f?.(d.clone()) ?? d.clone();
+  }
+  static of<U>(f: (() => U) | undefined, d: U): U {
+    return f?.() ?? d;
+  }
+}
+function* each<T>(f: (() => T) | undefined, d: T): Generator<T> {
+  const v = f?.();
+  if (v !== undefined) yield v;
+  yield d;
+}
+function inside<T>(f: (() => T) | undefined, d: T): T {
+  const run = (e: T): T => f?.() ?? e;
+  return run(d);
+}
+async function later<T>(f: (() => T) | undefined, d: T): Promise<T> {
+  return f?.() ?? d;
+}
+async function main(): Promise<void> {
+  let n = new Box<i64>();
+  n.f = (x: i64) => x + 1;
+  let s = new Box<string>();
+  s.f = (x: string) => x + "!";
+  console.log(n.get(1), s.get("a"), new Box<string[]>().get(["b"]));
+  console.log(Box.of<i64>(() => 5, 6), Box.of<string>(undefined, "c"));
+  for (const v of each<i64>(() => 1, 2)) console.log(v);
+  for (const v of each<string>(() => "d", "e")) console.log(v);
+  console.log(inside<i64>(() => 7, 8), inside<string>(undefined, "f"));
+  console.log(await later<i64>(() => 9, 0), await later<string>(() => "g", "h"));
+}
+// expect: 2 a! [ 'b' ]
+// expect: 5 c
+// expect: 1
+// expect: 2
+// expect: d
+// expect: e
+// expect: 7 f
+// expect: 9 g

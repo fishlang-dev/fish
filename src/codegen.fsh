@@ -1892,8 +1892,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.tables.typing,
       this.tables.arenas,
       this.tables.arenas.instanceOf(this.current)!,
-      this.tables.boxedMembers,
-      this.tables.refinedAs,
       true,
       this.placeFaults,
     );
@@ -3934,7 +3932,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return boxed;
     }
     const dyn =
-      this.tables.boxedMembers.get(e) ??
+      this.cur().boxedMembers?.get(e) ??
       (to !== undefined && isDyn(this.tables.typing, to) && !this.unwraps(e)
         ? to
         : undefined);

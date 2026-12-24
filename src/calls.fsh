@@ -62,7 +62,7 @@ import {
 import { holesOf, quoted } from "./quote.fsh";
 import { foreignDefaults, holdsNull } from "./defaults.fsh";
 import { type BodyId, type LocalId, type Body, lentOnOf } from "./arenas.fsh";
-import { nextId } from "./nodes.fsh";
+import { nextId, NodeSet } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import {
   type Call,
@@ -205,7 +205,7 @@ export class Calls<C extends Context> {
     e: Ref<Call>,
     result: { type: Type; what: string },
   ): { type: Type; what: string } {
-    if (this.ctx.view().optionalCallables.has(e))
+    if (this.ctx.held().optionalCallables?.has(e) === true)
       return {
         type:
           result.type === "void"
@@ -3175,7 +3175,11 @@ export class Calls<C extends Context> {
       const a: Ref<Expr> = args[i]!;
       if (a.kind === "string") continue;
       const t = this.printedType(a);
-      if (this.interop().writable(t)) this.ctx.tables().jsonArgs.addId(a.id);
+      if (!this.interop().writable(t)) continue;
+      let instance = this.ctx.instance();
+      if (instance.jsonArgs === undefined)
+        instance.jsonArgs = new NodeSet<Expr>();
+      instance.jsonArgs?.addId(a.id);
     }
   }
 

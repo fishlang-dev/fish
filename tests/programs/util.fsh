@@ -430,3 +430,17 @@ import { styleText } from "node:util";
 function main() {
   console.log(styleText("purple", "x"));
 }
+// case: format_json_of_a_type_argument_json_cannot_write
+import { format } from "std:util";
+class C {
+  n: i64 = 1;
+}
+function shown<T>(spec: string, x: T): string {
+  return format(spec, x);
+}
+function main(): void {
+  console.log(shown<i64>("%j", 4));
+  console.log(shown<C>("%j", new C()));
+}
+// expect: 4
+// panic: '%j' was given a value JSON can't write; give it '@derive(Json)'

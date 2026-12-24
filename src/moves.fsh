@@ -7927,8 +7927,6 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       cx.tables.typing,
       cx.tables.arenas,
       cx.instance,
-      cx.tables.boxedMembers,
-      cx.tables.refinedAs,
       false,
       this.placeFaults,
     );

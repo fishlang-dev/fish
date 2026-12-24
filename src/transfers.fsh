@@ -245,7 +245,7 @@ export class Transfers<H extends CodegenHost> {
         this.host.moveOnly(type) &&
         !this.host.isRef(to) &&
         !isDyn(this.host.tables.typing, to) &&
-        !this.host.tables.boxedMembers.has(e) &&
+        this.host.cur().boxedMembers?.has(e) !== true &&
         !this.host.boxes(type, to) &&
         this.keepsAll(type, to)
       ) {
@@ -261,7 +261,7 @@ export class Transfers<H extends CodegenHost> {
     // else a copy of it. One boxed into a union's Dyn then goes into the union.
     // So is a stored callable held in one that throws more.
     const dyn =
-      this.host.tables.boxedMembers.get(e) ??
+      this.host.cur().boxedMembers?.get(e) ??
       (to !== undefined &&
       isDyn(this.host.tables.typing, to) &&
       !this.host.unwraps(e)
@@ -1288,7 +1288,7 @@ export class Transfers<H extends CodegenHost> {
   allocatesAlong(this: Mut<this>, e: Ref<Expr>, stop: Ref<Expr>): boolean {
     let cur: Ref<Expr> = e;
     while (true) {
-      if (this.host.tables.boxedMembers.get(cur) !== undefined) return true;
+      if (this.host.cur().boxedMembers?.has(cur) === true) return true;
       const to = this.host.coercionAt(cur);
       const from = this.host.typeAt(cur);
       if (to !== undefined && from !== undefined) {
@@ -1318,7 +1318,7 @@ export class Transfers<H extends CodegenHost> {
   boxesDynAlong(this: Mut<this>, e: Ref<Expr>, stop: Ref<Expr>): boolean {
     let cur: Ref<Expr> = e;
     while (true) {
-      if (this.host.tables.boxedMembers.get(cur) !== undefined) return true;
+      if (this.host.cur().boxedMembers?.has(cur) === true) return true;
       const to = this.host.coercionAt(cur);
       const from = this.host.typeAt(cur);
       if (

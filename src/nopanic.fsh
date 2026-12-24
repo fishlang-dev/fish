@@ -1961,7 +1961,7 @@ function cast(
   const whole = typeOf(i, e.expr);
   if (p.kept.has(e.id) && whole !== undefined && loses(p, tables, whole!, to!))
     refuse(p, e, "nopanic.dropValue");
-  if (tables.refinedAs.has(e)) {
+  if (i.refinedAs?.has(e) === true) {
     const refined = i.spelled?.get(e);
     const wants =
       refined === undefined ? undefined : typeRange(tables, refined!);
