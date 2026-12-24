@@ -161,3 +161,116 @@ function main() {
 // case: spread_wider
 // error: type 'string' is not assignable to type 'i64'
 function main() { const xs = ["a"]; const ys: i64[] = [...xs]; }
+// case: spread_replaces_a_field_with_a_disposer
+// expect: 2 1 s1
+// expect: drop 1
+// expect: 3 2 s1
+// expect: 4 5 s5
+// expect: 6 9 s1
+// expect: drop 6
+// expect: drop 4
+// expect: drop 3
+// expect: drop 2
+// expect: drop 1
+// expect: caught
+// expect: drop 7
+// expect: end
+class Loud {
+  k: i64;
+  constructor(k: i64) {
+    this.k = k;
+  }
+  [Symbol.dispose](): void {
+    console.log("drop", this.k);
+  }
+}
+type Held = { loud: Loud; n: i64; s: string };
+function held(k: i64): Held {
+  return { loud: new Loud(k), n: k, s: `s${k}` };
+}
+function shown(h: Ref<Held>): void {
+  console.log(h.loud.k, h.n, h.s);
+}
+function borrowed(h: Ref<Held>, loud: Loud): Held {
+  return { ...h, loud };
+}
+function failing(): Loud throws Error {
+  throw new Error("no");
+}
+function kept(): void {
+  const a = held(1);
+  const b = { ...a, loud: new Loud(2) };
+  shown(b);
+  const c = { ...borrowed(a, new Loud(1)), loud: new Loud(3), n: 2 };
+  shown(c);
+  const d = { ...a, ...{ n: 5, s: "s5" }, loud: new Loud(4) };
+  shown(d);
+  const e = { ...b, loud: new Loud(6), ...{ n: 9 } };
+  shown(e);
+}
+function main(): void {
+  kept();
+  const f = held(7);
+  try {
+    const g = { ...f, loud: failing() };
+    shown(g);
+  } catch {
+    console.log("caught");
+  }
+  const { loud } = f;
+  {
+    const _done = loud;
+  }
+  console.log("end");
+}
+// case: spread_keeps_a_field_with_a_disposer
+// error: can't clone a 'Loud': it has a '[Symbol.dispose]' method
+class Loud {
+  k: i64 = 1;
+  [Symbol.dispose](): void {
+    console.log("drop", this.k);
+  }
+}
+function main(): void {
+  const a = { loud: new Loud(), n: 1 };
+  const b = { ...a, n: 2 };
+  console.log(b.n);
+}
+// case: spread_replaces_an_instance_field_with_a_disposer
+// expect: 2 4 1
+// expect: true 3 0 2
+// expect: drop 6
+// expect: 8 7
+// expect: drop 8
+// expect: drop 4
+// expect: drop 5
+// expect: drop 3
+// expect: drop 2
+// expect: drop 1
+class Loud {
+  k: i64;
+  constructor(k: i64) {
+    this.k = k;
+  }
+  [Symbol.dispose](): void {
+    console.log("drop", this.k);
+  }
+}
+class Holder {
+  loud: Loud = new Loud(1);
+  n: i64 = 4;
+}
+type Maybe = { loud: Loud | null; all: Loud[]; n: i64 };
+function swapped<T>(o: Ref<{ v: T; n: i64 }>, v: T): { v: T; n: i64 } {
+  return { ...o, v };
+}
+function main(): void {
+  const h = new Holder();
+  const a = { ...h, loud: new Loud(2) };
+  console.log(a.loud.k, a.n, h.loud.k);
+  const m: Maybe = { loud: new Loud(3), all: [new Loud(4), new Loud(5)], n: 3 };
+  const b: Maybe = { ...m, loud: null, all: [] };
+  console.log(b.loud === null, b.n, b.all.length, m.all.length);
+  const g = swapped({ v: new Loud(6), n: 7 }, new Loud(8));
+  console.log(g.v.k, g.n);
+}
