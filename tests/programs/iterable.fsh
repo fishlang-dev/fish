@@ -435,3 +435,183 @@ function main() {
   p.vals.push(2);
   show(p);
 }
+// case: iterable_gives_itself
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined {
+    this.i += 1;
+    return this.i < 4 ? this.i : undefined;
+  }
+  [Symbol.iterator](): R { return new R(); }
+}
+function main() {
+  for (const x of new R()) console.log(x);
+}
+// error: 10:19: error[E0119]: '[Symbol.iterator]' of 'R' has to give a generator, not 'R'
+// error: write it as one, as in '*[Symbol.iterator](): Generator<string>
+// case: iterable_gives_this
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | null {
+    this.i += 1;
+    return this.i < 4 ? this.i : null;
+  }
+  [Symbol.iterator](this: Mut<this>): Mut<this> { return this; }
+}
+function main() {
+  let r = new R();
+  for (const x of r) console.log(x);
+}
+// error: error[E0119]: '[Symbol.iterator]' of 'R' has to give a generator, not 'Mut<R>'
+// case: iterable_two_give_each_other
+class A {
+  [Symbol.iterator](): B { return new B(); }
+}
+class B {
+  [Symbol.iterator](): A { return new A(); }
+}
+function main() {
+  for (const x of new A()) console.log(x);
+}
+// error: error[E0119]: '[Symbol.iterator]' of 'A' has to give a generator, not 'B'
+// case: iterable_generic_gives_itself
+class Box<T> {
+  x: T;
+  constructor(x: T) { this.x = x; }
+  [Symbol.iterator](): Box<T> { return new Box(this.x.clone()); }
+}
+function main() {
+  for (const x of new Box("a")) console.log(x);
+}
+// error: error[E0119]: '[Symbol.iterator]' of 'Box<"a">' has to give a generator, not 'Box<"a">'
+// case: iterable_inherited_gives_itself
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined {
+    this.i += 1;
+    return this.i < 4 ? this.i : undefined;
+  }
+  [Symbol.iterator](): R { return new R(); }
+}
+class Q extends R {}
+function main() {
+  for (const x of new Q()) console.log(x);
+}
+// error: error[E0119]: '[Symbol.iterator]' of 'Q' has to give a generator, not 'R'
+// case: iterable_interface_gives_itself
+interface Loop {
+  [Symbol.iterator](): Loop;
+}
+function all(l: Loop): void {
+  console.log([...l]);
+}
+function main() {}
+// error: has to give a generator, not 'Loop'
+// case: iterable_gives_a_class_with_next
+class Cursor {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined { return undefined; }
+}
+class Bag {
+  [Symbol.iterator](): Cursor { return new Cursor(); }
+}
+function main() {
+  console.log(Array.from(new Bag()));
+}
+// error: error[E0119]: '[Symbol.iterator]' of 'Bag' has to give a generator, not 'Cursor'
+// case: iterable_spread_gives_itself
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined {
+    this.i += 1;
+    return this.i < 4 ? this.i : undefined;
+  }
+  [Symbol.iterator](): R { return new R(); }
+}
+function main() {
+  console.log([...new R()]);
+}
+// error: error[E0119]: '[Symbol.iterator]' of 'R' has to give a generator, not 'R'
+// case: iterable_from_gives_itself
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined {
+    this.i += 1;
+    return this.i < 4 ? this.i : undefined;
+  }
+  [Symbol.iterator](): R { return new R(); }
+}
+function main() {
+  console.log(Iterator.from(new R()).toArray());
+}
+// error: error[E0119]: '[Symbol.iterator]' of 'R' has to give a generator, not 'R'
+// case: iterable_yield_star_gives_itself
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined {
+    this.i += 1;
+    return this.i < 4 ? this.i : undefined;
+  }
+  [Symbol.iterator](): R { return new R(); }
+}
+function* all(): Generator<i64> { yield* new R(); }
+function main() {
+  for (const x of all()) console.log(x);
+}
+// error: error[E0119]: '[Symbol.iterator]' of 'R' has to give a generator, not 'R'
+// case: iterable_pattern_gives_itself
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined {
+    this.i += 1;
+    return this.i < 4 ? this.i : undefined;
+  }
+  [Symbol.iterator](): R { return new R(); }
+}
+function main() {
+  for (const [a, b] of new R()) console.log(a, b);
+}
+// error: error[E0119]: '[Symbol.iterator]' of 'R' has to give a generator, not 'R'
+// case: iterable_destructured_gives_itself
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined {
+    this.i += 1;
+    return this.i < 4 ? this.i : undefined;
+  }
+  [Symbol.iterator](): R { return new R(); }
+}
+function main() {
+  const [a, b] = new R();
+  console.log(a, b);
+}
+// error: or an array, not 'R'
+// case: iterable_map_gives_itself
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined {
+    this.i += 1;
+    return this.i < 4 ? this.i : undefined;
+  }
+  [Symbol.iterator](): R { return new R(); }
+}
+function main() {
+  console.log(new Map(new R()));
+}
+// error: 'new Map' takes an array of key and value pairs
+// case: iterable_parameter_gives_itself
+class R {
+  i: i64 = 0;
+  next(this: Mut<this>): i64 | undefined {
+    this.i += 1;
+    return this.i < 4 ? this.i : undefined;
+  }
+  [Symbol.iterator](): R { return new R(); }
+}
+function all(xs: Iterable<i64>): void {
+  for (const x of xs) console.log(x);
+}
+function main() {
+  all(new R());
+}
+// error: argument of type 'R' is not assignable to parameter of type 'Iterable<i64>'

@@ -187,6 +187,8 @@ export const ENGLISH: Record<string, string> = {
     "this async function captures '{0}', which holds an Atomic, a Lock, a Semaphore or a JoinHandle; each call works on its own copy of what it captures, which would split that state, so capture a shared value holding it instead, like 'shared({ count: new Atomic(0) })'",
   "expr.asyncDisposeByHand":
     "a '[Symbol.asyncDispose]' method is awaited where an 'await using' declaration's scope ends, so it can't be called by hand, which would dispose the value twice; declare the value with 'await using'",
+  "expr.asyncIteratorGives":
+    "'[Symbol.asyncIterator]' of '{0}' has to give an async generator, not '{1}'; write it as one, as in 'async *[Symbol.asyncIterator](): AsyncGenerator<string> { yield \"a\"; }'",
   "expr.asyncLocalRun":
     "this callback gives a Promise, which runs only once awaited, after 'run' has ended; write it as an async arrow, as in 'als.run(store, async () => await work())', so the store is kept across its awaits",
   "expr.asyncNextAwaited":
@@ -716,6 +718,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.iteratorFromArgs": "'Iterator.from' takes the iterable to read",
   "expr.iteratorFromSource":
     "'Iterator.from' reads an array, a string, a Set, a Map, a generator or an iterable class, not '{0}'",
+  "expr.iteratorGives":
+    "'[Symbol.iterator]' of '{0}' has to give a generator, not '{1}'; write it as one, as in '*[Symbol.iterator](): Generator<string> { yield \"a\"; }'",
   "expr.joinArgs": "'{0}' takes an optional separator",
   "expr.joinBorrowed":
     "'join' takes the handle over, so it needs the handle itself, not a borrow of it",
