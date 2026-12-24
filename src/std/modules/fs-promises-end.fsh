@@ -794,13 +794,32 @@ export function watch(
     fsh_rt_watch_open(cString(path), options.recursive === true ? 1 : 0)
   };
   if (handle < 0) throw failed(handle, "watch", path);
-  return watchChanges(handle, options.signal ?? new AbortController().signal);
+  return watchChanges(
+    handle,
+    shared({ watcher: new Watcher(handle) }),
+    options.signal ?? new AbortController().signal,
+  );
+}
+
+// Closes a watcher once its iterator is dropped, however it was left. Shared, so the iterator can
+// still be held in a Dyn, as a ReadableStream holds one.
+class Watcher {
+  #handle: i64;
+  constructor(handle: i64) {
+    this.#handle = handle;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    unsafe {
+      fsh_rt_watch_close(this.#handle);
+    }
+  }
 }
 
 // A wait the iterator stops awaiting stays in its frame and is resumed by the next call, so racing
 // next() against something else loses nothing.
 async function* watchChanges(
   handle: i64,
+  _watcher: shared<{ watcher: Watcher }>,
   signal: AbortSignal,
 ): AsyncGenerator<FileChangeInfo> {
   while (true) {
@@ -810,12 +829,7 @@ async function* watchChanges(
         watchWaited(handle),
         watchAborted(signal.clone()),
       ]);
-    if (got === null) {
-      unsafe {
-        fsh_rt_watch_close(handle);
-      }
-      return;
-    }
+    if (got === null) return;
     for (const line of got.split("\0")) {
       if (line === "") continue;
       const eventType: "rename" | "change" = line.startsWith("c")

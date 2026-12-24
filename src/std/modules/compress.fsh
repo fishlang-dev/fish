@@ -1,23 +1,23 @@
-declare function fsh_rt_zlib_open(bits: i64, level: i64): Ptr<u8>;
+declare function fsh_rt_zlib_open(bits: i64, level: i64): i64;
 declare function fsh_rt_zlib_push(
-  stream: Ptr<u8>,
+  stream: i64,
   data: Ptr<u8>,
   length: i64,
   finish: i64,
   result: MutPtr<i64>,
 ): Ptr<u8>;
 declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
-declare function fsh_rt_zlib_close(stream: Ptr<u8>): void;
-declare function fsh_rt_brotli_open(quality: i64): Ptr<u8>;
+declare function fsh_rt_zlib_close(stream: i64): void;
+declare function fsh_rt_brotli_open(quality: i64): i64;
 declare function fsh_rt_brotli_push(
-  stream: Ptr<u8>,
+  stream: i64,
   data: Ptr<u8>,
   length: i64,
   finish: i64,
   result: MutPtr<i64>,
 ): Ptr<u8>;
 declare function fsh_rt_brotli_take(run: Ptr<u8>, out: MutPtr<u8>): void;
-declare function fsh_rt_brotli_close(stream: Ptr<u8>): void;
+declare function fsh_rt_brotli_close(stream: i64): void;
 
 // threshold is the fewest bytes a body that isn't streamed needs to be compressed; a streamed
 // body's size isn't known, so it always is.
@@ -97,10 +97,10 @@ function varies(value: string): boolean {
   return false;
 }
 
-// An open deflate stream or brotli encoder.
+// An open deflate stream or brotli encoder, freed when dropped, however its body ended.
 class Coder {
   #brotli: boolean;
-  #state: Ptr<u8>;
+  #state: i64;
 
   // gzip and deflate as HTTP names them, deflate being zlib's format; zlib's default level, and
   // brotli's quality 4, which compresses about as well as gzip's default but faster, as dynamic
@@ -159,8 +159,7 @@ class Coder {
     return out;
   }
 
-  // Frees the stream or encoder; nothing may be pushed after.
-  close(this: Ref<this>): void {
+  [Symbol.dispose](this: Mut<this>): void {
     if (this.#brotli) {
       unsafe {
         fsh_rt_brotli_close(this.#state);
@@ -175,22 +174,20 @@ class Coder {
 
 // A streamed body's chunks coded as they come, each flushed so a stream of events still
 // reaches the client an event at a time.
-// ponytail: the coder is closed when the body ends; a body dropped part way, as when the client
-// goes, leaks it, since a generator held in a Dyn can't own a value with a drop yet.
+// The coder is shared because a body's generator is held in a Dyn, which can't hold a disposable
+// itself.
 async function* coded(
   coding: string,
   source: ReadableStream<u8[]>,
 ): AsyncGenerator<u8[]> {
-  const coder = new Coder(coding);
+  const held = shared({ coder: new Coder(coding) });
   let chunks = source;
   for await (const chunk of chunks) {
-    const out = coder.push(chunk, false);
+    const out = held.update((h) => h.coder.push(chunk, false));
     if (out.length > 0) yield out;
   }
   const none: u8[] = [];
-  const last = coder.push(none, true);
-  coder.close();
-  yield last;
+  yield held.update((h) => h.coder.push(none, true));
 }
 
 // A Router middleware compressing responses with the coding the request's Accept-Encoding
@@ -219,11 +216,12 @@ export function compress(
       const source = res.body;
       if (source === null) return res;
       res.__setBody(ReadableStream.from(coded(coding, source)));
+      // A stream's ranges aren't served, as a file's are.
+      res.headers.delete("accept-ranges");
     } else {
       if ((res.__bytes().length as i64) < threshold) return res;
       const coder = new Coder(coding);
       const packed = coder.push(res.__bytes(), true);
-      coder.close();
       res.__setBody(packed);
     }
     res.headers.set("content-encoding", coding);

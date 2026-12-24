@@ -395,3 +395,727 @@ async function main(): Promise<void> throws IoError | AbortError {
   await show("streamed body", port, "/streamed", ["range"], ["bytes=1-2"]);
   rmSync(dir, { recursive: true });
 }
+
+// case: static_files_large
+// expect: get 200 20000000 same true
+// expect: range 206 bytes 262140-600000/20000000 same true
+// expect: suffix 206 same true
+// expect: head 200 content-length: 20000000 body 0
+// expect: read twice true true
+// expect: clone true true
+// A file larger than one piece is sent from the disk a piece at a time, with the headers of one sent
+// whole. Middleware reading or cloning the response leaves its body to be sent.
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+
+function same(a: Ref<u8[]>, b: Ref<u8[]>, from: usize): boolean {
+  for (let i: usize = 0; i < a.length; i++)
+    if (a[i] !== b[from + i]) return false;
+  return true;
+}
+
+async function get(
+  port: i64,
+  range: string,
+): Promise<Response> throws IoError | AbortError {
+  let headers = new Headers();
+  if (range !== "") headers.set("range", range);
+  const res = await fetch(
+    "http://127.0.0.1:" + String(port) + "/files/big.bin",
+    { headers: headers },
+  );
+  return res;
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-large-");
+  let bytes: u8[] = new Array(20000000).fill(0 as u8);
+  for (let i: usize = 0; i < bytes.length; i++)
+    bytes[i] = ((i * 31 + i / 256) % 251) as u8;
+  writeFileSync(dir + "/big.bin", bytes.clone());
+  let app = new Router();
+  app.static("/files", dir);
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(
+    serve(
+      {
+        port: 0,
+        hostname: "127.0.0.1",
+        onListen: (info: ServeInfo) => {
+          seen.port.store(info.port);
+        },
+      },
+      app.handler(),
+    ),
+  );
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  const whole = await get(port, "");
+  const all = await whole.bytes();
+  console.log(
+    "get",
+    whole.status,
+    whole.headers.get("content-length") ?? "-",
+    "same",
+    all.length === bytes.length && same(all, bytes, 0),
+  );
+  const part = await get(port, "bytes=262140-600000");
+  const some = await part.bytes();
+  console.log(
+    "range",
+    part.status,
+    part.headers.get("content-range") ?? "-",
+    "same",
+    some.length === 337861 && same(some, bytes, 262140),
+  );
+  const last = await get(port, "bytes=-300000");
+  const tail = await last.bytes();
+  console.log(
+    "suffix",
+    last.status,
+    "same",
+    tail.length === 300000 && same(tail, bytes, 19700000),
+  );
+  const conn = await TcpStream.connect(
+    "127.0.0.1",
+    port,
+    AbortSignal.timeout(2000),
+  );
+  await conn.write(
+    new TextEncoder().encode(
+      "HEAD /files/big.bin HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    ),
+    AbortSignal.timeout(2000),
+  );
+  let got: u8[] = [];
+  while (true) {
+    const more = await conn.read(4096, AbortSignal.timeout(5000));
+    if (more.length === 0) break;
+    for (const b of more) got.push(b);
+  }
+  const parts = new TextDecoder().decode(got).split("\r\n\r\n");
+  const lines = parts[0].split("\r\n");
+  console.log(
+    "head",
+    lines[0].split(" ")[1],
+    lines.filter((l) => l.startsWith("content-length")).join(),
+    "body",
+    parts[1].length,
+  );
+  let direct = new Router();
+  direct.static("/files", dir);
+  const res = await direct.handle(new Request("http://h/files/big.bin"));
+  const copy = res.clone();
+  const once = await res.bytes();
+  const twice = await res.bytes();
+  console.log(
+    "read twice",
+    same(once, bytes, 0) && once.length === bytes.length,
+    twice.length === bytes.length,
+  );
+  rmSync(dir, { recursive: true });
+  const copied = await copy.bytes();
+  console.log("clone", copied.length === bytes.length, same(copied, bytes, 0));
+}
+
+// case: static_files_cut_short
+// expect: truncated: promised 20000000, got fewer true
+// expect: replaced: promised 20000000, got 20000000, old true
+// expect: grown: promised 20000000, got 20000000, old true
+// A file truncated while it is sent ends the connection short of its Content-Length, so the client
+// can tell; one replaced or appended to is sent as it was opened.
+import {
+  mkdtempSync,
+  writeFileSync,
+  appendFileSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
+
+async function fetched(
+  port: i64,
+  change: () => void,
+): Promise<[string, i64, boolean]> throws IoError | AbortError {
+  const conn = await TcpStream.connect(
+    "127.0.0.1",
+    port,
+    AbortSignal.timeout(2000),
+  );
+  await conn.write(
+    new TextEncoder().encode(
+      "GET /big.bin HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    ),
+    AbortSignal.timeout(2000),
+  );
+  let head = "";
+  let body: i64 = 0;
+  let old = true;
+  let changed = false;
+  while (true) {
+    const more = await conn.read(65536, AbortSignal.timeout(10000));
+    if (more.length === 0) break;
+    let from: usize = 0;
+    if (head === "") {
+      const text = new TextDecoder().decode(more);
+      const end = text.indexOf("\r\n\r\n");
+      head = text.slice(0, end);
+      from = (end + 4) as usize;
+    }
+    for (let i = from; i < more.length; i++) if (more[i] !== 97) old = false;
+    body += (more.length - from) as i64;
+    if (!changed) {
+      changed = true;
+      change();
+    }
+  }
+  const length = head
+    .split("\r\n")
+    .filter((l) => l.startsWith("content-length: "))
+    .join()
+    .slice(16);
+  return [length, body, old];
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-cut-");
+  const path = dir + "/big.bin";
+  const bytes: u8[] = new Array(20000000).fill(97 as u8);
+  let app = new Router();
+  app.static("/", dir);
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(
+    serve(
+      {
+        port: 0,
+        hostname: "127.0.0.1",
+        onListen: (info: ServeInfo) => {
+          seen.port.store(info.port);
+        },
+      },
+      app.handler(),
+    ),
+  );
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  writeFileSync(path, bytes.clone());
+  const [a, b] = await fetched(port, () => {
+    try {
+      writeFileSync(path, "x");
+    } catch (_e) {}
+  });
+  console.log(`truncated: promised ${a}, got fewer ${b < 20000000}`);
+  writeFileSync(path, bytes.clone());
+  const [c, d, e] = await fetched(port, () => {
+    try {
+      writeFileSync(path + ".new", "b".repeat(30000000));
+      renameSync(path + ".new", path);
+    } catch (_e) {}
+  });
+  console.log(`replaced: promised ${c}, got ${d}, old ${e}`);
+  writeFileSync(path, bytes.clone());
+  const [f, g, h] = await fetched(port, () => {
+    try {
+      appendFileSync(path, "b".repeat(1000));
+    } catch (_e) {}
+  });
+  console.log(`grown: promised ${f}, got ${g}, old ${h}`);
+  rmSync(dir, { recursive: true });
+}
+
+// case: static_files_cut_short_compressed
+// expect: http/1 ended true
+// expect: http/2 reset 2
+// A file truncated while it is sent compressed cuts the answer off, without the last chunk over
+// HTTP/1 and with a stream reset over HTTP/2, so the client neither takes it for whole nor waits.
+import { compress } from "std:compress";
+import {
+  mkdtempSync,
+  closeSync,
+  ftruncateSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+
+function cut(path: string) {
+  try {
+    const fd = openSync(path, "r+");
+    ftruncateSync(fd, 1000);
+    closeSync(fd);
+  } catch (_e) {}
+}
+
+// Sends a request, cuts the file short once its body has begun, and gives all that came.
+async function sent(
+  port: i64,
+  request: u8[],
+  path: string,
+  done: (got: Ref<u8[]>) => boolean,
+): Promise<u8[]> throws IoError | AbortError {
+  const conn = await TcpStream.connect(
+    "127.0.0.1",
+    port,
+    AbortSignal.timeout(2000),
+  );
+  await conn.write(request, AbortSignal.timeout(2000));
+  let got: u8[] = [];
+  let whole = true;
+  while (!done(got)) {
+    const more = await conn.read(65536, AbortSignal.timeout(10000));
+    if (more.length === 0) break;
+    for (const b of more) got.push(b);
+    // More than the headers, so the file is open and being read.
+    if (whole && got.length > 5000) {
+      whole = false;
+      cut(path);
+    }
+  }
+  return got;
+}
+
+// The error code of the RST_STREAM among a server's HTTP/2 frames, or -1.
+function resetCode(got: Ref<u8[]>): i64 {
+  let at: usize = 0;
+  while (at + 13 <= got.length) {
+    if (got[at + 3] === 3) return got[at + 12] as i64;
+    at +=
+      9 +
+      (got[at] as usize) * 65536 +
+      (got[at + 1] as usize) * 256 +
+      (got[at + 2] as usize);
+  }
+  return -1;
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-cut-coded-");
+  const path = dir + "/a";
+  // Noise, so that compressing leaves more than the sockets hold.
+  let noise: u8[] = new Array(20000000).fill(0 as u8);
+  let x: i64 = 1;
+  for (let i: usize = 0; i < noise.length; i++) {
+    x = (x * 48271) % 2147483647;
+    noise[i] = ((x >> 8) & 255) as u8;
+  }
+  let app = new Router();
+  app.use(compress());
+  app.static("/", dir);
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(
+    serve(
+      {
+        port: 0,
+        hostname: "127.0.0.1",
+        onListen: (info: ServeInfo) => {
+          seen.port.store(info.port);
+        },
+      },
+      app.handler(),
+    ),
+  );
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  writeFileSync(path, noise.clone());
+  const one = await sent(
+    port,
+    new TextEncoder().encode(
+      "GET /a HTTP/1.1\r\nHost: h\r\nAccept-Encoding: gzip\r\n\r\n",
+    ),
+    path,
+    (_got) => false,
+  );
+  const last = new TextDecoder().decode(one.slice(-5));
+  console.log("http/1 ended", last !== "0\r\n\r\n");
+  writeFileSync(path, noise);
+  // The preface, SETTINGS and a WINDOW_UPDATE that open the windows, and GET http h /a with
+  // accept-encoding: gzip on stream 1.
+  let request = new TextEncoder().encode("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+  const frames: u8[] = [
+    0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0x3f, 0, 0, 0, 0, 0, 4, 8, 0, 0, 0, 0, 0,
+    0x3f, 0, 0, 0, 0, 0, 16, 1, 5, 0, 0, 0, 1, 0x82, 0x86, 0x04, 2, 0x2f, 0x61,
+    0x01, 1, 0x68, 0x0f, 0x01, 4, 0x67, 0x7a, 0x69, 0x70,
+  ];
+  for (const b of frames) request.push(b);
+  const two = await sent(port, request, path, (got) => resetCode(got) >= 0);
+  console.log("http/2 reset", resetCode(two));
+  rmSync(dir, { recursive: true });
+}
+
+// case: static_files_stalled
+// expect: 8 heads: kept little true
+// expect: 8 stalled: kept little true
+// Clients that stop reading a large file hold a piece of it each, not the file, and a HEAD reads
+// none of it.
+import {
+  mkdtempSync,
+  closeSync,
+  ftruncateSync,
+  openSync,
+  rmSync,
+} from "node:fs";
+import { memoryUsage } from "node:process";
+
+async function asked(
+  port: i64,
+  method: string,
+): Promise<TcpStream> throws IoError | AbortError {
+  const conn = await TcpStream.connect(
+    "127.0.0.1",
+    port,
+    AbortSignal.timeout(2000),
+  );
+  await conn.write(
+    new TextEncoder().encode(method + " /big.bin HTTP/1.1\r\nHost: h\r\n\r\n"),
+    AbortSignal.timeout(2000),
+  );
+  await conn.read(1000, AbortSignal.timeout(10000));
+  return conn;
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-stalled-");
+  const fd = openSync(dir + "/big.bin", "w");
+  ftruncateSync(fd, 30000000);
+  closeSync(fd);
+  let app = new Router();
+  app.static("/", dir);
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(
+    serve(
+      {
+        port: 0,
+        hostname: "127.0.0.1",
+        onListen: (info: ServeInfo) => {
+          seen.port.store(info.port);
+        },
+      },
+      app.handler(),
+    ),
+  );
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  const before = memoryUsage().rss;
+  let conns: TcpStream[] = [];
+  for (const method of ["HEAD", "GET"]) {
+    for (let i = 0; i < 8; i++) conns.push(await asked(port, method));
+    await sleep(200);
+    console.log(
+      method === "HEAD" ? "8 heads:" : "8 stalled:",
+      "kept little",
+      memoryUsage().rss - before < 25000000,
+    );
+  }
+  rmSync(dir, { recursive: true });
+}
+
+// case: static_files_http2_reset
+// expect: answered true
+// expect: descriptors left 0
+// An HTTP/2 client that resets its connection part way through a file closes the connection and
+// the file at the server.
+import {
+  mkdtempSync,
+  closeSync,
+  ftruncateSync,
+  openSync,
+  rmSync,
+} from "node:fs";
+
+function text(s: string): u8[] {
+  return new TextEncoder().encode(s);
+}
+
+// The tenth descriptor free, which is higher while others are still open.
+function tenth(path: string): i64 throws IoError {
+  let fds: i64[] = [];
+  for (let i = 0; i < 10; i++) fds.push(openSync(path, "r"));
+  for (const fd of fds) closeSync(fd);
+  return fds[9];
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-reset-");
+  const made = openSync(dir + "/a", "w");
+  ftruncateSync(made, 30000000);
+  closeSync(made);
+  let app = new Router();
+  app.static("/", dir);
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(
+    serve(
+      {
+        port: 0,
+        hostname: "127.0.0.1",
+        onListen: (info: ServeInfo) => {
+          seen.port.store(info.port);
+        },
+      },
+      app.handler(),
+    ),
+  );
+  while (found.port.load() === 0) await sleep(1);
+  // The preface, SETTINGS and a WINDOW_UPDATE that allow 8 MB, more than the sockets hold and less
+  // than the file, and GET http h /a on stream 1.
+  let hello = text("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+  const frames: u8[] = [
+    0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0x80, 0, 0, 0, 0, 4, 8, 0, 0, 0, 0, 0,
+    0, 0x80, 0, 0, 0, 0, 9, 1, 5, 0, 0, 0, 1, 0x82, 0x86, 0x04, 2, 0x2f, 0x61,
+    0x01, 1, 0x68,
+  ];
+  for (const b of frames) hello.push(b);
+  const before = tenth(dir + "/a");
+  let answered = true;
+  for (let i = 0; i < 5; i++) {
+    const conn = await TcpStream.connect(
+      "127.0.0.1",
+      found.port.load(),
+      AbortSignal.timeout(2000),
+    );
+    await conn.write(hello.clone(), AbortSignal.timeout(2000));
+    let got: usize = 0;
+    while (got < 20000) {
+      const piece = await conn.read(1000, AbortSignal.timeout(10000));
+      if (piece.length === 0) break;
+      got += piece.length;
+    }
+    if (got < 20000) answered = false;
+    // Dropped with bytes unread, which resets the connection.
+    await sleep(100);
+  }
+  console.log("answered", answered);
+  let left: i64 = -1;
+  for (let i = 0; i < 100 && left !== 0; i++) {
+    await sleep(50);
+    left = tenth(dir + "/a") - before;
+  }
+  console.log("descriptors left", left);
+  rmSync(dir, { recursive: true });
+}
+
+// case: static_files_few_descriptors
+// expect: not kept open: same true
+// expect: changed since: a file being sent ended before its length, or can't be read
+// expect: waited for one: same true
+// expect: none left: big.json 503, missing 404
+// expect: HEAD of none left 503
+// expect: relative root of none left 503
+// A file isn't kept open while its answer waits when that would take descriptors connections need:
+// each piece opens it again, waiting for a descriptor when none is left, and one changed since cuts
+// the body off. With none left as the request arrives the answer is a 503, since the file is there.
+import {
+  mkdtempSync,
+  closeSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { chdir, setResourceLimit } from "node:process";
+
+async function get(
+  app: Ref<Router>,
+  path: string,
+  method: string,
+): Promise<Response> {
+  return await app.handle(
+    new Request("http://h" + path, { method: method }),
+  );
+}
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-static-few-");
+  const text = JSON.stringify("x".repeat(600000));
+  writeFileSync(dir + "/big.json", text);
+  let app = new Router();
+  app.static("/", dir);
+  // One answer first, so what the runtime opens once is open.
+  const first = await get(app, "/big.json", "GET");
+  const whole = await first.text();
+  const next = openSync(dir + "/big.json", "r");
+  closeSync(next);
+  setResourceLimit("nofile", next + 2);
+  const sent = await get(app, "/big.json", "GET");
+  const body = await sent.text();
+  console.log("not kept open: same", body === text && whole === text);
+  const cut = await get(app, "/big.json", "GET");
+  writeFileSync(dir + "/big.json", text + " ");
+  try {
+    const value = await cut.json<string>();
+    console.log("read", value.length);
+  } catch (e) {
+    console.log("changed since:", e.message);
+  }
+  const slow = await get(app, "/big.json", "GET");
+  setResourceLimit("nofile", next);
+  const freed = spawn(
+    (async () => {
+      await sleep(200);
+      try {
+        setResourceLimit("nofile", next + 2);
+      } catch (e) {}
+    })(),
+  );
+  const late = await slow.text();
+  await freed;
+  console.log("waited for one: same", late === text + " ");
+  chdir("/tmp");
+  app.static("/relative", dir.slice(5));
+  setResourceLimit("nofile", next);
+  const full = await get(app, "/big.json", "GET");
+  const missing = await get(app, "/none.json", "GET");
+  console.log(`none left: big.json ${full.status}, missing ${missing.status}`);
+  const head = await get(app, "/big.json", "HEAD");
+  console.log("HEAD of none left", head.status);
+  const relative = await get(app, "/relative/big.json", "GET");
+  console.log("relative root of none left", relative.status);
+  setResourceLimit("nofile", next + 10);
+  rmSync(dir, { recursive: true });
+}
+
+// case: static_files_many_waiting
+// expect: small 200, others kept few true
+// HTTP/2 clients that never open their windows leave descriptors for others, however many files they
+// ask for.
+import {
+  mkdtempSync,
+  closeSync,
+  ftruncateSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { setResourceLimit } from "node:process";
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-static-many-");
+  const made = openSync(dir + "/a", "w");
+  ftruncateSync(made, 1000000);
+  closeSync(made);
+  writeFileSync(dir + "/small", "small");
+  setResourceLimit("nofile", 256);
+  let app = new Router();
+  app.static("/", dir);
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(
+    serve(
+      {
+        port: 0,
+        hostname: "127.0.0.1",
+        onListen: (info: ServeInfo) => {
+          seen.port.store(info.port);
+        },
+      },
+      app.handler(),
+    ),
+  );
+  while (found.port.load() === 0) await sleep(1);
+  const port = found.port.load();
+  let conns: TcpStream[] = [];
+  for (let c = 0; c < 3; c++) {
+    // The preface, SETTINGS that shut each stream's window, and GET http h /a on 100 streams.
+    let hello = new TextEncoder().encode("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    const settings: u8[] = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0];
+    for (const b of settings) hello.push(b);
+    for (let i = 0; i < 100; i++) {
+      const get: u8[] = [
+        0, 0, 9, 1, 5, 0, 0, 0, (2 * i + 1) as u8, 0x82, 0x86, 0x04, 2, 0x2f,
+        0x61, 0x01, 1, 0x68,
+      ];
+      for (const b of get) hello.push(b);
+    }
+    const conn = await TcpStream.connect(
+      "127.0.0.1",
+      port,
+      AbortSignal.timeout(2000),
+    );
+    await conn.write(hello, AbortSignal.timeout(2000));
+    conns.push(conn);
+  }
+  await sleep(1000);
+  const res = await fetch("http://127.0.0.1:" + String(port) + "/small");
+  const next = openSync(dir + "/small", "r");
+  closeSync(next);
+  console.log(`small ${res.status}, others kept few ${next < 200}`);
+  rmSync(dir, { recursive: true });
+}
+
+// case: static_files_empty_head
+// expect: GET body null true
+// expect: HEAD body null true
+// An empty file has no body to hand on, for a HEAD as for a GET.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-static-empty-");
+  writeFileSync(dir + "/none", "");
+  let app = new Router();
+  app.static("/", dir);
+  for (const method of ["GET", "HEAD"]) {
+    const res = await app.handle(
+      new Request("http://h/none", { method: method }),
+    );
+    console.log(method, "body null", res.body === null);
+  }
+  rmSync(dir, { recursive: true });
+}
+
+// case: static_files_fifo_swapped
+// expect: answered 4000 of 4000
+// A name that turns into a FIFO between the look at it and the opening is a 404, rather than an
+// opening that waits for a writer and holds a thread of the blocking pool.
+import {
+  linkSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { spawnSync } from "node:child_process";
+
+@blocking
+function swap(dir: string, done: shared<{ n: Atomic<i64> }>): void {
+  while (done.n.load() < 4000) {
+    for (const from of ["/file", "/fifo"]) {
+      try {
+        linkSync(dir + from, dir + "/next");
+        renameSync(dir + "/next", dir + "/a");
+      } catch (e) {
+        return;
+      }
+    }
+  }
+}
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-static-fifo-");
+  writeFileSync(dir + "/file", "text");
+  spawnSync("mkfifo", [dir + "/fifo"]);
+  const done = shared({ n: new Atomic<i64>(0) });
+  const swapped = done.clone();
+  const at = dir.clone();
+  const swapping = spawnBlocking(() => swap(at, swapped));
+  for (let t = 0; t < 8; t++) {
+    const count = done.clone();
+    const root = dir.clone();
+    spawn(
+      (async () => {
+        let app = new Router();
+        app.static("/", root);
+        for (let i = 0; i < 500; i++) {
+          const res = await app.handle(new Request("http://h/a"));
+          if (res.status === 200 || res.status === 404) count.n.add(1);
+        }
+      })(),
+    );
+  }
+  for (let i = 0; i < 200 && done.n.load() < 4000; i++) await sleep(50);
+  const answered = done.n.load();
+  console.log(`answered ${answered} of 4000`);
+  if (answered < 4000) process.exit(1);
+  await swapping;
+  rmSync(dir, { recursive: true });
+}

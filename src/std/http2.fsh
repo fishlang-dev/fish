@@ -841,11 +841,7 @@ class Http2 {
     for (const line of res.cookies.toSetCookieHeaders())
       Http2.putField(block, "set-cookie", line);
     if (!streamed && res.status !== 204 && res.status !== 304)
-      Http2.putField(
-        block,
-        "content-length",
-        String(res.__bytes().length as i64),
-      );
+      Http2.putField(block, "content-length", String(res.__length()));
     Http2.putField(block, "date", httpDate());
     return block;
   }
@@ -909,17 +905,23 @@ class Http2 {
       limits.maxHeaderSize < 4294967295 ? limits.maxHeaderSize : 4294967295;
     const settings: i64[] = [3, 100, 6, most];
     await Http2.queue(out, Http2.settings(settings), going);
-    await Http2.read(
-      conn,
-      buffer,
-      handler,
-      host,
-      stop,
-      limits,
-      out.clone(),
-      state.clone(),
-      gone.signal.clone(),
-    );
+    // A client that resets the connection ends the read by throwing, and its streams still have to
+    // be stopped.
+    try {
+      await Http2.read(
+        conn,
+        buffer,
+        handler,
+        host,
+        stop,
+        limits,
+        out.clone(),
+        state.clone(),
+        gone.signal.clone(),
+      );
+    } catch (_e) {
+      gone.abort();
+    }
     const ended = nowMs();
     while (state.active.load() > 0) {
       if (nowMs() - ended > 1000) gone.abort();
@@ -1417,14 +1419,14 @@ class Http2 {
     const stream = res.__stream();
     const streamed = byteStream !== null || stream !== null;
     const block = Http2.responseBlock(res, streamed);
-    const empty = bodiless || (!streamed && res.__bytes().length === 0);
+    const empty = bodiless || (!streamed && res.__length() === 0);
     if (empty) Http2.forget(state, id);
     const started = await Http2.queue(
       out,
       Http2.headers(id, block, empty, state.frame.load()),
       gone,
     );
-    if (started && !empty && streamed) {
+    if (started && !empty && (streamed || res.__streamed())) {
       // On a task of its own, since the generator may panic, and the client waits for an end.
       const either = AbortSignal.any([client, gone.clone()]);
       try {
@@ -1457,12 +1459,13 @@ class Http2 {
     out: Channel<u8[]>,
     state: shared<__h2State>,
     id: i64,
-    res: Response,
+    given: Response,
     byteStream: ReadableStream<u8[]> | null,
     stream: Dyn<AsyncGenerator<string>> | null,
     either: AbortSignal,
     gone: AbortSignal,
   ): Promise<void> {
+    let res = given;
     let open = true;
     if (byteStream !== null) {
       let chunks = byteStream.__values();
@@ -1474,6 +1477,8 @@ class Http2 {
         if (chunk === null) break;
         open = await Http2.data(out, state, id, chunk, false, gone);
       }
+    } else if (res.__stored() !== null) {
+      open = await Http2.sendStored(out, state, id, res, either, gone);
     } else if (stream !== null) {
       let pieces = stream;
       while (open && !either.aborted) {
@@ -1493,6 +1498,38 @@ class Http2 {
     Http2.forget(state, id);
     state.answered.store(nowMs());
     state.active.sub(1);
+  }
+
+  // Sends a stored body within the windows, and says whether all of it went. A file that ends before
+  // the length the headers gave resets the stream, so the client sees the body cut off. The file
+  // closes once its last piece is read, since a client can keep many streams waiting on their
+  // windows at the cost of one connection.
+  static async sendStored(
+    out: Ref<Channel<u8[]>>,
+    state: Ref<shared<__h2State>>,
+    id: i64,
+    res: Mut<Response>,
+    either: Ref<AbortSignal>,
+    gone: Ref<AbortSignal>,
+  ): Promise<boolean> {
+    let left = res.__stored();
+    res.__setBody([]);
+    while (left !== null) {
+      if (either.aborted) return false;
+      const piece = await __storedPiece(left, 0, state.wait);
+      const n = piece.length as i64;
+      if (n === 0) {
+        Http2.forget(state, id);
+        await Http2.queue(out, Http2.reset(id, 2), gone);
+        return false;
+      }
+      left.start += n;
+      left.length -= n;
+      if (left.length === 0) left = null;
+      const sent = await Http2.data(out, state, id, piece, false, gone);
+      if (!sent) return false;
+    }
+    return true;
   }
 
   // Sends one request as stream 1 of a connection whose peer chose HTTP/2 and reads the reply
