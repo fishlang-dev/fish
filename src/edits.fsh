@@ -1,52 +1,43 @@
 import { walkWhile, type AnyNode } from "./nodes.fsh";
-import { parse, type ClassMember, type Func, type Stmt } from "./parser.fsh";
+import { needsMoreStd } from "./std.fsh";
+import { parse, type ClassMember, type Stmt } from "./parser.fsh";
 
 // What an edit to one file changed: the bodies whose text did, numbered in the order the file
-// writes its bodies, and the top-level functions whose signatures did, by name; or why the edit
-// can't be checked by rechecking bodies alone.
+// writes its bodies; or why the edit can't be checked by rechecking bodies alone.
 // `moves` maps the old text to the new: each stretch whose text is the same in both, as its old
 // start and end and its new start, from the file's start.
 // `changed` names each changed body: the class it is in, if any, as written, the function's name
 // or the member's key (`m`, `static m`, `get x`, `set x`, `constructor`), and where its text is now.
 export type Edit = {
   bodies: usize[];
-  signatures: string[];
   methods: boolean;
   moves: [usize, usize, usize][];
   changed: Changed[];
   fallback: string | undefined;
 };
-// `whole` marks a function whose signature changed, its whole text then from `start` to `end`.
 export type Changed = {
   owner: string | undefined;
   name: string;
   start: usize;
   end: usize;
-  whole: boolean;
 };
 
 // A body read again: the function's name, or the class's and the member's key, as the program
 // names them, and its statements.
-// `func` is set when its signature changed too: the whole function read again.
 export type Replaced = {
   owner: string | undefined;
   name: string;
   statements: Stmt[];
-  func?: Func;
 };
 
 // A file's text cut into its skeleton, everything outside the bodies of its functions, methods,
-// accessors and constructors and the signatures of its top-level functions; those bodies, with
-// whether each may be rechecked on its own; and those signatures, with their functions' names.
-// `pieces` is every stretch of the text in order, the skeleton's, the signatures' and the bodies'.
+// accessors and constructors; and those bodies, with whether each may be rechecked on its own.
+// `pieces` is every stretch of the text in order, the skeleton's and the bodies'.
 type Cut = {
   skeleton: string;
   bodies: string[];
   alone: boolean[];
   members: boolean[];
-  signatures: string[];
-  names: string[];
-  spans: [usize, usize][];
   pieces: [usize, usize][];
   labels: Changed[];
 };
@@ -58,9 +49,6 @@ export function classified(before: string, after: string): Edit {
     bodies: [],
     alone: [],
     members: [],
-    signatures: [],
-    names: [],
-    spans: [],
     pieces: [],
     labels: [],
   };
@@ -69,52 +57,45 @@ export function classified(before: string, after: string): Edit {
     bodies: [],
     alone: [],
     members: [],
-    signatures: [],
-    names: [],
-    spans: [],
     pieces: [],
     labels: [],
   };
+  let grows = false;
   try {
-    was = cut(before, parse(before, { last: 0 }));
-    now = cut(after, parse(after, { last: 0 }));
+    const [old, edited] = [
+      parse(before, { last: 0 }),
+      parse(after, { last: 0 }),
+    ];
+    was = cut(before, old);
+    now = cut(after, edited);
+    grows = needsMoreStd(old, edited);
   } catch (_e) {
     // Parsing only throws a CompileError, which the build reports.
     return {
       bodies: [],
-      signatures: [],
       methods: false,
       moves: [],
       changed: [],
       fallback: "the file doesn't parse",
     };
   }
-  if (
-    was.skeleton !== now.skeleton ||
-    was.names.join(",") !== now.names.join(",")
-  )
+  if (was.skeleton !== now.skeleton)
     return {
       bodies: [],
-      signatures: [],
       methods: false,
       moves: [],
       changed: [],
-      fallback: "something outside a function's signature or body changed",
+      fallback: "something outside a function's body changed",
     };
-  let signatures: string[] = [];
+  if (grows)
+    return {
+      bodies: [],
+      methods: false,
+      moves: [],
+      changed: [],
+      fallback: "the edit names a part of std the program was checked without",
+    };
   let changed: Changed[] = [];
-  for (let i: usize = 0; i < now.signatures.length; i++) {
-    if (was.signatures[i] === now.signatures[i]) continue;
-    signatures.push(now.names[i]!);
-    const [start, end] = now.spans[i]!;
-    changed.push({
-      owner: undefined,
-      name: now.names[i]!,
-      start,
-      end,
-      whole: true,
-    });
-  }
   let bodies: usize[] = [];
   let methods = false;
   for (let i: usize = 0; i < now.bodies.length; i++) {
@@ -123,7 +104,6 @@ export function classified(before: string, after: string): Edit {
     if (!now.alone[i]! || !was.alone[i]!)
       return {
         bodies: [],
-        signatures: [],
         methods: false,
         moves: [],
         changed: [],
@@ -131,16 +111,7 @@ export function classified(before: string, after: string): Edit {
           "a changed body declares a type, runs comptime, belongs to a decorated declaration or has a computed name",
       };
     bodies.push(i);
-    const l: Ref<Changed> = now.labels[i]!;
-    // A function whose signature changed is read again whole.
-    if (l.owner === undefined && signatures.includes(l.name)) continue;
-    changed.push({
-      owner: l.owner,
-      name: l.name,
-      start: l.start,
-      end: l.end,
-      whole: false,
-    });
+    changed.push(now.labels[i]!.clone());
   }
   let moves: [usize, usize, usize][] = [];
   for (let i: usize = 0; i < now.pieces.length && i < was.pieces.length; i++) {
@@ -149,7 +120,7 @@ export function classified(before: string, after: string): Edit {
     if (before.slice(a as i64, b as i64) === after.slice(x as i64, y as i64))
       moves.push([a, b, x]);
   }
-  return { bodies, signatures, methods, moves, changed, fallback: undefined };
+  return { bodies, methods, moves, changed, fallback: undefined };
 }
 
 function cut(src: string, statements: Ref<Stmt[]>): Cut {
@@ -158,9 +129,6 @@ function cut(src: string, statements: Ref<Stmt[]>): Cut {
     bodies: [],
     alone: [],
     members: [],
-    signatures: [],
-    names: [],
-    spans: [],
     pieces: [],
     labels: [],
   };
@@ -184,30 +152,12 @@ function cutStatement(
     return cutStatement(src, s.declaration, decorated, c, at);
   if (s.kind === "function") {
     if (s.body === undefined) return at;
-    const opens = bodyStart(src, s.body, s.end);
-    // A decorator or a macro makes what the signature means, so only a plain one stands alone.
+    // A decorator or a macro makes what the function means, so only a plain one stands alone.
     const plain =
       !decorated &&
       !s.macro &&
       (s.decorators === undefined || s.decorators.length === 0);
-    if (plain) {
-      c.skeleton += src.slice(at as i64, s.start as i64) + "\u0001";
-      c.pieces.push([at, s.start]);
-      c.signatures.push(src.slice(s.start as i64, opens as i64));
-      c.spans.push([s.start, s.end]);
-      c.pieces.push([s.start, opens]);
-      c.names.push(s.name);
-    }
-    return cutBody(
-      src,
-      s.body,
-      s.end,
-      !plain,
-      undefined,
-      s.name,
-      c,
-      plain ? opens : at,
-    );
+    return cutBody(src, s.body, s.end, !plain, undefined, s.name, c, at);
   }
   if (s.kind === "class") {
     let from = at;
@@ -279,7 +229,7 @@ function cutBody(
   c.bodies.push(src.slice(start as i64, close as i64));
   c.pieces.push([start, close]);
   c.members.push(owner !== undefined);
-  c.labels.push({ owner, name, start, end: close, whole: false });
+  c.labels.push({ owner, name, start, end: close });
   c.alone.push(
     !decorated &&
       !holds(

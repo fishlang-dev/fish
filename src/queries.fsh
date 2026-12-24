@@ -66,6 +66,7 @@ import {
   type Kept,
 } from "./incremental.fsh";
 import { load, type Loaded } from "./modules.fsh";
+import { frameShape } from "./layout.fsh";
 import { movedStmt } from "./nodes.fsh";
 import type { Stmt } from "./parser.fsh";
 import { liftBenches } from "./benches.fsh";
@@ -315,9 +316,18 @@ function kept(key: string, checked: Ref<Checked>): void {
   writeCheck(checkPath(key), envelope, writtenWarnings(checked.warnings));
 }
 
-// The kept program checked again after edits to its own files, rechecking only their bodies when
-// each edit changed nothing else; or the session back, for a build afresh, when one did, a file
-// other than the program's own changed, or the recheck can't stand for a clean check.
+// The kept program checked again after edits to its own files, or the session back, for a build
+// afresh. A kept check holds what every body read of the others, so it stands only while an edit
+// changes nothing another body can see. The program is checked afresh when:
+// - a file other than its own package's changed: a dependency's code is held to its capabilities
+//   by a walk of the whole program,
+// - an edit changed anything outside the bodies of functions, methods and accessors, a signature
+//   among it, or names a part of std the program was loaded without,
+// - an edited body is one a macro or comptime ran, declares a type, or adds routes a link or the
+//   API document reads,
+// - an edited body, checked again, comes out giving, throwing or borrowing something else, or, for
+//   an async function or a generator, keeping something else in its frame, or it changes which
+//   parameters are inferred to be borrowed.
 /** @throws {CompileError | IoError} */
 function rechecked(
   kept: Kept,
@@ -341,6 +351,8 @@ function rechecked(
     const edit = classified(k.loaded.modules[index]!.src, now);
     if (
       edit.fallback !== undefined ||
+      (k.loaded.macroFiles ?? []).includes(index) ||
+      k.loaded.modules[index]!.pkg !== k.loaded.modules[0]!.pkg ||
       edit.changed.some((c) => c.name === "constructor")
     )
       fresh = true;
@@ -358,20 +370,17 @@ function rechecked(
     const file = k.loaded.modules[index]!.file;
     const before = k.loaded.modules[index]!.src;
     // A changed body is named in the program as its file's link names it.
-    let wanted: { owner: string | undefined; name: string; whole: boolean }[] =
-      [];
+    let wanted: { owner: string | undefined; name: string }[] = [];
     for (const c of edit.changed)
       wanted.push(
         c.owner !== undefined
           ? {
               owner: uniqueIn(k.loaded, index, c.owner!),
               name: c.name,
-              whole: false,
             }
           : {
               owner: undefined,
               name: uniqueIn(k.loaded, index, c.name),
-              whole: c.whole,
             },
       );
     let r = reloaded(k, index, now);
@@ -402,17 +411,7 @@ function rechecked(
         moved.push(movedStmt(body.statements.shift()!, by));
       moves.push([spill, spill + (c.end - c.start), c.start]);
       spill = spill + (c.end - c.start) + 1;
-      if (body.func !== undefined) {
-        const whole = movedStmt(body.func!, by);
-        if (whole.kind === "function")
-          bodies.push({
-            owner: undefined,
-            name: body.name,
-            statements: [],
-            func: whole,
-          });
-      } else
-        bodies.push({ owner: body.owner, name: body.name, statements: moved });
+      bodies.push({ owner: body.owner, name: body.name, statements: moved });
     }
     if (spill >= (FILE_SPAN as usize)) return spent(k);
     k.loaded.sources[s]!.src = now;
@@ -659,7 +658,7 @@ function recheckedSourced(
   rechecked: Set<InstanceId>;
 } {
   try {
-    return recheckKept(checked, parts, bodies);
+    return recheckKept(checked, parts, bodies, frameShape);
   } catch (e) {
     if (e instanceof CompileError) throw sourced(e, undefined, sources);
     throw e;

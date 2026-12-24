@@ -216,6 +216,8 @@ export type Loaded = {
   fish?: FishPackage[];
   startUp?: true;
   written?: MacroCode[];
+  // The files, by index, holding code the program's macros ran as they were expanded.
+  macroFiles?: usize[];
 };
 // Code the macro at `start`..`end` in the module at `by` wrote into another package's file, at `at`:
 // what it made, and what it was given, its arguments among it.

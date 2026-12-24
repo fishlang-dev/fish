@@ -20,7 +20,7 @@ function g(): void {}
 function shown(e: Ref<Edit>): string {
   return e.fallback !== undefined
     ? `fallback: ${e.fallback}`
-    : `bodies ${e.bodies.join(",")} signatures ${e.signatures.join(",")}${e.methods ? " in a class" : ""}`;
+    : `bodies ${e.bodies.join(",")}${e.methods ? " in a class" : ""}`;
 }
 
 function sees(after: string, want: string): void {
@@ -29,39 +29,35 @@ function sees(after: string, want: string): void {
 }
 
 test("an unchanged file changes nothing", () => {
-  sees(FILE, "bodies  signatures ");
+  sees(FILE, "bodies ");
 });
 
 test("a function's, a method's and an empty body's edits are body edits", () => {
   sees(
     FILE.replace("return n + 1;", "const k = 2;\n  return n + k;"),
-    "bodies 0 signatures ",
+    "bodies 0",
   );
   sees(
     FILE.replace("return this.a;", "return this.a * 2;"),
-    "bodies 1 signatures  in a class",
+    "bodies 1 in a class",
   );
   sees(
     FILE.replace(
       "function g(): void {}",
       "function g(): void { console.log(1); }",
     ),
-    "bodies 2 signatures ",
+    "bodies 2",
   );
 });
 
-test("a top-level function's signature edit names the function", () => {
-  sees(
-    FILE.replace("function f(n: i64): i64", "function f(n: i64, m = 0): i64"),
-    "bodies  signatures f",
-  );
-});
-
-test("edits outside bodies and signatures fall back", () => {
-  const outside =
-    "fallback: something outside a function's signature or body changed";
+test("edits outside bodies fall back, a signature's among them", () => {
+  const outside = "fallback: something outside a function's body changed";
   sees(FILE.replace("a: i64 = 1;", "a: i64 = 2;"), outside);
   sees(FILE.replace("./x.fsh", "./y.fsh"), outside);
+  sees(
+    FILE.replace("function f(n: i64): i64", "function f(n: i64, m = 0): i64"),
+    outside,
+  );
   sees(FILE + "function h(): void {}\n", outside);
 });
 

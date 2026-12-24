@@ -879,6 +879,9 @@ export type Tables = {
   // itself would meet.
   constants: Map<InstanceId, Value>;
   computing: Set<InstanceId>;
+  // Every function run while compiling, whose result may be any const's, enum's or comptime
+  // argument's value.
+  ranWhileCompiling: Set<InstanceId>;
 };
 
 /** @throws {CompileError} */
@@ -1121,6 +1124,7 @@ export function newTables({
     stringArrays: new TypeMap<LiteralType, string[]>(),
     constants: new Map<InstanceId, Value>(),
     computing: new Set<InstanceId>(),
+    ranWhileCompiling: new Set<InstanceId>(),
   };
 }
 

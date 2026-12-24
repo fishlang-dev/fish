@@ -285,7 +285,8 @@ function main() {
   const last = match (row.__compared()) { case __retryDelay => __retryDelay + 3 };
   console.log(__cronParse("abc"), t.value, row.__pem, __Kind.__A, pick(8), __binTake, last);
   try { throw new Error("1"); } catch (__awaited) { console.log("caught", __awaited.message); }
-  console.log((<p class="a">own</p>).toString());
+  const p = <p class="a">own</p>;
+  console.log(p.toString());
   process.env.FISH_OWN = "set";
   const __typename = "User";
   console.log(process.env.FISH_OWN, { __typename });

@@ -1295,15 +1295,6 @@ function memberBody(info: Ref<ClassInfo>, key: string): BodyId | undefined {
   return info.methods.get(key);
 }
 
-// Whether a parameter's written type is a reference.
-function writtenRef(t: Ref<TypeNode | undefined>): boolean {
-  return (
-    t !== undefined &&
-    t.kind === "ref" &&
-    (t.name === "Ref" || t.name === "Mut")
-  );
-}
-
 // Gives the member of `node` that `key` names the statements `statements`.
 function memberWithBody(
   node: Mut<ClassNode>,
@@ -2364,6 +2355,10 @@ function checkAll(
   };
 }
 
+// A generator's or future's frame as one text to compare. The back end lays frames out, so whoever
+// asks for a recheck hands this in.
+type FrameOf = (typing: Ref<Typing>, t: GeneratorType | FutureType) => string;
+
 // A kept check given bodies read again, each its function's or member's new statements: each put
 // in place of what it held and checked again, every instance of it too, then what they ask for,
 // and the program's results gathered again. Gives why it can't be instead, when a body is new or
@@ -2374,6 +2369,7 @@ export function recheckKept(
   checked: Checked,
   parts: CheckerParts,
   bodies: Replaced[],
+  frameOf: FrameOf,
 ): {
   checked: Checked;
   parts: CheckerParts;
@@ -2381,7 +2377,7 @@ export function recheckKept(
   rechecked: Set<InstanceId>;
 } {
   let checker = Checker.resumed(checked.tables, parts);
-  const fallback = checker.recheck(bodies);
+  const fallback = checker.recheck(bodies, frameOf);
   if (fallback !== undefined) {
     let spent = checkerApart(checker);
     return {
@@ -2908,32 +2904,11 @@ class Checker
   }
 
   // Why the edited bodies can't be rechecked alone because what ownership inference decides
-  // may change with them: a function it may decide has a new signature, or the edited program
-  // infers differently. The program is brought up to date with the bodies to infer again.
+  // may change with them. The program is brought up to date with the bodies to infer again.
   private borrowsAfter(
     this: Mut<this>,
     replaced: Ref<Replaced[]>,
   ): string | undefined {
-    for (const r of replaced) {
-      if (r.func === undefined) continue;
-      const f: Ref<Declared> = r.func!;
-      if (
-        this.tables.published !== undefined &&
-        this.tables.published!.has(f.name)
-      )
-        continue;
-      // Only a function inference took up, or one whose parameters it could now lend, may change.
-      const id = this.byName.get(r.name);
-      const was = this.instancingState.borrowCandidates.some(
-        (c) => c.name === r.name,
-      );
-      if (
-        was ||
-        id === undefined ||
-        f.params.some((p) => p.type !== undefined && this.mayLend(id!, p.type!))
-      )
-        return "a function whose parameters' borrows may be inferred has a new signature";
-    }
     if (this.instancingState.borrowCandidates.length === 0) return undefined;
     for (const r of replaced)
       if (!this.programWith(r)) return "an exported function's body changed";
@@ -2947,26 +2922,10 @@ class Checker
       : undefined;
   }
 
-  // Whether a parameter written as `t` is one inference could lend: no written reference, and a
-  // type it lends, or one that doesn't resolve, which a check afresh reports.
-  private mayLend(this: Mut<this>, id: BodyId, t: Ref<TypeNode>): boolean {
-    if (writtenRef(t)) return false;
-    let resolved: Type = "i64";
-    try {
-      resolved = this.resolveSigned(id, new Map<string, Type>(), t);
-    } catch (_e) {
-      // Resolving throws only a CompileError.
-      return true;
-    }
-    return lendable(this.tables.typing, resolved);
-  }
-
   // Puts a body read again in place in the program's own statements, or says it can't: an
   // exported function's is wrapped in its export.
   private programWith(this: Mut<this>, r: Ref<Replaced>): boolean {
-    let statements: Stmt[] = [];
-    if (r.func === undefined) statements = cloneStmts(r.statements);
-    else if (r.func!.body !== undefined) statements = cloneStmts(r.func!.body!);
+    const statements = cloneStmts(r.statements);
     for (let i: usize = 0; i < this.program.length; i++) {
       let s: Mut<Stmt> = this.program[i]!;
       if (
@@ -2985,10 +2944,14 @@ class Checker
   }
 
   // Puts each body read again in place of what it held, in every class and copy that holds it,
-  // and checks again every instance of each, then what they ask for; gives why it can't, before
-  // changing anything.
+  // and checks again every instance of each, then what they ask for; gives why that can't stand
+  // for a clean check, as `rechecked` in queries.fsh says.
   /** @throws {CompileError} */
-  recheck(this: Mut<this>, given: Replaced[]): string | undefined {
+  recheck(
+    this: Mut<this>,
+    given: Replaced[],
+    frameOf: FrameOf,
+  ): string | undefined {
     let replaced = given;
     let targets: BodyId[][] = [];
     for (const r of replaced) {
@@ -3005,15 +2968,6 @@ class Checker
           was.foreign === true
         )
           return "a function is overloaded or not Fish";
-        // A generic function's instances are told apart by its type parameters' names.
-        const params: Ref<TypeParam[] | undefined> = was.typeParams;
-        const oldNames =
-          params !== undefined ? params!.map((p) => p.name).join(",") : "";
-        if (
-          r.func !== undefined &&
-          oldNames !== r.func!.typeParams.map((p) => p.name).join(",")
-        )
-          return "a function's type parameters changed";
         ids.push(id);
       } else {
         for (let c: usize = 1; c <= this.tables.arenas.classCount(); c++) {
@@ -3051,40 +3005,32 @@ class Checker
     const borrows = this.borrowsAfter(replaced);
     if (borrows !== undefined) return borrows;
     let again: InstanceId[] = [];
-    let named = new Set<string>();
     let at: usize = 0;
     while (replaced.length > 0) {
       let r = replaced.shift()!;
       const ids: Ref<BodyId[]> = targets[at]!;
       at++;
-      if (r.func !== undefined) {
-        // A signature read again: the function is in place of its whole body, and every body that
-        // names it is checked again too.
-        let f = r.func!;
-        const id = ids[0]!;
-        let body = this.tables.arenas.bodyMut(id);
-        body.start = f.start;
-        body.end = f.end;
-        body.params = f.params;
-        body.returnType = f.returnType;
-        body.throws = f.throws;
-        if (body.typeParams !== undefined) body.typeParams = f.typeParams;
-        const tree = body.tree;
-        if (f.body !== undefined) this.readAgain(tree, f.body!);
-        this.failed.delete(id);
-        named.add(r.name);
-        for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++)
-          if (this.tables.arenas.instanceOf(i as InstanceId).body === id)
-            again.push(i as InstanceId);
-        continue;
-      }
       for (const id of ids) {
         const tree = this.tables.arenas.bodyOf(id).tree;
         this.readAgain(tree, cloneStmts(r.statements));
         this.failed.delete(id);
-        for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++)
-          if (this.tables.arenas.instanceOf(i as InstanceId).body === id)
-            again.push(i as InstanceId);
+        // An instance checked on a copy of its own is given another by its next check, made from the
+        // body it copied.
+        const from = this.tables.arenas.bodyOf(id).copyOf;
+        const made =
+          from !== undefined
+            ? this.instancingState.instances.get(from)
+            : undefined;
+        const copied: InstanceId[] =
+          made !== undefined ? [...made.values()] : [];
+        for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
+          const x = i as InstanceId;
+          if (this.tables.arenas.instanceOf(x).body !== id || !this.done.has(x))
+            continue;
+          again.push(x);
+          if (copied.includes(x))
+            this.tables.arenas.instanceMut(x).body = from!;
+        }
       }
       // A generic class's later instances are declared from its node, so it reads the new body.
       if (r.owner !== undefined) {
@@ -3104,65 +3050,39 @@ class Checker
         }
       }
     }
-    if (named.size > 0) {
-      for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
-        const x = this.tables.arenas.instanceOf(i as InstanceId);
-        if (x.retired === true || again.includes(i as InstanceId)) continue;
-        const b = this.tables.arenas.bodyOf(x.body);
-        if (
-          !holdsNode(
-            { of: "stmts", node: this.tables.arenas.treeOf(b.tree) },
-            (n) =>
-              n.of === "expr" &&
-              n.node.kind === "ident" &&
-              named.has(n.node.name),
-          )
-        )
-          continue;
-        // A closure is checked within the body it is written in, which sees what it captures.
-        const root = this.outermost(i as InstanceId);
-        if (!again.includes(root)) again.push(root);
+    if (again.some((i) => this.tables.ranWhileCompiling.has(i)))
+      return "code run while compiling calls what the edit changed";
+    const placed = this.routesRead();
+    if (placed && this.addsRoutes(again))
+      return "the program's links or API document read the routes the edit is among";
+    let before: string[] = [];
+    for (const i of again) {
+      const own = this.framed(i);
+      const frame = own === undefined ? "" : frameOf(this.tables.typing, own);
+      before.push(this.visible(i, frame));
+    }
+    for (const i of again) {
+      this.forget(i);
+      this.forgetRequests(i);
+    }
+    for (const i of again) {
+      try {
+        this.checkBody(i);
+      } catch (e) {
+        if (!(e instanceof CompileError)) throw e;
+        this.recover(e);
       }
     }
-    // An instance whose results changed is checked again in every caller that read them, and so on
-    // until none changes.
-    let done = new Set<InstanceId>();
-    let round = again;
-    while (round.length > 0) {
-      let before = new Map<InstanceId, string>();
-      for (let k: usize = 0; k < round.length; k++)
-        before.set(round[k]!, this.resultsOf(round[k]!));
-      for (let k: usize = 0; k < round.length; k++) {
-        this.forget(round[k]!);
-        this.forgetRequests(round[k]!);
-        done.add(round[k]!);
-      }
-      for (let k: usize = 0; k < round.length; k++) {
-        const i = round[k]!;
-        try {
-          this.checkBody(i);
-        } catch (e) {
-          if (!(e instanceof CompileError)) throw e;
-          this.recover(e);
-        }
-      }
-      this.drain();
-      let changed = new Set<InstanceId>();
-      for (const [i, was] of before)
-        if (this.resultsOf(i) !== was) changed.add(i);
-      let next: InstanceId[] = [];
-      if (changed.size > 0) {
-        for (let c: usize = 1; c <= this.tables.arenas.instanceCount(); c++) {
-          const caller = c as InstanceId;
-          if (done.has(caller)) continue;
-          if (!this.readsAny(caller, changed)) continue;
-          const root = this.outermost(caller);
-          if (!done.has(root) && !next.includes(root)) next.push(root);
-        }
-      }
-      round = next;
+    this.drain();
+    if (placed && this.addsRoutes(again))
+      return "the program's links or API document read the routes the edit is among";
+    for (let k: usize = 0; k < again.length; k++) {
+      const own = this.framed(again[k]!);
+      const frame = own === undefined ? "" : frameOf(this.tables.typing, own);
+      if (this.visible(again[k]!, frame) !== before[k]!)
+        return "the edit changes what callers read of its function";
     }
-    this.rechecked = done;
+    this.rechecked = new Set(again);
     this.resumedCheck = true;
     return undefined;
   }
@@ -3244,27 +3164,63 @@ class Checker
     }
   }
 
-  // Whether a live instance calls, or sets through, any of `callees`.
-  private readsAny(caller: InstanceId, callees: Ref<Set<InstanceId>>): boolean {
-    const x = this.tables.arenas.instanceOf(caller);
-    if (x.retired === true) return false;
-    for (const callee of x.calls.values()) if (callees.has(callee)) return true;
-    for (const callee of x.setters.values())
-      if (callees.has(callee)) return true;
+  // Whether something compiled reads every route the program adds: a JSX link, checked against
+  // them, or the API document std serves.
+  private routesRead(): boolean {
+    if (this.tables.links.size > 0) return true;
+    for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
+      const name = bodyOf(
+        this.tables.arenas,
+        this.tables.arenas.instanceOf(i as InstanceId),
+      ).name;
+      if (name === "__openapiText" || name === "__docsPage") return true;
+    }
     return false;
   }
 
-  // What a caller reads of an instance's check, as one text to compare: what it gives and throws,
-  // the types its parameters keep their brands as, and whether it keeps what it borrows. Locals
-  // and nodes are numbered anew by each check, so none is compared.
-  private resultsOf(id: InstanceId): string {
+  // Whether one of `round`, or a closure written in one, calls a method of std's routers.
+  private addsRoutes(round: Ref<InstanceId[]>): boolean {
+    for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
+      const x = this.tables.arenas.instanceOf(i as InstanceId);
+      if (x.retired === true || !round.includes(this.outermost(x.id))) continue;
+      for (const callee of x.calls.values()) {
+        const f = bodyOf(
+          this.tables.arenas,
+          this.tables.arenas.instanceOf(callee),
+        );
+        if (f.start < STD_BASE || f.owner === undefined) continue;
+        const name = this.tables.typing.rec(f.owner).name;
+        if (name === "Router" || name.startsWith("StateRouter<")) return true;
+      }
+    }
+    return false;
+  }
+
+  // The generator or future an instance gives, whose frame its callers hold.
+  private framed(id: InstanceId): GeneratorType | FutureType | undefined {
     const x = this.tables.arenas.instanceOf(id);
-    const key = (t: Type) => (typeof t === "string" ? t : `${idOf(t)}`);
+    return x.generator !== undefined ? x.generator : x.future;
+  }
+
+  // What other functions' checks and code read of an instance's check, as one text to compare: what
+  // it gives and throws, the types its parameters keep their brands as, whether it keeps what it
+  // borrows, and what its future or generator gives and holds in its frame, which a caller's own
+  // frame may hold. Locals and nodes are numbered anew by each check, so none is compared.
+  private visible(id: InstanceId, frame: string): string {
+    const x = this.tables.arenas.instanceOf(id);
+    const key = (t: Type | undefined) =>
+      t === undefined ? "" : typeof t === "string" ? t : `${idOf(t)}`;
     const branded =
       x.branded !== undefined
         ? `${key(x.branded!.returns)}:${[...x.branded!.params.values()].map((t) => key(t)).join(",")}`
         : "";
-    return `${key(x.returns)}|${branded}|${x.throws !== undefined ? key(x.throws!) : ""}|${x.keeps === undefined ? "" : x.keeps ? "keeps" : "lends"}`;
+    const keeps = x.keeps === undefined ? "" : x.keeps ? "keeps" : "lends";
+    const r = this.tables.typing.recOf(this.framed(id));
+    let gives = "";
+    if (r?.kind === "future") gives = `${key(r.gives)}|${key(r.throws)}`;
+    if (r?.kind === "generator")
+      gives = `${key(r.yields)}|${key(r.returns)}|${key(r.sends)}|${key(r.throws)}`;
+    return `${key(x.returns)}|${branded}|${key(x.throws)}|${keeps}|${gives}|${frame}`;
   }
 
   // A generic class's `static readonly` fields are top-level consts as a class's are, made once
@@ -7412,6 +7368,7 @@ class Checker
     instance.absent = undefined;
     instance.unreached = undefined;
     instance.iterators = undefined;
+    instance.spelled = undefined;
     // A closure checked within a discarded pass isn't in progress any more either.
     let inside: InstanceId[] = [];
     for (const c of this.inProgress) if (this.within(c, id)) inside.push(c);

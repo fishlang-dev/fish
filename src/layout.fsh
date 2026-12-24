@@ -18,6 +18,8 @@ import {
   type ArrayType,
   type ClassType,
   type Field,
+  type FutureType,
+  type GeneratorType,
   type LiteralType,
   type ObjectType,
   type Type,
@@ -591,6 +593,19 @@ export function typeName(typing: Ref<Typing>, t: Type): string | undefined {
     found,
   );
   return nameFrom(typing, t, colors);
+}
+
+// What a generator's or future's frame holds, as one text to compare, whatever its locals' numbers.
+export function frameShape(
+  typing: Ref<Typing>,
+  t: GeneratorType | FutureType,
+): string {
+  let found = new Map<string, [i64, i64]>();
+  const none = new TypeMap<Type, [i64, i64]>();
+  return colorText(
+    colored(typing, [t], none, new Map<string, [i64, i64]>(), found),
+    t,
+  );
 }
 
 // Every type's named struct, and the colors the names come from, made once for codegen to read.

@@ -2305,7 +2305,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       /(?<![.\s])#\w+$/,
       "",
     );
-    return `${family}+${(at.start as i64) - (this.bodyAt(this.current).start as i64)}`;
+    // Read in the file as it is now, as a rebuild gives an edited body offsets of their own.
+    const from = sourceOf(
+      this.src,
+      this.file,
+      this.bodyAt(this.current).start,
+      this.sources,
+    );
+    const to = sourceOf(this.src, this.file, at.start, this.sources);
+    return `${family}+${(to.offset as i64) - (from.offset as i64)}`;
   }
 
   // Without the suffix a top-level name takes to tell it apart from another file's, as messages show it.
