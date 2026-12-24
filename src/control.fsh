@@ -2860,6 +2860,20 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const gives =
       now !== undefined ? now : this.host.cx.tables.typing.widenLet(t);
     this.host.state.yielded = gives;
+    // Each closure has a type of its own, which only a written return type joins.
+    if (
+      now !== undefined &&
+      now !== t &&
+      kindOf(this.host.cx.tables.typing, now) === "closure" &&
+      kindOf(this.host.cx.tables.typing, t) === "closure"
+    )
+      throw catalogued(
+        "E0101",
+        "control.yieldClosures",
+        [this.host.state.generatorName, this.host.cx.tables.typing.show(now)],
+        e.value.start,
+        e.value.end,
+      );
     if (
       this.host.f().async === true &&
       this.host.cx.tables.typing.holdsRef(gives)

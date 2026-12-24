@@ -894,3 +894,22 @@ async function main() {
   }
   console.log(await read(held.clone()));
 }
+// case: async_generator_yields_closures
+async function* s(): AsyncGenerator<() => string> {
+  const a = "a" + 1;
+  yield () => a;
+  await sleep(1);
+  yield () => "b";
+}
+async function main() {
+  let kept: (() => string)[] = [];
+  for await (const f of s()) {
+    console.log(f(), f());
+    kept.push(f);
+  }
+  for (const f of kept) console.log(f());
+}
+// expect: a1 a1
+// expect: b b
+// expect: a1
+// expect: b

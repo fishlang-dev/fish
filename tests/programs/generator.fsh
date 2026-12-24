@@ -1721,3 +1721,211 @@ function main() {
   let it = g(true);
   it.next(0);
 }
+// case: generator_yields_closures
+function* steps(): Generator<() => i64> {
+  yield () => 1;
+  yield () => 2;
+}
+function twice(f: () => i64): i64 { return f() + f(); }
+function main(): void {
+  for (const f of steps()) console.log(f(), f());
+  for (const f of steps()) console.log(twice(f));
+  let g = steps();
+  const first = g.next();
+  if (first.done === false) console.log(first.value());
+}
+// expect: 1 1
+// expect: 2 2
+// expect: 2
+// expect: 4
+// expect: 1
+// case: generator_closures_kept
+function* steps(): Generator<() => i64> {
+  yield () => 1;
+  yield () => 2;
+}
+function main(): void {
+  let kept: (() => i64)[] = [];
+  for (const f of steps()) kept.push(f);
+  for (const f of kept) console.log(f());
+  const all = [...steps()];
+  console.log(all.length, all[1]!());
+  const from = Array.from(steps());
+  console.log(from.map((f) => f() * 10));
+}
+// expect: 1
+// expect: 2
+// expect: 2 2
+// expect: [ 10, 20 ]
+// case: generator_closures_capture
+function* greet(name: string): Generator<() => string> {
+  const a = name + "!";
+  yield () => a;
+  for (let i = 0; i < 2; i++) {
+    const t = a + i;
+    yield () => t + i;
+  }
+}
+function main(): void {
+  let kept: (() => string)[] = [];
+  for (const f of greet("x")) {
+    console.log(f(), f());
+    kept.push(f);
+  }
+  for (const f of kept) console.log(f());
+  for (const f of greet("y")) {
+    console.log(f());
+    break;
+  }
+}
+// expect: x! x!
+// expect: x!00 x!00
+// expect: x!11 x!11
+// expect: x!
+// expect: x!00
+// expect: x!11
+// expect: y!
+// case: generator_closures_this
+class C {
+  name: string = "n" + 1;
+  *all(): Generator<() => string> {
+    const name = this.name.clone();
+    yield () => name;
+  }
+}
+function main(): void {
+  const c = new C();
+  for (const f of c.all()) console.log(f());
+}
+// expect: n1
+// case: generator_closure_borrows_this
+class C {
+  name: string = "n" + 1;
+  *all(): Generator<() => string> {
+    yield () => this.name;
+  }
+}
+function main(): void {
+  const c = new C();
+  for (const f of c.all()) console.log(f());
+}
+// error: error[E0210]: this closure borrows 'this', but a stored callable owns what it captures
+// case: generator_closures_take_and_throw
+function* ops(): Generator<(n: i64) => i64 throws Error> {
+  yield (n) => n + 1;
+  yield (n) => {
+    if (n > 1) throw new Error("big");
+    return n;
+  };
+}
+function main(): void {
+  for (const f of ops()) {
+    try {
+      console.log(f(1), f(2));
+    } catch (e) {
+      console.log(e.message);
+    }
+  }
+}
+// expect: 2 3
+// expect: big
+// case: generator_closures_through_helpers
+function* steps(): Generator<() => i64> {
+  yield () => 1;
+  yield () => 2;
+}
+function main(): void {
+  for (const f of steps().take(1)) console.log(f());
+  console.log(steps().map((f) => f() + 1).toArray());
+  for (const f of steps().filter((f) => f() > 1)) console.log(f());
+  console.log(steps().reduce((a, f) => a + f(), 0));
+  for (const [a, b] of steps().zip(steps())) console.log(a(), b());
+}
+// expect: 1
+// expect: [ 2, 3 ]
+// expect: 2
+// expect: 3
+// expect: 1 1
+// expect: 2 2
+// case: generator_closures_delegated
+function* steps(): Generator<() => i64> {
+  yield () => 1;
+  yield () => 2;
+}
+function* more(): Generator<() => i64> {
+  yield* steps();
+  yield () => 3;
+}
+function main(): void {
+  for (const f of more()) console.log(f());
+}
+// expect: 1
+// expect: 2
+// expect: 3
+// case: generator_closures_returned_and_sent
+function* s(): Generator<i64, () => string, () => string> {
+  const f = yield 1;
+  const t = f() + "?";
+  return () => t;
+}
+function main(): void {
+  let g = s();
+  g.next(() => "unused");
+  const r = g.next(() => "sent");
+  if (r.done === true) console.log(r.value());
+}
+// expect: sent?
+// case: generator_closures_as_parameters
+function* steps(): Generator<() => i64> {
+  yield () => 1;
+  yield () => 2;
+}
+class Bag {
+  *[Symbol.iterator](): IterableIterator<() => i64> {
+    yield () => 3;
+  }
+}
+function all(xs: Iterable<() => i64>): void {
+  for (const f of xs) console.log(f());
+}
+function run(xs: Generator<() => i64>): void {
+  for (const f of xs) console.log(f());
+}
+function main(): void {
+  all(steps());
+  run(steps());
+  const bag = new Bag();
+  all(bag);
+}
+// expect: 1
+// expect: 2
+// expect: 1
+// expect: 2
+// expect: 3
+// case: generator_yields_promises
+async function three(): Promise<i64> {
+  return 3;
+}
+function* s(): Generator<Promise<i64>> {
+  yield three();
+  yield three();
+}
+function* fns(): Generator<() => Promise<i64>> {
+  yield async () => 4;
+}
+async function main() {
+  for (const p of s()) console.log(await p);
+  for (const f of fns()) console.log(await f());
+}
+// expect: 3
+// expect: 3
+// expect: 4
+// case: generator_closures_inferred
+function* s() {
+  yield () => 1;
+  yield () => 2;
+}
+function main(): void {
+  for (const f of s()) console.log(f());
+}
+// error: error[E0101]: this generator already yields another function; write its return type, like 'Generator<() => i64>', to yield both
