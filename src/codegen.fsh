@@ -2664,9 +2664,16 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     at: Ref<Span>,
     constant: boolean,
   ): void {
-    // The first part of a type comptime can't make, or undefined.
-    function fault(cg: Mut<Codegen>, t: Type): Type | undefined {
+    // The first part of a type comptime can't make, or undefined. A class may hold itself, as in an
+    // array of its own kind, so each type is looked into once.
+    function fault(
+      cg: Mut<Codegen>,
+      t: Type,
+      seen: Mut<TypeSet<Type>>,
+    ): Type | undefined {
       if (typeof t === "string") return t === "void" ? t : undefined;
+      if (seen.has(t)) return undefined;
+      seen.add(t);
       const r = cg.tables.typing.rec(t);
       if (r.kind === "literal" || r.kind === "regex") return undefined;
       // A type holding itself isn't built into the program.
@@ -2685,12 +2692,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         parts = [r.of];
       else return t;
       for (const p of parts) {
-        const found = fault(cg, p);
+        const found = fault(cg, p, seen);
         if (found !== undefined) return found;
       }
       return undefined;
     }
-    const part = fault(this, type);
+    let seen = new TypeSet<Type>();
+    const part = fault(this, type, seen);
     if (part === undefined) return;
     const named = this.tables.typing.show(part);
     const e = this.isRef(type)
