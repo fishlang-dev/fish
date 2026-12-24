@@ -1438,3 +1438,71 @@ function count(n: i64): i64 {
 function main() {
   console.log(count(1000000));
 }
+// case: comptime_optional_reference_to_an_object
+type O = { x: i64 };
+class A {
+  x: i64 = 1;
+}
+type U = string | i64 | O;
+function read(v: Ref<O> | undefined): i64 {
+  return v === undefined ? -1 : v.x;
+}
+function list(v: Ref<i64[]> | null): i64 {
+  return v === null ? 0 : (v.length as i64);
+}
+function kind(v: Ref<U> | undefined): string {
+  if (v === undefined) return "-";
+  return typeof v === "string" ? v : typeof v === "number" ? `${v}` : `o${v.x}`;
+}
+function bump(v: Mut<A> | null): void {
+  let w = v;
+  if (w !== null) w.x += 1;
+}
+function all(): string {
+  const o: O = { x: 5 };
+  const u: U = { x: 4 };
+  let a = new A();
+  bump(a);
+  bump(null);
+  return `${read(o)} ${read(undefined)} ${list([1, 2])} ${list(null)} ${kind(u)} ${kind(undefined)} ${a.x}`;
+}
+function main(): void {
+  const made = comptime all();
+  console.log(made, made === all());
+}
+// expect: 5 -1 2 0 o4 - 2 true
+// case: comptime_assigns_through_a_narrowed_reference_field
+// expect: new 9 7 1 kept 8 true
+type O = { name: string };
+type Holder = { o: Mut<O> | null };
+type Numbers = { n: Mut<i64> | null; xs: Mut<i64[]> | null };
+function put(h: Mut<Holder>, name: string): void {
+  if (h.o === null) return;
+  h.o = { name };
+}
+function all(): string {
+  let o: O = { name: "old" };
+  let other: O = { name: "kept" };
+  let n = 1;
+  let m = 2;
+  let xs = [1, 2];
+  {
+    let h: Holder = { o: o };
+    put(h, "new");
+    h.o = other;
+    h.o = null;
+    put(h, "lost");
+  }
+  {
+    let h: Numbers = { n: n, xs: xs };
+    if (h.n !== null) h.n = 9;
+    if (h.xs !== null) h.xs = [7];
+    h.n = m;
+    if (h.n !== null) h.n = 8;
+  }
+  return `${o.name} ${n} ${xs[0]} ${xs.length} ${other.name} ${m}`;
+}
+function main(): void {
+  const made = comptime all();
+  console.log(made, made === all());
+}

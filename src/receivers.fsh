@@ -223,10 +223,15 @@ export class Receivers<C extends Context> {
         [],
       );
     }
-    const returns = this.ctx.resolveWith(
+    // A function it gives back is a stored callable, as one a declared function returns is.
+    const given = this.ctx.resolveWith(
       written.returns,
       joinedScope(scope, bindings),
     );
+    const returns =
+      kindOf(this.typing(), given) === "function"
+        ? this.ctx.tables().typing.stored(given)
+        : given;
     const throws =
       written.throws !== undefined
         ? this.ctx.resolveWith(written.throws, joinedScope(scope, bindings))
