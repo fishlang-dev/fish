@@ -854,6 +854,220 @@ test(
 );
 
 test(
+  "an edit that keeps a closure its function only called, or only calls one it kept, reaches its callers",
+  () => {
+    const uses = `import { ap } from "./lib.fsh";\nfunction main() {\n  const k = 3;\n  console.log(ap((x) => x + 1), ap((x) => x * k));\n}\n`;
+    const lib = `export function ap(f: (x: i64) => i64): i64 {\n  return f(1);\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return f(1);", "const g = f;\n  return g(1) + g(2);"],
+      ["const g = f;\n  return g(1) + g(2);", "return f(1);"],
+    ]);
+    assert(said.join(" | ") === "afresh same | afresh same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "an edit that keeps a closure another function hands on reaches that function's callers",
+  () => {
+    const uses = `import { ap } from "./lib.fsh";\nfunction main() {\n  const k = 3;\n  console.log(ap((x) => x + 1), ap((x) => x * k));\n}\n`;
+    const lib = `function on(f: (x: i64) => i64): i64 {\n  return f(7);\n}\n\nexport function ap(f: (x: i64) => i64): i64 {\n  return on(f);\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return f(7);", "const g = f;\n  return g(7) + g(8);"],
+      ["const g = f;\n  return g(7) + g(8);", "return f(7);"],
+    ]);
+    assert(said.join(" | ") === "afresh same | afresh same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a call that makes two instances share code reaches the caller that was there before",
+  () => {
+    const uses = `import { one, more } from "./lib.fsh";\nfunction main() {\n  console.log(one(), more(2));\n}\n`;
+    const lib = `function ap(f: (x: i64) => i64): i64 {\n  return f(1);\n}\n\nexport function one(): i64 {\n  return ap((x) => x + 1);\n}\n\nexport function more(k: i64): i64 {\n  return k;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return k;", "return ap((x) => x * k);"],
+      ["return ap((x) => x * k);", "return k;"],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a call that makes two instances share code reaches a caller that borrows a string",
+  () => {
+    const uses = `import { one, more } from "./lib.fsh";\nfunction main() {\n  console.log(one("abc".repeat(9)), more(2));\n}\n`;
+    const lib = `function ap(f: (x: i64) => i64): i64 {\n  return f(1);\n}\n\nexport function one(s: string): i64 {\n  return ap((x) => x + (s.length as i64));\n}\n\nexport function more(k: i64): i64 {\n  return k;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return k;", "return ap((x) => x * k);"],
+      ["return ap((x) => x * k);", "return k;"],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "an edit that writes to a string parameter, or stops, reaches callers borrowing that string themselves",
+  () => {
+    const uses = `import { twice } from "./lib.fsh";\nfunction main() {\n  const t = "ab".repeat(20);\n  console.log(twice(t), t);\n}\n`;
+    const lib = `export function twice(s: string): string {\n  return put(s, s) + s;\n}\n\nfunction put(a: string, b: string): string {\n  return a + b;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return a + b;", 'b = "n" + a;\n  return b;'],
+      ['b = "n" + a;\n  return b;', "return a + b;"],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "an edit that writes to a string parameter reaches a closure calling the function and a use of it as a value",
+  () => {
+    const uses = `import { put } from "./lib.fsh";\nfunction on(f: (s: string) => string): string {\n  return f("z".repeat(20));\n}\nfunction main() {\n  const f = (x: string): string => put(x);\n  console.log(f("a"), on(put));\n}\n`;
+    const lib = `export function put(s: string): string {\n  return s + "1";\n}\n`;
+    const said = editedIn(uses, lib, [
+      ['return s + "1";', 's = "n";\n  return s;'],
+      ['s = "n";\n  return s;', 'return s + "1";'],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "an edit that writes to a method's string parameter reaches its slot in a Dyn's vtable",
+  () => {
+    const uses = `import { A, type S } from "./lib.fsh";\nfunction run(d: Dyn<S>, s: string): string {\n  return d.go(s);\n}\nfunction main() {\n  console.log(run(new A(), "a"));\n}\n`;
+    const lib = `export interface S {\n  go(s: string): string;\n}\n\nexport class A {\n  go(s: string): string {\n    return s;\n  }\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return s;", 's = "g" + s;\n    return s;'],
+      ['s = "g" + s;\n    return s;', "return s;"],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a first call of a closure nothing called before reaches the callers giving it",
+  () => {
+    const uses = `import { ap } from "./lib.fsh";\nfunction main() {\n  const k = 3;\n  console.log(ap((x) => x + 1), ap((x) => x * k));\n}\n`;
+    const lib = `export function ap(f: (x: i64) => i64): i64 {\n  return 4;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return 4;", "return f(1);"],
+      ["return f(1);", "return 4;"],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "dropping the first closure a function was given leaves its other callers their own",
+  () => {
+    const uses = `import { one, two } from "./lib.fsh";\nfunction main() {\n  console.log(one(3, 4), two(2));\n}\n`;
+    const lib = `function ap(f: (x: i64) => i64, n: i64): i64 {\n  return f(n);\n}\n\nexport function one(k: i64, j: i64): i64 {\n  return ap((x) => x + k + j, 1);\n}\n\nexport function two(k: i64): i64 {\n  return ap((x) => x * k, 5);\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return ap((x) => x + k + j, 1);", "return k + j;"],
+      ["return k + j;", "return ap((x) => x + k + j, 1);"],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a closure that wrote to a string parameter, edited not to, leaves its function lending it",
+  () => {
+    const uses = `import { ap } from "./lib.fsh";\nfunction main() {\n  console.log(ap("a".repeat(20)));\n}\n`;
+    const lib = `function put(s: string): string {\n  return s + "!";\n}\n\nexport function ap(s: string): string {\n  const h = (): void => {\n    s = "w";\n  };\n  h();\n  return put(s) + s;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ['s = "w";', "console.log(1);"],
+      ["console.log(1);", 's = "w";'],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "an error only an instance nothing asks for any more would give isn't reported",
+  () => {
+    const uses = `import { run } from "./lib.fsh";\nfunction main() {\n  console.log(run(3));\n}\n`;
+    const lib = `const triple = (x: i64): i64 => x * 3;\n\nexport function ap(f: (x: i64) => i64, n: i64): i64 {\n  return [n, 2].reduce((a, x) => a + f(x), 0);\n}\n\nexport function run(k: i64): i64 {\n  return ap((x) => x - k, 1);\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["return ap((x) => x - k, 1);", "return k;"],
+      [
+        "return [n, 2].reduce((a, x) => a + f(x), 0);",
+        "const g = f;\n  if (n <= 0) return g(0);\n  return ap(triple, 0) + g(1);",
+      ],
+    ]);
+    assert(said.join(" | ") === "kept same | afresh same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "the first console.group in a program reaches the prints of functions it calls",
+  () => {
+    const uses = `import { shown } from "./lib.fsh";\nfunction main() {\n  shown();\n}\n`;
+    const lib = `function inner(): void {\n  console.log("in");\n}\n\nexport function shown(): void {\n  console.log("g");\n  inner();\n}\n`;
+    const said = editedIn(uses, lib, [
+      ['console.log("g");', 'console.group("g");'],
+      ['console.group("g");', 'console.group("h");'],
+    ]);
+    assert(said.join(" | ") === "afresh same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a class an edit adds to JSX reaches the stylesheet the program serves",
+  () => {
+    const dir = scratch("fish-incremental-");
+    const entry = join(dir, "main.fsh");
+    write(
+      join(dir, "fish.toml"),
+      `[package]\nname = "app"\nversion = "0.1.0"\n\n[jsx]\nstylesheet = "styles.css"\n`,
+    );
+    write(join(dir, "styles.css"), ".card { top: 0; }\n.title { left: 0; }\n");
+    const page = (names: string) =>
+      `function page(): string {\n  return <p class="${names}">x</p>.toString();\n}\nfunction main() {\n  console.log(page(), Html.stylesheet());\n}\n`;
+    write(entry, page("card"));
+    let last = compiledFrom(entry, undefined);
+    for (const names of ["card title", "title"]) {
+      write(entry, page(names));
+      const next = compiledFrom(entry, last.kept);
+      const differs = compared(entry, next.made);
+      assert(differs === undefined, `${names}: ${differs ?? ""}`);
+      last = next;
+    }
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a finally an edit adds or takes away is run, or not, by a cancel in another function",
+  () => {
+    const uses = `import { slow } from "./lib.fsh";\nasync function quick(): Promise<i64> {\n  return 9;\n}\nasync function main() {\n  console.log(await Promise.race([slow(1), quick()]));\n}\n`;
+    const plain = "await sleep(20);\n  return n;";
+    const guarded =
+      'try {\n    await sleep(20);\n    return n;\n  } finally {\n    console.log("fin");\n  }';
+    const lib = `export async function slow(n: i64): Promise<i64> {\n  ${plain}\n}\n`;
+    const said = editedIn(uses, lib, [
+      [plain, guarded],
+      [guarded, plain],
+    ]);
+    assert(said.join(" | ") === "afresh same | afresh same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
   "a dependency's edited code is held to its capabilities",
   () => {
     const dir = scratch("fish-incremental-");

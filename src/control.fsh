@@ -132,10 +132,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const writes = this.host.state.written.length;
     const open = this.host.state.awaited.length;
     for (let i = 0; i < list.length; i++) {
-      if (this.host.earlySettled(list, i)) {
-        i--;
-        continue;
-      }
+      // Each puts what it settled in this place, or leaves the next statement there.
+      while (i < list.length && this.host.earlySettled(list, i));
+      if (i >= list.length) break;
       if (this.host.state.awaited.length > 0) this.disposedBefore(list, i);
       const inserted = this.host.cx.tables.insertedAfter.get(list[i]!);
       if (

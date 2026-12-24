@@ -323,11 +323,12 @@ function kept(key: string, checked: Ref<Checked>): void {
 //   by a walk of the whole program,
 // - an edit changed anything outside the bodies of functions, methods and accessors, a signature
 //   among it, or names a part of std the program was loaded without,
-// - an edited body is one a macro or comptime ran, declares a type, or adds routes a link or the
-//   API document reads,
-// - an edited body, checked again, comes out giving, throwing or borrowing something else, or, for
-//   an async function or a generator, keeping something else in its frame, or it changes which
-//   parameters are inferred to be borrowed.
+// - an edited body is one a macro or comptime ran, declares a type, adds routes a link or the
+//   API document reads or classes the stylesheet keeps the rules of, or groups the console's
+//   prints for the first time,
+// - an edited body, checked again, comes out giving, throwing or borrowing something else, only
+//   calling other closures than before, or, for an async function or a generator, keeping something
+//   else in its frame, or it changes which parameters are inferred to be borrowed.
 /** @throws {CompileError | IoError} */
 function rechecked(
   kept: Kept,

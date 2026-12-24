@@ -457,6 +457,8 @@ export type Instance = {
   absent?: NodeSet<Expr>;
   // A closure's instance from a check thrown away, which nothing compiles or names any more.
   retired?: true;
+  // The instance this one took a copy of its check from.
+  lentFrom?: InstanceId;
   // For a closure: the binding standing in its body for each variable it captures, and that
   // variable, or `this`, in the body it is written in, in the order its environment holds them;
   // and where it, or a closure inside it, first uses each.

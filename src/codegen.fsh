@@ -1696,6 +1696,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     });
     for (const c of x.inner ?? []) {
       const inner = this.inst(c);
+      // One the last build's body wrote, or a check thrown away did, isn't in this one.
+      if (inner.retired === true) continue;
       if (inner.captures === undefined || inner.changed === undefined) continue;
       for (const [alias, from] of inner.captures)
         if (from !== "this" && inner.changed.has(alias))
@@ -2367,10 +2369,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const written = this.bodyAt(i);
       return `<arrow ${this.placeOf({ start: written.start, end: written.end }).split(":").slice(-2).join(":")}>`;
     }
-    // A generic instance ends in `#<id>`, which no frame shows; a private name is `#name` after a
-    // dot or space, renamed `#name@Class` when a base declares one too.
+    // A generic instance ends in `#<id>`, or `#<id>.<n>` when others are described alike, which no
+    // frame shows; a private name is `#name` after a dot or space, renamed `#name@Class` when a base
+    // declares one too.
     return shortened(this.inst(i).symbol)
-      .replace(/(?<![.\s])#\w+$/, "")
+      .replace(/(?<![.\s])#\w+(\.\d+)?$/, "")
       .replace(/(#\w+)@[^.#\s]+/g, "$1");
   }
 
