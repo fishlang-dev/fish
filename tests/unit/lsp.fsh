@@ -27,7 +27,15 @@ import {
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
-import { built, fishcPath, removed, same, scratch, text } from "./support.fsh";
+import {
+  built,
+  fishc,
+  fishcPath,
+  removed,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 // A file in the test's directory holding `src`, as an editor's file would be on disk.
 function file(dir: string, name: string, src: string): string {
@@ -1241,6 +1249,531 @@ facts.set("exit", code);`;
     );
     exited(r, 0);
     removed(dir);
+  },
+  { timeout: 60_000 },
+);
+
+// A program renamed in: its files, the first the entry, with `^^` before the name renamed; the name
+// it is to have; and what the program prints, before and after, or what the refusal says.
+type Renaming = {
+  name: string;
+  to: string;
+  files: Record<string, string>;
+  prints?: string;
+  // How many references the same place has.
+  uses?: i64;
+  refused?: string;
+};
+
+// The rename each case asks for, in the file holding its mark, as facts: the edits, one to a line,
+// as file, line, column and new text, and how many references the same place has.
+function renamings(dir: string, cases: Ref<Renaming[]>): string {
+  let driver = `let s = await started(fishc, dir, 0);
+`;
+  for (const c of cases) {
+    made(join(dir, c.name));
+    for (const [name, marked] of Object.entries(c.files)) {
+      const at = marked.indexOf("^^");
+      const src = marked.replace("^^", "");
+      const path = file(dir, `${c.name}/${name}`, src);
+      if (at < 0) continue;
+      const before = src.slice(0, at);
+      const line = before.split("\n").length - 1;
+      const character = at - before.lastIndexOf("\n") - 1;
+      const position = JSON.stringify(
+        `{"line":${line},"character":${character}}`,
+      );
+      driver += `{
+  const uri = uriOf(${JSON.stringify(path)});
+  await opened(s, uri, ${JSON.stringify(src)});
+  const asking = await s.request("textDocument/rename", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"position\\":" + ${position} + ",\\"newName\\":" + JSON.stringify(${JSON.stringify(c.to)}) + "}");
+  const answer = await s.next(answering(asking));
+  facts.set(${JSON.stringify(`${c.name} refused`)}, shown(at(at(answer, "error"), "message")));
+  let edits: string[] = [];
+  const changes = at(at(answer, "result"), "changes");
+  if (changes instanceof Map) for (const k of changes.keys()) for (const e of items(at(at(at(answer, "result"), "changes"), k))) {
+    const start = at(at(e, "range"), "start");
+    edits.push([k.slice(k.lastIndexOf("/") + 1), canon(at(start, "line")), canon(at(start, "character")), canon(at(at(at(e, "range"), "end"), "character")), shown(at(e, "newText"))].join("\\t"));
+  }
+  facts.set(${JSON.stringify(`${c.name} edits`)}, edits.join("\\n"));
+  const uses = await asked(s, "textDocument/references", uri, ${position});
+  facts.set(${JSON.stringify(`${c.name} uses`)}, String(items(uses).length));
+}
+`;
+    }
+  }
+  return `${driver}const code = await finish(s);
+facts.set("exit", code);`;
+}
+
+// `src` with the edits of the file `name` made, the last first so each still finds its place.
+function editedBy(src: string, name: string, edits: Ref<string[]>): string {
+  let lines = src.split("\n");
+  let own = edits
+    .map((e) => e.split("\t"))
+    .filter((e) => e[0] === name)
+    .map((e) => ({
+      line: (parseInt(e[1]!) ?? 0) as usize,
+      from: parseInt(e[2]!) ?? 0,
+      to: parseInt(e[3]!) ?? 0,
+      text: e[4]!,
+    }));
+  own.sort((a, b) => b.from - a.from);
+  for (const e of own) {
+    const was = lines[e.line]!;
+    lines[e.line] = was.slice(0, e.from) + e.text + was.slice(e.to);
+  }
+  return lines.join("\n");
+}
+
+// Makes each case's edits and runs what they give, or checks what refused them.
+function renames(cases: Ref<Renaming[]>): void {
+  const dir = scratch("fishc-lsp-rename-");
+  const r = run(dir, renamings(dir, cases));
+  for (const c of cases) {
+    const refused = fact(r, `${c.name} refused`);
+    if (c.refused !== undefined) {
+      assert(
+        refused.includes(c.refused!),
+        `${c.name} gave '${refused}', not a refusal saying '${c.refused!}'`,
+      );
+      continue;
+    }
+    same(refused, "null", `${c.name} refused`);
+    const edits = fact(r, `${c.name} edits`).split("\n");
+    if (c.uses !== undefined)
+      same(fact(r, `${c.name} uses`), `${c.uses!}`, `${c.name}'s uses`);
+    let entry = "";
+    for (const [name, marked] of Object.entries(c.files)) {
+      const after = editedBy(marked.replace("^^", ""), name, edits);
+      const path = file(dir, `${c.name}/${name}`, after);
+      if (entry === "") entry = path;
+    }
+    const got = fishc(dir, ["run", entry]);
+    assert(
+      got.code === 0 && got.out === `${c.prints ?? ""}\n`,
+      `${c.name} renamed gave ${got.code}: ${got.out}${got.err}\n${edits.join("\n")}`,
+    );
+  }
+  exited(r, 0);
+  removed(dir);
+}
+
+test(
+  "rename changes every use of a variable, a type, a label and a function, and only those",
+  () =>
+    renames([
+      {
+        name: "closure",
+        to: "k",
+        files: {
+          "main.fsh":
+            "const n = 10;\nfunction main() {\n  const ^^n = 1;\n  const f = () => () => n + 1;\n  console.log(f()(), `${n}`);\n}\n",
+        },
+        uses: 3,
+        prints: "2 1",
+      },
+      {
+        name: "shadowed",
+        to: "k",
+        files: {
+          "main.fsh":
+            "function f(^^x: i64): i64 {\n  const g = (y: i64) => x + y;\n  const h = (x: i64) => x;\n  return g(1) + h(5);\n}\nfunction main() {\n  console.log(f(3));\n}\n",
+        },
+        prints: "9",
+      },
+      {
+        name: "destructured",
+        to: "m",
+        files: {
+          "main.fsh":
+            "function main() {\n  let { ^^a, b } = { a: 1, b: 2 };\n  [a, b] = [b, a];\n  const o = { a };\n  console.log(o.a, a, b);\n}\n",
+        },
+        uses: 5,
+        prints: "2 2 1",
+      },
+      {
+        name: "outer until declared",
+        to: "m",
+        files: {
+          "main.fsh":
+            "const ^^n = 1;\nfunction main() {\n  {\n    const n = n + 1;\n    console.log(n);\n  }\n  {\n    console.log(n);\n    const n = 5;\n    console.log(n);\n  }\n  switch (n) {\n    case 1:\n      const n = 7;\n      console.log(n);\n  }\n}\n",
+        },
+        prints: "2\n1\n5\n7",
+      },
+      {
+        name: "namespaces",
+        to: "b",
+        files: {
+          "main.fsh":
+            "const a = 9;\nnamespace N {\n  const ^^a = 1;\n  export function f(): i64 {\n    return a;\n  }\n}\nnamespace N {\n  export function g(): i64 {\n    return a;\n  }\n}\nfunction main() {\n  console.log(N.f(), N.g(), a);\n}\n",
+        },
+        prints: "1 9 9",
+      },
+      {
+        name: "label",
+        to: "top",
+        files: {
+          "main.fsh":
+            "function main() {\n  ^^outer: for (let i = 0; i < 3; i++)\n    for (let j = 0; j < 3; j++) {\n      if (j === 1) continue outer;\n      if (i === 2) break outer;\n      console.log(i);\n    }\n}\n",
+        },
+        prints: "0\n1",
+      },
+      {
+        name: "typeparam",
+        to: "U",
+        files: {
+          "main.fsh":
+            'type T = string;\nfunction id<^^T>(x: T): T {\n  const y: T = x;\n  return y;\n}\nfunction main() {\n  const t: T = id("s");\n  console.log(id(3), t);\n}\n',
+        },
+        prints: "3 s",
+      },
+      {
+        name: "overloads",
+        to: "put",
+        files: {
+          "main.fsh":
+            'function ^^add(a: i64): i64;\nfunction add(a: string): string;\nfunction add(a: i64 | string): i64 | string {\n  return a;\n}\nfunction main() {\n  console.log(add(1), add("x"));\n}\n',
+        },
+        prints: "1 x",
+      },
+      {
+        name: "builtins",
+        to: "own",
+        files: {
+          "main.fsh":
+            'function ^^log(s: string): void {\n  console.log(s, Math.log(1.0));\n}\nfunction main() {\n  log("a");\n}\n',
+        },
+        uses: 2,
+        prints: "a 0",
+      },
+      {
+        name: "meta",
+        to: "own",
+        files: {
+          "main.fsh":
+            "function f(^^path: i64): i64 {\n  return path + 1;\n}\nfunction main() {\n  console.log(f(1), import.meta.path.length > 0);\n}\n",
+        },
+        prints: "2 true",
+      },
+      {
+        name: "handler",
+        to: "find",
+        files: {
+          "main.fsh":
+            'function ^^list(): string {\n  return "x";\n}\nfunction main() {\n  let app = new Router();\n  app.get("/s", list);\n  console.log(list());\n}\n',
+        },
+        uses: 3,
+        prints: "x",
+      },
+      {
+        name: "jsx",
+        to: "Shown",
+        files: {
+          "main.fsh":
+            'function ^^Hello(props: { who: string }): Html {\n  return <b>{props.who}</b>;\n}\nfunction main() {\n  console.log((<i><Hello who="a" /><Hello who="b"></Hello></i>).toString());\n}\n',
+        },
+        prints: "<i><b>a</b><b>b</b></i>",
+      },
+    ]),
+  { timeout: 120_000 },
+);
+
+test(
+  "rename changes a class's name and members wherever they are used, with what they override or implement",
+  () =>
+    renames([
+      {
+        name: "class",
+        to: "Beast",
+        files: {
+          "main.fsh":
+            'class ^^Animal {\n  static legs(): i64 {\n    return 4;\n  }\n  name: string;\n  constructor(name: string) {\n    this.name = name;\n  }\n}\nclass Dog extends Animal {\n  constructor() {\n    super("dog");\n  }\n}\nfunction main() {\n  const a: Animal = new Animal("a");\n  const d = new Dog();\n  console.log(a.name, d.name, Animal.legs(), d instanceof Animal);\n}\n',
+        },
+        uses: 6,
+        prints: "a dog 4 true",
+      },
+      {
+        name: "parameter",
+        to: "v",
+        files: {
+          "main.fsh":
+            "class P {\n  z: i64;\n  constructor(public ^^x: i64) {\n    this.z = x * 2;\n  }\n}\nfunction main() {\n  const p = new P(1);\n  const { x } = p;\n  const { x: y } = p;\n  console.log(p.x, p.z, x, y);\n}\n",
+        },
+        uses: 5,
+        prints: "1 2 1 1",
+      },
+      {
+        name: "accessors",
+        to: "size",
+        files: {
+          "main.fsh":
+            "class R {\n  private s: i64 = 3;\n  get ^^w(): i64 {\n    return this.s;\n  }\n  set w(v: i64) {\n    this.s = v;\n  }\n}\nfunction main() {\n  let r = new R();\n  r.w = 5;\n  r.w += 1;\n  console.log(r.w);\n}\n",
+        },
+        prints: "6",
+      },
+      {
+        name: "override",
+        to: "speak",
+        files: {
+          "main.fsh":
+            'class A {\n  say(): string {\n    return "a";\n  }\n}\nclass B extends A {\n  override ^^say(): string {\n    return "b" + super.say();\n  }\n}\nclass C extends B {}\nclass D {\n  say(): string {\n    return "d";\n  }\n}\nfunction main() {\n  console.log(new A().say(), new C().say(), new D().say());\n}\n',
+        },
+        prints: "a ba d",
+      },
+      {
+        name: "interface",
+        to: "title",
+        files: {
+          "main.fsh":
+            'interface Named {\n  ^^name(): string;\n}\nclass A implements Named {\n  name(): string {\n    return "a";\n  }\n}\nclass B {\n  name(): string {\n    return "b";\n  }\n}\nclass Z {\n  name(): i64 {\n    return 3;\n  }\n}\nfunction show(n: Named): string {\n  return n.name();\n}\nfunction main() {\n  console.log(show(new A()), show(new B()), new Z().name());\n}\n',
+        },
+        prints: "a b 3",
+      },
+      {
+        name: "patterns",
+        to: "Round",
+        files: {
+          "main.fsh":
+            "enum Shape {\n  ^^Circle(i64),\n  Dot,\n}\nfunction size(s: Shape): i64 {\n  return match (s) {\n    case Circle(r) => r,\n    case Dot => 0,\n  };\n}\nfunction main() {\n  console.log(size(Shape.Circle(2)), size(Shape.Dot));\n}\n",
+        },
+        uses: 3,
+        prints: "2 0",
+      },
+      {
+        name: "thrown",
+        to: "Worse",
+        files: {
+          "main.fsh":
+            'class ^^Bad extends Error {}\n// Bad, as f says.\n/** @throws {Bad} */\nfunction f(n: i64): i64 throws Bad {\n  if (n > 1) throw new Bad("no");\n  return n;\n}\nfunction main() {\n  try {\n    console.log(f(2));\n  } catch (e) {\n    console.log(e.message);\n  }\n}\n',
+        },
+        uses: 3,
+        prints: "no",
+      },
+      {
+        name: "bare",
+        to: "Crimson",
+        files: {
+          "main.fsh":
+            'enum Color {\n  ^^Red,\n  Green,\n}\nfunction name(c: Color): string {\n  return match (c) {\n    case Red => "red",\n    case Green => "green",\n  };\n}\nfunction main() {\n  console.log(name(Color.Red), name(Color.Green));\n}\n',
+        },
+        prints: "red green",
+      },
+    ]),
+  { timeout: 120_000 },
+);
+
+test(
+  "rename follows imports, re-exports and aliases into files that aren't open",
+  () =>
+    renames([
+      {
+        name: "interface",
+        to: "label",
+        files: {
+          "main.fsh":
+            'import { Named, A } from "./shapes.fsh";\nfunction show(n: Named): string {\n  return n.^^name();\n}\nfunction main() {\n  console.log(show(new A()));\n}\n',
+          "shapes.fsh":
+            'export interface Named {\n  name(): string;\n}\nexport class A implements Named {\n  name(): string {\n    return "a";\n  }\n}\n',
+        },
+        prints: "a",
+      },
+      {
+        name: "hidden import",
+        to: "n",
+        files: {
+          "main.fsh":
+            'import { twice } from "./lib.fsh";\nimport { size } from "./size.fsh";\nfunction show(): i64 {\n  let ^^size = 1;\n  return size;\n}\nfunction main() {\n  console.log(show(), size(1), twice(2));\n}\n',
+          "lib.fsh":
+            "export function twice(size: i64): i64 {\n  return size * 2;\n}\n",
+          "size.fsh":
+            "export function size(n: i64): i64 {\n  return n + 4;\n}\n",
+        },
+        prints: "1 5 4",
+      },
+      {
+        name: "imported",
+        to: "area",
+        files: {
+          "main.fsh":
+            'import { size } from "./mid.fsh";\nimport * as mid from "./mid.fsh";\nimport { other } from "./named.fsh";\nfunction main() {\n  const o = { size: 3 };\n  console.log(size(o.size), mid.size(4), other(5));\n}\n',
+          "mid.fsh": 'export * from "./lib.fsh";\n',
+          "named.fsh":
+            'import { size } from "./lib.fsh";\nexport function other(n: i64): i64 {\n  return size(n);\n}\n',
+          "lib.fsh":
+            "export function ^^size(n: i64): i64 {\n  return n + 1;\n}\n",
+        },
+        prints: "4 5 6",
+      },
+      {
+        name: "member",
+        to: "area",
+        files: {
+          "main.fsh":
+            'import { S } from "./lib.fsh";\nimport { T } from "./sub.fsh";\nfunction main() {\n  const t = new T();\n  console.log(new S().size(), t.size());\n}\n',
+          "sub.fsh":
+            'import { S } from "./lib.fsh";\nexport class T extends S {\n  override size(): i64 {\n    return super.size() + 1;\n  }\n}\n',
+          "lib.fsh":
+            "export class S {\n  ^^size(): i64 {\n    return 1;\n  }\n}\n",
+        },
+        prints: "1 2",
+      },
+      {
+        name: "satisfied by shape",
+        to: "title",
+        files: {
+          "main.fsh":
+            'import { show } from "./lib.fsh";\nimport { more } from "./sub.fsh";\nclass A {\n  name(): string {\n    return "a";\n  }\n}\nfunction main() {\n  console.log(show(new A()) + more());\n}\n',
+          "sub.fsh":
+            'import { show } from "./lib.fsh";\nclass B {\n  name(): string {\n    return "b";\n  }\n}\nclass C {\n  name(): string {\n    return "c";\n  }\n}\nexport function more(): string {\n  return show(new B()) + new C().name();\n}\n',
+          "lib.fsh":
+            "export interface Named {\n  ^^name(): string;\n}\nexport function show(n: Named): string {\n  return n.name();\n}\n",
+        },
+        prints: "abc",
+      },
+    ]),
+  { timeout: 120_000 },
+);
+
+test(
+  "rename refuses a name in the way, and what it can't change everywhere",
+  () => {
+    const one = (
+      name: string,
+      to: string,
+      src: string,
+      refused: string,
+    ): Renaming => ({ name, to, files: { "main.fsh": src }, refused });
+    // More than a rename checks again.
+    const large = `export const pad = 1;\n${`// ${"x".repeat(96)}\n`.repeat(6_100)}`;
+    renames([
+      one(
+        "same scope",
+        "m",
+        "function main() {\n  const ^^n = 1;\n  const m = 2;\n  console.log(n, m);\n}\n",
+        "cannot redeclare 'm' in the same scope",
+      ),
+      one(
+        "outer scope",
+        "m",
+        "const m = 2;\nfunction main() {\n  const ^^n = 1;\n  console.log(n, m);\n}\n",
+        "'m' already names something else",
+      ),
+      one(
+        "inner scope",
+        "m",
+        "function main() {\n  const ^^n = 1;\n  if (n === 1) {\n    const m = 3;\n    console.log(n, m);\n  }\n}\n",
+        "'m' already names something else",
+      ),
+      one(
+        "builtin",
+        "console",
+        "function main() {\n  const ^^n = 1;\n  console.log(n);\n}\n",
+        "wouldn't check with 'n' named 'console'",
+      ),
+      one(
+        "words",
+        "a-b",
+        "function main() {\n  const ^^n = 1;\n  console.log(n);\n}\n",
+        "'a-b' isn't a name 'n' can be renamed to",
+      ),
+      one(
+        "entry",
+        "begin",
+        "function ^^main() {\n  console.log(1);\n}\n",
+        "a program starts at 'main'",
+      ),
+      one(
+        "property",
+        "y",
+        "type P = { ^^x: i64 };\nfunction main() {\n  const p: P = { x: 1 };\n  console.log(p.x);\n}\n",
+        "'x' is a property of an object type",
+      ),
+      one(
+        "structural",
+        "width",
+        "class R {\n  ^^w: i64 = 1;\n}\nfunction f(p: { w: i64 }): i64 {\n  return p.w;\n}\nfunction main() {\n  console.log(f(new R()));\n}\n",
+        "names this and something else",
+      ),
+      one(
+        "sibling",
+        "area",
+        "class A {\n  ^^size(): i64 {\n    return 1;\n  }\n}\nclass B extends A {\n  area(): i64 {\n    return 2;\n  }\n}\nfunction main() {\n  const b = new B();\n  console.log(b.size(), b.area());\n}\n",
+        "'area' already names something else",
+      ),
+      one(
+        "component",
+        "hello",
+        'function ^^Hello(props: { who: string }): Html {\n  return <b>{props.who}</b>;\n}\nfunction main() {\n  console.log(<i><Hello who="a" /></i>);\n}\n',
+        "already names something else",
+      ),
+      one(
+        "spread",
+        "label",
+        'class P {\n  ^^name: string = "p";\n}\nfunction main() {\n  const o = { label: "default", ...new P() };\n  console.log(o.label);\n}\n',
+        "a spread or a rest pattern takes 'name' by its name",
+      ),
+      one(
+        "rest",
+        "label",
+        'class P {\n  ^^name: string = "p";\n  n: i64 = 1;\n}\nfunction main() {\n  const { n, ...rest } = new P();\n  console.log(n, JSON.stringify(rest));\n}\n',
+        "a spread or a rest pattern takes 'name' by its name",
+      ),
+      one(
+        "optional",
+        "label",
+        'class P {\n  ^^name: string = "p";\n}\nfunction show(o: { name?: string }): string {\n  return o.name ?? "none";\n}\nfunction main() {\n  console.log(show(new P()));\n}\n',
+        "an optional member, a string or an 'in' names 'name'",
+      ),
+      one(
+        "in",
+        "tag",
+        'class A {\n  ^^kind: i64 = 1;\n}\nclass B {\n  size: i64 = 2;\n}\nfunction f(v: A | B): string {\n  return "kind" in v ? "a" : "b";\n}\nfunction main() {\n  console.log(f(new A()), f(new B()));\n}\n',
+        "an optional member, a string or an 'in' names 'kind'",
+      ),
+      {
+        name: "large quoted",
+        to: "twice",
+        files: {
+          "main.fsh":
+            'import { pad } from "./pad.fsh";\nfunction ^^dbl(n: i64): i64 {\n  return n * 2;\n}\nmacro function mk(input: AstStmt): Ast[] {\n  return [input, quote`function ${ident("four")}(): i64 { return dbl(2); }`];\n}\n@mk\nfunction one(): i64 {\n  return pad;\n}\nfunction main() {\n  console.log(one(), four());\n}\n',
+          "pad.fsh": large,
+        },
+        refused: "a macro's quote in main.fsh names 'dbl'",
+      },
+      {
+        name: "large template",
+        to: "show",
+        files: {
+          "main.fsh":
+            'import { pad } from "./pad.fsh";\nclass P {\n  ^^toString(): string {\n    return "p";\n  }\n}\nfunction main() {\n  console.log(`${new P()}`, pad);\n}\n',
+          "pad.fsh": large,
+        },
+        refused: "a template may call 'toString'",
+      },
+      {
+        name: "star",
+        to: "g",
+        files: {
+          "main.fsh":
+            'import { f } from "./index.fsh";\nfunction main() {\n  console.log(f());\n}\n',
+          "index.fsh":
+            'export * from "./a.fsh";\nexport function g(): i64 {\n  return 2;\n}\n',
+          "a.fsh": "export function ^^f(): i64 {\n  return 1;\n}\n",
+        },
+        refused: "'g' already names something else",
+      },
+      {
+        name: "unparsed",
+        to: "g",
+        files: {
+          "main.fsh":
+            'import { f } from "./a.fsh";\nfunction main() {\n  console.log(f(;\n}\n',
+          "a.fsh": "export function ^^f(): i64 {\n  return 1;\n}\n",
+        },
+        refused: "main.fsh may use 'f' and doesn't check",
+      },
+    ]);
   },
   { timeout: 60_000 },
 );

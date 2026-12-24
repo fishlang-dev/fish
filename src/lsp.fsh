@@ -56,6 +56,7 @@ import { findManifest, MANIFEST } from "./manifest.fsh";
 import { checkManifest, loadManifest, readWorkspace } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
+import { renameEdits, type Checks } from "./rename.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CODES, explain, explainShort } from "./codes.fsh";
 import {
@@ -1187,59 +1188,42 @@ export function callHierarchy(
   return `[${out.join(",")}]`;
 }
 
-// The workspace edit renaming the declaration at `offset`, and every place naming it, to `to`, as
-// `{ changes }` by file; a shorthand, as in `{ x }`, keeps its key as `x: to`. Only places reading
-// the old name are edited. `refused` says why there is nothing to rename.
+// The workspace edit renaming what is at `offset` of the first of `held`'s file to `to`, as
+// `{ changes }` by file. `refused` says why it can't be renamed.
+/** @throws {CompileError | Error | IoError} */
 export function renamed(
-  index: Ref<Index>,
-  path: string,
-  text: string,
+  held: Ref<Checks[]>,
   offset: usize,
   to: string,
+  open: Ref<Map<string, string>>,
+  roots: Ref<string[]>,
 ): { edit: string } | { refused: string } {
-  const decl = index.declAt(offset);
-  if (decl === undefined) return { refused: "there's no name here to rename" };
-  if (decl!.start >= STD_BASE)
-    return { refused: "this name is declared in std, which can't be renamed" };
-  const at = sourceOf(text, path, decl!.start, index.files);
-  const old = at.src.slice(
-    at.offset as i64,
-    (at.offset + (decl!.end - decl!.start)) as i64,
-  );
-  if (!/^#?[A-Za-z_$][\w$]*$/.test(old))
-    return { refused: "there's no name here to rename" };
-  const valid = old.startsWith("#")
-    ? /^#[A-Za-z_$][\w$]*$/.test(to)
-    : /^[A-Za-z_$][\w$]*$/.test(to) && !isReserved(to);
-  if (!valid)
-    return {
-      refused: old.startsWith("#")
-        ? `'${to}' isn't a private name like '${old}'; start it with '#'`
-        : `'${to}' isn't a name '${old}' can be renamed to`,
-    };
-  let places: Declared[] = index.usesOf(decl!);
-  places.unshift(decl!);
+  const path = held[0]!.entry;
+  const made = renameEdits(held, path, offset, to, open, (root) => {
+    let out: string[] = [];
+    fshFilesUnder(root, out);
+    for (const r of roots)
+      if (!r.startsWith(`${root}/`) && r !== root) fshFilesUnder(r, out);
+    return out;
+  });
+  if ("refused" in made) return { refused: made.refused };
   let lines = new Lines();
-  let files = new Map<string, string[]>();
-  let seen = new Set<string>();
-  for (const p of places) {
-    if (p.start >= STD_BASE || p.end - p.start !== old.length) continue;
-    const there = sourceOf(text, path, p.start, index.files);
-    if (!there.src.startsWith(old, there.offset as i64)) continue;
-    const loc = located(lines, path, text, index.files, p.start, p.end)!;
-    const key = `${loc.uri}:${p.start}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const newText = index.shorthands.has(p.start) ? `${old}: ${to}` : to;
-    let edits: string[] = [];
-    const had = files.get(loc.uri);
-    if (had !== undefined) edits = had!;
-    edits.push(JSON.stringify({ range: loc.range, newText }));
-    files.set(loc.uri, edits);
-  }
   let out: string[] = [];
-  for (const [uri, edits] of files)
-    out.push(`${JSON.stringify(uri)}:[${edits.join(",")}]`);
+  for (const [file, edits] of made.edits) {
+    const src = made.texts.get(file)!;
+    let list: string[] = [];
+    for (const e of edits)
+      list.push(
+        JSON.stringify({
+          range: {
+            start: position(lines, file, src, e.start),
+            end: position(lines, file, src, e.end),
+          },
+          newText: e.text,
+        }),
+      );
+    out.push(`${JSON.stringify(pathToFileURL(file).href)}:[${list.join(",")}]`);
+  }
   return { edit: `{"changes":{${out.join(",")}}}` };
 }
 
@@ -2782,6 +2766,15 @@ class Server {
     return out;
   }
 
+  // Each open file's unsaved text, by path.
+  /** @throws {TypeError} */
+  openFiles(): Map<string, string> {
+    let open = new Map<string, string>();
+    for (const [u, t] of this.documents)
+      if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t.clone());
+    return open;
+  }
+
   // Where the held check of the document at `uri` is, or -1.
   heldAt(uri: string): i64 {
     for (let i: usize = 0; i < this.held.length; i++)
@@ -2834,9 +2827,7 @@ class Server {
         return;
       }
       // An open file's unsaved text, and any other's on disk.
-      let open = new Map<string, string>();
-      for (const [u, t] of this.documents)
-        if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+      const open = this.openFiles();
       const last = this.settled.get(uri);
       if (
         settling &&
@@ -3249,14 +3240,24 @@ class Server {
         message:
           "the document doesn't check cleanly yet, so its names can't be renamed",
       };
-    const held: Ref<Held> = this.held[this.indexed(uri)]!;
+    const held: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
     try {
+      const open = this.openFiles();
+      let checks: Checks[] = [
+        { entry: resolve(fileURLToPath(uri)), kept: held.kept },
+      ];
+      for (const h of this.held)
+        if (h.uri !== uri && unchanged(h.kept.contents, open))
+          checks.push({ entry: resolve(fileURLToPath(h.uri)), kept: h.kept });
+      for (const p of this.programs)
+        if (p.kept !== undefined && unchanged(p.kept!.contents, open))
+          checks.push({ entry: p.entry.clone(), kept: p.kept! });
       const done = renamed(
-        held.index[0]!,
-        fileURLToPath(uri),
-        held.text,
+        checks,
         offsetOf(held.text, at!),
         to!,
+        open,
+        this.roots,
       );
       if ("refused" in done) return { code: -32602, message: done.refused };
       return { result: done.edit };
