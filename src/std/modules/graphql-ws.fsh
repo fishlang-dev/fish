@@ -73,7 +73,7 @@ export class GqlEvents {
     if (this.#stop.aborted) return;
     let e = new Map<string, Json>();
     e.set("message", message);
-    const at: Json[] = [gqlLocation(this.#doc.source, this.#start)];
+    const at: Json[] = [gqlLocation(this.#doc.lines, this.#start)];
     e.set("locations", at);
     const path: Json[] = [this.#key.clone()];
     e.set("path", path);

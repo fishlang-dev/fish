@@ -77,9 +77,12 @@ export class GqlFragment {
 }
 
 export class GqlDocument {
-  source: string = "";
+  // Where each line of the source starts.
+  lines: i64[] = [];
   operations: GqlOperation[] = [];
   fragments: GqlFragment[] = [];
+  // The places in fragments of the ones with each name.
+  named: Map<string, i64[]> = new Map<string, i64[]>();
   sets: GqlSelection[][] = [];
 }
 
@@ -101,11 +104,15 @@ function gqlDigit(c: string): boolean {
   return c >= "0" && c <= "9";
 }
 
+// How deep a document, and the objects of a response, may nest: as deep as JSON is read.
+export const GQL_MAX_DEPTH: i64 = 512;
+
 class GqlParser {
   src: string;
   at: i64 = 0;
   tok: GqlToken = new GqlToken();
   doc: GqlDocument = new GqlDocument();
+  depth: i64 = 0;
 
   constructor(src: string) {
     this.src = src;
@@ -339,6 +346,18 @@ class GqlParser {
     return false;
   }
 
+  // Goes one selection set, list or input object deeper, as far as the stack is sure to hold.
+  nest(this: Mut<this>): void throws GqlError {
+    this.depth += 1;
+    if (this.depth > GQL_MAX_DEPTH)
+      throw new GqlError(
+        "Syntax Error: The document nests over " +
+          String(GQL_MAX_DEPTH) +
+          " levels deep.",
+        this.tok.start,
+      );
+  }
+
   atEnd(this: Ref<this>): boolean {
     return this.tok.kind === "eof";
   }
@@ -397,6 +416,8 @@ class GqlParser {
       f.on = this.name();
       f.directives = this.directives();
       f.set = this.selectionSet();
+      const place = this.doc.fragments.length as i64;
+      this.doc.named.getOrInsert(f.name.clone(), []).push(place);
       this.doc.fragments.push(f);
       return;
     }
@@ -449,8 +470,11 @@ class GqlParser {
 
   typeRef(this: Mut<this>): string throws GqlError {
     let t = "";
-    if (this.skip("[")) {
+    if (this.is("[")) {
+      this.nest();
+      this.next();
       t = "[" + this.typeRef() + "]";
+      this.depth -= 1;
       this.expect("]");
     } else {
       t = this.name();
@@ -460,10 +484,12 @@ class GqlParser {
   }
 
   selectionSet(this: Mut<this>): i64 throws GqlError {
+    if (this.is("{")) this.nest();
     this.expect("{");
     let list: GqlSelection[] = [];
     while (!this.skip("}")) list.push(this.selection());
     if (list.length === 0) throw this.unexpected("Expected Name");
+    this.depth -= 1;
     this.doc.sets.push(list);
     return (this.doc.sets.length as i64) - 1;
   }
@@ -537,16 +563,22 @@ class GqlParser {
       this.next();
       v.kind = "variable";
       v.text = this.name();
-    } else if (this.skip("[")) {
+    } else if (this.is("[")) {
+      this.nest();
+      this.next();
       v.kind = "list";
       while (!this.skip("]")) v.items.push(this.value(constant));
-    } else if (this.skip("{")) {
+      this.depth -= 1;
+    } else if (this.is("{")) {
+      this.nest();
+      this.next();
       v.kind = "object";
       while (!this.skip("}")) {
         v.keys.push(this.name());
         this.expect(":");
         v.items.push(this.value(constant));
       }
+      this.depth -= 1;
     } else if (t === "int" || t === "float" || t === "string") {
       v.kind = t;
       v.text = this.tok.text;
@@ -605,35 +637,43 @@ function gqlBlockValue(raw: string): string {
     kept.push(!first && common > 0 ? line.slice(common) : line.clone());
     first = false;
   }
-  while (kept.length > 0 && kept[0].trim().length === 0) kept.shift();
   while (kept.length > 0 && kept[kept.length - 1].trim().length === 0)
     kept.pop();
-  return kept.join("\n");
+  let blank: usize = 0;
+  while (blank < kept.length && kept[blank].trim().length === 0) blank++;
+  return kept.slice(blank as i64).join("\n");
 }
 
 // Parses a request's document.
 export function parseGraphql(source: string): GqlDocument throws GqlError {
   let p = new GqlParser(source);
   p.document();
-  p.doc.source = source;
+  p.doc.lines = gqlLines(source);
   return p.doc;
 }
 
-// 1-based line and column of a source offset, as an error's locations give them.
-export function gqlLocation(source: string, at: i64): Json {
-  let line: i64 = 1;
-  let column: i64 = 1;
-  for (let i: i64 = 0; i < at && i < (source.length as i64); i++) {
+// Where each line of source starts.
+export function gqlLines(source: string): i64[] {
+  let lines: i64[] = [0];
+  for (let i: i64 = 0; i < (source.length as i64); i++) {
     const c = source.charAt(i);
-    if (c === "\n" || (c === "\r" && source.charAt(i + 1) !== "\n")) {
-      line += 1;
-      column = 1;
-    } else if (c !== "\r") {
-      column += 1;
-    }
+    if (c === "\n" || (c === "\r" && source.charAt(i + 1) !== "\n"))
+      lines.push(i + 1);
+  }
+  return lines;
+}
+
+// 1-based line and column of a source offset, as an error's locations give them.
+export function gqlLocation(lines: Ref<i64[]>, at: i64): Json {
+  let low: usize = 0;
+  let high = lines.length;
+  while (low + 1 < high) {
+    const middle = (low + high) / 2;
+    if (lines[middle] <= at) low = middle;
+    else high = middle;
   }
   let m = new Map<string, Json>();
-  m.set("line", line as number);
-  m.set("column", column as number);
+  m.set("line", (low + 1) as number);
+  m.set("column", (at - lines[low] + 1) as number);
   return m;
 }

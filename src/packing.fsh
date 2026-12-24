@@ -3,6 +3,7 @@ import {
   BUILTIN,
   Counter,
   INTEGER_SIZES,
+  MAX_DEPTH,
   isBytes,
   typeText,
 } from "./binary.fsh";
@@ -34,9 +35,6 @@ export const CBOR: PackedFormat = {
   prefix: "__cbor",
   suffix: "Cbor",
 };
-
-// A decoded value's nesting of classes, past which untrusted input is refused, not recursed into.
-const MAX_DEPTH = 512;
 
 // The source of a class `name` holding only the codec's members, for its `members`' fields.
 /** @throws {CompileError} */
@@ -110,6 +108,7 @@ ${encode}  }
   }
   static decode${f.suffix}(bytes: Ref<u8[]>, at: Mut<BinaryCursor>, depth: i64): ${name} throws BinaryError {
     if (depth > ${MAX_DEPTH}) throw new BinaryError("the ${f.shown} value at offset " + String(at.at) + " nests over ${MAX_DEPTH} deep");
+    __binRoom(at);
     let v = new ${name}();
 ${seen}    const __count = ${f.prefix}ReadMap(bytes, at);
     for (let __k = 0; __k < __count; __k++) {

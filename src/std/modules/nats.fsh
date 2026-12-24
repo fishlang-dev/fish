@@ -801,13 +801,17 @@ async function line(
   }
 }
 
+// The largest message a server may say is coming, far past any max_payload one is run with. The
+// max_payload in INFO isn't the limit, as a server reloaded with a larger one may send past it.
+const MAX_MESSAGE = 1073741824;
+
 // Exactly n bytes and their CR LF, taken out of the buffer.
 async function exactly(
   stream: Ref<TcpStream>,
   buffer: Mut<u8[]>,
   n: i64,
 ): Promise<u8[] | null> throws IoError | AbortError {
-  while ((buffer.length as i64) < n + 2) {
+  while ((buffer.length as i64) - 2 < n) {
     const got = await stream.read(65536);
     if (got.length === 0) return null;
     for (const b of got) buffer.push(b);
@@ -918,7 +922,12 @@ async function dispatch(
       return "the server sent a message line this client can't read: " + l;
     const total = parseInt(parts[parts.length - 1]) ?? -1;
     const headerSize = headed ? (parseInt(parts[parts.length - 2]) ?? -1) : 0;
-    if (total < 0 || headerSize < 0 || headerSize > total)
+    if (
+      total < 0 ||
+      total > MAX_MESSAGE ||
+      headerSize < 0 ||
+      headerSize > total
+    )
       return "the server sent a message line this client can't read: " + l;
     const body = await exactly(stream, buffer, total);
     if (body === null) return "";

@@ -21,6 +21,8 @@ export const INTEGER_SIZES = new Map<string, i64>([
   ["usize", 8],
   ["isize", 8],
 ]);
+// A decoded value's nesting of classes, past which untrusted input is refused, not recursed into.
+export const MAX_DEPTH = 512;
 const PREFIXES = new Map<string, i64>([
   ["u8", 1],
   ["u16", 2],
@@ -132,8 +134,14 @@ ${encode}  }
     return out;
   }
   static decodeBinary(bytes: Ref<u8[]>, at: Mut<BinaryCursor>): ${name} throws BinaryError {
+    if (at.depth > ${MAX_DEPTH}) throw new BinaryError("the binary value at offset " + String(at.at) + " nests over ${MAX_DEPTH} deep");
+    __binRoom(at);
+    at.depth++;
+    const __start = at.at;
     let v = new ${name}();
-${decode}    return v;
+${decode}    if (at.at === __start) __binEmpty(at);
+    at.depth--;
+    return v;
   }
   static fromBinary(bytes: Ref<u8[]>): ${name} throws BinaryError {
     let at = new BinaryCursor(0, -1);

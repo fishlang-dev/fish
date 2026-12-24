@@ -14,6 +14,9 @@
 // expect: fake params: LONGLONG 7 | VAR_STRING it's | NULL | TINY 1 | DOUBLE 2.5 | BLOB 00ff | VAR_STRING 1970-01-01 00:00:00.000
 // expect: inserted: 1 42
 // expect: RowError: column 'name' is null, which its field can't hold; type it 'T | null'
+// expect: malformed: the MySQL server sent a malformed packet
+// expect: login shop to shop
+// expect: caching_sha2_password: f490e76f66d9d86665ce54d98c78d0acfe2fb0b08b423da807144873d30b312c
 // expect: MysqlError: 1062 23000 Duplicate entry '1' for key 'items.PRIMARY'
 // expect: MysqlError: 1064 42000 You have an error in your SQL syntax near 'SELEC 1'
 // expect: MysqlError: 1210 the statement takes 1 parameter, but 0 were given
@@ -85,6 +88,11 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | M
     await pool.query<Item>(SELECT, [99]);
   } catch (e) {
     if (e instanceof RowError) console.log("RowError:", e.message);
+  }
+  try {
+    await pool.query<Item>(SELECT, [98]);
+  } catch (e) {
+    console.log("malformed:", e.message);
   }
   for (const sql of ["INSERT INTO items (id) VALUES (?)", "SELEC 1"]) {
     try {

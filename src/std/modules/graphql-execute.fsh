@@ -111,7 +111,7 @@ class GqlRun {
     let e = new Map<string, Json>();
     e.set("message", message);
     if (start >= 0) {
-      const at: Json[] = [gqlLocation(this.doc.source, start)];
+      const at: Json[] = [gqlLocation(this.doc.lines, start)];
       e.set("locations", at);
     }
     e.set("path", path.clone());
@@ -122,23 +122,22 @@ class GqlRun {
   // response key in order, through fragments and past @skip and @include.
   collect(this: Ref<this>, type: string, sets: Ref<i64[]>): GqlCollected[] {
     let out: GqlCollected[] = [];
-    let visited: string[] = [];
+    let places = new Map<string, usize>();
+    let visited = new Set<string>();
     let order: i64[] = [];
     for (const s of sets) this.flatten(type, s, visited, order);
     for (let k: usize = 0; k + 1 < order.length; k += 2) {
       const sel: Ref<GqlSelection> =
         this.doc.sets[order[k] as usize][order[k + 1] as usize];
-      let found: i64 = -1;
-      for (let j: usize = 0; j < out.length; j++)
-        if (out[j].key === sel.key) found = j as i64;
-      if (found < 0) {
+      const found = places.get(sel.key) ?? out.length;
+      if (found === out.length) {
         let c = new GqlCollected();
         c.key = sel.key.clone();
         out.push(c);
-        found = (out.length as i64) - 1;
+        places.set(sel.key.clone(), found);
       }
-      out[found as usize].refs.push(order[k]);
-      out[found as usize].refs.push(order[k + 1]);
+      out[found].refs.push(order[k]);
+      out[found].refs.push(order[k + 1]);
     }
     return out;
   }
@@ -149,7 +148,7 @@ class GqlRun {
     this: Ref<this>,
     type: string,
     index: i64,
-    visited: Mut<string[]>,
+    visited: Mut<Set<string>>,
     order: Mut<i64[]>,
   ) {
     // Each entry is a set and the next item of it to look at.
@@ -172,11 +171,11 @@ class GqlRun {
         stack.push(s.set);
         stack.push(0);
       } else {
-        if (visited.includes(s.name)) continue;
-        visited.push(s.name.clone());
-        for (const f of this.doc.fragments) {
-          if (f.name !== s.name || !this.types.possible(f.on).includes(type))
-            continue;
+        if (visited.has(s.name)) continue;
+        visited.add(s.name.clone());
+        for (const place of this.doc.named.get(s.name) ?? []) {
+          const f: Ref<GqlFragment> = this.doc.fragments[place as usize];
+          if (!this.types.possible(f.on).includes(type)) continue;
           stack.push(f.set);
           stack.push(0);
         }
@@ -351,6 +350,16 @@ class GqlRun {
       slot.kind = GQL_FAILED;
       return slot;
     }
+    // Fragments spreading one another nest a response deeper than any one selection set.
+    if ((path.length as i64) > GQL_MAX_DEPTH) {
+      this.error(
+        "The response nests over " + String(GQL_MAX_DEPTH) + " levels deep.",
+        start,
+        path,
+      );
+      slot.kind = GQL_FAILED;
+      return slot;
+    }
     slot.kind = GQL_NODE;
     slot.node = this.nodes.length;
     this.nodes.push(new GqlNode());
@@ -425,8 +434,7 @@ class GqlRun {
 
   async drain(this: Mut<this>): Promise<void> {
     while (this.queue.length > 0) {
-      let works: GqlWork[] = [];
-      while (this.queue.length > 0) works.push(this.queue.shift()!);
+      const works = this.queue.splice(0);
       const tasks = this.tasksOf(works);
       await this.level(works, tasks);
     }

@@ -77,7 +77,7 @@ class Conn {
     this: Mut<this>,
   ): Promise<RedisReply | RedisError> throws IoError | AbortError {
     while (true) {
-      const parsed = parse(this.buffer, 0);
+      const parsed = parse(this.buffer, 0, 0);
       if (parsed !== null) {
         const rest = this.buffer.splice(parsed.next);
         this.buffer = rest;
@@ -116,11 +116,22 @@ function lineEnd(b: Ref<u8[]>, at: i64): i64 {
   return -1;
 }
 
+// The largest string, or number of items in an array, a server may say is coming: twice the
+// longest string Redis stores unless configured otherwise.
+const MAX_LENGTH = 1073741824;
+
+// Arrays nest no deeper than this, so a server can't run the client out of stack.
+const MAX_DEPTH = 512;
+
 // The reply starting at an index and where the next one starts, or null when it hasn't all come.
 // An error inside an array stands for the whole reply, as the client only gives it to throw.
 // ponytail: a reply is parsed again from its start after each read; a parser keeping its place
 // would read a large reply in one pass.
-function parse(b: Ref<u8[]>, at: i64): Parsed | null {
+function parse(
+  b: Ref<u8[]>,
+  at: i64,
+  depth: i64,
+): Parsed | null throws IoError {
   const end = lineEnd(b, at);
   if (end < 0) return null;
   const kind = b[at as usize];
@@ -129,23 +140,35 @@ function parse(b: Ref<u8[]>, at: i64): Parsed | null {
   if (kind === 43) return { value: line, next: next };
   if (kind === 45) return { value: new RedisError(line), next: next };
   if (kind === 58) return { value: parseInt(line) ?? 0, next: next };
+  if ((kind === 36 || kind === 42) && (parseInt(line) ?? -1) > MAX_LENGTH)
+    throw new IoError(
+      "the Redis server sent a reply of length " +
+        line +
+        ", over the 1 GiB limit",
+    );
   if (kind === 36) {
     const n = parseInt(line) ?? -1;
     if (n < 0) return { value: null, next: next };
-    if ((b.length as i64) < next + n + 2) return null;
+    if ((b.length as i64) - next - 2 < n) return null;
     return {
       value: new TextDecoder().decode(b.slice(next, next + n)),
       next: next + n + 2,
     };
   }
   if (kind === 42) {
+    if (depth >= MAX_DEPTH)
+      throw new IoError(
+        "the Redis server sent a reply nesting over " +
+          String(MAX_DEPTH) +
+          " deep",
+      );
     const n = parseInt(line) ?? -1;
     if (n < 0) return { value: null, next: next };
     let items: RedisReply[] = [];
     let failed: RedisError | null = null;
     let at2 = next;
     for (let i = 0; i < n; i++) {
-      const item = parse(b, at2);
+      const item = parse(b, at2, depth + 1);
       if (item === null) return null;
       at2 = item.next;
       const v = item.value;

@@ -148,9 +148,17 @@ function row(id: i64, named: boolean, note: string | null, good: boolean, score:
   return out;
 }
 
-// The rows the SELECT gives for its parameter: two for 0, one with a null name for 99, none else.
+// The rows the SELECT gives for its parameter: two for 0, one with a null name for 99, one
+// whose name says it is as long as an i64 holds for 98, none else.
 function rows(from: i64): u8[][] {
   if (from === 0) return [row(1, true, null, true, 1.25, [1, 2], [11, 232, 7, 5, 6, 7, 8, 9, 32, 161, 7, 0], "3.50"), row(2, true, "blue", false, -0.5, [], [4, 178, 7, 1, 1], "-1.00")];
+  if (from === 98) {
+    let huge: u8[] = [0, 0, 0];
+    add(huge, le(4, 8));
+    huge.push(0xfe);
+    add(huge, le(9223372036854775807, 8));
+    return [huge];
+  }
   if (from === 99) return [row(3, false, null, false, 0.0, [], [0], "0.00")];
   return [];
 }

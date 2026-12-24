@@ -87,3 +87,19 @@ function main(): void throws CrdtError | JsonError {
     console.log(e.name, e.message);
   }
 }
+// case: crdt_text_delete_past_the_end
+// mode: release
+// expect: can't delete 18446744073709551615 at 2 in text of length 5
+// expect: can't delete 3 at 18446744073709551615 in text of length 5
+// expect: hel
+// A count whose sum with the index wraps in release is past the end all the same.
+import { CrdtError, Text } from "std:crdt";
+function main(): void throws CrdtError {
+  let t = new Text("a");
+  t.insert(0, "hello");
+  const most: usize = 18446744073709551615;
+  try { t.delete(2, most); } catch (e) { console.log(e.message); }
+  try { t.delete(most, 3); } catch (e) { console.log(e.message); }
+  t.delete(3, 2);
+  console.log(t.toString());
+}
