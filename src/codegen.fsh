@@ -1293,6 +1293,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (this.frames)
       this.globals.push("@fsh_rt_frames = external thread_local global ptr");
 
+    if (prior !== undefined) this.keptCancels(prior!);
     // A cancel function wanted while making one may want another.
     for (let done = new Set<InstanceId>(); done.size < this.cancelled.size;) {
       for (const i of [...this.cancelled]) {
@@ -3273,7 +3274,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // An async `main`, run by the runtime as its first task; an error it gives is reported as a
   // throwing `main`'s is.
   driver(this: Mut<this>, future: FutureType): string[] {
-    const [poll, drop, dropOutput] = this.taskGlue(future);
+    // Nothing holds main's handle, so it is never aborted.
+    const [poll, drop, dropOutput] = this.taskGlue(future, false);
     this.enter(this.main);
     [this.allocas, this.body, this.temps, this.labels, this.block] = [
       [],
@@ -3433,9 +3435,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   // What the runtime needs to run a future as a task, made once per future type: a poll that
-  // writes the result into the task's output and says pending (0), ready (1), failed (2) or
-  // panicked (3); a drop of the frame where it stopped; and a drop of the output it gave.
-  taskGlue(this: Mut<this>, future: FutureType): [string, string, string] {
+  // writes the result into the task's output and says pending (0), ready (1), failed (2),
+  // panicked (3) or aborted (4); a drop of the frame where it stopped; and a drop of the output it
+  // gave. `abortable` is whether anything holds a handle to the task.
+  taskGlue(
+    this: Mut<this>,
+    future: FutureType,
+    abortable: boolean,
+  ): [string, string, string] {
     const name = (cg: Mut<Codegen>, kind: string) =>
       cg
         .symbol(cg.futureOf.get(future)!)
@@ -3452,19 +3459,36 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               "  %caught = landingpad { ptr, i32 } cleanup",
               "  ret i32 3",
             ];
+      const instance = this.futureOf.get(future)!;
+      // An aborted task leaves what it waits on as a race's loser does, running each `finally` it
+      // stopped inside, so a wake it was given goes to the next in line.
+      if (abortable) this.cancelled.add(instance);
       const call =
         this.panic === "abort"
-          ? `  %r = call ${type} ${this.symbol(this.futureOf.get(future)!)}(ptr %frame, ptr %task)`
-          : `  %r = invoke ${type} ${this.symbol(this.futureOf.get(future)!)}(ptr %frame, ptr %task) to label %polled unwind label %pad`;
+          ? `  %r = call ${type} ${this.symbol(instance)}(ptr %frame, ptr %task)`
+          : `  %r = invoke ${type} ${this.symbol(instance)}(ptr %frame, ptr %task) to label %polled unwind label %pad`;
       const dropFrame = this.helperBody((cg, v) =>
         cg.statements().droppedAt("%frame", v, future),
       );
       const dropOutput = this.outputDrop(future);
-      const line = `define internal i32 ${name(this, "poll")}(ptr %task, ptr %frame) ${this.unwinds} {`;
+      const line = `define internal i32 ${name(this, "poll")}(ptr %task, ptr %frame, i32 %aborted) ${this.unwinds} {`;
       const line2 = `define internal void ${name(this, "drop")}(ptr %frame) ${this.unwinds} {`;
       const line3 = `define internal void ${name(this, "output")}(ptr %out) ${this.unwinds} {`;
       this.out.push(line);
       this.out.push("entry:");
+      if (abortable) {
+        const cancel = `void ${this.futures().cancelSymbol(instance)}(ptr %frame, ptr %task)`;
+        this.out.push("  %stopping = icmp ne i32 %aborted, 0");
+        this.out.push("  br i1 %stopping, label %stop, label %go");
+        this.out.push("stop:");
+        if (this.panic === "abort") this.out.push(`  call ${cancel}`);
+        else {
+          this.out.push(`  invoke ${cancel} to label %left unwind label %pad`);
+          this.out.push("left:");
+        }
+        this.out.push("  ret i32 4");
+        this.out.push("go:");
+      }
       this.out.push(call);
       if (this.panic !== "abort") this.out.push("polled:");
       this.out.push("  %tag = extractvalue " + type + " %r, 0");
@@ -4099,6 +4123,44 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   constants(this: Mut<this>): Constants<Codegen> {
     return new Constants(this);
+  }
+
+  // The cancel functions the taken defines reach are made again rather than taken: one the last
+  // build made names the awaits its function had then.
+  keptCancels(this: Mut<this>, prior: Ref<Emitted>): void {
+    if (this.takenNames.length === 0) return;
+    let cancels = new Map<string, InstanceId>();
+    for (const i of [...this.instances]) {
+      if (this.inst(i).retired === true) continue;
+      const symbol = this.futures().cancelSymbol(i);
+      if (prior.defines.has(symbol)) cancels.set(symbol, i);
+    }
+    if (cancels.size === 0) return;
+    // What this build made says which it wants itself.
+    let seen = new Set<string>();
+    for (const line of this.out) {
+      const name = itemName(line);
+      if (name !== undefined) seen.add(name);
+    }
+    let queue = [...this.takenNames];
+    while (queue.length > 0) {
+      const from = queue.pop()!;
+      const uses = prior.uses.get(from);
+      const item = prior.items.get(from);
+      const used: string[] =
+        uses !== undefined
+          ? [...uses]
+          : item !== undefined
+            ? namesIn(item.line)
+            : [];
+      for (const name of used) {
+        if (seen.has(name) || this.stale.has(name)) continue;
+        seen.add(name);
+        const cancel = cancels.get(name);
+        if (cancel !== undefined) this.cancelled.add(cancel);
+        else queue.push(name);
+      }
+    }
   }
 
   // What the taken defines name that this build made nothing for, taken from the last build's

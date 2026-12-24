@@ -2145,6 +2145,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           });
           return this.host.statement(lowered);
         }
+        // A loop in it may stop for other tasks with no `await`, and be cancelled there.
+        const future = this.host.state.future;
+        if (s.finalizer !== undefined && future !== undefined)
+          this.finalizes(future);
         // Without a catch, what the block raises goes on out, after the `finally`.
         if (s.handler === undefined) {
           this.host.state.finalizing++;

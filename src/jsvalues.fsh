@@ -521,7 +521,7 @@ export class JsValues<H extends CodegenHost> {
     this.host.dispose(old, type);
     this.host.emit("ret i32 1");
     this.host.out.push(
-      `define internal i32 ${names[0]}(ptr %cx, ptr %frame) ${this.host.unwinds} {`,
+      `define internal i32 ${names[0]}(ptr %cx, ptr %frame, i32 %aborted) ${this.host.unwinds} {`,
     );
     this.host.out.push("entry:");
     for (const pushed of this.host.allocas) this.host.out.push(pushed);

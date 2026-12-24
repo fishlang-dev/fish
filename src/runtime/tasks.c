@@ -269,7 +269,7 @@ static void fsh_run(fsh_task *t) {
   fsh_preempt_began = 0;
   fsh_preempted = 0;
   int64_t traced = fsh_tl_now();
-  int32_t result = __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE) ? 4 : t->poll(t, t->memory);
+  int32_t result = t->poll(t, t->memory, __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE));
   int32_t stopped = t->stopped = fsh_preempted;
   fsh_preempt_ticks = ticks;
   fsh_preempt_batch = batch;

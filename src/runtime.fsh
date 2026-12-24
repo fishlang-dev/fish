@@ -313,6 +313,8 @@ export const RUNTIME = [
   "declare void @fsh_rt_group_spawn(ptr, ptr, ptr, ptr, ptr, ptr, i64, i64, ptr, ptr)",
   "declare i32 @fsh_rt_group_wait(ptr, ptr, ptr, ptr, i32)",
   "declare void @fsh_rt_group_leave(ptr)",
+  "declare void @fsh_rt_cancel_failed(ptr)",
+  "declare void @fsh_rt_cancel_end(ptr, i32)",
   "declare ptr @fsh_rt_spawn_now(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr)",
   "declare ptr @fsh_rt_spawn_blocking(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr)",
   "declare i32 @fsh_rt_run(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr, ptr)",

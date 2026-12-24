@@ -387,7 +387,11 @@ export interface CodegenHost extends PrintHost {
   // What the runtime needs to run a future as a task, made once per future type: a poll that
   // writes the result into the task's output and says pending (0), ready (1), failed (2) or
   // panicked (3); a drop of the frame where it stopped; and a drop of the output it gave.
-  taskGlue(this: Mut<this>, future: FutureType): [string, string, string];
+  taskGlue(
+    this: Mut<this>,
+    future: FutureType,
+    abortable: boolean,
+  ): [string, string, string];
   // A pointer to the base embedded in an instance of `from`, through as many bases as it
   // takes to reach `to`.
   upcast(this: Mut<this>, ptr: string, from: ClassType, to: ClassType): string;

@@ -119,7 +119,9 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(`${stop} = icmp ne i32 ${asked}, 0`);
     this.host.emit(`br i1 ${stop}, label %${stopping}, label %${going}`);
     this.host.startBlock(stopping);
-    this.host.resumeAt(going);
+    const closes = this.futures().closesAtAwaits();
+    const back = closes ? this.host.label() : going;
+    this.host.resumeAt(back);
     const resumed = this.host.resuming!.resumes.length;
     this.host.emit("call void @fsh_rt_wake(ptr %cx)");
     this.transfers().dropUnframed();
@@ -128,6 +130,11 @@ export class Statements<H extends CodegenHost> {
     const poll = this.futures().pollOf(this.host.current);
     const pending = this.futures().polled(poll, 0);
     this.host.emit(`ret ${resultType} ${pending}`);
+    if (closes) {
+      this.futures().stoppedAt(resumed, 0, "void");
+      this.host.startBlock(back);
+      this.futures().quitIfClosing(going);
+    }
     this.host.startBlock(going);
   }
 

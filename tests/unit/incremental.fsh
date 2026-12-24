@@ -464,7 +464,7 @@ test(
 );
 
 test(
-  "an edit reaching other functions' code emits them again: behind a vtable, raced and cancelled, shared, and no longer used",
+  "an edit reaching other functions' code emits them again: behind a vtable, raced and cancelled, spawned, shared, and no longer used",
   () => {
     let said: string[] = [];
     const dyn = `import { Circle, Shape, area } from "./lib.fsh";\nfunction main() {\n  const s: Dyn<Shape> = new Circle(2);\n  console.log(area(s));\n}\n`;
@@ -481,6 +481,16 @@ test(
         "  await sleep(1);\n  return n * 5;",
         "  const m = n * 5;\n  await sleep(1);\n  await sleep(1);\n  return m;",
       ],
+    ]))
+      said.push(each);
+    // The task's poll, which is kept, names a cancel that goes by the awaits its body has now.
+    const spawning = `export async function inner(n: i64): Promise<i64> {\n  await sleep(1);\n  return n * 2;\n}\n\nexport async function outer(): Promise<i64> {\n  const h = spawn(inner(2));\n  h.abort();\n  return 1;\n}\n`;
+    for (const each of editedIn(raced, spawning, [
+      [
+        "  await sleep(1);\n  return n * 2;",
+        "  const c = new Channel<i64>(1);\n  await sleep(1);\n  await c.receive();\n  return n * 2;",
+      ],
+      ["  const h = spawn(inner(2));\n  h.abort();\n", ""],
     ]))
       said.push(each);
     const shared = `import { first } from "./lib.fsh";\nfunction main() {\n  console.log(first<i64>([1, 2]), first<u8>([3 as u8]), first<string>(["a"]));\n}\n`;

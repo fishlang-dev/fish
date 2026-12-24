@@ -840,7 +840,7 @@ export class StdCalls<H extends CodegenHost> {
         this.host.emit(`${first} = icmp ne i32 ${claimed}, 0`);
         this.host.emit(`br i1 ${first}, label %${start}, label %${skip}`);
         this.host.startBlock(start);
-        const [poll, drop, dropOutput] = this.host.taskGlue(loop);
+        const [poll, drop, dropOutput] = this.host.taskGlue(loop, true);
         const [frame, task] = [
           this.host.alloca(this.host.llvm(loop)),
           this.host.temp(),
@@ -1031,7 +1031,7 @@ export class StdCalls<H extends CodegenHost> {
           e.callee.name === "blocking spawn")
       ) {
         const future = this.host.valueType(e.args[0]!) as FutureType;
-        const [poll, drop, dropOutput] = this.host.taskGlue(future);
+        const [poll, drop, dropOutput] = this.host.taskGlue(future, true);
         const [frame, task] = [
           this.host.alloca(this.host.llvm(future)),
           this.host.temp(),
