@@ -3555,6 +3555,11 @@ export class Typing {
     return found;
   }
 
+  // Whether an interface is a `Promise<T>`'s.
+  isPromised(t: InterfaceType): boolean {
+    return this.promised.has(t);
+  }
+
   // What awaiting a `Promise<T>`, or a boxed one, can throw.
   promiseThrows(t: Type): Type | undefined {
     const r = this.recOf(t);

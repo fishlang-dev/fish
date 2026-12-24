@@ -13,6 +13,7 @@ import type { Type } from "./typing.fsh";
 import { cancelHazards } from "./cancels.fsh";
 import { deadStores } from "./deadstores.fsh";
 import { lostCopies } from "./lostcopies.fsh";
+import { staleCopies } from "./stalecopies.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type MacroSite, type NodeSet } from "./nodes.fsh";
@@ -202,6 +203,7 @@ export function warnings(
   all = all.concat(cancelHazards(tables, compiled));
   all = all.concat(deadStores(tables, compiled));
   all = all.concat(lostCopies(tables, compiled));
+  all = all.concat(staleCopies(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
