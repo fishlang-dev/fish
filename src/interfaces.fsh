@@ -236,6 +236,12 @@ function check(
       text(members.typing(), loweredGives)
     )
       return undefined;
+    // A parameter's type names one element type, so an interface there needs a type parameter.
+    if (
+      describes(members, iterable) &&
+      returnsFit(members, at, gives, iterable)
+    )
+      return `it gives '${members.typingView().show(gives)}', only one of the types '${members.typingView().show(iterable)}' describes; take an 'Iterable<T>' with 'T extends ${members.typingView().show(iterable)}'`;
     return `it gives '${members.typingView().show(gives)}', not '${members.typingView().show(iterable)}'`;
   }
   const t =
@@ -277,12 +283,23 @@ function check(
     const returned = members.typingView().generatorReturns(trait);
     const returnedNow =
       t.returns === undefined ? undefined : members.typing().lower(t.returns);
+    const returnsIt =
+      t.returns !== undefined &&
+      describes(members, returned) &&
+      returnsFit(members, at.clone(), t.returns, returned!);
     if (
+      !returnsIt &&
       (returned === undefined
         ? undefined
         : members.typing().lower(returned)) !== returnedNow
     )
       return `it returns ${t.returns === undefined ? "nothing" : `'${members.typingView().show(t.returns)}'`}, not ${returned === undefined ? "nothing" : `'${members.typingView().show(returned)}'`}`;
+    // One yielding generators, or values an interface describes, yields a type satisfying it.
+    if (
+      describes(members, element) &&
+      returnsFit(members, at.clone(), t.yields, element)
+    )
+      return undefined;
     return members.typing().lower(t.yields) === members.typing().lower(element)
       ? undefined
       : `it yields '${members.typingView().show(t.yields)}', not '${members.typingView().show(element)}'`;
@@ -587,6 +604,10 @@ function settled(members: Mut<Members>, t: Type): Type {
   const r = typeof t === "string" ? undefined : members.typingView().rec(t);
   if (r !== undefined && r.kind === "future") return r.gives;
   return members.typing().promiseElement(t) ?? t;
+}
+
+function describes(members: Ref<Members>, t: Type | undefined): boolean {
+  return t !== undefined && members.typingView().kindOf(t) === "interface";
 }
 
 // A return type fits an interface method's when it fits, or, for an interface, satisfies it.

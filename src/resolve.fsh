@@ -1850,6 +1850,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const yields = this.host.tables.typing.stored(of);
       const sent =
         sends === undefined ? undefined : this.host.tables.typing.stored(sends);
+      const described = this.recOf(sent);
+      if (described?.kind === "interface")
+        throw catalogued(
+          "E0115",
+          this.host.tables.typing.generated(sent!)
+            ? "resolve.generatorSendsGenerator"
+            : "resolve.generatorSendsInterface",
+          [described.name],
+          t.args[2]!.start,
+          t.args[2]!.end,
+        );
       return t.name === "Generator"
         ? this.host.tables.typing.generatorInterface(yields, sent, returned)
         : this.host.tables.typing.asyncGeneratorInterface(yields, sent);

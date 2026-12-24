@@ -2896,8 +2896,23 @@ export class Coercion<C extends Context> {
               c.throws,
             )
         : fn;
-    if (!this.ctx.tables().typing.fits(type, taking))
+    if (!this.ctx.tables().typing.fits(type, taking)) {
+      const returns = f.returns;
+      if (
+        kindOf(this.typing(), returns) === "interface" &&
+        this.typing().promiseElement(returns) === undefined
+      )
+        throw catalogued(
+          "E0115",
+          this.typing().generated(returns)
+            ? "expr.storedReturnsGenerator"
+            : "expr.storedReturnsInterface",
+          [this.typing().show(returns)],
+          e.start,
+          e.end,
+        );
       throw new CompileError("E0101", message, e.start, e.end);
+    }
     const body = this.ctx.closureBody(type as ClosureType);
     // A call through a stored callable passes every argument, with no default to fall back on.
     const closureBody = this.ctx.view().arenas.instanceOf(body).body;
@@ -2905,10 +2920,13 @@ export class Coercion<C extends Context> {
     if (tb.arenas.bodyOf(closureBody).params.some((p) => tb.defaulted.has(p)))
       throw catalogued("E0801", "expr.storedDefaults", [], e.start, e.end);
     const borrowed = c.fields.find((f) => isRefType(this.typing(), f.type));
+    // One that already owns what it can is left borrowing `this` or a reference, which doesn't move.
+    const owns =
+      e.kind === "arrow" && (e.move || this.ctx.exprsState.owning.has(e.id));
     if (borrowed !== undefined)
       throw catalogued(
         "E0210",
-        "expr.storedBorrows",
+        owns ? "expr.storedKeepsBorrow" : "expr.storedBorrows",
         [borrowed.name],
         e.start,
         e.end,

@@ -41,6 +41,7 @@ import {
   YIELD_NOW,
   type FutureType,
   type GeneratorType,
+  type InterfaceType,
   isInteger,
   type ClassType,
   type ClosureType,
@@ -2396,7 +2397,32 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         if (this.host.state.generatorType !== undefined) {
           const returned = this.host.state.returned;
-          if (s.value !== undefined && returned === undefined) {
+          const trait = this.host.state.returnedTrait;
+          if (trait !== undefined && s.value !== undefined) {
+            if (returned !== undefined) this.exprs().expect(s.value, returned);
+            const t = this.exprs().value(s.value);
+            const gives = this.givesTrait(
+              s.value,
+              t,
+              trait,
+              returned,
+              "returns",
+            );
+            this.host.state.returned = gives;
+            this.exprs().coerceAs(
+              s.value,
+              t,
+              gives,
+              "expr.returnNotAssignable",
+              [],
+            );
+            return undefined;
+          }
+          if (
+            s.value !== undefined &&
+            returned === undefined &&
+            trait === undefined
+          ) {
             const yielded = this.host.state.yielded;
             throw catalogued(
               "E0606",
@@ -2410,21 +2436,22 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               s.value.end,
             );
           }
-          if (returned === undefined) return undefined;
+          const wanted = returned ?? trait;
+          if (wanted === undefined) return undefined;
           if (s.value === undefined)
             throw catalogued(
               "E0101",
               "control.generatorReturnNeedsValue",
-              [this.host.cx.tables.typing.show(returned)],
+              [this.host.cx.tables.typing.show(wanted)],
               s.start,
               s.end,
             );
-          this.exprs().expect(s.value, returned);
+          this.exprs().expect(s.value, wanted);
           const t = this.exprs().value(s.value);
           this.exprs().coerceAs(
             s.value,
             t,
-            returned,
+            wanted,
             "expr.returnNotAssignable",
             [],
           );
@@ -2857,8 +2884,13 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     if (yielded !== undefined) this.exprs().expect(e.value, yielded);
     const t = this.exprs().value(e.value);
     const now = this.host.state.yielded;
+    const trait = this.host.state.yieldedTrait;
     const gives =
-      now !== undefined ? now : this.host.cx.tables.typing.widenLet(t);
+      trait !== undefined
+        ? this.givesTrait(e.value, t, trait, now, "yields")
+        : now !== undefined
+          ? now
+          : this.host.cx.tables.typing.widenLet(t);
     this.host.state.yielded = gives;
     // Each closure has a type of its own, which only a written return type joins.
     if (
@@ -2866,14 +2898,26 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       now !== t &&
       kindOf(this.host.cx.tables.typing, now) === "closure" &&
       kindOf(this.host.cx.tables.typing, t) === "closure"
-    )
+    ) {
+      const alike =
+        this.host.cx.tables.typing.heldArgument(now) ===
+        this.host.cx.tables.typing.heldArgument(t);
       throw catalogued(
         "E0101",
-        "control.yieldClosures",
-        [this.host.state.generatorName, this.host.cx.tables.typing.show(now)],
+        alike ? "control.yieldClosures" : "control.yieldClosuresApart",
+        alike
+          ? [
+              this.host.state.generatorName,
+              this.host.cx.tables.typing.show(now),
+            ]
+          : [
+              this.host.cx.tables.typing.show(now),
+              this.host.cx.tables.typing.show(t),
+            ],
         e.value.start,
         e.value.end,
       );
+    }
     if (
       this.host.f().async === true &&
       this.host.cx.tables.typing.holdsRef(gives)
@@ -2889,6 +2933,53 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     if (this.host.f().async !== true && error !== undefined)
       this.host.raise(e, error, "'throw()' into this generator");
     return this.host.state.sends ?? "void";
+  }
+
+  // The one type a generator declared to yield or return the interface `trait` gives: `had` when
+  // an earlier `yield` or `return` decided it, and otherwise what this value is, which must have
+  // the interface.
+  /** @throws {CompileError} */
+  private givesTrait(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    t: Type,
+    trait: InterfaceType,
+    had: Type | undefined,
+    verb: string,
+  ): Type {
+    if (had !== undefined && this.host.cx.tables.typing.fits(t, had))
+      return had;
+    const gives = this.host.cx.tables.typing.widenLet(t);
+    const name = this.host.cx.tables.typing.rec(trait).name;
+    const reason = unsatisfied(gives, trait, this.host.members(), {
+      start: e.start,
+      end: e.end,
+    });
+    if (reason !== undefined)
+      throw catalogued(
+        "E0101",
+        "control.generatorGivesReason",
+        [this.host.cx.tables.typing.show(gives), name, verb, reason],
+        e.start,
+        e.end,
+      );
+    if (had === undefined) return gives;
+    if (kindOf(this.host.cx.tables.typing, gives) === "generator")
+      throw catalogued("E0101", "control.oneGenerator", [verb], e.start, e.end);
+    throw catalogued(
+      "E0101",
+      this.host.cx.tables.typing.generated(trait)
+        ? "control.oneIterable"
+        : "control.oneOfInterface",
+      [
+        name,
+        verb,
+        this.host.cx.tables.typing.show(had),
+        this.host.cx.tables.typing.show(gives),
+      ],
+      e.start,
+      e.end,
+    );
   }
 
   // An `await` written as a statement of its own, or as all of a declaration's initializer,

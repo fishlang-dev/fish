@@ -399,6 +399,10 @@ export class BodyState {
   sends: Type | undefined;
   // What a generator declaring `Generator<T, R>` returns.
   returned: Type | undefined;
+  // The interface a generator declares it yields or returns, as `Generator<Generator<i64>>` does:
+  // it gives one type satisfying it, worked out from the body as a function's returned one is.
+  yieldedTrait: InterfaceType | undefined;
+  returnedTrait: InterfaceType | undefined;
   // An async function's declared `Promise<T>` says what it gives once awaited; its `return`s
   // give that, and calling it gives its own future, which runs nothing until awaited.
   future: FutureType | undefined;
@@ -505,6 +509,8 @@ export class BodyState {
     this.yielded = undefined;
     this.sends = undefined;
     this.returned = undefined;
+    this.yieldedTrait = undefined;
+    this.returnedTrait = undefined;
     this.future = undefined;
     this.trait = undefined;
     this.family = undefined;

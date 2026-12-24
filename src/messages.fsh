@@ -1455,6 +1455,12 @@ export const ENGLISH: Record<string, string> = {
     "a stored '{0}' may be awaited on any thread, so its future can't hold a '{1}'",
   "expr.storedFutureThrows":
     "a stored '{0}' can't throw yet, and this one can throw '{1}'; await it where it is made, or catch inside the async function",
+  "expr.storedKeepsBorrow":
+    "this closure borrows '{0}', but a stored callable owns what it captures; clone what it needs from '{0}' into a const first, and use the const in the closure",
+  "expr.storedReturnsGenerator":
+    "a stored function can't return '{0}', since each function returns a type of its own for it; call it where its values are read and pass those on, or leave out a variable's type so it keeps this closure's own",
+  "expr.storedReturnsInterface":
+    "a stored function can't return the interface '{0}', since each function returns a type of its own for it; have it return 'Dyn<{0}>'",
   "expr.storedMovesOut":
     "this closure moves '{0}' out of what it captures, so it can run only once, but a stored callable may run any number of times; clone '{0}' inside it instead",
   "expr.stringArgs": "'String' takes 1 argument",
@@ -1940,6 +1946,8 @@ export const ENGLISH: Record<string, string> = {
     "property '{0}' has no initializer and is not definitely assigned in the constructor",
   "check.generatorNeverYields":
     "this generator never yields, so what it gives can't be told; declare it as '{0}<T>'",
+  "check.generatorNeverYieldsOne":
+    "'{0}' describes values of many types, and this generator never yields one to tell which it gives; yield a value, or declare that it yields a type of its own, like 'i64'",
   "check.generatorRecursion":
     "a generator can't make another of itself, since its state would have to hold itself; loop inside one generator instead",
   "check.generatorReturnType":
@@ -2220,6 +2228,10 @@ export const ENGLISH: Record<string, string> = {
     "a FixedArray holds at most 64 KiB inline, whatever its elements hold inline counted; use an array, 'T[]', for more",
   "resolve.generatorArgs":
     "'{0}' takes the type it yields, like '{0}<i64>', then optionally the type it returns and the type 'next' sends",
+  "resolve.generatorSendsGenerator":
+    "a value sent into a generator has one type, and '{0}' describes many; pass it to the generator function as a parameter instead",
+  "resolve.generatorSendsInterface":
+    "a value sent into a generator has one type, and the interface '{0}' describes many; use 'Dyn<{0}>', or pass it to the generator function as a parameter",
   "resolve.getterImplicitAny":
     "getter '{0}' implicitly returns 'any'; add a return type",
   "resolve.givesArgs": "'{0}' takes the type it gives, like '{0}<i64>'",
@@ -2488,8 +2500,18 @@ export const ENGLISH: Record<string, string> = {
   "control.var": "'var' is not supported; use 'let' or 'const'",
   "control.yieldAssign":
     "'yield' can only be assigned with '=' to a variable or a field for now; yield into a 'const' first, then use it",
+  "control.generatorGivesReason":
+    "type '{0}' is not assignable to the '{1}' this generator {2}: {3}",
+  "control.oneGenerator":
+    "each generator function's result is a type of its own, and this generator already {0} another function's; give it the results of one function, which can 'yield*' the others",
+  "control.oneIterable":
+    "'{0}' describes values of many types, and a generator {1} one of them; this one already {1} '{2}', not '{3}'",
+  "control.oneOfInterface":
+    "'{0}' describes values of many types, and a generator {1} one of them; this one already {1} '{2}', not '{3}', so write 'Dyn<{0}>' in its return type for both",
   "control.yieldClosures":
     "this generator already yields another function; write its return type, like '{0}<{1}>', to yield both",
+  "control.yieldClosuresApart":
+    "this generator already yields '{0}', and this function is '{1}'; the functions it yields must take and give the same types",
   "control.yieldNeedsValue":
     "a generator's 'yield' gives a value, like 'yield x;'",
   "control.yieldSentType":

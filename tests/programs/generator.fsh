@@ -1929,3 +1929,266 @@ function main(): void {
   for (const f of s()) console.log(f());
 }
 // error: error[E0101]: this generator already yields another function; write its return type, like 'Generator<() => i64>', to yield both
+// case: generator_yields_generators
+function* words(at: string): Generator<string> {
+  try {
+    yield at + 1;
+    yield at + 2;
+  } finally {
+    console.log("closed " + at);
+  }
+}
+function* all(): Generator<Generator<string>> {
+  yield words("a");
+  yield words("b");
+}
+function* more(): Generator<Generator<string>> {
+  yield* all();
+  yield words("c");
+}
+function main(): void {
+  for (const g of more()) for (const w of g) console.log(w);
+  for (const g of all()) {
+    for (const w of g) {
+      console.log(w);
+      break;
+    }
+    break;
+  }
+}
+// expect: a1
+// expect: a2
+// expect: closed a
+// expect: b1
+// expect: b2
+// expect: closed b
+// expect: c1
+// expect: c2
+// expect: closed c
+// expect: a1
+// expect: closed a
+// case: generator_returns_a_generator
+function* words(): Generator<string> {
+  yield "w" + 1;
+}
+function* s(): Generator<i64, Generator<string>> {
+  yield 5;
+  return words();
+}
+function main(): void {
+  for (const n of s()) console.log(n);
+  let g = s();
+  let r = g.next();
+  r = g.next();
+  if (r.done === true) {
+    let rest = r.value;
+    for (const w of rest) console.log(w);
+  }
+}
+// expect: 5
+// expect: w1
+// case: generator_yielded_generators_kept
+function* words(at: string): Generator<string> {
+  yield at + 1;
+  yield at + 2;
+}
+function* all(): Generator<Generator<string>> {
+  yield words("a");
+  yield words("b");
+}
+function main(): void {
+  let kept = all().toArray();
+  while (kept.length > 0) {
+    let g = kept.shift()!;
+    const r = g.next();
+    if (r.done === false) console.log(r.value);
+  }
+  let o = all();
+  const r = o.next();
+  if (r.done === false) {
+    let h = { g: r.value };
+    for (const w of h.g) console.log(w);
+  }
+  console.log(all().flatMap((g) => g).toArray());
+}
+// expect: a1
+// expect: b1
+// expect: a1
+// expect: a2
+// expect: [ 'a1', 'a2', 'b1', 'b2' ]
+// case: generator_yields_generators_passed_on
+function* one<T>(x: T): Generator<T> {
+  yield x;
+}
+function* each<T>(x: T, y: T): Generator<Generator<T>> {
+  yield one(x);
+  yield one(y);
+}
+function made(): Generator<Generator<string>> {
+  return each("a" + 1, "b");
+}
+function show(gs: Generator<Generator<string>>): void {
+  for (const g of gs) for (const w of g) console.log(w);
+}
+function main(): void {
+  show(made());
+  const held: Generator<Generator<i64>> = each(1, 2);
+  for (const g of held) for (const n of g) console.log(n);
+}
+// expect: a1
+// expect: b
+// expect: 1
+// expect: 2
+// case: generator_yields_iterables
+function* rows(): IterableIterator<Iterable<string>> {
+  yield ["a" + 1, "b"];
+  yield ["c"];
+}
+function main(): void {
+  for (const row of rows()) for (const x of row) console.log(x);
+}
+// expect: a1
+// expect: b
+// expect: c
+// case: generator_yields_interface
+interface Shape {
+  area(): i64;
+}
+class Square implements Shape {
+  constructor(public side: i64) {}
+  area(): i64 {
+    return this.side * this.side;
+  }
+}
+function* shapes(): Generator<Shape, Shape> {
+  yield new Square(2);
+  return new Square(3);
+}
+function main(): void {
+  let g = shapes();
+  const first = g.next();
+  if (first.done === false) console.log(first.value.area());
+  const last = g.next();
+  if (last.done === true) console.log(last.value.area());
+}
+// expect: 4
+// expect: 9
+// case: generator_yields_interface_two_types
+interface Shape {
+  area(): i64;
+}
+class Square implements Shape {
+  constructor(public side: i64) {}
+  area(): i64 {
+    return this.side * this.side;
+  }
+}
+class Dot implements Shape {
+  area(): i64 {
+    return 0;
+  }
+}
+function* shapes(): Generator<Shape> {
+  yield new Square(2);
+  yield new Dot();
+}
+function main(): void {
+  for (const s of shapes()) console.log(s.area());
+}
+// error: error[E0101]: 'Shape' describes values of many types, and a generator yields one of them; this one already yields 'Square', not 'Dot', so write 'Dyn<Shape>' in its return type for both
+// case: generator_yields_two_generators
+function* a(): Generator<i64> {
+  yield 1;
+}
+function* b(): Generator<i64> {
+  yield 2;
+}
+function* s(): Generator<Generator<i64>> {
+  yield a();
+  yield b();
+}
+function main(): void {
+  for (const g of s()) for (const n of g) console.log(n);
+}
+// error: error[E0101]: each generator function's result is a type of its own, and this generator already yields another function's; give it the results of one function, which can 'yield*' the others
+// case: generator_yields_wrong_generator
+function* words(): Generator<string> {
+  yield "a";
+}
+function* s(): Generator<Generator<i64>> {
+  yield words();
+}
+function main(): void {
+  for (const g of s()) for (const n of g) console.log(n);
+}
+// error: error[E0101]: type 'Generator<string>' is not assignable to the 'Generator<i64>' this generator yields: it yields 'string', not 'i64'
+// case: generator_never_yields_a_generator
+function* s(): Generator<Generator<i64>> {
+  console.log(1);
+}
+function main(): void {
+  for (const g of s()) for (const n of g) console.log(n);
+}
+// error: error[E0606]: 'Generator<i64>' describes values of many types, and this generator never yields one to tell which it gives
+// case: generator_sent_a_generator
+function* s(): Generator<i64, void, Generator<i64>> {
+  const g = yield 5;
+  for (const n of g) yield n;
+}
+function main(): void {
+  let g = s();
+  g.next();
+}
+// error: error[E0115]: a value sent into a generator has one type, and 'Generator<i64>' describes many; pass it to the generator function as a parameter instead
+// case: generator_sent_an_interface
+interface Shape {
+  area(): i64;
+}
+function* s(): Generator<i64, void, Shape> {
+  const x = yield 5;
+  yield x.area();
+}
+function main(): void {
+  let g = s();
+  g.next();
+}
+// error: error[E0115]: a value sent into a generator has one type, and the interface 'Shape' describes many; use 'Dyn<Shape>', or pass it to the generator function as a parameter
+// case: generator_iterable_parameter_of_generators
+function* a(): Generator<i64> {
+  yield 1;
+}
+function* s(): Generator<Generator<i64>> {
+  yield a();
+}
+function all(xs: Iterable<Generator<i64>>): void {}
+function main(): void {
+  all(s());
+}
+// error: it gives 'Generator<i64>', only one of the types 'Generator<i64>' describes; take an 'Iterable<T>' with 'T extends Generator<i64>'
+// case: generator_returned_by_stored_function
+function* s(): Generator<i64> {
+  yield 1;
+}
+function main(): void {
+  const h: () => Generator<i64> = () => s();
+  for (const n of h()) console.log(n);
+}
+// error: error[E0115]: a stored function can't return 'Generator<i64>', since each function returns a type of its own for it
+// case: generator_closures_apart
+function* s() {
+  yield () => 1;
+  yield () => "a";
+}
+function main(): void {
+  for (const f of s()) console.log(f());
+}
+// error: error[E0101]: this generator already yields '() => i64', and this function is '() => "a"'; the functions it yields must take and give the same types
+// case: generator_closure_borrows_parameter
+function* sizes(xs: Ref<string[]>): Generator<() => usize> {
+  yield () => xs.length;
+}
+function main(): void {
+  const xs = ["a"];
+  for (const f of sizes(xs)) console.log(f());
+}
+// error: error[E0210]: this closure borrows 'xs', but a stored callable owns what it captures; clone what it needs from 'xs' into a const first, and use the const in the closure
