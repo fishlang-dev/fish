@@ -198,3 +198,31 @@ async function main() {
   if (body !== null) for await (const chunk of body) if (chunk.length > 0) chunks += 1;
   console.log(res.headers.get("content-encoding"), chunks);
 }
+
+// case: compress_dropped
+// expect: gzip kept little true
+// expect: br kept little true
+// A coded body dropped part way, as when its client goes, frees its coder.
+import { compress } from "std:compress";
+import { memoryUsage } from "node:process";
+async function* endless(): AsyncGenerator<string> {
+  while (true) yield "a line of text ".repeat(200);
+}
+async function drop(app: Ref<Router>, coding: string): Promise<void> {
+  let h = new Headers();
+  h.set("accept-encoding", coding);
+  const res = await app.handle(new Request("http://h/", { headers: h }));
+  const body = res.body;
+  if (body !== null) for await (const _chunk of body) break;
+}
+async function main() {
+  let app = new Router();
+  app.use(compress());
+  app.get("/", async (_req) => new Response(endless()));
+  for (const coding of ["gzip", "br"]) {
+    for (let i = 0; i < 20; i++) await drop(app, coding);
+    const before = memoryUsage().rss;
+    for (let i = 0; i < 500; i++) await drop(app, coding);
+    console.log(coding, "kept little", memoryUsage().rss - before < 40000000);
+  }
+}

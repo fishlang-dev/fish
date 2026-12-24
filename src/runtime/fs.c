@@ -253,6 +253,20 @@ int64_t fsh_rt_fd_read(int64_t fd, uint8_t *at, int64_t length, int64_t position
   return n < 0 ? -errno : n;
 }
 
+// A file's bytes from position put on the end of a byte array, count of them, or fewer when the file
+// ends or a read fails first.
+void fsh_rt_fd_append(int64_t fd, int64_t position, int64_t count, fsh_array *a) {
+  if (count <= 0) return;
+  fsh_array_room(a, count, 1);
+  while (count > 0) {
+    int64_t n = fsh_rt_fd_read(fd, (uint8_t *)a->data + a->length, count, position);
+    if (n <= 0) return;
+    a->length += n;
+    position += n;
+    count -= n;
+  }
+}
+
 int64_t fsh_rt_fd_write(int64_t fd, const uint8_t *at, int64_t length, int64_t position) {
   ssize_t n;
   do n = position < 0 ? write((int)fd, at, (size_t)length) : pwrite((int)fd, at, (size_t)length, (off_t)position);
@@ -310,6 +324,36 @@ int64_t fsh_rt_path_stat(const char *path, int64_t follow, int64_t *out, double 
   if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) return -errno;
   fsh_stat_fill(&st, out, times);
   return 0;
+}
+
+// A regular file opened to be sent, and what Stats holds of it: its descriptor, -2 when the process
+// or the system has none left, or -1 for anything else. O_NONBLOCK keeps a FIFO put there from
+// holding the open; it also refuses a file another process holds a lease on, which is waited for.
+int64_t fsh_rt_fd_open_file(const char *path, int64_t *out, double *times) {
+#ifdef _WIN32
+  int64_t fd = fsh_rt_fd_open(path, O_RDONLY, 0);
+#else
+  int64_t fd = fsh_rt_fd_open(path, O_RDONLY | O_NONBLOCK, 0);
+  if (fd == -EWOULDBLOCK && fsh_rt_path_stat(path, 1, out, times) == 0 && out[2] == 1) fd = fsh_rt_fd_open(path, O_RDONLY, 0);
+#endif
+  if (fd < 0) return fd == -EMFILE || fd == -ENFILE ? -2 : -1;
+  if (fsh_rt_fd_stat(fd, out, times) == 0 && out[2] == 1) return fd;
+  close((int)fd);
+  return -1;
+}
+
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <sys/resource.h>
+#endif
+
+// Whether a descriptor is in the lower half of those the process may have. The lowest one free is
+// always given, so keeping only these open leaves the upper half to connections.
+int64_t fsh_rt_fd_low(int64_t fd) {
+#if !defined(_WIN32) && !defined(__wasi__)
+  struct rlimit l;
+  if (getrlimit(RLIMIT_NOFILE, &l) == 0) return (rlim_t)fd < l.rlim_cur / 2;
+#endif
+  return fd < 128;
 }
 
 // fs.constants' open flags, by their place in the list std's constants reads them in.

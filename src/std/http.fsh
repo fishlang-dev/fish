@@ -1629,6 +1629,145 @@ type __trailerBox = { fields: Lock<Headers[]> };
 
 // Whether a Request's or Response's body was read, shared with the stream its body hands out.
 type __bodyUse = { n: Atomic<i64> };
+
+declare function fsh_rt_fd_open_file(
+  path: Ptr<u8>,
+  out: MutPtr<i64>,
+  times: MutPtr<f64>,
+): i64;
+declare function fsh_rt_fd_low(fd: i64): i64;
+declare function fsh_rt_fd_append(
+  fd: i64,
+  position: i64,
+  count: i64,
+  to: MutPtr<u8[]>,
+): void;
+declare function fsh_rt_fd_call(which: i64, fd: i64, value: i64): i64;
+
+// A regular file to be sent, as it was when opened. fd is closed when this is dropped, and is -1
+// when the file isn't kept open or couldn't be opened, or -2 when no descriptor was left for it.
+class __storedFile {
+  path: string;
+  fd: i64;
+  // What the runtime's stat gives: the size at 0, and at 4 and 5 the device and inode.
+  stat: i64[] = new Array(8).fill(0);
+  times: f64[] = new Array(4).fill(0.0);
+
+  constructor(path: string) {
+    this.path = path;
+    this.fd = -1;
+    this.fd = unsafe {
+      fsh_rt_fd_open_file(
+        cString(this.path),
+        mutPtrOf(this.stat[0]),
+        mutPtrOf(this.times[0]),
+      )
+    };
+  }
+
+  close(this: Mut<this>): void {
+    if (this.fd < 0) return;
+    unsafe {
+      fsh_rt_fd_call(3, this.fd, 0);
+    }
+    this.fd = -1;
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    this.close();
+  }
+}
+
+// A body read from its file as it is sent, a piece at a time, so a client that reads slowly holds a
+// piece rather than the whole: length bytes from start of a file, which closes once the last copy of
+// this is dropped.
+type __storedBody = {
+  file: shared<__storedFile>;
+  start: i64;
+  length: i64;
+};
+
+// The most of a stored body read at a time; a file no longer is read whole.
+const __STORED_PIECE: i64 = 262144;
+
+// A stored body's next piece past from, read on the blocking pool; empty when the file has ended
+// before its length, as one truncated since it was opened has, can't be read, or isn't kept open and
+// has changed. A file that can't be opened again for want of a descriptor is tried until wait
+// milliseconds have passed, or for good when wait is 0.
+async function __storedPiece(
+  body: Ref<__storedBody>,
+  from: i64,
+  wait: i64,
+): Promise<u8[]> {
+  const left = body.length - from;
+  const n = left < __STORED_PIECE ? left : __STORED_PIECE;
+  const at = body.start + from;
+  const since = nowMs();
+  while (true) {
+    const file = body.file.clone();
+    const piece = await spawnBlocking(() => __storedTry(file, at, n));
+    if (piece !== null) return piece;
+    if (wait > 0 && nowMs() - since >= wait) return [];
+    await sleep(20);
+  }
+}
+
+// One try at a piece: null when the file isn't kept open and no descriptor is left to open it.
+// Its times are compared too, since a new file can be given a deleted one's inode.
+@blocking
+function __storedTry(file: shared<__storedFile>, at: i64, n: i64): u8[] | null {
+  if (file.fd >= 0) return __storedRead(file.fd, at, n);
+  const path = file.path.clone();
+  const again = new __storedFile(path);
+  if (again.fd === -2) return null;
+  const same =
+    again.fd >= 0 &&
+    again.stat[0] === file.stat[0] &&
+    again.stat[4] === file.stat[4] &&
+    again.stat[5] === file.stat[5] &&
+    again.times[0] === file.times[0];
+  return same ? __storedRead(again.fd, at, n) : [];
+}
+
+// Up to n bytes of a file from a position, fewer when it ends or fails first.
+@blocking
+function __storedRead(fd: i64, position: i64, n: i64): u8[] {
+  let bytes: u8[] = [];
+  unsafe {
+    fsh_rt_fd_append(fd, position, n, mutPtrOf(bytes));
+  }
+  return bytes;
+}
+
+// A stored body's pieces for whoever reads it as a stream. A generator can't throw into the
+// stream it feeds, and ending would pass a cut-off file for a whole one, so that panics.
+async function* __storedPieces(body: __storedBody): AsyncGenerator<u8[]> {
+  let from: i64 = 0;
+  while (from < body.length) {
+    const piece = await __storedPiece(body, from, __STORED_WAIT);
+    assert(piece.length > 0, __STORED_CUT);
+    from += piece.length as i64;
+    yield piece;
+  }
+}
+
+// How long user code reading a stored body waits for a descriptor: writeTimeout's default.
+const __STORED_WAIT: i64 = 30000;
+const __STORED_CUT =
+  "a file being sent ended before its length, or can't be read";
+
+// A stored body whole, or null when its file ended first.
+async function __storedBytes(body: __storedBody): Promise<u8[] | null> {
+  let out: u8[] = [];
+  out.reserve(body.length);
+  while ((out.length as i64) < body.length) {
+    const piece = await __storedPiece(body, out.length as i64, __STORED_WAIT);
+    if (piece.length === 0) return null;
+    Http1.append(out, piece);
+  }
+  return out;
+}
+
 // One server-sent event: its data, and the event type, ID and reconnection delay it may name.
 type ServerSentEvent = {
   data: string;
@@ -1643,6 +1782,8 @@ class Response {
   headers: Headers;
   // The body's bytes, when it isn't streamed; read through body, text(), bytes() or json().
   #body: u8[];
+  // A body read from an open file as it is sent, in place of #body.
+  #stored: __storedBody | null = null;
   // A body given as a stream of bytes, in place of #body, at most one, taken out once read.
   // Its generator, not the stream, as Request holds one.
   #bytes: Lock<Dyn<AsyncGenerator<u8[]>>[]>;
@@ -1820,6 +1961,7 @@ class Response {
       headers: this.headers.clone(),
     });
     copy.#body = this.#body.clone();
+    copy.#stored = this.#stored.clone();
     const source = this.__bodyTaken();
     if (source !== null) {
       // A stream made here has no reader yet, so tee doesn't throw.
@@ -1865,9 +2007,38 @@ class Response {
     return this.#body;
   }
 
-  // Whether the body is streamed, in text pieces or bytes.
+  // The bytes in a body that isn't a stream, wherever they are.
+  __length(): i64 {
+    const stored: Ref<__storedBody | null> = this.#stored;
+    return stored !== null ? stored.length : (this.#body.length as i64);
+  }
+
+  // A body read from an open file as it is sent, or null.
+  __stored(): __storedBody | null {
+    return this.#stored.clone();
+  }
+
+  __setStored(this: Mut<this>, body: __storedBody) {
+    this.#stored = body;
+  }
+
+  // Keeps the bytes from start until end of a body that isn't a stream.
+  __slice(this: Mut<this>, start: i64, end: i64) {
+    const stored = this.#stored.clone();
+    if (stored === null) {
+      this.__setBody(Http1.take(this.#body, start, end));
+      return;
+    }
+    let kept = stored;
+    kept.start += start;
+    kept.length = end - start;
+    this.#stored = kept;
+  }
+
+  // Whether the body isn't held whole: streamed, in text pieces or bytes, or stored.
   __streamed(): boolean {
     return (
+      this.#stored !== null ||
       this.#stream.update((s) => s.length > 0) ||
       this.#bytes.update((s) => s.length > 0)
     );
@@ -1905,6 +2076,7 @@ class Response {
   // Replaces the body, as std:compress does with the body coded.
   __setBody(this: Mut<this>, body: u8[] | ReadableStream<u8[]>) {
     this.#used = shared<__bodyUse>({ n: new Atomic(0) });
+    this.#stored = null;
     this.#stream.update((s) => {
       while (s.length > 0) s.pop();
     });
@@ -1933,6 +2105,11 @@ class Response {
         __streamUsed(__streamEncoded(pieces), this.#used.clone()),
       );
     }
+    const stored = this.#stored.clone();
+    if (stored !== null && stored.length > 0)
+      return ReadableStream.from(
+        __streamUsed(__storedPieces(stored), this.#used.clone()),
+      );
     if (this.#body.length === 0) return null;
     return ReadableStream.from(
       __streamUsed(__streamOnce(this.#body.clone()), this.#used.clone()),
@@ -1967,6 +2144,13 @@ class Response {
     }
     const stream = this.__stream();
     if (stream === null) {
+      const stored = this.#stored.clone();
+      if (stored !== null) {
+        this.#used.n.store(1);
+        const bytes = await __storedBytes(stored);
+        assert(bytes !== null, __STORED_CUT);
+        return new TextDecoder().decode(bytes);
+      }
       if (this.#body.length > 0) this.#used.n.store(1);
       return new TextDecoder().decode(this.#body);
     }
@@ -1987,6 +2171,13 @@ class Response {
       return await __streamBytes(given);
     }
     if (!this.#stream.update((s) => s.length > 0)) {
+      const stored = this.#stored.clone();
+      if (stored !== null) {
+        this.#used.n.store(1);
+        const bytes = await __storedBytes(stored);
+        assert(bytes !== null, __STORED_CUT);
+        return bytes;
+      }
       if (this.#body.length > 0) this.#used.n.store(1);
       return this.#body.clone();
     }
@@ -2002,6 +2193,13 @@ class Response {
 
   // The body read as JSON into a T, a streamed one read to its end first.
   async json<T>(): Promise<T> throws JsonError {
+    const stored = this.#stored.clone();
+    if (stored !== null) {
+      this.#used.n.store(1);
+      const bytes = await __storedBytes(stored);
+      if (bytes === null) throw new JsonError(__STORED_CUT);
+      return JSON.parse<T>(new TextDecoder().decode(bytes));
+    }
     const text = await this.text();
     return JSON.parse<T>(text);
   }
@@ -3424,6 +3622,24 @@ async function serveConnection(
       }
       const early = await Http1.unwatched(watching);
       Http1.append(buffer, early);
+      const stored = res.__stored();
+      if (
+        stored !== null &&
+        method !== "HEAD" &&
+        Http1.sendable(res) &&
+        res.status !== 204 &&
+        res.status !== 304
+      ) {
+        await Http1.sendStored(
+          conn,
+          stored,
+          Http1.responseText(res, false, close, version),
+          stop,
+          limits.writeTimeout,
+        );
+        if (close) return;
+        continue;
+      }
       // A response that can't be sent as it stands, like a header value holding a line break,
       // goes out as a 500 instead.
       if (Http1.sendable(res))
@@ -4820,26 +5036,30 @@ async function __staticResponse(
 ): Promise<Response> {
   const parts = __staticParts(req.path, skip);
   let found: [string, i64, i64] | null = null;
-  if (parts !== null) {
-    const wanted: string[] = parts;
-    const index = options.index.clone();
-    const kept = root.clone();
-    found = await spawnBlocking(() => __staticFind(kept, wanted, index));
-  }
-  const fallback = options.fallback;
-  if (found === null && fallback !== null) {
-    let named: string[] = [];
-    for (const part of fallback.split("/")) {
-      if (part !== "") named.push(part);
+  try {
+    if (parts !== null) {
+      const wanted: string[] = parts;
+      const index = options.index.clone();
+      const kept = root.clone();
+      found = await spawnBlocking(() => __staticFind(kept, wanted, index));
     }
-    const index = options.index.clone();
-    found = await spawnBlocking(() => __staticFind(root, named, index));
+    const fallback = options.fallback;
+    if (found === null && fallback !== null) {
+      let named: string[] = [];
+      for (const part of fallback.split("/")) {
+        if (part !== "") named.push(part);
+      }
+      const index = options.index.clone();
+      found = await spawnBlocking(() => __staticFind(root, named, index));
+    }
+  } catch (e) {
+    return __staticBusy();
   }
   // A let that was assigned isn't narrowed, so the null check is on a constant.
   const hit = found;
   if (hit === null) return __staticMissing();
   const [path, size, mtime] = hit;
-  const tag = 'W/"' + __staticHex(size) + "-" + __staticHex(mtime) + '"';
+  const tag = __staticTag(size, mtime);
   let headers = new Headers();
   headers.set("etag", tag);
   headers.set("last-modified", new Date(mtime).toUTCString());
@@ -4857,12 +5077,48 @@ async function __staticResponse(
   }
   headers.set("content-type", __staticType(path));
   headers.set("accept-ranges", "bytes");
-  try {
-    const bytes = await fileRead(path);
-    return new Response(bytes, { headers: headers });
-  } catch (e) {
-    return __staticMissing();
+  const whole = req.method !== "HEAD";
+  const opened = await spawnBlocking(() => __staticOpen(path, whole));
+  if (typeof opened === "number") {
+    return opened === -2 ? __staticBusy() : __staticMissing();
   }
+  const { file, bytes } = opened;
+  const length = file.stat[0];
+  const changed = Math.floor(file.times[0]) as i64;
+  // The file may have been replaced since it was found, so its headers are the opened one's.
+  headers.set("etag", __staticTag(length, changed));
+  headers.set("last-modified", new Date(changed).toUTCString());
+  if (bytes !== null) return new Response(bytes, { headers: headers });
+  let res = new Response(null, { headers: headers });
+  res.__setStored({
+    file: file,
+    start: 0,
+    length: length,
+  });
+  return res;
+}
+
+function __staticTag(size: i64, mtime: i64): string {
+  return 'W/"' + __staticHex(size) + "-" + __staticHex(mtime) + '"';
+}
+
+// A file opened for a response, and its bytes when it is small and they are wanted.
+type __staticOpened = {
+  file: shared<__storedFile>;
+  bytes: u8[] | null;
+};
+
+// The regular file at a path, or __storedFile's -1 or -2 when it can't be opened. It is kept open only for a body to
+// be sent, and only while the process has descriptors to spare; each piece opens it again otherwise.
+@blocking
+function __staticOpen(path: string, whole: boolean): __staticOpened | i64 {
+  let file = new __storedFile(path);
+  if (file.fd < 0) return file.fd;
+  let bytes: u8[] | null = null;
+  const small = whole && file.stat[0] <= __STORED_PIECE;
+  if (small) bytes = __storedRead(file.fd, 0, file.stat[0]);
+  if (small || !whole || unsafe { fsh_rt_fd_low(file.fd) } === 0) file.close();
+  return { file: shared(file), bytes };
 }
 
 // A file Router.static embeds: its path below the directory, its ETag, and its contents.
@@ -4955,6 +5211,13 @@ function __staticDate(text: string): i64 | null {
   return t === undefined ? null : t;
 }
 
+// The answer when no descriptor is left to look for a file or open it: it may well be there.
+function __staticBusy(): Response {
+  let res = new Response("Service Unavailable\n", { status: 503 });
+  res.headers.set("retry-after", "1");
+  return res;
+}
+
 function __staticMissing(): Response {
   return new Response("Not Found\n", { status: 404 });
 }
@@ -4972,13 +5235,14 @@ function __staticHex(n: i64): string {
 
 // The real path, size and modification time in milliseconds of the regular file root and parts
 // name, or of the index file of the directory they name, or null when there is none inside root.
+// Resolving a path can take a descriptor, so running out of them throws rather than hiding a file.
 // ponytail: the file is checked, then opened by its real path; a symlink swapped in between could
 // still be followed, which opening each segment with O_NOFOLLOW would close.
 function __staticFind(
   root: string,
   parts: Ref<string[]>,
   index: string,
-): [string, i64, i64] | null {
+): [string, i64, i64] | null throws IoError {
   try {
     const base = pathReal(root);
     const inside = base.endsWith("/") ? base : base + "/";
@@ -4997,6 +5261,7 @@ function __staticFind(
     }
     return [real, stat[0], Math.floor(stat[2]) as i64];
   } catch (e) {
+    if (e.code === "EMFILE" || e.code === "ENFILE") throw e;
     return null;
   }
 }
@@ -6340,7 +6605,8 @@ class Http1 {
     range: string | null,
     ifRange: string | null,
   ) {
-    if (range === null || res.status !== 200 || res.__streamed()) return;
+    if (range === null || res.status !== 200) return;
+    if (res.__streamed() && res.__stored() === null) return;
     if (ifRange !== null) {
       const tag = res.headers.get("etag");
       const modified = res.headers.get("last-modified");
@@ -6354,7 +6620,7 @@ class Http1 {
     if (dash < 0) return;
     const first = bounds.slice(0, dash).trim();
     const last = bounds.slice(dash + 1).trim();
-    const length = res.__bytes().length as i64;
+    const length = res.__length();
     let start: i64 = 0;
     let end = length - 1;
     if (first.length === 0) {
@@ -6379,13 +6645,12 @@ class Http1 {
       res.__setBody([]);
       return;
     }
-    const bytes = Http1.take(res.__bytes(), start, end + 1);
     res.status = 206;
     res.headers.set(
       "content-range",
       "bytes " + String(start) + "-" + String(end) + "/" + String(length),
     );
-    res.__setBody(bytes);
+    res.__slice(start, end + 1);
   }
 
   // Answers a connection past serve's maxConnections with a 503, once its request has arrived or a
@@ -6450,6 +6715,40 @@ class Http1 {
     await Http1.writeWithin(conn, body.clone(), wait);
   }
 
+  // Writes a response whose body is stored, its head going out with the first piece. A file that
+  // ends before the length the head gave throws, which ends the connection, so the client sees the
+  // body cut off. The client gets wait milliseconds for each piece, and once the server is
+  // stopping, that long for all that is left.
+  static async sendStored(
+    conn: Ref<TcpStream>,
+    body: Ref<__storedBody>,
+    head: string,
+    stop: Ref<AbortSignal>,
+    wait: i64,
+  ): Promise<void> throws IoError | AbortError {
+    let out = new TextEncoder().encode(head);
+    let from: i64 = 0;
+    let end: i64 = 0;
+    while (from < body.length) {
+      const piece = await __storedPiece(body, from, wait);
+      if (piece.length === 0)
+        throw new IoError("a file being sent ended before its length");
+      from += piece.length as i64;
+      if (out.length > 0) Http1.append(out, piece);
+      else out = piece;
+      let most = wait;
+      if (wait > 0 && stop.aborted) {
+        const now = Date.now();
+        if (end === 0) end = now + wait;
+        most = end - now;
+        if (most <= 0) throw new IoError("the server stopped");
+      }
+      await Http1.writeWithin(conn, out, most);
+      out = [];
+    }
+    if (out.length > 0) await Http1.writeWithin(conn, out, wait);
+  }
+
   // Where a request's head ends: the index of its blank line's CR LF CR LF, or -1. The search
   // starts at from, since what was searched before held no end.
   static headEnd(buffer: Ref<u8[]>, from: i64): i64 {
@@ -6494,7 +6793,16 @@ class Http1 {
   // split off its buffer with splice instead of copied.
   static take(buffer: Ref<u8[]>, start: i64, end: i64): u8[] {
     let out: u8[] = [];
-    for (let i = start as usize; i < (end as usize); i++) out.push(buffer[i]);
+    const size = buffer.length as i64;
+    const until = end < size ? end : size;
+    if (start < until)
+      unsafe {
+        fsh_rt_bytes_append(
+          mutPtrOf(out),
+          ptrOf(buffer[start as usize]),
+          until - start,
+        );
+      }
     return out;
   }
 
@@ -7021,8 +7329,7 @@ class Http1 {
     const bodiless = res.status === 204 || res.status === 304;
     let framing = "";
     if (!bodiless)
-      framing =
-        "content-length: " + String(res.__bytes().length as i64) + "\r\n";
+      framing = "content-length: " + String(res.__length()) + "\r\n";
     return Http1.headText(res, framing, close, version);
   }
 
