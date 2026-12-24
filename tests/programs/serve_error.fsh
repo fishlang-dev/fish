@@ -119,3 +119,39 @@ async function main(): Promise<void> throws IoError | AbortError {
   const got = await curl(["-s", "--http2-prior-knowledge", "-w", " %{http_code}", "http://127.0.0.1:" + String(found.port.load()) + "/boom"]);
   console.log(got);
 }
+
+// case: serve_streamed_body_panics
+// expect: cut short
+// expect: cut short
+// expect: 200 whole
+// expect: finished
+// A panic in a streamed body closes its connection, which no longer counts, so the next is served
+// and the server can finish.
+async function* parts(bad: boolean): AsyncGenerator<string> {
+  yield "wh";
+  await sleep(2);
+  if (bad) panic("the body broke");
+  yield "ole";
+}
+async function main(): Promise<void> throws IoError {
+  const server = await serve({ port: 0, hostname: "127.0.0.1", maxConnections: 1 }, async (req) => new Response(parts(req.path === "/bad")));
+  const base = "http://127.0.0.1:" + String(server.port);
+  for (let i = 0; i < 2; i++) {
+    try {
+      const res = await fetch(base + "/bad");
+      console.log(await res.text());
+    } catch (e) {
+      console.log("cut short");
+    }
+    await sleep(50);
+  }
+  try {
+    const res = await fetch(base + "/ok", { headers: { connection: "close" } });
+    console.log(res.status, await res.text());
+  } catch (e) {
+    console.log(e.message);
+  }
+  server.stop();
+  await server.finished;
+  console.log("finished");
+}

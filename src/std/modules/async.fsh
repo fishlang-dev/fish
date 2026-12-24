@@ -106,13 +106,25 @@ export async function mapConcurrent<T, R>(
 // One item on its way through mapStream, with its place in the source.
 type StreamSlot<T> = { index: i64; value: T };
 
+// Closes a channel when what feeds it ends, finished, panicked or dropped, so whoever waits on it
+// wakes.
+class Closing<T> {
+  private ch: Channel<T>;
+  constructor(ch: Channel<T>) {
+    this.ch = ch;
+  }
+  [Symbol.dispose](): void {
+    this.ch.close();
+  }
+}
+
 async function bufferFill<T>(
   source: AsyncGenerator<T>,
   ch: Channel<T>,
 ): Promise<void> {
+  using _closing = new Closing<T>(ch.clone());
   let s = source;
   for await (const v of s) await ch.send(v);
-  ch.close();
 }
 
 // The source's items, read ahead by a task of their own while the consumer works, up to capacity
@@ -169,6 +181,7 @@ async function streamPool<T, R>(
   output: Channel<StreamSlot<R>>,
   credits: Channel<boolean>,
 ): Promise<void> {
+  using _closing = new Closing<StreamSlot<R>>(output.clone());
   const input = new Channel<StreamSlot<T>>(n);
   let workers: Promise<void>[] = [
     streamFeed<T>(source, input.clone(), credits),
@@ -176,7 +189,6 @@ async function streamPool<T, R>(
   for (let w = 0; w < n; w++)
     workers.push(streamWork<T, R>(input.clone(), output.clone(), fn.clone()));
   await Promise.all(workers);
-  output.close();
 }
 
 // fn's result for each of the source's items, in the source's order, with at most concurrency
@@ -388,17 +400,6 @@ async function runAsync<A>(
   await run(arg);
 }
 
-// Closes a call's channel when the call ends, finished or dropped, so the callers waiting on it wake.
-class CallDone {
-  private done: Channel<boolean>;
-  constructor(done: Channel<boolean>) {
-    this.done = done;
-  }
-  [Symbol.dispose](): void {
-    this.done.close();
-  }
-}
-
 // Shares one in-flight call per key among the callers asking for it together, as Go's
 // singleflight.Group does: the first caller's pending runs, and callers arriving while it runs get a
 // clone of its value instead of running theirs. Nothing is kept once it ends; std:cache's
@@ -462,7 +463,7 @@ export class Singleflight<K, V> {
       );
       const flight = found.flight;
       if (found.leads) {
-        using _done = new CallDone(flight.done.clone());
+        using _done = new Closing<boolean>(flight.done.clone());
         const value = await pending;
         const kept = value.clone();
         flight.value.update((v) => {
@@ -523,6 +524,8 @@ export class DataLoader<K, V> {
           index: i64;
           leads: boolean;
         } => {
+          // A first load dropped before its batch was taken leaves it here, ended.
+          if (o.length > 0 && o[0].done.isClosed) o.pop();
           const leads = o.length === 0;
           if (leads)
             o.push(
@@ -547,7 +550,7 @@ export class DataLoader<K, V> {
       const batch = joined.batch;
       const index = joined.index;
       if (joined.leads) {
-        using _done = new CallDone(batch.done.clone());
+        using _done = new Closing<boolean>(batch.done.clone());
         await yieldNow();
         this.open.update((o) => {
           o.pop();

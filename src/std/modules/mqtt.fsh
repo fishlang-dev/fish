@@ -719,7 +719,10 @@ async function reading(
 ): Promise<void> {
   let failure = "closed";
   try {
-    failure = await dispatch(into, link, state, incoming);
+    // A task of its own, so a panic over what the broker sent still wakes everyone waiting.
+    failure = await spawn(
+      dispatch(into, link, state.clone(), incoming.clone()),
+    ).join();
   } catch (e) {
     failure = e.message;
   }
@@ -736,11 +739,12 @@ async function reading(
 
 // Reads the broker's packets until the connection ends; why it ended.
 async function dispatch(
-  into: Mut<Incoming>,
-  link: Ref<Link>,
-  state: Ref<shared<State>>,
-  incoming: Ref<Channel<MqttMessage>>,
+  start: Incoming,
+  link: Link,
+  state: shared<State>,
+  incoming: Channel<MqttMessage>,
 ): Promise<string> throws MqttError | IoError | AbortError {
+  let into = start;
   while (true) {
     const p = await next(into, link);
     if (p === null) return "closed";

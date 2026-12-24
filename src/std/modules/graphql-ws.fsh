@@ -290,6 +290,45 @@ async function gqlWsSession(
   });
 }
 
+// Ends an operation its resolver panicked in: lets its id go and tells the client, which would wait
+// on it otherwise.
+class GqlWsPanicked {
+  private sender: WebSocketSender;
+  private live: shared<GqlWsLive>;
+  private id: string;
+  private n: i64;
+  ended: boolean = false;
+  constructor(
+    sender: WebSocketSender,
+    live: shared<GqlWsLive>,
+    id: string,
+    n: i64,
+  ) {
+    this.sender = sender;
+    this.live = live;
+    this.id = id;
+    this.n = n;
+  }
+  [Symbol.dispose](): void {
+    if (this.ended) return;
+    if (!gqlWsForget(this.live, this.id, this.n)) return;
+    const errors: GqlError[] = [new GqlError("Internal server error", -1)];
+    gqlWsErrors(this.sender, this.id.clone(), "", errors);
+  }
+}
+
+// Lets operation n's id go, giving false when the client had already ended it.
+function gqlWsForget(
+  live: Ref<shared<GqlWsLive>>,
+  id: Ref<string>,
+  n: i64,
+): boolean {
+  return live.ops.update((ops): boolean => {
+    const op = ops.get(id);
+    return op !== undefined && op.n === n && ops.delete(id);
+  });
+}
+
 // Runs one operation until it ends or is stopped, then lets its id go, before complete is sent so
 // the client may reuse the id at once.
 async function gqlWsTask(
@@ -301,14 +340,18 @@ async function gqlWsTask(
   live: shared<GqlWsLive>,
   n: i64,
 ): Promise<void> {
+  using panicked = new GqlWsPanicked(
+    sender.clone(),
+    live.clone(),
+    id.clone(),
+    n,
+  );
   const ended = await Promise.race([
     gqlWsRun(state, id.clone(), payload, sender.clone(), stop.clone()),
     gqlWsStopped(stop.clone()),
   ]);
-  live.ops.update((ops) => {
-    const op = ops.get(id);
-    if (op !== undefined && op.n === n) ops.delete(id);
-  });
+  panicked.ended = true;
+  gqlWsForget(live, id, n);
   if (ended && !stop.aborted) gqlWsSend(sender, id, "complete", null);
 }
 

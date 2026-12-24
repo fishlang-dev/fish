@@ -354,3 +354,77 @@ async function main() {
     console.log(e.message);
   }
 }
+// case: dataloader_first_load_dropped
+// expect: -1 4 6
+// expect: 8 1
+// The load that opened a batch is dropped before the batch goes: those waiting on it, and one made
+// later, get batches of their own.
+import { DataLoader } from "std:async";
+async function quick(): Promise<i64> {
+  return -1;
+}
+async function first(loader: Ref<DataLoader<i64, i64>>): Promise<i64> {
+  return await Promise.race([loader.load(1), quick()]);
+}
+async function main() {
+  const loader = new DataLoader<i64, i64>(async (ids: i64[]) => ids.map((id) => id * 2));
+  const [a, b, c] = await Promise.all([first(loader), loader.load(2), loader.load(3)]);
+  console.log(a, b, c);
+  const calls = shared({ n: new Atomic(0) });
+  const seen = calls.clone();
+  const alone = new DataLoader<i64, i64>(async (ids: i64[]) => {
+    seen.n.add(1);
+    return ids.map((id) => id * 2);
+  });
+  await Promise.race([alone.load(1), quick()]);
+  const d = await alone.load(4);
+  console.log(d, calls.n.load());
+}
+// case: buffered_source_panics
+// expect: 0
+// expect: 1
+// panic: a task this awaited panicked: the source broke
+import { buffered } from "std:async";
+async function* source(): AsyncGenerator<i64> {
+  yield 0;
+  yield 1;
+  panic("the source broke");
+}
+async function main() {
+  for await (const v of buffered(source(), 4)) console.log(v);
+}
+// case: map_stream_panics
+// expect: 0
+// expect: a task this awaited panicked: the source broke
+// expect: a task this awaited panicked: no 3
+// A panic in the source or in fn reaches the consumer.
+import { mapStream } from "std:async";
+async function* source(bad: i64): AsyncGenerator<i64> {
+  for (let i = 0; i < 6; i++) {
+    if (i === bad) panic("the source broke");
+    yield i;
+  }
+}
+async function read(bad: i64, no: i64): Promise<i64> {
+  let n = 0;
+  for await (const v of mapStream(source(bad), 2, async (x: i64) => {
+    await sleep(1);
+    if (x === no) panic("no " + String(x));
+    return x;
+  }))
+    n += v - v;
+  return n;
+}
+async function told(bad: i64, no: i64): Promise<string> {
+  try {
+    const n = await spawn(read(bad, no)).join();
+    return String(n);
+  } catch (e) {
+    return e.message;
+  }
+}
+async function main() {
+  console.log(await told(9, 9));
+  console.log(await told(4, 9));
+  console.log(await told(9, 3));
+}

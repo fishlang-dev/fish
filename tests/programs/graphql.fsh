@@ -838,3 +838,116 @@ async function main(): Promise<void> throws IoError | AbortError {
   await talk(c, "{\"id\":\"7\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { forever }\"}}", 1);
   await talk(c, "{\"id\":\"7\",\"type\":\"subscribe\",\"payload\":{\"query\":\"subscription { forever }\"}}", 1);
 }
+// case: graphql_loader_batch_dropped
+// expect: batch [1,2]
+// expect: batch [2]
+// expect: {"data":{"quick":"late","user":"u2"}}
+// The load running a batch is dropped before the batch ends: a load waiting on it asks again.
+import { objectType, Schema, DataLoader } from "std:graphql";
+import { withTimeout } from "std:async";
+class Slow {
+  async batch(ids: i64[]): Promise<(string | Error)[]> {
+    console.log("batch " + JSON.stringify(ids));
+    if (ids.length > 1) await sleep(50);
+    let out: (string | Error)[] = [];
+    for (const id of ids) out.push("u" + String(id));
+    return out;
+  }
+}
+@objectType class Query {
+  #users: DataLoader<i64, string>;
+  constructor(users: DataLoader<i64, string>) { this.#users = users; }
+  async quick(id: i64): Promise<string> {
+    try { return await withTimeout(got(this.#users.clone(), id), 5); } catch (e) { return "late"; }
+  }
+  async user(id: i64): Promise<string> throws Error { return await this.#users.load(id); }
+}
+async function got(l: DataLoader<i64, string>, id: i64): Promise<string> {
+  try { return await l.load(id); } catch (e) { return e.message; }
+}
+async function main() {
+  const schema = new Schema(new Query(new DataLoader<i64, string>(new Slow())));
+  console.log(JSON.stringify(await schema.execute("{ quick(id: 1) user(id: 2) }")));
+}
+// case: graphql_subscription_panics
+// expect: {"type":"connection_ack"}
+// expect: {"id":"1","type":"next","payload":{"data":{"ticks":10}}}
+// expect: {"id":"1","type":"error","payload":[{"message":"Internal server error"}]}
+// expect: {"id":"1","type":"error","payload":[{"message":"Internal server error"}]}
+// expect: {"id":"1","type":"next","payload":{"data":{"hello":2}}}
+// expect: {"id":"1","type":"complete"}
+// expect: done
+// A resolver that panics ends its operation with an error, and the client may use the id again.
+import { objectType, Schema } from "std:graphql";
+@objectType class Query { hello(n: i64): i64 { return 10 / n; } }
+@objectType class Subscription {
+  async *ticks(to: i64): AsyncGenerator<i64> { for (let i = to; i >= 0; i--) { await sleep(1); yield 10 / i; } }
+}
+async function main(): Promise<void> throws IoError {
+  const schema = new Schema(new Query(), undefined, new Subscription());
+  let app = new Router();
+  app.ws("/g", schema.ws(), { protocols: ["graphql-transport-ws"] });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (req) => await app.handle(req));
+  const ws = new WebSocket("ws://127.0.0.1:" + String(server.port) + "/g", { protocols: ["graphql-transport-ws"] });
+  await ws.opened();
+  ws.send('{"type":"connection_init"}');
+  ws.send('{"id":"1","type":"subscribe","payload":{"query":"subscription { ticks(to: 1) }"}}');
+  let n = 0;
+  for await (const m of ws) {
+    if (typeof m === "string") console.log(m);
+    n++;
+    if (n === 3) ws.send('{"id":"1","type":"subscribe","payload":{"query":"{ hello(n: 0) }"}}');
+    if (n === 4) ws.send('{"id":"1","type":"subscribe","payload":{"query":"{ hello(n: 5) }"}}');
+    if (n === 6) ws.close();
+  }
+  console.log("done");
+}
+
+// case: graphql_loader_waiters_after_drop
+// expect: batch [1,2,3,4]
+// expect: batch [2,3,4]
+// expect: {"data":{"quick":"late","a":"u2","b":null,"c":"u4"}}
+// expect: batch [2,3]
+// expect: {"data":{"a":"u2","b":null}}
+// Loads of different keys waiting on a dropped batch ask again together, and the loader serves the
+// next request.
+import { objectType, Schema, DataLoader } from "std:graphql";
+import { withTimeout } from "std:async";
+class Users {
+  async batch(ids: i64[]): Promise<(string | null | Error)[]> {
+    console.log("batch " + JSON.stringify(ids));
+    if (ids[0] === 1) await sleep(2000);
+    let out: (string | null | Error)[] = [];
+    for (const id of ids) out.push(id === 3 ? null : "u" + String(id));
+    return out;
+  }
+}
+@objectType
+class Query {
+  #users: DataLoader<i64, string | null>;
+  constructor(users: DataLoader<i64, string | null>) {
+    this.#users = users;
+  }
+  async quick(id: i64): Promise<string | null> {
+    try {
+      return await withTimeout(got(this.#users.clone(), id), 20);
+    } catch (_e) {
+      return "late";
+    }
+  }
+  async user(id: i64): Promise<string | null> throws Error {
+    return await this.#users.load(id);
+  }
+}
+async function got(l: DataLoader<i64, string | null>, id: i64): Promise<string | null> {
+  try {
+    return await l.load(id);
+  } catch (e) {
+    return e.message;
+  }
+}
+async function main() {
+  const schema = new Schema(new Query(new DataLoader<i64, string | null>(new Users())));
+  console.log(JSON.stringify(await schema.execute("{ quick(id: 1) a: user(id: 2) b: user(id: 3) c: user(id: 4) }")));
+  console.log(JSON.stringify(await schema.execute("{ a: user(id: 2) b: user(id: 3) }")));
+}

@@ -18,16 +18,31 @@ export interface BatchLoad<K, V> {
 
 // One request's keys: loaded, failed, waiting for the next batch, and the batch running now.
 class GqlLoads<K, V> {
-  done: Map<K, V> = new Map<K, V>();
+  // Each value in an array of its own, as V may be nullable.
+  done: Map<K, V[]> = new Map<K, V[]>();
   // An Error's message, as an Error doesn't clone.
   failed: Map<K, string> = new Map<K, string>();
   pending: Set<K> = new Set<K>();
-  // Closed when the running batch ends; null while none runs.
+  // Closed when the running batch ends, or is dropped before it does; null while none runs.
   running: Channel<boolean> | null = null;
 }
 
-class GqlLoadStep<K> {
+// Closes a batch's channel when it ends, finished or dropped, so the loads waiting on it wake.
+class GqlBatchDone {
+  private done: Channel<boolean>;
+  constructor(done: Channel<boolean>) {
+    this.done = done;
+  }
+  [Symbol.dispose](): void {
+    this.done.close();
+  }
+}
+
+class GqlLoadStep<K, V> {
+  values: V[] = [];
+  failed: string | null = null;
   batch: K[] | null = null;
+  done: Channel<boolean> | null = null;
   wait: Channel<boolean> | null = null;
 }
 
@@ -51,8 +66,8 @@ export class DataLoader<K, V> {
 
   async load(key: K): Promise<V> throws Error {
     const keys: K[] = [key];
-    let got = await this.loadMany(keys);
-    return got.pop()!;
+    const got = await this.loadMany(keys);
+    return got[0].clone();
   }
 
   // The keys' values in order; throws the first failed key's Error.
@@ -62,6 +77,78 @@ export class DataLoader<K, V> {
       const now = await this.call(keys);
       return gqlLoaded(now);
     }
+    this.want(req, keys);
+    // Every resolver of the level reaches its own loads before the first batch goes.
+    await yieldNow();
+    while (true) {
+      const step = this.state.held.update((m): GqlLoadStep<K, V> => {
+        let s = m.get(req) ?? new GqlLoads<K, V>();
+        let out = new GqlLoadStep<K, V>();
+        const running = s.running.clone();
+        if (running !== null && !running.isClosed) {
+          out.wait = running;
+          return out;
+        }
+        // A batch dropped before it ended took its keys with it, so what this load still lacks is
+        // asked for again.
+        let lacks = false;
+        for (const k of keys) {
+          const value = s.done.get(k.clone());
+          const failed = s.failed.get(k.clone());
+          if (value !== undefined)
+            for (const v of value) out.values.push(v.clone());
+          else if (failed === undefined) {
+            s.pending.add(k.clone());
+            lacks = true;
+          } else if (out.failed === null) out.failed = failed.clone();
+        }
+        if (lacks) {
+          let batch: K[] = [];
+          for (const k of s.pending)
+            if (!s.done.has(k.clone()) && !s.failed.has(k.clone()))
+              batch.push(k.clone());
+          s.pending.clear();
+          const done = new Channel<boolean>(1);
+          s.running = done.clone();
+          out.batch = batch;
+          out.done = done;
+        }
+        m.set(req, s);
+        return out;
+      });
+      const wait = step.wait;
+      if (wait !== null) {
+        await wait.receive();
+        // If the batch was dropped, every load that waited on it asks before the next one goes.
+        this.want(req, keys);
+        await yieldNow();
+        continue;
+      }
+      const batch = step.batch;
+      if (batch === null) {
+        const failed = step.failed;
+        if (failed !== null) throw new Error(failed);
+        return step.values;
+      }
+      using _done = new GqlBatchDone(step.done!);
+      const got = await this.call(batch.clone());
+      this.state.held.update((m) => {
+        let s = m.get(req) ?? new GqlLoads<K, V>();
+        let i: usize = 0;
+        for (const v of got) {
+          if (v instanceof Error)
+            s.failed.set(batch[i].clone(), v.message.clone());
+          else s.done.set(batch[i].clone(), [v.clone()]);
+          i++;
+        }
+        s.running = null;
+        m.set(req, s);
+      });
+    }
+  }
+
+  // Puts the keys the request has no value for in its next batch.
+  private want(this: Ref<this>, req: i64, keys: Ref<K[]>): void {
     const live = gqlLive.update((s) => s.clone());
     this.state.held.update((m) => {
       if (!m.has(req)) {
@@ -74,63 +161,6 @@ export class DataLoader<K, V> {
         if (!s.done.has(k.clone()) && !s.failed.has(k.clone()))
           s.pending.add(k.clone());
       m.set(req, s);
-    });
-    // Every resolver of the level reaches its own loads before the first batch goes.
-    await yieldNow();
-    while (true) {
-      const step = this.state.held.update((m): GqlLoadStep<K> => {
-        let s = m.get(req)!;
-        let out = new GqlLoadStep<K>();
-        const running = s.running.clone();
-        if (running !== null) out.wait = running;
-        else if (s.pending.size > 0) {
-          let batch: K[] = [];
-          for (const k of s.pending) batch.push(k.clone());
-          s.pending.clear();
-          s.running = new Channel<boolean>(1);
-          out.batch = batch;
-        }
-        m.set(req, s);
-        return out;
-      });
-      const wait = step.wait;
-      if (wait !== null) {
-        await wait.receive();
-        continue;
-      }
-      const batch = step.batch;
-      if (batch === null) break;
-      const vals = await this.call(batch.clone());
-      const ended = this.state.held.update((m): Channel<boolean> | null => {
-        let s = m.get(req)!;
-        let xs = vals;
-        xs.reverse();
-        for (const k of batch) {
-          const v = xs.pop()!;
-          if (v instanceof Error) s.failed.set(k.clone(), v.message.clone());
-          else s.done.set(k.clone(), v);
-        }
-        const running = s.running.clone();
-        s.running = null;
-        m.set(req, s);
-        return running;
-      });
-      if (ended !== null) ended.close();
-    }
-    const failed = this.state.held.update((m): string => {
-      const s = m.get(req)!;
-      for (const k of keys) {
-        const f = s.failed.get(k.clone());
-        if (f !== undefined) return f.clone();
-      }
-      return "";
-    });
-    if (failed.length > 0) throw new Error(failed);
-    return this.state.held.update((m): V[] => {
-      const s = m.get(req)!;
-      let out: V[] = [];
-      for (const k of keys) out.push(s.done.get(k.clone())!.clone());
-      return out;
     });
   }
 
@@ -160,7 +190,7 @@ export class DataLoader<K, V> {
     if (req === 0) return;
     this.state.held.update((m) => {
       let s = m.get(req) ?? new GqlLoads<K, V>();
-      if (!s.done.has(key.clone())) s.done.set(key, value);
+      if (!s.done.has(key.clone())) s.done.set(key, [value]);
       m.set(req, s);
     });
   }
