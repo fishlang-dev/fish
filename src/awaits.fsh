@@ -1,6 +1,6 @@
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import { forEachChild, walk, type AnyNode } from "./nodes.fsh";
-import { partOf } from "./places.fsh";
+import { innerOf, partOf } from "./places.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 
 // The pauses inside a statement's expressions, awaits in an async function and yields in a
@@ -15,9 +15,12 @@ import { cloneExpr } from "./rebuild.fsh";
 // too, in its place among the pauses, for its value to be kept across them.
 
 // How what is read before a pause is used after it: as a `value`; for an object's parts, a
-// `whole`, as a spread or a template reads one; as the `object` a call, or a longer path a pause is
-// in, reaches into, `method` naming the one called on it; or as what a compound assignment updates.
-export type ReadUse = "value" | "whole" | "object" | "update";
+// `whole`, as a template reads one; as the `fields` or the `elements` a spread copies; as what is
+// `picked`, for a choice such as `a ?? b` given to a call or reached into; as the `object` a call, or
+// a longer path a pause is in, reaches into, `method` naming the one called on it; or as what a
+// compound assignment updates.
+export type ReadUse =
+  "value" | "whole" | "fields" | "elements" | "picked" | "object" | "update";
 
 // A variable, a path of fields and elements, a choice such as `a ?? b`, or a test such as
 // `a === b`, read before a pause. `within` is the assignment updating it, or the object literal it
@@ -214,12 +217,55 @@ function visitExpr(
   use: ReadUse,
   method?: string,
 ): void {
-  if ((e.kind === "member" || e.kind === "index") && pure(e))
+  if (use !== "value" && picks(e)) reads(found, e, pickedAs(use));
+  else if ((e.kind === "member" || e.kind === "index") && pure(e))
     reads(found, e, use, undefined, method);
   else if (e.kind === "ident") reads(found, e, use, undefined, method);
   else if (e.kind === "nonNull") visitExpr(found, e.expr, use, method);
   else if (e.kind === "as" || e.kind === "satisfies")
     visitExpr(found, e.expr, use, method);
+  else visit(found, { of: "expr", node: e }, undefined);
+}
+
+// Whether `e` picks one of the values it names, with no pause in it.
+function chooses(e: Ref<Expr>): boolean {
+  return (
+    (e.kind === "conditional" ||
+      e.kind === "match" ||
+      (e.kind === "binary" && e.op === "??")) &&
+    !pauses(e)
+  );
+}
+
+// How a choice is used where a value used as `use` is: what a call or a longer path reaches into is
+// a copy of what it picks.
+function pickedAs(use: ReadUse): ReadUse {
+  return use === "object" ? "picked" : use;
+}
+
+// What `!`, `as` and `satisfies` are written on, or `e` itself.
+function unwrapped(e: Ref<Expr>): Ref<Expr> {
+  if (e.kind === "nonNull") return unwrapped(e.expr);
+  const inner = innerOf(e);
+  return inner.id === e.id ? e : unwrapped(inner);
+}
+
+// Whether `e` is a choice, or a path from one that only reads places.
+function picks(e: Ref<Expr>): boolean {
+  return chooses(unwrapped(e)) || (pure(e) && chooses(startOf(e)));
+}
+
+// Where a path starts.
+function startOf(e: Ref<Expr>): Ref<Expr> {
+  const inner = unwrapped(e);
+  const below = partOf(inner);
+  return below.id === inner.id ? inner : startOf(below);
+}
+
+// A call borrows a copy of what a choice picks, but for `c ? a : b`, which lends it `a` or `b`.
+function argument(found: Mut<Found>, e: Ref<Expr>): void {
+  if (unwrapped(e).kind !== "conditional" && picks(e))
+    reads(found, e, "picked");
   else visit(found, { of: "expr", node: e }, undefined);
 }
 
@@ -283,7 +329,7 @@ function linkOf(e: Ref<Expr>): Ref<Expr> | undefined {
 function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
   if (n.of === "stmt" || n.of === "stmts") return;
   if (n.of === "objectProp" && n.node.kind === "spread") {
-    visitExpr(found, n.node.value, "whole");
+    visitExpr(found, n.node.value, "fields");
     return;
   }
   if (n.of !== "expr") {
@@ -360,7 +406,7 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       if (!chained(e)) visit(found, { of: "expr", node: e.index }, undefined);
       return;
     case "spread":
-      visitExpr(found, e.value, "whole");
+      visitExpr(found, e.value, "elements");
       return;
     case "template":
       for (const x of e.exprs) visitExpr(found, x, "whole");
@@ -390,9 +436,7 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       else if (e.callee.kind === "index") assigned(found, e.callee);
       else if (e.callee.kind !== "ident")
         visit(found, { of: "expr", node: e.callee }, undefined);
-      if (!chained(e))
-        for (const a of e.args)
-          visit(found, { of: "expr", node: a }, undefined);
+      if (!chained(e)) for (const a of e.args) argument(found, a);
       found.effects = true;
       return;
     case "assign":
@@ -404,6 +448,10 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       found.effects = true;
       return;
     case "new":
+      visit(found, { of: "expr", node: e.callee }, undefined);
+      if (e.args !== undefined) for (const a of e.args) argument(found, a);
+      found.effects = true;
+      return;
     case "tagged":
     case "update":
     case "destructure":

@@ -677,7 +677,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
             (x) => x.id === early.last && nameOf(x).startsWith("yielded "),
           ),
         );
-    if (lends !== undefined) {
+    const before = this.copyName(early);
+    // A choice kept as it is would move out of what it picks from.
+    const copies =
+      lends === undefined
+        ? choice(rootOf(init)) && placesIn(init).length > 0
+        : lends.length > 0;
+    const copy =
+      before !== undefined || copies
+        ? this.copyBefore(early.use, cloneExpr(init))
+        : undefined;
+    if (lends !== undefined && copy === undefined) {
       list.splice(i as i64, 1);
       if (lends.length === 0) return true;
       let after = list.findIndex((x) => x.id === early.last);
@@ -711,11 +721,24 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     }
     const at = { start: early.e.start, end: early.e.end };
     this.host.cx.tables.earlyReads.delete(id);
-    const name = `early ${early.e.id}`;
-    this.host.cx.tables.names.madeUp.set(
-      name,
-      "the expression the next pause is in",
-    );
+    let name = `${copy === undefined ? "early" : "copied"} ${early.e.id}`;
+    const shown = "the expression the next pause is in";
+    this.host.cx.tables.names.madeUp.set(name, shown);
+    if (copy !== undefined) {
+      list.splice(i as i64, 1, this.keptConst(name, copy, at));
+      // A statement without a pause only borrows one of several places, so its copy is lent too. A
+      // choice that may give what a call makes can be taken, and no reference outlives a yield.
+      if (
+        early.use === "picked" &&
+        this.host.f().generator !== true &&
+        (lends !== undefined || before === `lent ${early.e.id}`)
+      ) {
+        const lent = this.partIdent(name, at);
+        name = `lent ${early.e.id}`;
+        this.host.cx.tables.names.madeUp.set(name, shown);
+        list.splice((i + 1) as i64, 0, this.keptConst(name, lent, at));
+      }
+    }
     const kept = this.partIdent(name, at);
     if (early.within === undefined) {
       this.host.cx.tables.rewrites.replaceAt(early.e.id, kept);
@@ -778,7 +801,100 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     if (now.kind === "assign") return now.op === "=";
     if (now.kind === "object")
       return !now.props.some((p) => p.id === early.e.id);
-    return now.kind === "ident" && now.name === `early ${early.e.id}`;
+    return (
+      (now.kind === "ident" && now.name === `early ${early.e.id}`) ||
+      this.copyName(early) !== undefined
+    );
+  }
+
+  // The constant holding a copy of what `early` was, where that is already read from one.
+  private copyName(early: Ref<EarlyRead>): string | undefined {
+    const now = this.host.cx.tables.rewrites.rewritten(early.e);
+    if (now === undefined || now.kind !== "ident") return undefined;
+    const id = early.e.id;
+    return now.name === `copied ${id}` || now.name === `lent ${id}`
+      ? now.name
+      : undefined;
+  }
+
+  // The copy of `read` a statement without a pause makes itself, made before the pause instead, so
+  // the pause may change what was read: what a spread copies, the text a template makes, or the value
+  // a choice lends. Undefined where there is no such copy, or it is cheap enough to keep as it is.
+  private copyBefore(
+    this: Mut<this>,
+    use: ReadUse,
+    read: Expr,
+  ): Expr | undefined {
+    if (use === "value" || use === "object" || use === "update")
+      return undefined;
+    const at = { start: read.start, end: read.end };
+    const id = nextId(this.host.cx.tables.ids);
+    const partId = nextId(this.host.cx.tables.ids);
+    try {
+      const type = this.exprs().value(cloneExpr(read));
+      const held = this.host.cx.tables.typing.lower(this.referred(type));
+      if (cheap(this.host.cx.tables.typing, held)) return undefined;
+      let made: Expr;
+      if (use === "picked") {
+        // A Dyn's own clone may fail, and a class's may make anything.
+        if (
+          this.host.cx.tables.typing.holdsRef(type) ||
+          kindOf(this.host.cx.tables.typing, held) === "dyn" ||
+          this.classMethod(held, "clone") !== undefined
+        )
+          return undefined;
+        const callee: Expr = {
+          id: partId,
+          kind: "member",
+          object: read,
+          name: "clone",
+          optional: false,
+          ...at,
+        };
+        made = {
+          id,
+          kind: "call",
+          callee,
+          args: [],
+          typeArgs: [],
+          optional: false,
+          ...at,
+        };
+      } else if (use === "whole") {
+        made = {
+          id,
+          kind: "template",
+          quasis: ["", ""],
+          raw: ["", ""],
+          exprs: [read],
+          ...at,
+        };
+      } else if (use === "fields") {
+        const spread: ObjectProp = {
+          id: partId,
+          kind: "spread",
+          value: read,
+          ...at,
+        };
+        made = { id, kind: "object", props: [spread], ...at };
+      } else {
+        const spread: Expr = {
+          id: partId,
+          kind: "spread",
+          value: read,
+          ...at,
+        };
+        made = { id, kind: "array", elements: [spread], ...at };
+      }
+      const tried = renumberExpr(cloneExpr(made), () =>
+        nextId(this.host.cx.tables.ids),
+      );
+      this.exprs().value(tried);
+      return made;
+    } catch {
+      // It stays lent, and an error of its own is reported where it is checked.
+      return undefined;
+    }
   }
 
   // Whether what runs before the statement goes on could change what `e` reads, by a variable they
@@ -822,10 +938,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     if (root.kind === "ident") {
       const local = this.host.lookup(root.name, undefined);
       if (local === undefined) return [];
-      through = isRefType(
-        this.host.cx.tables.typing,
-        this.host.cx.tables.arenas.localOf(local).type,
-      );
+      through = this.byReference(root);
     }
     try {
       if (
@@ -837,7 +950,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const held = this.host.cx.tables.typing.lower(this.referred(type));
       const made = this.host.calls().has(read);
       // A getter may do more than read, so it runs where it is written.
-      if (made && (use === "value" || use === "whole"))
+      const whole = use === "whole" || use === "fields" || use === "elements";
+      if (made && (use === "value" || whole))
         return this.host.cx.tables.typing.holdsRef(type) ? [] : undefined;
       if (!changes && !through && !this.reachesOut(read)) return [];
       if (cheap(this.host.cx.tables.typing, held))
@@ -853,9 +967,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           (early.method === undefined || this.changedBy(held, early.method)))
       )
         return [];
-      return changes && (use === "whole" || read.kind !== "ident")
-        ? [read]
-        : [];
+      return changes && (whole || read.kind !== "ident") ? [read] : [];
     } catch {
       // Where the expression itself is checked, its error is reported.
       return [];
@@ -889,7 +1001,13 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       )
         runs = true;
     });
-    if (!runs && !changes) return [];
+    // What is read through a reference may change under a name the pause doesn't write.
+    if (
+      !runs &&
+      !changes &&
+      !placesIn(read).some((p) => this.byReference(rootOf(p)))
+    )
+      return [];
     // A closure is checked once, where it is.
     if (!closures) {
       try {
@@ -956,6 +1074,19 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       at = cloneExpr(belowOf(at));
     }
     return at;
+  }
+
+  // Whether a path's root is a variable holding a reference.
+  private byReference(this: Mut<this>, root: Ref<Expr>): boolean {
+    if (root.kind !== "ident") return false;
+    const local = this.host.lookup(root.name, undefined);
+    return (
+      local !== undefined &&
+      isRefType(
+        this.host.cx.tables.typing,
+        this.host.cx.tables.arenas.localOf(local).type,
+      )
+    );
   }
 
   // Whether a checked path goes through a reference or a value others may share.

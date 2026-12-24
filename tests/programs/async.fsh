@@ -1882,7 +1882,7 @@ async function main() {
   console.log(shown(c.on ? a : b, await off(c)));
 }
 // case: async_clears_what_a_choice_falls_back_from
-// error: 'h.v' is read before this pause, as JavaScript reads it, so it can't change or move until then
+// expect: [ 1, 1 ]
 type H = { v: { xs: i64[] } | null };
 async function clear(h: Mut<H>): Promise<i64> {
   h.v = null;
@@ -1892,6 +1892,266 @@ async function main() {
   let h: H = { v: { xs: [1] } };
   const d = { xs: [2] };
   console.log([...(h.v ?? d).xs, await clear(h)]);
+}
+// case: async_spreads_a_value_its_await_changes
+// expect: first 2 changed
+// expect: [ 'a', 'b', 'x1' ] 3
+// expect: [ 'a', 'b', 'x1', 'x2', 'y' ]
+// expect: [ 'k', 's2' ]
+// expect: inner 7
+// expect: 2
+type O = { name: string; n: i64 };
+class Store {
+  o: O = { name: "first", n: 1 };
+  other: O | null = null;
+  inner: { o: O; xs: string[] } = { o: { name: "inner", n: 7 }, xs: ["k"] };
+  xs: string[] = ["a", "b"];
+  many: string[] | null = null;
+  all: O[] = [{ name: "z", n: 0 }];
+  count: i64 = 0;
+  async change(this: Mut<this>): Promise<string> {
+    this.count += 1;
+    this.o = { name: "changed", n: 9 };
+    this.xs.push("x" + String(this.count));
+    this.all = [];
+    return "s" + String(this.count);
+  }
+  async clear(this: Mut<this>): Promise<string> {
+    this.inner.xs = [];
+    this.inner.o.name = "gone";
+    return await this.change();
+  }
+  async copied(this: Mut<this>): Promise<O> {
+    return { ...this.o, n: (await this.change()).length as i64 };
+  }
+}
+async function next(s: Mut<Store>): Promise<string> {
+  await s.change();
+  return "x" + String(s.count);
+}
+function counted(...all: O[]): i64 {
+  return all.length as i64;
+}
+async function main() {
+  let a = new Store();
+  const o = await a.copied();
+  console.log(o.name, o.n, a.o.name);
+  let b = new Store();
+  console.log([...b.xs, await next(b)], b.xs.length);
+  console.log([...b.xs, await next(b), "y"]);
+  let c = new Store();
+  c.count = 1;
+  console.log([...(c.many ?? c.inner.xs), await c.clear()]);
+  let d = new Store();
+  const e = { ...(d.other ?? d.inner.o), by: await d.clear() };
+  console.log(e.name, e.n);
+  let f = new Store();
+  console.log(counted(...f.all, { name: await f.change(), n: 1 }));
+}
+// case: async_lends_a_copy_of_what_it_chose
+// expect: first k
+// expect: first k
+// expect: 1 k
+// expect: first k
+// expect: second k
+type O = { name: string };
+class Store {
+  o: O = { name: "first" };
+  other: O | null = null;
+  xs: O[] = [{ name: "x" }];
+  many: O[] | null = null;
+  n: i64 = 0;
+  async change(this: Mut<this>): Promise<string> {
+    this.o = { name: "changed" };
+    this.other = null;
+    this.xs = [];
+    return "k";
+  }
+}
+class Label {
+  text: string;
+  constructor(o: Ref<O>, by: string) {
+    this.text = o.name + " " + by;
+  }
+}
+function show(o: Ref<O>, by: string): void {
+  console.log(o.name, by);
+}
+function size(xs: Ref<O[]>, by: string): void {
+  console.log(xs.length, by);
+}
+async function main() {
+  let a = new Store();
+  show(a.other ?? a.o, await a.change());
+  let b = new Store();
+  show(
+    match (b.n) {
+      case 1 => b.xs[0],
+      case _ => b.o,
+    },
+    await b.change(),
+  );
+  let c = new Store();
+  size(c.many ?? c.xs, await c.change());
+  let d = new Store();
+  console.log(new Label(d.other ?? d.o, await d.change()).text);
+  let e = new Store();
+  e.other = { name: "second" };
+  show(e.other ?? e.o, await e.change());
+}
+// case: async_reaches_into_what_it_chose
+// expect: first k
+// expect: [ 'a', 'k' ]
+// expect: a 0
+// expect: first k
+// expect: first k
+// expect: first, a, k
+// expect: one k 0
+type O = { name: string };
+class Tag {
+  o: O = { name: "first" };
+  xs: string[] = ["a"];
+  say(by: string): string {
+    return this.o.name + " " + by;
+  }
+}
+class Store {
+  tag: Tag = new Tag();
+  other: Tag | null = null;
+  lent: shared<O> = shared({ name: "one" });
+  spare: shared<O> | null = null;
+  async change(this: Mut<this>): Promise<string> {
+    this.tag.o.name = "changed";
+    this.tag.xs = [];
+    this.lent = shared({ name: "two" });
+    return "k";
+  }
+}
+function show(o: Ref<O>, by: string): void {
+  console.log(o.name, by);
+}
+function shown(o: Ref<shared<O>>, by: string, n: i64): void {
+  console.log(o.name, by, n);
+}
+async function main() {
+  let a = new Store();
+  console.log((a.other ?? a.tag).say(await a.change()));
+  let b = new Store();
+  console.log((b.other ?? b.tag).xs.concat([await b.change()]));
+  let c = new Store();
+  console.log(
+    (c.other ?? c.tag).xs[(await c.change()).length - 1],
+    c.tag.xs.length,
+  );
+  let d = new Store();
+  show((d.other ?? d.tag).o, await d.change());
+  let e = new Store();
+  const on = e.other === null;
+  console.log((on ? e.tag : new Tag()).say(await e.change()));
+  let f = new Store();
+  console.log(`${(f.other ?? f.tag).o.name}, ${f.tag.xs}, ${await f.change()}`);
+  let g = new Store();
+  shown(g.spare ?? g.lent, await g.change(), g.tag.xs.length as i64);
+}
+// case: async_falls_back_to_a_made_value
+// expect: made k
+// expect: kept k kept
+// expect: [ 'm', 'k' ]
+// expect: made
+type O = { name: string };
+type S = { o: O | null; xs: string[] | null };
+function made(): O {
+  return { name: "made" };
+}
+function taken(o: O, by: string): O {
+  return o;
+}
+function letters(): string[] {
+  return ["m"];
+}
+async function next(s: Mut<S>): Promise<string> {
+  s.xs = null;
+  return "k";
+}
+function show(o: Ref<O>, by: string): void {
+  console.log(o.name, by);
+}
+async function main() {
+  let s: S = { o: null, xs: null };
+  show(s.o ?? made(), await next(s));
+  s.o = { name: "kept" };
+  show(s.o ?? made(), (await next(s)) + " " + (s.o?.name ?? "none"));
+  console.log([...(s.xs ?? letters()), await next(s)]);
+  let none: O | null = null;
+  console.log(taken(none ?? made(), await next(s)).name);
+}
+// case: async_tests_through_a_reference_before_an_await
+// expect: true 5
+// expect: small 5
+type Item = { n: i64 };
+type Store = { items: Item[] };
+async function clear(s: Mut<Store>): Promise<i64> {
+  s.items = [];
+  return 5;
+}
+function show(b: boolean, n: i64): void {
+  console.log(b, n);
+}
+async function main() {
+  let s: Store = { items: [{ n: 1 }] };
+  const first: Ref<Item> = s.items[0];
+  show(first.n === 1, await clear(s));
+  let t: Store = { items: [{ n: 1 }] };
+  const other: Ref<Item> = t.items[0];
+  console.log(other.n > 1 ? "large" : "small", await clear(t));
+}
+// case: yield_lends_a_copy_of_what_it_chose
+// expect: 1
+// expect: first 2 changed
+// expect: [ 'a', '3' ] 0
+type O = { name: string };
+class Store {
+  o: O = { name: "first" };
+  other: O | null = null;
+  xs: string[] = ["a"];
+}
+function show(o: Ref<O>, n: i64, now: string): void {
+  console.log(o.name, n, now);
+}
+function change(s: Mut<Store>, n: i64): i64 {
+  s.o = { name: "changed" };
+  s.xs = [];
+  return n;
+}
+function* steps(): Generator<i64, void, i64> {
+  let s = new Store();
+  show(s.other ?? s.o, yield change(s, 1), s.o.name);
+  let t = new Store();
+  console.log([...t.xs, String(yield change(t, 2))], t.xs.length);
+}
+function main() {
+  let it = steps();
+  const at = it.next(0);
+  if (at.done === false) console.log(at.value);
+  it.next(2);
+  it.next(3);
+}
+// case: async_chooses_a_lock_before_an_await
+// error: 'h.held' is read before this pause, as JavaScript reads it, so it can't change or move until then
+class Held {
+  lock: Lock<i64> = new Lock(1);
+}
+type H = { held: Held; other: Held | null };
+async function change(h: Mut<H>): Promise<i64> {
+  h.held = new Held();
+  return 1;
+}
+function shown(held: Ref<Held>, n: i64): i64 {
+  return n;
+}
+async function main() {
+  let h: H = { held: new Held(), other: null };
+  console.log(shown(h.other ?? h.held, await change(h)));
 }
 // case: async_matches_a_value_before_an_await
 // expect: 1 11
