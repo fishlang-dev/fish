@@ -4330,6 +4330,15 @@ export class Typing {
     return this.yieldsOf(held) ?? this.iterableElement(held);
   }
 
+  // Whether an interface is a `Generator<T>`, an `AsyncGenerator<T>` or an `Iterable<T>`.
+  generated(t: Type): boolean {
+    return (
+      this.generatorElement(t) !== undefined ||
+      this.generatorElement(t, true) !== undefined ||
+      this.iterableElement(t) !== undefined
+    );
+  }
+
   // What a `Generator<T>`, or with `async` an `AsyncGenerator<T>`, yields, when the interface is one.
   generatorElement(t: Type, async = false): Type | undefined {
     return this.kindOf(t) === "interface"

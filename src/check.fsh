@@ -7853,18 +7853,31 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       generatorType !== undefined && this.state.declared !== undefined
         ? this.cx.tables.typing.generatorReturns(this.state.declared)
         : undefined;
-    this.state.returned = declaredReturns;
-    if (generatorType !== undefined && declaredReturns !== undefined) {
+    // One yielding or returning an interface gives its one concrete type, read from the body.
+    const yieldedTrait = this.state.yielded;
+    if (yieldedTrait !== undefined && this.cx.isInterface(yieldedTrait)) {
+      this.state.yieldedTrait = yieldedTrait as InterfaceType;
+      this.state.yielded = undefined;
+    }
+    this.state.returnedTrait =
+      declaredReturns !== undefined && this.cx.isInterface(declaredReturns)
+        ? (declaredReturns as InterfaceType)
+        : undefined;
+    this.state.returned =
+      this.state.returnedTrait === undefined ? declaredReturns : undefined;
+    const returnsNow = this.state.returned;
+    if (generatorType !== undefined && returnsNow !== undefined) {
       const returns = this.instance().concrete
-        ? this.cx.tables.typing.lowerKeepingBrands(declaredReturns)
-        : declaredReturns;
+        ? this.cx.tables.typing.lowerKeepingBrands(returnsNow)
+        : returnsNow;
       const r = { ...this.cx.tables.typing.rec(generatorType), returns };
       this.cx.tables.typing.setRec(generatorType, r);
     }
     if (
       generatorType !== undefined &&
       this.state.declared !== undefined &&
-      this.state.yielded === undefined
+      this.state.yielded === undefined &&
+      this.state.yieldedTrait === undefined
     )
       throw catalogued(
         "E0606",
@@ -8991,11 +9004,18 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const generatorType = this.state.generatorType;
     if (generatorType !== undefined) {
       const yielded = this.state.yielded;
+      const trait = this.state.yieldedTrait;
       if (yielded === undefined)
         throw catalogued(
           "E0606",
-          "check.generatorNeverYields",
-          [this.state.generatorName],
+          trait === undefined
+            ? "check.generatorNeverYields"
+            : "check.generatorNeverYieldsOne",
+          [
+            trait === undefined
+              ? this.state.generatorName
+              : this.cx.tables.typing.show(trait),
+          ],
           this.returnSpan().start,
           this.returnSpan().end,
         );
@@ -9004,6 +9024,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       r.yields = this.instance().concrete
         ? this.cx.tables.typing.lowerKeepingBrands(yielded)
         : yielded;
+      const returned = this.state.returned;
+      if (this.state.returnedTrait !== undefined && returned !== undefined)
+        r.returns = this.instance().concrete
+          ? this.cx.tables.typing.lowerKeepingBrands(returned)
+          : returned;
       r.params = this.f().params.map((p, i): Field => ({
         name: paramName(p),
         type: this.state.params[i as usize]!,
@@ -9128,7 +9153,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (
       (this.state.generatorType === undefined
         ? gives !== "void"
-        : this.state.returned !== undefined) &&
+        : this.state.returned !== undefined ||
+          this.state.returnedTrait !== undefined) &&
       !alwaysReturns(
         this.statementsHere(),
         this.cx.broken,

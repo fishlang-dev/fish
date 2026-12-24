@@ -913,3 +913,40 @@ async function main() {
 // expect: b b
 // expect: a1
 // expect: b
+// case: async_generator_and_generator_nested
+async function* slow(at: string): AsyncGenerator<string> {
+  yield at + 1;
+  await sleep(1);
+  yield at + 2;
+}
+function* fast(at: string): Generator<string> {
+  yield at + 1;
+}
+function* syncOfAsync(): Generator<AsyncGenerator<string>> {
+  yield slow("a");
+}
+async function* asyncOfSync(): AsyncGenerator<Generator<string>> {
+  yield fast("b");
+  await sleep(1);
+  yield fast("c");
+}
+async function* asyncOfAsync(): AsyncGenerator<AsyncGenerator<string>> {
+  yield slow("d");
+  yield slow("e");
+}
+async function main(): Promise<void> {
+  for (const g of syncOfAsync()) for await (const w of g) console.log(w);
+  for await (const g of asyncOfSync()) for (const w of g) console.log(w);
+  for await (const g of asyncOfAsync()) {
+    for await (const w of g) {
+      console.log(w);
+      break;
+    }
+  }
+}
+// expect: a1
+// expect: a2
+// expect: b1
+// expect: c1
+// expect: d1
+// expect: e1
