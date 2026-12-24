@@ -1,15 +1,19 @@
 // HTTP/2, in the server and fetch alike: frames, HPACK and flow control, per RFC 9113 and 7541.
 // A HPACK integer, or text, and the index just past it.
 type __h2Int = { value: i64; next: usize };
-type __h2Text = { value: string; next: usize };
+type __h2Text = { value: string; size: i64; next: usize };
 // What a connection's responders share with its reader: the peer's send windows by stream, the
 // connection's under 0, the largest frame and the initial window the peer's settings give, and
-// how many streams are being answered.
+// how many streams are being answered. opened is when the peer last widened a window, answered when
+// the last answer ended, and wait serve's writeTimeout.
 type __h2State = {
   windows: Lock<Map<i64, i64>>;
   frame: Atomic<i64>;
   initial: Atomic<i64>;
   active: Atomic<i64>;
+  opened: Atomic<i64>;
+  answered: Atomic<i64>;
+  wait: i64;
 };
 // A response read from one stream: its status, headers, body and any trailers.
 type __h2Reply = {
@@ -19,18 +23,44 @@ type __h2Reply = {
   trailers: Headers;
 };
 
+// How often a peer may send frames that ask for nothing, or whose work is thrown away: 100,000 in
+// ten seconds, which no client keeping a connection alive or measuring it comes near.
+class Http2Pace {
+  since: i64 = nowMs();
+  spent: i64 = 0;
+
+  // Counts cost frames, and says whether that is too many.
+  over(this: Mut<this>, cost: i64): boolean {
+    if (cost === 0) return false;
+    const now = nowMs();
+    if (now - this.since > 10000) {
+      this.since = now;
+      this.spent = 0;
+    }
+    this.spent += cost;
+    return this.spent > 100000;
+  }
+}
+
 // One connection's HPACK decoder: the dynamic table, oldest first, and the Huffman code, keyed
-// by its length times 2^32 plus its bits.
+// by its length times 2^32 plus its bits. most is the largest header list it gives, counting 32
+// bytes a field beside its text as SETTINGS_MAX_HEADER_LIST_SIZE does, and over whether the last
+// block went past it.
 class Http2Hpack {
   names: string[] = [];
+  nameSizes: i64[] = [];
   values: string[] = [];
   sizes: i64[] = [];
   size: i64 = 0;
   max: i64 = 4096;
+  most: i64;
+  listed: i64 = 0;
+  over: boolean = false;
   statics: string[];
   codes: Map<i64, i64> = new Map();
 
-  constructor() {
+  constructor(most: i64) {
+    this.most = most;
     this.statics = Http2.statics();
     const codes = Http2.huffmanCodes();
     const lengths = Http2.huffmanLengths();
@@ -40,10 +70,13 @@ class Http2Hpack {
   }
 
   // A header block's fields as name then value, or null when it isn't valid HPACK. A table size
-  // update may not go past limit, the size this side's settings allow.
+  // update may not go past limit, the size this side's settings allow. Past most the fields are
+  // left out but still read, since later blocks lean on what this one adds to the table.
   decode(this: Mut<this>, block: Ref<u8[]>, limit: i64): string[] | null {
     let out: string[] = [];
     let at: usize = 0;
+    this.listed = 0;
+    this.over = false;
     while (at < block.length) {
       const b = block[at] as i64;
       if ((b & 128) !== 0) {
@@ -51,8 +84,7 @@ class Http2Hpack {
         if (n === null) return null;
         const f = this.field(n.value);
         if (f === null) return null;
-        out.push(f[0]);
-        out.push(f[1]);
+        this.list(out, f[0], f[1]);
         at = n.next;
       } else if ((b & 224) === 32) {
         const n = Http2.integer(block, at, 5);
@@ -65,26 +97,42 @@ class Http2Hpack {
         const n = Http2.integer(block, at, indexing ? 6 : 4);
         if (n === null) return null;
         let name = "";
+        let size: i64 = 0;
         let next = n.next;
         if (n.value === 0) {
           const s = this.text(block, next);
           if (s === null) return null;
           name = s.value;
+          size = s.size;
           next = s.next;
         } else {
           const f = this.field(n.value);
           if (f === null) return null;
           name = f[0];
+          size =
+            n.value <= 61
+              ? (name.length as i64)
+              : this.nameSizes[
+                  this.names.length - 1 - ((n.value - 62) as usize)
+                ];
         }
         const v = this.text(block, next);
         if (v === null) return null;
-        out.push(name);
-        out.push(v.value);
-        if (indexing) this.add(name, v.value);
+        this.list(out, name, v.value);
+        if (indexing) this.add(name, size, v.value, v.size);
         at = v.next;
       }
     }
     return out;
+  }
+
+  list(this: Mut<this>, out: Mut<string[]>, name: string, value: string) {
+    if (this.over) return;
+    this.listed += ((name.length + value.length) as i64) + 32;
+    this.over = this.listed > this.most;
+    if (this.over) return;
+    out.push(name);
+    out.push(value);
   }
 
   // The name and value at a table index: the static table's 61, then the dynamic table newest first.
@@ -101,11 +149,16 @@ class Http2Hpack {
     return [this.names[at], this.values[at]];
   }
 
-  add(this: Mut<this>, name: string, value: string) {
-    const size =
-      ((new TextEncoder().encode(name).length +
-        new TextEncoder().encode(value).length) as i64) + 32;
+  add(
+    this: Mut<this>,
+    name: string,
+    nameSize: i64,
+    value: string,
+    valueSize: i64,
+  ) {
+    const size = nameSize + valueSize + 32;
     this.names.push(name);
+    this.nameSizes.push(nameSize);
     this.values.push(value);
     this.sizes.push(size);
     this.size += size;
@@ -119,6 +172,7 @@ class Http2Hpack {
       const gone = this.sizes.shift();
       if (gone !== null) this.size -= gone;
       this.names.shift();
+      this.nameSizes.shift();
       this.values.shift();
     }
   }
@@ -133,10 +187,14 @@ class Http2Hpack {
     if (end > block.length) return null;
     let raw: u8[] = [];
     for (let i = n.next; i < end; i++) raw.push(block[i]);
-    if (!huffman) return { value: new TextDecoder().decode(raw), next: end };
+    if (!huffman) {
+      const size = raw.length as i64;
+      return { value: new TextDecoder().decode(raw), size: size, next: end };
+    }
     const decoded = this.unhuffman(raw);
     if (decoded === null) return null;
-    return { value: new TextDecoder().decode(decoded), next: end };
+    const size = decoded.length as i64;
+    return { value: new TextDecoder().decode(decoded), size: size, next: end };
   }
 
   // Huffman-coded bytes decoded a bit at a time, or null when they hold the EOS code or end in
@@ -165,12 +223,15 @@ class Http2Hpack {
 }
 
 // A stream a client opened on a connection the server reads: its header block until it ends,
-// then its fields, its body so far, and the signal its request carries.
+// then its fields, its body so far, and the signal its request carries. room is what the window
+// this side gave it still allows, and owed what its body has used and not been given back.
 class Http2Stream {
   id: i64;
   block: u8[] = [];
   fields: string[] = [];
   body: u8[] = [];
+  room: i64 = 65535;
+  owed: i64 = 0;
   headed: boolean = false;
   ended: boolean = false;
   client: AbortController = new AbortController();
@@ -543,10 +604,8 @@ class Http2 {
     const kind = buffer[3] as i64;
     const flags = buffer[4] as i64;
     const id = Http2.u32(buffer, 5) & 2147483647;
-    const rest = buffer.splice(9 + length);
-    const payload = buffer.splice(9);
-    buffer.splice(0);
-    for (const b of rest) buffer.push(b);
+    buffer.splice(0, 9);
+    const payload = buffer.splice(0, length);
     return { kind: kind, flags: flags, id: id, payload: payload };
   }
 
@@ -558,6 +617,42 @@ class Http2 {
     );
   }
 
+  // The error code for a frame whose stream or length its type doesn't allow, or 0, so what reads
+  // a payload after this finds the bytes it needs.
+  static fault(kind: i64, flags: i64, id: i64, length: i64): i64 {
+    const single = kind === 4 || kind === 6 || kind === 7;
+    if (single ? id !== 0 : id === 0 && (kind <= 3 || kind === 9)) return 1;
+    if (kind === 2) return length === 5 ? 0 : 6;
+    if (kind === 3 || kind === 8) return length === 4 ? 0 : 6;
+    if (kind === 4) {
+      const right = (flags & 1) !== 0 ? length === 0 : length % 6 === 0;
+      return right ? 0 : 6;
+    }
+    if (kind === 6) return length === 8 ? 0 : 6;
+    if (kind === 7) return length >= 8 ? 0 : 6;
+    return 0;
+  }
+
+  // What a frame counts for against Http2Pace: nothing when it carries or ends something, or
+  // widens a window, 20 for a stream reset, whose request may have been started, and else 1.
+  static cost(kind: i64, flags: i64, payload: Ref<u8[]>): i64 {
+    if (kind === 1 || kind === 8) return 0;
+    if (kind === 3) return 20;
+    if (kind !== 0 && kind !== 9) return 1;
+    if ((flags & (kind === 0 ? 1 : 4)) !== 0) return 0;
+    let size = payload.length as i64;
+    if (kind === 0 && (flags & 8) !== 0 && size > 0)
+      size -= 1 + (payload[0] as i64);
+    return size > 0 ? 0 : 1;
+  }
+
+  // Ends a stream here: it no longer counts as open, and nothing more is sent within its window.
+  static forget(state: Ref<shared<__h2State>>, id: i64) {
+    state.windows.update((w) => {
+      w.delete(id);
+    });
+  }
+
   // Writes what a connection's streams queue, in order, so frames never interleave. A write that
   // fails, or takes the client longer than serve's writeTimeout to read, ends the writing, though
   // what is queued is still taken so no sender waits.
@@ -565,6 +660,7 @@ class Http2 {
     conn: TcpStream,
     out: Channel<u8[]>,
     wait: i64,
+    gone: AbortController,
   ): Promise<void> {
     let failed = false;
     while (true) {
@@ -575,6 +671,8 @@ class Http2 {
         await Http1.writeWithin(conn, frame, wait);
       } catch (e) {
         failed = true;
+        gone.abort();
+        conn.shutdown("both");
       }
     }
   }
@@ -594,7 +692,8 @@ class Http2 {
   }
 
   // Sends bytes as DATA frames within the peer's windows for the connection and the stream,
-  // waiting while either is shut. False once the stream was reset or the connection went.
+  // waiting while either is shut. False once the stream was reset, the connection went, or the
+  // client let serve's writeTimeout pass without widening any window, which resets the stream.
   // ponytail: a shut window is polled every millisecond; a waker per stream would wake at once.
   static async data(
     out: Ref<Channel<u8[]>>,
@@ -611,6 +710,7 @@ class Http2 {
       return sent;
     }
     let at: i64 = 0;
+    let shut: i64 = 0;
     while (at < n) {
       if (gone.aborted) return false;
       const most = state.frame.load();
@@ -630,9 +730,20 @@ class Http2 {
       });
       if (take < 0) return false;
       if (take === 0) {
+        const now = nowMs();
+        if (shut === 0) shut = now;
+        const opened = state.opened.load();
+        if (
+          state.wait > 0 &&
+          now - (opened > shut ? opened : shut) > state.wait
+        ) {
+          await Http2.queue(out, Http2.reset(id, 8), gone);
+          return false;
+        }
         await sleep(1);
         continue;
       }
+      shut = 0;
       let chunk: u8[] = [];
       chunk.reserve(take);
       for (let i = at; i < at + take; i++) chunk.push(payload[i as usize]);
@@ -647,7 +758,8 @@ class Http2 {
     return true;
   }
 
-  // Ends a stream's response: with its trailers as a last HEADERS when it has them, else an empty DATA.
+  // Ends a stream's response: with its trailers as a last HEADERS when it has them, else an empty
+  // DATA. The stream is closed here first, since a client may open another as soon as it has the end.
   static async finish(
     out: Ref<Channel<u8[]>>,
     state: Ref<shared<__h2State>>,
@@ -655,6 +767,7 @@ class Http2 {
     res: Ref<Response>,
     gone: Ref<AbortSignal>,
   ): Promise<void> {
+    Http2.forget(state, id);
     const trailers = res.__trailers();
     if (trailers === null) {
       const none: u8[] = [];
@@ -751,7 +864,9 @@ class Http2 {
 
   // Serves one HTTP/2 connection whose client has sent the preface's first bytes: streams are
   // read here and each request answered by a task of its own, through one writer. With no stream
-  // open the connection closes after idleTimeout; when the server stops it says GOAWAY, lets the
+  // open the connection closes after idleTimeout; a header block must be whole within
+  // headerTimeout, and while requests are still arriving, no gap between their frames may be longer
+  // than idleTimeout, or each gets a 408. When the server stops it says GOAWAY, lets the
   // streams being answered finish for a second, and closes.
   static async serve(
     conn: TcpStream,
@@ -762,21 +877,12 @@ class Http2 {
     limits: __serveLimits,
   ): Promise<void> throws IoError {
     let buffer = start;
-    while ((buffer.length as i64) < 24) {
-      const got = await Http1.readBy(
-        conn,
-        stop,
-        Http1.after(limits.headerTimeout),
-      );
-      if (got === null || got.length === 0) return;
-      for (const b of got) buffer.push(b);
-    }
+    const by = Http1.after(limits.headerTimeout);
+    const begun = await Http2.fill(conn, buffer, 24, stop, by);
+    if (begun !== 1) return;
     if (!Http2.prefaceSoFar(buffer)) return;
     buffer = buffer.splice(24);
     const out = new Channel<u8[]>(64);
-    const writing = spawn(
-      Http2.writer(conn.clone(), out.clone(), limits.writeTimeout),
-    );
     let windows = new Map<i64, i64>();
     windows.set(0, 65535);
     const state = shared<__h2State>({
@@ -784,10 +890,24 @@ class Http2 {
       frame: new Atomic(16384),
       initial: new Atomic(65535),
       active: new Atomic(0),
+      opened: new Atomic(0),
+      answered: new Atomic(0),
+      wait: limits.writeTimeout,
     });
     const gone = new AbortController();
     const going = gone.signal.clone();
-    const settings: i64[] = [3, 100];
+    const writing = spawn(
+      Http2.writer(
+        conn.clone(),
+        out.clone(),
+        limits.writeTimeout,
+        gone.clone(),
+      ),
+    );
+    // The most a setting's 32 bits hold.
+    const most =
+      limits.maxHeaderSize < 4294967295 ? limits.maxHeaderSize : 4294967295;
+    const settings: i64[] = [3, 100, 6, most];
     await Http2.queue(out, Http2.settings(settings), going);
     await Http2.read(
       conn,
@@ -823,25 +943,49 @@ class Http2 {
     gone: AbortSignal,
   ): Promise<void> throws IoError {
     let buffer = start;
-    let hpack = new Http2Hpack();
+    let hpack = new Http2Hpack(limits.maxHeaderSize);
+    let pace = new Http2Pace();
     let streams: Http2Stream[] = [];
     let last: i64 = 0;
-    // The stream whose header block CONTINUATION frames go on, and whether its HEADERS ended it.
+    // The stream whose header block CONTINUATION frames go on, whether its HEADERS ended it, and
+    // when the block must be whole.
     let continuing: i64 = 0;
     let continuingEnds = false;
+    let headBy: i64 = 0;
     let code: i64 = 0;
+    // What DATA frames have used of the connection's window since it was last given back.
+    let owed: i64 = 0;
+    // When reading went on after the last frame, and after the last that brought a request further.
+    let heard: i64 = 0;
+    let moved: i64 = 0;
+    let taken = true;
+    let brought = false;
     while (true) {
-      // Streams answered and gone from the windows are dropped.
-      let kept: Http2Stream[] = [];
-      while (streams.length > 0) {
-        const s = streams.pop()!;
-        const id = s.id;
-        if (!s.ended || state.windows.update((w) => w.has(id))) kept.push(s);
+      const arriving = await Http2.grant(streams, out, gone);
+      const answering = state.active.load() > 0;
+      const now = nowMs();
+      if (taken) heard = now;
+      if (brought) moved = now;
+      taken = false;
+      brought = false;
+      let deadline: i64 = 0;
+      if (continuing !== 0) deadline = headBy;
+      else if (limits.idleTimeout > 0) {
+        // An answer may end while this waits, so waiting beside one also stops to look again.
+        const ended = state.answered.load();
+        if (arriving) deadline = moved;
+        else if (answering) deadline = now;
+        else deadline = ended > heard ? ended : heard;
+        deadline += limits.idleTimeout;
       }
-      streams = kept;
-      const idle = streams.length === 0 && state.active.load() === 0;
-      const deadline = idle ? Http1.after(limits.idleTimeout) : 0;
       const head = await Http2.fill(conn, buffer, 9, stop, deadline);
+      if (head < 0 && continuing === 0 && (arriving || answering)) {
+        if (arriving)
+          for (let i: usize = 0; i < streams.length; i++)
+            if (!streams[i].ended)
+              await Http2.refuse(streams, i as i64, out, state, gone, 408);
+        continue;
+      }
       if (head !== 1) break;
       const length = Http2.frameLength(buffer);
       if (length > 16384) {
@@ -857,32 +1001,43 @@ class Http2 {
       );
       if (whole !== 1) break;
       const f = Http2.take(buffer);
+      taken = true;
       if (continuing !== 0 && (f.kind !== 9 || f.id !== continuing)) {
         code = 1;
         break;
       }
+      code = Http2.fault(f.kind, f.flags, f.id, length);
+      if (code !== 0) break;
+      if (pace.over(Http2.cost(f.kind, f.flags, f.payload))) {
+        code = 11;
+        break;
+      }
       if (f.kind === 0) {
         // DATA: counted against the windows whether or not its stream still wants it.
-        if (length > 0)
-          await Http2.queue(out, Http2.windowUpdate(0, length), gone);
+        owed += length;
+        if (owed >= 32768) {
+          await Http2.queue(out, Http2.windowUpdate(0, owed), gone);
+          owed = 0;
+        }
         const at = Http2.find(streams, f.id);
         const data = Http2.unpadded(f.payload, f.flags, false);
         if (data === null) {
           code = 1;
           break;
         }
-        if (
-          at < 0 ||
-          !streams[at as usize].headed ||
-          streams[at as usize].ended
-        ) {
-          if (f.id > last || f.id === 0) {
+        if (at < 0 || streams[at as usize].ended) {
+          if (f.id > last) {
             code = 1;
             break;
           }
           continue;
         }
-        const end = (f.flags & 1) !== 0;
+        streams[at as usize].room -= length;
+        streams[at as usize].owed += length;
+        if (streams[at as usize].room < 0) {
+          code = 3;
+          break;
+        }
         if (
           ((streams[at as usize].body.length + data.length) as i64) >
           limits.maxBodySize
@@ -890,8 +1045,9 @@ class Http2 {
           await Http2.refuse(streams, at, out, state, gone, 413);
           continue;
         }
-        for (const b of data) streams[at as usize].body.push(b);
-        if (end)
+        if (data.length > 0) brought = true;
+        Http1.append(streams[at as usize].body, data);
+        if ((f.flags & 1) !== 0)
           await Http2.dispatch(
             streams,
             at,
@@ -902,11 +1058,9 @@ class Http2 {
             state,
             gone,
           );
-        else if (length > 0)
-          await Http2.queue(out, Http2.windowUpdate(f.id, length), gone);
       } else if (f.kind === 1 || f.kind === 9) {
         const opening = f.kind === 1;
-        if (f.id === 0 || f.id % 2 === 0 || (!opening && continuing === 0)) {
+        if (f.id % 2 === 0 || (!opening && continuing === 0)) {
           code = 1;
           break;
         }
@@ -920,23 +1074,29 @@ class Http2 {
         let at = Http2.find(streams, f.id);
         if (opening) {
           if (at < 0) {
-            if (f.id <= last) {
-              code = 1;
-              break;
-            }
-            last = f.id;
+            Http2.prune(streams, state);
             streams.push(new Http2Stream(f.id));
             at = (streams.length as i64) - 1;
-            const initial = state.initial.load();
-            const id = f.id;
-            state.windows.update((w) => {
-              w.set(id, initial);
-            });
+            if (f.id > last) {
+              last = f.id;
+              const initial = state.initial.load();
+              const id = f.id;
+              state.windows.update((w) => {
+                w.set(id, initial);
+              });
+            } else {
+              // The trailers of a request refused before its client had sent them all. They are
+              // read, as the header table needs, and answered with nothing.
+              streams[at as usize].headed = true;
+              streams[at as usize].ended = true;
+            }
           }
           continuingEnds = (f.flags & 1) !== 0;
+          headBy = Http1.after(limits.headerTimeout);
         }
-        for (const b of fragment) streams[at as usize].block.push(b);
-        if ((streams[at as usize].block.length as i64) > 65536) {
+        Http1.append(streams[at as usize].block, fragment);
+        const size = streams[at as usize].block.length as i64;
+        if (size > 65536 && size > limits.maxHeaderSize) {
           code = 11;
           break;
         }
@@ -955,20 +1115,31 @@ class Http2 {
         if (!streams[at as usize].headed) {
           streams[at as usize].fields = fields;
           streams[at as usize].headed = true;
-          if (stop.aborted || state.active.load() >= 100) {
+          // Handlers whose clients reset their streams still run, so they have a limit of their own.
+          const open = state.windows.update((w) => w.size as i64) - 1;
+          if (stop.aborted || open > 100 || state.active.load() >= 200) {
             streams[at as usize].ended = true;
-            const id = f.id;
-            state.windows.update((w) => {
-              w.delete(id);
-            });
+            Http2.forget(state, f.id);
             await Http2.queue(out, Http2.reset(f.id, 7), gone);
+            if (pace.over(20)) {
+              code = 11;
+              break;
+            }
             continue;
           }
+          brought = true;
         } else if (!continuingEnds) {
           code = 1;
           break;
         }
-        if (continuingEnds && !streams[at as usize].ended)
+        if (streams[at as usize].ended) {
+          if (pace.over(20)) {
+            code = 11;
+            break;
+          }
+        } else if (hpack.over)
+          await Http2.refuse(streams, at, out, state, gone, 431);
+        else if (continuingEnds)
           await Http2.dispatch(
             streams,
             at,
@@ -980,21 +1151,20 @@ class Http2 {
             gone,
           );
       } else if (f.kind === 3) {
+        if (f.id > last) {
+          code = 1;
+          break;
+        }
+        Http2.prune(streams, state);
         const at = Http2.find(streams, f.id);
         if (at >= 0) {
           streams[at as usize].client.abort();
-          streams[at as usize].ended = true;
+          streams.splice(at, 1);
         }
-        const id = f.id;
-        state.windows.update((w) => {
-          w.delete(id);
-        });
+        Http2.forget(state, f.id);
       } else if (f.kind === 4) {
         if ((f.flags & 1) !== 0) continue;
-        if (f.id !== 0 || length % 6 !== 0) {
-          code = 6;
-          break;
-        }
+        let initial: i64 = -1;
         for (let i: usize = 0; i + 5 < f.payload.length; i += 6) {
           const key = ((f.payload[i] as i64) << 8) | (f.payload[i + 1] as i64);
           const value = Http2.u32(f.payload, i + 2);
@@ -1003,41 +1173,45 @@ class Http2 {
               code = 3;
               break;
             }
-            const delta = value - state.initial.exchange(value);
-            state.windows.update((w) => {
-              for (const k of w.keys())
-                if (k !== 0) w.set(k, w.get(k)! + delta);
-            });
+            initial = value;
           } else if (key === 5) {
             if (value < 16384 || value > 16777215) {
               code = 1;
               break;
             }
-            state.frame.store(value);
+            // Larger frames gain nothing, and 64 of them may be queued.
+            state.frame.store(value < 65536 ? value : 65536);
           }
         }
         if (code !== 0) break;
+        // Applied once a frame, since one may repeat the setting thousands of times.
+        if (initial >= 0) {
+          const delta = initial - state.initial.exchange(initial);
+          state.windows.update((w) => {
+            for (const k of w.keys()) if (k !== 0) w.set(k, w.get(k)! + delta);
+          });
+          if (delta > 0) state.opened.store(nowMs());
+        }
         await Http2.queue(out, Http2.frame(4, 1, 0, []), gone);
       } else if (f.kind === 6) {
-        if (length !== 8) {
-          code = 6;
-          break;
-        }
         if ((f.flags & 1) === 0)
           await Http2.queue(out, Http2.frame(6, 1, 0, f.payload), gone);
       } else if (f.kind === 7) {
         break;
       } else if (f.kind === 8) {
-        if (length !== 4) {
-          code = 6;
-          break;
-        }
         const n = Http2.u32(f.payload, 0) & 2147483647;
         const id = f.id;
-        state.windows.update((w) => {
-          const now = w.get(id);
-          if (now !== null) w.set(id, now + n);
+        const now = state.windows.update((w): i64 => {
+          const had = w.get(id);
+          if (had === null) return 0;
+          w.set(id, had + n);
+          return had + n;
         });
+        if (now > 2147483647) {
+          code = 3;
+          break;
+        }
+        if (n > 0) state.opened.store(nowMs());
       } else if (f.kind === 5) {
         code = 1;
         break;
@@ -1045,8 +1219,47 @@ class Http2 {
     }
     // A client gone, or a protocol error, ends every stream's request; a server stopping lets
     // those being answered finish.
+    Http2.prune(streams, state);
     if (code !== 0 || !stop.aborted) for (const s of streams) s.client.abort();
     await Http2.queue(out, Http2.goaway(last, code), gone);
+  }
+
+  // Drops the streams that are over: refused, or answered to the end.
+  static prune(streams: Mut<Http2Stream[]>, state: Ref<shared<__h2State>>) {
+    for (let i = (streams.length as i64) - 1; i >= 0; i--) {
+      const id = streams[i as usize].id;
+      if (streams[i as usize].ended && !state.windows.update((w) => w.has(id)))
+        streams.splice(i, 1);
+    }
+  }
+
+  // Whether any request is still arriving, after giving those back the window their bodies have
+  // used. While they hold over 128 MiB between them only the largest gets its back, so one
+  // connection can't fill memory with bodies it never ends, and yet one can always end.
+  static async grant(
+    streams: Mut<Http2Stream[]>,
+    out: Ref<Channel<u8[]>>,
+    gone: Ref<AbortSignal>,
+  ): Promise<boolean> {
+    let held: i64 = 0;
+    let largest: i64 = -1;
+    for (let i: usize = 0; i < streams.length; i++) {
+      if (streams[i].ended) continue;
+      const size = streams[i].body.length;
+      held += size as i64;
+      if (largest < 0 || size > streams[largest as usize].body.length)
+        largest = i as i64;
+    }
+    for (let i: usize = 0; i < streams.length; i++) {
+      const n = streams[i].owed;
+      // Given back by the half, not for each frame, which may bring a single byte.
+      if (streams[i].ended || n < 32768) continue;
+      if (held > 134217728 && (i as i64) !== largest) continue;
+      streams[i].room += n;
+      streams[i].owed = 0;
+      await Http2.queue(out, Http2.windowUpdate(streams[i].id, n), gone);
+    }
+    return largest >= 0;
   }
 
   static find(streams: Ref<Http2Stream[]>, id: i64): i64 {
@@ -1083,10 +1296,9 @@ class Http2 {
     status: i64,
   ): Promise<void> {
     streams[at as usize].ended = true;
+    streams[at as usize].body = [];
     const id = streams[at as usize].id;
-    state.windows.update((w) => {
-      w.delete(id);
-    });
+    Http2.forget(state, id);
     let block: u8[] = [];
     Http2.putStatus(block, status);
     await Http2.queue(
@@ -1116,10 +1328,9 @@ class Http2 {
       limits.secure,
       streams[at as usize].client.signal.clone(),
     );
+    streams[at as usize].fields = [];
     if (req === null) {
-      state.windows.update((w) => {
-        w.delete(id);
-      });
+      Http2.forget(state, id);
       await Http2.queue(out, Http2.reset(id, 1), gone);
       return;
     }
@@ -1144,7 +1355,7 @@ class Http2 {
 
   // Runs a stream's handler on a task of its own, so a panic answers only its stream, with serve's
   // error response or a 500, then sends the response within the windows. A streamed body stops
-  // when the client resets the stream or the connection goes.
+  // when the client resets the stream or the connection goes, and one that panics resets the stream.
   static async respond(
     handler: ServeHandler,
     req: Request,
@@ -1183,7 +1394,7 @@ class Http2 {
       if (traced.length > 0) __traceEnter(outer);
       res = await running.join();
     } catch (e) {
-      __errorsPanicked(e.message.clone(), method, path);
+      __errorsPanicked(e.message.clone(), method.clone(), path.clone());
       res = await Http1.panicked(error, e);
     }
     unsafe {
@@ -1192,10 +1403,7 @@ class Http2 {
     if (res.__dropped()) {
       if (traced.length > 0) __traceServed(traced, 0);
       await Http2.queue(out, Http2.reset(id, 2), gone);
-      state.windows.update((w) => {
-        w.delete(id);
-      });
-      state.active.sub(1);
+      Http2.answered(state, id);
       return;
     }
     Http1.identify(res, server, timing);
@@ -1210,55 +1418,80 @@ class Http2 {
     const streamed = byteStream !== null || stream !== null;
     const block = Http2.responseBlock(res, streamed);
     const empty = bodiless || (!streamed && res.__bytes().length === 0);
+    if (empty) Http2.forget(state, id);
     const started = await Http2.queue(
       out,
       Http2.headers(id, block, empty, state.frame.load()),
       gone,
     );
-    if (started && !empty) {
+    if (started && !empty && streamed) {
+      // On a task of its own, since the generator may panic, and the client waits for an end.
       const either = AbortSignal.any([client, gone.clone()]);
-      if (byteStream !== null) {
-        let chunks = byteStream.__values();
-        let open = true;
-        while (open && !either.aborted) {
-          const chunk = await Promise.race([
-            Http1.nextBytes(chunks),
-            Http1.abortOfBytes(either),
-          ]);
-          if (chunk === null) break;
-          open = await Http2.data(out, state, id, chunk, false, gone);
-        }
-        if (open && !either.aborted)
-          await Http2.finish(out, state, id, res, gone);
-      } else if (stream !== null) {
-        let pieces = stream;
-        let open = true;
-        while (open && !either.aborted) {
-          const piece = await Promise.race([
-            Http1.next(pieces),
-            Http1.abortOf(either),
-          ]);
-          if (piece === null) break;
-          const bytes = new TextEncoder().encode(piece);
-          open = await Http2.data(out, state, id, bytes, false, gone);
-        }
-        if (open && !either.aborted)
-          await Http2.finish(out, state, id, res, gone);
-      } else {
-        const sent = await Http2.data(
-          out,
-          state,
-          id,
-          res.__bytes(),
-          false,
-          gone,
-        );
-        if (sent) await Http2.finish(out, state, id, res, gone);
+      try {
+        await spawn(
+          Http2.stream(
+            out.clone(),
+            state.clone(),
+            id,
+            res,
+            byteStream,
+            stream,
+            either,
+            gone.clone(),
+          ),
+        ).join();
+      } catch (e) {
+        __errorsPanicked(e.message.clone(), method, path);
+        await Http2.queue(out, Http2.reset(id, 2), gone);
+      }
+    } else if (started && !empty) {
+      const sent = await Http2.data(out, state, id, res.__bytes(), false, gone);
+      if (sent) await Http2.finish(out, state, id, res, gone);
+    }
+    Http2.answered(state, id);
+  }
+
+  // Sends a streamed response's body as it comes, until either says the client reset the stream or
+  // the connection went.
+  static async stream(
+    out: Channel<u8[]>,
+    state: shared<__h2State>,
+    id: i64,
+    res: Response,
+    byteStream: ReadableStream<u8[]> | null,
+    stream: Dyn<AsyncGenerator<string>> | null,
+    either: AbortSignal,
+    gone: AbortSignal,
+  ): Promise<void> {
+    let open = true;
+    if (byteStream !== null) {
+      let chunks = byteStream.__values();
+      while (open && !either.aborted) {
+        const chunk = await Promise.race([
+          Http1.nextBytes(chunks),
+          Http1.abortOfBytes(either),
+        ]);
+        if (chunk === null) break;
+        open = await Http2.data(out, state, id, chunk, false, gone);
+      }
+    } else if (stream !== null) {
+      let pieces = stream;
+      while (open && !either.aborted) {
+        const piece = await Promise.race([
+          Http1.next(pieces),
+          Http1.abortOf(either),
+        ]);
+        if (piece === null) break;
+        const bytes = new TextEncoder().encode(piece);
+        open = await Http2.data(out, state, id, bytes, false, gone);
       }
     }
-    state.windows.update((w) => {
-      w.delete(id);
-    });
+    if (open && !either.aborted) await Http2.finish(out, state, id, res, gone);
+  }
+
+  static answered(state: Ref<shared<__h2State>>, id: i64) {
+    Http2.forget(state, id);
+    state.answered.store(nowMs());
     state.active.sub(1);
   }
 
@@ -1298,7 +1531,7 @@ class Http2 {
     if (size > 0 || method === "POST" || method === "PUT" || method === "PATCH")
       Http2.putField(block, "content-length", String(size));
     let opening = Http2.preface();
-    const settings: i64[] = [2, 0];
+    const settings: i64[] = [2, 0, 6, 65536];
     for (const b of Http2.settings(settings)) opening.push(b);
     for (const b of Http2.headers(1, block, size === 0, 16384)) opening.push(b);
     await conn.write(opening, signal.clone());
@@ -1307,9 +1540,14 @@ class Http2 {
     let frameMost: i64 = 16384;
     let initial: i64 = 65535;
     let sent: i64 = 0;
-    let hpack = new Http2Hpack();
+    // As much as an HTTP/1 response's head may take.
+    let hpack = new Http2Hpack(65536);
+    let pace = new Http2Pace();
     let buffer: u8[] = [];
     let fragments: u8[] = [];
+    // Whether CONTINUATION frames must go on the header block, and whether its HEADERS ended the reply.
+    let continuing = false;
+    let ends = false;
     let status: i64 = 0;
     let fields = new Headers();
     let trailers = new Headers();
@@ -1339,12 +1577,34 @@ class Http2 {
         );
       await Http2.more(conn, buffer, 9 + length, signal);
       const f = Http2.take(buffer);
+      const headed = f.kind === 1 || f.kind === 9;
+      if (
+        Http2.fault(f.kind, f.flags, f.id, length) !== 0 ||
+        continuing !== (f.kind === 9) ||
+        (headed && f.id !== 1) ||
+        f.kind === 5
+      )
+        throw new IoError(
+          "the server sent an HTTP/2 frame of type " +
+            String(f.kind) +
+            " and " +
+            String(length) +
+            " bytes on stream " +
+            String(f.id) +
+            ", which isn't allowed there",
+        );
+      if (pace.over(Http2.cost(f.kind, f.flags, f.payload)))
+        throw new IoError(
+          "the server sent over 100,000 HTTP/2 frames with nothing in them in ten seconds",
+        );
       if (f.kind === 4) {
         if ((f.flags & 1) !== 0) continue;
         for (let i: usize = 0; i + 5 < f.payload.length; i += 6) {
           const key = ((f.payload[i] as i64) << 8) | (f.payload[i + 1] as i64);
           const value = Http2.u32(f.payload, i + 2);
           if (key === 4) {
+            if (value > 2147483647)
+              throw new IoError("the server's HTTP/2 window is over 2 GiB");
             sendStream += value - initial;
             initial = value;
           } else if (key === 5 && value >= 16384 && value <= 16777215)
@@ -1358,6 +1618,8 @@ class Http2 {
         const n = Http2.u32(f.payload, 0) & 2147483647;
         if (f.id === 0) sendConnection += n;
         else if (f.id === 1) sendStream += n;
+        if (sendConnection > 2147483647 || sendStream > 2147483647)
+          throw new IoError("the server's HTTP/2 window is over 2 GiB");
       } else if (f.kind === 7) {
         if ((Http2.u32(f.payload, 0) & 2147483647) < 1)
           throw new IoError(
@@ -1369,17 +1631,27 @@ class Http2 {
           "the server reset the stream with HTTP/2 error " +
             String(Http2.u32(f.payload, 0)),
         );
-      } else if ((f.kind === 1 || f.kind === 9) && f.id === 1) {
+      } else if (headed) {
         const fragment =
           f.kind === 1 ? Http2.unpadded(f.payload, f.flags, true) : f.payload;
         if (fragment === null)
           throw new IoError("the server's HEADERS frame is malformed");
-        for (const b of fragment) fragments.push(b);
-        if ((f.flags & 4) === 0) continue;
+        Http1.append(fragments, fragment);
+        if (f.kind === 1) ends = (f.flags & 1) !== 0;
+        continuing = (f.flags & 4) === 0;
+        if (fragments.length > 65536)
+          throw new IoError("the response's headers are over 64 KiB");
+        if (continuing) continue;
         const decoded = hpack.decode(fragments.splice(0), 4096);
         if (decoded === null)
           throw new IoError("the server's header block isn't valid HPACK");
+        if (hpack.over)
+          throw new IoError("the response's headers are over 64 KiB");
         if (status >= 200) {
+          if (!ends)
+            throw new IoError(
+              "the server sent headers after its response's that don't end it",
+            );
           for (let i: usize = 0; i + 1 < decoded.length; i += 2)
             trailers.append(decoded[i], decoded[i + 1]);
         } else {
@@ -1396,14 +1668,17 @@ class Http2 {
           if (code >= 200) {
             status = code;
             fields = given;
-          }
+          } else if (pace.over(20))
+            throw new IoError(
+              "the server sent over 5,000 interim responses in ten seconds",
+            );
         }
-        if ((f.flags & 1) !== 0) break;
+        if (ends) break;
       } else if (f.kind === 0 && f.id === 1) {
         const piece = Http2.unpadded(f.payload, f.flags, false);
         if (piece === null)
           throw new IoError("the server's DATA frame is malformed");
-        for (const b of piece) data.push(b);
+        Http1.append(data, piece);
         if ((f.flags & 1) !== 0) break;
         if (length > 0) {
           let update = Http2.windowUpdate(0, length);

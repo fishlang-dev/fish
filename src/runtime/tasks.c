@@ -717,7 +717,8 @@ static void fsh_index_free(fsh_index *ix) {
 // Timers: a heap of deadlines, earliest first, and a thread that wakes each task when its
 // deadline passes. Each entry holds a reference to its task.
 // A timer wakes a sleeping task, or with a signal, aborts it for 'AbortSignal.timeout'.
-// A sleep's timer is tagged with the sleep's frame, so cancelling one leaves its task's others.
+// A sleep's timer is tagged with the sleep's frame, so cancelling one leaves its task's others, and
+// a signal's with where the signal keeps its timer's place in the heap, -1 once it is off it.
 typedef struct { int64_t deadline; uint64_t seq; fsh_task *task; struct fsh_signal *signal; void *tag; } fsh_timer;
 void fsh_rt_signal_abort(struct fsh_signal *s);
 void fsh_rt_signal_abort_with(struct fsh_signal *s, fsh_str *reason);
@@ -750,6 +751,7 @@ static int64_t fsh_wake_at = -1;
 
 static void fsh_timer_moved(int64_t at) {
   if (fsh_timers[at].tag == &fsh_wake_tag && fsh_timers[at].seq == fsh_wake_seq) fsh_wake_at = at;
+  if (fsh_timers[at].signal) *(int64_t *)fsh_timers[at].tag = at;
 }
 
 static void fsh_timer_swap(int64_t a, int64_t b) {
@@ -763,6 +765,7 @@ static void fsh_timer_swap(int64_t a, int64_t b) {
 // The timer at a place is leaving the heap, and the last one moves into it.
 static void fsh_timer_vacate(int64_t at) {
   if (fsh_timers[at].tag == &fsh_wake_tag && fsh_timers[at].seq == fsh_wake_seq) fsh_wake_at = -1;
+  if (fsh_timers[at].signal) *(int64_t *)fsh_timers[at].tag = -1;
   fsh_timers[at] = fsh_timers[--fsh_timer_count];
   if (at < fsh_timer_count) fsh_timer_moved(at);
 }
@@ -779,6 +782,7 @@ static void fsh_timer_add(int64_t deadline, fsh_task *task, struct fsh_signal *s
     fsh_wake_seq = fsh_timer_seq;
     fsh_wake_at = at;
   }
+  if (signal) *(int64_t *)tag = at;
   while (at > 0 && fsh_timer_before(fsh_timers[at], fsh_timers[(at - 1) / 2])) {
     fsh_timer_swap(at, (at - 1) / 2);
     at = (at - 1) / 2;
