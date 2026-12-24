@@ -1098,10 +1098,16 @@ export const ENGLISH: Record<string, string> = {
   "expr.printRust":
     "printing a '{0}' isn't supported, since it holds a Rust value; print what its methods give",
   "expr.printType": "printing a '{0}' isn't supported yet",
+  "expr.privateConstructor":
+    "the constructor of class '{0}' is private, so only code inside '{0}' can call it",
+  "expr.protectedConstructor":
+    "the constructor of class '{0}' is protected, so only code inside '{0}' or a class extending it can call it",
   "expr.privateFieldName":
     "'{0}' names no field: a private field is read as '{1}.{0}'",
   "expr.privateMember":
     "property '{0}' is private and only accessible within class '{1}'",
+  "expr.stdMember":
+    "property '{0}' is internal to std's class '{1}'; only std's own code may use it",
   "expr.privateName":
     "property '{0}' is not accessible outside class '{1}' because it has a private identifier",
   "expr.promiseExecutorType":
@@ -2726,6 +2732,8 @@ export const ENGLISH: Record<string, string> = {
     "'derive(Copy)' can't copy field '{0}': it holds a mutable reference, and a copy would be a second one",
   "registry.doesntFit": "type '{0}' doesn't fit '{1}'",
   "registry.embedsItself": "class '{0}' embeds itself through 'extends'",
+  "registry.extendsPrivate":
+    "can't extend '{0}': its constructor is private, so only code inside '{0}' may; make the constructor protected, or hold a '{0}' in a field instead",
   "registry.extendsRust":
     "a class can't extend the Rust type '{0}'; hold one in a field instead",
   "registry.fromArgs": "'From' takes the type it wraps, like 'From<DbError>'",
@@ -3383,6 +3391,10 @@ export const ENGLISH: Record<string, string> = {
   "modules.noNamedExport": "'{0}' has no export named '{1}'{2}",
   "modules.stdNameOnly":
     "'{0}' has no export named '{1}', which is Fish's own; import it from '{2}'",
+  "modules.stdInternal":
+    "'{0}' is internal to {1}, and only std's own code may use it; use what {1} gives under a name without '__'",
+  "modules.stdName":
+    "'{0}' is internal to std, and only std's own code may use it; use std's public API, or declare a '{0}' of your own",
   "modules.noStdModule": "std has no module named '{0}'; it has {1}",
   "modules.nodeModuleMissing":
     "'{0}' is a Node module Fish's std doesn't have yet",

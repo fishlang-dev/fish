@@ -145,7 +145,8 @@ export type Counts = {
 // the caches that spare later compilations the work earlier ones did. The caches only building
 // objects reads are on `mathlib.fsh`'s `BuildSession`, out of the checker's reach.
 // `locking`: whether the lockfile may be rewritten, and which dependencies `fishc update` moves.
-// `engineHook`: whether programs may import `std:engine`, which only the compiler's own tests do.
+// `engineHook`: whether programs may import `std:engine` and use std's own `__` names, which only
+// the compiler's own tests and `fishc dev`'s host do.
 // `std`: by section of std, how many times it was parsed (`times`) and, from its second parse on,
 // its statements (`kept`), each compilation taking a fresh copy; and how many times any section
 // was parsed rather than copied (`parses`); `last` numbers the nodes of every parse of std.
@@ -514,6 +515,8 @@ export type Tables = {
   // The name each local const holding a number literal gives as a computed key, which its type,
   // a plain number type, doesn't say; and the names top-level consts and enums give.
   numberKeys: Map<LocalId, string>;
+  // Where each `x[key]` read as a member whose name starts `__` ends.
+  keyed: Set<usize>;
   topKeys?: TopKeys;
   // The arrows nested function declarations became, with their names; they lend what they capture
   // per call.
@@ -945,6 +948,7 @@ export function newTables({
     declarations: new Set<usize>(),
     loopParts: new NodeSet<Declarator>(),
     numberKeys: new Map<LocalId, string>(),
+    keyed: new Set<usize>(),
     nestedFunctions: new NodeMap<Expr, string>(),
     nestedBindings: new Set<LocalId>(),
     nestedUsed: new Set<LocalId>(),

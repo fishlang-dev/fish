@@ -18,7 +18,7 @@ import {
   type Hygiene,
   type Quote,
 } from "./compilation.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, noted } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { componentMark, importPackage, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
@@ -29,6 +29,7 @@ import {
   type Loaded,
   type Module,
   type MacroCode,
+  refuseStdNames,
 } from "./modules.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import {
@@ -128,7 +129,10 @@ export function expandMacros(
   let pins = new Set<string>();
   for (let round = 0; ; round++) {
     const sites = decorated(loaded);
-    if (sites.length === 0) return;
+    if (sites.length === 0) {
+      if (!compilation.session.engineHook) refuseInternals(compilation, loaded);
+      return;
+    }
     if (round === ROUNDS) {
       const first: Ref<Site> = sites[0]!;
       const found = placed(
@@ -316,6 +320,25 @@ export function expandMacros(
           out,
         );
       }
+    }
+  }
+}
+
+// Refuses what the program's files name of std's own once every macro has run, as only then are the
+// names they declare settled.
+/** @throws {CompileError} */
+function refuseInternals(compilation: Ref<Compilation>, loaded: Ref<Loaded>) {
+  for (const m of loaded.modules) {
+    if (m.expands !== true) continue;
+    try {
+      refuseStdNames(m.statements, m.src, m.base, "expanded");
+    } catch (e) {
+      let err = e as CompileError;
+      for (const s of compilation.generated.sitesAt(err.start, err.end))
+        err.notes.push(
+          noted("macros.generatedHere", [s.macro], s.start, s.end),
+        );
+      throw err;
     }
   }
 }

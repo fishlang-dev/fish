@@ -14,7 +14,7 @@ import { knownKey, topKeys } from "./keys.fsh";
 import { barredKey, type Packages } from "./compilation.fsh";
 import { CAPABILITIES, type Capability, type Dependency } from "./manifest.fsh";
 import type { Loaded, Module, MacroCode } from "./modules.fsh";
-import { specifierOf } from "./modules.fsh";
+import { isWritten, specifierOf } from "./modules.fsh";
 import type {
   ClassMember,
   Declarator,
@@ -163,19 +163,6 @@ const PRELUDE: Row[] = [
     "AbortController AbortError AbortSignal AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap DataView Date DecompressionStream Error EvalError File FormData Headers Html Http1 Http2 Http2Hpack Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
   ],
 ];
-// The start of each family of std's own helpers that JSX, derives, actors and lifted tests name in
-// the code they write. A program can name a helper too, so any other is refused in a dependency.
-const WRITTEN = [
-  "__html",
-  "__bin",
-  "__mp",
-  "__cbor",
-  "__pack",
-  "__prop",
-  "__actor",
-  "__Actor",
-  "__FatalTextDecoder",
-];
 
 function table(rows: Ref<Row[]>): Map<string, Capability[]> {
   let out = new Map<string, Capability[]>();
@@ -209,9 +196,7 @@ export function moduleNeeds(
 export function preludeNeeds(name: string): Capability[] | undefined {
   const needs = PRELUDE_NEEDS.get(name);
   if (needs !== undefined) return [...needs];
-  if (name.startsWith("__") && WRITTEN.some((w) => name.startsWith(w)))
-    return [];
-  return undefined;
+  return isWritten(name) ? [] : undefined;
 }
 
 // The names std's prelude declares.

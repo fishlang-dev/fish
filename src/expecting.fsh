@@ -21,7 +21,8 @@ import type {
   Stmt,
   TypeNode,
 } from "./parser.fsh";
-import { JSON_VALUE_NAME } from "./std.fsh";
+import { stdModuleAt, textAt, type SourceFile } from "./program.fsh";
+import { JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
 import {
   bindings,
   literalOf,
@@ -63,7 +64,14 @@ import type {
   Type,
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import type { ClassId, LocalId, Local, Body, ClassInfo } from "./arenas.fsh";
+import type {
+  BodyId,
+  ClassId,
+  LocalId,
+  Local,
+  Body,
+  ClassInfo,
+} from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
 import { splitsDisposer } from "./places.fsh";
 import { comparable } from "./unions.fsh";
@@ -123,6 +131,36 @@ function rootedAtVariable(e: Ref<Expr>): boolean {
   if (e.kind === "member") return rootedAtVariable(e.object);
   if (e.kind === "index") return rootedAtVariable(e.object);
   return e.kind === "ident" || e.kind === "this";
+}
+
+// The `__` members of std's classes that lowering writes over a place in the program's text without one.
+const LOWERED = new Set([
+  "__args",
+  "__awaited",
+  "__compared",
+  "__finished",
+  "__inspect",
+  "__lines",
+  "__matched",
+  "__negated",
+  "__never",
+  "__nextTick",
+  "__pass",
+  "__runAsync",
+  "__runAsyncVoid",
+  "__satisfied",
+  "__shown",
+  "__snapshot",
+  "__sseEvents",
+  "__staticEmbedded",
+  "__step",
+  "__thrown",
+  "__values",
+  "__wsMessages",
+]);
+
+function inStd(files: Ref<SourceFile[]>, offset: usize): boolean {
+  return offset >= STD_BASE || stdModuleAt(files, offset) !== undefined;
 }
 
 export class Expecting<C extends Context> {
@@ -3240,15 +3278,24 @@ export class Expecting<C extends Context> {
     name: string,
     at: Ref<Span>,
   ): void {
+    const kept = this.internal(declaring, name, at);
     // Only delegation reads the embedded collection, from wherever the class is used, and only an
     // 'await using' declaration's scope writes the liveness marker.
     if (
       name === EMBEDDED ||
       name === LIVE ||
-      this.accessible(access, declaring, name)
+      (!kept && this.accessible(access, declaring, name))
     )
       return;
     const shown = this.typing().rec(declaring).name;
+    if (kept)
+      throw catalogued(
+        "E0709",
+        "expr.stdMember",
+        [name, shown],
+        at.start,
+        at.end,
+      );
     if (name.startsWith("#"))
       throw catalogued(
         "E0709",
@@ -3263,6 +3310,66 @@ export class Expecting<C extends Context> {
       [name, shown],
       at.start,
       at.end,
+    );
+  }
+
+  // Whether the class whose code this is extends `declaring`.
+  private extending(this: Mut<this>, declaring: ClassType): boolean {
+    const owner = this.ctx.st.owner;
+    if (owner === undefined) return false;
+    let b = this.typing().rec(owner).base;
+    while (b !== undefined) {
+      if (this.sameClass(b, declaring)) return true;
+      b = this.typing().rec(b).base;
+    }
+    return false;
+  }
+
+  // As in TypeScript, only code written inside a class calls its private or protected constructor, and
+  // a class extending it calls the protected one.
+  /** @throws {CompileError} */
+  constructible(
+    this: Mut<this>,
+    ctor: BodyId,
+    made: ClassType,
+    at: Ref<Span>,
+  ): void {
+    const body = this.ctx.view().arenas.bodyOf(ctor);
+    const access = body.access;
+    if (access === undefined || access === "public") return;
+    const declaring = body.declared ?? made;
+    const { start, end } = this.clsNode(declaring);
+    if (at.start >= start && at.end <= end) return;
+    if (access === "protected" && this.extending(declaring)) return;
+    throw catalogued(
+      "E0709",
+      access === "protected"
+        ? "expr.protectedConstructor"
+        : "expr.privateConstructor",
+      [this.typing().rec(declaring).name],
+      at.start,
+      at.end,
+    );
+  }
+
+  // Whether code outside std, a macro's included, wrote the name of a `__` member of a class of std's,
+  // which std keeps to itself.
+  /** @throws {CompileError} */
+  private internal(
+    this: Mut<this>,
+    declaring: ClassType,
+    name: string,
+    at: Ref<Span>,
+  ): boolean {
+    if (!name.startsWith("__")) return false;
+    const home = this.clsNode(declaring).start;
+    const { files, keyed } = this.ctx.tables();
+    return (
+      inStd(files, home) &&
+      !inStd(files, at.start) &&
+      (!LOWERED.has(name) ||
+        keyed.has(at.end) ||
+        textAt(files, at).endsWith(name))
     );
   }
 
@@ -3289,13 +3396,7 @@ export class Expecting<C extends Context> {
       (owner !== undefined && this.sameClass(owner, declaring))
     )
       return true;
-    if (access === "protected" && owner !== undefined) {
-      let b = this.typing().rec(owner).base;
-      while (b !== undefined) {
-        if (this.sameClass(b, declaring)) return true;
-        b = this.typing().rec(b).base;
-      }
-    }
+    if (access === "protected" && this.extending(declaring)) return true;
     // A base reaches a subclass's implementation of its abstract member.
     if (
       access !== "protected" ||

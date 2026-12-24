@@ -654,3 +654,28 @@ async function main(): Promise<void> throws SqliteError | RowError | TypeError {
   const rows = await db.query<{ n: i64 }>("SELECT n FROM t ORDER BY n");
   console.log(rows.map((r) => r.n));
 }
+// case: sqlite_statement_from_a_literal
+// error: property 'turns' is missing
+import { Statement } from "std:sqlite";
+function main(): void {
+  new Statement({ db: 4096, statement: 4096 }, "SELECT 1");
+}
+// case: sqlite_transaction_from_a_literal
+// error: property 'turn' is missing
+import { Database, SqliteError, Transaction } from "std:sqlite";
+async function main(): Promise<void> throws SqliteError {
+  new Transaction(await Database.open(":memory:"), { db: 0, transaction: 7 });
+}
+// case: sqlite_database_from_a_number
+// error: the constructor of class 'Database' is private, so only code inside 'Database' can call it
+import { Database } from "std:sqlite";
+function main(): void {
+  new Database(4096);
+}
+// case: sqlite_database_extended
+// error: can't extend 'Database': its constructor is private, so only code inside 'Database' may
+import { Database } from "std:sqlite";
+class Mine extends Database { constructor() { super(4096); } }
+function main(): void {
+  new Mine();
+}

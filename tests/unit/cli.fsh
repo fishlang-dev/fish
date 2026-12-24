@@ -2175,3 +2175,39 @@ test("fishc db with no subcommand prints its usage", () => {
   assert(run.code !== 101 && run.err.includes("fishc db"), run.err);
   removed(root);
 });
+
+test("a program's file named as std's modules are is none of them", () => {
+  const dir = scratch("fish-std-named-");
+  const internal = "function main() { const cron = __cronParse; }\n";
+  write(join(dir, "std:cron.fsh"), internal);
+  write(
+    join(dir, "std:made.fsh"),
+    "export function made(): i64 { return 3; }\n",
+  );
+  write(
+    join(dir, "main.fsh"),
+    'import { made } from "./std:made.fsh";\nfunction main() { console.log(made()); }\n',
+  );
+  write(
+    join(dir, "inner.fsh"),
+    'import { parsed } from "./std:inner.fsh";\nfunction main() { parsed(); }\n',
+  );
+  write(
+    join(dir, "std:inner.fsh"),
+    'import { __retryDelay } from "std:jobs";\nexport function parsed(): void { console.log(__retryDelay(1000, 1)); }\n',
+  );
+  const entry = fishcIn(dir, ["check", "std:cron.fsh"]);
+  assert(
+    entry.code === 1 && entry.err.includes("'__cronParse' is internal to std"),
+    entry.err,
+  );
+  const imported = fishcIn(dir, ["check", "inner.fsh"]);
+  assert(
+    imported.code === 1 &&
+      imported.err.includes("'__retryDelay' is internal to std:jobs"),
+    imported.err,
+  );
+  const plain = fishcIn(dir, ["run", "main.fsh"]);
+  assert(plain.code === 0 && plain.out === "3\n", plain.err);
+  removed(dir);
+});

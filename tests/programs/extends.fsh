@@ -253,3 +253,75 @@ class Dog extends Animal {}
 
 function main() {}
 // error: cannot find class 'Animal'
+// case: extends_private_constructor
+// error: 3:22: error[E0709]: can't extend 'Token': its constructor is private, so only code inside 'Token' may
+class Token { private constructor(readonly id: i64) {} }
+class Forged extends Token { constructor() { super(1); } }
+function main() { new Forged(); }
+// case: extends_private_constructor_generic
+// error: can't extend 'Token<i64>': its constructor is private
+class Token<T> { private constructor(readonly id: T) {} }
+class Forged extends Token<i64> {}
+function main() { new Forged(1); }
+// case: new_private_constructor
+// error: 3:19: error[E0709]: the constructor of class 'Token' is private, so only code inside 'Token' can call it
+class Token { private constructor(readonly id: i64) {} }
+function main() { new Token(1); }
+// case: new_protected_constructor
+// error: the constructor of class 'Token' is protected, so only code inside 'Token' or a class extending it can call it
+class Token { protected constructor(readonly id: i64) {} }
+class Kind extends Token {}
+function main() { new Kind(1); }
+// case: protected_constructor_in_a_subclass
+// expect: 4 3 7 5 6
+// As in TypeScript, any code of a class extending the declaring one calls its protected constructor.
+class Shape { protected constructor(readonly sides: i64) {} }
+class Square extends Shape {
+  static make(): Square { return new Square(4); }
+  static base(): Shape { return new Shape(7); }
+  copies(): i64[] { return [5].map((n) => new Square(n).sides); }
+}
+class Tri extends Square { static make(): Tri { return new Tri(3); } }
+class Held<T> { protected constructor(readonly held: T) {} }
+class Kept extends Held<i64> { static make(): Kept { return new Kept(6); } }
+function main() {
+  console.log(Square.make().sides, Tri.make().sides, Square.base().sides, Tri.make().copies()[0], Kept.make().held);
+}
+// case: protected_constructor_beside_a_subclass
+// error: the constructor of class 'Shape' is protected
+class Shape { protected constructor(readonly sides: i64) {} }
+class Square extends Shape {}
+class Other { static make(): Square { return new Square(4); } }
+function main() { console.log(Other.make().sides); }
+// case: private_constructor_as_a_value
+// error: the constructor of class 'Token' is private, so only code inside 'Token' can call it
+class Token { private constructor(readonly id: i64) {} }
+function make(C: new (id: i64) => Token): Token { return new C(1); }
+function main() { console.log(make(Token).id); }
+// case: hidden_constructors_from_inside
+// expect: 1 2 3 4 5 6
+// As in TypeScript, a private constructor is a class's own to call and to extend, one written in its
+// body included, while a protected one is any subclass's to call as it is built.
+class Token {
+  private constructor(readonly id: i64) {}
+  static one(): Token { return new Token(1); }
+  static two(): i64 {
+    class Next extends Token { constructor() { super(2); } }
+    return new Next().id;
+  }
+  static three(): i64 {
+    class Same extends Token {}
+    class Maker { make(): i64 { return new Same(3).id; } }
+    return new Maker().make();
+  }
+  static all(): i64[] { return [4].map((n) => new Token(n).id); }
+}
+class Box<T> {
+  private constructor(readonly held: T) {}
+  static of<U>(held: U): Box<U> { return new Box(held); }
+}
+class Shape { protected constructor(readonly sides: i64) {} }
+class Hexagon extends Shape { constructor() { super(6); } }
+function main() {
+  console.log(Token.one().id, Token.two(), Token.three(), Token.all()[0], Box.of(5).held, new Hexagon().sides);
+}
