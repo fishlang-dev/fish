@@ -310,3 +310,146 @@ function main(): void {
   console.log(shown(o));
   console.log(shown(tested(bs)));
 }
+
+// case: match_subject_places_shared_part_across_an_await
+// A subject read out of the copy an Rc's field gives outlives an arm's pause.
+type Inner = { o: string[] | null; n: i64; pair: [string, i64] };
+class Holder {
+  r: Rc<{ i: Inner }>;
+  constructor(r: Rc<{ i: Inner }>) {
+    this.r = r;
+  }
+  get all(): { i: Inner } {
+    return { i: this.r.i };
+  }
+}
+function made(): Rc<{ i: Inner }> {
+  const i: Inner = { o: ["a", "b"], n: 3, pair: ["p", 2] };
+  return new Rc({ i });
+}
+async function whole(r: Rc<{ i: Inner }>): Promise<void> {
+  match (r.i.o) {
+    case null => {},
+    case Some(o) => {
+      await yieldNow();
+      r.update((v) => {
+        v.i = { o: null, n: 0, pair: ["q", 0] };
+      });
+      await yieldNow();
+      console.log(o);
+    },
+  };
+}
+async function parts(r: Rc<{ i: Inner }>): Promise<i64> {
+  for (let k = 0; k < 3; k++) {
+    match (r.i.pair) {
+      case [s, n] if n > 5 => console.log("big", s),
+      case [s, n] => {
+        await yieldNow();
+        console.log(k, s, n);
+      },
+    };
+  }
+  const twice = match (r.i.n) {
+    case 0 => 0,
+    case n => {
+      await yieldNow();
+      return n * 2;
+    },
+  };
+  return twice;
+}
+async function getter(h: Ref<Holder>): Promise<void> {
+  match (h.all.i.o) {
+    case null => {},
+    case Some(o) => {
+      await yieldNow();
+      if (o.length === 2) return;
+      console.log("not reached");
+    },
+  };
+  console.log("after the arm");
+}
+async function main(): Promise<void> {
+  await whole(made());
+  console.log(await parts(made()));
+  const h = new Holder(made());
+  await getter(h);
+  console.log("done");
+}
+// expect: [ 'a', 'b' ]
+// expect: 0 p 2
+// expect: 1 p 2
+// expect: 2 p 2
+// expect: 6
+// expect: after the arm
+// expect: done
+
+// case: match_subject_places_shared_part_across_a_yield
+// A generator keeps the subject while it moves, and frees it when it is left inside the arm.
+type Inner = { o: string[] | null };
+function* each(r: Rc<{ i: Inner }>): Generator<i64> {
+  match (r.i.o) {
+    case null => {},
+    case Some(o) => {
+      yield 1;
+      console.log(o);
+      yield 2;
+    },
+  };
+}
+function main(): void {
+  const i: Inner = { o: ["a", "b"] };
+  const r = new Rc({ i });
+  let gens = [each(r.clone())];
+  gens[0]!.next();
+  for (let k = 0; k < 4; k++) gens.push(each(r.clone()));
+  const first = gens.shift()!;
+  for (const n of first) console.log(n);
+  for (const n of each(r)) {
+    console.log("left at", n);
+    break;
+  }
+}
+// expect: [ 'a', 'b' ]
+// expect: 2
+// expect: left at 1
+
+// case: match_subject_places_if_matches_shared_part
+// The names an `if` binds into such a subject hold while the consequent runs, paused or not.
+type U = { k: "a"; v: string[] } | { k: "b" };
+function now(r: Rc<{ i: { u: U } }>): void {
+  if (r.i.u matches { k: "a", v }) {
+    r.update((o) => {
+      o.i = { u: { k: "b" } };
+    });
+    const other = ["different", "entirely"];
+    console.log(v, other.length);
+  }
+}
+async function later(r: Rc<{ i: { u: U } }>): Promise<void> {
+  if (r.i.u matches { k: "a", v }) {
+    await yieldNow();
+    r.update((o) => {
+      o.i = { u: { k: "b" } };
+    });
+    console.log(v);
+  }
+  if (r.i.u matches { k: "a", v }) {
+    console.log("not reached", v);
+  } else {
+    await yieldNow();
+    console.log("else");
+  }
+}
+function made(): Rc<{ i: { u: U } }> {
+  const u: U = { k: "a", v: ["one", "two"] };
+  return new Rc({ i: { u } });
+}
+async function main(): Promise<void> {
+  now(made());
+  await later(made());
+}
+// expect: [ 'one', 'two' ] 2
+// expect: [ 'one', 'two' ]
+// expect: else

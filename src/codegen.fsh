@@ -1014,6 +1014,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           const matches2 = this.inst(instance).frame!.matches;
           for (const [e, i] of matches2) {
             field(this, `%match${i}`, i);
+            if (e.kind !== "match") continue;
             const gives = this.typeAt(e);
             if (gives !== undefined && gives !== "void" && gives !== "never")
               field(this, `%match${i + 1}`, i + 1);
