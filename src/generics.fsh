@@ -2978,14 +2978,19 @@ function implicitArgument<H extends InstancingHost>(
       !host.tables.typing.fits(type, bound))
   )
     return bound;
-  if (!host.tables.typing.fits(type, bound))
-    throw catalogued(
+  if (!host.tables.typing.fits(type, bound)) {
+    let err = catalogued(
       "E0101",
       "expr.argumentNotAssignable",
       shownBoth(host.tables.typing, type, bound),
       arg.start,
       arg.end,
     );
+    for (const r of host.tables.typing.whyNot(type, bound))
+      if (r.key === "fit.fieldMethod" || r.key === "fit.fieldAccessor")
+        err.notes.push(noted(r.key, [...r.args], arg.start, arg.end));
+    throw err;
+  }
   // A value leaving out an optional field is copied into the parameter's type, which fills
   // it in empty; a written reference can't be, but an inferred one reads a filled-in copy, as
   // the owned parameter it stands for took one.

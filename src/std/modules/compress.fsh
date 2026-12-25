@@ -172,6 +172,13 @@ class Coder {
   }
 }
 
+type Coding = { coder: Coder };
+
+// A chunk coded. The chunk is taken, so it isn't held while the client reads what it became.
+function pushed(held: Ref<shared<Coding>>, chunk: u8[]): u8[] {
+  return held.update((h) => h.coder.push(chunk, false));
+}
+
 // A streamed body's chunks coded as they come, each flushed so a stream of events still
 // reaches the client an event at a time.
 // The coder is shared because a body's generator is held in a Dyn, which can't hold a disposable
@@ -180,12 +187,14 @@ async function* coded(
   coding: string,
   source: ReadableStream<u8[]>,
 ): AsyncGenerator<u8[]> {
-  const held = shared({ coder: new Coder(coding) });
-  let chunks = source;
-  for await (const chunk of chunks) {
-    const out = held.update((h) => h.coder.push(chunk, false));
+  const held = shared<Coding>({ coder: new Coder(coding) });
+  const origin = source.__origin();
+  for await (const chunk of source.__values()) {
+    const out = pushed(held, chunk);
     if (out.length > 0) yield out;
   }
+  // The coding's own end would pass a body cut short for a whole one.
+  if (__streamBroken(origin) !== null) return;
   const none: u8[] = [];
   yield held.update((h) => h.coder.push(none, true));
 }
@@ -215,7 +224,8 @@ export function compress(
     if (res.__streamed()) {
       const source = res.body;
       if (source === null) return res;
-      res.__setBody(ReadableStream.from(coded(coding, source)));
+      const origin = source.__origin();
+      res.__setBody(ReadableStream.__of(coded(coding, source), origin));
       // A stream's ranges aren't served, as a file's are.
       res.headers.delete("accept-ranges");
     } else {

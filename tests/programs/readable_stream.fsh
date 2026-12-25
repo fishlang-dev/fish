@@ -781,3 +781,236 @@ async function main(): Promise<void> throws Error | TypeError {
   const c = await shown(r);
   console.log(a, b, c);
 }
+// case: readable_stream_loop_failed_later
+// panic: the ReadableStream this 'for await' reads failed: broken; catch it with 'getReader().read()', which throws it
+// expect: part 1
+// expect: part 2
+// A source written with a method runs, and a loop over it panics with the error it fails with.
+async function main(): Promise<void> {
+  const s = new ReadableStream<string>({
+    start(c: ReadableStreamDefaultController<string>) {
+      c.enqueue("part 1");
+      c.enqueue("part 2");
+      setTimeout(() => {
+        c.error(new Error("broken"));
+      }, 20);
+    },
+  });
+  for await (const x of s) console.log(x);
+  console.log("ended");
+}
+// case: readable_stream_loop_failed_at_once
+// panic: the ReadableStream this 'for await' reads failed: broken
+// An error drops what was queued, as the standard has it.
+async function main(): Promise<void> {
+  const s = new ReadableStream<string>({
+    start(c: ReadableStreamDefaultController<string>) {
+      c.enqueue("part 1");
+      c.error(new Error("broken"));
+    },
+  });
+  for await (const x of s) console.log(x);
+  console.log("ended");
+}
+// case: readable_stream_loop_failed_kinds
+// expect: source: one, failed
+// expect: read before: failed
+// expect: tee: one, failed
+// expect: encoder: 3, failed
+// expect: decoder: one, failed
+// expect: gzip: failed
+// expect: response body: 3, failed
+// expect: cloned body: 3, failed
+// expect: request body: 3, failed
+// expect: text(): failed
+// expect: bytes(): failed
+// expect: request text(): failed
+// expect: json(): the body's stream failed: broken
+// expect: request json(): the body's stream failed: broken
+// expect: reader: one, broken
+// expect: left early: one
+// Whatever a failing stream passed through, a loop over it or a read of it whole tells of the
+// failure, and never ends as a whole one does.
+function words(): ReadableStream<string> {
+  return new ReadableStream<string>({
+    start(c: ReadableStreamDefaultController<string>) {
+      c.enqueue("one");
+      setTimeout(() => {
+        c.error(new Error("broken"));
+      }, 20);
+    },
+  });
+}
+
+function bytes(): ReadableStream<u8[]> {
+  return new ReadableStream<u8[]>({
+    start(c: ReadableStreamDefaultController<u8[]>) {
+      c.enqueue(new TextEncoder().encode("one"));
+      setTimeout(() => {
+        c.error(new Error("broken"));
+      }, 20);
+    },
+  });
+}
+
+function request(): Request {
+  return new Request("http://localhost/", { method: "POST", body: bytes() });
+}
+
+type Seen = shared<{ parts: Lock<string[]> }>;
+
+async function looped(s: ReadableStream<string>, seen: Seen): Promise<void> {
+  for await (const x of s) seen.parts.update((p) => p.push(x));
+}
+
+async function loopedBytes(s: ReadableStream<u8[]>, seen: Seen): Promise<void> {
+  for await (const x of s) {
+    const n = String(x.length);
+    seen.parts.update((p) => p.push(n));
+  }
+}
+
+async function text(r: Response): Promise<void> {
+  const _t = await r.text();
+}
+
+async function whole(r: Response): Promise<void> {
+  const _b = await r.bytes();
+}
+
+async function sent(r: Request): Promise<void> {
+  const _t = await r.text();
+}
+
+async function told(
+  name: string,
+  run: JoinHandle<void>,
+  seen: Seen,
+): Promise<void> {
+  try {
+    await run.join();
+    seen.parts.update((p) => p.push("ended"));
+  } catch (_e) {
+    seen.parts.update((p) => p.push("failed"));
+  }
+  console.log(name + ": " + seen.parts.update((p) => p.splice(0)).join(", "));
+}
+
+async function main(): Promise<void> throws Error | TypeError {
+  const seen: Seen = shared({ parts: new Lock<string[]>([]) });
+  await told("source", spawn(looped(words(), seen.clone())), seen.clone());
+
+  const begun = words();
+  {
+    let first = begun.getReader();
+    const _one = await first.read();
+    first.releaseLock();
+  }
+  await told("read before", spawn(looped(begun, seen.clone())), seen.clone());
+
+  const [left, _right] = words().tee();
+  await told("tee", spawn(looped(left, seen.clone())), seen.clone());
+
+  const encoded = words().pipeThrough(new TextEncoderStream());
+  await told(
+    "encoder",
+    spawn(loopedBytes(encoded, seen.clone())),
+    seen.clone(),
+  );
+  const decoded = bytes().pipeThrough(new TextDecoderStream());
+  await told("decoder", spawn(looped(decoded, seen.clone())), seen.clone());
+  const packed = bytes().pipeThrough(new CompressionStream("gzip"));
+  await told("gzip", spawn(loopedBytes(packed, seen.clone())), seen.clone());
+
+  await told(
+    "response body",
+    spawn(loopedBytes(new Response(bytes()).body!, seen.clone())),
+    seen.clone(),
+  );
+  await told(
+    "cloned body",
+    spawn(loopedBytes(new Response(bytes()).clone().body!, seen.clone())),
+    seen.clone(),
+  );
+  await told(
+    "request body",
+    spawn(loopedBytes(request().body!, seen.clone())),
+    seen.clone(),
+  );
+
+  await told("text()", spawn(text(new Response(bytes()))), seen.clone());
+  await told("bytes()", spawn(whole(new Response(bytes()))), seen.clone());
+  await told("request text()", spawn(sent(request())), seen.clone());
+  try {
+    let res = new Response(bytes());
+    const n = await res.json<i64>();
+    console.log("json():", n);
+  } catch (e) {
+    console.log("json():", e.message);
+  }
+  try {
+    let req = request();
+    const n = await req.json<i64>();
+    console.log("request json():", n);
+  } catch (e) {
+    console.log("request json():", e.message);
+  }
+
+  let got: string[] = [];
+  const reader = words().getReader();
+  try {
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+      got.push(r.value);
+    }
+  } catch (e) {
+    got.push(e.message.clone());
+  }
+  console.log("reader: " + got.join(", "));
+
+  for await (const x of words()) {
+    console.log("left early: " + x);
+    break;
+  }
+}
+// case: readable_stream_source_panics
+// A generator that panics fails the pipe, both branches of a tee and the response it feeds.
+async function* breaks(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("a");
+  await sleep(2);
+  panic("the generator broke");
+}
+async function read(name: string, s: ReadableStream<u8[]>): Promise<void> {
+  try {
+    const reader = s.getReader();
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+    }
+    console.log(name, "ended as whole");
+  } catch (e) {
+    console.log(name, e.message);
+  }
+}
+async function main(): Promise<void> throws IoError | TypeError {
+  await read("piped", ReadableStream.from(breaks()).pipeThrough(new CompressionStream("gzip")));
+  const [a, b] = ReadableStream.from(breaks()).tee();
+  await read("first", a);
+  await read("second", b);
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (_r) =>
+    new Response(ReadableStream.from(breaks()).pipeThrough(new CompressionStream("gzip"))));
+  try {
+    const res = await fetch("http://127.0.0.1:" + String(server.port) + "/");
+    const got = await res.bytes();
+    console.log("answered whole", got.length > 0);
+  } catch (_e) {
+    console.log("answered an error");
+  }
+  server.stop();
+  await server.finished;
+}
+// expect: piped the generator broke
+// expect: first the generator broke
+// expect: second the generator broke
+// expect: answered an error

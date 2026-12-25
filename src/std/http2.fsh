@@ -5,7 +5,8 @@ type __h2Text = { value: string; size: i64; next: usize };
 // What a connection's responders share with its reader: the peer's send windows by stream, the
 // connection's under 0, the largest frame and the initial window the peer's settings give, and
 // how many streams are being answered. opened is when the peer last widened a window, answered when
-// the last answer ended, and wait serve's writeTimeout.
+// the last answer ended, wait serve's writeTimeout, and ready how many answers have all their bytes at
+// hand.
 type __h2State = {
   windows: Lock<Map<i64, i64>>;
   frame: Atomic<i64>;
@@ -14,6 +15,7 @@ type __h2State = {
   opened: Atomic<i64>;
   answered: Atomic<i64>;
   wait: i64;
+  ready: Atomic<i64>;
 };
 // A response read from one stream: its status, headers, body and any trailers.
 type __h2Reply = {
@@ -863,7 +865,8 @@ class Http2 {
   // open the connection closes after idleTimeout; a header block must be whole within
   // headerTimeout, and while requests are still arriving, no gap between their frames may be longer
   // than idleTimeout, or each gets a 408. When the server stops it says GOAWAY, lets the
-  // streams being answered finish for a second, and closes.
+  // streams being answered finish for a second, or for writeTimeout while one has its bytes at hand,
+  // resets the rest, and closes.
   static async serve(
     conn: TcpStream,
     start: u8[],
@@ -889,6 +892,7 @@ class Http2 {
       opened: new Atomic(0),
       answered: new Atomic(0),
       wait: limits.writeTimeout,
+      ready: new Atomic(0),
     });
     const gone = new AbortController();
     const going = gone.signal.clone();
@@ -900,6 +904,8 @@ class Http2 {
         gone.clone(),
       ),
     );
+    if (limits.writeTimeout === 0)
+      spawn(Http2.unread(conn.clone(), stop.clone(), gone.clone()));
     // The most a setting's 32 bits hold.
     const most =
       limits.maxHeaderSize < 4294967295 ? limits.maxHeaderSize : 4294967295;
@@ -913,7 +919,7 @@ class Http2 {
         buffer,
         handler,
         host,
-        stop,
+        stop.clone(),
         limits,
         out.clone(),
         state.clone(),
@@ -924,7 +930,10 @@ class Http2 {
     }
     const ended = nowMs();
     while (state.active.load() > 0) {
-      if (nowMs() - ended > 1000) gone.abort();
+      if (stop.aborted || nowMs() - ended > 1000) {
+        await Http2.cut(out, state);
+        gone.abort();
+      }
       await sleep(5);
     }
     gone.abort();
@@ -932,7 +941,47 @@ class Http2 {
     await writing;
   }
 
-  // The frames' loop, until the client goes, breaks the protocol, sits idle, or the server stops.
+  // Ends a connection still open once a stopping server's time to finish it is over: with no
+  // writeTimeout, a write its client isn't reading holds the writer, and all that queue behind it.
+  static async unread(
+    conn: TcpStream,
+    stop: AbortSignal,
+    gone: AbortController,
+  ): Promise<void> {
+    const going = gone.signal.clone();
+    const over = await Promise.race([
+      Http1.graced(stop, Http1.stopWait(0) + 1000),
+      Http2.went(going),
+    ]);
+    if (over) return;
+    gone.abort();
+    conn.shutdown("both");
+  }
+
+  static async went(gone: Ref<AbortSignal>): Promise<boolean> {
+    await Http1.abortOf(gone);
+    return true;
+  }
+
+  // Resets every stream still open, so a client sees its body cut rather than only the connection
+  // closing. A client that isn't reading is given a second to.
+  static async cut(
+    out: Ref<Channel<u8[]>>,
+    state: Ref<shared<__h2State>>,
+  ): Promise<void> {
+    const open = state.windows.update((w) => {
+      let ids: i64[] = [];
+      for (const k of w.keys()) if (k !== 0) ids.push(k);
+      for (const id of ids) w.delete(id);
+      return ids;
+    });
+    const by = AbortSignal.timeout(1000);
+    for (const id of open) await Http2.queue(out, Http2.reset(id, 8), by);
+  }
+
+  // The frames' loop, until the client goes, breaks the protocol, sits idle, or the server stops
+  // and what it was answering is done or out of time. It reads on while the answers end, since the
+  // client goes on widening their windows.
   static async read(
     conn: Ref<TcpStream>,
     start: u8[],
@@ -962,7 +1011,29 @@ class Http2 {
     let moved: i64 = 0;
     let taken = true;
     let brought = false;
+    // When the server's stopping was seen, and what ends a read: that, then the connection going.
+    let stopped: i64 = 0;
+    let until = stop.clone();
     while (true) {
+      if (stopped === 0 && stop.aborted) {
+        stopped = nowMs();
+        until = gone.clone();
+        await Http2.queue(out, Http2.goaway(last, 0), gone);
+        for (let i: usize = 0; i < streams.length; i++) {
+          if (streams[i].ended || streams[i].id === continuing) continue;
+          streams[i].ended = true;
+          Http2.forget(state, streams[i].id);
+          await Http2.queue(out, Http2.reset(streams[i].id, 7), gone);
+        }
+      }
+      if (stopped > 0) {
+        const spent = nowMs() - stopped;
+        const most =
+          state.ready.load() === 0
+            ? 1000
+            : Math.max(Http1.stopWait(state.wait), 1000);
+        if (state.active.load() === 0 || spent > most) return;
+      }
       const arriving = await Http2.grant(streams, out, gone);
       const answering = state.active.load() > 0;
       const now = nowMs();
@@ -980,7 +1051,10 @@ class Http2 {
         else deadline = ended > heard ? ended : heard;
         deadline += limits.idleTimeout;
       }
-      const head = await Http2.fill(conn, buffer, 9, stop, deadline);
+      if (stopped > 0) deadline = Http1.sooner(deadline, now + 20);
+      const head = await Http2.fill(conn, buffer, 9, until, deadline);
+      if (head !== 1 && stopped === 0 && stop.aborted) continue;
+      if (head < 0 && stopped > 0) continue;
       if (head < 0 && continuing === 0 && (arriving || answering)) {
         if (arriving)
           for (let i: usize = 0; i < streams.length; i++)
@@ -998,9 +1072,10 @@ class Http2 {
         conn,
         buffer,
         9 + length,
-        stop,
-        Http1.after(limits.idleTimeout),
+        until,
+        Http1.after(stopped > 0 ? 1000 : limits.idleTimeout),
       );
+      if (whole !== 1 && stopped === 0 && stop.aborted) continue;
       if (whole !== 1) break;
       const f = Http2.take(buffer);
       taken = true;
@@ -1199,7 +1274,8 @@ class Http2 {
         if ((f.flags & 1) === 0)
           await Http2.queue(out, Http2.frame(6, 1, 0, f.payload), gone);
       } else if (f.kind === 7) {
-        break;
+        // A client told the server is stopping may say it is leaving too, and still read.
+        if (stopped === 0) break;
       } else if (f.kind === 8) {
         const n = Http2.u32(f.payload, 0) & 2147483647;
         const id = f.id;
@@ -1223,7 +1299,8 @@ class Http2 {
     // those being answered finish.
     Http2.prune(streams, state);
     if (code !== 0 || !stop.aborted) for (const s of streams) s.client.abort();
-    await Http2.queue(out, Http2.goaway(last, code), gone);
+    if (code !== 0 || stopped === 0)
+      await Http2.queue(out, Http2.goaway(last, code), gone);
   }
 
   // Drops the streams that are over: refused, or answered to the end.
@@ -1421,6 +1498,8 @@ class Http2 {
     const block = Http2.responseBlock(res, streamed);
     const empty = bodiless || (!streamed && res.__length() === 0);
     if (empty) Http2.forget(state, id);
+    const ready = byteStream !== null ? res.__ready() : stream === null;
+    if (ready) state.ready.add(1);
     const started = await Http2.queue(
       out,
       Http2.headers(id, block, empty, state.frame.load()),
@@ -1450,6 +1529,7 @@ class Http2 {
       const sent = await Http2.data(out, state, id, res.__bytes(), false, gone);
       if (sent) await Http2.finish(out, state, id, res, gone);
     }
+    if (ready) state.ready.sub(1);
     Http2.answered(state, id);
   }
 
@@ -1474,7 +1554,15 @@ class Http2 {
           Http1.nextBytes(chunks),
           Http1.abortOfBytes(either),
         ]);
-        if (chunk === null) break;
+        if (chunk === null) {
+          // Its source failed, so ending it cleanly would pass a part of it for the whole.
+          if (res.__broken()) {
+            Http2.forget(state, id);
+            await Http2.queue(out, Http2.reset(id, 2), gone);
+            return;
+          }
+          break;
+        }
         open = await Http2.data(out, state, id, chunk, false, gone);
       }
     } else if (res.__stored() !== null) {
@@ -1484,7 +1572,7 @@ class Http2 {
       while (open && !either.aborted) {
         const piece = await Promise.race([
           Http1.next(pieces),
-          Http1.abortOf(either),
+          Http1.abortOfText(either),
         ]);
         if (piece === null) break;
         const bytes = new TextEncoder().encode(piece);

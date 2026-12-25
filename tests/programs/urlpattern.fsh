@@ -62,3 +62,12 @@ function main(): void throws TypeError {
   console.log(new URLPattern({ pathname: "/:p+/end" }).exec({ pathname: "/a/b/c/end" })?.pathname.groups);
   console.log(new URLPattern({ pathname: "/:x+/:y" }).exec({ pathname: "/a/b/c" })?.pathname.groups);
 }
+// case: urlpattern_given_a_url
+function main(): void throws TypeError {
+  const p = new URLPattern({ pathname: "/a/:id" });
+  const found = p.exec(new URL("http://h/a/4?x=1"));
+  console.log(found !== null ? found.pathname.groups["id"] : "none");
+  console.log(p.test(new URL("http://h/b/4")), p.test({ pathname: "/a/5" }));
+}
+// expect: 4
+// expect: false true

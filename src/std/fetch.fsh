@@ -4,13 +4,24 @@
 // 4xx or 5xx is a response, not an error, and a redirect is followed unless redirect says otherwise.
 async function fetch(
   input: string | Request | URL,
-  init?: RequestInit,
+  init?: RequestInit | Request,
 ): Promise<Response> throws IoError | AbortError {
-  const unix = init !== null ? init.unix : null;
-  const ca = init !== null ? __fetchTls(init) : "";
-  const keep = init !== null ? init.keepalive !== false : true;
-  const jar =
-    init !== null && init.cookieJar !== null ? init.cookieJar!.clone() : null;
+  let unix: string | null = null;
+  let ca = "";
+  let keep = true;
+  let jar: CookieJar | null = null;
+  // A Request given as init has none of the options that are fetch's own.
+  if (init instanceof Request) {
+    if (init.__spent())
+      throw new IoError(
+        "can't fetch: the body of the Request given has been read or taken, so it can't be sent; clone the request first",
+      );
+  } else if (init !== null) {
+    unix = init.unix;
+    ca = __fetchTls(init);
+    keep = init.keepalive !== false;
+    if (init.cookieJar !== null) jar = init.cookieJar!.clone();
+  }
   let req = __urlFetchRequest(input, init);
   if (!req.__streaming()) await req.__drain();
   const taping = __fetchTapeMode();
@@ -560,7 +571,10 @@ async function __fetchOver(
     if (chosen === "h2") {
       // ponytail: HTTP/2 sends a streamed body once it has all of it; DATA frames as the stream
       // gives chunks would need Http2.exchange to take a stream.
-      if (streaming) await req.__drain();
+      if (streaming) {
+        await req.__drain();
+        __fetchWhole(req.__origin());
+      }
       const reply = await Http2.exchange(
         conn,
         "https",
@@ -733,28 +747,14 @@ function __fetchKeep(
   });
 }
 
-// fetch's request: a Request given, with what init sets in place of its own.
+// fetch's request, made from what it is given.
 function __urlFetchRequest(
   input: string | Request | URL,
-  init?: RequestInit,
+  init?: RequestInit | Request,
 ): Request {
   if (typeof input === "string") return new Request(input, init);
   if (input instanceof URL) return new Request(input.href, init);
-  let req = input;
-  if (init !== null) {
-    const m = init.method;
-    if (m !== null) req.method = m.toUpperCase();
-    const h = init.headers;
-    if (h instanceof Headers) req.headers = h;
-    else if (h !== null) req.headers = new Headers(h);
-    const b = init.body;
-    if (b !== null) req.__setBody(b);
-    const s = init.signal;
-    if (s !== null) req.signal = s;
-    const r = init.redirect;
-    if (r !== null) req.redirect = r;
-  }
-  return req;
+  return __requestWith(input, init);
 }
 
 // Where an http: or https: URL points: host and port to connect to, the Host header, the path and query
@@ -1053,8 +1053,8 @@ async function __fetchChunked(
   body: ReadableStream<u8[]>,
   signal: Ref<AbortSignal>,
 ): Promise<void> throws IoError | AbortError {
-  let chunks = body;
-  for await (const chunk of chunks) {
+  const origin = body.__origin();
+  for await (const chunk of body.__values()) {
     if (chunk.length === 0) continue;
     let framed = new TextEncoder().encode(
       Http1.hexOf(chunk.length as i64) + "\r\n",
@@ -1064,7 +1064,15 @@ async function __fetchChunked(
     framed.push(10);
     await conn.write(framed, signal.clone());
   }
+  __fetchWhole(origin);
   await conn.write(new TextEncoder().encode("0\r\n\r\n"), signal.clone());
+}
+
+// Throws the error a request body's stream ended with, so a part of it isn't sent as the whole.
+function __fetchWhole(origin: Ref<__streamOrigin>): void throws IoError {
+  const broken = __streamBroken(origin);
+  if (broken !== null)
+    throw new IoError("the request's body failed: " + broken);
 }
 
 // fetch's TLS options as the runtime takes them: the CA certificates, then, when there is more,

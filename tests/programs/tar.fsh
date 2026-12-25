@@ -862,3 +862,30 @@ async function main(): Promise<void> throws IoError | ZlibError | Error | TarErr
   console.log("same bytes:", same);
   rmSync(dir, { recursive: true });
 }
+// case: archive_stream_failed
+// expect: tar: the archive's stream failed: the disk went
+// expect: zip: the archive's stream failed: the disk went
+// An archive read from a stream that fails throws its error, not one about a short archive.
+import { list as listTar } from "std:tar";
+import { list as listZip } from "std:zip";
+function failing(): ReadableStream<u8[]> {
+  return new ReadableStream<u8[]>({
+    pull: (c: ReadableStreamDefaultController<u8[]>) => {
+      c.error(new Error("the disk went"));
+    },
+  });
+}
+async function main(): Promise<void> {
+  try {
+    const all = await listTar(failing());
+    console.log(all.length);
+  } catch (e) {
+    console.log("tar: " + e.message);
+  }
+  try {
+    const all = await listZip(failing());
+    console.log(all.length);
+  } catch (e) {
+    console.log("zip: " + e.message);
+  }
+}

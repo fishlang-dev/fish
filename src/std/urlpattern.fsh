@@ -421,14 +421,14 @@ class URLPattern {
     this.hostname = hostname;
   }
 
-  test(input: string | URLPatternInit, baseURL?: string): boolean {
+  test(input: string | URL | URLPatternInit, baseURL?: string): boolean {
     return this.exec(input, baseURL) !== null;
   }
 
   // A string is parsed as a URL, against baseURL, and one that isn't a URL matches nothing; an
   // init's missing components are ''.
   exec(
-    input: string | URLPatternInit,
+    input: string | URL | URLPatternInit,
     baseURL?: string,
   ): URLPatternResult | null {
     let pathname = "";
@@ -439,6 +439,9 @@ class URLPattern {
       if (url === null) return null;
       pathname = url.pathname;
       hostname = url.hostname;
+    } else if (input instanceof URL) {
+      pathname = input.pathname;
+      hostname = input.hostname;
     } else {
       pathname = input.pathname ?? "";
       hostname = input.hostname ?? "";

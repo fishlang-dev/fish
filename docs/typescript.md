@@ -210,6 +210,41 @@ function main() {
 'http' isn't a port
 ```
 
+### A stream that fails
+
+In JavaScript, `for await` over a `ReadableStream` throws the error the stream fails with. In Fish
+such a loop doesn't declare that it can throw, so it panics with the error's message instead, and
+inside a server's handler that request answers 500. The same goes for a body's `text()` and
+`bytes()`. Where a failure is to be handled, read with `getReader().read()`, which throws it:
+
+```ts run
+async function main() {
+  const source = new ReadableStream<string>({
+    start(c: ReadableStreamDefaultController<string>) {
+      c.enqueue("part 1");
+      setTimeout(() => {
+        c.error(new Error("the disk went"));
+      }, 10);
+    },
+  });
+  try {
+    const reader = source.getReader();
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+      console.log(r.value);
+    }
+  } catch (e) {
+    console.log("failed:", e.message);
+  }
+}
+```
+
+```text
+part 1
+failed: the disk went
+```
+
 ## Where to go next
 
 - The [language reference](reference/README.md) shows each feature as a test program and the

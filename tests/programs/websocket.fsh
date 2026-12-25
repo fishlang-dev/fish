@@ -587,3 +587,60 @@ async function main(): Promise<void> throws IoError {
   const second = got.slice(head + 20000012, head + 20000022);
   console.log("first whole: " + String(first) + ", then", new TextDecoder().decode(second));
 }
+
+// case: ws_stop_unread
+// expect: it stopped within 10 seconds
+// A server stopping doesn't wait for a WebSocket client that no longer reads what it is sent.
+async function main(): Promise<void> throws IoError | AbortError {
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    for (let i = 0; i < 100; i++) ws.send("x".repeat(500000));
+    for await (const _m of ws) {}
+  }, { maxBuffered: 100000000 });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const conn = await TcpStream.connect("127.0.0.1", server.port);
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
+  const first = await conn.read(100);
+  assert(first.length > 0, "no answer");
+  await sleep(100);
+  const start = performance.now();
+  server.stop();
+  await server.finished;
+  const took = performance.now() - start;
+  console.log(took < 10000 ? "it stopped within 10 seconds" : "it took " + String(took));
+  conn.shutdown("both");
+}
+
+// case: ws_stop_slow_reader
+// expect: every message came, then 1001
+// A server stopping sends a WebSocket client that goes on reading, however slowly, all it queued for
+// it and the close frame.
+async function main(): Promise<void> throws IoError | AbortError {
+  const queued = shared({ n: new Atomic(0) });
+  const seen = queued.clone();
+  let app = new Router();
+  app.ws("/", async (ws, _req) => {
+    for (let i = 0; i < 40; i++) ws.send("x".repeat(500000));
+    seen.n.store(1);
+    for await (const _m of ws) {}
+  }, { maxBuffered: 100000000 });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const conn = await TcpStream.connect("127.0.0.1", server.port);
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
+  while (queued.n.load() === 0) await sleep(5);
+  server.stop();
+  let read: i64 = 0;
+  let last: u8[] = [];
+  while (true) {
+    const piece = await conn.read(65536);
+    if (piece.length === 0) break;
+    read += piece.length as i64;
+    if (piece.length >= 4) last = piece.slice(-4);
+    await sleep(8);
+  }
+  conn.shutdown("both");
+  await server.finished;
+  const closed = last.length === 4 && last[0] === 136 && last[1] === 2 && last[2] === 3 && last[3] === 233;
+  if (read > 20000000 && closed) console.log("every message came, then 1001");
+  else console.log("cut after", read, last);
+}

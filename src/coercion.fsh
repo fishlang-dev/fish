@@ -111,7 +111,7 @@ import {
   typedElement,
   writtenEmpty,
 } from "./context.fsh";
-import { Expecting } from "./expecting.fsh";
+import { Expecting, madeLiteral } from "./expecting.fsh";
 import { getterOf, isGetter, isLookup, Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
@@ -3598,13 +3598,15 @@ export class Coercion<C extends Context> {
           : ctor.scope !== undefined
             ? ctor.scope.get(name)
             : this.ctx.view().arenas.classOf(classId).scope.get(name);
-      if (i >= list.length || list[i]!.kind !== "arrow") continue;
+      if (i >= list.length) continue;
+      const made = madeLiteral(list[i]!);
+      if (list[i]!.kind !== "arrow" && !made) continue;
       const type =
         ctor.params[i]!.type !== undefined
           ? cloneTypeNode(ctor.params[i]!.type!)
           : undefined;
       if (held !== undefined) wanted.push([i, held]);
-      else if (type !== undefined && type.kind === "function")
+      else if (type !== undefined && (type.kind === "function" || made))
         written.push([i, type]);
     }
     const scope =

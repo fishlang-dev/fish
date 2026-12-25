@@ -73,3 +73,149 @@ function main() {
   const o = { add(x: i64) { return base + x; } };
   console.log(o.add(1));
 }
+// case: object_literal_methods_as_function_fields
+// expect: start 1
+// expect: start 2
+// expect: start 3
+// expect: named fish 4
+// expect: 9
+// expect: inner 5
+// expect: nothing
+// expect: pushed y
+// A method written where a type holds a function in a field is that function.
+type Hooks = { name?: string; start?: (n: i64) => void; end?: () => void };
+type Needed = { add: (a: i64, b: i64) => i64 };
+type Nested = { make?: () => i64 };
+type Source<T> = { push?: (x: T) => void };
+
+class Holder<T> {
+  private source: Source<T>;
+  constructor(source?: Source<T>) {
+    this.source = source ?? {};
+  }
+  push(x: T): void {
+    if (this.source.push !== null) this.source.push(x);
+    else console.log("nothing");
+  }
+}
+
+function run(h: Hooks, n: i64): void {
+  const start = h.start;
+  if (start !== null) start(n);
+  else console.log("no start");
+  const end = h.end;
+  if (end !== null) end();
+}
+
+function maybe(h?: Hooks): void {
+  if (h !== null) run(h, 2);
+}
+
+function hooks(): Hooks {
+  return {
+    start(n: i64) {
+      console.log("start", n);
+    },
+  };
+}
+
+function main(): void {
+  run(
+    {
+      start(n: i64) {
+        console.log("start", n);
+      },
+    },
+    1,
+  );
+  maybe({
+    start(n: i64) {
+      console.log("start", n);
+    },
+  });
+  run(hooks(), 3);
+  const named: Hooks = {
+    name: "fish",
+    start(n: i64) {
+      console.log("named fish", n);
+    },
+  };
+  run(named, 4);
+  const needed: Needed = {
+    add(a: i64, b: i64) {
+      return a + b;
+    },
+  };
+  console.log(needed.add(4, 5));
+  const nested: Nested = {
+    make() {
+      const inner = {
+        n: 5,
+        get(): i64 {
+          return this.n;
+        },
+      };
+      console.log("inner", inner.get());
+      return inner.n;
+    },
+  };
+  const make = nested.make;
+  if (make !== null) make();
+  new Holder<string>({}).push("x");
+  const pushed = new Holder<string>({
+    push(x: string) {
+      console.log("pushed", x);
+    },
+  });
+  pushed.push("y");
+}
+// case: object_literal_methods_this_as_function_field
+// error: error[E0101]
+// error: 'start' is a method of
+// A function field has no `this` to give the method, so it is refused rather than left out.
+type Hooks = { n?: i64; start?: () => void };
+function run(h: Hooks): void {
+  const start = h.start;
+  if (start !== null) start();
+}
+function main(): void {
+  run({
+    n: 1,
+    start() {
+      console.log(this.n);
+    },
+  });
+}
+// case: object_literal_methods_class_as_function_field
+// error: error[E0101]
+// error: 'start' is a method of 'Runner'
+type Hooks = { start?: () => void };
+class Base {
+  start(): void {
+    console.log("started");
+  }
+}
+class Runner extends Base {}
+function run(h: Hooks): void {
+  const start = h.start;
+  if (start !== null) start();
+}
+function main(): void {
+  run(new Runner());
+}
+// case: object_literal_methods_getter_as_optional_field
+// error: error[E0101]
+// error: 'y' is a getter or setter of 'Point', and '{ x: i64; y?: i64 }' holds it as a field; pass an object made of its values, as in '{ y: value.y }'
+class Point {
+  constructor(public x: i64) {}
+  get y(): i64 {
+    return 5;
+  }
+}
+type Place = { x: i64; y?: i64 };
+function sum(p: Place): i64 {
+  return p.x + (p.y ?? 0);
+}
+function main(): void {
+  console.log(sum(new Point(1)));
+}

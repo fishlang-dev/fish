@@ -118,7 +118,8 @@ async function whole(
   }
   if (Array.isArray(source)) return source;
   let out: u8[] = [];
-  for await (const chunk of source) {
+  const origin = source.__origin();
+  for await (const chunk of source.__values()) {
     for (const b of chunk) out.push(b);
     if ((out.length as i64) > maxBytes)
       throw new ZipError(
@@ -127,6 +128,9 @@ async function whole(
           " bytes; raise maxBytes if it is trusted",
       );
   }
+  const broken = __streamBroken(origin);
+  if (broken !== null)
+    throw new IoError("the archive's stream failed: " + broken);
   return out;
 }
 

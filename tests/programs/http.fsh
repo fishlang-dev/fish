@@ -1004,10 +1004,10 @@ async function main(): Promise<void> throws IoError {
 // expect: events|data: hello\n\ndata: two\ndata: lines\n\nevent: tick\nid: 7\nretry: 1500\ndata: x\n\n
 // expect: middleware|true|true|data: hello
 // expect: handled|data: hello
-// expect: stopped|true|true
+// expect: stopped|true|false
 // expect: serve returned
 // Server-sent events framed as EventSource reads them, through middleware, and an endless
-// stream ended cleanly when the server stops.
+// stream cut, with no last chunk, when the server stops.
 async function* events(): AsyncGenerator<string | ServerSentEvent> {
   yield "hello";
   await sleep(5);
@@ -1813,3 +1813,447 @@ async function main(): Promise<void> {
   const kept = new Response(null, { status: 204, headers: given });
   console.log("given kept", kept.headers.get("x-n") ?? "-");
 }
+
+// case: http_stop_bodies
+// expect: http1.1 /f/big.txt: 0 whole
+// expect: http1.1 /f/big.txt gzip: 0 whole
+// expect: http1.1 /copy gzip: 0 whole
+// expect: http1.1 /slow: cut
+// expect: http1.1 /slow gzip: cut
+// expect: http2 /f/big.txt: 0 whole
+// expect: http2 /f/big.txt gzip: 0 whole
+// expect: http2 /slow: cut
+// expect: http2 /slow gzip: cut
+// A server told to stop part way through a body sends the rest of one whose bytes are at hand, a file
+// as it is, coded, or passed on by a handler, and cuts one a generator is still making. A body cut
+// is never ended as a whole one is, so curl fails, over HTTP/1.1 and HTTP/2.
+import { compress } from "std:compress";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+
+async function* slow(): AsyncGenerator<string> {
+  for (let i = 0; i < 400; i++) {
+    yield "0123456789".repeat(100);
+    await sleep(5);
+  }
+}
+
+async function curl(args: string[]): Promise<[i64, u8[]]> {
+  return await spawnBlocking((): [i64, u8[]] => {
+    const r = spawnSync("curl", args);
+    return [r.status ?? -1, r.stdout];
+  });
+}
+
+async function stopped(dir: string, version: string, path: string, coding: string, size: i64): Promise<string> throws IoError {
+  const asked = shared({ n: new Atomic(0) });
+  const seen = asked.clone();
+  let app = new Router();
+  app.use(compress());
+  app.use(async (req, next) => {
+    seen.n.store(1);
+    const res = await next(req);
+    return res;
+  });
+  app.static("/f", dir);
+  app.get("/slow", async (_req) => new Response(slow()));
+  const files = dir.clone();
+  app.get("/copy", async (_req) => {
+    let inner = new Router();
+    inner.static("/", files.clone());
+    const res = await inner.handle(new Request("http://h/big.txt"));
+    return new Response(res.body, { status: 200 });
+  });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  let args = ["-sN", "-m", "20", "--limit-rate", "20M", "--" + version, "http://127.0.0.1:" + String(server.port) + path];
+  if (coding !== "") args = [...args, "--compressed", "-H", "accept-encoding: " + coding];
+  const got = spawn(curl(args));
+  while (asked.n.load() === 0) await sleep(1);
+  await sleep(60);
+  server.stop();
+  const [status, body] = await got;
+  await server.finished;
+  if ((body.length as i64) === size) return String(status) + " whole";
+  return status !== 0 && body.length > 0 ? "cut" : String(status) + " with " + String(body.length);
+}
+
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-stop-");
+  let parts: string[] = [];
+  let x: i64 = 1;
+  for (let i = 0; i < 800000; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    parts.push(String(x).padStart(10, "0"));
+  }
+  writeFileSync(dir + "/big.txt", parts.join(""));
+  const asks = [
+    ["http1.1", "/f/big.txt", ""], ["http1.1", "/f/big.txt", "gzip"], ["http1.1", "/copy", "gzip"],
+    ["http1.1", "/slow", ""], ["http1.1", "/slow", "gzip"],
+    ["http2-prior-knowledge", "/f/big.txt", ""], ["http2-prior-knowledge", "/f/big.txt", "gzip"],
+    ["http2-prior-knowledge", "/slow", ""], ["http2-prior-knowledge", "/slow", "gzip"],
+  ];
+  for (const ask of asks) {
+    const said = await stopped(dir.clone(), ask[0].clone(), ask[1].clone(), ask[2].clone(), 8000000);
+    console.log(ask[0].split("-")[0] + " " + ask[1] + (ask[2] === "" ? "" : " " + ask[2]) + ":", said);
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
+// case: http_broken_bodies
+// expect: http1.1 /errored: failed
+// expect: http1.1 /errored gzip: failed
+// expect: http1.1 /cloned: failed
+// expect: http1.1 /cloned gzip: failed
+// expect: http1.1 /piped: failed
+// expect: http1.1 /piped gzip: failed
+// expect: http1.1 /panics: failed
+// expect: http1.1 /panics gzip: failed
+// expect: http2 /errored: failed
+// expect: http2 /errored gzip: failed
+// expect: http2 /cloned: failed
+// expect: http2 /cloned gzip: failed
+// expect: http2 /piped: failed
+// expect: http2 /piped gzip: failed
+// expect: http2 /panics: failed
+// expect: http2 /panics gzip: failed
+// expect: sent: the request's body failed: the disk went
+// expect: finished
+// A body whose stream errors or panics part way is cut, never ended as a whole one is, whatever
+// passed it on: a clone, a pipe or compress(). Nor does fetch end a request body that failed.
+import { compress } from "std:compress";
+import { spawnSync } from "node:child_process";
+
+function errored(): ReadableStream<u8[]> {
+  const left = shared({ n: new Atomic(3) });
+  return new ReadableStream<u8[]>({
+    pull: (c: ReadableStreamDefaultController<u8[]>) => {
+      if (left.n.sub(1) > 0) c.enqueue(new TextEncoder().encode("part"));
+      else c.error(new Error("the disk went"));
+    },
+  });
+}
+
+async function* panics(): AsyncGenerator<string> {
+  yield "part";
+  await sleep(2);
+  panic("the body broke");
+}
+
+async function curl(args: string[]): Promise<string> {
+  const status = await spawnBlocking(() => spawnSync("curl", args).status ?? -1);
+  return status === 0 ? "whole" : status === 28 ? "never ended" : "failed";
+}
+
+async function main(): Promise<void> throws IoError {
+  let app = new Router();
+  app.use(compress());
+  app.get("/errored", async (_req) => new Response(errored()));
+  app.get("/cloned", async (_req) => new Response(errored()).clone());
+  app.get("/piped", async (_req) => {
+    const body = new Response(errored()).body!;
+    return new Response(body.pipeThrough(new TextDecoderStream()).pipeThrough(new TextEncoderStream()));
+  });
+  app.get("/panics", async (_req) => new Response(panics()));
+  app.post("/up", async (req) => new Response("got " + (await req.text())));
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const base = "http://127.0.0.1:" + String(server.port);
+  for (const version of ["http1.1", "http2-prior-knowledge"])
+    for (const path of ["/errored", "/cloned", "/piped", "/panics"])
+      for (const coding of ["", "gzip"]) {
+        let args = ["-sN", "-m", "5", "--" + version, base + path];
+        if (coding !== "") args = [...args, "--compressed", "-H", "accept-encoding: gzip"];
+        const said = await curl(args);
+        console.log(version.split("-")[0] + " " + path + (coding === "" ? "" : " " + coding) + ":", said);
+      }
+  try {
+    const res = await fetch(base + "/up", { method: "POST", body: errored() });
+    const text = await res.text();
+    console.log("sent:", text);
+  } catch (e) {
+    console.log("sent:", e.message);
+  }
+  server.stop();
+  await server.finished;
+  console.log("finished");
+}
+
+// case: http_handler_loops_failing_stream
+// expect: 500
+// expect: 500
+// expect: 200 fine
+// stderr: the ReadableStream this 'for await' reads failed: the disk went; catch it with 'getReader().read()', which throws it
+// A handler looping over a stream that fails, or reading a body made of one, answers 500 as any
+// other panic there does, and the server goes on.
+function failing(): ReadableStream<u8[]> {
+  return new ReadableStream<u8[]>({
+    start(c: ReadableStreamDefaultController<u8[]>) {
+      c.enqueue(new TextEncoder().encode("part"));
+      setTimeout(() => {
+        c.error(new Error("the disk went"));
+      }, 5);
+    },
+  });
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  let app = new Router();
+  app.get("/loop", async (_req) => {
+    let n: usize = 0;
+    for await (const chunk of failing()) n += chunk.length;
+    return new Response(String(n));
+  });
+  app.get("/text", async (_req) => {
+    let part = new Response(failing());
+    return new Response(await part.text());
+  });
+  app.get("/", async (_req) => new Response("fine"));
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const base = "http://127.0.0.1:" + String(server.port);
+  const loop = await fetch(base + "/loop");
+  console.log(loop.status);
+  const text = await fetch(base + "/text");
+  console.log(text.status);
+  const fine = await fetch(base + "/");
+  console.log(fine.status, await fine.text());
+  server.stop();
+  await server.finished;
+}
+
+// case: http_failed_body_reads
+// expect: response text: the body's stream failed: the disk went; catch it with 'body.getReader().read()', which throws it
+// expect: response bytes: the body's stream failed: the disk went; catch it with 'body.getReader().read()', which throws it
+// expect: response blob: the body's stream failed: the disk went; catch it with 'body.getReader().read()', which throws it
+// expect: response json: threw the body's stream failed: the disk went
+// expect: request text: the body's stream failed: the disk went; catch it with 'body.getReader().read()', which throws it
+// expect: request bytes: the body's stream failed: the disk went; catch it with 'body.getReader().read()', which throws it
+// expect: request blob: the body's stream failed: the disk went; catch it with 'body.getReader().read()', which throws it
+// expect: request json: threw the body's stream failed: the disk went
+// expect: request formData: threw the body's stream failed: the disk went
+// expect: whole: {"n":1}
+// Reading a body whole never gives the part that came before its stream failed: json and formData
+// throw, and the readers that can't throw panic.
+function failing(): ReadableStream<u8[]> {
+  const left = shared({ n: new Atomic(2) });
+  return new ReadableStream<u8[]>({
+    pull: (c: ReadableStreamDefaultController<u8[]>) => {
+      if (left.n.sub(1) > 0) c.enqueue(new TextEncoder().encode("1"));
+      else c.error(new Error("the disk went"));
+    },
+  });
+}
+
+function sent(): Request {
+  return new Request("http://h/", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: failing(),
+  });
+}
+
+async function* parts(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode('{"n"');
+  yield new TextEncoder().encode(":1}");
+}
+
+async function read(what: string): Promise<string> {
+  let req = sent();
+  let res = new Response(failing());
+  if (what === "response text") return await res.text();
+  if (what === "response bytes") return String((await res.bytes()).length);
+  if (what === "response blob") return String((await res.blob()).size);
+  if (what === "request text") return await req.text();
+  if (what === "request bytes") return String((await req.bytes()).length);
+  if (what === "request blob") return String((await req.blob()).size);
+  try {
+    if (what === "response json") return String(await res.json<i64>());
+    if (what === "request json") return String(await req.json<i64>());
+    return String((await req.formData()).has("1"));
+  } catch (e) {
+    return "threw " + e.message;
+  }
+}
+
+async function main(): Promise<void> {
+  for (const of of ["response", "request"])
+    for (const kind of ["text", "bytes", "blob", "json", "formData"]) {
+      const what = of + " " + kind;
+      if (what === "response formData") continue;
+      try {
+        const got = await spawn(read(what.clone())).join();
+        console.log(what + ":", got);
+      } catch (e) {
+        console.log(what + ":", e.message);
+      }
+    }
+  let whole = new Response(ReadableStream.from(parts()));
+  console.log("whole:", await whole.text());
+}
+
+// case: http_stop_stalled
+// expect: a stalled pipe: it stopped
+// expect: a client not reading: it stopped
+// expect: a client not reading, gzip: it stopped
+// expect: a client not reading, one write: it stopped
+// expect: a shut HTTP/2 window: it stopped
+// expect: an HTTP/2 client not reading: it stopped
+// A server stops though a body passed on has stalled, or its client doesn't read and there is no
+// writeTimeout to say for how long that may be.
+import { compress } from "std:compress";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+
+function asked(path: string, coding: string): u8[] {
+  return new TextEncoder().encode("GET " + path + " HTTP/1.1\r\nHost: h\r\nAccept-Encoding: " + coding + "\r\n\r\n");
+}
+
+// The preface, a SETTINGS giving each stream a window, one for the connection, and GET /f/big.txt.
+function asked2(window: i64): u8[] {
+  let out = new TextEncoder().encode("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+  const widths = [window >> 24, (window >> 16) & 255, (window >> 8) & 255, window & 255];
+  let frames: i64[] = [0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, ...widths, 0, 0, 4, 8, 0, 0, 0, 0, 0, ...widths];
+  const path = new TextEncoder().encode("/f/big.txt");
+  frames = [...frames, 0, 0, 17, 1, 5, 0, 0, 0, 1, 0x82, 0x86, 0x04, path.length as i64];
+  for (const f of frames) out.push(f as u8);
+  for (const b of path) out.push(b);
+  for (const f of [0x41, 1, 104]) out.push(f as u8);
+  return out;
+}
+
+async function* stalls(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("first");
+  await sleep(60000);
+}
+
+async function late(): Promise<boolean> {
+  await sleep(12000);
+  return false;
+}
+
+async function ended(server: HttpServer): Promise<boolean> {
+  await server.finished;
+  return true;
+}
+
+async function stops(what: string, dir: string, wait: i64, bytes: u8[]): Promise<string> throws IoError | AbortError {
+  let app = new Router();
+  app.use(compress());
+  app.static("/f", dir.clone());
+  app.get("/one", async (_req) => new Response("x".repeat(30000000)));
+  app.get("/stalled", async (_req) => {
+    let inner = new Router();
+    inner.static("/", dir.clone());
+    const res = await inner.handle(new Request("http://h/big.txt"));
+    const pair = {
+      writable: new WritableStream<u8[]>({}),
+      readable: ReadableStream.from(stalls()),
+    };
+    return new Response(res.body!.pipeThrough(pair));
+  });
+  const server = await serve({ port: 0, hostname: "127.0.0.1", writeTimeout: wait }, app.handler());
+  const conn = await TcpStream.connect("127.0.0.1", server.port);
+  await conn.write(bytes);
+  const first = await conn.read(100);
+  assert(first.length > 0, "no answer");
+  await sleep(200);
+  server.stop();
+  const done = await Promise.race([ended(server), late()]);
+  conn.shutdown("both");
+  return what + (done ? ": it stopped" : ": still stopping after 12 seconds");
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = mkdtempSync("/tmp/fish-stalled-");
+  let parts: string[] = [];
+  let x: i64 = 1;
+  for (let i = 0; i < 2000000; i++) {
+    x = (x * 1103515245 + 12345) % 2147483648;
+    parts.push(String(x).padStart(10, "0"));
+  }
+  writeFileSync(dir + "/big.txt", parts.join(""));
+  const all = await Promise.all([
+    stops("a stalled pipe", dir.clone(), 1000, asked("/stalled", "identity")),
+    stops("a client not reading", dir.clone(), 0, asked("/f/big.txt", "identity")),
+    stops("a client not reading, gzip", dir.clone(), 0, asked("/f/big.txt", "gzip")),
+    stops("a client not reading, one write", dir.clone(), 0, asked("/one", "identity")),
+    stops("a shut HTTP/2 window", dir.clone(), 0, asked2(65535)),
+    stops("an HTTP/2 client not reading", dir.clone(), 0, asked2(1073741824)),
+  ]);
+  for (const one of all) console.log(one);
+  rmSync(dir, { recursive: true, force: true });
+}
+// case: http_request_as_init
+// A Request given in place of the options carries its method, headers, body and signal, as a proxy
+// passes one on; a body already read is an error, not an empty one.
+async function* chunks(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("one ");
+  await sleep(2);
+  yield new TextEncoder().encode("two");
+}
+function forward(url: string, req: Request): Request {
+  return new Request(url, req);
+}
+async function main(): Promise<void> throws IoError | AbortError {
+  const ctl = new AbortController();
+  const a = forward("http://up/x", new Request("http://h/a", { method: "put", headers: { "x-a": "1" }, body: "hello", signal: ctl.signal, redirect: "manual" }));
+  console.log(a.url, a.path, a.method, a.headers.get("x-a"), a.redirect);
+  ctl.abort();
+  console.log(a.signal.aborted, await a.text());
+  const s = forward("http://up/y", new Request("http://h/b", { method: "POST", body: ReadableStream.from(chunks()) }));
+  console.log(s.method, await s.text());
+  const first = new Request("http://h/c", { method: "POST", body: ReadableStream.from(chunks()) });
+  const second = first.clone();
+  console.log(await first.text());
+  const third = new Request("http://up/z", second);
+  console.log(await third.text());
+  let app = new Router();
+  app.all("/up/*", async (r) => { const t = await r.text(); return new Response([r.method, r.url.slice(r.url.lastIndexOf("/")), r.headers.get("x-k") ?? "none", t].join("|")); });
+  const up = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const at = "http://127.0.0.1:" + String(up.port) + "/up";
+  const proxy = await serve({ port: 0, hostname: "127.0.0.1" }, async (r: Request): Promise<Response> => {
+    try {
+      return await fetch(at + r.path, r);
+    } catch (e) {
+      return new Response(e.message, { status: 502 });
+    }
+  });
+  const base = "http://127.0.0.1:" + String(proxy.port);
+  const p1 = await fetch(base + "/1", { method: "POST", headers: { "x-k": "v" }, body: "payload" });
+  console.log(p1.status, await p1.text());
+  const p2 = await fetch(base + "/2", new Request("http://h/", { method: "PATCH", body: ReadableStream.from(chunks()) }));
+  console.log(p2.status, await p2.text());
+  const p3 = await fetch(new Request(base + "/3", { method: "PUT", body: "kept" }), new Request("http://h/", { method: "DELETE", headers: { "x-k": "w" } }));
+  console.log(p3.status, await p3.text());
+  const read = new Request("http://h/d", { method: "POST", body: ReadableStream.from(chunks()) });
+  console.log(await read.text());
+  try {
+    await fetch(base + "/4", read);
+  } catch (e) {
+    console.log(e.message);
+  }
+  proxy.stop();
+  up.stop();
+  await proxy.finished;
+  await up.finished;
+}
+// expect: http://up/x /x PUT 1 manual
+// expect: true hello
+// expect: POST one two
+// expect: one two
+// expect: one two
+// expect: 200 POST|/1|v|payload
+// expect: 200 PATCH|/2|none|one two
+// expect: 200 DELETE|/3|w|kept
+// expect: one two
+// expect: can't fetch: the body of the Request given has been read or taken, so it can't be sent; clone the request first
+// case: http_test_client_request_as_init
+import { testClient } from "std:testclient";
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/x", async (r) => { const t = await r.text(); return new Response(r.method + t); });
+  const c = testClient(app);
+  const r = await c.post("/x", new Request("http://h/", { body: "b" }));
+  console.log(await r.text());
+  const s = await c.fetch(new Request("http://h/x"), { method: "POST", body: "c" });
+  console.log(await s.text());
+}
+// expect: POSTb
+// expect: POSTc

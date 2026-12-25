@@ -2752,6 +2752,10 @@ export const ENGLISH: Record<string, string> = {
   "fit.field": "its field '{0}' is '{1}', where '{2}' wants '{3}'",
   "fit.fieldMissing": "'{0}' has no field '{1}', which '{2}' requires",
   "fit.fieldPrivate": "its field '{0}' is {1}, and '{2}' reads it as public",
+  "fit.fieldMethod":
+    "'{0}' is a method of '{1}', and '{2}' holds it as a field; give the field an arrow, as in '{0}: () => ...', which has no 'this' of its own",
+  "fit.fieldAccessor":
+    "'{0}' is a getter or setter of '{1}', and '{2}' holds it as a field; pass an object made of its values, as in '{ {0}: value.{0} }'",
   "fit.mapKeys":
     "its keys are '{0}', where '{1}' has '{2}': a collection's keys and values are matched exactly",
   "fit.mapValues":

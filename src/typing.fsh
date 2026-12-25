@@ -2431,6 +2431,49 @@ export class Typing {
     return [0, ...this.fieldPath(this.rec(t as ClassType).base!, name)];
   }
 
+  // The names of each class's own methods, and of its accessors, none kept for a class without any.
+  classMethods = new Map<ClassType, string[]>();
+  classAccessors = new Map<ClassType, string[]>();
+
+  // Whether a value has `name` as a method or accessor, which a copy down to an object type can't
+  // carry over.
+  private hasMember(t: Exclude<Type, string>, name: string): boolean {
+    return this.hasMethod(t, name) || this.hasAccessor(t, name);
+  }
+
+  private hasAccessor(t: Exclude<Type, string>, name: string): boolean {
+    const r = this.recRef(t);
+    if (r.kind === "param")
+      return (
+        r.bound !== undefined &&
+        typeof r.bound !== "string" &&
+        this.hasAccessor(r.bound, name)
+      );
+    if (r.kind !== "class") return false;
+    const own = this.classAccessors.get(t as ClassType);
+    return (
+      (own !== undefined && own.includes(name)) ||
+      (r.base !== undefined && this.hasAccessor(r.base, name))
+    );
+  }
+
+  private hasMethod(t: Exclude<Type, string>, name: string): boolean {
+    const r = this.recRef(t);
+    if (r.kind === "param")
+      return (
+        r.bound !== undefined &&
+        typeof r.bound !== "string" &&
+        this.hasMethod(r.bound, name)
+      );
+    if (r.kind === "interface") return r.methods.some((m) => m.name === name);
+    if (r.kind !== "class") return false;
+    const own = this.classMethods.get(t as ClassType);
+    return (
+      (own !== undefined && own.includes(name)) ||
+      (r.base !== undefined && this.hasMethod(r.base, name))
+    );
+  }
+
   // Every field of an instance: its bases' first, then its own.
   allFields(t: ClassType): Field[] {
     const r = this.rec(t);
@@ -6764,14 +6807,16 @@ export class Typing {
     if (typeof from === "string" || tk !== "object" || fk === "interface")
       return false;
     // A type parameter fits through its bound's fields, as any instance of it would.
-    // A value may leave out a field whose type is an Option.
+    // A value may leave out a field whose type is an Option, unless it has a method or accessor of
+    // that name, which would be lost without a word.
     return this.rec(to as ObjectType).fields.every((f) => {
       const found = this.field(from, f.name);
       // An optional `unknown` holds null when left out, as its `| null` is part of it.
       if (found === undefined)
         return (
-          this.isOption(f.type) ||
-          (f.optional !== undefined && this.isUnknown(f.type))
+          (this.isOption(f.type) ||
+            (f.optional !== undefined && this.isUnknown(f.type))) &&
+          !this.hasMember(from, f.name)
         );
       return (
         (found.access ?? "public") === "public" && this.fits(found.type, f.type)
@@ -6831,6 +6876,16 @@ export class Typing {
         fk === undefined || fk === "literal"
           ? []
           : this.membersOf(to).filter((m) => this.kindOf(m) === fk);
+      const shapes = this.membersOf(to).filter(
+        (m) => this.kindOf(m) === "object",
+      );
+      if (close.length === 0 && fk === "class" && shapes.length === 1)
+        return {
+          key: "fit.unionClosest",
+          args: [this.show(to), this.show(from), this.show(shapes[0]!)],
+          from,
+          to: shapes[0]!,
+        };
       if (close.length !== 1)
         return { key: "fit.unionNone", args: [this.show(to), this.show(from)] };
       return {
@@ -6882,6 +6937,13 @@ export class Typing {
       for (const f of wanted) {
         const found = this.field(from, f.name);
         if (found === undefined) {
+          if (this.hasMember(from, f.name))
+            return {
+              key: this.hasMethod(from, f.name)
+                ? "fit.fieldMethod"
+                : "fit.fieldAccessor",
+              args: [f.name, this.show(from), this.show(to)],
+            };
           if (
             this.isOption(f.type) ||
             (f.optional !== undefined && this.isUnknown(f.type))
