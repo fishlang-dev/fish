@@ -92,3 +92,20 @@ async function main(): Promise<void> {
     console.log("caught");
   }
 }
+// case: panic_hook_async_long
+// A panic that ends the program has its async hook run in full up to its first wait.
+// expect: hook lost 30000000
+async function main(): Promise<void> {
+  setPanicHook(async (info) => {
+    let sum = 0;
+    while (sum < 30000000) {
+      sum += 1;
+    }
+    console.log("hook", info.message, sum);
+    await sleep(100000);
+    console.log("never");
+  });
+  await sleep(1);
+  panic("lost");
+}
+// panic: lost

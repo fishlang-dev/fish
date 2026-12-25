@@ -1088,13 +1088,20 @@ void fsh_rt_constants(void (*drop)(void)) {
   fsh_constants_drop = drop;
 }
 
-// A lazy const's state: 0 unmade, 1 being made, 2 ready. The thread that moves it from 0 to 1 makes
-// the value (begin gives 1) and publishes it with end; any other waits until it is ready (begin
-// gives 0). Making it takes once per program, so a waiter yields rather than parks.
+static int32_t fsh_me(void);
+static int fsh_halted(int32_t *word, int32_t holder);
+static void fsh_exit_give_up(void);
+
+// A lazy const's state: 0 unmade, minus the token of the thread making it, 2 ready. The thread that
+// moves it from 0 makes the value (begin gives 1) and publishes it with end; any other waits until it
+// is ready (begin gives 0). Making it takes once per program, so a waiter yields rather than parks.
 _Bool fsh_rt_once_begin(int32_t *state) {
-  int32_t unmade = 0;
-  if (__atomic_compare_exchange_n(state, &unmade, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) return 1;
-  while (__atomic_load_n(state, __ATOMIC_ACQUIRE) != 2) sched_yield();
+  int32_t seen = 0;
+  if (__atomic_compare_exchange_n(state, &seen, -fsh_me(), 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) return 1;
+  while ((seen = __atomic_load_n(state, __ATOMIC_ACQUIRE)) != 2) {
+    if (fsh_halted(state, -seen)) fsh_exit_give_up();
+    sched_yield();
+  }
   return 0;
 }
 

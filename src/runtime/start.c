@@ -100,6 +100,7 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
     }
   }
   fsh_sim_stopping = 1;
+  __atomic_store_n(&fsh_stopping, 1, __ATOMIC_SEQ_CST);
   fsh_sim_drain_events();
   fsh_timers_end();
   for (;;) {
@@ -228,6 +229,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
       pthread_mutex_unlock(&fsh_alive_lock);
     } while (!fsh_panicked && fsh_before_exit());
   }
+  fsh_exit_elsewhere();
   pthread_mutex_lock(&fsh_park);
   __atomic_store_n(&fsh_stopping, 1, __ATOMIC_SEQ_CST);
   pthread_cond_broadcast(&fsh_parked);
@@ -244,6 +246,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   int stuck = fsh_stopped < fsh_workers || __atomic_load_n(&fsh_blocking_live, __ATOMIC_ACQUIRE) != 0 || __atomic_load_n(&fsh_pool_busy, __ATOMIC_SEQ_CST) != 0 || __atomic_load_n(&fsh_shutdown_busy, __ATOMIC_SEQ_CST) != 0;
   pthread_mutex_unlock(&fsh_park);
   if (stuck) {
+    fsh_exit_elsewhere();
     fsh_abandoned = 1;
     // Detached, the abandoned threads end with the process rather than as leaks a thread
     // sanitizer reports.

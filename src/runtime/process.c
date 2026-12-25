@@ -1031,8 +1031,10 @@ typedef struct { void *block; void **vtable; int32_t before; } fsh_exit_hook;
 static pthread_mutex_t fsh_exit_hooks_lock = PTHREAD_MUTEX_INITIALIZER;
 static fsh_exit_hook *fsh_exit_hooks = NULL;
 static int64_t fsh_exit_hook_count = 0, fsh_exit_hook_capacity = 0;
-// Set once the exit listeners start, so process.exit() inside one exits at once.
+// Set once a thread starts on the exit listeners, and on that thread, so process.exit() inside one
+// exits at once.
 static int32_t fsh_exit_hooks_running = 0;
+static _Thread_local int32_t fsh_in_exit_hooks = 0;
 // Set once an async main's own exit code was taken, before its beforeExit listeners ran.
 static int32_t fsh_exit_code_given = 0;
 
@@ -1081,29 +1083,92 @@ static int fsh_exit_hook_next(int32_t before) {
   return 1;
 }
 
-static void fsh_exit_hooks_run(void) {
-  if (fsh_exit_hooks_running) return;
-  fsh_exit_hooks_running = 1;
-  while (fsh_exit_hook_next(0)) {}
+_Noreturn void fsh_rt_exit(int64_t code);
+
+// What the threads process.exit() stopped for good never let go of: their tokens, which mark the
+// locks, the JS engine and the lazy values they hold, and the RwLocks they read, which carry none.
+static pthread_mutex_t fsh_halted_lock = PTHREAD_MUTEX_INITIALIZER;
+static int32_t *fsh_halted_tokens = NULL;
+static int64_t fsh_halted_token_count = 0;
+static int32_t **fsh_halted_reads = NULL;
+static int64_t fsh_halted_read_count = 0;
+static int32_t fsh_halted_any = 0;
+// The token this thread had when it called process.exit(), whose listeners run under another.
+static _Thread_local int32_t fsh_exit_token = 0;
+
+static void fsh_halt(void) {
+  if (!fsh_token) return;
+  pthread_mutex_lock(&fsh_halted_lock);
+  fsh_halted_tokens = realloc(fsh_halted_tokens, (fsh_halted_token_count + 1) * sizeof(int32_t));
+  fsh_halted_tokens[fsh_halted_token_count++] = fsh_token;
+  if (fsh_reading_count > 0) {
+    fsh_halted_reads = realloc(fsh_halted_reads, (fsh_halted_read_count + fsh_reading_count) * sizeof(int32_t *));
+    memcpy(fsh_halted_reads + fsh_halted_read_count, fsh_reading, fsh_reading_count * sizeof(int32_t *));
+    fsh_halted_read_count += fsh_reading_count;
+  }
+  __atomic_store_n(&fsh_halted_any, 1, __ATOMIC_SEQ_CST);
+  pthread_mutex_unlock(&fsh_halted_lock);
+  fsh_lock_wake_all();
+}
+
+// Whether a wait on word can never end: holder, its token or 0 for readers, was stopped for good.
+static int fsh_halted(int32_t *word, int32_t holder) {
+  if (!__atomic_load_n(&fsh_halted_any, __ATOMIC_SEQ_CST)) return 0;
+  pthread_mutex_lock(&fsh_halted_lock);
+  int found = 0;
+  if (holder) for (int64_t i = 0; i < fsh_halted_token_count && !found; i++) found = fsh_halted_tokens[i] == holder;
+  else for (int64_t i = 0; i < fsh_halted_read_count && !found; i++) found = fsh_halted_reads[i] == word;
+  pthread_mutex_unlock(&fsh_halted_lock);
+  return found;
+}
+
+// Another thread already running the exit listeners ends the process when they are done, so one
+// that would end it meanwhile, cutting them short, waits here for that instead.
+static void fsh_exit_elsewhere(void) {
+  if (!fsh_in_exit_hooks && __atomic_load_n(&fsh_exit_hooks_running, __ATOMIC_ACQUIRE)) fsh_halt();
+  struct timespec hour = { 3600, 0 };
+  while (!fsh_in_exit_hooks && __atomic_load_n(&fsh_exit_hooks_running, __ATOMIC_ACQUIRE)) nanosleep(&hour, NULL);
+}
+
+static void fsh_exit_begin(void) {
+  if (__atomic_exchange_n(&fsh_exit_hooks_running, 1, __ATOMIC_ACQ_REL)) fsh_exit_elsewhere();
+  fsh_in_exit_hooks = 1;
+  fsh_halt();
+  fsh_exit_token = fsh_token;
+  fsh_token = 0;
+}
+
+// A wait that can never end: in an exit listener the program ends without the listeners left, and
+// any other thread stops here, which ends the waits for what it holds in turn.
+static void fsh_exit_give_up(void) {
+  if (fsh_in_exit_hooks) fsh_rt_exit(fsh_exit_code);
+  fsh_exit_elsewhere();
 }
 
 // A normal end of main: a main giving an i32 (returned) sets process.exitCode to it, beforeExit's
 // listeners run and then exit's, each given the code, and the code process.exitCode then holds,
 // which a listener may have changed, is the one to exit with.
 int32_t fsh_rt_exiting(int32_t returned, int32_t code) {
+  fsh_exit_elsewhere();
   if (returned && !fsh_exit_code_given) fsh_rt_exit_code_set(1, code);
-  if (!fsh_exit_hooks_running)
-    while (fsh_exit_hook_next(1)) {}
-  fsh_exit_hooks_run();
+  while (fsh_exit_hook_next(1)) {}
+  fsh_exit_begin();
+  while (fsh_exit_hook_next(0)) {}
   return (int32_t)fsh_exit_code;
 }
 
 // process.exit: exit's listeners run with the code, unless one is calling it, then output is
-// flushed and the process ended at once, so what is still alive isn't reported as leaked.
-_Noreturn void fsh_rt_exit(int64_t code) {
-  if (!fsh_exit_hooks_running) {
+// flushed and the process ended at once, so what is still alive isn't reported as leaked. The
+// workers start no other poll meanwhile, as nothing else runs in Node.
+__attribute__((noinline)) _Noreturn void fsh_rt_exit(int64_t code) {
+  if (!fsh_in_exit_hooks) {
+    fsh_exit_begin();
+    fsh_exit_frame = __builtin_frame_address(0);
+    // A listener's panic unwinds no further than this call, so to no JS frame that led to it.
+    fsh_in_js = 0;
+    __atomic_store_n(&fsh_stopping, 1, __ATOMIC_SEQ_CST);
     fsh_rt_exit_code_set(1, code);
-    fsh_exit_hooks_run();
+    while (fsh_exit_hook_next(0)) {}
     code = fsh_exit_code;
   }
   fflush(NULL);

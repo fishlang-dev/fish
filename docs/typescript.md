@@ -141,6 +141,18 @@ nothing is wanted, such as a `process.on` listener or a `() => void` parameter o
 TypeScript, and the program waits for it before it ends. Nothing awaits it, so it has to catch its own
 errors: one that can throw is refused.
 
+An `exit` listener is the exception, as in Node: nothing waits for it. It runs in full, however long it
+computes, up to the first `await` that really waits, such as for a timer, a file, `yieldNow()` or a task
+it spawned; what comes after that isn't run, nor is a timer it sets. An `await` of an async function
+that finishes without waiting goes straight on. Do work that has to wait in a `beforeExit` listener,
+which the program does wait for, or before calling `process.exit()`, which runs only `exit`'s listeners.
+Neither kind runs when the program ends with a panic, an error `main` throws, or a signal nothing
+listens for. A panic in an `exit` listener ends the program with 101, and the listeners left don't run;
+in an async one it is only printed. When a listener waits for a lock, a `lazy` value or an npm package's
+JavaScript whose holder has itself stopped at `process.exit()`, that wait can never end, so the program
+ends there, with the code it has; a holder that is only slow is waited for. An async `setPanicHook` hook
+runs up to its first wait in the same way, and past it only while the program is still running.
+
 ```ts run
 async function greet(name: string): Promise<string> {
   console.log(`making a greeting for ${name}`);

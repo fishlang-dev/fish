@@ -569,6 +569,15 @@ static void fsh_lock_wake(int32_t *word) {
   pthread_cond_broadcast(&p->changed);
   pthread_mutex_unlock(&p->lock);
 }
+
+// Taking each slot's lock waits out a sleeper between its look at the holder and its wait.
+static void fsh_lock_wake_all(void) {
+  for (int i = 0; i < FSH_LOCK_PARKS; i++) {
+    pthread_mutex_lock(&fsh_lock_parks[i].lock);
+    pthread_cond_broadcast(&fsh_lock_parks[i].changed);
+    pthread_mutex_unlock(&fsh_lock_parks[i].lock);
+  }
+}
 // How many locks this thread holds, so a call into JS under one, which could wait forever on a
 // callback JS runs that takes the same lock, is refused.
 static _Thread_local int32_t fsh_locks_held = 0;
@@ -721,12 +730,7 @@ _Noreturn void fsh_rt_panic(const char *message) {
     fsh_poison_tokens[fsh_poison_count] = fsh_token;
     __atomic_store_n(&fsh_poison_count, fsh_poison_count + 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&fsh_poison_lock);
-    // Taking each slot's lock waits out a sleeper between its look at the holder and its wait.
-    for (int i = 0; i < FSH_LOCK_PARKS; i++) {
-      pthread_mutex_lock(&fsh_lock_parks[i].lock);
-      pthread_cond_broadcast(&fsh_lock_parks[i].changed);
-      pthread_mutex_unlock(&fsh_lock_parks[i].lock);
-    }
+    fsh_lock_wake_all();
   }
   fsh_locks_held = 0;
   fsh_token = 0;
