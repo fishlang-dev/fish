@@ -224,6 +224,8 @@ export interface CodegenHost extends PrintHost {
   ): void throws CompileError;
   loc(id: LocalId): Ref<Local>;
   llvm(t: Type): string;
+  // The type of the frame a generator or future runs in.
+  frameType(t: Type): string;
   // Instances made while compiling, as comptime makes, are named once they are met.
   symbol(this: Mut<this>, i: InstanceId): string;
   // A function's symbol as code that reaches it other than by a direct call names it: the entry
@@ -1522,6 +1524,8 @@ export const THROWING = 268435456;
 export const DROPPING = 1073741824;
 // The bit it carries into its drop when a loop over it is left early, below THROWING.
 export const LEAVING = 134217728;
+// The bit an async generator's carries while it is paused at an `await`, below LEAVING.
+export const AWAITING: usize = 67108864;
 export type Resume = {
   how: "branch" | "jump" | "return" | "error";
   to: string;

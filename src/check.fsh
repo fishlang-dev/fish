@@ -860,8 +860,8 @@ function frameOf(
   }
   const made = tables.typing.rec(generator);
   // A generator moves between `next()` calls, taking along a loop's reference to a fixed array it
-  // holds, and a variable's into one or into the object it owns as `this`; an async one also
-  // tells a move made while it awaits.
+  // holds, and a variable's into one or into the object it owns as `this`; an async one's frame
+  // stays where it is, and a copy of it takes them along.
   let moving = made.kind === "generator" && made.async === true;
   if (made.kind === "generator" && !moving) {
     let seen = new TypeSet<Type>();
