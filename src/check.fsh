@@ -12916,12 +12916,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void {
-    this.destructuring().pausesApart(list);
+    this.destructuring().pausesApart(list, []);
   }
 
   /** @throws {CompileError} */
   earlySettled(this: Mut<this>, list: Mut<Stmt[]>, i: usize): boolean {
     return this.destructuring().earlySettled(list, i);
+  }
+
+  /** @throws {CompileError} */
+  pipeApart(this: Mut<this>, list: Mut<Stmt[]>, i: usize): boolean {
+    return this.destructuring().pipeApart(list, i);
   }
 
   /** @throws {CompileError} */

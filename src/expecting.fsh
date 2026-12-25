@@ -75,7 +75,9 @@ import type {
 import type { Facts } from "./narrow.fsh";
 import { PlaceFaults, Places, splitsDisposer } from "./places.fsh";
 import { comparable } from "./unions.fsh";
-import { nextId, someNode } from "./nodes.fsh";
+import { nextId, Rewrites, someNode } from "./nodes.fsh";
+import type { Pipe } from "./awaits.fsh";
+import { readsPlace } from "./bodies.fsh";
 import {
   cloneExpr,
   clonePattern,
@@ -1443,6 +1445,79 @@ export class Expecting<C extends Context> {
     if (wanted) return this.ctx.value(became);
     this.ctx.effect(became);
     return "void";
+  }
+
+  // A pipe whose right side pauses, as that right side and the constant holding what `%` is while it
+  // runs, if any. As in `pipe`, a place is written for each `%`, and each copy given in `topics`,
+  // but where reading it later could give another value: a copy of it is held, or a borrow.
+  /** @throws {CompileError} */
+  pipeParts(
+    this: Mut<this>,
+    e: Ref<Pipe>,
+  ): { name: string | undefined; body: Expr; topics: Expr[] } {
+    let found = new Rewrites();
+    const marks = this.topicsOf(e.body);
+    const place = this.freshCopy(e.value);
+    let type: Type | undefined = undefined;
+    if (readsPlace(place)) {
+      try {
+        type = this.ctx.value(place);
+      } catch (err) {
+        // It is given again where the constant is checked.
+        if (!(err instanceof CompileError)) throw err;
+      }
+    }
+    const steady = type !== undefined && this.steady(place);
+    const copied = type !== undefined && this.typing().isCopy(type);
+    if (
+      !steady ||
+      copied ||
+      (marks.length > 1 && this.runsGetter(place, true)) ||
+      this.assigns(e.body, place)
+    ) {
+      const name = `${steady && !copied ? "lent" : "piped"} ${e.id}`;
+      for (const { id, start, end } of marks)
+        found.replaceAt(id, { id, kind: "ident", name, start, end });
+      const body = rebuiltExpr(cloneExpr(e.body), found);
+      return { name, body, topics: [] };
+    }
+    const hidden = this.hides(e.body, place);
+    if (hidden?.kind === "ident")
+      throw catalogued(
+        "E0004",
+        "expr.pipeTopicHidden",
+        [hidden.name],
+        hidden.start,
+        hidden.end,
+      );
+    let topics: Expr[] = [];
+    for (const mark of marks) {
+      const copy = spanned(this.freshCopy(place), mark);
+      const placed = found.replaceAt(mark.id, copy);
+      this.substitutedIn(placed);
+      topics.push(placed);
+    }
+    const body = rebuiltExpr(cloneExpr(e.body), found);
+    return { name: undefined, body, topics };
+  }
+
+  // A pipe's own `%`s, in its right side and in the left side of a pipe inside it.
+  /** @throws {CompileError} */
+  private topicsOf(this: Mut<this>, body: Ref<Expr>): Expr[] {
+    let out: Expr[] = [];
+    for (const event of topicEvents(body, new Rewrites())) {
+      if (event.assigned)
+        throw catalogued(
+          "E0004",
+          "expr.pipeTopicAssign",
+          [],
+          event.node.start,
+          event.node.end,
+        );
+      if (event.walk) out.push(...this.topicsOf(event.node));
+      else out.push(cloneExpr(event.node));
+    }
+    return out;
   }
 
   // A place as a path: its variable or `this`, then its fields, cut where an element is read,

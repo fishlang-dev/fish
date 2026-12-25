@@ -1,5 +1,5 @@
 import type { Expr, Span, Stmt } from "./parser.fsh";
-import { forEachChild, walk, type AnyNode } from "./nodes.fsh";
+import { forEachChild, walk, walkWhile, type AnyNode } from "./nodes.fsh";
 import { innerOf, partOf } from "./places.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 import { assignedIn, namesOwn } from "./flow.fsh";
@@ -14,12 +14,17 @@ import { assignedIn, namesOwn } from "./flow.fsh";
 //
 // JavaScript reads what is written before a pause first, so a read the pause could change is given
 // too, in its place among the pauses, for its value to be kept across them.
+//
+// A pipe whose right side pauses is given as a pause, since it runs as a declaration of its own,
+// which `pipeOf` then finds. `topics` are the copies of a pipe's value written in the statement for
+// `%`: the pipe read that value first of all, so each written past a pause is read before it.
 
 // How what is read before a pause is used after it: as a `value`; for an object's parts, a
 // `whole`, as a template reads one; as the `fields` or the `elements` a spread copies; as what is
 // `picked`, for a choice such as `a ?? b` given to a call or reached into; as the `object` a call, or
 // a longer path a pause is in, reaches into, `method` naming the one called on it; as what a
-// compound assignment updates; or as the `callee`, a function called by name.
+// compound assignment updates; as the `callee`, a function called by name; or as the `topic`, what a
+// pipe was given, which is a `value` read before all else in the pipe.
 export type ReadUse =
   | "value"
   | "whole"
@@ -28,7 +33,8 @@ export type ReadUse =
   | "picked"
   | "object"
   | "update"
-  | "callee";
+  | "callee"
+  | "topic";
 
 // A variable, a path of fields and elements, a choice such as `a ?? b`, or a test such as
 // `a === b`, read before a pause. `within` is the assignment updating it, or the object literal it
@@ -58,7 +64,9 @@ export function pausesBefore(
   s: Ref<Stmt>,
   awaits: boolean,
   yields: boolean,
+  topics: Ref<Expr[]>,
 ): Early[] {
+  if (pipeOf(s) !== undefined) return [];
   let found: Found = { early: [], effects: false, awaits, yields };
   if (s.kind === "expr") statementExpr(found, s.expr);
   else if (s.kind === "let") {
@@ -73,7 +81,78 @@ export function pausesBefore(
   else if (s.kind === "if") root(found, s.cond, false);
   else if (s.kind === "switch") root(found, s.discriminant, false);
   else if (s.kind === "forOf" && !s.await) root(found, s.right, false);
-  return beforePauses(found.early);
+  const out = beforePauses(found.early);
+  let first: Early[] = [];
+  for (const t of topics) {
+    let before: Found = { early: [], effects: false, awaits, yields };
+    reads(before, t, "topic");
+    for (const x of out)
+      if (x.kind === "pause" && x.e.end <= t.start)
+        before.early.push({ kind: "pause", e: cloneExpr(x.e) });
+    if (before.early.length > 1) {
+      let read = beforePauses(before.early);
+      first.push(read.shift()!);
+    }
+  }
+  if (first.length === 0) return out;
+  const kept = new Set<usize>(first.map((x) => x.e.id));
+  for (const x of out)
+    if (x.kind === "pause" || !kept.has(x.e.id)) first.push(copyOf(x));
+  return first;
+}
+
+function copyOf(x: Ref<Early>): Early {
+  return x.kind === "pause"
+    ? { kind: "pause", e: cloneExpr(x.e) }
+    : copyEarly(x);
+}
+
+export function copyEarly(x: Ref<EarlyRead>): EarlyRead {
+  return {
+    kind: "read",
+    e: cloneExpr(x.e),
+    use: x.use,
+    within: x.within === undefined ? undefined : cloneExpr(x.within),
+    method: x.method,
+    names: new Set([...x.names]),
+    assigned: new Set([...x.assigned]),
+    last: x.last,
+    pause: { start: x.pause.start, end: x.pause.end },
+  };
+}
+
+export type Pipe = Extract<Expr, { kind: "pipe" }>;
+
+// The pipe whose right side pauses that is all of what a statement runs, declares or returns.
+export function pipeOf(s: Ref<Stmt>): Pipe | undefined {
+  let e: Expr | undefined = undefined;
+  if (s.kind === "expr" && s.expr.kind === "pipe") e = cloneExpr(s.expr);
+  else if (s.kind === "return" && s.value?.kind === "pipe")
+    e = cloneExpr(s.value!);
+  else if (
+    s.kind === "let" &&
+    s.declarations.length === 1 &&
+    s.declarations[0]!.init?.kind === "pipe"
+  )
+    e = cloneExpr(s.declarations[0]!.init!);
+  if (e === undefined || e.kind !== "pipe" || !pausesInside(e.body))
+    return undefined;
+  return e;
+}
+
+// Whether `e` pauses, outside the functions written in it.
+function pausesInside(e: Ref<Expr>): boolean {
+  let found = false;
+  walkWhile({ of: "expr", node: e }, (n) => {
+    if (n.of === "stmt" && n.node.kind === "function") return false;
+    if (n.of !== "expr") return !found;
+    const kind = n.node.kind;
+    if (kind === "arrow" || kind === "function" || kind === "class")
+      return false;
+    if (kind === "yield" || awaited(n.node)) found = true;
+    return !found;
+  });
+  return found;
 }
 
 // Those of `early` that come before its last pause, each read knowing the pauses after it.
@@ -429,6 +508,11 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       if (!(fixed(e.then) && fixed(e.else)) && !pauses(e))
         reads(found, e, "value");
       else visit(found, { of: "expr", node: e.cond }, undefined);
+      return;
+    case "pipe":
+      if (!pausesInside(e.body)) break;
+      if (found.effects) return;
+      found.early.push({ kind: "pause", e: cloneExpr(e) });
       return;
     case "ident":
       reads(found, e, "value");
