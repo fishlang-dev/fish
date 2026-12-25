@@ -12,12 +12,18 @@ import type {
   Declarator,
   Expr,
   Func,
+  ObjectProp,
   Pattern,
   Span,
   Stmt,
   TypeNode,
 } from "./parser.fsh";
-import { cloneExpr, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
+import {
+  cloneDeclarator,
+  cloneExpr,
+  cloneStmt,
+  cloneTypeNode,
+} from "./rebuild.fsh";
 import { boundNames } from "./scoping.fsh";
 
 // A program's top-level statements that do something rather than declare, gathered while its
@@ -67,7 +73,8 @@ export function callsMain(s: Ref<Stmt>): boolean {
 // place among its file's statements: a declaration of the const's own body name, `const <name>`,
 // which no program can write. Codegen stores its value in the const's global when comptime
 // refuses it, and leaves it out when comptime computed it. A destructuring const's making reads
-// the const holding its parts, `{ a, b }`, which makes it there. A const holding a function, a
+// the const holding its parts, `{ a, b }`, which makes it there; one that awaits is that const's
+// making, as a read can't wait. A const holding a function, a
 // `lazy(...)` one, and one of literals alone have none.
 export function makings(ids: Mut<Ids>, s: Ref<Stmt>): Stmt[] {
   const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
@@ -101,7 +108,11 @@ export function makings(ids: Mut<Ids>, s: Ref<Stmt>): Stmt[] {
       id: 0,
       target,
       type,
-      init: destructures ? parts : cloneExpr(init),
+      init: !destructures
+        ? cloneExpr(init)
+        : awaitsIn(init)
+          ? partsAwaited(ids, one)
+          : parts,
       start: one.start,
       end: one.end,
     };
@@ -116,6 +127,76 @@ export function makings(ids: Mut<Ids>, s: Ref<Stmt>): Stmt[] {
     out.push(renumberStmt(making, () => nextId(ids)));
   }
   return out;
+}
+
+// The parts a destructuring declaration that awaits binds, as an object holding them by place:
+// `await (async () => { const [a, b] = init; return { v0: a, v1: b }; })()`, one expression, so its
+// const is made at start-up as any that awaits is.
+export function partsAwaited(ids: Mut<Ids>, d: Ref<Declarator>): Expr {
+  const at: Span = { start: d.start, end: d.end };
+  let bound: { name: string; start: usize; end: usize }[] = [];
+  boundNames(d.target, bound);
+  const declared: Stmt = {
+    id: nextId(ids),
+    kind: "let",
+    keyword: "const",
+    declarations: [cloneDeclarator(d)],
+    ...at,
+  };
+  const giving: Stmt = {
+    id: nextId(ids),
+    kind: "return",
+    value: partsObject(ids, bound, at),
+    ...at,
+  };
+  const arrow: Expr = {
+    id: nextId(ids),
+    kind: "arrow",
+    move: false,
+    async: true,
+    typeParams: [],
+    params: [],
+    returnType: undefined,
+    body: [renumberStmt(declared, () => nextId(ids)), giving],
+    ...at,
+  };
+  const call: Expr = {
+    id: nextId(ids),
+    kind: "call",
+    callee: arrow,
+    typeArgs: [],
+    args: [],
+    optional: false,
+    ...at,
+  };
+  return { id: nextId(ids), kind: "unary", op: "await", operand: call, ...at };
+}
+
+// `{ v0: a, v1: b }` for the names a pattern binds.
+export function partsObject(
+  ids: Mut<Ids>,
+  bound: Ref<{ name: string; start: usize; end: usize }[]>,
+  at: Ref<Span>,
+): Expr {
+  let props: ObjectProp[] = [];
+  for (let i: usize = 0; i < bound.length; i++) {
+    const { name, start, end } = bound[i]!.clone();
+    props.push({
+      id: nextId(ids),
+      kind: "property",
+      key: `v${i}`,
+      value: { id: nextId(ids), kind: "ident", name, start, end },
+      start,
+      end,
+    });
+  }
+  return {
+    id: nextId(ids),
+    kind: "object",
+    props,
+    start: at.start,
+    end: at.end,
+  };
 }
 
 // Whether a top-level statement declares a const start-up may make.
@@ -188,11 +269,13 @@ function mayRun(init: Ref<Expr>): boolean {
 
 // The first read in the start-up code of a const made at start-up, `made`, that can run before the
 // const is made: directly, through a function it calls, or through a closure it makes, each file's
-// code running before the files importing it. Consts made earlier are read freely.
+// code running before the files importing it, or by a const made on that read, `lazily`. Consts made
+// earlier are read freely.
 export function readBeforeMade(
   arenas: Ref<Arenas>,
   startUp: InstanceId,
   made: Ref<Map<string, InstanceId>>,
+  lazily: Ref<Set<InstanceId>>,
 ): CompileError | undefined {
   const inst = arenas.instanceOf(startUp);
   const body = bodyOf(arenas, inst);
@@ -213,7 +296,7 @@ export function readBeforeMade(
       if (target === undefined) return true;
       const read = pending.has(target)
         ? target
-        : reaches(arenas, target, pending);
+        : reaches(arenas, target, pending, lazily);
       if (read !== undefined)
         found = early(arenas, read, { start: e.start, end: e.end });
       return found === undefined;
@@ -223,7 +306,7 @@ export function readBeforeMade(
       for (const c of inst.inner!) {
         const b = bodyOf(arenas, arenas.instanceOf(c));
         if (b.start < s.start || b.end > s.end) continue;
-        const read = reaches(arenas, c, pending);
+        const read = reaches(arenas, c, pending, lazily);
         if (read !== undefined) {
           found = early(arenas, read, { start: b.start, end: b.end });
           break;
@@ -241,6 +324,7 @@ function reaches(
   arenas: Ref<Arenas>,
   from: InstanceId,
   pending: Ref<Set<InstanceId>>,
+  lazily: Ref<Set<InstanceId>>,
 ): InstanceId | undefined {
   if (pending.size === 0) return undefined;
   let seen = new Set<InstanceId>();
@@ -251,7 +335,7 @@ function reaches(
     seen.add(at);
     if (pending.has(at)) return at;
     const i = arenas.instanceOf(at);
-    if (bodyOf(arenas, i).comptime !== undefined) continue;
+    if (bodyOf(arenas, i).comptime !== undefined && !lazily.has(at)) continue;
     for (const to of i.calls.values()) stack.push(to);
     for (const to of i.setters.values()) stack.push(to);
     if (i.inner !== undefined) for (const to of i.inner!) stack.push(to);

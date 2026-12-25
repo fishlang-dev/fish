@@ -348,6 +348,10 @@ test("what a library can't export to C, and why", () => {
       "export function _Unwind_Resume(a: i64): i64 { return a; }",
       "since C's library or the Fish runtime already uses that name",
     ],
+    [
+      "async function two(): Promise<i64> { return 2; }\nconst n = 1 + (await two());\nexport function f(): i64 { return n; }",
+      "a library has no start-up code",
+    ],
   ];
   const dir = scratch("fish-library-");
   let failures: string[] = [];

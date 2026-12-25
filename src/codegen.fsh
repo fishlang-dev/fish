@@ -773,8 +773,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       if (
         this.bodyAt(instance).comptime === "const" &&
         making.has(this.bodyAt(instance).name) &&
-        this.statementsAt(instance).length === 1 &&
-        !this.pureInitializer(instance) &&
+        // One that awaits is always made there; its waits are statements of their own by now.
+        (this.bodyAt(instance).async === true ||
+          (this.statementsAt(instance).length === 1 &&
+            !this.pureInitializer(instance))) &&
         this.refused(instance)
       ) {
         this.startUpConsts.add(instance);
@@ -791,6 +793,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         comptimeBody(this, instance);
       } catch (e) {
         if (!this.madeAtRunTime(instance, e as CompileError)) throw e;
+        // Only start-up code can wait, and a library has none.
+        const { async, start, end } = this.bodyAt(instance);
+        if (async === true)
+          throw catalogued("E0801", "startup.wait", [], start, end);
         this.runtimeConsts.add(instance);
       }
     }
@@ -2384,7 +2390,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       comptimeBody(this, c);
       return false;
     } catch (err) {
-      return err instanceof CompileError && refusal(err.key);
+      return (
+        err instanceof CompileError &&
+        (refusal(err.key) ||
+          (this.bodyAt(c).async === true && RUN_TIME.has(err.key)))
+      );
     }
   }
 
@@ -2420,7 +2430,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     let made = new Map<string, InstanceId>();
     for (const c of this.startUpConsts) made.set(this.bodyAt(c).name, c);
     const at = this.startUpInstance()!;
-    const early = readBeforeMade(this.tables.arenas, at, made);
+    const early = readBeforeMade(
+      this.tables.arenas,
+      at,
+      made,
+      this.runtimeConsts,
+    );
     if (early !== undefined) this.deferred(early!);
   }
 
