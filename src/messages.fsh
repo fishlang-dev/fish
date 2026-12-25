@@ -5581,6 +5581,8 @@ export const ENGLISH: Record<string, string> = {
   "startup.readBeforeMade":
     "'{0}' is read here before the start-up code makes it, since its value comes from running its initializer where it is declared; move this read after that declaration, or into main()",
   "startup.madeHere": "it is made here",
+  "startup.wait":
+    "a top-level const that awaits is made as a program starts, and a library has no start-up code; await it inside an exported async function instead",
   "embeds.flag":
     "'embed' is written in place as true or false, since the directory is read while compiling",
   "embeds.literal":

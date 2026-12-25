@@ -287,7 +287,7 @@ import {
   standIn,
 } from "./bodies.fsh";
 import { Destructuring } from "./destructuring.fsh";
-import { START_UP, awaitsIn } from "./startup.fsh";
+import { START_UP, awaitsIn, partsObject, partsAwaited } from "./startup.fsh";
 import { deprecation, unstability } from "./docs.fsh";
 import { Control } from "./control.fsh";
 
@@ -1532,7 +1532,6 @@ function destructuredConsts(
   let bound: { name: string; start: usize; end: usize }[] = [];
   boundNames(d.target, bound);
   const whole = `{ ${bound.map((b) => b.name).join(", ")} }`;
-  let props: ObjectProp[] = [];
   let out: (Func & { comptime: "const" })[] = [];
   for (let i: usize = 0; i < bound.length; i++) {
     const b: Ref<{ name: string; start: usize; end: usize }> = bound[i]!;
@@ -1544,20 +1543,6 @@ function destructuredConsts(
         b.start,
         b.end,
       );
-    props.push({
-      id: nextId(ids),
-      kind: "property",
-      key: `v${i}`,
-      value: {
-        id: nextId(ids),
-        kind: "ident",
-        name: b.name,
-        start: b.start,
-        end: b.end,
-      },
-      start: b.start,
-      end: b.end,
-    });
     const part: Expr = {
       id: nextId(ids),
       kind: "member",
@@ -1597,6 +1582,8 @@ function destructuredConsts(
     });
   }
   const init: Ref<Expr> = d.init!;
+  // One that awaits is made at start-up from a single expression.
+  const async = awaitsIn(init);
   const declared: Stmt = {
     id: nextId(ids),
     kind: "let",
@@ -1617,27 +1604,21 @@ function destructuredConsts(
   const giving: Stmt = {
     id: nextId(ids),
     kind: "return",
-    value: {
-      id: nextId(ids),
-      kind: "object",
-      props,
-      start: d.start,
-      end: d.end,
-    },
+    value: async ? partsAwaited(ids, d) : partsObject(ids, bound, d),
     start: d.start,
     end: d.end,
   };
   out.push({
     id: nextId(ids),
     kind: "function",
-    async: false,
+    async,
     generator: false,
     macro: false,
     typeParams: [],
     params: [],
     name: `const ${whole}`,
     returnType: undefined,
-    body: [declared, giving],
+    body: async ? [giving] : [declared, giving],
     start: d.start,
     end: d.end,
     comptime: "const" as const,

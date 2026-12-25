@@ -852,6 +852,7 @@ export const LIFTS: Lift[] = [
       "namespaces.onlyDeclarations",
       "expr.lazyTopLevel",
       "check.lazyInitializer",
+      "startup.wait",
       "check.genericArrowConstType",
       "control.constFunctionArrow",
       "expr.onabortSet",
