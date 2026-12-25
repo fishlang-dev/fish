@@ -161,12 +161,16 @@ hello, ada
 ```
 
 What a statement reads before an `await` is read first, as in TypeScript: `total + (await next())`
-adds to the `total` from before the wait. An object read there, or one a method reads, as in
-`cache.items.get(await next())`, can't be replaced or changed through its owner during the wait, and
-the error says so. What is spread there, as in `[...items, await next()]`, is copied before the wait,
-and so is what `a ?? b` gives a call, so they may change. What the statement changes or looks into is
-reached once the wait is over: `this.items.push(await next())`, `xs[0] = await next()` and
-`xs[await next()]` use the array that is there then, where TypeScript would use the one from before.
+adds to the `total` from before the wait. So does a variable the wait gives another value: in
+`show(items, await run(() => { items = []; }))`, `show` gets a copy of the `items` from before. What
+the wait changes in place shows, though, and so does whatever a function does to a `Mut` it is lent,
+a whole new value included. A wait that may do both to one variable is refused. An object read
+there, or one a method reads, as in `cache.items.get(await next())`, can't be replaced or changed
+through its owner during the wait, and the error says so. What is spread there, as in
+`[...items, await next()]`, is copied before the wait, and so is what `a ?? b` gives a call, so they
+may change. What the statement changes or looks into is reached once the wait is over:
+`this.items.push(await next())`, `xs[0] = await next()` and `xs[await next()]` use the array that is
+there then, where TypeScript would use the one from before.
 
 ## Errors are values, declared with `throws`
 

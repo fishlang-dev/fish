@@ -4619,6 +4619,9 @@ export class Expressions<C extends Context> implements Union<C> {
       );
     }
     this.ctx.changesPath(id, path, action, target);
+    // A nested function's changes, each a "change", are noted by kind where it is used.
+    if (action !== "change")
+      this.ctx.notesChange(id, path === "" && action === "assign to", target);
     const tables = this.ctx.tables();
     tables.changed.add(id);
     if (tables.session.ownership !== undefined)
@@ -4681,6 +4684,14 @@ export class Expressions<C extends Context> implements Union<C> {
       );
     }
     if (!local.mutable) {
+      if (local.name.startsWith("copied "))
+        throw catalogued(
+          "E0207",
+          "expr.changesPauseCopy",
+          [action, local.name],
+          target.start,
+          target.end,
+        );
       const what =
         path !== ""
           ? `'${local.name}${shownPath(path)}' because '${local.name}'`

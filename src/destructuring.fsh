@@ -36,13 +36,19 @@ import { bindingKey, covers, isPath, type Facts } from "./narrow.fsh";
 import {
   type ObjectType,
   type ClassType,
+  type ClosureType,
   type Type,
   type Typing,
 } from "./typing.fsh";
 import { innerOf, partOf } from "./places.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { Expressions } from "./values.fsh";
-import { type BodyId, type LocalId } from "./arenas.fsh";
+import {
+  changesIn,
+  type Arenas,
+  type BodyId,
+  type LocalId,
+} from "./arenas.fsh";
 import { inheritedId } from "./classes.fsh";
 import {
   assignedWith,
@@ -731,9 +737,23 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     );
     // An earlier check of the closure it is in may read the constant already.
     const again = this.readsEarly(early);
+    const read = early.e.kind === "ident" ? early.e.name : "";
+    const assigned = read !== "" && this.assignedAcross(read, copyEarly(early));
+    if (early.use === "callee") {
+      if (assigned)
+        throw catalogued(
+          "E0801",
+          "expr.pauseReassignsCallee",
+          [read, yields ? "yield" : "await"],
+          early.pause.start,
+          early.pause.end,
+        );
+      list.splice(i as i64, 1);
+      return true;
+    }
     const settled = again
       ? undefined
-      : this.lentAcross(copyEarly(early), cloneExpr(init), yields);
+      : this.lentAcross(copyEarly(early), cloneExpr(init), yields, assigned);
     const before = this.copyName(early);
     // Lending what others may change keeps no one from changing it.
     const shared = settled !== undefined && settled.copied;
@@ -751,11 +771,18 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       before !== undefined || copies
         ? this.copyBefore(use, cloneExpr(init))
         : undefined;
+    const why = settled?.uncopied;
     if (shared && copy === undefined)
       throw catalogued(
         "E0801",
-        "expr.pauseMayChange",
-        [yields ? "yield" : "await"],
+        why === undefined
+          ? "expr.pauseMayChange"
+          : why === "reference"
+            ? "expr.pauseReassignsReference"
+            : "expr.pauseReassigns",
+        why === undefined
+          ? [yields ? "yield" : "await"]
+          : [read, yields ? "yield" : "await"],
         early.pause.start,
         early.pause.end,
       );
@@ -794,14 +821,21 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const at = { start: early.e.start, end: early.e.end };
     this.host.cx.tables.earlyReads.delete(id);
     let name = `${copy === undefined ? "early" : "copied"} ${early.e.id}`;
-    const shown = "the expression the next pause is in";
+    const shown =
+      copy !== undefined && read !== ""
+        ? `'${read}'`
+        : "the expression the next pause is in";
     this.host.cx.tables.names.madeUp.set(name, shown);
     if (copy !== undefined) {
       list.splice(i as i64, 1, this.keptConst(name, copy, at));
+      if (assigned && use === "picked")
+        this.keepsCopied(read, yields, early.e.end, early.pause.end);
       // A statement without a pause only borrows one of several places, so its copy is lent too. A
-      // choice that may give what a call makes can be taken, and no reference outlives a yield.
+      // choice that may give what a call makes can be taken, and so can a variable, and no reference
+      // outlives a yield.
       if (
         use === "picked" &&
+        read === "" &&
         this.host.f().generator !== true &&
         (lends !== undefined || before === `lent ${early.e.id}`)
       ) {
@@ -1011,10 +1045,11 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     early: EarlyRead,
     read: Expr,
     yields: boolean,
+    assigned: boolean,
   ): Settled | undefined {
     const use = early.use;
     const none = (): Settled => ({ lends: [], copied: false });
-    const changes = this.disturbed(read, early.names);
+    const changes = assigned || this.disturbed(read, early.names);
     const root = rootOf(read);
     if (choice(root))
       return this.choiceLent(
@@ -1071,6 +1106,21 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         (use === "object" &&
           early.method !== undefined &&
           this.changedBy(held, early.method));
+      // A variable given another value is read before it is.
+      if (
+        assigned &&
+        !whole &&
+        !written &&
+        (use !== "object" || early.method !== undefined)
+      ) {
+        const typing: Ref<Typing> = this.host.cx.tables.typing;
+        if (isRefType(typing, type) && !typing.rec(type).mutable && !yields)
+          return undefined;
+        const uncopied: Uncopied = isRefType(typing, type)
+          ? "reference"
+          : "value";
+        return { lends: [read], copied: true, uncopied };
+      }
       // Reading out of a shared value copies already, so the copy is only made sooner.
       if (shared && !written) {
         // A reference a getter gives is kept as it is, but for one no yield may keep.
@@ -1096,6 +1146,69 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       // Where the expression itself is checked, its error is reported.
       return none();
     }
+  }
+
+  // Whether the pauses after `early`, a read of the variable `name`, may assign it by name: in code
+  // written in them, or in the closures and nested functions they name.
+  private assignedAcross(
+    this: Mut<this>,
+    name: string,
+    early: EarlyRead,
+  ): boolean {
+    if (early.assigned.has(name)) return true;
+    const read = this.host.peek(name);
+    if (read === undefined) return false;
+    const of = this.host.originOf(read);
+    let lifted: BodyId[] = [];
+    for (const n of early.names) {
+      const local = this.host.peek(n);
+      if (local === undefined) continue;
+      const { type, generic } = this.host.cx.tables.arenas.localOf(local);
+      if (generic !== undefined) lifted.push(generic);
+      const held = this.host.cx.tables.typing.lower(this.referred(type));
+      if (kindOf(this.host.cx.tables.typing, held) !== "closure") continue;
+      const run = this.host.cx.closureBodies.get(held as ClosureType);
+      if (run === undefined) continue;
+      const arenas: Ref<Arenas> = this.host.cx.tables.arenas;
+      let from: LocalId[] = [];
+      for (const [alias, outer] of arenas.instanceOf(run).captures!)
+        if (outer !== "this" && changesIn(arenas, run, alias).includes(true))
+          from.push(outer);
+      if (from.some((l) => this.host.originOf(l) === of)) return true;
+    }
+    // A lifted function takes the variable by the same name, and lends it to those it calls.
+    for (let k: usize = 0; k < lifted.length; k++) {
+      const body = this.host.cx.tables.arenas.bodyOf(lifted[k]!);
+      if (body.env?.includes(name) !== true) continue;
+      const code: Ref<Stmt[]> = this.host.cx.tables.arenas.treeOf(body.tree);
+      if (assignsOwn(code, name)) return true;
+      const byName: Ref<Map<string, BodyId>> = this.host.cx.byName;
+      walk({ of: "stmts", node: code }, (n) => {
+        if (n.of !== "expr" || n.node.kind !== "ident") return;
+        const called = byName.get(n.node.name);
+        if (called !== undefined && !lifted.includes(called))
+          lifted.push(called);
+      });
+    }
+    return false;
+  }
+
+  // Refuses a change to what the variable `name` holds between a copy of it and the end of the pause
+  // the copy was made for, but in an Rc, whose copies share it.
+  private keepsCopied(
+    this: Mut<this>,
+    name: string,
+    yields: boolean,
+    start: usize,
+    end: usize,
+  ): void {
+    const local = this.host.peek(name)!;
+    const { type } = this.host.cx.tables.arenas.localOf(local);
+    const held = this.host.cx.tables.typing.lower(this.referred(type));
+    if (kindOf(this.host.cx.tables.typing, held) === "shared") return;
+    const of = this.host.originOf(local);
+    const pause = yields ? "yield" : "await";
+    this.host.state.copiedEarly.push({ of, name, pause, start, end });
   }
 
   // The same for a choice or a test: a value cheap to copy is kept, and so is one a call in it
@@ -3410,8 +3523,10 @@ const PART = "destructured ";
 // The expressions that make the value they give.
 const MAKES = new Set<string>(["array", "object", "template", "call", "new"]);
 
-// What a read before a pause needs done to it, as `lentAcross` says.
-type Settled = { lends: Expr[]; copied: boolean };
+// What a read before a pause needs done to it, as `lentAcross` says. `uncopied` is given for a
+// variable the pause assigns, naming what it holds should that have no copy.
+type Uncopied = "reference" | "value";
+type Settled = { lends: Expr[]; copied: boolean; uncopied?: Uncopied };
 
 // How far what an expression reads is from being its function's alone: `shared` with others that may
 // change it at any time, or `borrowed`.
@@ -3425,6 +3540,7 @@ function copyEarly(x: Ref<EarlyRead>): EarlyRead {
     within: x.within === undefined ? undefined : cloneExpr(x.within),
     method: x.method,
     names: new Set([...x.names]),
+    assigned: new Set([...x.assigned]),
     last: x.last,
     pause: { start: x.pause.start, end: x.pause.end },
   };

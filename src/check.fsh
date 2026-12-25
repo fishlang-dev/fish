@@ -233,6 +233,7 @@ import { checkMoves, type Origin } from "./moves.fsh";
 import { Expressions } from "./values.fsh";
 import {
   bodyOf,
+  changesIn,
   lentOnOf,
   statementsOf,
   type Arenas,
@@ -8960,6 +8961,56 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       : undefined;
   }
 
+  // The variable a binding of this body, or of one around it, stands for, where it is declared.
+  originOf(this: Mut<this>, l: LocalId): LocalId {
+    const out = this.outsideOf(l);
+    const next = out === undefined || out === "this" ? l : out;
+    return this.state.outer === undefined
+      ? next
+      : this.outerChecker().originOf(next);
+  }
+
+  /** @throws {CompileError} */
+  notesChange(
+    this: Mut<this>,
+    l: LocalId,
+    assigns: boolean,
+    at: Ref<Expr>,
+  ): void {
+    const held = this.outsideOf(l);
+    if (held !== undefined) {
+      let inst = this.instance();
+      if (assigns) {
+        if (inst.assigned === undefined) inst.assigned = new Set<LocalId>();
+        if (inst.assigned !== undefined) inst.assigned.add(l);
+      } else {
+        if (inst.mutated === undefined) inst.mutated = new Set<LocalId>();
+        if (inst.mutated !== undefined) inst.mutated.add(l);
+      }
+    }
+    // What a closure moved into itself changes stays in it.
+    if (
+      held !== undefined &&
+      held !== "this" &&
+      this.state.outer !== undefined &&
+      !this.f().closure!.move
+    )
+      this.outerChecker().notesChange(held, assigns, at);
+    if (assigns || this.state.copiedEarly.length === 0) return;
+    const of = this.originOf(l);
+    const lost = this.state.copiedEarly.find(
+      (c) => c.of === of && c.start <= at.start && at.end <= c.end,
+    );
+    if (lost !== undefined)
+      throw catalogued(
+        "E0203",
+        "expr.pauseReplacesAndChanges",
+        [lost.name, lost.pause],
+        at.start,
+        at.end,
+      );
+  }
+
   enterComptime(this: Mut<this>): void {
     this.state.comptimeDepth++;
   }
@@ -10927,6 +10978,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           const mine = this.reach(x as LocalId, at);
           if (changedAliases.includes(alias))
             this.exprs().changesLocal(mine, "", "change", at, false);
+          for (const assigns of changesIn(this.cx.tables.arenas, of, alias))
+            this.notesChange(mine, assigns, at);
           env.push(mine);
         }
         const plain = this.cx.tables.session.plain === true;
