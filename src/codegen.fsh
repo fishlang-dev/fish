@@ -375,6 +375,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // so are emitted again rather than taken.
   stale: Set<string>;
   combinePolls: TypeMap<FutureType, string>;
+  waitPolls: TypeMap<Type, string>;
   groupPolls: TypeMap<FutureType, string>;
   groupFails: Map<string, string>;
   cancelled: Set<InstanceId>;
@@ -415,7 +416,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   futureOf: TypeMap<FutureType, InstanceId>;
   taken: Map<string, string>;
   helperTypes: Map<string, string>;
-  glued: TypeSet<FutureType>;
+  glued: TypeSet<FutureType | DynType>;
   shares: Map<InstanceId, Share>;
   pairs: Map<LocalId, string>;
   main: InstanceId;
@@ -621,6 +622,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // The poll functions of `Promise.all` and `Promise.race` futures, and the async instances a
     // cancel function is wanted for.
     this.combinePolls = new TypeMap<FutureType, string>();
+    this.waitPolls = new TypeMap<Type, string>();
     // The poll functions of `taskGroup` futures, and the glue each kind of task of a group is
     // spawned with, by its future and the error type it gives the group.
     this.groupPolls = new TypeMap<FutureType, string>();
@@ -693,7 +695,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.helperTypes = new Map<string, string>();
 
     // The future types whose task glue is made.
-    this.glued = new TypeSet<FutureType>();
+    this.glued = new TypeSet<FutureType | DynType>();
 
     this.framingOn = false;
     this.debuggingOn = false;
@@ -3454,8 +3456,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // A task's name and user spawn site for the task inspector. Std spawns pass null as site so
   // the runtime inherits the enclosing user frame's site.
-  taskName(this: Mut<this>, future: FutureType): string {
-    const inst = this.futureOf.get(future)!;
+  taskName(this: Mut<this>, future: FutureType | DynType): string {
+    const inst = this.futureOf.get(future as FutureType);
+    if (inst === undefined)
+      return this.cString(this.tables.typing.show(future));
     const written = this.bodyAt(inst);
     if (written.closure !== undefined && written.closure.self === undefined) {
       const start = written.start;
@@ -3484,16 +3488,16 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // gave. `abortable` is whether anything holds a handle to the task.
   taskGlue(
     this: Mut<this>,
-    future: FutureType,
+    future: FutureType | DynType,
     abortable: boolean,
   ): [string, string, string] {
-    const name = (cg: Mut<Codegen>, kind: string) =>
-      cg
-        .symbol(cg.futureOf.get(future)!)
-        .replace(/^@"fsh\./, `@"task.${kind}.`);
+    const instance = this.futureOf.get(future as FutureType);
+    const [polls, cancels] = this.dynamic().polling(future);
+    const name = (kind: string) => polls.replace(/^@"fsh\./, `@"task.${kind}.`);
     if (!this.glued.has(future)) {
       this.glued.add(future);
-      const [frame, type] = [this.llvm(future), this.pollType(future)];
+      const shape = this.futures().boxedShape(future);
+      const [frame, type] = [this.llvm(future), this.pollType(shape)];
       const output = `getelementptr i8, ptr %frame, i64 ${this.sizeOf(frame)}`;
       const caught: string[] =
         this.panic === "abort"
@@ -3503,25 +3507,24 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               "  %caught = landingpad { ptr, i32 } cleanup",
               "  ret i32 3",
             ];
-      const instance = this.futureOf.get(future)!;
       // An aborted task leaves what it waits on as a race's loser does, running each `finally` it
       // stopped inside, so a wake it was given goes to the next in line.
-      if (abortable) this.cancelled.add(instance);
+      if (abortable && instance !== undefined) this.cancelled.add(instance);
       const call =
         this.panic === "abort"
-          ? `  %r = call ${type} ${this.symbol(instance)}(ptr %frame, ptr %task)`
-          : `  %r = invoke ${type} ${this.symbol(instance)}(ptr %frame, ptr %task) to label %polled unwind label %pad`;
+          ? `  %r = call ${type} ${polls}(ptr %frame, ptr %task)`
+          : `  %r = invoke ${type} ${polls}(ptr %frame, ptr %task) to label %polled unwind label %pad`;
       const dropFrame = this.helperBody((cg, v) =>
         cg.statements().droppedAt("%frame", v, future),
       );
-      const dropOutput = this.outputDrop(future);
-      const line = `define internal i32 ${name(this, "poll")}(ptr %task, ptr %frame, i32 %aborted) ${this.unwinds} {`;
-      const line2 = `define internal void ${name(this, "drop")}(ptr %frame) ${this.unwinds} {`;
-      const line3 = `define internal void ${name(this, "output")}(ptr %out) ${this.unwinds} {`;
+      const dropOutput = this.outputDrop(shape);
+      const line = `define internal i32 ${name("poll")}(ptr %task, ptr %frame, i32 %aborted) ${this.unwinds} {`;
+      const line2 = `define internal void ${name("drop")}(ptr %frame) ${this.unwinds} {`;
+      const line3 = `define internal void ${name("output")}(ptr %out) ${this.unwinds} {`;
       this.out.push(line);
       this.out.push("entry:");
       if (abortable) {
-        const cancel = `void ${this.futures().cancelSymbol(instance)}(ptr %frame, ptr %task)`;
+        const cancel = `void ${cancels}(ptr %frame, ptr %task)`;
         this.out.push("  %stopping = icmp ne i32 %aborted, 0");
         this.out.push("  br i1 %stopping, label %stop, label %go");
         this.out.push("stop:");
@@ -3562,7 +3565,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.out.push("}");
       this.out.push("");
     }
-    return [name(this, "poll"), name(this, "drop"), name(this, "output")];
+    return [name("poll"), name("drop"), name("output")];
   }
 
   // The instructions dropping `%v` of `type`, as a helper's body.
@@ -3578,7 +3581,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   // Drops the value or the error in a finished future's poll result.
-  outputDrop(this: Mut<this>, future: FutureType): string[] {
+  outputDrop(this: Mut<this>, future: FutureType | HandleType): string[] {
     return this.helperBody((cg, v) => cg.futures().dropPolled(v, future));
   }
 

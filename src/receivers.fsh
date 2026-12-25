@@ -42,6 +42,7 @@ import {
   type Body,
   type ClassInfo,
   type GetterChange,
+  type InstanceId,
 } from "./arenas.fsh";
 import { patternNames } from "./flow.fsh";
 import { typeofTest } from "./narrow.fsh";
@@ -1047,10 +1048,11 @@ export class Receivers<C extends Context> {
       bodyId,
       e.typeArgs,
       e.args,
-      argTypes,
+      argTypes.slice(),
       e,
     );
     this.ctx.calls().set(e, instance);
+    this.storesCallbacks(e.args, argTypes, instance);
     if (
       declaredThrows !== undefined &&
       !async &&
@@ -1065,6 +1067,27 @@ export class Receivers<C extends Context> {
     const given = this.ctx.returnOf(instance, e);
     const lowered = this.ctx.tables().typing.lower(given);
     return this.ctx.tables().typing.wrapped(name, returns, lowered);
+  }
+
+  // An async function given for a callback returning nothing is stored for the method an interface's
+  // call runs, as an ordinary call stores it.
+  /** @throws {CompileError} */
+  storesCallbacks(
+    this: Mut<this>,
+    args: Ref<Expr[]>,
+    given: Ref<Type[]>,
+    instance: InstanceId,
+  ): void {
+    const params = this.ctx.paramTypes(instance);
+    for (let i: usize = 0; i < args.length && i < params.length; i++) {
+      const p = recOf(this.typing(), params[i]!);
+      if (p?.kind !== "dyn") continue;
+      if (
+        kindOf(this.typing(), given[i]!) !== "dyn" ||
+        (this.typing().callableOf.has(p.of) && given[i]! !== params[i]!)
+      )
+        this.ctx.coerce(args[i]!, given[i]!, params[i]!, "");
+    }
   }
 
   // An owning method takes its object over, which can't happen through a borrow.

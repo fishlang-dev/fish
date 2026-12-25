@@ -2697,6 +2697,16 @@ export class Coercion<C extends Context> {
           catalogued("E0202", "expr.moveRefIntoDyn", [], e.start, e.end),
           this.cloneExprFix(e, low),
         );
+      const held = this.typing().callableOf.get(
+        this.typing().rec(low as DynType).of,
+      )!;
+      const gives = this.typing().rec(held).returns;
+      const into = this.typing().callableOf.get(this.typing().rec(to).of)!;
+      if (
+        this.typing().rec(into).returns === "void" &&
+        this.typing().promiseElement(gives) !== undefined
+      )
+        this.startable(this.typing().promiseThrows(gives), to, e);
       const lowTo = this.ctx.tables().typing.lower(to);
       this.ctx
         .tables()
@@ -2799,16 +2809,20 @@ export class Coercion<C extends Context> {
   }
 
   // A stored callable held in one taking and giving the same, that throws what it throws or
-  // more: its calls are passed on through a slot of their own.
-  private relaying(this: Mut<this>, from: Type, to: DynType): boolean {
+  // more: its calls are passed on through a slot of their own. One giving a Promise is held in one
+  // giving nothing too, whose slot starts what each call gives.
+  relaying(this: Mut<this>, from: Type, to: DynType): boolean {
     const d = recOf(this.typing(), from);
     const arg10018_1 =
       d?.kind === "dyn" ? this.typing().callableOf.get(d.of) : undefined;
     const f = recOf(this.typing(), arg10018_1);
     const arg10057_1 = this.typing().callableOf.get(this.typing().rec(to).of);
     const g = recOf(this.typing(), arg10057_1);
-    if (f === undefined || g === undefined || g.throws === undefined)
-      return false;
+    if (f === undefined || g === undefined) return false;
+    const starts =
+      g.returns === "void" &&
+      this.typing().promiseElement(f.returns) !== undefined;
+    if (g.throws === undefined && !starts) return false;
     const fParams = f.params.slice();
     const gParams = g.params.slice();
     const fReturns = f.returns;
@@ -2817,8 +2831,9 @@ export class Coercion<C extends Context> {
     const gThrows = g.throws;
     if (
       fParams.length !== gParams.length ||
-      this.ctx.tables().typing.lower(fReturns) !==
-        this.ctx.tables().typing.lower(gReturns)
+      (!starts &&
+        this.ctx.tables().typing.lower(fReturns) !==
+          this.ctx.tables().typing.lower(gReturns))
     )
       return false;
     for (let i: usize = 0; i < fParams.length; i++)
@@ -2828,7 +2843,8 @@ export class Coercion<C extends Context> {
       )
         return false;
     return (
-      fThrows === undefined || this.ctx.tables().typing.fits(fThrows, gThrows)
+      fThrows === undefined ||
+      (gThrows !== undefined && this.ctx.tables().typing.fits(fThrows, gThrows))
     );
   }
 
@@ -3665,17 +3681,34 @@ export class Coercion<C extends Context> {
     const future = this.ctx.view().arenas.instanceOf(target).future;
     const given = future !== undefined ? future : this.ctx.returnOf(target, at);
     const made = this.ctx.tables().typing.lower(given);
-    const shown = this.typing().show(to);
     const r = recOf(this.typing(), made);
-    if (r?.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined)
+    // A stored Promise already runs on any thread.
+    if (r?.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined) {
+      this.startable(this.typing().promiseThrows(r.of), to, at);
+      return;
+    }
+    if (r?.kind !== "future") return;
+    this.startable(r.throws, to, at);
+    const blocker = this.interop().unsent(made);
+    if (blocker !== undefined)
       throw catalogued(
-        "E0302",
-        "expr.startedPromise",
-        [shown],
+        "E0303",
+        "expr.startedHolds",
+        [this.typing().show(to), this.typing().show(blocker)],
         at.start,
         at.end,
       );
-    if (r?.kind !== "future") return;
+  }
+
+  // Where a Promise is started with nothing awaiting it.
+  /** @throws {CompileError} */
+  private startable(
+    this: Mut<this>,
+    throws: Type | undefined,
+    to: DynType,
+    at: Ref<Expr>,
+  ): void {
+    const shown = this.typing().show(to);
     if (
       !this.ctx.st.runtime &&
       !this.ctx.st.async &&
@@ -3689,20 +3722,11 @@ export class Coercion<C extends Context> {
         at.start,
         at.end,
       );
-    if (r.throws !== undefined)
+    if (throws !== undefined)
       throw catalogued(
         "E0602",
         "expr.startedThrows",
-        [this.typing().show(r.throws), shown],
-        at.start,
-        at.end,
-      );
-    const blocker = this.interop().unsent(made);
-    if (blocker !== undefined)
-      throw catalogued(
-        "E0303",
-        "expr.startedHolds",
-        [shown, this.typing().show(blocker)],
+        [this.typing().show(throws), shown],
         at.start,
         at.end,
       );

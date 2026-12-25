@@ -50,13 +50,12 @@ import {
   type InterfaceType,
   isInteger,
   type ClassType,
-  type ClosureType,
   type Type,
 } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { numberKey } from "./keys.fsh";
 import { Expressions } from "./values.fsh";
-import { bodyOf, type BodyId, type LocalId } from "./arenas.fsh";
+import { type BodyId, type LocalId } from "./arenas.fsh";
 import {
   actsOnPlace,
   holdsWrapper,
@@ -1053,31 +1052,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           s.expr.kind !== "destructure" &&
           (r?.kind === "future" || boxed)
         ) {
-          // The prelude's call of a promise's executor: the executor written gives a Promise.
-          const callee =
-            s.start >= STD_BASE && s.expr.kind === "call"
-              ? this.host.types().get(s.expr.callee)
-              : undefined;
-          const executor =
-            callee === undefined
-              ? undefined
-              : this.host.cx.tables.typing.lower(callee);
-          const closure = recOf(this.host.cx.tables.typing, executor);
-          if (closure?.kind === "closure") {
-            const written = bodyOf(
-              this.host.cx.tables.arenas,
-              this.host.cx.tables.arenas.instanceOf(
-                this.host.cx.closureBodies.get(executor as ClosureType)!,
-              ),
-            );
-            throw catalogued(
-              "E0305",
-              "control.executorDropped",
-              [],
-              written.start,
-              written.end,
-            );
-          }
           // `spawn` runs only an async function's call, and only inside an async function.
           const spawnable =
             this.host.f().async === true &&

@@ -2072,17 +2072,15 @@ export class Instancing<H extends InstancingHost> {
         continue;
       }
       const lentAs = this.host.instancingState.lent.get(f.bodyId)!.get(i);
-      own.set(
-        `#${i}`,
-        implicitArgument(
-          this.host,
-          args[i]!,
-          argTypes[i]!,
-          meant,
-          lentAs,
-          inferredRef(f.params[i]!),
-        ),
+      const stands = implicitArgument(
+        this.host,
+        args[i]!,
+        argTypes[i]!,
+        meant,
+        lentAs,
+        inferredRef(f.params[i]!),
       );
+      own.set(`#${i}`, startedAtCalls(this.host.tables.typing, stands, meant));
       const given = argTypes[i]!;
       const r =
         typeof given === "string"
@@ -3003,6 +3001,29 @@ function implicitArgument<H extends InstancingHost>(
   return arg.kind === "object" || (missing !== undefined && missing !== "")
     ? bound
     : type;
+}
+
+// A function giving a Promise, where one giving nothing is wanted, is taken as the stored callable,
+// whose calls each start it as a task: a body calling it as written would drop its future unrun.
+function startedAtCalls(typing: Mut<Typing>, given: Type, bound: Bound): Type {
+  const b = typing.recOf(bound);
+  if (b?.kind !== "function" || b.returns !== "void") return given;
+  const p = typing.recOf(given);
+  const held =
+    p?.kind === "param" && p.concrete === undefined
+      ? p.bound
+      : typing.lower(given);
+  const h = typing.recOf(held);
+  const called = h?.kind === "dyn" ? typing.callableOf.get(h.of) : held;
+  const signature = typing.recOf(called);
+  if (signature?.kind !== "closure" && signature?.kind !== "function")
+    return given;
+  const returns = typing.lower(signature.returns);
+  const r = typing.recOf(returns);
+  const promise = r?.kind === "dyn" ? r.of : returns;
+  return r?.kind === "future" || typing.promiseElement(promise) !== undefined
+    ? typing.stored(bound)
+    : given;
 }
 
 // Whether a type, lowered, is a generator.

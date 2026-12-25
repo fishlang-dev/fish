@@ -1483,8 +1483,6 @@ export const ENGLISH: Record<string, string> = {
   "expr.storedFunctionTypeArgs": "a stored function takes no type arguments",
   "expr.startedHolds":
     "an async function given as '{0}' runs as a task of its own, on any thread, so it can't hold a '{1}'",
-  "expr.startedPromise":
-    "nothing awaits the Promise this function gives when it is given as '{0}', and Fish's promises are lazy, so it would never run; await it in an async arrow, as in 'async () => { await f(); }'",
   "expr.startedRuntime":
     "an async function given as '{0}' needs the runtime running; make 'main' an 'async' function",
   "expr.startedThrows":
@@ -2501,8 +2499,6 @@ export const ENGLISH: Record<string, string> = {
   "control.duplicateLabel": "duplicate label '{0}'",
   "control.emptyArrayType":
     "an empty array needs a type to say what it will hold, like 'let {0}: string[] = []'",
-  "control.executorDropped":
-    "an executor runs at once and what it gives is dropped, so the Promise it gives would never run; keep 'resolve' and await that call beside this Promise, as in 'Promise.all([promise, later(resolve)])'",
   "control.forAwaitGeneratorRef":
     "a 'for await' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'",
   "control.forAwaitIn": "'for await' loops over values with 'of', not 'in'",

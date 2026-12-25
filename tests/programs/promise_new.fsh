@@ -216,7 +216,8 @@ function run<T>(executor: (resolve: (value: T) => void) => void): void { executo
 function wrap<T>(v: T): void { run<T>((resolve) => { resolve(v); }); }
 function main() { wrap(5); wrap("s"); }
 // case: promise_new_executor_gives_promise
-// error: an executor runs at once and what it gives is dropped, so the Promise it gives would never run
+// The Promise an executor gives is started as a task of its own.
+// expect: 42
 async function later(resolve: (value: i64) => void): Promise<void> { await sleep(1); resolve(42); }
 async function main(): Promise<void> {
   const v = await new Promise<i64>((resolve) => later(resolve));
@@ -407,3 +408,12 @@ async function main() { const n = await Promise.try(work); }
 // case: promise_try_type_arguments
 // error: 'Promise.try' takes no type arguments
 async function main() { const n = await Promise.try<i64>(() => 1); }
+// case: promise_new_executor_gives_std_promise
+// expect: 3
+async function main(): Promise<void> {
+  const v = await new Promise<i64>((resolve) => {
+    resolve(3);
+    return sleep(1);
+  });
+  console.log(v);
+}

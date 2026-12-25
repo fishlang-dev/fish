@@ -136,9 +136,10 @@ Calling an `async` function in TypeScript starts it at once. In Fish, as in Rust
 promise that does nothing until it is awaited (or handed to `spawn`, to run alongside). Code that
 relied on a call starting work in the background needs a `spawn`.
 
-An async function given where a callback returning nothing is wanted, such as a `process.on` or
-`setTimeout` listener, does start at each call, as in TypeScript, and the program waits for it before
-it ends. Nothing awaits it, so it has to catch its own errors: one that can throw is refused.
+An async function, or any other giving a Promise, does start at each call where a callback returning
+nothing is wanted, such as a `process.on` listener or a `() => void` parameter of your own, as in
+TypeScript, and the program waits for it before it ends. Nothing awaits it, so it has to catch its own
+errors: one that can throw is refused.
 
 ```ts run
 async function greet(name: string): Promise<string> {

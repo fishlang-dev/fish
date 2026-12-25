@@ -134,6 +134,25 @@ async function main() {
   await sleep(1000);
   console.log("end");
 }
+// case: debounce_and_throttle_passed_on
+// expect: throttled 1 a
+// expect: debounced 2 a
+import { debounce, throttle } from "std:async";
+function relay(f: (n: i64) => void, g: (n: i64) => void): void {
+  const last = debounce((n: i64) => f(n), 20);
+  const first = throttle((n: i64) => g(n), 20);
+  last(1);
+  last(2);
+  first(1);
+}
+async function main(): Promise<void> {
+  const word = "a".repeat(1);
+  const other = word.clone();
+  relay(
+    move (n) => console.log("debounced", n, word),
+    async (n) => console.log("throttled", n, other),
+  );
+}
 // case: throttle_leading_and_trailing
 // expect: tick 1
 // expect: tick 3
@@ -448,4 +467,70 @@ async function main() {
   for await (const x of mapStream(source(), 2, double)) console.log(x);
   const all = await mapConcurrent([1, 2, 3], 2, double);
   for (let i = 0; i < all.length; i++) console.log(all[i]);
+}
+// case: std_promises_stored_sleep_first
+// expect: true
+// expect: sent
+// expect: aborted
+// expect: true
+// expect: end
+async function main(): Promise<void> {
+  const nap: () => Promise<void> = () => sleep(40);
+  const turn: () => Promise<void> = () => yieldNow();
+  const channel = new Channel<string>(1);
+  const sender = channel.clone();
+  const send: () => Promise<void> = move () => sender.send("sent".repeat(1));
+  const stop = new AbortController();
+  const signal = stop.signal;
+  const wait: () => Promise<void> throws AbortError = move () =>
+    sleep(9000, signal);
+  const began = performance.now();
+  await turn();
+  await nap();
+  console.log(performance.now() - began >= 40);
+  await send();
+  console.log((await channel.receive()) ?? "closed");
+  stop.abort();
+  try {
+    await wait();
+  } catch (e) {
+    console.log("aborted");
+  }
+  const started: () => void = nap;
+  const turned: () => void = turn;
+  const again = performance.now();
+  started();
+  turned();
+  process.on("exit", () => console.log(performance.now() - again >= 40));
+  process.on("exit", () => console.log("end"));
+}
+// case: std_promises_stored_yield_first
+// expect: true
+// expect: true
+// expect: end
+async function main(): Promise<void> {
+  const turn: () => Promise<void> = () => yieldNow();
+  const nap: () => Promise<void> = () => sleep(40);
+  const began = performance.now();
+  await nap();
+  console.log(performance.now() - began >= 40);
+  await turn();
+  const turned: () => void = turn;
+  const started: () => void = nap;
+  const again = performance.now();
+  turned();
+  started();
+  process.on("exit", () => console.log(performance.now() - again >= 40));
+  process.on("exit", () => console.log("end"));
+}
+// case: std_promises_through_one_generic
+// expect: true
+function same<T>(x: T): T {
+  return x;
+}
+async function main(): Promise<void> {
+  const began = performance.now();
+  await same(yieldNow());
+  await same(sleep(40));
+  console.log(performance.now() - began >= 40);
 }
