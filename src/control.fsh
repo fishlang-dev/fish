@@ -1668,7 +1668,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             id: nextId(this.host.cx.tables.ids),
             kind: "member",
             object: cloneExpr(s.right),
-            name: "__values",
+            name: "__looped",
             optional: false,
             ...at,
           };

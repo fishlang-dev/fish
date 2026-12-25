@@ -76,9 +76,11 @@ import type { Facts } from "./narrow.fsh";
 import { PlaceFaults, Places, splitsDisposer } from "./places.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, Rewrites, someNode } from "./nodes.fsh";
+import { OBJECT_CLASS } from "./locals.fsh";
 import type { Pipe } from "./awaits.fsh";
 import { readsPlace } from "./bodies.fsh";
 import {
+  cloneClassNode,
   cloneExpr,
   clonePattern,
   idOfExpr,
@@ -143,6 +145,7 @@ const LOWERED = new Set([
   "__finished",
   "__inspect",
   "__lines",
+  "__looped",
   "__matched",
   "__negated",
   "__never",
@@ -163,6 +166,15 @@ const LOWERED = new Set([
 
 function inStd(files: Ref<SourceFile[]>, offset: usize): boolean {
   return offset >= STD_BASE || stdModuleAt(files, offset) !== undefined;
+}
+
+// Whether an expression is an object literal with methods, as lowered to an instance of its class.
+export function madeLiteral(e: Ref<Expr>): boolean {
+  return (
+    e.kind === "new" &&
+    e.callee.kind === "ident" &&
+    e.callee.name.startsWith(OBJECT_CLASS)
+  );
 }
 
 export class Expecting<C extends Context> {
@@ -653,9 +665,99 @@ export class Expecting<C extends Context> {
     }
   }
 
+  // An object literal lowered to an instance of its own class, where one of its methods meets a
+  // field: the literal again with each method an arrow, which a field can hold. One using `this`,
+  // a generator or an accessor can't be an arrow, and fitting the type then refuses it.
+  withArrows(this: Mut<this>, e: Ref<Expr>, t: Type): Expr | undefined {
+    if (!madeLiteral(e) || e.kind !== "new" || e.callee.kind !== "ident")
+      return undefined;
+    const met = this.ctx.tables().typing.unfolded(t);
+    let shapes: ObjectType[] = [];
+    const r = recOf(this.typing(), met);
+    const members = r?.kind === "union" ? r.members : [met];
+    for (const m of members) {
+      const shape = this.ctx.tables().typing.unfolded(m);
+      if (this.typing().kindOf(shape) === "object")
+        shapes.push(shape as ObjectType);
+    }
+    if (shapes.length !== 1) return undefined;
+    const name = e.callee.name;
+    const id = this.ctx.classes().get(name) ?? this.ctx.definedClass(name);
+    if (id === undefined) return undefined;
+    let props: ObjectProp[] = [];
+    let given: usize = 0;
+    let stored = false;
+    let node = cloneClassNode(this.ctx.view().arenas.classNodeOf(id));
+    while (node.members.length > 0) {
+      const m = node.members.shift()!;
+      if (m.kind === "constructor") continue;
+      const at = { start: m.start, end: m.end };
+      if (m.kind === "field") {
+        if (e.args === undefined || given >= e.args.length) return undefined;
+        props.push({
+          id: nextId(this.ctx.tables().ids),
+          kind: "property",
+          key: m.name.clone(),
+          value: cloneExpr(e.args[given]!),
+          ...at,
+        });
+        given++;
+        continue;
+      }
+      if (m.kind !== "method" || m.body === undefined || m.generator)
+        return undefined;
+      if (typeof m.name !== "string") return undefined;
+      const key = m.name.clone();
+      const body = m.body!;
+      if (
+        someNode(
+          { of: "stmts", node: body },
+          (n) => n.of === "expr" && n.node.kind === "this",
+        )
+      )
+        return undefined;
+      if (this.typing().field(shapes[0]!, key) !== undefined) stored = true;
+      // Its class keeps the method, checked on its own, so the arrow's nodes are new ones.
+      const arrow = renumbered(
+        {
+          id: m.id,
+          kind: "arrow",
+          move: false,
+          async: m.modifiers.includes("async"),
+          typeParams: m.typeParams,
+          params: m.params,
+          returnType: m.returnType,
+          body,
+          ...at,
+        },
+        this.ctx.tables().ids,
+      );
+      props.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "property",
+        key,
+        value: arrow,
+        ...at,
+      });
+    }
+    if (!stored) return undefined;
+    return this.ctx.tables().rewrites.replace(e, {
+      id: e.id,
+      kind: "object",
+      props,
+      start: e.start,
+      end: e.end,
+    });
+  }
+
   // An object literal's computed keys are known first, but a dictionary's are read as it runs.
   /** @throws {CompileError} */
   expectKeyed(this: Mut<this>, e: Ref<Expr>, t: Type): void {
+    const stored = this.withArrows(e, t);
+    if (stored !== undefined) {
+      this.expectNow(stored, t);
+      return;
+    }
     if (e.kind === "object" && this.ctx.writesOut(e)) this.noteLentWhole(e, t);
     if (
       e.kind === "object" &&

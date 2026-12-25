@@ -303,6 +303,10 @@ export function declareClass(
     r.disposes = true;
     tables.typing.setRec(type, r);
   }
+  const called = [...d.methods.keys()];
+  if (called.length > 0) tables.typing.classMethods.set(type, called);
+  const accessors = [...d.getters.keys(), ...d.setters.keys()];
+  if (accessors.length > 0) tables.typing.classAccessors.set(type, accessors);
   if (node.typeParams.length > 0 && !d.shared) {
     let statics = new Map<string, BodyId>();
     for (const [n, id] of d.statics) statics.set(n, id);

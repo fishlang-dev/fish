@@ -1,6 +1,34 @@
 // What a reader's read() gives: a value, or the end of the stream, as a generator's next() does.
 type ReadableStreamReadResult<T> = { done: true } | { done: false; value: T };
 
+// What a stream's values come from: the errors its source, or one further back, ended with, and
+// whether all of them are at hand, as a file's are. A generator can't throw into the stream it feeds,
+// so a stream made from another keeps the other's, and whoever reads to an end can tell it from a cut.
+type __streamOrigin = {
+  failed: shared<{ failed: Lock<string[]> }>[];
+  ready: boolean;
+};
+
+// The error a stream's source ended with, or null.
+function __streamBroken(origin: Ref<__streamOrigin>): string | null {
+  for (const t of origin.failed) {
+    const message = t.failed.update((f) =>
+      f.length > 0 ? f[0]!.clone() : null,
+    );
+    if (message !== null) return message;
+  }
+  return null;
+}
+
+function __streamFail(
+  cell: Ref<shared<{ failed: Lock<string[]> }>>,
+  message: string,
+) {
+  cell.failed.update((f) => {
+    if (f.length === 0) f.push(message);
+  });
+}
+
 // A stream's state, shared by the stream, its reader and its controller: the generator its
 // values come from, whether a reader holds it, and for a stream made from an underlying source,
 // the values queued and not yet read, its state (0 open, 1 close requested, 2 errored, 3 closed),
@@ -10,10 +38,9 @@ type ReadableStreamReadResult<T> = { done: true } | { done: false; value: T };
 // argument inside an alias or a shared inside a shared isn't carried into a generic class's
 // instances.
 class ReadableStream<T> {
-  // For a branch tee() made, or the stream pipeThrough gave, the error its source failed with,
-  // which a read of this stream throws too: kept beside the state, not in it, so the generator
-  // holds no handle to its own stream.
-  private teeFailure: shared<{ failed: Lock<string[]> }>[] = [];
+  // A read of this stream throws its origin's error too. Kept beside the state, not in it, so the
+  // generator holds no handle to its own stream.
+  private origin: __streamOrigin = { failed: [], ready: false };
   private state: shared<{
     source: Lock<Dyn<AsyncGenerator<T>>[]>;
     locked: Atomic<i64>;
@@ -58,8 +85,12 @@ class ReadableStream<T> {
       const controller = new ReadableStreamDefaultController<T>(
         this.state.clone(),
       );
+      const failure = shared<{ failed: Lock<string[]> }>({
+        failed: new Lock<string[]>([]),
+      });
+      this.origin.failed.push(failure.clone());
       this.state.source.update((g) =>
-        g.push(__streamPulled<T>(start, pull, controller)),
+        g.push(__streamPulled<T>(start, pull, controller, failure)),
       );
     }
   }
@@ -69,6 +100,20 @@ class ReadableStream<T> {
     let stream = new ReadableStream<V>();
     stream.state.source.update((g) => g.push(generator));
     return stream;
+  }
+
+  // from, for a generator that reads what origin tells of.
+  static __of<V>(
+    generator: AsyncGenerator<V>,
+    origin: __streamOrigin,
+  ): ReadableStream<V> {
+    let stream = ReadableStream.from<V>(generator);
+    stream.origin = origin;
+    return stream;
+  }
+
+  __origin(): __streamOrigin {
+    return this.origin.clone();
   }
 
   // Whether a reader holds the stream, so no other can read it.
@@ -100,7 +145,7 @@ class ReadableStream<T> {
   __handle(): ReadableStream<T> {
     let stream = new ReadableStream<T>();
     stream.state = this.state.clone();
-    stream.teeFailure = this.teeFailure.clone();
+    stream.origin = this.origin.clone();
     return stream;
   }
 
@@ -127,12 +172,8 @@ class ReadableStream<T> {
       f.length > 0 ? f[0]!.message : null,
     );
     if (failed !== null) throw new Error(failed);
-    for (const t of this.teeFailure) {
-      const upstream = t.failed.update((f) =>
-        f.length > 0 ? f[0]!.clone() : null,
-      );
-      if (upstream !== null) throw new Error(upstream);
-    }
+    const upstream = __streamBroken(this.origin);
+    if (upstream !== null) throw new Error(upstream);
   }
 
   // Drops the stream's generator unread and runs its source's cancel, once.
@@ -159,8 +200,14 @@ class ReadableStream<T> {
     return new ReadableStreamDefaultController<T>(this.state.clone());
   }
 
-  // What 'for await' over the stream reads, which locks it for good: the generator itself. A
-  // loop can't catch, so reading a locked stream this way panics, where JavaScript throws.
+  // What 'for await' over the stream reads. A loop can't catch, so one over a stream that fails
+  // panics with its error, where JavaScript throws; a reader's read() throws it.
+  __looped(): Dyn<AsyncGenerator<T>> {
+    return __streamLooped<T>(this.__values(), this.__handle());
+  }
+
+  // The stream's generator, which locks it for good. It ends quietly where the stream fails, so
+  // whoever takes it looks at the origin then. Reading a locked stream this way panics.
   __values(): Dyn<AsyncGenerator<T>> {
     assert(
       this.state.locked.load() === 0,
@@ -197,11 +244,11 @@ class ReadableStream<T> {
     let a = ReadableStream.from<T>(
       __streamBranch<T>(this.__handle(), tee.clone(), failure.clone(), 0),
     );
-    a.teeFailure.push(failure.clone());
+    a.origin = { failed: [failure.clone()], ready: this.origin.ready };
     let b = ReadableStream.from<T>(
       __streamBranch<T>(this.__handle(), tee, failure.clone(), 1),
     );
-    b.teeFailure.push(failure);
+    b.origin = { failed: [failure], ready: this.origin.ready };
     return [a, b];
   }
 
@@ -223,8 +270,26 @@ class ReadableStream<T> {
         failure.clone(),
       ),
     );
-    through.teeFailure.push(failure);
+    through.origin = { failed: [failure], ready: this.origin.ready };
     return through;
+  }
+}
+
+// A stream's values for a loop, which panics where the stream fails.
+async function* __streamLooped<T>(
+  values: Dyn<AsyncGenerator<T>>,
+  stream: ReadableStream<T>,
+): AsyncGenerator<T> {
+  let source = values;
+  for await (const value of source) yield value;
+  try {
+    stream.__failed();
+  } catch (e) {
+    panic(
+      "the ReadableStream this 'for await' reads failed: " +
+        e.message +
+        "; catch it with 'getReader().read()', which throws it",
+    );
   }
 }
 
@@ -274,23 +339,31 @@ async function* __streamThrough<T, U>(
       if (r.done === true) return;
       yield r.value;
     } catch (e) {
-      const message = e.message.clone();
-      failure.failed.update((f) => {
-        if (f.length === 0) f.push(message);
-      });
+      __streamFail(failure, e.message.clone());
       return;
     }
   }
 }
 
-// A pipe run for its effect: its failure has already aborted the destination.
+// A pipe run for its effect: a failure aborts the destination. It runs on a task of its own, so
+// that a source or sink that panics is a failure too, not a pipe whose reader waits for ever.
 async function __streamPiped<T>(
   from: ReadableStream<T>,
   to: WritableStream<T>,
 ): Promise<void> {
+  const end = to.__handle();
   try {
-    await __streamPipe<T>(from, to);
-  } catch (_e) {}
+    await spawn(__streamPipeOwned<T>(from, to)).join();
+  } catch (e) {
+    end.__abort(e.message);
+  }
+}
+
+async function __streamPipeOwned<T>(
+  from: ReadableStream<T>,
+  to: WritableStream<T>,
+): Promise<void> throws Error | TypeError {
+  await __streamPipe<T>(from, to);
 }
 
 // The value a tee's branch has queued for it, if any.
@@ -369,16 +442,14 @@ async function* __streamBranch<T>(
       continue;
     }
     try {
+      // Joined, so a source that panics fails both branches rather than ending the one not reading.
       const r = await spawn(
         __streamTeeTurn<T>(source.__handle(), tee.clone(), side, gone.clone()),
-      );
+      ).join();
       if (r.done === true) return;
       yield r.value;
     } catch (e) {
-      const message = e.message.clone();
-      failure.failed.update((f) => {
-        if (f.length === 0) f.push(message);
-      });
+      __streamFail(failure, e.message.clone());
       return;
     }
   }
@@ -532,6 +603,13 @@ class WritableStream<T> {
       locked: new Atomic(0),
       closed: new Atomic(0),
     });
+  }
+
+  // A second handle on the same stream, for the task that watches a pipe into it.
+  __handle(): WritableStream<T> {
+    let stream = new WritableStream<T>();
+    stream.sink = this.sink.clone();
+    return stream;
   }
 
   get locked(): boolean {
@@ -751,6 +829,14 @@ class ReadableStreamDefaultController<T> {
     });
   }
 
+  // Tells the stream's origin of the error it ended with, if it did.
+  __tell(cell: Ref<shared<{ failed: Lock<string[]> }>>) {
+    const failed = this.state.failure.update((f) =>
+      f.length > 0 ? f[0]!.message.clone() : null,
+    );
+    if (failed !== null) __streamFail(cell, failed);
+  }
+
   __copy(): ReadableStreamDefaultController<T> {
     return new ReadableStreamDefaultController<T>(this.state.clone());
   }
@@ -806,6 +892,7 @@ async function* __streamPulled<T>(
   start: ((controller: ReadableStreamDefaultController<T>) => void) | null,
   pull: ((controller: ReadableStreamDefaultController<T>) => void) | null,
   controller: ReadableStreamDefaultController<T>,
+  failure: shared<{ failed: Lock<string[]> }>,
 ): AsyncGenerator<T> {
   if (start !== null) start(controller.__copy());
   let queued: T[] = [];
@@ -816,12 +903,18 @@ async function* __streamPulled<T>(
     if (queued.length === 0) queued = controller.__drain();
     if (queued.length > 0) {
       // An error drops what was queued, the batch taken out included.
-      if (controller.__closed() === 2) return;
+      if (controller.__closed() === 2) {
+        controller.__tell(failure);
+        return;
+      }
       controller.__took();
       yield queued.pop()!;
       continue;
     }
-    if (closed !== 0) return;
+    if (closed !== 0) {
+      controller.__tell(failure);
+      return;
+    }
     if (pull !== null) pull(controller.__copy());
     // The waiter is in place before the queue is looked at, so an enqueue from another task
     // between the two still wakes it.

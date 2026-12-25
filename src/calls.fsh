@@ -98,7 +98,7 @@ import {
   withArgs,
   constParams,
 } from "./context.fsh";
-import { Expecting } from "./expecting.fsh";
+import { Expecting, madeLiteral } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
@@ -1787,7 +1787,8 @@ export class Calls<C extends Context> {
           )
         )
           scoped = false;
-    const literal = (a: Ref<Expr>) => a.kind === "object" || a.kind === "array";
+    const literal = (a: Ref<Expr>) =>
+      a.kind === "object" || a.kind === "array" || madeLiteral(a);
     if (scoped && !list.some((a) => literal(a))) scoped = false;
     let known: Type[] = [];
     if (!generic || scoped) {
@@ -1840,6 +1841,37 @@ export class Calls<C extends Context> {
   // What `expectFrom` expects of the argument at `i`.
   /** @throws {CompileError} */
   private expectArg(
+    this: Mut<this>,
+    target: BodyId,
+    a: Ref<Expr>,
+    i: usize,
+    bounds: Ref<Map<usize, Bound>>,
+    known: Ref<Type[]>,
+    isKnown: boolean,
+  ): void {
+    if (madeLiteral(a)) {
+      const callee = this.ctx.view().arenas.bodyOf(target);
+      const named =
+        i < callee.params.length &&
+        callee.params[i]!.type !== undefined &&
+        (callee.typeParams?.length ?? 0) === 0 &&
+        (callee.scope?.size ?? 0) === 0;
+      let met: Type | undefined = bounds.get(i);
+      if (met === undefined && isKnown && i < known.length) met = known[i]!;
+      else if (met === undefined && named)
+        met = this.ctx.writtenParamType(target, i);
+      const arrows =
+        met !== undefined ? this.expecting().withArrows(a, met) : undefined;
+      if (arrows !== undefined) {
+        this.expectArgNow(target, arrows, i, bounds, known, isKnown);
+        return;
+      }
+    }
+    this.expectArgNow(target, a, i, bounds, known, isKnown);
+  }
+
+  /** @throws {CompileError} */
+  private expectArgNow(
     this: Mut<this>,
     target: BodyId,
     a: Ref<Expr>,

@@ -9,10 +9,13 @@ export class TestClient {
   }
 
   // A path is sent to http://localhost; a full URL or a Request is sent as it is.
-  async fetch(input: string | Request, init?: RequestInit): Promise<Response> {
+  async fetch(
+    input: string | Request,
+    init?: RequestInit | Request,
+  ): Promise<Response> {
     const req =
       input instanceof Request
-        ? input
+        ? __requestWith(input, init)
         : new Request(TestClient.url(input), init);
     const res = await this.run(req);
     return res;
@@ -20,10 +23,13 @@ export class TestClient {
 
   // The message of the panic the request ends in, or "" when the router answers it. The request
   // runs on a task of its own, as under serve, so its panic ends only that task.
-  async panicOf(input: string | Request, init?: RequestInit): Promise<string> {
+  async panicOf(
+    input: string | Request,
+    init?: RequestInit | Request,
+  ): Promise<string> {
     const req =
       input instanceof Request
-        ? input
+        ? __requestWith(input, init)
         : new Request(TestClient.url(input), init);
     try {
       await spawn(__testClientSend(this.handler.clone(), req)).join();
@@ -33,27 +39,27 @@ export class TestClient {
     }
   }
 
-  async get(path: string, init?: RequestInit): Promise<Response> {
+  async get(path: string, init?: RequestInit | Request): Promise<Response> {
     const res = await this.send("GET", path, init);
     return res;
   }
 
-  async post(path: string, init?: RequestInit): Promise<Response> {
+  async post(path: string, init?: RequestInit | Request): Promise<Response> {
     const res = await this.send("POST", path, init);
     return res;
   }
 
-  async put(path: string, init?: RequestInit): Promise<Response> {
+  async put(path: string, init?: RequestInit | Request): Promise<Response> {
     const res = await this.send("PUT", path, init);
     return res;
   }
 
-  async patch(path: string, init?: RequestInit): Promise<Response> {
+  async patch(path: string, init?: RequestInit | Request): Promise<Response> {
     const res = await this.send("PATCH", path, init);
     return res;
   }
 
-  async delete(path: string, init?: RequestInit): Promise<Response> {
+  async delete(path: string, init?: RequestInit | Request): Promise<Response> {
     const res = await this.send("DELETE", path, init);
     return res;
   }
@@ -62,7 +68,7 @@ export class TestClient {
   private async send(
     method: string,
     path: string,
-    init?: RequestInit,
+    init?: RequestInit | Request,
   ): Promise<Response> {
     let req = new Request(TestClient.url(path), init);
     req.method = method;
