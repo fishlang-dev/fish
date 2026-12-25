@@ -453,3 +453,174 @@ async function main(): Promise<void> {
 // expect: [ 'one', 'two' ] 2
 // expect: [ 'one', 'two' ]
 // expect: else
+
+// case: match_subject_places_if_part_kept_outside
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["b".repeat(30)] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string>[] = [];
+  if (r.i.u matches { k: "a", v }) {
+    zs.push(v[0]);
+  }
+  console.log(zs[0]);
+}
+
+// case: match_subject_places_if_part_kept_whole_outside
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["b".repeat(30)] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string[]>[] = [];
+  if (r.i.u matches { k: "b" }) {
+    console.log("b");
+  } else if (r.i.u matches { k: "a", v }) {
+    zs.push(v);
+  }
+  console.log(zs[0]);
+}
+
+// case: match_subject_places_if_part_kept_past_a_break
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["b".repeat(30)] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string[]>[] = [];
+  while (true) {
+    if (r.i.u matches { k: "a", v }) {
+      zs.push(v);
+      break;
+    }
+  }
+  console.log(zs[0]);
+}
+
+// case: match_subject_places_if_part_used_inside
+// expect: 2 1
+// expect: b
+// What a name borrows may be kept until the `if` ends, or copied.
+type U = { k: "a"; v: string[] } | { k: "b" };
+const plain: { u: U } = { u: { k: "a", v: ["b"] } };
+function main(): void {
+  const u: U = { k: "a", v: ["b", "c"] };
+  const r = new Rc({ i: { u } });
+  let kept: string[] = [];
+  if (r.i.u matches { k: "a", v }) {
+    let zs: Ref<string>[] = [];
+    zs.push(v[0]);
+    zs.push(v[1]);
+    kept = v.slice(1);
+    console.log(zs.length, kept.length);
+  }
+  let from: Ref<string[]>[] = [];
+  if (plain.u matches { k: "a", v }) {
+    from.push(v);
+  }
+  console.log(from[0]![0]);
+}
+
+// case: match_subject_places_part_left_from_a_loop
+// expect: 0 a
+// expect: caught a
+// expect: 2 a
+// expect: a
+// A name goes with its arm or branch each time round, however that is left.
+type U = { k: "a"; v: string[] } | { k: "b" };
+function may(v: Ref<string[]>, n: i64): void throws Error {
+  if (n === 1) throw new Error(v[0]);
+  console.log(n, v[0]);
+}
+function main(): void {
+  const u: U = { k: "a", v: ["a"] };
+  const r = new Rc({ i: { u, x: ["a"] } });
+  for (let n = 0; n < 3; n++) {
+    try {
+      match (r.i.x) {
+        case v => {
+          if (n !== 1) may(v, n);
+        },
+      };
+      if (r.i.u matches { k: "a", v }) {
+        for (const s of v) if (s === "a" && n === 1) may(v, n);
+      }
+    } catch (e) {
+      console.log("caught", e.message);
+    }
+  }
+  while (true) {
+    if (r.i.u matches { k: "a", v }) {
+      for (const s of v) console.log(s);
+      const c = v[0];
+      if (c === "a") break;
+    }
+  }
+}
+
+// case: match_subject_places_if_part_read_by_a_finally
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["a"] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string>[] = [];
+  try {
+    if (r.i.u matches { k: "a", v }) {
+      zs.push(v[0]);
+      return;
+    }
+  } finally {
+    console.log(zs);
+  }
+}
+
+// case: match_subject_places_if_part_left_by_a_return
+// expect: done
+// expect: 0
+// A return leaves with the names, so only what a `finally` reads counts.
+type U = { k: "a"; v: string[] } | { k: "b" };
+function keep(r: Rc<{ i: { u: U } }>, early: boolean): void {
+  let zs: Ref<string>[] = [];
+  try {
+    if (r.i.u matches { k: "a", v }) {
+      zs.push(v[0]);
+      if (early) return;
+      zs = [];
+    }
+  } finally {
+    console.log("done");
+  }
+}
+function main(): void {
+  const u: U = { k: "a", v: ["a"] };
+  keep(new Rc({ i: { u } }), true);
+  let zs: Ref<string>[] = [];
+  const other: U = { k: "b" };
+  const r = new Rc({ i: { u: other } });
+  if (r.i.u matches { k: "a", v }) {
+    zs.push(v[0]);
+    return;
+  }
+  console.log(zs.length);
+}
+
+// case: match_subject_places_name_read_after_a_throw
+// error: 'v[...]' doesn't live long enough: 'zs' still borrows it after its block ends
+function some(): string[] {
+  return ["a"];
+}
+function main(): void {
+  let zs: Ref<string>[] = [];
+  try {
+    match (some()) {
+      case v => {
+        zs.push(v[0]);
+        throw new Error("left");
+      },
+    };
+  } catch (_) {
+    console.log(zs);
+  }
+}

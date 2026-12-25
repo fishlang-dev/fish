@@ -14,6 +14,7 @@ import type {
   Stmt,
   TypeNode,
   TypeParam,
+  type JsName,
 } from "./parser.fsh";
 import {
   nextId,
@@ -52,6 +53,7 @@ import {
   type FunctionType,
   type Integer,
   type Type,
+  type Typing,
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import {
@@ -925,23 +927,45 @@ export function loopOwns(
   id: InstanceId,
   given: Ref<Expr>,
 ): boolean {
-  const instance = tables.arenas.instanceOf(id);
+  return readsMade(
+    tables.typing,
+    tables.arenas.instanceOf(id),
+    tables.computed,
+    tables.jsMembers,
+    tables.jsStatics,
+    tables.jsExports,
+    tables.rewrites,
+    given,
+  );
+}
+
+// What `loopOwns` answers, for the move check, which holds the instance outside the arena.
+export function readsMade(
+  typing: Mut<Typing>,
+  instance: Ref<Instance>,
+  computed: Ref<NodeSet<Expr>>,
+  jsMembers: Ref<NodeSet<Expr>>,
+  jsStatics: Ref<NodeMap<Expr, JsName>>,
+  jsExports: Ref<NodeMap<Expr, JsName>>,
+  rewrites: Ref<Rewrites>,
+  given: Ref<Expr>,
+): boolean {
   let e: Ref<Expr> = given;
   while (true) {
     // What a reference points at lives where it points, wherever the reference came from.
-    if (tables.typing.kindOf(instance.types.get(e)) === "ref") return false;
+    if (typing.kindOf(instance.types.get(e)) === "ref") return false;
     if (
       made(
-        tables.typing,
+        typing,
         instance.types,
         instance.coercions,
         instance.calls,
         instance.copiesOut,
-        tables.computed,
-        tables.jsMembers,
-        tables.jsStatics,
-        tables.jsExports,
-        tables.rewrites,
+        computed,
+        jsMembers,
+        jsStatics,
+        jsExports,
+        rewrites,
         cloneExpr(e),
       )
     )

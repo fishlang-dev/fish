@@ -232,6 +232,7 @@ export class Transfers<H extends CodegenHost> {
   // of, which is left empty, or else a copy holding another reference to what it owns. A
   // conversion that leaves part of a value behind copies the part it keeps.
   owned(this: Mut<this>, e: Ref<Expr>): string {
+    this.host.began(e);
     // A wrapper converting nothing, and a `!` the types made redundant, owns what its operand
     // would: a move, a fresh value or a copy.
     const handed = this.host.places().handedOver(e);

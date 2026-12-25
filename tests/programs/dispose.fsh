@@ -6344,3 +6344,318 @@ function main() {
   const b = many()[0]!.r;
   console.log(b.name);
 }
+// case: dispose_reads_a_tested_part_after_a_return
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+type U = { k: "a"; v: string[] } | { k: "b" };
+function main(): void {
+  const u: U = { k: "a", v: ["a"] };
+  const r = new Rc({ i: { u } });
+  let zs: Ref<string>[] = [];
+  using _shown = new Shown(zs);
+  if (r.i.u matches { k: "a", v }) {
+    zs.push(v[0]);
+    return;
+  }
+}
+// case: dispose_reads_a_block_binding
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  let zs: Ref<string>[] = [];
+  using _shown = new Shown(zs);
+  {
+    const v = "a".repeat(30);
+    zs.push(v);
+  }
+}
+// case: dispose_reads_a_block_binding_after_a_break
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  let zs: Ref<string>[] = [];
+  const _shown = new Shown(zs);
+  while (true) {
+    const v = "a".repeat(30);
+    zs.push(v);
+    break;
+  }
+}
+// case: dispose_reads_a_block_binding_after_a_throw
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function fails(n: usize): void throws Error {
+  if (n > 0) throw new Error("failed");
+}
+function kept(): void throws Error {
+  let zs: Ref<string>[] = [];
+  using _shown = new Shown(zs);
+  {
+    const v = "a".repeat(30);
+    zs.push(v);
+    fails(v.length);
+    zs = [];
+  }
+}
+function main(): void {
+  try {
+    kept();
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: dispose_reads_a_variable_declared_later
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  let zs: Ref<string>[] = [];
+  using _shown = new Shown(zs);
+  const v = "a".repeat(30);
+  zs.push(v);
+}
+// case: dispose_reads_what_outlives_it
+// expect: [ 'a' ]
+// expect: []
+// expect: 1
+// expect: []
+class Shown {
+  constructor(public zs: Mut<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  const v = "a".repeat(1);
+  let zs: Ref<string>[] = [];
+  {
+    using _shown = new Shown(zs);
+    zs.push(v);
+  }
+  let ys: Ref<string>[] = [];
+  using _shown = new Shown(ys);
+  {
+    const w = "b".repeat(1);
+    ys.push(w);
+    ys = [];
+  }
+  let xs: Ref<string>[] = [];
+  const moved = new Shown(xs);
+  if (v.length > 0) gone(moved);
+  else gone(moved);
+  {
+    const w = "c".repeat(1);
+    xs.push(w);
+    console.log(xs.length);
+  }
+}
+function gone(_shown: Shown): void {}
+// case: await_using_reads_a_variable_declared_later
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function main(): Promise<void> {
+  let zs: Kept = [];
+  await using _shown = new Shown(zs);
+  const v = "a".repeat(30);
+  zs.push(v);
+}
+// case: await_using_reads_a_name_of_a_match_arm
+// error: 'v[...]' doesn't live long enough: 'zs' still borrows it after its block ends
+// error: '_shown' is disposed after that, and its '[Symbol.asyncDispose]' may still read it; declare '_shown' after what it reads
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function main(): Promise<void> {
+  let zs: Kept = [];
+  await using _shown = new Shown(zs);
+  match (["a".repeat(30)]) {
+    case v => {
+      zs.push(v[0]);
+    },
+  };
+}
+// case: await_using_reads_a_caught_error
+// error: doesn't live long enough: 'zs' still borrows it after its block ends
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+function fails(): void throws Error {
+  throw new Error("a".repeat(30));
+}
+async function main(): Promise<void> {
+  let zs: Kept = [];
+  await using _shown = new Shown(zs);
+  try {
+    fails();
+  } catch (e) {
+    zs.push(e.message);
+  }
+}
+// case: await_using_reads_a_block_binding_after_a_throw
+// error: 'v' doesn't live long enough: 'zs' still borrows it after its block ends
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function kept(): Promise<void> throws Error {
+  let zs: Kept = [];
+  await using _shown = new Shown(zs);
+  {
+    const v = "a".repeat(30);
+    zs.push(v);
+    throw new Error("left");
+  }
+}
+async function main(): Promise<void> {
+  try {
+    await kept();
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: await_using_reads_what_outlives_it
+// expect: [ 'a' ]
+// expect: []
+// expect: [ 'a' ]
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function main(): Promise<void> {
+  const v = "a".repeat(1);
+  let zs: Kept = [];
+  await using _outer = new Shown(zs);
+  zs.push(v);
+  {
+    let ys: Kept = [];
+    await using _shown = new Shown(ys);
+    ys.push(v);
+  }
+  let xs: Kept = [];
+  await using _emptied = new Shown(xs);
+  {
+    const w = "d".repeat(1);
+    xs.push(w);
+    xs = [];
+  }
+}
+// case: dispose_reads_a_list_emptied_first
+// expect: 1
+// expect: 0
+class Held {
+  zs: Ref<string>[] = [];
+  add(this: Mut<this>, z: Ref<string>): void {
+    this.zs.push(z);
+  }
+  [Symbol.dispose](): void {
+    console.log(this.zs.length);
+  }
+}
+function main(): void {
+  let held = new Held();
+  const v = "a".repeat(30);
+  held.add(v);
+  console.log(held.zs.length);
+  held.zs = [];
+}
+// case: dispose_reads_a_list_beside_one_emptied
+// error: 'v' doesn't live long enough: 'held' still borrows it after its block ends
+class Held {
+  zs: Ref<string>[] = [];
+  ys: Ref<string>[] = [];
+  add(this: Mut<this>, z: Ref<string>): void {
+    this.ys.push(z);
+  }
+  [Symbol.dispose](): void {
+    console.log(this.ys, this.zs.length);
+  }
+}
+function main(): void {
+  let held = new Held();
+  const v = "a".repeat(30);
+  held.add(v);
+  held.zs = [];
+}
+// case: await_using_reads_a_match_name_when_an_error_is_caught
+// error: matched value doesn't live long enough: 'zs' still borrows it after the 'if' ends
+type Kept = Ref<string>[];
+class Shown {
+  constructor(public zs: Mut<Kept>) {}
+  async [Symbol.asyncDispose](): Promise<void> {
+    console.log(this.zs);
+  }
+}
+async function main(): Promise<void> {
+  const held = new Rc<{ v: string[] | null }>({ v: ["a".repeat(30)] });
+  let zs: Kept = [];
+  try {
+    await using _shown = new Shown(zs);
+    if (held.v matches Some(v)) {
+      zs.push(v[0]);
+      throw new Error("left");
+    }
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: dispose_reads_a_list_filled_again_from_itself
+// error: 'v' doesn't live long enough: 'held' still borrows it after its block ends
+class Held {
+  zs: Ref<string>[] = [];
+  add(this: Mut<this>, z: Ref<string>): void {
+    this.zs.push(z);
+  }
+  [Symbol.dispose](): void {
+    console.log(this.zs);
+  }
+}
+function main(): void {
+  let held = new Held();
+  const v = "a".repeat(30);
+  held.add(v);
+  held.zs = held.zs.slice();
+}

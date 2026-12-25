@@ -707,9 +707,6 @@ export class Evaluation<H extends CodegenHost> {
         // empty, so a field's first assignment has nothing to drop.
         const type = this.host.typeAt(e) as ClassType;
         const instance = this.host.alloca(this.host.llvm(type));
-        this.host.emit(
-          `store ${this.host.llvm(type)} zeroinitializer, ptr ${instance}`,
-        );
         // A panic in the constructor drops the fields it has set. One that throws has set none.
         const none: Expr[] = [];
         const argValues3 = this.stdCalls().argValues(
@@ -719,6 +716,10 @@ export class Evaluation<H extends CodegenHost> {
           true,
         );
         const lends = this.host.lentMarks.splice(0);
+        // Not before the arguments: a loop in one may stop the task, which loses the slot.
+        this.host.emit(
+          `store ${this.host.llvm(type)} zeroinitializer, ptr ${instance}`,
+        );
         const part5 = new Hooks<H>(undefined, move (cg: Mut<H>) => {
           const unstash2 = new Futures(cg).unstash(instance, type);
           cg.dispose(unstash2, type);

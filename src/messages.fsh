@@ -3245,11 +3245,11 @@ export const ENGLISH: Record<string, string> = {
   "moves.lentUntilSwitch":
     "'{0}' is lent here, so it can't change or move until the 'switch' tests finish",
   "moves.matchedDropped":
-    "the matched value is dropped here, at the end of the 'match'; bind it in a variable before the 'match' instead",
+    "the matched value is dropped here, at the end of the '{0}'; bind it in a variable before the '{0}' instead",
   "moves.matchedHeld":
-    "matched value doesn't live long enough: {0} still borrows it after the 'match' ends",
+    "matched value doesn't live long enough: {0} still borrows it after the '{1}' ends",
   "moves.matchedHeldPlural":
-    "matched value doesn't live long enough: {0} still borrow it after the 'match' ends",
+    "matched value doesn't live long enough: {0} still borrow it after the '{1}' ends",
   "moves.matchedReturned":
     "matched value doesn't live long enough: this arm returns a reference into the matched temporary",
   "moves.movedAwait":
@@ -3353,6 +3353,10 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' doesn't live long enough: {1} still borrows it after its block ends",
   "moves.outlivesBlockPlural":
     "'{0}' doesn't live long enough: {1} still borrow it after its block ends",
+  "moves.readByAwaitedDisposer":
+    "'{0}' is disposed after that, and its '[Symbol.asyncDispose]' may still read it; declare '{0}' after what it reads",
+  "moves.readByDisposer":
+    "'{0}' is dropped after that, and its '[Symbol.dispose]' may still read it; declare '{0}' after what it reads",
   "moves.referenceAtYield":
     "a reference into '{0}' is still in use at this 'yield'; a generator's variables move with it between 'next()' calls, so let the reference end before the yield",
   "moves.referenceAtYieldStar":
