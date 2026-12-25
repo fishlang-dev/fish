@@ -610,6 +610,8 @@ export type Tables = {
   pairLists: NodeSet<Expr>;
   // The empty arrays the rest of such a pattern takes, typed by the elements before it.
   emptyRests: NodeSet<Expr>;
+  // By pattern id, the number literal a destructured name is given, declared as if written alone.
+  partLiterals: Map<usize, Expr>;
   // The `FixedArray.filled` calls, by the fixed array each makes.
   fixedFills: NodeSet<Expr>;
   // `Array.from(fixed)` calls, an array of clones of a fixed array's elements.
@@ -994,6 +996,7 @@ export function newTables({
     pairs: new NodeSet<Expr>(),
     pairLists: new NodeSet<Expr>(),
     emptyRests: new NodeSet<Expr>(),
+    partLiterals: new Map<usize, Expr>(),
     fixedFills: new NodeSet<Expr>(),
     fixedArrays: new NodeSet<Expr>(),
     fixedFroms: new NodeSet<Expr>(),
