@@ -840,8 +840,12 @@ export const ENGLISH: Record<string, string> = {
   "expr.lendReadOnly":
     "'{0}' is read-only here, so it can't be lent mutably as '{1}', which could change it",
   "expr.lendShorthand": "{0}: write '{1}: {1}' to lend '{1}' here",
+  "expr.lendThroughAccessor":
+    "can't lend this mutably through the getter '{0}', which gives a value of its own, so a change to it would be lost; read it into a 'let', lend that, then assign it back to '{0}'",
   "expr.lendThroughChoice":
     "can't lend this mutably through a '{0}', which would lend a copy; lend it in each branch",
+  "expr.lendThroughGetter":
+    "can't lend this mutably through the getter '{0}', which gives a value of its own, so a change to it would be lost; read it into a 'let' and lend that",
   "expr.lendThroughKey":
     "can't lend this mutably through '[key]', which gives a copy, so a change to that copy would be lost; put it in a 'let', lend that, then store it back, as in 'r[key] = changed'",
   "expr.lendThroughLookup":
@@ -942,8 +946,12 @@ export const ENGLISH: Record<string, string> = {
     "can't call '{0}' on an element read through '?.', which would change a copy; check the array with '!== undefined' first, then call it on the element",
   "expr.mutateConditional":
     "can't call '{0}' on a '{1}', which would change a copy; call it in each branch",
+  "expr.mutateThroughAccessor":
+    "'{0}' can change its object, and the getter '{1}' gives a value of its own, so a change to it would be lost; read it into a 'let', call '{0}' on that, then assign it back to '{1}'",
   "expr.mutateThroughDyn":
     "'{0}' changes its object, and this one is read through a Dyn, which gives a copy; change it through a method",
+  "expr.mutateThroughGetter":
+    "'{0}' can change its object, and the getter '{1}' gives a value of its own, so a change to it would be lost; read it into a 'let' and call '{0}' on that",
   "expr.mutateThroughKey":
     "'{0}' can change its object, and '[key]' gives a copy, so a change to that copy would be lost; put it in a 'let', call '{0}' on that, then store it back, as in 'r[key] = changed'",
   "expr.mutateThroughLookup":
@@ -1138,6 +1146,12 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' names no field: a private field is read as '{1}.{0}'",
   "expr.privateMember":
     "property '{0}' is private and only accessible within class '{1}'",
+  "expr.sortThroughKey":
+    "'{0}' can change its object, and '[key]' gives a copy, so a change to that copy would be lost; put it in a 'let', call '{0}' on that, then store it back, as in 'r[key] = changed', or write '{2}()' for a changed copy",
+  "expr.sortThroughLookup":
+    "'{0}' can change its object, and '{1}' gives a copy, so a change to that copy would be lost; change it where it is held, as in 'xs[i].{0}()' or a Map's 'update', or write '{2}()' for a changed copy",
+  "expr.sortThroughOption":
+    "can't call '{0}' through '{1}', which would change a copy; call it on the variable or field itself, or write '{2}()' for a changed copy",
   "expr.stdMember":
     "property '{0}' is internal to std's class '{1}'; only std's own code may use it",
   "expr.privateName":

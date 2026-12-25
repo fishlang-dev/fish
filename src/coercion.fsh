@@ -112,7 +112,7 @@ import {
   writtenEmpty,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
-import { isLookup, Receivers } from "./receivers.fsh";
+import { getterOf, isGetter, isLookup, Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
@@ -679,17 +679,26 @@ export class Coercion<C extends Context> {
     const through = this.typing().rec(to).mutable
       ? this.receivers().copied(e)
       : undefined;
-    if (through !== undefined)
+    // A counted value a getter gives is the one its other holders have.
+    const counted = kindOf(this.typing(), type);
+    if (
+      through !== undefined &&
+      !(isGetter(through) && (counted === "shared" || counted === "block"))
+    )
       throw catalogued(
         "E0206",
-        through === "?:" || through === "match"
-          ? "expr.lendThroughChoice"
-          : through === "[key]"
-            ? "expr.lendThroughKey"
-            : isLookup(through)
-              ? "expr.lendThroughLookup"
-              : "expr.lendThroughOption",
-        [through],
+        isGetter(through)
+          ? getterOf(through).settable
+            ? "expr.lendThroughAccessor"
+            : "expr.lendThroughGetter"
+          : through === "?:" || through === "match"
+            ? "expr.lendThroughChoice"
+            : through === "[key]"
+              ? "expr.lendThroughKey"
+              : isLookup(through)
+                ? "expr.lendThroughLookup"
+                : "expr.lendThroughOption",
+        [isGetter(through) ? getterOf(through).name : through],
         e.start,
         e.end,
       );
@@ -3840,7 +3849,8 @@ export class Coercion<C extends Context> {
       this.typing().generatorElement(this.typing().rec(t).of, true) !==
         undefined;
     if (m.owned === true) this.receivers().takesOver(callee.object, m.name);
-    else if (mutable) this.receivers().mutates(callee.object, m.name);
+    else if (mutable)
+      this.receivers().mutates(callee.object, m.name, callee.id);
     for (let i: usize = 0; i < e.args.length; i++) {
       const want = m.params[i]!;
       this.ctx.expect(e.args[i]!, want);

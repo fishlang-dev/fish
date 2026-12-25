@@ -268,6 +268,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const now = this.ctx.tables().rewrites.rewritten(given);
     if (now !== undefined) this.expecting().effectNow(now);
     else this.expecting().effectNow(given);
+    this.receivers().dropped(given);
   }
 
   // Checks a call: what it returns, and how a message names what it calls. A method called in
@@ -278,7 +279,10 @@ export class Expressions<C extends Context> implements Union<C> {
       const spread = this.builtins().spreadTuples(given);
       if (spread !== undefined && spread.kind === "call")
         return this.calls().callSpread(spread);
-      return this.calls().callSpread(given);
+      const made = this.calls().callSpread(given);
+      // With nothing given back, the change is lost wherever the call is.
+      if (made.type === "void") this.receivers().changedFor(given.callee);
+      return made;
     } catch (err) {
       if (!(err instanceof CompileError)) throw err;
       this.lostMember(given.callee, err);

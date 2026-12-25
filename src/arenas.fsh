@@ -516,6 +516,8 @@ export type Instance = {
   optionalCallables?: NodeMap<Expr, UnionType>;
   // Each `as` making a refinement from a value only known while the program runs, which checks it.
   refinedAs?: NodeSet<Expr>;
+  // Each change made, for its result, to what a getter gives, by the id of the value changed.
+  getterChanges?: Map<usize, GetterChange>;
   // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.
   jsonArgs?: NodeSet<Expr>;
   // The `v === null` and `v === undefined` tests of a JsValue: what is tested, and for which.
@@ -557,6 +559,13 @@ export function changesIn(
   if (run.mutated !== undefined && run.mutated.has(alias)) out.push(false);
   return out;
 }
+
+// A method, `name`, changing what the getter of the property `getter` gives.
+export type GetterChange = Span & {
+  name: string;
+  getter: string;
+  settable: boolean;
+};
 
 // The paths at which a closure's body lends on the mutable reference its capture `alias` holds.
 export function lentOnOf(

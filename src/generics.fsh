@@ -54,6 +54,7 @@ import {
   digest,
   isNumeric,
   type RegexType,
+  type CallbackType,
   type FunctionType,
   type Bound,
   type ClassType,
@@ -1325,7 +1326,7 @@ export class Instancing<H extends InstancingHost> {
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,
-  ): FunctionType | undefined {
+  ): CallbackType | undefined {
     const written =
       i < f.params.length && f.params[i]!.type !== undefined
         ? cloneTypeNode(f.params[i]!.type!)
@@ -1347,12 +1348,16 @@ export class Instancing<H extends InstancingHost> {
         given === undefined || typeof given === "string"
           ? undefined
           : this.host.tables.typing.rec(given);
-      if (r?.kind === "dyn")
-        return this.host.tables.typing.callableOf.get(r.of);
+      if (r?.kind === "dyn") {
+        const callable = this.host.tables.typing.callableOf.get(r.of);
+        return callable === undefined
+          ? undefined
+          : { type: callable, open: false };
+      }
       if (r?.kind !== "function") return undefined;
       if (r.generic !== undefined)
         throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
-      return given as FunctionType;
+      return { type: given as FunctionType, open: false };
     }
     if (written?.kind !== "function" || !this.generic(f.bodyId))
       return undefined;
@@ -1437,7 +1442,7 @@ export class Instancing<H extends InstancingHost> {
       t.construct === true,
     );
     if (openError) this.host.tables.typing.openThrows.add(made);
-    return made;
+    return { type: made, open };
   }
 
   // A generic class's constructor lent a value as `Mut<T>` keeps its read-only fields too.

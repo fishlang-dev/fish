@@ -46,6 +46,7 @@ import {
 import { taint } from "./taint.fsh";
 import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
+import { refuseHeldCopies } from "./heldcopies.fsh";
 import { refuseCrossings } from "./crossings.fsh";
 import { checkMemos } from "./memo.fsh";
 import { STD_BASE, STD_INTERNAL } from "./std.fsh";
@@ -206,6 +207,7 @@ import {
   isNumeric,
   type ClassType,
   type ClosureType,
+  type CallbackType,
   type FunctionType,
   type Integer,
   type RefType,
@@ -4744,6 +4746,7 @@ class Checker
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
+    refuseHeldCopies(this.tables, compiledIds);
     refuseCrossings(this.tables, this.closureBodies, compiledIds);
     checkMemos(this.tables, compiledIds);
     taint(this.tables, compiledIds);
@@ -7602,6 +7605,7 @@ class Checker
     instance.optionalCallables = undefined;
     instance.refinedAs = undefined;
     instance.jsonArgs = undefined;
+    instance.getterChanges = undefined;
     instance.jsEmptyTests = undefined;
     instance.absent = undefined;
     instance.unreached = undefined;
@@ -9079,7 +9083,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,
-  ): FunctionType | undefined {
+  ): CallbackType | undefined {
     const f = cloneSignature(this.cx.tables.arenas.bodyOf(fId));
     return this.cx.instancing().callbackType(f, typeArgs, argTypes, i, at);
   }

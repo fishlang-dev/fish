@@ -770,6 +770,7 @@ export class Expecting<C extends Context> {
     ) {
       const arg826_1 = this.typing().callableOf.get(stored.of)!;
       this.ctx.exprsState.expecting.setId(e.id, arg826_1);
+      if (this.typing().rec(arg826_1).returns === "void") this.ignoresResult(e);
       this.ctx.exprsState.owning.add(e.id);
       this.ctx.exprsState.wanted.setId(e.id, t);
     }
@@ -1194,6 +1195,7 @@ export class Expecting<C extends Context> {
   /** @throws {CompileError} */
   private effectWritten(this: Mut<this>, e: Ref<Expr>): void {
     if (e.kind === "call") {
+      this.ignoresResult(e.callee);
       const { type } = this.ctx.call(e);
       // A parse read only to check the text still makes its value, which is then dropped.
       if (this.ctx.view().jsonCalls.get(e) === "parse")
@@ -1245,6 +1247,12 @@ export class Expecting<C extends Context> {
       faults,
     ).given(plain);
     return given !== undefined;
+  }
+
+  // Marks the result of an arrow's body as dropped by the function it is given to.
+  ignoresResult(this: Mut<this>, callback: Ref<Expr>): void {
+    if (callback.kind === "arrow" && !Array.isArray(callback.body))
+      this.ctx.exprsState.ignored.add((callback.body as Expr).id);
   }
 
   // `match`: the subject is read once, then each arm's pattern is tried in order, binding names

@@ -3033,6 +3033,7 @@ export class Builtins<C extends Context> {
       .typing.functionType(names, [...params], computed ? entry : "void");
     this.ctx.tables().typing.openThrows.add(signature);
     this.ctx.expect(callback, signature);
+    if (name === "forEach") this.expecting().ignoresResult(callback);
     const called = this.ctx.value(callback);
     const c = recOf(this.typing(), called);
     if (c?.kind !== "closure" || c.params.length > params.length) {

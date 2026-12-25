@@ -56,6 +56,7 @@ import type {
   UnionType,
   ClassType,
   ClosureType,
+  CallbackType,
   FunctionType,
   ObjectType,
   RefType,
@@ -748,7 +749,7 @@ export interface Context {
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,
-  ): FunctionType | undefined;
+  ): CallbackType | undefined;
   // Rejects a constructor call lending a value mutably as a type parameter that would let its
   // read-only fields be written.
   /** @throws {CompileError} */
@@ -1228,6 +1229,11 @@ export class ExpressionsState {
   updating: usize | undefined = undefined;
   // The assignment an expression statement is, whose value nothing uses.
   statementAssign: usize | undefined = undefined;
+  // `sort` and `reverse` calls, and the member reads naming other methods, that change a copy, by
+  // what the copy was read through: only their result holds the change.
+  changedCopies = new Map<usize, string>();
+  // The bodies of arrows given where a function giving nothing is wanted, whose result is dropped.
+  ignored = new Set<usize>();
   // The `matches` test an `if` is checking as its condition, whose names its consequent binds.
   bindingTest: usize | undefined = undefined;
   // Objects of index expressions already checked, which their next read takes as checked.
