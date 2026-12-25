@@ -763,8 +763,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // whose initializer may do more than compute is made by the start-up code, when that holds its
     // making, its value given by the initializer there. One that only computes is made on its first
     // read, and a destructuring one by the read its making does, in the same place.
+    // The parts a pattern takes come after the const holding them all, which says how each is made.
     const making = this.makings();
-    for (const instance of [...this.instances]) {
+    const parts = this.instances.filter((i) => this.partOf(i) !== undefined);
+    const wholes = this.instances.filter((i) => this.partOf(i) === undefined);
+    for (const instance of [...wholes, ...parts]) {
       if (
         this.bodyAt(instance).comptime === undefined ||
         !this.inst(instance).concrete
@@ -782,7 +785,22 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.startUpConsts.add(instance);
         continue;
       }
-      if (this.bodyAt(instance).comptime === "const") {
+      // A part of one made as the program runs is read where the whole keeps it.
+      const whole = this.partOf(instance)?.whole;
+      if (
+        whole !== undefined &&
+        (this.startUpConsts.has(whole) || this.runtimeConsts.has(whole))
+      ) {
+        this.ranComptime.add(instance);
+        this.runtimeConsts.add(instance);
+        continue;
+      }
+      // What a pattern takes apart is judged by its parts, each a const of its own.
+      const name = this.bodyAt(instance).name;
+      if (
+        this.bodyAt(instance).comptime === "const" &&
+        !name.startsWith("const {")
+      ) {
         const written = this.bodyAt(instance);
         const part = this.inst(instance).returns;
         this.bakeable(part, { start: written.start, end: written.end }, true);
@@ -840,7 +858,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       if (
         this.bodyAt(instance).comptime !== undefined &&
-        !this.runtimeConsts.has(instance)
+        (!this.runtimeConsts.has(instance) ||
+          this.partOf(instance) !== undefined)
       )
         continue;
       try {
@@ -2572,6 +2591,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // A lazy const read: the first read makes its value, once however many threads read it at once;
   // every read gives where the value lives.
   lazyRead(this: Mut<this>, c: InstanceId): string {
+    const part = this.partOf(c);
+    if (part !== undefined) return this.partRead(part.whole, part.name);
     const global = this.constantGlobal(c);
     const state = lazyState(global);
     const [now, ready] = [this.temp(), this.temp()];
@@ -2600,6 +2621,39 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.emit(`br label %${done}`);
     this.startBlock(done);
     return global;
+  }
+
+  // The const holding every part a top-level pattern takes and the field of it, when `c` is the
+  // const naming one of them.
+  private partOf(
+    c: InstanceId,
+  ): { whole: InstanceId; name: string } | undefined {
+    if (this.bodyAt(c).comptime !== "const") return undefined;
+    const given = this.statementsAt(c).at(0);
+    if (given?.kind !== "return" || given.value?.kind !== "member")
+      return undefined;
+    const from = given.value.object;
+    if (from.kind !== "ident" || !from.name.startsWith("{")) return undefined;
+    const whole = this.inst(c).calls.get(from);
+    return whole === undefined ? undefined : { whole, name: given.value.name };
+  }
+
+  // Where a part of what a top-level pattern took apart lives: in the const holding them all, which
+  // owns it, so the part is never copied and is dropped once.
+  private partRead(this: Mut<this>, whole: InstanceId, name: string): string {
+    const at = this.startUpConsts.has(whole)
+      ? this.constantGlobal(whole)
+      : this.lazyRead(whole);
+    const holder = this.inst(whole).returns as ObjectType;
+    const path = this.tables.typing
+      .fieldPath(holder, name)
+      .map((i) => `i32 ${i}`)
+      .join(", ");
+    const field = this.temp();
+    this.emit(
+      `${field} = getelementptr ${this.llvm(holder)}, ptr ${at}, i32 0, ${path}`,
+    );
+    return field;
   }
 
   // The globals are filled before main; the runtime drops them at exit, before its leak check.

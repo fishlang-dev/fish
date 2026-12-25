@@ -6315,3 +6315,32 @@ async function main() {
 // expect: 1
 // expect: 2
 // expect: dispose read whole
+// case: dispose_moved_out_of_a_lent_value
+// error: dispose_moved_out_of_a_lent_value.fsh:12:13: error[E0202]: '(...).r' can't be moved out of '(...)', which only borrows it
+class Res {
+  name = "r";
+  [Symbol.dispose](): void {}
+}
+type Held = { r: Res };
+function lent(h: Ref<Held>): Ref<Held> {
+  return h;
+}
+function main() {
+  const h: Held = { r: new Res() };
+  const a = lent(h).r;
+  console.log(a.name);
+}
+// case: dispose_moved_out_of_a_made_array
+// error: dispose_moved_out_of_a_made_array.fsh:11:13: error[E0202]: '(...)[0]!.r' can't be moved out of its array
+class Res {
+  name = "r";
+  [Symbol.dispose](): void {}
+}
+type Held = { r: Res };
+function many(): Held[] {
+  return [{ r: new Res() }];
+}
+function main() {
+  const b = many()[0]!.r;
+  console.log(b.name);
+}

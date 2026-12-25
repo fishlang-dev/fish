@@ -3321,6 +3321,10 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' can't be moved out of '{1}', which only borrows it; use '{0}.clone()'",
   "moves.outOfBorrowBare":
     "'{0}' can't be moved out of '{1}', which only borrows it",
+  "moves.outOfConst":
+    "'{0}' can't be moved out of '{1}', a top-level const, which keeps its value until the program ends; read it in place or pass it as a 'Ref', or use '{0}.clone()'",
+  "moves.outOfConstBare":
+    "'{0}' can't be moved out of '{1}', a top-level const, which keeps its value until the program ends; read it in place or pass it as a 'Ref'",
   "moves.outOfDisposable":
     "'{0}' can't be moved out of '{1}': '{2}' has a '[Symbol.dispose]' method, which runs on the whole value when it is dropped; use '{0}.clone()', or have a method of '{2}' give it",
   "moves.outOfDisposableParam":
