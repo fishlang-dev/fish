@@ -232,6 +232,11 @@ const PURE_READS = new Set([
   "version",
 ]);
 
+// A line that leaves nothing in a register or a slot: a comment, the site calls are made from, and a
+// count taken of a string or a bigint in the binary, which is never freed.
+const HOLDS_NOTHING =
+  /^  (?:;|store ptr @\S+, ptr %fsh\.site$|call void @fsh_rt_(?:str|big)_retain\(ptr @)/;
+
 // Lowers a checked program to LLVM IR text. The module names no target triple, so clang uses the host's.
 // User functions live under `fsh.` so the C entry point `main` can wrap Fish's `main()`.
 // Release builds wrap on overflow; debug builds panic.
@@ -294,6 +299,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   homes: Map<usize, [string, Type]>;
   placing: usize | undefined = undefined;
   recording: Map<usize, Recording>;
+  // Where the code of each value a match runs after begins, or none when it was made earlier, and
+  // which statement it was last evaluated in.
+  begun = new Map<usize, { at?: usize; started: usize }>();
+  started: usize = 0;
+  behind: usize = 0;
   handlers: { label: string; slot: string; depth: usize; floor: usize }[];
   finallies: Region[];
   exits: NodeMap<Stmt, { exit: string; next?: string; depth: usize }>;
@@ -3859,6 +3869,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // An expression's value, copied down to the declared type it meets when that is narrower.
   // A value the expression made is released when the statement ends, unless `consume` takes it.
   value(this: Mut<this>, e: Ref<Expr>, consume: boolean): string {
+    this.began(e);
     const field =
       this.resuming !== undefined
         ? this.cur().frame!.lent.get(e.id)
@@ -3879,6 +3890,31 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const kept = this.keepingLast !== "" ? this.rekept(field, v) : v;
     this.keeping = undefined;
     return kept;
+  }
+
+  began(this: Mut<this>, e: Ref<Expr>): void {
+    if (this.resuming === undefined) return;
+    const after = this.cur().behind;
+    if (after === undefined || !after.firsts.has(e.id)) return;
+    if (this.begun.get(e.id)?.started === this.started) return;
+    const made = this.known.get(e) ?? this.fixed.get(e);
+    this.begun.set(e.id, {
+      at: made?.startsWith("%") === true ? undefined : this.body.length,
+      started: this.started,
+    });
+  }
+
+  heldBefore(e: Ref<Expr>): boolean {
+    if (this.resuming === undefined) return false;
+    const after = this.cur().behind;
+    if (after === undefined) return false;
+    const first = after.of.get(e.id);
+    if (first === undefined) return false;
+    const at = this.begun.get(first)?.at;
+    if (at === undefined) return true;
+    for (let i = at; i < this.body.length; i++)
+      if (!HOLDS_NOTHING.test(this.body[i]!)) return true;
+    return false;
   }
 
   wordsOf(type: Type): usize {
@@ -4525,6 +4561,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // The calls an expression makes are made from its site, once its operands' own calls are done.
   evaluate(this: Mut<this>, e: Ref<Expr>): string {
+    this.began(e);
     const ran = this.fixed.get(e);
     if (ran !== undefined) return ran;
     const outer = this.siteNow();

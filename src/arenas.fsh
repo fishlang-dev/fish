@@ -447,6 +447,9 @@ export type Instance = {
   // The loops of an async function whose back-edges may stop for other tasks to run, by node id:
   // those where nothing is lent, set by its move check.
   preempts?: Set<usize>;
+  // Each match that runs once its statement has given a value, by node id, with the first such
+  // value; and those values.
+  behind?: { of: Map<usize, usize>; firsts: Set<usize> };
   // The expressions lent as copies to a future or a generator that runs across a pause, by node
   // id, set by a coroutine's move check: its frame keeps each copy.
   lentAcross?: Set<usize>;

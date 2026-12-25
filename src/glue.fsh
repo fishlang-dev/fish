@@ -1416,11 +1416,13 @@ export class Glue<H extends CodegenHost> {
       const piece: [string, Type] = [this.formatted(e, from), "string"];
       pieces.push(piece);
     } else {
-      const evaluated = e.args.map((a, i) =>
-        (i as usize) < from || a.kind === "string"
+      const evaluated = e.args.map((a, i) => {
+        // A literal is written into the format, with no value to lower.
+        if (a.kind === "string") this.host.began(a);
+        return (i as usize) < from || a.kind === "string"
           ? ""
-          : this.transfers().operand(a, e.args, (i as usize) + 1),
-      );
+          : this.transfers().operand(a, e.args, (i as usize) + 1);
+      });
       for (let i = from; i < e.args.length; i++) {
         const a: Ref<Expr> = e.args[i]!;
         if (a.kind === "string") pieces.push(a.value);

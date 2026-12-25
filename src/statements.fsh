@@ -141,13 +141,19 @@ export class Statements<H extends CodegenHost> {
 
   // Where a loop comes round in an async function, the task may stop for others to run, as at
   // an `await`, and go on from here at a later poll: the move check marked the loops where
-  // nothing lent would be held over the stop.
+  // nothing lent would be held over the stop. A loop in a match's arm may run with what the
+  // match was given still to drop, which a stop would lose, so it runs on; a string written out,
+  // named by its global, has nothing to drop.
   preempt(this: Mut<this>, s: Ref<Stmt>): void {
     const preempts = this.host.cur().preempts;
     if (
       this.host.resuming === undefined ||
       preempts === undefined ||
-      !preempts.has(s.id)
+      !preempts.has(s.id) ||
+      this.host.behind > 0 ||
+      this.host.pending.some(
+        (p) => !p.v.startsWith("@") && this.host.needsDrop(p.type),
+      )
     )
       return;
     const [asked, stop] = [this.host.temp(), this.host.temp()];
@@ -1261,6 +1267,7 @@ export class Statements<H extends CodegenHost> {
     if (this.host.cur().unreached?.has(s) === true) return;
     const outer = this.host.siteNow();
     this.host.site = { start: s.start, end: s.end };
+    this.host.started++;
     this.lowerStatement(s);
     this.host.site = outer;
   }
@@ -1936,6 +1943,19 @@ export class Statements<H extends CodegenHost> {
   // coroutine's own subject that a paused arm's names point into is kept on the heap, where they
   // still find it after the frame moved.
   lowerMatch(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "match" }>>,
+    wanted: boolean,
+    lent?: Type,
+  ): string | undefined {
+    const behind: usize = this.host.heldBefore(e) ? 1 : 0;
+    this.host.behind += behind;
+    const v = this.loweredMatch(e, wanted, lent);
+    this.host.behind -= behind;
+    return v;
+  }
+
+  private loweredMatch(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "match" }>>,
     wanted: boolean,

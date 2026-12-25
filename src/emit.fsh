@@ -118,6 +118,10 @@ export interface CodegenHost extends PrintHost {
   pending: { v: string; type: Type; slot?: string; home?: boolean }[];
   floor: usize;
   reserved: NodeMap<Expr, string>;
+  // How many statements have been started, and how many of the matches being lowered came after a
+  // value a task that stops would lose.
+  started: usize;
+  behind: usize;
   resuming:
     | {
         type: GeneratorType | FutureType;
@@ -310,6 +314,11 @@ export interface CodegenHost extends PrintHost {
   // so the slot drops what it holds first. C would read only up to a NUL inside, so a string
   // holding one can't cross, as Rust's `CString` refuses it.
   forC(this: Mut<this>, s: string, at: Ref<Expr>): string;
+  // Notes that `e` is about to be evaluated, when a match in its statement runs after it.
+  began(e: Ref<Expr>): void;
+  // Whether what its statement evaluated before a match may be held outside the frame: anything
+  // was emitted for it, so it isn't all constants.
+  heldBefore(e: Ref<Expr>): boolean;
   // Checks that the argument a type predicate's call narrows holds what `answer` says it does.
   predicateCheck(
     this: Mut<this>,
