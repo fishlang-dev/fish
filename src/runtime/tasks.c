@@ -100,12 +100,19 @@ static _Thread_local int32_t fsh_preempted = 0;
 
 static int64_t fsh_now(void);
 
+// Whether a task stopped here might never be polled again, so what it runs before it first waits
+// would be lost: in an exit listener or a panic hook, or in a disposer run off the workers once they
+// are stopping. A worker's own poll still stops then, as the program's end waits for it.
+static int fsh_polled_last(void) {
+  return fsh_in_exit_hooks || fsh_in_panic_hook || (fsh_worker < 0 && __atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE));
+}
+
 // Whether the task being polled should stop at this back-edge; one told to stop is woken by the
 // caller and queued behind the others. A blocking-pool poll may run as long as it likes, and code
 // polled outside any task has none to queue.
 int32_t fsh_rt_preempt(void) {
   if (--fsh_preempt_ticks > 0) return 0;
-  if (!fsh_current || fsh_current->blocking) {
+  if (!fsh_current || fsh_current->blocking || fsh_polled_last()) {
     fsh_preempt_ticks = FSH_PREEMPT_TICKS;
     return 0;
   }
@@ -434,6 +441,8 @@ static void *fsh_work(void *arg) {
     searching = 1;
     __atomic_fetch_add(&fsh_searching, 1, __ATOMIC_SEQ_CST);
   }
+  // Under process.exit() nothing joins the workers, so none ends before the process does.
+  fsh_exit_elsewhere();
   if (searching) __atomic_fetch_sub(&fsh_searching, 1, __ATOMIC_SEQ_CST);
 #ifdef FSH_PROFILE
   fsh_prof_unregister(prof_slot);

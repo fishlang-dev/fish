@@ -9,19 +9,10 @@ typedef struct {
   JSValue value;
 } fsh_js;
 
-// The lock is reentrant: a Fish callback JS calls may call into JS again.
-static pthread_mutex_t fsh_js_lock;
-static pthread_once_t fsh_js_once = PTHREAD_ONCE_INIT;
+// 0, or the token of the thread inside the engine.
+static int32_t fsh_js_lock = 0;
 static JSRuntime *fsh_js_runtime = NULL;
 static JSContext *fsh_js_context = NULL;
-
-static void fsh_js_lock_init(void) {
-  pthread_mutexattr_t reentrant;
-  pthread_mutexattr_init(&reentrant);
-  pthread_mutexattr_settype(&reentrant, PTHREAD_MUTEX_RECURSIVE);
-  pthread_mutex_init(&fsh_js_lock, &reentrant);
-  pthread_mutexattr_destroy(&reentrant);
-}
 
 static void fsh_js_end(void);
 static void fsh_js_host(JSContext *cx);
@@ -32,7 +23,7 @@ __attribute__((constructor)) static void fsh_js_begin(void) {
 // How deep the thread holding the lock is in it: the engine's stack is measured from the first
 // entry only, as a callback entering again is deeper on the same stack.
 static int32_t fsh_js_depth = 0;
-// Whether this thread is inside the engine already, as a callback JS runs is.
+// How many calls into the engine this thread is inside, as a callback JS runs may call into JS again.
 static _Thread_local int32_t fsh_js_mine = 0;
 // Where the call into JS this thread is making was written, for a panic entering it.
 static _Thread_local const char *fsh_js_site = NULL;
@@ -43,7 +34,6 @@ static int64_t fsh_js_deferred_count = 0, fsh_js_deferred_room = 0;
 static pthread_mutex_t fsh_js_deferred_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static JSContext *fsh_js_enter(void) {
-  pthread_once(&fsh_js_once, fsh_js_lock_init);
   // A thread holding a Fish lock waits here while JS on another thread may run a callback
   // waiting for that lock, so neither would go on.
   if (fsh_locks_held > 0 && fsh_js_mine == 0) {
@@ -58,7 +48,13 @@ static JSContext *fsh_js_enter(void) {
     strcat(message, why);
     fsh_rt_panic(message);
   }
-  pthread_mutex_lock(&fsh_js_lock);
+  if (fsh_js_mine == 0) {
+    int32_t holder = 0;
+    for (int spins = 0; !__atomic_compare_exchange_n(&fsh_js_lock, &holder, fsh_me(), 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED); spins++) {
+      fsh_lock_pause(&fsh_js_lock, holder, holder, spins);
+      holder = 0;
+    }
+  }
   fsh_js_mine++;
   if (!fsh_js_runtime) {
     fsh_js_runtime = JS_NewRuntime();
@@ -95,9 +91,10 @@ static JSContext *fsh_js_enter_at(const char *where) {
 }
 
 static void fsh_js_leave(void) {
-  fsh_js_mine--;
   fsh_js_depth--;
-  pthread_mutex_unlock(&fsh_js_lock);
+  if (--fsh_js_mine > 0) return;
+  __atomic_store_n(&fsh_js_lock, 0, __ATOMIC_SEQ_CST);
+  fsh_lock_wake(&fsh_js_lock);
 }
 
 static fsh_js *fsh_js_box(JSValue value) {

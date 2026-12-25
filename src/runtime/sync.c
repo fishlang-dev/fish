@@ -8,6 +8,11 @@ static int32_t fsh_me(void) {
   return fsh_token;
 }
 
+// Whether this thread holds what holder marks, a listener process.exit() runs counting what the
+// thread held when it called it.
+static int fsh_mine(int32_t holder) {
+  return holder == fsh_me() || (holder != 0 && holder == fsh_exit_token);
+}
 
 // Whether a lock's holder is a thread's token from before it panicked. Until a thread panics
 // holding a lock, which is rare, the answer needs no lock.
@@ -21,22 +26,29 @@ static int fsh_poison_holder(int32_t holder) {
 }
 
 // A wait on a word that held seen, which a free word never holds: early tries give the thread up,
-// later ones sleep until the word changes or holder, a token or 0 for readers, is poisoned.
+// later ones sleep until the word changes or holder, a token or 0 for readers, is poisoned. One
+// that can never end, as process.exit() stopped the holder, is given up.
 static void fsh_lock_pause(int32_t *word, int32_t seen, int32_t holder, int spins) {
   if (spins < 80) return (void)sched_yield();
   fsh_lock_park *p = fsh_park_of(word);
   pthread_mutex_lock(&p->lock);
   __atomic_add_fetch(&p->waiters, 1, __ATOMIC_SEQ_CST);
-  while (__atomic_load_n(word, __ATOMIC_SEQ_CST) == seen && !(holder && fsh_poison_holder(holder))) pthread_cond_wait(&p->changed, &p->lock);
+  int halted = 0;
+  while (__atomic_load_n(word, __ATOMIC_SEQ_CST) == seen && !(holder && fsh_poison_holder(holder))) {
+    halted = fsh_halted(word, holder);
+    if (halted) break;
+    pthread_cond_wait(&p->changed, &p->lock);
+  }
   __atomic_sub_fetch(&p->waiters, 1, __ATOMIC_SEQ_CST);
   pthread_mutex_unlock(&p->lock);
+  if (halted) fsh_exit_give_up();
 }
 
 #ifndef FSH_LOCK_ORDER
 // 2 when a task panicked holding the lock, which stays held, so the caller panics too.
 int32_t fsh_rt_lock(int32_t *word) {
   int32_t me = fsh_me();
-  if (__atomic_load_n(word, __ATOMIC_RELAXED) == me) return 1;
+  if (fsh_mine(__atomic_load_n(word, __ATOMIC_RELAXED))) return 1;
   for (int spins = 0;; spins++) {
     int32_t open = 0;
     if (__atomic_compare_exchange_n(word, &open, me, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
@@ -274,7 +286,7 @@ static void fsh_order_check(int32_t id, const char *at) {
 // order it is taken in against every other taking of the program's.
 int32_t fsh_rt_lock_at(int32_t *word, const char *at) {
   int32_t me = fsh_me();
-  if (__atomic_load_n(word, __ATOMIC_RELAXED) == me) return 1;
+  if (fsh_mine(__atomic_load_n(word, __ATOMIC_RELAXED))) return 1;
   int checked = 0;
   for (int spins = 0;; spins++) {
     int32_t seen = __atomic_load_n(word, __ATOMIC_ACQUIRE);
@@ -369,8 +381,7 @@ static int fsh_reads(int32_t *word) {
 }
 
 int32_t fsh_rt_read_lock(int32_t *word) {
-  int32_t me = fsh_me();
-  if (__atomic_load_n(word, __ATOMIC_RELAXED) == -me) return 1;
+  if (fsh_mine(-__atomic_load_n(word, __ATOMIC_RELAXED))) return 1;
   int nested = fsh_reads(word);
   for (int spins = 0;; spins++) {
     int32_t seen = __atomic_load_n(word, __ATOMIC_RELAXED);
@@ -401,7 +412,7 @@ void fsh_rt_read_unlock(int32_t *word) {
 // Taking the word clears the waiting mark; another waiting writer sets it again on its next try.
 int32_t fsh_rt_write_lock(int32_t *word) {
   int32_t me = fsh_me();
-  if (__atomic_load_n(word, __ATOMIC_RELAXED) == -me || fsh_reads(word)) return 1;
+  if (fsh_mine(-__atomic_load_n(word, __ATOMIC_RELAXED)) || fsh_reads(word)) return 1;
   for (int spins = 0;; spins++) {
     int32_t seen = __atomic_load_n(word, __ATOMIC_RELAXED);
     if (seen == 0 || seen == FSH_WRITER_WAITING) {

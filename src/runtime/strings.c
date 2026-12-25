@@ -508,10 +508,18 @@ fsh_str *fsh_rt_str_substring(fsh_str *s, int64_t start, int64_t end, int32_t en
 // program without one.
 __attribute__((weak)) const int32_t fsh_panic_abort = 0;
 
+// The stack of the process.exit() running exit's listeners on this thread, NULL outside one.
+static _Thread_local char *fsh_exit_frame = NULL;
+
 #ifndef __wasi__
 static _Unwind_Reason_Code fsh_unwound(int version, _Unwind_Action actions, _Unwind_Exception_Class kind,
                                        struct _Unwind_Exception *exception, struct _Unwind_Context *context, void *data) {
-  (void)version, (void)kind, (void)exception, (void)context, (void)data;
+  (void)version, (void)kind, (void)exception, (void)data;
+  // A panic that left an exit listener ends the program, as process.exit() has nothing to go back to.
+  if (fsh_exit_frame && (char *)_Unwind_GetCFA(context) > fsh_exit_frame) {
+    fsh_panic_began = fsh_abandoned = 1;
+    exit(101);
+  }
   if (actions & _UA_END_OF_STACK) {
     fsh_panic_began = 1;
     exit(101);
