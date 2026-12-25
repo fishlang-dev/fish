@@ -36,6 +36,7 @@ import type {
   Method,
   ClosureType,
   Field,
+  CallbackType,
   FunctionType,
   ObjectType,
   RefType,
@@ -1632,11 +1633,12 @@ export class Calls<C extends Context> {
   private arrowArg(
     this: Mut<this>,
     written: Ref<Expr>,
-    want: FunctionType | undefined,
+    want: CallbackType | undefined,
   ): Type {
+    const open = want !== undefined && want.open;
     const now = this.ctx.tables().rewrites.rewritten(written);
-    if (now !== undefined) return this.arrowArgNow(now, want);
-    return this.arrowArgNow(written, want);
+    if (now !== undefined) return this.arrowArgNow(now, want?.type, open);
+    return this.arrowArgNow(written, want?.type, open);
   }
 
   /** @throws {CompileError} */
@@ -1644,8 +1646,13 @@ export class Calls<C extends Context> {
     this: Mut<this>,
     a: Ref<Expr>,
     want: FunctionType | undefined,
+    open: boolean,
   ): Type {
-    if (want !== undefined) this.ctx.expect(a, want);
+    if (want !== undefined) {
+      this.ctx.expect(a, want);
+      if (!open && this.typing().rec(want).returns === "void")
+        this.expecting().ignoresResult(a);
+    }
     return this.ctx.value(a);
   }
 
@@ -1847,6 +1854,7 @@ export class Calls<C extends Context> {
         : t!;
       if (js) this.ctx.tables().jsThrowing.addId(a.id);
       this.ctx.expect(a, want);
+      if (r.returns === "void") this.expecting().ignoresResult(a);
     }
     // A `new Promise` given for a `Promise<T>` parameter takes its T from there, unless T is still
     // a type parameter: then it is typed from its own arguments, and the call infers T from it.

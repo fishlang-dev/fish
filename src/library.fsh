@@ -97,7 +97,7 @@ import {
   voidStands,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
-import { Receivers } from "./receivers.fsh";
+import { isGetter, Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
@@ -111,6 +111,21 @@ export const PANICS: Record<string, string> = {
   todo: "not yet implemented",
   unreachable: "internal error: entered unreachable code",
 };
+
+// The methods that change an array where it is.
+const CHANGES_ARRAY = new Set([
+  "push",
+  "pop",
+  "sort",
+  "shift",
+  "unshift",
+  "splice",
+  "reverse",
+  "fill",
+  "copyWithin",
+  "reserve",
+  "shrinkToFit",
+]);
 
 // Methods of std's values: strings and regexes, arrays and their callbacks, tuples, numbers,
 // JSON, `Math`, dates, typed arrays and buffers.
@@ -864,19 +879,7 @@ export class Library<C extends Context> {
       return this.searchCall(e, callee, array);
     if (
       this.receivers().readCopy(callee.object) &&
-      [
-        "push",
-        "pop",
-        "sort",
-        "shift",
-        "unshift",
-        "splice",
-        "reverse",
-        "fill",
-        "copyWithin",
-        "reserve",
-        "shrinkToFit",
-      ].includes(callee.name)
+      CHANGES_ARRAY.has(callee.name)
     ) {
       throw catalogued(
         "E0211",
@@ -889,6 +892,14 @@ export class Library<C extends Context> {
     const held = this.ctx.held().types.get(callee.object)!;
     if (isRefType(this.typing(), held))
       this.ctx.coercions().set(callee.object, array);
+    // A change to a copy of what is held elsewhere would be lost, even where the result is used. A
+    // getter's array is its own, so sorting one for the result loses nothing.
+    const copy =
+      CHANGES_ARRAY.has(callee.name) &&
+      !isRefType(this.typing(), held) &&
+      !this.ctx.place(callee.object)
+        ? this.receivers().copied(callee.object)
+        : undefined;
     // `sort` and `reverse` on a value made for the call, as in `[...xs].sort()`, change that
     // value and give it back: the copying form, whose codegen takes a temporary over uncopied.
     const copyOf =
@@ -897,11 +908,20 @@ export class Library<C extends Context> {
         : callee.name === "reverse"
           ? "toReversed"
           : undefined;
+    if (copy !== undefined && (copyOf === undefined || !isGetter(copy)))
+      throw this.receivers().lostChange(callee.object, callee.name, copy);
     if (
       copyOf !== undefined &&
       !isRefType(this.typing(), held) &&
       !this.ctx.place(callee.object)
     ) {
+      // In `box.list.sort().reverse()` the getter's array is changed twice.
+      const through =
+        copy ?? this.ctx.exprsState.changedCopies.get(callee.object.id);
+      if (through !== undefined)
+        this.ctx.exprsState.changedCopies.set(e.id, through);
+      if (copy !== undefined)
+        this.receivers().changesGetters(callee.object, callee.name, copy);
       const inner = this.ctx
         .tables()
         .rewrites.replace(e, { ...e, callee: { ...callee, name: copyOf } });
@@ -1144,6 +1164,7 @@ export class Library<C extends Context> {
     if (name === "map" || reducing)
       this.ctx.tables().elementArrows.addId(callback.id);
     this.ctx.expect(callback, signature);
+    if (name === "forEach") this.expecting().ignoresResult(callback);
     const called = this.ctx.value(callback);
     const c = recOf(this.typing(), called);
     if (c?.kind !== "closure")

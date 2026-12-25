@@ -41,6 +41,7 @@ import {
   type Local,
   type Body,
   type ClassInfo,
+  type GetterChange,
 } from "./arenas.fsh";
 import { patternNames } from "./flow.fsh";
 import { typeofTest } from "./narrow.fsh";
@@ -123,6 +124,19 @@ const HOLDERS = new Set([
 // Whether `copied` names a lookup, as `at()`, `[key]` or `[...]`, rather than an operator.
 export function isLookup(through: string): boolean {
   return through.endsWith("()") || through.startsWith("[");
+}
+
+// Whether `copied` names a property's getter, as `get x`, or `set x` when it has a setter too.
+export function isGetter(through: string): boolean {
+  return through.startsWith("get ") || through.startsWith("set ");
+}
+
+// The property such a getter is for, and whether it has a setter.
+export function getterOf(through: string): { name: string; settable: boolean } {
+  return {
+    name: shownName(through.slice(4)),
+    settable: through.startsWith("set "),
+  };
 }
 
 // Members reached through a value: enum variants, copies and clones, receivers and the classes
@@ -1021,7 +1035,7 @@ export class Receivers<C extends Context> {
     const async = target.async === true;
     const bodyId = target.bodyId;
     if (owned) this.takesOver(callee.object, callee.name);
-    else if (mutable) this.mutates(callee.object, callee.name);
+    else if (mutable) this.mutates(callee.object, callee.name, callee.id);
     let argTypes: Type[] = [];
     for (const a of e.args) {
       const coerced = this.ctx.held().coercions.get(a);
@@ -1078,9 +1092,10 @@ export class Receivers<C extends Context> {
     }
   }
 
-  // A mutating method's receiver must be a place that could change, or a temporary.
+  // A mutating method's receiver must be a place that could change, or a temporary. `at` is the id
+  // of the member read that names the method.
   /** @throws {CompileError} */
-  mutates(this: Mut<this>, object: Ref<Expr>, name: string): void {
+  mutates(this: Mut<this>, object: Ref<Expr>, name: string, at: usize): void {
     const type = this.ctx.held().types.get(object);
     if (
       type !== undefined &&
@@ -1115,20 +1130,11 @@ export class Receivers<C extends Context> {
     }
     // `x!` gives a copy of what x holds, which a change wouldn't reach.
     const through = this.copied(object);
-    if (through !== undefined)
-      throw catalogued(
-        "E0212",
-        through === "?:" || through === "match"
-          ? "expr.mutateConditional"
-          : through === "[key]"
-            ? "expr.mutateThroughKey"
-            : isLookup(through)
-              ? "expr.mutateThroughLookup"
-              : "expr.mutateThroughOption",
-        [name, through],
-        object.start,
-        object.end,
-      );
+    if (through !== undefined) {
+      if (!isGetter(through)) throw this.lostChange(object, name, through);
+      this.ctx.exprsState.changedCopies.set(at, through);
+      this.changesGetters(object, name, through);
+    }
     // An element read through `?.` may be none, so it has no place to change.
     const element = this.expecting().bare(object);
     if (element.kind === "index" && element.optional)
@@ -1158,6 +1164,125 @@ export class Receivers<C extends Context> {
     if (this.ctx.place(object))
       this.ctx.changeable(object, `call '${name}' on`, false);
     else this.changesUnder(object, `call '${name}' on`);
+  }
+
+  // Notes a change to what a getter gives, refused later if that is a copy of something held.
+  changesGetters(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    name: string,
+    through: string,
+  ): void {
+    const { name: getter, settable } = getterOf(through);
+    let instance = this.ctx.instance();
+    if (instance.getterChanges === undefined)
+      instance.getterChanges = new Map<usize, GetterChange>();
+    if (instance.getterChanges !== undefined)
+      instance.getterChanges.set(object.id, {
+        name,
+        getter,
+        settable,
+        start: object.start,
+        end: object.end,
+      });
+  }
+
+  // Refuses a change to a copy whose result nothing uses: the change is lost with it.
+  /** @throws {CompileError} */
+  dropped(this: Mut<this>, given: Ref<Expr>): void {
+    if (this.ctx.exprsState.changedCopies.size === 0) return;
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    if (now !== undefined) this.droppedNow(now);
+    else this.droppedNow(given);
+  }
+
+  /** @throws {CompileError} */
+  private droppedNow(this: Mut<this>, e: Ref<Expr>): void {
+    if (e.kind === "conditional") {
+      this.dropped(e.then);
+      this.dropped(e.else);
+    } else if (e.kind === "match") {
+      for (const arm of e.arms)
+        if (arm.body.kind !== "block") this.dropped(arm.body);
+    } else if (e.kind === "nonNull" || e.kind === "as") this.dropped(e.expr);
+    else if (
+      e.kind === "binary" &&
+      (e.op === "&&" || e.op === "||" || e.op === "??")
+    )
+      this.dropped(e.right);
+    else {
+      if (e.kind === "call" && e.callee.kind === "member") {
+        const through = this.ctx.exprsState.changedCopies.get(e.id);
+        if (through !== undefined)
+          throw this.lostChange(
+            e.callee.object,
+            e.callee.name === "toSorted" ? "sort" : "reverse",
+            through,
+          );
+      }
+      this.droppedChain(e);
+    }
+  }
+
+  // Refuses a method's change to a getter's value when what its chain of calls gives is dropped,
+  // as in `db.query.where("a").limit(2);`.
+  /** @throws {CompileError} */
+  private droppedChain(this: Mut<this>, e: Ref<Expr>): void {
+    if (e.kind === "call" && e.callee.kind === "member") {
+      this.changedFor(e.callee);
+      this.droppedChain(e.callee.object);
+    } else if (e.kind === "member" || e.kind === "index")
+      this.droppedChain(e.object);
+    else if (e.kind === "nonNull" || e.kind === "as") this.droppedChain(e.expr);
+    else if (e.kind === "assign") this.droppedChain(e.target);
+    else if (e.kind === "update" || (e.kind === "unary" && e.op === "await"))
+      this.droppedChain(e.operand);
+  }
+
+  // Refuses the change the method `callee` names makes to a getter's value, if it makes one.
+  /** @throws {CompileError} */
+  changedFor(this: Mut<this>, callee: Ref<Expr>): void {
+    if (callee.kind !== "member") return;
+    const through = this.ctx.exprsState.changedCopies.get(callee.id);
+    if (through !== undefined)
+      throw this.lostChange(callee.object, callee.name, through);
+  }
+
+  // The error for calling a method that changes `object`, a copy read through `through`.
+  lostChange(
+    this: Mut<this>,
+    object: Ref<Expr>,
+    name: string,
+    through: string,
+  ): CompileError {
+    const sorts = name === "sort" || name === "reverse";
+    return catalogued(
+      "E0212",
+      sorts && !isGetter(through) && through !== "[key]"
+        ? isLookup(through)
+          ? "expr.sortThroughLookup"
+          : "expr.sortThroughOption"
+        : isGetter(through)
+          ? getterOf(through).settable
+            ? "expr.mutateThroughAccessor"
+            : "expr.mutateThroughGetter"
+          : through === "?:" || through === "match"
+            ? "expr.mutateConditional"
+            : through === "[key]"
+              ? sorts
+                ? "expr.sortThroughKey"
+                : "expr.mutateThroughKey"
+              : isLookup(through)
+                ? "expr.mutateThroughLookup"
+                : "expr.mutateThroughOption",
+      [
+        name,
+        isGetter(through) ? getterOf(through).name : through,
+        name === "sort" ? "toSorted" : "toReversed",
+      ],
+      object.start,
+      object.end,
+    );
   }
 
   // Refuses a change through a wrapper still on the path to a place, one a generic body's
@@ -1240,10 +1365,11 @@ export class Receivers<C extends Context> {
     return this.ctx.tables().typing.sameLowered(from, to);
   }
 
-  // The `!`, `??`, `?:`, `match` or lookup, as `at()`, a place is read through, if any, which gives a
+  // The `!`, `??`, `?:`, `match`, getter or lookup, as `at()`, a place is read through, if any, which gives a
   // copy of what the place holds, so a change through it would be lost. A temporary has no place to
   // change. `below` is set under a read of a part, as an array made by a `slice()` is new but its
   // elements are copies.
+  /** @throws {CompileError} */
   copied(
     this: Mut<this>,
     given: Ref<Expr>,
@@ -1262,13 +1388,15 @@ export class Receivers<C extends Context> {
     const found = this.copiedNow(now, through, below);
     if (found === undefined || !isLookup(found)) return found;
     // A tuple's element, rewritten to a field, is a part of what was looked up.
-    if (given.kind === "index")
+    // So is a record's, read as `r.key`.
+    if (given.kind === "index" || given.kind === "member")
       return now.kind === "member" || now.kind === "index" ? found : "[key]";
     if (given.kind !== "call" || found !== "from()") return found;
     const callee: Ref<Expr> = given.callee;
     return callee.kind === "member" ? `${callee.name}()` : found;
   }
 
+  /** @throws {CompileError} */
   private copiedNow(
     this: Mut<this>,
     e: Ref<Expr>,
@@ -1276,14 +1404,17 @@ export class Receivers<C extends Context> {
     below: boolean = false,
   ): string | undefined {
     switch (e.kind) {
-      // A getter's result is a temporary, unless it is a reference.
       case "member": {
         if (!this.ctx.held().calls.has(e))
           return this.copied(e.object, through, true);
-        const type = this.ctx.held().types.get(e);
-        return type !== undefined && isRefType(this.typing(), type)
-          ? through
-          : undefined;
+        const held = this.expecting().heldBy(
+          this.ctx.held().types.get(e.object),
+        );
+        const settable =
+          held !== undefined &&
+          isClassType(this.typing(), held) &&
+          this.expecting().inheritedOf(held, "setters", e.name) !== undefined;
+        return this.fromGetter(e, e.name, settable, through);
       }
       case "index":
         if (this.element(e)) return this.copied(e.object, through, true);
@@ -1376,6 +1507,15 @@ export class Receivers<C extends Context> {
         )
           return through;
         const callee: Ref<Expr> = e.callee;
+        // A static getter became a call of the static method it is.
+        if (callee.kind === "member" && callee.name.startsWith("get ")) {
+          const name = callee.name.slice(4);
+          const owner = this.classCalled(identName(callee.object) ?? "");
+          const settable =
+            owner !== undefined &&
+            this.expecting().staticOf(owner, name)?.setter !== undefined;
+          return this.fromGetter(e, name, settable, through);
+        }
         // The helper `Map.groupBy` and `Object.groupBy` became, whose groups hold copies.
         if (
           below &&
@@ -1398,6 +1538,20 @@ export class Receivers<C extends Context> {
           : undefined;
       }
     }
+  }
+
+  // What a property's getter gives is a value of its own, which the object doesn't see change,
+  // unless it is a reference.
+  private fromGetter(
+    this: Mut<this>,
+    read: Ref<Expr>,
+    name: string,
+    settable: boolean,
+    through: string | undefined,
+  ): string | undefined {
+    const type = this.ctx.held().types.get(read);
+    if (type !== undefined && isRefType(this.typing(), type)) return through;
+    return `${settable ? "set" : "get"} ${name}`;
   }
 
   // The type of a value a member is read on, through a reference to it or the Option a `?.` reads.
@@ -1913,7 +2067,7 @@ export class Receivers<C extends Context> {
     const owned = self.owned === true;
     const mutable = self.mutable;
     if (owned) this.takesOver(callee.object, name);
-    else if (mutable) this.mutates(callee.object, name);
+    else if (mutable) this.mutates(callee.object, name, callee.id);
     return this.ctx.view().arenas.bodyOf(found);
   }
 

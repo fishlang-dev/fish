@@ -746,9 +746,6 @@ class Maker {
   get(_key: string): Mark {
     return new Mark();
   }
-  get fresh(): Mark {
-    return new Mark();
-  }
 }
 function fill(rows: Mut<Mark[]>): usize {
   rows.push(new Mark());
@@ -763,7 +760,6 @@ function main(): void {
   // What a method makes, takes out or clones is the caller's own, and so is an array slice() makes.
   const maker = new Maker();
   maker.make().inc();
-  mark(maker.fresh);
   const got = maker.get("a").inc();
   rows[0].clone().inc();
   console.log(got, fill(rows.slice()), rows.length);
@@ -1171,4 +1167,280 @@ class Row {
 function main(): void {
   let rows = [new Row()];
   Object.groupBy(rows, (r) => `${r.n}`)["1"]![0].inc();
+}
+
+// case: lookup_element_sorted
+// error: 'sort' can change its object, and 'at()' gives a copy
+function main(): void {
+  let rows = [[2, 1]];
+  rows.at(0)!.sort();
+}
+
+// case: lookup_element_reversed
+// error: 'reverse' can change its object, and 'find()' gives a copy
+function main(): void {
+  let rows = [[2, 1]];
+  rows.find((r) => r.length > 1)!.reverse();
+}
+
+// case: lookup_new_array_sorted
+// expect: 1 3 4 1 a 1 1
+// expect: [ 3, 1 ]
+function taken(): i64[] | null {
+  return [2, 1];
+}
+function main(): void {
+  const xs = [3, 1];
+  let rows = [xs.clone()];
+  const named = { b: 1, a: 2 };
+  console.log(
+    [...xs].sort()[0],
+    xs.slice().sort()[1],
+    xs.map((x) => x + 1).reverse()[1],
+    xs.filter((x) => x > 0).sort()[0],
+    Object.keys(named).sort()[0],
+    rows.pop()!.sort()[0],
+    (taken() ?? [2, 1]).sort()[0],
+  );
+  console.log(xs);
+}
+
+// case: lookup_sorted_copies
+// expect: [ 1, 3 ] [ 1, 3 ] [ 1, 3 ] [ 1, 3 ] [ 1, 3 ]
+// expect: [ 3, 1 ] [ 3, 1 ]
+function main(): void {
+  let rows = [[3, 1]];
+  let byName = new Map<string, i64[]>([["a", [3, 1]]]);
+  const first = rows.length > 0;
+  console.log(
+    rows.at(0)!.toSorted(),
+    rows.find((r) => r.length > 1)!.toReversed(),
+    (byName.get("a") ?? []).toSorted(),
+    (first ? rows[0] : [2]).toSorted(),
+    rows.at(0)!.slice().sort(),
+  );
+  console.log(rows[0], byName.get("a")!);
+}
+
+// case: lookup_default_sorted
+// error: 'sort' can change its object, and 'get()' gives a copy
+function main(): void {
+  let byName = new Map<string, i64[]>([["a", [3, 1]]]);
+  (byName.get("a") ?? []).sort();
+}
+
+// case: lookup_or_default_place_reversed
+// error: can't call 'reverse' through '??', which would change a copy
+function main(): void {
+  let xs: i64[] | null = [3, 1];
+  (xs ?? []).reverse();
+}
+
+// case: lookup_either_sorted
+// error: can't call 'sort' through '?:', which would change a copy
+function main(): void {
+  let a = [3, 1];
+  let b = [2, 1];
+  (a.length > 1 ? a : b).sort();
+}
+
+// case: lookup_map_value_sorted_for_its_result
+// error: 'sort' can change its object, and 'get()' gives a copy
+function main(): void {
+  let byName = new Map<string, i64[]>([["a", [3, 1]]]);
+  const sorted = byName.get("a")!.sort();
+  console.log(sorted, byName.get("a")!);
+}
+
+// case: lookup_map_value_part_reversed_for_its_result
+// error: 'reverse' can change its object, and 'get()' gives a copy
+class Book {
+  rows: Map<string, { xs: i64[] }> = new Map([["a", { xs: [3, 1] }]]);
+  turned(this: Mut<this>): i64[] {
+    return this.rows.get("a")!.xs.reverse();
+  }
+}
+function main(): void {
+  let book = new Book();
+  console.log(book.turned());
+}
+
+// case: lookup_map_value_sorted_in_an_arrow
+// error: 'sort' can change its object, and 'get()' gives a copy
+function main(): void {
+  let byName = new Map<string, i64[]>([["a", [3, 1]]]);
+  const sort = () => byName.get("a")!.sort();
+  sort();
+  console.log(byName.get("a")!);
+}
+
+// case: lookup_nullable_field_sorted_for_its_result
+// error: can't call 'sort' through '!', which would change a copy; call it on the variable or field itself, or write 'toSorted()'
+function main(): void {
+  let held: { xs: i64[] | null } = { xs: [3, 1] };
+  const sorted = held.xs!.sort();
+  console.log(sorted, held.xs!);
+}
+
+// case: lookup_nullable_field_element_reversed_for_its_result
+// error: can't call 'reverse' through '!', which would change a copy
+function main(): void {
+  let rows: i64[][] | null = [[3, 1]];
+  if (rows!.length > 5) rows = null;
+  console.log(rows![0].reverse());
+}
+
+// case: lookup_as_array_sorted_for_its_result
+// error: can't call 'sort' through 'as', which would change a copy
+function main(): void {
+  let held: { v: string | i64[] } = { v: [3, 1] };
+  console.log((held.v as i64[]).sort(), held.v);
+}
+
+// case: lookup_made_value_sorted_for_its_result
+// expect: [ 1, 3 ] [ 1, 3 ] [ 1, 3 ] [ 1, 3 ]
+// expect: [ 3, 1 ] [ 3, 1 ]
+class Book {
+  rows: Map<string, i64[]> = new Map([["a", [3, 1]]]);
+  first: i64[] | null = [3, 1];
+  get copy(): i64[] | null {
+    return this.rows.get("a")!.clone();
+  }
+  get all(): Map<string, i64[]> {
+    return this.rows.clone();
+  }
+}
+function made(): Map<string, i64[]> {
+  return new Map([["a", [3, 1]]]);
+}
+function main(): void {
+  let book = new Book();
+  console.log(
+    made().get("a")!.sort(),
+    book.copy!.sort(),
+    book.all.get("a")!.sort(),
+    book.first!.toSorted(),
+  );
+  console.log(book.first!, book.rows.get("a")!);
+}
+
+// case: lookup_nested_map_value_sorted_for_its_result
+// error: 'sort' can change its object, and 'get()' gives a copy
+function main(): void {
+  let groups = new Map([["g", new Map([["a", [3, 1]]])]]);
+  console.log(groups.get("g")!.get("a")!.sort());
+}
+
+// case: lookup_at_sorted_for_its_result
+// error: 'sort' can change its object, and 'at()' gives a copy, so a change to that copy would be lost; change it where it is held, as in 'xs[i].sort()'
+function main(): void {
+  let rows = [[3, 1]];
+  const sorted = rows.at(0)!.sort();
+  console.log(sorted, rows);
+}
+
+// case: lookup_at_reversed_through_an_option
+// error: 'reverse' can change its object, and 'at()' gives a copy
+function main(): void {
+  let rows = [[3, 1]];
+  console.log(rows.at(-1)?.reverse(), rows);
+}
+
+// case: lookup_find_sorted_for_its_result
+// error: 'sort' can change its object, and 'find()' gives a copy
+function main(): void {
+  let rows = [[3, 1]];
+  console.log(rows.find((r) => r.length > 1)!.sort(), rows);
+}
+
+// case: lookup_find_last_reversed_for_its_result
+// error: 'reverse' can change its object, and 'findLast()' gives a copy
+function main(): void {
+  let rows = [[3, 1]];
+  console.log((rows.findLast((r) => r.length > 1) as i64[]).reverse(), rows);
+}
+
+// case: lookup_part_sorted_for_its_result
+// error: 'sort' can change its object, and 'at()' gives a copy
+function main(): void {
+  let rows = [{ xs: [3, 1] }];
+  console.log(rows.at(0)!.xs.sort(), rows);
+}
+
+// case: lookup_spread_value_sorted_for_its_result
+// error: 'sort' can change its object, and 'values()' gives a copy
+function main(): void {
+  let byName = new Map<string, i64[]>([["a", [3, 1]]]);
+  console.log([...byName.values()][0].sort(), byName);
+}
+
+// case: lookup_sliced_element_sorted_for_its_result
+// error: 'sort' can change its object, and 'slice()' gives a copy
+function main(): void {
+  let rows = [[3, 1]];
+  console.log(rows.slice()[0].sort(), rows);
+}
+
+// case: lookup_default_sorted_for_its_result
+// error: 'sort' can change its object, and 'get()' gives a copy
+function main(): void {
+  let byName = new Map<string, i64[]>([["a", [3, 1]]]);
+  console.log((byName.get("a") ?? []).sort(), byName);
+}
+
+// case: lookup_choice_sorted_for_its_result
+// error: can't call 'sort' through '?:', which would change a copy; call it on the variable or field itself, or write 'toSorted()'
+function main(): void {
+  let a = [3, 1];
+  let b = [2, 1];
+  console.log((a.length > 1 ? a : b).sort(), a);
+}
+
+// case: lookup_at_popped
+// error: 'pop' can change its object, and 'at()' gives a copy
+function main(): void {
+  let rows = [[3, 1]];
+  console.log(rows.at(0)!.pop(), rows);
+}
+
+// case: lookup_at_spliced
+// error: 'splice' can change its object, and 'at()' gives a copy
+function main(): void {
+  let rows = [[3, 1]];
+  console.log(rows.at(0)!.splice(0, 1), rows);
+}
+
+// case: lookup_at_filled
+// error: 'fill' can change its object, and 'at()' gives a copy
+function main(): void {
+  let rows = [[3, 1]];
+  rows.at(0)!.fill(0);
+  console.log(rows);
+}
+
+// case: lookup_record_default_sorted
+// error: 'sort' can change its object, and '[key]' gives a copy, so a change to that copy would be lost; put it in a 'let', call 'sort' on that, then store it back, as in 'r[key] = changed', or write 'toSorted()' for a changed copy
+function main(): void {
+  let groups: Record<string, i64[]> = { a: [2, 1] };
+  console.log((groups["b"] ?? []).sort().length);
+}
+
+// case: lookup_record_property_sorted
+// error: 'sort' can change its object, and '[key]' gives a copy
+function main(): void {
+  let groups: Record<string, i64[]> = { a: [2, 1] };
+  groups.a!.sort();
+}
+
+// case: lookup_given_by_a_getter_sorted_for_its_result
+// error: 'sort' can change its object, and the getter 'row' gives a value of its own
+class Book {
+  rows: Map<string, i64[]> = new Map([["a", [3, 1]]]);
+  get row(): i64[] {
+    return this.rows.get("a")!;
+  }
+}
+function main(): void {
+  let book = new Book();
+  console.log(book.row.sort());
 }

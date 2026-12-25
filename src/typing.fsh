@@ -401,6 +401,9 @@ export type FunctionRecord = {
   construct?: true;
 };
 export type FunctionType = Brand<usize, "function">;
+// The function type an argument is checked against, and whether what it gives is still to be
+// inferred, when `type` says it gives nothing.
+export type CallbackType = { type: FunctionType; open: boolean };
 
 // What a type parameter may be bounded by.
 export type Bound = ObjectType | InterfaceType | FunctionType | RegexType;

@@ -2566,6 +2566,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
                 (s.value.kind === "call" || s.value.kind === "tagged")
               ? this.exprs().result(s.value)
               : this.exprs().value(s.value);
+        if (
+          s.value !== undefined &&
+          this.host.state.outerExprs !== undefined &&
+          this.host.state.outerExprs!.ignored.has(s.value.id)
+        )
+          this.exprs().receivers().dropped(s.value);
         // A closure returned is boxed into the callable the function declares.
         // A generic function value is returned as it is, capturing nothing.
         const r = recOf(this.host.cx.tables.typing, type);
