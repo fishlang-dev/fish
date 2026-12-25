@@ -431,9 +431,10 @@ export const GIVEN_ERROR = "thrown";
 export const GIVEN_SENT = "sent";
 export const GIVEN_SENT_HAS = "sent given";
 
-// The frame field holding where the frame was when it last ran. A generator moves between
-// `next()` calls, and a reference its frame holds into itself, at a match's subject or a value
-// kept inline, is moved with it on the next resume.
+// The frame field holding where the frame was when it last ran. A synchronous generator moves
+// between `next()` calls, and an async one's copy has a frame of its own: a reference the frame
+// holds into itself, at a match's subject or a value kept inline, is moved with it on the next
+// resume.
 export const FRAME_AT = "frame at";
 
 // The frame field owning a match's subject kept outside the frame, as the one element of an array.
@@ -1971,6 +1972,15 @@ export class Typing {
       x = r.base;
     }
     return false;
+  }
+
+  // Whether a value of the type is a pointer to its frame, in a block of its own: an async
+  // generator's. A `next()` dropped before it finished leaves one paused at an `await`, where what
+  // it holds may point anywhere into the frame, so the frame stays put when the generator moves.
+  heldFrame(t: Type): boolean {
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return r.kind === "generator" && r.async === true;
   }
 
   // Whether a value of the type holds one that only ever moves, a Rust handle or an instance with

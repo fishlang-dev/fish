@@ -25,6 +25,7 @@ import {
 import { formatPlan, printStream } from "./context.fsh";
 import { Printer, plain } from "./runtime.fsh";
 import {
+  AWAITING,
   type CodegenHost,
   FARG,
   FLOAT_COMPARISON,
@@ -145,7 +146,10 @@ export class Glue<H extends CodegenHost> {
     const resumed = closes
       ? ` ${this.host.symbol(this.host.generatorOf.get(type as GeneratorType)!)}`
       : "";
-    const shape = `${kind} ${described2} ${t}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}${resumed}`;
+    const held = this.host.tables.typing.heldFrame(type)
+      ? ` ${this.host.frameType(type)}`
+      : "";
+    const shape = `${kind} ${described2} ${t}${held}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}${resumed}`;
     const shared = this.host.glueByShape.get(shape);
     if (shared !== undefined) {
       if (kind === "copy") this.host.glue.copy.set(type, shared);
@@ -217,6 +221,9 @@ export class Glue<H extends CodegenHost> {
         result = this.host.temp();
         this.host.emit(`${result} = load ${t}, ptr ${slot}`);
       }
+    } else if (held !== "") {
+      if (kind === "drop") this.dropFrame(type as GeneratorType);
+      else result = this.copyFrame(type as GeneratorType);
     } else if (r.kind === "recursive") {
       result =
         kind === "drop"
@@ -314,7 +321,9 @@ export class Glue<H extends CodegenHost> {
       inPlace = indirect && whole === "%v";
       const unwinds = kind === "drop" && this.host.moveOnly(type);
       if (unwinds) this.dropEach(type, whole, inPlace);
-      for (const [part, i] of this.host.parts(type)) {
+      const parts =
+        kind === "drop" ? this.dropped(type) : this.host.parts(type);
+      for (const [part, i] of parts) {
         if (unwinds || !this.host.needsDrop(part)) continue;
         const v = this.host.temp();
         if (inPlace) {
@@ -359,6 +368,105 @@ export class Glue<H extends CodegenHost> {
     return name;
   }
 
+  // The parts of a value in the order a drop takes them: a frame's from the last, as leaving their
+  // blocks drops the variables it holds, so none is dropped before what borrows it.
+  private dropped(
+    this: Mut<this>,
+    type: Exclude<Type, string>,
+  ): [Type, usize][] {
+    let parts = this.host.parts(type);
+    const kind = this.host.tables.typing.rec(type).kind;
+    if (kind === "future" || kind === "generator") parts.reverse();
+    return parts;
+  }
+
+  // Drops the async generator `%v`: what its frame holds where it is, since that may point into the
+  // frame, then the frame's block, a panic or not. One moved out of its place left it null.
+  private dropFrame(this: Mut<this>, type: GeneratorType): void {
+    const [empty, full, done] = [
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`${empty} = icmp eq ptr %v, null`);
+    this.host.emit(`br i1 ${empty}, label %${done}, label %${full}`);
+    this.host.startBlock(full);
+    this.pendBlock("%v");
+    this.dropEach(type, "%v", true, "%v", this.host.frameType(type));
+    this.host.pending.pop();
+    this.host.emit("call void @fsh_rt_free(ptr %v)");
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+  }
+
+  // A copy of the async generator `%v`, in a frame of its own: its next resume moves the references
+  // it holds into the frame it was copied from. One paused at an `await` holds the future it awaits,
+  // which may point into that frame from anywhere, so it can't be copied.
+  private copyFrame(this: Mut<this>, type: GeneratorType): string {
+    const t = this.host.frameType(type);
+    const [empty, state, awaits, block, result] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    const [full, fail, go, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`${empty} = icmp eq ptr %v, null`);
+    this.host.emit(`br i1 ${empty}, label %${done}, label %${full}`);
+    this.host.startBlock(full);
+    this.host.emit(`${state} = load i32, ptr %v`);
+    this.host.emit(`${awaits} = icmp sgt i32 ${state}, ${AWAITING}`);
+    this.host.emit(`br i1 ${awaits}, label %${fail}, label %${go}`);
+    this.host.startBlock(fail);
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString("panicked while copying an async generator:\nit is paused at an 'await', by a 'next()' dropped before it finished, so it can't be copied; move it instead, or copy it once a 'next()' has finished\n")})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(go);
+    const size = this.host.sizeOf(t);
+    this.host.emit(`${block} = call ptr @fsh_rt_alloc(i64 ${size})`);
+    this.host.intrinsics.add(
+      "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+    );
+    this.host.emit(
+      `call void @llvm.memcpy.p0.p0.i64(ptr ${block}, ptr %v, i64 ${size}, i1 false)`,
+    );
+    this.pendBlock(block);
+    for (const [part, i] of this.host.parts(type)) {
+      if (!this.host.needsDrop(part)) continue;
+      const [at, v] = [this.host.temp(), this.host.temp()];
+      this.host.emit(
+        `${at} = getelementptr ${t}, ptr ${block}, i32 0, i32 ${i}`,
+      );
+      this.host.emit(`${v} = load ${this.host.llvm(part)}, ptr ${at}`);
+      const made = this.host.copied(v, part);
+      this.host.pending.push({ v: made, type: part });
+      this.host.emit(`store ${this.host.llvm(part)} ${made}, ptr ${at}`);
+    }
+    const from = this.host.block;
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    this.host.emit(
+      `${result} = phi ptr [ null, %entry ], [ ${block}, %${from} ]`,
+    );
+    return result;
+  }
+
+  // Has a pad free `block`, held as the buffer of an array with nothing in it.
+  private pendBlock(this: Mut<this>, block: string): void {
+    const v = this.host.temp();
+    this.host.emit(
+      `${v} = insertvalue ${ARRAY} zeroinitializer, ptr ${block}, 0`,
+    );
+    const type = this.host.tables.typing.arrayType("u8");
+    this.host.pending.push({ v, type });
+  }
+
   // In a drop's helper, drops each part of `whole` that owns something, or where it is in place,
   // when one's disposer may panic: the parts after it are pending, so its pad drops them too.
   private dropEach(
@@ -366,14 +474,17 @@ export class Glue<H extends CodegenHost> {
     type: Exclude<Type, string>,
     whole: string,
     inPlace: boolean,
+    base: string = "%v.at",
+    t: string = this.host.llvm(type),
   ): void {
-    const t = this.host.llvm(type);
     let owed: { v: string; type: Type; slot?: string; home?: boolean }[] = [];
-    for (const [part, i] of this.host.parts(type)) {
+    for (const [part, i] of this.dropped(type)) {
       if (!this.host.needsDrop(part)) continue;
       const v = this.host.temp();
       if (inPlace) {
-        this.host.emit(`${v} = getelementptr ${t}, ptr %v.at, i32 0, i32 ${i}`);
+        this.host.emit(
+          `${v} = getelementptr ${t}, ptr ${base}, i32 0, i32 ${i}`,
+        );
         owed.push({ v, type: part, slot: v, home: true });
       } else {
         this.host.emit(`${v} = extractvalue ${t} ${whole}, ${i}`);

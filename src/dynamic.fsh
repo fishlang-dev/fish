@@ -1070,14 +1070,15 @@ export class Dynamic<H extends CodegenHost> {
     return name;
   }
 
-  // A boxed async generator's `next()`: its future, borrowing the generator in the block, boxed.
+  // A boxed async generator's `next()`: its future, borrowing the generator the block holds, boxed.
   generatorNext(this: Mut<this>, type: GeneratorType, n: string): string {
     const name = `@"fsh.dyn.${n}.next"`;
     this.thunk(name, DYN, (cg) => {
       const future = cg.tables.typing.leafFuture("next", type);
-      const made = cg.temp();
+      const [frame, made] = [cg.temp(), cg.temp()];
+      cg.emit(`${frame} = load ptr, ptr %p`);
       cg.emit(
-        `${made} = insertvalue ${cg.llvm(future)} zeroinitializer, ptr %p, 1`,
+        `${made} = insertvalue ${cg.llvm(future)} zeroinitializer, ptr ${frame}, 1`,
       );
       const nextResult2 = cg.tables.typing.nextResult(
         cg.tables.typing.rec(type).yields,

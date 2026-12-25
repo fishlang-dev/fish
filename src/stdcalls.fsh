@@ -1517,14 +1517,16 @@ export class StdCalls<H extends CodegenHost> {
           receiver.sends !== undefined && e.args.length > 0
             ? this.transfers().owned(e.args[0]!)
             : undefined;
-        const at = this.host.receiver(e.callee.object, false);
+        const held = this.host.receiver(e.callee.object, false);
+        const frame = this.host.temp();
+        this.host.emit(`${frame} = load ptr, ptr ${held}`);
         if (receiver.sends !== undefined)
           this.statements().sendInto(
             this.host.valueType(e.callee.object) as GeneratorType,
-            at,
+            frame,
             sent,
           );
-        const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${at}, 1`;
+        const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${frame}, 1`;
         this.host.emit(line22);
         return made;
       }
@@ -1616,6 +1618,7 @@ export class StdCalls<H extends CodegenHost> {
     const machine: GeneratorType | FutureType | undefined =
       generator !== undefined ? generator : this.host.inst(target).future;
     if (machine !== undefined) {
+      const shape = this.host.frameType(machine);
       let frame = "zeroinitializer";
       // An async arrow's frame starts with its own copy of the closure, and an async method's
       // with its object, then the arguments.
@@ -1640,7 +1643,7 @@ export class StdCalls<H extends CodegenHost> {
         const next = this.host.temp();
         const selfType =
           owns === true ? this.host.bodyAt(target).self!.type : undefined;
-        const line27 = `${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${selfType !== undefined ? this.host.llvm(selfType) : "ptr"} ${self}, 1`;
+        const line27 = `${next} = insertvalue ${shape} ${frame}, ${selfType !== undefined ? this.host.llvm(selfType) : "ptr"} ${self}, 1`;
         this.host.emit(line27);
         frame = next;
       }
@@ -1660,7 +1663,7 @@ export class StdCalls<H extends CodegenHost> {
           this.host.emit(
             `store ${this.host.llvm(part7)} zeroinitializer, ptr ${pointer!}`,
           );
-        const line23 = `${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${this.host.llvm(part10)} ${moves ? env : this.host.copied(env, part7)}, 1`;
+        const line23 = `${next} = insertvalue ${shape} ${frame}, ${this.host.llvm(part10)} ${moves ? env : this.host.copied(env, part7)}, 1`;
         this.host.emit(line23);
         frame = next;
       }
@@ -1674,10 +1677,18 @@ export class StdCalls<H extends CodegenHost> {
           field++;
         const next = this.host.temp();
         this.host.emit(
-          `${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${v}, ${field + (first as usize)}`,
+          `${next} = insertvalue ${shape} ${frame}, ${v}, ${field + (first as usize)}`,
         );
         frame = next;
         field++;
+      }
+      if (this.host.tables.typing.heldFrame(machine)) {
+        const block = this.host.temp();
+        this.host.emit(
+          `${block} = call ptr @fsh_rt_alloc(i64 ${this.host.sizeOf(shape)})`,
+        );
+        this.host.emit(`store ${shape} ${frame}, ptr ${block}`);
+        frame = block;
       }
       // An async nested function calling itself gives its new frame boxed, as the checker typed it.
       if (this.host.tables.selfCalls.has(e) && generator === undefined)
@@ -2331,7 +2342,7 @@ export class StdCalls<H extends CodegenHost> {
     const machine: Type | undefined =
       x.generator !== undefined ? x.generator : x.future;
     const returns = x.returns;
-    return `${i} ${this.host.llvm(returns)} ${machine !== undefined ? this.host.llvm(machine!) : ""} ${lent} ${this.sharedKey(i)}`;
+    return `${i} ${this.host.llvm(returns)} ${machine !== undefined ? this.host.frameType(machine!) : ""} ${lent} ${this.sharedKey(i)}`;
   }
 
   // Every name in the last build's module whose define can't be taken: a function's whose face

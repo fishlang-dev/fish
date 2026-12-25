@@ -36,6 +36,7 @@ import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
 import {
   ARRAY,
   Conversions,
+  frameOf,
   llvmOf,
   structNames,
   typeDefinitions,
@@ -142,6 +143,7 @@ import {
   calleeOf,
   crossed,
   crossing,
+  AWAITING,
   CLOSING,
   LEAVING,
   THROWING,
@@ -984,7 +986,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           machine !== undefined
             ? {
                 type: machine,
-                frame: this.llvm(machine),
+                frame: this.frameType(machine),
                 resumes: [],
                 start: this.label(),
                 done: this.label(),
@@ -1266,6 +1268,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             this.allocas.push(
               `  %resumed = and i32 %resumed.raw, ${CLOSING - 1}`,
             );
+          } else if (this.tables.typing.heldFrame(this.resuming!.type)) {
+            this.allocas.push("  %resumed.raw = load i32, ptr %state");
+            this.allocas.push(
+              `  %resumed = and i32 %resumed.raw, ${AWAITING - 1}`,
+            );
           } else this.allocas.push("  %resumed = load i32, ptr %state");
           this.relocateFrame();
           // A run that panics leaves its generator finished, since a next() may still come to one
@@ -1483,6 +1490,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   llvm(t: Type): string {
     return llvmOf(this.tables.typing, t);
+  }
+
+  frameType(t: Type): string {
+    return frameOf(this.tables.typing, t);
   }
 
   // The attributes an instance's `@inline` and `@cold` marks ask for, each followed by a space.

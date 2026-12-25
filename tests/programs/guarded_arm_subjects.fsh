@@ -487,10 +487,10 @@ function main() {
 // expect: disposed r0 0
 // expect: disposed r53 0
 // expect: disposed r3 4
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 4
-// expect: disposed r57 0
 // expect: disposed r0 0
 // expect: disposed r0 0
 // expect: disposed r0 0
@@ -547,10 +547,10 @@ function main() {
 // expect: disposed r0 0
 // expect: disposed r53 0
 // expect: disposed r3 4
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 4
-// expect: disposed r57 0
 // expect: disposed r0 0
 // expect: disposed r0 0
 // expect: disposed r0 0
@@ -603,10 +603,10 @@ async function main() {
 // expect: 53
 // expect: disposed r53 0
 // expect: disposed r3 6
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 6
-// expect: disposed r57 0
 // The inner subject holds `d`, a reference to the variable `x`, which moves with the generator.
 class R {
   v: i64;
@@ -659,10 +659,10 @@ function main() {
 // expect: disposed r0 0
 // expect: disposed r63 0
 // expect: disposed r3 6
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 6
-// expect: disposed r57 0
 // expect: disposed r0 0
 // expect: disposed r0 0
 // expect: disposed r0 0
@@ -714,10 +714,10 @@ function main() {
 // expect: 53
 // expect: disposed r53 0
 // expect: disposed r3 6
+// expect: disposed r57 0
 // expect: disposed r7 0
 // expect: disposed r57 0
 // expect: disposed r7 6
-// expect: disposed r57 0
 class R {
   v: i64;
   tag: string;

@@ -637,8 +637,10 @@ export class Statements<H extends CodegenHost> {
       this.transfers().unwinding(line5, made);
       this.host.emit(`store ${DYN} ${made}, ptr ${at}`);
     } else {
-      const frame = this.host.temp();
-      const line6 = `${frame} = insertvalue ${this.host.llvm(future)} zeroinitializer, ptr ${channel !== undefined ? this.copied(source, channel) : source}, 1`;
+      const [of, frame] = [this.host.temp(), this.host.temp()];
+      if (channel === undefined)
+        this.host.emit(`${of} = load ptr, ptr ${source}`);
+      const line6 = `${frame} = insertvalue ${this.host.llvm(future)} zeroinitializer, ptr ${channel !== undefined ? this.copied(source, channel) : of}, 1`;
       this.host.emit(line6);
       this.host.emit(`store ${this.host.llvm(future)} ${frame}, ptr ${at}`);
     }
@@ -980,7 +982,7 @@ export class Statements<H extends CodegenHost> {
     return v;
   }
 
-  // The address of the frame field of `generator` named `name`.
+  // The address of the field of `generator` named `name`, in its frame at `at`.
   givenField(
     this: Mut<this>,
     generator: GeneratorType,
@@ -992,7 +994,7 @@ export class Statements<H extends CodegenHost> {
       .frame.findIndex((f) => f.name === name);
     const field = this.host.temp();
     this.host.emit(
-      `${field} = getelementptr ${this.host.llvm(generator)}, ptr ${at}, i32 0, i32 ${i}`,
+      `${field} = getelementptr ${this.host.frameType(generator)}, ptr ${at}, i32 0, i32 ${i}`,
     );
     return field;
   }

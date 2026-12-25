@@ -879,6 +879,12 @@ export function typeDefinitions(
 // has, `typeName`, and anything else as it is laid out.
 export function llvmOf(typing: Ref<Typing>, t: Type): string {
   if (typeof t === "string") return primitive(t);
+  if (typing.heldFrame(t)) return "ptr";
+  return frameOf(typing, t);
+}
+
+// The LLVM type of the frame a generator or future runs in, which is any other type's own.
+export function frameOf(typing: Ref<Typing>, t: Type): string {
   // Spelling a type walks all of it, so the names are made once, before codegen; a type codegen
   // makes is spelled when it is first asked for.
   const named = typing.structNames.get(t) ?? typeName(typing, t);

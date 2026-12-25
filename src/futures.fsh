@@ -20,6 +20,7 @@ import {
 } from "./typing.fsh";
 import {
   type CodegenHost,
+  AWAITING,
   CLOSING,
   Resume,
   UNWINDS,
@@ -533,17 +534,10 @@ export class Futures<H extends CodegenHost> {
     // A boxed future polls as a future giving and throwing what its Promise does.
     const shape = this.boxedShape(inner);
     const poll = this.host.label();
-    // An async generator may have moved since a `next()` left it here.
-    const back =
-      this.host.cur().generator !== undefined ? this.host.label() : poll;
-    this.host.resumeAt(back);
+    this.host.resumeAt(poll);
     const resumed = this.host.resuming!.resumes.length;
     this.stoppedAt(resumed, field, inner);
     this.host.emit(`br label %${poll}`);
-    if (back !== poll) {
-      this.host.startBlock(back);
-      this.stayedPut(e, poll);
-    }
     this.host.startBlock(poll);
     // Resumed by its cancel, which has cancelled what it awaits, it leaves from here as a
     // `return` would, through each `finally` around it, dropping what is live. A future giving a
@@ -558,7 +552,9 @@ export class Futures<H extends CodegenHost> {
     // `yieldNow` asks to be polled again at once, behind whatever else is waiting.
     if (inner === YIELD_NOW) this.host.emit("call void @fsh_rt_wake(ptr %cx)");
     this.transfers().dropUnframed();
-    this.host.emit(`store i32 ${resumed}, ptr %state`);
+    const awaiting: usize =
+      this.host.cur().generator !== undefined ? AWAITING : 0;
+    this.host.emit(`store i32 ${resumed + awaiting}, ptr %state`);
     const resultType2 = this.resultType(this.host.current);
     const pollOf2 = this.pollOf(this.host.current);
     const line = `ret ${resultType2} ${this.polled(pollOf2, 0)}`;
@@ -585,24 +581,10 @@ export class Futures<H extends CodegenHost> {
     return v;
   }
 
-  // A `next()` dropped before it finished, as the loser of a race is, leaves its generator paused
-  // at an `await` with the future it awaits in the frame. That future, and what it awaits in
-  // turn, may point anywhere into the frame, so going on from there in another place would read
-  // where the frame was: the generator panics instead, as `%frame.moved` from its resume tells.
-  stayedPut(this: Mut<this>, e: Ref<Expr>, poll: string): void {
-    const moved = this.host.label();
-    this.host.emit(`br i1 %frame.moved, label %${moved}, label %${poll}`);
-    this.host.startBlock(moved);
-    const place = this.host.where({ start: e.start, end: e.end });
-    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${place}:\nasync generator moved while paused at this 'await', by a 'next()' dropped before it finished; keep it where it is until a 'next()' finishes (an array that grows moves what it holds), or hold it as a 'Dyn<AsyncGenerator<T>>', which stays in one place\n`)})`;
-    this.transfers().unwinding(line);
-    this.host.emit("unreachable");
-  }
-
-  // The same dropped `next()` cancels what its generator awaits, and an async function that can
-  // stop inside a `try` with a `finally` leaves through it then, finished, as if its drop came
-  // next. The generator keeps it, so a later `next()` polls it once more: it panics there, where
-  // a function with no `finally` to run goes on.
+  // A `next()` dropped before it finished, as the loser of a race is, cancels what its generator
+  // awaits, and an async function that can stop inside a `try` with a `finally` leaves through it
+  // then, finished, as if its drop came next. The generator keeps it, so a later `next()` polls it
+  // once more: it panics there, where a function with no `finally` to run goes on.
   resumedClosed(this: Mut<this>, i: InstanceId): void {
     const [start, end] = [this.host.bodyAt(i).start, this.host.bodyAt(i).end];
     const place = this.host.where({ start, end });
@@ -1701,9 +1683,11 @@ export class Futures<H extends CodegenHost> {
         awaits.push({ state: a.state, field: a.field, type: a.type });
     const [state, done] = [this.host.temp(), this.host.label()];
     const cases = awaits.map(() => this.host.label());
+    const awaiting: usize =
+      this.host.inst(i).generator !== undefined ? AWAITING : 0;
     this.host.emit(`${state} = load i32, ptr %frame`);
     this.host.emit(
-      `switch i32 ${state}, label %${done} [ ${awaits.map((a, n) => `i32 ${a.state}, label %${cases[n as usize]!}`).join(" ")} ]`,
+      `switch i32 ${state}, label %${done} [ ${awaits.map((a, n) => `i32 ${a.state + awaiting}, label %${cases[n as usize]!}`).join(" ")} ]`,
     );
     let nAt: usize = 0;
     for (const a of awaits) {
@@ -1714,7 +1698,7 @@ export class Futures<H extends CodegenHost> {
       const future = this.host.inst(i).future;
       const part: GeneratorType | FutureType =
         future !== undefined ? future : this.host.inst(i).generator!;
-      const line2 = `${p} = getelementptr ${this.host.llvm(part)}, ptr %frame, i32 0, i32 ${a.field}`;
+      const line2 = `${p} = getelementptr ${this.host.frameType(part)}, ptr %frame, i32 0, i32 ${a.field}`;
       this.host.emit(line2);
       this.cancelAt(p, a.type);
       if (this.finalizes(i)) {

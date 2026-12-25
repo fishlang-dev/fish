@@ -207,6 +207,7 @@ function measured(
     r.kind === "recursive"
   )
     return [8, 8];
+  if (typing.heldFrame(t)) return [8, 8];
   // The tag is padded to the 8-byte alignment of the payload words, even when there are none.
   if (r.kind === "union")
     return [8 + 8 * wordsOf(typing, t as UnionType, memo), 8];

@@ -830,9 +830,9 @@ async function main(): Promise<void> {
 }
 // case: async_generator_moved_at_abandoned_await
 // expect: -1
-// panic: async generator moved while paused at this 'await'
-// The loser of the race leaves the generator at its `await`, where the reference into its own
-// variable would point at the frame's old place once the generator is in the array.
+// expect: 4
+// The loser of the race leaves the generator at its `await`, holding a reference into its own
+// variable, and it goes on from there in the array.
 class R {
   v: i64;
   name: string;
@@ -865,7 +865,7 @@ async function main(): Promise<void> {
 }
 // case: async_generator_moved_while_awaiting_function
 // expect: -1
-// panic: async generator moved while paused at this 'await'
+// expect: 14
 // The awaited function's frame lies in the generator's, and its closure points into it.
 type N = { v: i64; name: string };
 async function work(n: Ref<N>, ms: i64): Promise<i64> {
@@ -896,7 +896,7 @@ async function main(): Promise<void> {
 }
 // case: async_generator_moved_while_awaiting_method
 // expect: -1
-// panic: async generator moved while paused at this 'await'
+// expect: 44
 // The awaited method borrows the generator's own variable as `this`.
 class R {
   v: i64;
@@ -930,4 +930,173 @@ async function main(): Promise<void> {
   let gs = [g];
   for (let j = 0; j < 40; j++) gs.push(ag(1));
   console.log(await first(gs[0]!));
+}
+// case: async_generator_moved_at_await_dropped
+// expect: array
+// expect: drop aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+// expect: field
+// expect: drop ffffffffffffffffffffffffffffff
+// expect: map
+// expect: drop mmmmmmmmmmmmmmmmmmmmmmmmmmmmmm
+// expect: returned
+// expect: drop rrrrrrrrrrrrrrrrrrrrrrrrrrrrrr
+// expect: swapped
+// expect: drop ssssssssssssssssssssssssssssss
+// expect: end
+// The disposer reads the generator's own variable, wherever the generator was moved before its drop.
+class D {
+  constructor(public r: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(`drop ${this.r}`);
+  }
+}
+async function* ag(k: string): AsyncGenerator<i64> {
+  const w = k.repeat(30);
+  {
+    using d = new D(w);
+    await sleep(1000);
+    console.log(d.r);
+  }
+  yield 1;
+}
+async function step<G extends AsyncGenerator<i64>>(g: Mut<G>): Promise<void> {
+  await g.next();
+}
+async function pause<G extends AsyncGenerator<i64>>(g: Mut<G>): Promise<void> {
+  await Promise.race([step(g), sleep(1)]);
+}
+function pass<G>(g: G): G {
+  let held = [g];
+  return held.pop()!;
+}
+async function array(): Promise<void> {
+  let g = ag("a");
+  await pause(g);
+  let gs = [g];
+  for (let i = 0; i < 20; i++) gs.push(ag("n"));
+  console.log("array");
+}
+async function field(): Promise<void> {
+  let g = ag("f");
+  await pause(g);
+  const o = { n: 1, g };
+  console.log(o.n === 1 ? "field" : "");
+}
+async function map(): Promise<void> {
+  let g = ag("m");
+  await pause(g);
+  let m = new Map<i64, typeof g>();
+  m.set(0, g);
+  for (let i = 1; i < 20; i++) m.set(i, ag("n"));
+  console.log("map");
+}
+async function returned(): Promise<void> {
+  let g = ag("r");
+  await pause(g);
+  let h = pass(g);
+  console.log("returned");
+}
+async function swapped(): Promise<void> {
+  let g = ag("s");
+  await pause(g);
+  let h = ag("n");
+  [g, h] = [h, g];
+  console.log("swapped");
+}
+async function main(): Promise<void> {
+  await array();
+  await field();
+  await map();
+  await returned();
+  await swapped();
+  console.log("end");
+}
+// case: async_generator_moved_at_await_resumed
+// expect: xxxxxxxxxxxxxxxxxxxx1
+// expect: xxxxxxxxxxxxxxxxxxxx1
+// expect: yyyyyyyyyyyyyyyyyyyy1
+// expect: xxxxxxxxxxxxxxxxxxxx2
+// expect: yyyyyyyyyyyyyyyyyyyy2
+// expect: end
+// A loop over the generator's own array, paused at an `await` in its body, goes on after a move:
+// once with `next()` and to its end, on a task, with `for await`.
+async function* ag(): AsyncGenerator<string> {
+  const xs: [string, string] = ["x".repeat(20), "y".repeat(20)];
+  for (let i = 1; i < 3; i++)
+    for (const x of xs) {
+      await sleep(30);
+      yield `${x}${i}`;
+    }
+}
+async function step<G extends AsyncGenerator<string>>(
+  g: Mut<G>,
+): Promise<void> {
+  const a = await g.next();
+  if (a.done === false) console.log(a.value);
+}
+async function rest<G extends AsyncGenerator<string>>(g: G): Promise<void> {
+  for await (const x of g) console.log(x);
+}
+async function main(): Promise<void> {
+  let g = ag();
+  await Promise.race([step(g), sleep(1)]);
+  let gs = [g];
+  for (let i = 0; i < 20; i++) gs.push(ag());
+  await step(gs[0]!);
+  gs.reverse();
+  let h = gs.pop()!;
+  await Promise.race([step(gs[0]!), sleep(1)]);
+  await step(gs[0]!);
+  await Promise.race([step(h), sleep(1)]);
+  await spawn(rest(h));
+  console.log("end");
+}
+// case: async_generator_copied
+// expect: aaaaaaaaaa
+// expect: after aaaaaaaaaa
+// expect: bbbbbbbbbb
+// expect: after aaaaaaaaaa
+// expect: bbbbbbbbbb
+// A copy goes on from where the generator was, in a frame of its own.
+async function* ag(): AsyncGenerator<string> {
+  const xs: [string, string] = ["a".repeat(10), "b".repeat(10)];
+  for (const x of xs) {
+    yield x.clone();
+    console.log(`after ${x}`);
+  }
+}
+async function step<G extends AsyncGenerator<string>>(
+  g: Mut<G>,
+): Promise<void> {
+  const a = await g.next();
+  if (a.done === false) console.log(a.value);
+}
+async function main(): Promise<void> {
+  let gs = [ag()];
+  await step(gs[0]!);
+  let copy = gs.clone();
+  await step(gs[0]!);
+  gs = [];
+  await step(copy[0]!);
+}
+// case: async_generator_copied_at_abandoned_await
+// expect: paused
+// panic: it is paused at an 'await', by a 'next()' dropped before it finished, so it can't be copied
+async function* ag(): AsyncGenerator<string> {
+  const w = "w".repeat(20);
+  const r: Ref<string> = w;
+  await sleep(1000);
+  yield r.clone();
+}
+async function step<G extends AsyncGenerator<string>>(
+  g: Mut<G>,
+): Promise<void> {
+  await g.next();
+}
+async function main(): Promise<void> {
+  let gs = [ag()];
+  await Promise.race([step(gs[0]!), sleep(1)]);
+  console.log("paused");
+  let copy = gs.clone();
+  console.log(copy.length);
 }
