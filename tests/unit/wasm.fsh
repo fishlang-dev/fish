@@ -290,6 +290,34 @@ test("a wasm32-wasip1 build reads union fields as wasm32 lays them out and links
   removed(dir);
 });
 
+// WASI has no load averages and no kill, which std calls by their C names.
+const LOAD_AND_KILL = `import { loadavg } from "node:os";
+function main(): void {
+  console.log(loadavg().join(" "));
+  try {
+    let child = Bun.spawn(["true"]);
+    child.kill();
+  } catch (_e) {
+    console.log("no processes");
+  }
+}
+`;
+
+test("a wasm32-wasip1 build links load averages and child processes, which WASI has none of", () => {
+  if (!ready()) {
+    skip(
+      "running a wasm32-wasip1 build needs wasi-libc, wasi-runtimes and wasmtime",
+    );
+  }
+  const dir = scratch("fish-wasm-");
+  write(join(dir, "main.fsh"), LOAD_AND_KILL);
+  const built = fishc(dir, ["build", "main.fsh", "--target", "wasm32-wasip1"]);
+  same(built.err, "", "the build's stderr");
+  const run = spawnSync("wasmtime", ["run", "main.wasm"], { cwd: dir });
+  same(text(run.stdout), "0 0 0\nno processes\n", "the program's output");
+  removed(dir);
+});
+
 test("the browser loader serves every WASI call a built module imports", () => {
   if (!ready()) {
     skip("a browser build needs wasi-libc and wasi-runtimes");

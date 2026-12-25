@@ -5911,7 +5911,8 @@ export function engineSources(): string[] {
   return sources;
 }
 
-// zlib compiled from source for the wasm targets, whose sysroot has no libz to link.
+// The targets whose toolchains have no libz to link, for which zlib is compiled from source.
+const bundlesZlib = (triple: string) => isWasm(triple) || isWindows(triple);
 function zlibDir(): string {
   return join(sourceRoot(), "vendor", "zlib");
 }
@@ -6161,7 +6162,7 @@ function wasmUnits(target: Ref<Target>, flags: Ref<string[]>): Unit[] {
 // and libbrotlidec into one calling the brotli runtime, and the system's SQLite into one calling the SQLite runtime.
 export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   let libraries: string[] = [];
-  if (callsZlib(ir) && !isWasm(target.triple)) libraries.push("-lz");
+  if (callsZlib(ir) && !bundlesZlib(target.triple)) libraries.push("-lz");
   // Where brotli is missing, runtimeUnits gives stubs that say so when called.
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli)
@@ -6230,7 +6231,7 @@ export function runtimeUnits(
   if (target.sanitize === "memory") {
     let linked: string[] = [];
     if (openssl !== undefined && "compile" in openssl) linked.push("OpenSSL");
-    if (callsZlib(ir) && !isWasm(target.triple)) linked.push("zlib");
+    if (callsZlib(ir) && !bundlesZlib(target.triple)) linked.push("zlib");
     if (brotlienc !== undefined && "compile" in brotlienc)
       linked.push("libbrotlienc");
     if (codecs !== undefined && "compile" in codecs)
@@ -6292,7 +6293,7 @@ export function runtimeUnits(
         inputs: files(engineDir()),
       }))
     : [];
-  const vendoredZlib = callsZlib(ir) && isWasm(target.triple);
+  const vendoredZlib = callsZlib(ir) && bundlesZlib(target.triple);
   const zlibFlags: string[] = vendoredZlib ? ["-I", zlibDir()] : [];
   const zlibInputs: string[] = vendoredZlib ? files(zlibDir()) : [];
   let zlib: Unit[] = callsZlib(ir)

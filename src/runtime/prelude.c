@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -485,7 +486,9 @@ static int sigaction(int sig, const struct sigaction *a, struct sigaction *old) 
   if (sig != SIGINT && sig != SIGTERM && sig != SIGBREAK) return fsh_win_unsupported();
   return a && signal(sig, a->sa_handler) == SIG_ERR ? -1 : 0;
 }
-static int kill(int pid, int sig) { return fsh_win_unsupported(); }
+// Std calls these two by name, so the linker must find them.
+int kill(int pid, int sig) { return fsh_win_unsupported(); }
+int getloadavg(double *averages, int count) { return -1; }
 
 // Child processes need CreateProcess, which isn't built yet: a spawn fails with ENOSYS.
 #define WNOHANG 1
@@ -572,6 +575,7 @@ static int fsh_win_nftw(const char *path, int (*visit)(const char *, const struc
 #define pread fsh_win_pread
 #define pwrite fsh_win_pwrite
 #define fsync fsh_win_fsync
+#define fdatasync fsh_win_fsync
 #define ftruncate fsh_win_ftruncate
 #define fchmod fsh_win_fchmod
 #define fchown fsh_win_fchown
@@ -637,7 +641,9 @@ int getentropy(void *buffer, size_t size);
 struct passwd { char *pw_name; char *pw_dir; };
 static inline uid_t getuid(void) { return 0; }
 static inline int getpwuid_r(uid_t uid, struct passwd *pw, char *buffer, size_t size, struct passwd **found) { *found = NULL; return ENOSYS; }
-static inline int kill(pid_t pid, int sig) { errno = ENOSYS; return -1; }
+// Std calls these two by name, so the linker must find them.
+int kill(pid_t pid, int sig) { errno = ENOSYS; return -1; }
+int getloadavg(double *averages, int count) { return -1; }
 static inline int fchown(int fd, uid_t uid, gid_t gid) { errno = ENOSYS; return -1; }
 static inline char *mkdtemp(char *template) { errno = ENOSYS; return NULL; }
 struct sigaction { void (*sa_handler)(int); sigset_t sa_mask; int sa_flags; };
@@ -729,7 +735,6 @@ static inline int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_f
 #ifndef SO_SNDTIMEO
 #define SO_SNDTIMEO 67
 #endif
-#include <stddef.h>
 // wasi-libc declares the socket calls for wasip2, which has sockets, and not for wasip1. Its
 // sockaddr_un has no path, so the runtime's Unix socket code gets one of its own, which no call
 // there accepts.
