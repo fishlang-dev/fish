@@ -1115,3 +1115,122 @@ function main(): void {
   const [b, c] = [new Box(), ...none];
   console.log(b.v, c.v);
 }
+
+// case: destructure_literal_number_takes_a_later_type
+// A number written in a literal takes the integer type a later use needs, as `let n = 0` does.
+// expect: 3
+// expect: 5 5
+// expect: 2 1
+// expect: 5 7
+// expect: 3 2
+// expect: 3 9 4
+// expect: 3 0
+// expect: 1 8 7
+// expect: 6
+// expect: 2 1
+class Cursor {
+  at: usize = 0;
+  skip(this: Mut<this>, xs: Ref<i64[]>): void {
+    let [step, seen] = [0, this.at];
+    step = xs.length;
+    this.at = seen + step;
+  }
+}
+function search<T>(sorted: T[], want: usize): usize {
+  let [lo, hi] = [0, sorted.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (mid < want) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function main(): void {
+  const xs: i64[] = [5, 6, 7];
+  let [n, best] = [xs.length, 0];
+  best = n;
+  console.log(best);
+  const x: i32 = 5;
+  let [a, b] = [x, 0];
+  b = x;
+  console.log(a, b);
+  let [lo, hi] = [0, xs.length];
+  while (lo < hi) {
+    lo++;
+    hi--;
+  }
+  console.log(lo, hi);
+  let [i, j] = [0, 2];
+  console.log(xs[i], xs[j]);
+  let { from, to: end } = { from: 0, to: 2 };
+  from = xs.length;
+  console.log(from, xs.slice(0, end).length);
+  let [[c], { d }, e = 1] = [[0], { d: 9 }, 4];
+  c = xs.length;
+  console.log(c, d, e);
+  let [late, kept] = [0, 0];
+  const set = () => {
+    late = xs.length;
+  };
+  set();
+  console.log(late, kept);
+  const outer = 7;
+  {
+    let [p, q, r] = [1, 0, outer];
+    q = p + r;
+    console.log(p, q, r);
+  }
+  let cursor = new Cursor();
+  cursor.skip(xs);
+  cursor.skip(xs);
+  console.log(cursor.at);
+  console.log(search([1, 2, 3], 2), search(["a", "b"], 1));
+}
+
+// case: destructure_literal_numbers_of_two_types
+// error: type 'i32' is not assignable to type 'usize'
+function main(): void {
+  const xs = [1, 2];
+  const small: i32 = 5;
+  let [a, b] = [0, 1];
+  a = xs.length;
+  a = small;
+  console.log(a, b);
+}
+
+// case: destructure_literal_default_for_undefined
+// expect: 5 2
+// expect: 1 10 2
+// expect: x x
+// expect: 3 s
+// expect: 7 8
+function given<T>(d: T): T {
+  const [a = d] = [undefined];
+  return a;
+}
+function main(): void {
+  const [a = 5, b = 6] = [undefined, 2];
+  console.log(a, b);
+  let calls = 0;
+  const next = () => {
+    calls++;
+    return calls;
+  };
+  const [c = next(), d = next(), e = next()] = [undefined, 10, undefined];
+  console.log(c, d, e);
+  const [f = "x", g = f] = [undefined, undefined];
+  console.log(f, g);
+  console.log(given(3), given("s"));
+  const { k = 7, l = 6 } = { k: undefined, l: 8 };
+  console.log(k, l);
+}
+
+// case: null_guard_on_what_is_never_null
+// error: this comparison appears to be unintentional because the types 'Box' and 'null' have no overlap
+class Box {
+  v: i64 = 1;
+}
+function main(): void {
+  const [a] = [new Box(), null];
+  if (a !== null) console.log(a.v);
+}

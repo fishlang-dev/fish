@@ -101,12 +101,15 @@ type TakenApart = {
   value: Expr;
   pairs: usize[];
   emptyRests: usize[];
+  literals: { id: usize; value: Expr }[];
   shape: string;
 };
 
 function partsJoined(out: Mut<TakenApart>, inner: Ref<TakenApart>): void {
   out.pairs.push(...inner.pairs);
   out.emptyRests.push(...inner.emptyRests);
+  for (const l of inner.literals)
+    out.literals.push({ id: l.id, value: cloneExpr(l.value) });
   out.shape += inner.shape;
 }
 
@@ -1596,6 +1599,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
   ): undefined {
     if (d.init !== undefined && d.type === undefined) {
       const apart = this.takenApart(pattern, d.init!);
+      for (const l of apart.literals)
+        this.host.cx.tables.partLiterals.set(l.id, cloneExpr(l.value));
       if (apart.pairs.length > 0) {
         this.pairsMarked(apart);
         const { target, value } = apart;
@@ -1622,8 +1627,28 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       value: cloneExpr(e),
       pairs: [],
       emptyRests: [],
+      literals: [],
       shape: "",
     };
+    // An integer literal reads nothing, so its name is declared with it, and takes the type a later
+    // use needs as any `let n = 0` does. A default is what a written `undefined` gives.
+    const name: Ref<Pattern> = p.kind === "default" ? p.target : p;
+    if (name.kind === "ident") {
+      if (this.host.literalOnly(e, false))
+        out.literals.push({
+          id: name.id,
+          value: renumberExpr(cloneExpr(e), () =>
+            nextId(this.host.cx.tables.ids),
+          ),
+        });
+      else if (
+        p.kind === "default" &&
+        e.kind === "ident" &&
+        e.name === "undefined"
+      )
+        out.literals.push({ id: name.id, value: cloneExpr(p.value) });
+      return out;
+    }
     if (p.kind === "object" && e.kind === "object") {
       let props: PatternProp[] = [];
       let values: ObjectProp[] = [];
@@ -2283,7 +2308,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       );
     let lets: Stmt[] = [];
     while (parts.length > 0) {
-      const [target, partInit, partType] = parts.shift()!;
+      const [target, read, partType] = parts.shift()!;
+      const literal = this.host.cx.tables.partLiterals.get(target.id);
+      const partInit = literal !== undefined ? cloneExpr(literal) : read;
       const at = { start: target.start, end: target.end };
       // A part of a borrowed value is borrowed too, as a loop's pattern's parts are; an array's
       // parts copy. So is a const's part that changes in place, since a copy would take the change.
