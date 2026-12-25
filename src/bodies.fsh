@@ -901,7 +901,8 @@ export function patternText(p: Ref<Pattern>): string {
 
 // Whether a loop owns what it goes over, because it or something it is read out of is made where it
 // is read, as a field of an `Rc` is, and would be gone before the first pass. Anything else stays
-// lent to the loop where it lives. A frame's layout and codegen both ask here.
+// lent to the loop where it lives. A frame's layout and codegen both ask here, for what an `if` or a
+// match binds names into as well.
 export function loopOwns(
   tables: Mut<Tables>,
   id: InstanceId,

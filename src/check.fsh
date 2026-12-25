@@ -793,11 +793,34 @@ function frameOf(
         pausesIn({ of: "expr", node: n.node })
       )
         matchesMet.push({ ...n.node });
+      if (
+        n.of === "stmt" &&
+        n.node.kind === "if" &&
+        n.node.cond.kind === "matchesPattern" &&
+        bindings(n.node.cond.pattern).length > 0 &&
+        pausesIn({ of: "stmt", node: n.node })
+      )
+        matchesMet.push(cloneExpr(n.node.cond));
       return true;
     },
   );
   while (matchesMet.length > 0) {
     const e = matchesMet.shift()!;
+    // An `if`'s names borrow from a place, unless that is a part of a value made for the test.
+    if (e.kind === "matchesPattern") {
+      if (
+        concrete !== true ||
+        chosenIn(tables, id, e.expr) !== undefined ||
+        !loopOwns(tables, id, e.expr)
+      )
+        continue;
+      const inst = tables.arenas.instanceOf(id);
+      const type = inst.coercions.get(e.expr) ?? inst.types.get(e.expr)!;
+      const at = fields.length;
+      fields.push({ name: KEPT_SUBJECT, type: tables.typing.arrayType(type) });
+      matches.set(e, at);
+      continue;
+    }
     if (e.kind !== "match") continue;
     const outside = concrete === true && lendsWhilePaused(tables, id, e);
     const inst = tables.arenas.instanceOf(id);
@@ -885,16 +908,21 @@ function frameOf(
 // Whether a name some arm of a match binds points into the subject the match made while that arm
 // is paused. A copy of such a pointer, in an array or handed to another generator, isn't found
 // when the frame moves, so the subject can't live in the frame. Only a guarded arm's names point
-// there: an arm with no guard moves the parts out, or points at copies of them.
+// there: an arm with no guard moves the parts out, or points at copies of them. A subject read out
+// of a value made for it, as `r.a.b` is out of the copy of an `Rc`'s field, is borrowed by every
+// arm, and that value is gone by the pause.
 function lendsWhilePaused(
   tables: Mut<Tables>,
   id: InstanceId,
   e: Ref<Extract<Expr, { kind: "match" }>>,
 ): boolean {
-  if (chosenIn(tables, id, e.subject) !== undefined) return false;
+  if (
+    chosenIn(tables, id, e.subject) !== undefined ||
+    !loopOwns(tables, id, e.subject)
+  )
+    return false;
   const inst = tables.arenas.instanceOf(id);
   if (
-    !needsDrop(tables.typing, inst.types.get(e.subject)) ||
     !made(
       tables.typing,
       inst.types,
@@ -909,7 +937,8 @@ function lendsWhilePaused(
       cloneExpr(e.subject),
     )
   )
-    return false;
+    return true;
+  if (!needsDrop(tables.typing, inst.types.get(e.subject))) return false;
   for (const arm of e.arms) {
     if (arm.guard === undefined || !pausesIn({ of: "matchArm", node: arm }))
       continue;

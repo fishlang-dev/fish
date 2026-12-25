@@ -1953,23 +1953,21 @@ export class Statements<H extends CodegenHost> {
       this.host.resuming !== undefined
         ? this.host.cur().frame!.matches.get(e)
         : undefined;
-    if (owning) {
+    const outside =
+      kept !== undefined &&
+      this.host.tables.typing.rec(this.host.resuming!.type).frame[kept]!
+        .name === KEPT_SUBJECT;
+    if (outside) {
+      const read = this.keptSubject(e.subject, kept!);
+      subject = read.v;
+      at = read.at;
+    } else if (owning) {
       subject = this.host.value(e.subject, true);
-      const outside =
-        kept !== undefined &&
-        this.host.tables.typing.rec(this.host.resuming!.type).frame[kept]!
-          .name === KEPT_SUBJECT;
-      if (outside) {
-        const held = this.host.tables.typing.arrayType(type);
-        this.transfers().own(`%match${kept!}`, held);
-        at = this.keptCopy(`%match${kept!}`, type, 0, 1);
-      } else {
-        at =
-          kept !== undefined
-            ? `%match${kept}`
-            : this.host.alloca(this.host.llvm(type));
-        this.transfers().own(at, type);
-      }
+      at =
+        kept !== undefined
+          ? `%match${kept}`
+          : this.host.alloca(this.host.llvm(type));
+      this.transfers().own(at, type);
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
       if (kept !== undefined) this.transfers().settle();
     } else {
@@ -2273,6 +2271,29 @@ export class Statements<H extends CodegenHost> {
     return this.unplaced(e);
   }
 
+  // A subject kept for as long as names may point into it, and dropped with the scope it is tested
+  // in: in the buffer the frame owns at `field` where a branch pauses, or else in a slot.
+  private keptSubject(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    field: usize | undefined,
+  ): Subject {
+    const type = this.host.valueType(e);
+    const v = this.transfers().owned(e);
+    let at: string;
+    if (field !== undefined) {
+      const held = this.host.tables.typing.arrayType(type);
+      this.transfers().own(`%match${field}`, held);
+      at = this.keptCopy(`%match${field}`, type, 0, 1);
+    } else {
+      at = this.host.alloca(this.host.llvm(type));
+      this.transfers().own(at, type);
+    }
+    this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${at}`);
+    this.transfers().settle();
+    return { v, at, whole: undefined };
+  }
+
   // A value tested where it has no place of its own.
   private unplaced(this: Mut<this>, e: Ref<Expr>): Subject {
     const type = this.host.valueType(e);
@@ -2338,11 +2359,25 @@ export class Statements<H extends CodegenHost> {
   }
 
   // `if (x matches P) A else B` with names in P: the place is tested where it lives, and the
-  // names point into it while A runs, as a match arm's do.
+  // names point into it while A runs, as a match arm's do. A part of a value made for the test,
+  // which the first statement of A would drop, is kept until either branch ends.
   ifMatches(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "if" }>>): void {
     const e: Ref<Expr> = s.cond;
     if (e.kind !== "matchesPattern") return;
-    const { v: subject, at, whole } = this.subjectRead(e.expr);
+    const kept =
+      this.host.resuming !== undefined
+        ? this.host.cur().frame!.matches.get(e)
+        : undefined;
+    const keeps =
+      kept !== undefined ||
+      (loopOwns(this.host.tables, this.host.current, e.expr) &&
+        this.host.places().given(e.expr) === undefined);
+    if (keeps) this.host.scopes.push({ transient: true, held: [] });
+    const {
+      v: subject,
+      at,
+      whole,
+    } = keeps ? this.keptSubject(e.expr, kept) : this.subjectRead(e.expr);
     const [then, end] = [this.host.label(), this.host.label()];
     const otherwise = s.else !== undefined ? this.host.label() : end;
     this.tested(e.pattern, subject, otherwise);
@@ -2360,6 +2395,10 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(`br label %${end}`);
     }
     this.host.startBlock(end);
+    if (keeps) {
+      this.transfers().drop(this.host.scopes.length - 1);
+      this.host.scopes.pop();
+    }
   }
 
   // A pipe over a value: the value lives in the topic's slot while the right side runs, and is
