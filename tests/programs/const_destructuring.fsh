@@ -81,3 +81,138 @@ function main() {
   misses.add(1);
   console.log(hits.load(), misses.load());
 }
+// case: const_destructuring_disposer
+// expect: open file
+// expect: open log
+// expect: open a
+// expect: open b
+// expect: open c
+// expect: close c
+// expect: open one
+// expect: open two
+// expect: open three
+// expect: close two
+// expect: main
+// expect: file 1 log
+// expect: a b
+// expect: one [ 'three' ]
+// expect: file
+// expect: close a
+// expect: close b
+// expect: close file
+// expect: close log
+// expect: close one
+// expect: close three
+// Each part is made once and closed once: at exit, or as the pattern is taken apart when it has no
+// name.
+class Res {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+    console.log("open", name);
+  }
+  [Symbol.dispose](): void {
+    console.log("close", this.name);
+  }
+}
+function opened(): { file: Res; size: i64; log?: Res } {
+  return { file: new Res("file"), size: 1 };
+}
+const { file: f, size, log = new Res("log") } = opened();
+const {
+  x: { a, b },
+} = { x: { a: new Res("a"), b: new Res("b"), c: new Res("c") } };
+const [one, , ...others] = [new Res("one"), new Res("two"), new Res("three")];
+function named(r: Ref<Res>): string {
+  return r.name;
+}
+function main() {
+  console.log("main");
+  console.log(f.name, size, log.name);
+  console.log(named(a), named(b));
+  console.log(
+    one.name,
+    others.map((r) => r.name),
+  );
+  const again = f;
+  const read = () => again.name;
+  console.log(read());
+}
+// case: const_destructuring_disposer_awaited
+// expect: main
+// expect: conn 2
+// expect: conn
+// expect: close conn
+class Conn {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+  [Symbol.dispose](): void {
+    console.log("close", this.name);
+  }
+}
+async function connect(): Promise<{ conn: Conn; tries: i64 }> {
+  await sleep(1);
+  return { conn: new Conn("conn"), tries: 2 };
+}
+const { conn, tries } = await connect();
+async function name(): Promise<string> {
+  await sleep(1);
+  return conn.name;
+}
+async function main(): Promise<void> throws TaskPanic {
+  console.log("main");
+  console.log(conn.name, tries);
+  console.log(await spawn(name()).join());
+}
+// case: const_destructuring_shared
+// expect: 3 kept
+// expect: close kept
+// A part that one const could hold on its own can be held as a part too.
+class Kept {
+  name = "kept";
+  [Symbol.dispose](): void {
+    console.log("close", this.name);
+  }
+}
+const { kept, count } = { kept: shared(new Kept()), count: new Cell(1) };
+function main() {
+  count.set(count.get() + 2);
+  console.log(count.get(), kept.name);
+}
+// case: const_destructuring_cell_in_a_task
+// error: const_destructuring_cell_in_a_task.fsh:4:3: error[E0303]: this can run beside another task, so it can't read 'count', whose 'Cell<i64>' changes without a lock
+const { count } = { count: new Cell(1) };
+async function w(): Promise<void> {
+  count.set(2);
+}
+async function main(): Promise<void> throws TaskPanic {
+  await spawn(w()).join();
+}
+// case: const_part_moved_out
+// errors: 2
+// error: const_part_moved_out.fsh:10:11: error[E0202]: 'W.r' can't be moved out of 'W', a top-level const, which keeps its value until the program ends; read it in place or pass it as a 'Ref', or use 'W.r.clone()'
+// error: const_part_moved_out.fsh:12:10: error[E0202]: 'W.r' can't be moved out of 'W'
+class Res {
+  name = "r";
+  [Symbol.dispose](): void {}
+}
+type Held = { r: Res; n: i64 };
+const W: Held = { r: new Res(), n: 1 };
+const z = W.r;
+export function given(): Res {
+  return W.r;
+}
+function main() {}
+// case: const_element_part_moved_out
+// error: const_element_part_moved_out.fsh:9:8: error[E0202]: 'W[0]!.r' can't be moved out of 'W', a top-level const
+class Res {
+  name = "r";
+  [Symbol.dispose](): void {}
+}
+const W: { r: Res }[] = [{ r: new Res() }];
+function take(_r: Res): void {}
+function main() {
+  take(W[0]!.r);
+}

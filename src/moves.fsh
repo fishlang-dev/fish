@@ -2328,6 +2328,70 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     );
   }
 
+  // Refuses moving `e`, a field never copied read out of a value held in no variable, when it is
+  // inside an array's element or what a reference points at: a top-level const, or what a call or
+  // a getter lends.
+  /** @throws {CompileError} */
+  private outOfPointee(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    type: Type,
+  ): void {
+    if (cx.instance.copiesOut.has(e) || cx.tables.computed.has(e)) return;
+    if (!this.partOfPointee(cx, e)) {
+      if (this.insideElement(cx, e)) throw this.elementMove(cx, e, type);
+      return;
+    }
+    const from = this.pointedFrom(cx, e);
+    const read = cx.instance.calls.get(from);
+    const body =
+      read !== undefined && from.kind !== "call"
+        ? cx.tables.arenas.bodyOf(cx.tables.arenas.instanceOf(read).body)
+        : undefined;
+    const kept =
+      body !== undefined &&
+      (body.comptime === "const" || body.name.startsWith("lazy "));
+    const info = this.moveFixFor(cx, e, type);
+    throw withFixes(
+      catalogued(
+        "E0202",
+        this.hinted(cx, type, kept ? "moves.outOfConst" : "moves.outOfBorrow"),
+        [this.text(cx, e), this.text(cx, from)],
+        e.start,
+        e.end,
+      ),
+      this.fixesForMove(cx, info),
+    );
+  }
+
+  // Whether a path of fields goes through an array's element.
+  private insideElement(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    if (
+      cx.instance.calls.has(e) ||
+      cx.instance.copiesOut.has(e) ||
+      cx.tables.computed.has(e)
+    )
+      return false;
+    const holder = readsFrom(e);
+    return (
+      this.element(cx, e) ||
+      (holder.id !== e.id && this.insideElement(cx, holder))
+    );
+  }
+
+  // The reference a path of fields and elements starts at.
+  private pointedFrom<A extends Lifetime>(
+    cx: Ref<MoveCx<T, B, I>>,
+    e: Ref<Expr, A>,
+  ): Ref<Expr, A> {
+    const holder = e.kind === "index" ? partOf(e) : readsFrom(e);
+    const read = cx.instance.types.get(holder);
+    return holder.id === e.id || (read !== undefined && this.isRef(cx, read))
+      ? holder
+      : this.pointedFrom(cx, holder);
+  }
+
   // A `match` expression, apart from `exprIn` so the stack each nested expression takes stays small.
   /** @throws {CompileError} */
   matchIn(
@@ -2602,8 +2666,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         // any other field is copied out of one.
         if (consume !== undefined) {
           const read = cx.instance.types.get(e)!;
-          if (cx.tables.typing.holdsMoveOnly(read))
+          if (cx.tables.typing.holdsMoveOnly(read)) {
             this.outOfTemporary(cx, e, e, read);
+            this.outOfPointee(cx, e, read);
+          }
           this.changesInCopy(cx, e);
         }
         this.expr(cx, e.object);
