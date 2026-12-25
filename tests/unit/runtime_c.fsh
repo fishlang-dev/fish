@@ -1,20 +1,32 @@
 // The runtime's C units, as builds put them together, clean under -Wall -Wextra -Werror and under
-// clang's static analyzer in each configuration a build compiles them in. Units whose library this
-// machine lacks are left out.
+// clang's static analyzer in each configuration a build compiles them in, and accepted by the headers
+// of the other targets this machine has them for. Units whose library this machine lacks are left out.
 import { spawnSync } from "std:child_process";
 import { join } from "std:path";
 import { JS_NATIVE } from "../../src/js_native.fsh";
 import {
   BROTLI_NATIVE,
   brotliStub,
+  imageStub,
   NATIVE,
+  PIXELS_NATIVE,
   SQLITE_NATIVE,
   TLS_NATIVE,
   tlsStub,
+  UNICODE_NATIVE,
   ZLIB_NATIVE,
+  ZONES_NATIVE,
 } from "../../src/native.fsh";
-import { findBrotli, findOpenSsl, HOST_TARGET } from "../../src/target.fsh";
-import { root, text } from "./support.fsh";
+import {
+  findBrotli,
+  findOpenSsl,
+  HOST_TARGET,
+  isWasm,
+  resolveTarget,
+  type Target,
+  threading,
+} from "../../src/target.fsh";
+import { root, text, toolchain } from "./support.fsh";
 
 function strict(what: string, source: string, flags: string[]): void {
   const clang = spawnSync(
@@ -118,6 +130,110 @@ test(
       strict("the brotli unit", BROTLI_NATIVE, brotli.compile);
   },
   { timeout: 120_000 },
+);
+
+// `source` checked against `target`'s own headers, nothing generated or linked.
+function declared(target: Ref<Target>, what: string, source: string): void {
+  const clang = spawnSync(
+    target.cc ?? "clang",
+    [
+      ...target.compile,
+      "-x",
+      "c",
+      "-",
+      "-fsyntax-only",
+      "-funwind-tables",
+      ...threading(target),
+      "-I",
+      join(root(), "vendor", "quickjs-ng"),
+    ],
+    { input: source },
+  );
+  assert(
+    clang.status === 0,
+    `${what} doesn't compile for ${target.triple}:\n${text(clang.stderr)}`,
+  );
+}
+
+// The target `triple` names, or the test skipped with what this machine lacks for it.
+function targetOrSkip(triple: string, sysroot: string | undefined): Target {
+  try {
+    return resolveTarget(triple, sysroot);
+  } catch (e) {
+    skip(e.message);
+  }
+}
+
+// The runtime's units that need no library, against each of `triples`' headers.
+function compilesFor(triples: string[], sysroot: string | undefined): void {
+  for (const triple of triples) {
+    const target = targetOrSkip(triple, sysroot);
+    const wasm = isWasm(triple);
+    const debug = `#define FSH_LOCK_ORDER\n${NATIVE}`;
+    declared(
+      target,
+      "the debug runtime",
+      `${debug}\n${wasm ? "" : JS_NATIVE}\n${tlsStub("TLS is missing")}`,
+    );
+    declared(
+      target,
+      "the release runtime",
+      `#define FSH_RELEASE\n#define FSH_FISHC "fishc"\n${NATIVE}`,
+    );
+    // A WebAssembly build refuses to be profiled.
+    if (!wasm)
+      for (const define of [
+        "FSH_PROFILE",
+        "FSH_HEAP_PROFILE",
+        "FSH_TRACE_RUNTIME",
+        "FSH_LEAK_SITES",
+      ])
+        declared(
+          target,
+          `the ${define} runtime`,
+          `#define ${define}\n${NATIVE}`,
+        );
+    declared(target, "the Unicode unit", UNICODE_NATIVE);
+    declared(target, "the time zone unit", ZONES_NATIVE);
+    declared(target, "the brotli stub", brotliStub("brotli is missing"));
+    declared(target, "the image stub", PIXELS_NATIVE + imageStub("none"));
+  }
+}
+
+test(
+  "the runtime compiles against musl's headers",
+  () => {
+    const arm = toolchain("FISH_TEST_SYSROOT_MUSL_ARM64", "alpine-musl-arm64");
+    const amd = toolchain("FISH_TEST_SYSROOT_MUSL_AMD64", "alpine-musl-amd64");
+    if (arm === undefined && amd === undefined)
+      skip(
+        "musl's headers are read from FISH_TEST_SYSROOT_MUSL_ARM64 or _AMD64, or ~/.cache/fish/toolchains",
+      );
+    if (arm !== undefined) compilesFor(["aarch64-unknown-linux-musl"], arm);
+    if (amd !== undefined) compilesFor(["x86_64-unknown-linux-musl"], amd);
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "the runtime compiles against Windows' headers",
+  () => {
+    const mingw = toolchain("FISH_TEST_LLVM_MINGW", "llvm-mingw-");
+    if (mingw === undefined)
+      skip(
+        "Windows' headers are read from FISH_TEST_LLVM_MINGW, or ~/.cache/fish/toolchains",
+      );
+    compilesFor(["x86_64-w64-windows-gnu", "aarch64-w64-windows-gnu"], mingw);
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "the runtime compiles against WASI's headers",
+  () => {
+    compilesFor(["wasm32-wasip1", "wasm32-wasip2"], undefined);
+  },
+  { timeout: 300_000 },
 );
 
 // A test per build of the runtime, since each takes minutes on a slow machine.

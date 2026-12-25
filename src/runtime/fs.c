@@ -373,8 +373,8 @@ static int fsh_full_fsync(int fd) {
 #endif
 
 // ftruncateSync, fchmodSync, fsyncSync, closeSync and fdatasyncSync on a bare descriptor, by
-// which: 0, or -errno. macOS declares no fdatasync, so it syncs the whole file there, as fsyncSync
-// does.
+// which: 0, or -errno. macOS and Windows have no fdatasync, so it syncs the whole file there, as
+// fsyncSync does.
 // close's EINTR has still closed it, as libuv takes it. Which 5 is lockFileSync's flock, value
 // 1 for shared, 2 for exclusive and 3 to unlock, plus 4 not to wait; Windows and WASI have none.
 int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {

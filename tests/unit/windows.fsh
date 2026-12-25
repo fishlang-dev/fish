@@ -1,11 +1,12 @@
 // Windows builds through llvm-mingw: the targets' flags and refusals, an x86_64 program run under
-// Wine in Docker, and an aarch64 program linked. The builds need llvm-mingw named in
-// FISH_TEST_LLVM_MINGW, and the run Docker as well; without them those cases are skipped.
+// Wine in Docker, and an aarch64 program linked. The run needs llvm-mingw named in
+// FISH_TEST_LLVM_MINGW and Docker, and the link llvm-mingw alone, there or in
+// ~/.cache/fish/toolchains; without them those cases are skipped.
 import { spawnSync, which } from "std:child_process";
 import { readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import { forTarget, resolveTarget, type Target } from "../../src/target.fsh";
-import { fishc, removed, same, scratch, text } from "./support.fsh";
+import { fishc, removed, same, scratch, text, toolchain } from "./support.fsh";
 
 function thrown(run: () => Target throws Error): string {
   try {
@@ -133,6 +134,21 @@ async function main(): Promise<void> throws IoError {
 }
 `;
 
+// The C functions std calls by name, and zlib, which llvm-mingw has none of.
+const CALLS = `import { loadavg } from "node:os";
+import { gunzipSync, gzipSync, ZlibError } from "node:zlib";
+function main(): void throws ZlibError {
+  console.log(loadavg().length, gunzipSync(gzipSync("fish")).length);
+  Bun.sleepSync(1);
+  try {
+    let child = Bun.spawn(["true"]);
+    child.kill();
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+`;
+
 // Debian's Wine, for x86_64 programs, as the golden runner's --wine runs them too.
 const WINE =
   "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends wine wine64 && rm -rf /var/lib/apt/lists/*\nENV WINEDEBUG=-all WINEPREFIX=/root/.wine\nRUN (wine wineboot --init && wineserver -w) >/dev/null 2>&1 || true\n";
@@ -154,9 +170,9 @@ function wineImage(): boolean {
   );
 }
 
-function built(cpu: string, toolchain: string): string {
+function built(cpu: string, toolchain: string, program: string): string {
   const dir = scratch(`fish-windows-${cpu}-`);
-  write(join(dir, "main.fsh"), PROGRAM);
+  write(join(dir, "main.fsh"), program);
   const run = fishc(dir, [
     "build",
     "main.fsh",
@@ -177,7 +193,7 @@ test("a program built for x86_64 Windows runs under Wine", () => {
     );
     return;
   }
-  const dir = built("x86_64", toolchain);
+  const dir = built("x86_64", toolchain, PROGRAM);
   assert(wineImage(), "the fish-wine image didn't build");
   const run = spawnSync("docker", [
     "run",
@@ -204,12 +220,14 @@ test("a program built for x86_64 Windows runs under Wine", () => {
 });
 
 test("a program built for aarch64 Windows links", () => {
-  const toolchain = process.env.FISH_TEST_LLVM_MINGW;
-  if (toolchain === undefined || toolchain === "") {
-    skip("building for aarch64 Windows needs FISH_TEST_LLVM_MINGW");
+  const mingw = toolchain("FISH_TEST_LLVM_MINGW", "llvm-mingw-");
+  if (mingw === undefined) {
+    skip(
+      "building for aarch64 Windows needs FISH_TEST_LLVM_MINGW, or llvm-mingw in ~/.cache/fish/toolchains",
+    );
     return;
   }
-  const dir = built("aarch64", toolchain);
+  const dir = built("aarch64", mingw, CALLS);
   let bytes: u8[] = [];
   try {
     bytes = readFileSync(join(dir, "main.exe"));
