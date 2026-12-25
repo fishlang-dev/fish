@@ -380,6 +380,15 @@ export const LIFTS: Lift[] = [
     ],
   },
   {
+    today:
+      "read what this statement needs into a 'const' before it, or assign the variable after the wait",
+    keys: [
+      "expr.pauseReassigns",
+      "expr.pauseReassignsCallee",
+      "expr.pauseReassignsReference",
+    ],
+  },
+  {
     feature: "await and yield in try with finally",
     today:
       "do the awaiting in a 'try' with only a 'catch' and run the cleanup after it, or give a class an async '[Symbol.asyncDispose]()' and hold it with 'await using'",

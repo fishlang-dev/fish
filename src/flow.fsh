@@ -121,6 +121,18 @@ export function assignedNames(body: Ref<Stmt[]> | undefined): Set<string> {
   return collectAssigned({ of: "stmts", node: body });
 }
 
+// The variables of the body around it an expression assigns, in a closure it makes or by itself.
+export function assignedIn(e: Ref<Expr>): string[] {
+  return [...collectAssigned({ of: "expr", node: e })].filter((name) =>
+    assignsOwnNode({ of: "expr", node: e }, name),
+  );
+}
+
+// Whether an expression names the variable `name` of the body around it.
+export function namesOwn(e: Ref<Expr>, name: string): boolean {
+  return assignsOwnNode({ of: "expr", node: e }, name, true);
+}
+
 // The names the closures and nested functions in these statements assign: a check outside them
 // can't tell when a call runs them.
 export function closureAssigned(body: Ref<Stmt[]> | undefined): Set<string> {
@@ -178,13 +190,17 @@ function declares(list: Ref<Stmt[]>, name: string): boolean {
   return list.some((s) => declaresStmt(s, name));
 }
 
-function assignsOwnNode(item: AnyNode, name: string): boolean {
+// Whether a piece of syntax assigns the variable `name` of its own, or for `reads` names it at all.
+function assignsOwnNode(item: AnyNode, name: string, reads = false): boolean {
   if (item.of === "stmts") {
     if (declares(item.node, name)) return false;
-    return item.node.some((s) => assignsOwnNode({ of: "stmt", node: s }, name));
+    return item.node.some((s) =>
+      assignsOwnNode({ of: "stmt", node: s }, name, reads),
+    );
   }
   if (item.of === "expr") {
     const e = item.node;
+    if (reads && e.kind === "ident" && e.name === name) return true;
     if (
       (e.kind === "assign" &&
         e.target.kind === "ident" &&
@@ -244,13 +260,17 @@ function assignsOwnNode(item: AnyNode, name: string): boolean {
     ) {
       if (
         !declares(s.block, name) &&
-        s.block.some((b) => assignsOwnNode({ of: "stmt", node: b }, name))
+        s.block.some((b) =>
+          assignsOwnNode({ of: "stmt", node: b }, name, reads),
+        )
       )
         return true;
       if (
         s.finalizer !== undefined &&
         !declares(s.finalizer, name) &&
-        s.finalizer.some((f) => assignsOwnNode({ of: "stmt", node: f }, name))
+        s.finalizer.some((f) =>
+          assignsOwnNode({ of: "stmt", node: f }, name, reads),
+        )
       )
         return true;
       return false;
@@ -274,6 +294,7 @@ function assignsOwnNode(item: AnyNode, name: string): boolean {
       return false;
   } else if (item.of === "objectProp") {
     const p = item.node;
+    if (reads && p.kind === "shorthand" && p.name === name) return true;
     if (
       p.kind === "method" &&
       p.params.some((q) => patternNames(q.pattern).includes(name))
@@ -287,7 +308,7 @@ function assignsOwnNode(item: AnyNode, name: string): boolean {
   }
   let hit = false;
   forEachChild(item, (c) => {
-    if (!hit && assignsOwnNode(c, name)) hit = true;
+    if (!hit && assignsOwnNode(c, name, reads)) hit = true;
   });
   return hit;
 }

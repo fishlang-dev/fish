@@ -628,6 +628,14 @@ export interface Context {
   forget(this: Mut<this>, l: LocalId, at: Ref<Span>): void;
   /** @throws {CompileError} */
   replaces(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
+  // Notes that `at` assigns a variable by name, or else changes what it holds.
+  /** @throws {CompileError} */
+  notesChange(
+    this: Mut<this>,
+    l: LocalId,
+    assigns: boolean,
+    at: Ref<Expr>,
+  ): void;
   explainsLost(this: Mut<this>, e: Ref<Expr>, err: Mut<CompileError>): void;
   /** @throws {CompileError} */
   lendsWhole(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;

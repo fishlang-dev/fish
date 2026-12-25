@@ -331,6 +331,8 @@ export const ENGLISH: Record<string, string> = {
     "cannot {0} '{1}' because '{2}' is a shared reference ('Ref'), which only reads",
   "expr.changeWholeBorrowed":
     "cannot {0} '{1}' as a whole inside 'update': its interior-mutable fields are borrowed where they live, outside 'update'; change its other fields one by one",
+  "expr.changesPauseCopy":
+    "cannot {0} '{1}' here, because what this statement waits for may give it another value first and the change would be to a copy; give the awaited or yielded value a name in a statement of its own first, as in 'const x = await ...;'",
   "expr.changeWholeUnlocked":
     "cannot {0} '{1}' as a whole inside 'update': other tasks borrow its interior-mutable fields without the lock; change its other fields one by one",
   "expr.changeWrapped":
@@ -1092,6 +1094,14 @@ export const ENGLISH: Record<string, string> = {
   "expr.patternNeverMatches": "this pattern can never match a '{0}'",
   "expr.pauseMayChange":
     "what this statement reads before this '{0}' may change while it waits, and can't be copied; give this value a name in a statement of its own first, as in 'const x = {0} ...;'",
+  "expr.pauseReassigns":
+    "this statement reads '{0}' before this '{1}', which may give '{0}' another value while it waits, and what '{0}' holds can't be copied; read what you need from it into a 'const' in a statement before this one, or have the wait set another variable and assign '{0}' after it",
+  "expr.pauseReassignsCallee":
+    "this statement calls '{0}' once this '{1}' is over, which may give '{0}' another function while it waits; to call the one it holds now, put '{0}.clone()' in a 'const' in a statement before this one and call that, or assign '{0}' after the wait",
+  "expr.pauseReassignsReference":
+    "this statement reads '{0}' before this '{1}', which may give '{0}' another value while it waits; to use it as it was, put '{0}.clone()' in a 'const' in a statement before this one, and use that here",
+  "expr.pauseReplacesAndChanges":
+    "this statement reads '{0}' before this '{1}', which may both change what '{0}' holds and give it another value while it waits; to use '{0}' as it is afterwards, give this value a name in a statement of its own first, as in 'const x = {1} ...;', or to use it as it was, put '{0}.clone()' in a 'const' first",
   "expr.permitNoMethod":
     "'{0}' has no method '{1}'; dropping it gives its slot back",
   "expr.pipeReference":

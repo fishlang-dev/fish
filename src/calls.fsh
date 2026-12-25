@@ -61,7 +61,13 @@ import {
 } from "./tomlread.fsh";
 import { holesOf, quoted } from "./quote.fsh";
 import { foreignDefaults, holdsNull } from "./defaults.fsh";
-import { type BodyId, type LocalId, type Body, lentOnOf } from "./arenas.fsh";
+import {
+  type BodyId,
+  type LocalId,
+  type Body,
+  changesIn,
+  lentOnOf,
+} from "./arenas.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import {
@@ -2152,6 +2158,8 @@ export class Calls<C extends Context> {
       const changed = this.ctx.view().arenas.instanceOf(called).changed;
       if (changed !== undefined && changed.has(alias))
         this.ctx.exprsChangesLocal(mine, "", "change", at, false);
+      for (const assigns of changesIn(this.ctx.view().arenas, called, alias))
+        this.ctx.notesChange(mine, assigns, at);
       for (const path of lentOnOf(this.ctx.view().arenas, called, alias))
         this.ctx.changesPath(mine, path, "mutably borrow", at);
       const replaced = this.ctx.view().arenas.instanceOf(called).replaced;

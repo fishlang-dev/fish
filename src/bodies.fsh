@@ -116,6 +116,8 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   recordIterator(this: Mut<this>, s: Ref<Stmt>, call: Expr): void;
   // The binding outside a closure that one of its locals captures.
   outsideOf(l: LocalId): LocalId | "this" | undefined;
+  // The variable a binding of this body, or of one around it, stands for, where it is declared.
+  originOf(this: Mut<this>, l: LocalId): LocalId;
   // A statement of the body itself, where a constructor's field assignments and its `super`
   // call are tracked.
   /** @throws {CompileError} */
@@ -377,6 +379,17 @@ export type OwnChange = {
 // where.
 export type Lost = Span & { key: string; level: usize };
 
+// A variable a statement reads from a copy made before its pause, `pause` in the messages, which
+// gives the variable another value: what changes the one it holds, written from `start` to `end`,
+// would be lost.
+export type CopiedEarly = {
+  of: LocalId;
+  name: string;
+  pause: string;
+  start: usize;
+  end: usize;
+};
+
 // What one body's check keeps while it runs. Its checker is a view over it and the Checker,
 // made where it is used, and a closure's checker reaches the state of the body it is written
 // in, and that body's expression state, through `outer` and `outerExprs`.
@@ -396,6 +409,8 @@ export class BodyState {
   // The nested functions of the statement lists checked so far that call one another, by each
   // one's statement, with the statements of its group, lifted together.
   groups = new Map<usize, Stmt[]>();
+  // The variables copied before a pause that gives them another value.
+  copiedEarly: CopiedEarly[] = [];
   generatorName: string;
   // Whether it is declared to yield `void`, which `yielded` holds as `undefined`.
   yieldsVoid: boolean;

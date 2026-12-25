@@ -2,6 +2,7 @@ import type { Expr, Span, Stmt } from "./parser.fsh";
 import { forEachChild, walk, type AnyNode } from "./nodes.fsh";
 import { innerOf, partOf } from "./places.fsh";
 import { cloneExpr } from "./rebuild.fsh";
+import { assignedIn, namesOwn } from "./flow.fsh";
 
 // The pauses inside a statement's expressions, awaits in an async function and yields in a
 // generator, that can run as statements of their own just before it, inner and earlier ones first.
@@ -17,15 +18,22 @@ import { cloneExpr } from "./rebuild.fsh";
 // How what is read before a pause is used after it: as a `value`; for an object's parts, a
 // `whole`, as a template reads one; as the `fields` or the `elements` a spread copies; as what is
 // `picked`, for a choice such as `a ?? b` given to a call or reached into; as the `object` a call, or
-// a longer path a pause is in, reaches into, `method` naming the one called on it; or as what a
-// compound assignment updates.
+// a longer path a pause is in, reaches into, `method` naming the one called on it; as what a
+// compound assignment updates; or as the `callee`, a function called by name.
 export type ReadUse =
-  "value" | "whole" | "fields" | "elements" | "picked" | "object" | "update";
+  | "value"
+  | "whole"
+  | "fields"
+  | "elements"
+  | "picked"
+  | "object"
+  | "update"
+  | "callee";
 
 // A variable, a path of fields and elements, a choice such as `a ?? b`, or a test such as
 // `a === b`, read before a pause. `within` is the assignment updating it, or the object literal it
-// is a shorthand property of, and `names` every variable the pauses after it name, with `this`. The
-// last of those pauses is `last`, written at `pause`.
+// is a shorthand property of, `names` every variable the pauses after it name, with `this`, and
+// `assigned` those they assign. The last of those pauses is `last`, written at `pause`.
 export type EarlyRead = {
   kind: "read";
   e: Expr;
@@ -33,6 +41,7 @@ export type EarlyRead = {
   within?: Expr;
   method?: string;
   names: Set<string>;
+  assigned: Set<string>;
   last: usize;
   pause: Span;
 };
@@ -71,6 +80,7 @@ export function pausesBefore(
 function beforePauses(early: Ref<Early[]>): Early[] {
   let out: Early[] = [];
   let names = new Set<string>();
+  let assigned = new Set<string>();
   let last: usize | undefined = undefined;
   let pause: Span = { start: 0, end: 0 };
   for (let k = early.length; k > 0; k--) {
@@ -80,14 +90,28 @@ function beforePauses(early: Ref<Early[]>): Early[] {
         last = x.e.id;
         pause = { start: x.e.start, end: x.e.end };
       }
+      let used = new Set<string>();
+      let declared = new Set<string>();
       walk({ of: "expr", node: x.e }, (n) => {
+        if (n.of === "pattern" && n.node.kind === "ident")
+          declared.add(n.node.name);
+        if (n.of === "stmt" && n.node.kind === "function")
+          declared.add(n.node.name);
         if (n.of === "objectProp" && n.node.kind === "shorthand")
-          names.add(n.node.name);
+          used.add(n.node.name);
         if (n.of !== "expr") return;
-        if (n.node.kind === "ident") names.add(n.node.name);
+        if (n.node.kind === "ident") used.add(n.node.name);
         if (n.node.kind === "this" || n.node.kind === "super")
           names.add("this");
       });
+      // A closure's own variable may share its name with one outside it.
+      for (const name of used)
+        if (!declared.has(name) || namesOwn(x.e, name)) names.add(name);
+      // What a destructuring assigns is named in its pattern alone.
+      for (const name of assignedIn(x.e)) {
+        names.add(name);
+        assigned.add(name);
+      }
       out.push({ kind: "pause", e: cloneExpr(x.e) });
     } else if (last !== undefined) {
       out.push({
@@ -97,6 +121,7 @@ function beforePauses(early: Ref<Early[]>): Early[] {
         within: x.within === undefined ? undefined : cloneExpr(x.within),
         method: x.method,
         names: new Set([...names]),
+        assigned: new Set([...assigned]),
         last,
         pause: { start: pause.start, end: pause.end },
       });
@@ -148,6 +173,7 @@ function reads(
     within,
     method,
     names: new Set<string>(),
+    assigned: new Set<string>(),
     last: 0,
     pause: { start: 0, end: 0 },
   });
@@ -449,12 +475,13 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       }
       return;
     case "call":
-      // A function called by name is no value to keep, and a method's object is reached as it is.
+      // A function called by name isn't kept, so it is read only to see whether a pause gives
+      // the name another. A method's object is reached as it is.
       if (e.callee.kind === "member")
         visitExpr(found, e.callee.object, "object", e.callee.name);
       else if (e.callee.kind === "index") assigned(found, e.callee);
-      else if (e.callee.kind !== "ident")
-        visit(found, { of: "expr", node: e.callee }, undefined);
+      else if (e.callee.kind === "ident") reads(found, e.callee, "callee");
+      else visit(found, { of: "expr", node: e.callee }, undefined);
       if (!chained(e)) for (const a of e.args) argument(found, a);
       found.effects = true;
       return;

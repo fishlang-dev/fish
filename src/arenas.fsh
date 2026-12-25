@@ -486,6 +486,9 @@ export type Instance = {
   lentOn?: Map<LocalId, string[]>;
   // The captures it may give a whole new value, which may be another member of their type.
   replaced?: Set<LocalId>;
+  // The captures it assigns by name, and those whose value it changes in place or lends mutably.
+  assigned?: Set<LocalId>;
+  mutated?: Set<LocalId>;
   // Each call or use as a value of a nested function by name, the function, and this body's
   // bindings for what it captures, in its environment's order, from which the call or the
   // value builds it.
@@ -540,6 +543,20 @@ export type Instance = {
   // instance shares.
   iterators?: NodeMap<Stmt, Expr>;
 };
+
+// How a closure changes one of its captures: true where it assigns it by name, false where it
+// changes what it holds or lends it mutably.
+export function changesIn(
+  arenas: Ref<Arenas>,
+  closure: InstanceId,
+  alias: LocalId,
+): boolean[] {
+  const run = arenas.instanceOf(closure);
+  let out: boolean[] = [];
+  if (run.assigned !== undefined && run.assigned.has(alias)) out.push(true);
+  if (run.mutated !== undefined && run.mutated.has(alias)) out.push(false);
+  return out;
+}
 
 // The paths at which a closure's body lends on the mutable reference its capture `alias` holds.
 export function lentOnOf(
