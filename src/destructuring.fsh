@@ -14,12 +14,19 @@ import {
   forEachChild,
   nextId,
   renumberExpr,
+  someNode,
   walk,
   walkWhile,
   type AnyNode,
   type Rewrites,
 } from "./nodes.fsh";
-import { pausesBefore, type EarlyRead, type ReadUse } from "./awaits.fsh";
+import {
+  copyEarly,
+  pausesBefore,
+  pipeOf,
+  type EarlyRead,
+  type ReadUse,
+} from "./awaits.fsh";
 import {
   cloneDeclarator,
   cloneExpr,
@@ -619,8 +626,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
 
   // In an async function or a generator, an await or yield inside a statement's expression that can
   // run first runs as a statement of its own just before it, into a constant the expression then
-  // reads, which the frame keeps across the pause as it keeps any variable.
-  pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void {
+  // reads, which the frame keeps across the pause as it keeps any variable. `topics` is what
+  // `pausesBefore` takes.
+  pausesApart(this: Mut<this>, list: Mut<Stmt[]>, topics: Ref<Expr[]>): void {
     const awaits = this.host.f().async === true;
     const yields = this.host.f().generator === true;
     if (!awaits && !yields) return;
@@ -630,7 +638,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
       let parts: Stmt[] = [];
       let pausedBy = new Map<usize, usize>();
-      const found = pausesBefore(s, awaits, yields);
+      const found = pausesBefore(s, awaits, yields, topics);
       // A statement checked before has its pauses in the list already, and what they need kept with
       // them, but for one in a closure, whose list is copied again from the arrow as written.
       const again = found.some(
@@ -677,8 +685,47 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     }
   }
 
+  // Writes a pipe whose right side pauses, all of what `list[i]` runs, declares or returns, as that
+  // right side, with what the pipe holds in a constant before it: whether there was one. It waits
+  // for the check to reach it, since how a value is held depends on its type.
+  /** @throws {CompileError} */
+  pipeApart(this: Mut<this>, list: Mut<Stmt[]>, i: usize): boolean {
+    if (this.host.f().async !== true && this.host.f().generator !== true)
+      return false;
+    const peeked = this.host.cx.tables.rewrites.getStmt(list[i]!.id);
+    const s = cloneStmt(peeked !== undefined ? peeked : list[i]!);
+    const pipe = pipeOf(s);
+    if (pipe === undefined) return false;
+    const { name, body, topics } = this.exprs().expecting().pipeParts(pipe);
+    let parts: Stmt[] = [];
+    if (name !== undefined) {
+      this.host.cx.tables.names.madeUp.set(name, "'%'");
+      const at = { start: pipe.value.start, end: pipe.value.end };
+      parts.push(this.keptConst(name, cloneExpr(pipe.value), at));
+    }
+    const id = nextId(this.host.cx.tables.ids);
+    if (s.kind === "expr") parts.push({ ...s, id, expr: body });
+    else if (s.kind === "return") parts.push({ ...s, id, value: body });
+    else if (s.kind === "let") {
+      const d = { ...cloneDeclarator(s.declarations[0]!), init: body };
+      parts.push(letOf(id, s.keyword, d, { start: s.start, end: s.end }));
+    }
+    this.pausesApart(parts, topics);
+    list.splice(i as i64, 1);
+    let at = i;
+    while (parts.length > 0) list.splice(at++ as i64, 0, parts.shift()!);
+    return true;
+  }
+
   private pausedName(e: Ref<Expr>): string {
-    return `${e.kind === "yield" ? "yielded" : "awaited"} ${e.id}`;
+    const yields =
+      e.kind === "yield" ||
+      (e.kind === "pipe" &&
+        someNode(
+          { of: "expr", node: e },
+          (n) => n.of === "expr" && n.node.kind === "yield",
+        ));
+    return `${yields ? "yielded" : "awaited"} ${e.id}`;
   }
 
   private keptConst(
@@ -720,7 +767,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const id = s.id;
     const found = this.host.cx.tables.earlyReads.get(id);
     if (found === undefined || s.kind !== "let") return false;
-    const early = copyEarly(found);
+    let early = copyEarly(found);
     let init = cloneExpr(s.declarations[0]!.init!);
     const reached = this.indexesKept(early.e);
     if (reached !== undefined) {
@@ -739,6 +786,14 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const again = this.readsEarly(early);
     const read = early.e.kind === "ident" ? early.e.name : "";
     const assigned = read !== "" && this.assignedAcross(read, copyEarly(early));
+    if (early.use === "topic") {
+      // No pause changes which value a variable or `this` holds but by assigning its name.
+      if (!assigned && (read !== "" || early.e.kind === "this")) {
+        list.splice(i as i64, 1);
+        return true;
+      }
+      early.use = "value";
+    }
     if (early.use === "callee") {
       if (assigned)
         throw catalogued(
@@ -3531,20 +3586,6 @@ type Settled = { lends: Expr[]; copied: boolean; uncopied?: Uncopied };
 // How far what an expression reads is from being its function's alone: `shared` with others that may
 // change it at any time, or `borrowed`.
 type Reach = "none" | "borrowed" | "shared";
-
-function copyEarly(x: Ref<EarlyRead>): EarlyRead {
-  return {
-    kind: "read",
-    e: cloneExpr(x.e),
-    use: x.use,
-    within: x.within === undefined ? undefined : cloneExpr(x.within),
-    method: x.method,
-    names: new Set([...x.names]),
-    assigned: new Set([...x.assigned]),
-    last: x.last,
-    pause: { start: x.pause.start, end: x.pause.end },
-  };
-}
 
 // What a path of fields, elements, `!`s and wrappers reads from, or the expression itself.
 function belowOf(e: Ref<Expr>): Ref<Expr> {

@@ -178,6 +178,8 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void;
   /** @throws {CompileError} */
   earlySettled(this: Mut<this>, list: Mut<Stmt[]>, i: usize): boolean;
+  /** @throws {CompileError} */
+  pipeApart(this: Mut<this>, list: Mut<Stmt[]>, i: usize): boolean;
   // Checks a list of statements in order. What an `if` that leaves early proves holds for
   // the statements after it, and so does what an assignment sets. Gives the type each binding
   // the list writes has at its end.

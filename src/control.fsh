@@ -143,7 +143,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     for (let i = 0; i < list.length; i++) {
       const early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
       try {
-        if (this.host.earlySettled(list, i)) {
+        if (this.host.earlySettled(list, i) || this.host.pipeApart(list, i)) {
           i--;
           continue;
         }

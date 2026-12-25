@@ -39,6 +39,12 @@ function quotedAs(text: string, name: string, display: string): string {
         digits++;
       if (digits > end + 4) end = digits;
     }
+    // `'name.clone()'` is what to write, so a name shown as code is shown there too.
+    if (text.charAt(end as i64) === "." && display.startsWith("'")) {
+      out += text.slice(from as i64, at as i64) + display.slice(0, -1);
+      from = end;
+      continue;
+    }
     if (text.charAt(end as i64) !== "'") {
       out += text.slice(from as i64, (at + 1) as i64);
       from = at + 1;

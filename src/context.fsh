@@ -1862,10 +1862,12 @@ export function topicEvents(
   rewrites: Ref<Rewrites>,
 ): TopicEvent[] {
   let events: TopicEvent[] = [];
+  const top = body.id;
   walkWhile({ of: "expr", node: body }, (item) => {
     if (item.of !== "expr") return true;
     const now = rewrites.rewritten(item.node);
-    if (now !== undefined) {
+    // A replacement has the id of what it replaced, so one being walked is not looked up again.
+    if (now !== undefined && now.id !== top) {
       events.push({ walk: true, node: now, assigned: false });
       return false;
     }
@@ -1879,7 +1881,12 @@ export function topicEvents(
       return false;
     }
     if (n.kind === "pipe") {
-      events.push({ walk: true, node: cloneExpr(n.value), assigned: false });
+      const left = rewrites.rewritten(n.value);
+      events.push({
+        walk: true,
+        node: cloneExpr(left !== undefined ? left : n.value),
+        assigned: false,
+      });
       return false;
     }
     return true;
