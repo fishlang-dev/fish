@@ -1440,6 +1440,15 @@ function numberAt(key: string, at: usize): [usize, usize] {
 // The first type id a record has; 1 to 20 are the primitives'.
 const FIRST_ID: usize = 21;
 
+// The number of each module constant's key, which `Typing.keyTexts` starts with.
+function constantNumbers(): TypeMap<Exclude<Type, string>, usize> {
+  let out = new TypeMap<Exclude<Type, string>, usize>();
+  out.set(SLEEP, 1);
+  out.set(YIELD_NOW, 2);
+  out.set(ANY_REGEX, 3);
+  return out;
+}
+
 // The fewest arguments a signature of `count` parameters takes: those before its last ones whose
 // names end in '?', which a call may leave out.
 export function leastArgs(names: Ref<string[]>, count: usize): usize {
@@ -2894,14 +2903,11 @@ export class Typing {
       ir.methods.push(method);
       this.setRec(i, ir);
       this.callables.set(key, i);
-      const madeFn = this.made<FunctionType>({
-        ...f,
-        shown,
-        params,
-        returns,
-        throws,
-        fields: [],
-      });
+      const madeFn = this.made<FunctionType>(
+        { ...f, shown, params, returns, throws, fields: [] },
+        `callable ${key}`,
+        true,
+      );
       this.callableOf.set(i, madeFn);
     }
     if (shown === this.rec(i).name) return this.dynType(i);
@@ -3976,11 +3982,17 @@ export class Typing {
   // the order they are made, and a key is kept with the number of each key inside it in that
   // key's place; `keyOf` spells it out when one is asked for. Two types may share a key and so a
   // number, as a type parameter made twice does.
-  private keyIds = new Map<string, usize>();
-  private keyTexts: string[] = [];
+  // The module constants' types have the first three, each starting with a '~' to sort last in a
+  // union.
+  private keyIds = new Map<string, usize>([
+    ["~sleep", 1],
+    ["~yieldNow", 2],
+    ["~RegExp", 3],
+  ]);
+  private keyTexts: string[] = ["~sleep", "~yieldNow", "~RegExp"];
   // Whether each number's key holds numbers to spell out, which text taken as written never does.
-  private keyParts: boolean[] = [];
-  private keyNumbers = new TypeMap<Exclude<Type, string>, usize>();
+  private keyParts: boolean[] = [false, false, false];
+  private keyNumbers = constantNumbers();
   private memberOrders = new Map<string, Type[]>();
   // How many types of each kind have been made from what a key's digest stands for.
   private declared = new Map<string, usize>();
@@ -4021,25 +4033,23 @@ export class Typing {
     return digest;
   }
 
-  // A new type: its record kept in the arena, and interned under `key` when it has one.
+  // A new type: its record kept in the arena, and interned under `key`.
   // `parts` says the key was built with `part` and `quoted`, so it holds numbers to spell out.
   private made<T extends Exclude<Type, string>>(
     this: Mut<this>,
     record: RecordOf<T>,
-    key?: string,
+    key: string,
     parts = false,
   ): T {
     const t = (this.arena.length + FIRST_ID) as T;
     this.arena.push(record);
-    if (key !== undefined) {
-      const n = this.numbered(key, parts);
-      this.keyNumbers.set(t, n);
-    }
+    const n = this.numbered(key, parts);
+    this.keyNumbers.set(t, n);
     return t;
   }
 
-  // The number of a key, or of text a key holds in place of itself; 0 is the empty key, which a
-  // type made with none has. Text taken as written that holds a mark is numbered apart from a key
+  // The number of a key, or of text a key holds in place of itself; 0 is the empty key, which the
+  // object type of no fields has. Text taken as written that holds a mark is numbered apart from a key
   // built of parts that reads the same.
   private numbered(this: Mut<this>, key: string, parts: boolean): usize {
     if (key === "") return 0;
@@ -4056,9 +4066,7 @@ export class Typing {
   // since a field's name is quoted with its control characters escaped and the rest are words and
   // numbers. A primitive is its name.
   private part(t: Type): string {
-    return typeof t === "string"
-      ? t
-      : `\u0001${this.keyNumbers.get(t) ?? 0}\u0002`;
+    return typeof t === "string" ? t : `\u0001${this.keyNumbers.get(t)!}\u0002`;
   }
 
   // What a key holds in place of text that may hold anything, which is spelled out as it is.
@@ -4073,7 +4081,7 @@ export class Typing {
 
   // A type's key as it is kept.
   private keyText(t: Exclude<Type, string>): string {
-    const n = this.keyNumbers.get(t) ?? 0;
+    const n = this.keyNumbers.get(t)!;
     return n === 0 ? "" : this.keyTexts[n - 1]!;
   }
 
@@ -6086,8 +6094,8 @@ export class Typing {
       return named < other ? -1 : named > other ? 1 : 0;
     }
     if (typeof b === "string") return 1;
-    const x = this.keyNumbers.get(a) ?? 0;
-    const y = this.keyNumbers.get(b) ?? 0;
+    const x = this.keyNumbers.get(a)!;
+    const y = this.keyNumbers.get(b)!;
     if (x === y) return 0;
     const read = this.keptOrder(x, y, true);
     if (read !== 0) return read;
@@ -6159,7 +6167,7 @@ export class Typing {
   keyOf(t: Type): string {
     if (typeof t === "string") return t;
     let out: string[] = ["{"];
-    this.spell(this.keyNumbers.get(t) ?? 0, out);
+    this.spell(this.keyNumbers.get(t)!, out);
     out.push("}");
     return out.join("");
   }
@@ -6186,7 +6194,7 @@ export class Typing {
   // A short string that is the same exactly when `keyOf` is: the number of the type's key. It
   // follows the order types are made in, so it is never part of what is emitted.
   keyId(t: Type): string {
-    return typeof t === "string" ? t : `#${this.keyNumbers.get(t) ?? 0}`;
+    return typeof t === "string" ? t : `#${this.keyNumbers.get(t)!}`;
   }
 
   // `[A, B]`: laid out as an object of fields `0` and `1`, but a type of its own.
@@ -6659,8 +6667,11 @@ export class Typing {
       return this.membersOf(to).some((m) => this.fits(from, m));
     }
     // A union fits where every member it may hold does, as an enum fits an i64.
+    // One holding several callables has no call of its own, so it fits no function type.
     if (fk === "union")
-      return this.membersOf(from).every((m) => this.fits(m, to));
+      return (
+        tk !== "function" && this.membersOf(from).every((m) => this.fits(m, to))
+      );
     if (fk === "brand") return this.fits(this.rec(from as BrandType).base, to);
     if (fk === "pattern") return to === "string";
     if (fk === "literal") return this.baseOf(from as LiteralType) === to;

@@ -449,7 +449,7 @@ export class Futures<H extends CodegenHost> {
   // A poll result with `tag`, and the value or the error it carries.
   polled(
     this: Mut<this>,
-    f: FutureType,
+    f: FutureType | HandleType,
     tag: u8,
     v?: string,
     error?: string,
@@ -1643,7 +1643,7 @@ export class Futures<H extends CodegenHost> {
   }
 
   // Drops the value or the error in a finished future's poll result `v`.
-  dropPolled(this: Mut<this>, v: string, future: FutureType) {
+  dropPolled(this: Mut<this>, v: string, future: FutureType | HandleType) {
     const type = this.host.pollType(future);
     const { gives, throws } = this.host.tables.typing.rec(future);
     const [tag, ready, failed, end] = [

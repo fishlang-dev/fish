@@ -117,6 +117,9 @@ const BIT_FUNCTIONS = [
   "swapBytes",
 ];
 
+// std's functions that aren't async but keep their callback to call it later.
+const KEEPS_CALLBACK = ["nextTick", "debounce", "throttle"];
+
 export class Calls<C extends Context> {
   ctx: Mut<C>;
 
@@ -1950,13 +1953,12 @@ export class Calls<C extends Context> {
         this.ctx.exprsState.owning.add(a.id);
       // std's async functions keep a callback in their future and may run it on other threads,
       // as a parallel map does, so it owns what it captures, as `spawnBlocking`'s does.
+      const taken = i < params.length && params[i]!.type?.kind === "function";
       const body = this.ctx.view().arenas.bodyOf(target);
-      if (
-        i < params.length &&
-        body.async === true &&
-        body.start >= STD_BASE &&
-        params[i]!.type?.kind === "function"
-      )
+      const start = body.start;
+      const async = body.async === true && start >= STD_BASE;
+      const keeps = KEEPS_CALLBACK.includes(body.name);
+      if (taken && (async || (keeps && this.interop().fromStd(start))))
         this.ctx.exprsState.owning.add(a.id);
     }
     // A literal for a tuple parameter is a tuple of its parts, in the parameter's shape.
@@ -2809,10 +2811,11 @@ export class Calls<C extends Context> {
       targetId,
       e.typeArgs,
       e.args,
-      argTypes,
+      argTypes.slice(),
       e,
     );
     this.ctx.calls().set(e, instance);
+    this.receivers().storesCallbacks(e.args, argTypes, instance);
     const error = this.ctx.errorOf(instance);
     if (error !== undefined && error !== throws && !async)
       this.ctx.raise(e, error, what);

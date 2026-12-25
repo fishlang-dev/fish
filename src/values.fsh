@@ -4420,10 +4420,9 @@ export class Expressions<C extends Context> implements Union<C> {
         callables.push(d);
     const closure = recOf(this.typing(), type);
     if (
-      closure !== undefined &&
-      closure.kind === "closure" &&
-      closure.generic === undefined &&
-      callables.length === 1
+      callables.length === 1 &&
+      ((closure?.kind === "closure" && closure.generic === undefined) ||
+        this.coercion().relaying(type, callables[0]!))
     ) {
       this.coercion().boxing(e, type, callables[0]!, message);
       this.boxesInto(e, callables[0]!);

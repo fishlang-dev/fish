@@ -6,6 +6,8 @@ import type { Expr, Span } from "./parser.fsh";
 import { DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
+  SLEEP,
+  YIELD_NOW,
   copyField,
   copyMethod,
   type FutureType,
@@ -856,8 +858,9 @@ export class Dynamic<H extends CodegenHost> {
         "next"
       )
         return this.nextSlots(type as FutureType, n);
-      const instance = this.host.futureOf.get(type as FutureType)!;
-      this.host.cancelled.add(instance);
+      const instance = this.host.futureOf.get(type as FutureType);
+      if (instance !== undefined) this.host.cancelled.add(instance);
+      const [polls, cancels] = this.polling(type as FutureType);
       const thrown = this.host.tables.typing.promiseThrows(to);
       const own = this.host.tables.typing.rec(type as FutureType).throws;
       const poll =
@@ -865,14 +868,14 @@ export class Dynamic<H extends CodegenHost> {
         (own !== undefined &&
           this.host.tables.typing.lower(own) ===
             this.host.tables.typing.lower(thrown))
-          ? this.host.symbol(instance)
+          ? polls
           : this.pollRelay(
               `@"fsh.dyn.${n}.poll"`,
               type as FutureType,
               to,
-              instance,
+              polls,
             );
-      return [poll, this.futures().cancelSymbol(instance)];
+      return [poll, cancels];
     }
     if (isDyn(this.host.tables.typing, type))
       return [
@@ -941,6 +944,77 @@ export class Dynamic<H extends CodegenHost> {
     return made;
   }
 
+  // A future's poll and cancel, each taking a pointer to it. An async function's are its own; one std's
+  // `sleep` or `acquire` gives, or a boxed Promise, gets a pair made for it.
+  polling(this: Mut<this>, future: FutureType | DynType): [string, string] {
+    const instance = this.host.futureOf.get(future as FutureType);
+    if (instance !== undefined)
+      return [
+        this.host.symbol(instance),
+        this.futures().cancelSymbol(instance),
+      ];
+    const known = this.host.waitPolls.get(future);
+    const line = this.host.tables.typing.described(future);
+    const id = known ?? this.host.stableId("wait", line, typeOwner(future));
+    const names: [string, string] = [
+      `@"fsh.wait.${id}"`,
+      `@"fsh.cancel.wait.${id}"`,
+    ];
+    if (known !== undefined) return names;
+    this.host.waitPolls.set(future, id);
+    const shape = this.futures().boxedShape(future);
+    this.thunk(
+      names[0],
+      this.host.pollType(shape),
+      (cg) => {
+        const step = new Futures(cg).pollStep(future, "%p", {
+          start: 0,
+          end: 0,
+        });
+        const type = cg.pollType(shape);
+        // Done, it is dropped where it is and left empty, as one awaited is.
+        const finish = (cg: Mut<H>) => {
+          const old = cg.temp();
+          cg.emit(`${old} = load ${cg.llvm(future)}, ptr %p`);
+          cg.emit(`store ${cg.llvm(future)} zeroinitializer, ptr %p`);
+          cg.dispose(old, future);
+        };
+        cg.startBlock(step.waiting);
+        // `yieldNow` asks to be polled again at once, behind whatever else is waiting.
+        if (future === YIELD_NOW) cg.emit("call void @fsh_rt_wake(ptr %cx)");
+        const pending = new Futures(cg).polled(shape, 0);
+        cg.emit(`ret ${type} ${pending}`);
+        if (future !== YIELD_NOW && future !== SLEEP) {
+          cg.startBlock(step.failed);
+          if (cg.tables.typing.rec(shape).throws === undefined)
+            cg.emit("unreachable");
+          else {
+            const error = step.error(cg);
+            finish(cg);
+            const failed = new Futures(cg).polled(shape, 2, undefined, error);
+            cg.emit(`ret ${type} ${failed}`);
+          }
+        }
+        cg.startBlock(step.ready);
+        const v = step.value(cg);
+        finish(cg);
+        const done = new Futures(cg).polled(shape, 1, v);
+        cg.emit(`ret ${type} ${done}`);
+      },
+      ["ptr %cx"],
+    );
+    this.thunk(
+      names[1],
+      "void",
+      (cg) => {
+        new Futures(cg).cancelAt("%p", future);
+        cg.emit("ret void");
+      },
+      ["ptr %cx"],
+    );
+    return names;
+  }
+
   // A boxed future's poll where its Promise throws more than the future does: the future's own
   // poll, its error, when it has one, converted to the Promise's.
   pollRelay(
@@ -948,7 +1022,7 @@ export class Dynamic<H extends CodegenHost> {
     name: string,
     future: FutureType,
     to: DynType,
-    instance: InstanceId,
+    polls: string,
   ): string {
     const shape = this.futures().boxedShape(to);
     this.thunk(
@@ -956,7 +1030,7 @@ export class Dynamic<H extends CodegenHost> {
       this.host.pollType(shape),
       (cg) => {
         const [raw, tag, made] = [cg.temp(), cg.temp(), cg.temp()];
-        const call = `call ${cg.pollType(future)} ${cg.symbol(instance)}(ptr %p, ptr %cx)`;
+        const call = `call ${cg.pollType(future)} ${polls}(ptr %p, ptr %cx)`;
         new Transfers(cg).unwinding(call, raw);
         cg.emit(`${tag} = extractvalue ${cg.pollType(future)} ${raw}, 0`);
         cg.emit(
@@ -1148,7 +1222,10 @@ export class Dynamic<H extends CodegenHost> {
       returns,
       (cg) => {
         if (m.returns === "void" && new Dynamic(cg).givesFuture(target)) {
-          new Dynamic(cg).startTask(type, m, target);
+          const [made, future] = new Dynamic(cg).slotFuture(type, m, target);
+          const [start, end] = [cg.bodyAt(target).start, cg.bodyAt(target).end];
+          const site = cg.taskSite({ start, end });
+          new Dynamic(cg).startTask(made, future, site);
           if (m.throws !== undefined) new Dynamic(cg).succeeded(m, undefined);
           else cg.emit("ret void");
           return;
@@ -1339,9 +1416,15 @@ export class Dynamic<H extends CodegenHost> {
       this.host.tables.typing.rec(this.host.tables.typing.rec(inner).of)
         .methods[0]!,
     );
+    const gives =
+      this.host.tables.typing.promiseElement(held.returns) !== undefined
+        ? (this.host.tables.typing.stored(held.returns) as DynType)
+        : held.returns;
+    // A Promise where nothing is wanted is started.
+    const starts = m.returns === "void" && gives !== held.returns;
     this.thunk(
       name,
-      this.host.throwing(m.returns, m.throws!),
+      m.throws !== undefined ? this.host.throwing(m.returns, m.throws) : "void",
       (cg) => {
         const [dyn, data, table] = [cg.temp(), cg.temp(), cg.temp()];
         cg.emit(`${dyn} = load ${DYN}, ptr %p`);
@@ -1350,10 +1433,10 @@ export class Dynamic<H extends CodegenHost> {
         const fn = new Dynamic(cg).vslot(table, 0);
         const shape =
           held.throws !== undefined
-            ? cg.throwing(held.returns, held.throws)
-            : held.returns === "void"
+            ? cg.throwing(gives, held.throws)
+            : gives === "void"
               ? "void"
-              : cg.llvm(held.returns);
+              : cg.llvm(gives);
         const raw = shape === "void" ? undefined : cg.temp();
         new Transfers(cg).unwinding(
           `call ${shape} ${fn}(ptr ${data}${m.params.map((p, i) => `, ${cg.llvm(p)} %a${i}`).join("")})`,
@@ -1361,19 +1444,15 @@ export class Dynamic<H extends CodegenHost> {
         );
         const got =
           held.throws !== undefined
-            ? new Dynamic(cg).failedOut(
-                shape,
-                raw!,
-                held.returns,
-                held.throws,
-                m,
-              )
+            ? new Dynamic(cg).failedOut(shape, raw!, gives, held.throws, m)
             : raw;
         const chosen =
           got === undefined || m.returns === "void"
             ? undefined
             : cg.convert(got, held.returns, m.returns);
-        new Dynamic(cg).succeeded(m, chosen);
+        if (starts) new Dynamic(cg).startTask(got!, gives as DynType, "null");
+        if (m.throws !== undefined) new Dynamic(cg).succeeded(m, chosen);
+        else cg.emit("ret void");
       },
       m.params.map((p, i) => `${this.host.llvm(p)} %a${i}`),
     );
@@ -1412,32 +1491,30 @@ export class Dynamic<H extends CodegenHost> {
   private givesFuture(this: Mut<this>, target: InstanceId): boolean {
     if (this.host.inst(target).future !== undefined) return true;
     const returns = this.host.inst(target).returns;
-    return this.host.recOf(returns)?.kind === "future";
+    const r = this.host.recOf(returns);
+    return (
+      r?.kind === "future" ||
+      (r?.kind === "dyn" &&
+        this.host.tables.typing.promiseElement(r.of) !== undefined)
+    );
   }
 
   // An async function stored as one giving nothing: what it makes is a task of its own, started at
   // each call as JavaScript starts one, its first part run before the call returns.
   private startTask(
     this: Mut<this>,
-    type: Type,
-    m: Ref<Method>,
-    target: InstanceId,
+    made: string,
+    future: FutureType | DynType,
+    site: string,
   ): void {
-    const [made, future] = this.slotFuture(type, m, target);
     const [poll, drop, dropOutput] = this.host.taskGlue(future, true);
     const held = this.host.llvm(future);
     const [frame, task] = [this.host.alloca(held), this.host.temp()];
     this.host.emit(`store ${held} ${made}, ptr ${frame}`);
-    const [start, end] = [
-      this.host.bodyAt(target).start,
-      this.host.bodyAt(target).end,
-    ];
-    const [taskName, taskSite] = [
-      this.host.taskName(future),
-      this.host.taskSite({ start, end }),
-    ];
+    const taskName = this.host.taskName(future);
+    const shape = this.futures().boxedShape(future);
     this.transfers().unwinding(
-      `call ptr @fsh_rt_spawn_now(ptr ${poll}, ptr ${drop}, ptr ${dropOutput}, ptr ${frame}, i64 ${this.host.sizeOf(held)}, i64 ${this.host.sizeOf(this.host.pollType(future))}, ptr ${taskName}, ptr ${taskSite})`,
+      `call ptr @fsh_rt_spawn_now(ptr ${poll}, ptr ${drop}, ptr ${dropOutput}, ptr ${frame}, i64 ${this.host.sizeOf(held)}, i64 ${this.host.sizeOf(this.host.pollType(shape))}, ptr ${taskName}, ptr ${site})`,
       task,
     );
     this.host.emit(`call void @fsh_rt_handle_drop(ptr ${task})`);
@@ -1449,7 +1526,7 @@ export class Dynamic<H extends CodegenHost> {
     type: Type,
     m: Ref<Method>,
     target: InstanceId,
-  ): [string, FutureType] {
+  ): [string, FutureType | DynType] {
     const closure = this.host.bodyAt(target).closure !== undefined;
     const params = m.params.map((p, i) => `${this.host.llvm(p)} %a${i}`);
     const taken = closure
@@ -1458,7 +1535,7 @@ export class Dynamic<H extends CodegenHost> {
     for (let i: usize = taken; i < m.params.length; i++)
       this.host.dispose(`%a${i}`, m.params[i]!);
     let made: string;
-    let future: FutureType;
+    let future: FutureType | DynType;
     if (this.host.inst(target).future !== undefined) {
       future = this.host.inst(target).future!;
       let frame = this.host.temp();
@@ -1497,12 +1574,26 @@ export class Dynamic<H extends CodegenHost> {
       }
       made = frame;
     } else {
-      future = this.host.inst(target).returns as FutureType;
+      future = this.host.inst(target).returns as FutureType | DynType;
       const args = [
         ...params.slice(0, taken as i64),
         ...this.leftOut(target, m.params.length),
       ];
-      made = this.transfers().invoke(target, "%p", args)!;
+      const throws = this.host.inst(target).throws;
+      if (throws === undefined)
+        made = this.transfers().invoke(target, "%p", args)!;
+      else {
+        // What it throws before it gives its Promise is the call's own error, or JS's when it is
+        // given to JS, which takes no function giving a Promise.
+        const shape = this.host.resultType(target);
+        const raw = this.host.temp();
+        const line = `call ${shape} ${this.host.valueSymbol(target)}(${["ptr %p", ...args].join(", ")})`;
+        this.transfers().unwinding(line, raw);
+        made =
+          m.throws !== undefined
+            ? this.failedOut(shape, raw, future, throws, m)!
+            : this.raisedIntoJs(shape, raw, future, throws, "void")!;
+      }
     }
     return [made, future];
   }

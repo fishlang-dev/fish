@@ -166,6 +166,8 @@ export interface CodegenHost extends PrintHost {
   takenNames: string[];
   stale: Set<string>;
   combinePolls: TypeMap<FutureType, string>;
+  // The poll made for each future no function of the program's makes.
+  waitPolls: TypeMap<Type, string>;
   groupPolls: TypeMap<FutureType, string>;
   groupFails: Map<string, string>;
   cancelled: Set<InstanceId>;
@@ -202,7 +204,7 @@ export interface CodegenHost extends PrintHost {
   futureOf: TypeMap<FutureType, InstanceId>;
   taken: Map<string, string>;
   helperTypes: Map<string, string>;
-  glued: TypeSet<FutureType>;
+  glued: TypeSet<FutureType | DynType>;
   shares: Map<InstanceId, Share>;
   pairs: Map<LocalId, string>;
   main: InstanceId;
@@ -386,7 +388,7 @@ export interface CodegenHost extends PrintHost {
   ioError(this: Mut<this>, parts: string, io: ClassType): string;
   // A task's name and user spawn site for the task inspector. Std spawns pass null as site so
   // the runtime inherits the enclosing user frame's site.
-  taskName(this: Mut<this>, future: FutureType): string;
+  taskName(this: Mut<this>, future: FutureType | DynType): string;
   taskSite(this: Mut<this>, at: Ref<Span>): string;
   // The size of an LLVM type in bytes, as a constant.
   sizeOf(type: string): string;
@@ -395,7 +397,7 @@ export interface CodegenHost extends PrintHost {
   // panicked (3); a drop of the frame where it stopped; and a drop of the output it gave.
   taskGlue(
     this: Mut<this>,
-    future: FutureType,
+    future: FutureType | DynType,
     abortable: boolean,
   ): [string, string, string];
   // A pointer to the base embedded in an instance of `from`, through as many bases as it

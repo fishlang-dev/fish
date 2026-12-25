@@ -644,3 +644,20 @@ async function main(): Promise<void> {
   });
   console.log("end of main");
 }
+// case: process_next_tick_passed_on
+// expect: end of main
+// expect: sync kept
+// expect: ticked kept
+function relay(f: () => void): void {
+  process.nextTick(() => f());
+}
+async function main(): Promise<void> {
+  const word = "kept".slice(0);
+  const other = word.clone();
+  relay(move () => console.log("sync", word));
+  relay(async () => {
+    await sleep(1);
+    console.log("ticked", other);
+  });
+  console.log("end of main");
+}
