@@ -1135,13 +1135,6 @@ function literalOf(typing: Ref<Typing>, t: Type): string | undefined {
   return r.kind === "literal" ? literalText(r.value) : undefined;
 }
 
-// A literal type's base type, a pattern's string, or the type itself.
-function baseOf(typing: Ref<Typing>, t: Type): Type {
-  if (typeof t !== "string" && typing.kindOf(t) === "pattern") return "string";
-  if (literalOf(typing, t) === undefined) return t;
-  return typing.baseOf(t as LiteralType);
-}
-
 export class Conversions<H extends Slots> {
   host: Mut<H>;
 
@@ -1336,7 +1329,7 @@ export class Conversions<H extends Slots> {
     }
     if (this.blockOf(bType) !== undefined && aType !== bType)
       return this.equals(b, bType, a, aType);
-    const bBase = baseOf(this.host.tables.typing, bType);
+    const bBase = this.host.tables.typing.plainOf(bType);
     if (this.isUnion(aType)) {
       // An unknown holds JavaScript's numbers, which are equal across the kinds Fish has.
       const unknown =
@@ -1369,10 +1362,16 @@ export class Conversions<H extends Slots> {
       for (let i: usize = 0; i < u.members.length; i++) {
         const m = u.members[i]!;
         const part = this.arm(u, i, a, aType as UnionType);
+        const mBase = this.host.tables.typing.plainOf(m);
         const numbers =
-          unknown && isNumeric(m) && isNumeric(bBase) && m !== bBase;
+          unknown && isNumeric(mBase) && isNumeric(bBase) && mBase !== bBase;
         const made = numbers
-          ? this.sameNumber(part, m, other, bBase)
+          ? this.sameNumber(
+              literalOf(this.host.tables.typing, m) ?? part,
+              mBase,
+              other,
+              bBase,
+            )
           : this.equals(part, m, b, bType);
         this.armDone(u, "boolean", made);
       }
@@ -1391,7 +1390,7 @@ export class Conversions<H extends Slots> {
     const bLiteral = literalOf(this.host.tables.typing, bType);
     if (aLiteral !== undefined && bLiteral !== undefined)
       return String(this.sameLiteral(aType, bType));
-    const aBase = baseOf(this.host.tables.typing, aType);
+    const aBase = this.host.tables.typing.plainOf(aType);
     if (aBase === bBase && compound(this.host.tables.typing, aType))
       return this.host.deep(a, b, aType);
     if (aBase !== bBase || typeof aBase !== "string") return "false";
@@ -1454,7 +1453,7 @@ export class Conversions<H extends Slots> {
       if (text === undefined) continue;
       if (
         seen.includes(text) ||
-        members.includes(baseOf(this.host.tables.typing, m))
+        members.includes(this.host.tables.typing.plainOf(m))
       )
         return false;
       seen.push(text);
@@ -1775,10 +1774,11 @@ export class Conversions<H extends Slots> {
       const kept =
         this.isUnion(to) &&
         this.host.tables.typing.membersFor(member, to as UnionType).length > 0;
-      const number = isNumeric(member) && member !== "f64" && !kept;
+      const plain = this.host.tables.typing.plainOf(member);
       let made: string;
-      if (number) {
-        const double = this.asDouble(part, member);
+      if (isNumeric(plain) && plain !== "f64" && !kept) {
+        const held = this.convert(part, member, plain);
+        const double = this.asDouble(held, plain);
         made = this.convert(double, "f64", to);
       } else made = this.convert(part, member, to);
       this.host.emit(`store ${this.ll(to)} ${made}, ptr ${result}`);

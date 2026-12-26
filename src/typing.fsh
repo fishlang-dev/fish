@@ -4931,8 +4931,16 @@ export class Typing {
     this.recordsChanged();
   }
 
+  // The string, number or boolean a literal or a template literal type's string is, or the type itself.
+  plainOf(this: Ref<this>, t: Type): Type {
+    const kind = this.kindOf(t);
+    if (kind === "pattern") return "string";
+    return kind === "literal" ? this.baseOf(t as LiteralType) : t;
+  }
+
   // Whether an `unknown` holding a `member` gives it where a `to` is read, after narrowing: as
-  // itself, as a class it extends, or, for a number, as JavaScript's `number`, an f64.
+  // itself, as a class it extends, or, for a number, as JavaScript's `number`, an f64. An enum's
+  // member or a template literal type's string is what it is written with.
   unknownGives(this: Mut<this>, member: Type, to: Type): boolean {
     if (
       member === to ||
@@ -4941,9 +4949,13 @@ export class Typing {
     )
       return true;
     const r = this.recOf(to);
-    return (
-      r?.kind === "union" && r.members.some((m) => this.unknownGives(member, m))
-    );
+    if (
+      r?.kind === "union" &&
+      r.members.some((m) => this.unknownGives(member, m))
+    )
+      return true;
+    const plain = this.plainOf(member);
+    return plain !== member && this.unknownGives(plain, to);
   }
 
   private unknownId?: UnknownType;

@@ -351,3 +351,102 @@ function main() {
   const u = JSON.parse<unknown>("1")
 }
 // error: unknown_type_json_parse.fsh:2:24: error[E0509]: 'JSON.parse' can't read into an 'unknown'
+// case: unknown_type_enum_string
+// An enum's member in an unknown reads as the string it is, wherever it came from.
+enum Level { Low = "low", High = "high" }
+const enum Mode { Fast = "fast", Slow = "slow" }
+function kept(v: unknown): string {
+  if (typeof v === "string") return `${v} ${v.length} ${v.toUpperCase()}`
+  return typeof v
+}
+function lent(v: Ref<unknown>): string {
+  if (typeof v === "string") return "lent " + v
+  return typeof v
+}
+function boxed<T>(v: T): string {
+  return kept(v)
+}
+class Alarm {
+  constructor(public level: Level) {}
+}
+function main() {
+  const level: Level = Level.High
+  const levels: Level[] = [Level.High, Level.Low]
+  const alarm = new Alarm(Level.Low)
+  const pair: [Level, Mode] = [Level.High, Mode.Slow]
+  const byName = new Map<string, Level>([["a", Level.High]])
+  console.log(kept(level), lent(level))
+  console.log(kept(levels[1]), lent(levels[0]))
+  console.log(kept(alarm.level), lent(alarm.level))
+  console.log(kept(pair[1]), lent(pair[0]))
+  const found = byName.get("a")
+  if (found !== undefined) console.log(kept(found), lent(found))
+  console.log(boxed(level), levels.map((l) => lent(l)).join())
+  const held: unknown[] = [Level.Low, Mode.Fast]
+  for (const h of held) console.log(lent(h), typeof h)
+  console.log(held, JSON.stringify(held))
+}
+// expect: high 4 HIGH lent high
+// expect: low 3 LOW lent high
+// expect: low 3 LOW lent low
+// expect: slow 4 SLOW lent high
+// expect: high 4 HIGH lent high
+// expect: high 4 HIGH lent high,lent low
+// expect: lent low string
+// expect: lent fast string
+// expect: [ 'low', 'fast' ] ["low","fast"]
+// case: unknown_type_enum_number
+// A number enum's member reads as an f64, as any other number does, and equals one of any kind.
+enum Code { Ok = 0, Lost = -3, Teapot = 418 }
+function next(v: unknown): string {
+  if (typeof v === "number") return `${v} ${v + 0.5}`
+  return typeof v
+}
+function lent(v: Ref<unknown>): string {
+  if (typeof v === "number") return `lent ${v}`
+  return typeof v
+}
+function same(v: Ref<unknown>, f: f64, u: u8): string {
+  return `${v === 418} ${v === f} ${v === u} ${v === Code.Teapot} ${v === "418"}`
+}
+function main() {
+  const codes: Code[] = [Code.Ok, Code.Lost, Code.Teapot]
+  for (const c of codes) console.log(next(c), lent(c), same(c, 418.0, 0))
+  console.log(lent(codes[2]))
+}
+// expect: 0 0.5 lent 0 false false true false false
+// expect: -3 -2.5 lent -3 false false false false false
+// expect: 418 418.5 lent 418 true true false true false
+// expect: lent 418
+// case: unknown_type_enum_predicate
+// A predicate naming the plain type holds for an enum's member too.
+enum Level { Low = "low", High = "high" }
+enum Code { Ok = 1, Lost = 2 }
+function isText(v: Ref<unknown>): v is string {
+  return typeof v === "string"
+}
+function isCode(v: Ref<unknown>): v is Code {
+  return typeof v === "number"
+}
+function isPlain(v: Ref<unknown>): v is string | number {
+  return typeof v === "string" || typeof v === "number"
+}
+function text(v: unknown): string {
+  return isText(v) ? "text " + v : "other"
+}
+function code(v: unknown): string {
+  if (isCode(v)) return v === Code.Lost ? "lost" : "ok"
+  return "other"
+}
+function plain(v: unknown): string {
+  if (!isPlain(v)) return "other"
+  return typeof v === "string" ? "text " + v : `number ${v + 0.5}`
+}
+function main() {
+  console.log(text(Level.High), text(Code.Lost))
+  console.log(code(Level.High), code(Code.Lost), code(Code.Ok))
+  console.log(plain(Level.Low), plain(Code.Lost))
+}
+// expect: text high other
+// expect: other lost ok
+// expect: text low number 2.5
