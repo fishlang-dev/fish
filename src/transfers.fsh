@@ -185,8 +185,9 @@ export class Transfers<H extends CodegenHost> {
     held: Ref<{ slot: string; type: Type }[]>,
     hooks: Ref<Hooks<H>>,
   ): void {
-    const padding = this.host.padding;
+    const { padding, leavingNow } = this.host;
     this.host.padding = true;
+    this.host.leavingNow = true;
     let thrown = caught;
     let kept = "";
     if (hooks.after !== undefined || hooks.unwound !== undefined) {
@@ -211,6 +212,7 @@ export class Transfers<H extends CodegenHost> {
     }
     this.drop(0);
     this.host.padding = padding;
+    this.host.leavingNow = leavingNow;
     if (kept !== "") {
       thrown = this.host.temp();
       this.host.emit(`${thrown} = load { ptr, i32 }, ptr ${kept}`);

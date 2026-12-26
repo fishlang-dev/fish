@@ -199,6 +199,7 @@ import {
   GIVEN_SENT,
   GIVEN_SENT_HAS,
   FRAME_AT,
+  HELD_TEMPORARIES,
   KEPT_SUBJECT,
   LOOP_OWN,
   idOf,
@@ -719,6 +720,7 @@ function frameOf(
   // body is lent from.
   let matches = new NodeMap<Expr, usize>();
   let met: Kept[] = [];
+  let reading = false;
   keptIn(
     tables.arenas.instanceOf(id).locals,
     {
@@ -819,6 +821,13 @@ function frameOf(
     }
     if (e.kind !== "match") continue;
     const outside = concrete === true && lendsWhilePaused(tables, id, e);
+    const held = temporariesOf(tables, id, e.subject);
+    if (held.length > 0) {
+      const of = held.length === 1 ? held[0]! : tables.typing.tupleType(held);
+      const type = tables.typing.blockType("Held", of);
+      if (tables.typing.readsWhenDropped(type)) reading = true;
+      fields.push({ name: HELD_TEMPORARIES, type });
+    }
     const inst = tables.arenas.instanceOf(id);
     const subject = fields.length;
     const type = inst.coercions.get(e.subject) ?? inst.types.get(e.subject)!;
@@ -827,12 +836,20 @@ function frameOf(
         ? { name: KEPT_SUBJECT, type: tables.typing.arrayType(type) }
         : { name: "match", type },
     );
+    if (tables.typing.readsWhenDropped(type)) reading = true;
     const gives = inst.types.get(e);
     if (gives !== undefined && gives !== "void" && gives !== "never")
       fields.push({ name: "given", type: gives });
     matches.set(e, subject);
   }
   const made = tables.typing.rec(generator);
+  // A generator that moved finds what its matches' disposers read by resuming, so one dropped
+  // resumes to leave, as one stopped inside a `try` with a `finally` does.
+  if (reading && made.kind === "generator" && made.async !== true)
+    tables.typing.setRec(generator as GeneratorType, {
+      ...made,
+      finalizes: true as const,
+    });
   // A generator moves between `next()` calls, taking along a loop's reference to a fixed array it
   // holds, and a variable's into one or into the object it owns as `this`; an async one's frame
   // stays where it is, and a copy of it takes them along.
@@ -991,6 +1008,44 @@ function lendsWhilePaused(
     }
   }
   return false;
+}
+
+// Every type a temporary made for a match's subject may have, the subject itself aside.
+function temporariesOf(
+  tables: Mut<Tables>,
+  id: InstanceId,
+  subject: Ref<Expr>,
+): Type[] {
+  let within: Expr[] = [];
+  walkWhile({ of: "expr", node: cloneExpr(subject) }, (n) => {
+    if (n.of === "stmt" && n.node.kind === "function") return false;
+    if (n.of !== "expr") return true;
+    within.push(cloneExpr(n.node));
+    return n.node.kind !== "arrow" && n.node.kind !== "function";
+  });
+  const inst = tables.arenas.instanceOf(id);
+  let found: Type[] = [];
+  for (const e of within) {
+    const [type, to] = [inst.types.get(e), inst.coercions.get(e)];
+    if (e.id === subject.id && to === undefined) continue;
+    const own = made(
+      tables.typing,
+      inst.types,
+      inst.coercions,
+      inst.calls,
+      inst.copiesOut,
+      tables.computed,
+      tables.jsMembers,
+      tables.jsStatics,
+      tables.jsExports,
+      tables.rewrites,
+      cloneExpr(e),
+    );
+    for (const t of [own ? type : undefined, to])
+      if (t !== undefined && !found.includes(t) && needsDrop(tables.typing, t))
+        found.push(t);
+  }
+  return found;
 }
 
 // Whether a match or one arm of it pauses, outside the functions written in it.

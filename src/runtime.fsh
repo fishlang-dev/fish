@@ -158,6 +158,7 @@ export const RUNTIME = [
   "declare void @fsh_rt_rc_write_end(ptr)",
   "declare ptr @fsh_rt_semaphore_new(i64)",
   "declare void @fsh_rt_block_retain(ptr)",
+  "declare void @fsh_rt_held_release(ptr)",
   "declare void @fsh_rt_semaphore_release(ptr)",
   "declare i64 @fsh_rt_semaphore_available(ptr)",
   "declare i32 @fsh_rt_semaphore_acquire(ptr, i64, ptr, ptr, ptr)",
