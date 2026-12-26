@@ -712,6 +712,13 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     }
     this.pausesApart(parts, topics);
     list.splice(i as i64, 1);
+    // Nothing after a statement can name what it held, so that is dropped as the statement ends.
+    if (name !== undefined && s.kind === "expr") {
+      const id = nextId(this.host.cx.tables.ids);
+      const { start, end } = s;
+      const body = parts.splice(0);
+      parts.push({ id, kind: "block", body, start, end });
+    }
     let at = i;
     while (parts.length > 0) list.splice(at++ as i64, 0, parts.shift()!);
     return true;

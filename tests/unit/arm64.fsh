@@ -519,3 +519,50 @@ test("tail calls and an i128's bits come out of the native backend as clang give
     text(run.stderr),
   );
 });
+
+// The error a throwing subject leaves its `finally` lives outside the block the paused match keeps.
+const PAUSED_FINALLY = `
+function size(s: Ref<string>, bad: boolean): i64 throws Error {
+  if (bad) throw new Error("bad size");
+  return s.length as i64;
+}
+async function go(bad: boolean): Promise<i64> throws Error {
+  try {
+    match (size("a".repeat(3), bad)) {
+      case n => {
+        await sleep(1);
+        console.log("arm", n);
+      },
+    };
+  } finally {
+    console.log("finally");
+  }
+  return 1;
+}
+async function main(): Promise<void> throws Error {
+  console.log(await go(false));
+  try {
+    await go(true);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+`;
+
+test("a paused match whose subject throws into a finally runs with the native backend", () => {
+  if (process.platform !== "darwin" || process.arch !== "arm64") return;
+  const dir = scratch("fish-paused-");
+  const file = join(dir, "main.fsh");
+  try {
+    writeFileSync(file, PAUSED_FINALLY);
+  } catch (e) {
+    assert(false, `can't write ${file}: ${e.message}`);
+  }
+  const run = spawnSync(fishcPath(), ["run", file, "--backend", "native"]);
+  removed(dir);
+  same(
+    text(run.stdout),
+    "arm 3\nfinally\n1\nfinally\nbad size\n",
+    text(run.stderr),
+  );
+});

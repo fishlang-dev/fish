@@ -445,6 +445,9 @@ export const FRAME_AT = "frame at";
 // The frame field owning a match's subject kept outside the frame, as the one element of an array.
 export const KEPT_SUBJECT = "kept subject";
 
+// The frame field, just before a match's subject, owning the temporaries made for that subject.
+export const HELD_TEMPORARIES = "held temporaries";
+
 // The frame field of a value made by a loop's choice of what to run over, which the loop owns. A
 // loop's come after its position, in the order `Places.given` finds them.
 export const LOOP_OWN = "loop own";
@@ -1172,6 +1175,8 @@ export type DynType = Brand<usize, "dyn">;
 // A FileDescriptor is an open file's descriptor, closed when its last count goes.
 // A TaskGroup is the handle a `taskGroup` closure spawns through, and a TaskScope the awaiter's
 // handle to the same block, whose drop before the group is over aborts the group's signal.
+// `Held`, which no program names, owns the temporaries a match's subject was made from while its
+// arms pause: `of` holds each type they may have.
 export type BlockRecord = {
   kind: "block";
   which:
@@ -1189,7 +1194,8 @@ export type BlockRecord = {
     | "JsValue"
     | "FileDescriptor"
     | "TaskGroup"
-    | "TaskScope";
+    | "TaskScope"
+    | "Held";
   of: Type;
   fields: Field[];
 };
@@ -2316,7 +2322,11 @@ export class Typing {
       } else if (r.kind === "map") {
         stack.push(r.value);
         stack.push(r.key);
-      } else if (r.kind === "interior" || r.kind === "recursive")
+      } else if (
+        r.kind === "interior" ||
+        r.kind === "recursive" ||
+        (r.kind === "block" && r.which === "Held")
+      )
         stack.push(r.of);
       else if (r.kind === "class") {
         if (r.base !== undefined) stack.push(r.base);
@@ -2358,7 +2368,7 @@ export class Typing {
           (r.kind === "shared" && r.which === "shared") ||
           r.kind === "dyn" ||
           r.kind === "interior" ||
-          (r.kind === "block" && r.which !== "Permit")
+          (r.kind === "block" && r.which !== "Permit" && r.which !== "Held")
         );
       }),
     );
@@ -5973,7 +5983,7 @@ export class Typing {
         r.kind === "brand" ||
         r.kind === "regex" ||
         r.kind === "pointer" ||
-        (r.kind === "block" && r.which !== "Channel");
+        (r.kind === "block" && r.which !== "Channel" && r.which !== "Held");
     this.settled.set(t, found);
     return found;
   }
@@ -6130,7 +6140,7 @@ export class Typing {
     if (
       r.kind === "interior" ||
       r.kind === "shared" ||
-      (r.kind === "block" && r.which === "Channel")
+      (r.kind === "block" && (r.which === "Channel" || r.which === "Held"))
     ) {
       const rep = this.replaced(r.of, swap);
       const of = this.heldArgument(rep);
@@ -6139,7 +6149,7 @@ export class Typing {
         ? this.interiorType(r.which, of)
         : r.kind === "shared"
           ? this.sharedType(of, r.which)
-          : this.blockType("Channel", of);
+          : this.blockType(r.which, of);
     }
     if (r.kind === "variant") {
       const args = r.args.map((a) => {
@@ -7357,8 +7367,8 @@ export class Typing {
     // A JS handle shows the shape its declaration gives it.
     // A package's shape is shown by the name the package gives it, not the one linking gave it.
     if (r.kind === "block")
-      return r.which === "Channel"
-        ? `Channel<${this.show(r.of)}>`
+      return r.which === "Channel" || r.which === "Held"
+        ? `${r.which}<${this.show(r.of)}>`
         : r.which === "JsValue" && r.of !== "void"
           ? this.show(r.of).replace(/-fsh\d+/g, "")
           : r.which;

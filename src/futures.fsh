@@ -164,7 +164,10 @@ export class Futures<H extends CodegenHost> {
     const at = this.host.finallies.length - 1;
     let slot = this.host.finallies[at]!.slots.get(key)?.slot;
     if (slot === undefined || slot === "") {
+      const outer = this.host.leavingNow;
+      this.host.leavingNow = true;
       slot = this.host.alloca(this.host.llvm(type));
+      this.host.leavingNow = outer;
       this.host.finallies[at]!.slots.set(key, { slot, type });
     }
     this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${slot}`);
@@ -362,6 +365,18 @@ export class Futures<H extends CodegenHost> {
     to: Type,
     site: Span | undefined = undefined,
   ): void {
+    const outer = this.host.leavingNow;
+    this.host.leavingNow = true;
+    this.leaves(error, to, site);
+    this.host.leavingNow = outer;
+  }
+
+  private leaves(
+    this: Mut<this>,
+    error: string,
+    to: Type,
+    site: Span | undefined,
+  ): void {
     // The innermost `finally`, when there is one; with none, `at` is never read.
     const at =
       this.host.finallies.length > 0 ? this.host.finallies.length - 1 : 0;
@@ -373,14 +388,17 @@ export class Futures<H extends CodegenHost> {
       : this.host.handlers.length > 0
         ? this.host.handlers[this.host.handlers.length - 1]!.floor
         : 0;
-    let reversed = this.host.pending.slice(kept as i64);
-    reversed.reverse();
-    for (const p of reversed) {
-      const v = this.transfers().released(p);
-      this.host.dispose(v, p.type);
-    }
+    const handler = this.host.handlers.at(-1);
+    const depth = toRegion
+      ? this.host.finallies[at]!.depth
+      : (handler?.depth ?? 0);
+    // Taken off as each is dropped, since a drop after it that panics can't reach it, then put back
+    // for the code this way out skips.
+    const pending = this.host.pending.map((p) => ({ ...p }));
+    this.transfers().settle(kept);
+    this.transfers().drop(depth);
+    this.host.pending = pending;
     if (toRegion) {
-      this.transfers().drop(this.host.finallies[at]!.depth);
       const kept = this.stash("error", to, error);
       this.exit("error", {
         how: "error",
@@ -391,8 +409,6 @@ export class Futures<H extends CodegenHost> {
       });
       return;
     }
-    const handler = this.host.handlers.at(-1);
-    this.transfers().drop(handler?.depth ?? 0);
     if (handler !== undefined) {
       this.host.emit(
         `store ${this.host.llvm(to)} ${error}, ptr ${handler.slot}`,

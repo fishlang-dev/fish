@@ -50,6 +50,7 @@ import {
   GIVEN_SENT,
   GIVEN_SENT_HAS,
   FRAME_AT,
+  HELD_TEMPORARIES,
   KEPT_SUBJECT,
   LOOP_OWN,
   LIVE,
@@ -317,6 +318,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         resumes: string[];
         start: string;
         done: string;
+        held: Map<usize, string[]>;
       }
     | undefined;
   framed: Set<string>;
@@ -333,6 +335,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   spills: { slot: string; type: Type; v: string }[];
   // Whether a landing pad is being emitted, where a drop that panics doesn't unwind again.
   padding: boolean;
+  leavingNow: boolean;
   // While `drop` runs (`padSharing`), the one landing pad its drops branch to, once one needs it, and
   // each pad that reaches it.
   padSharing: boolean;
@@ -576,6 +579,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     // Receivers copied into slots for owning methods, whose leftovers drop after the call.
     this.spills = [];
+    this.leavingNow = false;
     this.padding = false;
     this.padSharing = false;
     this.sharedPad = "";
@@ -1000,6 +1004,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
                 resumes: [],
                 start: this.label(),
                 done: this.label(),
+                held: new Map(),
               }
             : undefined;
         // A generator's variables, and its loops' state, are fields of the frame each `next()` is
@@ -1053,6 +1058,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           const matches2 = this.inst(instance).frame!.matches;
           for (const [e, i] of matches2) {
             field(this, `%match${i}`, i);
+            if (frameFields[i - 1]!.name === HELD_TEMPORARIES)
+              field(this, `%match${i - 1}`, i - 1);
             if (e.kind !== "match") continue;
             const gives = this.typeAt(e);
             if (gives !== undefined && gives !== "void" && gives !== "never")
@@ -2004,6 +2011,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     for (let i: usize = 0; i < fields.length; i++) {
       const type = fields[i]!.type;
       if (given.includes(fields[i]!.name) || typeof type === "string") continue;
+      if (fields[i]!.name === HELD_TEMPORARIES) {
+        const moves = this.resuming!.held.get(i);
+        if (moves !== undefined) for (const line of moves) lines.push(line);
+        continue;
+      }
       if (fields[i]!.name !== KEPT_SUBJECT) {
         this.shiftIn(type, frame, "%frame", `i32 0, i32 ${i}`, lines, within);
         continue;
@@ -2030,6 +2042,35 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     lines.push(`  br label %${kept}`);
     lines.push(`${kept}:`);
     for (const line of lines) this.allocas.push(line);
+  }
+
+  // The temporaries the frame's field `i` holds are each a `type` in the field `at` of a block of
+  // type `whole`: leaves `relocateFrame` the lines moving the references their disposers may read.
+  relocateHeld(
+    this: Mut<this>,
+    i: usize,
+    whole: string,
+    parts: Ref<{ type: Type; at: usize }[]>,
+  ): void {
+    const late = parts.filter((p) =>
+      this.tables.typing.readsWhenDropped(p.type),
+    );
+    if (late.length === 0) return;
+    const block = `%frame.temporaries${i}`;
+    const [some, none] = [this.label(), this.label()];
+    let lines = [
+      `  ${block}.at = getelementptr ${this.resuming!.frame}, ptr %frame, i32 0, i32 ${i}`,
+      `  ${block} = load ptr, ptr ${block}.at`,
+      `  ${block}.made = icmp ne ptr ${block}, null`,
+      `  br i1 ${block}.made, label %${some}, label %${none}`,
+      `${some}:`,
+    ];
+    let within: Type[] = [];
+    for (const { type, at } of late)
+      this.shiftIn(type, whole, block, `i32 0, i32 ${at}`, lines, within);
+    lines.push(`  br label %${none}`);
+    lines.push(`${none}:`);
+    if (this.resuming !== undefined) this.resuming.held.set(i, lines);
   }
 
   // Moves the reference at `path` in the `of` at `base` by as much as the frame moved, when it
@@ -2878,7 +2919,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   alloca(this: Mut<this>, type: string): string {
-    const slot = this.temp();
+    const slot = this.leavingNow ? `${this.temp()}.left` : this.temp();
     this.allocas.push(`  ${slot} = alloca ${type}`);
     return slot;
   }

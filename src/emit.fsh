@@ -129,6 +129,7 @@ export interface CodegenHost extends PrintHost {
         resumes: string[];
         start: string;
         done: string;
+        held: Map<usize, string[]>;
       }
     | undefined;
   framed: Set<string>;
@@ -139,6 +140,9 @@ export interface CodegenHost extends PrintHost {
   arms: NodeMap<Stmt, { slot: string; type: Type } | undefined>;
   scopes: Scope[];
   spills: { slot: string; type: Type; v: string }[];
+  // Whether the code being emitted unwinds. Its slots, and those a `finally` reads, are used after
+  // the temporaries of a paused match are dropped, so aren't kept in the block with them.
+  leavingNow: boolean;
   padding: boolean;
   padSharing: boolean;
   sharedPad: string;
@@ -272,6 +276,12 @@ export interface CodegenHost extends PrintHost {
   // Sets aside the instructions of the function being emitted, keeping what it has pending and
   // its scopes, while a helper with no values of its own is made.
   setAsideBody(this: Mut<this>): Emission;
+  relocateHeld(
+    this: Mut<this>,
+    i: usize,
+    whole: string,
+    parts: Ref<{ type: Type; at: usize }[]>,
+  ): void;
   takeUpBody(this: Mut<this>, saved: Emission): void;
   // Starts an empty function in place of the one being emitted.
   startFresh(this: Mut<this>): void;
@@ -1143,6 +1153,7 @@ export const RELEASES = new Map<string, string>([
   ["FileDescriptor", "fsh_rt_fd_release"],
   ["TaskGroup", "fsh_rt_group_release"],
   ["TaskScope", "fsh_rt_group_drop"],
+  ["Held", "fsh_rt_held_release"],
 ]);
 
 // What a Rust call's argument leaves to give up once the call returns: an owned value dropped,

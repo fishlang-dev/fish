@@ -647,6 +647,19 @@ void fsh_rt_block_retain(int64_t *block) {
   if (block) __atomic_fetch_add(block, 1, __ATOMIC_RELAXED);
 }
 
+// The temporaries a match's subject was made from, kept while its arms pause: a count, the function
+// dropping them, NULL until all are made, then the temporaries.
+typedef struct {
+  int64_t count;
+  void (*drop)(void *);
+} fsh_temporaries;
+
+void fsh_rt_held_release(fsh_temporaries *h) {
+  if (!h || __atomic_sub_fetch(&h->count, 1, __ATOMIC_ACQ_REL) > 0) return;
+  if (h->drop) h->drop(h);
+  fsh_rt_free(h);
+}
+
 void fsh_rt_semaphore_release(fsh_semaphore *s) {
   if (!s || __atomic_sub_fetch(&s->count, 1, __ATOMIC_ACQ_REL) > 0) return;
   fsh_waiters_free(&s->waiting);

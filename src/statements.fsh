@@ -13,6 +13,8 @@ import {
   GIVEN_RETURN,
   GIVEN_SENT,
   GIVEN_SENT_HAS,
+  type Field,
+  HELD_TEMPORARIES,
   KEPT_SUBJECT,
   isLock,
   integerInfo,
@@ -64,6 +66,20 @@ import { captured, counting, lending, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
+
+// Where a match whose arms pause began evaluating its subject: its frame field for the temporaries
+// made there, the line of the body to make their block at, and what was there before them.
+type Holding = {
+  field: usize;
+  slot: string;
+  at: usize;
+  allocas: usize;
+  pending: usize;
+};
+
+// A stack slot, but for one a landing pad keeps what it caught in, which other pads share.
+const STACK_SLOT = /^  (%t\d+) = alloca (?!\{ ptr, i32 \}$)(.+)$/;
+const ZEROED_SLOT = /^  store .+ zeroinitializer, ptr (%t\d+)$/;
 
 // What a pattern is tested against: its value, where that lives if it has a place, and what the
 // place is stored as where that is a wider union.
@@ -1979,21 +1995,23 @@ export class Statements<H extends CodegenHost> {
       kept !== undefined &&
       this.host.tables.typing.rec(this.host.resuming!.type).frame[kept]!
         .name === KEPT_SUBJECT;
+    const holding = kept !== undefined ? this.startHolding(kept) : undefined;
     if (outside) {
-      const read = this.keptSubject(e.subject, kept!);
+      const read = this.keptSubject(e.subject, kept!, holding);
       subject = read.v;
       at = read.at;
     } else if (owning) {
       subject = this.host.value(e.subject, true);
+      if (kept !== undefined) this.holdTemporaries(holding);
       at =
         kept !== undefined
           ? `%match${kept}`
           : this.host.alloca(this.host.llvm(type));
       this.transfers().own(at, type);
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
-      if (kept !== undefined) this.transfers().settle();
     } else {
       const read = this.subjectRead(e.subject);
+      if (kept !== undefined) this.holdTemporaries(holding);
       subject = read.v;
       at = read.at;
       whole = read.whole;
@@ -2299,9 +2317,11 @@ export class Statements<H extends CodegenHost> {
     this: Mut<this>,
     e: Ref<Expr>,
     field: usize | undefined,
+    holding?: Holding,
   ): Subject {
     const type = this.host.valueType(e);
     const v = this.transfers().owned(e);
+    if (holding !== undefined) this.holdTemporaries(holding);
     let at: string;
     if (field !== undefined) {
       const held = this.host.tables.typing.arrayType(type);
@@ -2314,6 +2334,104 @@ export class Statements<H extends CodegenHost> {
     this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${at}`);
     this.transfers().settle();
     return { v, at, whole: undefined };
+  }
+
+  // Before a match whose arms pause evaluates its subject: marks where the block keeping the
+  // subject's temporaries would be made, and has the match drop it after the subject.
+  private startHolding(this: Mut<this>, kept: usize): Holding | undefined {
+    const frame = this.host.tables.typing.rec(this.host.resuming!.type).frame;
+    const field: Ref<Field> = frame[kept - 1]!;
+    if (field.name !== HELD_TEMPORARIES) return undefined;
+    const slot = `%match${kept - 1}`;
+    this.transfers().own(slot, field.type);
+    this.host.body.push("  ;");
+    return {
+      field: kept - 1,
+      slot,
+      at: this.host.body.length - 1,
+      allocas: this.host.allocas.length,
+      pending: this.host.pending.length,
+    };
+  }
+
+  // Moves the temporaries a match's subject was made from into a block its frame keeps, since a
+  // pause leaves the stack behind. The stack slots they were made with move there too: a temporary
+  // or the subject may point at one.
+  private holdTemporaries(this: Mut<this>, from: Holding | undefined): void {
+    if (from === undefined) {
+      this.transfers().settle();
+      return;
+    }
+    const made = this.host.pending
+      .splice(from.pending as i64)
+      .filter((p) => this.host.needsDrop(p.type));
+    if (made.length === 0) return;
+    let slots: string[] = [];
+    for (const p of made) {
+      const type = this.host.llvm(p.type);
+      // An unwind may have given it a slot that stays on the stack.
+      const slot = p.home === true ? p.slot! : this.host.alloca(type);
+      if (p.home !== true) this.host.emit(`store ${type} ${p.v}, ptr ${slot}`);
+      slots.push(slot);
+    }
+    const block = this.host.temp();
+    let stays = new Set<string>();
+    for (const scope of this.host.scopes)
+      for (const h of scope.held) stays.add(h.slot);
+    let fields = ["i64", "ptr"];
+    let places = new Map<string, usize>();
+    let moved: string[] = [];
+    let left: string[] = [];
+    for (const line of this.host.allocas.splice(from.allocas as i64)) {
+      const slot = STACK_SLOT.exec(line);
+      const zeroed = ZEROED_SLOT.exec(line);
+      if (slot !== null && !stays.has(slot[1]!)) {
+        places.set(slot[1]!, fields.length);
+        fields.push(slot[2]!);
+      } else if (zeroed !== null && places.has(zeroed[1]!)) moved.push(line);
+      else left.push(line);
+    }
+    for (const line of left) this.host.allocas.push(line);
+    const whole = `{ ${fields.join(", ")} }`;
+    let lines = [
+      `  ${block} = call ptr @fsh_rt_alloc(i64 ${this.host.sizeOf(whole)})`,
+      `  store { i64, ptr } { i64 1, ptr null }, ptr ${block}`,
+      `  store ptr ${block}, ptr ${from.slot}`,
+    ];
+    for (const [slot, i] of places)
+      lines.push(
+        `  ${slot} = getelementptr ${whole}, ptr ${block}, i32 0, i32 ${i}`,
+      );
+    this.host.body[from.at] = [...lines, ...moved].join("\n");
+    const parts = made.map((p, i) => ({
+      type: p.type,
+      at: places.get(slots[i as usize]!)!,
+    }));
+    this.host.relocateHeld(from.field, whole, parts);
+    const described = parts
+      .map((p) => `${p.at} ${this.host.tables.typing.described(p.type)}`)
+      .join(", ");
+    const owner = `${whole} ${parts.map((p) => `${p.at} ${this.host.tables.typing.keyId(p.type)}`).join(", ")}`;
+    const known = this.host.glueByShape.get(`held ${owner}`);
+    const name =
+      known ?? `@fsh.held.${this.host.stableId("held", described, owner)}`;
+    if (known === undefined) {
+      this.host.glueByShape.set(`held ${owner}`, name);
+      this.dynamic().thunk(name, "void", (cg) => {
+        for (const { type, at } of parts) {
+          const slot = cg.temp();
+          cg.emit(`${slot} = getelementptr ${whole}, ptr %p, i32 0, i32 ${at}`);
+          cg.pending.push({ v: slot, type, slot, home: true });
+        }
+        new Transfers(cg).settle(0);
+        cg.emit("ret void");
+      });
+    }
+    const drop = this.host.temp();
+    this.host.emit(
+      `${drop} = getelementptr { i64, ptr }, ptr ${block}, i32 0, i32 1`,
+    );
+    this.host.emit(`store ptr ${name}, ptr ${drop}`);
   }
 
   // A value tested where it has no place of its own.
