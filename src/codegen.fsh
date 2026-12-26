@@ -108,6 +108,7 @@ import {
   partEnd,
   partStart,
   tookNotes,
+  type FloatEquality,
   type SqlSchemaFile,
   type Started,
   type Tables,
@@ -366,8 +367,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   glueByShape: Map<string, string>;
   comparers: TypeMap<Type, string>;
   sameComparers: TypeMap<Type, string>;
-  // Set while an `Object.is` or `isDeepStrictEqual` compares: floats compare as SameValue does.
-  sameValue: boolean;
+  zeroComparers: TypeMap<Type, string>;
+  // How the comparison being emitted takes floats.
+  floats: FloatEquality;
   lending = false;
   reading = false;
   // While an expression lent as a copy across a pause is evaluated: the frame field of the buffer
@@ -633,7 +635,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // The function comparing two values of each compound type, made once.
     this.comparers = new TypeMap<Type, string>();
     this.sameComparers = new TypeMap<Type, string>();
-    this.sameValue = false;
+    this.zeroComparers = new TypeMap<Type, string>();
+    this.floats = "eq";
 
     this.jsonWriters = new TypeMap<Type, string>();
 

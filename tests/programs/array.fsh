@@ -614,6 +614,53 @@ function main() {
   const fs = [1.0, nan, -0.0];
   console.log(fs.includes(nan), fs.indexOf(nan), fs.includes(0.0), fs.indexOf(0.0), fs.includes(1.0, 1), fs.includes(nan, -2));
 }
+// case: array_includes_nan_union
+// expect: true -1 -1 true true false
+// expect: true true true true -1
+// expect: true true false -1
+// expect: true true true false
+// NaN is found in a union, an unknown, a fixed array and an object as it is in a plain array of
+// floats, while indexOf and === never find it.
+type P = { a: f64 };
+function main() {
+  const nan: f64 = 0.0 / 0.0;
+  const narrow: f32 = 0.0 / 0.0;
+  const one: i64 = 1;
+  const xs: (f64 | i64 | null)[] = [one, nan, -0.0];
+  console.log(xs.includes(nan), xs.indexOf(nan), xs.lastIndexOf(nan), xs.includes(0.0), xs.includes(1.0), xs.includes(null));
+  const mixed: (f32 | f64)[] = [narrow];
+  const fixed: FixedArray<f64 | null, 2> = [null, nan];
+  const any: unknown[] = ["a", nan];
+  const strings: (f64 | string)[] = ["NaN", nan];
+  console.log(mixed.includes(nan), fixed.includes(nan), any.includes(nan), strings.includes(nan), any.indexOf(nan));
+  const p: P = { a: nan };
+  const ps: P[] = [p.clone()];
+  const nested: f64[][] = [[nan]];
+  console.log(ps.includes(p), nested.includes([nan]), ps[0] === p, ps.indexOf(p));
+  const zeros: P[] = [{ a: -0.0 }];
+  console.log(zeros.includes({ a: 0.0 }), xs.includes(xs[1]), xs.includes(nan, 1), xs.includes(nan, 2));
+}
+// case: array_includes_nan_objects_release
+// mode: release
+// expect: true false true false -1
+// A release build, which may search while compiling, gives what a dev build does.
+type P = { a: f64; b: string };
+function made(a: f64): P[] { return [{ a, b: "x" }]; }
+function main() {
+  const nan: f64 = 0.0 / 0.0;
+  const ps = made(nan);
+  const zeros = made(-0.0);
+  console.log(ps.includes({ a: nan, b: "x" }), ps.includes({ a: nan, b: "y" }), zeros.includes({ a: 0.0, b: "x" }), ps.includes({ a: nan, b: "x" }, 1), ps.indexOf({ a: nan, b: "x" }));
+}
+// case: array_includes_nan_union_release
+// mode: release
+// expect: true -1 true -1
+function main() {
+  const nan: f64 = 0.0 / 0.0;
+  const xs: (f64 | null)[] = [null, nan];
+  const any: unknown[] = [nan];
+  console.log(xs.includes(nan), xs.indexOf(nan), any.includes(nan), any.indexOf(nan));
+}
 // case: array_includes_objects
 // error: 'includes' compares elements by value, which objects and instances can't do until they derive 'Eq'
 class P { n: i64; constructor(n: i64) { this.n = n; } }

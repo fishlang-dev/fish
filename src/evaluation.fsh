@@ -1,6 +1,7 @@
 import assert from "std:assert";
 import { type InstanceId, type LocalId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
+import { floatEquality } from "./compilation.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import {
   comptimeBody,
@@ -1028,11 +1029,11 @@ export class Evaluation<H extends CodegenHost> {
           x.id === e.left.id
             ? new Transfers(cg).operandBefore(x, e.right)
             : cg.value(x, false);
-        const saved = this.host.sameValue;
-        if (this.host.tables.sameValues.has(e)) this.host.sameValue = true;
+        const saved = this.host.floats;
+        this.host.floats = floatEquality(this.host.tables, e);
         const tested = new Conversions(this.host).test(e, true);
         if (tested !== undefined && tested !== "") {
-          this.host.sameValue = saved;
+          this.host.floats = saved;
           return tested;
         }
         const condition = COMPARISON.get(e.op);
@@ -1041,7 +1042,7 @@ export class Evaluation<H extends CodegenHost> {
           this.host.value(e.right, false),
         ];
         const same = this.glueCode().compareOperands(e, condition, a, b);
-        this.host.sameValue = saved;
+        this.host.floats = saved;
         return same;
       }
       // A quote is made only while compiling; one reached when the program runs panics.

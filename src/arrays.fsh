@@ -1686,34 +1686,17 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${v} = load ${t}, ptr ${slot}`);
     if (searching) {
       const hit = this.host.label();
-      let same = new Conversions(this.host).equals(
+      // `includes` finds NaN, as JavaScript's SameValueZero does; `indexOf` never does. Either may
+      // be an operand of `Object.is`, whose own comparison isn't this one.
+      const saved = this.host.floats;
+      this.host.floats = method === "includes" ? "zero" : "eq";
+      const same = new Conversions(this.host).equals(
         v,
         element,
         args[0]!,
         this.host.valueType(e.args[0]!),
       );
-      // `includes` finds NaN, as JavaScript's SameValueZero does; `indexOf` never does.
-      if (
-        method === "includes" &&
-        isFloat(this.host.tables.typing.lower(element)) &&
-        isFloat(this.host.tables.typing.lower(this.host.valueType(e.args[0]!)))
-      ) {
-        const [here, there, both, either] = [
-          this.host.temp(),
-          this.host.temp(),
-          this.host.temp(),
-          this.host.temp(),
-        ];
-        this.host.emit(`${here} = fcmp uno ${t} ${v}, ${v}`);
-        const lower2 = this.host.tables.typing.lower(
-          this.host.valueType(e.args[0]!),
-        );
-        const line2 = `${there} = fcmp uno ${this.host.llvm(lower2)} ${args[0]!}, ${args[0]!}`;
-        this.host.emit(line2);
-        this.host.emit(`${both} = and i1 ${here}, ${there}`);
-        this.host.emit(`${either} = or i1 ${same}, ${both}`);
-        same = either;
-      }
+      this.host.floats = saved;
       this.host.emit(`br i1 ${same}, label %${hit}, label %${next}`);
       this.host.startBlock(hit);
       this.host.emit(

@@ -124,8 +124,8 @@ export class Builtins<C extends Context> {
     };
   }
 
-  // `includes`, `indexOf` or `lastIndexOf` on an array whose elements compare through `equals`: the
-  // index std finds, or whether it found one.
+  // `includes`, `indexOf` or `lastIndexOf` on an array whose elements compare through `equals`,
+  // searched for by std.
   /** @throws {CompileError} */
   private equalAt(
     this: Mut<this>,
@@ -143,30 +143,17 @@ export class Builtins<C extends Context> {
             value: back ? 9223372036854775807n : 0n,
             ...at,
           };
-    const last: Expr = {
-      id: nextId(this.ctx.tables().ids),
-      kind: "bool",
-      value: back,
-      ...at,
-    };
-    const args = [cloneExpr(callee.object), cloneExpr(e.args[0]!), from, last];
-    const index = this.typedCall("array equal at", args, at);
-    const found: Expr =
-      callee.name === "includes"
-        ? {
-            id: nextId(this.ctx.tables().ids),
-            kind: "binary",
-            op: ">=",
-            left: index,
-            right: {
-              id: nextId(this.ctx.tables().ids),
-              kind: "int",
-              value: 0n,
-              ...at,
-            },
-            ...at,
-          }
-        : index;
+    let args = [cloneExpr(callee.object), cloneExpr(e.args[0]!), from];
+    const whether = callee.name === "includes";
+    if (!whether)
+      args.push({
+        id: nextId(this.ctx.tables().ids),
+        kind: "bool",
+        value: back,
+        ...at,
+      });
+    const helper = whether ? "array includes" : "array equal at";
+    const found = this.typedCall(helper, args, at);
     const made = this.expecting().become(e, found);
     return { type: this.ctx.value(made), what: `'${callee.name}'` };
   }

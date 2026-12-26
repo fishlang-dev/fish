@@ -226,6 +226,14 @@ function __arrayEqualAt<T>(
   for (; i < n; i++) if (xs[i as usize] === v) return i;
   return -1;
 }
+// Whether v is in xs from an index on, compared by value, with NaN equal to itself.
+function __arrayIncludes<T>(xs: Ref<T[]>, v: Ref<T>, from: i64): boolean {
+  const n = xs.length as i64;
+  let i = from < 0 ? n + from : from;
+  if (i < 0) i = 0;
+  for (; i < n; i++) if (__sameValueZero(xs[i as usize], v)) return true;
+  return false;
+}
 function __arrayCollect<T>(g: Generator<T>): T[] {
   let out: T[] = [];
   for (const x of g) out.push(x);

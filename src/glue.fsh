@@ -614,10 +614,10 @@ export class Glue<H extends CodegenHost> {
     const result = this.host.temp();
     if (
       isFloat(type) &&
-      this.host.sameValue &&
+      this.host.floats !== "eq" &&
       (e.op === "===" || e.op === "!==")
     ) {
-      const same = new Conversions(this.host).sameFloat(a, b, type);
+      const same = new Conversions(this.host).equalFloats(a, b, type);
       if (e.op === "===") return same;
       this.host.emit(`${result} = xor i1 ${same}, true`);
       return result;
@@ -649,14 +649,18 @@ export class Glue<H extends CodegenHost> {
   // Whether two values of one compound type are equal, part by part, through the function made
   // for the type, which a type holding itself calls again.
   deepEquals(this: Mut<this>, a: string, b: string, type: Type): string {
-    let name = this.host.sameValue
-      ? this.host.sameComparers.get(type)
-      : this.host.comparers.get(type);
+    const kind = this.host.floats;
+    let name =
+      kind === "same"
+        ? this.host.sameComparers.get(type)
+        : kind === "zero"
+          ? this.host.zeroComparers.get(type)
+          : this.host.comparers.get(type);
     if (name === undefined || name === "") {
       const described2 = this.host.tables.typing.described(type);
-      const kind = this.host.sameValue ? "same" : "eq";
       name = `@fsh.${kind}.${this.host.stableId(kind, described2, typeOwner(type))}`;
-      if (this.host.sameValue) this.host.sameComparers.set(type, name);
+      if (kind === "same") this.host.sameComparers.set(type, name);
+      else if (kind === "zero") this.host.zeroComparers.set(type, name);
       else this.host.comparers.set(type, name);
       const saved = this.host.setAside();
       const t = this.host.llvm(type);

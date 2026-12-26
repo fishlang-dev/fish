@@ -2042,6 +2042,25 @@ export class Expressions<C extends Context> implements Union<C> {
       this.value(e.args[0]!);
       return { type: "boolean", what: "'__holdsFloat'" };
     }
+    // `===` that finds NaN equal to itself, for `includes` over objects.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "__sameValueZero" &&
+      e.start >= STD_BASE &&
+      e.args.length === 2
+    ) {
+      const equality = this.ctx.tables().rewrites.replace(e, {
+        id: 0,
+        kind: "binary",
+        op: "===",
+        left: cloneExpr(e.args[0]!),
+        right: cloneExpr(e.args[1]!),
+        start: e.start,
+        end: e.end,
+      });
+      this.ctx.tables().sameZeros.addId(equality.id);
+      return { type: this.value(equality), what: "'__sameValueZero'" };
+    }
     // Milliseconds on a clock that only goes forward, for the std HTTP server's deadlines.
     if (
       callee.kind === "ident" &&
