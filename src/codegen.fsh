@@ -1100,7 +1100,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             for (const j of [i, i + 1, ...more]) field(this, `%loop${j}`, j);
           }
           const awaits2 = this.inst(instance).frame!.awaits;
-          for (const i of awaits2.values()) field(this, `%await${i}`, i);
+          for (const i of awaits2.values()) {
+            field(this, `%await${i}`, i);
+            if (frameFields[i - 1]!.name === HELD_TEMPORARIES)
+              field(this, `%match${i - 1}`, i - 1);
+          }
           const matches2 = this.inst(instance).frame!.matches;
           for (const [e, i] of matches2) {
             field(this, `%match${i}`, i);

@@ -651,7 +651,7 @@ void fsh_rt_block_retain(int64_t *block) {
   if (block) __atomic_fetch_add(block, 1, __ATOMIC_RELAXED);
 }
 
-// The temporaries a match's subject was made from, kept while its arms pause: a count, the function
+// The temporaries a match's subject or an awaited call was made from, kept across pauses: a count, the function
 // dropping them, NULL until all are made, then the temporaries.
 typedef struct {
   int64_t count;

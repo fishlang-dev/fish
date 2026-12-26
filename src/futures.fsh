@@ -496,27 +496,6 @@ export class Futures<H extends CodegenHost> {
     return made;
   }
 
-  // `await p`: the future moves into its slot in the frame, and is polled there, here and at
-  // each later poll of this one until it is done. While it is pending, so is this future. Its
-  // value comes out, or its error is raised; either way it is finished, and dropped.
-  awaitFuture(
-    this: Mut<this>,
-    e: Ref<Extract<Expr, { kind: "unary" }>>,
-  ): string | undefined {
-    const inner = this.host.valueType(e.operand) as
-      FutureType | HandleType | DynType;
-    const field = this.host.cur().frame!.awaits.get(e)!;
-    const at = `%await${field}`;
-    const line = `store ${this.host.llvm(inner)} ${this.transfers().owned(e.operand)}, ptr ${at}`;
-    this.host.emit(line);
-    this.transfers().settle();
-    this.host.scopes[this.host.scopes.length - 1]!.held.push({
-      slot: at,
-      type: inner,
-    });
-    return this.suspend(inner, at, field, e);
-  }
-
   // Notes a state the function being emitted can be paused in, and so cancelled in: awaiting the
   // future in frame field `field`, or with `void`, stopped at a loop for other tasks to run.
   stoppedAt(this: Mut<this>, state: usize, field: usize, type: Type): void {

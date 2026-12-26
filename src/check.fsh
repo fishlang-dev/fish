@@ -756,6 +756,19 @@ function frameOf(
     }
     if (k.kind === "await") {
       const e = k.e;
+      // What the awaited call was given may borrow what a disposer among its temporaries changes, so
+      // the frame keeps them until the call is done.
+      if (e.kind === "unary") {
+        const held = temporariesOf(tables, id, e.operand);
+        if (
+          held.some(
+            (t) =>
+              tables.typing.holdsMoveOnly(t) ||
+              tables.typing.changesWhenDropped(t),
+          )
+        )
+          fields.push(heldField(tables.typing, held));
+      }
       const awaited =
         e.kind === "unary"
           ? tables.arenas.instanceOf(id).types.get(e.operand)!
@@ -839,10 +852,9 @@ function frameOf(
     const outside = concrete === true && lendsWhilePaused(tables, id, e);
     const held = temporariesOf(tables, id, e.subject);
     if (held.length > 0) {
-      const of = held.length === 1 ? held[0]! : tables.typing.tupleType(held);
-      const type = tables.typing.blockType("Held", of);
-      if (tables.typing.readsWhenDropped(type)) reading = true;
-      fields.push({ name: HELD_TEMPORARIES, type });
+      const field = heldField(tables.typing, held);
+      if (tables.typing.readsWhenDropped(field.type)) reading = true;
+      fields.push(field);
     }
     const inst = tables.arenas.instanceOf(id);
     const subject = fields.length;
@@ -1026,7 +1038,13 @@ function lendsWhilePaused(
   return false;
 }
 
-// Every type a temporary made for a match's subject may have, the subject itself aside.
+// The frame field owning temporaries of the types `held`.
+function heldField(typing: Mut<Typing>, held: Type[]): Field {
+  const of = held.length === 1 ? held[0]! : typing.tupleType(held);
+  return { name: HELD_TEMPORARIES, type: typing.blockType("Held", of) };
+}
+
+// Every type a temporary made for a match's subject or an awaited value may have, that value aside.
 function temporariesOf(
   tables: Mut<Tables>,
   id: InstanceId,
