@@ -1,6 +1,6 @@
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
-import type { InstanceId } from "./arenas.fsh";
+import { bodyOf, type InstanceId } from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { JS_TYPEOF, literalValue, TYPEOF, typeofTest } from "./narrow.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
@@ -674,7 +674,7 @@ export function bothSides<B extends UnionContext, H extends Union<B>>(
   if (
     kinds.includes("void") ||
     kinds.includes("interface") ||
-    kinds.includes("param")
+    (kinds.includes("param") && !kinds.includes("null"))
   ) {
     throw catalogued(
       "E0101",
@@ -887,7 +887,7 @@ export function typeofComparison<B extends UnionContext, H extends Union<B>>(
   e: Ref<Expr>,
   host: Mut<H>,
 ): Type | undefined {
-  const test = typeofTest(e);
+  const test = typeofTest(host.ctx.tables().typeofChains, e);
   if (test === undefined) return undefined;
   const read = host.read(test.operand);
   const tested = lookedAt(host.ctx, test.operand, read);
@@ -953,10 +953,23 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(
   left = flatLeft;
   right = flatRight;
   if (
+    host.ctx.tables().typing.isUnknown(left) ||
+    host.ctx.tables().typing.isUnknown(right)
+  )
+    return "boolean";
+  if (
     !isUnion(host.ctx.tables().typing, left) &&
     !isUnion(host.ctx.tables().typing, right)
   ) {
-    if (!instanced) return undefined;
+    if (!instanced) {
+      const id = host.ctx.checking();
+      if (!argumentLiterals(host.ctx.tables(), id, left, right))
+        return undefined;
+      const base = host.ctx.tables().typing.baseOf(left as LiteralType);
+      host.ctx.coercions().set(e.left, base);
+      host.ctx.coercions().set(e.right, base);
+      return "boolean";
+    }
     // What's left is a plain value, which a literal on the other side becomes to be compared.
     if (
       host.ctx.tables().typing.lower(left) === "string" &&
@@ -998,6 +1011,27 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(
   return "boolean";
 }
 
+// Whether these are two literals of one base type, compared in an instance: its definition compared
+// what a type argument has narrowed to one of them.
+export function argumentLiterals(
+  tables: Ref<Tables>,
+  id: InstanceId,
+  a: Type,
+  b: Type,
+): boolean {
+  const instance = tables.arenas.instanceOf(id);
+  if (!instance.concrete) return false;
+  const scope = bodyOf(tables.arenas, instance).scope;
+  if (instance.bindings.size === 0 && (scope === undefined || scope.size === 0))
+    return false;
+  return (
+    literalOf(tables.typing, a) !== undefined &&
+    literalOf(tables.typing, b) !== undefined &&
+    tables.typing.baseOf(a as LiteralType) ===
+      tables.typing.baseOf(b as LiteralType)
+  );
+}
+
 function unionOf(typing: Ref<Typing>, t: Type): UnionType | undefined {
   const r = typeof t === "string" ? undefined : typing.rec(t);
   return r !== undefined && r.kind === "union" ? (t as UnionType) : undefined;
@@ -1020,14 +1054,16 @@ function isParam(typing: Ref<Typing>, t: Type): boolean {
   return typeof t !== "string" && typing.kindOf(t) === "param";
 }
 
-// Whether a side, as read, is a type parameter.
+// Whether a side, as read, is a type parameter, or in an instance a union holding one.
 /** @throws {CompileError} */
 function paramRead<B extends UnionContext, H extends Union<B>>(
   host: Mut<H>,
   e: Ref<Expr>,
 ): boolean {
   const t = host.read(e);
-  return isParam(host.ctx.tables().typing, t);
+  if (isParam(host.ctx.tables().typing, t)) return true;
+  const u = unionOf(host.ctx.tables().typing, t);
+  return u !== undefined && holdsArgument(host.ctx.tables().typing, u);
 }
 
 // Objects and instances have no equality until `Eq`, so a comparison where both sides might

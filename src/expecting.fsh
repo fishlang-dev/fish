@@ -125,6 +125,7 @@ import {
   topicEvents,
   variantNamed,
   TRIES,
+  ruledOut,
 } from "./context.fsh";
 
 // What an expression is expected to be where it is written, and what it gives back there: number
@@ -300,10 +301,26 @@ export class Expecting<C extends Context> {
     e: Ref<Expr>,
     operand: boolean,
   ): Type {
+    const unrun = ruledOut(proven);
+    if (unrun) this.ctx.tables().typing.unrunning++;
     this.ctx.assumeFacts(proven);
+    const standing = this.ctx.standing();
     try {
       return operand ? this.ctx.operand(e) : this.ctx.value(e);
+    } catch (err) {
+      if (err instanceof CompileError) {
+        if (this.ctx.readsNever(standing))
+          try {
+            return operand ? this.ctx.operand(e) : this.ctx.value(e);
+          } catch {
+          } finally {
+            this.ctx.tables().typing.asNever = false;
+          }
+        this.ctx.doubts(err, e);
+      }
+      throw err;
     } finally {
+      if (unrun) this.ctx.tables().typing.unrunning--;
       this.ctx.forgetFacts();
     }
   }

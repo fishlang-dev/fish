@@ -2232,6 +2232,7 @@ export class StdCalls<H extends CodegenHost> {
   ) {
     const predicate = this.host.cur().predicates!.get(e)!;
     const { index, type, yes, no } = predicate;
+    const written = predicate.said;
     if (predicate.receiver !== undefined) {
       this.receiverCheck(e, answer, type, predicate.receiver, yes, no);
       return;
@@ -2270,19 +2271,33 @@ export class StdCalls<H extends CodegenHost> {
     }
     const union = this.host.recOf(whole);
     if (union?.kind !== "union") return;
+    const wanted = new Conversions(this.host).pointedAt(type);
     // An `unknown` holding any number holds JavaScript's `number`, read as an f64.
-    const [held, wrong, bad] = [
-      new Conversions(this.host).holdsWhere(v, whole as UnionType, {
-        by: "gives",
-        type,
-        unknown: union.unknown === true,
-      }),
-      this.host.temp(),
-      this.host.temp(),
-    ];
-    this.host.emit(`${wrong} = xor i1 ${answer}, ${held}`);
+    const held = new Conversions(this.host).holdsWhere(v, whole as UnionType, {
+      by: "gives",
+      type: wanted,
+      unknown: union.unknown === true,
+    });
+    const notHeld = this.host.temp();
+    this.host.emit(`${notHeld} = xor i1 ${held}, true`);
+    let gone = held;
+    if (predicate.left !== undefined) {
+      const rest = new Conversions(this.host).pointedAt(predicate.left!);
+      const left = new Conversions(this.host).holdsWhere(
+        v,
+        whole as UnionType,
+        {
+          by: "left",
+          type: rest,
+          unknown: union.unknown === true,
+        },
+      );
+      gone = this.host.temp();
+      this.host.emit(`${gone} = xor i1 ${left}, true`);
+    }
+    const bad = this.host.temp();
     this.host.emit(
-      `${bad} = select i1 ${answer}, i1 ${yes ? wrong : "false"}, i1 ${no ? wrong : "false"}`,
+      `${bad} = select i1 ${answer}, i1 ${yes ? notHeld : "false"}, i1 ${no ? gone : "false"}`,
     );
     const [fail, ok] = [this.host.label(), this.host.label()];
     this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
@@ -2311,7 +2326,7 @@ export class StdCalls<H extends CodegenHost> {
         iAt++;
         this.host.startBlock(cases[i]!);
         const panicPlace = this.host.where({ start: e.start, end: e.end });
-        const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate '${name}' said '${placeName(arg)}' ${is} '${brief(this.host.tables.typing.show(type))}', but it holds a '${brief(this.host.tables.typing.show(m))}'\n`)})`;
+        const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate '${name}' said '${placeName(arg)}' ${is} '${brief(written ?? this.host.tables.typing.show(type))}', but it holds a '${brief(this.host.tables.typing.show(m))}'\n`)})`;
         this.transfers().unwinding(line2);
         this.host.emit("unreachable");
       }

@@ -1294,6 +1294,7 @@ class JsEmitter {
     const t = this.integer(this.typeOf(e));
     const operand = this.integer(this.typeOf(e.left));
     const left = this.value(e.left);
+    if (this.inst(this.current).unrun?.has(e.right) === true) return left;
     const right = this.value(e.right);
     if (t !== undefined && ARITHMETIC.has(op))
       return `$fsh.ar("${op}", ${left}, ${right}, ${JSON.stringify(t)}, ${this.place(e)})`;

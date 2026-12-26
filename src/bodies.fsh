@@ -78,7 +78,12 @@ import {
   type Local,
   type Raise,
 } from "./arenas.fsh";
-import { ContextState, ExpressionsState, type Context } from "./context.fsh";
+import {
+  ContextState,
+  ExpressionsState,
+  type Context,
+  type Standing,
+} from "./context.fsh";
 
 // What the body checker and its parts share: the hosts they are views over, a body's state while
 // it is checked, and the helpers its statements use.
@@ -126,7 +131,6 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   topStatement(this: Mut<this>, s: Ref<Stmt>): Facts | undefined;
   pushScope(this: Mut<this>, scope: Map<string, LocalId>): void;
   popScope(this: Mut<this>): void;
-  standing(this: Mut<this>): Standing;
   // Whether the check goes on past a statement that failed with `e`, as one in a pass that is to be
   // thrown away does, so one pass finds what every closure has the next one assume.
   goesOn(
@@ -583,21 +587,6 @@ export class BodyState {
     this.gaveNone = undefined;
   }
 }
-
-// How deep a body's check stands where a statement of it starts, for one that fails part way.
-export type Standing = {
-  facts: usize;
-  targets: usize;
-  handlers: usize;
-  floors: usize;
-  loops: usize;
-  matching: usize;
-  scopes: usize;
-  finalizing: usize;
-  finalizers: usize;
-  comptimeDepth: usize;
-  unsafeDepth: usize;
-};
 
 // A function with a body; overload signatures and `declare function` are rejected first.
 export type Func = Declared & { body: Stmt[] };

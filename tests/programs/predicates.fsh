@@ -485,3 +485,1005 @@ function main(): void {
 }
 // expect: 2
 // expect: 1
+
+// case: predicates_of_another_brand
+// What a type predicate answers is known only as it runs, whatever type it is called with.
+type Email = string & { readonly __brand: "Email" };
+type Short = string & { readonly __short: "Short" };
+function isShort(s: string): s is Short {
+  return s.length < 5;
+}
+function ran(s: string): boolean {
+  console.log("ran", s);
+  return true;
+}
+function mustBeShort(s: string): asserts s is Short {
+  if (s.length > 4) panic("long");
+}
+function holds(c: boolean): asserts c {
+  if (!c) panic("no");
+}
+function branches(e: Email): string {
+  let out = "";
+  if (isShort(e)) out += `if ${e}`;
+  else out += `else ${e}`;
+  out += isShort(e) ? " yes" : " no";
+  if (!isShort(e) || out === "") return `${out} long ${e}`;
+  return `${out} short ${e.length}`;
+}
+function looped(e: Email): i64 {
+  let n = 0;
+  while (isShort(e) && n < 3) n++;
+  for (let i = 0; isShort(e) && i < 2; i++) n += 10;
+  do {
+    n += 100;
+  } while (isShort(e) && n < 300);
+  return n;
+}
+function switched(e: Email): string {
+  switch (true) {
+    case isShort(e):
+      return `s${e}`;
+    default:
+      return `l${e}`;
+  }
+}
+function captured(e: Email, xs: string[]): boolean {
+  return isShort(e) && xs.some((x) => x === e);
+}
+function checked<T>(v: T | null): string {
+  return typeof v === "string" && isShort(v) && ran(v) ? "s" : "l";
+}
+function main(): void {
+  const short = "a@b" as Email;
+  const long = "a@bcdef" as Email;
+  // expect: ran a@b
+  // expect: true false
+  console.log(isShort(short) && ran(short), isShort(long) && ran(long));
+  // expect: ran a@b
+  // expect: true true
+  console.log(!isShort(short) || ran(short), !isShort(long) || ran(long));
+  // expect: if a@b yes short 3
+  console.log(branches(short));
+  // expect: else a@bcdef no long a@bcdef
+  console.log(branches(long));
+  // expect: 323 100
+  console.log(looped(short), looped(long));
+  // expect: sa@b la@bcdef
+  console.log(switched(short), switched(long));
+  // expect: true false
+  console.log(captured(short, ["a@b"]), captured(long, ["a@bcdef"]));
+  // expect: ran a@b
+  // expect: s l l
+  console.log(checked<Email>(short), checked<Email>(long), checked<i64>(3));
+  mustBeShort(short);
+  holds(isShort(short));
+  // expect: ran a@b
+  ran(short);
+}
+
+// case: predicates_of_another_number_brand
+type Positive = i64 & { readonly __p: "Positive" };
+type Even = i64 & { readonly __e: "Even" };
+function isEven(n: i64): n is Even {
+  return n % 2 === 0;
+}
+function named(n: Positive): string {
+  if (isEven(n)) return `even ${n}`;
+  return `odd ${n}`;
+}
+function main(): void {
+  // expect: even 4 odd 5
+  console.log(named(4 as Positive), named(5 as Positive));
+}
+
+// case: predicates_of_a_wider_type
+// A predicate may say no of a value whose type is one of its own.
+type Email = string & { readonly __brand: "Email" };
+function isSmall(s: string): s is string {
+  return s.length < 5;
+}
+function size(e: Email): string {
+  if (isSmall(e)) return "small";
+  return `large ${e}`;
+}
+function letter(k: "a" | "b"): string {
+  return isSmall(k) ? `small ${k}` : "large";
+}
+function isLetter(s: string): s is "x" {
+  return s === "a";
+}
+function main(): void {
+  // expect: small large a@bcdef
+  console.log(size("a@b" as Email), size("a@bcdef" as Email));
+  // expect: small a
+  console.log(letter("a"));
+  const k: "a" | "b" = ["a"].length > 0 ? "a" : "b";
+  // expect: said yes
+  console.log(isLetter(k) ? "said yes" : "said no");
+}
+
+// case: predicates_over_a_bounded_parameter
+// A side that a type argument leaves nothing for checks as the definition did, and never runs.
+class A {
+  x: i64 = 1;
+  items: string[] = ["p"];
+}
+class B {
+  tags: string[] = ["t"];
+}
+type Left = { k: "a"; x: i64 };
+type Right = { k: "b"; y: string };
+function isA(v: Ref<A | B>): v is A {
+  return v instanceof A;
+}
+function isLeft(v: Ref<Left | Right>): v is Left {
+  return v.k === "a";
+}
+function isNumber(v: string | i64): v is i64 {
+  return typeof v === "number";
+}
+function isB(v: "a" | "b"): v is "b" {
+  return v === "b";
+}
+function onlyB(v: "b"): string {
+  return `only ${v}`;
+}
+function owned<T extends A | B>(v: T): i64 {
+  if (isA(v)) return v.x;
+  return 0;
+}
+function each<T extends A | B>(v: Ref<T>): string {
+  if (!isA(v)) return v.tags.join();
+  return v.items.map((s) => s + "!").join();
+}
+function tagged<T extends Left | Right>(v: Ref<T>): string {
+  return isLeft(v) ? `${v.x}` : v.y;
+}
+function doubled<T extends string | i64>(v: T): i64 {
+  return isNumber(v) ? v * 2 + Math.abs(v) : 0;
+}
+function early<T extends string | i64>(v: T): string {
+  if (!isNumber(v)) return v.toUpperCase();
+  const w = v + 1;
+  return `${w}`;
+}
+function twice<T extends string | i64>(v: T): string {
+  if (isNumber(v) && !isNumber(v)) return "both";
+  return isNumber(v) ? `${v * 2}` : v.trim();
+}
+function captured<T extends string | i64>(v: T, xs: i64[]): boolean {
+  return isNumber(v) && xs.some((n) => n * v === 6);
+}
+function field<T extends string | i64>(o: { v: T }): i64 {
+  if (isNumber(o.v)) return o.v * 2;
+  return 0;
+}
+function literal<T extends "a" | "b">(v: T): string {
+  return isB(v) ? onlyB(v) : "o";
+}
+function main(): void {
+  // expect: 1 0
+  console.log(owned<A>(new A()), owned<B>(new B()));
+  // expect: p! t t
+  console.log(each<A>(new A()), each<B>(new B()), each<A | B>(new B()));
+  const left: Left = { k: "a", x: 4 };
+  const right: Right = { k: "b", y: "q" };
+  // expect: 4 q q
+  console.log(
+    tagged<Left>(left),
+    tagged<Right>(right),
+    tagged<Left | Right>(right),
+  );
+  // expect: 0 9 12
+  console.log(doubled<string>("a"), doubled<i64>(3), doubled<string | i64>(4));
+  // expect: A 4 Q
+  console.log(early<string>("a"), early<i64>(3), early<string | i64>("q"));
+  // expect: a 6
+  console.log(twice<string>(" a"), twice<i64>(3));
+  // expect: false true
+  console.log(captured<string>("a", [2]), captured<i64>(3, [2]));
+  // expect: 0 6
+  console.log(field<string>({ v: "a" }), field<i64>({ v: 3 }));
+  // expect: o only b
+  console.log(literal<"a">("a"), literal<"b">("b"));
+}
+
+// case: predicates_over_a_parameter_bounded_by_brands
+type Email = string & { readonly __brand: "Email" };
+type Short = string & { readonly __short: "Short" };
+function isShort(s: string): s is Short {
+  return s.length < 5;
+}
+function label(s: Short): string {
+  return `short ${s}`;
+}
+function named<T extends Email | Short>(v: T): string {
+  return isShort(v) ? label(v) : `long ${v}`;
+}
+function main(): void {
+  // expect: short a@b long a@bcdef short c
+  console.log(
+    named<Email>("a@b" as Email),
+    named<Email>("a@bcdef" as Email),
+    named<Short>("c" as Short),
+  );
+}
+
+// case: predicates_lying_yes_of_a_type_argument
+class A {
+  x: i64 = 1;
+}
+class B {
+  y: i64 = 2;
+}
+function isA(_v: Ref<A | B>): _v is A {
+  return true;
+}
+function read<T extends A | B>(v: Ref<T>): i64 {
+  return isA(v) ? v.x : 0;
+}
+function main(): void {
+  // expect: 1
+  console.log(read<A>(new A()));
+  // panic: the type predicate 'isA' said 'v' is 'A', but it holds a 'B'
+  console.log(read<B>(new B()));
+}
+
+// case: predicates_lying_no_of_a_type_argument
+function isNumber(_v: string | i64): _v is i64 {
+  return false;
+}
+function read<T extends string | i64>(v: T): string {
+  if (!isNumber(v)) return v.toUpperCase();
+  return "n";
+}
+function main(): void {
+  // expect: A
+  console.log(read<string>("a"));
+  // panic: the type predicate 'isNumber' said 'v' is not 'i64', but it holds a 'i64'
+  console.log(read<i64>(3));
+}
+
+// case: predicates_asserting_a_type_argument_wrongly
+function mustBeNumber(_v: string | i64): asserts _v is i64 {}
+function next<T extends string | i64>(v: T): i64 {
+  mustBeNumber(v);
+  return v + 1;
+}
+function main(): void {
+  // expect: 4
+  console.log(next<i64>(3));
+  // panic: the type predicate 'mustBeNumber' said 'v' is 'i64', but it holds a 'string'
+  console.log(next<string>("a"));
+}
+
+// case: predicates_after_two_null_checks
+class A {
+  x: i64 = 1;
+}
+class B {
+  y: i64 = 2;
+}
+function isA(v: Ref<A | B>): v is A {
+  return v instanceof A;
+}
+function isNumber(v: string | i64): v is i64 {
+  return typeof v === "number";
+}
+function early<T extends A | B>(v: T | null): string {
+  if (v === null || v === undefined) return "none";
+  if (isA(v)) return `A ${v.x}`;
+  return "other";
+}
+function nested<T extends A | B>(v: T | null): string {
+  if (v !== null && v !== undefined) {
+    if (isA(v)) return `A ${v.x}`;
+  }
+  return "other";
+}
+function chained<T extends string | i64>(v: T | null): i64 {
+  if (v !== null && v !== undefined && isNumber(v)) return v + 1;
+  return 0;
+}
+function looped<T extends string | i64>(vs: Ref<(T | null)[]>): i64 {
+  let total: i64 = 0;
+  for (const v of vs) {
+    if (v === null || typeof v === "undefined") continue;
+    if (isNumber(v)) total += v;
+  }
+  return total;
+}
+function apart<T extends string | i64 | boolean>(v: T): string {
+  if (typeof v === "boolean") return "boolean";
+  if (isNumber(v)) return `${v + 1}`;
+  return v.toUpperCase();
+}
+function main(): void {
+  // expect: A 1 other none
+  console.log(early<A>(new A()), early<B>(new B()), early<A>(null));
+  // expect: A 1 other other
+  console.log(nested<A>(new A()), nested<B>(new B()), nested<A>(null));
+  // expect: 0 4 0 6
+  console.log(
+    chained<string>("a"),
+    chained<i64>(3),
+    chained<i64>(null),
+    chained<string | i64>(5),
+  );
+  // expect: 7 0
+  console.log(looped<i64>([3, null, 4]), looped<string>(["a", null]));
+  // expect: A 4 boolean 5
+  console.log(
+    apart<string>("a"),
+    apart<i64>(3),
+    apart<boolean>(true),
+    apart<string | i64>(4),
+  );
+}
+
+// case: predicates_before_a_null_check
+function isText(v: string | i64 | null): v is string {
+  return typeof v === "string";
+}
+function read<T extends string | i64>(v: T | null): string {
+  if (isText(v)) {
+    const w: string = v;
+    return w.toUpperCase();
+  }
+  return "other";
+}
+function choose<T extends string | i64>(v: T | null): string {
+  return isText(v) ? "text " + v : "other";
+}
+function same<T extends string | i64>(v: T | null, d: T): T {
+  if (isText(v)) return v;
+  return d;
+}
+function main(): void {
+  // expect: AB other other
+  console.log(read<string>("ab"), read<string>(null), read<i64>(3));
+  // expect: AB other other
+  console.log(
+    read<string | i64>("ab"),
+    read<string | i64>(3),
+    read<string | i64>(null),
+  );
+  // expect: text ab other other
+  console.log(
+    choose<string>("ab"),
+    choose<string>(null),
+    choose<string | i64>(3),
+  );
+  // expect: ab c 4 5
+  console.log(
+    same<string>("ab", "c"),
+    same<string>(null, "c"),
+    same<i64>(3, 4),
+    same<string | i64>(4, 5),
+  );
+}
+
+// case: predicates_partly_true_of_a_type_argument
+class A {
+  x: i64 = 1;
+}
+class B {
+  y: i64 = 2;
+}
+function isBig(v: Ref<A | B>): v is A {
+  return v instanceof A && v.x > 1;
+}
+function isPositive(n: string | i64): n is i64 {
+  return typeof n === "number" && n > 0;
+}
+function sum<T extends string | i64>(xs: Ref<T[]>): i64 {
+  let total: i64 = 0;
+  for (const x of xs) if (isPositive(x)) total += 1;
+  return total;
+}
+function skipped<T extends string | i64>(xs: Ref<T[]>): i64 {
+  let total: i64 = 0;
+  for (const x of xs) {
+    if (!isPositive(x)) continue;
+    total += x;
+  }
+  return total;
+}
+function early<T extends i64 | string>(x: T): i64 {
+  if (isPositive(x)) return x;
+  return -1;
+}
+function shown<T extends string | i64>(v: T): string {
+  if (isPositive(v)) return `positive ${v}`;
+  const later = () => `other ${v}`;
+  return later();
+}
+function size<T extends A | B>(v: Ref<T>): string {
+  return isBig(v) ? "big" : "small";
+}
+function main(): void {
+  // expect: 2 0
+  console.log(sum<i64>([3, -2, 4]), sum<string>(["a"]));
+  // expect: 7
+  console.log(skipped<i64>([3, -2, 4]));
+  // expect: 3 -1 -1
+  console.log(early<i64>(3), early<i64>(-3), early<string>("a"));
+  // expect: positive 3 other -3 other a
+  console.log(shown<i64>(3), shown<i64>(-3), shown<string>("a"));
+  let big = new A();
+  big.x = 5;
+  // expect: big small small
+  console.log(size<A>(big), size<A>(new A()), size<B>(new B()));
+}
+
+// case: predicates_partly_true_read_as_another_type
+function isShort(s: string | i64): s is string {
+  return typeof s === "string" && s.length < 5;
+}
+function size<T extends string | i64>(v: T): string {
+  return isShort(v) ? "short" : "other";
+}
+function next<T extends string | i64>(v: T): i64 {
+  if (isShort(v)) return 0;
+  return v + 1;
+}
+function main(): void {
+  // expect: short other other
+  console.log(size("ab"), size("abcdef"), size(3));
+  // expect: 0 4
+  console.log(next("ab"), next(3));
+  // panic: the type predicate 'isShort' said 'v' is not 'string', but it holds a 'string'
+  console.log(next("abcdef"));
+}
+// case: predicates_beside_a_check
+// A predicate asked what a check has already answered takes nothing away from it, in either order.
+class A {
+  x: i64 = 1;
+}
+class B {
+  y: string = "bee";
+}
+function isA(v: Ref<A | B>): v is A {
+  return v instanceof A;
+}
+function isNum(v: string | i64): v is i64 {
+  return typeof v === "number";
+}
+function isText(v: string | i64 | boolean): v is string {
+  return typeof v === "string";
+}
+function checkFirst(v: Ref<A | B>): string {
+  if (v instanceof A || isA(v)) return `${v.x}`;
+  return v.y;
+}
+function checkLast(v: Ref<A | B>): string {
+  if (isA(v) || v instanceof A) return `${v.x}`;
+  return v.y;
+}
+function neither(v: string | i64): string {
+  if (typeof v !== "number" && !isNum(v)) return v + "!";
+  return `${v + 1}`;
+}
+function twice(v: string | i64): string {
+  if (!isNum(v) || !isNum(v)) return v + "!";
+  return `${v + 1}`;
+}
+function thrice(v: string | i64): string {
+  if (isNum(v) || (typeof v === "number" || isNum(v))) return `${v + 1}`;
+  return v + "!";
+}
+enum E {
+  X = "x",
+  Y = "y",
+  Z = "z",
+}
+function isLate(v: E): v is E.Y | E.Z {
+  return v !== E.X;
+}
+function isEnd(v: E): v is E.X | E.Z {
+  return v !== E.Y;
+}
+function letter(v: E): string {
+  if (isLate(v) || (isEnd(v) || v === E.Z)) return `${v}`;
+  return "none";
+}
+function either<T extends string | i64 | boolean>(v: T): string {
+  if (typeof v !== "string" || !isText(v)) return "other";
+  return v + "!";
+}
+function main(): void {
+  // expect: 1 bee 1 bee
+  console.log(
+    checkFirst(new A()),
+    checkFirst(new B()),
+    checkLast(new A()),
+    checkLast(new B()),
+  );
+  // expect: a! 5 a! 5
+  console.log(neither("a"), neither(4), twice("a"), twice(4));
+  // expect: a! 5
+  console.log(thrice("a"), thrice(4));
+  // expect: x y z
+  console.log(letter(E.X), letter(E.Y), letter(E.Z));
+  // expect: a! other other
+  console.log(
+    either<string>("a"),
+    either<i64>(4),
+    either<string | boolean>(true),
+  );
+}
+// case: predicates_after_a_check_answering_wrongly
+class A {
+  x: i64 = 1;
+}
+class B {
+  y: string = "bee";
+}
+function isA(v: Ref<A | B>): v is A {
+  return v instanceof B;
+}
+function f(v: Ref<A | B>): string {
+  if (v instanceof A || isA(v)) return `${v.x}`;
+  return v.y;
+}
+function main(): void {
+  // expect: 1
+  console.log(f(new A()));
+  // panic: the type predicate 'isA' said 'v' is 'A', but it holds a 'B'
+  console.log(f(new B()));
+}
+// case: predicates_true_of_a_member_of_a_type_argument
+// A type argument that is a union may hold what the predicate says, beside `null`.
+function isStr(v: Ref<unknown>): v is string {
+  return typeof v === "string";
+}
+function f<T>(v: T | null): string {
+  if (isStr(v)) return "s" + v;
+  return "o";
+}
+function held<T>(v: T | null, d: T): T {
+  if (isStr(v)) {
+    let o = v;
+    return o;
+  }
+  return d;
+}
+function main(): void {
+  // expect: sa scd o o
+  console.log(
+    f<string>("a"),
+    f<string | i64>("cd"),
+    f<string | i64>(4),
+    f<string | i64>(null),
+  );
+  // expect: sa o o
+  console.log(f<"a" | i64>("a"), f<"a" | i64>(4), f<i64>(null));
+  // expect: sa o
+  console.log(f(held<"a" | i64>("a", 9)), f(held<"a" | i64>(4, 9)));
+}
+// case: predicates_wrong_between_brands_read_as_another_base
+// A false answer about brands is checked by the member the value holds, as one without brands is.
+type P = string & { readonly __p: "P" };
+type Q = i64 & { readonly __q: "Q" };
+type S = boolean & { readonly __s: "S" };
+function isQS(v: P | Q | S): v is Q | S {
+  return !(typeof v === "number" || typeof v === "boolean");
+}
+function text(v: P | Q | S): string {
+  if (!isQS(v)) return `${v.length}`;
+  return "no text";
+}
+function main(): void {
+  console.log(text(true as S));
+}
+// panic: the type predicate 'isQS' said 'v' is not 'boolean & { __s: "S" } | i64 & { __q: "Q" }', but it holds a 'boolean'
+// case: predicates_wrong_twice_between_brands
+type P = string & { readonly __p: "P" };
+type Q = i64 & { readonly __q: "Q" };
+type S = boolean & { readonly __s: "S" };
+function isQS(v: P | Q | S): v is Q | S {
+  return !(typeof v === "number" || typeof v === "boolean");
+}
+function either(v: P | Q | S): string {
+  return isQS(v) || !isQS(v) ? "yes" : "no";
+}
+function main(): void {
+  console.log(either(true as S));
+}
+// panic: the type predicate 'isQS' said 'v' is not 'boolean & { __s: "S" } | i64 & { __q: "Q" }', but it holds a 'boolean'
+// case: predicates_wrong_about_a_brand_beside_null
+type Id = string & { readonly __id: "Id" };
+function isId(v: Id | i64 | null): v is Id {
+  return typeof v === "number";
+}
+function f(v: Id | i64 | null): string {
+  return isId(v) ? "id" : v === null ? "null" : `${v + 1}`;
+}
+function main(): void {
+  // expect: null
+  console.log(f(null));
+  console.log(f("abc" as Id));
+}
+// panic: the type predicate 'isId' said 'v' is not 'string & { __id: "Id" }', but it holds a 'string'
+// case: predicates_between_brands_of_one_base
+// Two brands of a string are one value as the program runs, so only the predicate tells them apart.
+type Id = string & { readonly __id: "Id" };
+type Email = string & { readonly __email: "Email" };
+type Age = i64 & { readonly __age: "Age" };
+function isEmail(v: Id | Email | Age): v is Email {
+  return typeof v === "string" && v.includes("@");
+}
+function isId(v: Id | Age): v is Id {
+  return typeof v === "string";
+}
+function kind(v: Id | Email | Age): string {
+  if (isEmail(v)) return "email " + v;
+  if (!isId(v)) return `age ${v + 1}`;
+  return "id " + v;
+}
+function main(): void {
+  // expect: email a@b id x7 age 31
+  console.log(kind("a@b" as Email), kind("x7" as Id), kind(30 as Age));
+}
+// case: predicates_between_patterns
+// Two patterns are one string as the program runs.
+type Get = `GET ${string}`;
+type Post = `POST ${string}`;
+function isGet(v: Get | Post | i64): v is Get {
+  return typeof v === "string" && v.startsWith("GET ");
+}
+function f(v: Get | Post | i64): string {
+  if (isGet(v)) return "get";
+  return typeof v === "string" ? v : `${v + 1}`;
+}
+function main(): void {
+  // expect: get POST /a 4
+  console.log(f("GET /a"), f("POST /a"), f(3));
+}
+// case: predicates_through_an_optional_reference
+class A {
+  x: i64 = 1;
+}
+class B {
+  y: string = "bee";
+}
+function isA(v: Ref<A | B>): v is A {
+  return v instanceof A;
+}
+function isOnlyA(v: Ref<A>): v is A {
+  return v.x > 0;
+}
+function f(v: Ref<A | B> | null): string {
+  if (v === null) return "null";
+  if (isA(v)) return `${v.x}`;
+  return v.y;
+}
+function g(v: Ref<A> | null): string {
+  return v !== null && isOnlyA(v) ? `${v.x}` : "none";
+}
+function main(): void {
+  // expect: null bee 1 none 1
+  console.log(f(null), f(new B()), f(new A()), g(null), g(new A()));
+}
+// case: predicates_wrong_through_an_optional_reference
+class A {
+  x: i64 = 1;
+}
+class B {
+  y: string = "bee";
+}
+function isA(v: Ref<A | B>): v is A {
+  return v instanceof B;
+}
+function f(v: Ref<A | B> | null): string {
+  if (v === null || isA(v)) return "a";
+  return v.y;
+}
+function main(): void {
+  console.log(f(new A()));
+}
+// panic: the type predicate 'isA' said 'v' is not 'A', but it holds a
+// case: predicates_wrong_about_a_field_of_a_brand
+type Id = string & { readonly __id: "Id" };
+type Age = i64 & { readonly __age: "Age" };
+type Named = { key: Id };
+type Aged = { key: Age };
+function isNamed(v: Ref<Named | Aged>): v is Named {
+  return typeof v.key === "number";
+}
+function f(v: Named | Aged): string {
+  if (!isNamed(v)) return `${v.key + 1}`;
+  return "named";
+}
+function main(): void {
+  console.log(f({ key: "abc" as Id }));
+}
+// panic: the type predicate 'isNamed' said 'v' is not '{ key: string & { __id: "Id" } }', but it holds a '{ key: string }'
+// case: predicates_joined_to_a_typeof_check
+class A {
+  x: i64 = 1;
+}
+function isA(v: Ref<unknown>): v is A {
+  return v instanceof A;
+}
+function isText(v: Ref<unknown>): v is string {
+  return typeof v === "string";
+}
+function f<T>(v: T | null): string {
+  if (isA(v) || typeof v === "number") {
+    if (typeof v === "number") return `${v + 1}`;
+    return `a${v.x}`;
+  }
+  return "other";
+}
+function g<T>(v: T | null): string {
+  if (isText(v) || typeof v === "number") {
+    if (typeof v !== "string") return `${v + 1}`;
+    return v;
+  }
+  return "other";
+}
+function h<T>(v: T | null): string {
+  return isA(v) ? `a${v.x}` : "other";
+}
+function main(): void {
+  // expect: a1 5 6 a1 other
+  console.log(
+    f<A>(new A()),
+    f<i64>(4),
+    f<A | i64>(5),
+    f<A | i64>(new A()),
+    f<boolean>(true),
+  );
+  // expect: ab 5 6 other
+  console.log(
+    g<string>("ab"),
+    g<i64>(4),
+    g<string | i64>(5),
+    g<boolean>(true),
+  );
+  // expect: a1 other
+  console.log(h<A | i64>(new A()), h<A | i64>(4));
+}
+// case: predicates_then_a_check_for_null
+class A {
+  x: i64 = 1;
+}
+function isA(v: Ref<unknown>): v is A {
+  return v instanceof A;
+}
+function isText(v: Ref<unknown>): v is string {
+  return typeof v === "string";
+}
+function f<T extends string | A>(v: T | null): string {
+  if (isA(v) && v !== null) return `a${v.x}`;
+  if (isText(v)) {
+    if (v !== null) return `${v.length}`;
+  }
+  return "other";
+}
+function g(v: string | A | null): string {
+  return v instanceof A && v !== null ? `a${v.x}` : "other";
+}
+function h<T extends string | i64 | A>(v: T | null): string {
+  if (typeof v === "number" || v !== null) {
+    if (isA(v) || v !== null) return typeof v === "number" ? "number" : "other";
+  }
+  return "null";
+}
+function main(): void {
+  // expect: 1 other a1 a1
+  console.log(f<string>("s"), f<string>(null), f<A>(new A()), f<A | string>(new A()));
+  // expect: a1 other
+  console.log(g(new A()), g("s"));
+  // expect: other number null
+  console.log(h<string | i64 | A>("s"), h<string | i64 | A>(4), h<i64>(null));
+}
+// case: predicates_joined_to_an_instanceof_check
+class A {
+  x: i64 = 1;
+}
+class B {
+  y: string = "bee";
+}
+function isB(v: Ref<unknown>): v is B {
+  return v instanceof B;
+}
+function f<T extends A | B>(v: T | null): string {
+  if (v instanceof A || isB(v)) {
+    if (isB(v)) return v.y;
+    return `a${v.x}`;
+  }
+  return "null";
+}
+function g<T extends string | i64>(v: T | null, or: T): T {
+  if (typeof v === "string") return v.length > 1 ? v : or;
+  if (typeof v === "number") return v;
+  return or;
+}
+function main(): void {
+  // expect: a1 null bee a1 bee
+  console.log(
+    f<A>(new A()),
+    f<A>(null),
+    f<B>(new B()),
+    f<A | B>(new A()),
+    f<A | B>(new B()),
+  );
+  // expect: ab c 4 5
+  console.log(
+    g<string>("ab", "c"),
+    g<string>("a", "c"),
+    g<i64>(4, 5),
+    g<i64>(null, 5),
+  );
+}
+// case: brand_beside_enum_unknown
+// A number brand's guard that says no about an enum's member, which an unknown holds as a number
+// where the program also asks it for the literal 1.
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+type Port = number & { readonly __b: "Port" };
+
+function use(c: Code): string {
+  return c === Code.Bad ? "bad" : `ok ${c}`;
+}
+
+function isPort(v: Ref<unknown>): v is Port {
+  return typeof v === "number" && v > 1000;
+}
+
+function isOne(v: Ref<unknown>): v is 1 {
+  return v === 1;
+}
+
+function isEither(v: Ref<unknown>): v is Port | Code {
+  return typeof v === "number";
+}
+
+function byPort(v: Ref<Port | Code>): string {
+  if (isPort(v)) return `port ${v}`;
+  return use(v);
+}
+
+function inField(o: Ref<{ f: unknown }>): string {
+  if (!isEither(o.f)) return "neither";
+  if (isPort(o.f)) return `port ${o.f}`;
+  return use(o.f);
+}
+
+function generic<T extends Port | Code>(v: Ref<T>): string {
+  return isPort(v) ? "port" : "code";
+}
+
+function main(): void {
+  const xs: unknown[] = [Code.Ok, Code.Bad, 8080 as Port];
+  for (const v of xs)
+    if (isEither(v)) {
+      console.log(byPort(v), generic(v));
+    }
+  console.log(inField({ f: Code.Bad }), inField({ f: 8080 as Port }));
+  console.log(isOne(xs[0]!));
+}
+// expect: ok 1 code
+// expect: bad code
+// expect: port 8080 port
+// expect: bad port 8080
+// expect: true
+// case: brand_beside_literals_unknown
+// The same beside number literals, one or several, and beside another brand.
+type Port = number & { readonly __b: "Port" };
+type Pin = number & { readonly __b: "Pin" };
+
+function isPort(v: Ref<unknown>): v is Port {
+  return typeof v === "number" && v > 1000;
+}
+
+function one(v: Ref<Port | 7>): string {
+  return isPort(v) ? `port ${v}` : `seven ${v}`;
+}
+
+function some(v: Ref<Port | 1 | 5>): string {
+  if (isPort(v)) return `port ${v}`;
+  return v === 5 ? "five" : `one ${v}`;
+}
+
+function isFew(v: Ref<unknown>): v is 1 | 5 {
+  return v === 1 || v === 5;
+}
+
+function few(v: Ref<Port | 1 | 5>): string {
+  if (!isFew(v)) return `port ${v}`;
+  return v === 5 ? "five" : `one ${v}`;
+}
+
+function pin(v: Ref<Port | Pin>): string {
+  return isPort(v) ? `port ${v}` : `pin ${v}`;
+}
+
+function isOne(v: Ref<unknown>): v is Port | 7 {
+  return typeof v === "number";
+}
+
+function isSome(v: Ref<unknown>): v is Port | 1 | 5 {
+  return typeof v === "number";
+}
+
+function main(): void {
+  const xs: unknown[] = [7, 8080 as Port];
+  for (const v of xs) if (isOne(v)) console.log(one(v));
+  const ys: unknown[] = [1, 5, 8080 as Port];
+  for (const v of ys) if (isSome(v)) console.log(some(v), few(v));
+  console.log(pin(7 as Pin), pin(8080 as Port));
+}
+// expect: seven 7
+// expect: port 8080
+// expect: one 1 one 1
+// expect: five five
+// expect: port 8080 port 8080
+// expect: pin 7 port 8080
+// case: brand_beside_enum_neither
+// A value the answer leaves no member for: not a Port, says the guard, and no Code either.
+// panic: the type predicate 'isPort' said 'v' is not 'number & { __b: "Port" }', but it holds a 'number'
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+type Port = number & { readonly __b: "Port" };
+
+function isPort(v: Ref<unknown>): v is Port {
+  return typeof v === "number" && v > 1000;
+}
+
+function name(v: Ref<Port | Code>): string {
+  if (isPort(v)) return "port";
+  return `code ${v}`;
+}
+
+function main(): void {
+  console.log(name(500 as Port));
+}
+// case: brand_guard_after_typeof_unknown
+// An unknown found to be a number or a string is still that when a brand's guard says no, however
+// the unknown holds it.
+enum Level {
+  Lo = "lo",
+  Hi = "hi",
+}
+type Port = number & { readonly __b: "Port" };
+type Path = string & { readonly __b: "Path" };
+
+function isPort(v: Ref<unknown>): v is Port {
+  return typeof v === "number" && v > 1000;
+}
+
+function isPath(v: Ref<unknown>): v is Path {
+  return typeof v === "string" && v.startsWith("/");
+}
+
+function show(v: Ref<unknown>): string {
+  if (typeof v === "number") return isPort(v) ? `port ${v}` : `number ${v}`;
+  if (typeof v !== "string") return "other";
+  if (isPath(v)) return `path ${v}`;
+  return `string ${v}`;
+}
+
+function main(): void {
+  const xs: unknown[] = [5, 0.5, 3 as i32, 7 as Port, 8080 as Port, 9000];
+  for (const v of xs) console.log(show(v));
+  const ys: unknown[] = [Level.Hi, "s", "/a" as Path, true];
+  for (const v of ys) console.log(show(v));
+}
+// expect: number 5
+// expect: number 0.5
+// expect: number 3
+// expect: number 7
+// expect: port 8080
+// expect: port 9000
+// expect: string hi
+// expect: string s
+// expect: path /a
+// expect: other

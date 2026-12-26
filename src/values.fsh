@@ -70,7 +70,7 @@ import {
   unionComparison,
   type Union,
 } from "./unions.fsh";
-import { nextId, NodeMap, renumberExpr } from "./nodes.fsh";
+import { nextId, NodeMap, NodeSet, renumberExpr } from "./nodes.fsh";
 import {
   cloneExpr,
   cloneObjectProp,
@@ -129,6 +129,7 @@ import {
   withKey,
   integerNamed,
   voidStands,
+  writtenEmpty,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
@@ -3113,6 +3114,8 @@ export class Expressions<C extends Context> implements Union<C> {
             e.end,
           );
         }
+        // As `binaryType` says of an operand of no type.
+        if (type === "never") return e.op === "!" ? "boolean" : "never";
         if (
           e.op === "!"
             ? type !== "boolean"
@@ -3185,8 +3188,13 @@ export class Expressions<C extends Context> implements Union<C> {
           );
         return target;
       }
-      case "conditional":
-        return this.conditionalValue(e);
+      case "conditional": {
+        const type = this.conditionalValue(e);
+        return this.ctx.tables().typeofChains.has(e.id) &&
+          !this.ctx.instance().concrete
+          ? this.everyName(e)
+          : type;
+      }
       case "binary":
         return this.binaryValue(e);
       // A spread anywhere but in an array literal or a call filling a rest parameter.
@@ -3227,7 +3235,12 @@ export class Expressions<C extends Context> implements Union<C> {
         e.operand.end,
       );
     const held = this.read(e.operand);
-    const names = this.typeofNames(held);
+    // What a check leaves of a generic body's own operand is known only for each type argument.
+    const before = this.ctx.instance().concrete
+      ? undefined
+      : this.operations().beforeChecks(e.operand);
+    const declared = before ?? held;
+    const names = this.typeofNames(declared);
     const at = { start: e.start, end: e.end };
     let chain: Expr = {
       id: nextId(this.ctx.tables().ids),
@@ -3277,8 +3290,21 @@ export class Expressions<C extends Context> implements Union<C> {
         ...at,
       };
     }
+    // The chain takes the id of the `typeof` it replaces.
+    if (earlier.length > 0) this.ctx.tables().typeofChains.add(e.id);
     const made = this.expecting().become(e, chain);
     return this.typeOf(made);
+  }
+
+  // The names the chain standing in for a `typeof` can give, which a generic body's own check gives
+  // it, as it knows less of the operand than a type argument tells.
+  private everyName(this: Mut<this>, e: Ref<Expr>): Type {
+    if (e.kind === "string")
+      return this.ctx.tables().typing.literalType(e.value);
+    if (e.kind !== "conditional") return "string";
+    const first = this.everyName(e.then);
+    const others = this.everyName(e.else);
+    return this.ctx.tables().typing.unionType([first, others]);
   }
 
   // The names `typeof` can give for a value of type `t`, one when its type settles it.
@@ -3441,13 +3467,27 @@ export class Expressions<C extends Context> implements Union<C> {
       ? then
       : this.operations().holdingAll(otherwise, then)
         ? otherwise
-        : undefined;
+        : this.operations().standsFor(then, otherwise)
+          ? then
+          : this.operations().standsFor(otherwise, then)
+            ? otherwise
+            : this.leftNothing(e.then, then)
+              ? otherwise
+              : this.leftNothing(e.else, otherwise)
+                ? then
+                : undefined;
     if (holding !== undefined) {
-      this.coerce(e.then, then, holding, "");
-      this.coerce(e.else, otherwise, holding, "");
+      const key = "expr.typeNotAssignable";
+      this.coerceAs(e.then, then, holding, key, []);
+      this.coerceAs(e.else, otherwise, holding, key, []);
       return holding;
     }
     return bothSides<C, Expressions<C>>(this, e, then, otherwise);
+  }
+
+  // Whether a check left nothing of a value of a type parameter's, which reads as `never`.
+  private leftNothing(this: Mut<this>, e: Ref<Expr>, type: Type): boolean {
+    return type === "never" && this.operations().beforeChecks(e) !== undefined;
   }
 
   /** @throws {CompileError} */
@@ -3463,11 +3503,13 @@ export class Expressions<C extends Context> implements Union<C> {
       // The right side runs only when the left is true, for `&&`, or false, for `||`.
       const left = this.operand(e.left);
       const proven = this.ctx.proves(e.left);
-      const right = this.expecting().valueAssuming(
-        e.op === "&&" ? proven.yes : proven.no,
-        e.right,
-        true,
-      );
+      const facts = e.op === "&&" ? proven.yes : proven.no;
+      if (ruledOut(facts)) {
+        if (this.ctx.instance().unrun === undefined)
+          this.ctx.instance().unrun = new NodeSet<Expr>();
+        this.ctx.instance().unrun?.addId(e.right.id);
+      }
+      const right = this.expecting().valueAssuming(facts, e.right, true);
       return binaryType(this.ctx.tables().typing, e.op, left, right, {
         start: e.start,
         end: e.end,
@@ -3479,11 +3521,13 @@ export class Expressions<C extends Context> implements Union<C> {
       } catch (err) {
         // A check against `null` or a literal that a narrowed variable can't be is redundant, as
         // TypeScript allows, so the variable is compared as declared.
-        if (
-          !(err instanceof CompileError && err.code === "E0112") ||
-          !this.coercion().asDeclared(e)
-        )
-          throw err;
+        const redundant =
+          err instanceof CompileError &&
+          (err.code === "E0112" ||
+            (err.code === "E0801" &&
+              (writtenEmpty(e.left, this.ctx.locals()) ||
+                writtenEmpty(e.right, this.ctx.locals()))));
+        if (!redundant || !this.coercion().asDeclared(e)) throw err;
         return this.compared(e);
       }
     }
@@ -4258,7 +4302,11 @@ export class Expressions<C extends Context> implements Union<C> {
     // A literal type takes exactly its value, so only a literal expression of that value fits; an
     // enum's member is given only by name.
     const literal = recOf(this.typing(), to);
-    if (literal !== undefined && literal.kind === "literal") {
+    if (
+      literal !== undefined &&
+      literal.kind === "literal" &&
+      type !== "never"
+    ) {
       if (literal.owner !== undefined || literalValue(e) !== literal.value)
         throw new CompileError("E0101", message, e.start, e.end);
       this.ctx.coercions().set(e, to);
@@ -4366,8 +4414,12 @@ export class Expressions<C extends Context> implements Union<C> {
       throw new CompileError("E0101", message, e.start, e.end);
     // An instance's concrete class may give a field its bound declares with a getter, which
     // copying field by field can't read, so that copy is rejected in the instance.
+    // A generic body's own type parameter is laid out by no type yet.
     const lowered = this.ctx.tables().typing.lower(type);
-    if (lowered !== type) {
+    if (
+      lowered !== type &&
+      !(param?.kind === "param" && param.within === true)
+    ) {
       const loweredTo = this.ctx.tables().typing.lower(to);
       if (!this.ctx.tables().typing.fits(lowered, loweredTo))
         throw new CompileError("E0101", message, e.start, e.end);
@@ -4799,6 +4851,8 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   condition(this: Mut<this>, e: Ref<Expr>): void {
     const type = this.operand(e);
+    // A value of no type is in code an instance never reaches, where anything goes.
+    if (type === "never") return;
     if (this.typing().isOption(type))
       throw catalogued(
         "E0102",

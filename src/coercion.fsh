@@ -518,9 +518,20 @@ export class Coercion<C extends Context> {
     side: Ref<Expr>,
     other: Ref<Expr>,
   ): boolean {
+    // Where a check leaves nothing of a variable, what it is read as says nothing of its value.
     const plain =
       writtenEmpty(other, this.ctx.locals()) ||
-      literalValue(other) !== undefined;
+      literalValue(other) !== undefined ||
+      this.ctx.tables().typing.unrunning > 0;
+    // A field read as what a check left of it is, only beside `null`.
+    if (
+      side.kind === "member" &&
+      writtenEmpty(other, this.ctx.locals()) &&
+      this.ctx.instance().narrowedFields?.has(side) === true
+    ) {
+      this.ctx.exprsState.asDeclared.add(side.id);
+      return true;
+    }
     const local =
       side.kind === "ident"
         ? this.ctx

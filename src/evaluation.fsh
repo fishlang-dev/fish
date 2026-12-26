@@ -939,6 +939,7 @@ export class Evaluation<H extends CodegenHost> {
           return this.dynamic().presence(e);
         if (e.op === "&&" || e.op === "||") {
           const operand6 = this.host.value(e.left, false);
+          if (this.host.cur().unrun?.has(e.right) === true) return operand6;
           return this.invocation().logical(
             e.op,
             operand6,

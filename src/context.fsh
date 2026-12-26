@@ -456,6 +456,21 @@ export class ContextState {
   cArgs: NodeSet<Expr> = new NodeSet<Expr>();
 }
 
+// How deep a body's check stands where a statement of it starts, for one that fails part way.
+export type Standing = {
+  facts: usize;
+  targets: usize;
+  handlers: usize;
+  floors: usize;
+  loops: usize;
+  matching: usize;
+  scopes: usize;
+  finalizing: usize;
+  finalizers: usize;
+  comptimeDepth: usize;
+  unsafeDepth: usize;
+};
+
 export interface Context {
   // Infers type arguments from a written type and the argument it meets, as generics' infer does.
   /** @throws {CompileError} */
@@ -600,6 +615,10 @@ export interface Context {
   // type where something narrowed it.
   /** @throws {CompileError} */
   proves(this: Mut<this>, e: Ref<Expr>): Guard;
+  standing(this: Mut<this>): Standing;
+  readsNever(this: Mut<this>, from: Ref<Standing>): boolean;
+  // Notes which predicate's answer the code `e` was found in may have needed.
+  doubts(this: Mut<this>, e: Ref<CompileError>, at: Ref<Span>): void;
   // Checks under facts proven, until `forgetFacts` is called.
   assumeFacts(this: Mut<this>, proven: Facts): void;
   forgetFacts(this: Mut<this>): void;

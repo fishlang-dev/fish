@@ -158,6 +158,9 @@ import {
   type Facts,
   type Guard,
   type GuardHost,
+  goneKey,
+  sideAt,
+  suspectOf,
 } from "./narrow.fsh";
 import {
   CLASS_ASKER,
@@ -263,12 +266,12 @@ import {
   ExpressionsState,
   wrapsPlace,
   type Call,
+  type Standing,
 } from "./context.fsh";
 import {
   type BodyHost,
   BodyState,
   type OwnChange,
-  type Standing,
   type CheckerHost,
   Func,
   Jump,
@@ -2682,6 +2685,16 @@ class Checker
   // The captures a failed check in a closure may be there for, should the closure give them another
   // member: what the next pass is to assume when this one finds no change that explains it.
   suspects: { node: usize; name: string }[] = [];
+  // The predicates' answers that leave nothing of a type argument, by `sideOf`: those the body
+  // being checked needs to be true, so that they panic where they aren't, those this pass has met
+  // and not yet found to be needed, and the ones an error may be due to.
+  needed = new Set<string>();
+  doubted: string[] = [];
+  blamed: { sides: string[]; message: string; start: usize } = {
+    sides: [],
+    message: "",
+    start: 0,
+  };
   // Each function lifted out of a body, by the instance whose check lifted it.
   liftedIn: { root: InstanceId; symbol: string }[] = [];
   instancingState: InstancingState;
@@ -2710,6 +2723,8 @@ class Checker
   // than copying every one recorded before.
   lenders: Map<BodyId, usize[][]>;
   lentBy: Map<string, InstanceId>;
+  // Whether some closure is written where its body never runs it.
+  unrunClosures: boolean;
   // Instances that couldn't yet say what they only call, for a function they hand a closure to was
   // still being checked: asked again before a later instance of their function looks for a lender.
   waitingLenders: Map<BodyId, InstanceId[]>;
@@ -2793,6 +2808,7 @@ class Checker
     this.closureBodies = new TypeMap<ClosureType, InstanceId>();
     this.lenders = new Map<BodyId, usize[][]>();
     this.lentBy = new Map<string, InstanceId>();
+    this.unrunClosures = false;
     this.waitingLenders = new Map<BodyId, InstanceId[]>();
     this.verifyLent = (process.env.FISH_VERIFY_SHARED_CHECKS ?? "") === "1";
   }
@@ -5838,11 +5854,16 @@ class Checker
       if (instance.predicates !== undefined) {
         for (const k of instance.predicates.ids()) {
           const pr = instance.predicates.getById(k)!;
-          // Brands of one base are one value at run time, so a "no" about a brand can't be tested.
-          const no = pr.no && !this.tables.typing.holdsBrand(pr.type);
+          const left =
+            pr.left !== undefined
+              ? this.tables.typing.lower(pr.left)
+              : undefined;
+          const said = this.tables.typing.holdsBrand(pr.type)
+            ? this.tables.typing.show(pr.type)
+            : undefined;
           predicates.push([
             k,
-            { ...pr, no, type: this.tables.typing.lower(pr.type) },
+            { ...pr, left, said, type: this.tables.typing.lower(pr.type) },
           ]);
         }
       }
@@ -7016,6 +7037,15 @@ class Checker
     const outerMisled = this.misled;
     const outerTypedLate = this.typedLate;
     const outerSuspects = this.suspects.splice(0);
+    const outerNeeded = [...this.needed];
+    const outerDoubted = this.doubted.splice(0);
+    const outerBlamed = this.blamed.clone();
+    const outerUnrunning = this.tables.typing.unrunning;
+    this.tables.typing.unrunning = 0;
+    const outerAsNever = this.tables.typing.asNever;
+    if (parentOf(this.tables.arenas, id) === undefined)
+      this.tables.typing.asNever = false;
+    this.needed.clear();
     const outerFirst = new Map<usize, Type>([...this.firstTypes]);
     this.firstTypes.clear();
     let outerChanges = new Map<usize, OwnChange[]>();
@@ -7053,6 +7083,8 @@ class Checker
         this.misled = false;
         this.typedLate = false;
         this.suspects = [];
+        this.doubted = [];
+        this.blamed = { sides: [], message: "", start: 0 };
         const failedBefore = new Set<BodyId>([...this.failed.keys()]);
         const madeBefore = this.tables.arenas.instanceCount();
         const askedBefore = this.instancingState.requestTo.length;
@@ -7080,6 +7112,10 @@ class Checker
           const body = this.tables.arenas.instanceOf(id).body;
           if (!(e instanceof CompileError)) throw e;
           this.assumesSuspects();
+          if (this.demanded === 0 && this.needsDoubted(e)) {
+            this.demanded++;
+            this.misled = true;
+          }
           // An instance made with a definition's placeholders that needs a type only a concrete
           // instance can compute, or of a body checked only per instance, stands for no code: each
           // concrete instance is checked itself.
@@ -7134,9 +7170,35 @@ class Checker
       this.misled = outerMisled;
       this.typedLate = outerTypedLate;
       this.suspects = outerSuspects;
+      this.needed.clear();
+      for (const side of outerNeeded) this.needed.add(side);
+      this.doubted = outerDoubted;
+      this.blamed = outerBlamed;
+      this.tables.typing.unrunning = outerUnrunning;
+      this.tables.typing.asNever = outerAsNever;
       this.firstTypes = outerFirst;
       this.selfChanges = outerChanges;
     }
+  }
+
+  // Whether the answers an error may be due to are already known.
+  blames(e: Ref<CompileError>): boolean {
+    return (
+      this.blamed.sides.length > 0 &&
+      this.blamed.message === e.message &&
+      this.blamed.start === e.start
+    );
+  }
+
+  // Whether an error may come of reading a value as its type argument under a predicate's answer
+  // that says it is something else. The next pass checks what is under that answer as the
+  // definition was, and has the answer panic instead of running it.
+  private needsDoubted(this: Mut<this>, e: Ref<CompileError>): boolean {
+    const sides = this.blames(e)
+      ? this.blamed.sides.slice()
+      : this.doubted.slice();
+    for (const side of sides) this.needed.add(side);
+    return sides.length > 0;
   }
 
   // Keeps a generic body as written before its first check, when it holds closures: that check puts
@@ -7366,6 +7428,7 @@ class Checker
     }
     let at = [...only.at];
     if (at.length === 0) return;
+    if (this.unrunClosures && this.leftOver(id, this.goneTypes())) return;
     at.sort((a, b) => (a < b ? -1 : 1));
     const key = this.lendKey(bindings, at);
     if (key === undefined) return;
@@ -7618,6 +7681,7 @@ class Checker
     instance.jsEmptyTests = undefined;
     instance.absent = undefined;
     instance.unreached = undefined;
+    instance.unrun = undefined;
     instance.iterators = undefined;
     instance.spelled = undefined;
     // A closure checked within a discarded pass isn't in progress any more either.
@@ -9642,6 +9706,26 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (!this.cx.misled && this.cx.suspects.length === 0) return false;
     if (this.state.gaveNone === undefined && givesValue(s))
       this.state.gaveNone = e.clone();
+    this.goBack(from);
+    this.stops();
+    return true;
+  }
+
+  // Whether code a type argument rules out, which failed as its definition reads it, is to be
+  // checked again from `from` with what the argument leaves nothing of read as `never`.
+  readsNever(this: Mut<this>, from: Ref<Standing>): boolean {
+    if (
+      this.cx.tables.typing.unrunning === 0 ||
+      this.cx.tables.typing.asNever ||
+      !this.instance().concrete
+    )
+      return false;
+    this.goBack(from);
+    this.cx.tables.typing.asNever = true;
+    return true;
+  }
+
+  private goBack(this: Mut<this>, from: Ref<Standing>): void {
     this.state.facts.splice(from.facts as i64);
     this.lostWith();
     this.state.targets.splice(from.targets as i64);
@@ -9661,8 +9745,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.exprsState.updating = undefined;
     this.exprsState.statementAssign = undefined;
     this.exprsState.bindingTest = undefined;
-    this.stops();
-    return true;
   }
 
   // Marks this body and those it is written in as holding a statement that failed.
@@ -9982,7 +10064,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   factOf(key: string): Type | undefined {
     for (let i = this.state.facts.length; i > 0; i--) {
       const t = this.state.facts[i - 1]!.get(key);
-      if (t !== undefined) return t;
+      if (t !== undefined)
+        return this.cx.tables.typing.asNever &&
+          this.state.facts.some((f) => f.has(goneKey(key)))
+          ? "never"
+          : t;
     }
     return undefined;
   }
@@ -10193,9 +10279,44 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     type: Type,
     yes: boolean,
     no: boolean,
+    holds: boolean | undefined,
+    left: Type | undefined,
   ): void {
     if (!yes && !no) return;
-    this.noteNarrowing(call, { index, type, yes, no });
+    if (holds === undefined) {
+      // Brands of one base, and patterns, are one value at run time, so a "no" about one is tested
+      // only by what it leaves.
+      const kept =
+        this.cx.tables.typing.holdsBrand(type) ||
+        this.cx.tables.typing.holdsPattern(type)
+          ? left
+          : undefined;
+      this.noteNarrowing(call, { index, type, yes, no, left: kept });
+      return;
+    }
+    const arg: Ref<Expr> = call.args[index]!;
+    const place = placeText(arg);
+    const given = this.held().types.get(arg)!;
+    const lent = this.cx.tables.typing.recOf(given);
+    const lowered = this.cx.tables.typing.lower(
+      lent?.kind === "ref" ? lent.to : given,
+    );
+    // A string's own literal is named as a string, unless the parameter takes only literals.
+    const among = this.cx.recOf(lent?.kind === "ref" ? lent.to : given);
+    const wide =
+      among?.kind === "param" &&
+      among.among !== undefined &&
+      this.cx.tables.typing.fits("string", among.among!)
+        ? this.cx.tables.typing.widenLet(lowered)
+        : lowered;
+    const held = this.cx.tables.typing.show(wide);
+    this.noteNarrowing(call, {
+      index,
+      type,
+      yes,
+      no,
+      receiver: { holds, place, held },
+    });
   }
 
   // Each arm calls the method on the member it matched, so whether that member is a T is known
@@ -10243,6 +10364,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   typeChecked(e: Ref<Expr>): Type | undefined {
     return this.held().types.get(e);
+  }
+
+  readDeclared(e: Ref<Expr>): boolean {
+    return this.exprsState.asDeclared.has(e.id);
   }
 
   localRead(e: Ref<Expr>): LocalId | undefined {
@@ -10294,14 +10419,34 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // What a check on a variable read as declared leaves of what it was narrowed to.
   narrowedPast(this: Mut<this>, id: LocalId, t: Type): Type {
     const now = this.narrowed(id);
+    if (now === undefined) return t;
+    const before = this.heldMembers(now);
+    const left = this.heldMembers(t);
+    // Where a generic body itself is checked, its type parameter may be any of the other's.
+    if (left === undefined) return now;
+    if (before === undefined) return t;
     let kept: Type[] = [];
-    if (now !== undefined) {
-      const narrowed = this.membersOf(now);
-      for (const m of this.membersOf(t))
-        if (narrowed.some((k) => this.cx.tables.typing.fits(m, k)))
-          kept.push(m);
-    }
+    for (const m of left)
+      if (before.some((k) => this.cx.tables.typing.fits(m, k))) kept.push(m);
     return kept.length === 0 ? t : this.cx.tables.typing.unionType(kept);
+  }
+
+  // The members of a type, a type parameter among them giving its argument's, or undefined where
+  // that isn't known.
+  private heldMembers(this: Mut<this>, t: Type): Type[] | undefined {
+    let out: Type[] = [];
+    for (const m of this.membersOf(t)) {
+      const r = this.cx.recOf(m);
+      if (r?.kind === "param" && r.concrete === undefined) return undefined;
+      if (r?.kind === "param") {
+        const held =
+          r.within === true
+            ? r.concrete!
+            : this.cx.tables.typing.lowerKeepingBrands(m);
+        out.push(...this.membersOf(held));
+      } else out.push(m);
+    }
+    return out;
   }
 
   // A union's members, or the type alone.
@@ -10797,6 +10942,27 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.state.facts.push(proven);
   }
 
+  needsAnswer(this: Mut<this>, side: string): boolean {
+    if (this.cx.needed.has(side)) return true;
+    if (!this.cx.doubted.includes(side)) this.cx.doubted.push(side);
+    return false;
+  }
+
+  // The answers asked for within `at`, or else the innermost one it is under.
+  doubts(this: Mut<this>, e: Ref<CompileError>, at: Ref<Span>): void {
+    if (this.cx.doubted.length === 0 || this.cx.blames(e)) return;
+    let sides = this.cx.doubted.filter(
+      (x) => sideAt(x) >= at.start && sideAt(x) < at.end,
+    );
+    for (let i = this.state.facts.length; i > 0 && sides.length === 0; i--)
+      for (const k of this.state.facts[i - 1]!.keys()) {
+        const side = suspectOf(k);
+        if (side !== undefined) sides = [side];
+      }
+    if (sides.length > 0)
+      this.cx.blamed = { sides, message: e.message, start: e.start };
+  }
+
   forgetFacts(this: Mut<this>): void {
     this.state.facts.pop();
     this.lostWith();
@@ -10962,6 +11128,15 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     let host = this.cx.tables.arenas.instanceMut(parent);
     if (host.inner !== undefined) host.inner!.push(innerId);
     else host.inner = [innerId];
+    // One written where a check leaves nothing of a value never runs, so it isn't compiled.
+    if (
+      this.ruledOut() ||
+      this.cx.tables.typing.unrunning > 0 ||
+      this.instance().retired === true
+    ) {
+      this.cx.tables.arenas.instanceMut(innerId).retired = true;
+      this.cx.unrunClosures = true;
+    }
     const outerSight = this.cx.resolver().enterSight(this.state.sight);
     try {
       this.cx.checkInstance(innerId, this.state, this.st, this.exprsState);
@@ -11538,7 +11713,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         this.cx.exhaustive,
       ) ||
       last?.kind === "break" ||
-      last?.kind === "continue"
+      last?.kind === "continue" ||
+      (last?.kind === "block" && this.leaves(last.body))
     )
       return true;
     // A list checked before ends with the scope an `await using` declaration opened, and what

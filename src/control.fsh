@@ -35,7 +35,12 @@ import {
   meet,
   type Facts,
 } from "./narrow.fsh";
-import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
+import {
+  argumentLiterals,
+  comparable,
+  numberMembers,
+  objectsMeet,
+} from "./unions.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { Registry } from "./registry.fsh";
 import {
@@ -64,6 +69,7 @@ import {
   kindOf,
   recOf,
   isRefType,
+  type Standing,
 } from "./context.fsh";
 import {
   Awaited,
@@ -100,6 +106,29 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   // The expression checker, made over the body checker where it is used.
   exprs(this: Mut<this>): Expressions<H> {
     return new Expressions<H>(this.host);
+  }
+
+  // Checks one statement of a list. One that never runs passes where it does with what its type
+  // argument leaves read either as the definition left it or as nothing.
+  /** @throws {CompileError} */
+  private checked(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    top: boolean,
+    from: Ref<Standing>,
+  ): Facts | undefined {
+    try {
+      return top ? this.host.topStatement(s) : this.host.statement(s);
+    } catch (e) {
+      if (!(e instanceof CompileError) || !this.host.readsNever(from)) throw e;
+      try {
+        return top ? this.host.topStatement(s) : this.host.statement(s);
+      } catch {
+        throw e;
+      } finally {
+        this.host.cx.tables.typing.asNever = false;
+      }
+    }
   }
 
   // Checks a list of statements in order. What an `if` that leaves early proves holds for
@@ -139,6 +168,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     // A read before a pause that can't be kept, by its node's id, and its error, given once the
     // statement it is in is checked with no error of its own.
     let unkept: { read: usize; error: CompileError } | undefined = undefined;
+    // Nothing after a statement that never runs does either, whatever that statement assigns.
+    let unrun = false;
     for (let i = 0; i < list.length; i++) {
       const early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
       try {
@@ -166,16 +197,23 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       this.host.state.walking = s.id;
       this.host.state.after = [];
       const mark = this.host.state.changed.length;
-      if (this.host.ruledOut()) this.host.markUnreached(s);
+      if (this.host.ruledOut()) unrun = true;
+      if (unrun) {
+        this.host.markUnreached(s);
+        this.host.cx.tables.typing.unrunning++;
+      }
       const standing = this.host.standing();
       let after: Facts | undefined = undefined;
       let stopped = false;
       try {
-        after = top ? this.host.topStatement(s) : this.host.statement(s);
+        after = this.checked(s, top, standing);
       } catch (e) {
-        if (!(e instanceof CompileError) || !this.host.goesOn(s, e, standing))
-          throw e;
+        if (!(e instanceof CompileError)) throw e;
+        this.host.doubts(e, s);
+        if (!this.host.goesOn(s, e, standing)) throw e;
         stopped = true;
+      } finally {
+        if (unrun) this.host.cx.tables.typing.unrunning--;
       }
       let added = this.host.state.after.splice(0);
       this.host.state.walking = outerWalking;
@@ -1928,6 +1966,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         return undefined;
       case "switch": {
         const type = this.exprs().read(s.discriminant);
+        // Where a generic body itself is checked, `typeof` has every name it can give, so one it lacks
+        // is wrong for each type argument.
+        const named =
+          s.discriminant.kind === "unary" &&
+          s.discriminant.op === "typeof" &&
+          !this.host.instance().concrete;
         const r = recOf(this.host.cx.tables.typing, type);
         const union = r?.kind === "union" ? (type as UnionType) : undefined;
         if (
@@ -2010,7 +2054,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             throw unsupported("unsupported.comparisonsObjects", c.test!);
           if (test !== undefined && test !== type) {
             const loweredType = this.host.cx.tables.typing.lower(type);
-            if (!comparable(this.host.cx.tables.typing, loweredType, test))
+            if (
+              !comparable(this.host.cx.tables.typing, loweredType, test) &&
+              (named ||
+                (!this.host.ruledOut() &&
+                  !argumentLiterals(
+                    this.host.cx.tables,
+                    this.host.state.instanceId,
+                    loweredType,
+                    test,
+                  )))
+            )
               throw catalogued(
                 "E0112",
                 "control.caseNotComparable",

@@ -885,7 +885,7 @@ export class Receivers<C extends Context> {
     e: Ref<Extract<Expr, { kind: "binary" }>>,
   ): boolean {
     if (e.op !== "===" && e.op !== "!==") return false;
-    const test = typeofTest(e);
+    const test = typeofTest(this.ctx.tables().typeofChains, e);
     const tested = test !== undefined;
     const named = test !== undefined ? literalText(test.name) : undefined;
     const typed = test !== undefined && test.name.kind === "string";

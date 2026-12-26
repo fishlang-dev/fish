@@ -3979,6 +3979,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     );
   }
 
+  private isNever(e: Ref<Expr>): boolean {
+    return this.typed(e) && this.typeAt(e) === "never";
+  }
+
   converted(this: Mut<this>, e: Ref<Expr>, consume: boolean): string {
     const to = this.coercionAt(e);
     const type = this.typeAt(e)!;
@@ -4027,6 +4031,24 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.tables.typing.rec(lent).mutable,
       );
       return this.convert(borrowed2, lent, to!);
+    }
+    // What reads a value of `never`, as a closure made where a check leaves nothing does, never runs.
+    if (!this.known.has(e)) {
+      if (e.kind === "member" && this.isNever(e.object)) {
+        this.value(e.object, false);
+        return "undef";
+      }
+      if (
+        e.kind === "binary" &&
+        e.op !== "&&" &&
+        e.op !== "||" &&
+        e.op !== "??" &&
+        (this.isNever(e.left) || this.isNever(e.right))
+      ) {
+        if (this.typed(e.left)) this.value(e.left, false);
+        if (this.typed(e.right)) this.value(e.right, false);
+        return "undef";
+      }
     }
     // Read as a union that keeps it behind a pointer, a value a place holds is pointed at there.
     const box =

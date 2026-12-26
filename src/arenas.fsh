@@ -394,6 +394,11 @@ export type Narrowing = {
   type: Type;
   yes: boolean;
   no: boolean;
+  // What the argument is read as after a false answer, for a type whose brands or patterns
+  // lowering forgets.
+  left?: Type;
+  // The type as written, for a panic to name a brand lowering forgets.
+  said?: string;
   receiver?: { holds: boolean; place: string; held: string };
 };
 
@@ -468,10 +473,13 @@ export type Instance = {
   // Statements this instance never reaches, as a check its type argument rules out guards:
   // checked, but not compiled.
   unreached?: NodeSet<Stmt>;
+  // The right sides of `&&` and `||` never run for the same reason.
+  unrun?: NodeSet<Expr>;
   // Calls of an interface's optional method, and tests for one, whose method this instance's
   // concrete type leaves out.
   absent?: NodeSet<Expr>;
-  // A closure's instance from a check thrown away, which nothing compiles or names any more.
+  // A closure's instance from a check thrown away, or written where its body never runs it, which
+  // nothing compiles or names any more.
   retired?: true;
   // The instance this one took a copy of its check from.
   lentFrom?: InstanceId;
