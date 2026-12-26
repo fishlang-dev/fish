@@ -645,6 +645,7 @@ export interface Context {
   /** @throws {CompileError} */
   alias(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): void;
   narrowed(this: Mut<this>, l: LocalId): Type | undefined;
+  alsoRead(this: Mut<this>, e: Ref<Expr>): Type[];
   forget(this: Mut<this>, l: LocalId, at: Ref<Span>): void;
   /** @throws {CompileError} */
   replaces(this: Mut<this>, l: LocalId, at: Ref<Expr>): void;
