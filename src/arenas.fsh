@@ -460,6 +460,9 @@ export type Instance = {
   // The expressions lent as copies to a future or a generator that runs across a pause, by node
   // id, set by a coroutine's move check: its frame keeps each copy.
   lentAcross?: Set<usize>;
+  // The expressions lent to what outlives this run of the body, a pause or its return, by node id,
+  // set by its move check: a copy made to lend one is in its frame, or is never made.
+  lasting?: Set<usize>;
   // Where each use that moves a value out of its place starts, set by its move check unless the
   // build keeps nothing for a later reader.
   moves?: Set<usize>;

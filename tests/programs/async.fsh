@@ -2363,3 +2363,198 @@ async function walk(r: Rc<Held>): Promise<void> {
 async function main(): Promise<void> {
   await walk(new Rc<Held>(held()));
 }
+
+// case: narrowed_reference_lent_across_pause
+// What `as` reads through a reference is lent where that points, not from a stack a pause leaves.
+// mode: release
+// expect: 3.5
+// expect: 4.5
+// expect: 3.5 3.5
+// expect: 2.5
+function noise(n: i64): i64 {
+  return n === 0 ? 0 : noise(n - 1) + 1;
+}
+function give<T>(n: Ref<T>): Ref<T> {
+  return n;
+}
+async function plus(n: Ref<f64>): Promise<f64> {
+  noise(60);
+  await sleep(1);
+  noise(60);
+  return n + 1;
+}
+async function lend(x: Ref<f64 | string>): Promise<void> {
+  if (typeof x === "number") console.log(await plus(x as f64));
+}
+async function main(): Promise<void> {
+  const a: f64 | string = 2.5;
+  const b: f64 | string = 3.5;
+  await lend(a);
+  await lend(b);
+  const x: Ref<f64 | string> = a;
+  if (typeof x !== "number") return;
+  const both = await Promise.all([plus(x as f64), plus(give(x as f64))]);
+  console.log(both[0], both[1]);
+  const kept: Ref<f64> = x as f64;
+  await sleep(1);
+  noise(60);
+  console.log(kept);
+}
+
+// case: returned_reference_converted_across_pause
+// A reference a call hands back, lent as another type, is converted into a copy the frame keeps.
+// mode: release
+// expect: 2 2 3
+// expect: 2
+// expect: 2 2
+// expect: x!
+// expect: y!
+// expect: 5
+// expect: 5
+function noise(n: i64): i64 {
+  return n === 0 ? 0 : noise(n - 1) + 1;
+}
+function give<T>(n: Ref<T>): Ref<T> {
+  return n;
+}
+class Same {
+  k: i64 = 0;
+  same<L extends Lifetime>(n: Ref<i64, L>): Ref<i64, L> {
+    return n;
+  }
+}
+class Holder<L extends Lifetime> {
+  constructor(public r: Ref<i64, L>) {}
+  get held(): Ref<i64, L> {
+    return this.r;
+  }
+}
+async function text(n: Ref<i64 | string>): Promise<string> {
+  noise(60);
+  await sleep(1);
+  noise(60);
+  return typeof n === "string" ? n : String(n);
+}
+async function shout(n: Ref<string>): Promise<string> {
+  noise(60);
+  await sleep(1);
+  noise(60);
+  return n + "!";
+}
+async function* twice(n: Ref<i64 | string>): AsyncGenerator<string> {
+  yield typeof n === "string" ? n : String(n);
+  await sleep(1);
+  noise(60);
+  yield typeof n === "string" ? n : String(n);
+}
+async function lend(x: Ref<i64>, y: Ref<i64>, first: boolean): Promise<void> {
+  const same = new Same();
+  const got = await text(same.same(x));
+  console.log(got, await text(new Holder(x).held), await text(give(give(y))));
+  console.log(await text(first ? give(x) : give(y)));
+  const both = await Promise.all([text(give(x)), text(x |> give(%))]);
+  console.log(both[0], both[1]);
+}
+async function main(): Promise<void> {
+  const a: i64 = 2;
+  const b: i64 = 3;
+  await lend(a, b, true);
+  const xs: ("x" | "y" | f64)[] = ["x", "y"];
+  for (const x of xs)
+    if (typeof x === "string") console.log(await shout(give(x!)));
+  const c: i64 = 5;
+  const r: Ref<i64> = c;
+  for await (const s of twice(give(r))) {
+    noise(60);
+    console.log(s);
+  }
+}
+
+// case: returned_reference_converted_kept_in_variable
+// error: a reference to the copy this converts to the type borrowed is used after the 'await' below
+function give<T>(n: Ref<T>): Ref<T> {
+  return n;
+}
+async function main(): Promise<void> {
+  const a: i64 = 2;
+  const x: Ref<i64> = a;
+  const r: Ref<i64 | string> = give(x);
+  await sleep(1);
+  console.log(r);
+}
+
+// case: unwrapped_reference_converted_across_pause
+// A reference found under `!`, `satisfies` or a choice is converted into a copy the frame keeps too.
+// mode: release
+// expect: b b
+// expect: 3
+// expect: b
+// expect: b b
+// expect: b
+// expect: b
+// expect: b
+class Row {
+  xs: string[] = ["b"];
+  n: i64 = 3;
+  find(this: Ref<this>, i: usize): Ref<string> | null {
+    return i < this.xs.length ? this.xs[i] : null;
+  }
+  get count(): Ref<i64> | null {
+    return this.n > 0 ? this.n : null;
+  }
+  first(this: Ref<this>): Ref<string> {
+    return this.xs[0];
+  }
+}
+function noise(n: i64): i64 {
+  return n === 0 ? 0 : noise(n - 1) + 1;
+}
+async function show(s: Ref<string | null>): Promise<string> {
+  noise(60);
+  await sleep(1);
+  noise(60);
+  return s ?? "nil";
+}
+async function num(n: Ref<i64 | null>): Promise<string> {
+  await sleep(1);
+  noise(60);
+  return n === null ? "nil" : String(n);
+}
+function* twice(s: Ref<string | null>): Generator<string> {
+  yield s ?? "nil";
+}
+async function main(): Promise<void> {
+  const r = new Row();
+  const yes = noise(1) === 1;
+  const found = await show(r.find(0)!);
+  console.log(found, await show(r.first() satisfies Ref<string>));
+  console.log(await num(r.count!));
+  console.log(await show((yes ? r.find(0) : null)!));
+  const both = await Promise.all([show(r.find(0)!), show(r.first())]);
+  console.log(both[0], both[1]);
+  console.log(await show(unsafe { r.first() }));
+  console.log(await show(yes ? unsafe { r.first() } : r.first()));
+  for (const s of twice(r.find(0)!)) {
+    await sleep(1);
+    console.log(s);
+  }
+}
+
+// case: optional_chain_reference_lent_across_pause
+// A reference read through `?.` and lent as it is needs no copy.
+// mode: release
+// expect: b none
+class Holder<A extends Lifetime> {
+  constructor(public name: Ref<string, A>) {}
+}
+async function show(s: Ref<string> | undefined): Promise<string> {
+  await sleep(1);
+  return s === undefined ? "none" : s.clone();
+}
+async function main(): Promise<void> {
+  const name = "b" + "";
+  const some: Holder | null = name.length > 0 ? new Holder(name) : null;
+  const none: Holder | null = name.length > 9 ? new Holder(name) : null;
+  const shown = await show(some?.name);
+  console.log(shown, await show(none?.name));
+}

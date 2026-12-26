@@ -99,6 +99,7 @@ import {
   partsOf,
   PlaceFaults,
   Places,
+  wrapped,
 } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough, type Uses } from "./callbacks.fsh";
@@ -380,6 +381,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   keepingWords: usize = 0;
   keepingLast: string = "";
   keepingLastType: Type = "void";
+  // While an expression lent to what outlives this run of the body is evaluated.
+  lasting = false;
   // The slot a value a loop's choice makes is kept in while the loop runs, by its expression's id.
   loopHomes: Map<usize, string> = new Map<usize, string>();
   jsonWriters: TypeMap<Type, string>;
@@ -1031,6 +1034,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const machine: GeneratorType | FutureType | undefined =
           generator !== undefined ? generator : this.inst(instance).future;
         this.keeping = undefined;
+        this.lasting = false;
         this.resuming =
           machine !== undefined
             ? {
@@ -4172,8 +4176,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.resuming !== undefined
         ? this.cur().frame!.lent.get(e.id)
         : undefined;
-    if (field === undefined) return this.converted(e, consume);
-    // Lent as a copy across a pause: `e` is a path of fields, so nothing else is lent meanwhile.
+    const lasted = this.lasting;
+    const lasting = this.cur().lasting;
+    if (lasting !== undefined && lasting.has(e.id)) this.lasting = true;
+    if (field === undefined) {
+      const v = this.converted(e, consume);
+      this.lasting = lasted;
+      return v;
+    }
+    // Lent as a copy across a pause, apart from any other being made around it.
+    const outer = this.keeping;
+    const taken = this.keepingTaken;
+    const last = this.keepingLast;
+    const lastType = this.keepingLastType;
+    const words = this.keepingWords;
     const to = this.coercionAt(e);
     const lent = to !== undefined ? this.recOf(to) : undefined;
     this.keeping = field;
@@ -4181,15 +4197,33 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.keepingLast = "";
     this.keepingWords = lent?.kind === "ref" ? this.wordsOf(lent.to) : 0;
     const v = this.converted(e, consume);
-    // A reference it reads without copying points where that one does.
-    if (this.isRef(this.typeAt(e)!) && !this.known.has(e)) this.placedNow();
-    assert(
-      this.keepingTaken !== "",
-      "internal error: a copy lent across a pause isn't kept in its frame",
-    );
+    // A reference it reads without copying, an optional one included, points where that one does.
+    const read = this.typeAt(e)!;
+    if (
+      !this.known.has(e) &&
+      (this.isRef(read) || this.tables.typing.optionRef(read) !== undefined)
+    )
+      this.placedNow();
     const kept = this.keepingLast !== "" ? this.rekept(field, v) : v;
-    this.keeping = undefined;
+    this.keeping = outer;
+    this.keepingTaken = taken;
+    this.keepingLast = last;
+    this.keepingLastType = lastType;
+    this.keepingWords = words;
+    this.lasting = lasted;
     return kept;
+  }
+
+  // Whether what `e` evaluates may be where its value is, as the object a field is read from is.
+  // What a call or a choice evaluates is lent apart from what it gives.
+  private follows(this: Ref<this>, e: Ref<Expr>): boolean {
+    return (
+      wrapped(e).id !== e.id ||
+      e.kind === "ident" ||
+      e.kind === "this" ||
+      e.kind === "super" ||
+      (e.kind === "member" && !this.cur().calls.has(e))
+    );
   }
 
   began(this: Mut<this>, e: Ref<Expr>): void {
@@ -4234,6 +4268,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // one lent unless another is made from it, which `rekept` then puts in its place.
   copySlot(this: Mut<this>, type: Type, whole: boolean): string {
     const field = this.keeping;
+    // The move check found no copy here, so none has a buffer: one that would dangle is refused.
+    if (field === undefined && this.lasting) this.unkept();
     if (field === undefined || this.keepingTaken === "borrowed")
       return this.alloca(this.llvm(type));
     if (this.keepingTaken === "converted") {
@@ -4266,9 +4302,22 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return at;
   }
 
-  // Refuses a copy lent across a pause that the frame's one buffer for it can't keep.
+  // Refuses a copy lent across a pause that the frame's one buffer for it can't keep, or one lent to
+  // what a body returns.
   unkept(this: Mut<this>): void {
     const at = this.siteNow();
+    if (this.resuming === undefined) {
+      this.deferred(
+        catalogued(
+          "E0204",
+          "moves.returnTemporary",
+          [],
+          at === undefined ? 0 : at.start,
+          at === undefined ? 0 : at.end,
+        ),
+      );
+      return;
+    }
     const generator = this.recOf(this.resuming!.type);
     this.deferred(
       catalogued(
@@ -4793,6 +4842,29 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.placedNow();
       return lent;
     }
+    // A value wrappers read through a reference is lent where that points, once they have checked it.
+    const through = this.places().readThrough(e);
+    if (through !== undefined && !this.known.has(e)) {
+      const from = this.referent(this.typeAt(through)!);
+      const same =
+        this.tables.typing.lower(from) === this.tables.typing.lower(get2);
+      if (
+        same ||
+        (this.kindOf(from) === "union" &&
+          this.conversions().lendsPayload(from as UnionType, get2))
+      ) {
+        const pointer = this.known.get(through) ?? this.evaluate(through);
+        const had = this.known.has(through);
+        this.known.set(exprKey(through), pointer);
+        this.evaluate(e);
+        if (!had) this.known.delete(through);
+        this.placedNow();
+        if (this.tables.typing.lower(from) === this.tables.typing.lower(to))
+          return pointer;
+        const read = this.conversions().lend(pointer, from, get2);
+        return this.conversions().lend(read, get2, to);
+      }
+    }
     const home = this.loopHomes.get(e.id);
     if (home !== undefined) {
       const kept = this.transfers().owned(e);
@@ -4902,7 +4974,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (ran !== undefined) return ran;
     const outer = this.siteNow();
     this.site = { start: e.start, end: e.end };
+    const keeping = this.keeping;
+    const lasting = this.lasting;
+    if ((keeping !== undefined || lasting) && !this.follows(e)) {
+      this.keeping = undefined;
+      this.lasting = false;
+    }
     const v = this.evaluation().evaluated(e);
+    this.keeping = keeping;
+    this.lasting = lasting;
     this.site = outer;
     const kept = this.recording.get(e.id);
     if (kept !== undefined && v !== "undef") {
