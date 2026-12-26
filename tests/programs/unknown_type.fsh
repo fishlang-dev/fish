@@ -450,3 +450,160 @@ function main() {
 // expect: text high other
 // expect: other lost ok
 // expect: text low number 2.5
+// case: unknown_type_numbers_while_compiling
+function same(a: unknown, b: unknown): boolean {
+  return a === b
+}
+function two(v: Ref<unknown>): boolean {
+  return v === 2
+}
+function differ(a: unknown, b: f64): boolean {
+  return b !== a
+}
+function inside(a: unknown, b: unknown): boolean {
+  const x: { v: unknown; all: unknown[] } = { v: 1, all: [a, 1] }
+  const y: { v: unknown; all: unknown[] } = { v: 1.0, all: [b, 1.0] }
+  return x === y
+}
+function kinds(a: i64 | f64, b: i64 | f64): boolean {
+  return a === b
+}
+function answers(): string {
+  const nan: f64 = 0.0 / 0.0
+  const wide: u64 = 18446744073709551615
+  const least: i64 = -1
+  const big: i128 = 2
+  const small: u8 = 2
+  return `${same(2, 2.0)} ${same(2.5, 2)} ${two(2.0)} ${two(3.0)} ${differ(2, 2.0)}\n${same(small, 2)} ${same(big, 2.0)} ${same(wide, least)} ${same(2n, 2)} ${same("2", 2)}\n${same(nan, nan)} ${same(0, -0.0)} ${same(9007199254740993, 9007199254740992)}\n${inside(2, 2.0)} ${inside(2, 3)} ${inside("a", "a")} ${kinds(2, 2)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers())
+  console.log(answers() === made)
+}
+// expect: true false true false false
+// expect: true true false false false
+// expect: false true false
+// expect: true false true true
+// expect: true
+// case: unknown_type_narrowed_integer_while_compiling
+function half(v: unknown): string {
+  if (typeof v !== "number") return "no"
+  return `${v === 2} ${v / 4}`
+}
+const made = comptime half(2)
+function main() {
+  console.log(half(2), half(3.0), made)
+}
+// expect: true 0.5 false 0.75 true 0.5
+// case: unknown_type_numbers_while_compiling_release
+// mode: release
+function same(a: unknown, b: unknown): boolean {
+  return a === b
+}
+function two(v: Ref<unknown>): boolean {
+  return v === 2
+}
+function differ(a: unknown, b: f64): boolean {
+  return b !== a
+}
+function inside(a: unknown, b: unknown): boolean {
+  const x: { v: unknown; all: unknown[] } = { v: 1, all: [a, 1] }
+  const y: { v: unknown; all: unknown[] } = { v: 1.0, all: [b, 1.0] }
+  return x === y
+}
+function kinds(a: i64 | f64, b: i64 | f64): boolean {
+  return a === b
+}
+function answers(): string {
+  const nan: f64 = 0.0 / 0.0
+  const wide: u64 = 18446744073709551615
+  const least: i64 = -1
+  const big: i128 = 2
+  const small: u8 = 2
+  return `${same(2, 2.0)} ${same(2.5, 2)} ${two(2.0)} ${two(3.0)} ${differ(2, 2.0)}\n${same(small, 2)} ${same(big, 2.0)} ${same(wide, least)} ${same(2n, 2)} ${same("2", 2)}\n${same(nan, nan)} ${same(0, -0.0)} ${same(9007199254740993, 9007199254740992)}\n${inside(2, 2.0)} ${inside(2, 3)} ${inside("a", "a")} ${kinds(2, 2)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers())
+  console.log(answers() === made)
+}
+// expect: true false true false false
+// expect: true true false false false
+// expect: false true false
+// expect: true false true true
+// expect: true
+// case: unknown_type_narrowed_integer_while_compiling_release
+// mode: release
+function half(v: unknown): string {
+  if (typeof v !== "number") return "no"
+  return `${v === 2} ${v / 4}`
+}
+const made = comptime half(2)
+function main() {
+  console.log(half(2), half(3.0), made)
+}
+// expect: true 0.5 false 0.75 true 0.5
+// case: unknown_type_numbers_in_parts_while_compiling
+@derive(Eq)
+enum Shape {
+  Dot(unknown),
+  Row(i64, unknown),
+}
+type Tree = { below: Tree | null; v: unknown }
+function dots(a: unknown, b: unknown): boolean {
+  return Shape.Dot(a) === Shape.Dot(b)
+}
+function rows(a: unknown, b: unknown): boolean {
+  return Shape.Row(1, a) === Shape.Row(1, b)
+}
+function trees(a: unknown, b: unknown): boolean {
+  const x: Tree = { below: { below: null, v: a }, v: 1 }
+  const y: Tree = { below: { below: null, v: b }, v: 1.0 }
+  return x === y
+}
+function lists(a: unknown, b: unknown): boolean {
+  const x: [i64, ...unknown[]] = [1, a]
+  const y: [i64, ...unknown[]] = [1, b]
+  return x === y
+}
+function answers(): string {
+  return `${dots(2, 2.0)} ${dots(2, 3.0)} ${rows(2.0, 2)} ${rows(2, "2")} ${trees(2, 2.0)} ${trees(2, 3)} ${lists(2, 2.0)} ${lists(2, 3)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: true false true false true false true false true
+// case: unknown_type_numbers_in_parts_while_compiling_release
+// mode: release
+@derive(Eq)
+enum Shape {
+  Dot(unknown),
+  Row(i64, unknown),
+}
+type Tree = { below: Tree | null; v: unknown }
+function dots(a: unknown, b: unknown): boolean {
+  return Shape.Dot(a) === Shape.Dot(b)
+}
+function rows(a: unknown, b: unknown): boolean {
+  return Shape.Row(1, a) === Shape.Row(1, b)
+}
+function trees(a: unknown, b: unknown): boolean {
+  const x: Tree = { below: { below: null, v: a }, v: 1 }
+  const y: Tree = { below: { below: null, v: b }, v: 1.0 }
+  return x === y
+}
+function lists(a: unknown, b: unknown): boolean {
+  const x: [i64, ...unknown[]] = [1, a]
+  const y: [i64, ...unknown[]] = [1, b]
+  return x === y
+}
+function answers(): string {
+  return `${dots(2, 2.0)} ${dots(2, 3.0)} ${rows(2.0, 2)} ${rows(2, "2")} ${trees(2, 2.0)} ${trees(2, 3)} ${lists(2, 2.0)} ${lists(2, 3)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: true false true false true false true false true

@@ -1506,3 +1506,204 @@ function main(): void {
   const made = comptime all();
   console.log(made, made === all());
 }
+// case: comptime_object_is
+function is(a: f64, b: f64): boolean {
+  return Object.is(a, b)
+}
+function held(a: unknown, b: unknown): boolean {
+  return Object.is(a, b)
+}
+function option(a: f64 | null, b: f64 | null): boolean {
+  return Object.is(a, b)
+}
+function answers(): string {
+  const nan: f64 = 0.0 / 0.0
+  return `${is(nan, nan)} ${is(0.0, -0.0)} ${is(-0.0, -0.0)} ${is(1.0, 1.0)}\n${held(nan, nan)} ${held(0.0, -0.0)} ${option(nan, nan)} ${option(nan, null)}\n${nan === nan} ${0.0 === -0.0}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers())
+  console.log(answers() === made)
+}
+// expect: true false true true
+// expect: true false true false
+// expect: false true
+// expect: true
+// case: comptime_operator_given_to_union
+type Part = { a: i64 | null; b: boolean | string; c: bigint | null }
+const a: i64 | null = -3
+const b: i8 | null = -128
+const c: i128 | null = -170141183460469231731687303715884105728
+const d: i32 | string = 1 - 4
+const e: u8 | null = ~3
+const f: boolean | null = !true
+const g: bigint | null = -3n
+const h: f32 | null = 0.1 + 0.2
+const list: (i64 | null)[] = [-1, null, 2 - 5, ~4]
+const part: Part = { a: -3, b: !false, c: -4n }
+const twice: i64 | null = -(-3)
+const shifted: u64 | null = 1 << 63
+function i8Of(x: i8 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i16Of(x: i16 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i32Of(x: i32 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i64Of(x: i64 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i128Of(x: i128 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u8Of(x: u8 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u16Of(x: u16 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u32Of(x: u32 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u64Of(x: u64 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u128Of(x: u128 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function f32Of(x: f32, y: f32): f32 | null {
+  return x + y
+}
+function negated(x: i64): i64 | null {
+  return -x
+}
+function doubled(x: i64): i64 | null {
+  let y: i64 | null = x * 2
+  if (y !== null) {
+    y++
+    y += 2
+  }
+  return y
+}
+function main() {
+  console.log(a, b, c, d, e, f, g, h, twice, shifted)
+  console.log(list, part)
+  console.log(i8Of(-3), i16Of(-3), i32Of(-3), i64Of(-3), i128Of(-3))
+  console.log(i8Of(~3), i32Of(1 - 4), u8Of(~3), u16Of(~3), u32Of(4 - 1), u64Of(~3), u128Of(4 - 1))
+  console.log(f32Of(0.1, 0.2), negated(3), doubled(4))
+}
+// expect: -3 -128 -170141183460469231731687303715884105728 -3 252 false -3n 0.3 3 9223372036854775808
+// expect: [ -1, null, -3, -5 ] { a: -3, b: true, c: -4n }
+// expect: -3 -3 -3 -3 -3
+// expect: -4 -3 252 65532 3 18446744073709551612 3
+// expect: 0.3 -3 11
+// case: comptime_object_is_release
+// mode: release
+function is(a: f64, b: f64): boolean {
+  return Object.is(a, b)
+}
+function held(a: unknown, b: unknown): boolean {
+  return Object.is(a, b)
+}
+function option(a: f64 | null, b: f64 | null): boolean {
+  return Object.is(a, b)
+}
+function answers(): string {
+  const nan: f64 = 0.0 / 0.0
+  return `${is(nan, nan)} ${is(0.0, -0.0)} ${is(-0.0, -0.0)} ${is(1.0, 1.0)}\n${held(nan, nan)} ${held(0.0, -0.0)} ${option(nan, nan)} ${option(nan, null)}\n${nan === nan} ${0.0 === -0.0}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers())
+  console.log(answers() === made)
+}
+// expect: true false true true
+// expect: true false true false
+// expect: false true
+// expect: true
+// case: comptime_operator_given_to_union_release
+// mode: release
+type Part = { a: i64 | null; b: boolean | string; c: bigint | null }
+const a: i64 | null = -3
+const b: i8 | null = -128
+const c: i128 | null = -170141183460469231731687303715884105728
+const d: i32 | string = 1 - 4
+const e: u8 | null = ~3
+const f: boolean | null = !true
+const g: bigint | null = -3n
+const h: f32 | null = 0.1 + 0.2
+const list: (i64 | null)[] = [-1, null, 2 - 5, ~4]
+const part: Part = { a: -3, b: !false, c: -4n }
+const twice: i64 | null = -(-3)
+const shifted: u64 | null = 1 << 63
+function i8Of(x: i8 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i16Of(x: i16 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i32Of(x: i32 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i64Of(x: i64 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function i128Of(x: i128 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u8Of(x: u8 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u16Of(x: u16 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u32Of(x: u32 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u64Of(x: u64 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function u128Of(x: u128 | null): string {
+  return x === null ? "none" : `${x}`
+}
+function f32Of(x: f32, y: f32): f32 | null {
+  return x + y
+}
+function negated(x: i64): i64 | null {
+  return -x
+}
+function doubled(x: i64): i64 | null {
+  let y: i64 | null = x * 2
+  if (y !== null) {
+    y++
+    y += 2
+  }
+  return y
+}
+function main() {
+  console.log(a, b, c, d, e, f, g, h, twice, shifted)
+  console.log(list, part)
+  console.log(i8Of(-3), i16Of(-3), i32Of(-3), i64Of(-3), i128Of(-3))
+  console.log(i8Of(~3), i32Of(1 - 4), u8Of(~3), u16Of(~3), u32Of(4 - 1), u64Of(~3), u128Of(4 - 1))
+  console.log(f32Of(0.1, 0.2), negated(3), doubled(4))
+}
+// expect: -3 -128 -170141183460469231731687303715884105728 -3 252 false -3n 0.3 3 9223372036854775808
+// expect: [ -1, null, -3, -5 ] { a: -3, b: true, c: -4n }
+// expect: -3 -3 -3 -3 -3
+// expect: -4 -3 252 65532 3 18446744073709551612 3
+// expect: 0.3 -3 11
+// case: comptime_operator_given_to_union_overflows
+const x: i8 | null = 100 + 100
+function main() {
+  console.log(x)
+}
+// error: this comptime code panicked: attempt to add with overflow
+// case: comptime_operator_given_to_union_overflows_release
+// mode: release
+const x: i8 | null = 100 + 100
+function main() {
+  console.log(x)
+}
+// error: this comptime code panicked: attempt to add with overflow

@@ -47,6 +47,7 @@ import {
   type LiteralType,
   isFloat,
   isInteger,
+  isNumeric,
   type ArrayType,
   type ClassType,
   type Integer,
@@ -1152,6 +1153,13 @@ class Interpreter<H extends ComptimeHost> {
     return this.inst(f).coercions.get(e) ?? this.inst(f).types.get(e)!;
   }
 
+  // The type an expression has where it is written, whatever type it then meets: what an operator
+  // works in, as `-3` and `1 - 4` are integers in an `i64 | null`. A reference's is what it refers to.
+  private ownType(f: usize, e: Ref<Expr>): Type {
+    const own = this.inst(f).types.get(e)!;
+    return deref(this.host.tables.typing, own) ?? own;
+  }
+
   // An instance's comparison through its class's `equals`, or nothing for other records.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private equals<S extends Span>(
@@ -1190,9 +1198,18 @@ class Interpreter<H extends ComptimeHost> {
     return own;
   }
 
+  // Whether `===` on these types finds numbers of different kinds equal, as codegen's does: with an
+  // unknown on either side, unless the left one meets a declared union.
+  private crossesKinds(ta: Type | undefined, tb: Type | undefined): boolean {
+    const typing: Ref<Typing> = this.host.tables.typing;
+    const [a, b] = [deref(typing, ta), deref(typing, tb)];
+    if (typing.isUnknown(b)) return true;
+    return typing.isUnknown(a) && kindOf(typing, b) !== "union";
+  }
+
   // `===` on two values of the types they are written as: a union compares its member, then the
   // value it holds. Instances of a class with an `equals` compare through it when `at` is given,
-  // as they do at run time.
+  // as they do at run time. With `exact`, floats compare as `Object.is` compares them.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private equal<S extends Span>(
     this: Mut<this>,
@@ -1201,94 +1218,84 @@ class Interpreter<H extends ComptimeHost> {
     b: Value,
     tb: Type | undefined,
     at: Ref<S> | undefined,
+    exact: boolean,
   ): boolean {
     const ma = this.memberType(a, ta);
     const mb = this.memberType(b, tb);
     // A literal stands for its base type: members of two enums that share a value are equal, as
     // they are at run time.
-    if (
-      ma !== undefined &&
-      mb !== undefined &&
-      plainType(this.host.tables.typing, ma) !==
-        plainType(this.host.tables.typing, mb)
-    )
-      return false;
-    return this.same(a, b, at);
+    if (ma !== undefined && mb !== undefined) {
+      const pa = plainType(this.host.tables.typing, ma);
+      const pb = plainType(this.host.tables.typing, mb);
+      // An unknown holds JavaScript's numbers, which are equal across the kinds Fish has.
+      if (pa !== pb)
+        return (
+          isNumeric(pa) &&
+          isNumeric(pb) &&
+          this.crossesKinds(ta, tb) &&
+          sameNumber(this.unwrap(a), this.unwrap(b))
+        );
+    }
+    return this.same(a, b, ma ?? mb, at, exact);
   }
 
-  // Values compare as `===` compares them: primitives by value, variants by member and payload.
+  // Two values of one type, no longer in a union: primitives by value, and variants, objects and
+  // arrays part by part, each part as the type it is declared.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private same<S extends Span>(
     this: Mut<this>,
     x: Value,
     y: Value,
+    type: Type | undefined,
     at: Ref<S> | undefined,
+    exact: boolean,
   ): boolean {
-    // Two members of a union are equal when they are the same member holding equal values.
-    if (
-      x !== null &&
-      y !== null &&
-      typeof x === "object" &&
-      typeof y === "object" &&
-      x.kind === "member" &&
-      y.kind === "member"
-    ) {
-      if (
-        plainType(this.host.tables.typing, x.type) !==
-        plainType(this.host.tables.typing, y.type)
-      )
-        return false;
-    }
     const a = this.unwrap(x);
     const b = this.unwrap(y);
-    if (
-      a !== null &&
-      b !== null &&
-      typeof a === "object" &&
-      typeof b === "object" &&
-      a.kind === "variant" &&
-      b.kind === "variant"
-    ) {
+    if (isVariant(a) && isVariant(b)) {
       if (a.type !== b.type || a.args.length !== b.args.length) return false;
-      for (let i: usize = 0; i < a.args.length; i++)
-        if (!this.same(copyValue(a.args[i]), copyValue(b.args[i]), at))
-          return false;
-      return true;
-    }
-    // Objects and arrays compare part by part.
-    if (
-      a !== null &&
-      b !== null &&
-      typeof a === "object" &&
-      typeof b === "object" &&
-      a.kind === "record" &&
-      b.kind === "record"
-    ) {
-      const written = at === undefined ? undefined : this.equals(a, b, at);
-      if (written !== undefined) return written;
-      if (a.fields.size !== b.fields.size) return false;
-      for (const [k, v] of a.fields) {
-        if (!b.fields.has(k)) return false;
-        if (!this.same(copyValue(v), copyValue(b.fields.get(k)), at))
-          return false;
+      const r = this.host.tables.typing.rec(a.type);
+      let declared: Type[] = [];
+      if (r.kind === "variant") for (const x of r.fields) declared.push(x.type);
+      for (let i: usize = 0; i < a.args.length; i++) {
+        const t = i < declared.length ? declared[i]! : undefined;
+        const p = copyValue(a.args[i]);
+        const q = copyValue(b.args[i]);
+        if (!this.equal(p, t, q, t, at, exact)) return false;
       }
       return true;
     }
-    if (
-      a !== null &&
-      b !== null &&
-      typeof a === "object" &&
-      typeof b === "object" &&
-      a.kind === "array" &&
-      b.kind === "array"
-    ) {
+    const whole =
+      type === undefined ? undefined : this.host.tables.typing.unfold(type);
+    if (isRecord(a) && isRecord(b)) {
+      const written = at === undefined ? undefined : this.equals(a, b, at);
+      if (written !== undefined) return written;
+      if (a.fields.size !== b.fields.size) return false;
+      const held =
+        whole === undefined || typeof whole === "string" ? a.type : whole;
+      for (const [k, v] of a.fields) {
+        if (!b.fields.has(k)) return false;
+        const field = this.host.tables.typing.field(held, k);
+        const t = field === undefined ? undefined : field.type;
+        const p = copyValue(v);
+        const q = copyValue(b.fields.get(k));
+        if (!this.equal(p, t, q, t, at, exact)) return false;
+      }
+      return true;
+    }
+    if (isItems(a) && isItems(b)) {
       if (a.items.length !== b.items.length) return false;
-      for (let i: usize = 0; i < a.items.length; i++)
-        if (!this.same(copyValue(a.items[i]), copyValue(b.items[i]), at))
-          return false;
+      const t = elementOf(this.host.tables.typing, whole);
+      for (let i: usize = 0; i < a.items.length; i++) {
+        const p = copyValue(a.items[i]);
+        const q = copyValue(b.items[i]);
+        if (!this.equal(p, t, q, t, at, exact)) return false;
+      }
       return true;
     }
     if (isPointer(a) && isPointer(b)) return samePointer(a, b);
+    if (exact && typeof a === "number" && typeof b === "number")
+      return Object.is(a, b);
     return samePrimitive(a, b);
   }
 
@@ -1557,7 +1564,14 @@ class Interpreter<H extends ComptimeHost> {
           const tested = this.expr(f, s.cases[i]!.test!);
           const testType = this.inst(f).types.get(s.cases[i]!.test!);
           if (
-            this.equal<Span>(copyValue(v), subject, tested, testType, undefined)
+            this.equal<Span>(
+              copyValue(v),
+              subject,
+              tested,
+              testType,
+              undefined,
+              false,
+            )
           )
             at = i;
         }
@@ -1704,8 +1718,11 @@ class Interpreter<H extends ComptimeHost> {
       return value;
     const v = isPlace(value) ? this.read(value) : value;
     const to = deref(this.host.tables.typing, target);
-    if (typeof v === "bigint" && to !== undefined && isFloat(to))
-      return fit(toFloat(v), to);
+    // An unknown narrowed to a number may hold an integer, converted on its way out.
+    if (to !== undefined && isFloat(to)) {
+      const n = this.unwrap(copyValue(v));
+      if (typeof n === "bigint") return fit(toFloat(n), to);
+    }
     const from = deref(this.host.tables.typing, own);
     return retag(this.host.tables.typing, v, from, to);
   }
@@ -1865,7 +1882,7 @@ class Interpreter<H extends ComptimeHost> {
           e.op === "++" ? "+" : "-",
           old,
           one,
-          this.typeOf(f, e.operand),
+          this.ownType(f, e.operand),
           e,
         );
         this.write(at, copyValue(next));
@@ -2485,6 +2502,35 @@ class Interpreter<H extends ComptimeHost> {
     }
     if (isMember(k)) return this.keyName(payload(k));
     const v = k;
+    // A tuple or an instance is a key by its fields, and an enum's value by its member and what it
+    // carries, each part led by its length so that no two keys run together.
+    if (isRecord(v)) {
+      let parts: string[] = [];
+      for (const [name, field] of v.fields) {
+        const held = this.keyName(field);
+        parts.push(keyPart(name) + keyPart(held));
+      }
+      // A constructor may assign its fields in any order.
+      parts.sort();
+      return `r${parts.join("")}`;
+    }
+    if (isVariant(v)) {
+      let parts = `v${v.type}`;
+      for (const a of v.args) {
+        const held = this.keyName(a);
+        parts += `,${keyPart(held)}`;
+      }
+      return parts;
+    }
+    if (isItems(v)) {
+      let parts = "a";
+      for (const a of v.items) {
+        const held = this.keyName(a);
+        parts += keyPart(held);
+      }
+      return parts;
+    }
+    if (typeof v === "boolean") return `b${v}`;
     if (typeof v === "string") return `s${v}`;
     if (typeof v === "bigint") return `i${v.toString()}`;
     return typeof v === "number" ? `i${String(v)}` : "i";
@@ -2720,7 +2766,7 @@ class Interpreter<H extends ComptimeHost> {
       return typeofValue(held);
     }
     const v = this.unwrap(held);
-    const type = this.negatedIn(this.typeOf(f, e));
+    const type = this.negatedIn(this.ownType(f, e));
     if (e.op === "!") return v !== true;
     if (type === "bigint")
       return e.op === "-"
@@ -2794,6 +2840,7 @@ class Interpreter<H extends ComptimeHost> {
           b,
           this.inst(f).types.get(e.right),
           e,
+          this.host.tables.sameValues.has(e),
         );
       case "!==":
         return !this.equal(
@@ -2802,6 +2849,7 @@ class Interpreter<H extends ComptimeHost> {
           b,
           this.inst(f).types.get(e.right),
           e,
+          this.host.tables.sameValues.has(e),
         );
       case "<":
       case "<=":
@@ -2820,7 +2868,7 @@ class Interpreter<H extends ComptimeHost> {
         display(y, this.typeOf(f, e.right)),
         e,
       );
-    return this.numeric(e.op, numberOf(x), numberOf(y), this.typeOf(f, e), e);
+    return this.numeric(e.op, numberOf(x), numberOf(y), this.ownType(f, e), e);
   }
 
   // Whether a value is an empty Option, through any place and union tag it is in.
@@ -2873,7 +2921,7 @@ class Interpreter<H extends ComptimeHost> {
             op,
             numberOf(x),
             numberOf(y),
-            this.typeOf(f, e.target),
+            this.ownType(f, e.target),
             e,
           );
     this.write(at, copyValue(v));
@@ -3333,11 +3381,11 @@ class Interpreter<H extends ComptimeHost> {
             named !== undefined
               ? named
               : this.host.tables.typing.rec(member).value;
-          return this.same<Span>(v, lit, undefined);
+          return this.same<Span>(v, lit, undefined, undefined, false);
         }
         if (p.kind !== "literal") return false;
         const written = this.expr(f, p.value);
-        return this.same<Span>(v, written, undefined);
+        return this.same<Span>(v, written, undefined, undefined, false);
       }
       case "none":
         return v === null;
@@ -4145,6 +4193,18 @@ function samePrimitive(a: Ref<Value>, b: Ref<Value>): boolean {
   if (a === null || a === undefined)
     return b === null || b === undefined ? a === b : false;
   return false;
+}
+
+// A part of a table's key, led by its length.
+function keyPart(name: string): string {
+  return `${name.length}:${name}`;
+}
+
+// Two numbers of different kinds, equal by value: integers exactly, and as floats when one is.
+function sameNumber(a: Ref<Value>, b: Ref<Value>): boolean {
+  return typeof a === "bigint" && typeof b === "bigint"
+    ? a === b
+    : floatOfValue(a) === floatOfValue(b);
 }
 
 // `b` as an unsigned integer of `bits` bits.
