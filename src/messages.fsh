@@ -4781,6 +4781,10 @@ export const ENGLISH: Record<string, string> = {
     "'@noPanic' function '{0}' may panic here: this index can't be proven inside what it reads",
   "nopanic.lazy":
     "'@noPanic' function '{0}' may panic here: reading '{1}' for the first time makes its value, which can't be proven; pass the value in as a parameter",
+  "nopanic.startUp":
+    "'@noPanic' function '{0}' may panic here: reading '{1}' before the start-up code makes it, or after the program's end drops it, panics; pass the value in as a parameter",
+  "nopanic.dropped":
+    "'@noPanic' function '{0}' may panic here: a disposer that runs as the program ends may read '{1}' once it is gone, which panics; pass the value in as a parameter",
   "nopanic.loop":
     "'@noPanic' function '{0}' may panic here: this loop's ranges didn't settle, so it can't be proven",
   "nopanic.methodByZero":
@@ -5628,6 +5632,8 @@ export const ENGLISH: Record<string, string> = {
     "each member of '{0}' is a class this file declares, since its methods returning a state are the transitions; declare this class here, or leave it out of the union",
   "startup.readBeforeMade":
     "'{0}' is read here before the start-up code makes it, since its value comes from running its initializer where it is declared; move this read after that declaration, or into main()",
+  "startup.disposedBeforeMade":
+    "this value's '[Symbol.dispose]' reads '{0}' as the scope ends, before the start-up code makes it, since its value comes from running its initializer where it is declared; move this scope after that declaration, or into main()",
   "startup.madeHere": "it is made here",
   "startup.wait":
     "a top-level const that awaits is made as a program starts, and a library has no start-up code; await it inside an exported async function instead",

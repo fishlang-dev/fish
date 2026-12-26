@@ -544,8 +544,8 @@ static void fsh_panic_reason(const char *bytes, size_t length) {
   fsh_reason_given = 1;
 }
 
-// Tokens of threads that panicked holding a lock, so whoever waits for one is told rather than
-// waiting forever: Rust's poisoning.
+// Tokens of threads that panicked holding a lock or making a lazy const, so whoever waits for one is
+// told rather than waiting forever: Rust's poisoning.
 static pthread_mutex_t fsh_poison_lock = PTHREAD_MUTEX_INITIALIZER;
 static int32_t *fsh_poison_tokens = NULL;
 static int64_t fsh_poison_count = 0;
@@ -725,7 +725,7 @@ _Noreturn void fsh_rt_panic(const char *message) {
   }
   fsh_locks_held -= (int32_t)fsh_reading_count;
   fsh_reading_count = 0;
-  if (fsh_locks_held > 0 && fsh_token) {
+  if ((fsh_locks_held > 0 || fsh_making > 0) && fsh_token) {
     pthread_mutex_lock(&fsh_poison_lock);
     fsh_poison_tokens = realloc(fsh_poison_tokens, (fsh_poison_count + 1) * sizeof(int32_t));
     fsh_poison_tokens[fsh_poison_count] = fsh_token;
@@ -734,6 +734,7 @@ _Noreturn void fsh_rt_panic(const char *message) {
     fsh_lock_wake_all();
   }
   fsh_locks_held = 0;
+  fsh_making = 0;
   fsh_token = 0;
 #ifdef FSH_LOCK_ORDER
   // The locks it held stay held, poisoned, under the token it gives up.

@@ -1,7 +1,14 @@
 import { elided } from "./elide.fsh";
 import { tailCalls } from "./tails.fsh";
 import assert from "std:assert";
-import { madeConst, readBeforeMade, START_UP } from "./startup.fsh";
+import {
+  madeConst,
+  partTaken,
+  callsOutside,
+  readBeforeMade,
+  runUnnamed,
+  START_UP,
+} from "./startup.fsh";
 import {
   bodyOf,
   statementsOf,
@@ -152,6 +159,8 @@ import {
   definesIn,
   escaped,
   lazyState,
+  madeDrop,
+  madeNode,
   exprKey,
   itemName,
   namesIn,
@@ -172,7 +181,7 @@ import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
-import { Statements } from "./statements.fsh";
+import { type InPlace, Statements } from "./statements.fsh";
 import { Arrays } from "./arrays.fsh";
 import { JsValues } from "./jsvalues.fsh";
 import { Cells } from "./cells.fsh";
@@ -382,6 +391,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   ranComptime: Set<InstanceId>;
   // The top-level consts comptime refused, which the start-up code makes and stores in their globals.
   startUpConsts: Set<InstanceId>;
+  startUpMade: Set<InstanceId>;
+  // The functions code no call names may run, while the start-up code makes those.
+  private unnamed: Set<InstanceId>;
   rechecked: Set<InstanceId>;
   // How many functions were emitted again rather than taken from the last build, and the defines
   // taken, whose names the module must still define.
@@ -401,6 +413,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // The consts whose global the binary holds already filled, and those comptime refused to run,
   // made on their first read instead, as a `lazy` const is.
   dataConsts: Set<InstanceId>;
+  // Those computed while compiling whose drop runs code, as what a Lock was given later may.
+  filledConsts: Set<InstanceId>;
+  // What the program stores as each Dyn, once asked for.
+  private inDyns: TypeMap<Type, Type[]> | undefined;
+  // The consts computed while compiling of a type whose drop runs code, by their bodies' names.
+  computedDrops: Map<string, InstanceId>;
   runtimeConsts: Set<InstanceId>;
   uncopyable: Set<string>;
   settledOutput: boolean;
@@ -631,6 +649,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.reads = new Map<InstanceId, Set<InstanceId>>();
     this.ranComptime = new Set<InstanceId>();
     this.startUpConsts = new Set<InstanceId>();
+    this.startUpMade = new Set<InstanceId>();
+    this.unnamed = new Set<InstanceId>();
     this.rechecked = options.rechecked ?? new Set<InstanceId>();
     this.reemitted = 0;
     this.takenNames = [];
@@ -654,6 +674,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // The global each top-level const holding an aggregate lives in.
     this.constantGlobals = new Map<InstanceId, string>();
     this.dataConsts = new Set<InstanceId>();
+    this.filledConsts = new Set<InstanceId>();
+    this.computedDrops = new Map<string, InstanceId>();
+    this.inDyns = undefined;
     this.runtimeConsts = new Set<InstanceId>();
 
     // The thunks copying a Dyn that can't be copied that are made, by the Rust type they name or
@@ -826,6 +849,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.ranComptime.add(instance);
       try {
         comptimeBody(this, instance);
+        const gives = this.inst(instance).returns;
+        if (this.dropRuns(gives)) this.computedDrops.set(name, instance);
       } catch (e) {
         if (!this.madeAtRunTime(instance, e as CompileError)) throw e;
         // Only start-up code can wait, and a library has none.
@@ -941,7 +966,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           }
           continue;
         }
-        if (prior !== undefined && this.stdCalls().reused(prior!, instance))
+        if (
+          prior !== undefined &&
+          !this.unnamed.has(instance) &&
+          this.stdCalls().reused(prior!, instance)
+        )
           continue;
         this.reemitted++;
         if (entered !== undefined && prior === undefined && !this.keepsCheck)
@@ -2506,19 +2535,66 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return out;
   }
 
-  // A const made at start-up that start-up code can read before it is made is an error.
+  // A const made at start-up that start-up code reads before making it, whatever path it takes, is
+  // an error.
   madeInOrder(this: Mut<this>): void {
     if (this.startUpConsts.size === 0) return;
     let made = new Map<string, InstanceId>();
     for (const c of this.startUpConsts) made.set(this.bodyAt(c).name, c);
     const at = this.startUpInstance()!;
+    this.unnamed = runUnnamed(this.tables, at);
     const early = readBeforeMade(
-      this.tables.arenas,
+      this.tables,
       at,
       made,
       this.runtimeConsts,
+      this.instances,
     );
     if (early !== undefined) this.deferred(early!);
+  }
+
+  // Where a const made at start-up lives, for a read of it at `at`, which panics where start-up code
+  // gets here before making it, or a const's disposer does as the program ends, once this one is gone.
+  startUpRead(this: Mut<this>, c: InstanceId, at: Ref<Span>): string {
+    return this.startUpReadAs(c, at, c);
+  }
+
+  // Whether the start-up code itself is being emitted, not a closure in it, which goes by its name.
+  private inStartUp(): boolean {
+    const b = this.bodyAt(this.current);
+    return b.name === START_UP && b.closure === undefined;
+  }
+
+  // `startUpRead`, with `named` the const the program wrote there, a part of `c` or `c` itself.
+  private startUpReadAs(
+    this: Mut<this>,
+    c: InstanceId,
+    at: Ref<Span>,
+    named: InstanceId,
+  ): string {
+    const global = this.constantGlobal(c);
+    const filled = this.filledConsts.has(c);
+    if (
+      (!filled && !this.startUpConsts.has(c)) ||
+      ((filled || this.startUpMade.has(c)) && this.inStartUp())
+    )
+      return global;
+    const [state, unmade] = [this.temp(), this.temp()];
+    // Only what may run beside the start-up code, on another task, takes care to see the value too:
+    // the rest reads the state as cheaply as it can.
+    const order = this.unnamed.has(this.current) ? "acquire" : "unordered";
+    this.emit(
+      `${state} = load atomic i32, ptr ${lazyState(global)} ${order}, align 4`,
+    );
+    this.emit(`${unmade} = icmp ne i32 ${state}, 2`);
+    this.lowering().panicIf(
+      unmade,
+      filled
+        ? `'${this.constName(named)}' is read after the program's end drops it`
+        : `'${this.constName(named)}' is read before the start-up code makes it, or after the program's end drops it`,
+      at,
+    );
+    return global;
   }
 
   // A top-level const holding an aggregate lives in a global, filled once before main runs (or
@@ -2527,8 +2603,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.reads.getOrInsert(this.current, new Set<InstanceId>()).add(c);
     const made = this.constantGlobals.get(c);
     if (made !== undefined && made !== "") return made;
-    // A lazy const's global has a state beside it: 0 unmade, 1 being made, 2 ready; one made at
-    // start-up, 0 or 2.
+    // A lazy const's global has a state beside it: 0 unmade, below 0 being made, 2 ready, 3
+    // dropped; one made at start-up is never below 0.
     const lazily =
       this.bodyAt(c).comptime === undefined || this.runtimeConsts.has(c);
     const written = this.bodyAt(c).name;
@@ -2545,8 +2621,18 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.globals.push(
       `${name} = internal global ${this.llvm(part)} ${data ?? "zeroinitializer"}`,
     );
+    const inTurn = data === undefined && this.dropRuns(part);
+    if (inTurn)
+      this.globals.push(
+        `${madeNode(name)} = internal global { ptr, ptr } { ptr null, ptr ${madeDrop(name)} }`,
+      );
+    // One filled before main is ready from the start, and has a state only to tell once it is gone.
     if (lazily || this.startUpConsts.has(c))
       this.globals.push(`${lazyState(name)} = internal global i32 0`);
+    else if (inTurn) {
+      this.filledConsts.add(c);
+      this.globals.push(`${lazyState(name)} = internal global i32 2`);
+    }
     return name;
   }
 
@@ -2653,9 +2739,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // A lazy const read: the first read makes its value, once however many threads read it at once;
   // every read gives where the value lives.
-  lazyRead(this: Mut<this>, c: InstanceId): string {
+  lazyRead(this: Mut<this>, c: InstanceId, at: Ref<Span>): string {
+    return this.lazyReadAs(c, at, c);
+  }
+
+  // `lazyRead`, with `named` the const the program wrote there, a part of `c` or `c` itself.
+  private lazyReadAs(
+    this: Mut<this>,
+    c: InstanceId,
+    at: Ref<Span>,
+    named: InstanceId,
+  ): string {
     const part = this.partOf(c);
-    if (part !== undefined) return this.partRead(part.whole, part.name);
+    if (part !== undefined) return this.partRead(part.whole, part.name, c, at);
     const global = this.constantGlobal(c);
     const state = lazyState(global);
     const [now, ready] = [this.temp(), this.temp()];
@@ -2664,8 +2760,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const [slow, make, done] = [this.label(), this.label(), this.label()];
     this.emit(`br i1 ${ready}, label %${done}, label %${slow}`);
     this.startBlock(slow);
-    const mine = this.temp();
-    this.emit(`${mine} = call i1 @fsh_rt_once_begin(ptr ${state})`);
+    const [begun, never, mine] = [this.temp(), this.temp(), this.temp()];
+    this.emit(`${begun} = call i32 @fsh_rt_once_begin(ptr ${state})`);
+    this.emit(`${never} = icmp eq i32 ${begun}, 2`);
+    this.lowering().panicIf(
+      never,
+      `'${this.constName(named)}' is read while its value is being made, after making it panicked, or after the program's end drops it`,
+      at,
+    );
+    this.emit(`${mine} = icmp eq i32 ${begun}, 1`);
     this.emit(`br i1 ${mine}, label %${make}, label %${done}`);
     this.startBlock(make);
     const gives = this.inst(c).returns;
@@ -2680,6 +2783,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.emit(`${v} = load ${this.llvm(gives)}, ptr ${pointed.sret!}`);
     }
     this.emit(`store ${this.llvm(gives)} ${v}, ptr ${global}`);
+    this.madeNow(c, global);
     this.emit(`call void @fsh_rt_once_end(ptr ${state})`);
     this.emit(`br label %${done}`);
     this.startBlock(done);
@@ -2691,22 +2795,21 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   private partOf(
     c: InstanceId,
   ): { whole: InstanceId; name: string } | undefined {
-    if (this.bodyAt(c).comptime !== "const") return undefined;
-    const given = this.statementsAt(c).at(0);
-    if (given?.kind !== "return" || given.value?.kind !== "member")
-      return undefined;
-    const from = given.value.object;
-    if (from.kind !== "ident" || !from.name.startsWith("{")) return undefined;
-    const whole = this.inst(c).calls.get(from);
-    return whole === undefined ? undefined : { whole, name: given.value.name };
+    return partTaken(this.tables.arenas, c);
   }
 
   // Where a part of what a top-level pattern took apart lives: in the const holding them all, which
   // owns it, so the part is never copied and is dropped once.
-  private partRead(this: Mut<this>, whole: InstanceId, name: string): string {
+  private partRead(
+    this: Mut<this>,
+    whole: InstanceId,
+    name: string,
+    part: InstanceId,
+    read: Ref<Span>,
+  ): string {
     const at = this.startUpConsts.has(whole)
-      ? this.constantGlobal(whole)
-      : this.lazyRead(whole);
+      ? this.startUpReadAs(whole, read, part)
+      : this.lazyReadAs(whole, read, part);
     const holder = this.inst(whole).returns as ObjectType;
     const path = this.tables.typing
       .fieldPath(holder, name)
@@ -2717,6 +2820,145 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       `${field} = getelementptr ${this.llvm(holder)}, ptr ${at}, i32 0, ${path}`,
     );
     return field;
+  }
+
+  private constName(c: InstanceId): string {
+    return this.bodyAt(c).name.replace(/^\w+ |-fsh\d+/g, "");
+  }
+
+  madeNow(this: Mut<this>, c: InstanceId, global: string): void {
+    const gives = this.inst(c).returns;
+    if (this.dropRuns(gives))
+      this.emit(`call void @fsh_rt_made(ptr ${madeNode(global)})`);
+  }
+
+  // The function dropping a const whose drop runs code, in its turn as the program ends. One whose
+  // disposers have all run where it is stays there to be read, and is freed after the last of them,
+  // unless a pointer or a handle in it may lead to what its disposer let go of outside Fish. The
+  // runtime calls it again when a disposer may have added to an emptied one.
+  private dropInTurn(this: Mut<this>, c: InstanceId, name: string): string[] {
+    const saved = this.setAside();
+    let whole: InPlace = { type: this.inst(c).returns, name, marked: [] };
+    const [now, ready] = [this.temp(), this.temp()];
+    const [here, gone] = [this.label(), this.label()];
+    this.emit(
+      `${now} = load atomic i32, ptr ${lazyState(name)} acquire, align 4`,
+    );
+    this.emit(`${ready} = icmp eq i32 ${now}, 2`);
+    this.emit(`br i1 ${ready}, label %${here}, label %${gone}`);
+    this.startBlock(gone);
+    this.emit("ret void");
+    this.startBlock(here);
+    if (
+      !this.statements().disposedInPlace(whole.type, name, whole, [], "") ||
+      this.holdsOutside(whole.type)
+    )
+      this.statements().dropRest(whole);
+    return this.helperLines(madeDrop(name), saved, ` ${this.unwinds}`);
+  }
+
+  // Whether what stays of a const once its disposers have run may hold such a pointer or handle.
+  // What an array, a Map or a union with `null` held in a Lock or a
+  // `shared` went with it.
+  private holdsOutside(this: Mut<this>, t: Type): boolean {
+    let seen = new TypeSet<Type>();
+    let seenHeld = new TypeSet<Type>();
+    let left: { part: Type; held: boolean }[] = [{ part: t, held: false }];
+    while (left.length > 0) {
+      const { part: u, held } = left.pop()!;
+      if (typeof u === "string" || seen.has(u) || (held && seenHeld.has(u)))
+        continue;
+      if (held) seenHeld.add(u);
+      else seen.add(u);
+      const r = this.tables.typing.rec(u);
+      if (r.kind === "pointer") return true;
+      if (r.kind === "class") {
+        const own = this.tables.disposers.get(u as ClassType);
+        if (own !== undefined && callsOutside(this.tables, own)) return true;
+      }
+      if (r.kind === "block") left.push({ part: r.of, held: false });
+      else if (r.kind === "interior" || r.kind === "shared")
+        left.push({ part: r.of, held: true });
+      else if (r.kind === "class" || r.kind === "object")
+        for (const [part] of this.parts(u)) left.push({ part, held });
+      else if (
+        !held ||
+        (r.kind !== "array" &&
+          r.kind !== "map" &&
+          !(r.kind === "union" && r.members.includes("null"))) ||
+        !this.dropRuns(u)
+      )
+        for (const part of this.tables.typing.partsOf(u))
+          left.push({ part, held: false });
+    }
+    return false;
+  }
+
+  // Drops a const made on its first read or at start-up, which owns its value only once it was made,
+  // when dropping it runs no more of the program's code.
+  private dropMade(this: Mut<this>, c: InstanceId, name: string): void {
+    const gives = this.inst(c).returns;
+    if (!this.needsDrop(gives)) return;
+    const [now, ready] = [this.temp(), this.temp()];
+    const [drop, on] = [this.label(), this.label()];
+    this.emit(
+      `${now} = load atomic i32, ptr ${lazyState(name)} acquire, align 4`,
+    );
+    this.emit(`${ready} = icmp eq i32 ${now}, 2`);
+    this.emit(`br i1 ${ready}, label %${drop}, label %${on}`);
+    this.startBlock(drop);
+    this.statements().dropRest({ type: gives, name, marked: [] });
+    this.emit(`br label %${on}`);
+    this.startBlock(on);
+  }
+
+  // Whether dropping a value of the type may run the program's own code: a disposer, or a `finally`
+  // a generator or a future stopped inside.
+  dropRuns(this: Mut<this>, t: Type): boolean {
+    let seen = new TypeSet<Type>();
+    let left: Type[] = [t];
+    while (left.length > 0) {
+      for (const u of this.tables.typing.partsOf(left.pop()!)) {
+        if (typeof u === "string" || seen.has(u)) continue;
+        seen.add(u);
+        const r = this.tables.typing.recRef(u);
+        if (r.kind === "class" && this.tables.disposers.has(u as ClassType))
+          return true;
+        if (
+          (r.kind === "generator" || r.kind === "future") &&
+          r.finalizes === true
+        )
+          return true;
+        if (r.kind === "handle") left.push(r.gives);
+        if (r.kind === "shared" || r.kind === "block") left.push(r.of);
+        if (this.kindOf(u) !== "dyn") continue;
+        const held = this.storedAs(u as DynType);
+        if (held === undefined) return true;
+        left.push(...held);
+      }
+    }
+    return false;
+  }
+
+  // The types of the values the program stores as this Dyn, or undefined when none is known.
+  private storedAs(this: Mut<this>, t: DynType): Type[] | undefined {
+    if (this.inDyns === undefined) {
+      const lowered = this.tables.typing.loweredTypes();
+      const byKey = this.tables.typing.typesByKey();
+      let stored = new TypeMap<Type, Type[]>();
+      for (const table of this.tables.dynMembers.keys()) {
+        const [heldKey, dynKey] = table.split(" ");
+        const dyn = byKey.get(dynKey!);
+        if (dyn === undefined) continue;
+        const to = lowered.get(dyn) ?? dyn;
+        const held = byKey.get(heldKey!) ?? "never";
+        let all = stored.get(to) ?? [];
+        all.push(lowered.get(held) ?? held);
+        stored.set(to, all);
+      }
+      this.inDyns = stored;
+    }
+    return this.inDyns!.get(t)?.slice();
   }
 
   // The globals are filled before main; the runtime drops them at exit, before its leak check.
@@ -2739,37 +2981,30 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       ([c]) =>
         this.bodyAt(c).comptime === undefined ||
         this.runtimeConsts.has(c) ||
-        this.startUpConsts.has(c),
+        this.startUpConsts.has(c) ||
+        this.filledConsts.has(c),
     );
     let computed: Value[] = [];
     for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
     // The helpers are written out in turn, as each closes the function before it.
+    // Those whose drop runs code go first, as that code may read any: the runtime drops them, the
+    // last made first.
+    let inTurn: string[] = [];
+    for (const [c, name] of lazies) {
+      const gives = this.inst(c).returns;
+      if (this.dropRuns(gives)) inTurn.push(...this.dropInTurn(c, name));
+    }
     let saved = this.setAside();
-    for (const [c, name] of globals) {
+    const plain = globals.filter(([c]) => !this.filledConsts.has(c));
+    for (const [c, name] of plain) {
       const v = this.temp();
       const gives = this.inst(c).returns;
       this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
       this.statements().dispose(v, gives);
     }
-    // A lazy const owns its value only once it was made, and so does one made at start-up.
-    for (const [c, name] of lazies) {
-      const gives = this.inst(c).returns;
-      if (!this.needsDrop(gives)) continue;
-      const [now, ready, v] = [this.temp(), this.temp(), this.temp()];
-      const [drop, on] = [this.label(), this.label()];
-      this.emit(
-        `${now} = load atomic i32, ptr ${lazyState(name)} acquire, align 4`,
-      );
-      this.emit(`${ready} = icmp eq i32 ${now}, 2`);
-      this.emit(`br i1 ${ready}, label %${drop}, label %${on}`);
-      this.startBlock(drop);
-      this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
-      this.dispose(v, gives);
-      this.emit(`br label %${on}`);
-      this.startBlock(on);
-    }
-    const owns = this.body.length > globals.length;
-    const dropper = this.helperLines('@"fsh.constants.drop"', saved);
+    for (const [c, name] of lazies) this.dropMade(c, name);
+    const owns = this.body.length > plain.length;
+    const dropper = this.helperLines('@"fsh.constants.drop"', saved, "");
     // A global starts zeroed, so a zero needs no store; when nothing is stored and nothing owned,
     // there is no constructor, which keeps the runtime out of a program such as a bare-metal one.
     saved = this.setAside();
@@ -2779,14 +3014,16 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const value = this.constants().bake(computed[at]!, gives);
       if (value !== "0" && value !== "zeroinitializer")
         this.emit(`store ${this.llvm(gives)} ${value}, ptr ${name}`);
+      if (this.filledConsts.has(c)) this.madeNow(c, name);
     }
     if (this.body.length === 0 && !owns) {
-      this.helperLines('@"fsh.constants"', saved);
-      return [];
+      this.helperLines('@"fsh.constants"', saved, "");
+      return inTurn;
     }
     this.emit('call void @fsh_rt_constants(ptr @"fsh.constants.drop")');
-    const filler = this.helperLines('@"fsh.constants"', saved);
+    const filler = this.helperLines('@"fsh.constants"', saved, "");
     return [
+      ...inTurn,
       ...filler,
       ...dropper,
       '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.constants", ptr null }]',
@@ -2795,10 +3032,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // The helper emitted since `saved` was set aside, as the lines defining `name`, with the function
   // set aside taken up again.
-  helperLines(this: Mut<this>, name: string, saved: Emission): string[] {
+  helperLines(
+    this: Mut<this>,
+    name: string,
+    saved: Emission,
+    unwinds: string,
+  ): string[] {
     this.emit("ret void");
     const lines = [
-      `define internal void ${name}() {`,
+      `define internal void ${name}()${unwinds} {`,
       "entry:",
       ...this.allocas,
       ...this.body,
@@ -4364,8 +4606,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (body.comptime === "const" && body.start < STD_BASE)
       this.ranComptime.add(this.current);
     const held = this.inst(read).returns;
-    const at = lazily ? this.lazyRead(read) : this.constantGlobal(read);
-    return this.conversions().lend(at, held, type);
+    const at: Span = { start: e.start, end: e.end };
+    const place = lazily ? this.lazyRead(read, at) : this.startUpRead(read, at);
+    return this.conversions().lend(place, held, type);
   }
 
   // Where the member a `!` or a narrowing `as` checks for lives, its operand having no place that

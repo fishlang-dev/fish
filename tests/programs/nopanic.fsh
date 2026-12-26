@@ -757,6 +757,31 @@ function some(): boolean {
 function main() {
   console.log(some());
 }
+// case: nopanic_start_up_const
+// error: reading 'name' before the start-up code makes it
+const name = (process.env.NOT_SET_HERE ?? "four").trim();
+
+@noPanic
+function size(): usize {
+  return name.length;
+}
+
+function main() {
+  console.log(size());
+}
+// case: nopanic_start_up_const_through
+// error: reading 'size' for the first time makes its value
+const name = (process.env.NOT_SET_HERE ?? "four").trim();
+const size = name.length;
+
+@noPanic
+function some(): boolean {
+  return size > 0;
+}
+
+function main() {
+  console.log(some());
+}
 // case: nopanic_union_ref_as
 // error: this 'as' panics when the union holds another member
 @noPanic
@@ -1270,4 +1295,27 @@ macro function withFirst(f: Ast): Ast[] {
 @withFirst
 function main() {
   console.log(first([]));
+}
+// case: nopanic_const_disposed_at_exit
+// A const computed while compiling that may be given a disposer is there from the start, but gone
+// once the program's end has dropped it.
+// error: a disposer that runs as the program ends may read 'server' once it is gone, which panics
+class Conn {
+  [Symbol.dispose](): void {
+    console.log("closed");
+  }
+}
+class Server {
+  port: i64 = 80;
+  pool = new Lock<Conn[]>([]);
+}
+const server = new Server();
+
+@noPanic
+function port(): i64 {
+  return server.port;
+}
+
+function main() {
+  console.log(port());
 }

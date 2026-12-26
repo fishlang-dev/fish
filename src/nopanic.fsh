@@ -195,12 +195,15 @@ export function makingProven(
   tables: Ref<Tables>,
   id: InstanceId,
   made: Ref<Set<InstanceId>>,
+  startUp: Ref<Set<InstanceId>>,
 ): boolean {
   let p = prover("", true);
   const i = tables.arenas.instanceOf(id);
   for (const at of i.calls.ids()) {
     const read = i.calls.getById(at)!;
-    if (made.has(read) && !makingProven(tables, read, made)) return false;
+    if (startUp.has(read)) return false;
+    if (made.has(read) && !makingProven(tables, read, made, startUp))
+      return false;
     p.proofs.push({ id: read, holds: true });
   }
   prove(p, tables, id);

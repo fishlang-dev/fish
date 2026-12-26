@@ -30,6 +30,7 @@ import {
   type BlockType,
   type DynType,
   type ClassType,
+  type SharedType,
   type ObjectType,
   type RegexType,
   type UnionType,
@@ -38,6 +39,7 @@ import {
 import {
   BY_POINTER,
   CLOSING,
+  DISPOSING,
   DROPPING,
   LEAVING,
   DROP_BY_POINTER,
@@ -101,6 +103,9 @@ type Passing = {
 };
 
 type Lent = { generator: GeneratorType; held: string; raising: Expr };
+
+// A const whose disposers run where it is: its type, its global, and the blocks marked by then.
+export type InPlace = { type: Type; name: string; marked: string[] };
 
 // Statements: loops over every kind of source, generators' resumes, unwinding and cleanup,
 // `match` and its bindings, and what goes out of scope.
@@ -1847,6 +1852,8 @@ export class Statements<H extends CodegenHost> {
   // nothing, when comptime computed it.
   makeConst(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>) {
     const name = madeConst(s);
+    // How each is made, and whether its drop runs code, may change from one build to the next.
+    this.host.ranComptime.add(this.host.current);
     let c: InstanceId | undefined = undefined;
     for (const made of this.host.startUpConsts)
       if (this.host.bodyAt(made).name === name) c = made;
@@ -1858,7 +1865,15 @@ export class Statements<H extends CodegenHost> {
           !this.host.pureInitializer(read)
         )
           forced = read;
-      if (forced !== undefined) this.host.lazyRead(forced!);
+      if (forced !== undefined)
+        this.host.lazyRead(forced!, { start: s.start, end: s.end });
+      // One computed while compiling whose drop runs code takes its turn from where it is declared.
+      const computed = this.host.computedDrops.get(name ?? "");
+      if (computed !== undefined) {
+        const global = this.host.constantGlobal(computed);
+        if (this.host.filledConsts.has(computed))
+          this.host.madeNow(computed, global);
+      }
       return;
     }
     const local = this.host.resolved(s);
@@ -1880,9 +1895,11 @@ export class Statements<H extends CodegenHost> {
     const global = this.host.constantGlobal(c!);
     const shape = this.host.llvm(gives);
     this.host.emit(`store ${shape} ${kept}, ptr ${global}`);
+    this.host.madeNow(c!, global);
     this.host.emit(
       `store atomic i32 2, ptr ${lazyState(global)} release, align 4`,
     );
+    this.host.startUpMade.add(c!);
     this.transfers().settle();
   }
 
@@ -3897,18 +3914,33 @@ export class Statements<H extends CodegenHost> {
   // cleared first, so a disposer that panics isn't run again, and its panic still runs the bases'
   // disposers and frees the fields.
   disposed(this: Mut<this>, type: ClassType): string {
-    const live = this.host.liveAt(type);
-    if (live === undefined) return "%v";
+    if (this.host.liveAt(type) === undefined) return "%v";
     const t = this.host.llvm(type);
-    const [slot, marker, set, run, done, left] = [
-      this.host.alloca(t),
-      this.host.temp(),
-      this.host.temp(),
-      this.host.label(),
-      this.host.label(),
-      this.host.temp(),
-    ];
+    const [slot, left] = [this.host.alloca(t), this.host.temp()];
     this.host.emit(`store ${t} %v, ptr ${slot}`);
+    this.runDisposers(type, slot, undefined);
+    this.host.emit(`${left} = load ${t}, ptr ${slot}`);
+    return left;
+  }
+
+  // Runs the disposers of the instance at `slot`: a value its drop took, or with `whole` one where
+  // that const holds it. One that may change its own value runs with the const marked as gone, since
+  // reading it by name then would lend what is being changed.
+  private runDisposers(
+    this: Mut<this>,
+    type: ClassType,
+    slot: string,
+    whole: InPlace | undefined,
+  ): void {
+    const live = this.host.liveAt(type);
+    if (live === undefined) return;
+    const t = this.host.llvm(type);
+    const [marker, set, run, done] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(
       `${marker} = getelementptr ${t}, ptr ${slot}, i32 0, ${live.map((i) => `i32 ${i}`).join(", ")}`,
     );
@@ -3928,23 +3960,384 @@ export class Statements<H extends CodegenHost> {
       c = base;
     }
     const none: string[] = [];
+    let hidden = false;
+    for (const d of chain)
+      if (whole !== undefined && this.host.bodyAt(d.own).self?.mutable === true)
+        hidden = true;
+    if (hidden) this.setState(whole!.name, 3);
     for (let i: usize = 0; i < chain.length; i++) {
       const own = chain[i]!.own;
       const part = chain[i]!.part;
       const rest = chain.slice((i + 1) as i64);
+      const kept: InPlace | undefined = whole.clone();
       const hooks = new Hooks<H>(undefined, move (cg: Mut<H>) => {
         const nothing: string[] = [];
         for (const r of rest) new Transfers(cg).invoke(r.own, r.part, nothing);
+        if (kept !== undefined) {
+          new Statements(cg).dropRest(kept);
+          return;
+        }
         const v = cg.temp();
         cg.emit(`${v} = load ${t}, ptr ${slot}`);
         new Statements(cg).dropParts(v, type);
       });
       this.transfers().invoke(own, part, none, undefined, hooks);
     }
+    if (hidden) this.setState(whole!.name, 2);
     this.host.emit(`br label %${done}`);
     this.host.startBlock(done);
-    this.host.emit(`${left} = load ${t}, ptr ${slot}`);
-    return left;
+  }
+
+  private setState(this: Mut<this>, name: string, state: i64): void {
+    this.host.emit(
+      `store atomic i32 ${state}, ptr ${lazyState(name)} release, align 4`,
+    );
+  }
+
+  // Whether a value of the type, short of what a `shared` or an Rc in it holds, has a disposer
+  // declared with `this: Mut<this>`.
+  private changedByDisposer(this: Mut<this>, type: Type): boolean {
+    return this.host.tables.typing.partsOf(type).some((u) => {
+      if (this.host.recOf(u)?.kind !== "class") return false;
+      const own = this.host.tables.disposers.get(u as ClassType);
+      return own !== undefined && this.host.bodyAt(own).self?.mutable === true;
+    });
+  }
+
+  // Runs the disposers in the part at `at` of a const, `whole`, each on its value where the const
+  // holds it, and frees nothing, so the const can still be read by name. Stops before the first it
+  // can't reach that way, giving false; one that ran isn't run again by the drop. It is emitted in
+  // the const's own drop function, which it leaves early where another handle shares the value.
+  // `held` says what holds the part that a disposer could change it through as it runs: "lock" for a
+  // Lock or a Cell, the block of a `shared` or an Rc, or "" for nothing. An array, a Map or a union
+  // with `null` is emptied first there and what it held dropped, so the disposer finds it whole, and
+  // the runtime comes back for what one adds. What else a block holds is marked as it runs, so that
+  // reading it stays right and an `update` that could replace what is being read panics.
+  // ponytail: one in a Dyn, a Map's key or a type that holds itself isn't reached, nor what a Lock
+  // has no empty value for, so reading such a const once its drop has begun panics; walk those here
+  // too if that matters.
+  disposedInPlace(
+    this: Mut<this>,
+    type: Type,
+    at: string,
+    whole: Mut<InPlace>,
+    within: Ref<Type[]>,
+    held: string,
+  ): boolean {
+    if (typeof type === "string" || !this.host.dropRuns(type)) return true;
+    const r = this.host.tables.typing.rec(type);
+    if (r.kind === "interior") {
+      let value = at;
+      if (isLock(r)) {
+        value = this.host.temp();
+        this.host.emit(
+          `${value} = getelementptr ${this.host.llvm(type)}, ptr ${at}, i32 0, i32 1`,
+        );
+      }
+      return this.disposedInPlace(r.of, value, whole, within, "lock");
+    }
+    if (held !== "") {
+      if (
+        r.kind === "array" ||
+        r.kind === "map" ||
+        (r.kind === "union" && r.members.includes("null"))
+      ) {
+        this.emptiedInPlace(type, at, whole);
+        return true;
+      }
+      if (
+        held === "lock" &&
+        (r.kind === "shared" ||
+          r.kind === "union" ||
+          (r.kind === "class" &&
+            this.host.liveAt(type as ClassType) !== undefined))
+      )
+        return false;
+      if (r.kind === "shared" || r.kind === "union") {
+        this.mark(whole, held);
+        const reached = this.disposedInPlace(type, at, whole, within, "");
+        this.unmark(held);
+        whole.marked.pop();
+        return reached;
+      }
+    }
+    if (r.kind === "union")
+      return this.memberInPlace(type as UnionType, at, whole, within);
+    if (
+      r.kind === "array" ||
+      r.kind === "fixed" ||
+      (r.kind === "map" && !r.set && !this.host.dropRuns(r.key))
+    )
+      return this.elementsInPlace(type, at, whole, within, held);
+    if (r.kind === "shared") {
+      if (r.which === "Weak") return true;
+      if (within.includes(type) || this.changedByDisposer(r.of)) return false;
+      const [block, count, last, value] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      const [run, kept] = [this.host.label(), this.host.label()];
+      this.host.emit(`${block} = load ptr, ptr ${at}`);
+      this.host.emit(
+        `${count} = load atomic i64, ptr ${block} acquire, align 8`,
+      );
+      this.host.emit(`${last} = icmp eq i64 ${count}, 1`);
+      this.host.emit(`br i1 ${last}, label %${run}, label %${kept}`);
+      // Another handle keeps the value, and may let go of it any time after this one has.
+      this.host.startBlock(kept);
+      this.dropRest(whole);
+      this.host.emit("ret void");
+      this.host.startBlock(run);
+      const shape = new Dynamic(this.host).sharedBlock(type as SharedType);
+      this.host.emit(
+        `${value} = getelementptr ${shape}, ptr ${block}, i32 0, i32 1, i32 1`,
+      );
+      const inside = [...within, type];
+      return this.disposedInPlace(r.of, value, whole, inside, block);
+    }
+    if (r.kind !== "class" && r.kind !== "object") return false;
+    if (
+      r.kind === "class" &&
+      this.host.liveAt(type as ClassType) !== undefined
+    ) {
+      if (held !== "") this.mark(whole, held);
+      this.runDisposers(type as ClassType, at, whole.clone());
+      if (held !== "") {
+        this.unmark(held);
+        whole.marked.pop();
+      }
+    }
+    const t = this.host.llvm(type);
+    for (const [part, i] of this.host.parts(type)) {
+      if (!this.host.dropRuns(part)) continue;
+      const v = this.host.temp();
+      this.host.emit(`${v} = getelementptr ${t}, ptr ${at}, i32 0, i32 ${i}`);
+      if (!this.disposedInPlace(part, v, whole, within, held)) return false;
+    }
+    return true;
+  }
+
+  // Marks a `shared`'s or an Rc's block, in its count of handles, as holding what is being disposed
+  // where it is, until `unmark`.
+  private mark(this: Mut<this>, whole: Mut<InPlace>, block: string): void {
+    const was = this.host.temp();
+    this.host.emit(
+      `${was} = atomicrmw add ptr ${block}, i64 ${DISPOSING} acq_rel, align 8`,
+    );
+    whole.marked.push(block.clone());
+  }
+
+  private unmark(this: Mut<this>, block: string): void {
+    const was = this.host.temp();
+    this.host.emit(
+      `${was} = atomicrmw sub ptr ${block}, i64 ${DISPOSING} acq_rel, align 8`,
+    );
+  }
+
+  // `disposedInPlace` for the member the union at `at` holds.
+  private memberInPlace(
+    this: Mut<this>,
+    type: UnionType,
+    at: string,
+    whole: Mut<InPlace>,
+    within: Ref<Type[]>,
+  ): boolean {
+    const t = this.host.llvm(type);
+    const [tagAt, tag, value] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    const done = this.host.label();
+    this.host.emit(`${tagAt} = getelementptr ${t}, ptr ${at}, i32 0, i32 0`);
+    this.host.emit(`${tag} = load i32, ptr ${tagAt}`);
+    this.host.emit(`${value} = getelementptr ${t}, ptr ${at}, i32 0, i32 1`);
+    let owners: { member: Type; from: string }[] = [];
+    let cases = "";
+    const members = this.host.tables.typing.rec(type).members.slice();
+    for (let i: usize = 0; i < members.length; i++) {
+      const member = members[i]!;
+      if (!this.host.dropRuns(member)) continue;
+      const from = this.host.label();
+      cases += ` i32 ${i}, label %${from}`;
+      owners.push({ member, from });
+    }
+    this.host.emit(`switch i32 ${tag}, label %${done} [${cases} ]`);
+    let reached = true;
+    for (const { member, from } of owners) {
+      this.host.startBlock(from);
+      if (!this.disposedInPlace(member, value, whole, within, ""))
+        reached = false;
+      this.host.emit(`br label %${done}`);
+    }
+    this.host.startBlock(done);
+    return reached;
+  }
+
+  // `disposedInPlace` for each element of the array, or value of the Map, at `at`.
+  private elementsInPlace(
+    this: Mut<this>,
+    type: Exclude<Type, string>,
+    at: string,
+    whole: Mut<InPlace>,
+    within: Ref<Type[]>,
+    held: string,
+  ): boolean {
+    const t = this.host.llvm(type);
+    const r = this.host.tables.typing.rec(type);
+    let element: Type = "never";
+    let data = at;
+    let count = "0";
+    if (r.kind === "fixed") {
+      element = r.element;
+      count = String(r.size);
+    } else {
+      const found = this.host.temp();
+      count = this.host.temp();
+      this.host.emit(`${found} = load ${t}, ptr ${at}`);
+      if (r.kind === "map") {
+        element = r.value;
+        data = found;
+        this.host.emit(`${count} = call i64 @fsh_rt_map_used(ptr ${found})`);
+      } else if (r.kind === "array") {
+        element = r.element;
+        data = this.host.temp();
+        this.host.emit(`${data} = extractvalue ${t} ${found}, 0`);
+        this.host.emit(`${count} = extractvalue ${t} ${found}, 1`);
+      }
+    }
+    const counter = this.host.alloca("i64");
+    const [test, loop, next, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    const [i, more, after] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`store i64 0, ptr ${counter}`);
+    this.host.emit(`br label %${test}`);
+    this.host.startBlock(test);
+    this.host.emit(`${i} = load i64, ptr ${counter}`);
+    this.host.emit(`${more} = icmp ult i64 ${i}, ${count}`);
+    this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
+    this.host.startBlock(loop);
+    const spot = this.host.temp();
+    if (r.kind === "map") {
+      const [entry, state, live] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      const full = this.host.label();
+      this.host.emit(
+        `${entry} = call ptr @fsh_rt_map_at(ptr ${data}, i64 ${i})`,
+      );
+      this.host.emit(`${state} = load i64, ptr ${entry}`);
+      this.host.emit(`${live} = icmp eq i64 ${state}, 1`);
+      this.host.emit(`br i1 ${live}, label %${full}, label %${next}`);
+      this.host.startBlock(full);
+      this.host.emit(
+        `${spot} = getelementptr ${this.host.entryType(type as MapType)}, ptr ${entry}, i64 0, i32 4`,
+      );
+    } else
+      this.host.emit(
+        `${spot} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`,
+      );
+    // Stopping at the first element not reached whole keeps the order for the drop of the rest.
+    const reached = this.disposedInPlace(element, spot, whole, within, held);
+    this.host.emit(`br label %${reached ? next : done}`);
+    this.host.startBlock(next);
+    this.host.emit(`${after} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${after}, ptr ${counter}`);
+    this.host.emit(`br label %${test}`);
+    this.host.startBlock(done);
+    return reached;
+  }
+
+  // Leaves the array, Map or union with `null` at `at` in a const empty, and drops what it held.
+  private emptiedInPlace(
+    this: Mut<this>,
+    type: Exclude<Type, string>,
+    at: string,
+    whole: Mut<InPlace>,
+  ): void {
+    const t = this.host.llvm(type);
+    const r = this.host.tables.typing.rec(type);
+    const [found, size, holds, asked, may] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    const [ask, take, left, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`${found} = load ${t}, ptr ${at}`);
+    if (r.kind === "union") {
+      let owners = "";
+      for (let i: usize = 0; i < r.members.length; i++)
+        if (this.host.dropRuns(r.members[i]!))
+          owners += ` i32 ${i}, label %${ask}`;
+      this.host.emit(`${size} = extractvalue ${t} ${found}, 0`);
+      this.host.emit(`switch i32 ${size}, label %${done} [${owners} ]`);
+    } else {
+      this.host.emit(
+        r.kind === "map"
+          ? `${size} = call i64 @fsh_rt_map_size(ptr ${found})`
+          : `${size} = extractvalue ${t} ${found}, 1`,
+      );
+      this.host.emit(`${holds} = icmp ne i64 ${size}, 0`);
+      this.host.emit(`br i1 ${holds}, label %${ask}, label %${done}`);
+    }
+    this.host.startBlock(ask);
+    this.host.emit(`${asked} = call i32 @fsh_rt_emptied()`);
+    this.host.emit(`${may} = icmp ne i32 ${asked}, 0`);
+    this.host.emit(`br i1 ${may}, label %${take}, label %${left}`);
+    this.host.startBlock(left);
+    this.host.emit("ret void");
+    this.host.startBlock(take);
+    let v = found;
+    if (r.kind === "map") {
+      v = this.host.temp();
+      this.host.emit(`${v} = call ptr @fsh_rt_map_take(ptr ${found})`);
+    } else {
+      const empty =
+        r.kind === "union"
+          ? this.host.convert("zeroinitializer", "null", type)
+          : "zeroinitializer";
+      this.host.emit(`store ${t} ${empty}, ptr ${at}`);
+    }
+    const sharing = this.host.padSharing;
+    this.host.padSharing = false;
+    const line = `call void ${this.host.helper("drop", type)}(${this.glueArgument(type, v)})`;
+    this.host.padSharing = sharing;
+    const kept: InPlace = whole.clone();
+    this.transfers().unwinding(line, undefined, move (cg: Mut<H>) => {
+      new Statements(cg).dropRest(kept);
+    });
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+  }
+
+  // Drops what is left of a const, gone from here on.
+  dropRest(this: Mut<this>, whole: Ref<InPlace>): void {
+    const v = this.host.temp();
+    this.setState(whole.name, 3);
+    for (const block of whole.marked) this.unmark(block);
+    this.host.emit(
+      `${v} = load ${this.host.llvm(whole.type)}, ptr ${whole.name}`,
+    );
+    this.dispose(v, whole.type);
   }
 
   // Drops each part of an aggregate that owns something.

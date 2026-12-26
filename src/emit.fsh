@@ -169,6 +169,10 @@ export interface CodegenHost extends PrintHost {
   reads: Map<InstanceId, Set<InstanceId>>;
   ranComptime: Set<InstanceId>;
   startUpConsts: Set<InstanceId>;
+  // Those the start-up code emitted so far has made, which the rest of it reads freely.
+  startUpMade: Set<InstanceId>;
+  filledConsts: Set<InstanceId>;
+  computedDrops: Map<string, InstanceId>;
   rechecked: Set<InstanceId>;
   reemitted: usize;
   takenNames: string[];
@@ -305,6 +309,12 @@ export interface CodegenHost extends PrintHost {
   // A top-level const holding an aggregate lives in a global, filled once before main runs (or
   // as a library loads) and only ever read; its arrays and strings are never freed.
   constantGlobal(this: Mut<this>, c: InstanceId): string;
+  // Where a const made at start-up lives, the read panicking while it isn't made.
+  startUpRead(this: Mut<this>, c: InstanceId, at: Ref<Span>): string;
+  // Puts a const just made, in its `global`, first in line to be dropped, when its drop runs code.
+  madeNow(this: Mut<this>, c: InstanceId, global: string): void;
+  // Whether dropping a value of the type may run the program's own code.
+  dropRuns(this: Mut<this>, t: Type): boolean;
   // Comptime gives what can be built into the program: numbers, booleans, strings, and arrays,
   // Maps, Sets, objects, instances, unions and enums of them; a top-level const may also hold an Atomic or
   // a Lock.
@@ -672,7 +682,7 @@ export interface CodegenHost extends PrintHost {
   // The IR type a function returns: its value, or for a throwing one, whether it failed, then
   // its value (`{}` for none) and its error.
   resultType(this: Mut<this>, i: InstanceId): string;
-  lazyRead(this: Mut<this>, c: InstanceId): string;
+  lazyRead(this: Mut<this>, c: InstanceId, at: Ref<Span>): string;
   pureInitializer(c: InstanceId): boolean;
   stylesheet(this: Mut<this>): string;
   cParams(this: Mut<this>, i: InstanceId): string;
@@ -763,6 +773,9 @@ export function floatArithmetic(op: BinaryOp): string {
           ? "fdiv"
           : "frem";
 }
+
+// Added to a shared block's or an Rc's count of handles while what it holds is disposed where it is.
+export const DISPOSING = String((1 as i64) << 62);
 
 // Every function has unwind tables, and when panics unwind, the C personality, whose cleanups
 // run a panic's drops.
@@ -1311,6 +1324,15 @@ export const DECLARED = declared();
 // The state beside a lazy const's global `name`.
 export function lazyState(name: string): string {
   return `${name.slice(0, -1)}.state"`;
+}
+
+// The runtime's link for a const whose drop runs code, and the function dropping it.
+export function madeNode(name: string): string {
+  return `${name.slice(0, -1)}.made"`;
+}
+
+export function madeDrop(name: string): string {
+  return `${name.slice(0, -1)}.drop"`;
 }
 
 // How a narrow value crosses to C, which expects it widened by its caller: a boolean, a byte

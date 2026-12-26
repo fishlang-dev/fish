@@ -1,8 +1,10 @@
 import { cloneExpr } from "./rebuild.fsh";
+import { assignedNames } from "./flow.fsh";
+import { walk } from "./nodes.fsh";
 import { type InstanceId, type DynTable } from "./arenas.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
-import type { Expr, Span } from "./parser.fsh";
+import type { Expr, Param, Span } from "./parser.fsh";
 import { DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
@@ -26,6 +28,7 @@ import {
 import { isDyn, ONABORT, TCP_OPTIONS, UDP_OPTIONS } from "./context.fsh";
 import {
   type CodegenHost,
+  DISPOSING,
   Hooks,
   declared,
   exprKey,
@@ -2146,6 +2149,89 @@ export class Dynamic<H extends CodegenHost> {
       `${result} = select i1 ${alive}, ${this.host.llvm(option)} ${some}, ${this.host.llvm(option)} ${none}`,
     );
     return result;
+  }
+
+  // Panics when an `update` whose callback could replace part of a shared value runs as a disposer
+  // reads that value where a const holds it.
+  notDisposing(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    t: SharedType,
+    block: string,
+  ): void {
+    const of = this.host.tables.typing.rec(t).of;
+    const target = this.host.callOf(e.args[0]!)!;
+    if (!this.host.dropRuns(of) || !this.replaces(target)) return;
+    const [count, disposing] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${count} = load atomic i64, ptr ${block} acquire, align 8`);
+    this.host.emit(`${disposing} = icmp sge i64 ${count}, ${DISPOSING}`);
+    new Lowering(this.host).panicIf(
+      disposing,
+      "this value is being disposed, so an `update` can't change what its disposer may be reading",
+      { start: e.start, end: e.end },
+    );
+  }
+
+  // Whether an `update`'s callback may free something its parameter holds: one that changes it other
+  // than by assigning fields of plain values. A string or bigint is counted, so one being read lives
+  // on.
+  private replaces(this: Mut<this>, target: InstanceId): boolean {
+    const params = this.host.bodyAt(target).params;
+    if (params.length === 0) return false;
+    const p: Ref<Param> = params[0]!;
+    const local = this.host.inst(target).locals.get(p);
+    if (p.pattern.kind !== "ident" || local === undefined) return true;
+    const name = p.pattern.name;
+    if (assignedNames(this.host.statementsAt(target)).has(name)) return true;
+    if (!this.host.tables.changed.has(local)) return false;
+    if (this.host.inst(target).setters.size > 0) return true;
+    let others = 0;
+    const body = this.host.statementsAt(target).slice();
+    walk({ of: "stmts", node: body }, (n) => {
+      // A pattern, in place or as a loop's target, may assign any field.
+      if (n.of === "pattern" && n.node.kind === "expr") others++;
+      if (n.of !== "expr") return;
+      const x: Ref<Expr> = n.node;
+      if (x.kind === "ident" && x.name === name) others++;
+      if (this.plainField(target, x, name)) others--;
+      if (x.kind === "call" && this.plainField(target, x.callee, name))
+        others++;
+    });
+    return others !== 0;
+  }
+
+  // Whether an expression is a field reached from the variable `name` by fields alone, the first on
+  // the way that is a plain value.
+  private plainField(
+    this: Mut<this>,
+    target: InstanceId,
+    x: Ref<Expr>,
+    name: string,
+  ): boolean {
+    if (x.kind !== "member" || !this.fieldOf(target, x, name)) return false;
+    const plain = (e: Ref<Expr>): boolean => {
+      const t = this.host.inst(target).types.get(e);
+      return (
+        t === "string" ||
+        t === "bigint" ||
+        (t !== undefined && !this.host.needsDrop(t))
+      );
+    };
+    return plain(x) && (x.object.kind === "ident" || !plain(x.object));
+  }
+
+  private fieldOf(
+    this: Mut<this>,
+    target: InstanceId,
+    x: Ref<Expr>,
+    name: string,
+  ): boolean {
+    if (x.kind === "ident") return x.name === name;
+    return (
+      x.kind === "member" &&
+      !this.host.inst(target).calls.has(x) &&
+      this.fieldOf(target, x.object, name)
+    );
   }
 
   // `update`: the callback runs with a pointer to what the Lock holds, between taking and

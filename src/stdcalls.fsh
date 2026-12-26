@@ -1398,6 +1398,7 @@ export class StdCalls<H extends CodegenHost> {
         const block = this.host.temp();
         const line19 = `${block} = load ptr, ptr ${this.host.receiver(e.callee.object, false)}`;
         this.host.emit(line19);
+        this.dynamic().notDisposing(e, t, block);
         const lock = this.host.temp();
         const line20 = `${lock} = getelementptr ${this.dynamic().sharedBlock(t)}, ptr ${block}, i32 0, i32 1`;
         this.host.emit(line20);
