@@ -2482,8 +2482,8 @@ export class Typing {
   }
 
   // The names of each class's own methods, and of its accessors, none kept for a class without any.
-  classMethods = new Map<ClassType, string[]>();
-  classAccessors = new Map<ClassType, string[]>();
+  classMethods = new TypeMap<ClassType, string[]>();
+  classAccessors = new TypeMap<ClassType, string[]>();
 
   // Whether a value has `name` as a method or accessor, which a copy down to an object type can't
   // carry over.

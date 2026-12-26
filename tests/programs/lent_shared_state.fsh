@@ -637,6 +637,7 @@ function main(): void {
 // case: shared_state_of_a_value_whose_fields_are_elsewhere
 // error: E0801
 // error: would lend a copy of the Cell it holds
+// error: help: no planned feature lifts this
 type Wide = { a: string; n: Cell<i64> };
 function add(v: Ref<{ n: Cell<i64> } | null>): void {
   if (v !== null) v.n.set(4);
@@ -645,6 +646,26 @@ function main(): void {
   const w: Wide = { a: "w" + "w", n: new Cell<i64>(1) };
   add(w);
   console.log(w.n.get());
+}
+
+// case: shared_state_lent_as_its_own_type_or_behind_an_rc
+// expect: 4
+// expect: 5
+type Wide = { a: string; n: Cell<i64> };
+type Kept = { a: string; c: Rc<{ n: Cell<i64> }> };
+function add(v: Ref<Wide | null>): void {
+  if (v !== null) v.n.set(4);
+}
+function addKept(v: Ref<{ c: Rc<{ n: Cell<i64> }> } | null>): void {
+  if (v !== null) v.c.n.set(5);
+}
+function main(): void {
+  const w: Wide = { a: "w" + "w", n: new Cell<i64>(1) };
+  add(w);
+  console.log(w.n.get());
+  const k: Kept = { a: "k" + "k", c: new Rc({ n: new Cell<i64>(1) }) };
+  addKept(k);
+  console.log(k.c.n.get());
 }
 
 // case: shared_state_of_a_choice_changed_while_lent

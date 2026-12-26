@@ -962,7 +962,7 @@ async function main(): Promise<void> throws IoError {
   await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"));
   let text = await readTo(conn, "", "\r\n\r\n");
   const head = text.slice(0, text.indexOf("\r\n\r\n"));
-  console.log("head|" + head.split("\r\n")[0] + "|" + String(head.includes("transfer-encoding: chunked")) + "|" + String(head.includes("999")));
+  console.log("head|" + head.split("\r\n")[0] + "|" + String(head.includes("transfer-encoding: chunked")) + "|" + String(head.includes("content-length: 999")));
   for (let i = 0; i < 3; i++) {
     text = await readTo(conn, text, "piece " + i + "\r\n");
     console.log("piece " + i + " arrived|made " + state.made.load());
