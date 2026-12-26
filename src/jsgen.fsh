@@ -17,6 +17,7 @@ import {
   CompileError,
   locate,
   sourceOf,
+  startOf,
   type Source,
 } from "./diag.fsh";
 import type {
@@ -233,7 +234,8 @@ class JsEmitter {
   }
 
   place(at: Ref<Span>): string {
-    const where = sourceOf(this.src, this.file, at.start, this.sources);
+    const start = startOf(this.sources, at.start, at.end);
+    const where = sourceOf(this.src, this.file, start, this.sources);
     const { line, col } = locate(where.src, where.offset);
     return JSON.stringify(`${where.file}:${line}:${col}`);
   }

@@ -9,7 +9,7 @@ import type { BorrowEvent } from "./diag.fsh";
 import type { Kept } from "./incremental.fsh";
 import { forEachChild, type AnyNode } from "./nodes.fsh";
 import type { Stmt } from "./parser.fsh";
-import { textAt, type SourceFile } from "./program.fsh";
+import { textAt, writtenAt, type SourceFile } from "./program.fsh";
 
 // One named function as a revision has it: each parameter's mode ("Ref", "Mut" or "owned") by
 // name, `this` included, how many `.clone()` calls its body makes, and the places it moves and lends.
@@ -83,7 +83,8 @@ export function ownershipOf(kept: Ref<Kept>): Map<string, Owned> {
     const instance = tables.arenas.instanceOf(id);
     const body = bodyOf(tables.arenas, instance);
     if (body.closure !== undefined || body.foreign === true) continue;
-    const at = files.findLast((f) => body.start >= f.base);
+    const start = writtenAt(files, body.start);
+    const at = files.findLast((f) => start >= f.base);
     if (at === undefined || at.std) continue;
     const name = instance.symbol.replace(/#\d+$/, "");
     const key = `${at.file}:${name}`;

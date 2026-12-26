@@ -12,7 +12,7 @@ import type {
   ClassInfo,
 } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
-import { movedOffset, type Source } from "./diag.fsh";
+import { movedOffset, placeOf, type Source } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
 import { walk, type Callee, type Site } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
@@ -145,9 +145,14 @@ export class Index {
   }
 
   // Whether the body at `id` is written in a file that isn't read.
-  apart(arenas: Ref<Arenas>, modules: Ref<Module[]>, id: BodyId): boolean {
+  apart(
+    arenas: Ref<Arenas>,
+    modules: Ref<Module[]>,
+    sources: Ref<Source[]>,
+    id: BodyId,
+  ): boolean {
     if (this.within === undefined) return false;
-    const at = arenas.bodyOf(id).start;
+    const at = placeOf(sources, arenas.bodyOf(id).start);
     return moduleAt(modules, at)?.base !== this.within;
   }
 
@@ -203,7 +208,7 @@ export class Index {
     let variables = new Set<usize>();
     for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
       const instance = arenas.instanceOf(i as InstanceId);
-      if (this.apart(arenas, modules, instance.body)) continue;
+      if (this.apart(arenas, modules, sources, instance.body)) continue;
       const definition = !instance.concrete;
       for (const [e, t] of instance.types.entries()) {
         const was = typedAt.get(e.id);
@@ -245,7 +250,7 @@ export class Index {
     let seen = new Set<string>();
     for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
       const instance = arenas.instanceOf(i as InstanceId);
-      if (this.apart(arenas, modules, instance.body)) continue;
+      if (this.apart(arenas, modules, sources, instance.body)) continue;
       const caller = callerOf(arenas, instance.body, modules, sources);
       for (const [e, t] of instance.types.entries())
         this.statics(seen, checked, modules, sources, mentions, e, t);
@@ -415,7 +420,7 @@ export class Index {
       }
       const body = arenas.bodyOf(instance.body);
       const returned = refName(body.start, body.returnType);
-      const m = moduleAt(modules, body.start);
+      const m = moduleAt(modules, placeOf(sources, body.start));
       if (
         returned === undefined ||
         m === undefined ||
@@ -571,7 +576,11 @@ export class Index {
       if (member !== undefined) this.use(seen, at, member!);
       return;
     }
-    const owner = textOf(modules, e.start, e.object!.end);
+    const owner = textOf(
+      modules,
+      placeOf(sources, e.start),
+      placeOf(sources, e.object!.end),
+    );
     if (!/^[A-Za-z_$][\w$]*$/.test(owner)) return;
     const arenas: Ref<Arenas> = checked.tables.arenas;
     for (let c: usize = 1; c <= arenas.classCount(); c++) {
@@ -1572,7 +1581,8 @@ function textOf(modules: Ref<Module[]>, first: usize, last: usize): string {
 }
 
 // Where an offset of the check is in its file's text now, in the program's offsets.
-export function here(sources: Ref<Source[]>, offset: usize): usize {
+export function here(sources: Ref<Source[]>, at: usize): usize {
+  const offset = placeOf(sources, at);
   for (let i = sources.length; i > 0; i--) {
     const s: Ref<Source> = sources[i - 1]!;
     if (offset >= s.base) return s.base + movedOffset(s, offset - s.base);
@@ -1673,7 +1683,7 @@ function typeNamed(
   offset: usize,
   name: string,
 ): Declared | undefined {
-  const m = moduleAt(modules, offset);
+  const m = moduleAt(modules, placeOf(sources, offset));
   if (m !== undefined && !m!.path.startsWith("std:")) {
     const seen = declaredFor(modules, sources, m!, name);
     if (seen !== undefined) return seen;

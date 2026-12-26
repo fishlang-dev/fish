@@ -67,6 +67,7 @@ import {
   githubAnnotations,
   locate,
   movedOffset,
+  placeOf,
   sourceOf,
   type Names,
   type Source,
@@ -2604,7 +2605,8 @@ function shownError(e: Ref<CompileError>): string {
 
 // Where an offset a check holds is in the program's text now, through the map of the file it is
 // in, when a kept check made one.
-function realOffset(offset: usize, sources: Ref<Source[]>): usize {
+function realOffset(at: usize, sources: Ref<Source[]>): usize {
+  const offset = placeOf(sources, at);
   for (let i = sources.length; i > 0; i--) {
     const s: Ref<Source> = sources[i - 1]!;
     if (offset >= s.base) return s.base + movedOffset(s, offset - s.base);

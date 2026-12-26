@@ -25,6 +25,7 @@ import {
   timingEnd,
   tookNotes,
   timingStart,
+  type CloneSite,
   type Compilation,
   type Declarations,
   type Tables,
@@ -32,7 +33,9 @@ import {
 } from "./compilation.fsh";
 import { linkErrors } from "./links.fsh";
 import {
+  borrowsIn,
   catalogued,
+  copyMade,
   copyNames,
   copyNote,
   copyNotes,
@@ -40,7 +43,9 @@ import {
   compileErrors,
   named,
   noted,
+  spanIn,
   withFixes,
+  writtenIn,
   type Fix,
 } from "./diag.fsh";
 import { taint } from "./taint.fsh";
@@ -50,7 +55,14 @@ import { refuseHeldCopies } from "./heldcopies.fsh";
 import { refuseCrossings } from "./crossings.fsh";
 import { checkMemos } from "./memo.fsh";
 import { STD_BASE, STD_INTERNAL } from "./std.fsh";
-import { FILE_SPAN, stdModuleAt } from "./program.fsh";
+import {
+  FILE_SPAN,
+  stdModuleAt,
+  writtenAt,
+  writtenError,
+  writtenSpan,
+  type SourceFile,
+} from "./program.fsh";
 import {
   comptimeArgument,
   comptimeBody,
@@ -2227,7 +2239,7 @@ function declareTop(
       top.funcs.push(declared);
     } catch (e) {
       if (!(e instanceof CompileError)) throw e;
-      recoverInto(top, e);
+      recoverInto(top, writtenError(tables.files, e));
     }
   }
   return top;
@@ -2444,7 +2456,10 @@ function checkAll(
     top = declareTop(tables, program, decls);
   } catch (e) {
     throw e instanceof CompileError
-      ? named(macros ? e : traced(e, tables.generated), copyNames(tables.names))
+      ? named(
+          macros ? e : traced(tables.files, e, tables.generated),
+          copyNames(tables.names),
+        )
       : e;
   }
   let checker = new Checker(
@@ -2462,10 +2477,11 @@ function checkAll(
   try {
     checker.prepare();
     outcome = checker.run();
+    writtenLogs(checker.tables);
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
     let failure = named(
-      macros ? e : traced(e, checker.tables.generated),
+      macros ? e : traced(checker.tables.files, e, checker.tables.generated),
       copyNames(checker.tables.names),
     );
     if (checker.tables.session.borrows !== undefined)
@@ -2478,6 +2494,38 @@ function checkAll(
     checked: { instances, tables: taken.tables, warnings },
     parts: taken.parts,
   };
+}
+
+// What the session logs for the tools that show or edit a file's text, at the places it is written.
+function writtenLogs(tables: Mut<Tables>): void {
+  const i = tables.files.findIndex((f) => f.made !== undefined);
+  if (i < 0) return;
+  const made = copyMade(tables.files[i as usize]!.made!);
+  if (tables.session.borrows !== undefined)
+    borrowsIn(made, tables.session.borrows);
+  if (tables.session.ownership === undefined) return;
+  const sites = (of: Ref<Map<usize, CloneSite>>): Map<usize, CloneSite> => {
+    let out = new Map<usize, CloneSite>();
+    for (const [at, { end, cut, name }] of of) {
+      const [from, to] = spanIn(made, at, end);
+      out.set(from, { end: to, cut: writtenIn(made, cut), name });
+    }
+    return out;
+  };
+  let params = new Map<usize, usize>();
+  for (const [at, end] of tables.session.ownership.params) {
+    const [from, to] = spanIn(made, at, end);
+    params.set(from, to);
+  }
+  let needed = new Set<usize>();
+  for (const at of tables.session.ownership.needed)
+    needed.add(writtenIn(made, at));
+  const clones = sites(tables.session.ownership.clones);
+  const loops = sites(tables.session.ownership.loops);
+  tables.session.ownership.clones = clones;
+  tables.session.ownership.loops = loops;
+  tables.session.ownership.params = params;
+  tables.session.ownership.needed = needed;
 }
 
 // A generator's or future's frame as one text to compare. The back end lays frames out, so whoever
@@ -2520,7 +2568,7 @@ export function recheckKept(
   } catch (e) {
     throw e instanceof CompileError
       ? named(
-          traced(e, checker.tables.generated),
+          traced(checker.tables.files, e, checker.tables.generated),
           copyNames(checker.tables.names),
         )
       : e;
@@ -2543,8 +2591,12 @@ export function recheckKept(
 
 // `e`, and each error it groups, with a note at each place a macro was applied whose code the
 // error points at.
-function traced(e: CompileError, generated: Ref<Generated>): CompileError {
-  let out = e;
+function traced(
+  files: Ref<SourceFile[]>,
+  e: CompileError,
+  generated: Ref<Generated>,
+): CompileError {
+  let out = writtenError(files, e);
   fromMacro(out, generated);
   for (let i: usize = 0; i < out.errors.length; i++)
     fromMacro(out.errors[i]!, generated);
@@ -3737,9 +3789,14 @@ class Checker
       return;
     }
     if (e.code === "E0113") this.unending = true;
-    for (const x of this.errors)
-      if (x.start === e.start && x.end === e.end && x.message === e.message)
-        return;
+    // One mistake in a quote is made wherever its macro is applied, and reported once.
+    const files: Ref<SourceFile[]> = this.tables.files;
+    const at = writtenSpan(files, { start: e.start, end: e.end });
+    for (const x of this.errors) {
+      if (x.message !== e.message) continue;
+      const was = writtenSpan(files, { start: x.start, end: x.end });
+      if (was.start === at.start && was.end === at.end) return;
+    }
     this.errors.push(e);
   }
 
@@ -3807,6 +3864,11 @@ class Checker
       e.causedBy = note;
       caused.push(e);
     }
+    const files: Ref<SourceFile[]> = this.tables.files;
+    for (let i: usize = 0; i < roots.length; i++)
+      roots[i] = writtenError(files, roots[i]!.clone());
+    for (let i: usize = 0; i < caused.length; i++)
+      caused[i] = writtenError(files, caused[i]!.clone());
     roots.sort(bySpan);
     caused.sort(bySpan);
     while (caused.length > 0) roots.push(caused.shift()!);
@@ -4858,6 +4920,9 @@ class Checker
     );
     if (this.tables.editionWarnings !== undefined)
       for (const w of this.tables.editionWarnings!) found.push(w.clone());
+    const files: Ref<SourceFile[]> = this.tables.files;
+    for (let i: usize = 0; i < found.length; i++)
+      found[i] = writtenError(files, found[i]!.clone());
     const regions = this.optIns();
     // A style warning is the program's to turn on.
     found = found.filter(
@@ -5068,6 +5133,7 @@ class Checker
       while (found.length > 0) sups.push(found.pop()!);
     }
     if (sups.length === 0) return found;
+    sups = this.whereWritten(sups);
     const { kept, unused } = suppressed(
       found,
       (w) => w.code,
@@ -5085,7 +5151,18 @@ class Checker
       let found = commentOptIns(f.src, f.base);
       while (found.length > 0) regions.push(found.pop()!);
     }
-    return regions;
+    return this.whereWritten(regions);
+  }
+
+  // Suppressions of what is written where they are, as a macro may have given their declarations
+  // back changed.
+  private whereWritten(this: Ref<this>, all: Suppression[]): Suppression[] {
+    const files: Ref<SourceFile[]> = this.tables.files;
+    return all.map((s) => {
+      const { start, end } = writtenSpan(files, { start: s.start, end: s.end });
+      const within = writtenSpan(files, s.within);
+      return { ...s, start, end, within };
+    });
   }
 
   // W0010 for each binding shadowing an outer one of the same name, where the program turned it on.
@@ -5098,8 +5175,9 @@ class Checker
     // A generic body is checked once per instance, so the same binding can be met more than once.
     let seen = new Set<usize>();
     for (const s of this.tables.shadows) {
-      if (seen.has(s.at) || !optedIn(regions, "W0010", s.at)) continue;
-      seen.add(s.at);
+      const place = writtenAt(this.tables.files, s.at);
+      if (seen.has(place) || !optedIn(regions, "W0010", place)) continue;
+      seen.add(place);
       const at = this.nameAt(s.name, s.at);
       const outer = this.nameAt(s.name, s.outer);
       let w = catalogued(
@@ -5118,7 +5196,8 @@ class Checker
   }
 
   // Where `name` is first written as a word from `from`, the start of the declaration naming it.
-  private nameAt(this: Ref<this>, name: string, from: usize): usize {
+  private nameAt(this: Ref<this>, name: string, at: usize): usize {
+    const from = writtenAt(this.tables.files, at);
     for (const f of this.tables.files) {
       if (from < f.base || from >= f.base + f.src.length) continue;
       let i = f.src.indexOf(name, (from - f.base) as i64);
@@ -5210,7 +5289,8 @@ class Checker
     if (!this.macros && this.tables.fileNames !== undefined) {
       const files: Ref<Map<usize, Map<string, string>>> =
         this.tables.fileNames!;
-      const file = files.get(at - (at % (FILE_SPAN as usize)));
+      const place = writtenAt(this.tables.files, at);
+      const file = files.get(place - (place % (FILE_SPAN as usize)));
       const written = file !== undefined ? file.get(name) : undefined;
       if (written !== undefined) return written;
       for (const f of files.values()) if (f.has(name)) return undefined;

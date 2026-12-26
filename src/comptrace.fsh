@@ -1,5 +1,5 @@
 import { locate } from "./diag.fsh";
-import type { SourceFile } from "./program.fsh";
+import { writtenAt, type SourceFile } from "./program.fsh";
 
 // `fishc build --trace-comptime`: each call comptime code made and each macro expansion, with what
 // it was given and gave, recorded in the order they started. Kept for the whole process rather than
@@ -91,9 +91,10 @@ export function traceResult(i: i64, result: string): void {
 
 // `file:line:col` of a program offset, among a compilation's files.
 export function traceAt(files: Ref<SourceFile[]>, offset: usize): string {
-  const f = files.findLast((f) => offset >= f.base);
-  if (f === undefined || offset - f.base > f.src.length) return "";
-  const at = locate(f.src, offset - f.base);
+  const place = writtenAt(files, offset);
+  const f = files.findLast((f) => place >= f.base);
+  if (f === undefined || place - f.base > f.src.length) return "";
+  const at = locate(f.src, place - f.base);
   return `${f.file}:${at.line}:${at.col}`;
 }
 

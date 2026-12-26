@@ -3,7 +3,7 @@
 // the new one still means what it did. What can't be told is refused rather than guessed.
 import { existsSync, realpathSync } from "std:fs";
 import { dirname, join, relative, resolve } from "std:path";
-import { CompileError, locate } from "./diag.fsh";
+import { CompileError, locate, placeOf } from "./diag.fsh";
 import { textIn, textOf, type Kept } from "./incremental.fsh";
 import type { Comment, Token } from "./lexer.fsh";
 import { MANIFEST } from "./manifest.fsh";
@@ -175,8 +175,9 @@ function readingOf(
       src,
     });
   }
-  const placed = (start: usize): string => {
-    if (start >= STD_BASE) return OTHER;
+  const placed = (at: usize): string => {
+    if (at >= STD_BASE) return OTHER;
+    const start = placeOf(sources, at);
     for (const f of files)
       if (start >= f.base && start <= f.base + f.src.length)
         return keyOf({ path: f.path.clone(), at: start - f.base });
@@ -184,7 +185,8 @@ function readingOf(
   };
   // A use may lead on to what it is an alias of, or a class's name to its constructor, whose names
   // are their own.
-  const reads = (start: usize, name: string): boolean => {
+  const reads = (at: usize, name: string): boolean => {
+    const start = placeOf(sources, at);
     for (const f of files)
       if (start >= f.base && start <= f.base + f.src.length)
         return (

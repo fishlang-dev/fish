@@ -48,7 +48,7 @@ import { patternNames } from "./flow.fsh";
 import { typeofTest } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
-import { stdModuleAt } from "./program.fsh";
+import { stdModuleAt, writtenSpan } from "./program.fsh";
 import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
 import {
   type Call,
@@ -2521,6 +2521,10 @@ export class Receivers<C extends Context> {
       }
       return [];
     }
+    const written = writtenSpan(this.ctx.view().files, {
+      start: body.start,
+      end: body.end,
+    });
     let fileSrc = "";
     let fileBase: usize = 0;
     let found = false;
@@ -2528,7 +2532,7 @@ export class Receivers<C extends Context> {
     for (let fi: usize = 0; fi < fileCount; fi++) {
       const fBase = this.ctx.view().files[fi]!.base;
       const fLen = this.ctx.view().files[fi]!.src.length;
-      if (body.start >= fBase && body.start < fBase + fLen) {
+      if (written.start >= fBase && written.start < fBase + fLen) {
         fileSrc = this.ctx.view().files[fi]!.src;
         fileBase = fBase;
         found = true;
@@ -2536,10 +2540,10 @@ export class Receivers<C extends Context> {
       }
     }
     if (!found) return [];
-    const relStart = body.start - fileBase;
+    const relStart = written.start - fileBase;
     const relEnd =
-      body.end > fileBase && body.end - fileBase <= fileSrc.length
-        ? body.end - fileBase
+      written.end > fileBase && written.end - fileBase <= fileSrc.length
+        ? written.end - fileBase
         : fileSrc.length;
     let depth: i64 = 0;
     let i = relStart;

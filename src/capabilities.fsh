@@ -7,7 +7,9 @@ import {
   CompileError,
   copyNote,
   noted,
+  placeOf,
   type Note,
+  type Source,
 } from "./diag.fsh";
 import type { Package } from "./dependencies.fsh";
 import { knownKey, topKeys } from "./keys.fsh";
@@ -2050,7 +2052,7 @@ function typeStatics(
 
 // Whether the offset `at` is in a file of the package the module at `m` is in.
 function placedIn(loaded: Ref<Loaded>, m: usize, at: usize): boolean {
-  const file = at / (FILE_SPAN as usize);
+  const file = placeOf(loaded.sources, at) / (FILE_SPAN as usize);
   return (
     file < loaded.modules.length &&
     isFile(loaded.modules[file]!) &&
@@ -2229,11 +2231,12 @@ function unlisted(
 // The site of `u`, as `file:line, by <what>`, in the file its place is in: a use through a re-export
 // is where the name is used, which may be another file than the one it is counted for.
 function siteOf(loaded: Ref<Loaded>, u: Ref<Use>): string {
+  const at = placeOf(loaded.sources, u.start);
   const m = loaded.modules.find(
-    (x) => x.base <= u.start && u.start <= x.base + (x.src.length as usize),
+    (x) => x.base <= at && at <= x.base + (x.src.length as usize),
   );
   if (m === undefined) return described(u);
-  const line = m.src.slice(0, (u.start - m.base) as i64).split("\n").length;
+  const line = m.src.slice(0, (at - m.base) as i64).split("\n").length;
   return `${m.file}:${line}, by ${described(u)}`;
 }
 
@@ -2278,12 +2281,19 @@ export function checkCapabilities(loaded: Ref<Loaded>): void {
 }
 
 // Whether `n` holds an expression placed in one of the files `app` holds.
-function strays(n: AnyNode, app: Ref<Set<usize>>): boolean {
-  if (n.of === "expr" && app.has(n.node.start / (FILE_SPAN as usize)))
+function strays(
+  n: AnyNode,
+  app: Ref<Set<usize>>,
+  sources: Ref<Source[]>,
+): boolean {
+  if (
+    n.of === "expr" &&
+    app.has(placeOf(sources, n.node.start) / (FILE_SPAN as usize))
+  )
     return true;
   let found = false;
   forEachChild(n, (c) => {
-    if (!found) found = strays(c, app);
+    if (!found) found = strays(c, app, sources);
   });
   return found;
 }
@@ -2300,7 +2310,10 @@ export function packagesOf(loaded: Ref<Loaded>): Packages | undefined {
     const m: Ref<Module> = loaded.modules[i]!;
     if (app.has(i) || !isFile(m)) continue;
     if (m.src.includes("static")) asking = true;
-    if (placed && strays({ of: "stmts", node: m.statements }, app))
+    if (
+      placed &&
+      strays({ of: "stmts", node: m.statements }, app, loaded.sources)
+    )
       placed = false;
   }
   const root = packages[0]!.dir;
