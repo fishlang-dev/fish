@@ -327,6 +327,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.changeReadOnly": "cannot {0} '{1}' because it is a read-only property",
   "expr.changeShared":
     "cannot {0} '{1}' because '{2}' is shared between threads; change it inside '{2}.update(...)'",
+  "expr.changeInUnknown":
+    "can't change '{0}' in place here, since an 'unknown' may hold a number as another kind than the one it is read as; assign it a new value instead, as in '{0} = {0} + 1'",
   "expr.changeThroughRef":
     "cannot {0} '{1}' because '{2}' is a shared reference ('Ref'), which only reads",
   "expr.changeWholeBorrowed":
@@ -837,6 +839,8 @@ export const ENGLISH: Record<string, string> = {
     "this is part of a value read through a Dyn, which gives a copy, so lending it mutably would change only the copy; change it through a method",
   "expr.lendExactPlace":
     "{0}: only a place holding exactly '{1}' can be lent mutably",
+  "expr.lendHeldApart":
+    "an 'unknown' holds each of '{0}' in its own way, so it can't be lent mutably as '{0}'; check which one it holds and lend that, or assign it a new value here",
   "expr.lendReadOnly":
     "'{0}' is read-only here, so it can't be lent mutably as '{1}', which could change it",
   "expr.lendShorthand": "{0}: write '{1}: {1}' to lend '{1}' here",

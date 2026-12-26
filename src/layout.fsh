@@ -2438,10 +2438,12 @@ export class Conversions<H extends Slots> {
   lendsPayload(this: Mut<this>, from: UnionType, to: Type): boolean {
     const typing: Ref<Typing> = this.host.tables.typing;
     const members = this.membersOf(from).map((m) => typing.unboxed(m));
+    const unknown = typing.isUnknown(from);
     let holds = false;
     for (const m of members) {
       if (
         m === to ||
+        (unknown && typing.isSubclass(m, to)) ||
         (this.kindOf(m) === "object" &&
           this.alike(m, to, new Map<string, boolean>()))
       ) {
@@ -2450,9 +2452,15 @@ export class Conversions<H extends Slots> {
       }
     }
     if (!holds) return false;
-    if (this.host.tables.typing.rec(from).unknown !== true) return true;
+    if (!unknown) return true;
+    // An instance starts with the class it extends.
     for (const m of members)
-      if (m !== to && this.host.tables.typing.unknownGives(m, to)) return false;
+      if (
+        m !== to &&
+        !this.host.tables.typing.isSubclass(m, to) &&
+        this.host.tables.typing.unknownGives(m, to)
+      )
+        return false;
     return true;
   }
 

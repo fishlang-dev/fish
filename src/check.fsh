@@ -10444,6 +10444,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.held().locals.get(e);
   }
 
+  declaredAs(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    const local = this.held().locals.get(e);
+    return local !== undefined
+      ? this.cx.tables.arenas.localOf(local).type
+      : this.instance().narrowedFields?.get(e);
+  }
+
   // A binding the condition itself writes isn't narrowed by it.
   /** @throws {CompileError} */
   proves(this: Mut<this>, e: Ref<Expr>): Guard {

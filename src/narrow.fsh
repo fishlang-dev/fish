@@ -182,6 +182,8 @@ export interface GuardHost {
   tables(this: Mut<this>): Mut<Tables>;
   typeChecked(e: Ref<Expr>): Type | undefined;
   localRead(e: Ref<Expr>): LocalId | undefined;
+  // What the variable or narrowed field `e` reads is declared as.
+  declaredAs(this: Mut<this>, e: Ref<Expr>): Type | undefined;
   // A type an earlier check of a generic body gave, as this instance has it.
   /** @throws {CompileError} */
   typeHere(this: Mut<this>, t: Type): Type;
@@ -536,15 +538,17 @@ function split<H extends GuardHost>(
       (option !== undefined && unknownTo === "null")
     )
       return nothing();
-    // A number may be held as another kind, so a mutable reference to one can't point at it.
+    // A number may be held as another kind, and a value of a type with several members as any one,
+    // so a mutable reference to either can't point at it.
+    const alone =
+      unknownTo !== "f64" && host.tables().typing.kindOf(unknownTo) !== "union";
+    keepsPlain(host.tables().typing, unknownTo, held);
     const facts: Guard = {
       yes: new Map([
         [
           key,
           ref !== undefined
-            ? host
-                .tables()
-                .typing.refType(unknownTo, ref.mutable && unknownTo !== "f64")
+            ? host.tables().typing.refType(unknownTo, ref.mutable && alone)
             : unknownTo,
         ],
       ]),
@@ -622,13 +626,23 @@ function split<H extends GuardHost>(
       ? couldFit(host.tables().typing, members, test, forYes?.slice())
       : amongLeft(members, alone && within ? forYes?.slice() : undefined);
   const forNo = noNo ? undefined : remaining?.left.slice();
+  // What an earlier check left several members of is still where a `Mut` declared points.
+  const declared = host.declaredAs(subject);
+  const from = host.tables().typing.recOf(declared);
+  const heldIn = from?.kind === "ref" ? from.to : declared;
+  const readOut = host.tables().typing.isUnknown(heldIn) ? heldIn : undefined;
+  const mutable =
+    ref !== undefined
+      ? ref.mutable || (from?.kind === "ref" && from.mutable)
+      : undefined;
   const yes = kept(
     host.tables().typing,
     able,
     test,
     "no",
     key,
-    ref !== undefined ? ref.mutable : undefined,
+    mutable,
+    readOut,
     ruledOut,
     option,
     forYes,
@@ -639,7 +653,8 @@ function split<H extends GuardHost>(
     test,
     "yes",
     key,
-    ref !== undefined ? ref.mutable : undefined,
+    mutable,
+    readOut,
     ruledOut,
     option,
     forNo,
@@ -698,7 +713,7 @@ function split<H extends GuardHost>(
     test.kind === "fits" &&
     source === undefined &&
     p?.kind !== "param" &&
-    declaredUnknown(host, subject, localId)
+    readOut !== undefined
   ) {
     const equal = byValue(host.tables().typing, members, test);
     // What it reads may be held as another member, so a mutable reference can't point at it.
@@ -740,29 +755,6 @@ function split<H extends GuardHost>(
       rest = new Map([[suspectKey(key, sideOf(at, "no")), "void"]]);
   }
   return positive ? { yes: left, no: rest } : { yes: rest, no: left };
-}
-
-// Whether a variable or field was declared `unknown`, whatever checks have left of it.
-function declaredUnknown<H extends GuardHost>(
-  host: Mut<H>,
-  subject: Ref<Expr>,
-  localId: LocalId | undefined,
-): boolean {
-  let declared: Type | undefined = undefined;
-  if (localId !== undefined)
-    declared = host.tables().arenas.localOf(localId).type;
-  else if (subject.kind === "member") {
-    const t = host.typeChecked(subject.object);
-    const r = t === undefined ? undefined : host.tables().typing.recOf(t);
-    const holder = r?.kind === "ref" ? r.to : t;
-    if (holder === undefined || typeof holder === "string") return false;
-    const held = host.tables().typing.unfold(holder);
-    if (typeof held === "string") return false;
-    declared = host.tables().typing.field(held, subject.name)?.type;
-  }
-  if (declared === undefined) return false;
-  const r = host.tables().typing.recOf(declared);
-  return host.tables().typing.isUnknown(r?.kind === "ref" ? r.to : declared);
 }
 
 // What a predicate's "yes" leaves of an `unknown` that checks before left as `members`, where some
@@ -1336,7 +1328,16 @@ function standsFor(
   return membersOf(typing, concrete);
 }
 
-// The facts for the members whose verdict isn't `drop`, under `key`. A mutable reference can
+// Has an `unknown` read as a string or an integer hold one as itself, and not only as an enum's
+// member, so that a reference to it points where it is held. A number is read as an f64 whichever
+// kind it is held as, so it is converted instead.
+function keepsPlain(typing: Mut<Typing>, read: Type, unknown: Type): void {
+  if (read === "string" || (isNumeric(read) && read !== "f64"))
+    typing.fits(read, unknown);
+}
+
+// The facts for the members whose verdict isn't `drop`, under `key`. `unknown` is the `unknown` they
+// were read out of, if they were. A mutable reference can
 // point at one member inside the union, but to several only through a shared copy. `option` is the
 // reference of an Option of one, which may be empty besides.
 function kept(
@@ -1346,6 +1347,7 @@ function kept(
   drop: Verdict,
   key: string,
   mutable: boolean | undefined,
+  unknown: Type | undefined,
   ruledOut: boolean,
   option: RefType | undefined,
   remaining: Type[] | undefined,
@@ -1413,7 +1415,11 @@ function kept(
     if (ruledOut) return new Map([[key, empty ? "null" : "never"]]);
     return new Map();
   }
-  const single = left.length === 1;
+  // An unknown may hold a number as another kind than the one it is read as.
+  const single =
+    left.length === 1 && (unknown === undefined || left[0] !== "f64");
+  if (unknown !== undefined)
+    for (const m of left) keepsPlain(typing, m, unknown);
   const all = left.length === members.length;
   const union = typing.unionType(left);
   let found: Type =

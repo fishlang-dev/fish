@@ -731,9 +731,42 @@ export class Coercion<C extends Context> {
         );
       }
       this.ctx.changeable(e, "mutably borrow", false);
+      this.changesUnknown(e, this.typing().rec(to).to);
     } else if (this.typing().rec(to).mutable)
       this.receivers().changesUnder(e, "mutably borrow");
     this.ctx.coercions().set(e, to);
+  }
+
+  // Whether `e` is a `Mut<unknown>` a check found to hold one of a union's members, `read`, each
+  // held in the unknown its own way rather than as the union is laid out.
+  heldApart(this: Mut<this>, e: Ref<Expr>, read: Type | undefined): boolean {
+    if (kindOf(this.typing(), read) !== "union") return false;
+    const id = e.kind === "ident" ? this.ctx.held().locals.get(e) : undefined;
+    const declared =
+      id !== undefined
+        ? this.ctx.view().arenas.localOf(id).type
+        : this.ctx.instance().narrowedFields?.get(e);
+    const r = recOf(this.typing(), declared);
+    return (
+      r?.kind === "ref" &&
+      r.mutable &&
+      !this.typing().isUnknown(read) &&
+      this.typing().isUnknown(r.to)
+    );
+  }
+
+  // Notes that a change to what a check read out of an `unknown` puts a `type` there, which the
+  // program may store in one nowhere else.
+  private changesUnknown(this: Mut<this>, place: Ref<Expr>, type: Type): void {
+    if (typeof type !== "string") return;
+    const id =
+      place.kind === "ident" ? this.ctx.held().locals.get(place) : undefined;
+    const declared =
+      id !== undefined
+        ? this.ctx.view().arenas.localOf(id).type
+        : this.ctx.instance().narrowedFields?.get(place);
+    if (declared !== undefined && this.typing().isUnknown(declared))
+      this.ctx.tables().typing.fits(type, declared);
   }
 
   // Whether an `as` that only widens, or a `satisfies`, hands on a `?:` its operand chooses, through
@@ -1847,6 +1880,7 @@ export class Coercion<C extends Context> {
         : undefined;
       const kept =
         declared === undefined ? undefined : this.ctx.narrowedField(place);
+      if (reads) this.changesUnknown(place, kept ?? type);
       const stored =
         kept !== undefined && kindOf(this.typing(), kept) !== "union"
           ? this.stored(place)

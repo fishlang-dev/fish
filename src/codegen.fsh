@@ -3926,6 +3926,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.keepingLast = "";
     this.keepingWords = lent?.kind === "ref" ? this.wordsOf(lent.to) : 0;
     const v = this.converted(e, consume);
+    // A reference it reads without copying points where that one does.
+    if (this.isRef(this.typeAt(e)!) && !this.known.has(e)) this.placedNow();
     assert(
       this.keepingTaken !== "",
       "internal error: a copy lent across a pause isn't kept in its frame",
@@ -3987,6 +3989,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.keepingTaken = whole ? "borrowed" : "converted";
     this.keepingWords = Math.max(this.keepingWords, this.wordsOf(type));
     return this.statements().keptCopy(`%copy${field}`, type, this.keepingWords);
+  }
+
+  // Notes that what is lent across a pause is lent where it lives, with no copy to keep.
+  placedNow(this: Mut<this>): void {
+    if (this.keeping !== undefined && this.keepingTaken === "")
+      this.keepingTaken = "placed";
   }
 
   // Moves the last copy made from the kept one into the frame's buffer, when `v` points at it.
@@ -4510,17 +4518,23 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (direct) {
       const address2 = this.evaluation().address(e);
       const stored2 = this.evaluation().stored(e);
+      this.placedNow();
       return this.transfers().blockOf(address2, stored2);
     }
     const get2 = this.typeAt(e)!;
+    if (mutable && to === "f64" && get2 === "f64") {
+      const place = this.evaluation().unknownNumber(e);
+      if (place !== undefined) {
+        this.placedNow();
+        return place;
+      }
+    }
     const shares =
       this.tables.typing.changesApart(get2) || this.tables.typing.splits(to);
     const at = shares || mutable ? this.placedAs(e, mutable) : undefined;
     if (at !== undefined) {
       const lent = this.conversions().lend(at, get2, to);
-      // One lent across a pause is where a reference in the frame points, with no copy to keep.
-      if (this.keeping !== undefined && this.keepingTaken === "")
-        this.keepingTaken = "placed";
+      this.placedNow();
       return lent;
     }
     const home = this.loopHomes.get(e.id);
@@ -4547,6 +4561,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     ) {
       if (this.conversions().boxHolding(to as UnionType, get2) !== undefined) {
         const place = this.evaluation().address(e);
+        this.placedNow();
         return this.conversions().lend(place, get2, to);
       }
     }

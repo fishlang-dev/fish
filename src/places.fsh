@@ -414,7 +414,11 @@ function inUnion(typing: Mut<Typing>, held: Type, read: Type): boolean {
   for (const m of members) {
     const member = typing.unboxed(m);
     if (typing.lower(member) === typing.lower(read)) found = true;
-    else if (typing.fits(typing.unfold(member), read)) return false;
+    else if (
+      typing.fits(typing.unfold(member), read) ||
+      (r.unknown === true && typing.unknownGives(member, read))
+    )
+      return false;
   }
   return found;
 }
@@ -850,7 +854,18 @@ export class Places<I extends Instance> {
     if (local === undefined) return false;
     const type = this.instance.types.has(e) ? this.typeOf(e) : undefined;
     const declared = this.seen(this.arenas.localOf(local).type);
-    return type === declared || this.typing.kindOf(type) !== "union";
+    return (
+      !this.unknownNumber(e) &&
+      (type === declared || this.typing.kindOf(type) !== "union")
+    );
+  }
+
+  // Whether a variable is an `unknown` read as a number, as `readsNumber` says.
+  unknownNumber(this: Mut<this>, e: Ref<Expr>): boolean {
+    const local = e.kind === "ident" ? this.instance.locals.get(e) : undefined;
+    if (local === undefined) return false;
+    const declared = this.seen(this.arenas.localOf(local).type);
+    return this.typing.readsNumber(declared, this.instance.types.get(e));
   }
 
   // Whether an expression is an Option the next link of an optional chain reads through.
@@ -884,6 +899,7 @@ export class Places<I extends Instance> {
     }
     if (e.kind === "this") return true;
     if (e.kind !== "ident" || this.instance.copiesOut.has(e)) return false;
+    if (this.unknownNumber(e)) return false;
     if (!this.instance.locals.has(e) || !this.instance.types.has(e))
       return false;
     const read = this.typeOf(e);
@@ -998,6 +1014,7 @@ export class Places<I extends Instance> {
     if (declared === undefined) return false;
     const read = this.typeOf(e);
     if (this.typing.kindOf(read) === "union") return false;
+    if (this.typing.readsNumber(declared, read)) return false;
     const held = this.heldAs(e);
     if (held === undefined) return false;
     const [stored, seen] = [
@@ -1144,7 +1161,7 @@ export class Places<I extends Instance> {
         return this.typing.rec(this.referent(object) as ArrayType | FixedType)
           .element;
     }
-    return this.typeOf(e);
+    return this.unknownNumber(e) ? this.typing.unknownType() : this.typeOf(e);
   }
 
   // The type a place is stored as. Read through a type parameter's bound, a field may have a
