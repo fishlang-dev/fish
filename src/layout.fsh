@@ -6,7 +6,7 @@ import { rustClassOf } from "./rust.fsh";
 import { byteSize, placedParts, pointsAt, sizeOf, words } from "./sizes.fsh";
 import { handsBlock } from "./places.fsh";
 import { isWasm } from "./target.fsh";
-import type { Tables, Kind, Verdict } from "./compilation.fsh";
+import type { FloatEquality, Tables, Kind, Verdict } from "./compilation.fsh";
 import {
   idOf,
   integerInfo,
@@ -957,8 +957,8 @@ export interface Slots extends Builder {
   leaves: TypeMap<Type, Leaf[]>;
   // The block code is emitted into.
   block: string;
-  // Floats compare as SameValue does, for `Object.is` and `isDeepStrictEqual`.
-  sameValue: boolean;
+  // How the comparison being emitted takes floats.
+  floats: FloatEquality;
   // Set while a conversion's result is only lent, so nothing will drop it.
   lending: boolean;
   text(this: Mut<this>, value: string): string;
@@ -1467,13 +1467,32 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${same} = icmp eq i32 ${order}, 0`);
       return same;
     }
-    const float = aBase === "f32" || aBase === "f64";
-    if (float && this.host.sameValue)
-      return this.sameFloat(aLiteral ?? a, bLiteral ?? b, aBase);
+    if (aBase === "f32" || aBase === "f64")
+      return this.equalFloats(aLiteral ?? a, bLiteral ?? b, aBase);
     const result = this.host.temp();
     this.host.emit(
-      `${result} = ${float ? "fcmp oeq" : "icmp eq"} ${this.ll(aBase)} ${aLiteral ?? a}, ${bLiteral ?? b}`,
+      `${result} = icmp eq ${this.ll(aBase)} ${aLiteral ?? a}, ${bLiteral ?? b}`,
     );
+    return result;
+  }
+
+  // Whether two floats are equal, as the comparison being emitted takes them.
+  equalFloats(this: Mut<this>, a: string, b: string, type: Type): string {
+    if (this.host.floats === "same") return this.sameFloat(a, b, type);
+    const ll = this.ll(type);
+    const same = this.host.temp();
+    this.host.emit(`${same} = fcmp oeq ${ll} ${a}, ${b}`);
+    if (this.host.floats === "eq") return same;
+    const [na, nb, both, result] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`${na} = fcmp uno ${ll} ${a}, ${a}`);
+    this.host.emit(`${nb} = fcmp uno ${ll} ${b}, ${b}`);
+    this.host.emit(`${both} = and i1 ${na}, ${nb}`);
+    this.host.emit(`${result} = or i1 ${same}, ${both}`);
     return result;
   }
 
@@ -1875,8 +1894,8 @@ export class Conversions<H extends Slots> {
     b: string,
     bType: Type,
   ): string {
-    const result = this.host.temp();
     if (isInteger(aType) && isInteger(bType)) {
+      const result = this.host.temp();
       const left = this.wide(a, aType);
       const right = this.wide(b, bType);
       this.host.emit(`${result} = icmp eq i128 ${left}, ${right}`);
@@ -1887,13 +1906,11 @@ export class Conversions<H extends Slots> {
         this.host.emit(`${both} = and i1 ${result}, ${positive}`);
         return both;
       }
-    } else {
-      const left = this.asDouble(a, aType);
-      const right = this.asDouble(b, bType);
-      if (this.host.sameValue) return this.sameFloat(left, right, "f64");
-      this.host.emit(`${result} = fcmp oeq double ${left}, ${right}`);
+      return result;
     }
-    return result;
+    const left = this.asDouble(a, aType);
+    const right = this.asDouble(b, bType);
+    return this.equalFloats(left, right, "f64");
   }
 
   wide(this: Mut<this>, v: string, from: Type): string {

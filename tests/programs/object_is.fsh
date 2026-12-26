@@ -17,6 +17,18 @@ function main() {
   const none: f64 | null = null;
   console.log(Object.is(maybe, nan), Object.is(none, nan));
 }
+// case: object_is_of_comparisons
+// expect: true true true
+// expect: true true
+// A comparison or a search that is itself compared by Object.is keeps its own meaning.
+function main() {
+  const nan: f64 | null = 0.0 / 0.0;
+  const zero = 0.0;
+  const negative = -0.0;
+  console.log(Object.is(nan === nan, false), Object.is(zero === negative, true), Object.is(Object.is(zero, negative), false));
+  const xs = [negative];
+  console.log(Object.is(xs.includes(zero), true), Object.is(xs.indexOf(zero), 0));
+}
 // case: object_is_objects
 // error: 'Object.is' compares by identity, which Fish's values don't have
 function main() {

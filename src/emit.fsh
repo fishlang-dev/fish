@@ -163,6 +163,7 @@ export interface CodegenHost extends PrintHost {
   glueByShape: Map<string, string>;
   comparers: TypeMap<Type, string>;
   sameComparers: TypeMap<Type, string>;
+  zeroComparers: TypeMap<Type, string>;
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;

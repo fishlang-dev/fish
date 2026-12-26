@@ -21,10 +21,12 @@ import { STD_BASE } from "./std.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import {
+  floatEquality,
   readsFor,
   timingEnd,
   timingStart,
   type Categories,
+  type FloatEquality,
   type Quote,
   type Started,
   type Tables,
@@ -1200,7 +1202,7 @@ class Interpreter<H extends ComptimeHost> {
 
   // `===` on two values of the types they are written as: a union compares its member, then the
   // value it holds. Instances of a class with an `equals` compare through it when `at` is given,
-  // as they do at run time. With `exact`, floats compare as `Object.is` compares them.
+  // as they do at run time. `floats` is how it takes floats.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private equal<S extends Span>(
     this: Mut<this>,
@@ -1209,7 +1211,7 @@ class Interpreter<H extends ComptimeHost> {
     b: Value,
     tb: Type | undefined,
     at: Ref<S> | undefined,
-    exact: boolean,
+    floats: FloatEquality,
   ): boolean {
     const ma = this.memberType(a, ta);
     const mb = this.memberType(b, tb);
@@ -1223,10 +1225,10 @@ class Interpreter<H extends ComptimeHost> {
         return (
           isNumeric(pa) &&
           isNumeric(pb) &&
-          sameNumber(this.unwrap(a), this.unwrap(b), exact)
+          sameNumber(this.unwrap(a), this.unwrap(b), floats)
         );
     }
-    return this.same(a, b, ma ?? mb, at, exact);
+    return this.same(a, b, ma ?? mb, at, floats);
   }
 
   // Two values of one type, no longer in a union: primitives by value, and variants, objects and
@@ -1238,7 +1240,7 @@ class Interpreter<H extends ComptimeHost> {
     y: Value,
     type: Type | undefined,
     at: Ref<S> | undefined,
-    exact: boolean,
+    floats: FloatEquality,
   ): boolean {
     const a = this.unwrap(x);
     const b = this.unwrap(y);
@@ -1251,7 +1253,7 @@ class Interpreter<H extends ComptimeHost> {
         const t = i < declared.length ? declared[i]! : undefined;
         const p = copyValue(a.args[i]);
         const q = copyValue(b.args[i]);
-        if (!this.equal(p, t, q, t, at, exact)) return false;
+        if (!this.equal(p, t, q, t, at, floats)) return false;
       }
       return true;
     }
@@ -1269,7 +1271,7 @@ class Interpreter<H extends ComptimeHost> {
         const t = field === undefined ? undefined : field.type;
         const p = copyValue(v);
         const q = copyValue(b.fields.get(k));
-        if (!this.equal(p, t, q, t, at, exact)) return false;
+        if (!this.equal(p, t, q, t, at, floats)) return false;
       }
       return true;
     }
@@ -1279,13 +1281,13 @@ class Interpreter<H extends ComptimeHost> {
       for (let i: usize = 0; i < a.items.length; i++) {
         const p = copyValue(a.items[i]);
         const q = copyValue(b.items[i]);
-        if (!this.equal(p, t, q, t, at, exact)) return false;
+        if (!this.equal(p, t, q, t, at, floats)) return false;
       }
       return true;
     }
     if (isPointer(a) && isPointer(b)) return samePointer(a, b);
-    if (exact && typeof a === "number" && typeof b === "number")
-      return Object.is(a, b);
+    if (typeof a === "number" && typeof b === "number")
+      return equalFloats(a, b, floats);
     return samePrimitive(a, b);
   }
 
@@ -1560,7 +1562,7 @@ class Interpreter<H extends ComptimeHost> {
               tested,
               testType,
               undefined,
-              false,
+              "eq",
             )
           )
             at = i;
@@ -2861,7 +2863,7 @@ class Interpreter<H extends ComptimeHost> {
           b,
           this.inst(f).types.get(e.right),
           e,
-          this.host.tables.sameValues.has(e),
+          floatEquality(this.host.tables, e),
         );
       case "!==":
         return !this.equal(
@@ -2870,7 +2872,7 @@ class Interpreter<H extends ComptimeHost> {
           b,
           this.inst(f).types.get(e.right),
           e,
-          this.host.tables.sameValues.has(e),
+          floatEquality(this.host.tables, e),
         );
       case "<":
       case "<=":
@@ -3402,12 +3404,12 @@ class Interpreter<H extends ComptimeHost> {
             named !== undefined
               ? named
               : this.host.tables.typing.rec(member).value;
-          return this.equal<Span>(v, tag ?? t, lit, member, undefined, false);
+          return this.equal<Span>(v, tag ?? t, lit, member, undefined, "eq");
         }
         if (p.kind !== "literal") return false;
         const written = this.expr(f, p.value);
         const own = this.inst(f).types.get(p.value);
-        return this.equal<Span>(v, tag ?? t, written, own, undefined, false);
+        return this.equal<Span>(v, tag ?? t, written, own, undefined, "eq");
       }
       case "none":
         return v === null;
@@ -4209,7 +4211,6 @@ function textArg(args: Ref<Value[]>, i: usize): string {
 // an interior is never `===` another value, as at run time.
 function samePrimitive(a: Ref<Value>, b: Ref<Value>): boolean {
   if (typeof a === "bigint" && typeof b === "bigint") return a === b;
-  if (typeof a === "number" && typeof b === "number") return a === b;
   if (typeof a === "string" && typeof b === "string") return a === b;
   if (typeof a === "boolean" && typeof b === "boolean") return a === b;
   if (a === null || a === undefined)
@@ -4248,11 +4249,19 @@ function literalOfFloat(
 }
 
 // Two numbers of different kinds, equal by value: integers exactly, and as floats when one is.
-// With `exact`, floats compare as `Object.is` compares them.
-function sameNumber(a: Ref<Value>, b: Ref<Value>, exact: boolean): boolean {
+function sameNumber(
+  a: Ref<Value>,
+  b: Ref<Value>,
+  floats: FloatEquality,
+): boolean {
   if (typeof a === "bigint" && typeof b === "bigint") return a === b;
   const [x, y] = [floatOfValue(a), floatOfValue(b)];
-  return exact ? Object.is(x, y) : x === y;
+  return equalFloats(x, y, floats);
+}
+
+function equalFloats(x: f64, y: f64, floats: FloatEquality): boolean {
+  if (floats === "same") return Object.is(x, y);
+  return x === y || (floats === "zero" && x !== x && y !== y);
 }
 
 // `b` as an unsigned integer of `bits` bits.

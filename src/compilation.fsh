@@ -692,6 +692,8 @@ export type Tables = {
   // The `isDeepStrictEqual` and `Object.is` calls checked as the `===` they were turned into,
   // which compares floats as SameValue does.
   sameValues: NodeSet<Expr>;
+  // std's `__sameValueZero` calls, checked as the `===` they were turned into.
+  sameZeros: NodeSet<Expr>;
   // The calls `spawnBlocking` makes of a function it was given other than as an arrow.
   blockingRuns: NodeSet<Expr>;
   // Where each function `spawnBlocking` runs starts, which the closures made of it share: they
@@ -889,6 +891,19 @@ export type Tables = {
 /** @throws {CompileError} */
 export type Timed<T> = () => T;
 
+// How a comparison takes floats: as `===` does, as `Object.is` does, where NaN equals NaN and -0
+// isn't 0, or as `includes` does, where NaN equals NaN and -0 equals 0.
+export type FloatEquality = "eq" | "same" | "zero";
+
+// How the comparison `e` takes floats.
+export function floatEquality(
+  tables: Ref<Tables>,
+  e: Ref<Expr>,
+): FloatEquality {
+  if (tables.sameValues.has(e)) return "same";
+  return tables.sameZeros.has(e) ? "zero" : "eq";
+}
+
 // Moves the notes comptime code printed into `into`, after what it holds.
 export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
   while (tables.comptimeNotes.length > 0)
@@ -1036,6 +1051,7 @@ export function newTables({
     awaitedNow: new NodeSet<Expr>(),
     inspectCalls: new NodeSet<Expr>(),
     sameValues: new NodeSet<Expr>(),
+    sameZeros: new NodeSet<Expr>(),
     blockingRuns: new NodeSet<Expr>(),
     blockingTasks: new Set<usize>(),
     discarded: new NodeSet<Stmt>(),

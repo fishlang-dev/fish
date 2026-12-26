@@ -1319,3 +1319,67 @@ function main() { let m = new Map<string, i64>(); put(m); }
 // error: cannot push to 'xs' because 'xs' is a shared reference ('Ref'), which only reads
 function add(xs: ReadonlyArray<i64>) { xs.push(1); }
 function main() { let a = [1]; add(a); }
+// case: record_equal_enum_keys
+// expect: 3 {"x":1,"y":2,"z":3} x,y,z 1,2,3
+// expect: 9 9 9 {"x":9,"y":2,"z":3}
+// expect: {"x":5,"y":2} {"x":4} {"x":6} {"w":7}
+// expect: 9 {"y":2,"z":3}
+// Members of two enums with one value, and a literal equal to a member, name one key, as in
+// TypeScript, so the object holds it once.
+enum S { X = "x", Y = "y" }
+enum T { X = "x", Z = "z" }
+type Both = Record<S | T, i64>;
+type Wide = { x: i64; y: string; z: boolean; w: i64 };
+function main() {
+  let r: Both = { [S.X]: 1, [S.Y]: 2, [T.Z]: 3 };
+  console.log(Object.keys(r).length, JSON.stringify(r), Object.keys(r).join(), Object.values(r).join());
+  r[T.X] = 9;
+  console.log(r[S.X], r[T.X], r.x, JSON.stringify(r));
+  const literal: Record<S | "x", i64> = { x: 5, y: 2 };
+  const some: Partial<Both> = { x: 4 };
+  const picked: Pick<Wide, S.X | T.X> = { x: 6 };
+  const rest: Omit<Wide, S | T> = { w: 7 };
+  console.log(JSON.stringify(literal), JSON.stringify(some), JSON.stringify(picked), JSON.stringify(rest));
+  const { x, ...others } = r;
+  console.log(x, JSON.stringify(others));
+}
+// case: record_equal_enum_keys_owned
+// expect: 1,2 1,2 2
+// expect: drop a
+// expect: drop b
+// expect: drop c
+// A value under a key two enums share is held, copied and dropped once.
+enum S { X = "x", Y = "y" }
+enum T { X = "x", Z = "z" }
+class D {
+  constructor(public name: string) {}
+  [Symbol.dispose](): void { console.log(`drop ${this.name}`); }
+}
+function main() {
+  const lists: Record<S | T, i64[]> = { x: [1, 2], y: [], z: [3] };
+  const copy = lists.clone();
+  console.log(lists[S.X].join(), copy[T.X].join(), copy.x.length);
+  const held: Record<S | T, D> = { x: new D("a"), y: new D("b"), z: new D("c") };
+}
+// case: mapped_equal_enum_keys
+// expect: {"x":1,"y":2,"z":3} {"x":1} {"px":1,"py":2,"pz":3} {"x":1,"y":2,"z":3}
+// A mapped type takes a key two enums share once, in its constraint and in what 'as' names.
+enum S { X = "x", Y = "y" }
+enum T { X = "x", Z = "z" }
+type All = { [K in S | T]: i64 };
+type Some = { [K in S | T]?: i64 };
+type Prefixed = { [K in S | T as `p${K}`]: i64 };
+type Named = { [K in "a" as S | T]: i64 };
+function main() {
+  const all: All = { x: 1, y: 2, z: 3 };
+  const some: Some = { x: 1 };
+  const prefixed: Prefixed = { px: 1, py: 2, pz: 3 };
+  const named: Named = { x: 1, y: 2, z: 3 };
+  console.log(JSON.stringify(all), JSON.stringify(some), JSON.stringify(prefixed), JSON.stringify(named));
+}
+// case: record_equal_enum_keys_repeated
+// error: duplicate property 'x'
+// A literal still gives each key once.
+enum S { X = "x" }
+enum T { X = "x" }
+function main() { const r: Record<S | T, i64> = { [S.X]: 1, [T.X]: 2 }; console.log(r.x); }

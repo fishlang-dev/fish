@@ -234,7 +234,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     );
   }
 
-  // The keys a type names: a string literal, or a union of them.
+  // The keys a type names: a string literal, or a union of them. Members of a union that share a
+  // value, as two enums' may, name one key.
   /** @throws {CompileError} */
   keysOf(this: Mut<this>, k: Type, what: string, at: Ref<Span>): string[] {
     const concrete = this.concreteOf(k);
@@ -247,9 +248,9 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
         r !== undefined &&
         r.kind === "literal" &&
         typeof r.value === "string"
-      )
-        keys.push(r.value);
-      else all = false;
+      ) {
+        if (!keys.includes(r.value)) keys.push(r.value);
+      } else all = false;
     }
     if (all) return keys;
     throw catalogued(
