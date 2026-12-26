@@ -1350,8 +1350,7 @@ class Interpreter<H extends ComptimeHost> {
     )
       return this.invoke(callee, args, self, at);
     let shown: string[] = [];
-    for (let i: usize = 0; i < args.length; i++)
-      shown.push(inspected(args[i]!, true));
+    for (const x of args) shown.push(inspected(x, true));
     const symbol = this.host.tables.arenas.instanceOf(callee).symbol;
     const name = undigested(symbol);
     const entry = traceEnter(
@@ -1580,7 +1579,7 @@ class Interpreter<H extends ComptimeHost> {
         // The items may be the very array a constant holds, so each is copied, not taken.
         const items = this.iterated(over, s.right);
         for (let i: usize = 0; i < items.length; i++) {
-          this.frames[f]!.locals.set(local, copyValue(items[i]!));
+          this.frames[f]!.locals.set(local, copyValue(items[i]));
           if (!this.loopBody(f, s, s.body)) break;
         }
         return;
@@ -1958,6 +1957,11 @@ class Interpreter<H extends ComptimeHost> {
         return e.prefix ? next : old;
       }
       case "as": {
+        // A union of numbers is converted from whichever it holds.
+        if (this.host.tables.numericAs.has(e)) {
+          const held = this.valueOf(f, e.expr);
+          return this.convert(held, type, e);
+        }
         const from = this.host.tables.typing.lower(
           this.inst(f).coercions.get(e.expr) ?? this.typeOf(f, e.expr),
         );
@@ -2060,6 +2064,7 @@ class Interpreter<H extends ComptimeHost> {
       case "index": {
         const object = this.link(f, e.object, false, true);
         if (isShort(object)) return short();
+        if (e.optional && this.isNull(object)) return short();
         const at = this.place(f, e, object);
         return this.read(at);
       }

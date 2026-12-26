@@ -7,7 +7,7 @@
 // so every program ends; overflow, division by zero and indexing out of bounds make some of them
 // panic, which both sides must agree on. Some integers pass through an `i64 | null`, by `held`, and
 // some meet a float or an integer in an `unknown`, by `same`; `PARTS` compares one value held under
-// two types.
+// two types, and `NULLS` passes nulls through what holds them.
 
 const BIG = [
   "9223372036854775807",
@@ -69,6 +69,21 @@ const PARTS =
   "  const y: { q: f64[]; r?: i64 } | null = b % 3 === 0 ? null : { q: [b as f64] };\n" +
   "  return x === y;\n" +
   "}\n";
+// Nulls taken from a field, a Map and a pop into an array's elements, and a union of numbers tested.
+const NULLS =
+  "function whole(v: i64 | f64): boolean { return Number.isSafeInteger(v); }\n" +
+  "function absent(a: i64, b: i64): i64 {\n" +
+  "  const o: { v: i64 | null } = { v: a % 2 === 0 ? null : a % 100 };\n" +
+  '  const m = new Map<string, i64 | null>([["k", b % 3 === 0 ? null : b % 100]]);\n' +
+  '  let l: (i64 | null)[] = [o.v.clone(), null, m.get("k") ?? null];\n' +
+  "  const last = l.pop();\n" +
+  "  l.push(last);\n" +
+  "  let n = whole(a) ? 1 : 2;\n" +
+  "  for (const x of l) n = n * 3 + (x ?? 200);\n" +
+  "  for (const v of m.values()) if (v === null) n++;\n" +
+  "  const c: { l: (i64 | null)[] | null } = { l: a % 5 === 0 ? null : l };\n" +
+  "  return n + (c.l?.[0] ?? 7);\n" +
+  "}\n";
 const PARTED = ["worded", "paired", "numbered"];
 const EQUALS = ["same", "alike", "left", "right"];
 const COMPARE = ["<", "<=", ">", ">=", "===", "!=="];
@@ -109,7 +124,7 @@ export class Writer {
   }
 
   int(this: Mut<this>, depth: i64): string {
-    const k = depth <= 0 ? this.roll(4) : this.roll(15);
+    const k = depth <= 0 ? this.roll(4) : this.roll(16);
     if (k === 1 && this.names.length > 0)
       return this.names[this.roll(this.names.length as i64) as usize]!;
     if (k === 2 && this.roll(6) === 0)
@@ -147,6 +162,10 @@ export class Writer {
     if (k === 14) {
       const a = this.int(depth - 1);
       return `shared(${a}, ${this.int(depth - 1)})`;
+    }
+    if (k === 15) {
+      const a = this.int(depth - 1);
+      return `absent(${a}, ${this.int(depth - 1)})`;
     }
     return this.literal();
   }
@@ -265,7 +284,7 @@ export class Writer {
 // `comptime` in the comptime interpreter while compiling.
 export function program(seed: i64, comptime: boolean): string {
   let g = new Writer(seed);
-  let out = `// seed: ${seed}\n${SHARED}${LENT}${KEYS}${ENUMS}${PARTS}`;
+  let out = `// seed: ${seed}\n${SHARED}${LENT}${KEYS}${ENUMS}${PARTS}${NULLS}`;
   const helpers = g.roll(4);
   for (let i = 0; i < helpers; i++) out += g.helper();
   out += g.run();
