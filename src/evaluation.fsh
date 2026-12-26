@@ -1218,8 +1218,7 @@ export class Evaluation<H extends CodegenHost> {
     const line = `${result} = load ${this.host.llvm(part4)}, ptr ${this.host.slot(local)}`;
     this.host.emit(line);
     const part2 = this.host.loc(local).type;
-    const convert2 = this.host.convert(result, part2, to);
-    return [p.name, this.host.copied(convert2, to)];
+    return [p.name, this.transfers().copiedAs(result, part2, to)];
   }
 
   // A shorthand property's value: its variable's, moved out of it where the property written out
@@ -1554,7 +1553,8 @@ export class Evaluation<H extends CodegenHost> {
       if (box !== undefined) return this.host.convert(at, box, type!);
       const v = this.host.temp();
       this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
-      return this.host.convert(v, element, type!);
+      const copy = this.transfers().readRebuilt(v, element, type!);
+      return copy ?? this.host.convert(v, element, type!);
     }
     const s = this.transfers().operandBefore(e.object, e.index);
     const index = this.host.value(e.index, false);

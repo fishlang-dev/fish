@@ -395,8 +395,11 @@ export class Invocation<H extends CodegenHost> {
       const place = this.host.address(e);
       const held = this.host.stored(e);
       this.host.emit(`${result} = load ${this.host.llvm(held)}, ptr ${place}`);
-      if (this.host.inPayload(e))
-        return this.host.convert(result, held, this.host.typeAt(e)!);
+      if (this.host.inPayload(e)) {
+        const type = this.host.typeAt(e)!;
+        const copy = this.transfers().readRebuilt(result, held, type);
+        return copy ?? this.host.convert(result, held, type);
+      }
     } else {
       const line3 = `${result} = extractvalue ${this.host.llvm(object)} ${this.host.value(e.object, false)}, ${this.host.tables.typing.fieldPath(object, e.name).join(", ")}`;
       this.host.emit(line3);
@@ -409,11 +412,10 @@ export class Invocation<H extends CodegenHost> {
     );
     const declared = this.host.cur().narrowedFields?.get(e);
     const get10 = this.host.typeAt(e)!;
-    const convert2 = new Conversions(this.host).readAs(
-      result,
-      field,
-      declared ?? get10,
-    );
+    const copy = this.transfers().readRebuilt(result, field, declared ?? get10);
+    const convert2 =
+      copy ??
+      new Conversions(this.host).readAs(result, field, declared ?? get10);
     if (declared === undefined) return convert2;
     return this.host.convert(convert2, declared, get10);
   }

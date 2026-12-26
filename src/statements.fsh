@@ -2026,7 +2026,10 @@ export class Statements<H extends CodegenHost> {
       this.transfers().own(at, type);
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
     } else {
-      const read = this.subjectRead(e.subject);
+      let names: usize[] = [];
+      for (const arm of e.arms)
+        for (const b of bindings(arm.pattern)) names.push(b.id);
+      const read = this.subjectRead(e.subject, names);
       if (kept !== undefined) this.holdTemporaries(holding);
       subject = read.v;
       at = read.at;
@@ -2195,7 +2198,7 @@ export class Statements<H extends CodegenHost> {
   // A value a pattern is tested against, read once, and where it lives if it has a place: what a
   // reference points to, or the part of one a `!` or a check leaves. `whole` is what the place is
   // stored as where that is a union with more members than the type tested.
-  private subjectRead(this: Mut<this>, e: Ref<Expr>): Subject {
+  private subjectRead(this: Mut<this>, e: Ref<Expr>, names: usize[]): Subject {
     const type = this.host.valueType(e);
     const read = this.host.typeAt(e)!;
     if (this.host.known.has(e)) return this.unplaced(e);
@@ -2237,6 +2240,20 @@ export class Statements<H extends CodegenHost> {
       return this.placed(v, pointer, this.host.referent(read), type);
     }
     if (this.host.coerced(e)) return this.unplaced(e);
+    if (
+      bare(e).kind === "member" &&
+      this.host.tables.typing.holdsRecursive(type) &&
+      this.host.lendable(e, true)
+    ) {
+      const stored = this.host.stored(e);
+      if (this.transfers().rebuilds(stored, type)) {
+        const place = this.host.address(e);
+        const v = this.host.temp();
+        this.host.emit(`${v} = load ${this.host.llvm(stored)}, ptr ${place}`);
+        const lent = this.anyLent(names);
+        return this.ownedCopy(v, stored, type, lent);
+      }
+    }
     if (this.host.lendable(e, true) && this.host.stored(e) === type) {
       const at = this.host.address(e);
       const v = this.host.temp();
@@ -2541,12 +2558,17 @@ export class Statements<H extends CodegenHost> {
       kept !== undefined ||
       (loopOwns(this.host.tables, this.host.current, e.expr) &&
         this.host.places().given(e.expr) === undefined);
-    if (keeps) this.host.scopes.push({ transient: true, held: [] });
+    this.host.scopes.push({ transient: true, held: [] });
     const {
       v: subject,
       at,
       whole,
-    } = keeps ? this.keptSubject(e.expr, kept) : this.subjectRead(e.expr);
+    } = keeps
+      ? this.keptSubject(e.expr, kept)
+      : this.subjectRead(
+          e.expr,
+          bindings(e.pattern).map((b) => b.id),
+        );
     const [then, end] = [this.host.label(), this.host.label()];
     const otherwise = s.else !== undefined ? this.host.label() : end;
     this.tested(e.pattern, subject, otherwise);
@@ -2564,10 +2586,8 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(`br label %${end}`);
     }
     this.host.startBlock(end);
-    if (keeps) {
-      this.transfers().drop(this.host.scopes.length - 1);
-      this.host.scopes.pop();
-    }
+    this.transfers().drop(this.host.scopes.length - 1);
+    this.host.scopes.pop();
   }
 
   // A pipe over a value: the value lives in the topic's slot while the right side runs, and is
@@ -2975,13 +2995,14 @@ export class Statements<H extends CodegenHost> {
                 : at
             : undefined;
       for (const [key, sub, type] of info.fields) {
+        const lent = this.anyLent(bindings(sub).map((b) => b.id));
         // A field that several shapes store alike lives in whichever the value is.
         const shared =
           shape?.kind === "union" && !move && at !== undefined && at !== ""
             ? sharedPlace(this.host.tables.typing, holder, key)
             : undefined;
         if (shared !== undefined) {
-          const read = this.fieldOf(held, holder, key, type);
+          const read = this.fieldOf(held, holder, key, type, lent);
           const sharedAt = this.sharedAddress(
             at!,
             whole ?? info.type,
@@ -3001,7 +3022,7 @@ export class Statements<H extends CodegenHost> {
               .join(", ")}`,
           );
         }
-        const fieldOf2 = this.fieldOf(held, holder, key, type);
+        const fieldOf2 = this.fieldOf(held, holder, key, type, lent);
         if (fieldAt !== undefined && single !== undefined)
           this.bindStored(
             sub,
@@ -3302,8 +3323,9 @@ export class Statements<H extends CodegenHost> {
     const shape = this.host.tables.typing.rec(restType as ObjectType);
     const t = this.host.llvm(restType);
     let value = "zeroinitializer";
+    const lent = this.anyLent([named.id]);
     for (const f of shape.fields) {
-      const part = this.fieldOf(held, holder, f.name, f.type);
+      const part = this.fieldOf(held, holder, f.name, f.type, lent);
       const next = this.host.temp();
       this.host.emit(
         `${next} = insertvalue ${t} ${value}, ${this.host.llvm(f.type)} ${part}, ${this.host.tables.typing.fieldPath(restType as ObjectType, f.name).join(", ")}`,
@@ -3569,6 +3591,7 @@ export class Statements<H extends CodegenHost> {
     holder: Type,
     key: string,
     type: Type,
+    lent = false,
   ): string {
     const held = this.host.tables.typing.rec(holder as Exclude<Type, string>);
     if (held.kind === "union")
@@ -3581,18 +3604,50 @@ export class Statements<H extends CodegenHost> {
     if (held.kind === "recursive") {
       const loaded = this.host.temp();
       this.host.emit(`${loaded} = load ${this.host.llvm(held.of)}, ptr ${v}`);
-      return this.fieldOf(loaded, held.of, key, type);
+      return this.fieldOf(loaded, held.of, key, type, lent);
     }
     const shape = holder as ObjectType | ClassType;
     const read = this.host.temp();
     this.host.emit(
       `${read} = extractvalue ${this.host.llvm(shape)} ${v}, ${this.host.tables.typing.fieldPath(shape, key).join(", ")}`,
     );
-    return this.host.convert(
-      read,
-      this.host.tables.typing.field(shape, key)!.type,
-      type,
-    );
+    const stored = this.host.tables.typing.field(shape, key)!.type;
+    if (!this.transfers().rebuilds(stored, type))
+      return this.host.convert(read, stored, type);
+    return this.ownedCopy(read, stored, type, lent).v;
+  }
+
+  // `v`, a `from`, copied into the blocks of another recursive type, for as long as the names bound
+  // to it last. `lent` says one of them points into it.
+  private ownedCopy(
+    this: Mut<this>,
+    v: string,
+    from: Type,
+    to: Type,
+    lent: boolean,
+  ): Subject {
+    const copy = this.transfers().rebuiltAs(v, from, to);
+    const llvm = this.host.llvm(to);
+    const at = this.host.alloca(llvm);
+    this.transfers().own(at, to);
+    if (lent && this.host.needsDrop(to)) {
+      const scope = this.host.scopes.length - 1;
+      const last = this.host.scopes[scope]!.held.length - 1;
+      this.host.scopes[scope]!.held[last]!.lent = this.host.siteNow();
+    }
+    this.host.emit(`store ${llvm} ${copy}, ptr ${at}`);
+    return { v: copy, at, whole: undefined };
+  }
+
+  // Whether any of a pattern's names, by its node, is bound to a reference.
+  private anyLent(this: Mut<this>, names: usize[]): boolean {
+    for (const id of names) {
+      const local = this.host.cur().locals.getById(id);
+      if (local === undefined) continue;
+      const bound = this.host.loc(local).type;
+      if (this.host.isRef(bound)) return true;
+    }
+    return false;
   }
 
   // Where a field every member of `read` holds lives, in a union at `at` holding a `whole` that

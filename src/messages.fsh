@@ -970,6 +970,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is unsigned, so it can't be negated; convert it to a signed type with 'as' first",
   "expr.neverFound":
     "'{0}' can never find a '{1}' among elements of type '{2}'",
+  "expr.neverRebuilt":
+    "a '{0}' becomes a '{1}' only by being copied, and it holds a value that is never copied; declare both with one type",
   "expr.newArrayEmpty":
     "'new Array()' is an empty array; write '[]', with its type where it can't be inferred, as in 'const xs: string[] = []'",
   "expr.newArrayLength":

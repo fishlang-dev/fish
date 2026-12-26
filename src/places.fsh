@@ -286,7 +286,7 @@ export function crossesBlock(
   const toAll = writtenMembers(typing, to);
   if (
     toAll.some((m) => typing.kindOf(m) === "recursive") &&
-    fromAll.some((m) => !toAll.includes(m))
+    fromAll.some((m) => !toAll.some((t) => t === m || typing.twinned(m, t)))
   )
     return true;
   return !lent && opened(typing, from, to, true).length > 0;
@@ -347,6 +347,7 @@ export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
 // Whether a member converts to another keeping all it owns: moved into a recursive type's
 // block, or an object whose fields each do.
 export function keepsPart(typing: Mut<Typing>, from: Type, to: Type): boolean {
+  if (typing.twinned(from, to)) return true;
   const target = typing.recOf(to);
   if (target !== undefined && target.kind === "dyn") return true;
   if (target !== undefined && target.kind === "recursive")
@@ -624,6 +625,8 @@ export class Places<I extends Instance> {
     const to = this.convertedTo(e);
     if (to !== undefined) {
       const type = this.typeOf(e);
+      // A value converted into another recursive type's blocks is copied into them.
+      if (this.typing.rebuilds(this.referent(type), to)) return undefined;
       const dyn =
         this.instance.boxedMembers?.get(e) ??
         (this.typing.kindOf(to) === "dyn" ? (to as DynType) : undefined);
@@ -653,7 +656,14 @@ export class Places<I extends Instance> {
       if (at.id !== e.id && !lent && this.typing.holdsMoveOnly(to))
         return undefined;
     }
-    return this.lendable(at, false, false) ? at : undefined;
+    if (!this.lendable(at, false, false)) return undefined;
+    // Read through a parameter's bound, a field may be copied into another recursive type's blocks.
+    const read = this.typeOf(at);
+    if (at.kind === "member" && this.typing.holdsRecursive(read)) {
+      const stored = this.stored(at);
+      if (this.typing.rebuilds(stored, read)) return undefined;
+    }
+    return at;
   }
 
   // What a reference to `given` points at: `given` without its redundant `!`s and the wrappers
