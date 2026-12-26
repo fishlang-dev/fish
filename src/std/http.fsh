@@ -1275,12 +1275,11 @@ class Request {
   headers: Headers;
   // The body's bytes; read through body, text(), bytes() or json().
   #body: u8[];
-  // A body given as a stream, at most one, read into #body when the request is sent or read.
-  // Shared, so a request still clones, its copies sharing the one stream. The stream's
-  // generator is held rather than the stream, since a class field naming a ReadableStream
-  // instance makes it before its type parameter is bound. Once the request is cloned, the copy
-  // that reads the stream to its end keeps the bytes in read for the others. taken is 1 once body
-  // handed the stream out.
+  // A body given as a stream, at most one, read into #body when the request is sent or read. The
+  // stream's generator is held rather than the stream, since a class field naming a ReadableStream
+  // instance makes it before its type parameter is bound. Shared with the copy fetch sends, and
+  // once the request is cloned, the bytes read are kept in read. taken is 1 once body handed the
+  // stream out.
   #bytes: shared<{
     s: Lock<Dyn<AsyncGenerator<u8[]>>[]>;
     read: Lock<u8[][]>;
@@ -1378,10 +1377,42 @@ class Request {
   }
 
   // A copy of the request, as it is now: its path as a middleware may have rewritten it, its
-  // :params, and a body each copy can read in full.
-  // ponytail: a streamed body read through body, or by two copies at once, reaches only one of
-  // them; tee the stream if a program needs that.
+  // :params, and a body each copy can read in full. A streamed body is teed, as Fetch does.
   clone(): Request {
+    let copy = this.__sharing();
+    const given = this.#bytes.s.update((s) => s.pop());
+    if (given === null) return copy;
+    // A stream made here has no reader yet, so tee doesn't throw.
+    try {
+      const [kept, other] = ReadableStream.__of(
+        __streamDyn(given),
+        this.#origin.clone(),
+      ).tee();
+      const chunks = kept.__values();
+      this.#bytes.s.update((s) => {
+        s.push(chunks);
+      });
+      copy.__ownBytes(other);
+    } catch (_e) {}
+    return copy;
+  }
+
+  // A cloned request's own branch of the body the two had as one stream.
+  private __ownBytes(this: Mut<this>, body: ReadableStream<u8[]>) {
+    this.#origin = body.__origin();
+    const streams: Dyn<AsyncGenerator<u8[]>>[] = [body.__values()];
+    const read: u8[][] = [];
+    this.#bytes = shared({
+      s: new Lock(streams),
+      read: new Lock(read),
+      cloned: new Atomic(1),
+      taken: new Atomic(0),
+    });
+  }
+
+  // A copy whose streamed body is this request's own, for whichever of the two reads it first, as
+  // fetch sends it: teeing it would hold all of an upload for the other.
+  __sharing(): Request {
     this.#bytes.cloned.store(1);
     let copy = new Request(this.url, {
       method: this.method,
@@ -1427,7 +1458,10 @@ class Request {
         while (s.length > 0) s.pop();
         s.push(chunks);
       });
-    } else this.#body = __httpRequestBody(body, this.headers);
+    } else {
+      this.#body = __httpRequestBody(body, this.headers);
+      this.#origin = { failed: [], ready: false };
+    }
   }
 
   __bytes(this: Ref<this>): Ref<u8[]> {
@@ -1466,9 +1500,11 @@ class Request {
         this.#origin.clone(),
       );
     }
-    if (this.#body.length === 0) return null;
-    return ReadableStream.from(
+    if (this.#body.length === 0 && __streamBroken(this.#origin) === null)
+      return null;
+    return ReadableStream.__of(
       __streamUsed(__streamOnce(this.#body.clone()), this.#used.clone()),
+      this.#origin.clone(),
     );
   }
 
@@ -1498,6 +1534,7 @@ class Request {
     const kept = this.kept();
     if (kept !== null || this.#body.length > 0) this.#used.n.store(1);
     if (kept !== null) return kept;
+    __bodyUnbroken(this.#origin);
     return this.#body.clone();
   }
 
@@ -1519,6 +1556,9 @@ class Request {
       this.keep(bytes);
       return JSON.parse<T>(sent);
     }
+    const broken = __streamBroken(this.#origin);
+    if (broken !== null)
+      throw new JsonError("the body's stream failed: " + broken);
     const text = await this.text();
     return JSON.parse<T>(text);
   }
@@ -1550,6 +1590,9 @@ class Request {
       this.keep(read.bytes);
       return __formData(type, read.bytes);
     }
+    const broken = __streamBroken(this.#origin);
+    if (broken !== null)
+      throw new TypeError("the body's stream failed: " + broken);
     const bytes = await this.bytes();
     return __formData(type, bytes);
   }
@@ -1939,7 +1982,9 @@ class Response {
       origin = body.__origin();
       streamed.push(body.__values());
     } else if (body !== null) {
-      stream.push(body);
+      const failure = __streamCell();
+      stream.push(__streamGuarded<string>(body, failure.clone()));
+      origin.failed.push(failure);
       if (!headers.has("content-type"))
         headers.set("content-type", "text/plain;charset=UTF-8");
     }
@@ -2090,7 +2135,7 @@ class Response {
     if (given !== null) return given;
     const pieces = this.__stream();
     if (pieces === null) return null;
-    return ReadableStream.from(__streamEncoded(pieces));
+    return ReadableStream.__of(__streamEncoded(pieces), this.#origin.clone());
   }
 
   // A body given as a stream of bytes, taken out for whoever sends or reads it, or null.
@@ -2198,7 +2243,10 @@ class Response {
       this.#bytes.update((s) => {
         s.push(chunks);
       });
-    } else this.#body = body;
+    } else {
+      this.#body = body;
+      this.#origin = { failed: [], ready: false };
+    }
   }
 
   // The body as a stream of bytes, or null when there is none. A streamed body is handed over
@@ -2213,15 +2261,21 @@ class Response {
     const pieces = this.__stream();
     if (pieces !== null) {
       this.#read.store(1);
-      return ReadableStream.from(
+      return ReadableStream.__of(
         __streamUsed(__streamEncoded(pieces), this.#used.clone()),
+        this.#origin.clone(),
       );
     }
     const stored = this.#stored.clone();
     if (stored !== null && stored.length > 0)
-      return ReadableStream.__of(
+      return ReadableStream.__made(
         __streamUsed(__storedPieces(stored), this.#used.clone()),
         { failed: [], ready: true },
+      );
+    if (this.__broken())
+      return ReadableStream.__of(
+        __streamUsed(__streamOnce([]), this.#used.clone()),
+        this.#origin.clone(),
       );
     if (this.#body.length === 0) return null;
     return ReadableStream.__of(
@@ -2266,6 +2320,7 @@ class Response {
         return new TextDecoder().decode(bytes);
       }
       if (this.#body.length > 0) this.#used.n.store(1);
+      __bodyUnbroken(this.#origin);
       return new TextDecoder().decode(this.#body);
     }
     this.#read.store(1);
@@ -2293,6 +2348,7 @@ class Response {
         return bytes;
       }
       if (this.#body.length > 0) this.#used.n.store(1);
+      __bodyUnbroken(this.#origin);
       return this.#body.clone();
     }
     const text = await this.text();
@@ -2321,6 +2377,9 @@ class Response {
       const bytes = await __streamJson(given);
       return JSON.parse<T>(new TextDecoder().decode(bytes));
     }
+    const broken = __streamBroken(this.#origin);
+    if (broken !== null)
+      throw new JsonError("the body's stream failed: " + broken);
     const text = await this.text();
     return JSON.parse<T>(text);
   }
@@ -2355,14 +2414,22 @@ async function __bodyRest(stream: ReadableStream<u8[]>): Promise<__bodyRead> {
 // A body's bytes for a reader that can't throw, as text() can't: a stream that failed panics
 // rather than pass a part of itself off as the whole.
 async function __streamWhole(stream: ReadableStream<u8[]>): Promise<u8[]> {
-  const read = await __bodyRest(stream);
-  if (read.broken !== null)
+  const origin = stream.__origin();
+  const bytes = await __streamBytes(stream);
+  __bodyUnbroken(origin);
+  return bytes;
+}
+
+// Panics where a body's stream failed, the one a request or response read before included: what is
+// left of such a body isn't an empty one.
+function __bodyUnbroken(origin: Ref<__streamOrigin>) {
+  const broken = __streamBroken(origin);
+  if (broken !== null)
     panic(
       "the body's stream failed: " +
-        read.broken +
+        broken +
         "; catch it with 'body.getReader().read()', which throws it",
     );
-  return read.bytes;
 }
 
 // A body's bytes for json(), which can throw where its stream failed.
@@ -7533,7 +7600,12 @@ class Http1 {
   // Whether a response can go out as it stands: a status the Fetch API allows, and a status
   // text and headers that can't break into lines of their own.
   static sendable(res: Ref<Response>): boolean {
-    return res.status >= 200 && res.status <= 599 && Http1.fieldsSendable(res);
+    return (
+      res.status >= 200 &&
+      res.status <= 599 &&
+      !res.__broken() &&
+      Http1.fieldsSendable(res)
+    );
   }
 
   // Whether a response's status text, headers and cookies can't break into lines of their own.

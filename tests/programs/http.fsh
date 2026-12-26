@@ -2257,3 +2257,234 @@ async function main(): Promise<void> {
 }
 // expect: POSTb
 // expect: POSTc
+// case: http_failed_body_copies
+// Each copy of a request or response whose body fails says so, and so does reading it again.
+async function* breaks(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("abc");
+  await sleep(2);
+  panic("the generator broke");
+}
+async function* text(): AsyncGenerator<string> {
+  yield "abc";
+  await sleep(2);
+  panic("the generator broke");
+}
+async function whole(name: string, r: Response): Promise<void> {
+  console.log(name, "whole", await r.text());
+}
+async function wholeOf(name: string, r: Request): Promise<void> {
+  console.log(name, "whole", await r.text());
+}
+async function read(name: string, s: ReadableStream<u8[]>): Promise<void> {
+  try {
+    const reader = s.getReader();
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+    }
+    console.log(name, "whole");
+  } catch (e) {
+    console.log(name, e.message);
+  }
+}
+async function main(): Promise<void> {
+  const t = new Response(text());
+  const u = t.clone();
+  try { await spawn(whole("text copy", u)).join(); } catch (e) { console.log("text copy", e.message.slice(0, 45)); }
+  try { await spawn(whole("text", t.clone())).join(); } catch (e) { console.log("text", e.message.slice(0, 45)); }
+  await read("text body", t.body!);
+  const q = new Request("http://h/", { method: "POST", body: ReadableStream.from(breaks()) });
+  const w = q.clone();
+  const [x, y] = [spawn(wholeOf("first", q)), spawn(wholeOf("second", w))];
+  try { await x.join(); } catch (e) { console.log("first", e.message.slice(0, 45)); }
+  try { await y.join(); } catch (e) { console.log("second", e.message.slice(0, 45)); }
+  const j = new Response(ReadableStream.from(breaks()).pipeThrough(new CompressionStream("gzip")));
+  try { await j.json<i64>(); } catch (e) { console.log("json", e.message); }
+  try { await j.json<i64>(); } catch (e) { console.log("json again", e.message); }
+  await read("body after", j.body!);
+  const h = new Response(ReadableStream.from(breaks()));
+  await read("handed out", h.body!.pipeThrough(new CompressionStream("gzip")));
+  try { await h.json<i64>(); } catch (e) { console.log("then", e.message); }
+}
+// expect: text copy the body's stream failed: the generator broke
+// expect: text the body's stream failed: the generator broke
+// expect: text body the generator broke
+// expect: first the body's stream failed: the generator broke
+// expect: second the body's stream failed: the generator broke
+// expect: json the body's stream failed: the generator broke
+// expect: json again the body's stream failed: the generator broke
+// expect: body after the generator broke
+// expect: handed out the generator broke
+// expect: then the body's stream failed: the generator broke
+// case: http_cloned_bodies_panic
+// A response sent while its clone is read is cut when the source they share panics.
+import { compress } from "std:compress";
+import { spawnSync } from "node:child_process";
+async function* breaks(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("part");
+  await sleep(5);
+  panic("the body broke");
+}
+async function* text(): AsyncGenerator<string> {
+  yield "part";
+  await sleep(5);
+  panic("the body broke");
+}
+async function* events(): AsyncGenerator<string | ServerSentEvent> {
+  yield "part";
+  await sleep(5);
+  panic("the body broke");
+}
+async function log(r: Response): Promise<void> {
+  console.log("logged", await r.text());
+}
+async function curl(args: string[]): Promise<string> {
+  const status = await spawnBlocking(() => spawnSync("curl", args).status ?? -1);
+  return status === 0 ? "whole" : status === 28 ? "never ended" : "failed";
+}
+async function main(): Promise<void> throws IoError {
+  let app = new Router();
+  app.use(compress());
+  app.get("/original", async (_req) => {
+    const res = new Response(ReadableStream.from(breaks()));
+    spawn(log(res.clone()));
+    return res;
+  });
+  app.get("/copy", async (_req) => {
+    const res = new Response(ReadableStream.from(breaks()));
+    const copy = res.clone();
+    spawn(log(res));
+    return copy;
+  });
+  app.get("/text", async (_req) => {
+    const res = new Response(text());
+    spawn(log(res.clone()));
+    return res;
+  });
+  app.get("/events", async (_req) => {
+    const res = Response.sse(events());
+    spawn(log(res.clone()));
+    return res;
+  });
+  app.get("/read", async (_req) => {
+    const res = new Response(ReadableStream.from(breaks()));
+    try {
+      await res.json<i64>();
+    } catch (_e) {}
+    return res;
+  });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const base = "http://127.0.0.1:" + String(server.port);
+  for (const version of ["http1.1", "http2-prior-knowledge"])
+    for (const path of ["/original", "/copy", "/text", "/events", "/read"])
+      for (const coding of ["identity", "gzip"]) {
+        const said = await curl(["-sfN", "-m", "5", "--" + version, base + path, "--compressed", "-H", "accept-encoding: " + coding]);
+        console.log(version.split("-")[0], path, coding, said);
+      }
+  server.stop();
+  await server.finished;
+}
+// expect: http1.1 /original identity failed
+// expect: http1.1 /original gzip failed
+// expect: http1.1 /copy identity failed
+// expect: http1.1 /copy gzip failed
+// expect: http1.1 /text identity failed
+// expect: http1.1 /text gzip failed
+// expect: http1.1 /events identity failed
+// expect: http1.1 /events gzip failed
+// expect: http1.1 /read identity failed
+// expect: http1.1 /read gzip failed
+// expect: http2 /original identity failed
+// expect: http2 /original gzip failed
+// expect: http2 /copy identity failed
+// expect: http2 /copy gzip failed
+// expect: http2 /text identity failed
+// expect: http2 /text gzip failed
+// expect: http2 /events identity failed
+// expect: http2 /events gzip failed
+// expect: http2 /read identity failed
+// expect: http2 /read gzip failed
+// case: http_logger_panics_beside_a_whole_body
+// A logger that panics reading its clone leaves the response, or the request, whole: only the
+// source of a body can fail it.
+import { spawnSync } from "node:child_process";
+async function* parts(): AsyncGenerator<u8[]> {
+  for (let i = 0; i < 4; i++) {
+    yield new TextEncoder().encode("p" + String(i));
+    await sleep(3);
+  }
+}
+async function* text(): AsyncGenerator<string> {
+  for (let i = 0; i < 4; i++) {
+    yield "t" + String(i);
+    await sleep(3);
+  }
+}
+async function log(r: Response): Promise<void> {
+  for await (const _chunk of r.body!) panic("the logger broke");
+}
+async function logUpload(r: Request): Promise<void> {
+  for await (const _chunk of r.body!) panic("the logger broke");
+}
+async function broke(): Promise<void> {
+  await sleep(4);
+  panic("the logger broke");
+}
+async function readAll(r: Response): Promise<void> {
+  await r.text();
+}
+async function logBeside(r: Response): Promise<void> {
+  await Promise.all([readAll(r), broke()]);
+}
+async function curl(args: string[]): Promise<string> {
+  const p = await spawnBlocking(() => spawnSync("curl", args));
+  return String(p.status ?? -1) + " " + new TextDecoder().decode(p.stdout);
+}
+async function main(): Promise<void> throws Error | IoError | AbortError {
+  let app = new Router();
+  app.get("/beside", async (_req) => {
+    const res = new Response(ReadableStream.from(parts()));
+    spawn(log(res.clone()));
+    return res;
+  });
+  app.get("/before", async (_req) => {
+    const res = new Response(ReadableStream.from(parts()));
+    try { await spawn(log(res.clone())).join(); } catch (_e) {}
+    return res;
+  });
+  app.get("/text", async (_req) => {
+    const res = new Response(text());
+    const copy = res.clone();
+    spawn(log(res));
+    return copy;
+  });
+  app.get("/waiting", async (_req) => {
+    const res = new Response(ReadableStream.from(parts()));
+    spawn(logBeside(res.clone()));
+    return res;
+  });
+  app.post("/upload", async (req) => new Response(await req.text()));
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const base = "http://127.0.0.1:" + String(server.port);
+  for (const version of ["http1.1", "http2-prior-knowledge"])
+    for (const path of ["/beside", "/before", "/text", "/waiting"]) {
+      const said = await curl(["-sN", "-m", "5", "--" + version, base + path]);
+      console.log(version.split("-")[0], path, said);
+    }
+  const up = new Request(base + "/upload", { method: "POST", body: ReadableStream.from(parts()) });
+  spawn(logUpload(up.clone()));
+  const res = await fetch(up);
+  const got = await res.text();
+  console.log("upload", got);
+  server.stop();
+  await server.finished;
+}
+// expect: http1.1 /beside 0 p0p1p2p3
+// expect: http1.1 /before 0 p0p1p2p3
+// expect: http1.1 /text 0 t0t1t2t3
+// expect: http1.1 /waiting 0 p0p1p2p3
+// expect: http2 /beside 0 p0p1p2p3
+// expect: http2 /before 0 p0p1p2p3
+// expect: http2 /text 0 t0t1t2t3
+// expect: http2 /waiting 0 p0p1p2p3
+// expect: upload p0p1p2p3

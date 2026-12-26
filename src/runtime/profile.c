@@ -700,6 +700,7 @@ static _Noreturn void fsh_unwind(void) {
   // throw it intercepts; the pads would run on a stack it still calls poisoned.
   __asan_handle_no_return();
 #endif
+  fsh_unwinding = 1;
   _Unwind_ForcedUnwind(&exception, fsh_unwound, NULL);
 #endif
   fsh_panic_began = 1;
@@ -779,6 +780,11 @@ _Noreturn void fsh_rt_panic(const char *message) {
 // earlier one's.
 void fsh_rt_cancel_failed(char **first) {
   if (!*first) *first = strdup(fsh_reason);
+}
+
+// The reason of the panic whose unwind is running a drop here, or NULL.
+const char *fsh_rt_unwinding(void) {
+  return fsh_unwinding ? fsh_reason : NULL;
 }
 
 // Once every sibling is cancelled: the first panic's reason is the one reported, and it goes on
