@@ -69,8 +69,9 @@ import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
 
-// Where a match whose arms pause began evaluating its subject: its frame field for the temporaries
-// made there, the line of the body to make their block at, and what was there before them.
+// Where a match whose arms pause began evaluating its subject, or an `await` its future: its frame
+// field for the temporaries made there, the line of the body to make their block at, and what was
+// there before them.
 type Holding = {
   field: usize;
   slot: string;
@@ -2353,8 +2354,9 @@ export class Statements<H extends CodegenHost> {
     return { v, at, whole: undefined };
   }
 
-  // Before a match whose arms pause evaluates its subject: marks where the block keeping the
-  // subject's temporaries would be made, and has the match drop it after the subject.
+  // Before a match whose arms pause evaluates its subject, or an `await` its future, kept in the
+  // frame field `kept`: marks where the block keeping its temporaries would be made, and has the
+  // scope drop it after that field.
   private startHolding(this: Mut<this>, kept: usize): Holding | undefined {
     const frame = this.host.tables.typing.rec(this.host.resuming!.type).frame;
     const field: Ref<Field> = frame[kept - 1]!;
@@ -2371,7 +2373,7 @@ export class Statements<H extends CodegenHost> {
     };
   }
 
-  // Moves the temporaries a match's subject was made from into a block its frame keeps, since a
+  // Moves the temporaries a subject or a future was made from into a block its frame keeps, since a
   // pause leaves the stack behind. The stack slots they were made with move there too: a temporary
   // or the subject may point at one.
   private holdTemporaries(this: Mut<this>, from: Holding | undefined): void {
@@ -2434,13 +2436,23 @@ export class Statements<H extends CodegenHost> {
       known ?? `@fsh.held.${this.host.stableId("held", described, owner)}`;
     if (known === undefined) {
       this.host.glueByShape.set(`held ${owner}`, name);
-      this.dynamic().thunk(name, "void", (cg) => {
+      const dropping = `@fsh.held.${this.host.stableId("held", `parts ${described}`, `parts ${owner}`)}`;
+      this.dynamic().thunk(dropping, "void", (cg) => {
         for (const { type, at } of parts) {
           const slot = cg.temp();
           cg.emit(`${slot} = getelementptr ${whole}, ptr %p, i32 0, i32 ${at}`);
           cg.pending.push({ v: slot, type, slot, home: true });
         }
         new Transfers(cg).settle(0);
+        cg.emit("ret void");
+      });
+      // The runtime frees the block after this, which a disposer that panics never comes back to.
+      this.dynamic().thunk(name, "void", (cg) => {
+        new Transfers(cg).unwinding(
+          `call void ${dropping}(ptr %p)`,
+          undefined,
+          (pad: Mut<H>) => pad.emit("call void @fsh_rt_free(ptr %p)"),
+        );
         cg.emit("ret void");
       });
     }
@@ -3699,7 +3711,7 @@ export class Statements<H extends CodegenHost> {
       return;
     }
     if (e.kind === "unary" && e.op === "await") {
-      const v = this.futures().awaitFuture(e);
+      const v = this.awaitFuture(e);
       const gives = this.awaitedGives(this.host.valueType(e.operand));
       if (v !== undefined && this.host.needsDrop(gives)) this.dispose(v, gives);
       return;
@@ -3719,6 +3731,57 @@ export class Statements<H extends CodegenHost> {
       this.host.typeAt(e) ??
       (called !== undefined ? this.host.inst(called).returns : undefined);
     if (result !== undefined && type !== undefined) this.dispose(result, type);
+  }
+
+  // `await p`: the future moves into its slot in the frame, and is polled there, here and at
+  // each later poll of this one until it is done. While it is pending, so is this future. Its
+  // value comes out, or its error is raised; either way it is finished, and dropped.
+  awaitFuture(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "unary" }>>,
+  ): string | undefined {
+    const inner = this.host.valueType(e.operand) as
+      FutureType | HandleType | DynType;
+    const field = this.host.cur().frame!.awaits.get(e)!;
+    const at = `%await${field}`;
+    const holding = this.startHolding(field);
+    const line = `store ${this.host.llvm(inner)} ${this.transfers().owned(e.operand)}, ptr ${at}`;
+    this.host.emit(line);
+    if (holding !== undefined) this.holdTemporaries(holding.clone());
+    this.transfers().settle();
+    this.host.scopes[this.host.scopes.length - 1]!.held.push({
+      slot: at,
+      type: inner,
+    });
+    const v = this.futures().suspend(inner, at, field, e);
+    if (holding !== undefined) this.dropHeld(holding, v, inner);
+    return v;
+  }
+
+  // Drops the temporaries kept for an awaited call now it is done, with `v`, what it gave, dropped
+  // too if a disposer panics.
+  private dropHeld(
+    this: Mut<this>,
+    holding: Ref<Holding>,
+    v: string | undefined,
+    inner: Type,
+  ): void {
+    const gives = this.awaitedGives(inner);
+    const owned = v !== undefined && this.host.needsDrop(gives);
+    if (owned) this.host.pending.push({ v: v!, type: gives });
+    const frame = this.host.tables.typing.rec(this.host.resuming!.type).frame;
+    const type = frame[holding.field]!.type;
+    if (!this.host.cleared(holding.slot, type)) {
+      const old = this.host.temp();
+      this.host.emit(
+        `${old} = load ${this.host.llvm(type)}, ptr ${holding.slot}`,
+      );
+      this.host.emit(
+        `store ${this.host.llvm(type)} zeroinitializer, ptr ${holding.slot}`,
+      );
+      this.host.dispose(old, type);
+    }
+    if (owned) this.transfers().unpend(v!, gives);
   }
 
   // What awaiting a value of `t` gives: a future's value or a task handle's, or what a boxed

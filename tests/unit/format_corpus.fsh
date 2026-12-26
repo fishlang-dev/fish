@@ -396,6 +396,7 @@ const SOURCES: string[] = [
   "src/parseargs.fsh",
   "src/parser.fsh",
   "src/patterns.fsh",
+  "src/placed.fsh",
   "src/perfect.fsh",
   "src/places.fsh",
   "src/playground.fsh",
@@ -1045,6 +1046,8 @@ test("src/parser.fsh formats keeping its comments, parses back to the same tree 
   roundTrips("src/parser.fsh"));
 test("src/patterns.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/patterns.fsh"));
+test("src/placed.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
+  roundTrips("src/placed.fsh"));
 test("src/perfect.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>
   roundTrips("src/perfect.fsh"));
 test("src/places.fsh formats keeping its comments, parses back to the same tree and formats the same again", () =>

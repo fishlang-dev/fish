@@ -636,3 +636,27 @@ async function main(): Promise<void> {
 // expect: guard aaa
 // expect: guard ooo
 // expect: caught
+
+// case: match_held_temporary_disposer_panics
+// The block keeping the temporary is freed though its disposer panics.
+// expect: one
+// panic: gone
+class Bad {
+  constructor(public rows: Ref<string[]>) {}
+  size(): usize {
+    return this.rows.length;
+  }
+  [Symbol.dispose](): void {
+    panic("gone");
+  }
+}
+async function main(): Promise<void> {
+  const rows = ["row one, long enough for the heap"];
+  match (new Bad(rows).size()) {
+    case 1 => {
+      await sleep(1);
+      console.log("one");
+    },
+    case _ => {},
+  };
+}

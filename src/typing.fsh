@@ -445,7 +445,8 @@ export const FRAME_AT = "frame at";
 // The frame field owning a match's subject kept outside the frame, as the one element of an array.
 export const KEPT_SUBJECT = "kept subject";
 
-// The frame field, just before a match's subject, owning the temporaries made for that subject.
+// The frame field, just before a match's subject or an awaited future, owning the temporaries made
+// for it.
 export const HELD_TEMPORARIES = "held temporaries";
 
 // The frame field of a value made by a loop's choice of what to run over, which the loop owns. A
