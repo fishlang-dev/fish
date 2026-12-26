@@ -1,6 +1,6 @@
 import assert from "std:assert";
 import { Lowering } from "./arithmetic.fsh";
-import { CompileError, copyNotes } from "./diag.fsh";
+import { CompileError } from "./diag.fsh";
 import type { BinaryOp, Expr, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import {
@@ -47,22 +47,11 @@ export class Numbers<H extends CodegenHost> {
       this.host.fault === undefined &&
       this.host.placeFaults.first !== undefined
     ) {
-      this.host.fault = new CompileError(
-        this.host.placeFaults.first!.code,
-        this.host.placeFaults.first!.message,
-        this.host.placeFaults.first!.start,
-        this.host.placeFaults.first!.end,
-      );
+      this.host.fault = this.host.placeFaults.first!.clone();
     }
     this.host.placeFaults.first = undefined;
     if (this.host.fault === undefined) return;
-    let e = new CompileError(
-      this.host.fault!.code,
-      this.host.fault!.message,
-      this.host.fault!.start,
-      this.host.fault!.end,
-    );
-    e.notes = copyNotes(this.host.fault!.notes);
+    const e = this.host.fault!.clone();
     this.host.fault = undefined;
     throw e;
   }

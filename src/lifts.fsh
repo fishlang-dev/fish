@@ -183,6 +183,11 @@ export const LIFTS: Lift[] = [
     keys: ["expr.methodValuePlace", "expr.bindPlace"],
   },
   {
+    today:
+      "take the value's own type, with the same '| null' if it has one, or keep an object holding the 'Cell' behind an 'Rc', or one holding the 'Lock' or 'Atomic' behind a 'shared'",
+    keys: ["places.partLentAsCopy"],
+  },
+  {
     feature: "References given by match",
     today:
       "give a copy with '.clone()' or a field of it, or match on a value just made to move its parts out",
