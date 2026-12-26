@@ -538,7 +538,7 @@ static void *fsh_inspector_loop(void *arg) {
     if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) break;
     if (fds[0].revents & POLLIN) {
       while (!__atomic_load_n(&fsh_inspect_stopping, __ATOMIC_ACQUIRE)) {
-        int c = FSH_ACCEPT(fsh_inspect_fd);
+        int c = FSH_ACCEPT(fsh_inspect_fd, NULL, NULL);
         if (c < 0) {
           if (errno == EINTR || errno == ECONNABORTED || errno == EPROTO) continue;
           break;

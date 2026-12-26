@@ -320,10 +320,10 @@ typedef struct fsh_tls_ops {
 // meanwhile can't inherit it; macOS can't, and its spawns close what they don't name instead.
 #ifdef __APPLE__
 #define FSH_SOCK_CLOEXEC 0
-#define FSH_ACCEPT(fd) accept(fd, NULL, NULL)
+#define FSH_ACCEPT(fd, from, size) accept(fd, from, size)
 #else
 #define FSH_SOCK_CLOEXEC SOCK_CLOEXEC
-#define FSH_ACCEPT(fd) accept4(fd, NULL, NULL, SOCK_CLOEXEC)
+#define FSH_ACCEPT(fd, from, size) accept4(fd, from, size, SOCK_CLOEXEC)
 #endif
 
 static fsh_socket *fsh_socket_new(int fd) {
@@ -345,6 +345,14 @@ static fsh_socket *fsh_socket_new(int fd) {
   s->sim = NULL;
   s->read_timeout = s->write_timeout = s->read_deadline = s->write_deadline = 0;
   return s;
+}
+
+// A TCP connection sends each write at once unless 'setNoDelay(false)' says not to, as Go's do: held
+// back until the last one is acknowledged, a second small write waits out the peer's delayed
+// acknowledgement, 40 ms on Linux. A system that refuses the option leaves the socket working without.
+static void fsh_tcp_prompt(int fd) {
+  int on = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const void *)&on, sizeof on);
 }
 
 void fsh_rt_socket_release(fsh_socket *s) {
@@ -384,6 +392,9 @@ static const struct { int number; const char *code, *text; } fsh_errnos[] = {
   {ECONNRESET, "ECONNRESET", "connection reset by peer"}, {EPIPE, "EPIPE", "broken pipe"},
   {ETIMEDOUT, "ETIMEDOUT", "connection timed out"}, {EADDRINUSE, "EADDRINUSE", "address already in use"},
   {EADDRNOTAVAIL, "EADDRNOTAVAIL", "address not available"}, {ENOTCONN, "ENOTCONN", "socket is not connected"},
+#ifdef ETXTBSY
+  {ETXTBSY, "ETXTBSY", "text file is busy"},
+#endif
   {EHOSTUNREACH, "EHOSTUNREACH", "host is unreachable"}, {ENETUNREACH, "ENETUNREACH", "network is unreachable"},
 };
 

@@ -615,12 +615,16 @@ async function main(): Promise<void> throws IoError {
 }
 // case: tcp_cancelled_read
 // expect: write raced 20000000
-// expect: timed out: can't read: Operation timed out 20000000
+// expect: timed out: can't read: timed out 20000000
 // expect: other read 3 raced
-// expect: can't write: Operation timed out, raced
+// expect: can't write: timed out, raced
 // A read that loses a race leaves its task's other waits on the same socket as they were: a write
 // waiting for room and its timeout, or another read. The peer does nothing until the race is lost.
 const SIZE = 20000000;
+// macOS says 'Operation timed out' where Linux says 'Connection timed out'.
+function reason(message: string): string {
+  return message.replace(/(Operation|Connection) timed out/, "timed out");
+}
 async function late(): Promise<string> {
   await sleep(20);
   return "raced";
@@ -645,7 +649,7 @@ async function timed(
   try {
     said = await read(conn);
   } catch (e) {
-    said = e.message;
+    said = reason(e.message);
   }
   await lost.send(true);
   return said;
@@ -655,7 +659,7 @@ async function failing(conn: Ref<TcpStream>): Promise<string> {
     await conn.write(new Array<u8>(SIZE).fill(7));
     return "wrote";
   } catch (e) {
-    return e.message;
+    return reason(e.message);
   }
 }
 async function drain(
@@ -780,4 +784,58 @@ async function main(): Promise<void> throws IoError {
   const [one, two] = await Promise.all([read(conn), raced(conn)]);
   await answered;
   console.log(`${one}, ${two}`);
+}
+
+// case: tcp_no_delay_from_the_start
+// expect: connected and accepted: 2 at once, 1 held back
+// expect: turned off on one: 1 at once, 2 held back
+// expect: turned on again: 2 at once, 1 held back
+// expect: a server and fetch: 4 at once, 2 held back
+// Each connection sends small writes at once from the start, on both its ends, until told not to.
+// Read back from the system, since what holding them back costs is only a delay. A listener holds
+// its option too, and nothing sets it.
+declare function getsockopt(
+  fd: i32,
+  level: i32,
+  name: i32,
+  value: MutPtr<i32>,
+  size: MutPtr<u32>,
+): i32;
+
+// This process's TCP sockets by TCP_NODELAY, which is 1 of IPPROTO_TCP, 6, on macOS and Linux.
+function counted(what: string): void {
+  let on = 0;
+  let off = 0;
+  for (let fd: i32 = 3; fd < 256; fd++) {
+    let value: i32 = 0;
+    let size: u32 = 4;
+    const got = unsafe {
+      getsockopt(fd, 6, 1, mutPtrOf(value), mutPtrOf(size))
+    };
+    if (got !== 0) continue;
+    if (value !== 0) on++;
+    else off++;
+  }
+  console.log(`${what}: ${on} at once, ${off} held back`);
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const a = await TcpStream.connect("127.0.0.1", listener.port);
+  const b = await listener.accept();
+  counted("connected and accepted");
+  a.setNoDelay(false);
+  counted("turned off on one");
+  a.setNoDelay();
+  counted("turned on again");
+
+  const server = await serve(
+    { port: 0, hostname: "127.0.0.1" },
+    async (_req) => new Response("ok"),
+  );
+  const res = await fetch(`http://127.0.0.1:${server.port}/`);
+  await res.text();
+  counted("a server and fetch");
+  await a.write([1]);
+  await b.read(1);
 }
