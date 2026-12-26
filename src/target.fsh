@@ -8,7 +8,7 @@ import {
   statSync,
 } from "std:fs";
 import { basename, dirname, join, resolve } from "std:path";
-import type { BuildInfo } from "./compilation.fsh";
+import { WASM_STACK, type BuildInfo } from "./compilation.fsh";
 import { homedir, tmpdir } from "std:os";
 
 // Build targets: the four v1 platforms and Linux over musl for static binaries, named by their
@@ -391,7 +391,7 @@ function wasmTarget(
       "-lc",
       ...libraries,
       builtins,
-      "-Wl,-z,stack-size=8388608",
+      `-Wl,-z,stack-size=${WASM_STACK}`,
     ],
     ar: "llvm-ar",
   };
