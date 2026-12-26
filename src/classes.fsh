@@ -303,6 +303,17 @@ export function declareClass(
     r.disposes = true;
     tables.typing.setRec(type, r);
   }
+  const late = [d.methods.get(DISPOSE), d.methods.get(ASYNC_DISPOSE)];
+  if (
+    late.some(
+      (m) =>
+        m !== undefined && tables.arenas.bodyOf(m).self?.mutable === true,
+    )
+  ) {
+    let r = tables.typing.rec(type);
+    r.changesLate = true;
+    tables.typing.setRec(type, r);
+  }
   const called = [...d.methods.keys()];
   if (called.length > 0) tables.typing.classMethods.set(type, called);
   const accessors = [...d.getters.keys(), ...d.setters.keys()];

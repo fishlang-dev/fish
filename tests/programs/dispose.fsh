@@ -7760,3 +7760,374 @@ function main() {
   const g = started();
   for (const v of g) console.log(v);
 }
+// case: dispose_changes_what_a_borrow_made_before_it_refers_to
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: 'c' is dropped at the end of its block, and its '[Symbol.dispose]' may change 'xs[...]'; clone what you need, borrow it after that, or give it only the part it changes
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    using c = new Clear(xs);
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_of_a_const_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    const _c = new Clear(xs);
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_of_a_field_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    const _c = { held: [new Clear(xs)] };
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_through_a_call_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function wipe(v: Mut<string[]>): void {
+  v.pop();
+}
+
+class Wipe {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    wipe(this.v);
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    using c = new Wipe(xs);
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_of_a_match_subject_changes_what_an_arm_borrows
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may change 'xs[...]'; clone what you need, borrow it after that, or give it only the part it changes
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  match (new Clear(xs).v.length) {
+    case _ => {
+      r.push(xs[0]);
+    }
+  };
+  console.log(r[0]);
+}
+// case: dispose_of_a_capture_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  {
+    const c = new Clear(xs);
+    const f = move () => {
+      console.log(c.v.length);
+    };
+    f();
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_changes_what_a_borrow_past_a_break_refers_to
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  for (const _i of [1, 2]) {
+    using c = new Clear(xs);
+    r.push(xs[0]);
+    break;
+  }
+  console.log(r[0]);
+}
+// case: dispose_changes_what_a_catch_reads
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let r: Ref<string>[] = [];
+  try {
+    using c = new Clear(xs);
+    r.push(xs[0]);
+    throw new Error("no");
+  } catch (_e) {
+    console.log(r[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_changes_what_a_finally_reads_after_a_cancel
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: a task cancelled at this 'await' leaves from here
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+async function work(): Promise<void> {
+  let xs = ["one"];
+  let r: Ref<string>[] = [];
+  try {
+    using c = new Clear(xs);
+    r.push(xs[0]);
+    await sleep(100);
+    r = [];
+  } finally {
+    if (r.length > 0) console.log(r[0]);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(1)]);
+}
+// case: dispose_changes_what_a_return_gives
+// error: error[E0203]: can't give away a borrow of 'xs[...]' here, since a value dropped after this may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function first(xs: Mut<string[]>): Ref<string> {
+  using c = new Clear(xs);
+  return xs[0];
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(first(xs));
+}
+// case: dispose_changes_what_this_keeps
+// error: error[E0203]: can't give away a borrow of 'xs[...]' here, since a value dropped after this may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+class Keep {
+  r: Ref<string>;
+  constructor(xs: Mut<string[]>) {
+    using c = new Clear(xs);
+    this.r = xs[0];
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(new Keep(xs).r);
+}
+// case: dispose_changes_what_a_yield_gives
+// error: error[E0203]: can't give away a borrow of 'xs[...]' here, since a value dropped after this may change it
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+function* each(xs: Mut<string[]>): Generator<Ref<string>> {
+  using c = new Clear(xs);
+  yield xs[0];
+}
+
+function main() {
+  let xs = ["one"];
+  for (const s of each(xs)) console.log(s);
+}
+// case: dispose_awaited_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: 'c' is disposed at the end of its block, and its '[Symbol.asyncDispose]' may change 'xs[...]'; clone what you need, borrow it after that, or give it only the part it changes
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> {
+    await sleep(1);
+    this.v.pop();
+  }
+}
+
+async function main(): Promise<void> {
+  let xs = ["one"];
+  let r: Ref<string>[] = [];
+  {
+    await using c = new Clear(xs);
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_finally_of_a_generator_changes_what_is_borrowed
+// error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
+// error: 'g' is dropped at the end of its block, and a 'finally' in a generator it holds may change 'xs[...]'
+function* drain(xs: Mut<string[]>): Generator<i64> {
+  try {
+    yield 1;
+  } finally {
+    xs.pop();
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  let r: Ref<string>[] = [];
+  {
+    let g = drain(xs);
+    g.next();
+    r.push(xs[0]);
+  }
+  console.log(r[0]);
+}
+// case: dispose_changing_what_no_later_borrow_reads
+// expect: 1 a
+// expect: 0
+// expect: left 2
+// expect: one
+// expect: one two
+// expect: three
+// expect: 0
+// expect: row 0
+class Clear {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    while (this.v.length > 0) this.v.pop();
+  }
+}
+
+type Count = { depth: i64; names: string[] };
+
+class Deeper {
+  constructor(public c: Mut<Count>) {
+    this.c.depth += 1;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    this.c.depth -= 1;
+  }
+}
+
+class Report {
+  constructor(public v: Mut<string[]>) {}
+  [Symbol.dispose](): void {
+    console.log("left", this.v.length);
+  }
+}
+
+class Store {
+  count: Count = { depth: 0, names: [] };
+  rows: string[] = ["row"];
+  first(this: Mut<this>): Ref<string> {
+    using d = new Deeper(this.count);
+    return this.rows[0];
+  }
+}
+
+function emptied(xs: Mut<string[]>): Mut<string[]> {
+  {
+    using c = new Clear(xs);
+    console.log(xs[0]);
+  }
+  xs.push("new");
+  using d = new Clear(xs);
+  return xs;
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let counts: Ref<Count>[] = [];
+  let count: Count = { depth: 0, names: ["a"] };
+  {
+    using d = new Deeper(count);
+    counts.push(count);
+    console.log(count.depth, count.names[0]);
+  }
+  console.log(counts[0].depth);
+  let kept: Ref<string>[] = [];
+  {
+    using p = new Report(xs);
+    kept.push(xs[0]);
+  }
+  console.log(kept[0]);
+  {
+    using c = new Clear(xs);
+    let r: Ref<string>[] = [];
+    r.push(xs[0]);
+    const own = xs[1].clone();
+    console.log(r[0], own);
+  }
+  xs.push("three");
+  console.log(emptied(xs).length);
+  let s = new Store();
+  console.log(s.first(), s.count.depth);
+}

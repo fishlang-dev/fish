@@ -3360,15 +3360,31 @@ export const ENGLISH: Record<string, string> = {
   "moves.readByAwaitedDisposer":
     "'{0}' is disposed after that, and its '[Symbol.asyncDispose]' may still read it; declare '{0}' after what it reads",
   "moves.awaitedDisposerReads":
-    "'{0}' is disposed at the end of its block, and its '[Symbol.asyncDispose]' may still read '{1}'",
+    "'{0}' is disposed at the end of its block, and its '[Symbol.asyncDispose]' may still read '{1}'; make the change after that",
   "moves.disposerReads":
-    "'{0}' is dropped at the end of its block, and its '[Symbol.dispose]' may still read '{1}'",
+    "'{0}' is dropped at the end of its block, and its '[Symbol.dispose]' may still read '{1}'; make the change after that",
   "moves.finallyReads":
-    "'{0}' is dropped at the end of its block, and a 'finally' in a generator it holds may still read '{1}'",
+    "'{0}' is dropped at the end of its block, and a 'finally' in a generator it holds may still read '{1}'; make the change after that",
   "moves.temporaryDisposerReads":
-    "this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may still read '{0}'",
+    "this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may still read '{0}'; read what you need from it into a 'const' before this statement, or make the change after it",
   "moves.temporaryFinallyReads":
-    "this value is dropped at the end of the statement it is made in, and a 'finally' in a generator it holds may still read '{0}'",
+    "this value is dropped at the end of the statement it is made in, and a 'finally' in a generator it holds may still read '{0}'; read what you need from it into a 'const' before this statement, or make the change after it",
+  "moves.changedByDrop":
+    "'{0}' can't stay borrowed by {1}, since a value dropped before that borrow ends may change it",
+  "moves.changedByDropGiven":
+    "can't give away a borrow of '{0}' here, since a value dropped after this may change it",
+  "moves.awaitedDisposerChanges":
+    "'{1}' is disposed at the end of its block, and its '[Symbol.asyncDispose]' may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.disposerChanges":
+    "'{1}' is dropped at the end of its block, and its '[Symbol.dispose]' may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.finallyChanges":
+    "'{1}' is dropped at the end of its block, and a 'finally' in a generator it holds may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.loopChanges":
+    "the generator this loop goes over is dropped as the loop ends, and what it runs then may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.temporaryDisposerChanges":
+    "this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+  "moves.temporaryFinallyChanges":
+    "this value is dropped at the end of the statement it is made in, and a 'finally' in a generator it holds may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
   "moves.readByDisposer":
     "'{0}' is dropped after that, and its '[Symbol.dispose]' may still read it; declare '{0}' after what it reads",
   "moves.readByFinally":
