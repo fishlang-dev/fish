@@ -6,7 +6,8 @@ type __h2Text = { value: string; size: i64; next: usize };
 // connection's under 0, the largest frame and the initial window the peer's settings give, and
 // how many streams are being answered. opened is when the peer last widened a window, answered when
 // the last answer ended, wait serve's writeTimeout, and ready how many answers have all their bytes at
-// hand.
+// hand. unasked is how many body bytes went out since the last PING, asked how many PINGs did, and
+// heard how many the client answered, which it does once it has read what came before them.
 type __h2State = {
   windows: Lock<Map<i64, i64>>;
   frame: Atomic<i64>;
@@ -16,6 +17,9 @@ type __h2State = {
   answered: Atomic<i64>;
   wait: i64;
   ready: Atomic<i64>;
+  unasked: Atomic<i64>;
+  asked: Atomic<i64>;
+  heard: Atomic<i64>;
 };
 // A response read from one stream: its status, headers, body and any trailers.
 type __h2Reply = {
@@ -693,6 +697,21 @@ class Http2 {
     }
   }
 
+  // Queues a PING, whose answer says the client has read everything queued before it.
+  static async ask(
+    out: Ref<Channel<u8[]>>,
+    state: Ref<shared<__h2State>>,
+    until: Ref<AbortSignal>,
+  ): Promise<boolean> {
+    const sent = await Http2.queue(
+      out,
+      Http2.frame(6, 0, 0, [0, 0, 0, 0, 0, 0, 0, 0]),
+      until,
+    );
+    if (sent) state.asked.add(1);
+    return sent;
+  }
+
   // Sends bytes as DATA frames within the peer's windows for the connection and the stream,
   // waiting while either is shut. False once the stream was reset, the connection went, or the
   // client let serve's writeTimeout pass without widening any window, which resets the stream.
@@ -756,12 +775,15 @@ class Http2 {
         gone,
       );
       if (!sent) return false;
+      state.unasked.add(take);
     }
     return true;
   }
 
   // Ends a stream's response: with its trailers as a last HEADERS when it has them, else an empty
   // DATA. The stream is closed here first, since a client may open another as soon as it has the end.
+  // A PING goes before the end of a large body, for a stopping server to tell whether it was read:
+  // after the end, a client that has all it asked for may read no further.
   static async finish(
     out: Ref<Channel<u8[]>>,
     state: Ref<shared<__h2State>>,
@@ -770,6 +792,10 @@ class Http2 {
     gone: Ref<AbortSignal>,
   ): Promise<void> {
     Http2.forget(state, id);
+    if (state.unasked.load() >= 65536) {
+      state.unasked.store(0);
+      await Http2.ask(out, state, gone);
+    }
     const trailers = res.__trailers();
     if (trailers === null) {
       const none: u8[] = [];
@@ -866,7 +892,7 @@ class Http2 {
   // headerTimeout, and while requests are still arriving, no gap between their frames may be longer
   // than idleTimeout, or each gets a 408. When the server stops it says GOAWAY, lets the
   // streams being answered finish for a second, or for writeTimeout while one has its bytes at hand,
-  // resets the rest, and closes.
+  // resets the rest, and closes once the client has read what it was sent.
   static async serve(
     conn: TcpStream,
     start: u8[],
@@ -893,6 +919,9 @@ class Http2 {
       answered: new Atomic(0),
       wait: limits.writeTimeout,
       ready: new Atomic(0),
+      unasked: new Atomic(0),
+      asked: new Atomic(0),
+      heard: new Atomic(0),
     });
     const gone = new AbortController();
     const going = gone.signal.clone();
@@ -1014,6 +1043,11 @@ class Http2 {
     // When the server's stopping was seen, and what ends a read: that, then the connection going.
     let stopped: i64 = 0;
     let until = stop.clone();
+    // When the streams a stopping server had no more time for were reset, and the PING asking
+    // whether the client has read the last of what it was sent. pinged is when it last answered one.
+    let cut: i64 = 0;
+    let final: i64 = 0;
+    let pinged: i64 = 0;
     while (true) {
       if (stopped === 0 && stop.aborted) {
         stopped = nowMs();
@@ -1028,11 +1062,28 @@ class Http2 {
       }
       if (stopped > 0) {
         const spent = nowMs() - stopped;
-        const most =
-          state.ready.load() === 0
-            ? 1000
-            : Math.max(Http1.stopWait(state.wait), 1000);
-        if (state.active.load() === 0 || spent > most) return;
+        const most = Math.max(Http1.stopWait(state.wait), 1000);
+        const over = state.active.load() === 0;
+        const given = state.ready.load() === 0 ? 1000 : most;
+        if (!over && cut === 0 && spent > given) {
+          await Http2.cut(out, state);
+          cut = nowMs();
+        }
+        if (over || cut > 0) {
+          // Closing while the client still reads, and so still sends, resets the connection, which
+          // throws away what it hasn't read. A large body has all of the limit to be read; the end
+          // of one, or what is smaller, has a second, since a client that has all it asked for may
+          // read no further.
+          const since = Math.max(cut, state.answered.load(), pinged);
+          const answers = state.heard.load();
+          if (since === 0 || (final > 0 && answers >= final)) return;
+          const behind = answers < (final > 0 ? final - 1 : state.asked.load());
+          if (behind ? spent > most : nowMs() - since > 1000) return;
+          if (final === 0) {
+            const soon = AbortSignal.timeout(20);
+            if (await Http2.ask(out, state, soon)) final = state.asked.load();
+          }
+        }
       }
       const arriving = await Http2.grant(streams, out, gone);
       const answering = state.active.load() > 0;
@@ -1271,8 +1322,10 @@ class Http2 {
         }
         await Http2.queue(out, Http2.frame(4, 1, 0, []), gone);
       } else if (f.kind === 6) {
-        if ((f.flags & 1) === 0)
-          await Http2.queue(out, Http2.frame(6, 1, 0, f.payload), gone);
+        if ((f.flags & 1) !== 0) {
+          state.heard.add(1);
+          pinged = nowMs();
+        } else await Http2.queue(out, Http2.frame(6, 1, 0, f.payload), gone);
       } else if (f.kind === 7) {
         // A client told the server is stopping may say it is leaving too, and still read.
         if (stopped === 0) break;
@@ -1482,6 +1535,12 @@ class Http2 {
     if (res.__dropped()) {
       if (traced.length > 0) __traceServed(traced, 0);
       await Http2.queue(out, Http2.reset(id, 2), gone);
+      Http2.answered(state, id);
+      return;
+    }
+    // Nothing may follow a stream's reset, the client's or a stopping server's.
+    if (!state.windows.update((w) => w.has(id))) {
+      if (traced.length > 0) __traceServed(traced, res.status);
       Http2.answered(state, id);
       return;
     }
