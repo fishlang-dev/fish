@@ -370,7 +370,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   comparers: TypeMap<Type, string>;
   sameComparers: TypeMap<Type, string>;
   zeroComparers: TypeMap<Type, string>;
-  // How the comparison being emitted takes floats.
+  // How the comparison being emitted takes floats: other than as `===` does only once its operands
+  // are evaluated, since code they emit may compare too.
   floats: FloatEquality;
   lending = false;
   reading = false;
@@ -2021,8 +2022,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       : this.value(x, false);
   }
 
-  deep(this: Mut<this>, a: string, b: string, type: Type): string {
-    return this.glueCode().deepEquals(a, b, type);
+  deep(
+    this: Mut<this>,
+    a: string,
+    aType: Type,
+    b: string,
+    bType: Type,
+  ): string {
+    return this.glueCode().deepEquals(a, b, aType, bType);
   }
 
   inspect(this: Mut<this>, v: string, type: Type): string {

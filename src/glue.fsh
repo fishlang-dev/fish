@@ -605,7 +605,7 @@ export class Glue<H extends CodegenHost> {
     }
     // Values holding objects, arrays or instances compare part by part.
     if (compound(this.host.tables.typing, type)) {
-      const same = this.deepEquals(a, b, type);
+      const same = this.deepEquals(a, b, type, type);
       if (e.op === "===") return same;
       const differ = this.host.temp();
       this.host.emit(`${differ} = xor i1 ${same}, true`);
@@ -646,27 +646,50 @@ export class Glue<H extends CodegenHost> {
     return result;
   }
 
-  // Whether two values of one compound type are equal, part by part, through the function made
-  // for the type, which a type holding itself calls again.
-  deepEquals(this: Mut<this>, a: string, b: string, type: Type): string {
+  // Whether two values of compound types are equal, part by part, through the function made for
+  // the types, which a type holding itself calls again.
+  deepEquals(
+    this: Mut<this>,
+    a: string,
+    b: string,
+    type: Type,
+    other: Type,
+  ): string {
     const kind = this.host.floats;
+    const [t, u] = [this.host.llvm(type), this.host.llvm(other)];
+    let described2 = this.host.tables.typing.described(type);
+    let owner = typeOwner(type);
+    // Two types' function is kept by what they are.
+    let across = "";
+    if (other !== type) {
+      described2 += ` and ${this.host.tables.typing.described(other)}`;
+      owner += ` and ${typeOwner(other)}`;
+      across = `${kind} ${owner}`;
+    }
     let name =
-      kind === "same"
-        ? this.host.sameComparers.get(type)
-        : kind === "zero"
-          ? this.host.zeroComparers.get(type)
-          : this.host.comparers.get(type);
+      across !== ""
+        ? this.host.glueByShape.get(across)
+        : kind === "same"
+          ? this.host.sameComparers.get(type)
+          : kind === "zero"
+            ? this.host.zeroComparers.get(type)
+            : this.host.comparers.get(type);
     if (name === undefined || name === "") {
-      const described2 = this.host.tables.typing.described(type);
-      name = `@fsh.${kind}.${this.host.stableId(kind, described2, typeOwner(type))}`;
-      if (kind === "same") this.host.sameComparers.set(type, name);
+      name = `@fsh.${kind}.${this.host.stableId(kind, described2, owner)}`;
+      if (across !== "") this.host.glueByShape.set(across, name);
+      else if (kind === "same") this.host.sameComparers.set(type, name);
       else if (kind === "zero") this.host.zeroComparers.set(type, name);
       else this.host.comparers.set(type, name);
       const saved = this.host.setAside();
-      const t = this.host.llvm(type);
-      const line = `ret i1 ${this.compareParts("%a", "%b", type as Exclude<Type, string>)}`;
-      this.host.emit(line);
-      this.host.out.push(`define internal i1 ${name}(${t} %a, ${t} %b) {`);
+      const same =
+        other === type
+          ? this.compareParts("%a", "%b", type as Exclude<Type, string>)
+          : this.compareAcross(
+              type as Exclude<Type, string>,
+              other as Exclude<Type, string>,
+            );
+      this.host.emit(`ret i1 ${same}`);
+      this.host.out.push(`define internal i1 ${name}(${t} %a, ${u} %b) {`);
       this.host.out.push("entry:");
       for (const pushed of this.host.allocas) this.host.out.push(pushed);
       for (const pushed of this.host.body) this.host.out.push(pushed);
@@ -675,10 +698,138 @@ export class Glue<H extends CodegenHost> {
       this.host.takeUp(saved);
     }
     const result = this.host.temp();
-    this.host.emit(
-      `${result} = call i1 ${name}(${this.host.llvm(type)} ${a}, ${this.host.llvm(type)} ${b})`,
-    );
+    this.host.emit(`${result} = call i1 ${name}(${t} ${a}, ${u} ${b})`);
     return result;
+  }
+
+  // Whether `%a` and `%b`, objects, tuples or arrays of two types, hold equal parts, a field only
+  // one has being empty.
+  private compareAcross(
+    this: Mut<this>,
+    type: Exclude<Type, string>,
+    other: Exclude<Type, string>,
+  ): string {
+    const [ra, rb] = [
+      this.host.tables.typing.rec(type),
+      this.host.tables.typing.rec(other),
+    ];
+    if (
+      (ra.kind === "array" || ra.kind === "fixed") &&
+      (rb.kind === "array" || rb.kind === "fixed")
+    )
+      return this.compareItems("%a", type, ra.element, "%b", other, rb.element);
+    let names: string[] = [];
+    for (const f of [...ra.fields, ...rb.fields])
+      if (!names.includes(f.name)) names.push(f.name);
+    let all = "true";
+    for (const name of names) {
+      const [x, t] = this.fieldOrEmpty("%a", type, name);
+      const [y, u] = this.fieldOrEmpty("%b", other, name);
+      const same = new Conversions(this.host).equals(x, t, y, u);
+      const next = this.host.temp();
+      this.host.emit(`${next} = and i1 ${all}, ${same}`);
+      all = next;
+    }
+    return all;
+  }
+
+  // An object's field and its type, or an empty value where the type has none of that name.
+  private fieldOrEmpty(
+    this: Mut<this>,
+    v: string,
+    type: Exclude<Type, string>,
+    name: string,
+  ): [string, Type] {
+    const field = this.host.tables.typing.field(type, name);
+    if (field === undefined) return ["null", "null"];
+    const path = this.host.tables.typing.fieldPath(type as ObjectType, name);
+    const read = this.host.temp();
+    this.host.emit(
+      `${read} = extractvalue ${this.host.llvm(type)} ${v}, ${path.join(", ")}`,
+    );
+    return [read, field.type];
+  }
+
+  // Where an array's elements are and how many it has.
+  private items(
+    this: Mut<this>,
+    v: string,
+    type: Exclude<Type, string>,
+  ): [string, string] {
+    const r = this.host.tables.typing.rec(type);
+    const [data, length] = [this.host.temp(), this.host.temp()];
+    if (r.kind !== "fixed") {
+      this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
+      this.host.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
+      return [data, length];
+    }
+    const t = this.host.llvm(type);
+    const slot = this.host.alloca(t);
+    this.host.emit(`store ${t} ${v}, ptr ${slot}`);
+    this.host.emit(`${length} = add i64 0, ${r.size}`);
+    this.host.emit(`${data} = getelementptr ${t}, ptr ${slot}, i32 0, i32 0`);
+    return [data, length];
+  }
+
+  // Whether two arrays are equal, element by element in a loop once their lengths agree.
+  private compareItems(
+    this: Mut<this>,
+    a: string,
+    type: Exclude<Type, string>,
+    held: Type,
+    b: string,
+    other: Exclude<Type, string>,
+    otherHeld: Type,
+  ): string {
+    const [element, otherElement] = [
+      this.host.llvm(held),
+      this.host.llvm(otherHeld),
+    ];
+    const result = this.host.alloca("i1");
+    this.host.emit(`store i1 true, ptr ${result}`);
+    const [data, length] = this.items(a, type);
+    const [otherData, otherLength] = this.items(b, other);
+    const same = this.host.temp();
+    this.host.emit(`${same} = icmp eq i64 ${length}, ${otherLength}`);
+    const index = this.host.alloca("i64");
+    this.host.emit(`store i64 0, ptr ${index}`);
+    const [head, loop, differ, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`br i1 ${same}, label %${head}, label %${differ}`);
+    this.host.startBlock(head);
+    const [i, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp ult i64 ${i}, ${length}`);
+    this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
+    this.host.startBlock(loop);
+    const [at, bt, x, y, next] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`${at} = getelementptr ${element}, ptr ${data}, i64 ${i}`);
+    this.host.emit(
+      `${bt} = getelementptr ${otherElement}, ptr ${otherData}, i64 ${i}`,
+    );
+    this.host.emit(`${x} = load ${element}, ptr ${at}`);
+    this.host.emit(`${y} = load ${otherElement}, ptr ${bt}`);
+    const equal = new Conversions(this.host).equals(x, held, y, otherHeld);
+    this.host.emit(`${next} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${next}, ptr ${index}`);
+    this.host.emit(`br i1 ${equal}, label %${head}, label %${differ}`);
+    this.host.startBlock(differ);
+    this.host.emit(`store i1 false, ptr ${result}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    const out = this.host.temp();
+    this.host.emit(`${out} = load i1, ptr ${result}`);
+    return out;
   }
 
   // Whether every part of two values of a compound type is equal.
@@ -704,80 +855,8 @@ export class Glue<H extends CodegenHost> {
       this.host.emit(`${y} = load ${this.host.llvm(r.of)}, ptr ${b}`);
       return both(this.host, x, y, r.of);
     }
-    if (r.kind === "array" || r.kind === "fixed") {
-      // Element by element in a loop, once the lengths agree.
-      const element = this.host.llvm(r.element);
-      const result = this.host.alloca("i1");
-      this.host.emit(`store i1 true, ptr ${result}`);
-      const [length, other, data, otherData] = [
-        this.host.temp(),
-        this.host.temp(),
-        this.host.temp(),
-        this.host.temp(),
-      ];
-      if (r.kind === "array") {
-        this.host.emit(`${length} = extractvalue ${ARRAY} ${a}, 1`);
-        this.host.emit(`${other} = extractvalue ${ARRAY} ${b}, 1`);
-        this.host.emit(`${data} = extractvalue ${ARRAY} ${a}, 0`);
-        this.host.emit(`${otherData} = extractvalue ${ARRAY} ${b}, 0`);
-      } else {
-        const [sa, sb] = [
-          this.host.alloca(this.host.llvm(type)),
-          this.host.alloca(this.host.llvm(type)),
-        ];
-        this.host.emit(`store ${this.host.llvm(type)} ${a}, ptr ${sa}`);
-        this.host.emit(`store ${this.host.llvm(type)} ${b}, ptr ${sb}`);
-        this.host.emit(`${length} = add i64 0, ${r.size}`);
-        this.host.emit(`${other} = add i64 0, ${r.size}`);
-        this.host.emit(
-          `${data} = getelementptr ${this.host.llvm(type)}, ptr ${sa}, i32 0, i32 0`,
-        );
-        this.host.emit(
-          `${otherData} = getelementptr ${this.host.llvm(type)}, ptr ${sb}, i32 0, i32 0`,
-        );
-      }
-      const same = this.host.temp();
-      this.host.emit(`${same} = icmp eq i64 ${length}, ${other}`);
-      const index = this.host.alloca("i64");
-      this.host.emit(`store i64 0, ptr ${index}`);
-      const [head, loop, differ, done] = [
-        this.host.label(),
-        this.host.label(),
-        this.host.label(),
-        this.host.label(),
-      ];
-      this.host.emit(`br i1 ${same}, label %${head}, label %${differ}`);
-      this.host.startBlock(head);
-      const [i, more] = [this.host.temp(), this.host.temp()];
-      this.host.emit(`${i} = load i64, ptr ${index}`);
-      this.host.emit(`${more} = icmp ult i64 ${i}, ${length}`);
-      this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
-      this.host.startBlock(loop);
-      const [at, bt, x, y, next] = [
-        this.host.temp(),
-        this.host.temp(),
-        this.host.temp(),
-        this.host.temp(),
-        this.host.temp(),
-      ];
-      this.host.emit(`${at} = getelementptr ${element}, ptr ${data}, i64 ${i}`);
-      this.host.emit(
-        `${bt} = getelementptr ${element}, ptr ${otherData}, i64 ${i}`,
-      );
-      this.host.emit(`${x} = load ${element}, ptr ${at}`);
-      this.host.emit(`${y} = load ${element}, ptr ${bt}`);
-      const equal = both(this.host, x, y, r.element);
-      this.host.emit(`${next} = add i64 ${i}, 1`);
-      this.host.emit(`store i64 ${next}, ptr ${index}`);
-      this.host.emit(`br i1 ${equal}, label %${head}, label %${differ}`);
-      this.host.startBlock(differ);
-      this.host.emit(`store i1 false, ptr ${result}`);
-      this.host.emit(`br label %${done}`);
-      this.host.startBlock(done);
-      const out = this.host.temp();
-      this.host.emit(`${out} = load i1, ptr ${result}`);
-      return out;
-    }
+    if (r.kind === "array" || r.kind === "fixed")
+      return this.compareItems(a, type, r.element, b, type, r.element);
     // An instance compares through its class's `equals`, which takes the other by reference.
     const own =
       r.kind === "class"
