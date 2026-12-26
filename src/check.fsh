@@ -199,6 +199,7 @@ import {
   TypeSet,
   TypeMap,
   type InterfaceType,
+  type LateReads,
   type ObjectType,
   type FutureType,
   type Field,
@@ -3180,6 +3181,7 @@ class Checker
         this.tables.typing.setRec(t as GeneratorType, {
           ...r,
           finalizes: undefined,
+          readsLate: undefined,
         });
     }
     for (const i of again) {
@@ -3397,7 +3399,7 @@ class Checker
     if (r?.kind === "future")
       gives = `${key(r.gives)}|${key(r.throws)}|${r.finalizes === true}`;
     if (r?.kind === "generator")
-      gives = `${key(r.yields)}|${key(r.returns)}|${key(r.sends)}|${key(r.throws)}|${r.finalizes === true}`;
+      gives = `${key(r.yields)}|${key(r.returns)}|${key(r.sends)}|${key(r.throws)}|${r.finalizes === true}|${r.readsLate ?? ""}`;
     let known = new Map<string, Uses>();
     const called = callbacksOnlyCalled(
       this.tables.arenas,
@@ -9557,8 +9559,15 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const lowered = this.instance().id;
     if (this.instance().concrete) this.cx.lowerTables(lowered);
     const framed = this.state.generatorType;
-    if (framed !== undefined)
+    if (framed !== undefined) {
+      const r = this.cx.tables.typing.rec(framed);
+      if (moved.readsLate !== undefined && r.kind === "generator")
+        this.cx.tables.typing.setRec(framed, {
+          ...r,
+          readsLate: moved.readsLate,
+        });
       frameOf(this.cx.tables, this.state.instanceId, framed);
+    }
     const futureFramed = this.state.future;
     if (futureFramed !== undefined)
       frameOf(this.cx.tables, this.state.instanceId, futureFramed);
@@ -12643,6 +12652,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     moves: Set<usize>;
     lentAcross: Set<usize>;
     lentOn: Set<string>;
+    readsLate: LateReads | undefined;
   } {
     try {
       return this.movesRun(origins);
@@ -12671,6 +12681,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     moves: Set<usize>;
     lentAcross: Set<usize>;
     lentOn: Set<string>;
+    readsLate: LateReads | undefined;
   } {
     const mark = timingStart(this.cx.tables);
     const instanceId = this.instance().id;

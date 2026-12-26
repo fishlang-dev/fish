@@ -1319,7 +1319,8 @@ export type RecursiveType = Brand<usize, "recursive">;
 // empty. One per generator instance, so `===` is nominal identity. An async one's `next()` gives
 // a future, and its body may await between yields. `throws` is what advancing it may throw, and
 // `sends` what `next(x)` gives the `yield` it resumes at. `finalizes` marks one that can stop
-// inside a `try` with a `finally`, which a drop there, or a cancel at an `await`, runs.
+// inside a `try` with a `finally`, which a drop there, or a cancel at an `await`, runs, and
+// `readsLate` one whose drop then reads what the generator borrows, and whether `return()` ends it.
 export type GeneratorRecord = {
   kind: "generator";
   name: string;
@@ -1333,8 +1334,11 @@ export type GeneratorRecord = {
   sends?: Type;
   returns?: Type;
   finalizes?: true;
+  readsLate?: LateReads;
 };
 export type GeneratorType = Brand<usize, "generator">;
+// `goingOn` is a generator with a `finally` that can jump out to more of its code.
+export type LateReads = "ending" | "goingOn";
 
 export const INTERIORS = new Set(["Atomic", "Lock", "RwLock", "Cell"]);
 
@@ -1594,6 +1598,8 @@ export class Typing {
     this.copyKnown.forget();
     this.mutKnown.forget();
     this.moveKnown.forget();
+    this.lateKnown.forget();
+    this.homeKnown.forget();
     this.interiorKnown.forget();
     this.recursiveKnown.forget();
     this.splitKnown.forget();
@@ -2003,6 +2009,38 @@ export class Typing {
     );
   }
 
+  // Whether dropping a value of the type runs code that may read a reference it holds: a disposer,
+  // or the `finally` a synchronous generator stopped inside.
+  readsWhenDropped(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.lateKnown.of(t, () =>
+      this.holdsPart(t, (u) => {
+        if (typeof u === "string") return false;
+        const r = this.recRef(u);
+        return (
+          (this.disposable(u) ||
+            (r.kind === "generator" &&
+              r.async !== true &&
+              r.readsLate !== undefined)) &&
+          this.holdsRef(u)
+        );
+      }),
+    );
+  }
+
+  // Whether such a reference may point into the frame of a future the value holds, so that is
+  // dropped before the place it is in is emptied. An async generator's frame is in its own block.
+  droppedAtHome(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.homeKnown.of(t, () =>
+      this.holdsPart(t, (u) => {
+        if (typeof u === "string") return false;
+        const r = this.recRef(u);
+        return r.kind === "future" && this.readsWhenDropped(u);
+      }),
+    );
+  }
+
   // Whether a value holds a member of a union that leads back to itself, as it is written: a
   // pointer codegen keeps a member behind is none.
   holdsRecursive(t: Type): boolean {
@@ -2063,6 +2101,8 @@ export class Typing {
   private copyKnown = new Answers();
   private mutKnown = new Answers();
   private moveKnown = new Answers();
+  private lateKnown = new Answers();
+  private homeKnown = new Answers();
   private interiorKnown = new Answers();
   private recursiveKnown = new Answers();
   private splitKnown = new Answers();

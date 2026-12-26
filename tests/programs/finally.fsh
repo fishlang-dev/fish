@@ -396,3 +396,801 @@ function main() {
   console.log(other());
   console.log(copied());
 }
+// case: finally_cancelled_reads_a_dropped_value
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+// error: a task cancelled at this 'await' leaves from here: what it holds is dropped, and each 'finally' around it runs
+async function work(): Promise<void> {
+  let z: Ref<string>[] = [];
+  try {
+    {
+      const v = ["value".repeat(9)];
+      z.push(v[0]);
+      await sleep(100);
+      z = [];
+    }
+  } finally {
+    console.log(z);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: finally_cancelled_outer_reads_a_dropped_value
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+async function work(): Promise<void> {
+  let z: Ref<string>[] = [];
+  try {
+    try {
+      const v = ["value".repeat(9)];
+      z.push(v[0]);
+      await sleep(100);
+      z = [];
+    } finally {
+      console.log("inner");
+    }
+  } finally {
+    const show = () => console.log(z);
+    show();
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: finally_cancelled_reads_a_moved_value
+// error: 'z' was moved, so it can't be used here
+// error: a task cancelled at this 'await' leaves from here
+async function grown(z: string[]): Promise<string[]> {
+  await sleep(100);
+  return [...z, "more"];
+}
+
+async function work(): Promise<void> {
+  let z = ["value".repeat(9)];
+  try {
+    z = await grown(z);
+  } finally {
+    console.log(z);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: finally_cancelled_before_a_value
+// error: 'z' is used before being assigned
+// error: a task cancelled at this 'await' leaves from here
+async function work(): Promise<void> {
+  let z: string[];
+  try {
+    await sleep(100);
+    z = ["value"];
+  } finally {
+    console.log(z);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: finally_generator_dropped_reads_a_dropped_value
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+// error: a generator dropped at this 'yield' leaves from here: what it holds is dropped, and each 'finally' around it runs
+function* steps(): Generator<i64> {
+  let z: Ref<string>[] = [];
+  try {
+    {
+      const v = ["value".repeat(9)];
+      z.push(v[0]);
+      yield 1;
+      z = [];
+    }
+  } finally {
+    console.log(z);
+  }
+}
+
+function main(): void {
+  for (const n of steps()) {
+    console.log(n);
+    break;
+  }
+}
+// case: finally_cancelled_reads_what_lives
+// expect: [ 'value' ] [ 'value' ]
+// expect: []
+// expect: done
+async function outside(): Promise<void> {
+  const v = ["value"];
+  let z: Ref<string>[] = [];
+  try {
+    z.push(v[0]);
+    await sleep(100);
+  } finally {
+    console.log(z, v);
+  }
+}
+
+// The finally gives 'z' a value before it reads it, and what is read after the try is never reached.
+async function replaced(): Promise<void> {
+  let z: Ref<string>[] = [];
+  let y: Ref<string>[] = [];
+  try {
+    {
+      const v = ["value"];
+      z.push(v[0]);
+      y.push(v[0]);
+      await sleep(100);
+      z = [];
+      y = [];
+    }
+  } finally {
+    z = [];
+    console.log(z);
+  }
+  console.log(y);
+}
+
+async function main(): Promise<void> {
+  await Promise.race([outside(), sleep(10)]);
+  await Promise.race([replaced(), sleep(10)]);
+  console.log("done");
+}
+// case: finally_generator_outlives_what_it_reads
+// error: 's' doesn't live long enough: 'g' still borrows it after its block ends
+// error: 'g' is dropped after that, and a 'finally' in a generator it holds may still read it
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(text);
+  }
+}
+
+function main(): void {
+  const w = "w".repeat(30);
+  let g = ends(w);
+  {
+    const s = "s".repeat(30);
+    g = ends(s);
+    g.next();
+  }
+}
+// case: finally_generator_outlives_what_a_loop_in_it_reads
+// error: 's' doesn't live long enough: 'g' still borrows it after its block ends
+// error: 'g' is dropped after that, and a 'finally' in a generator it holds may still read it
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(text);
+  }
+}
+
+function* each(text: Ref<string>): Generator<i64> {
+  for (const n of ends(text)) yield n;
+}
+
+function main(): void {
+  const w = "w".repeat(30);
+  let g = each(w);
+  {
+    const s = "s".repeat(30);
+    g = each(s);
+    g.next();
+  }
+}
+// case: finally_generator_outlives_what_it_hands_on
+// error: 's' doesn't live long enough: 'g' still borrows it after its block ends
+// error: 'g' is dropped after that, and a 'finally' in a generator it holds may still read it
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(text);
+  }
+}
+
+function* all(text: Ref<string>): Generator<i64> {
+  yield* ends(text);
+}
+
+function main(): void {
+  const w = "w".repeat(30);
+  let g = all(w);
+  {
+    const s = "s".repeat(30);
+    g = all(s);
+    g.next();
+  }
+}
+// case: finally_generator_outlives_what_a_call_reads
+// error: 's' doesn't live long enough: 'g' still borrows it after its block ends
+// error: 'g' is dropped after that, and a 'finally' in a generator it holds may still read it
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    show(text);
+  }
+}
+
+function show(text: Ref<string>): void {
+  console.log(text);
+}
+
+function main(): void {
+  const w = "w".repeat(30);
+  let g = ends(w);
+  {
+    const s = "s".repeat(30);
+    g = ends(s);
+    g.next();
+  }
+}
+// case: finally_generator_in_an_array_outlives_what_it_reads
+// error: 's' doesn't live long enough: 'gs' still borrows it after its block ends
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(text);
+  }
+}
+
+function main(): void {
+  const w = "w".repeat(30);
+  let gs = [ends(w)];
+  {
+    const s = "s".repeat(30);
+    let g = ends(s);
+    g.next();
+    gs.push(g);
+  }
+  console.log(gs.length);
+}
+// case: finally_generator_reads_a_changed_array
+// error: 's' doesn't live long enough: 'zs' still borrows it after its block ends
+// error: 'g' is dropped after that, and a 'finally' in a generator it holds may still read it
+function* ends(texts: Ref<Ref<string>[]>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(texts.length, texts[0]!);
+  }
+}
+
+function main(): void {
+  let zs: Ref<string>[] = [];
+  let g = ends(zs);
+  g.next();
+  {
+    const s = "a string long enough for the heap".toUpperCase();
+    zs.push(s);
+  }
+}
+// case: finally_generator_reads_an_element_of_a_grown_array
+// error: cannot change 'zs' while 'g' borrows 'zs[...]' and is used later
+// error: 'g' is dropped at the end of its block, and a 'finally' in a generator it holds may still read 'zs[...]'
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(text);
+  }
+}
+
+function main(): void {
+  let zs = ["a".repeat(30)];
+  let g = ends(zs[0]);
+  g.next();
+  for (let i = 0; i < 20; i++) zs.push("b".repeat(30));
+}
+// case: finally_generator_dropped_reads_what_lives
+// expect: 1
+// expect: broken
+// expect: 1
+// expect: broken
+// expect: returned
+// expect: 2
+// expect: done
+// expect: inner
+// expect: 2
+// expect: owned
+// expect: fixed
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(text);
+  }
+}
+
+function* plain(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield text.length as i64;
+  } finally {
+    console.log("fixed");
+  }
+}
+
+function* owned(text: string): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(text);
+  }
+}
+
+function main(): void {
+  for (let i = 0; i < 2; i++) {
+    const s = "bro" + "ken";
+    for (const n of ends(s)) {
+      console.log(n);
+      break;
+    }
+  }
+  let xs = ["return" + "ed"];
+  let g = ends(xs[0]);
+  g.next();
+  g.return();
+  xs.push("more");
+  console.log(xs.length);
+  const w = "done";
+  let h = plain(w);
+  {
+    const s = "s".repeat(30);
+    h = plain(s);
+    h.next();
+  }
+  console.log(w);
+  let ys = ["in" + "ner"];
+  {
+    let inside = ends(ys[0]);
+    inside.next();
+  }
+  ys.push("more");
+  console.log(ys.length);
+  let o = owned("owned");
+  o.next();
+}
+// case: finally_cancelled_breaks_out_to_a_dropped_value
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+// error: a task cancelled at this 'await' leaves from here
+async function work(): Promise<void> {
+  let z: Ref<string>[] = [];
+  while (true) {
+    try {
+      const v = ["value".repeat(9)];
+      z.push(v[0]);
+      await sleep(100);
+      z = [];
+    } finally {
+      break;
+    }
+  }
+  console.log(z);
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: finally_cancelled_continues_to_a_dropped_value
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+async function work(): Promise<void> {
+  let z: Ref<string>[] = [];
+  for (let i = 0; i < 3; i++) {
+    console.log(z);
+    try {
+      const v = ["value".repeat(9)];
+      z.push(v[0]);
+      await sleep(100);
+      z = [];
+    } finally {
+      continue;
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: finally_cancelled_error_is_caught_beside_a_dropped_value
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+function fails(): void throws Error {
+  throw new Error("failed");
+}
+
+async function work(): Promise<void> {
+  let z: Ref<string>[] = [];
+  try {
+    try {
+      const v = ["value".repeat(9)];
+      z.push(v[0]);
+      await sleep(100);
+      z = [];
+    } finally {
+      fails();
+    }
+  } catch (e) {
+    console.log(z);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: finally_generator_dropped_breaks_out_to_a_dropped_value
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+// error: a generator dropped at this 'yield' leaves from here
+function* parts(): Generator<i64> {
+  let z: Ref<string>[] = [];
+  out: while (true) {
+    while (true) {
+      try {
+        const v = ["value".repeat(9)];
+        z.push(v[0]);
+        yield 1;
+        z = [];
+      } finally {
+        break out;
+      }
+    }
+  }
+  console.log(z);
+}
+
+function main(): void {
+  for (const n of parts()) break;
+}
+// case: finally_generator_outlives_what_it_breaks_out_to
+// error: 's' doesn't live long enough: 'g' still borrows it after its block ends
+function* ends(text: Ref<string>): Generator<i64> {
+  while (true) {
+    try {
+      yield 1;
+    } finally {
+      break;
+    }
+  }
+  console.log(text);
+}
+
+function main(): void {
+  const w = "w".repeat(30);
+  let g = ends(w);
+  {
+    const s = "s".repeat(30);
+    g = ends(s);
+    g.next();
+  }
+}
+// case: finally_generator_outlives_what_its_catch_reads
+// error: 's' doesn't live long enough: 'g' still borrows it after its block ends
+function fails(): void throws Error {
+  throw new Error("failed");
+}
+
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    try {
+      yield 1;
+    } finally {
+      fails();
+    }
+  } catch (e) {
+    console.log(text);
+  }
+}
+
+function main(): void {
+  const w = "w".repeat(30);
+  let g = ends(w);
+  {
+    const s = "s".repeat(30);
+    g = ends(s);
+    g.next();
+  }
+}
+// case: finally_generator_goes_on_after_return
+// error: cannot change 'xs' while 'g' borrows 'xs[...]' and is used later
+function* ends(text: Ref<string>): Generator<i64> {
+  for (let i = 0; i < 3; i++) {
+    try {
+      yield i;
+    } finally {
+      console.log(text);
+      continue;
+    }
+  }
+}
+
+function main(): void {
+  let xs = ["w".repeat(30)];
+  let g = ends(xs[0]);
+  g.next();
+  g.return();
+  xs.push("more");
+  console.log(g.next().done);
+}
+// case: finally_generator_catches_after_return
+// error: cannot change 'xs' while 'g' borrows 'xs[...]' and is used later
+function fails(): void throws Error {
+  throw new Error("failed");
+}
+
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    try {
+      yield 1;
+    } finally {
+      fails();
+    }
+  } catch (e) {}
+  yield 2;
+  console.log(text);
+}
+
+function main(): void {
+  let xs = ["w".repeat(30)];
+  let g = ends(xs[0]);
+  g.next();
+  g.return();
+  xs.push("more");
+  console.log(xs.length);
+}
+// case: finally_jumps_inside_itself
+// expect: 2 caught
+// expect: 2
+// expect: end
+function fails(): void throws Error {
+  throw new Error("caught");
+}
+
+function* ends(text: Ref<string>): Generator<i64> {
+  try {
+    try {
+      yield 1;
+      yield text.length as i64;
+    } finally {
+      let n = 0;
+      while (true) {
+        n++;
+        if (n === 2) break;
+      }
+      try {
+        fails();
+      } catch (e) {
+        console.log(n, e.message);
+      }
+    }
+    fails();
+  } catch (e) {}
+}
+
+function main(): void {
+  {
+    const w = "w".repeat(30);
+    let g = ends(w);
+    {
+      const s = "s".repeat(30);
+      g = ends(s);
+      g.next();
+    }
+  }
+  let xs = ["x".repeat(30)];
+  let h = ends(xs[0]);
+  h.return();
+  xs.push("more");
+  console.log(xs.length);
+  console.log("end");
+}
+// case: finally_cancelled_goes_on_to_what_lives
+// expect: tried 0
+// expect: tried 1
+// expect: after 2 text
+// expect: end
+async function work(): Promise<void> {
+  const text = "text";
+  let tried: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    try {
+      const v = [text + "!"];
+      await sleep(1000);
+      console.log(v);
+    } finally {
+      tried.push("tried");
+      console.log("tried", i);
+      continue;
+    }
+  }
+  console.log("after", tried.length, text);
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(5)]);
+  console.log("end");
+}
+// case: finally_cancelled_returns_from_its_match_arm
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+async function work(k: i64): Promise<void> {
+  let z: Ref<string>[] = [];
+  const r: i64 = match (k) {
+    case 1 => {
+      try {
+        const v = ["value".repeat(9)];
+        z.push(v[0]);
+        await sleep(100);
+        z = [];
+        return 4;
+      } finally {
+        return 5;
+      }
+    },
+    case _ => 6,
+  };
+  console.log(z, r);
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(1), sleep(10)]);
+}
+// case: finally_generator_loops_again_after_return
+// error: cannot change 'xs'
+function* seen(names: Ref<string[]>): Generator<i64> {
+  for (const name of names) {
+    console.log(name);
+    try {
+      yield 1;
+    } finally {
+      continue;
+    }
+  }
+}
+
+function main(): void {
+  let xs = ["one", "two", "three"];
+  let made = seen(xs);
+  made.next();
+  made.return();
+  xs.push("four");
+  made.next();
+}
+// case: finally_generator_loops_over_another_after_return
+// error: cannot change 'xs'
+function* each(text: Ref<string>): Generator<i64> {
+  yield 1;
+  console.log(text);
+  yield 2;
+}
+
+function* seen(text: Ref<string>): Generator<i64> {
+  for (const n of each(text)) {
+    try {
+      yield n;
+    } finally {
+      continue;
+    }
+  }
+}
+
+function main(): void {
+  let xs = ["one"];
+  let made = seen(xs[0]);
+  made.next();
+  made.return();
+  xs.push("two");
+  made.next();
+}
+// case: finally_generator_outlives_what_it_loops_over
+// error: 'inner' doesn't live long enough
+function* seen(names: Ref<string[]>): Generator<i64> {
+  for (const name of names) {
+    console.log(name);
+    try {
+      yield 1;
+    } finally {
+      continue;
+    }
+  }
+}
+
+function main(): void {
+  const outer = ["outer"];
+  let made = seen(outer);
+  {
+    const inner = ["one", "two"];
+    made = seen(inner);
+    made.next();
+  }
+}
+// case: finally_generator_catches_beside_what_it_loops_over
+// error: 'inner' doesn't live long enough
+function fails(): void throws Error {
+  throw new Error("failed");
+}
+
+function* seen(names: Ref<string[]>): Generator<i64> {
+  for (const name of names) {
+    console.log(name);
+    try {
+      try {
+        yield 1;
+      } finally {
+        fails();
+      }
+    } catch (e) {
+      console.log("caught");
+    }
+  }
+}
+
+function main(): void {
+  const outer = ["outer"];
+  let made = seen(outer);
+  {
+    const inner = ["one", "two"];
+    made = seen(inner);
+    made.next();
+  }
+}
+// case: finally_cancelled_changes_what_a_loop_goes_on_with
+// error: cannot change 'xs'
+function* each(text: Ref<string>): Generator<i64> {
+  yield 1;
+  console.log(text);
+  yield 2;
+}
+
+async function work(): Promise<void> {
+  let xs = ["value".repeat(9)];
+  for (const n of each(xs[0])) {
+    console.log(n);
+    try {
+      while (true) await sleep(100);
+    } finally {
+      xs = [];
+      continue;
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: finally_cancelled_changes_what_a_loop_drops
+// error: cannot change 'xs'
+function* each(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+  } finally {
+    console.log(text);
+  }
+}
+
+async function work(): Promise<void> {
+  let xs = ["value".repeat(9)];
+  for (const n of each(xs[0])) {
+    console.log(n);
+    try {
+      while (true) await sleep(100);
+    } finally {
+      xs = [];
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}

@@ -6659,3 +6659,709 @@ function main(): void {
   held.add(v);
   held.zs = held.zs.slice();
 }
+// case: dispose_cancelled_reads_its_frame
+// expect: first
+// expect: second
+// expect: 1
+// expect: third
+// expect: done
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+async function local(): Promise<void> {
+  const text: string = "first";
+  using note = new Note(text);
+  await sleep(100);
+  console.log(note.text);
+}
+
+async function given(note: Note): Promise<void> {
+  await sleep(100);
+  console.log(note.text);
+}
+
+async function lends(): Promise<void> {
+  const text: string = "second";
+  await given(new Note(text));
+  console.log(text);
+}
+
+function* closing(text: Ref<string>): Generator<i64> {
+  try {
+    yield 1;
+    yield 2;
+  } finally {
+    console.log(text);
+  }
+}
+
+async function loops(): Promise<void> {
+  const text: string = "third";
+  for (const n of closing(text)) {
+    console.log(n);
+    await sleep(100);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([local(), sleep(10)]);
+  await Promise.race([lends(), sleep(10)]);
+  await Promise.race([loops(), sleep(10)]);
+  console.log("done");
+}
+// case: dispose_cancelled_newest_first
+// expect: c
+// expect: b
+// expect: a
+class Named {
+  constructor(public name: string) {}
+  [Symbol.dispose](): void {
+    console.log(this.name);
+  }
+}
+
+async function work(): Promise<void> {
+  using a = new Named("a");
+  using b = new Named("b");
+  {
+    using c = new Named("c");
+    await sleep(100);
+    console.log(a.name, b.name, c.name);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: dispose_after_what_it_reads_cancelled
+// error: 'v[...]' doesn't live long enough: 'note' still borrows it after its block ends
+// error: 'note' is dropped after that, and its '[Symbol.dispose]' may still read it
+// error: a task cancelled at this 'await' leaves from here
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+async function work(): Promise<void> {
+  const text: string = "outer";
+  let note = new Note(text);
+  {
+    const v = ["value".repeat(9)];
+    note = new Note(v[0]);
+    await sleep(100);
+    note = new Note(text);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: dispose_after_what_it_reads
+// error: 'v[...]' doesn't live long enough: 'note' still borrows it after its block ends
+// error: 'note' is dropped after that, and its '[Symbol.dispose]' may still read it
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+function main(): void {
+  const text: string = "outer";
+  let note = new Note(text);
+  {
+    const v = ["value".repeat(9)];
+    note = new Note(v[0]);
+  }
+}
+// case: dispose_after_what_it_reads_on_break
+// error: 'text' doesn't live long enough: 'note' still borrows it after its block ends
+// error: 'note' is dropped after that, and its '[Symbol.dispose]' may still read it
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+function main(): void {
+  const first: string = "first";
+  let note = new Note(first);
+  for (let i = 0; i < 3; i++) {
+    const text = `text ${i}`;
+    note = new Note(text);
+    if (i === 1) break;
+    note = new Note(first);
+  }
+}
+// case: dispose_replaced_before_what_it_reads_goes
+// expect: first
+// expect: caught
+// expect: text
+// expect: first
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+
+function fails(): void throws Error {
+  throw new Error("no");
+}
+
+function main(): void {
+  const first: string = "first";
+  let note = new Note(first);
+  {
+    const text = ["text"];
+    try {
+      note = new Note(text[0]);
+      fails();
+    } catch (e) {
+      console.log("caught");
+    }
+    note = new Note(first);
+  }
+}
+// case: dispose_reads_an_element_of_a_grown_array
+// error: cannot change 'zs' while 'note' borrows 'zs[...]' and is used later
+// error: 'note' is dropped at the end of its block, and its '[Symbol.dispose]' may still read 'zs[...]'
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+function main(): void {
+  let zs = ["a".repeat(30)];
+  const note = new Note(zs[0]);
+  for (let i = 0; i < 20; i++) zs.push("b".repeat(30));
+  console.log(zs.length);
+}
+// case: dispose_reads_a_part_a_call_gave
+// error: cannot change 'zs' while 'note' borrows 'zs' and is used later
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+function first(xs: Ref<string[]>): Ref<string> {
+  return xs[0]!;
+}
+function main(): void {
+  let zs = ["a".repeat(30)];
+  const note = new Note(first(zs));
+  zs.push("b".repeat(30));
+}
+// case: dispose_reads_a_narrowed_value_replaced
+// error: cannot change 'u' while 'note' borrows 'u' and is used later
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+function main(): void {
+  let u: string | i64 = "a".repeat(30);
+  if (typeof u === "string") {
+    const note = new Note(u);
+    u = 3;
+  }
+}
+// case: dispose_changes_what_an_older_disposer_reads
+// error: while 'log' borrows 'zs' mutably and is used later
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log(this.text);
+  }
+}
+class Log {
+  constructor(public lines: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    for (let i = 0; i < 20; i++) this.lines.push("end");
+  }
+}
+function first(xs: Ref<string[]>): Ref<string> {
+  return xs[0]!;
+}
+function main(): void {
+  const text = "text";
+  let zs = ["a".repeat(30)];
+  let note = new Note(text);
+  const log = new Log(zs);
+  note = new Note(first(zs));
+}
+// case: dispose_changes_a_whole_value_in_use
+// expect: two
+// expect: 2
+// expect: 3
+// expect: [ 'one', 'two', 'end' ]
+// expect: first
+// expect: 1
+// expect: 2
+class Log {
+  constructor(public lines: Mut<string[]>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    this.lines.push("end");
+    console.log(this.lines.length);
+  }
+}
+class Kept {
+  lines: string[] = [];
+  run(this: Mut<this>): void {
+    using log = new Log(this.lines);
+    this.lines.push("first");
+    console.log(this.lines[0]);
+    console.log(this.lines.length);
+  }
+}
+function main(): void {
+  let zs = ["one"];
+  {
+    using log = new Log(zs);
+    zs.push("two");
+    console.log(zs[1]);
+    console.log(zs.length);
+  }
+  console.log(zs);
+  let kept = new Kept();
+  kept.run();
+}
+// case: dispose_cancelled_reads_through_a_variable
+// error: 'v[...]' doesn't live long enough: 'z' still borrows it after its block ends
+// error: a task cancelled at this 'await' leaves from here
+class Show {
+  constructor(public all: Ref<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.all);
+  }
+}
+
+async function work(): Promise<void> {
+  let z: Ref<string>[] = [];
+  using shown = new Show(z);
+  try {
+    const v = ["value".repeat(9)];
+    z.push(v[0]);
+    await sleep(100);
+    z = [];
+  } finally {
+    console.log("ended");
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: dispose_cancelled_reads_what_a_loop_made
+// error: 'z' would keep borrowing this temporary
+// error: '[Symbol.dispose]' may still read it
+class Item {
+  constructor(public name: string) {}
+}
+
+class Show {
+  constructor(public all: Ref<Ref<string>[]>) {}
+  [Symbol.dispose](): void {
+    console.log(this.all);
+  }
+}
+
+async function work(): Promise<void> {
+  let z: Ref<string>[] = [];
+  using shown = new Show(z);
+  try {
+    for (const item of [new Item("item".repeat(9))]) {
+      z.push(item.name);
+      await sleep(100);
+      z = [];
+    }
+  } finally {
+    console.log("ended");
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}
+// case: dispose_in_a_call_of_what_a_race_lost
+// expect: closed value
+// expect: race over
+// expect: closed value
+// expect: any over
+// expect: closed value
+// expect: rejected
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+async function holding(text: Ref<string>): Promise<void> {
+  using note = new Note(text);
+  await sleep(500);
+}
+
+async function calling(): Promise<void> {
+  const text = "value".repeat(20);
+  await holding(text);
+}
+
+async function failing(): Promise<void> throws Error {
+  await sleep(10);
+  throw new Error("no");
+}
+
+async function main(): Promise<void> {
+  await Promise.race([calling(), sleep(10)]);
+  console.log("race over");
+  await Promise.any([calling(), sleep(10)]);
+  console.log("any over");
+  try {
+    await Promise.all([calling(), failing()]);
+  } catch (e) {
+    console.log("rejected");
+  }
+}
+// case: dispose_in_nested_calls_of_what_a_race_lost
+// expect: closed inner
+// expect: closed outer
+// expect: over
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+async function holding(text: Ref<string>): Promise<void> {
+  using note = new Note(text);
+  await sleep(500);
+}
+
+async function calling(): Promise<void> {
+  const outer = "outer".repeat(20);
+  using note = new Note(outer);
+  {
+    const inner = "inner".repeat(20);
+    await holding(inner);
+  }
+}
+
+async function main(): Promise<void> {
+  await Promise.race([calling(), sleep(10)]);
+  console.log("over");
+}
+// case: dispose_across_an_async_yield
+// expect: 1
+// expect: 2
+// expect: closed value
+// expect: 1
+// expect: closed value
+// expect: 1
+// expect: 2
+// expect: end
+// expect: closed value
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+async function* counted(): AsyncGenerator<i64> {
+  const text = "value".repeat(20);
+  using note = new Note(text);
+  yield 1;
+  yield 2;
+}
+
+async function step<G extends AsyncGenerator<i64>>(from: Mut<G>): Promise<void> {
+  const next = await from.next();
+  if (next.done === false) console.log(next.value);
+}
+
+async function main(): Promise<void> {
+  for await (const n of counted()) console.log(n);
+  for await (const n of counted()) {
+    console.log(n);
+    break;
+  }
+  let one = counted();
+  await step(one);
+  let moved = [one];
+  await step(moved[0]);
+  console.log("end");
+}
+// case: dispose_across_an_async_yield_is_not_copied
+// error: can't clone a 'Note', or a value holding one
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text);
+  }
+}
+
+async function* counted(): AsyncGenerator<i64> {
+  const text = "value".repeat(20);
+  using note = new Note(text);
+  yield 1;
+}
+
+async function main(): Promise<void> {
+  const all = [counted()];
+  const copies = all.clone();
+}
+// case: dispose_reads_a_tested_name_after_a_loop_using
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    using note = new Note(names[0]!);
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_const
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    const note = new Note(names[0]!);
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_else_if
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "none" }) {
+    total = 1;
+  } else if (held.item matches { kind: "named", names }) {
+    using note = new Note(names[0]!);
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_while
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    using note = new Note(names[0]!);
+    let i = 0;
+    while (i < 20_000_000) {
+      i++;
+      total += i % 3;
+    }
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_in_an_object
+// expect: 1
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    const pair = { note: new Note(names[0]!), count: 1 };
+    console.log(pair.count);
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
+// case: dispose_reads_a_tested_name_after_a_loop_in_an_array
+// expect: closed value
+// expect: end
+type Item = { kind: "named"; names: string[] } | { kind: "none" };
+
+class Note {
+  constructor(public text: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.text.slice(0, 5));
+  }
+}
+
+function item(): Item {
+  return { kind: "named", names: ["value".repeat(20)] };
+}
+
+async function work(): Promise<void> {
+  let total = 0;
+  const held = new Rc<{ item: Item }>({ item: item() });
+  if (held.item matches { kind: "named", names }) {
+    let notes: Note[] = [];
+    notes.push(new Note(names[0]!));
+    for (let i = 0; i < 20_000_000; i++) total += i % 3;
+  }
+}
+
+async function others(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await sleep(2);
+    let made: string[] = [];
+    for (let j = 0; j < 30; j++) made.push(String(j).repeat(20));
+  }
+}
+
+async function main(): Promise<void> {
+  const rest = spawn(others());
+  await spawn(work());
+  rest.abort();
+  console.log("end");
+}
