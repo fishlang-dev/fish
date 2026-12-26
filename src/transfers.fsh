@@ -45,6 +45,7 @@ import {
   C_TYPES,
   type CodegenHost,
   Hooks,
+  type Kept,
   Pad,
   RustGiven,
   cStructOf,
@@ -111,7 +112,7 @@ export class Transfers<H extends CodegenHost> {
     // A landing pad reads the statement's values back from slots: at -O0 on AArch64, LLVM loses
     // the second register of a two-register value carried into one. Each call stores them
     // again, since a value may reach it along a path no earlier store was on.
-    let held: { slot: string; type: Type }[] = [];
+    let held: Kept[] = [];
     for (let i: usize = 0; i < this.host.pending.length; i++) {
       const type = this.host.pending[i]!.type;
       if (!this.host.needsDrop(type)) continue;
@@ -123,7 +124,7 @@ export class Transfers<H extends CodegenHost> {
         this.host.emit(
           `store ${this.host.llvm(type)} ${this.host.pending[i]!.v}, ptr ${this.host.pending[i]!.slot!}`,
         );
-      held.push({ slot: this.host.pending[i]!.slot!, type });
+      held.push({ slot: this.host.pending[i]!.slot!, type, at: i });
     }
     const [ok, pad, caught] = [
       this.host.label(),
@@ -177,12 +178,43 @@ export class Transfers<H extends CodegenHost> {
     this.host.startBlock(ok);
   }
 
+  // Notes that the innermost scope's own value is made, from what is pending now if anything.
+  olderThanScope(this: Mut<this>): void {
+    this.host.scopes[this.host.scopes.length - 1]!.behind =
+      this.host.pending.length;
+  }
+
+  // Drops what an unwind leaves, newest first: what the scopes from `depth` inward own and, by
+  // `release`, which is given their range, the values pending from `kept` on.
+  unwound(
+    this: Mut<this>,
+    depth: usize,
+    kept: usize,
+    release: (cg: Mut<H>, from: usize, to: usize) => void,
+  ): void {
+    let older: usize[] = [];
+    for (const scope of this.host.scopes)
+      older.push(scope.behind ?? older.at(-1) ?? 0);
+    let end = this.host.scopes.length;
+    let top = this.host.pending.length;
+    for (let i = end; i > depth; i--) {
+      const from = Math.max(kept, older[i - 1]!);
+      if (from >= top) continue;
+      this.drop(i, end);
+      end = i;
+      release(this.host, from, top);
+      top = from;
+    }
+    this.drop(depth, end);
+    if (top > kept) release(this.host, kept, top);
+  }
+
   // A landing pad's work once it has caught the unwind: `hooks`, the statement's values `held`
-  // in their slots, every scope's variables, then the unwind goes on.
+  // in their slots and every scope's variables, newest first, then the unwind goes on.
   cleanup(
     this: Mut<this>,
     caught: string,
-    held: Ref<{ slot: string; type: Type }[]>,
+    held: Ref<Kept[]>,
     hooks: Ref<Hooks<H>>,
   ): void {
     const { padding, leavingNow } = this.host;
@@ -202,15 +234,15 @@ export class Transfers<H extends CodegenHost> {
     }
     hooks.after?.(this.host);
     hooks.unwound?.(this.host);
-    for (let i = held.length; i > 0; i--) {
-      const slot = held[i - 1]!.slot;
-      const type = held[i - 1]!.type;
-      if (this.host.cleared(slot, type)) continue;
-      const v = this.host.temp();
-      this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${slot}`);
-      this.host.dispose(v, type);
-    }
-    this.drop(0);
+    this.unwound(0, 0, (cg, from, to) => {
+      for (let i = held.length; i > 0; i--) {
+        const { slot, type, at } = held[i - 1]!.clone();
+        if (at < from || at >= to || cg.cleared(slot, type)) continue;
+        const v = cg.temp();
+        cg.emit(`${v} = load ${cg.llvm(type)}, ptr ${slot}`);
+        cg.dispose(v, type);
+      }
+    });
     this.host.padding = padding;
     this.host.leavingNow = leavingNow;
     if (kept !== "") {
@@ -2036,15 +2068,21 @@ export class Transfers<H extends CodegenHost> {
     }
   }
 
-  // Drops what the scopes from `depth` inward own, innermost and newest first, emptying each.
-  drop(this: Mut<this>, depth: usize): void {
+  // Drops what the scopes from `depth` inward, short of `end`, own, innermost and newest first,
+  // emptying each.
+  drop(
+    this: Mut<this>,
+    depth: usize,
+    end: usize = this.host.scopes.length,
+  ): void {
+    if (depth >= end) return;
     const sharing = !this.host.padSharing && !this.host.padding;
     if (sharing) {
       this.host.padSharing = true;
       this.host.sharedPad = "";
       this.host.sharedFrom = [];
     }
-    let reversed = this.host.scopes.slice(depth as i64);
+    let reversed = this.host.scopes.slice(depth as i64, end as i64);
     reversed.reverse();
     for (const scope of reversed) {
       let held = [...scope.held];
@@ -2071,10 +2109,12 @@ export class Transfers<H extends CodegenHost> {
     this.host.emit(
       `${caught} = phi { ptr, i32 } ${this.host.sharedFrom.join(", ")}`,
     );
-    let kept: { slot: string; type: Type }[] = [];
-    for (const p of this.host.pending)
-      if (this.host.needsDrop(p.type))
-        kept.push({ slot: p.slot!, type: p.type });
+    let kept: Kept[] = [];
+    for (let at: usize = 0; at < this.host.pending.length; at++) {
+      const type = this.host.pending[at]!.type;
+      if (this.host.needsDrop(type))
+        kept.push({ slot: this.host.pending[at]!.slot!, type, at });
+    }
     const none = new Hooks<H>(undefined, undefined);
     this.cleanup(caught, kept, none);
     this.host.startBlock(go);

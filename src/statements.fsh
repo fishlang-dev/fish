@@ -1647,10 +1647,8 @@ export class Statements<H extends CodegenHost> {
         this.host.pending.splice(this.host.floor as i64);
         for (const [via, body] of entries) {
           this.host.startBlock(via);
-          for (const p of held) {
-            const v = this.transfers().released(p);
-            this.dispose(v, p.type);
-          }
+          for (const p of held) this.host.pending.push({ ...p });
+          this.transfers().settle();
           this.host.emit(`br label %${body}`);
         }
         let iAt2: usize = 0;
@@ -2016,6 +2014,7 @@ export class Statements<H extends CodegenHost> {
       at = read.at;
       whole = read.whole;
     }
+    this.transfers().olderThanScope();
     const result = wanted ? this.host.typeAt(e) : undefined;
     const keptSlot =
       kept !== undefined &&
@@ -2158,6 +2157,7 @@ export class Statements<H extends CodegenHost> {
       this.transfers().own(at, type);
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
     } else subject = this.host.value(e.expr, false);
+    this.transfers().olderThanScope();
     const [slot, done, result] = [
       this.host.alloca("i1"),
       this.host.label(),
@@ -2557,6 +2557,7 @@ export class Statements<H extends CodegenHost> {
     const part2 = this.host.loc(local).type;
     const line = `store ${this.host.llvm(part2)} ${this.transfers().owned(e.value)}, ptr ${this.slot(local)}`;
     this.host.emit(line);
+    this.transfers().olderThanScope();
     const mark = this.host.pending.length;
     const type = this.host.typeAt(e);
     let v: string | undefined = undefined;

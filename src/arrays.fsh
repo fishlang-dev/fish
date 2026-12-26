@@ -21,7 +21,13 @@ import {
   readsFrom,
 } from "./typing.fsh";
 import { isDyn } from "./context.fsh";
-import { type CodegenHost, exprKey, unwrappedConsume, Hooks } from "./emit.fsh";
+import {
+  type CodegenHost,
+  exprKey,
+  unwrappedConsume,
+  Hooks,
+  NEWEST,
+} from "./emit.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
@@ -203,7 +209,7 @@ export class Arrays<H extends CodegenHost> {
     type: ArrayType,
   ): string {
     const out = this.host.alloca(ARRAY);
-    this.host.scopes.push({ transient: false, held: [] });
+    this.host.scopes.push({ transient: false, behind: NEWEST, held: [] });
     this.transfers().own(out, type);
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
     for (const x of written.elements) {
@@ -366,7 +372,7 @@ export class Arrays<H extends CodegenHost> {
     const target = this.host.callOf(callback)!;
     // The callback and what the loop builds are owned by a scope of their own, so a panic part
     // way drops them.
-    this.host.scopes.push({ transient: false, held: [] });
+    this.host.scopes.push({ transient: false, behind: NEWEST, held: [] });
     const env = this.host.alloca(this.host.llvm(closure));
     this.transfers().own(env, closure);
     const line = `store ${this.host.llvm(closure)} ${this.transfers().owned(callback)}, ptr ${env}`;
