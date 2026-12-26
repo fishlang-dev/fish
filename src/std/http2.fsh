@@ -7,9 +7,9 @@ type __h2Text = { value: string; size: i64; next: usize };
 // how many streams are being answered. opened is when the peer last widened a window, answered when
 // the last answer ended, wait serve's writeTimeout, and ready how many answers have all their bytes at
 // hand. unasked is how many body bytes went out since the last PING, asked how many PINGs did, and
-// heard how many the client answered, which it does once it has read what came before them. leaving
-// is when the client said it is going, or 0, and writing when the write under way began, 0 between
-// writes and -1 after the last.
+// heard how many the client answered, which it does once it has read what came before them. ending
+// is held by the stream whose last DATA frame is being sent. leaving is when the client said it is
+// going, or 0, and writing when the write under way began, 0 between writes and -1 after the last.
 type __h2State = {
   windows: Lock<Map<i64, i64>>;
   frame: Atomic<i64>;
@@ -20,6 +20,7 @@ type __h2State = {
   wait: i64;
   ready: Atomic<i64>;
   unasked: Atomic<i64>;
+  ending: Semaphore;
   asked: Atomic<i64>;
   heard: Atomic<i64>;
   leaving: Atomic<i64>;
@@ -663,9 +664,11 @@ class Http2 {
     });
   }
 
-  // Writes what a connection's streams queue, in order, so frames never interleave. A write that
-  // fails, or takes the client longer than serve's writeTimeout to read, ends the writing, though
-  // what is queued is still taken so no sender waits.
+  // Writes what a connection's streams queue, in order, so frames never interleave. Small frames
+  // queued by the time one is taken go out in the same write, since each write is a packet of its
+  // own, though nothing waits for more to come. A write holds no more than one full frame, which is
+  // what serve's writeTimeout gives the client time to read. One that fails, or takes longer, ends
+  // the writing, though what is queued is still taken so no sender waits.
   static async writer(
     conn: TcpStream,
     out: Channel<u8[]>,
@@ -673,16 +676,31 @@ class Http2 {
     gone: AbortController,
   ): Promise<void> {
     let failed = false;
+    // Taken from the queue with no room left for it in the last write.
+    let next: u8[] = [];
     while (true) {
-      const frame = await out.receive();
-      if (frame === null) {
-        state.writing.store(-1);
-        return;
+      let frames = next.splice(0);
+      if (frames.length === 0) {
+        const frame = await out.receive();
+        if (frame === null) {
+          state.writing.store(-1);
+          return;
+        }
+        frames = frame;
       }
       if (failed) continue;
+      while (frames.length < 16393) {
+        const more = out.tryReceive();
+        if (more === null) break;
+        if (frames.length + more.length > 16393) {
+          next = more;
+          break;
+        }
+        Http1.append(frames, more);
+      }
       state.writing.store(nowMs());
       try {
-        await Http1.writeWithin(conn, frame, state.wait);
+        await Http1.writeWithin(conn, frames, state.wait);
         state.writing.store(0);
       } catch (e) {
         state.writing.store(0);
@@ -725,6 +743,9 @@ class Http2 {
   // Sends bytes as DATA frames within the peer's windows for the connection and the stream,
   // waiting while either is shut. False once the stream was reset, the connection went, or the
   // client let serve's writeTimeout pass without widening any window, which resets the stream.
+  // With end the last frame ends the stream, giving false too, unless a PING is due before the end,
+  // which is then left to finish. One stream at a time decides that, counting its bytes before the
+  // next looks, or many ending at once would each find too few for a PING.
   // ponytail: a shut window is polled every millisecond; a waker per stream would wake at once.
   static async data(
     out: Ref<Channel<u8[]>>,
@@ -745,7 +766,8 @@ class Http2 {
     while (at < n) {
       if (gone.aborted) return false;
       const most = state.frame.load();
-      const want = n - at < most ? n - at : most;
+      const left = n - at;
+      const want = left < most ? left : most;
       const take = state.windows.update((w): i64 => {
         const c = w.get(0);
         const s = w.get(id);
@@ -781,11 +803,18 @@ class Http2 {
       chunk.reserve(take);
       for (let i = at; i < at + take; i++) chunk.push(payload[i as usize]);
       at += take;
-      const sent = await Http2.queue(
-        out,
-        Http2.frame(0, at === n && end ? 1 : 0, id, chunk),
-        gone,
-      );
+      if (end && at === n) {
+        const _turn = await state.ending.acquire();
+        if (state.unasked.load() + take < 65536) {
+          // Closed first, as finish does, and not ended after a reset sent while this waited.
+          if (state.windows.update((w) => w.delete(id))) {
+            await Http2.queue(out, Http2.frame(0, 1, id, chunk), gone);
+            state.unasked.add(take);
+          }
+          return false;
+        }
+      }
+      const sent = await Http2.queue(out, Http2.frame(0, 0, id, chunk), gone);
       if (!sent) return false;
       state.unasked.add(take);
     }
@@ -934,6 +963,7 @@ class Http2 {
       wait: limits.writeTimeout,
       ready: new Atomic(0),
       unasked: new Atomic(0),
+      ending: new Semaphore(1),
       asked: new Atomic(0),
       heard: new Atomic(0),
       leaving: new Atomic(0),
@@ -1642,8 +1672,10 @@ class Http2 {
         await Http2.queue(out, Http2.reset(id, 2), gone);
       }
     } else if (started && !empty) {
-      const sent = await Http2.data(out, state, id, res.__bytes(), false, gone);
-      if (sent) await Http2.finish(out, state, id, res, gone);
+      const body = res.__bytes();
+      const ends = res.__trailers() === null;
+      const open = await Http2.data(out, state, id, body, ends, gone);
+      if (open) await Http2.finish(out, state, id, res, gone);
     }
     if (ready) state.ready.sub(1);
     Http2.answered(state, id);
