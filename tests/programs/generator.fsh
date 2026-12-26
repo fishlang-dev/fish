@@ -3024,3 +3024,783 @@ function main(): void {
   let some = walk(r.clone());
   some.next();
 }
+// case: generator_changes_what_it_yielded
+// error: error[E0203]: cannot change 'xs' once a 'yield' has given out a reference into 'xs[...]', which the caller may keep
+// error: a reference into 'xs[...]' is given out here
+function* each(xs: Mut<string[]>): Generator<Ref<string>> {
+  yield xs[0];
+  xs.pop();
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let kept: Ref<string>[] = [];
+  for (const s of each(xs)) kept.push(s);
+  console.log(kept[0]);
+}
+// case: generator_changes_what_it_yielded_on_an_earlier_pass
+// error: error[E0203]: cannot change 'xs' once a 'yield' has given out a reference into 'xs[...]', which the caller may keep
+function* each(xs: Mut<string[]>): Generator<Ref<string>> {
+  for (let i = 0; i < 2; i++) {
+    xs.push("more");
+    yield xs[0];
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let kept: Ref<string>[] = [];
+  for (const s of each(xs)) kept.push(s);
+  console.log(kept[0]);
+}
+// case: generator_changes_what_it_yielded_through_a_call
+// error: once a 'yield' has given out a reference into 'xs'
+function refill(xs: Mut<string[]>): Ref<string> {
+  xs.pop();
+  return xs[0];
+}
+
+function* each(xs: Mut<string[]>): Generator<Ref<string>> {
+  for (let i = 0; i < 2; i++) yield refill(xs);
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let kept: Ref<string>[] = [];
+  for (const s of each(xs)) kept.push(s);
+  console.log(kept[0]);
+}
+// case: generator_changes_what_it_yielded_in_a_nested_function
+// error: once a 'yield' has given out a reference into 'xs[...]'
+function* each(xs: Mut<string[]>): Generator<Ref<string>> {
+  function clear(): void {
+    xs.pop();
+  }
+  yield xs[0];
+  clear();
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let kept: Ref<string>[] = [];
+  for (const s of each(xs)) kept.push(s);
+  console.log(kept[0]);
+}
+// case: generator_changes_what_a_delegate_yielded
+// error: once a 'yield' has given out a reference into 'xs
+function* inner(xs: Ref<string[]>): Generator<Ref<string>> {
+  yield xs[0];
+}
+
+function* each(xs: Mut<string[]>): Generator<Ref<string>> {
+  yield* inner(xs);
+  xs.pop();
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let kept: Ref<string>[] = [];
+  for (const s of each(xs)) kept.push(s);
+  console.log(kept[0]);
+}
+// case: generator_changes_what_it_yielded_in_a_catch
+// error: error[E0203]: cannot change 'xs' once a 'yield' has given out a reference into 'xs[...]', which the caller may keep
+function* each(xs: Mut<string[]>): Generator<Ref<string>> {
+  try {
+    yield xs[0];
+    if (xs.length > 0) throw new Error("no");
+  } catch (_e) {
+    xs.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let kept: Ref<string>[] = [];
+  for (const s of each(xs)) kept.push(s);
+  console.log(kept[0]);
+}
+// case: generator_changes_what_it_yielded_in_a_finally
+// error: once a 'yield' has given out a reference into 'xs[...]'
+function* each(xs: Mut<string[]>): Generator<Ref<string>> {
+  try {
+    yield xs[0];
+  } finally {
+    xs.pop();
+  }
+}
+
+function main() {
+  let xs = ["one", "two"];
+  let kept: Ref<string>[] = [];
+  for (const s of each(xs)) kept.push(s);
+  console.log(kept[0]);
+}
+// case: generator_changes_what_a_yielded_object_holds
+// error: error[E0203]: cannot change 'xs' once a 'yield' has given out a reference into 'xs[...]', which the caller may keep
+function* each(xs: Mut<string[]>): Generator<{ s: Ref<string> }> {
+  yield { s: xs[0] };
+  xs.pop();
+}
+
+function main() {
+  let xs = ["one"];
+  let kept = [...each(xs)];
+  console.log(kept[0].s);
+}
+// case: generator_method_changes_what_it_yielded
+// error: once a 'yield' has given out a reference into 'this.rows[...]'
+class Table {
+  rows = ["one"];
+  drop(this: Mut<this>): void {
+    this.rows.pop();
+  }
+  *each(this: Mut<this>): Generator<Ref<string>> {
+    yield this.rows[0];
+    this.drop();
+  }
+}
+
+function main() {
+  let t = new Table();
+  for (const s of t.each()) console.log(s);
+}
+// case: generator_of_any_type_changes_what_it_yielded
+// error: error[E0203]: cannot change 'xs' once a 'yield' has given out a reference into 'xs[...]', which the caller may keep
+function* each<T>(xs: Mut<T[]>): Generator<Ref<T>> {
+  yield xs[0];
+  xs.pop();
+}
+
+function main() {
+  let xs = ["one"];
+  for (const s of each(xs)) console.log(s);
+}
+// case: generator_replaces_the_member_it_yielded
+// error: error[E0203]: cannot change 'u.v' once a 'yield' has given out a reference into 'u.v'
+type U = { v: string | string[] };
+
+function* each(u: Mut<U>): Generator<Ref<string>> {
+  if (typeof u.v === "string") yield u.v;
+  u.v = ["two"];
+}
+
+function main() {
+  let u: U = { v: "one" };
+  for (const s of each(u)) console.log(s);
+}
+// case: generator_yields_the_same_mutable_reference_twice
+// expect: 0
+function* each(xs: Mut<string[]>): Generator<Mut<string[]>> {
+  yield xs;
+  yield xs;
+}
+
+function main() {
+  let xs = ["one"];
+  for (const s of each(xs)) s.pop();
+  console.log(xs.length);
+}
+// case: generator_changes_what_no_yielded_reference_needs
+// expect: one two
+// expect: 2 4
+// expect: ann bo
+// expect: 2 1
+// expect: 3
+// expect: end
+// expect: 1
+// expect: 2
+class Row {
+  tags: string[] = [];
+  seen = 0;
+  constructor(public name: string) {}
+}
+
+type State = { rows: Row[]; count: i64; log: string[] };
+
+function* fresh(xs: Mut<string[]>): Generator<Ref<string>> {
+  xs.push("two");
+  for (let i: usize = 0; i < xs.length; i++) yield xs[i];
+}
+
+function* counted(c: Mut<{ n: i64 }>, xs: Ref<string[]>): Generator<Ref<string>> {
+  for (let i: usize = 0; i < xs.length; i++) {
+    c.n += 1;
+    yield xs[i];
+    c.n += 1;
+  }
+}
+
+function* logged(s: Mut<State>): Generator<Ref<Row>> {
+  for (const r of s.rows) {
+    s.count += 1;
+    s.log.push(r.name.clone());
+    yield r;
+  }
+  s.log.pop();
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+
+function* drain(xs: Mut<string[]>): Generator<string> {
+  while (xs.length > 0) yield xs.pop()!;
+}
+
+type Count = { n: i64 };
+
+function* counting(c: Mut<Count>): Generator<Ref<i64>> {
+  for (let i = 0; i < 2; i++) {
+    c.n += 1;
+    yield c.n;
+  }
+}
+
+function* early(xs: Mut<string[]>): Generator<Ref<string>> {
+  if (xs.length > 0) {
+    yield xs[0];
+    return;
+  }
+  xs.push("end");
+  yield xs[0];
+}
+
+function main() {
+  let xs = ["one"];
+  const all = [...fresh(xs)];
+  console.log(all[0], all[1]);
+  let c = { n: 0 };
+  const some = Array.from(counted(c, xs));
+  console.log(some.length, c.n);
+  let s: State = { rows: [new Row("ann"), new Row("bo")], count: 0, log: [] };
+  let names: Ref<string>[] = [];
+  for (const r of logged(s)) names.push(r.name);
+  console.log(names[0], names[1]);
+  console.log(s.count, s.log.length);
+  for (const r of each(s.rows)) r.tags.push("x");
+  console.log([...drain(xs)].length + s.rows[1].tags.length as usize);
+  for (const e of early(xs)) console.log(e);
+  let count: Count = { n: 0 };
+  for (const n of counting(count)) console.log(n);
+}
+
+// case: mutable_reference_used_after_the_next_one
+// error: error[E0203]: cannot resume 'it' while 'a' is still used, because the generator may give out the same mutable reference again
+// error: what 'it' gave out here may be a mutable reference
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  let it = each(rows);
+  let a = it.next();
+  let b = it.next();
+  if (a.done === false && b.done === false) {
+    const tag: Ref<string> = a.value.tags[0];
+    b.value.tags.pop();
+    console.log(tag);
+  }
+}
+
+// case: mutable_reference_in_an_object_used_after_the_next_one
+// error: error[E0203]: cannot resume 'it' while 'a' is still used, because the generator may give out the same mutable reference again
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function* boxes(rows: Mut<Row[]>): Generator<{ row: Mut<Row> }> {
+  while (rows.length > 0) yield { row: rows[0] };
+}
+function main() {
+  let rows = [new Row("a")];
+  let it = boxes(rows);
+  let a = it.next();
+  let b = it.next();
+  if (a.done === false && b.done === false) {
+    const tag: Ref<string> = a.value.row.tags[0];
+    b.value.row.tags.pop();
+    console.log(tag);
+  }
+}
+
+// case: optional_mutable_reference_used_after_the_next_one
+// error: error[E0203]: cannot resume 'it' while 'a' is still used, because the generator may give out the same mutable reference again
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function* maybe(rows: Mut<Row[]>): Generator<Mut<Row> | null> {
+  while (rows.length > 0) yield rows[0];
+}
+function main() {
+  let rows = [new Row("a")];
+  let it = maybe(rows);
+  let a = it.next();
+  let b = it.next();
+  if (a.done === false && b.done === false) {
+    if (a.value !== null && b.value !== null) {
+      const tag: Ref<string> = a.value.tags[0];
+      b.value.tags.pop();
+      console.log(tag);
+    }
+  }
+}
+
+// case: mutable_reference_used_after_a_loop_over_the_rest
+// error: error[E0203]: cannot resume 'it' while 'tag' is still used, because the generator may give out the same mutable reference again
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  let it = each(rows);
+  let a = it.next();
+  if (a.done === false) {
+    const tag: Ref<string> = a.value.tags[0];
+    for (const r of it) r.tags.pop();
+    console.log(tag);
+  }
+}
+
+// case: mutable_reference_used_after_passing_its_generator_on
+// error: error[E0203]: cannot resume 'it' while 'a' is still used, because the generator may give out the same mutable reference again
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function step<G extends Generator<Mut<Row>>>(g: Mut<G>): void {
+  const r = g.next();
+  if (r.done === false) r.value.tags.pop();
+}
+function main() {
+  let rows = [new Row("a")];
+  let it = each(rows);
+  let a = it.next();
+  step(it);
+  if (a.done === false) console.log(a.value.tags[0]);
+}
+
+// case: mutable_reference_used_after_the_next_one_of_a_field
+// error: error[E0203]: cannot resume 'h.it' while 'a' is still used, because the generator may give out the same mutable reference again
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  let h = { it: each(rows) };
+  let a = h.it.next();
+  let b = h.it.next();
+  if (a.done === false && b.done === false) {
+    const tag: Ref<string> = a.value.tags[0];
+    b.value.tags.pop();
+    console.log(tag);
+  }
+}
+
+// case: mutable_reference_used_after_the_next_one_of_a_method
+// error: error[E0203]: cannot resume 'it' while 'a' is still used, because the generator may give out the same mutable reference again
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+class Table {
+  rows: Row[] = [new Row("a")];
+  *all(this: Mut<this>): Generator<Mut<Row>> {
+    while (this.rows.length > 0) yield this.rows[0];
+  }
+}
+function main() {
+  let rows = [new Row("a")];
+  let table = new Table();
+  let it = table.all();
+  let a = it.next();
+  let b = it.next();
+  if (a.done === false && b.done === false) {
+    const tag: Ref<string> = a.value.tags[0];
+    b.value.tags.pop();
+    console.log(tag);
+  }
+}
+
+// case: mutable_reference_used_after_the_next_one_of_a_delegate
+// error: error[E0203]: cannot resume 'it' while 'a' is still used, because the generator may give out the same mutable reference again
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function* all(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  yield* each(rows);
+}
+function main() {
+  let rows = [new Row("a")];
+  let it = all(rows);
+  let a = it.next();
+  let b = it.next();
+  if (a.done === false && b.done === false) {
+    const tag: Ref<string> = a.value.tags[0];
+    b.value.tags.pop();
+    console.log(tag);
+  }
+}
+
+// case: generator_yields_two_of_the_mutable_references_it_is_given
+// error: error[E0203]: cannot resume 'g' while 'a' is still used, because the generator may give out the same mutable reference again
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function* pairs(it: Generator<Mut<Row>>): Generator<[Mut<Row>, Mut<Row>]> {
+  let g = it;
+  while (true) {
+    let a = g.next();
+    let b = g.next();
+    if (a.done === true || b.done === true) return;
+    yield [a.value, b.value];
+  }
+}
+function main() {
+  let rows = [new Row("a")];
+  for (const [a, b] of pairs(each(rows))) {
+    const tag: Ref<string> = a.tags[0];
+    b.tags.pop();
+    console.log(tag);
+  }
+}
+
+// case: loop_keeps_a_mutable_reference_past_its_pass
+// error: error[E0203]: cannot keep a mutable reference this 'for...of' loop is given in 'kept' past its pass
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  let kept: Mut<Row>[] = [];
+  for (const r of each(rows)) kept.push(r);
+  console.log(kept.length);
+}
+
+// case: loop_keeps_a_part_of_a_mutable_reference_past_its_pass
+// error: error[E0203]: cannot keep a mutable reference this 'for...of' loop is given in 'kept' past its pass
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  let kept: Ref<string> | null = null;
+  for (const r of each(rows)) {
+    if (kept !== null) console.log(kept);
+    kept = r.tags[0];
+  }
+}
+
+// case: loop_over_a_class_keeps_a_mutable_reference_past_its_pass
+// error: error[E0203]: cannot keep a mutable reference this 'for...of' loop is given in 'kept' past its pass
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+class View {
+  constructor(private rows: Mut<Row[]>) {}
+  *[Symbol.iterator](this: Mut<this>): Generator<Mut<Row>> {
+    while (this.rows.length > 0) yield this.rows[0];
+  }
+}
+function main() {
+  let rows = [new Row("a")];
+  let kept: Ref<string>[] = [];
+  let view = new View(rows);
+  for (const r of view) {
+    r.tags.pop();
+    if (kept.length > 0) console.log(kept[0]);
+    else kept.push(r.name);
+  }
+}
+
+// case: generic_function_collects_mutable_references
+// error: error[E0203]: cannot keep a mutable reference this 'for...of' loop is given in 'out' past its pass
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function collect<T>(items: Iterable<T>): usize {
+  let out: T[] = [];
+  for (const x of items) out.push(x);
+  return out.length;
+}
+function main() {
+  let rows = [new Row("a")];
+  console.log(collect(each(rows)));
+}
+
+// case: array_from_of_mutable_references
+// error: error[E0203]: cannot collect the mutable references a generator gives
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  let kept = Array.from(each(rows));
+  console.log(kept.length);
+}
+
+// case: spread_of_mutable_references
+// error: error[E0203]: cannot collect the mutable references a generator gives
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  let kept = [...each(rows)];
+  console.log(kept.length);
+}
+
+// case: to_array_of_mutable_references
+// error: error[E0203]: cannot collect the mutable references a generator gives
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  let kept = each(rows).toArray();
+  console.log(kept.length);
+}
+
+// case: push_spread_of_mutable_references
+// error: error[E0203]: cannot collect the mutable references a generator gives
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  let kept: Mut<Row>[] = [];
+  kept.push(...each(rows));
+  console.log(kept.length);
+}
+
+// case: chunk_of_mutable_references
+// error: error[E0203]: cannot collect the mutable references a generator gives
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a")];
+  for (const two of each(rows).chunk(2)) console.log(two.length);
+}
+
+// case: generator_yields_a_part_of_a_mutable_reference_it_is_given
+// error: error[E0203]: cannot yield a reference into what another generator gave as a mutable reference
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function* tags(it: Generator<Mut<Row>>): Generator<Ref<string>> {
+  for (const r of it) yield r.tags[0];
+}
+function main() {
+  let rows = [new Row("a")];
+  let kept: Ref<string>[] = [];
+  for (const tag of tags(each(rows))) kept.push(tag);
+  console.log(kept[0]);
+}
+
+// case: generator_passes_mutable_references_on
+// expect: 15 15
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function* twice(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  yield* each(rows);
+  yield* each(rows);
+}
+function* named(it: Generator<Mut<Row>>): Generator<Mut<Row>> {
+  for (const r of it) if (r.name !== "") yield r;
+}
+function* stepped(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  let it = each(rows);
+  while (true) {
+    let r = it.next();
+    if (r.done === true) return;
+    yield r.value;
+  }
+}
+function* same<T>(items: Iterable<T>): Generator<T> {
+  for (const x of items) yield x;
+}
+function* odd(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let i: usize = 0; i < rows.length; i++) {
+    if (i % 2 === 0) yield rows[i];
+    else if (rows[i].n > 0) yield rows[i];
+  }
+}
+function main() {
+  let rows = [new Row("a"), new Row("b")];
+  for (const r of twice(rows)) r.n += 1;
+  for (const r of named(each(rows))) r.n += 1;
+  for (const r of stepped(rows)) r.n += 1;
+  for (const r of same(each(rows))) r.n += 1;
+  for (const r of odd(rows)) r.n += 1;
+  for (const r of Iterator.from(each(rows))) r.n += 1;
+  let it = each(rows);
+  while (true) {
+    let r = it.next();
+    if (r.done === true) break;
+    r.value.n += 1;
+  }
+  console.log(rows[0].n, rows[1].n);
+}
+
+// case: helpers_over_mutable_references
+// expect: 3 4
+// expect: [ 3, 4, 3, 4 ]
+// expect: 14
+// expect: a
+// expect: 6 6
+// expect: 8 0
+class Row {
+  tags: string[] = ["first"];
+  n = 0;
+  constructor(public name: string) {}
+}
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (let k = 0; k < 2; k++)
+    for (let i: usize = 0; i < rows.length; i++) yield rows[i];
+}
+function main() {
+  let rows = [new Row("a"), new Row("b")];
+  for (const r of each(rows).take(3)) r.n += 1;
+  for (const r of each(rows).drop(2)) r.n += 1;
+  for (const [i, r] of each(rows).withIndex()) if (i > 2) r.n += 2;
+  console.log(rows[0].n, rows[1].n);
+  console.log(
+    each(rows)
+      .map((r) => r.n)
+      .toArray(),
+  );
+  console.log(each(rows).reduce((sum, r) => sum + r.n, 0));
+  for (const name of each(rows)
+    .take(1)
+    .flatMap((r) => [r.name.clone()]))
+    console.log(name);
+  each(rows).forEach((r) => {
+    r.n = 6;
+  });
+  console.log(rows[0].n, rows[1].n);
+  let others = [new Row("c")];
+  for (const [a, b] of each(rows).zip(each(others))) {
+    a.n += 1;
+    b.n = 0;
+  }
+  console.log(rows[0].n + 1, others[0].n);
+}

@@ -3393,6 +3393,18 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is dropped after that, and its '[Symbol.dispose]' may still read it; declare '{0}' after what it reads",
   "moves.readByFinally":
     "'{0}' is dropped after that, and a 'finally' in a generator it holds may still read it; declare '{0}' after what it reads",
+  "moves.changesYielded":
+    "cannot change '{0}' once a 'yield' has given out a reference into '{1}', which the caller may keep; yield an owned value, as '.clone()' gives, or make every change before the first 'yield'",
+  "moves.resumes":
+    "cannot resume '{0}' while {1} is still used, because the generator may give out the same mutable reference again; finish with {1} first, or take the references one at a time in a 'for...of' loop",
+  "moves.loopResumes":
+    "cannot keep a mutable reference this 'for...of' loop is given in {1} past its pass, because the generator may give out the same one again; use it within the pass, or keep its index and borrow the element after the loop",
+  "moves.collectsMut":
+    "cannot collect the mutable references a generator gives, because it may give the same one again; use each in a 'for...of' loop, or collect indexes and borrow the elements by them",
+  "moves.yieldedFromMut":
+    "cannot yield a reference into what another generator gave as a mutable reference, because the caller may keep it while that generator gives the same one again; yield an owned value, as '.clone()' gives, or the mutable reference itself",
+  "moves.resumedGave": "what '{0}' gave out here may be a mutable reference",
+  "moves.yieldedHere": "a reference into '{0}' is given out here",
   "moves.referenceAtYield":
     "a reference into '{0}' is still in use at this 'yield'; a generator's variables move with it between 'next()' calls, so let the reference end before the yield",
   "moves.referenceAtYieldStar":

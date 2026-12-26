@@ -6432,6 +6432,11 @@ export class Interop<C extends Context> {
         callee.object.start,
         callee.object.end,
       );
+    if (
+      (name === "toArray" || name === "chunk") &&
+      this.typing().holdsMut(yields)
+    )
+      throw catalogued("E0203", "moves.collectsMut", [], e.start, e.end);
     this.ctx.exprsState.once.add(callee.object.id);
     const counted = name === "take" || name === "drop" || name === "chunk";
     const bare = name === "toArray" || name === "withIndex";
