@@ -8563,20 +8563,28 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // The caller may keep a yielded shared reference past the next resume, so what it points into stays
-  // lent for the rest of the body. It lets go of a mutable one first, as `resuming` checks.
+  // lent for the rest of the body. It lets go of a mutable one first, as `resuming` checks, but may
+  // change what that refers to until then, so nothing used after the `yield` may borrow it.
+  /** @throws {CompileError} */
   private giveOut(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     e: Ref<Expr>,
   ): void {
     const type = this.coercions.get(e.id) ?? cx.instance.types.get(e)!;
-    if (
-      this.state === null ||
-      !cx.tables.typing.holdsRef(type) ||
-      cx.tables.typing.holdsMut(type)
-    )
-      return;
+    if (this.state === null || !cx.tables.typing.holdsRef(type)) return;
     const holder = this.temporaryHolder(cx, SYNTHETIC * 6 + e.id, type);
+    if (cx.tables.typing.holdsMut(type)) {
+      const before = join(this.state, null);
+      this.gathering = true;
+      try {
+        this.hold(cx, holder, e);
+      } finally {
+        this.gathering = false;
+      }
+      this.state = before;
+      return;
+    }
     const given = this.lentBy(cx, holder, e, false);
     if (this.state === null) return;
     let i: usize = 0;
