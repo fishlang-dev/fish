@@ -927,9 +927,9 @@ function main() {
   console.log(comptime both());
 }
 // case: comptime_union_equality
-// expect: other five n y false true
-// expect: other five n y false true
-// Comparing a union compares its member first, at comptime as at run time.
+// expect: five five y y true true
+// expect: five five y y true true
+// Numbers of different kinds in a union are equal by value, at comptime as at run time.
 function small(): u8 { return 5; }
 function big(): i64 { return 5; }
 function sw(x: u8 | i64): string { switch (x) { case 5: return "five"; default: return "other"; } }
@@ -938,21 +938,21 @@ function nul(x: u8 | i64 | null): string { const d: i64 = 5; return `${(x ?? d) 
 function all(): string { return `${sw(small())} ${sw(big())} ${eqLit(small())} ${eqLit(big())} ${nul(small())} ${nul(null)}`; }
 function main() { console.log(all()); console.log(comptime all()); }
 // case: comptime_union_fields
-// expect: false false false false false false false
-// expect: false false false false false false false
-// A union field of an object keeps its member when the object is baked.
-function small(): u8 { return 5; }
-function kind(x: u8 | i64): string { const b: i64 = 5; return `${x === b}`; }
-type Rec = { v: u8 | i64 };
-type Outer = { r: Rec; vs: (u8 | i64)[] };
-class Holder { v: u8 | i64; constructor() { this.v = small(); } }
-enum Box { Of(u8 | i64) }
+// expect: true true true true true true true
+// expect: true true true true true true true
+// A union field of an object keeps its member when the object is baked: an f32's 0.1 isn't an f64's.
+function small(): f32 { return 0.1; }
+function kind(x: f32 | f64): string { const near: f32 = 0.1; const wide: f64 = 0.1; return `${x === near && x !== wide}`; }
+type Rec = { v: f32 | f64 };
+type Outer = { r: Rec; vs: (f32 | f64)[] };
+class Holder { v: f32 | f64; constructor() { this.v = small(); } }
+enum Box { Of(f32 | f64) }
 function a(): Rec { return { v: small() }; }
 function b(): Rec { const r: Rec = { v: small() }; return r; }
 function c(): Holder { return new Holder(); }
 function d(): Outer { return { r: { v: small() }, vs: [small()] }; }
 function e(): Box { return Box.Of(small()); }
-function f(): Rec { let r: Rec = { v: 0 as i64 }; r.v = small(); return r; }
+function f(): Rec { let r: Rec = { v: 0.5 as f64 }; r.v = small(); return r; }
 function eb(x: Box): string { return match (x) { case Box.Of(v) => kind(v) }; }
 function main() {
   console.log(kind(a().v), kind(b().v), kind(c().v), kind(d().r.v), kind(d().vs[0]), eb(e()), kind(f().v));
@@ -960,19 +960,19 @@ function main() {
   console.log(kind(A.v), kind(B.v), kind(C.v), kind(D.r.v), kind(D.vs[0]), eb(E), kind(F.v));
 }
 // case: comptime_union_member
-// expect: false true true false
-// expect: false true true false
+// expect: true true true false
+// expect: true true true false
 // A value entering a union keeps the member its type says, at comptime as at run time.
 function mk(): u8 | i64 { const v: u8 = 5; return v; }
-function mkf(): f32 | f64 { const v: f32 = 1.5; return v; }
+function mkf(): f32 | f64 { const v: f32 = 0.1; return v; }
 function show(x: u8 | i64): string {
   const big: i64 = 5;
   const small: u8 = 5;
   return `${x === big} ${x === small}`;
 }
 function showf(x: f32 | f64): string {
-  const a: f32 = 1.5;
-  const b: f64 = 1.5;
+  const a: f32 = 0.1;
+  const b: f64 = 0.1;
   return `${x === a} ${x === b}`;
 }
 function main() {
@@ -1707,3 +1707,44 @@ function main() {
   console.log(x)
 }
 // error: this comptime code panicked: attempt to add with overflow
+// case: comptime_object_is_across_kinds
+function same(a: i64 | f64, b: i64 | f64): boolean {
+  return Object.is(a, b)
+}
+function held(a: unknown, b: unknown): boolean {
+  return Object.is(a, b)
+}
+function answers(): string {
+  const zero: i64 = 0
+  const minus: f64 = -0.0
+  const nan: f64 = 0.0 / 0.0
+  const most: u128 = 340282366920938463463374607431768211455
+  const less: i64 = -1
+  return `${same(zero, minus)} ${same(minus, zero)} ${same(zero, 0.0)} ${same(nan, nan)} ${held(zero, minus)} ${held(2, 2.0)} ${held(most, less)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: false false true true false true false true
+// case: comptime_object_is_across_kinds_release
+// mode: release
+function same(a: i64 | f64, b: i64 | f64): boolean {
+  return Object.is(a, b)
+}
+function held(a: unknown, b: unknown): boolean {
+  return Object.is(a, b)
+}
+function answers(): string {
+  const zero: i64 = 0
+  const minus: f64 = -0.0
+  const nan: f64 = 0.0 / 0.0
+  const most: u128 = 340282366920938463463374607431768211455
+  const less: i64 = -1
+  return `${same(zero, minus)} ${same(minus, zero)} ${same(zero, 0.0)} ${same(nan, nan)} ${held(zero, minus)} ${held(2, 2.0)} ${held(most, less)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: false false true true false true false true

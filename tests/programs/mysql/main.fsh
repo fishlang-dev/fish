@@ -12,6 +12,7 @@
 // expect: 2 cup blue false -0.5 [] 1970-01-01 00:00:00 -1.00
 // expect: none: true
 // expect: fake params: LONGLONG 7 | VAR_STRING it's | NULL | TINY 1 | DOUBLE 2.5 | BLOB 00ff | VAR_STRING 1970-01-01 00:00:00.000
+// expect: fake params: LONGLONG 2 | DOUBLE 2 | DOUBLE -3 | DOUBLE Infinity | DOUBLE -Infinity | DOUBLE NaN | LONGLONG 9007199254740993
 // expect: inserted: 1 42
 // expect: RowError: column 'name' is null, which its field can't hold; type it 'T | null'
 // expect: malformed: the MySQL server sent a malformed packet
@@ -82,6 +83,9 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | M
   const bytes: u8[] = [0, 255];
   const kinds: SqlValue[] = [7, "it's", null, true, 2.5, bytes, new Date(0)];
   await pool.execute("DO ?, ?, ?, ?, ?, ?, ?", kinds);
+  const infinity: f64 = 1e300 * 1e300;
+  const numbers: SqlValue[] = [2, 2.0, -3.0, infinity, -infinity, infinity - infinity, 9007199254740993];
+  await pool.execute("DO ?, ?, ?, ?, ?, ?, ?", numbers);
   const inserted = await pool.run(INSERT_NAME, ["pen"]);
   console.log("inserted:", inserted.affectedRows, inserted.insertId);
   try {

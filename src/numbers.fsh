@@ -4,14 +4,12 @@ import { CompileError } from "./diag.fsh";
 import type { BinaryOp, Expr, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import {
-  literalText,
   integerInfo,
   range,
   isFloat,
   isInteger,
   type Integer,
   type Numeric,
-  type LiteralType,
   isNumeric,
   type BrandType,
   refinementWants,
@@ -54,67 +52,6 @@ export class Numbers<H extends CodegenHost> {
     const e = this.host.fault!.clone();
     this.host.fault = undefined;
     throw e;
-  }
-
-  // Two numbers of different types, as an instance's argument and a value of its bound may be,
-  // equal by value: as f64 when either is a float, as JavaScript's numbers are, else as i128.
-  // A u128 beside a signed type compares as i128 bits, equal only when the signed one is not
-  // negative, so u128::MAX never equals -1.
-  mixedNumbers(
-    this: Mut<this>,
-    a: string,
-    aType: Type,
-    b: string,
-    bType: Type,
-  ): string | undefined {
-    const number = (
-      cg: Mut<H>,
-      t: Type,
-    ): [Numeric, string | undefined] | undefined => {
-      const r = cg.recOf(t);
-      const base =
-        r?.kind === "literal" ? cg.tables.typing.baseOf(t as LiteralType) : t;
-      if (!isNumeric(base)) return undefined;
-      return [
-        base,
-        r !== undefined && r.kind === "literal"
-          ? literalText(r.value)
-          : undefined,
-      ];
-    };
-    const [x, y] = [number(this.host, aType), number(this.host, bType)];
-    if (x === undefined || y === undefined || x[0] === y[0]) return undefined;
-    const common: Numeric =
-      isFloat(x[0]) || isFloat(y[0])
-        ? "f64"
-        : x[0] === "u128" && y[0] === "u128"
-          ? "u128"
-          : "i128";
-    const side = (
-      cg: Mut<H>,
-      [type, constant]: [Numeric, string | undefined],
-      v: string,
-    ) =>
-      constant !== undefined
-        ? isFloat(common) && !constant.includes(".")
-          ? `${constant}.0`
-          : constant
-        : new Numbers(cg).cast(v, type, common);
-    const [l, r] = [side(this.host, x, a), side(this.host, y, b)];
-    const result = this.host.temp();
-    this.host.emit(
-      `${result} = ${isFloat(common) ? "fcmp oeq" : "icmp eq"} ${this.host.llvm(common)} ${l}, ${r}`,
-    );
-    const signed = (t: Numeric) => isInteger(t) && integerInfo(t).signed;
-    if (!(
-      (x[0] === "u128" && signed(y[0])) ||
-      (y[0] === "u128" && signed(x[0]))
-    ))
-      return result;
-    const [positive, both] = [this.host.temp(), this.host.temp()];
-    this.host.emit(`${positive} = icmp sge i128 ${x[0] === "u128" ? r : l}, 0`);
-    this.host.emit(`${both} = and i1 ${result}, ${positive}`);
-    return both;
   }
 
   // Rust's `as`: integers truncate or extend by the source's signedness, floats round toward

@@ -690,8 +690,9 @@ export class Cells<H extends CodegenHost> {
   }
 
   // Adds each part of a value of `type` in turn to the hash at `%h`: a compound value through the
-  // function made for its type, which a type holding itself calls again.
-  hashed(this: Mut<this>, v: string, type: Type): void {
+  // function made for its type, which a type holding itself calls again. A `loose` union's numbers
+  // hash as the same numbers held as other kinds do.
+  hashed(this: Mut<this>, v: string, type: Type, loose = false): void {
     const t = this.host.tables.typing.lower(type);
     if (t === "null") return;
     if (t === "string") {
@@ -737,14 +738,14 @@ export class Cells<H extends CodegenHost> {
       return;
     const ll = this.host.llvm(t);
     const described = this.host.tables.typing.described(t);
-    const shape = `hash ${described} ${ll}`;
+    const shape = `hash${loose ? " loose" : ""} ${described} ${ll}`;
     let name = this.host.glueByShape.get(shape);
     if (name === undefined) {
       const made = `@fsh.hash.${this.host.stableId("hash", described, shape)}`;
       name = made;
       this.host.glueByShape.set(shape, made);
       const saved = this.host.setAside();
-      this.hashParts("%v", t);
+      this.hashParts("%v", t, loose);
       this.host.emit("ret void");
       this.defined(`define internal void ${made}(ptr %h, ${ll} %v) {`);
       this.host.takeUp(saved);
@@ -754,28 +755,49 @@ export class Cells<H extends CodegenHost> {
 
   // Adds a compound value's parts to the hash at `%h`: a union's member index then what it holds,
   // or an object's, an instance's or an enum member's fields, a base first.
-  hashParts(this: Mut<this>, v: string, t: Exclude<Type, string>): void {
+  hashParts(
+    this: Mut<this>,
+    v: string,
+    t: Exclude<Type, string>,
+    loose: boolean,
+  ): void {
     const r = this.host.tables.typing.rec(t);
     const ll = this.host.llvm(t);
     if (r.kind === "recursive") {
       const x = this.host.temp();
       this.host.emit(`${x} = load ${this.host.llvm(r.of)}, ptr ${v}`);
-      this.hashed(x, r.of);
+      this.hashed(x, r.of, loose);
       return;
     }
     if (r.kind === "union") {
-      const [tag, wide] = [this.host.temp(), this.host.temp()];
-      this.host.emit(`${tag} = extractvalue ${ll} ${v}, 0`);
-      this.host.emit(`${wide} = zext i32 ${tag} to i64`);
-      this.mixed(wide);
+      // Equal values hash alike, so where two members may hold one value it is hashed without the
+      // member: a literal as the value it stands for, and every number as an i128.
+      const apart = !loose && new Conversions(this.host).apart(t as UnionType);
+      if (apart) {
+        const [tag, wide] = [this.host.temp(), this.host.temp()];
+        this.host.emit(`${tag} = extractvalue ${ll} ${v}, 0`);
+        this.host.emit(`${wide} = zext i32 ${tag} to i64`);
+        this.mixed(wide);
+      }
       const u = new Conversions(this.host).branch(v, t as UnionType, "u64");
       for (let i: usize = 0; i < u.members.length; i++) {
         const m = u.members[i]!;
-        if (this.host.kindOf(m) === "literal" || this.host.llvm(m) === "{}") {
+        const base = this.host.tables.typing.plainOf(m);
+        if (!apart && typeof base === "string" && base !== "null") {
+          const part = new Conversions(this.host).arm(u, i, v, t as UnionType);
+          const x = new Conversions(this.host).convert(part, m, base);
+          if (isInteger(base)) {
+            const wide = new Conversions(this.host).wide(x, base);
+            this.hashed(wide, "i128");
+          } else this.hashed(x, base);
+        } else if (
+          this.host.kindOf(m) === "literal" ||
+          this.host.llvm(m) === "{}"
+        ) {
           this.host.startBlock(u.cases[i]!);
         } else {
           const part = new Conversions(this.host).arm(u, i, v, t as UnionType);
-          this.hashed(part, m);
+          this.hashed(part, m, !apart && this.host.kindOf(m) === "recursive");
         }
         this.host.emit(`br label %${u.end}`);
       }

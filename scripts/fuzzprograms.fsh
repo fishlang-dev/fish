@@ -17,7 +17,31 @@ const BIG = [
 const OPS = ["+", "-", "*", "/", "%", "+", "-"];
 const SHARED =
   "function held(v: i64 | null): i64 { return v ?? 0; }\n" +
-  "function same(a: unknown, b: unknown): boolean { return a === b; }\n";
+  "function same(a: unknown, b: unknown): boolean { return a === b; }\n" +
+  "function alike(a: i64 | f64, b: i64 | f64): boolean { return a === b; }\n" +
+  "function left(a: unknown, b: i64 | f64 | string): boolean { return a === b; }\n" +
+  "function right(a: i64 | f64 | string, b: unknown): boolean { return a === b; }\n";
+// An unknown lent on as a union holding a number.
+const LENT =
+  'function read(n: Ref<f64 | string>): i64 { return typeof n === "number" ? (n as i64) : -1; }\n' +
+  "function lent(v: Ref<unknown>): i64 {\n" +
+  '  if (typeof v === "number" || typeof v === "string") return read(v);\n' +
+  "  return -2;\n" +
+  "}\n";
+// Two classes alike but for their names, and a Map keyed by both.
+const KEYS =
+  "@derive(Hash, Eq) class Left { constructor(public v: i64 | u8) {} }\n" +
+  "@derive(Hash, Eq) class Right { constructor(public v: i64 | u8) {} }\n" +
+  "function keyed(a: i64, b: i64): i64 {\n" +
+  "  const small: u8 = 3;\n" +
+  "  let m = new Map<Left | Right, i64>();\n" +
+  "  m.set(new Left(a), 1);\n" +
+  "  m.set(new Right(b), 2);\n" +
+  "  m.set(new Left(small), 3);\n" +
+  "  m.set(new Right(a), 4);\n" +
+  "  return (m.size as i64) * 100 + (m.get(new Left(b)) ?? 0) * 10 + (m.get(new Right(b)) ?? 0);\n" +
+  "}\n";
+const EQUALS = ["same", "alike", "left", "right"];
 const COMPARE = ["<", "<=", ">", ">=", "===", "!=="];
 
 export class Writer {
@@ -56,7 +80,7 @@ export class Writer {
   }
 
   int(this: Mut<this>, depth: i64): string {
-    const k = depth <= 0 ? this.roll(4) : this.roll(12);
+    const k = depth <= 0 ? this.roll(4) : this.roll(14);
     if (k === 1 && this.names.length > 0)
       return this.names[this.roll(this.names.length as i64) as usize]!;
     if (k === 2 && this.roll(6) === 0)
@@ -83,10 +107,18 @@ export class Writer {
       const a = this.int(depth - 1);
       return this.roll(2) === 0 ? `held(-${a})` : `held(${a} - 1)`;
     }
+    if (k === 12) {
+      const a = this.int(depth - 1);
+      return `keyed(${a}, ${this.int(depth - 1)})`;
+    }
+    if (k === 13) {
+      const a = this.int(depth - 1);
+      return this.roll(4) === 0 ? `lent(${a} as f64)` : `lent(${a})`;
+    }
     return this.literal();
   }
 
-  // Two values for `same`, the second often the first as another kind of number.
+  // Two values for one of `EQUALS`, the second often the first as another kind of number.
   pair(this: Mut<this>, depth: i64): string {
     const a = this.int(depth);
     const b = this.roll(2) === 0 ? a : this.int(depth);
@@ -102,7 +134,8 @@ export class Writer {
       return `(${a} ${k === 3 ? "&&" : "||"} ${this.bool(depth - 1)})`;
     }
     if (k === 5) return `(!${this.bool(depth - 1)})`;
-    if (k === 6) return `same(${this.pair(depth - 1)})`;
+    if (k === 6)
+      return `${EQUALS[this.roll(4) as usize]!}(${this.pair(depth - 1)})`;
     const a = this.int(depth);
     const op = COMPARE[this.roll(COMPARE.length as i64) as usize]!;
     return `(${a} ${op} ${this.int(depth)})`;
@@ -194,7 +227,7 @@ export class Writer {
 // `comptime` in the comptime interpreter while compiling.
 export function program(seed: i64, comptime: boolean): string {
   let g = new Writer(seed);
-  let out = `// seed: ${seed}\n${SHARED}`;
+  let out = `// seed: ${seed}\n${SHARED}${LENT}${KEYS}`;
   const helpers = g.roll(4);
   for (let i = 0; i < helpers; i++) out += g.helper();
   out += g.run();

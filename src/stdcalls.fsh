@@ -25,6 +25,7 @@ import {
   type ObjectType,
   type UnionType,
   type VariantType,
+  isFloat,
   isNumeric,
   type RefType,
   type Type,
@@ -73,6 +74,17 @@ export class StdCalls<H extends CodegenHost> {
 
   constructor(host: Mut<H>) {
     this.host = host;
+  }
+
+  // A builtin's argument and its type, read through a reference.
+  private read(this: Mut<this>, arg: Ref<Expr>): { v: string; key: Type } {
+    const t = this.host.valueType(arg);
+    const key = this.host.referent(t);
+    const v = this.host.value(arg, false);
+    if (key === t) return { v, key };
+    const loaded = this.host.temp();
+    this.host.emit(`${loaded} = load ${this.host.llvm(key)}, ptr ${v}`);
+    return { v: loaded, key };
   }
 
   transfers(this: Mut<this>): Transfers<H> {
@@ -1189,18 +1201,32 @@ export class StdCalls<H extends CodegenHost> {
       }
       if (
         e.callee.kind === "ident" &&
+        e.callee.name === "__holdsFloat" &&
+        !this.host.called(e)
+      ) {
+        const { v, key: held } = this.read(e.args[0]!);
+        const union = held as UnionType;
+        const tag = this.host.temp();
+        this.host.emit(
+          `${tag} = extractvalue ${this.host.llvm(union)} ${v}, 0`,
+        );
+        const members = this.host.tables.typing.rec(union).members.slice();
+        let found = "false";
+        for (let i: usize = 0; i < members.length; i++) {
+          if (!isFloat(this.host.tables.typing.plainOf(members[i]!))) continue;
+          const [is, either] = [this.host.temp(), this.host.temp()];
+          this.host.emit(`${is} = icmp eq i32 ${tag}, ${i}`);
+          this.host.emit(`${either} = or i1 ${found}, ${is}`);
+          found = either;
+        }
+        return found;
+      }
+      if (
+        e.callee.kind === "ident" &&
         e.callee.name === "__keyHash" &&
         !this.host.called(e)
       ) {
-        const arg: Ref<Expr> = e.args[0]!;
-        const t = this.host.valueType(arg);
-        const key = this.host.referent(t);
-        let v = this.host.value(arg, false);
-        if (key !== t) {
-          const loaded = this.host.temp();
-          this.host.emit(`${loaded} = load ${this.host.llvm(key)}, ptr ${v}`);
-          v = loaded;
-        }
+        const { v, key } = this.read(e.args[0]!);
         const bits = this.cells().keyBits(v, key);
         const strings = this.host.tables.typing.lower(key) === "string" ? 1 : 0;
         const made = this.host.temp();

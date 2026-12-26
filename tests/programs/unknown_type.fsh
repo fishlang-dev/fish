@@ -675,6 +675,7 @@ function main() {
 // expect: null
 // expect: High Low
 // expect: High
+
 // case: unknown_type_enum_guard_beside_string
 // Whether any string is put in an unknown elsewhere doesn't change what a guard says.
 enum Level { Low = "low", High = "high" }
@@ -684,6 +685,7 @@ function main() {
   console.log(show(Level.High), show("high"), show("x"))
 }
 // expect: level high level high other
+
 // case: unknown_type_enum_guard_other_enum
 // An enum's member equal to another enum's is accepted as its string would be.
 enum Level { Low = "low", High = "high" }
@@ -694,6 +696,7 @@ function main() {
   console.log(show(Heat.High), show(Heat.Cold), show(Level.Low))
 }
 // expect: High other Low
+
 // case: unknown_type_enum_guard_lies
 enum Level { Low = "low", High = "high" }
 function isLevel(v: Ref<unknown>): v is Level { return typeof v === "string" }
@@ -702,6 +705,7 @@ function main() {
   if (isLevel(v)) console.log(v)
 }
 // panic: the type predicate 'isLevel' said 'v' is 'Level', but it holds a 'string'
+
 // case: unknown_type_enum_guard_lies_number
 enum Code { Ok = 1, Lost = 2 }
 function isCode(v: Ref<unknown>): v is Code { return typeof v === "number" }
@@ -710,6 +714,7 @@ function main() {
   if (isCode(v)) console.log(v)
 }
 // panic: the type predicate 'isCode' said 'v' is 'Code', but it holds a 'number'
+
 // case: unknown_type_enum_guard_narrow_no
 // A guard may say no to a member of its type, and the value reads as what was left before it.
 enum Level { Low = "low", High = "high" }
@@ -739,6 +744,7 @@ function main() {
 // expect: number 3 | number 3
 // expect: text low | text low
 // expect: neither | neither
+
 // case: unknown_type_enum_guard_wrong_no
 // A wrong no leaves only the other enum, which the value is none of.
 enum Level { Low = "low", High = "high" }
@@ -750,6 +756,7 @@ function main() {
   if (isEither(v) && !isLevel(v)) console.log(v)
 }
 // panic: the type predicate 'isLevel' said 'v' is not 'Level', but it holds a 'string'
+
 // case: unknown_type_enum_guard_no_leaves_enum
 // What a guard for a branded string leaves is checked by its value too.
 enum Level { Low = "low", High = "high" }
@@ -770,6 +777,7 @@ function main() {
 // expect: id
 // expect: level high
 // panic: the type predicate 'isId' said 'v' is not 'string & { __brand: "Id" }', but it holds a 'string'
+
 // case: unknown_type_number_guard_after_enum
 // A number enum's member is a number too, so a later check for one leaves it as it was.
 enum Level { Low = "low", High = "high" }
@@ -791,6 +799,7 @@ function main() {
 // expect: high false
 // expect: 1 false
 // expect: 2 true
+
 // case: unknown_type_enum_guard_reads_less
 // After the first guard, a wrong yes from the second would read what is left as a Code.
 enum Level { Low = "low", High = "high" }
@@ -803,6 +812,7 @@ function main() {
 }
 // expect: true
 // panic: the type predicate 'isEither' said 'v' is
+
 // case: unknown_type_number_enum_guard_after_typeof
 // A number left by an earlier check may equal an enum's member or a literal, whatever kind of
 // number it is held as.
@@ -863,6 +873,7 @@ function main() {
 // expect: lost lost no die - threw
 // expect: ok ok one one one
 // expect: two - two two two
+
 // case: unknown_type_number_enum_guard_after_typeof_lies
 // A wrong yes still panics for a number that is no member, even one between two members.
 enum Code { Ok = 1, Lost = 2 }
@@ -873,6 +884,7 @@ function main() {
 }
 // expect: true
 // panic: the type predicate 'isCode' said 'v' is 'Code', but it holds a 'number'
+
 // case: unknown_type_overlapping_enum_guards
 // Members of two enums with one value are each read as the enum asked about last.
 enum Level { Low = "low", High = "high" }
@@ -895,6 +907,7 @@ function main() {
 // expect: hot
 // expect: hot
 // expect: neither
+
 // case: number_enum_guard_on_a_number
 // A plain number a guard says is a member stays a number.
 enum Code { Ok = 1, Lost = 2 }
@@ -909,6 +922,7 @@ function main() {
 // expect: number 1.5
 // expect: code 2
 // expect: 3
+
 // case: unknown_type_guards_with_unions
 // What two guards agree on is read as either's type, whichever the code that uses it takes.
 enum Level { Low = "low", High = "high" }
@@ -1552,3 +1566,108 @@ async function main(): Promise<void> {
 // expect: 2.5
 // expect: 3.5
 // expect: 5
+
+// case: unknown_type_number_lent_as_union
+type Part = { v: number | string }
+class Kept {
+  constructor(public v: number | null) {}
+}
+function read(n: Ref<number | string>): string {
+  return typeof n === "number" ? `num ${n / 2}` : `str ${n}`
+}
+function wide(v: Ref<number | string | boolean>): string {
+  return typeof v === "boolean" ? "bool" : read(v)
+}
+function lent(v: Ref<unknown>): string {
+  if (typeof v === "number" || typeof v === "string") return read(v)
+  return "-"
+}
+function lentTwice(v: Ref<unknown>): string {
+  if (typeof v === "number" || typeof v === "string" || typeof v === "boolean") return wide(v)
+  return "-"
+}
+function given(v: unknown): number | string {
+  if (typeof v === "number" || typeof v === "string") return v
+  return "none"
+}
+function field(v: unknown): string {
+  if (typeof v !== "number" && typeof v !== "string") return "-"
+  const p: Part = { v }
+  return read(p.v)
+}
+function listed(v: unknown): string {
+  if (typeof v !== "number" && typeof v !== "string") return "-"
+  const xs: (number | string)[] = [v]
+  return read(xs[0])
+}
+function kept(v: unknown): boolean {
+  if (typeof v !== "number") return false
+  return new Kept(v).v === 2
+}
+function bound(v: Ref<unknown>): string {
+  if (typeof v !== "number" && typeof v !== "string") return "-"
+  const w: Ref<number | string> = v
+  return read(w)
+}
+function answers(): string {
+  const small: u8 = 6
+  return `${lent(2)} ${lent("a")} ${lent(1.5)} ${lent(small)}; ${lentTwice(2)} ${lentTwice(true)}; ${read(given(2))}; ${field(2)}; ${listed(2)}; ${kept(2)}; ${bound(2)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: num 1 str a num 0.75 num 3; num 1 bool; num 1; num 1; num 1; true; num 1 true
+
+// case: unknown_type_number_lent_as_union_release
+// mode: release
+type Part = { v: number | string }
+class Kept {
+  constructor(public v: number | null) {}
+}
+function read(n: Ref<number | string>): string {
+  return typeof n === "number" ? `num ${n / 2}` : `str ${n}`
+}
+function wide(v: Ref<number | string | boolean>): string {
+  return typeof v === "boolean" ? "bool" : read(v)
+}
+function lent(v: Ref<unknown>): string {
+  if (typeof v === "number" || typeof v === "string") return read(v)
+  return "-"
+}
+function lentTwice(v: Ref<unknown>): string {
+  if (typeof v === "number" || typeof v === "string" || typeof v === "boolean") return wide(v)
+  return "-"
+}
+function given(v: unknown): number | string {
+  if (typeof v === "number" || typeof v === "string") return v
+  return "none"
+}
+function field(v: unknown): string {
+  if (typeof v !== "number" && typeof v !== "string") return "-"
+  const p: Part = { v }
+  return read(p.v)
+}
+function listed(v: unknown): string {
+  if (typeof v !== "number" && typeof v !== "string") return "-"
+  const xs: (number | string)[] = [v]
+  return read(xs[0])
+}
+function kept(v: unknown): boolean {
+  if (typeof v !== "number") return false
+  return new Kept(v).v === 2
+}
+function bound(v: Ref<unknown>): string {
+  if (typeof v !== "number" && typeof v !== "string") return "-"
+  const w: Ref<number | string> = v
+  return read(w)
+}
+function answers(): string {
+  const small: u8 = 6
+  return `${lent(2)} ${lent("a")} ${lent(1.5)} ${lent(small)}; ${lentTwice(2)} ${lentTwice(true)}; ${read(given(2))}; ${field(2)}; ${listed(2)}; ${kept(2)}; ${bound(2)}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: num 1 str a num 0.75 num 3; num 1 bool; num 1; num 1; num 1; true; num 1 true

@@ -679,3 +679,19 @@ class Mine extends Database { constructor() { super(4096); } }
 function main(): void {
   new Mine();
 }
+// case: sqlite_numbers_as_held_release
+// mode: release
+// expect: integer real real null integer
+// A parameter goes as the number it holds: an f64 of a whole value stays a REAL, though 2 and 2.0
+// are equal.
+import { Database, RowError, SqliteError } from "sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open(":memory:");
+  const infinity: f64 = 1e300 * 1e300;
+  const k = await db.queryOne<{ a: string; b: string; c: string; d: string; e: string }>(
+    "select typeof(?) as a, typeof(?) as b, typeof(?) as c, typeof(?) as d, typeof(?) as e",
+    [2, 2.0, -infinity, infinity - infinity, 9007199254740993],
+  );
+  if (k !== null) console.log(k.a, k.b, k.c, k.d, k.e);
+}
