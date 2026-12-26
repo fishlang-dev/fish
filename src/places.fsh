@@ -625,8 +625,6 @@ export class Places<I extends Instance> {
     const to = this.convertedTo(e);
     if (to !== undefined) {
       const type = this.typeOf(e);
-      // A value converted into another recursive type's blocks is copied into them.
-      if (this.typing.rebuilds(this.referent(type), to)) return undefined;
       const dyn =
         this.instance.boxedMembers?.get(e) ??
         (this.typing.kindOf(to) === "dyn" ? (to as DynType) : undefined);
@@ -638,7 +636,11 @@ export class Places<I extends Instance> {
           (this.typing.kindOf(type) !== "dyn" || this.relays(type, dyn))) ||
         crossesBlock(this.typing, type, to, lent);
       if (blocked)
-        return at.id === e.id && this.lendable(e, false, false) ? e : undefined;
+        return at.id === e.id &&
+          this.lendable(e, false, false) &&
+          !this.typing.rebuilds(this.referent(type), to)
+          ? e
+          : undefined;
       if (!keepsAll(this.typing, type, to)) return undefined;
       // A value owning nothing is read as it is into a type that is never copied, or one held in
       // blocks.
@@ -657,6 +659,11 @@ export class Places<I extends Instance> {
         return undefined;
     }
     if (!this.lendable(at, false, false)) return undefined;
+    // A value converted into another recursive type's blocks is copied into them.
+    if (to !== undefined) {
+      const type = this.typeOf(e);
+      if (this.typing.rebuilds(this.referent(type), to)) return undefined;
+    }
     // Read through a parameter's bound, a field may be copied into another recursive type's blocks.
     const read = this.typeOf(at);
     if (at.kind === "member" && this.typing.holdsRecursive(read)) {

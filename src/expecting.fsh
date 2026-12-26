@@ -2612,7 +2612,8 @@ export class Expecting<C extends Context> {
     read: Type,
     at: Ref<Pattern>,
   ): void {
-    if (typeof read === "string" || !this.typing().holdsRecursive(read)) return;
+    if (typeof read === "string") return;
+    if (!shapes.some((m) => kindOf(this.typing(), m) === "param")) return;
     if (!this.typing().holdsMoveOnly(read)) return;
     for (const m of shapes) {
       const low = this.ctx.tables().typing.lower(m);

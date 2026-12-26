@@ -5241,10 +5241,12 @@ export class Typing {
   // and a `B` written alike do: their blocks are laid out, copied and dropped alike, so either's
   // value is the other's as it is.
   twinned(this: Mut<this>, a: Type, b: Type): boolean {
+    if (typeof a === "string" || typeof b === "string" || a === b) return false;
     if (this.kindOf(a) !== "recursive" || this.kindOf(b) !== "recursive")
       return false;
+    if (!this.alikeOutside(a, b)) return false;
     return this.pairKnown(
-      "twin",
+      0,
       a,
       b,
       (self) =>
@@ -5253,28 +5255,61 @@ export class Typing {
     );
   }
 
+  // Whether two recursive types hold as many members or fields, as all alike do.
+  private alikeOutside(
+    a: Exclude<Type, string>,
+    b: Exclude<Type, string>,
+  ): boolean {
+    const x = this.recRef(a);
+    const y = this.recRef(b);
+    if (x.kind !== "recursive" || y.kind !== "recursive") return false;
+    const within = this.recOf(x.of);
+    const other = this.recOf(y.of);
+    if (within?.kind === "union" && other?.kind === "union")
+      return within.members.length === other.members.length;
+    if (within?.kind === "object" && other?.kind === "object")
+      return within.fields.length === other.fields.length;
+    return true;
+  }
+
   // Whether converting a `from` to a `to` comes back to a pair of types it is converting, neither
   // of them the other's as it is. Written out in place that conversion would never end, so it is a
   // function of its own, which gives a copy made of new blocks.
   rebuilds(this: Mut<this>, from: Type, to: Type): boolean {
     if (typeof from === "string" || typeof to === "string") return false;
-    if (from === to || !this.holdsRecursive(from) || !this.holdsRecursive(to))
-      return false;
+    if (from === to || this.takesWhole(from, to)) return false;
     // A type parameter is converted as what it stands for.
     const [a, b] = [this.lower(from), this.lower(to)];
-    return this.pairKnown("rebuild", a, b, (self) =>
-      self.meetsAgain(a, b, true, new Map<string, boolean>()),
+    if (typeof a === "string" || typeof b === "string" || a === b) return false;
+    return this.pairKnown(
+      1,
+      a,
+      b,
+      (self) =>
+        self.holdsRecursive(a) &&
+        self.holdsRecursive(b) &&
+        self.meetsAgain(a, b, true, new Map<string, boolean>()),
     );
+  }
+
+  // Whether a union holds each member of a type as it is, as most conversions find.
+  takesWhole(from: Exclude<Type, string>, to: Exclude<Type, string>): boolean {
+    const y = this.recRef(to);
+    if (y.kind !== "union") return false;
+    if (y.members.includes(from)) return true;
+    const x = this.recRef(from);
+    return x.kind === "union" && x.members.every((m) => y.members.includes(m));
   }
 
   private pairKnown(
     this: Mut<this>,
-    question: string,
-    a: Type,
-    b: Type,
+    question: usize,
+    a: Exclude<Type, string>,
+    b: Exclude<Type, string>,
     find: (self: Mut<Typing>) => boolean,
   ): boolean {
-    const key = `${question} ${this.keyId(a)} ${this.keyId(b)}`;
+    // Two type ids of 31 bits each, and which question is asked of them.
+    const key = (a as usize) * 4294967296 + (b as usize) * 2 + question;
     const known = this.pairsKnown.get(key);
     if (known !== undefined) return known;
     const found = find(this);
@@ -5282,7 +5317,7 @@ export class Typing {
     return found;
   }
 
-  private pairsKnown = new Map<string, boolean>();
+  private pairsKnown = new Map<usize, boolean>();
 
   // A pair met again inside itself is taken as alike.
   private alikeTwins(

@@ -4065,8 +4065,12 @@ export class Expressions<C extends Context> implements Union<C> {
     if (type === to || typeof to === "string") return;
     const lent = this.typing().recRef(to);
     const into = lent.kind === "ref" ? lent.to : to;
-    if (!this.typing().holdsMoveOnly(into)) return;
-    this.refuseRebuilt(this.pointee(type), into, given);
+    const from = this.pointee(type);
+    if (from === into || typeof from === "string" || typeof into === "string")
+      return;
+    if (this.typing().takesWhole(from, into)) return;
+    if (this.typing().holdsMoveOnly(into))
+      this.refuseRebuilt(from, into, given);
   }
 
   /** @throws {CompileError} */
@@ -4086,10 +4090,20 @@ export class Expressions<C extends Context> implements Union<C> {
       );
   }
 
+  // Whether a member is read out of a value whose type is a type parameter, or a union that may
+  // hold one, however many fields out.
+  private belowBound(e: Ref<Expr>): boolean {
+    if (e.kind !== "member") return false;
+    const held = this.ctx.held().types.get(e.object);
+    const t = held !== undefined ? this.pointee(held) : undefined;
+    const kind = kindOf(this.typing(), t);
+    return kind === "param" || kind === "union" || this.belowBound(e.object);
+  }
+
   // Read through a parameter's bound, a field is converted from the type its argument holds.
   /** @throws {CompileError} */
   private refuseRebuiltField(this: Mut<this>, e: Ref<Expr>, type: Type): void {
-    if (typeof type === "string" || !this.typing().holdsRecursive(type)) return;
+    if (typeof type === "string" || !this.belowBound(e)) return;
     if (!this.typing().holdsMoveOnly(type)) return;
     const own = this.coercion().concreteType(e);
     if (own !== undefined) this.refuseRebuilt(own, this.pointee(type), e);
