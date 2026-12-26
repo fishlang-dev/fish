@@ -2001,6 +2001,13 @@ export class Typing {
     return r.kind === "generator" && r.async === true;
   }
 
+  // Whether a value of the type is a frame that moves with it: a synchronous generator's.
+  movingFrame(t: Type): boolean {
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    return r.kind === "generator" && r.async !== true;
+  }
+
   // Whether a value of the type holds one that only ever moves, a Rust handle or an instance with
   // a disposer: the compiler makes no copy of either.
   holdsMoveOnly(t: Type): boolean {

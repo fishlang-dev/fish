@@ -345,6 +345,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   spills: { slot: string; type: Type; v: string }[];
   // Whether a landing pad is being emitted, where a drop that panics doesn't unwind again.
   padding: boolean;
+  aside: boolean;
   leavingNow: boolean;
   // While `drop` runs (`padSharing`), the one landing pad its drops branch to, once one needs it, and
   // each pad that reaches it.
@@ -600,6 +601,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.spills = [];
     this.leavingNow = false;
     this.padding = false;
+    this.aside = false;
     this.padSharing = false;
     this.sharedPad = "";
     this.sharedFrom = [];
@@ -1887,6 +1889,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       framingOn: this.framingOn,
       debuggingOn: this.debuggingOn,
       padding: this.padding,
+      aside: this.aside,
       pads: this.pads.clone(),
     };
     this.startFresh();
@@ -1894,6 +1897,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.debuggingOn = false;
     // A helper made while a pad is emitted isn't in it: a drop in it that panics still unwinds.
     this.padding = false;
+    this.aside = true;
     return saved;
   }
 
@@ -1911,6 +1915,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       framingOn: this.framingOn,
       debuggingOn: this.debuggingOn,
       padding: this.padding,
+      aside: this.aside,
       pads: this.pads.clone(),
     };
     this.temps = 0;
@@ -1921,11 +1926,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.debuggingOn = false;
     // Its drops are plain calls: an unwind's pad would reach the scopes it keeps, which aren't its own.
     this.padding = true;
+    this.aside = true;
     return saved;
   }
 
   takeUpBody(this: Mut<this>, saved: Emission): void {
     this.padding = saved.padding;
+    this.aside = saved.aside;
     this.pads = saved.pads;
     this.allocas = saved.allocas;
     this.body = saved.body;
@@ -1961,6 +1968,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.framingOn = saved.framingOn;
     this.debuggingOn = saved.debuggingOn;
     this.padding = saved.padding;
+    this.aside = saved.aside;
   }
 
   mayPanic(this: Mut<this>, call: string): void {

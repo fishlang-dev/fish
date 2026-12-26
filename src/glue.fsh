@@ -26,6 +26,7 @@ import { formatPlan, printStream } from "./context.fsh";
 import { Printer, plain } from "./runtime.fsh";
 import {
   AWAITING,
+  UNWINDING,
   type CodegenHost,
   FARG,
   FLOAT_COMPARISON,
@@ -494,6 +495,23 @@ export class Glue<H extends CodegenHost> {
     base: string = "%v.at",
     t: string = this.host.llvm(type),
   ): void {
+    const framed = this.host.tables.typing.movingFrame(type);
+    const done = framed ? this.host.label() : "";
+    if (framed) {
+      const [state, stuck, go] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.label(),
+      ];
+      this.host.emit(
+        inPlace
+          ? `${state} = load i32, ptr ${base}`
+          : `${state} = extractvalue ${t} ${whole}, 0`,
+      );
+      this.host.emit(`${stuck} = icmp eq i32 ${state}, ${UNWINDING}`);
+      this.host.emit(`br i1 ${stuck}, label %${done}, label %${go}`);
+      this.host.startBlock(go);
+    }
     let owed: { v: string; type: Type; slot?: string; home?: boolean }[] = [];
     for (const [part, i] of this.dropped(type)) {
       if (!this.host.needsDrop(part)) continue;
@@ -520,6 +538,10 @@ export class Glue<H extends CodegenHost> {
         const read = this.host.temp();
         this.statements().droppedAt(v, read, part);
       } else this.host.dispose(v, part);
+    }
+    if (framed) {
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
     }
   }
 

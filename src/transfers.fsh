@@ -44,6 +44,7 @@ import { isDyn } from "./context.fsh";
 import {
   C_TYPES,
   type CodegenHost,
+  UNWINDING,
   Hooks,
   type Kept,
   Pad,
@@ -220,6 +221,12 @@ export class Transfers<H extends CodegenHost> {
     const { padding, leavingNow } = this.host;
     this.host.padding = true;
     this.host.leavingNow = true;
+    const machine = this.host.aside ? undefined : this.host.resuming?.type;
+    const framed =
+      machine !== undefined &&
+      this.host.tables.typing.movingFrame(machine) &&
+      this.host.moveOnly(machine);
+    if (framed) this.host.emit(`store i32 ${UNWINDING}, ptr %state`);
     let thrown = caught;
     let kept = "";
     if (hooks.after !== undefined || hooks.unwound !== undefined) {
@@ -243,6 +250,7 @@ export class Transfers<H extends CodegenHost> {
         cg.dispose(v, type);
       }
     });
+    if (framed) this.host.emit(`store i32 -1, ptr %state`);
     this.host.padding = padding;
     this.host.leavingNow = leavingNow;
     if (kept !== "") {
