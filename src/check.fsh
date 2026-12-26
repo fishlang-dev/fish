@@ -269,6 +269,8 @@ import {
   type Body,
   type ClassInfo,
   type DynTable,
+  type Told,
+  untold,
   type Instance,
   type Local,
   type Narrowing,
@@ -1580,21 +1582,6 @@ export function loweredFile(
   if (tables.topKeys === undefined)
     return { statements: [], fallback: "the program's keys weren't kept" };
   lowerKeysWith(written, tables.topKeys!);
-  holdsNode({ of: "stmts", node: written }, (n) => {
-    if (
-      n.of === "classMember" &&
-      n.node.kind === "get" &&
-      typeof n.node.name === "string"
-    )
-      tables.getterNames.add(n.node.name);
-    if (
-      n.of === "objectProp" &&
-      n.node.kind === "get" &&
-      typeof n.node.key === "string"
-    )
-      tables.getterNames.add(n.node.key);
-    return false;
-  });
   lowerFunctionExpressions(tables, written);
   lowerSequenceStatements(tables, written);
   lowerThisParams(tables, written);
@@ -3196,6 +3183,7 @@ class Checker
     }
     const borrows = this.borrowsAfter(replaced);
     if (borrows !== undefined) return borrows;
+    this.tables.typing.openUnknown();
     // Read while each tree still holds the statements its instances were checked from.
     let before = new Map<InstanceId, string>();
     for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
@@ -3257,7 +3245,6 @@ class Checker
       return "code run while compiling calls what the edit changed";
     const placed = this.routesRead();
     const styled = this.stylesheetRead();
-    const grouped = this.tables.consoleGroups.size > 0;
     if (placed && this.addsRoutes(again))
       return "the program's links or API document read the routes the edit is among";
     if (styled && this.addsClasses(again))
@@ -3278,8 +3265,6 @@ class Checker
       )
         return "an instance the edit's function no longer has may be what failed";
     }
-    if (!grouped && this.tables.consoleGroups.size > 0)
-      return "the program's first console.group makes every print indent";
     if (placed && this.addsRoutes(again))
       return "the program's links or API document read the routes the edit is among";
     if (styled && this.addsClasses(again))
@@ -3352,6 +3337,49 @@ class Checker
     this.tables.rewrites.startOver(tree);
     this.instancingState.written.delete(tree);
     this.instancingState.startedOver.delete(tree);
+  }
+
+  // Makes what is known of the whole program from what each body's check says, giving what the
+  // bodies put in `unknown`s: every body's but one only a discarded pass, or in a resumed check
+  // nothing left in the program, asks for, which `live` lacks.
+  private gathered(
+    this: Mut<this>,
+    gone: Mut<Gone>,
+    live: Set<InstanceId> | undefined,
+  ): Type[] {
+    let stores = new Map<string, DynTable>();
+    let writes: Span[] = [];
+    let shadows: { name: string; at: usize; outer: usize }[] = [];
+    let holds: Type[] = [];
+    let grouped = false;
+    let counted = new Set<InstanceId>();
+    for (let k: usize = 1; k <= this.tables.arenas.instanceCount(); k++) {
+      const id = k as InstanceId;
+      const i = this.tables.arenas.instanceOf(id);
+      if (i.retired === true) continue;
+      if (
+        i.concrete &&
+        (this.instancingState.abandoned.has(id) ||
+          this.leftOver(id, gone) ||
+          (live !== undefined && !live.has(id)))
+      )
+        continue;
+      counted.add(id);
+      const told: Ref<Told> = i.told;
+      for (const [key, table] of told.stores) stores.set(key, table.clone());
+      for (const w of told.writes) writes.push({ ...w });
+      for (const s of told.shadows) shadows.push({ ...s });
+      holds.push(...told.holds);
+      if (told.groups) grouped = true;
+    }
+    this.tables.dynMembers = stores;
+    this.tables.unknownJson = writes;
+    this.tables.shadows = shadows;
+    this.tables.grouped = grouped;
+    this.tables.disposing = [...this.tables.disposers.values()].filter((id) =>
+      counted.has(id),
+    );
+    return holds;
   }
 
   // Drops what an instance and the closures written in it asked for, before it is checked again.
@@ -4684,6 +4712,9 @@ class Checker
     warnings: CompileError[];
   } {
     this.stopOnErrors();
+    // What the declarations put in `unknown`s, apart from what is noted from here on, which the
+    // next check of a kept program notes again.
+    const declared = this.tables.typing.notesHeld([]);
     for (const e of linkErrors(this.tables)) this.recover(e.clone());
     this.stopOnErrors();
     const mainId = this.main;
@@ -4762,10 +4793,13 @@ class Checker
         compiledIds.push(c);
     }
     // A resumed check keeps the instances an edit stopped asking for; a fresh one never made them.
+    let live: Set<InstanceId> | undefined = undefined;
     if (this.resumedCheck) {
-      const live = this.instancesReached();
-      compiledIds = compiledIds.filter((id) => live.has(id));
+      const reached = this.instancesReached();
+      compiledIds = compiledIds.filter((id) => reached.has(id));
+      live = reached;
     }
+    let holds = this.gathered(gone, live);
     const tables: Ref<Tables> = this.tables;
     unreached(
       this.tables.typing,
@@ -4886,7 +4920,9 @@ class Checker
       if (over !== undefined) overridden.add(over);
     }
     this.settleGenerators(compiledIds);
-    this.tables.typing.closeUnknown();
+    holds.push(...declared);
+    holds.push(...this.tables.typing.notesHeld(declared));
+    this.tables.typing.closeUnknown(holds);
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
@@ -7817,6 +7853,7 @@ class Checker
     instance.lentFrom = undefined;
     instance.envs = undefined;
     instance.dyns = undefined;
+    instance.told = untold();
     instance.made = undefined;
     instance.predicates = undefined;
     instance.narrowedFields = undefined;
@@ -7890,9 +7927,12 @@ class Checker
     const at = timing.timing
       ? bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)).start
       : 0;
+    const held = this.tables.typing.notesHeld([]);
     try {
       this.instanceChecked(id, outer, outerSt, outerExprs);
     } finally {
+      const own = this.tables.typing.notesHeld(held);
+      if (own.length > 0) this.tables.arenas.instanceMut(id).told.holds = own;
       fileEnd(this.tables.session, at, "check", timing);
     }
   }
@@ -9061,6 +9101,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       made.set(cloneExpr(e), table);
       inst.dyns = made;
     }
+  }
+
+  told(this: Mut<this>): Mut<Told> {
+    return this.instance().told;
   }
 
   markUnreached(this: Mut<this>, s: Ref<Stmt>): void {
@@ -10899,7 +10943,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
     const future = this.instance().future!;
     for (const at of [boxed, this.cx.tables.typing.lower(boxed)])
-      this.cx.tables.dynMembers.set(
+      this.told().stores.set(
         `${this.cx.tables.typing.keyId(future)} ${this.cx.tables.typing.keyId(at)}`,
         { methods: [], fields: [], clone: undefined },
       );
@@ -11931,7 +11975,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (outer !== undefined && SHADOWABLE.test(name)) {
       const outerAt = this.cx.localOf(outer).at;
       if (outerAt !== undefined && outerAt !== where)
-        this.cx.tables.shadows.push({ name, at: where, outer: outerAt });
+        this.told().shadows.push({ name, at: where, outer: outerAt });
     }
     const localId = this.cx.tables.arenas.addLocal({
       name,

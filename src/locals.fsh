@@ -1045,9 +1045,15 @@ export class ObjectClasses {
 
   // The class a literal is an instance of, with the `new` that makes it put in the literal's
   // place; `inside` holds the classes made for the literals in each method's body, to start it.
+  // `at` names it, its place among the program's literals, as an edit to another file moves its id.
   /** @throws {CompileError} */
-  made(this: Mut<this>, f: Ref<Found>, inside: Mut<Map<usize, Stmt[]>>): Stmt {
-    const name = `${OBJECT_CLASS}${f.id}`;
+  made(
+    this: Mut<this>,
+    f: Ref<Found>,
+    at: usize,
+    inside: Mut<Map<usize, Stmt[]>>,
+  ): Stmt {
+    const name = `${OBJECT_CLASS}${at}`;
     let typeParams: TypeParam[] = [];
     let params: Param[] = [];
     let assigns: Stmt[] = [];
@@ -1311,7 +1317,7 @@ export function lowerObjectMethods(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
   // made for the literal around it.
   while (found.length > 0) {
     const f = found.pop()!;
-    const declared = c.made(f, inside);
+    const declared = c.made(f, found.length, inside);
     if (f.owner === undefined) {
       top.push(declared);
       continue;

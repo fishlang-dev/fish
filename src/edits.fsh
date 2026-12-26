@@ -1,6 +1,7 @@
 import { walkWhile, type AnyNode } from "./nodes.fsh";
-import { needsMoreStd } from "./std.fsh";
+import { needsOtherStd } from "./std.fsh";
 import { parse, type ClassMember, type Stmt } from "./parser.fsh";
+import { holdsNode } from "./nodes.fsh";
 
 // What an edit to one file changed: the bodies whose text did, numbered in the order the file
 // writes its bodies; or why the edit can't be checked by rechecking bodies alone.
@@ -60,7 +61,8 @@ export function classified(before: string, after: string): Edit {
     pieces: [],
     labels: [],
   };
-  let grows = false;
+  let std = false;
+  let getters = false;
   try {
     const [old, edited] = [
       parse(before, { last: 0 }),
@@ -68,7 +70,8 @@ export function classified(before: string, after: string): Edit {
     ];
     was = cut(before, old);
     now = cut(after, edited);
-    grows = needsMoreStd(old, edited);
+    std = needsOtherStd(old, edited) || needsOtherStd(edited, old);
+    getters = gettersIn(old) !== gettersIn(edited);
   } catch (_e) {
     // Parsing only throws a CompileError, which the build reports.
     return {
@@ -87,13 +90,23 @@ export function classified(before: string, after: string): Edit {
       changed: [],
       fallback: "something outside a function's body changed",
     };
-  if (grows)
+  if (std)
     return {
       bodies: [],
       methods: false,
       moves: [],
       changed: [],
-      fallback: "the edit names a part of std the program was checked without",
+      fallback:
+        "the edit names a part of std its file didn't, or stops naming one",
+    };
+  // Every body destructures a place its own way where a getter anywhere has a field's name.
+  if (getters)
+    return {
+      bodies: [],
+      methods: false,
+      moves: [],
+      changed: [],
+      fallback: "the edit adds or drops an object's getter",
     };
   let changed: Changed[] = [];
   let bodies: usize[] = [];
@@ -121,6 +134,21 @@ export function classified(before: string, after: string): Edit {
       moves.push([a, b, x]);
   }
   return { bodies, methods, moves, changed, fallback: undefined };
+}
+
+// The names of the getters a file's object literals have, as one text to compare.
+function gettersIn(statements: Ref<Stmt[]>): string {
+  let names = new Set<string>();
+  holdsNode({ of: "stmts", node: statements }, (n) => {
+    if (
+      n.of === "objectProp" &&
+      n.node.kind === "get" &&
+      typeof n.node.key === "string"
+    )
+      names.add(n.node.key);
+    return false;
+  });
+  return [...names].toSorted().join(" ");
 }
 
 function cut(src: string, statements: Ref<Stmt[]>): Cut {

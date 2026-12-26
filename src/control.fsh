@@ -533,7 +533,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         end: at.end,
       };
     else if (s.kind === "return" && s.value !== undefined) {
-      const name = `returned ${s.start}`;
+      const name = `returned ${this.host.state.parts++}`;
       const target: Pattern = {
         id: nextId(this.host.cx.tables.ids),
         kind: "ident",

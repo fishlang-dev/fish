@@ -180,6 +180,7 @@ export interface CodegenHost extends PrintHost {
   reemitted: usize;
   takenNames: string[];
   stale: Set<string>;
+  programWide: string;
   combinePolls: TypeMap<FutureType, string>;
   // The poll made for each future no function of the program's makes.
   waitPolls: TypeMap<Type, string>;
@@ -1538,6 +1539,10 @@ export type Emission = {
   framingOn: boolean;
   debuggingOn: boolean;
   padding: boolean;
+  leavingNow: boolean;
+  padSharing: boolean;
+  sharedPad: string;
+  sharedFrom: string[];
   aside: boolean;
   pads: Map<string, Pad>;
 };
@@ -1620,8 +1625,8 @@ export type Made = {
 };
 
 // What a build's codegen made, kept for `fishc watch`'s next build: each define by its symbol, the
-// module's globals and declarations by name, what each instance asked for, and how many
-// instances there were.
+// module's globals and declarations by name, what each instance asked for, how many instances
+// there were, and the Dyns whose drop could run the program's own code.
 export type Emitted = {
   defines: Map<string, string>;
   uses: Map<string, string[]>;
@@ -1631,6 +1636,7 @@ export type Emitted = {
   reemitted: usize;
   refusals: Map<string, usize>;
   helpers: Map<string, string>;
+  programWide: string;
 };
 
 // A global or a declaration, and which part of the module it goes in.

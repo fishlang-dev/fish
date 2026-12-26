@@ -425,6 +425,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   filledConsts: Set<InstanceId>;
   // What the program stores as each Dyn, once asked for.
   private inDyns: TypeMap<Type, Type[]> | undefined;
+  // What any function's code may read of the whole program, as one text, for a build that keeps
+  // its code.
+  programWide: string;
   // The consts computed while compiling of a type whose drop runs code, by their bodies' names.
   computedDrops: Map<string, InstanceId>;
   runtimeConsts: Set<InstanceId>;
@@ -687,6 +690,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.filledConsts = new Set<InstanceId>();
     this.computedDrops = new Map<string, InstanceId>();
     this.inDyns = undefined;
+    this.programWide = "";
     this.runtimeConsts = new Set<InstanceId>();
 
     // The thunks copying a Dyn that can't be copied that are made, by the Rust type they name or
@@ -875,6 +879,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     partEnd(this.tables.session, "codegen comptime", timer);
     timer = partStart(this.tables.session);
     this.shares = this.sharing();
+    if (this.keepsCheck) this.programWide = this.readByAny();
     if (prior !== undefined) this.stale = this.stdCalls().staleNames(prior!);
     if (prior !== undefined)
       for (const [k, v] of prior!.helpers) this.helperTypes.set(k, v);
@@ -1898,6 +1903,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       framingOn: this.framingOn,
       debuggingOn: this.debuggingOn,
       padding: this.padding,
+      leavingNow: this.leavingNow,
+      padSharing: this.padSharing,
+      sharedPad: this.sharedPad,
+      sharedFrom: this.sharedFrom.splice(0, this.sharedFrom.length as i64),
       aside: this.aside,
       pads: this.pads.clone(),
     };
@@ -1906,6 +1915,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.debuggingOn = false;
     // A helper made while a pad is emitted isn't in it: a drop in it that panics still unwinds.
     this.padding = false;
+    this.leavingNow = false;
+    this.padSharing = false;
     this.aside = true;
     return saved;
   }
@@ -1924,6 +1935,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       framingOn: this.framingOn,
       debuggingOn: this.debuggingOn,
       padding: this.padding,
+      leavingNow: this.leavingNow,
+      padSharing: this.padSharing,
+      sharedPad: this.sharedPad,
+      sharedFrom: this.sharedFrom.splice(0, this.sharedFrom.length as i64),
       aside: this.aside,
       pads: this.pads.clone(),
     };
@@ -1935,12 +1950,18 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.debuggingOn = false;
     // Its drops are plain calls: an unwind's pad would reach the scopes it keeps, which aren't its own.
     this.padding = true;
+    this.leavingNow = false;
+    this.padSharing = false;
     this.aside = true;
     return saved;
   }
 
   takeUpBody(this: Mut<this>, saved: Emission): void {
     this.padding = saved.padding;
+    this.leavingNow = saved.leavingNow;
+    this.padSharing = saved.padSharing;
+    this.sharedPad = saved.sharedPad;
+    this.sharedFrom = saved.sharedFrom;
     this.aside = saved.aside;
     this.pads = saved.pads;
     this.allocas = saved.allocas;
@@ -1977,6 +1998,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.framingOn = saved.framingOn;
     this.debuggingOn = saved.debuggingOn;
     this.padding = saved.padding;
+    this.leavingNow = saved.leavingNow;
+    this.padSharing = saved.padSharing;
+    this.sharedPad = saved.sharedPad;
+    this.sharedFrom = saved.sharedFrom;
     this.aside = saved.aside;
   }
 
@@ -2001,7 +2026,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   printer(this: Mut<this>, stream: 1 | 2): Printer<Codegen> {
-    const held = this.tables.consoleGroups.size > 0;
+    const held = this.tables.grouped;
     return new Printer(this, stream, held);
   }
 
@@ -2963,8 +2988,22 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return false;
   }
 
+  // The Dyns whose drop may run the program's own code, by what is stored in them; what an
+  // `unknown` holds, which lays it out; and whether prints indent.
+  private readByAny(this: Mut<this>): string {
+    let running: string[] = [];
+    for (const t of [...this.held().keys()])
+      if (this.dropRuns(t)) running.push(this.tables.typing.keyId(t));
+    return `${running.toSorted().join(" ")} ${this.tables.typing.unknownHolds()} ${this.tables.grouped}`;
+  }
+
   // The types of the values the program stores as this Dyn, or undefined when none is known.
   private storedAs(this: Mut<this>, t: DynType): Type[] | undefined {
+    return this.held().get(t)?.slice();
+  }
+
+  // Each Dyn the program stores values in, with their types.
+  private held(this: Mut<this>): Ref<TypeMap<Type, Type[]>> {
     if (this.inDyns === undefined) {
       const lowered = this.tables.typing.loweredTypes();
       const byKey = this.tables.typing.typesByKey();
@@ -2981,7 +3020,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       this.inDyns = stored;
     }
-    return this.inDyns!.get(t)?.slice();
+    return this.inDyns!;
   }
 
   // The globals are filled before main; the runtime drops them at exit, before its leak check.
@@ -5708,6 +5747,7 @@ export function codegenChecked(
     reemitted: generator.reemitted,
     refusals: new Map<string, usize>([...generator.refusals]),
     helpers: new Map<string, string>([...generator.helperTypes]),
+    programWide: generator.programWide,
   };
   partEnd(generator.tables.session, "codegen kept", keeping);
   return {

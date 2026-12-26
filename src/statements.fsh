@@ -3827,11 +3827,7 @@ export class Statements<H extends CodegenHost> {
       this.disposing(line, v);
       return;
     }
-    // A helper made now is a function of its own, whose pads aren't the ones `drop` shares.
-    const sharing = this.host.padSharing;
-    this.host.padSharing = false;
     const line2 = `call void ${this.host.helper("drop", type as Exclude<Type, string>)}(${this.glueArgument(type, v)})`;
-    this.host.padSharing = sharing;
     if (this.host.moveOnly(type)) this.disposing(line2, v);
     else this.host.emit(line2);
   }
@@ -3851,10 +3847,7 @@ export class Statements<H extends CodegenHost> {
     )
       return false;
     const held = this.glued(type);
-    const sharing = this.host.padSharing;
-    this.host.padSharing = false;
     const line = `call void ${this.host.clearer(held)}(ptr ${at})`;
-    this.host.padSharing = sharing;
     if (this.host.moveOnly(type)) this.disposing(line, "");
     else this.host.emit(line);
     return true;
@@ -4319,10 +4312,7 @@ export class Statements<H extends CodegenHost> {
           : "zeroinitializer";
       this.host.emit(`store ${t} ${empty}, ptr ${at}`);
     }
-    const sharing = this.host.padSharing;
-    this.host.padSharing = false;
     const line = `call void ${this.host.helper("drop", type)}(${this.glueArgument(type, v)})`;
-    this.host.padSharing = sharing;
     const kept: InPlace = whole.clone();
     this.transfers().unwinding(line, undefined, move (cg: Mut<H>) => {
       new Statements(cg).dropRest(kept);

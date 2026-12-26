@@ -2495,6 +2495,8 @@ export class StdCalls<H extends CodegenHost> {
     if (this.host.rechecked.has(instance)) return this.refused("rechecked");
     const outermost = this.outermostOf(instance);
     if (this.host.rechecked.has(outermost)) return this.refused("rechecked");
+    if (prior.programWide !== this.host.programWide)
+      return this.refused("program-wide");
     const symbol = this.host.symbol(instance);
     if (symbol !== made.symbol) return this.refused("renamed");
     if (made.shared !== this.sharedKey(instance)) return this.refused("shared");

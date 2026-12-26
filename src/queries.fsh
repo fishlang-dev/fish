@@ -323,10 +323,10 @@ function kept(key: string, checked: Ref<Checked>): void {
 // - a file other than its own package's changed: a dependency's code is held to its capabilities
 //   by a walk of the whole program,
 // - an edit changed anything outside the bodies of functions, methods and accessors, a signature
-//   among it, or names a part of std the program was loaded without,
+//   among it, names a part of std its file didn't or stops naming one, or adds or drops an
+//   object's getter,
 // - an edited body is one a macro or comptime ran, declares a type, adds routes a link or the
-//   API document reads or classes the stylesheet keeps the rules of, or groups the console's
-//   prints for the first time,
+//   API document reads or classes the stylesheet keeps the rules of,
 // - an edited body, checked again, comes out giving, throwing or borrowing something else, only
 //   calling other closures than before, or, for an async function or a generator, keeping something
 //   else in its frame, or it changes which parameters are inferred to be borrowed.

@@ -4995,7 +4995,10 @@ export class Typing {
       : this.kindOf(held) === "union"
         ? this.rec(held as UnionType).members
         : [held];
-    for (const m of heldMembers) this.intoUnknown.add(m);
+    // Once `unknown` is closed, what it holds is settled.
+    if (this.kindOf(this.unknownId) === "unknown")
+      for (const m of heldMembers)
+        if (!this.holding.includes(m)) this.holding.push(m);
     return true;
   }
 
@@ -5018,12 +5021,20 @@ export class Typing {
     );
   }
 
+  // Notes what `unknown`s hold from here on in `now`, giving back what was noted until here, so
+  // that each body's check keeps its own.
+  notesHeld(this: Mut<this>, now: Type[]): Type[] {
+    const was = this.holding.splice(0);
+    this.holding = now;
+    return was;
+  }
+
   // Once every body is checked, `unknown` becomes the union of every type the program stores in
   // one, and of `null`, which an optional or defaulted `unknown` parameter is given when left out.
-  closeUnknown(this: Mut<this>): void {
+  closeUnknown(this: Mut<this>, held: Type[]): void {
     if (this.unknownId === undefined) return;
     const id = this.unknownId as usize;
-    const all = this.unionType([...this.intoUnknown, "null"]);
+    const all = this.unionType([...held, "null"]);
     const members =
       this.kindOf(all) === "union" ? this.rec(all as UnionType).members : [all];
     this.arena[id - FIRST_ID] = {
@@ -5034,6 +5045,25 @@ export class Typing {
       unknown: true,
     };
     this.recordsChanged();
+  }
+
+  // Has `unknown` be as it was while bodies were checked, for some to be checked again.
+  openUnknown(this: Mut<this>): void {
+    if (this.unknownId !== undefined)
+      this.setRec(this.unknownId!, {
+        kind: "unknown",
+        name: "unknown",
+        fields: [],
+      });
+  }
+
+  // What an `unknown` holds, by its members' keys.
+  unknownHolds(): string {
+    const id = this.unknownId;
+    if (id === undefined) return "";
+    const r = this.recRef(id);
+    if (r.kind !== "union") return "";
+    return r.members.map((m) => this.keyId(this.unboxed(m))).join(" ");
   }
 
   // The string, number or boolean a literal or a template literal type's string is, or the type itself.
@@ -5064,7 +5094,7 @@ export class Typing {
   }
 
   private unknownId?: UnknownType;
-  private intoUnknown = new TypeSet<Type>();
+  private holding: Type[] = [];
 
   typeParameter(
     this: Mut<this>,

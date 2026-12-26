@@ -670,8 +670,10 @@ export type Tables = {
   syncFileCalls: NodeMap<Expr, string>;
   // The calls that print: `console.log` and the console methods printing as it does, and `print`.
   printCalls: NodeSet<Expr>;
-  // The `console.group` calls, whose program indents what it prints while a group is open.
+  // The `console.group` calls, and whether the program makes any, so that it indents what it
+  // prints while a group is open.
   consoleGroups: NodeSet<Expr>;
+  grouped: boolean;
   // `console.time`, `timeEnd`, `count` and `groupEnd` calls, by name.
   consoleCalls: NodeMap<Expr, string>;
   // `handle.join()` calls, which take the handle over and give it back awaitable as a TaskPanic.
@@ -766,6 +768,9 @@ export type Tables = {
   equalities: TypeMap<ClassType, InstanceId>;
   // Each class's own disposer, its `[Symbol.dispose]` method, which a drop of an instance runs.
   disposers: TypeMap<ClassType, InstanceId>;
+  // Those of `disposers` something in the program asks for, any of which dropping a boxed promise
+  // may run.
+  disposing: InstanceId[];
   // Each quote, by the Ast types it was checked with, for comptime to build its value from.
   quotes: NodeMap<Expr, Categories>;
   // The array literals that became tuples, as objects of fields `0`, `1` and on, which a generic
@@ -1045,6 +1050,7 @@ export function newTables({
     syncFileCalls: new NodeMap<Expr, string>(),
     printCalls: new NodeSet<Expr>(),
     consoleGroups: new NodeSet<Expr>(),
+    grouped: false,
     consoleCalls: new NodeMap<Expr, string>(),
     joinCalls: new NodeSet<Expr>(),
     abortCalls: new NodeSet<Expr>(),
@@ -1089,6 +1095,7 @@ export function newTables({
     tagCalls: new NodeSet<Expr>(),
     equalities: new TypeMap<ClassType, InstanceId>(),
     disposers: new TypeMap<ClassType, InstanceId>(),
+    disposing: [],
     quotes: new NodeMap<Expr, Categories>(),
     tupleLiterals: new NodeSet<Expr>(),
     restStarts: new NodeMap<Expr, usize>(),
