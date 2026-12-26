@@ -270,8 +270,12 @@ static void fsh_order_check(int32_t id, const char *at) {
   for (int32_t i = 0; i < fsh_order_depth; i++) {
     const fsh_order_held *h = &fsh_order_stack[i];
     if (h->id == id || fsh_order_has(h->id, id)) continue;
-    if (!via) via = fsh_order_grow(NULL, (size_t)fsh_order_count * sizeof *via);
-    if (fsh_order_path(id, h->id, via)) fsh_order_refuse(id, at, h, via);
+    // Nothing was ever taken while id was held, so no path leads on from it: true of each new lock,
+    // which would otherwise cost a look at every lock ever made.
+    if (fsh_order_locks[id - 1].count > 0) {
+      if (!via) via = fsh_order_grow(NULL, (size_t)fsh_order_count * sizeof *via);
+      if (fsh_order_path(id, h->id, via)) fsh_order_refuse(id, at, h, via);
+    }
     fsh_order_lock *l = &fsh_order_locks[h->id - 1];
     if (l->count == l->capacity) {
       l->capacity = l->capacity ? l->capacity * 2 : 4;

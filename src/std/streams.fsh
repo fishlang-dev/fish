@@ -240,8 +240,7 @@ class ReadableStream<T> {
       const controller = new ReadableStreamDefaultController<T>(
         this.state.clone(),
       );
-      let unread = new ReadableStream<T>();
-      unread.state = this.state.clone();
+      const unread = this.__controller();
       this.readers.push(
         shared({
           of: new __StreamReaders(move (reason: string) =>
@@ -369,14 +368,7 @@ class ReadableStream<T> {
   // ended or failed has nothing left to cancel. The generator is dropped with no lock held, since
   // a piped stream's stops the pipe, which cancels the stream before it.
   __cancel(reason: string) {
-    const open =
-      this.state.closed.compareExchange(0, 4) === 0 ||
-      this.state.closed.compareExchange(1, 4) === 1;
-    const cancel = this.state.cancel.update((c) => c.pop());
-    if (open && cancel !== null) cancel(reason);
-    const _source = this.__pop();
-    const woken = this.state.wake.update((w) => w.pop());
-    if (woken !== null) woken.settle(true);
+    this.__controller().__cancel(reason);
   }
 
   // The generator has given its last value, so there is nothing left to cancel.
@@ -1179,11 +1171,10 @@ class ReadableStreamDefaultController<T> {
       if (state.closed.load() !== 0) return false;
       state.unread.add(1);
       xs.push(chunk);
-      // A read that waits is given the value, so an error that follows doesn't take it back.
-      const woken = state.wake.update((w) => w.pop());
-      if (woken !== null) woken.settle(true);
       return true;
     });
+    // With the queue's lock let go: a debug build keeps every pair of locks taken together.
+    if (open) this.__wake(true);
     return open;
   }
 
@@ -1195,7 +1186,7 @@ class ReadableStreamDefaultController<T> {
       if (state.closed.compareExchange(0, 1) === 0 && state.unread.load() === 0)
         state.closed.compareExchange(1, 3);
     });
-    this.__wake();
+    this.__wake(false);
   }
 
   // Ends the stream with an error, which its reader's next read throws; only a stream not yet
@@ -1210,7 +1201,18 @@ class ReadableStreamDefaultController<T> {
       f.push(e);
       return true;
     });
-    if (errored) this.__wake();
+    if (errored) this.__wake(false);
+  }
+
+  // ReadableStream's __cancel, for what must not hold the stream.
+  __cancel(reason: string) {
+    const open =
+      this.state.closed.compareExchange(0, 4) === 0 ||
+      this.state.closed.compareExchange(1, 4) === 1;
+    const cancel = this.state.cancel.update((c) => c.pop());
+    if (open && cancel !== null) cancel(reason);
+    const _source = this.state.source.update((s) => s.pop());
+    this.__wake(false);
   }
 
   // The generator a read took out, unless the stream was cancelled since: __cancel says so before
@@ -1273,9 +1275,9 @@ class ReadableStreamDefaultController<T> {
     return waiter;
   }
 
-  __wake() {
+  __wake(given: boolean) {
     const woken = this.state.wake.update((w) => w.pop());
-    if (woken !== null) woken.settle(false);
+    if (woken !== null) woken.settle(given);
   }
 }
 
@@ -1316,8 +1318,10 @@ async function* __streamPulled<T>(
     // The waiter is in place before the queue is looked at, so an enqueue from another task
     // between the two still wakes it.
     const waiter = controller.__waiter();
-    if (controller.__closed() === 0 && controller.__empty())
-      given = (await waiter.receive()) === true;
-    else given = waiter.tryReceive() === true;
+    // A value found, or enqueued since the waiter was there, is given to the read, so an error that
+    // follows doesn't take it back.
+    if (controller.__closed() !== 0) given = waiter.tryReceive() === true;
+    else if (!controller.__empty()) given = true;
+    else given = (await waiter.receive()) === true;
   }
 }
