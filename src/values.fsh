@@ -3985,6 +3985,23 @@ export class Expressions<C extends Context> implements Union<C> {
     });
   }
 
+  // A brand a guard found equal to one of some literals is one of them beside a literal.
+  readBeside(this: Mut<this>, e: Ref<Expr>, type: Type, beside: Type): Type {
+    if (
+      kindOf(this.typing(), type) !== "brand" ||
+      kindOf(this.typing(), beside) !== "literal" ||
+      (e.kind !== "ident" && e.kind !== "member")
+    )
+      return type;
+    const other = this.ctx.alsoRead(e).find((t) => {
+      const read = this.pointee(t);
+      return this.ctx.tables().typing.fits(beside, read);
+    });
+    if (other === undefined) return type;
+    this.ctx.types().set(e, other);
+    return this.coercion().loaded(e, other);
+  }
+
   private pointee(t: Type): Type {
     return isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
   }

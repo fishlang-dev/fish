@@ -2296,50 +2296,57 @@ export class StdCalls<H extends CodegenHost> {
       this.host.emit(`${inner} = load ${this.host.llvm(next)}, ptr ${v}`);
       [v, whole] = [inner, next];
     }
-    const union = this.host.recOf(whole);
-    if (union?.kind !== "union") return;
+    const record = this.host.recOf(whole);
+    const union = record?.kind === "union" ? record : undefined;
+    // A brand beside literals of its base is held as that base, told from them by its value.
+    if (union === undefined && !isNumeric(whole) && whole !== "string") return;
+    const unknown = union?.unknown === true;
     const wanted = new Conversions(this.host).pointedAt(type);
     // An `unknown` holding any number holds JavaScript's `number`, read as an f64.
-    const held = new Conversions(this.host).holdsWhere(v, whole as UnionType, {
+    const held = new Conversions(this.host).holdsWhere(v, whole, {
       by: "gives",
       type: wanted,
-      unknown: union.unknown === true,
+      unknown,
     });
     // What an `unknown` is read as after a yes may be less than the type, by what checks before left.
-    const unknown = union.unknown === true;
     let read = held;
     if (unknown && predicate.found !== undefined) {
       const found = new Conversions(this.host).pointedAt(predicate.found!);
       if (found !== wanted) {
-        const among = new Conversions(this.host).holdsWhere(
-          v,
-          whole as UnionType,
-          { by: "gives", type: found, unknown },
-        );
+        const among = new Conversions(this.host).holdsWhere(v, whole, {
+          by: "gives",
+          type: found,
+          unknown,
+        });
         read = this.host.temp();
         this.host.emit(`${read} = and i1 ${held}, ${among}`);
       }
     }
-    const notHeld = this.host.temp();
-    this.host.emit(`${notHeld} = xor i1 ${read}, true`);
-    let gone = held;
+    let gone = union === undefined ? "false" : held;
     // A guard may say no to a value of its type, as one for "lo" and "hi" that takes only "hi", so
     // for an `unknown` a no is wrong only where the value can't be read as what is left.
     if (
       predicate.left !== undefined &&
-      (unknown || predicate.forgets === true)
+      (unknown || union === undefined || predicate.forgets === true)
     ) {
       const rest = new Conversions(this.host).pointedAt(predicate.left!);
       const left = new Conversions(this.host).holdsWhere(
         v,
-        whole as UnionType,
+        whole,
         unknown
           ? { by: "gives", type: rest, unknown }
           : { by: "left", type: rest },
       );
-      gone = this.host.temp();
-      this.host.emit(`${gone} = xor i1 ${left}, true`);
+      gone = "false";
+      if (left !== "true") {
+        gone = this.host.temp();
+        this.host.emit(`${gone} = xor i1 ${left}, true`);
+      }
     }
+    // One read as its base either way can't be read as what it isn't.
+    if (read === "true" && gone === "false") return;
+    const notHeld = this.host.temp();
+    this.host.emit(`${notHeld} = xor i1 ${read}, true`);
     const bad = this.host.temp();
     this.host.emit(
       `${bad} = select i1 ${answer}, i1 ${yes ? notHeld : "false"}, i1 ${no ? gone : "false"}`,
@@ -2357,24 +2364,12 @@ export class StdCalls<H extends CodegenHost> {
       const at = ats[k]!;
       const is = iss[k]!;
       this.host.startBlock(at);
-      const tag = this.host.temp();
-      this.host.emit(
-        `${tag} = extractvalue ${this.host.llvm(whole as UnionType)} ${v}, 0`,
+      this.arrays().panicHeld(
+        v,
+        whole,
+        `the type predicate '${name}' said '${placeName(arg)}' ${is} '${brief(written ?? this.host.tables.typing.show(type))}', but it holds a`,
+        { start: e.start, end: e.end },
       );
-      const cases = union.members.map(() => this.host.label());
-      this.host.emit(
-        `switch i32 ${tag}, label %${cases[0]!} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`,
-      );
-      let iAt: usize = 0;
-      for (const m of union.members) {
-        const i = iAt;
-        iAt++;
-        this.host.startBlock(cases[i]!);
-        const panicPlace = this.host.where({ start: e.start, end: e.end });
-        const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate '${name}' said '${placeName(arg)}' ${is} '${brief(written ?? this.host.tables.typing.show(type))}', but it holds a '${brief(this.host.tables.typing.show(m))}'\n`)})`;
-        this.transfers().unwinding(line2);
-        this.host.emit("unreachable");
-      }
     }
     this.host.startBlock(ok);
   }

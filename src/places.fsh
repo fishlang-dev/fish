@@ -557,8 +557,11 @@ export class Places<I extends Instance> {
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
   ): boolean {
     const [from, to] = [this.valueType(e.expr), this.typeOf(e)];
+    // A brand beside literals of its base is held as that base, which isn't always one of them.
     if (
-      this.typing.kindOf(from) === "union" &&
+      (this.typing.kindOf(from) === "union" ||
+        isNumeric(from) ||
+        from === "string") &&
       from !== to &&
       !this.typing.fits(from, to)
     )

@@ -32,6 +32,8 @@ export interface Union<B extends UnionContext> {
   ctx: Mut<B>;
   /** @throws {CompileError} */
   read(this: Mut<this>, e: Ref<Expr>): Type;
+  // What `e`, read as `type`, is read as to be compared with a `beside`.
+  readBeside(this: Mut<this>, e: Ref<Expr>, type: Type, beside: Type): Type;
   /** @throws {CompileError} */
   excess(this: Mut<this>, e: Ref<Expr>, to: Type): void;
   // The class a name declares, unless a variable shadows it.
@@ -932,6 +934,8 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(
 ): Type | undefined {
   let left = host.read(e.left);
   let right = host.read(e.right);
+  left = host.readBeside(e.left, left, right);
+  right = host.readBeside(e.right, right, left);
   // An `unknown` equals a value of the type it holds, compared as that type.
   if (
     host.ctx.tables().typing.isUnknown(left) ||

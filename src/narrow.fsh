@@ -738,6 +738,39 @@ function split<H extends GuardHost>(
           ])
         : new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
   }
+  // A brand may equal a literal of its base where no member checks before left is one. It is still
+  // the brand, and a literal where one is wanted, so the answer is checked only then.
+  if (
+    test.kind === "fits" &&
+    at !== undefined &&
+    readOut === undefined &&
+    option === undefined &&
+    !members.some((m) => host.tables().typing.fits(m, test.type))
+  ) {
+    const { brands, equal } = brandedAs(
+      host.tables().typing,
+      members,
+      test.type,
+    );
+    if (equal.length > 0) {
+      host.tables().typing.readsOthers = true;
+      const lent = ref !== undefined ? false : undefined;
+      const said = readAs(host.tables().typing, equal, lent);
+      // What a type parameter's definition read as the literals is read so for its argument too.
+      const defined = left.has(definedKey(key));
+      const brand =
+        brands.length === members.length
+          ? type
+          : readAs(host.tables().typing, brands, lent);
+      left = host.needsAnswer(sideOf(at, "yes"))
+        ? new Map([
+            [key, defined ? said : brand],
+            [saidKey(key), said],
+            [beforeKey(key), brand],
+          ])
+        : new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
+    }
+  }
   if (test.kind === "fits" && at !== undefined) {
     // An answer the value's own type rules out leaves it read as before.
     const wrong: Facts = new Map([
@@ -756,6 +789,27 @@ function split<H extends GuardHost>(
       rest = new Map([[suspectKey(key, sideOf(at, "no")), "void"]]);
   }
   return positive ? { yes: left, no: rest } : { yes: rest, no: left };
+}
+
+// The brands among `members` that may equal a literal of `type`, and those literals.
+function brandedAs(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  type: Type,
+): { brands: Type[]; equal: Type[] } {
+  let brands: Type[] = [];
+  let equal: Type[] = [];
+  for (const w of membersOf(typing, type))
+    for (const m of members)
+      if (
+        typing.kindOf(w) === "literal" &&
+        typing.kindOf(m) === "brand" &&
+        category(typing, w) === category(typing, m)
+      ) {
+        if (!brands.includes(m)) brands.push(m);
+        if (!equal.includes(w)) equal.push(w);
+      }
+  return { brands, equal };
 }
 
 // What a predicate's "yes" leaves of an `unknown` that checks before left as `members`, where some
