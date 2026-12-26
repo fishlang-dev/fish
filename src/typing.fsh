@@ -4933,6 +4933,12 @@ export class Typing {
     return this.unknownId!;
   }
 
+  // Whether a place declared `t` read as `read` is an `unknown` read as a number, which it may hold
+  // as another kind: what is read, and lent, is then a converted copy.
+  readsNumber(t: Type | undefined, read: Type | undefined): boolean {
+    return read === "f64" && this.isUnknown(t);
+  }
+
   isUnknown(t: Type | undefined): boolean {
     if (t === undefined || typeof t === "string") return false;
     const r = this.recRef(t);

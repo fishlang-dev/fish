@@ -6808,7 +6808,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         end: e.end,
         holders: new Set<LocalId>([holder]),
       };
-      if (lent !== undefined && this.keepable(cx, lent)) loan.keep = lent.id;
+      // Codegen may read a wrapped argument as what its wrappers hand over, never as the wrapper.
+      if (lent !== undefined && this.keepable(cx, lent))
+        loan.keep = this.places(cx).handedOver(lent).id;
       if (this.state !== null)
         this.state.loans.set((e.start as f64) + 0.75, loan);
     }
@@ -7908,6 +7910,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const narrowedLocal =
       local !== undefined && cx.tables.arenas.localOf(local).type !== read;
     const target = cx.tables.typing.rec(to).to;
+    // A number lent out of an unknown to be changed is converted where it is held.
+    if (!cx.tables.typing.rec(to).mutable && this.readsNumber(cx, e, target))
+      return false;
     if (this.isRef(cx, type)) {
       const held = cx.tables.typing.rec(type).to;
       // Read at the type it was declared with, it is the reference it holds.
@@ -7966,6 +7971,34 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const typeAs = cx.tables.typing.lower(type);
     const targetAs = cx.tables.typing.lower(target);
     return this.sameOpened(cx, typeAs, targetAs);
+  }
+
+  // Whether `e`, under any wrappers, is a place declared `unknown`, or a reference to one, lent as
+  // the number `to` it is read as, which is then a converted copy.
+  private readsNumber(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    to: Type,
+  ): boolean {
+    if (cx.tables.typing.lower(to) !== "f64") return false;
+    if (
+      e.kind === "nonNull" ||
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "unsafe"
+    )
+      return this.readsNumber(cx, e.expr, to);
+    const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
+    const declared =
+      local !== undefined
+        ? cx.tables.arenas.localOf(local).type
+        : e.kind === "member"
+          ? this.storedType(cx, e)
+          : undefined;
+    if (declared === undefined) return false;
+    const ref = cx.tables.typing.optionRef(declared) ?? declared;
+    return cx.tables.typing.readsNumber(this.deref(cx, ref), "f64");
   }
 
   // Whether a union read as `to` keeps a member in a block that `to` holds in itself, as a field

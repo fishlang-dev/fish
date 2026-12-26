@@ -961,6 +961,7 @@ function main() {
 // expect: - | high | high 4 HIGH | high hot
 // expect: lost | - | - | -
 // expect: port | - | - | -
+
 // case: unknown_type_branded_number_guards_after_number
 // A number a guard says is a branded one, or an enum's member, or null, is still a number.
 enum Code { Ok = 1, Lost = 2 }
@@ -998,6 +999,7 @@ function main() {
 // expect: 4
 // expect: port 2
 // expect: code port 2
+
 // case: unknown_type_string_enum_guard_after_typeof_lies
 // A string a guard wrongly says is a member is caught where it is used as one.
 enum Level { Low = "low", High = "high" }
@@ -1011,6 +1013,7 @@ function main() {
 }
 // expect: 5 high
 // panic: the type predicate 'isLevel' said 'v' is 'Level', but it holds a 'string'
+
 // case: unknown_type_guard_forgotten_on_assignment
 // Another value assigned to the variable is read as neither guard's type.
 enum Level { Low = "low", High = "high" }
@@ -1025,3 +1028,527 @@ function main() {
   }
 }
 // error: is not assignable to parameter of type 'Level'
+
+// case: unknown_type_change_string
+// A string added to or lent out of an unknown is the one it holds from then on, though nothing but
+// an enum's member was ever put in one.
+enum S { Lo = "lo", Hi = "hi" }
+class Label {
+  v: unknown
+  constructor(v: unknown) { this.v = v }
+  grow(this: Mut<this>): void { if (typeof this.v === "string") this.v += "!" }
+}
+function add(s: Mut<string>): void { s += "xx" }
+function through(v: Mut<unknown>): void {
+  if (typeof v === "string") {
+    add(v)
+    v += "y"
+  }
+}
+function given<T>(x: T): unknown {
+  let u: unknown = x
+  if (typeof u === "string") u += "?"
+  return u
+}
+async function paused(): Promise<unknown> {
+  let u: unknown = S.Lo
+  if (typeof u === "string") {
+    await sleep(1)
+    u += "w".repeat(20)
+    await sleep(1)
+    u += "."
+  }
+  return u
+}
+async function main(): Promise<void> {
+  let z: unknown = S.Lo
+  if (typeof z === "string") {
+    const old = z
+    z += "q"
+    add(z)
+    z += z
+    console.log(old, z)
+  }
+  console.log(z, z === "loqxxloqxx")
+  let label = new Label(S.Hi)
+  label.grow()
+  if (typeof label.v === "string") {
+    label.v += "z"
+    add(label.v)
+    console.log(label.v.toUpperCase())
+  }
+  console.log(label.v)
+  let u: unknown = S.Lo
+  through(u)
+  console.log(u)
+  const kept = new Lock<unknown>(S.Hi)
+  kept.update((v) => { if (typeof v === "string") v += "k" })
+  kept.update((v) => { console.log(v) })
+  const block = new Rc({ lock: new Lock<unknown>(S.Lo) })
+  block.lock.update((v) => { if (typeof v === "string") v += "r" })
+  block.lock.update((v) => { console.log(v) })
+  const both = shared({ lock: new Lock<unknown>(S.Lo) })
+  both.lock.update((v) => { if (typeof v === "string") v += "s" })
+  both.lock.update((v) => { console.log(v) })
+  const last = await paused()
+  console.log(given(S.Hi), last)
+}
+// expect: lo loqxxloqxx
+// expect: loqxxloqxx true
+// expect: HI!ZXX
+// expect: hi!zxx
+// expect: loxxy
+// expect: hik
+// expect: lor
+// expect: los
+// expect: hi? lowwwwwwwwwwwwwwwwwwww.
+
+// case: unknown_type_change_number
+// A number in an unknown is changed as JavaScript's number, whichever kind it was put there as.
+enum N { One = 1, Neg = -3 }
+type Box = { v: unknown }
+function inc(n: Mut<f64>): void { n += 1 }
+function show(n: Ref<f64>): void { console.log("show", n) }
+function field(b: Mut<Box>): void { if (typeof b.v === "number") b.v *= 2 }
+function given<T>(x: T): unknown {
+  let u: unknown = x
+  if (typeof u === "number") u += 0.5
+  return u
+}
+async function half(): Promise<f64> {
+  await sleep(1)
+  return 2.5
+}
+async function paused(): Promise<unknown> {
+  let u: unknown = 3
+  if (typeof u === "number") {
+    u += await half()
+    await sleep(1)
+    u++
+  }
+  return u
+}
+async function main(): Promise<void> {
+  let n: unknown = -3
+  if (typeof n === "number") {
+    n += 1
+    console.log(n)
+  }
+  let u: unknown = 7
+  if (typeof u === "number") {
+    const first = u++
+    const second = ++u
+    console.log(first, second, u--, --u)
+  }
+  let z: unknown = N.One
+  if (typeof z === "number") {
+    z **= 2
+    z -= 5
+    z /= 2
+    z *= 7
+    z %= 4
+  }
+  console.log(n, u, z)
+  let lent: unknown = 7
+  if (typeof lent === "number") {
+    show(lent)
+    inc(lent)
+    show(lent)
+    const bump = (): void => { let q: unknown = 2; if (typeof q === "number") { inc(q); q++; console.log(q) } }
+    bump()
+  }
+  let box: Box = { v: 21 }
+  field(box)
+  if (typeof box.v === "number") {
+    show(box.v)
+    box.v++
+    inc(box.v)
+    console.log(box.v + 0)
+  }
+  console.log(lent, box)
+  let small: unknown = 5 as i32
+  let single: unknown = 1.5 as f32
+  let wide: unknown = 9007199254740993
+  if (typeof small === "number") small += 1
+  if (typeof single === "number") --single
+  if (typeof wide === "number") show(wide)
+  console.log(small, single, wide)
+  let swapped: unknown = 4
+  if (typeof swapped === "number") [swapped] = ["text"]
+  const last = await paused()
+  console.log(swapped, given(3), given(N.Neg), last)
+}
+// expect: -2
+// expect: 7 9 9 7
+// expect: -2 7 -2
+// expect: show 7
+// expect: show 8
+// expect: 4
+// expect: show 42
+// expect: 44
+// expect: 8 { v: 44 }
+// expect: show 9007199254740992
+// expect: 6 0.5 9007199254740993
+// expect: text 3.5 -2.5 6.5
+
+// case: unknown_type_change_predicate
+// What a predicate or an assertion finds in an unknown is changed where it is, as after a typeof.
+enum Level { Lo = "lo", Hi = "hi" }
+class Base {
+  n: i64 = 1
+  bump(this: Mut<this>): void { this.n += 1 }
+}
+class Sub extends Base {
+  extra: string = "e"
+}
+function isText(v: Ref<unknown>): v is string { return typeof v === "string" }
+function isWhole(v: Ref<unknown>): v is i64 { return typeof v === "number" }
+function isBase(v: Ref<unknown>): v is Base { return v instanceof Base }
+function mustBeText(v: Ref<unknown>): asserts v is string throws Error {
+  if (typeof v !== "string") throw new Error("not text")
+}
+function add(s: Mut<string>): void { s += "x" }
+function inc(n: Mut<i64>): void { n += 1 }
+function change(b: Mut<Base>): void { b.n += 10 }
+function through(v: Mut<unknown>): void {
+  if (isText(v)) {
+    add(v)
+    v += "w"
+  }
+  if (isWhole(v)) {
+    inc(v)
+    v++
+  }
+  if (isBase(v)) {
+    change(v)
+    v.bump()
+  }
+  if (v instanceof Base) change(v)
+}
+function main() {
+  let text: unknown = Level.Hi
+  let whole: unknown = 5
+  let sub: unknown = new Sub()
+  through(text)
+  through(whole)
+  through(sub)
+  console.log(text, whole, sub)
+  if (isWhole(whole)) {
+    whole += 1
+    inc(whole)
+  }
+  let holder = { v: Level.Lo as unknown }
+  if (isText(holder.v)) {
+    holder.v += "k"
+    add(holder.v)
+  }
+  console.log(whole, holder)
+  let sure: unknown = Level.Hi
+  try {
+    mustBeText(sure)
+    sure += "z"
+    add(sure)
+  } catch (e) {
+    console.log(e.message)
+  }
+  console.log(sure)
+}
+// expect: hixw 7 Sub { n: 22, extra: 'e' }
+// expect: 9 { v: 'lokx' }
+// expect: hizx
+
+// case: unknown_type_lend_several
+// An enum isn't laid out in an unknown as it is alone, so it can't be lent out of one to be changed.
+enum Level { Lo = "lo", Hi = "hi" }
+function isLevel(v: Ref<unknown>): v is Level { return v === "lo" || v === "hi" }
+function set(l: Mut<Level>): void { l = Level.Lo }
+function change(v: Mut<unknown>): void { if (isLevel(v)) set(v) }
+function main() {
+  let u: unknown = Level.Hi
+  change(u)
+}
+// error: 5:62: error[E0101]: an 'unknown' holds each of 'Level' in its own way, so it can't be lent mutably as 'Level'
+
+// case: unknown_type_lent_across_waits
+// mode: release
+// A number read out of an unknown is lent as a converted copy, which an async function or a
+// generator keeps for as long as what it was lent to runs, stopped or not.
+enum S { Lo = "lo", Hi = "hi" }
+type Deep = { a: { v: unknown } }
+class Holder { v: unknown = 2.5 }
+async function plus(n: Ref<f64>): Promise<f64> { await sleep(1); return n + 1 }
+async function text(s: Ref<string>): Promise<string> { await sleep(1); return s + "1" }
+async function add(n: Mut<f64>): Promise<void> { await sleep(1); n += 1 }
+async function sum(a: Ref<f64>, b: Ref<f64>, m: Mut<f64>): Promise<f64> {
+  await sleep(1)
+  m += a
+  await sleep(1)
+  return a * b + m
+}
+async function through(v: Ref<unknown>): Promise<void> {
+  if (typeof v === "number") {
+    const first = await plus(v)
+    await sleep(1)
+    const second = await plus(v)
+    console.log("through", first, second)
+  }
+  if (typeof v === "string") console.log("through", await text(v))
+}
+function* twice(n: Ref<f64>): Generator<f64> { yield n; yield n + 1 }
+function* outer(v: Ref<unknown>): Generator<f64> {
+  if (typeof v === "number") {
+    yield* twice(v)
+    for (const x of twice(v)) yield x * 10
+  }
+}
+async function* slow(n: Ref<f64>): AsyncGenerator<f64> { yield n; await sleep(1); yield n + 1 }
+async function main(): Promise<void> {
+  const half: unknown = 2.5
+  const four: unknown = 4
+  const hi: unknown = S.Hi
+  if (typeof half === "number") console.log(await plus(half))
+  if (typeof four === "number") console.log(await plus(four))
+  if (typeof half === "number" && typeof four === "number") {
+    console.log(await Promise.all([plus(four), plus(half)]))
+    let m: unknown = 7
+    if (typeof m === "number") console.log(await sum(four, half, m))
+    for await (const x of slow(four)) {
+      await sleep(1)
+      console.log("slow", x)
+    }
+  }
+  if (typeof hi === "string") console.log(await text(hi))
+  await through(four)
+  await through(half)
+  await through(hi)
+  const holder = new Holder()
+  if (typeof holder.v === "number") console.log("field", await plus(holder.v))
+  let deep: Deep = { a: { v: 4 } }
+  if (typeof deep.a.v === "number") {
+    await add(deep.a.v)
+    console.log("field", await plus(deep.a.v), deep.a.v)
+  }
+  let count: unknown = 0
+  while (typeof count === "number" && count < 2) {
+    const next = await plus(count)
+    count = next
+  }
+  console.log(count)
+  for (const x of outer(four)) console.log("outer", x)
+}
+// expect: 3.5
+// expect: 5
+// expect: [ 5, 3.5 ]
+// expect: 21
+// expect: slow 4
+// expect: slow 5
+// expect: hi1
+// expect: through 5 5
+// expect: through 3.5 3.5
+// expect: through hi1
+// expect: field 3.5
+// expect: field 6 5
+// expect: 2
+// expect: outer 4
+// expect: outer 5
+// expect: outer 40
+// expect: outer 50
+
+// case: unknown_type_lent_kept
+// mode: release
+// A reference to what an unknown holds, kept in a variable or an object, or given back by a
+// function, still reads it after other calls.
+enum S { Lo = "lo", Hi = "hi" }
+function pick(v: Ref<unknown>): Ref<string> { if (typeof v === "string") { return v } return pick(v) }
+function noise(n: i64): i64 { const a: i64[] = [n, n + 1, n + 2]; return (a.length as i64) + n }
+function main(): void {
+  const hi: unknown = S.Hi
+  const given = pick(hi)
+  console.log(["a"].join(), given + "1")
+  const four: unknown = 4
+  if (typeof four === "number") {
+    const kept: Ref<f64> = four
+    const held: { n: Ref<f64> } = { n: four }
+    const read = (): f64 => kept + 2
+    console.log(noise(3), kept + 1, held.n + 1, read())
+  }
+  let each: unknown = 1
+  for (let i = 0; i < 2; i++) {
+    each = i
+    if (typeof each === "number") {
+      const now: Ref<f64> = each
+      console.log(now + 0.5)
+    }
+  }
+}
+// expect: a hi1
+// expect: 6 5 5 6
+// expect: 0.5
+// expect: 1.5
+
+// case: unknown_type_return_number
+// An unknown may hold a number as another kind than the one it is read as, so a reference to it
+// refers to a copy.
+function pick(v: Ref<unknown>): Ref<f64> { if (typeof v === "number") return v; return pick(v) }
+function main() {
+  const u: unknown = 7
+  console.log(pick(u))
+}
+// error: 3:78: error[E0204]: can't return a reference to a temporary or a copy, which is gone once the function returns; return an owned value instead
+
+// case: unknown_type_number_kept_across_wait
+async function main(): Promise<void> {
+  const u: unknown = 7
+  if (typeof u === "number") {
+    const r: Ref<f64> = u
+    await sleep(1)
+    console.log(r)
+  }
+}
+// error: 4:25: error[E0204]: a reference to the copy this converts to the type borrowed is used after the 'await' below
+
+// case: unknown_type_change_several
+// A value a predicate found to be one of several is changed once a check says which.
+class A {
+  n: i64 = 1
+  up(this: Mut<this>): void { this.n++ }
+}
+class B { s: string = "b" }
+class C { m: i64 = 2 }
+function isAB(v: Ref<unknown>): v is A | B { return v instanceof A || v instanceof B }
+function isText(v: Ref<unknown>): v is string | A[] { return typeof v === "string" || Array.isArray(v) }
+function isHeld(v: Ref<A | B | C>): v is A | B { return v instanceof A || v instanceof B }
+function change(v: Mut<unknown>): void {
+  if (isAB(v) && v instanceof A) {
+    v.n += 5
+    v.up()
+  }
+  if (isText(v)) {
+    if (typeof v === "string") v += "!"
+    else v.push(new A())
+  }
+}
+function changeField<L extends Lifetime>(h: { m: Mut<unknown, L> }): void {
+  if (isAB(h.m) && h.m instanceof B) h.m.s += "f"
+}
+function declared(v: Mut<A | B | C>): void { if (isHeld(v) && v instanceof A) v.n += 5 }
+function main() {
+  let a: unknown = new A()
+  change(a)
+  let b: unknown = new B()
+  changeField({ m: b })
+  let text: unknown = "t"
+  change(text)
+  let list: unknown = [new A()]
+  change(list)
+  let one: A | B | C = new A()
+  declared(one)
+  console.log(a, b, text, list, one)
+}
+// expect: A { n: 7 } B { s: 'bf' } t! [ A { n: 1 }, A { n: 1 } ] A { n: 6 }
+
+// case: unknown_type_lent_only_floats
+// mode: release
+// Where a program puts no number but floats in an unknown, one read out of it through a reference
+// needs no copy, and is lent across a wait from where it is held.
+async function plus(n: Ref<f64>): Promise<f64> { await sleep(1); return n + 1 }
+function* twice(n: Ref<f64>): Generator<f64> { yield n; yield n + 1 }
+function* outer(v: Ref<unknown>): Generator<f64> { if (typeof v === "number") yield* twice(v) }
+async function through(x: Ref<unknown>, y: Mut<unknown>): Promise<void> {
+  if (typeof x === "number" && typeof y === "number") {
+    console.log("param", await Promise.all([plus(x), plus(y)]))
+    for (const z of twice(y)) {
+      await sleep(1)
+      console.log("param", z)
+    }
+  }
+}
+async function main(): Promise<void> {
+  const xs: unknown[] = [2.5, 3.5]
+  for (const x of xs) {
+    if (typeof x === "number") {
+      console.log("loop", await plus(x))
+      for (const y of twice(x)) console.log("loop", y)
+    }
+  }
+  const m = new Map<string, unknown>([["a", 4.5]])
+  for (const [k, v] of m) if (typeof v === "number") console.log(k, await plus(v))
+  const found = m.get("a")
+  if (typeof found === "number") console.log("get", await plus(found))
+  let last: unknown = 6.5
+  await through(xs[0], last)
+  for (const x of outer(last)) console.log("outer", x)
+}
+// expect: loop 3.5
+// expect: loop 2.5
+// expect: loop 3.5
+// expect: loop 4.5
+// expect: loop 3.5
+// expect: loop 4.5
+// expect: a 5.5
+// expect: get 5.5
+// expect: param [ 3.5, 7.5 ]
+// expect: param 6.5
+// expect: param 7.5
+// expect: outer 6.5
+// expect: outer 7.5
+
+// case: unknown_type_lent_loop_mixed
+// mode: release
+// A loop's variable that may hold either kind of number is lent as a copy that the wait keeps.
+async function plus(n: Ref<f64>): Promise<f64> { await sleep(1); return n + 1 }
+async function main(): Promise<void> {
+  const xs: unknown[] = [4, 3.5]
+  for (const x of xs) if (typeof x === "number") console.log(await plus(x))
+  const m = new Map<string, unknown>([["a", 7]])
+  for (const [k, v] of m) if (typeof v === "number") console.log(k, await plus(v))
+}
+// expect: 5
+// expect: 4.5
+// expect: a 8
+
+// case: unknown_type_add_through
+function add(v: Mut<unknown>): void { if (typeof v === "number") v += 1 }
+function main() {
+  let u: unknown = 2.5
+  add(u)
+}
+// error: 1:66: error[E0206]: can't change 'v' in place here, since an 'unknown' may hold a number as another kind than the one it is read as; assign it a new value instead, as in 'v = v + 1'
+
+// case: unknown_type_assign_through
+function add(v: Mut<unknown>): void { if (typeof v === "number") v = v + 1 }
+function main() {
+  let u: unknown = 2.5
+  add(u)
+  console.log(u)
+}
+// expect: 3.5
+
+// case: unknown_type_lent_wrapped
+// mode: release
+// A `!` or an `as` that changes nothing lends the same kept copy as the name it wraps.
+async function plus(n: Ref<f64>): Promise<f64> { await sleep(1); return n + 1 }
+function* twice(n: Ref<f64>): Generator<f64> { yield n; yield n + 1 }
+async function through(x: Ref<unknown>): Promise<void> {
+  if (typeof x === "number") {
+    console.log(await plus(x!), await plus(x as f64))
+    for (const y of twice(x!)) {
+      await sleep(1)
+      console.log(y)
+    }
+  }
+}
+async function main(): Promise<void> {
+  const u: unknown = 4
+  await through(u)
+  const w: unknown = 2.5
+  await through(w)
+  if (typeof u === "number") console.log(await plus(u!))
+}
+// expect: 5 5
+// expect: 4
+// expect: 5
+// expect: 3.5 3.5
+// expect: 2.5
+// expect: 3.5
+// expect: 5

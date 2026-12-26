@@ -1302,8 +1302,10 @@ export class Evaluation<H extends CodegenHost> {
     const held4 = this.holding(result, type);
     const address2 = this.address(target);
     this.letGo(result, held4);
+    // An unknown may hold a number as another kind, so one written there goes in with its tag.
     const chosen =
-      place !== type && this.host.boxes(type, place)
+      place !== type &&
+      (this.host.boxes(type, place) || this.host.tables.typing.isUnknown(place))
         ? this.host.convert(result, type, place)
         : result;
     this.replace(address2, place, chosen);
@@ -1337,6 +1339,28 @@ export class Evaluation<H extends CodegenHost> {
       this.host.emit(`${old} = load ${this.host.llvm(type)}, ptr ${at}`);
     this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${at}`);
     if (this.host.needsDrop(type)) this.host.dispose(old, type);
+  }
+
+  // Where a number read out of an `unknown` is lent to be changed: in its payload, once it is held
+  // there as the f64 it is read as. Undefined when `given` is no such place.
+  unknownNumber(this: Mut<this>, given: Ref<Expr>): string | undefined {
+    const e = this.host.places().seenThrough(given);
+    if (
+      !this.host.places().unknownNumber(e) &&
+      (e.kind !== "member" ||
+        this.host.cur().narrowedFields?.has(e) !== true ||
+        !this.lendable(e.object, true))
+    )
+      return undefined;
+    const whole = this.transfers().placeType(e);
+    if (!this.host.tables.typing.isUnknown(whole)) return undefined;
+    const at = this.address(e);
+    const held = this.host.temp();
+    this.host.emit(`${held} = load ${this.host.llvm(whole)}, ptr ${at}`);
+    const read = this.host.convert(held, whole, "f64");
+    const made = this.host.convert(read, "f64", whole);
+    this.host.emit(`store ${this.host.llvm(whole)} ${made}, ptr ${at}`);
+    return this.narrowedPlace(at, whole, "f64");
   }
 
   // Where a value of `want` lives inside a place holding a `whole`: a union narrowed to one
@@ -1587,6 +1611,7 @@ export class Evaluation<H extends CodegenHost> {
     if (target.kind !== "member") {
       const local = this.host.resolved(target);
       const slot2 = this.host.slot(local);
+      if (this.host.places().unknownNumber(target)) return slot2;
       const part = this.host.loc(local).type;
       const get2 = this.host.typeAt(target)!;
       return this.narrowedPlace(slot2, part, get2);

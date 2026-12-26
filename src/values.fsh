@@ -4147,6 +4147,14 @@ export class Expressions<C extends Context> implements Union<C> {
       this.typing().derives(from, into)
     )
       return;
+    if (toMutable && this.coercion().heldApart(e, from))
+      throw catalogued(
+        "E0101",
+        "expr.lendHeldApart",
+        [this.typing().show(from!)],
+        e.start,
+        e.end,
+      );
     // A mutable reference lent on must be reachable only through mutable references.
     if (
       toMutable &&
@@ -4736,6 +4744,14 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (local.param && local.mutable) this.ctx.st.changedParams.add(id);
     if (local.param && !local.mutable) {
+      if (lr?.kind === "ref" && lr.mutable && this.typing().isUnknown(lr.to))
+        throw catalogued(
+          "E0206",
+          "expr.changeInUnknown",
+          [local.name],
+          target.start,
+          target.end,
+        );
       if (lr?.kind === "ref")
         throw catalogued(
           "E0206",
