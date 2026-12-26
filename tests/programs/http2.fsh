@@ -1199,3 +1199,169 @@ async function main(): Promise<void> throws IoError | AbortError {
   console.log("half closed:", await read(three, 1, false));
   await server.finished;
 }
+// case: h2_frames_written_together
+// expect: the answer: 20000 bytes
+// expect: fewer writes than frames: true
+// Small frames queued together go out in one write. Each write is at least one TLS record, whose
+// header is sent in the open, so a relay between the two ends counts them: there were more
+// than the 2000 chunks when each frame was written by itself.
+import { readFileSync } from "node:fs";
+
+async function* parts(): AsyncGenerator<string> {
+  for (let i = 0; i < 2000; i++) yield "ten bytes!";
+}
+
+// Passes what from sends on to to, and counts the TLS records of application data in it.
+async function relay(from: TcpStream, to: TcpStream): Promise<i64> {
+  let records: i64 = 0;
+  let held: u8[] = [];
+  try {
+    while (true) {
+      const got = await from.read(16384);
+      if (got.length === 0) break;
+      for (const b of got) held.push(b);
+      let at: usize = 0;
+      while (held.length - at >= 5) {
+        const n = ((held[at + 3] as usize) << 8) | (held[at + 4] as usize);
+        if (held.length - at < 5 + n) break;
+        if (held[at] === 23) records++;
+        at += 5 + n;
+      }
+      held.splice(0, at as i64);
+      await to.write(got);
+    }
+  } catch (_e) {}
+  to.shutdown();
+  return records;
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const dir = "tests/fixtures/tls/";
+  const keys = { cert: readFileSync(dir + "server.pem", "utf8"), key: readFileSync(dir + "server-key.pem", "utf8") };
+  const server = await serve({ port: 0, hostname: "127.0.0.1", tls: keys }, async (_req) => new Response(parts()));
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const asking = spawn(ask("https://localhost:" + String(listener.port) + "/", readFileSync(dir + "ca.pem", "utf8")));
+  const near = await listener.accept();
+  const far = await TcpStream.connect("127.0.0.1", server.port);
+  const _up = spawn(relay(near.clone(), far.clone()));
+  const records = await relay(far, near);
+  console.log("the answer:", await asking, "bytes");
+  console.log("fewer writes than frames:", records > 0 && records < 1900 ? "true" : String(records));
+}
+
+async function ask(url: string, ca: string): Promise<i64> {
+  try {
+    const res = await fetch(url, { tls: { ca: ca } });
+    const text = await res.text();
+    return text.length as i64;
+  } catch (e) {
+    console.log(e.message);
+    return -1;
+  }
+}
+// case: h2_last_frame_ends
+// expect: small: HEADERS, DATA 5 end
+// expect: two frames: HEADERS, DATA 16384, DATA 3616 end
+// expect: empty: HEADERS end
+// expect: streamed: HEADERS, DATA 5, DATA 0 end
+// An answer whose length is known ends with its last DATA frame, not an empty one after it.
+async function* parts(): AsyncGenerator<string> {
+  yield "hello";
+}
+
+async function frames(port: i64, what: string, path: u8): Promise<void> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"));
+  await conn.write([0, 0, 0, 4, 0, 0, 0, 0, 0]);
+  // GET /<path> to host x, ending the request.
+  await conn.write([0, 0, 9, 1, 5, 0, 0, 0, 1, 130, 134, 4, 2, 47, path, 1, 1, 120]);
+  let held: u8[] = [];
+  let seen: string[] = [];
+  while (true) {
+    while (held.length < 9 || held.length < 9 + (((held[1] as usize) << 8) | (held[2] as usize))) {
+      const got = await conn.read(16384);
+      assert(got.length > 0, "closed");
+      for (const b of got) held.push(b);
+    }
+    const n = ((held[1] as i64) << 8) | (held[2] as i64);
+    const f = held.splice(0, 9 + n);
+    if (f[3] > 1) continue;
+    const ended = (f[4] & 1) !== 0;
+    seen.push((f[3] === 1 ? "HEADERS" : "DATA " + String(n)) + (ended ? " end" : ""));
+    if (ended) break;
+  }
+  console.log(what + ":", seen.join(", "));
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (req) => {
+    if (req.path === "/s") return new Response("hello");
+    if (req.path === "/l") return new Response("y".repeat(20000));
+    if (req.path === "/e") return new Response("");
+    return new Response(parts());
+  });
+  await frames(server.port, "small", 115);
+  await frames(server.port, "two frames", 108);
+  await frames(server.port, "empty", 101);
+  await frames(server.port, "streamed", 103);
+}
+// case: h2_stop_held_windows
+// expect: whole answers: 10 of 10
+// Answers held at a window of 0 all end at once when it opens. The server asks with a PING whether
+// they were read, so one that stops waits for a client that pauses first. Closing sooner would have
+// what the client sends next reset the connection, and lose what it hasn't read.
+function frame(kind: u8, flags: u8, id: u8, payload: u8[]): u8[] {
+  return [0, 0, payload.length as u8, kind, flags, 0, 0, 0, id, ...payload];
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, async (_req) => new Response("y".repeat(20000)));
+  const conn = await TcpStream.connect("127.0.0.1", server.port);
+  let out = new TextEncoder().encode("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+  for (const b of frame(4, 0, 0, [0, 4, 0, 0, 0, 0])) out.push(b);
+  for (const b of frame(8, 0, 0, [0, 255, 255, 255])) out.push(b);
+  for (let i = 0; i < 10; i++) for (const b of frame(1, 5, (2 * i + 1) as u8, [130, 132, 134, 1, 1, 120])) out.push(b);
+  await conn.write(out);
+  let held: u8[] = [];
+  let headed = 0;
+  let whole = 0;
+  let got = new Map<u8, i64>();
+  try {
+    while (true) {
+      const some = await conn.read(65536);
+      if (some.length === 0) break;
+      for (const b of some) held.push(b);
+      let at: usize = 0;
+      while (held.length - at >= 9) {
+        const n = ((held[at + 1] as usize) << 8) | (held[at + 2] as usize);
+        if (held.length - at < 9 + n) break;
+        const kind = held[at + 3];
+        const ended = (held[at + 4] & 1) !== 0;
+        const id = held[at + 8];
+        if (kind === 1) headed++;
+        if (kind === 0) {
+          const all = (got.get(id) ?? 0) + (n as i64);
+          got.set(id, all);
+          if (ended && all === 20000) whole++;
+        }
+        if (kind === 6 && !ended) await conn.write(frame(6, 1, 0, [0, 0, 0, 0, 0, 0, 0, 0]));
+        at += 9 + n;
+      }
+      held.splice(0, at as i64);
+      if (headed === 10) {
+        headed = 0;
+        await sleep(100);
+        await conn.write(frame(4, 0, 0, [0, 4, 0, 255, 255, 255]));
+        await sleep(200);
+        server.stop();
+        await sleep(2500);
+        await conn.write(frame(8, 0, 0, [0, 0, 0, 1]));
+        await sleep(100);
+      }
+    }
+  } catch (e) {
+    console.log(e.message);
+  }
+  console.log("whole answers:", whole, "of 10");
+  await server.finished;
+}
