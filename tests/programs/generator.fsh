@@ -3804,3 +3804,359 @@ function main() {
   }
   console.log(rows[0].n + 1, others[0].n);
 }
+// case: generator_holds_a_part_of_what_it_yields
+// error: error[E0203]: cannot mutably lend 'rows[0]' while 't' borrows 'rows[...].tags[...]' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  const t: Ref<string> = rows[0].tags[0];
+  yield rows[0];
+  console.log(t);
+}
+
+function main() {
+  let rows = [new Row("one"), new Row("two")];
+  for (const r of each(rows)) r.tags = ["new"];
+}
+// case: generator_holds_an_element_of_the_array_it_yields
+// error: error[E0203]: cannot mutably lend 'rows' while 'x' borrows 'rows[...]' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row[]>> {
+  const [x] = rows;
+  yield rows;
+  console.log(x.name);
+}
+
+function main() {
+  let rows = [new Row("one"), new Row("two")];
+  for (const r of each(rows)) r.length = 0;
+}
+// case: generator_holds_a_part_of_what_it_yields_in_an_object
+// error: error[E0203]: cannot mutably lend 'rows' while 't' borrows 'rows[...].name' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+function* each(rows: Mut<Row[]>): Generator<{ all: Mut<Row[]> }> {
+  const t: Ref<string> = rows[0].name;
+  yield { all: rows };
+  console.log(t);
+}
+
+function main() {
+  let rows = [new Row("one"), new Row("two")];
+  for (const r of each(rows)) r.all.length = 0;
+}
+// case: generator_holds_a_part_of_what_it_yields_in_a_closure
+// error: error[E0203]: cannot mutably lend 'rows[0]' while 'f' borrows 'rows' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  const f = () => rows[0].tags[0].length;
+  yield rows[0];
+  console.log(f());
+}
+
+function main() {
+  let rows = [new Row("one"), new Row("two")];
+  for (const r of each(rows)) r.tags = ["new"];
+}
+// case: generator_holds_a_part_of_what_a_call_gives_it_to_yield
+// error: error[E0203]: cannot mutably lend 'rows' while 't' borrows 'rows[...].tags[...]' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+function first(rows: Mut<Row[]>): Mut<Row> {
+  return rows[0];
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  const t: Ref<string> = rows[0].tags[0];
+  yield first(rows);
+  console.log(t);
+}
+
+function main() {
+  let rows = [new Row("one"), new Row("two")];
+  for (const r of each(rows)) r.tags = ["new"];
+}
+// case: generator_holds_a_part_of_what_it_yields_for_its_next_pass
+// error: error[E0203]: cannot mutably lend 'rows[0]' while 't' borrows 'rows[...].tags[...]' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  const t: Ref<string> = rows[0].tags[0];
+  for (let i = 0; i < 2; i++) {
+    console.log(t);
+    yield rows[0];
+  }
+}
+
+function main() {
+  let rows = [new Row("one"), new Row("two")];
+  for (const r of each(rows)) r.tags = ["new"];
+}
+// case: generator_holds_a_part_of_what_a_yield_in_an_expression_gives
+// error: error[E0203]: cannot mutably lend 'rows[0]' while 't' borrows 'rows[...].tags[...]' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>, void, i64> {
+  const t: Ref<string> = rows[0].tags[0];
+  const n = 1 + (yield rows[0]);
+  console.log(n, t);
+}
+
+function main() {
+  let rows = [new Row("one")];
+  let it = each(rows);
+  it.next(0);
+  it.next(1);
+}
+// case: generator_holds_a_part_of_its_receiver_it_yields
+// error: error[E0203]: cannot mutably lend 'this.rows[0]' while 't' borrows 'this.rows[...].tags[...]' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+class Table {
+  rows = [new Row("one")];
+  *each(this: Mut<this>): Generator<Mut<Row>> {
+    const t: Ref<string> = this.rows[0].tags[0];
+    yield this.rows[0];
+    console.log(t);
+  }
+}
+
+function main() {
+  let table = new Table();
+  for (const r of table.each()) r.tags = [];
+}
+// case: generator_yields_what_a_disposer_reads_later
+// error: error[E0203]: cannot mutably lend 'rows' while 'd' borrows 'rows[...]' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+class Named<A extends Lifetime> {
+  constructor(public row: Ref<Row, A>) {}
+  [Symbol.dispose](): void {
+    console.log(this.row.name);
+  }
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row[]>> {
+  using d = new Named(rows[0]);
+  yield rows;
+}
+
+function main() {
+  let rows = [new Row("one"), new Row("two")];
+  for (const r of each(rows)) r.length = 0;
+}
+// case: generator_yields_what_it_loops_over
+// error: error[E0203]: cannot mutably lend 'n' while a 'for...of' loop is reading 'n.kids'
+class Item {
+  kids: Item[] = [];
+  constructor(public name: string) {}
+}
+
+function* each(n: Mut<Item>): Generator<Mut<Item>> {
+  for (const k of n.kids) {
+    yield n;
+    console.log(k.name);
+  }
+}
+
+function main() {
+  let n = new Item("top");
+  n.kids.push(new Item("one"));
+  for (const x of each(n)) x.kids = [];
+}
+// case: generator_yields_what_an_iterator_it_holds_reads
+// error: error[E0203]: cannot mutably lend 'n' while a 'for...of' loop borrows 'n.kids' and is used later
+class Item {
+  kids: Item[] = [];
+  constructor(public name: string) {}
+}
+
+function* each(n: Mut<Item>): Generator<Mut<Item>> {
+  for (const [i, k] of n.kids.entries()) {
+    yield n;
+    console.log(i, k.name);
+  }
+}
+
+function main() {
+  let n = new Item("top");
+  n.kids.push(new Item("one"));
+  for (const x of each(n)) x.kids = [];
+}
+// case: generator_changes_what_its_loop_yielded_a_part_of
+// error: error[E0203]: cannot mutably lend 'r' while 't' borrows 'r.tags[...]' and is used later
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (const r of mut rows) {
+    const t: Ref<string> = r.tags[0];
+    yield r;
+    console.log(t);
+  }
+}
+
+function main() {
+  let rows = [new Row("one"), new Row("two")];
+  for (const r of each(rows)) r.tags = ["new"];
+}
+// case: generator_yields_apart_from_what_it_holds
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+class Item {
+  kids: Item[] = [];
+  constructor(public name: string) {}
+}
+
+// Another array, another field, and a part read again after the 'yield'.
+function* pair(a: Mut<Row[]>, b: Mut<Row[]>): Generator<Mut<Row>> {
+  const t: Ref<string> = b[0].tags[0];
+  for (const r of b) {
+    yield a[0];
+    console.log(r.name);
+  }
+  console.log(t);
+}
+
+function* field(r: Mut<Row>): Generator<Mut<string[]>> {
+  const name: Ref<string> = r.name;
+  yield r.tags;
+  console.log(name, r.tags.length);
+}
+
+function* again(r: Mut<Row>): Generator<Mut<Row>> {
+  {
+    const t: Ref<string> = r.tags[0];
+    console.log(t);
+  }
+  yield r;
+  const t: Ref<string> = r.tags[0];
+  console.log(t);
+}
+
+function* walk(n: Mut<Item>): Generator<Mut<Item>> {
+  yield n;
+  for (let i = 0; i < n.kids.length; i++) yield n.kids[i];
+}
+
+function main() {
+  let a = [new Row("one")];
+  let b = [new Row("two"), new Row("three")];
+  for (const r of pair(a, b)) r.tags = [];
+  for (const tags of field(b[0])) tags.push("more");
+  for (const r of again(b[1])) r.tags = ["new"];
+  let n = new Item("top");
+  for (const x of walk(n)) {
+    if (x.name === "top") x.kids.push(new Item("low"));
+    x.name += "!";
+  }
+  console.log(n.name, n.kids[0].name);
+}
+// expect: two
+// expect: three
+// expect: two tag
+// expect: two 2
+// expect: three tag
+// expect: new
+// expect: top! low!
+// case: generator_yields_each_element_of_its_loop
+class Row {
+  tags: string[];
+  n = 0;
+  constructor(public name: string) {
+    this.tags = [name + " tag"];
+  }
+}
+
+function* each(rows: Mut<Row[]>): Generator<Mut<Row>> {
+  for (const r of mut rows) {
+    yield r;
+    r.n += 1;
+  }
+}
+
+function* lists(all: Mut<string[][]>): Generator<Mut<string[]>> {
+  for (const list of mut all) yield list;
+}
+
+function main() {
+  let rows = [new Row("one"), new Row("two")];
+  for (const r of each(rows)) {
+    r.tags = [];
+    r.name += "!";
+  }
+  for (const r of rows) console.log(r.name, r.n, r.tags.length);
+  let all = [["a"], ["b"]];
+  for (const list of lists(all)) for (let i = 0; i < 50; i++) list.push("more");
+  console.log(all[0].length, all[1].length);
+}
+// expect: one! 1 0
+// expect: two! 1 0
+// expect: 51 51
