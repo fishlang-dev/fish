@@ -163,7 +163,8 @@ export function jsonAttributes(
 // A class is nominal: one per declaration, so `===` is identity. Its own fields are in
 // declaration order, filled in once resolved, and follow the base it embeds in memory.
 // An instance of a generic class also records the class it came from and its type arguments.
-// `disposes`: the class declares a disposer, a `[Symbol.dispose]` method. `c`: `@c` lays it out
+// `disposes`: the class declares a disposer, a `[Symbol.dispose]` method. `changesLate`: it declares
+// one, or an async one, that takes `this: Mut<this>`, so may change what the instance holds. `c`: `@c` lays it out
 // as a C struct, its fields in declaration order with C's alignment, and lets it cross to C by value.
 // `rust`: the Rust type a class a Rust module declares stands for. An abstract class only ever
 // exists embedded in a concrete one, so it is never a value's type.
@@ -177,6 +178,7 @@ export type ClassRecord = {
   rust?: RustClass;
   abstract?: true;
   disposes?: true;
+  changesLate?: true;
   c?: true;
   copy?: true;
   hash?: true;
@@ -1599,6 +1601,7 @@ export class Typing {
     this.mutKnown.forget();
     this.moveKnown.forget();
     this.lateKnown.forget();
+    this.changeKnown.forget();
     this.homeKnown.forget();
     this.interiorKnown.forget();
     this.recursiveKnown.forget();
@@ -2028,6 +2031,27 @@ export class Typing {
     );
   }
 
+  // Whether dropping a value of the type, or awaiting its async disposer, runs code that may change
+  // what a `Mut` it holds refers to.
+  changesWhenDropped(t: Type): boolean {
+    if (typeof t === "string") return false;
+    return this.changeKnown.of(t, () =>
+      this.holdsPart(t, (u) => {
+        if (typeof u === "string") return false;
+        const r = this.recRef(u);
+        let changes = r.kind === "generator" && r.readsLate !== undefined;
+        let c: ClassType | undefined =
+          r.kind === "class" ? (u as ClassType) : undefined;
+        while (c !== undefined) {
+          const own = this.recClass(c);
+          if (own.changesLate === true) changes = true;
+          c = own.base;
+        }
+        return changes && this.holdsMut(u);
+      }),
+    );
+  }
+
   // Whether such a reference may point into the frame of a future the value holds, so that is
   // dropped before the place it is in is emptied. An async generator's frame is in its own block.
   droppedAtHome(t: Type): boolean {
@@ -2102,6 +2126,7 @@ export class Typing {
   private mutKnown = new Answers();
   private moveKnown = new Answers();
   private lateKnown = new Answers();
+  private changeKnown = new Answers();
   private homeKnown = new Answers();
   private interiorKnown = new Answers();
   private recursiveKnown = new Answers();

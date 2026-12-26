@@ -523,6 +523,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // generator stopped inside, that can read through the references they hold.
   born = new Map<LocalId, usize>();
   disposers = new Set<LocalId>();
+  // Those of them whose drop may change what a `Mut` they hold refers to, and the holders of the
+  // generators loops took whose drop may.
+  changers = new Set<LocalId>();
   // The holders of what temporaries whose drop may read it borrow, by the expression making each,
   // and those of the temporaries made so far and not dropped yet, which go at their statement's end.
   temporaries = new Map<usize, LocalId>();
@@ -587,6 +590,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         cx.tables.typing.readsWhenDropped(cx.tables.arenas.localOf(local).type)
       )
         disposers.add(local);
+    let changers = new Set<LocalId>();
+    for (const local of disposers)
+      if (
+        cx.tables.typing.changesWhenDropped(
+          cx.tables.arenas.localOf(local).type,
+        )
+      )
+        changers.add(local);
+    this.changers = changers;
     this.born = born;
     this.disposers = disposers;
     this.matched = uses.matched;
@@ -1686,32 +1698,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       !cx.tables.typing.readsWhenDropped(type)
     )
       return;
-    const holder =
-      this.temporaries.get(e.id) ??
-      cx.tables.arenas.addLocal({
-        name: UNNAMED,
-        type,
-        mutable: false,
-        param: false,
-        id: SYNTHETIC * 5 + e.id,
-      }).localId;
-    this.temporaries.set(e.id, holder);
+    const holder = this.temporaryHolder(cx, SYNTHETIC * 5 + e.id, type);
     this.disposers.add(holder);
+    if (cx.tables.typing.changesWhenDropped(type)) this.changers.add(holder);
     this.born.set(holder, e.start);
     this.release(cx, holder);
-    const before = join(this.state, null);
-    this.gathering = true;
-    try {
-      this.holdArray(cx, holder, e);
-    } catch (_e) {
-      // Whatever stops the gathering is reported where the value is made.
-    }
-    this.gathering = false;
-    let gathered: Loan[] = [];
-    if (this.state !== null)
-      for (const loan of this.state.loans.values())
-        if (loan.holders.has(holder)) gathered.push(copyLoan(loan));
-    this.state = before;
+    const gathered = this.lentBy(cx, holder, e, true);
     if (this.state === null) return;
     for (let i: usize = 0; i < gathered.length; i++) {
       let loan = copyLoan(gathered[i]!);
@@ -1723,6 +1715,253 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.state.loans.set((SYNTHETIC * 5 + e.id * GIVEN + i) as f64, loan);
     }
     this.undroppedTemporaries.push(holder);
+  }
+
+  // The holder with this id of what a value no variable holds borrows.
+  private temporaryHolder(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    id: usize,
+    type: Type,
+  ): LocalId {
+    const holder =
+      this.temporaries.get(id) ??
+      cx.tables.arenas.addLocal({
+        name: UNNAMED,
+        type,
+        mutable: false,
+        param: false,
+        id,
+      }).localId;
+    this.temporaries.set(id, holder);
+    return holder;
+  }
+
+  // The loans a variable given `e` would hold, or with `read` one given what is read out of it,
+  // leaving the state as it is.
+  private lentBy(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    holder: LocalId,
+    e: Ref<Expr>,
+    read: boolean,
+  ): Loan[] {
+    const before = join(this.state, null);
+    this.gathering = true;
+    try {
+      if (read) this.holdArray(cx, holder, e);
+      else this.hold(cx, holder, e);
+    } catch (_e) {
+      // Whatever stops the gathering is reported where the value is made.
+    }
+    this.gathering = false;
+    let gathered: Loan[] = [];
+    if (this.state !== null)
+      for (const loan of this.state.loans.values())
+        if (loan.holders.has(holder)) gathered.push(copyLoan(loan));
+    this.state = before;
+    return gathered;
+  }
+
+  // The places the drop of `d` may change: those its `Mut`s refer to, and those reached through
+  // the `Mut`s of a variable it holds by `Mut`.
+  private changesOf(cx: Ref<MoveCx<T, B, I>>, d: LocalId): Set<string> {
+    let places = new Set<string>();
+    if (this.state === null) return places;
+    let through: LocalId[] = [d];
+    for (let i: usize = 0; i < through.length; i++)
+      for (const loan of this.state.loans.values()) {
+        if (!loan.mutable || !loan.holders.has(through[i]!)) continue;
+        places.add(loan.place);
+        const root = this.rootOf(loan.place);
+        if (root !== undefined && !through.includes(root)) through.push(root);
+      }
+    // A place found through a parameter says more than what the parameter points at.
+    for (let i: usize = 0; i < cx.f.params.length; i++) {
+      const param = this.localAt(cx, cx.f.params[i]!);
+      if (
+        param !== undefined &&
+        [...places].some((p) => this.rootOf(p) === param)
+      )
+        places.delete(`param ${i}`);
+    }
+    return places;
+  }
+
+  // Whether a change to what `place` names may free what a value of `type` refers to through this
+  // loan: a part of a value in it. The variable or field itself stays where it is.
+  private freedBy(
+    cx: Ref<MoveCx<T, B, I>>,
+    place: string,
+    loan: Ref<Loan>,
+    type: Type,
+  ): boolean {
+    if (!overlaps(place, loan.place)) return false;
+    if (
+      loan.place
+        .slice(place.length as i64)
+        .split(".")
+        .includes("[]")
+    )
+      return true;
+    const whole = this.typeAt(cx, loan.place);
+    if (whole === undefined) return true;
+    const parts = cx.tables.typing.partsOf(whole).slice(1);
+    const hidden = parts.some((u) => this.hidesParts(cx, u));
+    for (const u of cx.tables.typing.partsOf(type, true)) {
+      if (!this.isRef(cx, u)) continue;
+      const to = cx.tables.typing.rec(u).to;
+      if (parts.includes(to) || (hidden && to !== whole)) return true;
+    }
+    return false;
+  }
+
+  // Whether a type holds what isn't among its parts.
+  private hidesParts(cx: Ref<MoveCx<T, B, I>>, u: Type): boolean {
+    if (typeof u === "string") return false;
+    const kind = cx.tables.typing.kindOf(u);
+    return (
+      kind === "pointer" ||
+      kind === "block" ||
+      kind === "shared" ||
+      kind === "dyn" ||
+      kind === "recursive"
+    );
+  }
+
+  // Checks that nothing the drops of `gone` may change by a `Mut`, or without them the drops of all
+  // the function has, is still borrowed by a variable used after `end`, or by one whose own drop
+  // comes later and may read it.
+  /** @throws {CompileError} */
+  private changedByDrops(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    gone: Ref<LocalId[] | undefined>,
+    end: usize,
+  ): void {
+    if (this.state === null || this.changers.size === 0) return;
+    // The first such loan, found before its message is built.
+    let found: { by: LocalId; loan: Loan; holder: LocalId } | undefined =
+      undefined;
+    for (const d of this.changers) {
+      if (
+        gone !== undefined &&
+        !gone.includes(d) &&
+        !(
+          this.generatorLoops.has(d) &&
+          (this.last.get(d) ?? FOREVER) <= (end as f64)
+        )
+      )
+        continue;
+      if (!this.undropped(cx, d)) continue;
+      // A temporary goes before each variable its statement declares.
+      const made = this.forTemporary(cx, d)
+        ? end + 1
+        : (this.born.get(d) ?? end + 1);
+      for (const place of this.changesOf(cx, d))
+        for (const loan of this.state.loans.values())
+          for (const h of loan.holders) {
+            if (found !== undefined || h === d) continue;
+            const type =
+              h === this.kept
+                ? (cx.f.self?.type ?? "void")
+                : cx.tables.arenas.localOf(h).type;
+            if (!this.freedBy(cx, place, loan, type)) continue;
+            let alone = copyLoan(loan);
+            alone.holders = new Set<LocalId>([h]);
+            if (
+              h === this.kept ||
+              (gone !== undefined &&
+                !gone.includes(h) &&
+                (this.last.get(h) ?? -1) > (end as f64)) ||
+              this.disposedLater(cx, alone, made) !== undefined
+            )
+              found = { by: d, loan: alone, holder: h };
+          }
+    }
+    if (found === undefined) return;
+    const { by, loan, holder } = found;
+    const lent = this.pathOf(cx, loan.place);
+    let out = catalogued(
+      "E0203",
+      "moves.changedByDrop",
+      [lent, this.named(cx, [holder]).join(" and ")],
+      loan.start,
+      loan.end,
+    );
+    out.notes.push(this.changedBy(cx, by, lent));
+    const last = this.last.get(holder) ?? -1;
+    if (last >= 1 && last !== FOREVER && last > (end as f64)) {
+      const used = last as usize;
+      const name = cx.tables.arenas.localOf(holder).name;
+      out.notes.push(
+        noted("moves.stillUsedHere", [name, lent], used - 1, used),
+      );
+    }
+    throw out;
+  }
+
+  // Checks that `e`, a value given to code that goes on once what was made since `from` is dropped,
+  // borrows nothing those drops may change.
+  /** @throws {CompileError} */
+  private givenPastDrops(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    from: usize,
+  ): void {
+    if (this.state === null || this.changers.size === 0) return;
+    const type = this.coercions.get(e.id) ?? cx.instance.types.get(e);
+    if (type === undefined || !cx.tables.typing.holdsRef(type)) return;
+    const holder = this.temporaryHolder(cx, SYNTHETIC * 6 + e.id, type);
+    const given = this.lentBy(cx, holder, e, false);
+    let found: { by: LocalId; place: string } | undefined = undefined;
+    for (const d of this.changers) {
+      if ((this.born.get(d) ?? 0) < from || !this.undropped(cx, d)) continue;
+      for (const place of this.changesOf(cx, d))
+        for (const loan of given)
+          if (this.freedBy(cx, place, loan, type))
+            found ??= { by: d, place: loan.place };
+    }
+    if (found === undefined) return;
+    const lent = this.pathOf(cx, found.place);
+    let out = catalogued(
+      "E0203",
+      "moves.changedByDropGiven",
+      [lent],
+      e.start,
+      e.end,
+    );
+    out.notes.push(this.changedBy(cx, found.by, lent));
+    throw out;
+  }
+
+  // The temporaries made between `from` and `to`, which a way out of there drops.
+  private temporariesIn(from: usize, to: usize): LocalId[] {
+    let out: LocalId[] = [];
+    for (const l of this.undroppedTemporaries) {
+      const at = this.born.get(l) ?? 0;
+      if (at >= from && at <= to) out.push(l);
+    }
+    return out;
+  }
+
+  // The note naming what may change `lent` as it is dropped.
+  private changedBy(cx: Ref<MoveCx<T, B, I>>, by: LocalId, lent: string): Note {
+    const at = this.born.get(by) ?? 0;
+    const kind = this.generatorLoops.has(by)
+      ? "moves.loopChanges"
+      : this.forTemporary(cx, by)
+        ? this.disposes(cx, by)
+          ? "moves.temporaryDisposerChanges"
+          : "moves.temporaryFinallyChanges"
+        : this.awaitUsing.has(by)
+          ? "moves.awaitedDisposerChanges"
+          : this.disposes(cx, by)
+            ? "moves.disposerChanges"
+            : "moves.finallyChanges";
+    const name = cx.tables.arenas.localOf(by).name;
+    return noted(kind, [lent, name], at, at);
   }
 
   // Whether an expression makes the value it gives, rather than reading it out of another.
@@ -1754,28 +1993,34 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
   }
 
-  // Drops the temporaries made since there were `mark`.
+  // Drops the temporaries made since there were `mark`, at `end`.
+  /** @throws {CompileError} */
   private dropTemporaries(
     this: Mut<this>,
-    cx: Ref<MoveCx<T, B, I>>,
+    cx: Mut<MoveCx<T, B, I>>,
     mark: usize,
+    end: usize,
   ): void {
     while (this.undroppedTemporaries.length > mark) {
-      const dropped = this.undroppedTemporaries.pop()!;
+      const dropped =
+        this.undroppedTemporaries[this.undroppedTemporaries.length - 1]!;
+      this.changedByDrops(cx, [dropped], end);
+      this.undroppedTemporaries.pop();
       this.release(cx, dropped);
     }
   }
 
   // Drops the temporaries one branch of `e` made, as codegen does where the branch ends, unless what
   // it gives may refer to them.
+  /** @throws {CompileError} */
   private branchEnded(
     this: Mut<this>,
-    cx: Ref<MoveCx<T, B, I>>,
+    cx: Mut<MoveCx<T, B, I>>,
     e: Ref<Expr>,
     mark: usize,
   ): void {
     if (!cx.tables.typing.holdsRef(cx.instance.types.get(e) ?? "void"))
-      this.dropTemporaries(cx, mark);
+      this.dropTemporaries(cx, mark, e.end);
   }
 
   // Whether what a variable holds is reached through a reference, the object a method runs on
@@ -1806,6 +2051,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     gone: Ref<LocalId[] | undefined>,
     end: usize,
   ): void {
+    this.changedByDrops(cx, gone, end);
     if (this.state === null || this.disposers.size === 0) return;
     // The first such loan, found before its message is built.
     let found:
@@ -1949,7 +2195,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   statement(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, s: Ref<Stmt>): void {
     const mark = this.undroppedTemporaries.length;
     this.statementIn(cx, s);
-    this.dropTemporaries(cx, mark);
+    this.dropTemporaries(cx, mark, s.end);
   }
 
   /** @throws {CompileError} */
@@ -2008,7 +2254,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           bound.length > 0 &&
           this.testsTemporary(cx, s.cond.expr);
         // Any other the condition made is dropped before either branch runs.
-        if (!temporary) this.dropTemporaries(cx, mark);
+        if (!temporary) this.dropTemporaries(cx, mark, s.cond.end);
         if (temporary) this.subjects.set(subject, { end: s.end, by: "if" });
         if (temporary)
           this.matchTemps.push({
@@ -2161,35 +2407,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           (cx.tables.typing.yieldsOf(taken) ??
             cx.tables.typing.yieldsOf(taken, true)) !== undefined
         ) {
-          this.expr(cx, s.right, consumer("moves.movedForOf", [PLACE]));
-          this.dropTemporaries(cx, mark);
-          // What the generator borrows stays lent until the loop ends.
-          const holder = this.loopHolder(cx, s);
-          const eachName = cx.tables.arenas.localOf(
-            cx.instance.locals.getById(s.left.id)!,
-          ).name;
-          this.generatorLoops.set(holder, eachName === "%");
-          if (this.key(cx, s.right) !== undefined)
-            this.inherit(cx, holder, s.right);
-          else this.hold(cx, holder, s.right);
-          // Each pass of a `for await` loop pauses for the generator's next value.
-          if (s.await) this.suspended(cx, s.right, "await");
-          // A reference it yields borrows what the generator does, as long as the loop's holder.
-          const eachLocal = cx.instance.locals.getById(s.left.id)!;
-          if (
-            cx.tables.typing.holdsRef(cx.tables.arenas.localOf(eachLocal).type)
-          )
-            this.inheritFrom(cx, eachLocal, holder);
-          // Each pass gives the variable a new value, which it owns.
-          const each = String(cx.tables.arenas.localOf(eachLocal).id);
-          this.loop(cx, s, each);
-          // The loop took the generator, which is gone with what it borrowed once the loop ends.
-          this.release(cx, holder);
+          this.overGenerator(cx, s, taken, mark);
           return;
         }
         this.cloneSite(cx, s.right, true);
         this.expr(cx, s.right);
-        this.dropTemporaries(cx, mark);
+        this.headRead(cx, s.right, mark);
         // A fixed array with no one place is copied for the loop, whose variable refers into that.
         const copied =
           cx.instance.concrete &&
@@ -2393,7 +2616,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           }
         }
         this.releaseCallAt(s.id);
-        this.dropTemporaries(cx, mark);
+        this.dropTemporaries(cx, mark, s.discriminant.end);
         const afterTests = join(this.state, null);
         let falling: State = null;
         let caseIdx: usize = 0;
@@ -2433,41 +2656,97 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.state = null;
         return;
       case "return":
-        // A `return` in a match arm hands its value to the match and leaves the arm.
-        if (cx.instance.jumps.has(s)) {
-          const arm = cx.instance.jumps.get(s)!;
-          const [consume, discarded] = this.arms.get(arm.id)!;
-          if (s.value !== undefined) {
-            const given = this.moveOnlyConsume(
-              cx,
-              s.value,
-              s.value,
-              consume,
-              "this match",
-              discarded,
-            );
-            this.leads(cx, s.value);
-            this.expr(cx, s.value, given, discarded);
-            this.rejectMatchTempReturn(cx, s.value, arm.start);
-          }
-          this.jumping(
-            cx,
-            { id: arm.id, start: arm.start, end: arm.end },
-            "break",
-          );
-          this.state = null;
-          return;
-        }
-        if (s.value !== undefined) {
-          this.leads(cx, s.value);
-          this.expr(cx, s.value, consumer("moves.movedReturn", [PLACE]));
-          // An arrow's expression body may be a call returning nothing.
-          if (cx.instance.types.has(s.value)) this.returned(cx, s.value);
-        }
-        this.returning(cx);
-        this.state = null;
+        this.returns(cx, s);
         return;
     }
+  }
+
+  // Drops the temporaries a `for...of` head made since there were `mark`, once the loop has what it
+  // goes over.
+  /** @throws {CompileError} */
+  private headRead(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    head: Ref<Expr>,
+    mark: usize,
+  ): void {
+    this.givenPastDrops(cx, head, head.start);
+    this.dropTemporaries(cx, mark, head.end);
+  }
+
+  // A loop over a generator it owns, a value of type `taken`.
+  /** @throws {CompileError} */
+  private overGenerator(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    taken: Type,
+    mark: usize,
+  ): void {
+    this.expr(cx, s.right, consumer("moves.movedForOf", [PLACE]));
+    this.headRead(cx, s.right, mark);
+    // What the generator borrows stays lent until the loop ends.
+    const holder = this.loopHolder(cx, s);
+    const eachName = cx.tables.arenas.localOf(
+      cx.instance.locals.getById(s.left.id)!,
+    ).name;
+    this.generatorLoops.set(holder, eachName === "%");
+    if (this.key(cx, s.right) !== undefined) this.inherit(cx, holder, s.right);
+    else this.hold(cx, holder, s.right);
+    // Each pass of a `for await` loop pauses for the generator's next value.
+    if (s.await) this.suspended(cx, s.right, "await");
+    // A reference it yields borrows what the generator does, as long as the loop's holder.
+    const eachLocal = cx.instance.locals.getById(s.left.id)!;
+    if (cx.tables.typing.holdsRef(cx.tables.arenas.localOf(eachLocal).type))
+      this.inheritFrom(cx, eachLocal, holder);
+    // Each pass gives the variable a new value, which it owns.
+    const each = String(cx.tables.arenas.localOf(eachLocal).id);
+    if (cx.tables.typing.changesWhenDropped(taken)) this.changers.add(holder);
+    this.loop(cx, s, each);
+    this.changedByDrops(cx, [holder], s.end);
+    // The loop took the generator, which is gone with what it borrowed once the loop ends.
+    this.release(cx, holder);
+  }
+
+  /** @throws {CompileError} */
+  private returns(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    s: Ref<Extract<Stmt, { kind: "return" }>>,
+  ): void {
+    // A `return` in a match arm hands its value to the match and leaves the arm.
+    if (cx.instance.jumps.has(s)) {
+      const arm = cx.instance.jumps.get(s)!;
+      const [consume, discarded] = this.arms.get(arm.id)!;
+      if (s.value !== undefined) {
+        const given = this.moveOnlyConsume(
+          cx,
+          s.value,
+          s.value,
+          consume,
+          "this match",
+          discarded,
+        );
+        this.leads(cx, s.value);
+        this.expr(cx, s.value, given, discarded);
+        this.rejectMatchTempReturn(cx, s.value, arm.start);
+        this.givenPastDrops(cx, s.value, arm.start);
+      }
+      this.jumping(cx, { id: arm.id, start: arm.start, end: arm.end }, "break");
+      this.state = null;
+      return;
+    }
+    if (s.value !== undefined) {
+      this.leads(cx, s.value);
+      this.expr(cx, s.value, consumer("moves.movedReturn", [PLACE]));
+      // An arrow's expression body may be a call returning nothing.
+      if (cx.instance.types.has(s.value)) {
+        this.returned(cx, s.value);
+        this.givenPastDrops(cx, s.value, 0);
+      }
+    }
+    this.returning(cx);
+    this.state = null;
   }
 
   // A loop runs its body until nothing new has moved or been lent by the time it comes round
@@ -2539,13 +2818,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const mark = this.undroppedTemporaries.length;
           this.leads(cx, part);
           this.expr(cx, part, undefined, true);
-          this.dropTemporaries(cx, mark);
+          this.dropTemporaries(cx, mark, part.end);
         }
       else if (s.kind === "for" && s.update !== undefined) {
         const mark = this.undroppedTemporaries.length;
         this.leads(cx, s.update);
         this.expr(cx, s.update, undefined, true);
-        this.dropTemporaries(cx, mark);
+        this.dropTemporaries(cx, mark, s.update.end);
       }
       leaving = join(leaving, this.exits.get(s.id) ?? null);
       const after = join(this.state, null);
@@ -2735,7 +3014,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const mark = this.undroppedTemporaries.length;
     this.leads(cx, t);
     this.expr(cx, t);
-    this.dropTemporaries(cx, mark);
+    this.dropTemporaries(cx, mark, t.end);
     return t.kind === "bool" && t.value ? null : join(this.state, null);
   }
 
@@ -3281,6 +3560,95 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.keptWhole(cx, e, lentAs);
     }
     this.resultWhole(cx, e);
+    // A chain of these nests as deep as it is long, so it goes past the frame of `exprAs`.
+    if (e.kind === "conditional") this.conditional(cx, e, consume, discarded);
+    else this.exprAs(cx, e, consume, discarded);
+  }
+
+  /** @throws {CompileError} */
+  private yields(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Extract<Expr, { kind: "yield" }>>,
+  ): void {
+    if (e.value !== undefined)
+      this.expr(cx, e.value, consumer("moves.movedYield", [PLACE]));
+    if (e.value !== undefined) {
+      this.yielded(cx, e.value);
+      this.givenPastDrops(cx, e.value, 0);
+    }
+    this.suspended(cx, e, "yield");
+    this.stillBorrowed(cx, e);
+    this.canceling(cx, { what: "yield", start: e.start, end: e.end });
+    if (cx.instance.raises.has(e)) this.raising(cx);
+  }
+
+  /** @throws {CompileError} */
+  private conditional(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Extract<Expr, { kind: "conditional" }>>,
+    consume: Consumer | undefined,
+    discarded: boolean,
+  ): void {
+    this.expr(cx, e.cond);
+    if (!cx.instance.types.has(e.then)) {
+      const elseGiven = this.moveOnlyConsume(
+        cx,
+        e,
+        e.else,
+        consume,
+        "this conditional",
+      );
+      this.expr(cx, e.else, elseGiven, discarded);
+      return;
+    }
+    if (!cx.instance.types.has(e.else)) {
+      const thenGiven = this.moveOnlyConsume(
+        cx,
+        e,
+        e.then,
+        consume,
+        "this conditional",
+      );
+      this.expr(cx, e.then, thenGiven, discarded);
+      return;
+    }
+    const thenGiven = this.moveOnlyConsume(
+      cx,
+      e,
+      e.then,
+      consume,
+      "this conditional",
+    );
+    const elseGiven = this.moveOnlyConsume(
+      cx,
+      e,
+      e.else,
+      consume,
+      "this conditional",
+    );
+    const before = join(this.state, null);
+    const mark = this.undroppedTemporaries.length;
+    this.expr(cx, e.then, thenGiven, discarded);
+    this.branchEnded(cx, e, mark);
+    const then = join(this.state, null);
+    this.state = before;
+    this.expr(cx, e.else, elseGiven, discarded);
+    this.branchEnded(cx, e, mark);
+    this.state = join(then, this.state);
+  }
+
+  // `exprIn` of anything but a conditional, by its kind.
+  /** @throws {CompileError} */
+  private exprAs(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Expr>,
+    consume: Consumer | undefined,
+    discarded: boolean,
+  ): void {
+    const lentAs = this.coercions.get(e.id);
     switch (e.kind) {
       case "int":
       case "bool":
@@ -3571,55 +3939,6 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "match":
         this.matchIn(cx, e, consume, discarded);
         return;
-      case "conditional": {
-        this.expr(cx, e.cond);
-        if (!cx.instance.types.has(e.then)) {
-          const elseGiven = this.moveOnlyConsume(
-            cx,
-            e,
-            e.else,
-            consume,
-            "this conditional",
-          );
-          this.expr(cx, e.else, elseGiven, discarded);
-          return;
-        }
-        if (!cx.instance.types.has(e.else)) {
-          const thenGiven = this.moveOnlyConsume(
-            cx,
-            e,
-            e.then,
-            consume,
-            "this conditional",
-          );
-          this.expr(cx, e.then, thenGiven, discarded);
-          return;
-        }
-        const thenGiven = this.moveOnlyConsume(
-          cx,
-          e,
-          e.then,
-          consume,
-          "this conditional",
-        );
-        const elseGiven = this.moveOnlyConsume(
-          cx,
-          e,
-          e.else,
-          consume,
-          "this conditional",
-        );
-        const before = join(this.state, null);
-        const mark = this.undroppedTemporaries.length;
-        this.expr(cx, e.then, thenGiven, discarded);
-        this.branchEnded(cx, e, mark);
-        const then = join(this.state, null);
-        this.state = before;
-        this.expr(cx, e.else, elseGiven, discarded);
-        this.branchEnded(cx, e, mark);
-        this.state = join(then, this.state);
-        return;
-      }
       case "binary": {
         // `a ?? b` hands over whichever it gives; a Rust or disposable value, which is never copied, always.
         const leftGiven =
@@ -3694,13 +4013,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         return;
       // A yielded value is handed to whoever called `next()`.
       case "yield":
-        if (e.value !== undefined)
-          this.expr(cx, e.value, consumer("moves.movedYield", [PLACE]));
-        if (e.value !== undefined) this.yielded(cx, e.value);
-        this.suspended(cx, e, "yield");
-        this.stillBorrowed(cx, e);
-        this.canceling(cx, { what: "yield", start: e.start, end: e.end });
-        if (cx.instance.raises.has(e)) this.raising(cx);
+        this.yields(cx, e);
         return;
       // A pipe over a value hands it to the topic, new each time the pipe runs.
       // Like a `let`, the topic holds what its value borrows, until the pipe ends.
@@ -8036,6 +8349,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let params: Origin[] = [];
     for (let i: usize = 0; i < cx.f.params.length; i++) params.push(i);
     this.outlives(cx, e, params, false);
+    this.givenPastDrops(cx, e, 0);
   }
 
   // A value leaving the body, returned or else stored in `this`, may point only into what
@@ -9660,6 +9974,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
     for (const t of this.loopTemps)
       if (t.start >= from && t.end <= to) this.loopTempKept(cx, t);
+    this.changedByDrops(cx, this.temporariesIn(from, to), to);
     const abandoned = this.abandon(from, to);
     if (this.frames[i]!.kind === "catch") {
       const acc = join(this.frames[i]!.acc, this.state);
@@ -9721,6 +10036,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const t of this.loopTemps)
       if (t.start >= from && t.end <= to)
         this.temporaryLost(cx, TEMPORARY, i - 1, pause, t.key);
+    try {
+      this.changedByDrops(cx, this.temporariesIn(from, to), to);
+    } catch (e) {
+      throw leftAt(e, pause);
+    }
     const abandoned = this.abandon(from, to);
     this.note(cx, i - 1, { kind: "cancel", pause: { ...pause }, acc: null });
     this.takeBack(abandoned);
