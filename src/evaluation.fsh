@@ -1519,6 +1519,8 @@ export class Evaluation<H extends CodegenHost> {
       !e.args.every(literal)
     )
       return undefined;
+    // A closure parameter of code several instances share runs a different closure for each.
+    if (this.host.pairOf(e.callee) !== undefined) return undefined;
     const target = this.host.callOf(e);
     if (target === undefined) return undefined;
     const b = this.host.bodyAt(target);
