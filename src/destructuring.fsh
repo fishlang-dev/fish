@@ -62,6 +62,7 @@ import {
   isRefType,
   kindOf,
   MAP_CHANGES,
+  PART,
   recOf,
   SUBARRAY_WRITES,
 } from "./context.fsh";
@@ -3577,10 +3578,6 @@ function pathsIn(e: Ref<Expr>): Expr[] {
   });
   return out;
 }
-
-// What a variable holding a part of a destructuring assignment is named by, which no program can
-// write.
-const PART = "destructured ";
 
 // The expressions that make the value they give.
 const MAKES = new Set<string>(["array", "object", "template", "call", "new"]);

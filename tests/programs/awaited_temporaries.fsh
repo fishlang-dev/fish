@@ -1165,17 +1165,13 @@ function main(): void {
 // expect: row one
 // expect: row two
 // expect: 1
-class Pool {
-  rows: string[] = ["row one", "row two"];
+class Uses {
   n: i64 = 0;
-  acquire(this: Mut<this>): Lease {
-    return new Lease(this);
-  }
 }
 class Lease {
-  constructor(public p: Mut<Pool>) {}
+  constructor(public uses: Mut<Uses>) {}
   [Symbol.dispose](this: Mut<this>): void {
-    this.p.n++;
+    this.uses.n++;
     console.log("free");
   }
 }
@@ -1186,10 +1182,11 @@ function used(l: Ref<Lease>): i64 {
   return 1;
 }
 async function main(): Promise<void> {
-  let pool = new Pool();
-  for (const r of last(used(pool.acquire()), pool.rows)) {
+  const rows = ["row one", "row two"];
+  let uses = new Uses();
+  for (const r of last(used(new Lease(uses)), rows)) {
     await sleep(1);
     console.log(r);
   }
-  console.log(pool.n);
+  console.log(uses.n);
 }

@@ -1189,6 +1189,10 @@ export const MATH_CONSTANTS: Record<string, f64> = {
   SQRT1_2: 0.7071067811865476,
 };
 
+// What a variable holding a part of a destructuring assignment is named by, which no program can
+// write.
+export const PART = "destructured ";
+
 // How a rest tuple's element or its array reads in a message, as written: `t[2]` and `t[1...]`,
 // the tuple read printed before `restSuffix`. Callers test `e` with the same two conditions,
 // `t.rest[0]` reading its base `t` from `e.object.object` and `t.rest` from `e.object`.
