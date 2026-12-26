@@ -678,7 +678,7 @@ test(
 );
 
 test(
-  "an edit first naming a part of std the program was checked without checks it afresh",
+  "an edit first naming a part of std, or last naming one, checks the program afresh",
   () => {
     const uses = `import { f } from "./lib.fsh";\nfunction main(): void {\n  console.log(f());\n}\n`;
     const lib = `export function f(): string {\n  return "a";\n}\n`;
@@ -690,8 +690,15 @@ test(
         "return new Date(1).toISOString()",
         'return new TextEncoder().encode("hi").toBase64()',
       ],
+      ['return new TextEncoder().encode("hi").toBase64()', 'return "a"'],
     ]);
-    const want = ["kept same", "afresh same", "kept same", "afresh same"];
+    const want = [
+      "kept same",
+      "afresh same",
+      "kept same",
+      "afresh same",
+      "afresh same",
+    ];
     assert(said.join(" | ") === want.join(" | "), said.join(" | "));
   },
   { timeout: 300_000 },
@@ -1098,16 +1105,280 @@ test(
   { timeout: 120_000 },
 );
 
+const STORES = `import { say } from "./lib.fsh";
+function main() {
+  say();
+}
+`;
+
+const STORED = `interface Sink {
+  write(s: string): void;
+}
+class Name {
+  text = "con";
+  [Symbol.dispose](): void {
+    console.log("bye", this.text);
+  }
+}
+export class Plain {
+  write(s: string): void {
+    console.log(s);
+  }
+}
+export class Named {
+  name = shared(new Name());
+  write(s: string): void {
+    console.log(this.name.text, s);
+  }
+}
+function sink(): Dyn<Sink> {
+  return new Plain();
+}
+const log: Lazy<Dyn<Sink>> = lazy(() => sink());
+export function say(): void {
+  log.write("said");
+}
+`;
+
 test(
-  "the first console.group in a program reaches the prints of functions it calls",
+  "a lazy const holding a Dyn is dropped by what the program stores in one now",
+  () => {
+    const said = editedIn(STORES, STORED, [
+      ["return new Plain();", "return new Named();"],
+      ["return new Named();", "return new Plain();"],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a generic function storing in a Dyn, left with no call and then called again, still has what its Dyn runs",
+  () => {
+    const uses = `import { run } from "./lib.fsh";\nfunction main() {\n  run();\n}\n`;
+    const lib = `interface Sink {\n  write(s: string): void;\n}\nexport class Plain {\n  write(s: string): void {\n    console.log(s);\n  }\n}\nexport function put<T extends Sink>(v: T): Dyn<Sink> {\n  return v;\n}\nexport function run(): void {\n  put(new Plain()).write("x");\n}\n`;
+    const said = editedIn(uses, lib, [
+      ['put(new Plain()).write("x");', 'console.log("off");'],
+      ['console.log("off");', 'put(new Plain()).write("x");'],
+    ]);
+    assert(said.join(" | ") === "kept same | kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+const STOWED = `export class Plain {
+  n = 1;
+}
+enum Level {
+  Low = "low",
+  High = "high",
+}
+enum Code {
+  One = 1,
+  Two = 2,
+}
+function code(v: Ref<unknown>): v is Code {
+  return v === 1 || v === 2;
+}
+function name(v: Ref<unknown>): string {
+  if (v === "low") return "is low";
+  if (typeof v === "string") return \`string \${v}\`;
+  if (v === 1) return "one";
+  if (typeof v === "number") return \`number \${v}\`;
+  return "other";
+}
+export function write(): void {
+  console.log(JSON.stringify([1]));
+}
+export function run(): void {
+  let all: unknown[] = [];
+  all.push(Level.Low);
+  all.push(Code.One);
+  all.push(Level.High);
+  all.push("low".trim());
+  for (const v of all) console.log(name(v), code(v));
+}
+`;
+
+test(
+  "what an unknown holds follows each edit, and what a check of one finds doesn't depend on it",
+  () => {
+    const said = editedIn(
+      `import { run, write } from "./lib.fsh";\nfunction main() {\n  run();\n  write();\n}\n`,
+      STOWED,
+      [
+        [
+          "  all.push(Level.Low);\n",
+          "  all.push(Level.Low);\n  all.push(7);\n",
+        ],
+        ["  all.push(7);\n", "  all.push(7);\n  all.push([1]);\n"],
+        ["  all.push([1]);\n", ""],
+        ["  all.push(7);\n", ""],
+        [
+          "  return v === 1 || v === 2;",
+          '  console.log("in");\n  return v === 1 || v === 2;',
+        ],
+        [
+          '  if (v === "low") return "is low";',
+          '  console.log("in");\n  if (v === "low") return "is low";',
+        ],
+        [
+          "console.log(JSON.stringify([1]));",
+          'const v: unknown = "a";\n  console.log(JSON.stringify(v));',
+        ],
+        [
+          'const v: unknown = "a";\n  console.log(JSON.stringify(v));',
+          "console.log(JSON.stringify([1]));",
+        ],
+        // A `Plain` has no JSON, but nothing writes an `unknown` as it any more.
+        [
+          "  all.push(Level.Low);\n",
+          "  all.push(Level.Low);\n  all.push(new Plain());\n",
+        ],
+      ],
+    );
+    assert(
+      said.every((each) => each === "kept same"),
+      said.join(" | "),
+    );
+  },
+  { timeout: 300_000 },
+);
+
+test(
+  "a getter an edit gives an object, or takes away, reaches what other bodies destructure",
+  () => {
+    const uses = `import { made, read } from "./lib.fsh";\nfunction main() {\n  made();\n  read();\n}\n`;
+    const lib = `class Inner {\n  a = "a".trim();\n  b = 2;\n}\nclass Outer {\n  inner = new Inner();\n}\nexport function made(): void {\n  const o = { inner: 1 };\n  console.log(o.inner);\n}\nexport function read(): void {\n  const o = new Outer();\n  const { a, b } = o.inner;\n  console.log(a, b);\n}\n`;
+    const said = editedIn(uses, lib, [
+      ["{ inner: 1 }", "{ get inner() { return 1; } }"],
+      ["{ get inner() { return 1; } }", "{ inner: 1 }"],
+    ]);
+    assert(
+      said.every((each) => each.endsWith(" same")),
+      said.join(" | "),
+    );
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a value held for a return while a disposer is awaited is named the same wherever the return is",
+  () => {
+    const uses = `import { run } from "./lib.fsh";\nasync function main() {\n  console.log(await run());\n}\n`;
+    const lib = `class Open {\n  async [Symbol.asyncDispose](): Promise<void> {\n    console.log("closed");\n  }\n}\nexport async function run(): Promise<i64> {\n  await using _open = new Open();\n  console.log("x");\n  return 1 + 2;\n}\n`;
+    const said = editedIn(uses, lib, [
+      ['console.log("x");', 'console.log("x");\n  console.log("y");'],
+    ]);
+    assert(said.join(" | ") === "kept same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a disposer that may panic, of a class an edit stops using, no longer holds back a '@noPanic' function",
+  () => {
+    const dir = scratch("fish-incremental-");
+    const entry = join(dir, "main.fsh");
+    let text = `export class Risky<T> {\n  v: T;\n  at: usize;\n  constructor(v: T, at: usize) {\n    this.v = v;\n    this.at = at;\n  }\n  [Symbol.dispose](): void {\n    const xs = [1, 2];\n    console.log(xs[this.at]);\n  }\n}\nexport class Job {\n  p: Promise<i64>;\n  constructor(p: Promise<i64>) {\n    this.p = p;\n  }\n}\n@noPanic\nexport function toss(j: Job): Job | null {\n  return j;\n}\nfunction main() {\n  const _r = new Risky<string>("a", 1);\n}\n`;
+    write(entry, text);
+    let last = compiledFrom(entry, undefined);
+    for (const [from, to] of [
+      ['  const _r = new Risky<string>("a", 1);', '  console.log("x");'],
+      ["  return j;", "  return null;"],
+    ]) {
+      text = text.replace(from, to);
+      write(entry, text);
+      last = compiledFrom(entry, last.kept);
+      assert(
+        last.kept !== undefined && last.kept!.carried > 0,
+        `the edit to '${to}' wasn't built from what was kept`,
+      );
+      const said = compared(entry, last.made);
+      assert(said === undefined, said ?? "");
+    }
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "an object with a method keeps its name when an edit changes a file loaded before it",
+  () => {
+    const dir = scratch("fish-incremental-");
+    const entry = join(dir, "main.fsh");
+    const uses = `import { run } from "./lib.fsh";\nfunction main() {\n  run();\n}\n`;
+    write(entry, uses);
+    write(
+      join(dir, "lib.fsh"),
+      `export function run(): void {\n  const o = { n: 1, twice() { return this.n * 2; } };\n  console.log(o.twice());\n}\n`,
+    );
+    const first = compiledFrom(entry, undefined);
+    write(entry, uses.replace("run();", "run();\n  console.log(1 + 2);"));
+    const next = compiledFrom(entry, first.kept);
+    assert(
+      next.kept !== undefined && next.kept!.carried > 0,
+      "the edit was built afresh",
+    );
+    const said = compared(entry, next.made);
+    assert(said === undefined, said ?? "");
+    removed(dir);
+  },
+  { timeout: 120_000 },
+);
+
+const FRAMED = `import { run } from "./lib.fsh";
+async function main() {
+  await run();
+}
+`;
+
+const FRAMES = `class Seen {
+  at: Ref<string>;
+  constructor(at: Ref<string>) {
+    this.at = at;
+  }
+  [Symbol.dispose](): void {
+    console.log("seen", this.at);
+  }
+}
+async function part(): Promise<i64> {
+  const text = "text".trim();
+  await sleep(1);
+  console.log(text);
+  return 1;
+}
+export async function run(): Promise<void> {
+  console.log(await Promise.race([part(), part()]));
+}
+`;
+
+test(
+  "a disposer an edit adds to an async function's frame, or takes away, reaches whatever drops the frame",
+  () => {
+    const said = editedIn(FRAMED, FRAMES, [
+      [".trim();\n", ".trim();\n  const _seen = new Seen(text);\n"],
+      ["  const _seen = new Seen(text);\n", ""],
+    ]);
+    assert(said.join(" | ") === "afresh same | afresh same", said.join(" | "));
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "a program's first console.group, and its last taken away, reaches the prints of functions it calls",
   () => {
     const uses = `import { shown } from "./lib.fsh";\nfunction main() {\n  shown();\n}\n`;
     const lib = `function inner(): void {\n  console.log("in");\n}\n\nexport function shown(): void {\n  console.log("g");\n  inner();\n}\n`;
     const said = editedIn(uses, lib, [
       ['console.log("g");', 'console.group("g");'],
       ['console.group("g");', 'console.group("h");'],
+      ['console.group("h");', 'console.log("g");'],
     ]);
-    assert(said.join(" | ") === "afresh same | kept same", said.join(" | "));
+    assert(
+      said.join(" | ") === "kept same | kept same | kept same",
+      said.join(" | "),
+    );
   },
   { timeout: 120_000 },
 );

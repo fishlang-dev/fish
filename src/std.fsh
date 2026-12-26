@@ -1701,9 +1701,12 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   };
 }
 
-// Whether a file edited from `before` to `after` may need a part of std its program was checked
-// without, which only a check afresh loads.
-export function needsMoreStd(before: Ref<Stmt[]>, after: Ref<Stmt[]>): boolean {
+// Whether `after` may need a part of std `before`, the same file before or after an edit, doesn't:
+// a program has only the parts its files name, and only a check afresh loads them.
+export function needsOtherStd(
+  before: Ref<Stmt[]>,
+  after: Ref<Stmt[]>,
+): boolean {
   const had = seenIn(before);
   const has = seenIn(after);
   if (

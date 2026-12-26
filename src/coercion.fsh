@@ -2764,8 +2764,8 @@ export class Coercion<C extends Context> {
         this.startable(this.typing().promiseThrows(gives), to, e);
       const lowTo = this.ctx.tables().typing.lower(to);
       this.ctx
-        .tables()
-        .dynMembers.set(
+        .told()
+        .stores.set(
           `${this.typing().keyId(low)} ${this.typing().keyId(lowTo)}`,
           { methods: [], fields: [], clone: "copy" },
         );
@@ -2853,8 +2853,8 @@ export class Coercion<C extends Context> {
           table.setters !== undefined ? table.setters.slice() : undefined,
       };
       this.ctx
-        .tables()
-        .dynMembers.set(
+        .told()
+        .stores.set(
           `${this.typing().keyId(held)} ${this.typing().keyId(lowAfter)}`,
           kept,
         );
@@ -2979,8 +2979,8 @@ export class Coercion<C extends Context> {
     // Keyed as written and lowered, as codegen finds a `Promise<T>` made in a generic body.
     for (const key of [to, this.ctx.tables().typing.lower(to)])
       this.ctx
-        .tables()
-        .dynMembers.set(
+        .told()
+        .stores.set(
           `${this.typing().keyId(type)} ${this.typing().keyId(key)}`,
           { methods: [], fields: [], clone: undefined },
         );
@@ -3138,8 +3138,7 @@ export class Coercion<C extends Context> {
       const result = this.ctx.tables().typing.nextResult(r.yields);
       const lent = this.ctx.tables().typing.lentPromise(result);
       const arg10148_1 = `${this.typing().keyId(next)} ${this.typing().keyId(lent)}`;
-      const tables = this.ctx.tables();
-      tables.dynMembers.set(arg10148_1, {
+      this.ctx.told().stores.set(arg10148_1, {
         methods: [],
         fields: [],
         clone: undefined,
@@ -3718,8 +3717,7 @@ export class Coercion<C extends Context> {
       ? this.ctx.tables().typing.lentPromise(gives)
       : this.ctx.tables().typing.stored(returns);
     const arg10341_1 = `${this.typing().keyId(made)} ${this.typing().keyId(boxed)}`;
-    const tables = this.ctx.tables();
-    tables.dynMembers.set(arg10341_1, {
+    this.ctx.told().stores.set(arg10341_1, {
       methods: [],
       fields: [],
       clone: undefined,

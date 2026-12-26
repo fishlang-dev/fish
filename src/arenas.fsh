@@ -367,6 +367,7 @@ export function emptyTables(
   | "consumes"
   | "patterns"
   | "copiesOut"
+  | "told"
 > {
   return {
     types: new SiteTable<Type>(plain ? "read" : "all"),
@@ -381,6 +382,7 @@ export function emptyTables(
     consumes: new Set<usize>(),
     patterns: new NodeMap<Pattern, PatternInfo>(),
     copiesOut: new NodeSet<Expr>(),
+    told: untold(),
   };
 }
 
@@ -511,6 +513,8 @@ export type Instance = {
   envs?: NodeMap<Expr, { of: InstanceId; env: LocalId[] }>;
   // What each value boxed into a Dyn runs for the interface's members.
   dyns?: NodeMap<Expr, DynTable>;
+  // What its check adds to what is known of the whole program.
+  told: Told;
   // The closures checked inside it, in the order they were made, a discarded pass's included.
   inner?: InstanceId[];
   // Where the arena keeps its body as its own check lowered it, when the body had been lowered
@@ -784,6 +788,32 @@ export type ClassInfo = {
   // For a class that extends another: the program's types its own type parameters hide.
   globals?: Map<string, Type>;
 };
+
+// What one body's check adds to what is known of the whole program: `gathered` makes the program's
+// tables again from every body's, so an edit leaves nothing there that no body says any more.
+export type Told = {
+  // The Dyns it stores values in, by their keys in the program's `dynMembers`.
+  stores: Map<string, DynTable>;
+  // The types of the values it may put in an `unknown`.
+  holds: Type[];
+  // The values it gives `JSON.stringify` holding an `unknown`.
+  writes: { start: usize; end: usize }[];
+  // The bindings it declares where one of the same name is in reach.
+  shadows: { name: string; at: usize; outer: usize }[];
+  // Whether it calls `console.group`.
+  groups: boolean;
+};
+
+// What a body not checked yet says.
+export function untold(): Told {
+  return {
+    stores: new Map<string, DynTable>(),
+    holds: [],
+    writes: [],
+    shadows: [],
+    groups: false,
+  };
+}
 
 // What a type's Dyn runs: each method's instance, each field's getter and setter (none for a
 // field), and what '.clone()' runs: the class's own `clone`, the compiler's copy, or nothing when

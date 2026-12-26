@@ -428,8 +428,10 @@ export class Expressions<C extends Context> implements Union<C> {
       }
       if (asserting) this.condition(e.args[0]!);
       this.ctx.tables().printCalls.addId(e.id);
-      if (callee.kind === "member" && callee.name === "group")
+      if (callee.kind === "member" && callee.name === "group") {
         this.ctx.tables().consoleGroups.addId(e.id);
+        this.ctx.told().groups = true;
+      }
       this.calls().shown(e.args, asserting ? 1 : 0);
       this.calls().jsonFormatted(e.args, asserting ? 1 : 0);
       return { type: "void", what: "printing" };

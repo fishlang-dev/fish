@@ -2496,20 +2496,29 @@ export function cleanDifference(
       ? undefined
       : `a clean build gives ${wanted}, the kept one ${gave}`;
   }
-  const wantWarnings = want.warnings.map((w) => shownError(w)).join("\n");
-  const gotWarnings = got.warnings.map((w) => shownError(w)).join("\n");
-  if (wantWarnings !== gotWarnings)
-    return `the warnings differ:\n--- clean\n${wantWarnings}\n--- kept\n${gotWarnings}`;
-  if (want.ir === got.ir) return undefined;
-  if (namedByCode(want.ir).join("\n") === namedByCode(got.ir).join("\n"))
+  const ir = irDifference(want.ir, got.ir);
+  // In one order, as a clean check gives what it finds before checking last and a kept one
+  // sorts them all.
+  const wantWarnings = want.warnings.map(shownError).toSorted().join("\n");
+  const gotWarnings = got.warnings.map(shownError).toSorted().join("\n");
+  if (wantWarnings === gotWarnings) return ir;
+  const said = `the warnings differ:\n--- clean\n${wantWarnings}\n--- kept\n${gotWarnings}`;
+  return ir === undefined ? said : `${ir}\n${said}`;
+}
+
+// How a kept build's IR differs from a clean build's, `want`, or undefined when they match but
+// for the names their code gives them.
+function irDifference(want: string, got: string): string | undefined {
+  if (want === got) return undefined;
+  if (namedByCode(want).join("\n") === namedByCode(got).join("\n"))
     return undefined;
-  const named = functionDifference(want.ir, got.ir);
+  const named = functionDifference(want, got);
   if (named !== undefined) return named;
   // Told where the texts part, by the first piece one has that the other lacks.
-  const wantSet = irPieces(want.ir);
-  const gotSet = irPieces(got.ir);
+  const wantSet = irPieces(want);
+  const gotSet = irPieces(got);
   if (wantSet.join("\n") === gotSet.join("\n"))
-    return `the IR has the same functions and globals as a clean build's, in another order, first apart at line ${firstDifference(want.ir, got.ir)}`;
+    return `the IR has the same functions and globals as a clean build's, in another order, first apart at line ${firstDifference(want, got)}`;
   const missing =
     wantSet.find((p) => !gotSet.includes(p)) ??
     gotSet.find((p) => !wantSet.includes(p)) ??

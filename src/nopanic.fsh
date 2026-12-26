@@ -660,7 +660,7 @@ function risky(p: Mut<Prover>, tables: Ref<Tables>, t: Type): boolean {
   // What a Dyn holds isn't known here. Only a boxed promise may hold what has a disposer, but any
   // may hold a generator stopped inside a `try`.
   if (hidden) unknown = unknown || finalizing(tables, promised);
-  if (promised) for (const id of tables.disposers.values()) disposers.push(id);
+  if (promised) for (const id of tables.disposing) disposers.push(id);
   const out = unknown || disposers.some((id) => !proven(p, tables, id));
   p.drops.push({ type: key, risky: out });
   return out;

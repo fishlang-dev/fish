@@ -403,7 +403,7 @@ export type CopiedEarly = {
 // in, and that body's expression state, through `outer` and `outerExprs`.
 export class BodyState {
   instanceId: InstanceId;
-  // How many destructuring temporaries the body has named, which numbers them within it, so a
+  // How many destructuring and `return` temporaries the body has named, which numbers them within it, so a
   // body's names don't depend on what was checked before it.
   parts: usize = 0;
   // The body a closure is written in, which its body reaches back into as it is checked.

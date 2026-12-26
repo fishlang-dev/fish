@@ -77,6 +77,7 @@ import type {
   Body,
   ClassInfo,
   DynTable,
+  Told,
 } from "./arenas.fsh";
 import { literalValue, type Facts, type Guard } from "./narrow.fsh";
 import {
@@ -599,6 +600,8 @@ export interface Context {
   // Records the bindings a call of a nested function builds its environment from.
   envOf(this: Mut<this>, e: Ref<Expr>, of: InstanceId, env: LocalId[]): void;
   dynOf(this: Mut<this>, e: Ref<Expr>, table: DynTable): void;
+  // What this body's check adds to what is known of the whole program.
+  told(this: Mut<this>): Mut<Told>;
   // Whether a binding is the one a sync nested function's declaration makes.
   nestedLocal(l: LocalId): boolean;
   // Notes a closure's use of `this`, which it captures.

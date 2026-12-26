@@ -1605,7 +1605,7 @@ export class Glue<H extends CodegenHost> {
         ? `\n    at ${this.host.where({ start: e.start, end: e.end })}`
         : "";
     // Node's group prints a line only when given something to print.
-    const grouped = this.host.tables.consoleGroups.size > 0;
+    const grouped = this.host.tables.grouped;
     if (name !== "group" || said)
       new Printer(this.host, printStream(e.callee), grouped).write(
         pieces,
@@ -1678,7 +1678,7 @@ export class Glue<H extends CodegenHost> {
       return result;
     }
     const piece: [string, Type] = [result, "string"];
-    const grouped = this.host.tables.consoleGroups.size > 0;
+    const grouped = this.host.tables.grouped;
     new Printer(this.host, 1, grouped).write([piece]);
     this.host.emit(`call void @fsh_rt_str_release(ptr ${result})`);
     return undefined;

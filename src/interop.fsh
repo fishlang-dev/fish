@@ -1049,7 +1049,7 @@ export class Interop<C extends Context> {
           at.start,
           at.end,
         );
-      this.ctx.tables().unknownJson.push({ start: at.start, end: at.end });
+      this.ctx.told().writes.push({ start: at.start, end: at.end });
     }
     const part = this.unjsonPart(t);
     // A 'never' holds no value, so there is nothing to write: an optional parameter of an
