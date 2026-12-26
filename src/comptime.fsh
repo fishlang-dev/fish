@@ -13,6 +13,7 @@ import { catalogued, CompileError, NOTE, noted, type Note } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
+import { target } from "std:build";
 import { readFileSync } from "std:fs";
 import { fileAt, stdModuleAt } from "./program.fsh";
 import { traceAt, traceEnter, traceExit, traceOn } from "./comptrace.fsh";
@@ -22,6 +23,8 @@ import { STD_BASE } from "./std.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import {
+  WASM_NESTING,
+  WORKER_NESTING,
   floatEquality,
   readsFor,
   timingEnd,
@@ -74,8 +77,22 @@ import { integerMethod } from "./context.fsh";
 // gives its own, and the longest string it may make.
 const STEPS = 10_000_000;
 const DEPTH = 1000;
+// How much stack a run may take. fishc's `main` is async, so its code runs on workers.
+const NESTING: usize = target.os === "wasi" ? WASM_NESTING : WORKER_NESTING;
 const LONGEST: usize = 1 << 28;
 const INFINITY: f64 = 1.0 / 0.0;
+
+// Where this thread's stack ends for now, near enough, as an address; it grows downwards.
+function stackEnd(): usize {
+  const here: u8 = 0;
+  return unsafe { ptrOf(here) as usize };
+}
+
+// The address a run starting now may not grow the stack past, when it may take `most` bytes of it.
+export function stackFloor(most: usize): usize {
+  const end = stackEnd();
+  return end > most ? end - most : 0;
+}
 
 // What an optional link meeting an empty Option makes of the rest of its chain.
 type Short = { kind: "short" };
@@ -696,16 +713,26 @@ class Interpreter<H extends ComptimeHost> {
   private started: Started;
   // Whether `--trace-comptime` records this run's calls.
   private tracing: boolean;
+  // The address the stack may not grow past, and whether this run set it: one that another run's
+  // call started, to check a function, keeps to the other's.
+  private floor: usize;
+  private outermost: boolean;
 
   constructor(host: Mut<H>) {
+    const outermost = host.tables.comptimeFloor === undefined;
+    const floor = host.tables.comptimeFloor ?? stackFloor(NESTING);
+    host.tables.comptimeFloor = floor;
+    this.floor = floor;
+    this.outermost = outermost;
     const started = timingStart(host.tables);
     this.host = host;
     this.started = started;
     this.tracing = traceOn();
   }
 
-  // Adds the run's time to the comptime stage's.
+  // Ends the run, adding its time to the comptime stage's.
   finish(this: Mut<this>) {
+    if (this.outermost) this.host.tables.comptimeFloor = undefined;
     timingEnd(this.host.tables, "comptime", this.started);
   }
 
@@ -904,6 +931,9 @@ class Interpreter<H extends ComptimeHost> {
     const limit = this.limit ?? this.host.tables.session.comptimeSteps ?? STEPS;
     if (++this.steps > limit)
       throw stopped("comptime.steps", [grouped(limit)], span(at));
+    // What a call takes depends on what it nests, so no count of calls alone keeps to the stack.
+    if (stackEnd() < this.floor)
+      throw stopped("comptime.stack", [`${this.depth}`], span(at));
   }
 
   // `readText` and `readBytes` from std:comptime: a file of the package holding the code that
@@ -1504,7 +1534,7 @@ class Interpreter<H extends ComptimeHost> {
   /** @throws {CompileError | Jump | Return | Stop | Thrown} */
   private statements(this: Mut<this>, f: usize, list: Ref<Stmt[]>): void {
     // Each comptime call nests these frames, so the commonest statements run here, apart from
-    // `statement`'s large one, and the depth limit is reached before the thread's stack is.
+    // `statement`'s large one, to nest as deep as the stack allows.
     for (const s of list) {
       if (s.kind === "expr") {
         this.step(s);
@@ -1514,8 +1544,35 @@ class Interpreter<H extends ComptimeHost> {
         throw new Return(
           s.value !== undefined ? this.expr(f, s.value) : undefined,
         );
+      } else if (s.kind === "if" && s.cond.kind !== "matchesPattern") {
+        this.step(s);
+        if (this.valueOf(f, s.cond) === true) this.statements(f, s.then);
+        else if (s.else !== undefined) this.statements(f, s.else);
+      } else if (s.kind === "let") {
+        this.step(s);
+        this.declare(f, s);
+      } else if (s.kind === "block") {
+        this.step(s);
+        this.statements(f, s.body);
       } else this.statement(f, s);
     }
+  }
+
+  /** @throws {CompileError | Jump | Return | Stop | Thrown} */
+  private declare(
+    this: Mut<this>,
+    f: usize,
+    s: Ref<Extract<Stmt, { kind: "let" }>>,
+  ): void {
+    // The checker gives a declaration one name, its local keyed by the statement.
+    const local = this.inst(f).locals.get(s);
+    if (local === undefined || s.declarations.length !== 1)
+      return this.unsupported("comptime.unsupportedDestructuring", s);
+    const v =
+      s.declarations[0]!.init !== undefined
+        ? this.expr(f, s.declarations[0]!.init!)
+        : undefined;
+    this.frames[f]!.locals.set(local, v);
   }
 
   /** @throws {CompileError | Jump | Return | Stop | Thrown} */
@@ -1525,18 +1582,9 @@ class Interpreter<H extends ComptimeHost> {
       case "expr":
         this.expr(f, s.expr);
         return;
-      case "let": {
-        // The checker gives a declaration one name, its local keyed by the statement.
-        const local = this.inst(f).locals.get(s);
-        if (local === undefined || s.declarations.length !== 1)
-          return this.unsupported("comptime.unsupportedDestructuring", s);
-        const v =
-          s.declarations[0]!.init !== undefined
-            ? this.expr(f, s.declarations[0]!.init!)
-            : undefined;
-        this.frames[f]!.locals.set(local, v);
+      case "let":
+        this.declare(f, s);
         return;
-      }
       case "return":
         throw new Return(
           s.value !== undefined ? this.expr(f, s.value) : undefined,
@@ -1603,41 +1651,9 @@ class Interpreter<H extends ComptimeHost> {
         }
         return;
       }
-      case "switch": {
-        const v = this.expr(f, s.discriminant);
-        const subject = this.metType(f, s.discriminant);
-        let at: usize = s.cases.length;
-        for (
-          let i: usize = 0;
-          i < s.cases.length && at === s.cases.length;
-          i++
-        ) {
-          if (s.cases[i]!.test === undefined) continue;
-          const tested = this.expr(f, s.cases[i]!.test!);
-          const testType = this.metType(f, s.cases[i]!.test!);
-          if (
-            this.equal<Span>(
-              copyValue(v),
-              subject,
-              tested,
-              testType,
-              undefined,
-              "eq",
-            )
-          )
-            at = i;
-        }
-        for (let i: usize = 0; i < s.cases.length && at === s.cases.length; i++)
-          if (s.cases[i]!.test === undefined) at = i;
-        if (at === s.cases.length) return;
-        try {
-          for (let i = at; i < s.cases.length; i++)
-            this.statements(f, s.cases[i]!.body);
-        } catch (e) {
-          if (!(e instanceof Jump) || e.target !== s.id) throw e;
-        }
+      case "switch":
+        this.switched(f, s);
         return;
-      }
       case "break":
       case "continue":
         throw new Jump(this.inst(f).jumps.get(s)!.id, s.kind === "continue");
@@ -1658,6 +1674,42 @@ class Interpreter<H extends ComptimeHost> {
         return;
       default:
         return this.unsupported("comptime.unsupportedStatement", s, [s.kind]);
+    }
+  }
+
+  /** @throws {CompileError | Jump | Return | Stop | Thrown} */
+  private switched(
+    this: Mut<this>,
+    f: usize,
+    s: Ref<Extract<Stmt, { kind: "switch" }>>,
+  ): void {
+    const v = this.expr(f, s.discriminant);
+    const subject = this.metType(f, s.discriminant);
+    let at: usize = s.cases.length;
+    for (let i: usize = 0; i < s.cases.length && at === s.cases.length; i++) {
+      if (s.cases[i]!.test === undefined) continue;
+      const tested = this.expr(f, s.cases[i]!.test!);
+      const testType = this.metType(f, s.cases[i]!.test!);
+      if (
+        this.equal<Span>(
+          copyValue(v),
+          subject,
+          tested,
+          testType,
+          undefined,
+          "eq",
+        )
+      )
+        at = i;
+    }
+    for (let i: usize = 0; i < s.cases.length && at === s.cases.length; i++)
+      if (s.cases[i]!.test === undefined) at = i;
+    if (at === s.cases.length) return;
+    try {
+      for (let i = at; i < s.cases.length; i++)
+        this.statements(f, s.cases[i]!.body);
+    } catch (e) {
+      if (!(e instanceof Jump) || e.target !== s.id) throw e;
     }
   }
 
@@ -1876,6 +1928,46 @@ class Interpreter<H extends ComptimeHost> {
   private raw(this: Mut<this>, f: usize, e: Ref<Expr>): Value | Short {
     // A call giving nothing has no type recorded, since no value is void.
     const type = this.inst(f).types.get(e) ?? "void";
+    // Those that recursion most often nests in, apart from `simple`'s large frame.
+    switch (e.kind) {
+      case "tagged":
+        return this.quote(f, e);
+      case "template":
+        return this.template(f, e);
+      case "conditional":
+        return this.valueOf(f, e.cond) === true
+          ? this.expr(f, e.then)
+          : this.expr(f, e.else);
+      case "unary":
+        return this.unary(f, e);
+      case "binary":
+        return this.binary(f, e);
+      case "assign":
+        return this.assign(f, e);
+      case "as":
+        return this.cast(f, e, type);
+      case "new":
+        return this.construct(f, e, type);
+      case "member":
+        return this.member(f, e, type);
+      case "index":
+        return this.indexed(f, e, e.object, e.optional);
+      case "call":
+        return this.callExpr(f, e, type);
+      case "match":
+        return this.match(f, e);
+      default:
+        return this.simple(f, e, type);
+    }
+  }
+
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private simple(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Expr>,
+    type: Type,
+  ): Value | Short {
     switch (e.kind) {
       case "int":
         return isFloat(type) ? fit(toFloat(e.value), type) : e.value;
@@ -1893,94 +1985,6 @@ class Interpreter<H extends ComptimeHost> {
         return e.value;
       case "null":
         return null;
-      // A quote's value: its tree as records of the Ast types, each splice its hole's value.
-      case "tagged": {
-        const types = this.host.tables.quotes.get(e);
-        if (types === undefined)
-          return this.unsupported("comptime.unsupportedThisTaggedTemplate", e);
-        const asType = e.tag.kind === "ident" && e.tag.name === "quoteType";
-        const q = quoted(this.host.tables, e, asType);
-        let values: Value[] = [];
-        let holeTypes: (Type | undefined)[] = [];
-        for (const x of q.holes) {
-          values.push(this.expr(f, x));
-          holeTypes.push(this.inst(f).types.get(x));
-        }
-        // A quote spliced in shares its bindings with this one, and a name it leaves free means
-        // this one's binding of it; what this one leaves free, a quote around it may bind.
-        let scope = new Map<string, string>();
-        let spans = new Set<string>();
-        for (const v of values) {
-          for (const part of quotesIn(v)) {
-            const bound = this.quoteEntry(this.host.tables.quoteScopes, part);
-            if (bound !== undefined)
-              for (const [k, x] of bound) scope.set(k, x);
-            const made = this.quoteEntry(this.host.tables.quotedSpans, part);
-            if (made !== undefined) for (const x of made) spans.add(x);
-          }
-        }
-        spans.add(`${e.start}:${e.end}`);
-        let free: Free = new Map<string, string>();
-        let frees: (Free | undefined)[] = [];
-        let within: Set<string>[] = [];
-        for (const v of values) {
-          let inner: Free = new Map<string, string>();
-          let leaves = false;
-          let made = new Set<string>();
-          for (const part of quotesIn(v)) {
-            const q = quoteOf(part);
-            const own =
-              q === undefined ? undefined : this.host.tables.quoteFrees.get(q);
-            if (own !== undefined) {
-              leaves = true;
-              for (const [k, x] of own) inner.set(k, x);
-            }
-            const spans =
-              q === undefined ? undefined : this.host.tables.quotedSpans.get(q);
-            if (spans !== undefined) for (const x of spans) made.add(x);
-          }
-          frees.push(leaves ? inner : undefined);
-          within.push(made);
-        }
-        let made: Value;
-        try {
-          made = built<Value, AstValues>(
-            this.host.tables,
-            q,
-            types,
-            span(e),
-            new AstValues(values, holeTypes, frees, within, e),
-            scope,
-            free,
-          );
-        } catch (err) {
-          if (err instanceof CompileError && err.code === "E1101")
-            throw err.key !== ""
-              ? stopped(err.key, err.args, span(e))
-              : new Stop(err.message, span(e), false);
-          throw err;
-        }
-        if (!quotable(made)) return made;
-        const at = nextId(this.host.tables.quoteValues);
-        made = withQuote(made, at);
-        this.host.tables.quoteScopes.set(at, scope);
-        this.host.tables.quoteFrees.set(at, free);
-        this.host.tables.quotedSpans.set(at, spans);
-        return made;
-      }
-      case "template": {
-        let text = e.quasis.length > 0 ? e.quasis[0]! : "";
-        for (let i: usize = 0; i < e.exprs.length; i++) {
-          const shown = this.expr(f, e.exprs[i]!);
-          const after = i + 1 < e.quasis.length ? e.quasis[i + 1]! : "";
-          text = this.joined(
-            text,
-            display(shown, this.typeOf(f, e.exprs[i]!)) + after,
-            e,
-          );
-        }
-        return text;
-      }
       case "ident": {
         const literal = literalValue(this.host.tables.typing, type);
         if (literal !== undefined && !this.inst(f).locals.has(e))
@@ -2009,16 +2013,6 @@ class Interpreter<H extends ComptimeHost> {
           this.inConst = outer;
         }
       }
-      case "conditional":
-        return this.valueOf(f, e.cond) === true
-          ? this.expr(f, e.then)
-          : this.expr(f, e.else);
-      case "unary":
-        return this.unary(f, e);
-      case "binary":
-        return this.binary(f, e);
-      case "assign":
-        return this.assign(f, e);
       case "update": {
         const at = this.place(f, e.operand);
         const old = numberOf(this.readValue(at));
@@ -2032,52 +2026,6 @@ class Interpreter<H extends ComptimeHost> {
         );
         this.write(at, copyValue(next));
         return e.prefix ? next : old;
-      }
-      case "as": {
-        // A union of numbers is converted from whichever it holds.
-        if (this.host.tables.numericAs.has(e)) {
-          const held = this.valueOf(f, e.expr);
-          return this.convert(held, type, e);
-        }
-        const from = this.host.tables.typing.lower(
-          this.inst(f).coercions.get(e.expr) ?? this.typeOf(f, e.expr),
-        );
-        if (
-          typeof from !== "string" &&
-          this.host.tables.typing.kindOf(from) === "union" &&
-          from !== type &&
-          !this.host.tables.typing.fits(from, type)
-        ) {
-          const held = this.expr(f, e.expr);
-          const kept =
-            kindOf(this.host.tables.typing, type) === "union"
-              ? membersOf(this.host.tables.typing, type)
-              : [type];
-          const actual = this.memberType(held, from);
-          if (
-            actual === undefined ||
-            (!kept.includes(actual) &&
-              !kept.includes(this.host.tables.typing.unfold(actual)))
-          )
-            return this.valuedAs(held, type, e);
-          return retag(this.host.tables.typing, held, from, type);
-        }
-        const converted = this.valueOf(f, e.expr);
-        // A brand beside literals of its base is held as that base, told from them by its value.
-        if (
-          (typeof from === "string"
-            ? isNumeric(from) || from === "string"
-            : false) &&
-          hasLiterals(this.host.tables.typing, type)
-        )
-          return this.valuedAs(converted, type, e);
-        if (
-          this.checkingUnsafe &&
-          (isPointer(converted) ||
-            kindOf(this.host.tables.typing, type) === "pointer")
-        )
-          return this.pointerCast(converted, from, type, e);
-        return this.convert(converted, type, e);
       }
       case "satisfies":
         return this.expr(f, e.expr);
@@ -2134,21 +2082,6 @@ class Interpreter<H extends ComptimeHost> {
         }
         return { kind: "array", items };
       }
-      case "new":
-        return this.construct(f, e, type);
-      case "member":
-        return this.member(f, e, type);
-      case "index": {
-        const object = this.link(f, e.object, false, true);
-        if (isShort(object)) return short();
-        if (e.optional && this.isNull(object)) return short();
-        const at = this.place(f, e, object);
-        return this.read(at);
-      }
-      case "call":
-        return this.callExpr(f, e, type);
-      case "match":
-        return this.match(f, e);
       case "matchesPattern":
         const tested = this.expr(f, e.expr);
         return this.tests(f, e.pattern, tested);
@@ -2184,6 +2117,173 @@ class Interpreter<H extends ComptimeHost> {
       default:
         return this.unsupported("comptime.unsupportedExpression", e, [e.kind]);
     }
+  }
+
+  // A quote's value: its tree as records of the Ast types, each splice its hole's value.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private quote(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "tagged" }>>,
+  ): Value {
+    const types = this.host.tables.quotes.get(e);
+    if (types === undefined)
+      return this.unsupported("comptime.unsupportedThisTaggedTemplate", e);
+    const asType = e.tag.kind === "ident" && e.tag.name === "quoteType";
+    const q = quoted(this.host.tables, e, asType);
+    let values: Value[] = [];
+    let holeTypes: (Type | undefined)[] = [];
+    for (const x of q.holes) {
+      values.push(this.expr(f, x));
+      holeTypes.push(this.inst(f).types.get(x));
+    }
+    // A quote spliced in shares its bindings with this one, and a name it leaves free means
+    // this one's binding of it; what this one leaves free, a quote around it may bind.
+    let scope = new Map<string, string>();
+    let spans = new Set<string>();
+    for (const v of values) {
+      for (const part of quotesIn(v)) {
+        const bound = this.quoteEntry(this.host.tables.quoteScopes, part);
+        if (bound !== undefined) for (const [k, x] of bound) scope.set(k, x);
+        const made = this.quoteEntry(this.host.tables.quotedSpans, part);
+        if (made !== undefined) for (const x of made) spans.add(x);
+      }
+    }
+    spans.add(`${e.start}:${e.end}`);
+    let free: Free = new Map<string, string>();
+    let frees: (Free | undefined)[] = [];
+    let within: Set<string>[] = [];
+    for (const v of values) {
+      let inner: Free = new Map<string, string>();
+      let leaves = false;
+      let made = new Set<string>();
+      for (const part of quotesIn(v)) {
+        const q = quoteOf(part);
+        const own =
+          q === undefined ? undefined : this.host.tables.quoteFrees.get(q);
+        if (own !== undefined) {
+          leaves = true;
+          for (const [k, x] of own) inner.set(k, x);
+        }
+        const spans =
+          q === undefined ? undefined : this.host.tables.quotedSpans.get(q);
+        if (spans !== undefined) for (const x of spans) made.add(x);
+      }
+      frees.push(leaves ? inner : undefined);
+      within.push(made);
+    }
+    let made: Value;
+    try {
+      made = built<Value, AstValues>(
+        this.host.tables,
+        q,
+        types,
+        span(e),
+        new AstValues(values, holeTypes, frees, within, e),
+        scope,
+        free,
+      );
+    } catch (err) {
+      if (err instanceof CompileError && err.code === "E1101")
+        throw err.key !== ""
+          ? stopped(err.key, err.args, span(e))
+          : new Stop(err.message, span(e), false);
+      throw err;
+    }
+    if (!quotable(made)) return made;
+    const at = nextId(this.host.tables.quoteValues);
+    made = withQuote(made, at);
+    this.host.tables.quoteScopes.set(at, scope);
+    this.host.tables.quoteFrees.set(at, free);
+    this.host.tables.quotedSpans.set(at, spans);
+    return made;
+  }
+
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private template(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "template" }>>,
+  ): Value {
+    let text = e.quasis.length > 0 ? e.quasis[0]! : "";
+    for (let i: usize = 0; i < e.exprs.length; i++) {
+      const shown = this.expr(f, e.exprs[i]!);
+      const after = i + 1 < e.quasis.length ? e.quasis[i + 1]! : "";
+      text = this.joined(
+        text,
+        display(shown, this.typeOf(f, e.exprs[i]!)) + after,
+        e,
+      );
+    }
+    return text;
+  }
+
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private cast(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    type: Type,
+  ): Value {
+    // A union of numbers is converted from whichever it holds.
+    if (this.host.tables.numericAs.has(e)) {
+      const held = this.valueOf(f, e.expr);
+      return this.convert(held, type, e);
+    }
+    const from = this.host.tables.typing.lower(
+      this.inst(f).coercions.get(e.expr) ?? this.typeOf(f, e.expr),
+    );
+    if (
+      typeof from !== "string" &&
+      this.host.tables.typing.kindOf(from) === "union" &&
+      from !== type &&
+      !this.host.tables.typing.fits(from, type)
+    ) {
+      const held = this.expr(f, e.expr);
+      const kept =
+        kindOf(this.host.tables.typing, type) === "union"
+          ? membersOf(this.host.tables.typing, type)
+          : [type];
+      const actual = this.memberType(held, from);
+      if (
+        actual === undefined ||
+        (!kept.includes(actual) &&
+          !kept.includes(this.host.tables.typing.unfold(actual)))
+      )
+        return this.valuedAs(held, type, e);
+      return retag(this.host.tables.typing, held, from, type);
+    }
+    const converted = this.valueOf(f, e.expr);
+    // A brand beside literals of its base is held as that base, told from them by its value.
+    if (
+      (typeof from === "string"
+        ? isNumeric(from) || from === "string"
+        : false) &&
+      hasLiterals(this.host.tables.typing, type)
+    )
+      return this.valuedAs(converted, type, e);
+    if (
+      this.checkingUnsafe &&
+      (isPointer(converted) ||
+        kindOf(this.host.tables.typing, type) === "pointer")
+    )
+      return this.pointerCast(converted, from, type, e);
+    return this.convert(converted, type, e);
+  }
+
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private indexed(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Expr>,
+    of: Ref<Expr>,
+    optional: boolean,
+  ): Value | Short {
+    const object = this.link(f, of, false, true);
+    if (isShort(object)) return short();
+    if (optional && this.isNull(object)) return short();
+    const at = this.place(f, e, object);
+    return this.read(at);
   }
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
@@ -2452,6 +2552,18 @@ class Interpreter<H extends ComptimeHost> {
       const args = this.args(f, target, e.args);
       return this.call(target, args, undefined, e);
     }
+    return this.builtinCall(f, e, type);
+  }
+
+  // A call of something built in, apart from the program's own calls, which nest.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private builtinCall(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    type: Type,
+  ): Value | Short {
+    const callee: Ref<Expr> = e.callee;
     if (
       callee.kind === "ident" &&
       (callee.name === "sizeOf" || callee.name === "alignOf") &&

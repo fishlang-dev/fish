@@ -55,6 +55,18 @@ import {
   type RustClass,
 } from "./typing.fsh";
 
+// The stack src/target.fsh links a WebAssembly module with, and the one src/runtime/start.c starts a
+// worker thread with.
+export const WASM_STACK: usize = 8 << 20;
+export const WORKER_STACK: usize = 64 << 20;
+// How much of its stack comptime may take on each. A worker keeps the rest for the compiler that
+// started the run and for what it calls between two steps, as a function's check. A module has much
+// less: its engine keeps calls on a stack of its own that the module can't see, 512 KiB in wasmtime
+// and about as much in a browser's worker, and that one runs out once the interpreter has taken some
+// 2.2 MiB of the module's.
+export const WASM_NESTING: usize = WASM_STACK / 4;
+export const WORKER_NESTING: usize = (WORKER_STACK / 16) * 13;
+
 // One compilation of a program. Its front end, which keeps no state of its own, is handed the
 // counter node ids come from, the names its messages show as written, and the tables regexes are
 // compiled with; every check of the program shares its types, interned in `typing`, its instances,
@@ -489,6 +501,8 @@ export type Tables = {
   importWarnings?: Compilation["importWarnings"];
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
+  // The address the stack may not grow past while comptime code runs.
+  comptimeFloor?: usize;
   looked: string[];
   reads?: Reads;
   readsAt?: ReadsAt;

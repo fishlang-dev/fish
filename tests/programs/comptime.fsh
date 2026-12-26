@@ -226,6 +226,54 @@ function main() {
 // Comptime recursion that never ends stops at the depth limit.
 function deep(n: i64): i64 { return deep(n + 1); }
 function main() { console.log(comptime deep(0)); }
+// case: comptime_depth_kept
+// expect: 990
+// Plain recursion near the depth limit is computed while compiling.
+function deep(n: i64): i64 {
+  if (n === 0) return 0;
+  return deep(n - 1) + 1;
+}
+function main() { console.log(comptime deep(990)); }
+// case: comptime_depth_nested
+// error: this comptime code nests deeper than the compiler's stack holds
+// Each call nests statements and expressions, so the stack would end long before the depth limit.
+function deep(n: i64): i64 {
+  if (n > 0) {
+    for (const x of [1]) {
+      if (x === 1) {
+        for (const y of [x]) {
+          if (y === 1) return ((1 + (deep(n - 1) + 1)) - 1);
+        }
+      }
+    }
+  }
+  return 0;
+}
+function main() { console.log(comptime deep(990)); }
+// case: comptime_depth_release
+// mode: release
+// expect: 100000
+// A call too deep to compute while compiling is left to run time.
+function deep(n: i64): i64 {
+  if (n === 0) return 0;
+  return deep(n - 1) + 1;
+}
+async function main() { console.log(deep(100000)); }
+// case: comptime_depth_nested_release
+// mode: release
+// expect: 5000 5000
+// One whose nested statements would end the compiler's stack is left to run time too, as a
+// constant's is.
+function deep(n: i64): i64 {
+  if (n > 0) {
+    for (const x of [1]) {
+      if (x === 1) return ((1 + (deep(n - 1) + 1)) - 1);
+    }
+  }
+  return 0;
+}
+const DEEP = deep(5000);
+async function main() { console.log(deep(5000), DEEP); }
 // case: comptime_divide
 // error: this comptime code panicked: attempt to divide by zero
 // Division by zero while compiling is a compile error.

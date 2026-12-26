@@ -2987,6 +2987,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is only known when the program runs, so comptime code can't read it",
   "comptime.spliceName":
     "a splice where a name goes takes an identifier, as 'ident(\"name\")' makes",
+  "comptime.stack":
+    "this comptime code nests deeper than the compiler's stack holds, {0} calls deep; is there a recursion that never ends? if it ends, write it as a loop or nest less in each call",
   "comptime.steps":
     "this comptime code took more than {0} steps; is there a loop that never ends? if it ends, raise the limit with --comptime-steps <n>",
   "comptime.stillChecking":

@@ -205,6 +205,7 @@ const RUN_TIME = new Set([
   "comptime.disposable",
   "comptime.steps",
   "comptime.depth",
+  "comptime.stack",
   "comptime.tooLarge",
   "comptime.longString",
   "comptime.stillChecking",
