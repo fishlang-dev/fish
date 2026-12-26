@@ -76,10 +76,115 @@ async function* __streamGuarded<T>(
   pull.pulling = false;
 }
 
+// How a pipe into a writable stream keeps pace with what reads the other side, shared by the two. A
+// paced one, a transform's, takes a chunk only once its readable side has been read empty and is
+// asked for more. Whichever side gives up first leaves its reason here, which stops the pipe.
+class __StreamFlow {
+  private state: shared<{
+    paced: boolean;
+    wanted: Atomic<i64>;
+    wake: Lock<Channel<boolean>[]>;
+    ended: Lock<string[]>;
+    source: Lock<((reason: string) => void)[]>;
+  }>;
+
+  constructor(paced: boolean) {
+    this.state = shared({
+      paced,
+      wanted: new Atomic(0),
+      wake: new Lock<Channel<boolean>[]>([]),
+      ended: new Lock<string[]>([]),
+      source: new Lock<((reason: string) => void)[]>([]),
+    });
+  }
+
+  __copy(): __StreamFlow {
+    let flow = new __StreamFlow(false);
+    flow.state = this.state.clone();
+    return flow;
+  }
+
+  // The readable side has nothing left for a reader that waits.
+  want() {
+    this.state.wanted.store(1);
+    this.wakeUp();
+  }
+
+  // The readable side is about to be given a chunk. Said before it is, since a reader may take the
+  // chunk and ask for the next at once.
+  fed() {
+    this.state.wanted.store(0);
+  }
+
+  // Stops the pipe for good, cancelling its source; only the first reason counts.
+  end(reason: string) {
+    this.state.ended.update((e) => {
+      if (e.length === 0) e.push(reason.clone());
+    });
+    const source = this.state.source.update((s) => s.pop());
+    if (source !== null) source(reason);
+    this.wakeUp();
+  }
+
+  // Why the pipe was stopped, or null.
+  why(): string | null {
+    return this.state.ended.update((e) =>
+      e.length > 0 ? e[0]!.clone() : null,
+    );
+  }
+
+  // What a pipe that runs is stopped by, taken back when it ends.
+  piped(source: (reason: string) => void) {
+    this.state.source.update((s) => s.push(source));
+  }
+
+  unpiped() {
+    const _source = this.state.source.update((s) => s.pop());
+  }
+
+  // What to wait on before the next chunk, or null when it may be written now. The waiter is in
+  // place before the last look, so a reader asking between the two still wakes it.
+  held(): Channel<boolean> | null {
+    if (this.open()) return null;
+    const waiter = new Channel<boolean>(1);
+    const kept = waiter.clone();
+    this.state.wake.update((w) => {
+      while (w.length > 0) w.pop();
+      w.push(kept);
+    });
+    return this.open() ? null : waiter;
+  }
+
+  private open(): boolean {
+    return (
+      !this.state.paced || this.state.wanted.load() === 1 || this.why() !== null
+    );
+  }
+
+  private wakeUp() {
+    const woken = this.state.wake.update((w) => w.pop());
+    if (woken !== null) woken.settle(true);
+  }
+}
+
+// Held by every handle that can read a stream, but not by its controllers: a stream that is fed from
+// outside is held by what feeds it, so dropping the last of these is how its source learns that
+// nobody will read it.
+class __StreamReaders {
+  private cancel: (reason: string) => void;
+  constructor(cancel: (reason: string) => void) {
+    this.cancel = cancel;
+  }
+  [Symbol.dispose]() {
+    const cancel = this.cancel.clone();
+    cancel("the stream was dropped before its end");
+  }
+}
+
 // A stream's state, shared by the stream, its reader and its controller: the generator its
 // values come from, whether a reader holds it, and for a stream made from an underlying source,
-// the values queued and not yet read, its state (0 open, 1 close requested, 2 errored, 3 closed),
-// the error it reported, its cancel callback, the one-shot channel a reader waiting on an empty
+// the values queued and not yet read, its state (0 open, 1 close requested, 2 errored, 3 closed,
+// 4 cancelled), the error it reported, its cancel callback, the one-shot channel a reader waiting on an empty
 // queue is woken through, how many enqueued values no read has taken yet, and the turn a read
 // holds, so one waits for the one before it. Written out in place rather than named, and one level deep, since a type
 // argument inside an alias or a shared inside a shared isn't carried into a generic class's
@@ -88,6 +193,9 @@ class ReadableStream<T> {
   // A read of this stream throws its origin's error too. Kept beside the state, not in it, so the
   // generator holds no handle to its own stream.
   private origin: __streamOrigin = { failed: [], ready: false };
+  // Kept beside the state too, for a stream with an underlying source; one of a generator is let go
+  // with its generator.
+  private readers: shared<{ of: __StreamReaders }>[] = [];
   private state: shared<{
     source: Lock<Dyn<AsyncGenerator<T>>[]>;
     locked: Atomic<i64>;
@@ -131,6 +239,15 @@ class ReadableStream<T> {
       if (cancel !== null) this.state.cancel.update((c) => c.push(cancel));
       const controller = new ReadableStreamDefaultController<T>(
         this.state.clone(),
+      );
+      let unread = new ReadableStream<T>();
+      unread.state = this.state.clone();
+      this.readers.push(
+        shared({
+          of: new __StreamReaders(move (reason: string) =>
+            unread.__cancel(reason),
+          ),
+        }),
       );
       const failure = __streamCell();
       this.origin.failed.push(failure.clone());
@@ -210,6 +327,7 @@ class ReadableStream<T> {
     let stream = new ReadableStream<T>();
     stream.state = this.state.clone();
     stream.origin = this.origin.clone();
+    for (const readers of this.readers) stream.readers.push(readers.clone());
     return stream;
   }
 
@@ -247,17 +365,27 @@ class ReadableStream<T> {
     if (upstream !== null) throw new Error(upstream);
   }
 
-  // Drops the stream's generator unread and runs its source's cancel, once.
+  // Runs its source's cancel and drops the stream's generator unread, once; a stream that has
+  // ended or failed has nothing left to cancel. The generator is dropped with no lock held, since
+  // a piped stream's stops the pipe, which cancels the stream before it.
   __cancel(reason: string) {
-    if (this.state.closed.compareExchange(0, 3) !== 0)
-      this.state.closed.compareExchange(1, 3);
-    this.state.source.update((s) => {
-      while (s.length > 0) s.pop();
-    });
+    const open =
+      this.state.closed.compareExchange(0, 4) === 0 ||
+      this.state.closed.compareExchange(1, 4) === 1;
+    const cancel = this.state.cancel.update((c) => c.pop());
+    if (open && cancel !== null) cancel(reason);
+    const _source = this.__pop();
     const woken = this.state.wake.update((w) => w.pop());
     if (woken !== null) woken.settle(true);
-    const cancel = this.state.cancel.update((c) => c.pop());
-    if (cancel !== null) cancel(reason);
+  }
+
+  // The generator has given its last value, so there is nothing left to cancel.
+  __ended() {
+    this.state.closed.compareExchange(0, 3);
+  }
+
+  __onCancel(cancel: (reason: string) => void) {
+    this.state.cancel.update((c) => c.push(cancel));
   }
 
   __unlock() {
@@ -274,12 +402,18 @@ class ReadableStream<T> {
   // What 'for await' over the stream reads. A loop can't catch, so one over a stream that fails
   // panics with its error, where JavaScript throws; a reader's read() throws it.
   __looped(): Dyn<AsyncGenerator<T>> {
-    return __streamLooped<T>(this.__values(), this.__handle());
+    return __streamLooped<T>(this.__take(), this.__handle());
   }
 
   // The stream's generator, which locks it for good. It ends quietly where the stream fails, so
   // whoever takes it looks at the origin then. Reading a locked stream this way panics.
   __values(): Dyn<AsyncGenerator<T>> {
+    const values = this.__take();
+    if (this.readers.length === 0) return values;
+    return __streamKept<T>(values, this.__handle());
+  }
+
+  private __take(): Dyn<AsyncGenerator<T>> {
     assert(
       this.state.locked.load() === 0,
       "this ReadableStream is locked to a reader, so 'for await' can't read it; release the reader's lock first",
@@ -290,11 +424,13 @@ class ReadableStream<T> {
     return g;
   }
 
-  // Writes each value into the destination, closing it at the end; a failure on either side
-  // aborts the destination and is thrown here.
+  // Writes each value into the destination, closing it at the end. A failure of this stream aborts
+  // the destination, a destination that gives up cancels this stream, and either is thrown here.
+  // Into a transform's writable side it goes no faster than the readable side is read.
   async pipeTo(
     dest: Ref<WritableStream<T>>,
   ): Promise<void> throws Error | TypeError {
+    this.__lock();
     await __streamPipe<T>(this, dest);
   }
 
@@ -311,34 +447,74 @@ class ReadableStream<T> {
       gate: new Semaphore(1),
     });
     const failure = this.__cell();
+    // Held by both branches, as a stream's own readers hold it: this stream may still be in scope
+    // once they are gone, but it is locked, so nothing else can read it.
+    const source = this.__handle();
+    const readers = shared({
+      of: new __StreamReaders(move (reason: string) => source.__cancel(reason)),
+    });
     const a = ReadableStream.__of<T>(
-      __streamBranch<T>(this.__handle(), tee.clone(), failure.clone(), 0),
+      __streamBranch<T>(
+        this.__handle(),
+        readers.clone(),
+        tee.clone(),
+        failure.clone(),
+        0,
+      ),
       { failed: [failure.clone()], ready: this.origin.ready },
     );
     const b = ReadableStream.__of<T>(
-      __streamBranch<T>(this.__handle(), tee, failure.clone(), 1),
+      __streamBranch<T>(this.__handle(), readers, tee, failure.clone(), 1),
       { failed: [failure], ready: this.origin.ready },
     );
+    // This stream goes on for the branch still read, and is cancelled with the last one.
+    const cancelled = shared({ count: new Atomic(0) });
+    a.__onCancel(__streamCancelsLast(this.__handle(), cancelled.clone()));
+    b.__onCancel(__streamCancelsLast(this.__handle(), cancelled));
     return [a, b];
   }
 
-  // The pair's readable side, with this stream piped into its writable side once it is read.
+  // The pair's readable side, with this stream piped into its writable side once it is read. When
+  // what this gives is cancelled, fails or is dropped before its end, the pipe stops, cancelling
+  // this stream and aborting the writable side.
   pipeThrough<U>(pair: {
     writable: WritableStream<T>;
     readable: ReadableStream<U>;
   }): ReadableStream<U> {
-    const writable = pair.writable;
-    const readable = pair.readable;
+    const pipe = new __StreamThrough<T, U>(
+      this.__handle(),
+      pair.writable,
+      pair.readable,
+      this.state.locked.compareExchange(0, 1) === 0,
+    );
+    const stopping = pipe.__stopping();
     const failure = __streamCell();
-    return ReadableStream.__of<U>(
-      __streamThrough<T, U>(
-        this.__handle(),
-        writable,
-        readable,
-        failure.clone(),
-      ),
+    const through = ReadableStream.__of<U>(
+      __streamThrough<T, U>(pipe, failure.clone()),
       { failed: [failure], ready: this.origin.ready },
     );
+    through.__onCancel(stopping);
+    return through;
+  }
+}
+
+// A stream's values with the stream itself, for whoever reads them without it.
+async function* __streamKept<T>(
+  values: Dyn<AsyncGenerator<T>>,
+  _stream: ReadableStream<T>,
+): AsyncGenerator<T> {
+  let source = values;
+  for await (const value of source) yield value;
+}
+
+// Cancels a stream whose loop is left before its end.
+class __StreamLoop<T> {
+  private stream: ReadableStream<T>;
+  constructor(stream: ReadableStream<T>) {
+    this.stream = stream;
+  }
+  [Symbol.dispose]() {
+    this.stream.__cancel("the loop over the stream ended before it did");
   }
 }
 
@@ -347,8 +523,10 @@ async function* __streamLooped<T>(
   values: Dyn<AsyncGenerator<T>>,
   stream: ReadableStream<T>,
 ): AsyncGenerator<T> {
+  using _loop = new __StreamLoop<T>(stream.__handle());
   let source = values;
   for await (const value of source) yield value;
+  stream.__ended();
   try {
     stream.__failed();
   } catch (e) {
@@ -390,36 +568,128 @@ class __StreamTaken<T> {
   }
 }
 
+// A stream piped through a pair, stopped when dropped before the readable side has ended.
+class __StreamThrough<T, U> {
+  from: ReadableStream<T>;
+  to: WritableStream<T>;
+  out: ReadableStream<U>;
+  // Whether this pipe holds the source's lock, taken as pipeThrough was called.
+  locks: boolean;
+  piping: JoinHandle<void>[] = [];
+  over: boolean = false;
+
+  constructor(
+    from: ReadableStream<T>,
+    to: WritableStream<T>,
+    out: ReadableStream<U>,
+    locks: boolean,
+  ) {
+    this.from = from;
+    this.to = to;
+    this.out = out;
+    this.locks = locks;
+  }
+
+  // What stops the pipe from outside. The writable side is told first, so a pipe that finds its
+  // source cancelled doesn't take that for the end and close it. A source someone else had locked
+  // is left to them.
+  __stopping(): (reason: string) => void {
+    const locks = this.locks;
+    const from = this.from.__handle();
+    const to = this.to.__handle();
+    const out = this.out.__handle();
+    return move (reason: string) => {
+      to.__flowing().end(reason.clone());
+      out.__cancel(reason.clone());
+      if (locks) from.__cancel(reason);
+    };
+  }
+
+  [Symbol.dispose](this: Mut<this>) {
+    if (this.over) return;
+    const dropped =
+      "the stream this one was piped through was dropped before its end";
+    const stop = this.__stopping();
+    stop(dropped);
+    const piping = this.piping.pop();
+    if (piping !== null) {
+      piping.abort();
+      return;
+    }
+    this.to.__abort(this.to.__flowing().why() ?? dropped);
+    if (this.locks) this.from.__unlock();
+  }
+}
+
 // The readable side of a pair, with the pipe into its writable side started on the first read,
 // where a task can be spawned. A generator a stream holds can't throw, so the error the readable
 // side fails with is kept where a read of the stream pipeThrough gave looks for it.
 async function* __streamThrough<T, U>(
-  from: ReadableStream<T>,
-  to: WritableStream<T>,
-  out: ReadableStream<U>,
+  through: __StreamThrough<T, U>,
   failure: shared<{ failed: Lock<string[]> }>,
 ): AsyncGenerator<U> {
-  const _piping = spawn(__streamPiped<T>(from, to));
+  let pipe = through;
+  pipe.piping.push(
+    spawn(
+      __streamPiped<T>(pipe.from.__handle(), pipe.to.__handle(), pipe.locks),
+    ),
+  );
   while (true) {
     try {
-      const r = await __streamRead<U>(out);
-      if (r.done === true) return;
+      const r = await __streamRead<U>(pipe.out);
+      if (r.done === true) {
+        // A writable side with its own destination goes on to its end, as in JavaScript.
+        pipe.over = true;
+        return;
+      }
       yield r.value;
     } catch (e) {
       __streamFail(failure, e.message.clone());
+      const stop = pipe.__stopping();
+      stop(e.message);
       return;
     }
   }
 }
 
-// A pipe run for its effect: its failure has already aborted the destination.
+// Aborts the destination of a pipe stopped where it waits.
+class __StreamPiped<T> {
+  private to: WritableStream<T>;
+  over: boolean = false;
+  constructor(to: WritableStream<T>) {
+    this.to = to;
+  }
+  [Symbol.dispose](this: Mut<this>) {
+    const reason = this.to.__flowing().why();
+    if (!this.over && reason !== null) this.to.__abort(reason);
+  }
+}
+
+// A pipe run for its effect. Its failure aborts the destination, one that couldn't start for a lock
+// included, whose reader would wait for ever.
 async function __streamPiped<T>(
   from: ReadableStream<T>,
   to: WritableStream<T>,
+  locked: boolean,
 ): Promise<void> {
+  using piped = new __StreamPiped<T>(to.__handle());
   try {
+    if (!locked) from.__lock();
     await __streamPipe<T>(from, to);
-  } catch (_e) {}
+  } catch (e) {
+    to.__abort(e.message);
+  }
+  piped.over = true;
+}
+
+// What cancelling a tee's branch does: the second one cancelled cancels their stream.
+function __streamCancelsLast<T>(
+  source: ReadableStream<T>,
+  cancelled: shared<{ count: Atomic<i64> }>,
+): (reason: string) => void {
+  return move (reason: string) => {
+    if (cancelled.count.add(1) === 1) source.__cancel(reason);
+  };
 }
 
 // The value a tee's branch has queued for it, if any.
@@ -485,6 +755,7 @@ async function __streamTeeTurn<T>(
 // where both branches' reads look for it, and the branch ends.
 async function* __streamBranch<T>(
   source: ReadableStream<T>,
+  _readers: shared<{ of: __StreamReaders }>,
   tee: shared<{ left: Lock<T[]>; right: Lock<T[]>; gate: Semaphore }>,
   failure: shared<{ failed: Lock<string[]> }>,
   side: i64,
@@ -521,7 +792,7 @@ async function __streamRead<T>(
   const controller = s.__controller();
   // A cancelled stream has ended, though a read from before may still wait. The generator of one
   // that closed is let go, as it holds the stream that holds it.
-  if (controller.__closed() === 3) {
+  if (controller.__closed() >= 3) {
     s.__pop();
     s.__failed();
     return { done: true };
@@ -536,51 +807,74 @@ async function __streamRead<T>(
   const step = await taken.source[0].next();
   if (step.done === false) return { done: false, value: step.value };
   s.__failed();
+  s.__ended();
   return { done: true };
 }
 
-// A pipe's locks on its streams, let go when the pipe ends or is dropped where it waits. A panic,
-// the source's or the sink's, aborts the destination, whose reader would wait for ever.
+// A pipe's locks on its streams, let go when the pipe ends or is dropped where it waits, and the
+// chunk it has read and not yet written, which a dropped pipe still writes. A panic, the source's or
+// the sink's, aborts the destination, whose reader would wait for ever.
 class __StreamPiping<T> {
   private from: Ref<ReadableStream<T>>;
   private to: Ref<WritableStream<T>>;
+  chunk: T[] = [];
   constructor(from: Ref<ReadableStream<T>>, to: Ref<WritableStream<T>>) {
     this.from = from;
     this.to = to;
   }
   [Symbol.dispose](this: Mut<this>) {
+    this.to.__flowing().unpiped();
     const reason = __streamPanic();
+    const chunk = this.chunk.pop();
     if (reason !== null) this.to.__abort(reason);
+    else if (chunk !== null && this.to.__flowing().why() === null)
+      this.to.__write(chunk);
     this.to.__unlock();
     this.from.__unlock();
   }
 }
 
-// Writes each of a stream's values into the destination and closes it; a failure aborts the
-// destination and is thrown.
+// Writes each of a locked stream's values into the destination and closes it. A failure of the stream
+// aborts the destination, one of the destination cancels the stream, and either is thrown. One chunk
+// is read ahead of what the destination asks for, as WHATWG's writable queue holds.
 async function __streamPipe<T>(
   from: Ref<ReadableStream<T>>,
   to: Ref<WritableStream<T>>,
 ): Promise<void> throws Error | TypeError {
-  from.__lock();
   try {
     to.__lock();
   } catch (e) {
     from.__unlock();
     throw e;
   }
-  using _locks = new __StreamPiping<T>(from, to);
+  using pipe = new __StreamPiping<T>(from, to);
+  const source = from.__handle();
+  const flow = to.__flowing();
+  flow.piped(move (reason: string) => source.__cancel(reason));
   try {
     while (true) {
+      to.__open();
       const r = await __streamRead<T>(from);
       if (r.done === true) break;
-      to.__write(r.value);
+      pipe.chunk.push(r.value);
+      while (true) {
+        const waiter = flow.held();
+        if (waiter === null) break;
+        await waiter.receive();
+      }
+      to.__open();
+      to.__write(pipe.chunk.pop()!);
     }
+    to.__open();
+    flow.unpiped();
+    to.__close();
+    to.__sound();
   } catch (e) {
-    to.__abort(e.message);
+    flow.unpiped();
+    from.__cancel(e.message.clone());
+    to.__abort(e.message.clone());
     throw e;
   }
-  to.__close();
 }
 
 class ReadableStreamDefaultReader<T> {
@@ -636,6 +930,7 @@ class WritableStream<T> {
     locked: Atomic<i64>;
     closed: Atomic<i64>;
   }>;
+  private flow: __StreamFlow = new __StreamFlow(false);
 
   constructor(sink?: UnderlyingSink<T>) {
     let writes: ((chunk: T) => void)[] = [];
@@ -680,6 +975,37 @@ class WritableStream<T> {
     this.sink.locked.store(0);
   }
 
+  __handle(): WritableStream<T> {
+    let stream = new WritableStream<T>();
+    stream.sink = this.sink.clone();
+    stream.flow = this.flow.__copy();
+    return stream;
+  }
+
+  __flowing(): Ref<__StreamFlow> {
+    return this.flow;
+  }
+
+  // Ties the stream to the readable side of its transform.
+  __pace(this: Mut<this>, flow: __StreamFlow) {
+    this.flow = flow;
+  }
+
+  // Throws why the stream was given up, if it was.
+  __sound(): void throws Error {
+    const reason = this.flow.why();
+    if (reason !== null) throw new Error(reason);
+  }
+
+  // Throws unless a chunk can still be written.
+  __open(): void throws Error {
+    this.__sound();
+    if (this.sink.closed.load() === 1)
+      throw new Error(
+        "this WritableStream is closed, so nothing more can be written",
+      );
+  }
+
   __write(chunk: T) {
     if (this.sink.closed.load() === 1) return;
     const write = this.sink.write.update((w) =>
@@ -698,6 +1024,7 @@ class WritableStream<T> {
   __abort(reason: string) {
     if (this.sink.closed.load() === 1) return;
     this.sink.closed.store(1);
+    this.flow.end(reason.clone());
     const abort = this.sink.abort.update((a) => a.pop());
     if (abort !== null) abort(reason);
   }
@@ -709,7 +1036,10 @@ class WritableStream<T> {
         "this WritableStream is locked to a writer; release it with 'writer.releaseLock()' first",
       );
     this.sink.locked.store(1);
-    return new WritableStreamDefaultWriter<T>(this.sink.clone());
+    return new WritableStreamDefaultWriter<T>(
+      this.sink.clone(),
+      this.flow.__copy(),
+    );
   }
 }
 
@@ -721,6 +1051,7 @@ class WritableStreamDefaultWriter<T> {
     locked: Atomic<i64>;
     closed: Atomic<i64>;
   }>;
+  private flow: __StreamFlow;
   private released: boolean = false;
 
   constructor(
@@ -731,8 +1062,10 @@ class WritableStreamDefaultWriter<T> {
       locked: Atomic<i64>;
       closed: Atomic<i64>;
     }>,
+    flow: __StreamFlow,
   ) {
     this.sink = sink;
+    this.flow = flow;
   }
 
   // Hands the chunk to the sink's write, waiting until it has taken it.
@@ -745,6 +1078,9 @@ class WritableStreamDefaultWriter<T> {
       throw new TypeError(
         "this WritableStream is closed, so nothing more can be written",
       );
+    // The readable side of a transform is gone, or has failed.
+    const reason = this.flow.why();
+    if (reason !== null) throw new TypeError(reason);
     const write = this.sink.write.update((w) =>
       w.length > 0 ? w[0]!.clone() : null,
     );
@@ -771,6 +1107,7 @@ class WritableStreamDefaultWriter<T> {
       );
     if (this.sink.closed.load() === 1) return;
     this.sink.closed.store(1);
+    this.flow.end(reason ?? "");
     const abort = this.sink.abort.update((a) => a.pop());
     if (abort !== null) abort(reason ?? "");
   }
@@ -824,8 +1161,17 @@ class ReadableStreamDefaultController<T> {
   }
 
   // Queuing into a closed stream panics, where JavaScript throws, so a source's callbacks
-  // needn't declare a throw.
+  // needn't declare a throw. A value for a cancelled stream is dropped, since its reader may
+  // cancel on another task while the source runs.
   enqueue(chunk: T) {
+    assert(
+      this.__offer(chunk) || this.__closed() === 4,
+      "this ReadableStream is closed, so nothing more can be enqueued",
+    );
+  }
+
+  // enqueue for a transform, whose reader may cancel at any time: false when the stream is closed.
+  __offer(chunk: T): boolean {
     // The queue's lock is held from the check to the push, and by close, so a value is either
     // read or refused.
     const state = this.state.clone();
@@ -833,13 +1179,12 @@ class ReadableStreamDefaultController<T> {
       if (state.closed.load() !== 0) return false;
       state.unread.add(1);
       xs.push(chunk);
+      // A read that waits is given the value, so an error that follows doesn't take it back.
+      const woken = state.wake.update((w) => w.pop());
+      if (woken !== null) woken.settle(true);
       return true;
     });
-    assert(
-      open,
-      "this ReadableStream is closed, so nothing more can be enqueued",
-    );
-    this.__wake();
+    return open;
   }
 
   // Asks the stream to close once what is queued has been read, as WHATWG's close does: until
@@ -865,11 +1210,7 @@ class ReadableStreamDefaultController<T> {
       f.push(e);
       return true;
     });
-    if (!errored) return;
-    this.state.items.update((xs) => {
-      while (xs.length > 0) xs.pop();
-    });
-    this.__wake();
+    if (errored) this.__wake();
   }
 
   // The generator a read took out, unless the stream was cancelled since: __cancel says so before
@@ -877,7 +1218,7 @@ class ReadableStreamDefaultController<T> {
   __putBack(g: Dyn<AsyncGenerator<T>>) {
     const state = this.state.clone();
     this.state.source.update((s) => {
-      if (state.closed.load() !== 3) s.push(g);
+      if (state.closed.load() < 3) s.push(g);
     });
   }
 
@@ -902,7 +1243,7 @@ class ReadableStreamDefaultController<T> {
     });
   }
 
-  // 0 while open, 1 once close is requested, 2 once errored, 3 once closed or cancelled.
+  // 0 while open, 1 once close is requested, 2 once errored, 3 once closed, 4 once cancelled.
   __closed(): i64 {
     return this.state.closed.load();
   }
@@ -920,7 +1261,8 @@ class ReadableStreamDefaultController<T> {
     return this.state.items.update((xs) => xs.length === 0);
   }
 
-  // A one-shot channel the next enqueue, close, error or cancel settles, replacing any earlier.
+  // A one-shot channel the next enqueue settles with true, and a close, an error or a cancel with
+  // false, replacing any earlier.
   __waiter(): Channel<boolean> {
     const waiter = new Channel<boolean>(1);
     const kept = waiter.clone();
@@ -933,7 +1275,7 @@ class ReadableStreamDefaultController<T> {
 
   __wake() {
     const woken = this.state.wake.update((w) => w.pop());
-    if (woken !== null) woken.settle(true);
+    if (woken !== null) woken.settle(false);
   }
 }
 
@@ -948,6 +1290,8 @@ async function* __streamPulled<T>(
 ): AsyncGenerator<T> {
   if (start !== null) start(controller.__copy());
   let queued: T[] = [];
+  // Whether the next value was given to a read that waited for it.
+  let given = false;
   while (true) {
     // Looked at before the queue: nothing is enqueued once it is closed, so a queue found empty
     // after it has no value left to come.
@@ -955,10 +1299,11 @@ async function* __streamPulled<T>(
     if (queued.length === 0) queued = controller.__drain();
     if (queued.length > 0) {
       // An error drops what was queued, the batch taken out included.
-      if (controller.__closed() === 2) {
+      if (!given && controller.__closed() === 2) {
         controller.__tell(failure);
         return;
       }
+      given = false;
       controller.__took();
       yield queued.pop()!;
       continue;
@@ -972,6 +1317,7 @@ async function* __streamPulled<T>(
     // between the two still wakes it.
     const waiter = controller.__waiter();
     if (controller.__closed() === 0 && controller.__empty())
-      await waiter.receive();
+      given = (await waiter.receive()) === true;
+    else given = waiter.tryReceive() === true;
   }
 }
