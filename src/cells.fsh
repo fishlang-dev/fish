@@ -2,7 +2,7 @@ import assert from "std:assert";
 import { loopOwns } from "./bodies.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
-import { ARRAY, Conversions } from "./layout.fsh";
+import { ARRAY, Conversions, literalOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   isLock,
@@ -528,7 +528,8 @@ export class Cells<H extends CodegenHost> {
   }
 
   // A key as the runtime hashes and compares it: a string's pointer, an integer widened to 64
-  // bits, a float's bits with every NaN one NaN, or a union's member index.
+  // bits, a float's bits with every NaN one NaN, or the index of the first of a union's
+  // members equal to its own.
   // A string or a bigint: a value whose copies are references counted on one block.
   counted(this: Mut<this>, t: Type): boolean {
     const k = this.host.tables.typing.lower(t);
@@ -582,9 +583,30 @@ export class Cells<H extends CodegenHost> {
       const [tag, bits] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${tag} = extractvalue ${this.host.llvm(k)} ${v}, 0`);
       this.host.emit(`${bits} = zext i32 ${tag} to i64`);
-      return bits;
+      return this.firstEqual(bits, k as UnionType);
     }
     return "0";
+  }
+
+  // The index of the first member of `union`, all literals, holding the value the member at `index`
+  // does, as two enums' members may: equal keys are one key.
+  firstEqual(this: Mut<this>, index: string, union: UnionType): string {
+    const members = this.host.tables.typing.rec(union).members.slice();
+    let first = index;
+    let seen = new Map<string, usize>();
+    for (let i: usize = 0; i < members.length; i++) {
+      const value = literalOf(this.host.tables.typing, members[i]!)!;
+      const same = seen.get(value);
+      if (same === undefined) {
+        seen.set(value, i);
+        continue;
+      }
+      const [is, next] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${is} = icmp eq i64 ${index}, ${i}`);
+      this.host.emit(`${next} = select i1 ${is}, i64 ${same}, i64 ${first}`);
+      first = next;
+    }
+    return first;
   }
 
   // `new Map<K, V>()` and `new Set<T>()`: an empty table, told how to drop its keys and values.

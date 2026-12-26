@@ -28,6 +28,19 @@ const LENT =
   '  if (typeof v === "number" || typeof v === "string") return read(v);\n' +
   "  return -2;\n" +
   "}\n";
+// A Map keyed by two enums that share a value.
+const ENUMS =
+  "enum First { One = 1, Two = 2 }\n" +
+  "enum Second { One = 1, Three = 3 }\n" +
+  "function shared(a: i64, b: i64): i64 {\n" +
+  "  const k: First | Second = a > b ? First.One : Second.Three;\n" +
+  "  let m = new Map<First | Second, i64>();\n" +
+  "  m.set(First.One, 1);\n" +
+  "  m.set(First.Two, 2);\n" +
+  "  m.set(k, 3);\n" +
+  "  m.set(Second.One, 4);\n" +
+  "  return (m.size as i64) * 100 + (m.get(First.One) ?? 0) * 10 + (m.get(k) ?? 0);\n" +
+  "}\n";
 // Two classes alike but for their names, and a Map keyed by both.
 const KEYS =
   "@derive(Hash, Eq) class Left { constructor(public v: i64 | u8) {} }\n" +
@@ -80,7 +93,7 @@ export class Writer {
   }
 
   int(this: Mut<this>, depth: i64): string {
-    const k = depth <= 0 ? this.roll(4) : this.roll(14);
+    const k = depth <= 0 ? this.roll(4) : this.roll(15);
     if (k === 1 && this.names.length > 0)
       return this.names[this.roll(this.names.length as i64) as usize]!;
     if (k === 2 && this.roll(6) === 0)
@@ -114,6 +127,10 @@ export class Writer {
     if (k === 13) {
       const a = this.int(depth - 1);
       return this.roll(4) === 0 ? `lent(${a} as f64)` : `lent(${a})`;
+    }
+    if (k === 14) {
+      const a = this.int(depth - 1);
+      return `shared(${a}, ${this.int(depth - 1)})`;
     }
     return this.literal();
   }
@@ -227,7 +244,7 @@ export class Writer {
 // `comptime` in the comptime interpreter while compiling.
 export function program(seed: i64, comptime: boolean): string {
   let g = new Writer(seed);
-  let out = `// seed: ${seed}\n${SHARED}${LENT}${KEYS}`;
+  let out = `// seed: ${seed}\n${SHARED}${LENT}${KEYS}${ENUMS}`;
   const helpers = g.roll(4);
   for (let i = 0; i < helpers; i++) out += g.helper();
   out += g.run();
