@@ -178,12 +178,14 @@ export class Evaluation<H extends CodegenHost> {
       case "satisfies":
         return this.host.value(e.expr, true);
       case "as": {
-        const refined = this.transfers().refinedAt(e);
-        if (refined !== undefined) return this.numbers().refinedAs(e, refined);
         const [from, to] = [
           this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!,
           this.host.typeAt(e)!,
         ];
+        // The member a union holds is taken out below, then checked.
+        const refined = this.transfers().refinedAt(e);
+        if (refined !== undefined && this.host.kindOf(from) !== "union")
+          return this.numbers().refinedAs(e, refined);
         // A widening 'as' is its operand, converted by the coercion the checker gave it.
         if (this.numbers().widens(e)) return this.host.value(e.expr, true);
         if (
@@ -216,11 +218,16 @@ export class Evaluation<H extends CodegenHost> {
           const holds2 = new Conversions(this.host).holds(v, union, rejected);
           new Lowering(this.host).panicIf(
             holds2,
-            `'as ${this.host.tables.typing.show(to)}' failed: union held another member`,
+            `'as ${this.host.tables.typing.show(refined ?? to)}' failed: union held another member`,
             { start: e.start, end: e.end },
           );
           this.letGo(v, held);
-          return this.narrowed(e.expr, v, union, to);
+          const part = this.narrowed(e.expr, v, union, to);
+          if (refined !== undefined && this.host.placing === e.expr.id)
+            this.checkPlace(e, refined, part, to, taken);
+          else if (refined !== undefined)
+            this.transfers().checkRefined(e, refined, part, taken);
+          return part;
         }
         if (from === "bigint") {
           const operand2 = this.host.value(e.expr, false);
@@ -1585,8 +1592,22 @@ export class Evaluation<H extends CodegenHost> {
     );
   }
 
+  // Checks the base value at `at` against the refinement `e` makes of it.
+  private checkPlace(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    refined: Type,
+    at: string,
+    base: Type,
+    owned: boolean,
+  ): void {
+    const v = this.host.temp();
+    this.host.emit(`${v} = load ${this.host.llvm(base)}, ptr ${at}`);
+    this.transfers().checkRefined(e, refined, v, owned);
+  }
+
   // Where the member a `!` or a narrowing `as` reads lives inside its place, once the tag says
-  // the place holds it.
+  // the place holds it, and any refinement the `as` makes of it holds.
   unwrappedPlace(this: Mut<this>, e: Ref<Expr>): string {
     const operand = consumeChild(e);
     const held = this.stored(operand);
@@ -1606,6 +1627,7 @@ export class Evaluation<H extends CodegenHost> {
     const v = this.host.temp();
     this.host.emit(`${v} = load ${this.host.llvm(union)}, ptr ${at}`);
     const span = { start: e.start, end: e.end };
+    const refined = this.transfers().refinedAt(e);
     if (e.kind === "nonNull") {
       const none: Type[] = ["null"];
       const empty = new Conversions(this.host).holds(v, union, none);
@@ -1621,14 +1643,16 @@ export class Evaluation<H extends CodegenHost> {
         : this.blockHolding(members, want);
       const rejected = members.filter((m) => m !== kept);
       const other = new Conversions(this.host).holds(v, union, rejected);
-      const shown = this.host.tables.typing.show(want);
+      const shown = this.host.tables.typing.show(refined ?? want);
       new Lowering(this.host).panicIf(
         other,
         `'as ${shown}' failed: union held another member`,
         span,
       );
     }
-    return this.narrowedPlace(at, union, want);
+    const place = this.narrowedPlace(at, union, want);
+    if (refined !== undefined) this.checkPlace(e, refined, place, want, false);
+    return place;
   }
 
   // Where an assignment target lives: a variable's slot, or a field inside one.
