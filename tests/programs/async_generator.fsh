@@ -1173,3 +1173,240 @@ async function main(): Promise<void> {
 // expect: each 2
 // expect: 2
 // expect: s1
+
+// case: async_generator_dropped_frees_what_it_tests_or_loops_over_last
+type S = { u: { k: "a"; v: string[] } | { k: "b" }; o: string[] | null };
+type D = { i: S };
+class R {
+  r: Ref<string>;
+  constructor(r: Ref<string>) {
+    this.r = r;
+  }
+  [Symbol.dispose](): void {
+    console.log("dropped", this.r);
+  }
+}
+function made(): S {
+  return { u: { k: "a", v: ["tested".repeat(5)] }, o: ["looped".repeat(5)] };
+}
+async function* tested(r: Rc<S>): AsyncGenerator<i64> {
+  if (r.u matches { k: "a", v }) {
+    using d = new R(v[0]!);
+    yield 1;
+    yield 2;
+  }
+}
+async function* matched(r: Rc<D>): AsyncGenerator<i64> {
+  match (r.i.u) {
+    case { k: "a", v } => {
+      const held = { d: new R(v[0]!) };
+      yield 3;
+      yield held.d.r.length as i64;
+    },
+    case _ => {},
+  };
+}
+async function* looped(r: shared<S>): AsyncGenerator<i64> {
+  for (const s of r.o!) {
+    using d = new R(s);
+    yield 5;
+    yield 6;
+  }
+}
+function* plain(r: Rc<S>): Generator<i64> {
+  if (r.u matches { k: "a", v }) {
+    using d = new R(v[0]!);
+    yield 7;
+    yield 8;
+  }
+}
+async function waits(r: Rc<S>): Promise<i64> {
+  if (r.u matches { k: "a", v }) {
+    using d = new R(v[0]!);
+    await sleep(60_000);
+  }
+  return 9;
+}
+async function main(): Promise<void> {
+  for await (const n of tested(new Rc<S>(made()))) {
+    console.log(n);
+    break;
+  }
+  for await (const n of matched(new Rc<D>({ i: made() }))) {
+    console.log(n);
+    break;
+  }
+  for await (const n of looped(shared<S>(made()))) {
+    console.log(n);
+    break;
+  }
+  for (const n of plain(new Rc<S>(made()))) {
+    console.log(n);
+    break;
+  }
+  const quick = async () => {
+    await sleep(5);
+    return 10;
+  };
+  console.log(await Promise.race([waits(new Rc<S>(made())), quick()]));
+}
+// expect: 1
+// expect: dropped testedtestedtestedtestedtested
+// expect: 3
+// expect: dropped testedtestedtestedtestedtested
+// expect: 5
+// expect: dropped loopedloopedloopedloopedlooped
+// expect: 7
+// expect: dropped testedtestedtestedtestedtested
+// expect: dropped testedtestedtestedtestedtested
+// expect: 10
+
+// case: async_generator_dropped_frees_variables_from_the_last_made
+class R {
+  r: Ref<string>;
+  constructor(r: Ref<string>) {
+    this.r = r;
+  }
+  [Symbol.dispose](): void {
+    console.log("dropped", this.r);
+  }
+}
+async function* nested(): AsyncGenerator<i64> {
+  const a = ["outer".repeat(6)];
+  using d = new R(a[0]!);
+  {
+    const b = ["inner".repeat(6)];
+    using e = new R(b[0]!);
+    const _c = { q: new R(b[0]!) };
+    yield 1;
+    yield 2;
+  }
+}
+async function* caught(): AsyncGenerator<i64> {
+  try {
+    throw new Error("thrown".repeat(5));
+  } catch (e) {
+    using d = new R(e.message);
+    yield 3;
+    yield 4;
+  }
+}
+async function* given(n: i64): AsyncGenerator<i64> {
+  const names: string[] = match (n) {
+    case 1 => {
+      await sleep(1);
+      return ["given".repeat(6)];
+    },
+    case _ => [""],
+  };
+  using d = new R(names[0]!);
+  yield 5;
+  yield 6;
+}
+async function main(): Promise<void> {
+  for await (const n of nested()) {
+    console.log(n);
+    break;
+  }
+  for await (const n of caught()) {
+    console.log(n);
+    break;
+  }
+  for await (const n of given(1)) {
+    console.log(n);
+    break;
+  }
+}
+// expect: 1
+// expect: dropped innerinnerinnerinnerinnerinner
+// expect: dropped innerinnerinnerinnerinnerinner
+// expect: dropped outerouterouterouterouterouter
+// expect: 3
+// expect: dropped thrownthrownthrownthrownthrown
+// expect: 5
+// expect: dropped givengivengivengivengivengiven
+
+// case: if_names_kept_across_a_for_await_loop
+type S = { u: { k: "a"; v: string[] } | { k: "b" } };
+async function* counted(): AsyncGenerator<i64> {
+  for (let i = 0; i < 2; i++) {
+    await sleep(1);
+    yield i;
+  }
+}
+async function* passed(r: Rc<S>): AsyncGenerator<string> {
+  if (r.u matches { k: "a", v }) {
+    for await (const n of counted()) yield `${n} ${v[0]!}`;
+  }
+}
+async function main(): Promise<void> {
+  const r = new Rc<S>({ u: { k: "a", v: ["kept".repeat(8)] } });
+  if (r.u matches { k: "a", v }) {
+    for await (const n of counted()) console.log(n, v[0]!);
+    console.log(v.length);
+  }
+  for await (const s of passed(r.clone())) console.log(s);
+}
+// expect: 0 keptkeptkeptkeptkeptkeptkeptkept
+// expect: 1 keptkeptkeptkeptkeptkeptkeptkept
+// expect: 1
+// expect: 0 keptkeptkeptkeptkeptkeptkeptkept
+// expect: 1 keptkeptkeptkeptkeptkeptkeptkept
+
+// case: cancelled_calls_free_what_their_names_test_last
+type S = { u: { k: "a"; v: string[] } | { k: "b" } };
+class R {
+  r: Ref<string>;
+  constructor(r: Ref<string>) {
+    this.r = r;
+  }
+  [Symbol.dispose](): void {
+    console.log("dropped", this.r);
+  }
+}
+function made(name: string): S {
+  return { u: { k: "a", v: [name.repeat(6)] } };
+}
+async function counted(r: Rc<S>): Promise<i64> {
+  if (r.u matches { k: "a", v }) {
+    using d = new R(v[0]!);
+    await sleep(60_000);
+  }
+  return 1;
+}
+async function matched(r: shared<S>): Promise<i64> {
+  match (r.u) {
+    case { k: "a", v } => {
+      using d = new R(v[0]!);
+      await sleep(60_000);
+    },
+    case _ => {},
+  };
+  return 2;
+}
+async function aborted(r: shared<S>): Promise<void> {
+  if (r.u matches { k: "a", v }) {
+    const d = { held: new R(v[0]!) };
+    await sleep(60_000);
+    console.log(d.held.r);
+  }
+}
+async function quick(): Promise<i64> {
+  await sleep(5);
+  return 3;
+}
+async function main(): Promise<void> {
+  console.log(await Promise.race([counted(new Rc<S>(made("raced"))), quick()]));
+  console.log(await Promise.any([matched(shared<S>(made("other"))), quick()]));
+  const task = spawn(aborted(shared<S>(made("abort"))));
+  await sleep(50);
+  task.abort();
+  await sleep(20);
+  console.log("end");
+}
+// expect: dropped racedracedracedracedracedraced
+// expect: 3
+// expect: dropped otherotherotherotherotherother
+// expect: 3
+// expect: dropped abortabortabortabortabortabort
+// expect: end

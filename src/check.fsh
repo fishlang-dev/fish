@@ -97,7 +97,9 @@ import {
   type Slot,
 } from "./ownership.fsh";
 import {
+  forEachChild,
   nextId,
+  nodeIdOf,
   NodeMap,
   NodeSet,
   Rewrites,
@@ -108,6 +110,7 @@ import {
   type Ids,
   holdsNode,
   holdsPause,
+  pausesHere,
   someNode,
 } from "./nodes.fsh";
 import { boundNames } from "./scoping.fsh";
@@ -597,9 +600,6 @@ function chosenIn(
   ).given(e);
 }
 
-// A generator's frame, everything it keeps between `next()` calls: its state, its parameters
-// in order, every other variable, then each `for...of` loop's array or generator and its
-// position. A closure's loops are its own.
 // An async method's object as its future holds it.
 function receiverField(
   typing: Mut<Typing>,
@@ -648,6 +648,9 @@ function namesFixed(
   return false;
 }
 
+// A generator's frame, everything it keeps between `next()` calls: its state, its parameters
+// in order, the buffers its copied pointers live in, then its variables, loops, awaited futures and
+// matches' subjects.
 function frameOf(
   tables: Mut<Tables>,
   id: InstanceId,
@@ -672,46 +675,66 @@ function frameOf(
       fields,
       locals,
     );
-  // A local generic function's name holds nothing.
-  let named = new Set<LocalId>();
-  let kept: LocalId[] = [];
-  for (const l of tables.arenas.instanceOf(id).locals.values()) {
-    if (named.has(l)) continue;
-    named.add(l);
-    if (tables.arenas.localOf(l).generic === undefined) kept.push(l);
+  // Each binding borrowing a part that has no place of its own points at a copy, kept in a buffer
+  // the frame owns: on the heap it stays put when the frame moves, wherever the pointer was copied.
+  // A reference the frame holds into itself is still moved with it on each resume. The buffers come
+  // before every variable, so a dropped frame frees them after whatever may point into them.
+  let copies = new Map<LocalId, usize>();
+  // Any binding's copy may be pointed at across a pause, as `if (x matches P)` keeps one too.
+  let copied: LocalId[] = [];
+  if (concrete === true) {
+    const inst = tables.arenas.instanceOf(id);
+    for (const at of inst.patterns.ids()) {
+      const local = inst.locals.getById(at);
+      const info = inst.patterns.getById(at);
+      if (local === undefined || info === undefined || info.kind !== "any")
+        continue;
+      const type = tables.arenas.localOf(local).type;
+      if (tables.typing.kindOf(type) !== "ref" || type === info.type) continue;
+      copied.push(local);
+    }
   }
-  kept.sort((a, b) => {
-    const x = tables.arenas.localOf(a).id;
-    const y = tables.arenas.localOf(b).id;
-    return x < y ? -1 : x > y ? 1 : 0;
-  });
-  for (const l of kept) addSlot(tables.arenas.localOf(l), fields, locals);
-  // What the walk meets, in order: each `for...of` loop and each await. They are laid out after
-  // it, since laying one out changes the types the walked body is lent from.
-  let loopsMet: Stmt[] = [];
-  let awaitsMet: Expr[] = [];
-  let isLoop: boolean[] = [];
-  walkWhile(
+  for (const local of copied) {
+    if (copies.has(local)) continue;
+    copies.set(local, fields.length);
+    fields.push({ name: "copy", type: tables.typing.arrayType("i64") });
+  }
+  // A copy lent to a future or a generator that runs across a pause is kept in such a buffer too.
+  let lent = new Map<usize, usize>();
+  let across: usize[] = [];
+  const marked = tables.arenas.instanceOf(id).lentAcross;
+  if (marked !== undefined) for (const at of marked) across.push(at);
+  across.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const at of across) {
+    lent.set(at, fields.length);
+    fields.push({ name: "copy", type: tables.typing.arrayType("i64") });
+  }
+  // The rest comes in the order it is made: dropping a frame drops its fields from the last, each
+  // before what it may borrow from. A match whose arms pause keeps the subject it owns, then any
+  // value it gives. A subject a paused arm's names point into is kept on the heap, the one element
+  // of an array. All are laid out after the walk, since laying one out changes the types the walked
+  // body is lent from.
+  let matches = new NodeMap<Expr, usize>();
+  let met: Kept[] = [];
+  keptIn(
+    tables.arenas.instanceOf(id).locals,
     {
       of: "stmts",
       node: statementsOf(tables.arenas, tables.arenas.instanceOf(id)),
     },
-    (n) => {
-      if (n.of === "expr" && n.node.kind === "arrow") return false;
-      if (n.of === "stmt" && n.node.kind === "forOf") {
-        loopsMet.push({ ...n.node });
-        isLoop.push(true);
-      }
-      if (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await") {
-        awaitsMet.push({ ...n.node });
-        isLoop.push(false);
-      }
-      return true;
-    },
+    met,
   );
-  for (const loop of isLoop) {
-    if (!loop) {
-      const e = awaitsMet.shift()!;
+  met.reverse();
+  while (met.length > 0) {
+    const k = met.pop()!;
+    if (k.kind === "local") {
+      const l = tables.arenas.localOf(k.local);
+      // A local generic function's name holds nothing.
+      if (l.generic === undefined) addSlot(l, fields, locals);
+      continue;
+    }
+    if (k.kind === "await") {
+      const e = k.e;
       const awaited =
         e.kind === "unary"
           ? tables.arenas.instanceOf(id).types.get(e.operand)!
@@ -720,96 +743,62 @@ function frameOf(
       fields.push({ name: "await", type: awaited });
       continue;
     }
-    const s = loopsMet.shift()!;
-    const at = fields.length;
-    if (s.kind === "forOf") {
-      const iterators = tables.arenas.instanceOf(id).iterators;
-      const viaIterator =
-        iterators === undefined ? undefined : iterators.get(s);
-      const kept =
-        viaIterator !== undefined
-          ? iterated(tables, id, viaIterator)
-          : iterated(tables, id, s.right);
-      const ref =
-        typeof kept === "string" ? undefined : tables.typing.rec(kept);
-      const held = ref?.kind === "ref" ? ref.to : kept;
-      const h = typeof held === "string" ? undefined : tables.typing.rec(held);
-      // A `for await` loop holds its generator, or a count on its channel, and the future it awaits.
-      if (s.await && h?.kind === "block") {
-        fields.push({ name: "loop", type: held });
-        fields.push({ name: "at", type: "i64" });
-        const received = tables.typing.lower(h.of);
-        fields.push({
-          name: "await",
-          type: tables.typing.leafFuture("receive", received),
-        });
-      } else if (s.await) {
-        // In a generic body, a parameter standing for the generator awaits what its bound's `next()` gives.
-        let generator = held;
-        if (h !== undefined && h.kind === "param" && h.concrete !== undefined)
-          generator = h.concrete!;
-        const g =
-          typeof generator === "string"
-            ? undefined
-            : tables.typing.rec(generator);
-        // A boxed one awaits the boxed future its vtable's `next()` gives.
-        const next =
-          g?.kind === "generator"
-            ? tables.typing.leafFuture("next", generator)
-            : g?.kind === "dyn"
-              ? lentNext(tables.typing, held)
-              : promisedNext(tables.typing, held);
-        fields.push({ name: "loop", type: kept });
-        fields.push({ name: "at", type: "i64" });
-        fields.push({ name: "await", type: next });
-      } else {
-        fields.push({ name: "loop", type: kept });
-        fields.push({ name: "at", type: "i64" });
-        if (viaIterator === undefined)
-          for (const own of chosenIn(tables, id, s.right)?.made ?? [])
-            fields.push({ name: LOOP_OWN, type: own.type });
+    if (k.kind === "loop") {
+      const s = k.s;
+      const at = fields.length;
+      if (s.kind === "forOf") {
+        const iterators = tables.arenas.instanceOf(id).iterators;
+        const viaIterator =
+          iterators === undefined ? undefined : iterators.get(s);
+        const kept =
+          viaIterator !== undefined
+            ? iterated(tables, id, viaIterator)
+            : iterated(tables, id, s.right);
+        const ref =
+          typeof kept === "string" ? undefined : tables.typing.rec(kept);
+        const held = ref?.kind === "ref" ? ref.to : kept;
+        const h =
+          typeof held === "string" ? undefined : tables.typing.rec(held);
+        // A `for await` loop holds its generator, or a count on its channel, and the future it awaits.
+        if (s.await && h?.kind === "block") {
+          fields.push({ name: "loop", type: held });
+          fields.push({ name: "at", type: "i64" });
+          const received = tables.typing.lower(h.of);
+          fields.push({
+            name: "await",
+            type: tables.typing.leafFuture("receive", received),
+          });
+        } else if (s.await) {
+          // In a generic body, a parameter standing for the generator awaits what its bound's `next()` gives.
+          let generator = held;
+          if (h !== undefined && h.kind === "param" && h.concrete !== undefined)
+            generator = h.concrete!;
+          const g =
+            typeof generator === "string"
+              ? undefined
+              : tables.typing.rec(generator);
+          // A boxed one awaits the boxed future its vtable's `next()` gives.
+          const next =
+            g?.kind === "generator"
+              ? tables.typing.leafFuture("next", generator)
+              : g?.kind === "dyn"
+                ? lentNext(tables.typing, held)
+                : promisedNext(tables.typing, held);
+          fields.push({ name: "loop", type: kept });
+          fields.push({ name: "at", type: "i64" });
+          fields.push({ name: "await", type: next });
+        } else {
+          fields.push({ name: "loop", type: kept });
+          fields.push({ name: "at", type: "i64" });
+          if (viaIterator === undefined)
+            for (const own of chosenIn(tables, id, s.right)?.made ?? [])
+              fields.push({ name: LOOP_OWN, type: own.type });
+        }
       }
+      loops.set(s, at);
+      continue;
     }
-    loops.set(s, at);
-  }
-  // A match whose arms pause keeps the subject it owns in the frame, then any value it gives. Each
-  // binding borrowing a part that has no place of its own points at a copy, kept in a buffer the
-  // frame owns: on the heap it stays put when the frame moves, wherever the pointer was copied.
-  // A subject a paused arm's names point into is kept there too, the one element of an array.
-  // A reference the frame holds into itself is still moved with it on each resume.
-  let matches = new NodeMap<Expr, usize>();
-  let copies = new Map<LocalId, usize>();
-  let matchesMet: Expr[] = [];
-  walkWhile(
-    {
-      of: "stmts",
-      node: statementsOf(tables.arenas, tables.arenas.instanceOf(id)),
-    },
-    (n) => {
-      if (
-        n.of === "expr" &&
-        (n.node.kind === "arrow" || n.node.kind === "function")
-      )
-        return false;
-      if (
-        n.of === "expr" &&
-        n.node.kind === "match" &&
-        pausesIn({ of: "expr", node: n.node })
-      )
-        matchesMet.push({ ...n.node });
-      if (
-        n.of === "stmt" &&
-        n.node.kind === "if" &&
-        n.node.cond.kind === "matchesPattern" &&
-        bindings(n.node.cond.pattern).length > 0 &&
-        pausesIn({ of: "stmt", node: n.node })
-      )
-        matchesMet.push(cloneExpr(n.node.cond));
-      return true;
-    },
-  );
-  while (matchesMet.length > 0) {
-    const e = matchesMet.shift()!;
+    const e = k.e;
     // An `if`'s names borrow from a place, unless that is a part of a value made for the test.
     if (e.kind === "matchesPattern") {
       if (
@@ -840,25 +829,6 @@ function frameOf(
       fields.push({ name: "given", type: gives });
     matches.set(e, subject);
   }
-  // Any binding's copy may be pointed at across a pause, as `if (x matches P)` keeps one too.
-  let copied: LocalId[] = [];
-  if (concrete === true) {
-    const inst = tables.arenas.instanceOf(id);
-    for (const at of inst.patterns.ids()) {
-      const local = inst.locals.getById(at);
-      const info = inst.patterns.getById(at);
-      if (local === undefined || info === undefined || info.kind !== "any")
-        continue;
-      const type = tables.arenas.localOf(local).type;
-      if (tables.typing.kindOf(type) !== "ref" || type === info.type) continue;
-      copied.push(local);
-    }
-  }
-  for (const local of copied) {
-    if (copies.has(local)) continue;
-    copies.set(local, fields.length);
-    fields.push({ name: "copy", type: tables.typing.arrayType("i64") });
-  }
   const made = tables.typing.rec(generator);
   // A generator moves between `next()` calls, taking along a loop's reference to a fixed array it
   // holds, and a variable's into one or into the object it owns as `this`; an async one's frame
@@ -872,16 +842,6 @@ function frameOf(
   }
   if (copies.size > 0 || matches.size > 0 || moving)
     fields.push({ name: FRAME_AT, type: "usize" });
-  // A copy lent to a future or a generator that runs across a pause is kept in such a buffer too.
-  let lent = new Map<usize, usize>();
-  let across: usize[] = [];
-  const marked = tables.arenas.instanceOf(id).lentAcross;
-  if (marked !== undefined) for (const at of marked) across.push(at);
-  across.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  for (const at of across) {
-    lent.set(at, fields.length);
-    fields.push({ name: "copy", type: tables.typing.arrayType("i64") });
-  }
   // What `return(v)` and `throw(e)` hand a synchronous generator, and what an async one's
   // `next(x)` sends, held only until the resume point that takes it.
   if (made.kind === "generator" && made.async !== true) {
@@ -907,6 +867,77 @@ function frameOf(
     copies,
     lent,
   };
+}
+
+// What a frame keeps: a variable, the future an `await` waits on, a `for...of` loop's state, or
+// the subject of a match or an `if`'s pattern whose names are used across a pause.
+type Kept =
+  | { kind: "local"; local: LocalId }
+  | { kind: "await"; e: Expr }
+  | { kind: "loop"; s: Stmt }
+  | { kind: "match"; e: Expr };
+
+// Adds what `n` keeps in the frame to `met`, in the order it is made: a variable after the value
+// it starts with, a subject before the names bound from it. A closure keeps its own.
+function keptIn(
+  locals: Ref<Instance["locals"]>,
+  n: AnyNode,
+  met: Mut<Kept[]>,
+): void {
+  const closure =
+    (n.of === "expr" &&
+      (n.node.kind === "arrow" || n.node.kind === "function")) ||
+    (n.of === "stmt" && n.node.kind === "function");
+  if (n.of === "declarator") {
+    if (n.node.init !== undefined)
+      keptIn(locals, { of: "expr", node: n.node.init! }, met);
+    keptIn(locals, { of: "pattern", node: n.node.target }, met);
+  } else if (n.of === "stmt" && n.node.kind === "forOf") {
+    keptIn(locals, { of: "expr", node: n.node.right }, met);
+    met.push({ kind: "loop", s: { ...n.node } });
+    forEachChild(n.clone(), (c) => {
+      if (c.of !== "expr") keptIn(locals, c, met);
+    });
+  } else if (n.of === "expr" && n.node.kind === "match") {
+    keptIn(locals, { of: "expr", node: n.node.subject }, met);
+    if (pausesIn({ of: "expr", node: n.node }))
+      met.push({ kind: "match", e: { ...n.node } });
+    for (const arm of n.node.arms)
+      keptIn(locals, { of: "matchArm", node: arm }, met);
+  } else if (
+    n.of === "stmt" &&
+    n.node.kind === "if" &&
+    n.node.cond.kind === "matchesPattern" &&
+    bindings(n.node.cond.pattern).length > 0 &&
+    pausesIn({ of: "stmt", node: n.node })
+  ) {
+    keptIn(locals, { of: "expr", node: n.node.cond.expr }, met);
+    met.push({ kind: "match", e: cloneExpr(n.node.cond) });
+    keptIn(locals, { of: "pattern", node: n.node.cond.pattern }, met);
+    keptIn(locals, { of: "stmts", node: n.node.then }, met);
+    if (n.node.else !== undefined)
+      keptIn(locals, { of: "stmts", node: n.node.else! }, met);
+  } else if (n.of === "stmt" && n.node.kind === "try") {
+    // The error a `catch` names is there before its handler runs.
+    forEachChild(n.clone(), (c) => {
+      if (c.of === "pattern") meet(locals, n, met);
+      else keptIn(locals, c, met);
+    });
+  } else if (!closure) forEachChild(n.clone(), (c) => keptIn(locals, c, met));
+  if (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await")
+    met.push({ kind: "await", e: { ...n.node } });
+  meet(locals, n, met);
+}
+
+// Adds the variable `n` declares or names, if any.
+function meet(
+  locals: Ref<Instance["locals"]>,
+  n: Ref<AnyNode>,
+  met: Mut<Kept[]>,
+): void {
+  const at = nodeIdOf(n);
+  const local = at < 0 ? undefined : locals.getById(at as usize);
+  if (local !== undefined) met.push({ kind: "local", local });
 }
 
 // Whether a name some arm of a match binds points into the subject the match made while that arm
@@ -959,7 +990,7 @@ function lendsWhilePaused(
   return false;
 }
 
-// Whether a match or one arm of it awaits or yields, outside the functions written in it.
+// Whether a match or one arm of it pauses, outside the functions written in it.
 function pausesIn(at: AnyNode): boolean {
   let found: boolean[] = [];
   walkWhile(at, (n) => {
@@ -970,12 +1001,7 @@ function pausesIn(at: AnyNode): boolean {
     )
       return false;
     if (n.of === "stmt" && n.node.kind === "function") return false;
-    if (
-      n.of === "expr" &&
-      ((n.node.kind === "unary" && n.node.op === "await") ||
-        n.node.kind === "yield")
-    )
-      found.push(true);
+    if (pausesHere(n)) found.push(true);
     return found.length === 0;
   });
   return found.length > 0;
