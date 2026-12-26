@@ -159,6 +159,14 @@ function usesOf(
         if (holdsName(n, name)) uses++;
         return false;
       }
+      // Comptime code runs the closure while compiling, so what it gives is this instance's alone.
+      if (
+        (n.of === "stmt" && n.node.kind === "comptime") ||
+        (n.of === "expr" && n.node.kind === "comptime")
+      ) {
+        if (holdsName(n, name)) uses++;
+        return false;
+      }
       if (n.of !== "expr") return true;
       const e = n.node;
       if (e.kind === "ident" && e.name === name) {
@@ -175,6 +183,11 @@ function usesOf(
           uses++;
         return false;
       }
+      if (
+        (e.kind === "call" || e.kind === "new") &&
+        computedFrom(arenas, arenas.instanceOf(i).calls.get(e), e.args, name)
+      )
+        uses++;
       if (e.kind === "call") {
         const target = arenas.instanceOf(i).calls.get(e);
         const spread = e.args.some((a) => a.kind === "spread");
@@ -213,6 +226,21 @@ function usesOf(
   });
   // A parameter nothing uses is only dropped, which its pair does as well.
   return { ok: uses === calls && runs.size <= 1 && plain, to };
+}
+
+// Whether a call of `target` names `name` in an argument computed while compiling.
+function computedFrom(
+  arenas: Ref<Arenas>,
+  target: InstanceId | undefined,
+  args: Ref<Expr[] | null>,
+  name: string,
+): boolean {
+  if (target === undefined || args === null) return false;
+  const params = bodyOf(arenas, arenas.instanceOf(target)).params;
+  for (let j: usize = 0; j < args.length && j < params.length; j++)
+    if (params[j]!.comptime && holdsName({ of: "expr", node: args[j]! }, name))
+      return true;
+  return false;
 }
 
 // Whether the closure `c` captures the binding `of` of the body it is written in.
