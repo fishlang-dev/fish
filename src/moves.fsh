@@ -390,6 +390,7 @@ export function checkMoves<
   behind: Map<usize, usize>;
   moves: Set<usize>;
   lentAcross: Set<usize>;
+  pinned: Set<usize>;
   lasting: Set<usize>;
   lentOn: Set<string>;
   readsLate: LateReads | undefined;
@@ -406,6 +407,7 @@ export function checkMoves<
     behind: checker.behind,
     moves: checker.moveStarts,
     lentAcross: checker.lentAcross,
+    pinned: checker.pinned,
     lasting: checker.lasting,
     lentOn: checker.lentOn,
     readsLate: checker.readsLate,
@@ -492,6 +494,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // The expressions lent as copies to a future or a generator that runs across a pause, by node
   // id: a coroutine keeps each copy in its frame, as a paused one keeps no other slot.
   lentAcross = new Set<usize>();
+  // The `yield`s something in use points into what the frame owns on the heap at.
+  pinned = new Set<usize>();
   // In a coroutine, what each variable, loop or `await` was lent, by node id; and all that was lent
   // to one still used after a pause, or to what the body returns, yields or stores.
   lentTo = new Map<LocalId, Set<usize>>();
@@ -3753,6 +3757,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }
     this.suspended(cx, e, "yield");
     this.stillBorrowed(cx, e);
+    this.pins(cx, e);
     this.canceling(cx, { what: "yield", start: e.start, end: e.end });
     if (cx.instance.raises.has(e)) this.raising(cx);
   }
@@ -11468,6 +11473,83 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     );
     out.notes.push(noted("moves.borrowedHere", [lent], found.start, found.end));
     throw out;
+  }
+
+  // Marks a `yield` where something still in use points into what the frame owns on the heap. A
+  // resume moves only the references into the frame itself, so a copy's would point into what the
+  // generator it was copied from owns.
+  private pins(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+    if (this.state === null || this.pinned.has(e.id)) return;
+    for (const loan of this.state.loans.values())
+      if (
+        (this.live(cx, loan, e.end) || this.heldAt(loan, e.end).length > 0) &&
+        this.reachesHeap(cx, loan)
+      ) {
+        this.pinned.add(e.id);
+        return;
+      }
+  }
+
+  // Whether what a loan lends may be on the heap, owned by the frame. What a reference points to
+  // is outside the frame, or lent by a loan of its own. A temporary's or a copy's place isn't said.
+  private reachesHeap(cx: Ref<MoveCx<T, B, I>>, loan: Ref<Loan>): boolean {
+    const parts = loan.place.split(".");
+    let type: Type;
+    if (parts[0]! === "this") {
+      if (cx.f.self?.owned !== true) return false;
+      type = cx.f.self.type;
+    } else {
+      const n = parseInt(parts[0]!);
+      const local = n !== undefined ? this.byId.get(n as usize) : undefined;
+      if (local === undefined) return !loan.place.startsWith("param ");
+      type = cx.tables.arenas.localOf(local).type;
+    }
+    let at: Type[] = [type];
+    for (let i: usize = 1; i <= parts.length; i++) {
+      let held: Type[] = [];
+      while (at.length > 0) {
+        const t = at.pop()!;
+        const r = this.record(cx, t);
+        if (r?.kind === "recursive") return true;
+        if (r?.kind === "union") for (const m of r.members) at.push(m);
+        else if (r?.kind !== "ref") held.push(t);
+      }
+      if (i === parts.length) {
+        // A loop walks an array's elements or a Map's entries. A reference to the whole of what the
+        // place holds is one into the frame.
+        for (const t of held) {
+          const kind = this.record(cx, t)?.kind;
+          if (
+            loan.loop === true
+              ? kind === "array" || kind === "map"
+              : cx.tables.typing.ownsBuffer(t) && !this.wholly(cx, loan, t)
+          )
+            return true;
+        }
+        return false;
+      }
+      for (const t of held) {
+        const r = this.record(cx, t);
+        if (r?.kind === "fixed") at.push(r.element);
+        else if (parts[i]! === "[]" && r !== undefined) return true;
+        else if (typeof t !== "string") {
+          const f = cx.tables.typing.field(t, parts[i]!);
+          if (f !== undefined) at.push(f.type);
+        }
+      }
+    }
+    return false;
+  }
+
+  // Whether each holder of a loan is a reference to a whole `t`, or holds only those.
+  private wholly(cx: Ref<MoveCx<T, B, I>>, loan: Ref<Loan>, t: Type): boolean {
+    if (loan.call !== undefined) return false;
+    for (const h of loan.holders) {
+      const type = cx.tables.arenas.localOf(h).type;
+      if (!cx.tables.typing.holdsRef(type) || !this.onlyPointsAt(cx, type, t))
+        return false;
+    }
+    return true;
   }
 
   // Whether only values with a `[Symbol.dispose]` still to run keep a loan after `at`. An async

@@ -1583,6 +1583,9 @@ export const DROPPING = 1073741824;
 export const LEAVING = 134217728;
 // The bit an async generator's carries while it is paused at an `await`, below LEAVING.
 export const AWAITING: usize = 67108864;
+// The bit a generator's carries while it is paused at a `yield` it can't be copied at, below
+// AWAITING and above every resume point.
+export const PINNED: usize = 33554432;
 // The state of a synchronous generator while a panic drops what it holds. One left with it had a
 // disposer panic part way: what is still in it may point to where the generator was before it
 // moved, so none of it is dropped.

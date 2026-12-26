@@ -42,6 +42,7 @@ import {
   DISPOSING,
   DROPPING,
   LEAVING,
+  PINNED,
   DROP_BY_POINTER,
   THROWING,
   type CodegenHost,
@@ -826,8 +827,10 @@ export class Statements<H extends CodegenHost> {
     this.transfers().dropUnframed();
     const at = this.host.label();
     this.host.resumeAt(at);
+    const pins = this.host.cur().pinned;
+    const pinned = pins !== undefined && pins.has(e.id) ? PINNED : 0;
     this.host.emit(
-      `store i32 ${this.host.resuming!.resumes.length}, ptr %state`,
+      `store i32 ${this.host.resuming!.resumes.length + pinned}, ptr %state`,
     );
     const line = `ret ${this.host.resultType(this.host.current)} ${this.futures().yieldedAs(result)}`;
     this.host.emit(line);
