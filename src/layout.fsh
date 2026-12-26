@@ -989,6 +989,8 @@ export interface Slots extends Builder {
   reading: boolean;
   // `v` as a `to` nothing will drop, so the blocks codegen alone makes for it are in the frame.
   lentConvert(this: Mut<this>, v: string, from: Type, to: Type): string;
+  // A value copied into another recursive type's blocks, by a function of the two types.
+  rebuilt(this: Mut<this>, v: string, from: Type, to: Type): string;
   // `v`, a `from` some place holds, as the `to` that `slot` is about to lend it as.
   lentCopy(
     this: Mut<this>,
@@ -2222,6 +2224,13 @@ export class Conversions<H extends Slots> {
     // loaded, and a value meeting one moves into a new block.
     // A union holding the block itself takes it, or gives it, as is.
     if (this.host.tables.typing.sameBlock(from, to)) return v;
+    // A value converted into another recursive type's blocks is a copy, all of it. A union's own
+    // member is only read out of it, though its other members would be copied.
+    if (
+      this.host.tables.typing.rebuilds(from, to) &&
+      !(this.kindOf(from) === "union" && this.within(to, from))
+    )
+      return this.host.rebuilt(v, from, to);
     const fromBlock = this.blockOf(from);
     const toBlock = this.blockOf(to);
     // Lent as less of itself, a block whose bytes can't be copied is still that block.

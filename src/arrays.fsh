@@ -2,7 +2,7 @@ import type { Expr, Span } from "./parser.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { membersOf, partOf } from "./places.fsh";
+import { innerOf, membersOf, partOf } from "./places.fsh";
 import {
   type ClosureType,
   type DynType,
@@ -2463,12 +2463,23 @@ export class Arrays<H extends CodegenHost> {
     const givenType = this.host.typeAt(eGiven);
     if (!this.host.needsDrop(get2) && !this.host.needsDrop(givenType))
       return false;
-    return this.madeFresh(e);
+    return this.madeFresh(eGiven);
+  }
+
+  // Whether a widening wrapper gives one recursive type as another, which is a copy.
+  private widensRebuilt(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (!this.host.places().wraps(e)) return false;
+    const inner = innerOf(e);
+    const to = this.host.coercionAt(inner);
+    return to !== undefined
+      ? this.transfers().rebuilds(this.host.typeAt(inner)!, to)
+      : this.widensRebuilt(inner);
   }
 
   // Structural half of `fresh`, without the top-level `needsDrop` gate so `nonNull` inside a
   // widening wrapper preserves the outer drop-requiring type.
   madeFresh(this: Mut<this>, eGiven: Ref<Expr>): boolean {
+    if (this.widensRebuilt(eGiven)) return true;
     const e = this.transfers().unwrapped(eGiven);
     const get2 = this.host.typeAt(e);
     if (get2 === undefined || this.host.isRef(get2)) return false;

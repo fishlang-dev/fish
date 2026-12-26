@@ -1597,8 +1597,7 @@ export class StdCalls<H extends CodegenHost> {
         copy = this.dynamic().dynCloned({ start: e.start, end: e.end }, object);
       else {
         const operand = this.host.value(object, false);
-        const converted = this.host.convert(operand, from, type);
-        copy = this.host.copied(converted, type);
+        copy = this.transfers().copiedAs(operand, from, type);
       }
       if (!this.host.typed(e) && this.host.needsDrop(type))
         this.host.pending.push({ v: copy, type });

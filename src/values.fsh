@@ -2934,7 +2934,9 @@ export class Expressions<C extends Context> implements Union<C> {
         return "string";
       case "member":
         try {
-          return this.operations().memberValue(e);
+          const type = this.operations().memberValue(e);
+          this.refuseRebuiltField(e, type);
+          return type;
         } catch (err) {
           if (!(err instanceof CompileError)) throw err;
           this.lostMember(e, err);
@@ -4058,6 +4060,39 @@ export class Expressions<C extends Context> implements Union<C> {
     const now = this.ctx.tables().rewrites.rewritten(given);
     if (now !== undefined) this.coerceNow(now, type, to, message);
     else this.coerceNow(given, type, to, message);
+    // Converted, a value of two recursive types is copied into new blocks, which one never copied
+    // can't be.
+    if (type === to || typeof to === "string") return;
+    const lent = this.typing().recRef(to);
+    const into = lent.kind === "ref" ? lent.to : to;
+    if (!this.typing().holdsMoveOnly(into)) return;
+    this.refuseRebuilt(this.pointee(type), into, given);
+  }
+
+  /** @throws {CompileError} */
+  private refuseRebuilt(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+    at: Ref<Expr>,
+  ): void {
+    if (this.ctx.tables().typing.rebuilds(from, to))
+      throw catalogued(
+        "E0101",
+        "expr.neverRebuilt",
+        [this.typing().show(from), this.typing().show(to)],
+        at.start,
+        at.end,
+      );
+  }
+
+  // Read through a parameter's bound, a field is converted from the type its argument holds.
+  /** @throws {CompileError} */
+  private refuseRebuiltField(this: Mut<this>, e: Ref<Expr>, type: Type): void {
+    if (typeof type === "string" || !this.typing().holdsRecursive(type)) return;
+    if (!this.typing().holdsMoveOnly(type)) return;
+    const own = this.coercion().concreteType(e);
+    if (own !== undefined) this.refuseRebuilt(own, this.pointee(type), e);
   }
 
   /** @throws {CompileError} */

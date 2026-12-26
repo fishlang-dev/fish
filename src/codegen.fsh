@@ -4457,6 +4457,16 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         return "undef";
       }
     }
+    // Copied into another recursive type's blocks, a value stays whole where it is, and a
+    // temporary is dropped as it was made.
+    if (to !== undefined && this.transfers().rebuilds(type, to)) {
+      const from = this.known.get(e) ?? this.evaluate(e);
+      if (this.arrays().fresh(e) && !this.known.has(e))
+        this.pending.push({ v: from, type });
+      const made = this.transfers().rebuiltAs(from, type, to);
+      if (!consume) this.pending.push({ v: made, type: to });
+      return made;
+    }
     // Read as a union that keeps it behind a pointer, a value a place holds is pointed at there.
     const box =
       to !== undefined && !consume
@@ -4947,20 +4957,36 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     this.sharesCopy(e, to);
     const slot = this.copySlot(to, true);
+    // A field read through a parameter's bound as another recursive type is lent as a copy the
+    // whole body owns, since a name bound to it outlives the statement.
+    if (this.evaluation().lendable(e, true)) {
+      const stored = this.evaluation().stored(e);
+      if (this.transfers().rebuilds(stored, get2)) {
+        const place = this.evaluation().address(e);
+        const v = this.temp();
+        this.emit(`${v} = load ${this.llvm(stored)}, ptr ${place}`);
+        const copy = this.lentCopy(v, stored, to, slot);
+        this.emit(`store ${this.llvm(to)} ${copy}, ptr ${slot}`);
+        return slot;
+      }
+    }
     const made = this.evaluate(e);
     const fresh =
       this.arrays().fresh(e) || (shares && this.arrays().madeFresh(e));
     // Released as what it was made as, a temporary leaves the blocks this makes to the frame. One
     // that changes apart from a copy moves instead.
+    const rebuilt = fresh && this.transfers().rebuilds(get2, to);
     const whole =
       fresh &&
       (this.tables.typing.holdsRecursive(to) || (shares && get2 !== to)) &&
       this.transfers().keepsAll(get2, to);
     const converted = !fresh
       ? this.lentCopy(made, get2, to, slot)
-      : whole
-        ? this.convert(made, get2, to)
-        : this.lentConvert(made, get2, to);
+      : rebuilt
+        ? this.transfers().copyInto(made, get2, to)
+        : whole
+          ? this.convert(made, get2, to)
+          : this.lentConvert(made, get2, to);
     // A temporary lent as it is lives on in its slot, where a `Mut` borrower may change it, as
     // by taking its elements out, so it is released from there rather than as it was made.
     if (fresh) {
@@ -4969,7 +4995,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           `  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`,
         );
         this.pending.push({ v: made, type: get2, slot, home: true });
-      } else if (whole) {
+      } else if (whole || rebuilt) {
         // Converted whole into a type with a recursive type's block inside, as `{ parent: Up }`
         // lent as `{ parent: Up | undefined }`, it may have moved parts into blocks made for them,
         // so it is released as what it became, those blocks with it, from its slot as above.
@@ -4977,6 +5003,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           `  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`,
         );
         this.pending.push({ v: converted, type: to, slot, home: true });
+        if (rebuilt) this.pending.push({ v: made, type: get2 });
       } else this.pending.push({ v: made, type: get2 });
     }
     const line = `store ${this.llvm(to)} ${converted}, ptr ${slot}`;
@@ -4997,7 +5024,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   ): string {
     if (
       this.scopes.length === 0 ||
-      this.moveOnly(from) ||
+      (this.moveOnly(from) && !this.transfers().rebuilds(from, to)) ||
       !this.transfers().allocatesBlock(from, to, new Set<string>(), true)
     )
       return this.lentConvert(v, from, to);
@@ -5377,6 +5404,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   copied(this: Mut<this>, v: string, type: Type): string {
     return this.statements().copied(v, type);
+  }
+
+  rebuilt(this: Mut<this>, v: string, from: Type, to: Type): string {
+    return this.transfers().rebuilt(v, from, to);
   }
 
   cloned(this: Mut<this>, type: Type, count: string): void {

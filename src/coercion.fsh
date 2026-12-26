@@ -4263,7 +4263,7 @@ export class Coercion<C extends Context> {
       : undefined;
   }
 
-  private concreteType(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+  concreteType(this: Mut<this>, e: Ref<Expr>): Type | undefined {
     if (e.kind !== "member")
       return this.loweredThrough(this.ctx.held().types.get(e));
     const holder = this.concreteType(e.object);

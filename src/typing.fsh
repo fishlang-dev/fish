@@ -1615,6 +1615,7 @@ export class Typing {
     this.homeKnown.forget();
     this.interiorKnown.forget();
     this.recursiveKnown.forget();
+    if (this.pairsKnown.size > 0) this.pairsKnown.clear();
     this.splitKnown.forget();
     this.apartKnown.forget();
   }
@@ -5230,9 +5231,156 @@ export class Typing {
     return (
       x?.kind === "recursive" &&
       y?.kind === "recursive" &&
-      (x.boxed === true || y.boxed === true) &&
-      this.lower(x.of) === this.lower(y.of)
+      (((x.boxed === true || y.boxed === true) &&
+        this.lower(x.of) === this.lower(y.of)) ||
+        this.twinned(a, b))
     );
+  }
+
+  // Whether two recursive types differ only in their names, as `type A = { v: i64; up: A | null }`
+  // and a `B` written alike do: their blocks are laid out, copied and dropped alike, so either's
+  // value is the other's as it is.
+  twinned(this: Mut<this>, a: Type, b: Type): boolean {
+    if (this.kindOf(a) !== "recursive" || this.kindOf(b) !== "recursive")
+      return false;
+    return this.pairKnown(
+      "twin",
+      a,
+      b,
+      (self) =>
+        self.alikeTwins(a, b, new Set<string>()) &&
+        self.meetsAgain(a, b, false, new Map<string, boolean>()),
+    );
+  }
+
+  // Whether converting a `from` to a `to` comes back to a pair of types it is converting, neither
+  // of them the other's as it is. Written out in place that conversion would never end, so it is a
+  // function of its own, which gives a copy made of new blocks.
+  rebuilds(this: Mut<this>, from: Type, to: Type): boolean {
+    if (typeof from === "string" || typeof to === "string") return false;
+    if (from === to || !this.holdsRecursive(from) || !this.holdsRecursive(to))
+      return false;
+    // A type parameter is converted as what it stands for.
+    const [a, b] = [this.lower(from), this.lower(to)];
+    return this.pairKnown("rebuild", a, b, (self) =>
+      self.meetsAgain(a, b, true, new Map<string, boolean>()),
+    );
+  }
+
+  private pairKnown(
+    this: Mut<this>,
+    question: string,
+    a: Type,
+    b: Type,
+    find: (self: Mut<Typing>) => boolean,
+  ): boolean {
+    const key = `${question} ${this.keyId(a)} ${this.keyId(b)}`;
+    const known = this.pairsKnown.get(key);
+    if (known !== undefined) return known;
+    const found = find(this);
+    this.pairsKnown.set(key, found);
+    return found;
+  }
+
+  private pairsKnown = new Map<string, boolean>();
+
+  // A pair met again inside itself is taken as alike.
+  private alikeTwins(
+    this: Mut<this>,
+    a: Type,
+    b: Type,
+    met: Mut<Set<string>>,
+  ): boolean {
+    if (a === b || this.lower(a) === this.lower(b)) return true;
+    const x = this.recOf(a);
+    const y = this.recOf(b);
+    const pair = `${this.keyId(a)} ${this.keyId(b)}`;
+    if (met.has(pair)) return true;
+    met.add(pair);
+    if (x?.kind === "recursive" && y?.kind === "recursive")
+      return this.alikeTwins(x.of, y.of, met);
+    if (x?.kind === "union" && y?.kind === "union") {
+      if (x.unknown === true || y.unknown === true) return false;
+      if (x.members.length !== y.members.length) return false;
+      for (let i: usize = 0; i < x.members.length; i++)
+        if (!this.alikeTwins(x.members[i]!, y.members[i]!, met)) return false;
+      return true;
+    }
+    if (x?.kind !== "object" || y?.kind !== "object") return false;
+    if (x.tuple !== y.tuple || x.fields.length !== y.fields.length)
+      return false;
+    for (let i: usize = 0; i < x.fields.length; i++) {
+      if (x.fields[i]!.name !== y.fields[i]!.name) return false;
+      if (!this.alikeTwins(x.fields[i]!.type, y.fields[i]!.type, met))
+        return false;
+    }
+    return true;
+  }
+
+  // Follows a conversion as codegen writes it out. `met` holds each pair with a recursive type on
+  // either side: true while it is being followed, false once it was found to end.
+  private meetsAgain(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+    twins: boolean,
+    met: Mut<Map<string, boolean>>,
+  ): boolean {
+    if (typeof from === "string" || typeof to === "string") return false;
+    if (from === to || this.lower(from) === this.lower(to)) return false;
+    if (twins && this.sameBlock(from, to)) return false;
+    const [fk, tk] = [this.kindOf(from), this.kindOf(to)];
+    if (fk === "recursive" || tk === "recursive") {
+      const pair = `${this.keyId(from)} ${this.keyId(to)}`;
+      const known = met.get(pair);
+      if (known !== undefined) return known;
+      met.set(pair, true);
+      const again = this.partMeetsAgain(from, to, twins, met);
+      met.set(pair, again);
+      return again;
+    }
+    return this.partMeetsAgain(from, to, twins, met);
+  }
+
+  private partMeetsAgain(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+    twins: boolean,
+    met: Mut<Map<string, boolean>>,
+  ): boolean {
+    const x = this.recOf(from);
+    const y = this.recOf(to);
+    if (x === undefined || y === undefined) return false;
+    if (x.kind === "union") {
+      if (x.unknown === true) return false;
+      for (const m of x.members)
+        if (m !== to && this.fits(m, to) && this.meetsAgain(m, to, twins, met))
+          return true;
+      return false;
+    }
+    if (y.kind === "union") {
+      if (y.unknown === true) return false;
+      const into = this.membersFor(from, to as UnionType);
+      if (into.length > 0)
+        return (
+          !into.includes(from) && this.meetsAgain(from, into[0]!, twins, met)
+        );
+      return x.kind === "recursive" && this.meetsAgain(x.of, to, twins, met);
+    }
+    if (x.kind === "recursive") return this.meetsAgain(x.of, to, twins, met);
+    if (y.kind === "recursive") return this.meetsAgain(from, y.of, twins, met);
+    if (y.kind !== "object" || (x.kind !== "object" && x.kind !== "class"))
+      return false;
+    for (const f of y.fields) {
+      const given = this.field(from as ObjectType | ClassType, f.name);
+      if (
+        given !== undefined &&
+        this.meetsAgain(given.type, f.type, twins, met)
+      )
+        return true;
+    }
+    return false;
   }
 
   fixedType(

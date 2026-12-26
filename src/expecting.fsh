@@ -2553,6 +2553,7 @@ export class Expecting<C extends Context> {
           )!.type,
         );
       const ft = this.ctx.tables().typing.unionType(held);
+      this.refuseRebuilt(shapes, keys[i]!, ft, p.props[i]!.value);
       // Below a type parameter the field may be stored as more than its bound reads.
       let apart = cantMove;
       if (!apart) {
@@ -2599,6 +2600,38 @@ export class Expecting<C extends Context> {
       fields,
       rest: [clonePattern(named), restType],
     };
+  }
+
+  // Below a type parameter a field may be stored as another recursive type than its bound reads,
+  // which it is copied into, as what is only moved can't be.
+  /** @throws {CompileError} */
+  private refuseRebuilt(
+    this: Mut<this>,
+    shapes: Ref<Type[]>,
+    key: string,
+    read: Type,
+    at: Ref<Pattern>,
+  ): void {
+    if (typeof read === "string" || !this.typing().holdsRecursive(read)) return;
+    if (!this.typing().holdsMoveOnly(read)) return;
+    for (const m of shapes) {
+      const low = this.ctx.tables().typing.lower(m);
+      const shape = this.ctx.tables().typing.unfold(low);
+      const kind = kindOf(this.typing(), shape);
+      if (kind !== "object" && kind !== "class") continue;
+      const stored = this.typing().field(shape as ObjectType | ClassType, key);
+      if (
+        stored !== undefined &&
+        this.ctx.tables().typing.rebuilds(stored.type, read)
+      )
+        throw catalogued(
+          "E0101",
+          "expr.neverRebuilt",
+          [this.typing().show(stored.type), this.typing().show(read)],
+          at.start,
+          at.end,
+        );
+    }
   }
 
   // The object of a shape's public fields that an object pattern's `...rest` takes.

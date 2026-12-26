@@ -59,6 +59,7 @@ import {
   rustGiven,
   shimGives,
   shimmed,
+  typeOwner,
   unwrappedConsume,
 } from "./emit.fsh";
 
@@ -324,6 +325,8 @@ export class Transfers<H extends CodegenHost> {
         ? to
         : undefined);
     const given = this.host.typeAt(e);
+    if (to !== undefined && this.rebuilds(given!, to))
+      return this.host.value(e, true);
     if (
       to !== undefined &&
       dyn !== undefined &&
@@ -586,6 +589,7 @@ export class Transfers<H extends CodegenHost> {
       field = this.host.tables.typing.lower(found.type);
     }
     const placeType = this.host.typeAt(place)!;
+    if (this.rebuilds(field, placeType)) return undefined;
     if (!this.givesUp(field, placeType)) {
       if (!this.host.moveOnly(placeType)) return undefined;
       this.refusePart(field, placeType, { start: e.start, end: e.end });
@@ -639,6 +643,11 @@ export class Transfers<H extends CodegenHost> {
         kind !== "recursive")
     )
       return this.host.convert(v, from, to);
+    if (this.rebuilds(from, to)) {
+      const made = this.copyInto(v, from, to);
+      this.host.dispose(v, from);
+      return made;
+    }
     if (this.givesUp(from, to)) {
       const kept = this.host.convert(v, from, to);
       this.giveUpRest(v, from, to);
@@ -942,7 +951,11 @@ export class Transfers<H extends CodegenHost> {
     for (const held of union.members) {
       const m = this.host.tables.typing.unboxed(held);
       const whole = this.host.tables.typing.unfold(m);
-      if (targets.includes(m) || !this.host.moveOnly(whole)) continue;
+      if (
+        targets.some((t) => t === m || this.host.tables.typing.twinned(m, t)) ||
+        !this.host.moveOnly(whole)
+      )
+        continue;
       for (const t of targets) {
         if (!this.host.moveOnly(t) || !this.host.tables.typing.fits(whole, t))
           continue;
@@ -1407,8 +1420,73 @@ export class Transfers<H extends CodegenHost> {
     }
   }
 
-  // Whether `copyInto(v, from, to)` can build an owned `to` without unfolding a cyclic pair of
-  // distinct recursive types, copying a move-only target, or bypassing Dyn boxing/relaying.
+  // Whether converting a value builds new blocks for a pair of recursive types, which only a copy
+  // does: the value itself stays whole, to be dropped where it is.
+  rebuilds(this: Mut<this>, from: Type, to: Type): boolean {
+    return this.host.tables.typing.rebuilds(this.host.referent(from), to);
+  }
+
+  // `v`, a `from` or a reference to one, copied into the new blocks of a `to`.
+  rebuiltAs(this: Mut<this>, v: string, from: Type, to: Type): string {
+    const whole = this.host.referent(from);
+    if (whole === from) return this.copyInto(v, from, to);
+    const loaded = this.host.temp();
+    this.host.emit(`${loaded} = load ${this.host.llvm(whole)}, ptr ${v}`);
+    return this.copyInto(loaded, whole, to);
+  }
+
+  // `v`, read as a `to` from a place holding a `from`, as a field read through a parameter's bound
+  // is, when that copies it into new blocks. The place keeps its own value, so the copy is dropped
+  // once it is used.
+  readRebuilt(
+    this: Mut<this>,
+    v: string,
+    from: Type,
+    to: Type,
+  ): string | undefined {
+    if (!this.rebuilds(from, to)) return undefined;
+    const made = this.rebuiltAs(v, from, to);
+    this.host.pending.push({ v: made, type: to });
+    return made;
+  }
+
+  // A copy of `v`, a `from`, as the `to` it is read as.
+  copiedAs(this: Mut<this>, v: string, from: Type, to: Type): string {
+    if (this.rebuilds(from, to)) return this.rebuiltAs(v, from, to);
+    const made = this.host.convert(v, from, to);
+    return this.host.copied(made, to);
+  }
+
+  // `v`, a `from`, copied into a `to` that `rebuilds` says needs new blocks, by the function made for
+  // the two, which calls itself for what a block leads back to.
+  rebuilt(this: Mut<this>, v: string, from: Type, to: Type): string {
+    const [t, u] = [this.host.llvm(from), this.host.llvm(to)];
+    const described = `${this.host.tables.typing.described(from)} into ${this.host.tables.typing.described(to)}`;
+    const owner = `${typeOwner(from)} into ${typeOwner(to)}`;
+    let name = this.host.glueByShape.get(`rebuild ${owner}`);
+    if (name === undefined) {
+      name = `@fsh.rebuild.${this.host.stableId("rebuild", described, owner)}`;
+      this.host.glueByShape.set(`rebuild ${owner}`, name);
+      const saved = this.host.setAside();
+      const made = this.copyParts("%v", from, to);
+      this.host.emit(`ret ${u} ${made}`);
+      this.host.out.push(
+        `define internal ${u} ${name}(${t} %v) ${this.host.unwinds} {`,
+      );
+      this.host.out.push("entry:");
+      for (const pushed of this.host.allocas) this.host.out.push(pushed);
+      for (const pushed of this.host.body) this.host.out.push(pushed);
+      this.host.out.push("}");
+      this.host.out.push("");
+      this.host.takeUp(saved);
+    }
+    const result = this.host.temp();
+    this.unwinding(`call ${u} ${name}(${t} ${v})`, result);
+    return result;
+  }
+
+  // Whether `copyInto(v, from, to)` can build an owned `to` without copying a move-only target or
+  // bypassing Dyn boxing/relaying.
   canCopyInto(
     this: Mut<this>,
     from: Type,
@@ -1420,6 +1498,7 @@ export class Transfers<H extends CodegenHost> {
     const lowFrom = this.host.tables.typing.lower(from);
     const lowTo = this.host.tables.typing.lower(to);
     if (from === to || lowFrom === lowTo) return true;
+    if (this.host.tables.typing.twinned(from, to)) return true;
     if (
       isDyn(this.host.tables.typing, to) &&
       (!isDyn(this.host.tables.typing, from) ||
@@ -1442,7 +1521,7 @@ export class Transfers<H extends CodegenHost> {
       if (into.length === 1) return this.canCopyInto(from, into[0]!, seen);
       if (into.length === 0 && this.host.kindOf(from) === "recursive") {
         const key = `f:${idOf(from)},${idOf(to)}`;
-        if (seen.has(key)) return false;
+        if (seen.has(key)) return this.rebuilds(from, to);
         seen.add(key);
         const ok = this.canCopyInto(
           this.host.tables.typing.unfold(from),
@@ -1456,7 +1535,7 @@ export class Transfers<H extends CodegenHost> {
     }
     if (this.host.kindOf(from) === "recursive") {
       const key = `f:${idOf(from)},${idOf(to)}`;
-      if (seen.has(key)) return false;
+      if (seen.has(key)) return this.rebuilds(from, to);
       seen.add(key);
       const ok = this.canCopyInto(
         this.host.tables.typing.unfold(from),
@@ -1468,7 +1547,7 @@ export class Transfers<H extends CodegenHost> {
     }
     if (this.host.kindOf(to) === "recursive") {
       const key = `t:${idOf(from)},${idOf(to)}`;
-      if (seen.has(key)) return false;
+      if (seen.has(key)) return this.rebuilds(from, to);
       seen.add(key);
       const ok = this.canCopyInto(
         from,
@@ -1514,6 +1593,19 @@ export class Transfers<H extends CodegenHost> {
     if (from === to || lowFrom === lowTo)
       return this.host.needsDrop(to) ? this.host.copied(v, to) : v;
     if (!this.host.needsDrop(to)) return this.host.convert(v, from, to);
+    if (this.host.tables.typing.twinned(from, to))
+      return this.host.copied(v, from);
+    if (
+      (this.host.kindOf(from) === "recursive" ||
+        this.host.kindOf(to) === "recursive") &&
+      this.rebuilds(from, to)
+    )
+      return this.rebuilt(v, from, to);
+    return this.copyParts(v, from, to);
+  }
+
+  // `copyInto` for two types that differ, one step in.
+  private copyParts(this: Mut<this>, v: string, from: Type, to: Type): string {
     if (this.host.kindOf(from) === "union") {
       if (this.host.tables.typing.rec(from as UnionType).unknown === true) {
         const proj = this.host.convert(v, from, to);
@@ -1525,6 +1617,7 @@ export class Transfers<H extends CodegenHost> {
       const llTo = this.host.llvm(to);
       const slot = this.host.alloca(llTo);
       const done = this.host.label();
+      const again = this.rebuilds(from, to);
       for (let i: usize = 0; i < members.length; i++) {
         const m = members[i]!;
         const [yes, no] = [this.host.label(), this.host.label()];
@@ -1536,10 +1629,17 @@ export class Transfers<H extends CodegenHost> {
           this.host.emit(`br i1 ${held}, label %${yes}, label %${no}`);
         } else this.host.emit(`br label %${yes}`);
         this.host.startBlock(yes);
-        const part = this.host.convert(v, from, m);
-        const made = this.copyInto(part, m, to);
-        this.host.emit(`store ${llTo} ${made}, ptr ${slot}`);
-        this.host.emit(`br label %${done}`);
+        // A member `to` has no place for was ruled out before, as `null` is by a `??`.
+        if (again && !this.host.tables.typing.fits(m, to))
+          this.host.emit("unreachable");
+        else {
+          const part = again
+            ? new Conversions(this.host).payload(v, from as UnionType, m)
+            : this.host.convert(v, from, m);
+          const made = this.copyInto(part, m, to);
+          this.host.emit(`store ${llTo} ${made}, ptr ${slot}`);
+          this.host.emit(`br label %${done}`);
+        }
         this.host.startBlock(no);
         if (last) this.host.emit("unreachable");
       }
@@ -1550,7 +1650,7 @@ export class Transfers<H extends CodegenHost> {
     }
     if (this.host.kindOf(to) === "union") {
       const into = this.host.tables.typing.membersFor(from, to as UnionType);
-      if (into.length === 1) {
+      if (into.length === 1 || (into.length > 1 && this.rebuilds(from, to))) {
         const t = into[0]!;
         const made = this.copyInto(v, from, t);
         return this.host.convert(made, t, to);
@@ -1571,7 +1671,11 @@ export class Transfers<H extends CodegenHost> {
       const inner = this.copyInto(v, from, toBlock);
       return this.host.convert(inner, toBlock, to);
     }
-    if (!this.host.moveOnly(from) && this.keepsAll(from, to)) {
+    if (
+      !this.host.moveOnly(from) &&
+      !this.rebuilds(from, to) &&
+      this.keepsAll(from, to)
+    ) {
       const copy = this.host.copied(v, from);
       return this.host.convert(copy, from, to);
     }
@@ -2075,10 +2179,21 @@ export class Transfers<H extends CodegenHost> {
   // keep: the move check lets nothing refer to it afterwards.
   dropUnframed(this: Mut<this>): void {
     let lost: { slot: string; type: Type }[] = [];
+    let copied: Span | undefined = undefined;
     for (const scope of this.host.scopes)
       for (const h of scope.held)
-        if (!this.host.framed.has(h.slot))
+        if (!this.host.framed.has(h.slot)) {
           lost.push({ slot: h.slot, type: h.type });
+          if (h.lent !== undefined)
+            copied = { start: h.lent.start, end: h.lent.end };
+        }
+    // An arm that pauses may use its names after, which the move check can't tell are of a copy.
+    if (copied !== undefined) {
+      const site = this.host.siteNow();
+      this.host.site = copied;
+      this.host.unkept();
+      this.host.site = site;
+    }
     lost.reverse();
     for (const { slot, type } of lost) {
       const v = this.host.temp();

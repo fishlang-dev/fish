@@ -1555,7 +1555,8 @@ export type Scope = {
   transient: boolean;
   behind?: usize;
   loops?: GeneratorType;
-  held: { slot: string; type: Type }[];
+  // `lent` is where a pattern's names came to point into the value.
+  held: { slot: string; type: Type; lent?: Span }[];
 };
 
 // A pending value a landing pad reads from its slot, and its place in `pending`.
