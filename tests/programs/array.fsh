@@ -1857,3 +1857,88 @@ function main() {
     ps.indexOf(new Point(3)),
   );
 }
+// case: array_search_const_objects
+// What a reference points at, a top-level const among them, is searched where it is.
+// expect: true 1 1 1 false
+// expect: true 1 2
+// expect: true 1 1 1 false
+// expect: true 0 2 -1
+// expect: true 0 2 -1
+type Point = { x: i64; y: string };
+class Id {
+  n: i64;
+  constructor(n: i64) {
+    this.n = n;
+  }
+  equals(other: Ref<Id>): boolean {
+    return this.n === other.n;
+  }
+}
+const points: Point[] = [
+  { x: 1, y: "a" },
+  { x: 2, y: "b" },
+];
+const ids = [new Id(1), new Id(2), new Id(1)];
+const later = lazy(() => [[1, 2], [3], [1, 2]]);
+class Table {
+  static readonly rows: [i64, string][] = [
+    [1, "a"],
+    [2, "b"],
+    [2, "b"],
+  ];
+}
+function look(all: Ref<Point[]>): void {
+  const b: Point = { x: 2, y: "b" };
+  console.log(
+    all.includes(b),
+    all.indexOf(b),
+    all.lastIndexOf(b),
+    all.indexOf(b, -1),
+    all.includes({ x: 2, y: "c" }),
+  );
+}
+function main(): void {
+  look(points);
+  const row: [i64, string] = [2, "b"];
+  console.log(
+    Table.rows.includes(row),
+    Table.rows.indexOf(row),
+    Table.rows.lastIndexOf(row),
+  );
+  const b: Point = { x: 2, y: "b" };
+  console.log(
+    points.includes(b),
+    points.indexOf(b),
+    points.lastIndexOf(b),
+    points.indexOf(b, -1),
+    points.includes({ x: 2, y: "c" }),
+  );
+  console.log(
+    ids.includes(new Id(2)),
+    ids.indexOf(new Id(1)),
+    ids.lastIndexOf(new Id(1)),
+    ids.indexOf(new Id(3)),
+  );
+  console.log(
+    later.includes([3]),
+    later.indexOf([1, 2]),
+    later.lastIndexOf([1, 2]),
+    later.indexOf([4]),
+  );
+}
+// case: array_search_start_up_objects
+// expect: true 1 -1
+type Entry = { name: string; size: i64 };
+const entries = read(process.env.NOT_SET_HERE ?? "a,bb");
+function read(text: string): Entry[] {
+  return text
+    .split(",")
+    .map((name) => ({ name, size: name.length as i64 }) as Entry);
+}
+function main(): void {
+  console.log(
+    entries.includes({ name: "a", size: 1 }),
+    entries.indexOf({ name: "bb", size: 2 }),
+    entries.lastIndexOf({ name: "c", size: 1 }),
+  );
+}

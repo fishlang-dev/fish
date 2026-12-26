@@ -102,7 +102,10 @@ export class Builtins<C extends Context> {
     return new Interop(this.ctx);
   }
 
+  // A call of one of std's functions. Each argument meets that function's parameter, whatever it met
+  // where it was written: a receiver read through a reference met what the reference points at.
   typedCall(this: Mut<this>, name: string, args: Expr[], at: Ref<Span>): Expr {
+    for (const a of args) this.ctx.coercions().delete(a);
     return {
       id: nextId(this.ctx.tables().ids),
       kind: "call",
