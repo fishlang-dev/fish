@@ -209,6 +209,12 @@ export class Glue<H extends CodegenHost> {
         this.host.alloca("i64"),
       ];
       if (!inPlace) this.host.emit(`store ${t} %v, ptr ${slot}`);
+      // The elements copied go in a place of their own, empty at first, which a pad drops.
+      const out = kind === "copy" ? this.host.alloca(t) : slot;
+      if (kind === "copy") {
+        this.host.emit(`store ${t} zeroinitializer, ptr ${out}`);
+        this.host.pending.push({ v: out, type, slot: out, home: true });
+      }
       this.host.emit(`store i64 0, ptr ${index}`);
       const [head, body, done] = [
         this.host.label(),
@@ -234,7 +240,11 @@ export class Glue<H extends CodegenHost> {
       else {
         this.host.emit(`${v} = load ${this.host.llvm(r.element)}, ptr ${at}`);
         const made = each(this.host, v, r.element, false);
-        this.host.emit(`store ${this.host.llvm(r.element)} ${made}, ptr ${at}`);
+        const to = this.host.temp();
+        this.host.emit(
+          `${to} = getelementptr ${t}, ptr ${out}, i64 0, i64 ${i}`,
+        );
+        this.host.emit(`store ${this.host.llvm(r.element)} ${made}, ptr ${to}`);
       }
       this.host.emit(`${after} = add i64 ${i}, 1`);
       this.host.emit(`store i64 ${after}, ptr ${index}`);
@@ -242,7 +252,8 @@ export class Glue<H extends CodegenHost> {
       this.host.startBlock(done);
       if (kind === "copy") {
         result = this.host.temp();
-        this.host.emit(`${result} = load ${t}, ptr ${slot}`);
+        this.host.emit(`${result} = load ${t}, ptr ${out}`);
+        this.host.pending.pop();
       }
     } else if (held !== "") {
       if (kind === "drop") this.dropFrame(type as GeneratorType);
@@ -369,9 +380,10 @@ export class Glue<H extends CodegenHost> {
             this.statements().droppedAt(at, v, part);
             continue;
           }
-          this.host.emit(`${v} = load ${this.host.llvm(part)}, ptr ${at}`);
-          const made = each(this.host, v, part);
-          this.host.emit(`store ${this.host.llvm(part)} ${made}, ptr ${at}`);
+          this.statements().copiedAt(at, part);
+          // Its place is where a pad drops it from. Stored in a slot of its own before each later
+          // part's copy, a large frame's parts took clang minutes.
+          this.host.pending.push({ v: at, type: part, slot: at, home: true });
           continue;
         }
         this.host.emit(`${v} = extractvalue ${t} ${whole}, ${i}`);
@@ -473,14 +485,12 @@ export class Glue<H extends CodegenHost> {
     this.pendBlock(block);
     for (const [part, i] of this.host.parts(type)) {
       if (!this.host.needsDrop(part)) continue;
-      const [at, v] = [this.host.temp(), this.host.temp()];
+      const at = this.host.temp();
       this.host.emit(
         `${at} = getelementptr ${t}, ptr ${block}, i32 0, i32 ${i}`,
       );
-      this.host.emit(`${v} = load ${this.host.llvm(part)}, ptr ${at}`);
-      const made = this.host.copied(v, part);
-      this.host.pending.push({ v: made, type: part });
-      this.host.emit(`store ${this.host.llvm(part)} ${made}, ptr ${at}`);
+      this.host.copiedAt(at, part);
+      this.host.pending.push({ v: at, type: part, slot: at, home: true });
     }
     const from = this.host.block;
     this.host.emit(`br label %${done}`);

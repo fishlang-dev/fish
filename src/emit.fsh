@@ -562,6 +562,8 @@ export interface CodegenHost extends PrintHost {
   // caller.
   cleared(this: Mut<this>, at: string, type: Type): boolean;
   droppedAt(this: Mut<this>, at: string, v: string, type: Type): void;
+  // Turns the bytes of a value at `at` into a copy of it there.
+  copiedAt(this: Mut<this>, at: string, type: Type): void;
   // The function that drops what a value of an aggregate type owns, or returns a copy of it,
   // part by part, or for a union, in the member it holds. It is named before it is made, so a
   // type holding itself calls it.

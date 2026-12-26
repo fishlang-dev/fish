@@ -807,12 +807,21 @@ export class Dynamic<H extends CodegenHost> {
   dynCopy(this: Mut<this>, type: Type, n: string): string {
     const name = `@fsh.dyn.copy.${n}`;
     this.thunk(name, "ptr", (cg) => {
-      const v = cg.temp();
-      cg.emit(`${v} = load ${cg.llvm(type)}, ptr %p`);
+      const t = cg.llvm(type);
       // Copied before its block is made, since a copy may panic part way.
-      const made = cg.copied(v, type);
+      const slot = cg.alloca(t);
+      const size = `i64 ${cg.sizeOf(t)}`;
+      cg.intrinsics.add(
+        "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
+      );
+      cg.emit(
+        `call void @llvm.memcpy.p0.p0.i64(ptr ${slot}, ptr %p, ${size}, i1 false)`,
+      );
+      cg.copiedAt(slot, type);
       const block = new Dynamic(cg).dynBlock(type);
-      cg.emit(`store ${cg.llvm(type)} ${made}, ptr ${block}`);
+      cg.emit(
+        `call void @llvm.memcpy.p0.p0.i64(ptr ${block}, ptr ${slot}, ${size}, i1 false)`,
+      );
       cg.emit(`ret ptr ${block}`);
     });
     return name;
