@@ -68,11 +68,9 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${empty} = icmp eq ptr %v, null`);
     this.host.emit(`br i1 ${empty}, label %${done}, label %${held}`);
     this.host.startBlock(held);
-    const v = this.host.temp();
-    this.host.emit(
-      `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).of)}, ptr %v`,
-    );
-    this.host.dispose(v, this.host.tables.typing.rec(type).of);
+    const of = this.host.tables.typing.rec(type).of;
+    const old = this.host.temp();
+    this.host.droppedAt("%v", old, of);
     this.host.emit("call void @fsh_rt_free(ptr %v)");
     this.host.emit(`br label %${done}`);
     this.host.startBlock(done);
@@ -134,9 +132,8 @@ export class Arrays<H extends CodegenHost> {
       });
     } else if (this.host.needsDrop(element)) {
       this.elements(element, data, length, (cg, at, _i) => {
-        const v = cg.temp();
-        cg.emit(`${v} = load ${cg.llvm(element)}, ptr ${at}`);
-        cg.dispose(v, element);
+        const old = cg.temp();
+        cg.droppedAt(at, old, element);
       });
     }
     this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
@@ -150,6 +147,7 @@ export class Arrays<H extends CodegenHost> {
     glue: string,
     at: string,
   ): string {
+    if (this.host.byPointerGlue(element)) return `call void ${glue}(ptr ${at})`;
     const v = this.host.temp();
     this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${at}`);
     return `call void ${glue}(${new Statements(this.host).glueArgument(element, v)})`;

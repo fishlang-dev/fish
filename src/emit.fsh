@@ -559,6 +559,7 @@ export interface CodegenHost extends PrintHost {
   // Empties a large place and drops what it held, giving whether it did; any other is left to its
   // caller.
   cleared(this: Mut<this>, at: string, type: Type): boolean;
+  droppedAt(this: Mut<this>, at: string, v: string, type: Type): void;
   // The function that drops what a value of an aggregate type owns, or returns a copy of it,
   // part by part, or for a union, in the member it holds. It is named before it is made, so a
   // type holding itself calls it.

@@ -3378,8 +3378,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // Clang and WebAssembly split an aggregate argument into one per scalar, which for an async
   // function's frame can be thousands: clang takes minutes and gigabytes over them, and wasmtime
   // refuses a function taking more than 1000. A copy's result is split the same way, so a copy of
-  // one this large is made in the slot its caller gives.
+  // one this large is made in the slot its caller gives. A value that disposers in it may change
+  // while it is dropped goes by pointer whatever its size, since a copy would miss the change.
   byPointerGlue(type: Type): boolean {
+    if (this.tables.typing.droppedAtHome(type)) return true;
     const size = byteSize(this.tables.typing, type);
     return isWasm(this.tables.session.build?.triple ?? "")
       ? size > BY_POINTER
@@ -5255,6 +5257,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   cleared(this: Mut<this>, at: string, type: Type): boolean {
     return this.statements().cleared(at, type);
+  }
+
+  droppedAt(this: Mut<this>, at: string, v: string, type: Type): void {
+    this.statements().droppedAt(at, v, type);
   }
 
   helper(

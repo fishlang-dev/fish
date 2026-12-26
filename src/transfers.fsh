@@ -1985,6 +1985,7 @@ export class Transfers<H extends CodegenHost> {
   settle(this: Mut<this>, mark: usize = this.host.floor) {
     while (this.host.pending.length > mark) {
       const p = this.host.pending.pop()!;
+      if (p.home === true && this.host.cleared(p.slot!, p.type)) continue;
       const v = this.released(p);
       this.host.dispose(v, p.type);
     }

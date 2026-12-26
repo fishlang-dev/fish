@@ -88,7 +88,20 @@ export class Glue<H extends CodegenHost> {
     this.host.glueByShape.set(shape, name);
     const t = this.host.llvm(type);
     let body: string[] = [];
-    if (this.host.byPointerGlue(type)) {
+    if (home) {
+      const emptied = `  store ${t} zeroinitializer, ptr %at`;
+      if (this.host.panic !== "abort")
+        body = [
+          `  invoke void ${drop}(ptr %at) to label %dropped unwind label %pad`,
+          "pad:",
+          "  %caught = landingpad { ptr, i32 } cleanup",
+          emptied,
+          "  resume { ptr, i32 } %caught",
+          "dropped:",
+          emptied,
+        ];
+      else body = [`  call void ${drop}(ptr %at)`, emptied];
+    } else if (this.host.byPointerGlue(type)) {
       const size = `i64 ${this.host.sizeOf(t)}`;
       this.host.intrinsics.add(
         "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)",
@@ -108,20 +121,6 @@ export class Glue<H extends CodegenHost> {
         `  store ${t} zeroinitializer, ptr %at`,
         `  call void ${drop}(${t} %v)`,
       ];
-    if (home) {
-      const emptied = body.splice(-2, 1)[0]!;
-      if (this.host.panic !== "abort")
-        for (const line of [
-          `${body.pop()!.replace("call", "invoke")} to label %dropped unwind label %pad`,
-          "pad:",
-          "  %caught = landingpad { ptr, i32 } cleanup",
-          emptied,
-          "  resume { ptr, i32 } %caught",
-          "dropped:",
-        ])
-          body.push(line);
-      body.push(emptied);
-    }
     this.host.out.push(
       `define internal void ${name}(ptr %at) noinline ${this.host.unwinds} {`,
     );
@@ -204,8 +203,12 @@ export class Glue<H extends CodegenHost> {
       else result = this.cells().copyMap(type as MapType);
     } else if (r.kind === "fixed") {
       // Element by element in a loop over the value held in a slot, each copy written back.
-      const [slot, index] = [this.host.alloca(t), this.host.alloca("i64")];
-      this.host.emit(`store ${t} %v, ptr ${slot}`);
+      inPlace = indirect && kind === "drop";
+      const [slot, index] = [
+        inPlace ? "%v.at" : this.host.alloca(t),
+        this.host.alloca("i64"),
+      ];
+      if (!inPlace) this.host.emit(`store ${t} %v, ptr ${slot}`);
       this.host.emit(`store i64 0, ptr ${index}`);
       const [head, body, done] = [
         this.host.label(),
@@ -227,10 +230,12 @@ export class Glue<H extends CodegenHost> {
       this.host.emit(
         `${at} = getelementptr ${t}, ptr ${slot}, i64 0, i64 ${i}`,
       );
-      this.host.emit(`${v} = load ${this.host.llvm(r.element)}, ptr ${at}`);
-      const made = each(this.host, v, r.element, false);
-      if (kind === "copy")
+      if (kind === "drop") this.statements().droppedAt(at, v, r.element);
+      else {
+        this.host.emit(`${v} = load ${this.host.llvm(r.element)}, ptr ${at}`);
+        const made = each(this.host, v, r.element, false);
         this.host.emit(`store ${this.host.llvm(r.element)} ${made}, ptr ${at}`);
+      }
       this.host.emit(`${after} = add i64 ${i}, 1`);
       this.host.emit(`store i64 ${after}, ptr ${index}`);
       this.host.emit(`br label %${head}`);
@@ -303,7 +308,12 @@ export class Glue<H extends CodegenHost> {
       const copy = kind === "copy" ? this.host.alloca(t) : "";
       if (copy !== "") this.host.emit(`store ${t} %v, ptr ${copy}`);
       const tag = this.host.temp();
-      this.host.emit(`${tag} = extractvalue ${t} %v, 0`);
+      inPlace = indirect && kind === "drop";
+      const held = inPlace ? this.host.temp() : "";
+      if (inPlace) {
+        this.host.emit(`${tag} = load i32, ptr %v.at`);
+        this.host.emit(`${held} = getelementptr ${t}, ptr %v.at, i32 0, i32 1`);
+      } else this.host.emit(`${tag} = extractvalue ${t} %v, 0`);
       const owners = r.members.filter((type) => this.host.needsDrop(type));
       const cases = owners.map(() => this.host.label());
       const end = this.host.label();
@@ -315,6 +325,12 @@ export class Glue<H extends CodegenHost> {
         const i = iAt;
         iAt++;
         this.host.startBlock(cases[i as usize]!);
+        if (inPlace) {
+          const old = this.host.temp();
+          this.statements().droppedAt(held, old, m);
+          this.host.emit(`br label %${end}`);
+          continue;
+        }
         // One member's copy, made on its own path, so nothing else is pending beside it.
         const convert2 = this.host.convert("%v", type, m);
         const part = each(this.host, convert2, m, false);
@@ -332,7 +348,7 @@ export class Glue<H extends CodegenHost> {
     } else {
       const whole =
         kind === "drop" && r.kind === "class"
-          ? this.statements().disposed(type as ClassType)
+          ? this.statements().disposed(type as ClassType, indirect)
           : closes
             ? this.statements().closeDropped(type as GeneratorType)
             : "%v";

@@ -230,10 +230,8 @@ export class Cells<H extends CodegenHost> {
     this.host.startBlock(free);
     const line = `${at} = getelementptr ${this.dynamic().sharedBlock(t)}, ptr %v, i32 0, i32 1, i32 1`;
     this.host.emit(line);
-    this.host.emit(
-      `${value} = load ${this.host.llvm(this.host.tables.typing.rec(t).of)}, ptr ${at}`,
-    );
-    this.host.dispose(value, this.host.tables.typing.rec(t).of);
+    const of = this.host.tables.typing.rec(t).of;
+    this.host.droppedAt(at, value, of);
     this.host.emit(
       which === "Rc"
         ? "call void @fsh_rt_weak_release(ptr %v)"

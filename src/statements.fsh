@@ -3912,9 +3912,13 @@ export class Statements<H extends CodegenHost> {
   // nothing has disposed it: its class's own, then each base's, each on the part it belongs to.
   // Gives the instance as they left it, whose fields the drop goes on to free. The marker is
   // cleared first, so a disposer that panics isn't run again, and its panic still runs the bases'
-  // disposers and frees the fields.
-  disposed(this: Mut<this>, type: ClassType): string {
+  // disposers and frees the fields. One the drop is given by pointer, `indirect`, is left there.
+  disposed(this: Mut<this>, type: ClassType, indirect: boolean): string {
     if (this.host.liveAt(type) === undefined) return "%v";
+    if (indirect) {
+      this.runDisposers(type, "%v.at", undefined);
+      return "%v";
+    }
     const t = this.host.llvm(type);
     const [slot, left] = [this.host.alloca(t), this.host.temp()];
     this.host.emit(`store ${t} %v, ptr ${slot}`);
@@ -3977,9 +3981,7 @@ export class Statements<H extends CodegenHost> {
           new Statements(cg).dropRest(kept);
           return;
         }
-        const v = cg.temp();
-        cg.emit(`${v} = load ${t}, ptr ${slot}`);
-        new Statements(cg).dropParts(v, type);
+        new Statements(cg).dropParts(slot, type);
       });
       this.transfers().invoke(own, part, none, undefined, hooks);
     }
@@ -4340,14 +4342,16 @@ export class Statements<H extends CodegenHost> {
     this.dispose(v, whole.type);
   }
 
-  // Drops each part of an aggregate that owns something.
-  dropParts(this: Mut<this>, v: string, type: Exclude<Type, string>): void {
+  // Drops each part that owns something of the aggregate at an address, where it is.
+  dropParts(this: Mut<this>, at: string, type: Exclude<Type, string>): void {
     const t = this.host.llvm(type);
     for (const [part, i] of this.host.parts(type)) {
       if (!this.host.needsDrop(part)) continue;
-      const x = this.host.temp();
-      this.host.emit(`${x} = extractvalue ${t} ${v}, ${i}`);
-      this.dispose(x, part);
+      const [slot, v] = [this.host.temp(), this.host.temp()];
+      this.host.emit(
+        `${slot} = getelementptr ${t}, ptr ${at}, i32 0, i32 ${i}`,
+      );
+      this.droppedAt(slot, v, part);
     }
   }
 

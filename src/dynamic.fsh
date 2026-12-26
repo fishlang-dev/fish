@@ -761,8 +761,7 @@ export class Dynamic<H extends CodegenHost> {
       cg.emit(`${last} = call i1 @fsh_rt_dyn_release(ptr %p)`);
       cg.emit(`br i1 ${last}, label %${gone}, label %${kept}`);
       cg.startBlock(gone);
-      cg.emit(`${v} = load ${cg.llvm(type)}, ptr %p`);
-      cg.dispose(v, type);
+      cg.droppedAt("%p", v, type);
       cg.emit("call void @fsh_rt_dyn_free(ptr %p)");
       cg.emit(`br label %${kept}`);
       cg.startBlock(kept);
@@ -797,8 +796,7 @@ export class Dynamic<H extends CodegenHost> {
     const name = `@fsh.dyn.drop.${n}`;
     this.thunk(name, "void", (cg) => {
       const v = cg.temp();
-      cg.emit(`${v} = load ${cg.llvm(type)}, ptr %p`);
-      cg.dispose(v, type);
+      cg.droppedAt("%p", v, type);
       cg.emit("call void @fsh_rt_free(ptr %p)");
       cg.emit("ret void");
     });
@@ -977,6 +975,7 @@ export class Dynamic<H extends CodegenHost> {
         const type = cg.pollType(shape);
         // Done, it is dropped where it is and left empty, as one awaited is.
         const finish = (cg: Mut<H>) => {
+          if (cg.cleared("%p", future)) return;
           const old = cg.temp();
           cg.emit(`${old} = load ${cg.llvm(future)}, ptr %p`);
           cg.emit(`store ${cg.llvm(future)} zeroinitializer, ptr %p`);
@@ -1182,9 +1181,8 @@ export class Dynamic<H extends CodegenHost> {
     owner: ClassType | undefined,
   ): void {
     if (this.host.bodyAt(target).self?.owned !== true) {
-      const v = this.host.temp();
-      this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr %p`);
-      this.host.dispose(v, type);
+      const old = this.host.temp();
+      this.host.droppedAt("%p", old, type);
     } else if (upcasts) {
       for (
         let t = type as ClassType;
@@ -1198,8 +1196,7 @@ export class Dynamic<H extends CodegenHost> {
           this.host.emit(
             `${slot} = getelementptr ${this.host.llvm(t)}, ptr ${at}, i32 0, i32 ${i}`,
           );
-          this.host.emit(`${v} = load ${this.host.llvm(part)}, ptr ${slot}`);
-          this.host.dispose(v, part);
+          this.host.droppedAt(slot, v, part);
         }
       }
     }
@@ -2053,9 +2050,8 @@ export class Dynamic<H extends CodegenHost> {
     this.host.elementDrops.set(type, name);
     // The function being emitted keeps what it has pending and its scopes while this one is made.
     const saved = this.host.setAsideBody();
-    const v = this.host.temp();
-    this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr %p`);
-    this.host.dispose(v, type);
+    const old = this.host.temp();
+    this.host.droppedAt("%p", old, type);
     this.host.emit("ret void");
     this.host.out.push(
       `define internal void ${name}(ptr %p) ${this.host.unwinds} {`,
