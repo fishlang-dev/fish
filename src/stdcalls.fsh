@@ -1,8 +1,10 @@
 import assert from "std:assert";
 import { type InstanceId } from "./arenas.fsh";
 import type { Expr, Span } from "./parser.fsh";
+import { placeName } from "./comptime.fsh";
 import { ARRAY, DYN, Conversions, returnOf } from "./layout.fsh";
 import { made } from "./match.fsh";
+import { numbersOf, withNumbers } from "./narrow.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
 import {
@@ -45,7 +47,6 @@ import {
   crossing,
   exprKey,
   onPath,
-  placeName,
   namesIn,
   pointerSymbol,
   quoted,
@@ -2272,8 +2273,17 @@ export class StdCalls<H extends CodegenHost> {
       return;
     if (arg.kind === "member" && this.host.cur().consumes.has(arg.id)) return;
     let v: string, whole: Type;
-    if (arg.kind === "member")
-      [v, whole] = [this.host.value(arg, false), this.host.valueType(arg)];
+    // Read as it is held, not as the `unknown` the call was lent, nor as what a check before left.
+    if (
+      arg.kind === "member" &&
+      this.host.cur().narrowedFields?.has(arg) === true &&
+      this.host.lendable(arg.object, true)
+    ) {
+      const at = this.host.address(arg);
+      [v, whole] = [this.host.temp(), this.host.stored(arg)];
+      this.host.emit(`${v} = load ${this.host.llvm(whole)}, ptr ${at}`);
+    } else if (arg.kind === "member")
+      [v, whole] = [this.host.evaluate(arg), this.host.typeAt(arg)!];
     else {
       const local = this.host.resolved(arg);
       [v, whole] = [this.host.temp(), this.host.loc(local).type];
@@ -2307,18 +2317,49 @@ export class StdCalls<H extends CodegenHost> {
       type: wanted,
       unknown,
     });
-    // What an `unknown` is read as after a yes may be less than the type, by what checks before left.
+    // What a value is read as after a yes may be less than the type, by what checks before left or
+    // for one told by its value, or more, by the numbers the type has only as a `number`.
     let read = held;
-    if (unknown && predicate.found !== undefined) {
+    if (predicate.wider === true && predicate.found !== undefined) {
+      const found = new Conversions(this.host).pointedAt(predicate.found!);
+      const asked = withNumbers(this.host.tables.typing, wanted, found);
+      if (asked !== wanted)
+        read = new Conversions(this.host).holdsWhere(v, whole, {
+          by: "gives",
+          type: asked,
+          unknown,
+        });
+    }
+    if (predicate.found !== undefined) {
       const found = new Conversions(this.host).pointedAt(predicate.found!);
       if (found !== wanted) {
-        const among = new Conversions(this.host).holdsWhere(v, whole, {
+        let among = new Conversions(this.host).holdsWhere(v, whole, {
           by: "gives",
           type: found,
           unknown,
         });
-        read = this.host.temp();
-        this.host.emit(`${read} = and i1 ${held}, ${among}`);
+        if (!unknown && predicate.also !== undefined) {
+          const also = new Conversions(this.host).pointedAt(predicate.also!);
+          const other = new Conversions(this.host).holdsWhere(v, whole, {
+            by: "gives",
+            type: also,
+            unknown,
+          });
+          const either = this.host.temp();
+          this.host.emit(`${either} = or i1 ${among}, ${other}`);
+          among = either;
+        }
+        if (
+          !unknown &&
+          predicate.also === undefined &&
+          numbersOf(this.host.tables.typing, wanted, found)
+        )
+          read = among;
+        else {
+          const both = this.host.temp();
+          this.host.emit(`${both} = and i1 ${read}, ${among}`);
+          read = both;
+        }
       }
     }
     let gone = union === undefined ? "false" : held;

@@ -7,6 +7,7 @@ import {
   type LocalId,
   type Instance,
   type Body,
+  type Narrowing,
 } from "./arenas.fsh";
 import { catalogued, CompileError, NOTE, noted, type Note } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
@@ -1429,6 +1430,7 @@ class Interpreter<H extends ComptimeHost> {
         yields: [],
         serial: this.serials,
       };
+      const broken = this.claimed(callee, args);
       let given = args;
       const params = this.body(callee).params;
       const instance = this.host.tables.arenas.instanceOf(callee);
@@ -1452,12 +1454,14 @@ class Interpreter<H extends ComptimeHost> {
           this.statements(f, code);
         } catch (e) {
           // A generator's `return` ends what it yields.
-          if (!generator || !(e instanceof Return)) throw e;
+          if (!(e instanceof Return)) throw e;
+          if (!generator && broken === undefined) throw e;
         }
         for (const x of this.frames[f]!.yields) items.push(copyValue(x));
       } finally {
         this.frames.pop();
       }
+      if (broken !== undefined) this.panic(broken, at);
       return generator ? { kind: "array", items } : undefined;
     } catch (e) {
       if (e instanceof Return) return e.value;
@@ -1469,6 +1473,21 @@ class Interpreter<H extends ComptimeHost> {
     } finally {
       this.depth--;
     }
+  }
+
+  // What is wrong if an `asserts c` function returns, or nothing where `c` is true.
+  private claimed(callee: InstanceId, args: Ref<Value[]>): string | undefined {
+    const body = this.body(callee);
+    const says = this.body(callee).returnType;
+    if (says?.kind !== "predicate" || !says.asserts || says.type !== undefined)
+      return undefined;
+    const at = body.params.findIndex(
+      (p) => p.pattern.kind === "ident" && p.pattern.name === says.name,
+    );
+    if (at < 0 || at >= (args.length as i64)) return undefined;
+    const given: Ref<Value> = args[at as usize]!;
+    if (given === true) return undefined;
+    return `the assertion function '${body.name}' returned, but '${says.name}' is false`;
   }
 
   // The arguments of a call: a `Mut` parameter takes its argument's place, the rest values.
@@ -1728,6 +1747,8 @@ class Interpreter<H extends ComptimeHost> {
       e.kind === "call"
         ? this.callExpr(f, e, this.inst(f).types.get(e) ?? "void")
         : this.raw(f, e);
+    if (e.kind === "call" && this.inst(f).predicates?.has(e) === true)
+      this.guarded(f, e, isShort(v) ? undefined : typeof v !== "boolean" || v);
     if (isShort(v) || (keep && isPlace(v))) return v;
     // A fixed array is copied where it is read, as it is at run time, so writing the copy leaves
     // the place it came from as it was. One only read from, by an index or its length, isn't.
@@ -1755,6 +1776,62 @@ class Interpreter<H extends ComptimeHost> {
     }
     const value = this.host.tables.typing.recLiteral(literal!).value;
     return retag(this.host.tables.typing, value, literal, to);
+  }
+
+  // Checks a type predicate's answer against the argument it narrows, as running code does.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private guarded(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    answer: boolean | undefined,
+  ): void {
+    if (answer === undefined) return;
+    const n: Narrowing = { ...this.inst(f).predicates!.get(e)! };
+    if (answer ? !n.yes : !n.no) return;
+    if (n.receiver !== undefined) {
+      if (n.receiver.holds === answer) return;
+      // Known from the types alone, which a value read as the predicate's type may still be of.
+      const says = this.body(this.calledAt(f, e)!).returnType;
+      if (!answer || says?.kind !== "predicate" || says.name === "this")
+        this.lied(f, e, n, n.receiver.place, n.receiver.held, answer);
+    }
+    const arg: Ref<Expr> | undefined =
+      n.index < e.args.length ? e.args[n.index]! : undefined;
+    if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member"))
+      return;
+    if (arg.kind === "member" && this.inst(f).consumes.has(arg.id)) return;
+    const local =
+      arg.kind === "ident" ? this.inst(f).locals.get(arg) : undefined;
+    if (local !== undefined && !this.frames[f]!.locals.has(local)) return;
+    const own =
+      local !== undefined
+        ? this.host.tables.arenas.localOf(local).type
+        : this.inst(f).types.get(arg)!;
+    const read = this.raw(f, arg);
+    if (isShort(read)) return;
+    const v = isPlace(read) ? this.read(read) : read;
+    const held = misjudged(this.host.tables.typing, v, own, n, answer);
+    if (held !== undefined) this.lied(f, e, n, placeName(arg), held, answer);
+  }
+
+  /** @throws {Stop} */
+  private lied(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    n: Ref<Narrowing>,
+    place: string,
+    held: string,
+    answer: boolean,
+  ): never {
+    const name = this.body(this.calledAt(f, e)!).name.clone();
+    const shown = n.said ?? this.host.tables.typing.show(n.type);
+    const is = answer ? "is" : "is not";
+    this.panic(
+      `the type predicate '${name}' said '${place}' ${is} '${shown}', but it holds a '${held}'`,
+      e,
+    );
   }
 
   // A value as the type it meets: a `Mut` stays a place, anything else reads through one; a float
@@ -4915,6 +4992,104 @@ function literalOfValue(
 function hasLiterals(typing: Ref<Typing>, t: Type): boolean {
   if (kindOf(typing, t) === "literal") return true;
   return membersOf(typing, t).some((m) => kindOf(typing, m) === "literal");
+}
+
+// What a reference points to or a recursive type's block holds, each member that is a reference read
+// as what it points to.
+function pointedAt(typing: Mut<Typing>, t: Type): Type {
+  const r = typing.recOf(t);
+  if (r?.kind === "ref") return pointedAt(typing, r.to);
+  if (r?.kind === "recursive") return pointedAt(typing, r.of);
+  let members: Type[] = [];
+  let lent = false;
+  for (const m of membersOf(typing, t)) {
+    if (kindOf(typing, m) === "ref") lent = true;
+    members.push(deref(typing, m)!);
+  }
+  return lent ? typing.unionType(members) : t;
+}
+
+// How a place is written: a variable, `this`, or a field read off one.
+export function placeName(x: Ref<Expr>): string {
+  if (x.kind === "member") return `${placeName(x.object)}.${x.name}`;
+  return x.kind === "ident" ? x.name : "this";
+}
+
+// What `v`, declared `own`, is held as where a type predicate's `answer` about it is wrong, decided
+// as running code does.
+function misjudged(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  own: Type,
+  n: Ref<Narrowing>,
+  answer: boolean,
+): string | undefined {
+  const declared = typing.lower(own);
+  const whole = pointedAt(typing, declared);
+  const union = kindOf(typing, whole) === "union";
+  // A brand beside literals of its base is held as that base, told from them by its value.
+  if (!union && !isNumeric(whole) && whole !== "string")
+    return n.receiver !== undefined ? n.receiver.held.clone() : undefined;
+  const unknown = typing.isUnknown(whole);
+  let tagged = whole;
+  if (isMember(v)) tagged = v.type;
+  else if (union) tagged = memberOf(typing, v, whole as UnionType);
+  const held = typing.lower(tagged);
+  const named = typing.lower(n.type);
+  const type = pointedAt(typing, named);
+  let wrong: boolean;
+  // The value is read as the type whatever it is held as, so only a lie is wrong.
+  if (answer) wrong = !isAmong(typing, v, held, type, true);
+  else if (n.left !== undefined && (unknown || !union || n.forgets === true)) {
+    // As running code does, only what the answer leaves tells of these.
+    const lowered = typing.lower(n.left!);
+    const left = pointedAt(typing, lowered);
+    wrong = !isAmong(typing, v, held, left, unknown);
+  } else wrong = union && isAmong(typing, v, held, type, unknown);
+  return wrong ? typing.show(held) : undefined;
+}
+
+// Whether `v`, held as a `held`, is one of `t`: by its type, or by equalling a literal. An unknown
+// gives any number as JavaScript's `number`, and a whole one as an integer.
+function isAmong(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  held: Type,
+  t: Type,
+  unknown: boolean,
+): boolean {
+  if (typing.fits(held, t) || (unknown && typing.unknownGives(held, t)))
+    return true;
+  if (isMember(v)) return isAmong(typing, payload(v), held, t, unknown);
+  let members = membersOf(typing, t);
+  if (members.length === 0) members.push(t);
+  for (const m of members) {
+    const r = typing.recOf(m);
+    if (r?.kind === "literal") {
+      if (typeof v === "number" && typeof r.value === "bigint") {
+        if (toFloat(r.value) === v) return true;
+      } else if (r.value === v) return true;
+    } else if (
+      unknown &&
+      held !== "bigint" &&
+      (m === "f64"
+        ? typeof v === "bigint" || typeof v === "number"
+        : m === "string"
+          ? typeof v === "string"
+          : isInteger(m) && isWhole(v, m))
+    )
+      return true;
+  }
+  return false;
+}
+
+// Whether the number `v` is a whole one in the range of `to`.
+function isWhole(v: Ref<Value>, to: Integer): boolean {
+  if (typeof v !== "bigint" && typeof v !== "number") return false;
+  if (typeof v === "number" && (v - v !== 0 || v !== Math.floor(v)))
+    return false;
+  const n = typeof v === "bigint" ? v : bigOf(v);
+  return wrap(n, to) === n;
 }
 
 // Whether `t` has only literals, and none is the number or string `v`, which a type predicate that

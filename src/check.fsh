@@ -175,6 +175,7 @@ import {
   beforeKey,
   sideAt,
   suspectOf,
+  WIDER,
 } from "./narrow.fsh";
 import {
   CLASS_ASKER,
@@ -6053,6 +6054,10 @@ class Checker
             pr.left !== undefined
               ? this.tables.typing.lower(pr.left)
               : undefined;
+          const also =
+            pr.also !== undefined
+              ? this.tables.typing.lower(pr.also)
+              : undefined;
           const said = this.tables.typing.holdsBrand(pr.type)
             ? this.tables.typing.show(pr.type)
             : undefined;
@@ -6062,6 +6067,7 @@ class Checker
               ...pr,
               found,
               left,
+              also,
               said,
               type: this.tables.typing.lower(pr.type),
             },
@@ -9638,6 +9644,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
     const gives =
       this.state.declared ?? this.state.inferred ?? this.neverGives() ?? "void";
+    if (this.state.declared === undefined) this.givesNarrowed(gives);
     const future = this.state.future;
     if (future !== undefined) {
       if (this.cx.tables.typing.holdsRef(gives))
@@ -10497,6 +10504,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     holds: boolean | undefined,
     found: Type | undefined,
     left: Type | undefined,
+    wider: boolean,
+    also: Type | undefined,
   ): void {
     if (!yes && !no) return;
     if (holds === undefined) {
@@ -10506,7 +10515,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         this.cx.tables.typing.holdsBrand(type) ||
         this.cx.tables.typing.holdsPattern(type) ||
         (left !== undefined && this.cx.tables.typing.holdsBrand(left));
-      this.noteNarrowing(call, { index, type, yes, no, found, left, forgets });
+      this.noteNarrowing(call, {
+        index,
+        type,
+        yes,
+        no,
+        found,
+        left,
+        forgets,
+        wider,
+        also,
+      });
       return;
     }
     const arg: Ref<Expr> = call.args[index]!;
@@ -11168,6 +11187,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (this.cx.needed.has(side)) return true;
     if (!this.cx.doubted.includes(side)) this.cx.doubted.push(side);
     return false;
+  }
+
+  // An inferred result may hold what a predicate's answer left more of than is of its type, which a
+  // caller was given as that type, so the body is checked again with only that left.
+  private givesNarrowed(this: Mut<this>, gives: Type): void {
+    if (typeof gives === "string") return;
+    const wider = this.cx.doubted.filter((x) => x.endsWith(WIDER));
+    if (wider.length === 0) return;
+    for (const side of wider) this.cx.needed.add(side);
+    this.cx.demanded++;
+    this.cx.misled = true;
   }
 
   // The answers asked for within `at`, or else the innermost one it is under.

@@ -401,6 +401,10 @@ export type Narrowing = {
   found?: Type;
   left?: Type;
   forgets?: boolean;
+  // Whether a true answer leaves numbers the type has only as a `number`, each read as itself.
+  wider?: boolean;
+  // What a true answer leaves a declared value read as where `found` doesn't do.
+  also?: Type;
   // The type as written, for a panic to name a brand lowering forgets.
   said?: string;
   receiver?: { holds: boolean; place: string; held: string };

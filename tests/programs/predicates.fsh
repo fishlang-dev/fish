@@ -1786,7 +1786,7 @@ function main(): void {
 }
 // expect: true true two one two
 // case: comptime_brand_guard_lies
-// A guard that answers wrongly while compiling is reported where its value is read.
+// A guard that answers wrongly while compiling is reported at its call.
 type Port = number & { readonly __b: "Port" };
 
 function isBit(v: Ref<unknown>): v is 1 | 2 {
@@ -1802,7 +1802,7 @@ const a = comptime bit(500 as Port);
 function main(): void {
   console.log(a);
 }
-// error: a type predicate said a value is 'null | 1 | 2', but it isn't
+// error: this comptime code panicked: the type predicate 'isBit' said 'v' is '1 | 2', but it holds a 'number'
 // case: filter_brand_beside_enum
 // A callback's guard finds an enum's member where a brand's value equals one, tagged or not.
 enum Code {
@@ -2073,3 +2073,303 @@ function main(): void {
 // expect: path lo LO true other
 // expect: port 1 other
 // expect: port 1 other other
+// case: guard_takes_more_than_its_type
+// A guard may say yes to a member that isn't of its type: any number is a `number`, and a string or a
+// number may equal an enum's member. Each is read as itself, or as the member it equals.
+enum Level {
+  Low = "low",
+  High = "high",
+}
+enum Code {
+  Ok = 1,
+  Lost = 2,
+}
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function isTextOrNum(v: Ref<unknown>): v is string | number {
+  return typeof v === "string" || typeof v === "number";
+}
+function isLevelOrFlag(v: Ref<unknown>): v is Level | boolean {
+  return typeof v === "boolean" || v === "low" || v === "high";
+}
+function isCodeOrFlag(v: Ref<unknown>): v is Code | boolean {
+  return typeof v === "boolean" || v === 1 || v === 2;
+}
+function next(v: i64 | string): string {
+  if (isNum(v)) return `num ${v + 1}`;
+  return typeof v === "string" ? `text ${v}` : "none";
+}
+function same(v: i64): i64 {
+  return isNum(v) ? v : 0;
+}
+function some(v: i64 | string | null): string {
+  return isTextOrNum(v) ? "some" : "none";
+}
+function flag(v: Level | boolean): string {
+  if (typeof v === "boolean") return `flag ${v}`;
+  return v === Level.Low ? "Low" : "High";
+}
+function level(v: boolean | string): string {
+  return isLevelOrFlag(v) ? flag(v) : "other";
+}
+function code(v: Code | boolean): string {
+  if (typeof v === "boolean") return `flag ${v}`;
+  return v === Code.Ok ? "Ok" : "Lost";
+}
+function coded(v: i64 | boolean): string {
+  return isCodeOrFlag(v) ? code(v) : "other";
+}
+function text(v: i64 | string) {
+  if (isTextOrNum(v)) return v;
+  return "";
+}
+function all(): string {
+  let out = `${next(1234567890123456788)}, ${next("a")}`;
+  out += `, ${same(1234567890123456789)}`;
+  out += `, ${some(3)}, ${some("b")}, ${some(null)}`;
+  out += `, ${level("low")}, ${level("high")}, ${level(true)}, ${level("mid")}`;
+  out += `, ${coded(2)}, ${coded(3)}, ${coded(false)}`;
+  return `${out}, ${text("abc").toUpperCase()}`;
+}
+function main(): void {
+  console.log(all());
+}
+// expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, ABC
+// case: guard_takes_more_than_its_type_release
+// mode: release
+enum Level {
+  Low = "low",
+  High = "high",
+}
+enum Code {
+  Ok = 1,
+  Lost = 2,
+}
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function isTextOrNum(v: Ref<unknown>): v is string | number {
+  return typeof v === "string" || typeof v === "number";
+}
+function isLevelOrFlag(v: Ref<unknown>): v is Level | boolean {
+  return typeof v === "boolean" || v === "low" || v === "high";
+}
+function isCodeOrFlag(v: Ref<unknown>): v is Code | boolean {
+  return typeof v === "boolean" || v === 1 || v === 2;
+}
+function next(v: i64 | string): string {
+  if (isNum(v)) return `num ${v + 1}`;
+  return typeof v === "string" ? `text ${v}` : "none";
+}
+function same(v: i64): i64 {
+  return isNum(v) ? v : 0;
+}
+function some(v: i64 | string | null): string {
+  return isTextOrNum(v) ? "some" : "none";
+}
+function flag(v: Level | boolean): string {
+  if (typeof v === "boolean") return `flag ${v}`;
+  return v === Level.Low ? "Low" : "High";
+}
+function level(v: boolean | string): string {
+  return isLevelOrFlag(v) ? flag(v) : "other";
+}
+function code(v: Code | boolean): string {
+  if (typeof v === "boolean") return `flag ${v}`;
+  return v === Code.Ok ? "Ok" : "Lost";
+}
+function coded(v: i64 | boolean): string {
+  return isCodeOrFlag(v) ? code(v) : "other";
+}
+function text(v: i64 | string) {
+  if (isTextOrNum(v)) return v;
+  return "";
+}
+function all(): string {
+  let out = `${next(1234567890123456788)}, ${next("a")}`;
+  out += `, ${same(1234567890123456789)}`;
+  out += `, ${some(3)}, ${some("b")}, ${some(null)}`;
+  out += `, ${level("low")}, ${level("high")}, ${level(true)}, ${level("mid")}`;
+  out += `, ${coded(2)}, ${coded(3)}, ${coded(false)}`;
+  return `${out}, ${text("abc").toUpperCase()}`;
+}
+function main(): void {
+  console.log(all());
+}
+// expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, ABC
+// case: guard_takes_more_than_its_type_comptime
+enum Level {
+  Low = "low",
+  High = "high",
+}
+enum Code {
+  Ok = 1,
+  Lost = 2,
+}
+function isNum(v: Ref<unknown>): v is number {
+  return typeof v === "number";
+}
+function isTextOrNum(v: Ref<unknown>): v is string | number {
+  return typeof v === "string" || typeof v === "number";
+}
+function isLevelOrFlag(v: Ref<unknown>): v is Level | boolean {
+  return typeof v === "boolean" || v === "low" || v === "high";
+}
+function isCodeOrFlag(v: Ref<unknown>): v is Code | boolean {
+  return typeof v === "boolean" || v === 1 || v === 2;
+}
+function next(v: i64 | string): string {
+  if (isNum(v)) return `num ${v + 1}`;
+  return typeof v === "string" ? `text ${v}` : "none";
+}
+function same(v: i64): i64 {
+  return isNum(v) ? v : 0;
+}
+function some(v: i64 | string | null): string {
+  return isTextOrNum(v) ? "some" : "none";
+}
+function flag(v: Level | boolean): string {
+  if (typeof v === "boolean") return `flag ${v}`;
+  return v === Level.Low ? "Low" : "High";
+}
+function level(v: boolean | string): string {
+  return isLevelOrFlag(v) ? flag(v) : "other";
+}
+function code(v: Code | boolean): string {
+  if (typeof v === "boolean") return `flag ${v}`;
+  return v === Code.Ok ? "Ok" : "Lost";
+}
+function coded(v: i64 | boolean): string {
+  return isCodeOrFlag(v) ? code(v) : "other";
+}
+function text(v: i64 | string) {
+  if (isTextOrNum(v)) return v;
+  return "";
+}
+function all(): string {
+  let out = `${next(1234567890123456788)}, ${next("a")}`;
+  out += `, ${same(1234567890123456789)}`;
+  out += `, ${some(3)}, ${some("b")}, ${some(null)}`;
+  out += `, ${level("low")}, ${level("high")}, ${level(true)}, ${level("mid")}`;
+  out += `, ${coded(2)}, ${coded(3)}, ${coded(false)}`;
+  return `${out}, ${text("abc").toUpperCase()}`;
+}
+const folded = comptime all();
+function main(): void {
+  console.log(folded);
+}
+// expect: num 1234567890123456789, text a, 1234567890123456789, some, some, none, Low, High, flag true, other, Lost, other, flag false, ABC
+// case: guard_number_beside_enum
+// A number no member equals is never read as one of the members.
+enum Code {
+  Ok = 1,
+  Lost = 2,
+}
+type Port = i64 & { readonly __b: "Port" };
+function isAnyNum(v: Ref<unknown>): v is number | Code {
+  return typeof v === "number";
+}
+function show(v: Ref<number | Code>): string {
+  return JSON.stringify(v);
+}
+function take(v: Port | string): string {
+  return isAnyNum(v) ? show(v) : "no";
+}
+function main(): void {
+  const n: i64 = process.argv.length > 90 ? 1 : 9;
+  console.log(take(n as Port));
+}
+// panic: the type predicate 'isAnyNum' said 'v' is 'number | Code.Ok | Code.Lost', but it holds a 'i64'
+// case: guard_number_beside_enum_release
+// mode: release
+enum Code {
+  Ok = 1,
+  Lost = 2,
+}
+type Port = i64 & { readonly __b: "Port" };
+function isAnyNum(v: Ref<unknown>): v is number | Code {
+  return typeof v === "number";
+}
+function show(v: Ref<number | Code>): string {
+  return JSON.stringify(v);
+}
+function take(v: Port | string): string {
+  return isAnyNum(v) ? show(v) : "no";
+}
+function main(): void {
+  const n: i64 = process.argv.length > 90 ? 1 : 9;
+  console.log(take(n as Port));
+}
+// panic: the type predicate 'isAnyNum' said 'v' is 'number | Code.Ok | Code.Lost', but it holds a 'i64'
+// case: guard_lies_folded_release
+// mode: release
+// A call run while compiling has its guards checked as running code does.
+function isText(v: Ref<unknown>): v is string {
+  return true;
+}
+function f(v: i64 | string): string {
+  if (isText(v)) return v;
+  return "n";
+}
+function main(): void {
+  console.log(f(3));
+}
+// panic: the type predicate 'isText' said 'v' is 'string', but it holds a 'i64'
+// case: guard_lies_comptime
+function isText(v: Ref<unknown>): v is string {
+  return true;
+}
+function f(v: i64 | string): string {
+  if (isText(v)) return v;
+  return "n";
+}
+const a = comptime f(3);
+function main(): void {
+  console.log(a);
+}
+// error: this comptime code panicked: the type predicate 'isText' said 'v' is 'string', but it holds a 'i64'
+// case: assertion_lies_comptime
+function check(c: boolean): asserts c {}
+function f(v: i64 | null): i64 {
+  check(v !== null);
+  return v;
+}
+const a = comptime f(null);
+function main(): void {
+  console.log(a);
+}
+// error: this comptime code panicked: the assertion function 'check' returned, but 'c' is false
+// case: predicate_lies_no_folded_release
+// mode: release
+function isShort(s: string | i64): s is string {
+  return typeof s === "string" && s.length < 5;
+}
+function size<T extends string | i64>(v: T): string {
+  return isShort(v) ? "short" : "other";
+}
+function next<T extends string | i64>(v: T): i64 {
+  if (isShort(v)) return 0;
+  return v + 1;
+}
+function main(): void {
+  // expect: short other other
+  console.log(size("ab"), size("abcdef"), size(3));
+  // expect: 0 4
+  console.log(next("ab"), next(3));
+  // panic: the type predicate 'isShort' said 'v' is not 'string', but it holds a 'string'
+  console.log(next("abcdef"));
+}
+// case: assertion_lies_folded_release
+// mode: release
+function mustBeNumber(_v: string | i64): asserts _v is i64 {}
+function next<T extends string | i64>(v: T): i64 {
+  mustBeNumber(v);
+  return v + 1;
+}
+function main(): void {
+  // expect: 4
+  console.log(next<i64>(3));
+  // panic: the type predicate 'mustBeNumber' said 'v' is 'i64', but it holds a 'string'
+  console.log(next<string>("a"));
+}
