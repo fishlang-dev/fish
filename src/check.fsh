@@ -159,6 +159,8 @@ import {
   type Guard,
   type GuardHost,
   goneKey,
+  saidKey,
+  beforeKey,
   sideAt,
   suspectOf,
 } from "./narrow.fsh";
@@ -5909,6 +5911,10 @@ class Checker
       if (instance.predicates !== undefined) {
         for (const k of instance.predicates.ids()) {
           const pr = instance.predicates.getById(k)!;
+          const found =
+            pr.found !== undefined
+              ? this.tables.typing.lower(pr.found)
+              : undefined;
           const left =
             pr.left !== undefined
               ? this.tables.typing.lower(pr.left)
@@ -5918,7 +5924,13 @@ class Checker
             : undefined;
           predicates.push([
             k,
-            { ...pr, left, said, type: this.tables.typing.lower(pr.type) },
+            {
+              ...pr,
+              found,
+              left,
+              said,
+              type: this.tables.typing.lower(pr.type),
+            },
           ]);
         }
       }
@@ -10012,7 +10024,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const key = bindingKey(lId);
     if (!this.state.facts.some((f) => f.has(key))) return;
     this.state.written.push({ local: key, at: at.start });
-    this.drop((k) => k === key, at.start, at.end);
+    this.drop(
+      (k) => k === key || k === saidKey(key) || k === beforeKey(key),
+      at.start,
+      at.end,
+    );
   }
 
   private replacedHere(this: Mut<this>, alias: LocalId, at: Ref<Expr>): void {
@@ -10335,18 +10351,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     yes: boolean,
     no: boolean,
     holds: boolean | undefined,
+    found: Type | undefined,
     left: Type | undefined,
   ): void {
     if (!yes && !no) return;
     if (holds === undefined) {
       // Brands of one base, and patterns, are one value at run time, so a "no" about one is tested
       // only by what it leaves.
-      const kept =
+      const forgets =
         this.cx.tables.typing.holdsBrand(type) ||
-        this.cx.tables.typing.holdsPattern(type)
-          ? left
-          : undefined;
-      this.noteNarrowing(call, { index, type, yes, no, left: kept });
+        this.cx.tables.typing.holdsPattern(type);
+      this.noteNarrowing(call, { index, type, yes, no, found, left, forgets });
       return;
     }
     const arg: Ref<Expr> = call.args[index]!;
@@ -13082,6 +13097,37 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       : undefined;
     if (told !== undefined) this.state.trusted.add(lId);
     return told;
+  }
+
+  // What a narrowed `unknown` may be read as where the type it is narrowed to doesn't fit.
+  alsoRead(this: Mut<this>, e: Ref<Expr>): Type[] {
+    if (e.kind === "member") {
+      const key = this.pathKey(e);
+      return key === undefined ? [] : this.othersOf(key);
+    }
+    if (e.kind !== "ident") return [];
+    const l = this.locals().get(e);
+    return l === undefined ? [] : this.alsoReadLocal(l);
+  }
+
+  private alsoReadLocal(this: Mut<this>, l: LocalId): Type[] {
+    const key = bindingKey(l);
+    if (this.factOf(key) !== undefined) return this.othersOf(key);
+    if (this.narrowed(l) === undefined) return [];
+    return this.outerChecker().alsoReadLocal(this.outsideOf(l) as LocalId);
+  }
+
+  private othersOf(key: string): Type[] {
+    let others: Type[] = [];
+    for (let i = this.state.facts.length; i > 0; i--) {
+      if (!this.state.facts[i - 1]!.has(key)) continue;
+      const said = this.state.facts[i - 1]!.get(saidKey(key));
+      const before = this.state.facts[i - 1]!.get(beforeKey(key));
+      if (said !== undefined) others.push(said);
+      if (before !== undefined) others.push(before);
+      return others;
+    }
+    return others;
   }
 
   // Where a closure gives a variable it captures another member, which a check outside it doesn't

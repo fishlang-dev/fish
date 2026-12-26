@@ -1267,12 +1267,22 @@ export class Coercion<C extends Context> {
       want === undefined ||
       i === undefined ||
       e.props[i]!.kind === "spread" ||
-      !this.typing().holdsRef(want) ||
-      this.ctx.tables().typing.fits(f.type, want)
+      this.ctx.tables().typing.fits(f.type, want) ||
+      !(this.typing().holdsRef(want) || this.readsAs(e.props[i]!, want))
     )
       return { ...f };
     this.lendProp(e.props[i]!, want, message);
     return { ...f, type: want };
+  }
+
+  // Whether a property gives a narrowed `unknown` that may also be read as `want`.
+  private readsAs(this: Mut<this>, p: Ref<ObjectProp>, want: Type): boolean {
+    if (p.kind !== "property") return false;
+    const others = this.ctx.alsoRead(p.value);
+    return others.some((t) => {
+      const to = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      return this.ctx.tables().typing.fits(to, want);
+    });
   }
 
   /** @throws {CompileError} */

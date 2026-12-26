@@ -3934,6 +3934,30 @@ export class Expressions<C extends Context> implements Union<C> {
       : undefined;
   }
 
+  // What a narrowed `unknown` is read as instead where `to` doesn't take the type it is narrowed
+  // to: the type its predicate named, or what it was before, as TypeScript takes it for both.
+  private readOther(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    type: Type,
+    to: Type,
+  ): Type | undefined {
+    if (e.kind !== "ident" && e.kind !== "member") return undefined;
+    if (isRefType(this.typing(), to) && this.typing().rec(to).mutable)
+      return undefined;
+    const wanted = this.pointee(to);
+    const now = this.pointee(type);
+    if (this.ctx.tables().typing.fits(now, wanted)) return undefined;
+    return this.ctx.alsoRead(e).find((t) => {
+      const read = this.pointee(t);
+      return this.ctx.tables().typing.fits(read, wanted);
+    });
+  }
+
+  private pointee(t: Type): Type {
+    return isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+  }
+
   // A value meeting a declared type must fit it. A wider one is copied down to it, except
   // that a fresh object literal may not name extra properties, as in TypeScript.
   /** @throws {CompileError} */
@@ -3958,6 +3982,11 @@ export class Expressions<C extends Context> implements Union<C> {
     message: string,
   ): void {
     let type = given;
+    const other = this.readOther(e, type, to);
+    if (other !== undefined) {
+      this.ctx.types().set(e, other);
+      type = other;
+    }
     const tk = kindOf(this.typing(), to);
     const wants = tk === "ref" ? (to as RefType) : this.typing().optionRef(to);
     if (wants !== undefined && this.typing().rec(wants).mutable)
@@ -4315,7 +4344,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (
       e.kind === "object" &&
       isObjectType(this.typing(), to) &&
-      this.typing().holdsRef(to)
+      (this.typing().holdsRef(to) || !this.ctx.tables().typing.fits(type, to))
     )
       type = this.coercion().lendFields(e, to, message);
     const checking = this.ctx.checking();

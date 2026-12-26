@@ -2278,19 +2278,37 @@ export class StdCalls<H extends CodegenHost> {
       type: wanted,
       unknown: union.unknown === true,
     });
+    // What an `unknown` is read as after a yes may be less than the type, by what checks before left.
+    const unknown = union.unknown === true;
+    let read = held;
+    if (unknown && predicate.found !== undefined) {
+      const found = new Conversions(this.host).pointedAt(predicate.found!);
+      if (found !== wanted) {
+        const among = new Conversions(this.host).holdsWhere(
+          v,
+          whole as UnionType,
+          { by: "gives", type: found, unknown },
+        );
+        read = this.host.temp();
+        this.host.emit(`${read} = and i1 ${held}, ${among}`);
+      }
+    }
     const notHeld = this.host.temp();
-    this.host.emit(`${notHeld} = xor i1 ${held}, true`);
+    this.host.emit(`${notHeld} = xor i1 ${read}, true`);
     let gone = held;
-    if (predicate.left !== undefined) {
+    // A guard may say no to a value of its type, as one for "lo" and "hi" that takes only "hi", so
+    // for an `unknown` a no is wrong only where the value can't be read as what is left.
+    if (
+      predicate.left !== undefined &&
+      (unknown || predicate.forgets === true)
+    ) {
       const rest = new Conversions(this.host).pointedAt(predicate.left!);
       const left = new Conversions(this.host).holdsWhere(
         v,
         whole as UnionType,
-        {
-          by: "left",
-          type: rest,
-          unknown: union.unknown === true,
-        },
+        unknown
+          ? { by: "gives", type: rest, unknown }
+          : { by: "left", type: rest },
       );
       gone = this.host.temp();
       this.host.emit(`${gone} = xor i1 ${left}, true`);

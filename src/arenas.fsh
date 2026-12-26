@@ -394,9 +394,11 @@ export type Narrowing = {
   type: Type;
   yes: boolean;
   no: boolean;
-  // What the argument is read as after a false answer, for a type whose brands or patterns
-  // lowering forgets.
+  // What the argument is read as after a true answer and after a false one, and whether the type has
+  // brands or patterns, which lowering forgets.
+  found?: Type;
   left?: Type;
+  forgets?: boolean;
   // The type as written, for a panic to name a brand lowering forgets.
   said?: string;
   receiver?: { holds: boolean; place: string; held: string };

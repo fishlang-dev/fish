@@ -213,6 +213,7 @@ export interface GuardHost {
     yes: boolean,
     no: boolean,
     holds: boolean | undefined,
+    found: Type | undefined,
     left: Type | undefined,
   ): void;
   // The same for a `this is T` method called on a union of classes, noted on each arm's call.
@@ -259,6 +260,7 @@ export function guard<H extends GuardHost>(
       narrows(facts.yes),
       !proved.asserts && narrows(facts.no),
       holdsNever(facts.yes) ? false : holdsNever(facts.no) ? true : undefined,
+      leftBy(facts.yes),
       leftBy(facts.no),
     );
     return proved.asserts ? { yes: facts.yes, no: new Map() } : facts;
@@ -692,6 +694,34 @@ function split<H extends GuardHost>(
       remaining?.left.slice(),
     );
   }
+  if (
+    test.kind === "fits" &&
+    source === undefined &&
+    p?.kind !== "param" &&
+    declaredUnknown(host, subject, localId)
+  ) {
+    const equal = byValue(host.tables().typing, members, test);
+    // What it reads may be held as another member, so a mutable reference can't point at it.
+    const lent = ref !== undefined ? false : undefined;
+    const said: Type =
+      lent === undefined
+        ? test.type
+        : host.tables().typing.refType(test.type, false);
+    if (equal !== undefined && equal.narrower)
+      left = new Map([
+        [key, readAs(host.tables().typing, equal.left, lent)],
+        [saidKey(key), said],
+        [beforeKey(key), type],
+      ]);
+    // One left as it was is only checked where some code reads it as the predicate's type.
+    else if (equal !== undefined && left.size === 0 && at !== undefined)
+      left = host.needsAnswer(sideOf(at, "yes"))
+        ? new Map([
+            [key, type],
+            [saidKey(key), said],
+          ])
+        : new Map([[suspectKey(key, sideOf(at, "yes")), "void"]]);
+  }
   if (test.kind === "fits" && at !== undefined) {
     // An answer the value's own type rules out leaves it read as before.
     const wrong: Facts = new Map([
@@ -710,6 +740,113 @@ function split<H extends GuardHost>(
       rest = new Map([[suspectKey(key, sideOf(at, "no")), "void"]]);
   }
   return positive ? { yes: left, no: rest } : { yes: rest, no: left };
+}
+
+// Whether a variable or field was declared `unknown`, whatever checks have left of it.
+function declaredUnknown<H extends GuardHost>(
+  host: Mut<H>,
+  subject: Ref<Expr>,
+  localId: LocalId | undefined,
+): boolean {
+  let declared: Type | undefined = undefined;
+  if (localId !== undefined)
+    declared = host.tables().arenas.localOf(localId).type;
+  else if (subject.kind === "member") {
+    const t = host.typeChecked(subject.object);
+    const r = t === undefined ? undefined : host.tables().typing.recOf(t);
+    const holder = r?.kind === "ref" ? r.to : t;
+    if (holder === undefined || typeof holder === "string") return false;
+    const held = host.tables().typing.unfold(holder);
+    if (typeof held === "string") return false;
+    declared = host.tables().typing.field(held, subject.name)?.type;
+  }
+  if (declared === undefined) return false;
+  const r = host.tables().typing.recOf(declared);
+  return host.tables().typing.isUnknown(r?.kind === "ref" ? r.to : declared);
+}
+
+// What a predicate's "yes" leaves of an `unknown` that checks before left as `members`, where some
+// of it may equal one of the predicate's literals, numbers or strings without being its type, as a
+// `number` may be a `Code`, and whether that is less than before. An `unknown` is read, and the
+// answer checked, by value.
+function byValue(
+  typing: Mut<Typing>,
+  members: Ref<Type[]>,
+  test: Ref<Test>,
+): { left: Type[]; narrower: boolean } | undefined {
+  if (test.kind !== "fits") return undefined;
+  const wanted = membersOf(typing, test.type);
+  let left: Type[] = [];
+  let narrower = false;
+  let fewer = false;
+  let found = false;
+  // A string alone stays one, as an enum's member has none of a string's methods.
+  let alone = true;
+  for (const m of members) if (typing.fits(m, test.type)) alone = false;
+  let branded = false;
+  for (const w of wanted)
+    if (typing.kindOf(w) === "brand" && isNumeric(typing.lower(w)))
+      branded = true;
+  for (const m of members) {
+    if (typing.fits(m, test.type)) {
+      if (!left.includes(m)) left.push(m);
+      continue;
+    }
+    if (typing.kindOf(m) === "param") continue;
+    // A number is held as its brands are, so it may be any of them, and is still a number.
+    if (
+      branded &&
+      isNumeric(typing.lower(m)) &&
+      typing.kindOf(m) !== "literal"
+    ) {
+      found = true;
+      narrower = true;
+      left.push(m);
+      continue;
+    }
+    let ruledOut = true;
+    for (const w of wanted) {
+      // A brand that is a member already is the one meant, not a literal beside it.
+      const kept = typing.kindOf(w) === "brand" && members.includes(w);
+      if (kept && typing.kindOf(m) === "literal") continue;
+      const x = equalIn(typing, m, w, alone);
+      if (x === undefined) continue;
+      found = true;
+      ruledOut = false;
+      if (x !== m || !alone || category(typing, m) === "number")
+        narrower = true;
+      if (!left.includes(x)) left.push(x);
+    }
+    if (ruledOut) fewer = true;
+  }
+  // A string left as one is read as before, so that it may still be compared with a member.
+  if (fewer && !left.includes("string")) narrower = true;
+  return found ? { left, narrower } : undefined;
+}
+
+// What a value of type `m` that is also a `w`, a literal, a number or a string, is read as, or
+// undefined where none may be both. A string stays one where `alone` says so.
+function equalIn(
+  typing: Mut<Typing>,
+  m: Type,
+  w: Type,
+  alone: boolean,
+): Type | undefined {
+  if (typing.kindOf(w) === "param") return undefined;
+  const kind = category(typing, w);
+  if (category(typing, m) !== kind) return undefined;
+  const x = typing.recOf(m);
+  const y = typing.recOf(w);
+  const number = isNumeric(typing.lower(m));
+  if (y?.kind === "literal") {
+    if (x?.kind === "literal") return x.value === y.value ? w : undefined;
+    return number || !alone ? w : m;
+  }
+  // Brands and patterns of a string are held alike.
+  if (typing.lower(w) === "string")
+    return x?.kind === "literal" || alone ? m : w;
+  if (!isNumeric(typing.lower(w))) return undefined;
+  return isNumeric(m) ? w : number || x?.kind === "literal" ? m : undefined;
 }
 
 // Whether no value of these members is a value of the predicate's type, whatever it answers: none
@@ -865,6 +1002,13 @@ const definedKey = (key: string): string => `${key}.=`;
 const argumentKey = (key: string): string => `${key}.&`;
 const restKey = (key: string): string => `${key}.%`;
 const suspectKey = (key: string, side: string): string => `${key}.?${side}`;
+// What an `unknown` may be read as where the type it is narrowed to doesn't fit: the type the
+// predicate that narrowed it named, and what it was read as before. Each tells of the value only
+// beside the fact they were noted with.
+export const saidKey = (key: string): string => `${key}.^`;
+export const beforeKey = (key: string): string => `${key}.~`;
+const isOther = (key: string): boolean =>
+  key.endsWith(".^") || key.endsWith(".~");
 
 // One answer of the type predicate called at `at`.
 export const sideOf = (at: usize, answer: "yes" | "no"): string =>
@@ -884,7 +1028,7 @@ export function suspectOf(key: string): string | undefined {
 function leftBy(facts: Ref<Facts>): Type | undefined {
   for (const [k, t] of facts)
     if (
-      ![".!", ".=", ".&", ".%"].some((m) => k.endsWith(m)) &&
+      ![".!", ".=", ".&", ".%", ".^", ".~"].some((m) => k.endsWith(m)) &&
       !k.includes(".?")
     )
       return t;
@@ -1381,6 +1525,7 @@ function nothing(): Guard {
 export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
   let out: Facts = new Map([...x, ...y]);
   for (const [key, t] of x) {
+    if (isOther(key)) continue;
     const other = y.get(key);
     if (other !== undefined && key.endsWith(".&")) continue;
     // Either fact alone holds; a reference's members are left as the first check gave them,
@@ -1410,6 +1555,9 @@ export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
     if (both === undefined) out.delete(key);
     else out.set(key, both);
   }
+  for (const key of [...out.keys()])
+    if (isOther(key) && x.has(key.slice(0, -2)) && y.has(key.slice(0, -2)))
+      out.delete(key);
   return out;
 }
 
@@ -1523,6 +1671,7 @@ function after(typing: Mut<Typing>, ran: Ref<Facts>, right: Ref<Facts>): Facts {
 
 function both(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
   let out: Facts = new Map([...x, ...y]);
+  dropOthers(out, x, y);
   for (const [key, t] of x) {
     const other = y.get(key);
     const lent = other === undefined ? undefined : lentBoth(typing, t, other);
@@ -1535,6 +1684,12 @@ function both(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
       out.set(definedKey(key), r?.kind === "ref" ? r.to : other);
   }
   return out;
+}
+
+// Drops what `x` said a value may also be read as where `y` narrowed it again.
+function dropOthers(out: Mut<Facts>, x: Ref<Facts>, y: Ref<Facts>): void {
+  for (const key of x.keys())
+    if (isOther(key) && y.has(key.slice(0, -2)) && !y.has(key)) out.delete(key);
 }
 
 // Whether a predicate's answer about the value under `key` is in doubt.

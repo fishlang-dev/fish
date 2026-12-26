@@ -1107,7 +1107,7 @@ export type Wanted =
   | { by: "key"; test: usize }
   | { by: "present" }
   | { by: "gives"; type: Type; unknown: boolean }
-  | { by: "left"; type: Type; unknown: boolean };
+  | { by: "left"; type: Type };
 
 // A branch per member of a union, each giving its result to the `phi` where the branches join:
 // `incoming` holds each value with the block it comes from, the switch's own block first, for
@@ -1195,13 +1195,39 @@ export class Conversions<H extends Slots> {
       return category(this.host.tables.typing, m) === w.name;
     if (w.by === "key") return this.verdict(w.test, m) === "yes";
     if (w.by === "present") return m !== "null";
-    if (w.by === "left") {
-      const is = this.leftIn(m, w.type);
-      if (is || !w.unknown) return is;
-    }
-    return w.unknown
-      ? this.host.tables.typing.unknownGives(m, w.type)
-      : this.host.tables.typing.fits(m, w.type);
+    if (w.by === "left") return this.leftIn(m, w.type);
+    if (!w.unknown) return this.host.tables.typing.fits(m, w.type);
+    return (
+      this.host.tables.typing.unknownGives(m, w.type) ||
+      (this.kindOf(m) === "literal" && this.literalsFor(m, w.type).length > 0)
+    );
+  }
+
+  // The enum members and other literals of `type` that a value held as `m` may equal, where `m`
+  // itself isn't one of its members: an `unknown` holds an enum's member as its string once the
+  // program puts any string in one, and a union may hold it as the base of a brand beside it.
+  private literalsFor(this: Mut<this>, m: Type, type: Type): Type[] {
+    const literals = this.isUnion(type) ? this.membersOf(type) : [type];
+    if (literals.includes(m)) return [];
+    const known = this.kindOf(m) === "literal";
+    const kind = category(this.host.tables.typing, m);
+    let equal: Type[] = [];
+    for (const l of literals)
+      if (
+        this.kindOf(l) === "literal" &&
+        category(this.host.tables.typing, l) === kind &&
+        (!known || this.sameLiteral(l, m))
+      )
+        equal.push(l);
+    return equal;
+  }
+
+  // Whether a value held as `m` equals the literal `l`.
+  private isLiteral(this: Mut<this>, v: string, m: Type, l: Type): string {
+    if (!isNumeric(m)) return this.equals(v, m, "zeroinitializer", l);
+    const value = literalOf(this.host.tables.typing, l)!;
+    const plain = this.host.tables.typing.plainOf(l);
+    return this.sameNumber(v, m, value, plain);
   }
 
   // A type with each reference in it, alone or as a union's member, read as what it points to.
@@ -1235,21 +1261,7 @@ export class Conversions<H extends Slots> {
   // The number literals of `type` that a value held as the number `m` is told by its value to be:
   // a brand of `number` beside a number enum may hold one of the enum's members.
   private valuedIn(this: Mut<this>, m: Type, type: Type): Type[] {
-    if (!isNumeric(m)) return [];
-    const members = this.isUnion(type) ? this.membersOf(type) : [type];
-    if (members.includes(m)) return [];
-    return members.filter(
-      (t) =>
-        this.kindOf(t) === "literal" &&
-        isNumeric(this.host.tables.typing.plainOf(t)),
-    );
-  }
-
-  // Whether `x`, a number held as `m`, is the number literal `literal`.
-  private isNumber(this: Mut<this>, x: string, m: Type, literal: Type): string {
-    const value = literalOf(this.host.tables.typing, literal)!;
-    const plain = this.host.tables.typing.plainOf(literal);
-    return this.sameNumber(x, m, value, plain);
+    return isNumeric(m) ? this.literalsFor(m, type) : [];
   }
 
   // Lowers `typeof x === "name"`, `x instanceof Map` and `Array.isArray(x)`, or `x === v` with
@@ -1808,15 +1820,12 @@ export class Conversions<H extends Slots> {
   fromUnknown(this: Mut<this>, v: string, from: UnionType, to: Type): string {
     const members = this.membersOf(from);
     let held: Type[] = [];
-    let valued: Type[][] = [];
-    for (const m of members) {
-      const gives = this.host.tables.typing.unknownGives(m, to);
-      let literals: Type[] = [];
-      if (!gives) literals = this.valuedIn(m, to);
-      if (!gives && literals.length === 0) continue;
-      held.push(m);
-      valued.push(literals);
-    }
+    for (const m of members)
+      if (
+        this.host.tables.typing.unknownGives(m, to) ||
+        this.literalsFor(m, to).length > 0
+      )
+        held.push(m);
     if (held.length === 1 && held[0] === to) return this.payload(v, from, to);
     const result = this.host.alloca(this.ll(to));
     const tag = this.host.temp();
@@ -1835,9 +1844,12 @@ export class Conversions<H extends Slots> {
         this.isUnion(to) &&
         this.host.tables.typing.membersFor(member, to as UnionType).length > 0;
       const plain = this.host.tables.typing.plainOf(member);
+      let literals: Type[] = [];
+      if (!this.host.tables.typing.unknownGives(member, to))
+        literals = this.literalsFor(member, to);
       let made: string;
-      if (valued[i]!.length > 0)
-        made = this.asLiteral(part, member, valued[i]!, to as UnionType);
+      if (literals.length > 0)
+        made = this.asLiteral(part, member, literals, to);
       else if (isNumeric(plain) && plain !== "f64" && !kept) {
         const held = this.convert(part, member, plain);
         const double = this.asDouble(held, plain);
@@ -1929,7 +1941,7 @@ export class Conversions<H extends Slots> {
       const tagged = this.holds(v, union, [m]);
       const x = this.payload(v, union, m);
       for (const t of literals) {
-        const equal = this.isNumber(x, m, t);
+        const equal = this.isLiteral(x, m, t);
         const both = this.host.temp();
         const next = this.host.temp();
         this.host.emit(`${both} = and i1 ${tagged}, ${equal}`);
@@ -1962,7 +1974,18 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${inside} = load ${this.ll(to)}, ptr ${v}`);
       return this.holdsWhere(inside, to, wanted);
     }
-    if (!this.isUnion(type)) return String(this.wants(wanted, type));
+    if (!this.isUnion(type)) {
+      let held = String(this.wants(wanted, type));
+      if (held === "true" || wanted.by !== "gives" || !wanted.unknown)
+        return held;
+      for (const l of this.literalsFor(type, wanted.type)) {
+        const is = this.isLiteral(v, type, l);
+        const either = this.host.temp();
+        this.host.emit(`${either} = or i1 ${held}, ${is}`);
+        held = either;
+      }
+      return held;
+    }
     const members = this.membersOf(type);
     let nested: Type[] = [];
     let plain: Type[] = [];
@@ -1970,9 +1993,15 @@ export class Conversions<H extends Slots> {
       if (this.mixed(m, wanted) || (predicate && this.refTo(m) !== undefined))
         nested.push(m);
       else if (this.wants(wanted, m)) plain.push(m);
+      else if (
+        wanted.by === "gives" &&
+        wanted.unknown &&
+        this.literalsFor(m, wanted.type).length > 0
+      )
+        nested.push(m);
     }
     let direct = this.holds(v, type as UnionType, plain);
-    if (wanted.by === "left" || wanted.by === "gives") {
+    if (wanted.by === "left" || (wanted.by === "gives" && !wanted.unknown)) {
       const asked = wanted.type;
       const others = members.filter((m) => !plain.includes(m));
       direct = this.orValued(v, type as UnionType, others, asked, direct);
@@ -2845,28 +2874,24 @@ export class Conversions<H extends Slots> {
     return out;
   }
 
-  // `x`, a number held as `m` that a check found to be one of `literals`, as that member of `to`.
+  // `x`, held as `m` and found by a check to be one of `literals`, as that one in `to`.
   private asLiteral(
     this: Mut<this>,
     x: string,
     m: Type,
     literals: Ref<Type[]>,
-    to: UnionType,
+    to: Type,
   ): string {
-    const targets = this.membersOf(to);
-    let tag = `${targets.indexOf(literals[0]!)}`;
-    for (const t of literals.slice(1)) {
-      const equal = this.isNumber(x, m, t);
+    let made = this.convert("zeroinitializer", literals[0]!, to);
+    for (const l of literals.slice(1)) {
+      const is = this.isLiteral(x, m, l);
+      const into = this.convert("zeroinitializer", l, to);
       const next = this.host.temp();
       this.host.emit(
-        `${next} = select i1 ${equal}, i32 ${targets.indexOf(t)}, i32 ${tag}`,
+        `${next} = select i1 ${is}, ${this.ll(to)} ${into}, ${this.ll(to)} ${made}`,
       );
-      tag = next;
+      made = next;
     }
-    const made = this.host.temp();
-    this.host.emit(
-      `${made} = insertvalue ${this.ll(to)} zeroinitializer, i32 ${tag}, 0`,
-    );
     return made;
   }
 

@@ -607,3 +607,421 @@ function main() {
   console.log(answers(), answers() === made)
 }
 // expect: true false true false true false true false true
+
+// case: unknown_type_enum_guard
+// A guard for an enum takes its members and the plain values equal to them, each read as the member.
+enum Level { Low = "low", High = "high" }
+enum Code { Ok = 1, Lost = -2 }
+enum Only { One = "one" }
+enum Mixed { Text = "text", Five = 5 }
+function joined(a: string, b: string): string { return a + b }
+function isLevel(v: Ref<unknown>): v is Level { return v === "low" || v === "high" }
+function isCode(v: Ref<unknown>): v is Code { return v === 1 || v === -2 }
+function isOnly(v: Ref<unknown>): v is Only { return v === "one" }
+function isMixed(v: Ref<unknown>): v is Mixed { return v === "text" || v === 5 }
+function isLetter(v: Ref<unknown>): v is "a" | "b" { return v === "a" || v === "b" }
+function isAny(v: Ref<unknown>): v is Level | Code | null { return v === null || isLevel(v) || isCode(v) }
+function mustBe(v: Ref<unknown>): asserts v is Level throws Error {
+  if (!isLevel(v)) throw new Error("not a level")
+}
+function level(l: Level): string {
+  switch (l) {
+    case Level.Low: return "Low"
+    case Level.High: return "High"
+  }
+}
+function name(v: Ref<unknown>): string {
+  let out: string[] = []
+  if (isLevel(v)) out.push(level(v))
+  if (isCode(v)) out.push(v === Code.Ok ? "Ok" : "Lost")
+  if (isOnly(v)) out.push("Only " + v)
+  if (isMixed(v)) out.push(v === Mixed.Text ? "Text" : "Five")
+  if (isLetter(v)) out.push(v === "a" ? "first" : "second")
+  if (isAny(v)) out.push(v === null ? "null" : typeof v === "string" ? "any " + v : `any ${v}`)
+  return out.length === 0 ? "none" : out.join(", ")
+}
+function kept(v: unknown): Level {
+  return isLevel(v) ? v : Level.Low
+}
+function main() {
+  const texts: unknown[] = [joined("lo", "w"), joined("hi", "gh"), "one", "text", "b", "other", Level.High, Only.One]
+  for (const t of texts) console.log(name(t))
+  const numbers: unknown[] = [1, -2.0, 5 as u8, 2.5, Code.Lost, Mixed.Five, true, null]
+  for (const n of numbers) console.log(name(n))
+  console.log(level(kept(joined("hi", "gh"))), level(kept("other")))
+  const v: unknown = joined("hi", "gh")
+  try {
+    mustBe(v)
+    console.log(level(v))
+  } catch (e) {
+    console.log(e.message)
+  }
+}
+// expect: Low, any low
+// expect: High, any high
+// expect: Only one
+// expect: Text
+// expect: second
+// expect: none
+// expect: High, any high
+// expect: Only one
+// expect: Ok, any 1
+// expect: Lost, any -2
+// expect: Five
+// expect: none
+// expect: Lost, any -2
+// expect: Five
+// expect: none
+// expect: null
+// expect: High Low
+// expect: High
+// case: unknown_type_enum_guard_beside_string
+// Whether any string is put in an unknown elsewhere doesn't change what a guard says.
+enum Level { Low = "low", High = "high" }
+function isLevel(v: Ref<unknown>): v is Level { return v === Level.Low || v === Level.High }
+function show(v: Ref<unknown>): string { return isLevel(v) ? "level " + v : "other" }
+function main() {
+  console.log(show(Level.High), show("high"), show("x"))
+}
+// expect: level high level high other
+// case: unknown_type_enum_guard_other_enum
+// An enum's member equal to another enum's is accepted as its string would be.
+enum Level { Low = "low", High = "high" }
+enum Heat { Cold = "cold", High = "high" }
+function isLevel(v: Ref<unknown>): v is Level { return v === "low" || v === "high" }
+function show(v: Ref<unknown>): string { return isLevel(v) ? (v === Level.High ? "High" : "Low") : "other" }
+function main() {
+  console.log(show(Heat.High), show(Heat.Cold), show(Level.Low))
+}
+// expect: High other Low
+// case: unknown_type_enum_guard_lies
+enum Level { Low = "low", High = "high" }
+function isLevel(v: Ref<unknown>): v is Level { return typeof v === "string" }
+function main() {
+  const v: unknown = "medium"
+  if (isLevel(v)) console.log(v)
+}
+// panic: the type predicate 'isLevel' said 'v' is 'Level', but it holds a 'string'
+// case: unknown_type_enum_guard_lies_number
+enum Code { Ok = 1, Lost = 2 }
+function isCode(v: Ref<unknown>): v is Code { return typeof v === "number" }
+function main() {
+  const v: unknown = 1.5
+  if (isCode(v)) console.log(v)
+}
+// panic: the type predicate 'isCode' said 'v' is 'Code', but it holds a 'number'
+// case: unknown_type_enum_guard_narrow_no
+// A guard may say no to a member of its type, and the value reads as what was left before it.
+enum Level { Low = "low", High = "high" }
+function isUrgent(v: Ref<unknown>): v is Level { return v === "high" }
+function isPlain(v: Ref<unknown>): v is string | number {
+  return typeof v === "string" || typeof v === "number"
+}
+function byTypeof(v: Ref<unknown>): string {
+  if (typeof v === "string" || typeof v === "number") {
+    if (isUrgent(v)) return "urgent"
+    return typeof v === "string" ? "text " + v : `number ${v}`
+  }
+  return "neither"
+}
+function byGuard(v: Ref<unknown>): string {
+  if (!isPlain(v)) return "neither"
+  if (!isUrgent(v)) return typeof v === "string" ? "text " + v : `number ${v}`
+  return "urgent"
+}
+function main() {
+  const values: unknown[] = ["low", "high", "other", 3, Level.Low, null]
+  for (const v of values) console.log(byTypeof(v), "|", byGuard(v))
+}
+// expect: text low | text low
+// expect: urgent | urgent
+// expect: text other | text other
+// expect: number 3 | number 3
+// expect: text low | text low
+// expect: neither | neither
+// case: unknown_type_enum_guard_wrong_no
+// A wrong no leaves only the other enum, which the value is none of.
+enum Level { Low = "low", High = "high" }
+enum Code { Ok = 1, Lost = 2 }
+function isEither(v: Ref<unknown>): v is Level | Code { return true }
+function isLevel(v: Ref<unknown>): v is Level { return v === "high" }
+function main() {
+  const v: unknown = "low"
+  if (isEither(v) && !isLevel(v)) console.log(v)
+}
+// panic: the type predicate 'isLevel' said 'v' is not 'Level', but it holds a 'string'
+// case: unknown_type_enum_guard_no_leaves_enum
+// What a guard for a branded string leaves is checked by its value too.
+enum Level { Low = "low", High = "high" }
+type Id = string & { readonly __brand: "Id" }
+function isLevelOrId(v: Ref<unknown>): v is Level | Id { return typeof v === "string" }
+function isId(v: Ref<unknown>): v is Id { return typeof v === "string" && v.length > 5 }
+function show(v: Ref<unknown>): void {
+  if (isLevelOrId(v)) {
+    if (isId(v)) console.log("id")
+    else console.log("level", v)
+  }
+}
+function main() {
+  show("longer")
+  show("high")
+  show("zz")
+}
+// expect: id
+// expect: level high
+// panic: the type predicate 'isId' said 'v' is not 'string & { __brand: "Id" }', but it holds a 'string'
+// case: unknown_type_number_guard_after_enum
+// A number enum's member is a number too, so a later check for one leaves it as it was.
+enum Level { Low = "low", High = "high" }
+enum Code { Ok = 1, Lost = 2 }
+function isEither(v: Ref<unknown>): v is Level | Code {
+  return v === "low" || v === "high" || v === 1 || v === 2
+}
+function isPlain(v: Ref<unknown>): v is string | number {
+  return typeof v === "string" || typeof v === "number"
+}
+function show(v: Ref<unknown>): void {
+  if (isEither(v) && isPlain(v)) console.log(v, v === Code.Lost)
+}
+function main() {
+  show("high")
+  show(1)
+  show(Code.Lost)
+}
+// expect: high false
+// expect: 1 false
+// expect: 2 true
+// case: unknown_type_enum_guard_reads_less
+// After the first guard, a wrong yes from the second would read what is left as a Code.
+enum Level { Low = "low", High = "high" }
+enum Code { Ok = 1, Lost = 2 }
+function isNumber(v: Ref<unknown>): v is number { return typeof v === "number" }
+function isEither(v: Ref<unknown>): v is Level | Code { return true }
+function main() {
+  const values: unknown[] = [2, 7]
+  for (const v of values) if (isNumber(v) && isEither(v)) console.log(v === Code.Lost)
+}
+// expect: true
+// panic: the type predicate 'isEither' said 'v' is
+// case: unknown_type_number_enum_guard_after_typeof
+// A number left by an earlier check may equal an enum's member or a literal, whatever kind of
+// number it is held as.
+enum Code { Below = -1, Ok = 1, Lost = 300 }
+type Die = 1 | 2 | 3
+function isCode(v: Ref<unknown>): v is Code { return v === -1 || v === 1 || v === 300 }
+function isDie(v: Ref<unknown>): v is Die { return v === 1 || v === 2 || v === 3 }
+function isNumber(v: Ref<unknown>): v is number { return typeof v === "number" }
+function assertDie(v: Ref<unknown>): asserts v is Die throws TypeError {
+  if (!isDie(v)) throw new TypeError("not a die")
+}
+function code(c: Code): string {
+  return c === Code.Below ? "below" : c === Code.Ok ? "ok" : "lost"
+}
+function face(d: Die): string { return d === 1 ? "one" : d === 2 ? "two" : "three" }
+type Box = { value: unknown }
+function byTypeof(v: Ref<unknown>): string {
+  if (typeof v !== "number") return "-"
+  if (isCode(v)) return code(v)
+  return isDie(v) ? face(v) : `${v}`
+}
+function byGuard(v: Ref<unknown>): string { return isNumber(v) && isCode(v) ? code(v) : "-" }
+function among(v: Ref<unknown>): string {
+  if (typeof v === "string" || typeof v === "number") return isDie(v) ? face(v) : "no die"
+  return "-"
+}
+function ofField(b: Ref<Box>): string {
+  return typeof b.value === "number" && isDie(b.value) ? face(b.value) : "-"
+}
+function asserted(v: Ref<unknown>): string {
+  try {
+    if (typeof v === "number") {
+      assertDie(v)
+      return face(v)
+    }
+  } catch (e) {
+    return "threw"
+  }
+  return "-"
+}
+function main() {
+  const values: unknown[] = [-1, 1, 300, 2.0, 2.5, 7, "1", null, Code.Ok, 3 as u8, 300 as i16, 1 as i32, 2 as f32]
+  for (const v of values) {
+    const box: Box = { value: v.clone() }
+    console.log(byTypeof(v), byGuard(v), among(v), ofField(box), asserted(v))
+  }
+}
+// expect: below below no die - threw
+// expect: ok ok one one one
+// expect: lost lost no die - threw
+// expect: two - two two two
+// expect: 2.5 - no die - threw
+// expect: 7 - no die - threw
+// expect: - - no die - -
+// expect: - - - - -
+// expect: ok ok one one one
+// expect: three - three three three
+// expect: lost lost no die - threw
+// expect: ok ok one one one
+// expect: two - two two two
+// case: unknown_type_number_enum_guard_after_typeof_lies
+// A wrong yes still panics for a number that is no member, even one between two members.
+enum Code { Ok = 1, Lost = 2 }
+function isCode(v: Ref<unknown>): v is Code { return typeof v === "number" }
+function main() {
+  const values: unknown[] = [2, 1.5]
+  for (const v of values) if (typeof v === "number" && isCode(v)) console.log(v === Code.Lost)
+}
+// expect: true
+// panic: the type predicate 'isCode' said 'v' is 'Code', but it holds a 'number'
+// case: unknown_type_overlapping_enum_guards
+// Members of two enums with one value are each read as the enum asked about last.
+enum Level { Low = "low", High = "high" }
+enum Heat { Hot = "high", Up = "up" }
+function isLevel(v: Ref<unknown>): v is Level { return v === "low" || v === "high" }
+function isHeat(v: Ref<unknown>): v is Heat { return v === "high" || v === "up" }
+function heat(h: Heat): string { return h === Heat.Hot ? "hot" : "up" }
+function level(l: Level): string { return l === Level.High ? "high" : "low" }
+function show(v: Ref<unknown>): string {
+  if (isLevel(v)) return isHeat(v) ? heat(v) : level(v)
+  return "neither"
+}
+function main() {
+  const values: unknown[] = ["low", "high", "up", Level.High, Heat.Hot, 3]
+  for (const v of values) console.log(show(v))
+}
+// expect: low
+// expect: hot
+// expect: neither
+// expect: hot
+// expect: hot
+// expect: neither
+// case: number_enum_guard_on_a_number
+// A plain number a guard says is a member stays a number.
+enum Code { Ok = 1, Lost = 2 }
+function isCode(v: Ref<unknown>): v is Code { return v === 1 || v === 2 }
+function main() {
+  const values = [1.0, 1.5, 2.0]
+  for (const v of values) console.log(isCode(v) ? `code ${v}` : `number ${v}`)
+  const lost: number = 2
+  if (isCode(lost)) console.log(lost + 1)
+}
+// expect: code 1
+// expect: number 1.5
+// expect: code 2
+// expect: 3
+// case: unknown_type_guards_with_unions
+// What two guards agree on is read as either's type, whichever the code that uses it takes.
+enum Level { Low = "low", High = "high" }
+enum Heat { Hot = "high", Up = "up" }
+enum Code { Ok = 1, Lost = 2 }
+type Port = number & { readonly __brand: "Port" }
+function isLevel(v: Ref<unknown>): v is Level { return v === "low" || v === "high" }
+function isHeat(v: Ref<unknown>): v is Heat { return v === "high" || v === "up" }
+function isCode(v: Ref<unknown>): v is Code { return v === 1 || v === 2 }
+function isPortOrCode(v: Ref<unknown>): v is Port | Code { return typeof v === "number" }
+function isTextOrNull(v: Ref<unknown>): v is string | null { return v === null || typeof v === "string" }
+function isLevelOrNull(v: Ref<unknown>): v is Level | null { return v === null || isLevel(v) }
+function code(c: Code): string { return c === Code.Lost ? "lost" : "ok" }
+function level(l: Ref<Level | null>): string {
+  return l === null ? "null" : l === Level.High ? "high" : "low"
+}
+function heat(h: Heat): string { return h === Heat.Hot ? "hot" : "up" }
+function text(s: string): string { return s.toUpperCase() }
+type Reply = { code: unknown }
+function ofField(r: Ref<Reply>): string {
+  if (isPortOrCode(r.code)) return isCode(r.code) ? code(r.code) : "port"
+  return "-"
+}
+function ofUnion(v: Ref<unknown>): string {
+  if (isTextOrNull(v)) return isLevelOrNull(v) ? level(v) : "other"
+  return "-"
+}
+function ofString(v: Ref<unknown>): string {
+  if (typeof v === "string" && isLevel(v)) return `${level(v)} ${v.length} ${text(v)}`
+  return "-"
+}
+function ofBoth(v: Ref<unknown>): string {
+  return isLevel(v) && isHeat(v) ? `${level(v)} ${heat(v)}` : "-"
+}
+function main() {
+  const values: unknown[] = ["low", "high", "up", null, 1, 2, 8080, Level.High, Heat.Hot, Code.Lost, 443 as Port]
+  for (const v of values) {
+    const reply: Reply = { code: v.clone() }
+    console.log(ofField(reply), "|", ofUnion(v), "|", ofString(v), "|", ofBoth(v))
+  }
+}
+// expect: - | low | low 3 LOW | -
+// expect: - | high | high 4 HIGH | high hot
+// expect: - | other | - | -
+// expect: - | null | - | -
+// expect: ok | - | - | -
+// expect: lost | - | - | -
+// expect: port | - | - | -
+// expect: - | high | high 4 HIGH | high hot
+// expect: - | high | high 4 HIGH | high hot
+// expect: lost | - | - | -
+// expect: port | - | - | -
+// case: unknown_type_branded_number_guards_after_number
+// A number a guard says is a branded one, or an enum's member, or null, is still a number.
+enum Code { Ok = 1, Lost = 2 }
+type Port = number & { readonly __brand: "Port" }
+function isPort(v: Ref<unknown>): v is Port { return typeof v === "number" && v > 1 }
+function isPortOrCode(v: Ref<unknown>): v is Port | Code { return typeof v === "number" }
+function isPortOrNull(v: Ref<unknown>): v is Port | null { return v === null || typeof v === "number" }
+function isCode(v: Ref<unknown>): v is Code { return v === 1 || v === 2 }
+function port(p: Port): string { return `port ${p}` }
+function twice(n: number): number { return n * 2 }
+function either(v: Ref<Port | null>): string { return v === null ? "null" : `port ${v}` }
+function main() {
+  const values: unknown[] = [1, 2.5, Code.Lost, 443 as Port, 2 as u8, null]
+  for (const v of values) {
+    if (typeof v === "number" && isPort(v)) console.log(port(v), twice(v))
+    if (typeof v === "number" && isPortOrCode(v)) console.log(twice(v))
+    if (typeof v === "number" && isPortOrNull(v)) console.log(either(v))
+    if (isCode(v) && isPortOrNull(v)) console.log("code", either(v))
+  }
+}
+// expect: 2
+// expect: port 1
+// expect: code port 1
+// expect: port 2.5 5
+// expect: 5
+// expect: port 2.5
+// expect: port 2 4
+// expect: 4
+// expect: port 2
+// expect: code port 2
+// expect: port 443 886
+// expect: 886
+// expect: port 443
+// expect: port 2 4
+// expect: 4
+// expect: port 2
+// expect: code port 2
+// case: unknown_type_string_enum_guard_after_typeof_lies
+// A string a guard wrongly says is a member is caught where it is used as one.
+enum Level { Low = "low", High = "high" }
+function isLevel(v: Ref<unknown>): v is Level { return typeof v === "string" }
+function length(v: Ref<unknown>): usize { return typeof v === "string" && isLevel(v) ? v.length : 0 }
+function level(l: Level): string { return l === Level.High ? "high" : "low" }
+function name(v: Ref<unknown>): string { return typeof v === "string" && isLevel(v) ? level(v) : "-" }
+function main() {
+  console.log(length("other"), name("high"))
+  console.log(name("other"))
+}
+// expect: 5 high
+// panic: the type predicate 'isLevel' said 'v' is 'Level', but it holds a 'string'
+// case: unknown_type_guard_forgotten_on_assignment
+// Another value assigned to the variable is read as neither guard's type.
+enum Level { Low = "low", High = "high" }
+function isLevel(v: Ref<unknown>): v is Level { return v === "low" || v === "high" }
+function level(l: Level): string { return l === Level.High ? "high" : "low" }
+function main() {
+  let v: unknown = "low"
+  if (typeof v === "string" && isLevel(v)) {
+    console.log(level(v))
+    v = "other"
+    console.log(level(v))
+  }
+}
+// error: is not assignable to parameter of type 'Level'
