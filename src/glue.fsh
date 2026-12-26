@@ -26,6 +26,7 @@ import { formatPlan, printStream } from "./context.fsh";
 import { Printer, plain } from "./runtime.fsh";
 import {
   AWAITING,
+  PINNED,
   UNWINDING,
   type CodegenHost,
   FARG,
@@ -364,6 +365,12 @@ export class Glue<H extends CodegenHost> {
             ? this.statements().closeDropped(type as GeneratorType)
             : "%v";
       inPlace = indirect && whole === "%v";
+      if (kind === "copy" && r.kind === "generator") {
+        const state = this.host.temp();
+        if (inPlace) this.host.emit(`${state} = load i32, ptr %v.at`);
+        else this.host.emit(`${state} = extractvalue ${t} %v, 0`);
+        this.refusePinned(state);
+      }
       const unwinds = kind === "drop" && this.host.moveOnly(type);
       if (unwinds) this.dropEach(type, whole, inPlace);
       const parts =
@@ -445,6 +452,20 @@ export class Glue<H extends CodegenHost> {
     this.host.startBlock(done);
   }
 
+  // In a generator's copy: panics when it is paused where it holds a reference into what it owns,
+  // which the copy's would still lead into the original.
+  private refusePinned(this: Mut<this>, state: string): void {
+    const pinned = this.host.temp();
+    const [fail, go] = [this.host.label(), this.host.label()];
+    this.host.emit(`${pinned} = icmp sge i32 ${state}, ${PINNED}`);
+    this.host.emit(`br i1 ${pinned}, label %${fail}, label %${go}`);
+    this.host.startBlock(fail);
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString("panicked while copying a generator:\nit is paused at a 'yield' where it still uses a reference into an array, a Map or another value of its own, as inside a 'for...of' over one, so it can't be copied; move it instead, or copy it before it starts or once it is past that\n")})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(go);
+  }
+
   // A copy of the async generator `%v`, in a frame of its own: its next resume moves the references
   // it holds into the frame it was copied from. One paused at an `await` holds the future it awaits,
   // which may point into that frame from anywhere, so it can't be copied.
@@ -474,6 +495,7 @@ export class Glue<H extends CodegenHost> {
     this.transfers().unwinding(line);
     this.host.emit("unreachable");
     this.host.startBlock(go);
+    this.refusePinned(state);
     const size = this.host.sizeOf(t);
     this.host.emit(`${block} = call ptr @fsh_rt_alloc(i64 ${size})`);
     this.host.intrinsics.add(

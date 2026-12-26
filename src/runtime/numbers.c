@@ -520,7 +520,7 @@ static fsh_big *fsh_big_trim(fsh_big *b, int negative) {
 
 // A count below zero marks a constant the compiler made, never counted or freed.
 void fsh_rt_big_retain(fsh_big *b) {
-  if (__atomic_load_n(&b->count, __ATOMIC_RELAXED) >= 0) __atomic_fetch_add(&b->count, 1, __ATOMIC_RELAXED);
+  if (b && __atomic_load_n(&b->count, __ATOMIC_RELAXED) >= 0) __atomic_fetch_add(&b->count, 1, __ATOMIC_RELAXED);
 }
 
 void fsh_rt_big_release(fsh_big *b) {

@@ -154,9 +154,9 @@ import {
   calleeOf,
   crossed,
   crossing,
-  AWAITING,
   CLOSING,
   LEAVING,
+  PINNED,
   THROWING,
   declared,
   definesIn,
@@ -1324,7 +1324,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               this.allocas.push("  %throwing = icmp ne i32 %throwing.bit, 0");
             }
             this.allocas.push(
-              `  %resumed = and i32 %resumed.raw, ${LEAVING - 1}`,
+              `  %resumed = and i32 %resumed.raw, ${PINNED - 1}`,
             );
           } else if (this.futures().closesAtAwaits()) {
             // A cancel at an `await` inside a `try` with a `finally` resumes it with CLOSING, to leave.
@@ -1338,7 +1338,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           } else if (this.tables.typing.heldFrame(this.resuming!.type)) {
             this.allocas.push("  %resumed.raw = load i32, ptr %state");
             this.allocas.push(
-              `  %resumed = and i32 %resumed.raw, ${AWAITING - 1}`,
+              `  %resumed = and i32 %resumed.raw, ${PINNED - 1}`,
             );
           } else this.allocas.push("  %resumed = load i32, ptr %state");
           this.relocateFrame();

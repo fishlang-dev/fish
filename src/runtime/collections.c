@@ -487,7 +487,7 @@ void *fsh_rt_dict_at(fsh_map *m, int64_t *order, int64_t i) {
 }
 
 int64_t fsh_rt_map_used(fsh_map *m) {
-  return m->used;
+  return m ? m->used : 0;
 }
 
 int64_t fsh_rt_map_size(fsh_map *m) {
@@ -525,8 +525,10 @@ void fsh_rt_map_free(fsh_map *m) {
 }
 
 // A copy of the table with its keys and values as bits, for the caller to copy each live one in
-// place; until it does, the copy holds no live entry.
+// place; until it does, the copy holds no live entry. A map not made yet, or moved out of its slot,
+// is null, and so is its copy.
 fsh_map *fsh_rt_map_copy(fsh_map *m) {
+  if (!m) return NULL;
   fsh_map *c = fsh_rt_alloc(sizeof(fsh_map));
   *c = *m;
   c->entries = NULL;

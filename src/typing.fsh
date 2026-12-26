@@ -2010,6 +2010,33 @@ export class Typing {
     return r.kind === "generator" && r.async !== true;
   }
 
+  // Whether a value of the type may own a part a pointer can lead into on the heap: an array's
+  // elements, a Map's entries or a box, say. Nothing points into a string's bytes, and what is
+  // shared stays while any holder does.
+  ownsBuffer(t: Type): boolean {
+    let seen = new TypeSet<Type>();
+    let todo: Type[] = [t];
+    while (todo.length > 0) {
+      const u = todo.pop()!;
+      if (typeof u === "string" || seen.has(u)) continue;
+      seen.add(u);
+      const kind = this.recRef(u).kind;
+      if (
+        kind === "array" ||
+        kind === "map" ||
+        kind === "recursive" ||
+        kind === "dyn" ||
+        kind === "closure" ||
+        kind === "generator" ||
+        kind === "future"
+      )
+        return true;
+      if (kind === "ref" || kind === "shared" || kind === "block") continue;
+      for (const l of this.links(u)) todo.push(l);
+    }
+    return false;
+  }
+
   // Whether a value of the type holds one that only ever moves, a Rust handle or an instance with
   // a disposer: the compiler makes no copy of either.
   holdsMoveOnly(t: Type): boolean {

@@ -9840,6 +9840,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.instance().preempts = stops ? moved.preempts : undefined;
     this.instance().lentAcross =
       moved.lentAcross.size > 0 ? moved.lentAcross : undefined;
+    this.instance().pinned = moved.pinned.size > 0 ? moved.pinned : undefined;
     this.instance().lasting =
       moved.lasting.size > 0 ? moved.lasting : undefined;
     // Only the language server reads where values move, so a build keeps none.
@@ -13105,6 +13106,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     behind: Map<usize, usize>;
     moves: Set<usize>;
     lentAcross: Set<usize>;
+    pinned: Set<usize>;
     lasting: Set<usize>;
     lentOn: Set<string>;
     readsLate: LateReads | undefined;
@@ -13135,6 +13137,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     behind: Map<usize, usize>;
     moves: Set<usize>;
     lentAcross: Set<usize>;
+    pinned: Set<usize>;
     lasting: Set<usize>;
     lentOn: Set<string>;
     readsLate: LateReads | undefined;
