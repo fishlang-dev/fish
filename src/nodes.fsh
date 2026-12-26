@@ -1834,13 +1834,20 @@ export function holdsNode(
   return hit;
 }
 
-// Whether a tree holds an await or a yield, in the functions written in it too.
+// Whether a node waits or yields itself: an `await`, a `yield`, a `for await` loop, or an
+// `await using`, which waits as its block ends.
+export function pausesHere(n: Ref<AnyNode>): boolean {
+  if (n.of === "expr")
+    return (
+      n.node.kind === "yield" ||
+      (n.node.kind === "unary" && n.node.op === "await")
+    );
+  if (n.of !== "stmt") return false;
+  if (n.node.kind === "let") return n.node.keyword === "await using";
+  return (n.node.kind === "forOf" || n.node.kind === "forIn") && n.node.await;
+}
+
+// Whether a tree holds a pause, in the functions written in it too.
 export function holdsPause(at: AnyNode): boolean {
-  return holdsNode(
-    at,
-    (n) =>
-      n.of === "expr" &&
-      (n.node.kind === "yield" ||
-        (n.node.kind === "unary" && n.node.op === "await")),
-  );
+  return holdsNode(at, (n) => pausesHere(n));
 }

@@ -1,5 +1,11 @@
 import type { Expr, Span, Stmt } from "./parser.fsh";
-import { forEachChild, walk, walkWhile, type AnyNode } from "./nodes.fsh";
+import {
+  forEachChild,
+  pausesHere,
+  walk,
+  walkWhile,
+  type AnyNode,
+} from "./nodes.fsh";
 import { innerOf, partOf } from "./places.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 import { assignedIn, namesOwn } from "./flow.fsh";
@@ -145,11 +151,14 @@ function pausesInside(e: Ref<Expr>): boolean {
   let found = false;
   walkWhile({ of: "expr", node: e }, (n) => {
     if (n.of === "stmt" && n.node.kind === "function") return false;
-    if (n.of !== "expr") return !found;
-    const kind = n.node.kind;
-    if (kind === "arrow" || kind === "function" || kind === "class")
+    if (
+      n.of === "expr" &&
+      (n.node.kind === "arrow" ||
+        n.node.kind === "function" ||
+        n.node.kind === "class")
+    )
       return false;
-    if (kind === "yield" || awaited(n.node)) found = true;
+    if (pausesHere(n)) found = true;
     return !found;
   });
   return found;
@@ -262,8 +271,7 @@ function reads(
 function pauses(e: Ref<Expr>): boolean {
   let found = false;
   walk({ of: "expr", node: e }, (n) => {
-    if (n.of === "expr" && (n.node.kind === "yield" || awaited(n.node)))
-      found = true;
+    if (pausesHere(n)) found = true;
   });
   return found;
 }

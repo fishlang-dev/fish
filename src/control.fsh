@@ -14,10 +14,10 @@ import { markNote } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import {
   holdsNode,
+  holdsPause,
   nextId,
   nodeIdOf,
   renumberExpr,
-  someNode,
 } from "./nodes.fsh";
 import {
   cloneDeclarator,
@@ -627,16 +627,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     )
       return undefined;
     // The arrow the statement runs in can't wait or yield.
-    if (
-      someNode(
-        { of: "expr", node: e },
-        (n) =>
-          n.of === "expr" &&
-          (n.node.kind === "yield" ||
-            (n.node.kind === "unary" && n.node.op === "await")),
-      )
-    )
-      return undefined;
+    if (holdsPause({ of: "expr", node: e })) return undefined;
     const object = cloneExpr(entry.expr.callee.object);
     const key = cloneExpr(entry.expr.args[0]!);
     const named = {

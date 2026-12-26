@@ -51,7 +51,13 @@ import {
   type Typing,
   type UnionType,
 } from "./typing.fsh";
-import { nextId, holdsNode, walkWhile, type AnyNode } from "./nodes.fsh";
+import {
+  nextId,
+  holdsNode,
+  pausesHere,
+  walkWhile,
+  type AnyNode,
+} from "./nodes.fsh";
 import {
   choiceCopied,
   givesOne,
@@ -240,14 +246,13 @@ function runs(instance: Ref<Instance>, e: Ref<Expr>): boolean {
   return holdsNode(
     { of: "expr", node: e },
     (n) =>
-      n.of === "expr" &&
-      (n.node.kind === "call" ||
-        n.node.kind === "new" ||
-        n.node.kind === "assign" ||
-        n.node.kind === "update" ||
-        n.node.kind === "yield" ||
-        (n.node.kind === "unary" && n.node.op === "await") ||
-        instance.calls.has(n.node)),
+      pausesHere(n) ||
+      (n.of === "expr" &&
+        (n.node.kind === "call" ||
+          n.node.kind === "new" ||
+          n.node.kind === "assign" ||
+          n.node.kind === "update" ||
+          instance.calls.has(n.node))),
   );
 }
 
@@ -11212,7 +11217,7 @@ function copyMove(m: Ref<Move>): Move {
   return out;
 }
 
-// Whether a match among these statements awaits or yields, outside the functions written in them.
+// Whether a match among these statements pauses, outside the functions written in them.
 function pausingMatch(statements: Ref<Stmt[]>): boolean {
   let found: boolean[] = [];
   walkWhile({ of: "stmts", node: statements }, (n) => {
@@ -11228,17 +11233,12 @@ function pausingMatch(statements: Ref<Stmt[]>): boolean {
   return found.length > 0;
 }
 
-// Whether a node awaits or yields, outside the functions written in it.
+// Whether a node pauses, outside the functions written in it.
 function pauses(at: AnyNode): boolean {
   let found: boolean[] = [];
   walkWhile(at, (n) => {
     if (found.length > 0 || written(n)) return false;
-    if (
-      n.of === "expr" &&
-      ((n.node.kind === "unary" && n.node.op === "await") ||
-        n.node.kind === "yield")
-    )
-      found.push(true);
+    if (pausesHere(n)) found.push(true);
     return found.length === 0;
   });
   return found.length > 0;
