@@ -120,6 +120,13 @@ export function innerOf<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
   return e;
 }
 
+// What only wraps the value it gives, `!` included, taken off: one link, which gives anything else
+// back as it is. The move check and codegen both take wrappers off a lent value by these links.
+export function wrapped<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
+  if (e.kind === "nonNull") return e.expr;
+  return innerOf(e);
+}
+
 // The object a member or index expression reads from.
 export function partOf<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
   if (e.kind === "member") return e.object;
@@ -655,6 +662,32 @@ export class Places<I extends Instance> {
     let e: Ref<Expr, A> = bare(given);
     while (this.wraps(e) && this.unchanged(e)) e = bare(innerOf(e));
     return e;
+  }
+
+  // The reference a value is read through by wrappers that give what it points at as it lies there,
+  // as `x as f64` reads a `Ref<f64 | string>`, so lending the value lends that place. Undefined
+  // when nothing is read through one, or a wrapper gives another value, as a converted number is.
+  readThrough<A extends Lifetime>(
+    this: Mut<this>,
+    given: Ref<Expr, A>,
+  ): Ref<Expr, A> | undefined {
+    let e: Ref<Expr, A> = given;
+    while (e.kind === "as" || e.kind === "satisfies" || e.kind === "unsafe") {
+      const inner = innerOf(e);
+      const from = this.instance.types.get(inner);
+      const to = this.instance.types.get(e);
+      if (from === undefined || to === undefined) return undefined;
+      const held = this.typing.lower(this.referent(from));
+      const met = this.instance.coercions.get(inner);
+      if (met !== undefined && this.typing.lower(this.referent(met)) !== held)
+        return undefined;
+      const read = this.typing.lower(this.referent(to));
+      if (held !== read && !membersOf(this.typing, held).includes(read))
+        return undefined;
+      if (this.typing.kindOf(from) === "ref") return innerOf(e);
+      e = innerOf(e);
+    }
+    return undefined;
   }
 
   // Whether a wrapper gives the type its operand is read as, with nothing converted or checked.

@@ -2165,6 +2165,9 @@ export class Builtins<C extends Context> {
             start: a.start,
             end: a.end,
           });
+          // The array keeps the value's id, but isn't the call the value was: its element is.
+          this.ctx.borrowsFrom().delete(one);
+          this.ctx.calls().delete(one);
           this.ctx.expect(one, array);
           const made = this.ctx.value(one);
           this.concatPart(one, made, array);

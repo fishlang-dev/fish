@@ -3038,6 +3038,7 @@ function main() {
   for (const s of each(xs)) kept.push(s);
   console.log(kept[0]);
 }
+
 // case: generator_changes_what_it_yielded_on_an_earlier_pass
 // error: error[E0203]: cannot change 'xs' once a 'yield' has given out a reference into 'xs[...]', which the caller may keep
 function* each(xs: Mut<string[]>): Generator<Ref<string>> {
@@ -3053,6 +3054,7 @@ function main() {
   for (const s of each(xs)) kept.push(s);
   console.log(kept[0]);
 }
+
 // case: generator_changes_what_it_yielded_through_a_call
 // error: once a 'yield' has given out a reference into 'xs'
 function refill(xs: Mut<string[]>): Ref<string> {
@@ -3070,6 +3072,7 @@ function main() {
   for (const s of each(xs)) kept.push(s);
   console.log(kept[0]);
 }
+
 // case: generator_changes_what_it_yielded_in_a_nested_function
 // error: once a 'yield' has given out a reference into 'xs[...]'
 function* each(xs: Mut<string[]>): Generator<Ref<string>> {
@@ -3086,6 +3089,7 @@ function main() {
   for (const s of each(xs)) kept.push(s);
   console.log(kept[0]);
 }
+
 // case: generator_changes_what_a_delegate_yielded
 // error: once a 'yield' has given out a reference into 'xs
 function* inner(xs: Ref<string[]>): Generator<Ref<string>> {
@@ -3103,6 +3107,7 @@ function main() {
   for (const s of each(xs)) kept.push(s);
   console.log(kept[0]);
 }
+
 // case: generator_changes_what_it_yielded_in_a_catch
 // error: error[E0203]: cannot change 'xs' once a 'yield' has given out a reference into 'xs[...]', which the caller may keep
 function* each(xs: Mut<string[]>): Generator<Ref<string>> {
@@ -3120,6 +3125,7 @@ function main() {
   for (const s of each(xs)) kept.push(s);
   console.log(kept[0]);
 }
+
 // case: generator_changes_what_it_yielded_in_a_finally
 // error: once a 'yield' has given out a reference into 'xs[...]'
 function* each(xs: Mut<string[]>): Generator<Ref<string>> {
@@ -3136,6 +3142,7 @@ function main() {
   for (const s of each(xs)) kept.push(s);
   console.log(kept[0]);
 }
+
 // case: generator_changes_what_a_yielded_object_holds
 // error: error[E0203]: cannot change 'xs' once a 'yield' has given out a reference into 'xs[...]', which the caller may keep
 function* each(xs: Mut<string[]>): Generator<{ s: Ref<string> }> {
@@ -3148,6 +3155,7 @@ function main() {
   let kept = [...each(xs)];
   console.log(kept[0].s);
 }
+
 // case: generator_method_changes_what_it_yielded
 // error: once a 'yield' has given out a reference into 'this.rows[...]'
 class Table {
@@ -3165,6 +3173,7 @@ function main() {
   let t = new Table();
   for (const s of t.each()) console.log(s);
 }
+
 // case: generator_of_any_type_changes_what_it_yielded
 // error: error[E0203]: cannot change 'xs' once a 'yield' has given out a reference into 'xs[...]', which the caller may keep
 function* each<T>(xs: Mut<T[]>): Generator<Ref<T>> {
@@ -3176,6 +3185,7 @@ function main() {
   let xs = ["one"];
   for (const s of each(xs)) console.log(s);
 }
+
 // case: generator_replaces_the_member_it_yielded
 // error: error[E0203]: cannot change 'u.v' once a 'yield' has given out a reference into 'u.v'
 type U = { v: string | string[] };
@@ -3189,6 +3199,7 @@ function main() {
   let u: U = { v: "one" };
   for (const s of each(u)) console.log(s);
 }
+
 // case: generator_yields_the_same_mutable_reference_twice
 // expect: 0
 function* each(xs: Mut<string[]>): Generator<Mut<string[]>> {
@@ -3201,6 +3212,7 @@ function main() {
   for (const s of each(xs)) s.pop();
   console.log(xs.length);
 }
+
 // case: generator_changes_what_no_yielded_reference_needs
 // expect: one two
 // expect: 2 4
@@ -3804,6 +3816,7 @@ function main() {
   }
   console.log(rows[0].n + 1, others[0].n);
 }
+
 // case: generator_holds_a_part_of_what_it_yields
 // error: error[E0203]: cannot mutably lend 'rows[0]' while 't' borrows 'rows[...].tags[...]' and is used later
 class Row {
@@ -3824,6 +3837,7 @@ function main() {
   let rows = [new Row("one"), new Row("two")];
   for (const r of each(rows)) r.tags = ["new"];
 }
+
 // case: generator_holds_an_element_of_the_array_it_yields
 // error: error[E0203]: cannot mutably lend 'rows' while 'x' borrows 'rows[...]' and is used later
 class Row {
@@ -3844,6 +3858,7 @@ function main() {
   let rows = [new Row("one"), new Row("two")];
   for (const r of each(rows)) r.length = 0;
 }
+
 // case: generator_holds_a_part_of_what_it_yields_in_an_object
 // error: error[E0203]: cannot mutably lend 'rows' while 't' borrows 'rows[...].name' and is used later
 class Row {
@@ -3864,6 +3879,7 @@ function main() {
   let rows = [new Row("one"), new Row("two")];
   for (const r of each(rows)) r.all.length = 0;
 }
+
 // case: generator_holds_a_part_of_what_it_yields_in_a_closure
 // error: error[E0203]: cannot mutably lend 'rows[0]' while 'f' borrows 'rows' and is used later
 class Row {
@@ -3884,6 +3900,7 @@ function main() {
   let rows = [new Row("one"), new Row("two")];
   for (const r of each(rows)) r.tags = ["new"];
 }
+
 // case: generator_holds_a_part_of_what_a_call_gives_it_to_yield
 // error: error[E0203]: cannot mutably lend 'rows' while 't' borrows 'rows[...].tags[...]' and is used later
 class Row {
@@ -3908,6 +3925,7 @@ function main() {
   let rows = [new Row("one"), new Row("two")];
   for (const r of each(rows)) r.tags = ["new"];
 }
+
 // case: generator_holds_a_part_of_what_it_yields_for_its_next_pass
 // error: error[E0203]: cannot mutably lend 'rows[0]' while 't' borrows 'rows[...].tags[...]' and is used later
 class Row {
@@ -3930,6 +3948,7 @@ function main() {
   let rows = [new Row("one"), new Row("two")];
   for (const r of each(rows)) r.tags = ["new"];
 }
+
 // case: generator_holds_a_part_of_what_a_yield_in_an_expression_gives
 // error: error[E0203]: cannot mutably lend 'rows[0]' while 't' borrows 'rows[...].tags[...]' and is used later
 class Row {
@@ -3952,6 +3971,7 @@ function main() {
   it.next(0);
   it.next(1);
 }
+
 // case: generator_holds_a_part_of_its_receiver_it_yields
 // error: error[E0203]: cannot mutably lend 'this.rows[0]' while 't' borrows 'this.rows[...].tags[...]' and is used later
 class Row {
@@ -3975,6 +3995,7 @@ function main() {
   let table = new Table();
   for (const r of table.each()) r.tags = [];
 }
+
 // case: generator_yields_what_a_disposer_reads_later
 // error: error[E0203]: cannot mutably lend 'rows' while 'd' borrows 'rows[...]' and is used later
 class Row {
@@ -4001,6 +4022,7 @@ function main() {
   let rows = [new Row("one"), new Row("two")];
   for (const r of each(rows)) r.length = 0;
 }
+
 // case: generator_yields_what_it_loops_over
 // error: error[E0203]: cannot mutably lend 'n' while a 'for...of' loop is reading 'n.kids'
 class Item {
@@ -4020,6 +4042,7 @@ function main() {
   n.kids.push(new Item("one"));
   for (const x of each(n)) x.kids = [];
 }
+
 // case: generator_yields_what_an_iterator_it_holds_reads
 // error: error[E0203]: cannot mutably lend 'n' while a 'for...of' loop borrows 'n.kids' and is used later
 class Item {
@@ -4039,6 +4062,7 @@ function main() {
   n.kids.push(new Item("one"));
   for (const x of each(n)) x.kids = [];
 }
+
 // case: generator_changes_what_its_loop_yielded_a_part_of
 // error: error[E0203]: cannot mutably lend 'r' while 't' borrows 'r.tags[...]' and is used later
 class Row {
@@ -4061,6 +4085,7 @@ function main() {
   let rows = [new Row("one"), new Row("two")];
   for (const r of each(rows)) r.tags = ["new"];
 }
+
 // case: generator_yields_apart_from_what_it_holds
 class Row {
   tags: string[];
@@ -4126,6 +4151,7 @@ function main() {
 // expect: three tag
 // expect: new
 // expect: top! low!
+
 // case: generator_yields_each_element_of_its_loop
 class Row {
   tags: string[];
@@ -4160,3 +4186,147 @@ function main() {
 // expect: one! 1 0
 // expect: two! 1 0
 // expect: 51 51
+
+// case: narrowed_reference_lent_on
+// What `as` reads through a reference is returned and yielded where that points.
+// mode: release
+// expect: 2.5 3.5
+// expect: 2.5
+// expect: 3.5
+// expect: 4.5
+// expect: 4.5
+function noise(n: i64): i64 {
+  return n === 0 ? 0 : noise(n - 1) + 1;
+}
+function number(x: Ref<f64 | string>): Ref<f64> {
+  if (typeof x === "number") return x as f64;
+  return number(x);
+}
+function* numbers(x: Ref<f64 | string>): Generator<Ref<f64>> {
+  if (typeof x === "number") yield x as f64;
+}
+function* twice(n: Ref<f64>): Generator<f64> {
+  yield n + 1;
+  noise(60);
+  yield n + 1;
+}
+function* on(x: Ref<f64 | string>): Generator<f64> {
+  if (typeof x === "number") yield* twice(x as f64);
+}
+function main(): void {
+  const a: f64 | string = 2.5;
+  const b: f64 | string = 3.5;
+  const p = number(a);
+  const q = number(b);
+  noise(60);
+  console.log(p, q);
+  for (const n of numbers(a)) {
+    noise(60);
+    console.log(n);
+  }
+  for (const n of numbers(b)) {
+    noise(60);
+    console.log(n);
+  }
+  for (const n of on(b)) {
+    noise(60);
+    console.log(n);
+  }
+}
+
+// case: returned_reference_converted_yielded_on
+// mode: release
+// expect: 2
+// expect: 2
+function noise(n: i64): i64 {
+  return n === 0 ? 0 : noise(n - 1) + 1;
+}
+function give<T>(n: Ref<T>): Ref<T> {
+  return n;
+}
+function* twice(n: Ref<i64 | string>): Generator<string> {
+  yield typeof n === "string" ? n : String(n);
+  noise(60);
+  yield typeof n === "string" ? n : String(n);
+}
+function* on(x: Ref<i64>): Generator<string> {
+  yield* twice(give(x));
+}
+function main(): void {
+  const a: i64 = 2;
+  for (const s of on(a)) {
+    noise(60);
+    console.log(s);
+  }
+}
+
+// case: returned_reference_converted_yielded
+// error: can't yield a reference to a temporary or a copy, which is gone once the generator moves on
+function give<T>(n: Ref<T>): Ref<T> {
+  return n;
+}
+function* on(x: Ref<i64>): Generator<Ref<i64 | string>> {
+  yield give(x);
+}
+function main(): void {
+  const a: i64 = 2;
+  for (const s of on(a)) console.log(s);
+}
+
+// case: returned_reference_converted_returned
+// error: can't return a reference to a temporary or a copy, which is gone once the function returns
+function give<T>(n: Ref<T>): Ref<T> {
+  return n;
+}
+function on(x: Ref<i64>): Ref<i64 | string> {
+  return give(x);
+}
+function main(): void {
+  const a: i64 = 2;
+  console.log(on(a));
+}
+
+// case: unwrapped_reference_converted_returned
+// error: 6:10: error[E0204]: can't return a reference to a temporary or a copy
+function find(xs: Ref<string[]>): Ref<string> | null {
+  return xs.length > 0 ? xs[0] : null;
+}
+function get(xs: Ref<string[]>): Ref<string | null> {
+  return find(xs)!;
+}
+function main(): void {
+  const xs = ["b"];
+  console.log(get(xs) ?? "nil");
+}
+
+// case: unsafe_reference_converted_returned
+// error: 6:10: error[E0204]: can't return a reference to a temporary or a copy
+function first<A extends Lifetime>(xs: Ref<string[], A>): Ref<string, A> {
+  return xs[0];
+}
+function get(xs: Ref<string[]>): Ref<string | null> {
+  return unsafe { first(xs) };
+}
+function main(): void {
+  const xs = ["b"];
+  console.log(get(xs) ?? "nil");
+}
+
+// case: optional_reference_lent_whole_returned
+// error: 12:10: error[E0204]: can't return a reference to a temporary or a copy
+class Row {
+  s: string = "b";
+  get maybe(): Ref<string> | null {
+    return this.s.length > 0 ? this.s : null;
+  }
+}
+function same<T>(n: Ref<T>): Ref<T> {
+  return n;
+}
+function get(r: Ref<Row>): Ref<string> {
+  return same(r.maybe) as Ref<string>;
+}
+function main(): void {
+  const r = new Row();
+  console.log(get(r));
+}

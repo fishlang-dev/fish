@@ -776,7 +776,7 @@ class Org {
 }
 async function strs(xs: Ref<string>[]): Promise<string> {
   await sleep(1);
-  return xs.map((x) => `${x}`).join(",");
+  return xs.map((x) => (typeof x === "string" ? x + "" : String(x))).join(",");
 }
 async function run(o: Ref<Org>): Promise<void> {
   console.log(
@@ -1049,3 +1049,147 @@ async function main(): Promise<void> {
 }
 // expect: name-b,name-b
 // expect: name-b,name-b,name-a,name-b
+
+// case: awaited_concat_of_a_reference_kept_or_converted
+// The array 'concat' is given is done with before the pause, and a converted element's copy is kept.
+// mode: release
+// expect: bb,bb
+// expect: bb,bb,bbb
+// expect: bb,bb,bb
+// expect: bb,bb
+// expect: bb,bbb
+// expect: bb,bbb
+// expect: bb
+// expect: bb,bbb,bb
+// expect: bb,3
+function noise(n: i64): i64 {
+  return n === 0 ? 0 : noise(n - 1) + 1;
+}
+class Row {
+  xs: string[];
+  n: i64 = 3;
+  constructor(a: string) {
+    this.xs = [a + a, a + a + a];
+  }
+  first(): Ref<string> {
+    return this.xs[0];
+  }
+  at(i: usize): Ref<string> {
+    return this.xs[i];
+  }
+  count(): Ref<i64> {
+    return this.n;
+  }
+}
+async function many(xs: Ref<string>[]): Promise<string> {
+  noise(60);
+  await sleep(1);
+  noise(60);
+  return xs.map((x) => x + "").join(",");
+}
+async function some(xs: Ref<string | null>[]): Promise<string> {
+  noise(60);
+  await sleep(1);
+  noise(60);
+  return xs.map((x) => x ?? "nil").join(",");
+}
+async function either(xs: Ref<string | i64>[]): Promise<string> {
+  noise(60);
+  await sleep(1);
+  noise(60);
+  return xs.map((x) => (typeof x === "string" ? x + "" : String(x))).join(",");
+}
+function joined(r: Ref<Row>): Ref<string>[] {
+  return [r.first()].concat(r.at(1));
+}
+function* each(r: Ref<Row>): Generator<Ref<string>[]> {
+  yield [r.first()].concat([r.at(1)]);
+}
+async function run(r: Ref<Row>): Promise<void> {
+  console.log(await many([r.first()].concat(r.first())));
+  console.log(await many([r.first()].concat([r.first()], r.at(1))));
+  console.log(await many([...[r.first()], ...[r.first()].concat(r.first())]));
+  const kept = [r.first()].concat(r.first());
+  await sleep(1);
+  noise(60);
+  console.log(await many(kept));
+  console.log(await many(joined(r)));
+  for (const xs of each(r)) console.log(await many(xs));
+}
+async function main(): Promise<void> {
+  const r = new Row("b");
+  await run(r);
+  const none: Ref<string | null>[] = [];
+  const mixed: Ref<string | i64>[] = [];
+  console.log(await some(none.concat(r.first())));
+  console.log(await some(none.concat(r.first()).concat(r.at(1), r.first())));
+  console.log(await either(mixed.concat(r.first(), r.count())));
+}
+
+// case: returned_concat_of_a_converted_reference
+class Row {
+  s: string = "bb";
+  first(): Ref<string> {
+    return this.s;
+  }
+}
+function added(r: Ref<Row>, xs: Ref<string | null>[]): Ref<string | null>[] {
+  return xs.concat(r.first());
+}
+function main(): void {
+  console.log(added(new Row(), []).length);
+}
+// error: can't return a reference to a temporary or a copy
+
+// case: yielded_concat_of_a_converted_reference
+class Row {
+  s: string = "bb";
+  first(): Ref<string> {
+    return this.s;
+  }
+}
+function* added(
+  r: Ref<Row>,
+  xs: Ref<string | null>[],
+): Generator<Ref<string | null>[]> {
+  yield xs.concat(r.first());
+}
+function main(): void {
+  for (const ys of added(new Row(), [])) console.log(ys.length);
+}
+// error: can't yield a reference to a temporary or a copy
+
+// case: awaited_loop_over_a_call_given_a_disposed_temporary
+// The disposed value only the head's call reads is not kept as what the loop borrows.
+// expect: free
+// expect: row one
+// expect: row two
+// expect: 1
+class Pool {
+  rows: string[] = ["row one", "row two"];
+  n: i64 = 0;
+  acquire(this: Mut<this>): Lease {
+    return new Lease(this);
+  }
+}
+class Lease {
+  constructor(public p: Mut<Pool>) {}
+  [Symbol.dispose](this: Mut<this>): void {
+    this.p.n++;
+    console.log("free");
+  }
+}
+function last(n: i64, r: Ref<string[]>): Ref<string[]> {
+  return r;
+}
+function used(l: Ref<Lease>): i64 {
+  return 1;
+}
+async function main(): Promise<void> {
+  let pool = new Pool();
+  for (const r of last(used(pool.acquire()), pool.rows)) {
+    await sleep(1);
+    console.log(r);
+  }
+  console.log(pool.n);
+}

@@ -63,11 +63,13 @@ import {
   givesOne,
   hasFields,
   holdsAll,
+  membersOf,
   PlaceFaults,
   Places,
   sharedPlace,
   soleOf,
   partOf,
+  wrapped,
 } from "./places.fsh";
 import { startsWith } from "./sizes.fsh";
 import type { Id } from "./ids.fsh";
@@ -387,6 +389,7 @@ export function checkMoves<
   behind: Map<usize, usize>;
   moves: Set<usize>;
   lentAcross: Set<usize>;
+  lasting: Set<usize>;
   lentOn: Set<string>;
   readsLate: LateReads | undefined;
 } {
@@ -402,6 +405,7 @@ export function checkMoves<
     behind: checker.behind,
     moves: checker.moveStarts,
     lentAcross: checker.lentAcross,
+    lasting: checker.lasting,
     lentOn: checker.lentOn,
     readsLate: checker.readsLate,
   };
@@ -484,6 +488,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // The expressions lent as copies to a future or a generator that runs across a pause, by node
   // id: a coroutine keeps each copy in its frame, as a paused one keeps no other slot.
   lentAcross = new Set<usize>();
+  // In a coroutine, what each variable, loop or `await` was lent, by node id; and all that was lent
+  // to one still used after a pause, or to what the body returns, yields or stores.
+  lentTo = new Map<LocalId, Set<usize>>();
+  lasting = new Set<usize>();
+  // Of what an `await` or a generator's loop was lent, each expression that meets another type. The
+  // frame has a buffer for it whether or not a copy turns out to be made, so codegen, which decides
+  // that, always has one to put it in.
+  meetsOther = new Set<usize>();
+  leaving = false;
+  // The last expression lent as a copy of what its wrappers read.
+  copyOf: usize | undefined = undefined;
   // In a closure, each place lent mutably, a copied mutable reference's included.
   lentOn = new Set<string>();
   // The enclosing call argument currently being evaluated, for borrow-preferring diagnostics.
@@ -6711,7 +6726,132 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): void {
     if (this.state === null) return;
     const heldAs = this.coercionOf(cx, given);
+    if (cx.f.async === true || cx.f.generator === true) {
+      const handed = this.places(cx).handedOver(given).id;
+      this.lentNow(holder, [given.id, handed]);
+      if (
+        (holder === this.pausing || this.generatorLoops.has(holder)) &&
+        this.metAsOther(cx, given, heldAs)
+      )
+        this.meetsOther.add(handed);
+    }
     this.holdFrom(cx, holder, given, given, heldAs);
+    // Noted already where what is under its wrappers is itself such a copy.
+    if (this.copyOf !== given.id && this.copiesRead(cx, given, heldAs))
+      this.keptCopy(cx, holder, given, given);
+  }
+
+  // Whether `given`, or a value its wrappers give, is lent as something its own type isn't.
+  private metAsOther(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    given: Ref<Expr>,
+    as: Type | undefined,
+  ): boolean {
+    const inner = wrapped(given);
+    if (
+      inner.id !== given.id &&
+      this.metAsOther(cx, inner, this.coercions.get(inner.id) ?? as)
+    )
+      return true;
+    const type = cx.instance.types.get(given);
+    if (as === undefined || type === undefined) return false;
+    const to = cx.tables.typing.optionRef(as) ?? as;
+    if (!this.isRef(cx, to)) return false;
+    const from = cx.tables.typing.optionRef(type) ?? type;
+    return (
+      cx.tables.typing.lower(this.deref(cx, from)) !==
+      cx.tables.typing.lower(this.deref(cx, to))
+    );
+  }
+
+  // Notes that a pause runs while `holder` still has what it was lent.
+  private lasts(this: Mut<this>, holder: LocalId): void {
+    const lent = this.lentTo.get(holder);
+    if (lent === undefined) return;
+    for (const id of lent) {
+      this.lasting.add(id);
+      if (this.meetsOther.has(id)) this.lentAcross.add(id);
+    }
+  }
+
+  private lentNow(this: Mut<this>, holder: LocalId, ids: Ref<usize[]>): void {
+    let lent = new Set<usize>([...ids]);
+    const had = this.lentTo.get(holder);
+    if (had !== undefined) for (const id of had) lent.add(id);
+    this.lentTo.set(holder, lent);
+  }
+
+  // Whether `given`, lent as `as`, is a copy converted to it, as far as its own type says: the
+  // reference it is, whatever gives it, points at another type, or wrappers read it out of one as
+  // another value. What `holdFrom` finds under the wrappers doesn't say so. A wrapper around a value
+  // converted where it stands has the converted type, so each value under one is asked too.
+  private copiesRead(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    given: Ref<Expr>,
+    as: Type | undefined,
+  ): boolean {
+    const inner = wrapped(given);
+    if (
+      inner.id !== given.id &&
+      this.copiesRead(cx, inner, this.coercions.get(inner.id))
+    )
+      return true;
+    const type = cx.instance.types.get(given);
+    if (as === undefined || type === undefined) return false;
+    const option = cx.tables.typing.optionRef(as);
+    const to = option ?? as;
+    if (!this.isRef(cx, to)) return false;
+    const met = to as RefType;
+    const refers = this.isRef(cx, type);
+    if (
+      refers &&
+      (this.inPlace(cx, given, met) || this.sameReferent(cx, given, met))
+    )
+      return false;
+    // Read out through a reference to it, an Option of a reference is that reference all the same.
+    const maybe = cx.tables.typing.optionRef(
+      refers ? this.deref(cx, type) : type,
+    );
+    if (maybe !== undefined && option !== undefined) {
+      const held = cx.tables.typing.lower(cx.tables.typing.rec(maybe).to);
+      const want = cx.tables.typing.lower(cx.tables.typing.rec(met).to);
+      return held !== want && !membersOf(cx.tables.typing, held).includes(want);
+    }
+    if (refers) return true;
+    // An Option of a reference, lent whole, is where it is stored or in a slot of its own.
+    if (maybe !== undefined) return !this.readsPlace(cx, this.unwrapped(given));
+    let at: Ref<Expr> = given;
+    let checked = false;
+    while (
+      !this.isRef(cx, cx.instance.types.get(at) ?? "void") &&
+      wrapped(at).id !== at.id
+    ) {
+      if (at.kind === "nonNull") checked = true;
+      at = wrapped(at);
+    }
+    if (!this.isRef(cx, cx.instance.types.get(at) ?? "void")) return false;
+    const changed =
+      at.id !== given.id && this.places(cx).readThrough(given) === undefined;
+    if (checked && this.readsPlace(cx, at)) return false;
+    return changed || !this.inPlace(cx, at, met);
+  }
+
+  // `e` with every wrapper taken off.
+  private unwrapped<L extends Lifetime>(e: Ref<Expr, L>): Ref<Expr, L> {
+    const inner = wrapped(e);
+    return inner.id === e.id ? e : this.unwrapped(inner);
+  }
+
+  // Whether `e` reads a variable, a field or an element, rather than what a call or a choice gives.
+  private readsPlace(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    return (
+      e.kind === "ident" ||
+      e.kind === "this" ||
+      (e.kind === "member" && !e.optional && !cx.instance.calls.has(e)) ||
+      (e.kind === "index" && !e.optional)
+    );
   }
 
   // `hold` of a value taken out of its wrappers, given as `outer` and met as `heldAs`.
@@ -6761,7 +6901,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // An older temporary outlives a newer one, which holds what it does.
     const made = this.forTemporary(cx, holder);
     if (made && this.lentTemporary(cx, outer)) {
-      this.holdArray(cx, holder, outer);
+      this.holdArray(cx, holder, outer, true);
       return;
     }
     if (this.lentTemporary(cx, outer))
@@ -6808,7 +6948,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (this.sourceTemporary(cx, e, s)) {
           if (!made)
             throw this.outlived(cx, s, cx.tables.arenas.localOf(holder).name);
-          this.holdArray(cx, holder, s);
+          this.holdArray(cx, holder, s, true);
           continue;
         }
         const met = this.coercionOf(cx, s);
@@ -6954,8 +7094,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (
       !this.inPlace(cx, e, to) &&
       !(this.sameReferent(cx, e, to) && this.heldThrough(cx, holder, outer, e))
-    )
+    ) {
       this.keptCopy(cx, holder, e, outer);
+      this.copyOf = outer.id;
+    }
   }
 
   // A holder of a reference to a temporary or a copy holds that. A copy of what a place's
@@ -6974,7 +7116,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     lent: Ref<Expr> | undefined,
   ): void {
     const id = cx.tables.arenas.localOf(holder).id;
-    const place = this.key(cx, e) !== undefined;
+    // A reference a call or a choice gives is converted into a slot as a place is.
+    const place = this.key(cx, e) !== undefined || this.readsReference(cx, e);
     const copy =
       place &&
       holder !== this.pausing &&
@@ -7071,12 +7214,25 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     return this.staysPut(cx, at.object);
   }
 
-  // Whether codegen can keep the copy `e` is lent as in the frame: `e` is a path of fields from a
-  // variable, so making the copy evaluates nothing else that could take the frame's buffer.
+  // Whether `e` is a reference or an Option of one, or a value wrappers read out of either.
+  private readsReference(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
+    const type = cx.instance.types.get(e);
+    if (
+      type !== undefined &&
+      (this.isRef(cx, type) || cx.tables.typing.optionRef(type) !== undefined)
+    )
+      return true;
+    const inner = wrapped(e);
+    return inner.id !== e.id && this.readsReference(cx, inner);
+  }
+
+  // Whether codegen can keep the copy `e` is lent as in the frame: `e` is a reference, converted
+  // once it is made, or a path of fields from a variable, so making the copy evaluates nothing else
+  // that could take the frame's buffer.
   keepable(cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>): boolean {
-    if (e.kind === "nonNull") return this.keepable(cx, e.expr);
-    if (e.kind === "as") return this.keepable(cx, e.expr);
-    if (e.kind === "satisfies") return this.keepable(cx, e.expr);
+    if (this.readsReference(cx, e)) return true;
+    const inner = wrapped(e);
+    if (inner.id !== e.id) return this.keepable(cx, inner);
     if (e.kind === "member")
       return !cx.instance.calls.has(e) && this.keepable(cx, e.object);
     return e.kind === "ident" || e.kind === "this";
@@ -7103,6 +7259,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       // Whatever stops the gathering is reported where the operand itself is checked.
     }
     this.gathering = false;
+    this.lasts(this.pausing);
+    this.lentTo.delete(this.pausing);
     let unkept: CompileError | undefined = undefined;
     if (this.state !== null)
       for (const loan of this.state.loans.values()) {
@@ -7156,6 +7314,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
     what: string,
   ): void {
+    if (this.state === null) return;
+    let lasting: LocalId[] = [];
+    for (const holder of this.lentTo.keys())
+      if (
+        (this.last.get(holder) ?? -1) > (e.end as f64) ||
+        this.disposers.has(holder) ||
+        this.generatorLoops.has(holder)
+      )
+        lasting.push(holder);
+    for (const holder of lasting) this.lasts(holder);
     if (this.state === null) return;
     for (const loan of this.state.loans.values()) {
       // A copy a pattern's name points at is in the frame, until the pattern runs again.
@@ -7294,6 +7462,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Mut<MoveCx<T, B, I>>,
     holder: LocalId,
     e: Ref<Expr>,
+    kept = false,
   ): void {
     if (this.key(cx, e) !== undefined) this.inherit(cx, holder, e);
     else if (this.pops(cx, e)) this.holdGiven(cx, holder, e);
@@ -7302,14 +7471,33 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       // statement isn't itself held, only what the elements it is read as holding refer to.
       const lentAs = this.coercions.get(e.id);
       const own = cx.instance.types.get(e);
+      const had = this.lentTo.get(holder);
+      const noted =
+        had !== undefined ? new Set<usize>([...had]) : new Set<usize>();
+      const handed = this.places(cx).handedOver(e).id;
       if (lentAs !== undefined && own !== undefined && !this.isRef(cx, own))
         this.coercions.set(e.id, this.deref(cx, lentAs));
       try {
         this.hold(cx, holder, e);
       } finally {
         if (lentAs !== undefined) this.coercions.set(e.id, lentAs);
+        if (!kept) this.notLent(holder, [e.id, handed], noted);
       }
     }
+  }
+
+  // Takes back that `holder` was lent `ids`, but those in `noted` already.
+  private notLent(
+    this: Mut<this>,
+    holder: LocalId,
+    ids: Ref<usize[]>,
+    noted: Ref<Set<usize>>,
+  ): void {
+    const lent = this.lentTo.get(holder);
+    if (lent === undefined) return;
+    let left = new Set<usize>();
+    for (const id of lent) if (!ids.includes(id) || noted.has(id)) left.add(id);
+    this.lentTo.set(holder, left);
   }
 
   // Whether an array's callbacks are handed a borrow of each element, not a copy.
@@ -7451,7 +7639,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     elements = false,
     apart: f64 | undefined = undefined,
   ): void {
-    if (this.state === null || root === holder) return;
+    if (root === holder) return;
+    const lent = this.lentTo.get(root);
+    if (lent !== undefined) this.lentNow(holder, [...lent]);
+    if (this.state === null) return;
     let held: f64[] = [];
     for (const [at, loan] of this.state.loans)
       if (
@@ -8624,7 +8815,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): void {
     const type = this.coercions.get(e.id) ?? cx.instance.types.get(e)!;
     if (!cx.tables.typing.holdsRef(type)) return;
-    for (const place of this.pointsInto(cx, e)) {
+    this.leaving = true;
+    const places = this.pointsInto(cx, e);
+    this.leaving = false;
+    for (const place of places) {
       if (
         place === TEMPORARY ||
         place.startsWith(MATCH_TEMP) ||
@@ -8701,9 +8895,27 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
     given: Ref<Expr>,
+    kept = true,
   ): string[] {
-    const pointsAs = this.coercionOf(cx, given);
-    return this.pointsFrom(cx, given, pointsAs);
+    let pointsAs = this.coercionOf(cx, given);
+    // An array only read for its elements, not `kept`, is done with by then: they are what is lent.
+    const own = cx.instance.types.get(given);
+    if (
+      !kept &&
+      pointsAs !== undefined &&
+      own !== undefined &&
+      !this.isRef(cx, own)
+    )
+      pointsAs = this.deref(cx, pointsAs);
+    // Codegen may read a wrapped value as what its wrappers hand over, never as the wrapper.
+    if (this.leaving && kept) {
+      const handed = this.places(cx).handedOver(given).id;
+      this.lasting.add(given.id);
+      this.lasting.add(handed);
+    }
+    let out = this.pointsFrom(cx, given, pointsAs);
+    if (this.copiesRead(cx, given, pointsAs)) out.push(TEMPORARY);
+    return out;
   }
 
   // `pointsInto` of a value taken out of its wrappers, which `pointsAs` was met as.
@@ -8768,7 +8980,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const root = this.rootLocal(cx, popped.callee.object);
       let out: string[] =
         this.key(cx, popped.callee.object) === undefined
-          ? this.pointsInto(cx, popped.callee.object)
+          ? this.pointsInto(cx, popped.callee.object, false)
           : root !== undefined &&
               cx.tables.typing.holdsRef(cx.tables.arenas.localOf(root).type)
             ? this.heldBy(cx, root)
@@ -8790,7 +9002,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       for (let i = given(popped.callee.name); i < popped.args.length; i++)
         if (popped.args[i]!.kind !== "spread")
-          for (const q of this.pointsInto(cx, popped.args[i]!)) out.push(q);
+          for (const q of this.pointsInto(
+            cx,
+            popped.args[i]!,
+            popped.callee.name !== "concat",
+          ))
+            out.push(q);
       return out;
     }
     // A copy of a value points where the value does: a reference's copy is the reference itself.
@@ -8867,6 +9084,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             for (const q of this.pointsInto(
               cx,
               x.kind === "spread" ? x.value : x,
+              x.kind !== "spread",
             ))
               out.push(q);
         return out;
@@ -9071,6 +9289,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     }).localId;
     this.hold(cx, gathering, e);
     this.release(cx, local);
+    const lent = this.lentTo.get(gathering);
+    if (lent !== undefined) this.lentNow(local, [...lent]);
     const pointee = this.pointers.get(gathering);
     if (pointee !== undefined) this.pointers.set(local, pointee);
     if (this.state === null) return;
