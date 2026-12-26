@@ -1128,3 +1128,50 @@ async function main(): Promise<void> throws Error | TypeError {
 }
 // expect: beside another future broke
 // expect: ended true
+// case: readable_stream_fed_from_another_task_costs_the_same
+// expect: lost 0
+// expect: grew little true
+// Built for debugging, a program checks the order its locks are taken in against every pair it took
+// together before. Streams fed by one task and read by another leave no such pairs behind, so the
+// last of many costs no more than the first.
+type Controller = ReadableStreamDefaultController<i64>;
+async function feed(held: shared<{ c: Lock<Controller[]> }>): Promise<void> {
+  while (true) {
+    const c = held.c.update((x) => x.pop());
+    if (c !== null) {
+      for (let i: i64 = 0; i < 9; i++) c.enqueue(i);
+      c.close();
+      return;
+    }
+    await yieldNow();
+  }
+}
+async function rounds(): Promise<i64> throws Error | TypeError {
+  let lost: i64 = 0;
+  for (let i: i64 = 0; i < 8000; i++) {
+    const held = shared({ c: new Lock<Controller[]>([]) });
+    const kept = held.clone();
+    const s = new ReadableStream<i64>({
+      start: (c: Controller) => {
+        kept.c.update((x) => x.push(c));
+      },
+    });
+    const feeding = spawn(feed(held));
+    const r = s.getReader();
+    let got: i64 = 0;
+    while (true) {
+      const x = await r.read();
+      if (x.done === true) break;
+      got++;
+    }
+    await feeding;
+    if (got !== 9) lost++;
+  }
+  return lost;
+}
+async function main(): Promise<void> throws Error | TypeError {
+  const before = process.memoryUsage().rss as i64;
+  const [a, b] = await Promise.all([spawn(rounds()), spawn(rounds())]);
+  console.log("lost", a + b);
+  console.log("grew little", (process.memoryUsage().rss as i64) - before < 60000000);
+}
