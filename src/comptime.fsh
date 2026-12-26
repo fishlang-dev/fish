@@ -50,11 +50,14 @@ import {
   integerInfo,
   range,
   redundantBang,
+  refinementHolds,
+  refinementWants,
   type LiteralType,
   isFloat,
   isInteger,
   isNumeric,
   type ArrayType,
+  type BrandType,
   type ClassType,
   type Integer,
   type MapType,
@@ -1847,6 +1850,49 @@ class Interpreter<H extends ComptimeHost> {
     return this.typed(f, e, copied && !isPlace(v) ? copyValue(v) : v);
   }
 
+  // `x as B & Range<1, 100>` and the like: x made its base, then checked, as it is at run time.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private refined(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+  ): Value {
+    const held = this.expr(f, e.expr);
+    const from = this.host.tables.typing.lower(
+      this.inst(f).coercions.get(e.expr) ?? this.typeOf(f, e.expr),
+    );
+    // Once the instance is lowered, only its spelled type still names the refinement.
+    const to = deref(
+      this.host.tables.typing,
+      this.inst(f).spelled?.get(e) ?? this.inst(f).types.get(e),
+    )!;
+    const b = this.host.tables.typing.rec(
+      to as Exclude<Type, string> as BrandType,
+    );
+    // A union gives only the member held as the base, as any narrowing `as` does.
+    if (
+      kindOf(this.host.tables.typing, from) === "union" &&
+      this.memberType(held, from) !== b.base
+    )
+      this.panic(
+        `'as ${this.host.tables.typing.show(to)}' failed: union held another member`,
+        e,
+      );
+    const bare = this.unwrap(held);
+    const v = this.convert(bare, b.base, e);
+    if (
+      (typeof v === "bigint" ||
+        typeof v === "number" ||
+        typeof v === "string") &&
+      !refinementHolds(b.refine!, v)
+    )
+      this.panic(
+        `'as ${this.host.tables.typing.show(to)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`,
+        e,
+      );
+    return v;
+  }
+
   // A value a cast finds to be one of a type's literals, by its value alone.
   /** @throws {Stop} */
   private valuedAs(
@@ -2281,6 +2327,7 @@ class Interpreter<H extends ComptimeHost> {
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
     written: Type,
   ): Value {
+    if (this.inst(f).refinedAs?.has(e) === true) return this.refined(f, e);
     // Where a value is lent, the check records a reference to the type written.
     const type = deref(this.host.tables.typing, written)!;
     // A union of numbers is converted from whichever it holds.
@@ -4185,12 +4232,12 @@ class Interpreter<H extends ComptimeHost> {
     to: Type,
     at: Ref<S>,
   ): Value {
+    if (!isNumeric(to)) return given;
     const v: Value = typeof given === "boolean" ? (given ? 1n : 0n) : given;
     if (isFloat(to))
       return typeof v === "bigint" && to === "f32"
         ? toF32(v)
         : fit(floatOfValue(v), to);
-    if (!isInteger(to)) return v;
     if (typeof v === "bigint") return wrap(v, to);
     if (typeof v !== "number")
       return this.unsupported("comptime.unsupportedConvertingWithAs", at);
