@@ -7,7 +7,9 @@ type __h2Text = { value: string; size: i64; next: usize };
 // how many streams are being answered. opened is when the peer last widened a window, answered when
 // the last answer ended, wait serve's writeTimeout, and ready how many answers have all their bytes at
 // hand. unasked is how many body bytes went out since the last PING, asked how many PINGs did, and
-// heard how many the client answered, which it does once it has read what came before them.
+// heard how many the client answered, which it does once it has read what came before them. leaving
+// is when the client said it is going, or 0, and writing when the write under way began, 0 between
+// writes and -1 after the last.
 type __h2State = {
   windows: Lock<Map<i64, i64>>;
   frame: Atomic<i64>;
@@ -20,6 +22,8 @@ type __h2State = {
   unasked: Atomic<i64>;
   asked: Atomic<i64>;
   heard: Atomic<i64>;
+  leaving: Atomic<i64>;
+  writing: Atomic<i64>;
 };
 // A response read from one stream: its status, headers, body and any trailers.
 type __h2Reply = {
@@ -665,17 +669,23 @@ class Http2 {
   static async writer(
     conn: TcpStream,
     out: Channel<u8[]>,
-    wait: i64,
+    state: shared<__h2State>,
     gone: AbortController,
   ): Promise<void> {
     let failed = false;
     while (true) {
       const frame = await out.receive();
-      if (frame === null) return;
+      if (frame === null) {
+        state.writing.store(-1);
+        return;
+      }
       if (failed) continue;
+      state.writing.store(nowMs());
       try {
-        await Http1.writeWithin(conn, frame, wait);
+        await Http1.writeWithin(conn, frame, state.wait);
+        state.writing.store(0);
       } catch (e) {
+        state.writing.store(0);
         failed = true;
         gone.abort();
         conn.shutdown("both");
@@ -754,9 +764,11 @@ class Http2 {
         const now = nowMs();
         if (shut === 0) shut = now;
         const opened = state.opened.load();
+        const bound = state.wait > 0 || state.leaving.load() > 0;
         if (
-          state.wait > 0 &&
-          now - (opened > shut ? opened : shut) > state.wait
+          bound &&
+          now - Math.max(opened, shut, state.leaving.load()) >
+            Http1.stopWait(state.wait)
         ) {
           await Http2.queue(out, Http2.reset(id, 8), gone);
           return false;
@@ -890,9 +902,11 @@ class Http2 {
   // read here and each request answered by a task of its own, through one writer. With no stream
   // open the connection closes after idleTimeout; a header block must be whole within
   // headerTimeout, and while requests are still arriving, no gap between their frames may be longer
-  // than idleTimeout, or each gets a 408. When the server stops it says GOAWAY, lets the
-  // streams being answered finish for a second, or for writeTimeout while one has its bytes at hand,
-  // resets the rest, and closes once the client has read what it was sent.
+  // than idleTimeout, or each gets a 408. A client that says GOAWAY has the streams it opened
+  // finished as ever, but opens no more, and the connection closes after them. When the server
+  // stops it says GOAWAY, lets the streams being answered finish for a second, or for writeTimeout
+  // while one has its bytes at hand, and resets the rest. Either way it closes once the client has
+  // read what it was sent.
   static async serve(
     conn: TcpStream,
     start: u8[],
@@ -922,16 +936,13 @@ class Http2 {
       unasked: new Atomic(0),
       asked: new Atomic(0),
       heard: new Atomic(0),
+      leaving: new Atomic(0),
+      writing: new Atomic(0),
     });
     const gone = new AbortController();
     const going = gone.signal.clone();
     const writing = spawn(
-      Http2.writer(
-        conn.clone(),
-        out.clone(),
-        limits.writeTimeout,
-        gone.clone(),
-      ),
+      Http2.writer(conn.clone(), out.clone(), state.clone(), gone.clone()),
     );
     if (limits.writeTimeout === 0)
       spawn(Http2.unread(conn.clone(), stop.clone(), gone.clone()));
@@ -985,6 +996,22 @@ class Http2 {
     if (over) return;
     gone.abort();
     conn.shutdown("both");
+  }
+
+  // Ends the connection of a client that said it is going and then leaves a write unread for as long
+  // as a stopping server would wait. Only with no writeTimeout, which ends it otherwise.
+  static async left(conn: TcpStream, state: shared<__h2State>): Promise<void> {
+    const from = nowMs();
+    while (true) {
+      const writing = state.writing.load();
+      if (writing < 0) return;
+      const since = writing > from ? writing : from;
+      if (writing > 0 && nowMs() - since > Http1.stopWait(0)) {
+        conn.shutdown("both");
+        return;
+      }
+      await sleep(100);
+    }
   }
 
   static async went(gone: Ref<AbortSignal>): Promise<boolean> {
@@ -1048,6 +1075,8 @@ class Http2 {
     let cut: i64 = 0;
     let final: i64 = 0;
     let pinged: i64 = 0;
+    // Whether the client shut its side of the connection while the server stops, still reading.
+    let half = false;
     while (true) {
       if (stopped === 0 && stop.aborted) {
         stopped = nowMs();
@@ -1060,12 +1089,18 @@ class Http2 {
           await Http2.queue(out, Http2.reset(streams[i].id, 7), gone);
         }
       }
-      if (stopped > 0) {
-        const spent = nowMs() - stopped;
+      const leaving = state.leaving.load();
+      let over = false;
+      if (stopped > 0 || leaving > 0) {
+        over =
+          state.active.load() === 0 &&
+          (stopped > 0 || !streams.some((s) => !s.ended));
+        const spent =
+          nowMs() -
+          (stopped > 0 ? stopped : Math.max(leaving, state.answered.load()));
         const most = Math.max(Http1.stopWait(state.wait), 1000);
-        const over = state.active.load() === 0;
         const given = state.ready.load() === 0 ? 1000 : most;
-        if (!over && cut === 0 && spent > given) {
+        if (stopped > 0 && !over && cut === 0 && spent > given) {
           await Http2.cut(out, state);
           cut = nowMs();
         }
@@ -1076,14 +1111,21 @@ class Http2 {
           // read no further.
           const since = Math.max(cut, state.answered.load(), pinged);
           const answers = state.heard.load();
-          if (since === 0 || (final > 0 && answers >= final)) return;
+          if (half || since === 0 || (final > 0 && answers >= final)) break;
           const behind = answers < (final > 0 ? final - 1 : state.asked.load());
-          if (behind ? spent > most : nowMs() - since > 1000) return;
+          if (behind ? spent > most : nowMs() - since > 1000) break;
+          // Answers to PINGs nobody sent can't put off that second for ever.
+          if (spent > most + 1000) break;
           if (final === 0) {
             const soon = AbortSignal.timeout(20);
             if (await Http2.ask(out, state, soon)) final = state.asked.load();
           }
         }
+      }
+      if (half) {
+        if (gone.aborted) break;
+        await sleep(20);
+        continue;
       }
       const arriving = await Http2.grant(streams, out, gone);
       const answering = state.active.load() > 0;
@@ -1102,10 +1144,17 @@ class Http2 {
         else deadline = ended > heard ? ended : heard;
         deadline += limits.idleTimeout;
       }
-      if (stopped > 0) deadline = Http1.sooner(deadline, now + 20);
-      const head = await Http2.fill(conn, buffer, 9, until, deadline);
+      const by =
+        stopped > 0 || leaving > 0
+          ? Http1.sooner(deadline, now + 20)
+          : deadline;
+      const head = await Http2.fill(conn, buffer, 9, until, by);
       if (head !== 1 && stopped === 0 && stop.aborted) continue;
-      if (head < 0 && stopped > 0) continue;
+      if (head < 0 && (stopped > 0 || over || by !== deadline)) continue;
+      if (head === 0 && stopped > 0 && !gone.aborted) {
+        half = true;
+        continue;
+      }
       if (head < 0 && continuing === 0 && (arriving || answering)) {
         if (arriving)
           for (let i: usize = 0; i < streams.length; i++)
@@ -1245,7 +1294,12 @@ class Http2 {
           streams[at as usize].headed = true;
           // Handlers whose clients reset their streams still run, so they have a limit of their own.
           const open = state.windows.update((w) => w.size as i64) - 1;
-          if (stop.aborted || open > 100 || state.active.load() >= 200) {
+          if (
+            stop.aborted ||
+            leaving > 0 ||
+            open > 100 ||
+            state.active.load() >= 200
+          ) {
             streams[at as usize].ended = true;
             Http2.forget(state, f.id);
             await Http2.queue(out, Http2.reset(f.id, 7), gone);
@@ -1327,8 +1381,11 @@ class Http2 {
           pinged = nowMs();
         } else await Http2.queue(out, Http2.frame(6, 1, 0, f.payload), gone);
       } else if (f.kind === 7) {
-        // A client told the server is stopping may say it is leaving too, and still read.
-        if (stopped === 0) break;
+        // The client opens no more streams, but still reads the answers to those it has.
+        if (leaving === 0) {
+          state.leaving.store(nowMs());
+          if (state.wait === 0) spawn(Http2.left(conn.clone(), state.clone()));
+        }
       } else if (f.kind === 8) {
         const n = Http2.u32(f.payload, 0) & 2147483647;
         const id = f.id;

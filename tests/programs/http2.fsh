@@ -1106,3 +1106,96 @@ async function main(): Promise<void> throws IoError | AbortError {
     }
   }
 }
+
+// case: h2_client_goaway
+// expect: open streams: 1 whole 300000, 3 whole 5, 5 refused
+// expect: not reading: closed at the limit
+// expect: half closed: 1 whole 3000000
+// A client that says GOAWAY has the streams it opened finished, one whose request is still
+// arriving included, and opens no more. One that then reads nothing is cut at writeTimeout, 5
+// seconds where it is 0. A client that shuts its own side while the server stops still gets the
+// rest.
+function frame(kind: u8, flags: u8, id: u8, payload: u8[]): u8[] {
+  return [0, 0, payload.length as u8, kind, flags, 0, 0, 0, id, ...payload];
+}
+
+function opening(wide: boolean): u8[] {
+  const start = new TextEncoder().encode("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+  if (!wide) return [...start, ...frame(4, 0, 0, [])];
+  return [...start, ...frame(4, 0, 0, [0, 4, 0, 255, 255, 255]), ...frame(8, 0, 0, [0, 255, 255, 255])];
+}
+
+const get: u8[] = [0x82, 0x86, 0x84, 0x01, 1, 104];
+const post: u8[] = [0x83, 0x86, 0x84, 0x01, 1, 104];
+const bye: u8[] = [0, 0, 0, 0, 0, 0, 0, 0];
+
+// What each stream got, until the connection closes or all of them ended.
+async function read(conn: Ref<TcpStream>, streams: i64, answers: boolean): Promise<string> {
+  let held: u8[] = [];
+  let got = new Map<i64, i64>();
+  let ends = new Map<i64, string>();
+  try {
+    while ((ends.size as i64) < streams) {
+      const some = await conn.read(16384);
+      if (some.length === 0) break;
+      for (const b of some) held.push(b);
+      let at: usize = 0;
+      while (held.length - at >= 9) {
+        const n = ((held[at] as usize) << 16) | ((held[at + 1] as usize) << 8) | (held[at + 2] as usize);
+        if (held.length - at < 9 + n) break;
+        const kind = held[at + 3];
+        const ended = (held[at + 4] & 1) !== 0;
+        const id = held[at + 8] as i64;
+        if (kind === 0) got.set(id, (got.get(id) ?? 0) + (n as i64));
+        if (kind === 0 && n > 0 && answers) {
+          const more: u8[] = [0, 0, (n >> 8) as u8, (n & 255) as u8];
+          await conn.write([...frame(8, 0, 0, more.clone()), ...frame(8, 0, id as u8, more)]);
+        }
+        if (kind === 6 && !ended && answers) await conn.write(frame(6, 1, 0, bye.clone()));
+        if (kind === 3) ends.set(id, "refused");
+        if (kind === 0 && ended) ends.set(id, "whole " + String(got.get(id) ?? 0));
+        at += 9 + n;
+      }
+      held.splice(0, at as i64);
+    }
+  } catch (_e) {
+    return "broken";
+  }
+  if (ends.size === 0) return "cut";
+  return [...ends.keys()].sort((a, b) => a - b).map((id) => String(id) + " " + (ends.get(id) ?? "")).join(", ");
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const asked = shared({ n: new Atomic(0) });
+  const seen = asked.clone();
+  const handler = async (req: Request): Promise<Response> => {
+    if (req.method === "POST") return new Response(await req.text());
+    const n = seen.n.add(1);
+    return new Response("x".repeat(n === 0 ? 300000 : n === 1 ? 8000000 : 3000000));
+  };
+  const server = await serve({ port: 0, hostname: "127.0.0.1", writeTimeout: 0 }, handler);
+  const one = await TcpStream.connect("127.0.0.1", server.port);
+  await one.write([...opening(false), ...frame(1, 5, 1, get.clone()), ...frame(1, 4, 3, post.clone())]);
+  while (asked.n.load() < 1) await sleep(1);
+  await one.write([...frame(7, 0, 0, bye.clone()), ...frame(1, 5, 5, get.clone())]);
+  await one.write(frame(0, 1, 3, new TextEncoder().encode("hello")));
+  console.log("open streams:", await read(one, 3, true));
+
+  const two = await TcpStream.connect("127.0.0.1", server.port);
+  await two.write([...opening(true), ...frame(1, 5, 1, get.clone())]);
+  while (asked.n.load() < 2) await sleep(1);
+  await two.write(frame(7, 0, 0, bye.clone()));
+  await sleep(7000);
+  const left = await read(two, 1, false);
+  console.log("not reading:", left === "cut" || left === "broken" ? "closed at the limit" : left);
+
+  const three = await TcpStream.connect("127.0.0.1", server.port);
+  await three.write([...opening(true), ...frame(1, 5, 1, get.clone())]);
+  while (asked.n.load() < 3) await sleep(1);
+  server.stop();
+  await sleep(50);
+  three.shutdown("write");
+  await sleep(100);
+  console.log("half closed:", await read(three, 1, false));
+  await server.finished;
+}
