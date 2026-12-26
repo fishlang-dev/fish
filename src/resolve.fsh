@@ -4997,7 +4997,7 @@ export function placeholders<R extends BoundResolver>(
     scope.set(
       p.name,
       stands !== undefined
-        ? r.tables.typing.wrapped(p.name, bound, stands)
+        ? r.tables.typing.wrapped(p.name, bound, stands, within)
         : r.tables.typing.typeParameter(p.name, bound, within),
     );
   }

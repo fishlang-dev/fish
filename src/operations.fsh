@@ -1249,13 +1249,24 @@ export class Operations<C extends Context> {
     for (const x of e.elements)
       if (x !== undefined)
         given.push(this.elementValue(x, spreads, callable, promise, want));
+    let owners: Type[] = [];
+    for (const t of given)
+      for (const m of this.partsOf(t))
+        if (kindOf(this.typing(), m) === "param") owners.push(m);
+    let read = given.slice();
+    if (owners.length > 0)
+      read = e.elements.map((x, i) =>
+        x === undefined || spreads.has(x)
+          ? given[i as usize]!
+          : this.asOwner(x, given[i as usize]!, owners),
+      );
     const fromSpreads = spreads.size > 0 && !this.ctx.exprsState.wanted.has(e);
     const element =
       given.length === 0
         ? "never"
         : fromSpreads
           ? this.ctx.tables().typing.unionType(spreadTypes.slice())
-          : this.ctx.tables().typing.unionType(given.slice());
+          : this.ctx.tables().typing.unionType(read.slice());
     let i: usize = 0;
     for (const x of e.elements) {
       if (x === undefined) continue;
@@ -1279,9 +1290,43 @@ export class Operations<C extends Context> {
         continue;
       }
       const t = this.ctx.held().types.get(x)!;
+      // One read as its type parameter isn't the wider type a `let` would make it.
+      if (read[at] !== given[at]) this.ctx.coercions().delete(x);
       this.ctx.coerceAs(x, t, element, "expr.spreadElementNotAssignable", []);
     }
     return this.ctx.tables().typing.arrayType(element);
+  }
+
+  // An element a check narrowed reads as the type parameter it is declared as where another element
+  // is one, as TypeScript reads both.
+  private asOwner(
+    this: Mut<this>,
+    x: Ref<Expr>,
+    given: Type,
+    owners: Ref<Type[]>,
+  ): Type {
+    const declared = this.beforeChecks(x);
+    const read = this.ctx.held().types.get(x);
+    if (declared === undefined || read === undefined) return given;
+    const among = this.partsOf(declared);
+    let out: Type[] = [];
+    for (const m of this.partsOf(read)) {
+      const owner = among.includes(m)
+        ? m
+        : among.find((p) => owners.includes(p) && this.standsFor(p, m));
+      if (owner === undefined) {
+        // Code a type argument rules out reads what it leaves of the value, which may be none of `T`.
+        if (this.ctx.tables().typing.unrunning > 0) continue;
+        return given;
+      }
+      if (!out.includes(owner)) out.push(owner);
+    }
+    return out.length === 0 ? "never" : this.ctx.tables().typing.unionType(out);
+  }
+
+  private partsOf(this: Mut<this>, t: Type): Type[] {
+    const r = recOf(this.typing(), t);
+    return r?.kind === "union" ? r.members.slice() : [t];
   }
 
   // An array literal's element's type: a spread's elements, a closure or future boxed into the
@@ -1622,6 +1667,48 @@ export class Operations<C extends Context> {
     return widened;
   }
 
+  // The declared type of a variable or field holding a type parameter.
+  beforeChecks(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    let declared: Type | undefined = undefined;
+    if (e.kind === "ident") {
+      const id = this.ctx.held().locals.get(e);
+      if (id !== undefined) declared = this.ctx.view().arenas.localOf(id).type;
+    } else if (e.kind === "member") {
+      const object = this.ctx.held().types.get(e.object);
+      const r = recOf(this.typing(), object);
+      const of = r?.kind === "ref" ? r.to : object;
+      if (of !== undefined && typeof of !== "string")
+        declared = this.typing()
+          .fieldsOf(of)
+          .find((f) => f.name === e.name)?.type;
+    }
+    if (declared === undefined) return undefined;
+    const r = recOf(this.typing(), declared);
+    const whole = r?.kind === "ref" ? r.to : declared;
+    const u = recOf(this.typing(), whole);
+    const members = u?.kind === "union" ? u.members.slice() : [whole];
+    return members.some((m) => recOf(this.typing(), m)?.kind === "param")
+      ? declared
+      : undefined;
+  }
+
+  // Whether `whole` is a type parameter that stands, in this instance, for `part` or a union
+  // `part` goes into, as a value of it narrowed to one member does.
+  standsFor(this: Mut<this>, whole: Type, part: Type): boolean {
+    const r = recOf(this.typing(), whole);
+    if (r === undefined || r.kind !== "param" || r.concrete === undefined)
+      return false;
+    if (this.ctx.tables().typing.fits(part, whole)) return true;
+    const held = this.ctx.tables().typing.lower(whole);
+    if (kindOf(this.typing(), held) !== "union") return false;
+    for (const m of this.partsOf(part))
+      if (
+        this.ctx.tables().typing.membersFor(m, held as UnionType).length === 0
+      )
+        return false;
+    return true;
+  }
+
   // Whether `whole` is a plain object type `part` fits whose fields are all among its own.
   holdingAll(this: Mut<this>, whole: Type, part: Type): boolean {
     const w = recOf(this.typing(), whole);
@@ -1695,7 +1782,7 @@ export class Operations<C extends Context> {
       fields.push(
         found === undefined
           ? { ...f }
-          : { ...f, type: this.propType(e.props[found]!) },
+          : { ...f, type: this.propInto(e.props[found]!, to, f.name) },
       );
     }
     // A tuple stays one, its rest taken from its adapted array.
@@ -1745,6 +1832,12 @@ export class Operations<C extends Context> {
       return true;
     }
     if (want === undefined || have === want) return false;
+    // A value a check narrowed goes back into the type parameter the field is declared as.
+    if (this.standsFor(want, have)) {
+      const key = "expr.typeNotAssignable";
+      this.ctx.coerceAs(p.value, have, want, key, []);
+      return this.ctx.held().coercions.has(p.value);
+    }
     // A `?:` of object literals meets the field's union side by side, as it would alone.
     const value: Ref<Expr> = p.value;
     if (
@@ -1776,6 +1869,21 @@ export class Operations<C extends Context> {
     if (adapted === have) return false;
     this.ctx.types().set(p.value, adapted);
     return true;
+  }
+
+  // A property's value's type, as converted where it goes. One converted to what a type parameter
+  // stands for is the parameter, whose brands that conversion doesn't name.
+  private propInto(
+    this: Mut<this>,
+    p: Ref<ObjectProp>,
+    to: Exclude<Type, string>,
+    name: string,
+  ): Type {
+    const held = this.propType(p);
+    const want = this.typing().field(to, name)?.type;
+    if (want === undefined || kindOf(this.typing(), want) !== "param")
+      return held;
+    return this.ctx.tables().typing.lower(want) === held ? want : held;
   }
 
   // A property's value's type, as converted where it goes.

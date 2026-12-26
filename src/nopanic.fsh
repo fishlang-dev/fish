@@ -1565,6 +1565,7 @@ function binary(
 ): Known | undefined {
   if (e.op === "&&" || e.op === "||" || e.op === "??") {
     value(p, tables, i, s, e.left);
+    if (i.unrun !== undefined && i.unrun!.has(e.right)) return undefined;
     let other =
       e.op === "??"
         ? copyState(s)

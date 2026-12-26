@@ -245,6 +245,9 @@ export type ParamRecord = {
   fields: Field[];
   concrete?: Type;
   within?: true;
+  // In an instance, the union, primitive, literal or brand it is bounded by, as its definition
+  // was checked.
+  among?: Type;
 };
 export type ParamType = Brand<usize, "param">;
 
@@ -4883,7 +4886,21 @@ export class Typing {
       const held = members.find((m) => this.unboxed(m) === own);
       if (held !== undefined) return [held];
     }
-    const fitting = members.filter((m) => this.fits(type, m));
+    let fitting = members.filter((m) => this.fits(type, m));
+    // In an instance, a member of the union a type parameter stands for goes in as that parameter.
+    if (fitting.length === 0) {
+      let taken: Type[] = [];
+      fitting = members.filter((m) => {
+        const stands = this.paramTarget(m);
+        if (stands === m || this.kindOf(stands) !== "union") return false;
+        const into = this.membersFor(type, stands as UnionType);
+        taken.push(...into);
+        return into.length > 0;
+      });
+      // Parameters that take it as the same member hold it alike, so any of them will do.
+      if (fitting.length > 1 && taken.every((m) => m === taken[0]))
+        fitting = fitting.slice(0, 1);
+    }
     // A JS value goes into the union's JS value, whichever declared shape each has.
     const js = (t: Type) => {
       if (typeof t === "string") return false;
@@ -5475,11 +5492,12 @@ export class Typing {
     name: string,
     bound: Bound | undefined,
     concrete: Type,
+    among?: Type,
   ): ParamType {
     // The name is often a shown type as long as a key, the same text for every instance: the key
     // holds its number, and every record the one copy kept under that number.
     const shown = this.numbered(name, false);
-    const key = `param \u0001${shown}\u0003 ${bound !== undefined ? this.part(bound) : ""} as ${this.part(concrete)}`;
+    const key = `param \u0001${shown}\u0003 ${bound !== undefined ? this.part(bound) : ""} as ${this.part(concrete)}${among !== undefined ? ` among ${this.part(among)}` : ""}`;
     let t = this.wrappers.get(key);
     if (t === undefined) {
       t = this.made<ParamType>(
@@ -5489,6 +5507,7 @@ export class Typing {
           bound,
           fields: [],
           concrete,
+          among,
         },
         key,
         true,
@@ -5499,6 +5518,21 @@ export class Typing {
   }
 
   private wrappers = new Map<string, ParamType>();
+
+  // The types a definition's checks found a value of a type parameter to be, which it is still a
+  // value of. Each instance is checked with its own argument, and reads so only code it never
+  // runs, `unrunning` of whose parts are being checked.
+  unrunning: usize = 0;
+  // Whether such code, failing when read so, is being checked with a value the argument leaves
+  // nothing of read as `never`.
+  asNever = false;
+  private foundAs = new TypeMap<ParamType, Type[]>();
+
+  takesAs(this: Mut<this>, param: ParamType, as: Type): void {
+    const found = this.foundAs.get(param);
+    if (found === undefined) this.foundAs.set(param, [as]);
+    else if (!found.includes(as)) this.foundAs.set(param, [...found, as]);
+  }
 
   // A type with each instance's type parameter replaced by the concrete type it stands for. A
   // generic class made from one becomes the class made from what it stands for.
@@ -6701,6 +6735,12 @@ export class Typing {
     // `undefined` is the one value `void` has where a type parameter stands for it.
     if (from === "null" && target === "void") return true;
     if (from === "void" && target === "null") return true;
+    if (
+      this.kindOf(to) === "param" &&
+      (this.unrunning > 0 || this.rec(to as ParamType).within === true) &&
+      this.foundAs.get(to as ParamType)?.includes(from) === true
+    )
+      return true;
     // Each branch copies only the record it reads, and only once it knows the kind: every branch
     // calls back into `fits` or `lower`, so neither record can be read in place across it.
     const fk = this.kindOf(from);
