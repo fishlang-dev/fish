@@ -142,7 +142,7 @@ function main(): void {
 }
 // case: startup_wait_read_early_part
 // A part of a destructured const, or a const computed from one made at start-up, is made from it.
-// error: '{ part }' is read here before the start-up code makes it
+// error: 'part' is read here before the start-up code makes it
 async function two(): Promise<i64> {
   return 2;
 }

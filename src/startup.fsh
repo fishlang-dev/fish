@@ -1,4 +1,5 @@
-import { bodyOf, statementsOf, type Arenas } from "./arenas.fsh";
+import { bodyOf, statementsOf, type Arenas, type Instance } from "./arenas.fsh";
+import type { Tables } from "./compilation.fsh";
 import { catalogued, noted, type CompileError } from "./diag.fsh";
 import type { InstanceId } from "./ids.fsh";
 import {
@@ -25,6 +26,9 @@ import {
   cloneTypeNode,
 } from "./rebuild.fsh";
 import { boundNames } from "./scoping.fsh";
+import { stdModuleAt } from "./program.fsh";
+import { STD_BASE } from "./std.fsh";
+import type { ClassType, Type } from "./typing.fsh";
 
 // A program's top-level statements that do something rather than declare, gathered while its
 // files are linked into one function `main` runs first: each file's after those of the files it
@@ -267,78 +271,412 @@ function mayRun(init: Ref<Expr>): boolean {
   return hit;
 }
 
-// The first read in the start-up code of a const made at start-up, `made`, that can run before the
-// const is made: directly, through a function it calls, or through a closure it makes, each file's
-// code running before the files importing it, or by a const made on that read, `lazily`. Consts made
-// earlier are read freely.
+// The first read the start-up code makes of a const made at start-up, `made`, before making it,
+// whatever path it takes: directly, through a function it calls, through the disposer of a variable
+// its scope drops, each file's code running before the files importing it, or by a const made on that
+// read, `lazily`. A read some path may skip, or code run with no call to follow, as a temporary's
+// disposer, a Dyn's method and an `equals` are, isn't found here: the read itself panics, as
+// `Codegen.startUpRead` has it do.
 export function readBeforeMade(
-  arenas: Ref<Arenas>,
+  tables: Ref<Tables>,
   startUp: InstanceId,
   made: Ref<Map<string, InstanceId>>,
   lazily: Ref<Set<InstanceId>>,
+  instances: Ref<InstanceId[]>,
 ): CompileError | undefined {
+  const arenas: Ref<Arenas> = tables.arenas;
   const inst = arenas.instanceOf(startUp);
-  const body = bodyOf(arenas, inst);
   let pending = new Set<InstanceId>();
   for (const c of made.values()) pending.add(c);
+  // The parts a pattern takes are missing until the const holding them is made.
+  let parts: { part: InstanceId; whole: InstanceId }[] = [];
+  for (const part of lazily) {
+    const whole = partTaken(arenas, part)?.whole;
+    if (whole !== undefined && pending.has(whole)) parts.push({ part, whole });
+  }
+  for (const p of parts) pending.add(p.part);
+  const exits = mayExit(arenas, instances);
   for (const s of statementsOf(arenas, inst)) {
+    if (pending.size === 0) return undefined;
+    let steps: Step[] = [];
+    const goesOn = certainly(tables, exits, inst, s, steps);
+    for (const step of steps) {
+      const read = reaches(tables, step.target, pending, lazily, exits);
+      if (read !== undefined)
+        return early(
+          arenas,
+          read,
+          { start: step.start, end: step.end },
+          step.disposes
+            ? "startup.disposedBeforeMade"
+            : "startup.readBeforeMade",
+        );
+    }
+    if (!goesOn || steps.some((step) => exits.has(step.target)))
+      return undefined;
     const making = madeConst(s);
     const own = making !== undefined ? made.get(making) : undefined;
-    let found: CompileError | undefined = undefined;
-    walkWhile({ of: "stmt", node: s }, (n) => {
-      if (found !== undefined || n.of === "classNode" || n.of === "func")
-        return false;
-      if (n.of !== "expr") return true;
-      const e = n.node;
-      if (e.kind === "arrow" || e.kind === "function" || e.kind === "class")
-        return false;
-      const target = inst.calls.get(e) ?? inst.setters.get(e);
-      if (target === undefined) return true;
-      const read = pending.has(target)
-        ? target
-        : reaches(arenas, target, pending, lazily);
-      if (read !== undefined)
-        found = early(arenas, read, { start: e.start, end: e.end });
-      return found === undefined;
-    });
-    // A closure the statement makes may run while it does.
-    if (found === undefined && inst.inner !== undefined) {
-      for (const c of inst.inner!) {
-        const b = bodyOf(arenas, arenas.instanceOf(c));
-        if (b.start < s.start || b.end > s.end) continue;
-        const read = reaches(arenas, c, pending, lazily);
-        if (read !== undefined) {
-          found = early(arenas, read, { start: b.start, end: b.end });
-          break;
-        }
-      }
-    }
-    if (found !== undefined) return found;
-    if (own !== undefined) pending.delete(own);
+    if (own === undefined) continue;
+    pending.delete(own);
+    for (const p of parts) if (p.whole === own) pending.delete(p.part);
   }
   return undefined;
 }
 
-// The const of `pending` the function `from`, or one it calls or makes, reads.
-function reaches(
+// What a statement runs: a function it calls, a const it reads, or a disposer the end of its scope
+// runs.
+type Step = Span & { target: InstanceId; disposes: boolean };
+
+// Adds what a statement runs on every path through it, giving whether control always goes on to the
+// next. A branch, a loop's body, a `try` with a `catch` and what `&&` guards may not run.
+// ponytail: a read that both branches of an `if` make is left to the run-time check.
+function certainly(
+  tables: Ref<Tables>,
+  exits: Ref<Set<InstanceId>>,
+  i: Ref<Instance>,
+  s: Ref<Stmt>,
+  out: Mut<Step[]>,
+): boolean {
+  switch (s.kind) {
+    case "expr":
+      evaluated(tables, exits, i, s.expr, out);
+      return true;
+    case "let":
+      for (const d of s.declarations)
+        if (d.init !== undefined) evaluated(tables, exits, i, d.init!, out);
+      return true;
+    case "return":
+      if (s.value !== undefined) evaluated(tables, exits, i, s.value!, out);
+      return false;
+    case "throw":
+      evaluated(tables, exits, i, s.value, out);
+      return false;
+    case "if":
+    case "while":
+      evaluated(tables, exits, i, s.cond, out);
+      return !leaves(exits, i, s);
+    case "switch":
+      evaluated(tables, exits, i, s.discriminant, out);
+      return !leaves(exits, i, s);
+    case "forIn":
+    case "forOf":
+      evaluated(tables, exits, i, s.right, out);
+      return !leaves(exits, i, s);
+    case "for":
+      if (s.init !== undefined) certainly(tables, exits, i, s.init!, out);
+      if (s.test !== undefined) evaluated(tables, exits, i, s.test!, out);
+      return !leaves(exits, i, s);
+    case "labeled":
+      certainly(tables, exits, i, s.body, out);
+      return !leaves(exits, i, s);
+    case "doWhile":
+      certainlyAll(tables, exits, i, s.body, out);
+      return !leaves(exits, i, s);
+    case "block":
+    case "unsafe":
+      return certainlyAll(tables, exits, i, s.body, out);
+    case "try":
+      if (s.handler === undefined) certainlyAll(tables, exits, i, s.block, out);
+      if (s.finalizer !== undefined)
+        certainlyAll(tables, exits, i, s.finalizer!, out);
+      return !leaves(exits, i, s);
+    default:
+      return true;
+  }
+}
+
+function certainlyAll(
+  tables: Ref<Tables>,
+  exits: Ref<Set<InstanceId>>,
+  i: Ref<Instance>,
+  body: Ref<Stmt[]>,
+  out: Mut<Step[]>,
+): boolean {
+  let owed: Step[] = [];
+  let goesOn = true;
+  for (const s of body) {
+    const from = out.length;
+    goesOn = certainly(tables, exits, i, s, out);
+    let ends = false;
+    for (let k = from; k < out.length; k++)
+      if (exits.has(out[k]!.target)) ends = true;
+    // Ending the program drops nothing, so only a plain `return` is known to.
+    if (ends || (!goesOn && s.kind !== "return")) return false;
+    if (!goesOn) break;
+    for (const target of disposersAt(tables, i, s))
+      owed.push({ target, disposes: true, start: s.start, end: s.end });
+  }
+  out.push(...owed);
+  return goesOn;
+}
+
+// The functions that may end the program, by themselves or through what they call or make.
+function mayExit(
   arenas: Ref<Arenas>,
+  instances: Ref<InstanceId[]>,
+): Set<InstanceId> {
+  let out = new Set<InstanceId>();
+  let left: InstanceId[] = [];
+  for (const at of instances) {
+    const b = bodyOf(arenas, arenas.instanceOf(at));
+    if (b.foreign === true && EXITS.has(b.name)) left.push(at);
+  }
+  if (left.length === 0) return out;
+  let callers = new Map<InstanceId, InstanceId[]>();
+  for (const at of instances)
+    for (const to of namedBy(arenas.instanceOf(at)))
+      callers.getOrInsert(to, []).push(at);
+  while (left.length > 0) {
+    const at = left.pop()!;
+    if (out.has(at)) continue;
+    out.add(at);
+    left.push(...(callers.get(at) ?? []));
+  }
+  return out;
+}
+
+const EXITS = new Set(["fsh_rt_exit", "exit", "_exit", "abort"]);
+
+// Whether a statement holds one that may leave it, or go round a loop in it early.
+function leaves(
+  exits: Ref<Set<InstanceId>>,
+  i: Ref<Instance>,
+  s: Ref<Stmt>,
+): boolean {
+  let hit = false;
+  walkWhile({ of: "stmt", node: s }, (n) => {
+    if (hit || n.of === "classNode" || n.of === "func") return false;
+    if (n.of === "expr") {
+      if (["arrow", "function", "class"].includes(n.node.kind)) return false;
+      const target = i.calls.get(n.node);
+      if (target !== undefined && exits.has(target)) hit = true;
+      return !hit;
+    }
+    if (
+      n.of === "stmt" &&
+      ["return", "throw", "break", "continue"].includes(n.node.kind)
+    )
+      hit = true;
+    return !hit;
+  });
+  return hit;
+}
+
+// Adds what an expression runs whatever its operands give: not what `&&`, `??`, `?.`, `?:` or a
+// `match` may pass over, nor what an async function or a generator does, which waits to be asked.
+function evaluated(
+  tables: Ref<Tables>,
+  exits: Ref<Set<InstanceId>>,
+  i: Ref<Instance>,
+  whole: Ref<Expr>,
+  out: Mut<Step[]>,
+): void {
+  let awaited: usize[] = [];
+  walkWhile({ of: "expr", node: whole }, (n) => {
+    if (n.of === "objectProp") return true;
+    if (n.of !== "expr") return false;
+    const e = n.node;
+    switch (e.kind) {
+      case "arrow":
+      case "function":
+      case "class":
+      case "comptime":
+        return false;
+      case "conditional":
+        evaluated(tables, exits, i, e.cond, out);
+        return false;
+      case "match":
+        evaluated(tables, exits, i, e.subject, out);
+        return false;
+      case "binary":
+        if (!["&&", "||", "??"].includes(e.op)) break;
+        evaluated(tables, exits, i, e.left, out);
+        return false;
+      case "assign":
+        if (["&&=", "||=", "??="].includes(e.op)) return false;
+        break;
+      case "member":
+      case "index":
+      case "call":
+        if (chained(tables, exits, i, n.node, out)) return false;
+        break;
+      case "unary":
+        if (e.op === "await") awaited.push(e.operand.id);
+        break;
+      default:
+        break;
+    }
+    const target = i.calls.get(e) ?? i.setters.get(e);
+    if (target === undefined) return true;
+    const b = bodyOf(tables.arenas, tables.arenas.instanceOf(target));
+    const waits =
+      b.comptime !== "const" &&
+      (b.generator === true || (b.async === true && !awaited.includes(e.id)));
+    if (!waits)
+      out.push({ target, disposes: false, start: e.start, end: e.end });
+    return true;
+  });
+}
+
+// Whether a chain has a `?.`, which may end it there, adding what the part before its first one runs.
+function chained(
+  tables: Ref<Tables>,
+  exits: Ref<Set<InstanceId>>,
+  i: Ref<Instance>,
+  e: Ref<Expr>,
+  out: Mut<Step[]>,
+): boolean {
+  if (e.kind === "nonNull") return chained(tables, exits, i, e.expr, out);
+  if (e.kind === "call") {
+    if (chained(tables, exits, i, e.callee, out)) return true;
+    if (e.optional) evaluated(tables, exits, i, e.callee, out);
+    return e.optional;
+  }
+  if (e.kind !== "member" && e.kind !== "index") return false;
+  if (chained(tables, exits, i, e.object, out)) return true;
+  if (e.optional) evaluated(tables, exits, i, e.object, out);
+  return e.optional;
+}
+
+// The const holding every part a top-level pattern takes and the field of it, when `c` is the const
+// naming one of them.
+export function partTaken(
+  arenas: Ref<Arenas>,
+  c: InstanceId,
+): { whole: InstanceId; name: string } | undefined {
+  const inst = arenas.instanceOf(c);
+  if (bodyOf(arenas, inst).comptime !== "const") return undefined;
+  const given = statementsOf(arenas, inst).at(0);
+  if (given?.kind !== "return" || given.value?.kind !== "member")
+    return undefined;
+  const from = given.value.object;
+  if (from.kind !== "ident" || !from.name.startsWith("{")) return undefined;
+  const whole = inst.calls.get(from);
+  return whole === undefined ? undefined : { whole, name: given.value.name };
+}
+
+// The functions that may run beside the start-up code, on whichever thread it is: disposers,
+// `equals` and what a Dyn runs, which no call names, and the closures and async functions start-up
+// code reaches, with all each calls or makes.
+export function runUnnamed(
+  tables: Ref<Tables>,
+  startUp: InstanceId,
+): Set<InstanceId> {
+  let stack: InstanceId[] = [
+    ...tables.disposers.values(),
+    ...tables.equalities.values(),
+  ];
+  for (const at of reached(tables.arenas, [startUp])) {
+    const b = bodyOf(tables.arenas, tables.arenas.instanceOf(at));
+    if (at !== startUp && (b.async === true || b.closure !== undefined))
+      stack.push(at);
+  }
+  for (const table of tables.dynMembers.values()) {
+    for (const id of table.methods) if (id !== undefined) stack.push(id);
+    for (const id of table.fields) if (id !== undefined) stack.push(id);
+    if (table.setters !== undefined)
+      for (const id of table.setters) if (id !== undefined) stack.push(id);
+    if (table.clone !== undefined && table.clone !== "copy")
+      stack.push(table.clone);
+  }
+  return reached(tables.arenas, stack);
+}
+
+// The functions `from` and all they call or make.
+function reached(arenas: Ref<Arenas>, from: InstanceId[]): Set<InstanceId> {
+  let stack = from;
+  let out = new Set<InstanceId>();
+  while (stack.length > 0) {
+    const at = stack.pop()!;
+    if (out.has(at)) continue;
+    out.add(at);
+    stack.push(...namedBy(arenas.instanceOf(at)));
+  }
+  return out;
+}
+
+// Whether a disposer may let go of something outside Fish's memory: std's own, or one that calls a
+// foreign function, itself or through the program's functions. What std's functions call is theirs.
+export function callsOutside(tables: Ref<Tables>, own: InstanceId): boolean {
+  let left: InstanceId[] = [own];
+  let seen = new Set<InstanceId>();
+  while (left.length > 0) {
+    const at = left.pop()!;
+    if (seen.has(at)) continue;
+    seen.add(at);
+    const i = tables.arenas.instanceOf(at);
+    const b = bodyOf(tables.arenas, i);
+    if (b.foreign === true) return true;
+    if (
+      b.start >= STD_BASE ||
+      stdModuleAt(tables.files, b.start) !== undefined
+    ) {
+      if (at === own) return true;
+      continue;
+    }
+    left.push(...namedBy(i));
+  }
+  return false;
+}
+
+// The functions an instance calls and the closures it makes.
+function namedBy(i: Ref<Instance>): InstanceId[] {
+  let out = [...i.calls.values(), ...i.setters.values()];
+  if (i.inner !== undefined) out.push(...i.inner);
+  return out;
+}
+
+// The disposers the end of a scope runs for the variable a statement of `inst`'s declares, whatever
+// its value: its own, its bases' and its fields', but not those of what an array, a union or a
+// `shared` may not hold. None when some use moves the value out, as where it ends up isn't known.
+function disposersAt(
+  tables: Ref<Tables>,
+  inst: Ref<Instance>,
+  s: Ref<Stmt>,
+): InstanceId[] {
+  let out: InstanceId[] = [];
+  if (s.kind !== "let" || tables.disposers.size === 0) return out;
+  const local = inst.locals.getById(s.id);
+  if (local === undefined) return out;
+  let left: Type[] = [tables.arenas.localOf(local).type];
+  while (left.length > 0) {
+    const part = left.pop()!;
+    if (typeof part === "string") continue;
+    const r = tables.typing.recRef(part);
+    if (r.kind !== "class" && r.kind !== "object") continue;
+    for (const f of r.fields) left.push(f.type);
+    if (r.kind !== "class") continue;
+    if (r.base !== undefined) left.push(r.base);
+    const own = tables.disposers.get(part as ClassType);
+    if (own !== undefined) out.push(own);
+  }
+  if (out.length === 0) return out;
+  for (const used of inst.consumes)
+    if (inst.locals.getById(used) === local) return [];
+  return out;
+}
+
+// The const of `pending` the function `from`, or one it runs whatever path it takes, reads.
+function reaches(
+  tables: Ref<Tables>,
   from: InstanceId,
   pending: Ref<Set<InstanceId>>,
   lazily: Ref<Set<InstanceId>>,
+  exits: Ref<Set<InstanceId>>,
 ): InstanceId | undefined {
-  if (pending.size === 0) return undefined;
+  const arenas: Ref<Arenas> = tables.arenas;
   let seen = new Set<InstanceId>();
   let stack: InstanceId[] = [from];
   while (stack.length > 0) {
     const at = stack.pop()!;
+    if (pending.has(at)) return at;
     if (seen.has(at)) continue;
     seen.add(at);
-    if (pending.has(at)) return at;
     const i = arenas.instanceOf(at);
     if (bodyOf(arenas, i).comptime !== undefined && !lazily.has(at)) continue;
-    for (const to of i.calls.values()) stack.push(to);
-    for (const to of i.setters.values()) stack.push(to);
-    if (i.inner !== undefined) for (const to of i.inner!) stack.push(to);
+    let steps: Step[] = [];
+    certainlyAll(tables, exits, i, statementsOf(arenas, i), steps);
+    for (const step of steps) stack.push(step.target);
   }
   return undefined;
 }
@@ -347,11 +685,12 @@ function early(
   arenas: Ref<Arenas>,
   c: InstanceId,
   at: Ref<Span>,
+  key: string,
 ): CompileError {
   const b = bodyOf(arenas, arenas.instanceOf(c));
   let e = catalogued(
     "E0403",
-    "startup.readBeforeMade",
+    key,
     [b.name.slice("const ".length as i64)],
     at.start,
     at.end,

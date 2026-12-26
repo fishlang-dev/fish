@@ -506,6 +506,16 @@ void fsh_rt_map_clear(fsh_map *m) {
   if (m->index) memset(m->index, 0, m->slots * sizeof(int64_t));
 }
 
+// What a table holds, moved to one of its own, leaving it empty.
+fsh_map *fsh_rt_map_take(fsh_map *m) {
+  fsh_map *t = fsh_rt_alloc(sizeof(fsh_map));
+  *t = *m;
+  m->entries = NULL;
+  m->index = NULL;
+  m->used = m->live = m->cap = m->slots = 0;
+  return t;
+}
+
 void fsh_rt_map_free(fsh_map *m) {
   if (!m) return;
   fsh_rt_map_clear(m);

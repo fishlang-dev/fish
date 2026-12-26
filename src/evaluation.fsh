@@ -1,5 +1,5 @@
 import assert from "std:assert";
-import { type LocalId } from "./arenas.fsh";
+import { type InstanceId, type LocalId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import {
@@ -53,6 +53,7 @@ import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
+import { partTaken } from "./startup.fsh";
 import { Statements } from "./statements.fsh";
 import { Arrays } from "./arrays.fsh";
 import { JsValues } from "./jsvalues.fsh";
@@ -118,6 +119,37 @@ export class Evaluation<H extends CodegenHost> {
 
   stdCalls(this: Mut<this>): StdCalls<H> {
     return new StdCalls(this.host);
+  }
+
+  // Refuses a `@noPanic` function's read of a const made as the program runs, unless making it is
+  // proven and nothing drops it while the program's code can still run.
+  private mayPanic(this: Mut<this>, read: InstanceId, e: Ref<Expr>): void {
+    const whole = partTaken(this.host.tables.arenas, read)?.whole ?? read;
+    const gives = this.host.inst(whole).returns;
+    const startUp = this.host.startUpConsts.has(whole);
+    const gone = startUp || this.host.dropRuns(gives);
+    if (
+      !gone &&
+      this.host.pureInitializer(whole) &&
+      makingProven(
+        this.host.tables,
+        read,
+        this.host.runtimeConsts,
+        this.host.startUpConsts,
+      )
+    )
+      return;
+    const by = bodyWritten(this.host.bodyAt(this.host.current));
+    const name = e.kind === "ident" ? e.name : "";
+    this.host.deferred(
+      catalogued(
+        "E0609",
+        startUp ? "nopanic.startUp" : gone ? "nopanic.dropped" : "nopanic.lazy",
+        [by, name],
+        e.start,
+        e.end,
+      ),
+    );
   }
 
   evaluated(this: Mut<this>, e: Ref<Expr>): string {
@@ -439,25 +471,12 @@ export class Evaluation<H extends CodegenHost> {
             this.host.bodyAt(read).comptime === undefined) ||
             this.host.runtimeConsts.has(read))
         ) {
-          // Made here for the first time, unless what it does had it made at start-up.
           if (
             this.host.bodyAt(this.host.current).noPanic === true &&
-            this.host.runtimeConsts.has(read) &&
-            this.host.pureInitializer(read) &&
-            !makingProven(this.host.tables, read, this.host.runtimeConsts)
-          ) {
-            const name = bodyWritten(this.host.bodyAt(this.host.current));
-            this.host.deferred(
-              catalogued(
-                "E0609",
-                "nopanic.lazy",
-                [name, e.name],
-                e.start,
-                e.end,
-              ),
-            );
-          }
-          const at = this.host.lazyRead(read);
+            this.host.runtimeConsts.has(read)
+          )
+            this.mayPanic(read, e);
+          const at = this.host.lazyRead(read, e);
           const get18 = this.host.typeAt(e)!;
           if (this.host.isRef(get18)) return at;
           const v = this.host.temp();
@@ -466,11 +485,20 @@ export class Evaluation<H extends CodegenHost> {
         }
         if (read !== undefined && constant) {
           const get17 = this.host.typeAt(e)!;
-          if (this.host.isRef(get17)) return this.host.constantGlobal(read);
+          const at = this.host.isRef(get17)
+            ? this.host.startUpRead(read, e)
+            : undefined;
+          if (
+            this.host.bodyAt(this.host.current).noPanic === true &&
+            (this.host.startUpConsts.has(read) ||
+              this.host.filledConsts.has(read))
+          )
+            this.mayPanic(read, e);
+          if (at !== undefined) return at;
           // Made at start-up: read from its global, as a local is, the global keeping it.
           if (this.host.startUpConsts.has(read)) {
             const held = this.host.temp();
-            const global = this.host.constantGlobal(read);
+            const global = this.host.startUpRead(read, e);
             const shape = this.host.llvm(get17);
             this.host.emit(`${held} = load ${shape}, ptr ${global}`);
             return held;

@@ -815,8 +815,9 @@ async function main(): Promise<void> {
 }
 // case: process_exit_making_a_lazy_value
 // expect: waiting
-// exit: 4
-// A listener that reads the lazy value whose making called process.exit() can't have it.
+// panic: 'made' is read while its value is being made
+// A listener that reads the lazy value whose making called process.exit() can't have it, and is
+// told, as one taking a lock held then is.
 function make(): i64 {
   if (process.argv.length < 100) process.exit(4);
   return 5;

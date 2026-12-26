@@ -1088,24 +1088,135 @@ void fsh_rt_constants(void (*drop)(void)) {
   fsh_constants_drop = drop;
 }
 
+// The consts whose drop runs the program's code, linked as each is made, so the newest is dropped
+// first, as a scope's values are. One computed while compiling is linked before main, and again where
+// start-up code gets to its declaration, which moves it there.
+typedef struct fsh_made { struct fsh_made *before; void (*drop)(void); } fsh_made;
+static pthread_mutex_t fsh_made_lock = PTHREAD_MUTEX_INITIALIZER;
+static fsh_made *fsh_made_last = NULL;
+// Those whose drop has run, and whether one since the last look emptied an array, a Map or a union.
+static fsh_made *fsh_made_dropped = NULL;
+static int32_t fsh_emptied = 0, fsh_emptied_rounds = 0;
+
+static void fsh_unlink_made(fsh_made **at, fsh_made *made) {
+  for (; *at; at = &(*at)->before) if (*at == made) {
+    *at = made->before;
+    return;
+  }
+}
+
+void fsh_rt_made(fsh_made *made) {
+  pthread_mutex_lock(&fsh_made_lock);
+  fsh_unlink_made(&fsh_made_last, made);
+  fsh_unlink_made(&fsh_made_dropped, made);
+  made->before = fsh_made_last;
+  fsh_made_last = made;
+  pthread_mutex_unlock(&fsh_made_lock);
+}
+
+// Called as a const's drop is to empty a part of it, giving whether it may. Disposers that add another
+// each time would keep the program from ending, so after 100 rounds what is left goes with the process.
+int32_t fsh_rt_emptied(void) {
+  fsh_emptied = 1;
+  if (fsh_emptied_rounds >= 100) fsh_abandoned = 1;
+  return !fsh_abandoned;
+}
+
+// A const one of these drops reads for the first time is made then, and dropped next. Where one was
+// emptied, a disposer may have added to it or to another, so each is looked at again.
+static void fsh_drop_made(void) {
+  while (!fsh_abandoned) {
+    pthread_mutex_lock(&fsh_made_lock);
+    if (!fsh_made_last && fsh_emptied) {
+      fsh_emptied = 0;
+      fsh_emptied_rounds++;
+      while (fsh_made_dropped) {
+        fsh_made *again = fsh_made_dropped;
+        fsh_made_dropped = again->before;
+        again->before = fsh_made_last;
+        fsh_made_last = again;
+      }
+    }
+    fsh_made *made = fsh_made_last;
+    if (made) {
+      fsh_made_last = made->before;
+      made->before = fsh_made_dropped;
+      fsh_made_dropped = made;
+    }
+    pthread_mutex_unlock(&fsh_made_lock);
+    if (!made) return;
+    made->drop();
+  }
+}
+
 static int32_t fsh_me(void);
+static int fsh_mine(int32_t holder);
+static int fsh_poison_holder(int32_t holder);
 static int fsh_halted(int32_t *word, int32_t holder);
 static void fsh_exit_give_up(void);
 
-// A lazy const's state: 0 unmade, minus the token of the thread making it, 2 ready. The thread that
-// moves it from 0 makes the value (begin gives 1) and publishes it with end; any other waits until it
-// is ready (begin gives 0). Making it takes once per program, so a waiter yields rather than parks.
-_Bool fsh_rt_once_begin(int32_t *state) {
-  int32_t seen = 0;
-  if (__atomic_compare_exchange_n(state, &seen, -fsh_me(), 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) return 1;
-  while ((seen = __atomic_load_n(state, __ATOMIC_ACQUIRE)) != 2) {
-    if (fsh_halted(state, -seen)) fsh_exit_give_up();
-    sched_yield();
+// How many lazy consts this thread is making. Not counted as locks held, under which JS can't be
+// called, as making a const may.
+static _Thread_local int32_t fsh_making = 0;
+
+// The threads waiting for a lazy const another makes, and which.
+typedef struct fsh_awaited { struct fsh_awaited *next; int32_t by; int32_t *state; } fsh_awaited;
+static pthread_mutex_t fsh_awaited_lock = PTHREAD_MUTEX_INITIALIZER;
+static fsh_awaited *fsh_awaited_first = NULL;
+
+// Joins those waiting, unless holder waits, itself or through others, for a const this thread makes,
+// so no wait here would end. Checked under the lock each joins under, the last to join sees the ring.
+static int fsh_await(fsh_awaited *mine, int32_t holder) {
+  int ring = 0;
+  pthread_mutex_lock(&fsh_awaited_lock);
+  for (fsh_awaited *w = fsh_awaited_first; w && !ring;) {
+    if (w->by != holder) {
+      w = w->next;
+      continue;
+    }
+    holder = -__atomic_load_n(w->state, __ATOMIC_ACQUIRE);
+    ring = fsh_mine(holder);
+    w = fsh_awaited_first;
   }
-  return 0;
+  if (!ring) {
+    mine->next = fsh_awaited_first;
+    fsh_awaited_first = mine;
+  }
+  pthread_mutex_unlock(&fsh_awaited_lock);
+  return !ring;
+}
+
+// A lazy const's state: 0 unmade, minus the token of the thread making it, 2 ready, 3 dropped. The
+// thread that moves it from 0 makes the value (1) and publishes it with end; any other waits until it
+// is ready (0). 2 when it never will be: the program's end dropped it, making it panicked, or this
+// thread is making it, or would wait for one that waits for this. Making it takes once per program,
+// so a waiter yields rather than parks.
+int32_t fsh_rt_once_begin(int32_t *state) {
+  int32_t seen = 0;
+  if (__atomic_compare_exchange_n(state, &seen, -fsh_me(), 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+    fsh_making++;
+    return 1;
+  }
+  fsh_awaited mine = { NULL, fsh_me(), state };
+  int waits = 0, never = 0;
+  while (!never && (seen = __atomic_load_n(state, __ATOMIC_ACQUIRE)) < 2) {
+    if (fsh_mine(-seen) || fsh_poison_holder(-seen)) never = 1;
+    else if (fsh_halted(state, -seen)) fsh_exit_give_up();
+    else if (waits) sched_yield();
+    else never = !(waits = fsh_await(&mine, -seen));
+  }
+  if (waits) {
+    pthread_mutex_lock(&fsh_awaited_lock);
+    fsh_awaited **at = &fsh_awaited_first;
+    while (*at != &mine) at = &(*at)->next;
+    *at = mine.next;
+    pthread_mutex_unlock(&fsh_awaited_lock);
+  }
+  return never || seen == 3 ? 2 : 0;
 }
 
 void fsh_rt_once_end(int32_t *state) {
+  if (fsh_making > 0) fsh_making--;
   __atomic_store_n(state, 2, __ATOMIC_RELEASE);
 }
 
@@ -1140,6 +1251,7 @@ __attribute__((destructor)) static void fsh_leaks(void) {
   if (allocs && allocs[0] == '1') fprintf(stderr, "fish: allocated %lld\n", (long long)(__atomic_load_n(&fsh_allocated, __ATOMIC_RELAXED) - fsh_allocated_before_main));
   __atomic_store_n(&fsh_stopping, 1, __ATOMIC_SEQ_CST);
   if (__atomic_load_n(&fsh_pool_busy, __ATOMIC_SEQ_CST) != 0 || __atomic_load_n(&fsh_shutdown_busy, __ATOMIC_SEQ_CST) != 0) fsh_abandoned = 1;
+  if (!fsh_abandoned) fsh_drop_made();
   if (fsh_constants_drop && !fsh_abandoned) fsh_constants_drop();
   if (fsh_shutdown_end && !fsh_abandoned) fsh_shutdown_end();
   if (fsh_exit_hooks_end && !fsh_abandoned) fsh_exit_hooks_end();

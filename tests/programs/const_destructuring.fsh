@@ -97,12 +97,12 @@ function main() {
 // expect: a b
 // expect: one [ 'three' ]
 // expect: file
+// expect: close one
+// expect: close three
 // expect: close a
 // expect: close b
 // expect: close file
 // expect: close log
-// expect: close one
-// expect: close three
 // Each part is made once and closed once: at exit, or as the pattern is taken apart when it has no
 // name.
 class Res {
