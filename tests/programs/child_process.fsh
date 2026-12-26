@@ -73,3 +73,23 @@ async function main(): Promise<void> throws IoError {
   const code = await slow.exited;
   console.log(code - 128, slow.exitCode);
 }
+// case: child_process_spawn_sync_busy_program
+// os: linux
+// expect: ETXTBSY true
+// Linux doesn't start a program some process has open for writing, as Node's error names it.
+import { spawnSync } from "node:child_process";
+import { chmodSync, closeSync, copyFileSync, mkdtempSync, openSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function main(): void throws IoError {
+  const busy = join(mkdtempSync(join(tmpdir(), "fish-busy-")), "true");
+  copyFileSync("/bin/true", busy);
+  chmodSync(busy, 0o755);
+  const fd = openSync(busy, "r+");
+  const ran = spawnSync(busy, []);
+  const error = ran.error;
+  if (error === undefined) console.log("ran", ran.status);
+  else console.log(error.code, error.message.includes("ETXTBSY"));
+  closeSync(fd);
+}

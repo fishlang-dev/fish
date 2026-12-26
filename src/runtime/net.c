@@ -377,8 +377,11 @@ int32_t fsh_rt_tcp_accept(fsh_socket *listener, fsh_task *task, fsh_socket **out
     return 0;
   }
   int fd;
-  while ((fd = FSH_ACCEPT(listener->fd)) < 0 && (errno == EINTR || errno == ECONNABORTED || errno == EPROTO)) {}
+  struct sockaddr_storage from = {0};
+  socklen_t size = sizeof from;
+  while ((fd = FSH_ACCEPT(listener->fd, (struct sockaddr *)&from, &size)) < 0 && (errno == EINTR || errno == ECONNABORTED || errno == EPROTO)) size = sizeof from;
   if (fd >= 0) {
+    if (from.ss_family == AF_INET || from.ss_family == AF_INET6) fsh_tcp_prompt(fd); // not a Unix socket
     *out = fsh_socket_new(fd);
     if (listener->tls && !listener->tls_ops->accepted(listener, *out)) {
       fsh_rt_socket_release(*out);
@@ -627,6 +630,7 @@ int32_t fsh_rt_tcp_write(fsh_socket *s, fsh_array *bytes, int64_t *written, fsh_
 static int32_t fsh_connect_start(fsh_socket **socket_at, struct sockaddr_storage *at, fsh_str **message) {
   int fd = socket(at->ss_family, SOCK_STREAM | FSH_SOCK_CLOEXEC, 0);
   if (fd < 0) return fsh_io_failed(message, "can't make a socket", "socket");
+  fsh_tcp_prompt(fd);
   *socket_at = fsh_socket_new(fd);
   // Interrupted, it goes on connecting all the same.
   if (connect(fd, (struct sockaddr *)at, FSH_ADDRESS_SIZE(at)) < 0 && errno != EINPROGRESS && errno != EINTR) return fsh_io_failed(message, "can't connect", "connect");

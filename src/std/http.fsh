@@ -6986,8 +6986,8 @@ class Http1 {
     if (!sent) throw new IoError("the client stopped reading");
   }
 
-  // Writes a response. A small body goes out in one write with its head, since a second small
-  // write can wait on the client's delayed ACK; a large one is written as it is, not copied.
+  // Writes a response. A small body goes out in one write with its head, since each write
+  // is a packet of its own; a large one is written as it is, not copied.
   static async send(
     conn: Ref<TcpStream>,
     res: Response,

@@ -3790,6 +3790,7 @@ export class Builtins<C extends Context> {
   }
 
   // A TcpStream's option, set at once, as Node's net.Socket takes them: `setNoDelay(on = true)`,
+  // which every connection has on from the start, where Node's `net.Socket` has it off,
   // `setKeepAlive(on = false, initialDelay = 0)` with the delay in milliseconds, and
   // `setReadTimeout(ms)` and `setWriteTimeout(ms)`, 0 for none, after which a read or write waiting
   // that long fails with an IoError, as Rust's set_read_timeout makes it. A failure raises an IoError.
