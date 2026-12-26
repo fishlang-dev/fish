@@ -144,6 +144,8 @@ export interface CodegenHost extends PrintHost {
   // the temporaries of a paused match are dropped, so aren't kept in the block with them.
   leavingNow: boolean;
   padding: boolean;
+  // Whether a helper is being emitted, with the function it is for set aside.
+  aside: boolean;
   padSharing: boolean;
   sharedPad: string;
   sharedFrom: string[];
@@ -1534,6 +1536,7 @@ export type Emission = {
   framingOn: boolean;
   debuggingOn: boolean;
   padding: boolean;
+  aside: boolean;
   pads: Map<string, Pad>;
 };
 
@@ -1576,6 +1579,10 @@ export const DROPPING = 1073741824;
 export const LEAVING = 134217728;
 // The bit an async generator's carries while it is paused at an `await`, below LEAVING.
 export const AWAITING: usize = 67108864;
+// The state of a synchronous generator while a panic drops what it holds. One left with it had a
+// disposer panic part way: what is still in it may point to where the generator was before it
+// moved, so none of it is dropped.
+export const UNWINDING = -2;
 export type Resume = {
   how: "branch" | "jump" | "return" | "error";
   to: string;

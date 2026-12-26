@@ -1100,3 +1100,186 @@ async function main(): Promise<void> {
   let copy = gs.clone();
   console.log(copy.length);
 }
+// case: generator_two_panics_moved
+// expect: 1
+// expect: drop x
+// expect: drop o
+// expect: caught
+// expect: 1
+// expect: drop x
+// expect: caught
+// A disposer that panics while another panic leaves a generator stops its cleanup part way. What
+// is left refers to where the generator was, so once it has moved none of that is dropped.
+class Held {
+  constructor(public n: i64) {}
+  view(this: Ref<this>): View {
+    return new View(this.n);
+  }
+  [Symbol.dispose](): void {
+    console.log("drop held", this.n);
+  }
+}
+class View {
+  constructor(public n: Ref<i64>) {}
+  [Symbol.dispose](): void {
+    console.log("drop view", this.n);
+  }
+}
+class Fails {
+  [Symbol.dispose](): void {
+    console.log("drop x");
+    panic("disposer");
+  }
+}
+class Loud {
+  [Symbol.dispose](): void {
+    console.log("drop o");
+  }
+}
+function use(x: Ref<Fails>, k: i64): i64 {
+  return k;
+}
+function boom(b: boolean): i64 {
+  if (b) panic("run");
+  return 1;
+}
+function* items(): Generator<i64> {
+  const held = new Held(7);
+  match (held.view()) {
+    case _ => {
+      yield 1;
+      use(new Fails(), boom(true));
+    },
+  };
+}
+async function loop(): Promise<void> {
+  using o = new Loud();
+  for (const x of items()) console.log(x);
+}
+async function kept(): Promise<void> {
+  let all = [items()];
+  const first = all[0]!.next();
+  if (first.done === false) console.log(first.value);
+  let g = all.pop()!;
+  g.next();
+}
+async function main(): Promise<void> {
+  try {
+    await spawn(loop()).join();
+  } catch (e) {
+    console.log("caught");
+  }
+  try {
+    await spawn(kept()).join();
+  } catch (e) {
+    console.log("caught");
+  }
+}
+// case: generator_two_panics_in_return
+// mode: release
+// expect: 1
+// expect: finally
+// expect: drop x
+// expect: caught
+// `return()` runs the `finally`, which panics, and then a disposer does.
+class Held {
+  constructor(public n: i64) {}
+  view(this: Ref<this>): View {
+    return new View(this.n);
+  }
+  [Symbol.dispose](): void {
+    console.log("drop held", this.n);
+  }
+}
+class View {
+  constructor(public n: Ref<i64>) {}
+  [Symbol.dispose](): void {
+    console.log("drop view", this.n);
+  }
+}
+class Fails {
+  [Symbol.dispose](): void {
+    console.log("drop x");
+    panic("disposer");
+  }
+}
+function use(x: Ref<Fails>, k: i64): i64 {
+  return k;
+}
+function boom(b: boolean): i64 {
+  if (b) panic("run");
+  return 1;
+}
+function* items(): Generator<i64> {
+  const held = new Held(7);
+  match (held.view()) {
+    case _ => {
+      try {
+        yield 1;
+      } finally {
+        console.log("finally");
+        use(new Fails(), boom(true));
+      }
+    },
+  };
+}
+async function stop(): Promise<void> {
+  for (const x of items()) {
+    console.log(x);
+    break;
+  }
+}
+async function main(): Promise<void> {
+  try {
+    await spawn(stop()).join();
+  } catch (e) {
+    console.log("caught");
+  }
+}
+// case: async_two_panics_drop_the_rest
+// expect: drop x
+// expect: drop view 7
+// expect: drop held 7
+// expect: caught
+// An async function's frame stays put, so what a second panic left in it is still dropped.
+class Held {
+  constructor(public n: i64) {}
+  view(this: Ref<this>): View {
+    return new View(this.n);
+  }
+  [Symbol.dispose](): void {
+    console.log("drop held", this.n);
+  }
+}
+class View {
+  constructor(public n: Ref<i64>) {}
+  [Symbol.dispose](): void {
+    console.log("drop view", this.n);
+  }
+}
+class Fails {
+  [Symbol.dispose](): void {
+    console.log("drop x");
+    panic("disposer");
+  }
+}
+function use(x: Ref<Fails>, k: i64): i64 {
+  return k;
+}
+function boom(b: boolean): i64 {
+  if (b) panic("run");
+  return 1;
+}
+async function work(): Promise<void> {
+  const held = new Held(7);
+  using view = held.view();
+  await sleep(1);
+  use(new Fails(), boom(true));
+}
+async function main(): Promise<void> {
+  try {
+    await spawn(work()).join();
+  } catch (e) {
+    console.log("caught");
+  }
+}
