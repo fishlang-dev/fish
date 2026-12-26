@@ -479,8 +479,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   last: Map<LocalId, f64>;
   // `last` leaving out a variable given a new value whole, which doesn't read what it held.
   reads: Map<LocalId, f64>;
-  // Those read for more than a part of their own that holds no reference.
-  refsRead: Set<LocalId>;
+  // Those read for more than a part of their own that holds no reference, found once a drop that
+  // changes something asks: few bodies have one, and finding them asks about every member read.
+  refsRead?: Set<LocalId>;
   byId = new Map<usize, LocalId>();
   // What `this` keeps stays held to the end of the body, and after it.
   kept: LocalId;
@@ -611,7 +612,6 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const uses = lastUses(cx.tables, cx.statements, instance);
     let last = uses.last;
     this.reads = uses.reads;
-    this.refsRead = uses.refsRead;
     let born = uses.born;
     for (const p of f.params) {
       const param = instance.locals.getById(p.id);
@@ -1941,6 +1941,13 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     end: usize,
   ): void {
     if (this.state === null || this.changers.size === 0) return;
+    if (gone !== undefined && this.refsRead === undefined)
+      this.refsRead = lastUses(
+        cx.tables,
+        cx.statements,
+        cx.instance,
+        true,
+      ).refsRead;
     // The first such loan, found before its message is built.
     let found: { by: LocalId; loan: Loan; holder: LocalId } | undefined =
       undefined;
@@ -2007,7 +2014,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Whether the statement ending at `end` declares `l` and something reads a reference it holds: each
   // read follows the statement, though a pattern's names, which read its value, are written inside it.
   private readFromNow(l: LocalId, end: usize): boolean {
-    return this.born.get(l) === end && this.refsRead.has(l);
+    return (
+      this.refsRead !== undefined &&
+      this.born.get(l) === end &&
+      this.refsRead!.has(l)
+    );
   }
 
   // Checks that `e`, a value given to code that goes on once what was made since `from` is dropped,
@@ -11898,15 +11909,17 @@ function fixedPlace(e: Ref<Expr>): boolean {
 
 // Where each reference variable is used last: a use as an argument or receiver, or in an
 // expression making one, lasts until the call ends, and a use inside a loop the variable was declared outside of lasts until the
-// loop ends, since the loop may come round to an earlier use.
+// loop ends, since the loop may come round to an earlier use. `refs` asks for `refsRead` too.
 function lastUses(
   tables: Ref<Tables>,
   body: Ref<Stmt[]>,
   instance: Ref<Instance>,
+  refs = false,
 ): LastUseState {
   let st: LastUseState = {
     last: new Map<LocalId, f64>(),
     reads: new Map<LocalId, f64>(),
+    refs,
     refsRead: new Set<LocalId>(),
     loops: [],
     declared: new Map<LocalId, usize[]>(),
@@ -11919,14 +11932,15 @@ function lastUses(
   return st;
 }
 
-// The last use of each reference variable so far, and those read for more than a part of their own
-// that holds no reference; the loops around the statement being read,
+// The last use of each reference variable so far, and, when `refs` asks for them, those read for
+// more than a part of their own that holds no reference; the loops around the statement being read,
 // innermost last, each by its id and end; the loops each variable was declared inside; where each
 // is declared, past its value, and again those a pattern names; the `await using` bindings holding
 // references; and just past the last pause moved out ahead of its statement.
 type LastUseState = {
   last: Map<LocalId, f64>;
   reads: Map<LocalId, f64>;
+  refs: boolean;
   refsRead: Set<LocalId>;
   loops: { id: usize; end: usize }[];
   declared: Map<LocalId, usize[]>;
@@ -11968,7 +11982,7 @@ function markUsed(
     break;
   }
   const use = Math.max(at as f64, outer as f64);
-  st.refsRead.add(id);
+  if (st.refs) st.refsRead.add(id);
   st.last.set(id, Math.max(st.last.get(id) ?? -1, use));
   if (read) st.reads.set(id, Math.max(st.reads.get(id) ?? -1, use));
 }
@@ -12121,6 +12135,10 @@ function exprUses(
       return;
     }
     case "member": {
+      if (!st.refs) {
+        exprUses(tables, instance, st, e.object, call);
+        return;
+      }
       const root = ownPartOf(tables, instance, e);
       const known = root === undefined || st.refsRead.has(root);
       exprUses(tables, instance, st, e.object, call);
