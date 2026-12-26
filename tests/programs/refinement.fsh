@@ -124,6 +124,84 @@ async function main(): Promise<void> {
   console.log(kept, panicked)
 }
 // expect: 23 23
+// case: refinement_as_takes_the_member_out_of_a_union
+type Percent = i64 & Range<0, 100>
+type Low = i64 & Range<0, 10>
+type High = i64 & Range<20, 30>
+type Ratio = f64 & Range<0, 1>
+type Code = string & MaxLength<3>
+type Short = string & MaxLength<1>
+type Either = Percent | string
+interface Box { v: Either; c: Code | null }
+
+function look(c: Ref<Code>): string { return `<${c}>` }
+function low(n: Ref<Low>): string { return `<${n}>` }
+function short(s: Ref<Short>): string { return `<${s}>` }
+function part<T>(x: T | string): T { return x as T }
+function made(n: i64): Code | Short | i64 { return n > 0 ? "abcd".slice(0, n) as Code : n }
+
+function percent(x: Either): i64 { return x as Percent }
+function lent(x: Ref<Either>): i64 { return x as Percent }
+function ratio(x: Ratio | string): f64 { return x as Ratio }
+function code(x: Code | i64): string { const c = x as Code; return c }
+function maybe(x?: Percent): i64 { return x as Percent }
+function field(b: Ref<Box>): string { return `${b.v as Percent} ${b.c as Code}` }
+function element(xs: Ref<Either[]>, i: usize): i64 { return xs[i] as Percent }
+function high(x: Low | High | string): i64 { return x as High }
+function beside(x: i64 | Percent | string): i64 { return x as Percent }
+
+async function run(n: i64, bad: boolean): Promise<string> {
+  const either: Either = bad ? "ab" : 7 as Percent
+  const wide: i64 | Percent | string = bad ? 700 : 7
+  const text = "abcd".slice(0, 2) as Code
+  const codes: Code | i64 = bad ? 3 : text
+  const lows: Low | High | string = bad ? 25 as High : 7 as Low
+  switch (n) {
+    case 0: return `${percent(either)}`
+    case 1: return `${lent(either)}`
+    case 2: return `${ratio(bad ? "ab" : 0.5 as Ratio)}`
+    case 3: return code(codes)
+    case 4: return look(codes as Code)
+    case 5: return `${bad ? maybe() : maybe(7 as Percent)}`
+    case 6: return field({ v: either, c: text })
+    case 7: return field({ v: 7 as Percent, c: bad ? null : text })
+    case 8: return `${element([7 as Percent, "ab"], bad ? 1 : 0)}`
+    case 9: return `${part<Percent>(either)}`
+    case 10: return `${high(bad ? 7 as Low : 25 as High)}`
+    case 11: return `${beside(wide)}`
+    case 12: return low(lows as Low)
+    case 13: return made(bad ? 2 : 1) as Short
+    case 14: return short(made(bad ? 2 : 1) as Short)
+    default: return `${(codes as Code).length}`
+  }
+}
+
+async function main(): Promise<void> {
+  for (let n = 0; n <= 15; n++) {
+    const kept = await run(n, false)
+    try {
+      console.log(n, kept, await spawn(run(n, true)).join())
+    } catch (e) {
+      console.log(n, kept, e.message)
+    }
+  }
+}
+// expect: 0 7 'as i64 & Range<0, 100>' failed: union held another member
+// expect: 1 7 'as i64 & Range<0, 100>' failed: union held another member
+// expect: 2 0.5 'as number & Range<0, 1>' failed: union held another member
+// expect: 3 ab 'as string & MaxLength<3>' failed: union held another member
+// expect: 4 <ab> 'as string & MaxLength<3>' failed: union held another member
+// expect: 5 7 'as i64 & Range<0, 100>' failed: union held another member
+// expect: 6 7 ab 'as i64 & Range<0, 100>' failed: union held another member
+// expect: 7 7 ab 'as string & MaxLength<3>' failed: union held another member
+// expect: 8 7 'as i64 & Range<0, 100>' failed: union held another member
+// expect: 9 7 'as i64 & Range<0, 100>' failed: union held another member
+// expect: 10 25 'as i64 & Range<20, 30>' failed: the value is not an integer from 20 to 30
+// expect: 11 7 'as i64 & Range<0, 100>' failed: the value is not an integer from 0 to 100
+// expect: 12 <7> 'as i64 & Range<0, 10>' failed: the value is not an integer from 0 to 10
+// expect: 13 a 'as string & MaxLength<1>' failed: the value is not a string of at most 1 character
+// expect: 14 <a> 'as string & MaxLength<1>' failed: the value is not a string of at most 1 character
+// expect: 15 2 'as string & MaxLength<3>' failed: union held another member
 // case: refinement_json
 type User = { name: string & MinLength<1> & MaxLength<8>; age: i64 & Range<0, 150> }
 
