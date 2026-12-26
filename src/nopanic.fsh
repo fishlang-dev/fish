@@ -7,7 +7,7 @@ import {
   type LocalId,
 } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
-import { bodyWritten, integerMethod } from "./context.fsh";
+import { bodyWritten, integerMethod, membersOf } from "./context.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { walk } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
@@ -15,6 +15,7 @@ import type { Expr, ObjectProp, Pattern, Span, Stmt } from "./parser.fsh";
 import {
   integerInfo,
   isInteger,
+  isNumeric,
   range,
   type Integer,
   TypeSet,
@@ -1999,7 +2000,15 @@ function cast(
 // Whether an `as` from a union picks out members, which panics when the value is another.
 function narrowsUnion(tables: Ref<Tables>, whole: Type, part: Type): boolean {
   const [from, to] = [bare(tables, whole), bare(tables, part)];
-  if (typeof from === "string") return false;
+  if (typeof from === "string")
+    // A brand beside literals of its base is held as that base, told from them by its value.
+    return (
+      (isNumeric(from) || from === "string") &&
+      membersOf(tables.typing, to).some(
+        (m) => tables.typing.kindOf(m) === "literal",
+      ) &&
+      !membersOf(tables.typing, to).includes(from)
+    );
   const f = tables.typing.recRef(from as Exclude<Type, string>);
   if (f.kind !== "union") return false;
   if (from === to) return false;

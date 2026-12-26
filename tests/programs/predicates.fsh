@@ -346,14 +346,14 @@ function main(): void {
   const kept = values.filter((x): x is string => true);
   console.log(kept.length);
 }
-// panic: the type predicate given to 'filter' said an element is a 'string', but it isn't
+// panic: the type predicate given to 'filter' said an element is a 'string', but it is a 'null'
 // case: predicates_find_lying
 function main(): void {
   const values: (string | i64)[] = [7];
   const found = values.find((x): x is string => true);
   console.log(found === null);
 }
-// panic: the type predicate given to 'find' said an element is a 'string', but it isn't
+// panic: the type predicate given to 'find' said an element is a 'string', but it is a 'i64'
 // case: predicates_stored_arrow_narrows
 function main(): void {
   const isText = (x: string | i64): x is string => typeof x === "string";
@@ -1487,3 +1487,589 @@ function main(): void {
 // expect: string s
 // expect: path /a
 // expect: other
+// case: enum_beside_integer_brand
+// A brand of i64 beside a number enum is held as an i64, so an enum's member is told by its value.
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+type Port = i64 & { readonly __brand: "Port" };
+
+function isCode(v: Ref<Port | Code>): v is Code {
+  return v === Code.Ok || v === Code.Bad;
+}
+
+function isPort(v: Ref<unknown>): v is Port {
+  return typeof v === "number" && v > 1000;
+}
+
+function use(c: Code): string {
+  return c === Code.Bad ? "bad" : `ok ${c}`;
+}
+
+function lent(c: Ref<Code>): string {
+  return c === Code.Bad ? "bad" : "ok";
+}
+
+function kept(v: Port | Code): string {
+  if (!isCode(v)) return `port ${v}`;
+  const c: Code = v;
+  const all: Code[] = [v, Code.Ok];
+  let named = new Map<string, Code>();
+  named.set("a", v);
+  const found = named.get("a");
+  const held: { code: Code; other: Code | null } = { code: v, other: v };
+  const other = held.other === null ? "none" : use(held.other);
+  const last = found === undefined ? "none" : use(found);
+  return `${use(c)}, ${lent(v)}, ${use(all[0]!)}, ${use(held.code)}, ${other}, ${last}`;
+}
+
+function rest(v: Ref<Port | Code>): string {
+  if (isPort(v)) return `port ${v}`;
+  return use(v);
+}
+
+function inField(o: Ref<{ code: Port | Code | null }>): string {
+  if (o.code === null) return "null";
+  if (isCode(o.code)) return use(o.code);
+  return `port ${o.code}`;
+}
+
+function compared(v: Port | Code): string {
+  if (v === Code.Ok) return "ok 1";
+  return v !== Code.Bad ? "other" : "bad";
+}
+
+function switched(v: Port | Code): string {
+  switch (v) {
+    case Code.Ok:
+      return "ok 1";
+    case Code.Bad:
+      return "bad";
+    default:
+      return "other";
+  }
+}
+
+function generic<T extends Port | Code>(v: T): string {
+  return isCode(v) ? use(v) : "port";
+}
+
+function main(): void {
+  const all: (Port | Code)[] = [Code.Ok, Code.Bad, 2 as Port, 8080 as Port];
+  for (const v of all) {
+    console.log(kept(v));
+    console.log(rest(v), inField({ code: v }), compared(v), switched(v), generic<Port | Code>(v));
+  }
+  console.log(inField({ code: null }));
+}
+// expect: ok 1, ok, ok 1, ok 1, ok 1, ok 1
+// expect: ok 1 ok 1 ok 1 ok 1 ok 1
+// expect: bad, bad, bad, bad, bad, bad
+// expect: bad bad bad bad bad
+// expect: bad, bad, bad, bad, bad, bad
+// expect: bad bad bad bad bad
+// expect: port 8080
+// expect: port 8080 port 8080 other other port
+// expect: null
+// case: enum_beside_string_brand
+// A brand of string beside a string enum, or beside string literals, is held as a string.
+enum Level {
+  Lo = "lo",
+  Hi = "hi",
+}
+type Path = string & { readonly __brand: "Path" };
+
+function isPath(v: Ref<unknown>): v is Path {
+  return typeof v === "string" && v.startsWith("/");
+}
+
+function isLevel(v: Ref<unknown>): v is Level {
+  return v === "lo" || v === "hi";
+}
+
+function isSide(v: Ref<unknown>): v is "left" | "right" {
+  return v === "left" || v === "right";
+}
+
+function use(v: Level): string {
+  return v === Level.Hi ? "high" : `low ${v}`;
+}
+
+function side(v: "left" | "right"): string {
+  return v === "right" ? "R" : "L";
+}
+
+function byPath(v: Ref<Path | Level>): string {
+  if (isPath(v)) return `path ${v}`;
+  return use(v);
+}
+
+function byLevel(v: Path | Level | null): string {
+  if (v === null) return "null";
+  if (isLevel(v)) return use(v);
+  return `path ${v}`;
+}
+
+function bySide(o: Ref<{ at: Path | "left" | "right" }>): string {
+  if (isSide(o.at)) return side(o.at);
+  return `path ${o.at}`;
+}
+
+function otherwise(v: Path | "left" | "right" | null): string {
+  if (isPath(v) || v === null) return "other";
+  const all: ("left" | "right")[] = [v];
+  return side(all[0]!);
+}
+
+function main(): void {
+  console.log(byPath(Level.Lo), byPath(Level.Hi), byPath("/x" as Path));
+  console.log(byLevel(Level.Lo), byLevel(Level.Hi), byLevel("hi" as Path));
+  console.log(byLevel("/x" as Path), byLevel(null));
+  console.log(bySide({ at: "left" }), bySide({ at: "right" }), bySide({ at: "/x" as Path }));
+  console.log(otherwise("left"), otherwise("right"), otherwise("/x" as Path), otherwise(null));
+}
+// expect: low lo high path /x
+// expect: low lo high high
+// expect: path /x null
+// expect: L R path /x
+// expect: L R other other
+// case: enum_beside_brand_lies
+// A guard that says yes to a value that is none of the enum's members stops the program.
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+type Port = i64 & { readonly __brand: "Port" };
+
+function isCode(v: Ref<Port | Code>): v is Code {
+  return typeof v === "number";
+}
+
+function use(c: Code): string {
+  return c === Code.Bad ? "bad" : "ok";
+}
+
+function main(): void {
+  const all: (Port | Code)[] = [Code.Bad, 500 as Port];
+  for (const v of all) if (isCode(v)) console.log(use(v));
+}
+// expect: bad
+// panic: the type predicate 'isCode' said 'v' is 'Code', but it holds a 'i64'
+// case: string_brand_left_lies
+// A guard for a brand that says no to a value of neither type stops the program too.
+type Path = string & { readonly __brand: "Path" };
+
+function isPath(v: Ref<unknown>): v is Path {
+  return typeof v === "string" && v.startsWith("/");
+}
+
+function side(v: "left" | "right"): string {
+  return v === "right" ? "R" : "L";
+}
+
+function main(): void {
+  const all: (Path | "left" | "right")[] = ["right", "up" as Path];
+  for (const v of all) if (!isPath(v)) console.log(side(v));
+}
+// expect: R
+// panic: the type predicate 'isPath' said 'v' is not 'string & { __brand: "Path" }', but it holds a 'string'
+// case: number_brand_equal_to_member
+// A brand of another kind of number equals the enum's member or literal of the same value, in a
+// comparison, a switch and a match, while compiling as when running.
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+type Port = number & { readonly __b: "Port" };
+type Slot = u8 & { readonly __b: "Slot" };
+
+function code(v: Port | Code): string {
+  if (v === Code.Ok) return "ok";
+  if (v !== Code.Bad) return "port";
+  return "bad";
+}
+
+function slot(v: Slot | 1 | 2 | null): string {
+  switch (v) {
+    case 1:
+      return "one";
+    case 2:
+      return "two";
+    case null:
+      return "null";
+    default:
+      return "slot";
+  }
+}
+
+function matched(v: Port | Code): string {
+  return match (v) {
+    case Code.Ok => "ok",
+    case Code.Bad => "bad",
+    case _ => "port",
+  };
+}
+
+function same(a: Port | Code, b: Port | Code): boolean {
+  return a === b;
+}
+
+function answers(): string {
+  const two: Port | Code = 2 as Port;
+  const one: Slot | 1 | 2 | null = 1 as Slot;
+  const codes = `${code(two)} ${code(Code.Ok)} ${code(3 as Port)}`;
+  const slots = `${slot(one)} ${slot(2)} ${slot(9 as Slot)} ${slot(null)}`;
+  const matches = `${matched(two)} ${matched(Code.Ok)} ${matched(2.5 as Port)}`;
+  return `${codes}, ${slots}, ${matches}, ${same(two, Code.Bad)} ${same(two, Code.Ok)}`;
+}
+
+const made = comptime answers();
+
+function main(): void {
+  console.log(answers());
+  console.log(made);
+}
+// expect: bad ok port, one two slot null, bad ok port, true false
+// expect: bad ok port, one two slot null, bad ok port, true false
+// case: comptime_brand_read_as_member
+// A brand's value a guard finds to be an enum's member or a literal is one while compiling too.
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+type Port = number & { readonly __b: "Port" };
+type Id = i64 & { readonly __b: "Id" };
+
+function isCode(v: Ref<unknown>): v is Code {
+  return v === 1 || v === 2;
+}
+
+function isBit(v: Ref<unknown>): v is 1 | 2 {
+  return v === 1 || v === 2;
+}
+
+function pick(v: Port | Code): Code {
+  return isCode(v) ? v : Code.Ok;
+}
+
+function pickId(v: Id | Code | null): Code | null {
+  return isCode(v) ? v : null;
+}
+
+function bit(v: Port | 1 | 2): 1 | 2 | null {
+  return isBit(v) ? v : null;
+}
+
+function show(v: 1 | 2 | null): string {
+  return v === 2 ? "two" : v === 1 ? "one" : "null";
+}
+
+function isTwo(v: Ref<unknown>): v is 2 {
+  return v === 2;
+}
+
+function only(v: Port | 2): string {
+  if (!isTwo(v)) return "other";
+  const two: 2 = v;
+  return two === 2 ? "two" : "none";
+}
+
+const a = comptime pick(2 as Port);
+const b = comptime pickId(2 as Id);
+const c = comptime bit(2 as Port);
+const d = comptime show(bit(1 as Port));
+const e = comptime only(2 as Port);
+
+function main(): void {
+  console.log(a === Code.Bad, b === Code.Bad, show(c), d, e);
+}
+// expect: true true two one two
+// case: comptime_brand_guard_lies
+// A guard that answers wrongly while compiling is reported where its value is read.
+type Port = number & { readonly __b: "Port" };
+
+function isBit(v: Ref<unknown>): v is 1 | 2 {
+  return typeof v === "number";
+}
+
+function bit(v: Port | 1 | 2): 1 | 2 | null {
+  return isBit(v) ? v : null;
+}
+
+const a = comptime bit(500 as Port);
+
+function main(): void {
+  console.log(a);
+}
+// error: a type predicate said a value is 'null | 1 | 2', but it isn't
+// case: filter_brand_beside_enum
+// A callback's guard finds an enum's member where a brand's value equals one, tagged or not.
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+enum Level {
+  Lo = "lo",
+  Hi = "hi",
+}
+type Port = i64 & { readonly __b: "Port" };
+type Ratio = f64 & { readonly __b: "Ratio" };
+type Path = string & { readonly __b: "Path" };
+
+function isCode(v: Ref<unknown>): v is Code {
+  return v === 1 || v === 2;
+}
+
+function isLevel(v: Ref<unknown>): v is Level {
+  return v === "lo" || v === "hi";
+}
+
+const code = (c: Code | null): string => (c === null ? "none" : c === Code.Ok ? "ok" : "bad");
+const level = (l: Level | null): string => (l === null ? "none" : l === Level.Lo ? "lo" : "hi");
+
+function main(): void {
+  const ports: (Port | Code)[] = [1 as Port, 7 as Port, Code.Bad];
+  console.log(ports.filter((p) => isCode(p)).map((c) => code(c)).join());
+  const ratios: (Ratio | Code | null)[] = [7.5 as Ratio, 2.0 as Ratio, Code.Ok, null];
+  console.log(ratios.filter((r) => isCode(r)).map((c) => code(c)).join());
+  console.log(code(ratios.find((r) => isCode(r))), code(ratios.findLast((r) => isCode(r))));
+  const low = "l" + "o";
+  const paths: (Path | Level)[] = [low as Path, "zz" as Path, Level.Hi];
+  console.log(paths.filter((p) => isLevel(p)).map((l) => level(l)).join());
+  const some: (Path | Level | null)[] = [null, "zz" as Path, low as Path, Level.Hi];
+  console.log(some.filter((p) => isLevel(p)).map((l) => level(l)).join());
+  console.log(level(some.find((p) => isLevel(p))));
+}
+// expect: ok,bad
+// expect: bad,ok
+// expect: bad ok
+// expect: lo,hi
+// expect: lo,hi
+// expect: lo
+// case: filter_brand_beside_enum_lies
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+type Port = i64 & { readonly __b: "Port" };
+
+function isCode(v: Ref<unknown>): v is Code {
+  return typeof v === "number";
+}
+
+function main(): void {
+  const ports: (Port | Code)[] = [1 as Port, 7 as Port, Code.Bad];
+  console.log(ports.filter((p) => isCode(p)));
+}
+// panic: the type predicate given to 'filter' said an element is a 'Code', but it is a 'i64'
+// case: find_string_brand_lies
+type Path = string & { readonly __b: "Path" };
+
+function isSide(v: Ref<unknown>): v is "left" | "right" {
+  return typeof v === "string";
+}
+
+function main(): void {
+  const paths: (Path | "left" | "right" | null)[] = [null, "up" as Path, "left"];
+  console.log(paths.find((p) => isSide(p)) === null);
+}
+// panic: the type predicate given to 'find' said an element is a '"left" | "right"', but it is a 'string'
+// case: cast_brand_to_enum
+// `as` reads a brand's value as the enum's member or literal it equals.
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+enum Level {
+  Lo = "lo",
+  Hi = "hi",
+}
+type Port = i64 & { readonly __b: "Port" };
+type Slot = u8 & { readonly __b: "Slot" };
+type Path = string & { readonly __b: "Path" };
+
+const code = (c: Code): string => (c === Code.Ok ? "ok" : "bad");
+const level = (l: Level): string => (l === Level.Lo ? "lo" : "hi");
+
+function port(v: Port | Code): string {
+  return `${code(v as Code)} ${(v as Code) === Code.Bad}`;
+}
+
+function slot(v: Slot | Code | null): string {
+  return code(v as Code);
+}
+
+function path(ends: string): Path | Level {
+  return ("l" + ends) as Path;
+}
+
+function maybe(ends: string): Path | Level | null {
+  return ends === "" ? Level.Hi : (("l" + ends) as Path);
+}
+
+function answers(): string {
+  return `${port(1 as Port)}, ${port(Code.Bad)}, ${slot(2 as Slot)}, ${slot(Code.Ok)}`;
+}
+
+const made = comptime answers();
+
+function main(): void {
+  console.log(answers());
+  console.log(made);
+  const held = path("o");
+  console.log(level(held as Level), level(path("o") as Level), held);
+  console.log(level(maybe("o") as Level), level(maybe("") as Level));
+}
+// expect: ok false, bad true, bad, ok
+// expect: ok false, bad true, bad, ok
+// expect: lo lo lo
+// expect: lo hi
+// case: cast_brand_to_enum_neither
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+type Port = i64 & { readonly __b: "Port" };
+
+function code(v: Port | Code): Code {
+  return v as Code;
+}
+
+function main(): void {
+  console.log(code(7 as Port) === Code.Ok);
+}
+// panic: 'as Code' failed: union held another member
+// case: guard_after_brand_assigned
+// A guard still finds the member a brand's value equals where only the brand is left.
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+enum Level {
+  Lo = "lo",
+  Hi = "hi",
+}
+type Port = i64 & { readonly __b: "Port" };
+type Ratio = f64 & { readonly __b: "Ratio" };
+type Path = string & { readonly __b: "Path" };
+
+function isCode(v: Ref<unknown>): v is Code {
+  return v === 1 || v === 2;
+}
+
+function isLevel(v: Ref<unknown>): v is Level {
+  return v === "lo" || v === "hi";
+}
+
+const code = (c: Code): string => (c === Code.Ok ? "ok" : "bad");
+
+function port(v: Port | Code): string {
+  let x = v;
+  if (isCode(x)) x = 2 as Port;
+  return isCode(x) ? code(x) : "port";
+}
+
+function ratio(v: Ratio | Code | null): string {
+  let x = v;
+  if (x === null) x = 1.0 as Ratio;
+  return isCode(x) ? code(x) : "ratio";
+}
+
+function path(v: Path | Level): string {
+  let x = v;
+  if (isLevel(x)) x = "hi" as Path;
+  return isLevel(x) ? (x === Level.Hi ? "hi" : "lo") : "path";
+}
+
+function only<T extends Ratio | Code>(v: T): string {
+  if (isCode(v)) {
+    const c: Code = v;
+    return code(c);
+  }
+  return "ratio";
+}
+
+function main(): void {
+  console.log(port(Code.Ok), port(9 as Port), ratio(null), ratio(2.5 as Ratio));
+  console.log(path(Level.Lo), path("/a" as Path));
+  console.log(only(1.0 as Ratio), only(2.5 as Ratio), only(Code.Bad));
+}
+// expect: bad port ok ratio
+// expect: hi path
+// expect: ok ratio bad
+// case: brand_after_enum_guard
+// A brand a guard finds equal to an enum's member is still the brand, and the member where one is
+// wanted.
+enum Code {
+  Ok = 1,
+  Bad = 2,
+}
+enum Level {
+  Lo = "lo",
+  Hi = "hi",
+}
+type Port = i64 & { readonly __b: "Port" };
+type Path = string & { readonly __b: "Path" };
+
+class Holder {
+  constructor(public port: Port) {}
+}
+
+function isCode(v: Ref<unknown>): v is Code {
+  return v === 1 || v === 2;
+}
+
+function isLevel(v: Ref<unknown>): v is Level {
+  return v === "lo" || v === "hi";
+}
+
+const code = (c: Code): string => (c === Code.Ok ? "ok" : "bad");
+const open = (p: Port): string => `port ${p}`;
+const read = (p: Ref<Path>): string => `path ${p}`;
+
+function same(v: Port): Port {
+  if (isCode(v)) return v;
+  return v;
+}
+
+function both(v: Port): string {
+  if (!isCode(v)) return open(v);
+  const list: Port[] = [v];
+  const maybe: Port | null = v;
+  const known = maybe !== null;
+  const later = () => open(v);
+  return `${code(v)} ${open(v)} ${list.length} ${known} ${later()} ${v + 1}`;
+}
+
+function path(v: Path): string {
+  return isLevel(v)
+    ? `${read(v)} ${v.toUpperCase()} ${v === Level.Lo}`
+    : "other";
+}
+
+function held(h: Ref<Holder>): string {
+  return isCode(h.port) ? open(h.port) : "other";
+}
+
+function maybe(v: Port | null): string {
+  return isCode(v) ? open(v) : "other";
+}
+
+function any<T extends Port | Code>(v: T): T {
+  if (isCode(v)) return v;
+  return v;
+}
+
+function main(): void {
+  console.log(same(2 as Port), same(7 as Port), any(2 as Port), any(Code.Ok));
+  console.log(both(2 as Port), both(7 as Port));
+  console.log(path(("l" + "o") as Path), path("/a" as Path));
+  console.log(held(new Holder(1 as Port)), held(new Holder(9 as Port)));
+  console.log(maybe(1 as Port), maybe(9 as Port), maybe(null));
+}
+// expect: 2 7 2 1
+// expect: bad port 2 1 true port 2 3 port 7
+// expect: path lo LO true other
+// expect: port 1 other
+// expect: port 1 other other

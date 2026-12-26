@@ -1246,8 +1246,8 @@ export class Conversions<H extends Slots> {
     const members = this.isUnion(type) ? this.membersOf(type) : [type];
     for (const x of members) {
       const t = this.host.tables.typing.unboxed(x);
-      // A number literal is told from the value, by `orValued`.
-      const kind = isNumeric(held) ? "" : this.kindOf(t);
+      // A literal of a number or a string is told from the value.
+      const kind = isNumeric(held) || held === "string" ? "" : this.kindOf(t);
       if (
         t === held ||
         ((kind === "literal" || kind === "class") &&
@@ -1258,10 +1258,19 @@ export class Conversions<H extends Slots> {
     return false;
   }
 
-  // The number literals of `type` that a value held as the number `m` is told by its value to be:
+  // The literals of `type` that a value held as the number or string `m` is told by its value to be:
   // a brand of `number` beside a number enum may hold one of the enum's members.
   private valuedIn(this: Mut<this>, m: Type, type: Type): Type[] {
-    return isNumeric(m) ? this.literalsFor(m, type) : [];
+    return isNumeric(m) || m === "string" ? this.literalsFor(m, type) : [];
+  }
+
+  // Whether some member of `held` that isn't one of `type` is told by its value to be one.
+  toldByValue(this: Mut<this>, held: Type, type: Type): boolean {
+    if (this.host.tables.typing.isUnknown(held)) return false;
+    const members = this.isUnion(held) ? this.membersOf(held) : [held];
+    return members.some(
+      (m) => !this.within(m, type) && this.valuedIn(m, type).length > 0,
+    );
   }
 
   // Lowers `typeof x === "name"`, `x instanceof Map` and `Array.isArray(x)`, or `x === v` with
@@ -1951,31 +1960,13 @@ export class Conversions<H extends Slots> {
     return yes && no;
   }
 
-  // Whether `known` holds, or `v` holds one of `members` as a number that is a literal of `asked`.
-  private orValued(
-    this: Mut<this>,
-    v: string,
-    union: UnionType,
-    members: Ref<Type[]>,
-    asked: Type,
-    known: string,
-  ): string {
-    let result = known.clone();
-    for (const m of members) {
-      const literals = this.valuedIn(m, asked);
-      if (literals.length === 0) continue;
-      const tagged = this.holds(v, union, [m]);
-      const x = this.payload(v, union, m);
-      for (const t of literals) {
-        const equal = this.isLiteral(x, m, t);
-        const both = this.host.temp();
-        const next = this.host.temp();
-        this.host.emit(`${both} = and i1 ${tagged}, ${equal}`);
-        this.host.emit(`${next} = or i1 ${result}, ${both}`);
-        result = next;
-      }
-    }
-    return result;
+  // The literals a predicate asks about that a value held as `m` is told from by its value.
+  private askedOf(this: Mut<this>, m: Type, wanted: Ref<Wanted>): Type[] {
+    if (wanted.by === "left") return this.valuedIn(m, wanted.type);
+    if (wanted.by !== "gives") return [];
+    return wanted.unknown
+      ? this.literalsFor(m, wanted.type)
+      : this.valuedIn(m, wanted.type);
   }
 
   // Whether `v` holds a member `wanted` says yes to, looking into the block of a member that
@@ -2002,9 +1993,8 @@ export class Conversions<H extends Slots> {
     }
     if (!this.isUnion(type)) {
       let held = String(this.wants(wanted, type));
-      if (held === "true" || wanted.by !== "gives" || !wanted.unknown)
-        return held;
-      for (const l of this.literalsFor(type, wanted.type)) {
+      if (held === "true") return held;
+      for (const l of this.askedOf(type, wanted)) {
         const is = this.isLiteral(v, type, l);
         const either = this.host.temp();
         this.host.emit(`${either} = or i1 ${held}, ${is}`);
@@ -2019,19 +2009,9 @@ export class Conversions<H extends Slots> {
       if (this.mixed(m, wanted) || (predicate && this.refTo(m) !== undefined))
         nested.push(m);
       else if (this.wants(wanted, m)) plain.push(m);
-      else if (
-        wanted.by === "gives" &&
-        wanted.unknown &&
-        this.literalsFor(m, wanted.type).length > 0
-      )
-        nested.push(m);
+      else if (this.askedOf(m, wanted).length > 0) nested.push(m);
     }
-    let direct = this.holds(v, type as UnionType, plain);
-    if (wanted.by === "left" || (wanted.by === "gives" && !wanted.unknown)) {
-      const asked = wanted.type;
-      const others = members.filter((m) => !plain.includes(m));
-      direct = this.orValued(v, type as UnionType, others, asked, direct);
-    }
+    const direct = this.holds(v, type as UnionType, plain);
     if (nested.length === 0) return direct;
     const result = this.host.alloca("i1");
     this.host.emit(`store i1 ${direct}, ptr ${result}`);
@@ -2618,6 +2598,11 @@ export class Conversions<H extends Slots> {
   // Sets the tag of the member `from` goes into, and stores its value as the payload.
   inject(this: Mut<this>, v: string, from: Type, to: UnionType): string {
     const found = this.host.tables.typing.membersFor(from, to);
+    // A brand beside literals of its base is held as that base, so a check that found one of them
+    // is read by its value.
+    let literals: Type[] = [];
+    if (found.length === 0) literals = this.valuedIn(from, to);
+    if (literals.length > 0) return this.asLiteral(v, from, literals, to);
     assert(
       found.length > 0,
       `internal error: '${this.host.tables.typing.show(from)}' has no member in '${this.host.tables.typing.show(to)}' to go into`,

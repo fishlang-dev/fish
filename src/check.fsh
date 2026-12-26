@@ -10362,7 +10362,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       // only by what it leaves.
       const forgets =
         this.cx.tables.typing.holdsBrand(type) ||
-        this.cx.tables.typing.holdsPattern(type);
+        this.cx.tables.typing.holdsPattern(type) ||
+        (left !== undefined && this.cx.tables.typing.holdsBrand(left));
       this.noteNarrowing(call, { index, type, yes, no, found, left, forgets });
       return;
     }

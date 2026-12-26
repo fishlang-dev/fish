@@ -200,6 +200,8 @@ export class Evaluation<H extends CodegenHost> {
           const held = this.host.value(e.expr, false);
           return this.host.numberOf(held, from as UnionType, to as Numeric);
         }
+        if (new Conversions(this.host).toldByValue(from, to))
+          return this.valuedAs(e, from, to);
         if (this.host.kindOf(from) === "union") {
           const taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
           const v = this.host.value(e.expr, taken);
@@ -1582,7 +1584,10 @@ export class Evaluation<H extends CodegenHost> {
     const held = this.stored(operand);
     const whole = this.host.referent(held);
     const want = this.host.typeAt(e)!;
-    return this.holdsMember(whole, want);
+    return (
+      this.holdsMember(whole, want) &&
+      !new Conversions(this.host).toldByValue(whole, want)
+    );
   }
 
   // Where the member a `!` or a narrowing `as` reads lives inside its place, once the tag says
@@ -1750,6 +1755,37 @@ export class Evaluation<H extends CodegenHost> {
   // wider type than the one it is stored with.
   stored(this: Mut<this>, eGiven: Ref<Expr>): Type {
     return this.host.places().stored(eGiven);
+  }
+
+  // `x as Code` where x may hold a brand beside literals of its base, told from them by its value.
+  private valuedAs(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+    from: Type,
+    to: Type,
+  ): string {
+    const taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
+    const v = this.host.value(e.expr, taken);
+    const held = taken && this.holding(v, from);
+    const is = new Conversions(this.host).holdsWhere(v, from, {
+      by: "gives",
+      type: to,
+      unknown: false,
+    });
+    const other = this.host.temp();
+    this.host.emit(`${other} = xor i1 ${is}, true`);
+    new Lowering(this.host).panicIf(
+      other,
+      `'as ${this.host.tables.typing.show(to)}' failed: union held another member`,
+      { start: e.start, end: e.end },
+    );
+    this.letGo(v, held);
+    if (!taken || !this.host.needsDrop(from))
+      return this.host.convert(v, from, to);
+    // What isn't kept of a value of its own, such as a string read as a literal, is dropped.
+    const kept = this.transfers().copyInto(v, from, to);
+    this.host.dispose(v, from);
+    return kept;
   }
 
   // `v`, what `e` gives, as a `to` some of its union's members make. A temporary's value is taken

@@ -1,4 +1,4 @@
-import type { Expr } from "./parser.fsh";
+import type { Expr, Span } from "./parser.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
@@ -22,6 +22,7 @@ import {
 } from "./typing.fsh";
 import { isDyn } from "./context.fsh";
 import {
+  brief,
   type CodegenHost,
   exprKey,
   unwrappedConsume,
@@ -314,28 +315,89 @@ export class Arrays<H extends CodegenHost> {
     element: Type,
     kept: Type,
   ): void {
-    if (this.host.kindOf(element) !== "union") return;
     const typing: Ref<Typing> = this.host.tables.typing;
+    const union = this.host.kindOf(element) === "union";
     const keeps = membersOf(typing, kept).map((m) => typing.unboxed(m));
-    const lost = membersOf(typing, element).filter(
-      (m) => !keeps.includes(typing.unboxed(m)),
-    );
+    const lost = (
+      union ? membersOf(typing, element) : [typing.unboxed(element)]
+    ).filter((m) => !keeps.includes(typing.unboxed(m)));
     if (lost.length === 0) return;
-    const bad = new Conversions(this.host).holds(v, element as UnionType, lost);
     const [fail, ok] = [this.host.label(), this.host.label()];
-    this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+    // A brand beside literals of its base may hold one of them, told by its value.
+    if (new Conversions(this.host).toldByValue(element, kept)) {
+      const held = new Conversions(this.host).holdsWhere(v, element, {
+        by: "gives",
+        type: kept,
+        unknown: false,
+      });
+      this.host.emit(`br i1 ${held}, label %${ok}, label %${fail}`);
+    } else if (union) {
+      const bad = new Conversions(this.host).holds(
+        v,
+        element as UnionType,
+        lost,
+      );
+      this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+    } else return;
     this.host.startBlock(fail);
-    const panicPlace = this.host.where({ start: e.start, end: e.end });
     // `find` keeps what the predicate names, or null.
     const named =
       method === "filter"
         ? kept
         : this.host.tables.typing.unionType(keeps.filter((m) => m !== "null"));
     const shown = this.host.tables.typing.show(named);
-    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate given to '${method}' said an element is a '${shown}', but it isn't\n`)})`;
-    this.transfers().unwinding(line);
-    this.host.emit("unreachable");
+    this.panicHeld(
+      v,
+      element,
+      `the type predicate given to '${method}' said an element is a '${shown}', but it is a`,
+      { start: e.start, end: e.end },
+    );
     this.host.startBlock(ok);
+  }
+
+  // Panics with `said`, then the type `v` is held as: the member its tag names where `whole` is a
+  // union.
+  panicHeld(
+    this: Mut<this>,
+    v: string,
+    whole: Type,
+    said: string,
+    at: Span,
+  ): void {
+    const record = this.host.recOf(whole);
+    const members = record?.kind === "union" ? record.members.slice() : [whole];
+    const cases = members.map(() => this.host.label());
+    if (record?.kind !== "union") this.host.emit(`br label %${cases[0]!}`);
+    else {
+      const tag = this.host.temp();
+      this.host.emit(`${tag} = extractvalue ${this.host.llvm(whole)} ${v}, 0`);
+      this.host.emit(
+        `switch i32 ${tag}, label %${cases[0]!} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`,
+      );
+    }
+    const place = this.host.where({ start: at.start, end: at.end });
+    for (let i: usize = 0; i < members.length; i++) {
+      this.host.startBlock(cases[i]!);
+      const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${place}:\n${said} '${brief(this.host.tables.typing.show(members[i]!))}'\n`)})`;
+      this.transfers().unwinding(line);
+      this.host.emit("unreachable");
+    }
+  }
+
+  // An element a check found to be a `kept`, as one of its own. One told by its value may leave a
+  // string behind, so only what is kept is copied.
+  private keptAs(
+    this: Mut<this>,
+    v: string,
+    element: Type,
+    kept: Type,
+  ): string {
+    if (new Conversions(this.host).toldByValue(element, kept))
+      return this.transfers().copyInto(v, element, kept);
+    const copied = this.host.copied(v, element);
+    const made = this.host.convert(copied, element, kept);
+    this.transfers().freeBlocks(copied, element, kept);
+    return made;
   }
 
   // `map`, `filter`, `find`, `some`, `every` and `reduce`: a loop calling the callback with each
@@ -593,19 +655,15 @@ export class Arrays<H extends CodegenHost> {
         const load3 = load(this.host, slot);
         const kept = this.host.tables.typing.rec(result as ArrayType).element;
         this.keptCheck(e, written, load3, element, kept);
-        const copied3 = this.host.copied(load3, element);
-        const converted3 = this.host.convert(copied3, element, kept);
-        this.transfers().freeBlocks(copied3, element, kept);
-        this.appended(out, kept, converted3);
+        const made3 = this.keptAs(load3, element, kept);
+        this.appended(out, kept, made3);
         this.host.emit(`br label %${next}`);
       } else {
         if (method === "find") {
           const load4 = load(this.host, slot);
           this.keptCheck(e, written, load4, element, result);
-          const copied4 = this.host.copied(load4, element);
-          const line9 = `store ${this.host.llvm(result)} ${this.host.convert(copied4, element, result)}, ptr ${out}`;
+          const line9 = `store ${this.host.llvm(result)} ${this.keptAs(load4, element, result)}, ptr ${out}`;
           this.host.emit(line9);
-          this.transfers().freeBlocks(copied4, element, result);
         } else if (method === "findIndex")
           this.host.emit(`store i64 ${i}, ptr ${out}`);
         else this.host.emit(`store i1 ${method === "some"}, ptr ${out}`);

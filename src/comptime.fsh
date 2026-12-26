@@ -1699,6 +1699,23 @@ class Interpreter<H extends ComptimeHost> {
     return this.typed(f, e, copied && !isPlace(v) ? copyValue(v) : v);
   }
 
+  // A value a cast finds to be one of a type's literals, by its value alone.
+  /** @throws {Stop} */
+  private valuedAs(
+    this: Mut<this>,
+    v: Ref<Value>,
+    to: Type,
+    e: Ref<Expr>,
+  ): Value {
+    const literal = literalOfValue(this.host.tables.typing, v, to);
+    if (literal === undefined) {
+      const shown = this.host.tables.typing.show(to);
+      this.panic(`'as ${shown}' failed: union held another member`, e);
+    }
+    const value = this.host.tables.typing.recLiteral(literal!).value;
+    return retag(this.host.tables.typing, value, literal, to);
+  }
+
   // A value as the type it meets: a `Mut` stays a place, anything else reads through one; a float
   // where a literal meets one; a union's value tagged with the member its type says, in fields and
   // elements too; a member out of its union where a check narrowed it.
@@ -1723,6 +1740,16 @@ class Interpreter<H extends ComptimeHost> {
         const value = this.host.tables.typing.recLiteral(literal).value;
         return retag(this.host.tables.typing, value, literal, to);
       }
+    }
+    if (
+      (e.kind === "ident" || e.kind === "member") &&
+      noLiteralOf(this.host.tables.typing, v, to)
+    ) {
+      const shown = this.host.tables.typing.show(to!);
+      this.panic(
+        `a type predicate said a value is '${shown}', but it isn't`,
+        e,
+      );
     }
     return retag(this.host.tables.typing, v, from, to);
   }
@@ -1908,13 +1935,19 @@ class Interpreter<H extends ComptimeHost> {
             actual === undefined ||
             (!kept.includes(actual) &&
               !kept.includes(this.host.tables.typing.unfold(actual)))
-          ) {
-            const shown = this.host.tables.typing.show(type);
-            this.panic(`'as ${shown}' failed: union held another member`, e);
-          }
+          )
+            return this.valuedAs(held, type, e);
           return retag(this.host.tables.typing, held, from, type);
         }
         const converted = this.valueOf(f, e.expr);
+        // A brand beside literals of its base is held as that base, told from them by its value.
+        if (
+          (typeof from === "string"
+            ? isNumeric(from) || from === "string"
+            : false) &&
+          hasLiterals(this.host.tables.typing, type)
+        )
+          return this.valuedAs(converted, type, e);
         if (
           this.checkingUnsafe &&
           (isPointer(converted) ||
@@ -4818,6 +4851,46 @@ export function memberOf(
   }
   if (typeof v === "string") return "string";
   return "boolean";
+}
+
+// The number or string literal of `to` that `v` equals.
+function literalOfValue(
+  typing: Ref<Typing>,
+  v: Ref<Value>,
+  to: Type,
+): LiteralType | undefined {
+  if (isMember(v)) return literalOfValue(typing, payload(v), to);
+  if (typeof v === "number") return literalOfFloat(typing, v, to);
+  if (typeof v !== "bigint" && typeof v !== "string") return undefined;
+  let members = membersOf(typing, to);
+  if (members.length === 0) members.push(to);
+  for (const m of members) {
+    const r = typing.recOf(m);
+    if (r?.kind === "literal" && r.value === v) return m as LiteralType;
+  }
+  return undefined;
+}
+
+function hasLiterals(typing: Ref<Typing>, t: Type): boolean {
+  if (kindOf(typing, t) === "literal") return true;
+  return membersOf(typing, t).some((m) => kindOf(typing, m) === "literal");
+}
+
+// Whether `t` has only literals, and none is the number or string `v`, which a type predicate that
+// answered wrongly leaves.
+function noLiteralOf(
+  typing: Ref<Typing>,
+  v: Ref<Value>,
+  t: Type | undefined,
+): boolean {
+  if (t === undefined || !hasLiterals(typing, t)) return false;
+  if (isMember(v)) return noLiteralOf(typing, payload(v), t);
+  if (typeof v !== "number" && typeof v !== "bigint" && typeof v !== "string")
+    return false;
+  const only = membersOf(typing, t).every(
+    (m) => m === "null" || kindOf(typing, m) === "literal",
+  );
+  return only && literalOfValue(typing, v, t) === undefined;
 }
 
 // The first of a union's members whose record is of `kind`.
