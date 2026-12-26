@@ -12,7 +12,6 @@ import {
   type Numeric,
   isNumeric,
   type BrandType,
-  refinementWants,
   type Type,
 } from "./typing.fsh";
 import { integerMethod, integerNamed, MATH_FLOAT } from "./context.fsh";
@@ -179,21 +178,18 @@ export class Numbers<H extends CodegenHost> {
     );
     const from = this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!;
     let v: string;
+    let taken = false;
     if (from === "bigint") {
       const big = this.host.value(e.expr, false);
       v = this.bigTo(big, b.base);
     } else if (isNumeric(from) && isNumeric(b.base)) {
       const n = this.host.value(e.expr, false);
       v = this.cast(n, from, b.base as Numeric);
-    } else v = this.host.value(e.expr, true);
-    const holds = this.host.refinementHolds(v, b.base, b.refine!);
-    const fails = this.host.temp();
-    this.host.emit(`${fails} = xor i1 ${holds}, true`);
-    new Lowering(this.host).panicIf(
-      fails,
-      `'as ${this.host.tables.typing.show(refined)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`,
-      { start: e.start, end: e.end },
-    );
+    } else {
+      taken = this.host.fresh(e.expr) && !this.host.known.has(e.expr);
+      v = this.host.value(e.expr, true);
+    }
+    new Transfers(this.host).checkRefined(e, refined, v, taken);
     return v;
   }
 

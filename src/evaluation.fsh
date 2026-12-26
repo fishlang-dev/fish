@@ -178,10 +178,7 @@ export class Evaluation<H extends CodegenHost> {
       case "satisfies":
         return this.host.value(e.expr, true);
       case "as": {
-        const refined =
-          this.host.cur().refinedAs?.has(e) === true
-            ? this.host.cur().spelled?.get(e)
-            : undefined;
+        const refined = this.transfers().refinedAt(e);
         if (refined !== undefined) return this.numbers().refinedAs(e, refined);
         const [from, to] = [
           this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!,
