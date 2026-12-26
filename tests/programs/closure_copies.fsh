@@ -961,3 +961,504 @@ async function main(): Promise<void> {
   }
   await sleep(40);
 }
+
+// case: closure_copy_panics_part_way
+// expect: stuck part -1
+// expect: one 194 all dropped
+// expect: many 582 all dropped
+// expect: pair 388 all dropped
+// expect: mapped 388 all dropped
+// expect: boxed 776 all dropped
+// expect: stuck part 0
+// expect: one panicked all dropped
+// expect: many panicked all dropped
+// expect: pair panicked all dropped
+// expect: mapped panicked all dropped
+// expect: boxed panicked all dropped
+// expect: stuck part 1
+// expect: one panicked all dropped
+// expect: many panicked all dropped
+// expect: pair panicked all dropped
+// expect: mapped panicked all dropped
+// expect: boxed panicked all dropped
+// expect: stuck part 2
+// expect: one panicked all dropped
+// expect: many panicked all dropped
+// expect: pair panicked all dropped
+// expect: mapped panicked all dropped
+// expect: boxed panicked all dropped
+// expect: stuck part 3
+// expect: one panicked all dropped
+// expect: many panicked all dropped
+// expect: pair panicked all dropped
+// expect: mapped panicked all dropped
+// expect: boxed panicked all dropped
+// expect: stuck part 4
+// expect: one panicked all dropped
+// expect: many panicked all dropped
+// expect: pair panicked all dropped
+// expect: mapped panicked all dropped
+// expect: boxed panicked all dropped
+// Calling an async closure copies what it holds, and a Dyn holding an Atomic panics when it is copied.
+// What was copied before it is dropped once, in the part it was copied to, and the closure still drops
+// all it holds. A part dropped twice or never is seen in whether the token outlives them all.
+interface Bump {
+  bump(this: Mut<this>): i64;
+}
+class Fine {
+  n: i64 = 0;
+  bump(this: Mut<this>): i64 {
+    this.n++;
+    return this.n;
+  }
+}
+class Stuck {
+  n: Atomic<i64> = new Atomic(0);
+  bump(this: Mut<this>): i64 {
+    return this.n.add(1);
+  }
+}
+type Pad = {
+  w0: i64;
+  w1: i64;
+  w2: i64;
+  w3: i64;
+  w4: i64;
+  w5: i64;
+  w6: i64;
+  w7: i64;
+  w8: i64;
+  w9: i64;
+  w10: i64;
+  w11: i64;
+  w12: i64;
+  w13: i64;
+  w14: i64;
+  w15: i64;
+  w16: i64;
+  w17: i64;
+  w18: i64;
+  w19: i64;
+  w20: i64;
+  w21: i64;
+  w22: i64;
+  w23: i64;
+  w24: i64;
+  w25: i64;
+  w26: i64;
+  w27: i64;
+  w28: i64;
+  w29: i64;
+  w30: i64;
+  w31: i64;
+  w32: i64;
+  w33: i64;
+  w34: i64;
+  w35: i64;
+  w36: i64;
+  w37: i64;
+  w38: i64;
+  w39: i64;
+  w40: i64;
+  w41: i64;
+  w42: i64;
+  w43: i64;
+  w44: i64;
+  w45: i64;
+  w46: i64;
+  w47: i64;
+  w48: i64;
+  w49: i64;
+  w50: i64;
+  w51: i64;
+  w52: i64;
+  w53: i64;
+  w54: i64;
+  w55: i64;
+  w56: i64;
+  w57: i64;
+  w58: i64;
+  w59: i64;
+  w60: i64;
+  w61: i64;
+  w62: i64;
+  w63: i64;
+  w64: i64;
+  w65: i64;
+  w66: i64;
+  w67: i64;
+  w68: i64;
+  w69: i64;
+  w70: i64;
+  w71: i64;
+  w72: i64;
+  w73: i64;
+  w74: i64;
+  w75: i64;
+  w76: i64;
+  w77: i64;
+  w78: i64;
+  w79: i64;
+  w80: i64;
+  w81: i64;
+  w82: i64;
+  w83: i64;
+  w84: i64;
+  w85: i64;
+  w86: i64;
+  w87: i64;
+  w88: i64;
+  w89: i64;
+  w90: i64;
+  w91: i64;
+  w92: i64;
+  w93: i64;
+  w94: i64;
+  w95: i64;
+  w96: i64;
+  w97: i64;
+  w98: i64;
+  w99: i64;
+  w100: i64;
+  w101: i64;
+  w102: i64;
+  w103: i64;
+  w104: i64;
+  w105: i64;
+  w106: i64;
+  w107: i64;
+  w108: i64;
+  w109: i64;
+  w110: i64;
+  w111: i64;
+  w112: i64;
+  w113: i64;
+  w114: i64;
+  w115: i64;
+  w116: i64;
+  w117: i64;
+  w118: i64;
+  w119: i64;
+  w120: i64;
+  w121: i64;
+  w122: i64;
+  w123: i64;
+  w124: i64;
+  w125: i64;
+  w126: i64;
+  w127: i64;
+  w128: i64;
+  w129: i64;
+  w130: i64;
+  w131: i64;
+  w132: i64;
+  w133: i64;
+  w134: i64;
+  w135: i64;
+  w136: i64;
+  w137: i64;
+  w138: i64;
+  w139: i64;
+};
+function pad(n: i64): Pad {
+  return {
+    w0: n,
+    w1: n,
+    w2: n,
+    w3: n,
+    w4: n,
+    w5: n,
+    w6: n,
+    w7: n,
+    w8: n,
+    w9: n,
+    w10: n,
+    w11: n,
+    w12: n,
+    w13: n,
+    w14: n,
+    w15: n,
+    w16: n,
+    w17: n,
+    w18: n,
+    w19: n,
+    w20: n,
+    w21: n,
+    w22: n,
+    w23: n,
+    w24: n,
+    w25: n,
+    w26: n,
+    w27: n,
+    w28: n,
+    w29: n,
+    w30: n,
+    w31: n,
+    w32: n,
+    w33: n,
+    w34: n,
+    w35: n,
+    w36: n,
+    w37: n,
+    w38: n,
+    w39: n,
+    w40: n,
+    w41: n,
+    w42: n,
+    w43: n,
+    w44: n,
+    w45: n,
+    w46: n,
+    w47: n,
+    w48: n,
+    w49: n,
+    w50: n,
+    w51: n,
+    w52: n,
+    w53: n,
+    w54: n,
+    w55: n,
+    w56: n,
+    w57: n,
+    w58: n,
+    w59: n,
+    w60: n,
+    w61: n,
+    w62: n,
+    w63: n,
+    w64: n,
+    w65: n,
+    w66: n,
+    w67: n,
+    w68: n,
+    w69: n,
+    w70: n,
+    w71: n,
+    w72: n,
+    w73: n,
+    w74: n,
+    w75: n,
+    w76: n,
+    w77: n,
+    w78: n,
+    w79: n,
+    w80: n,
+    w81: n,
+    w82: n,
+    w83: n,
+    w84: n,
+    w85: n,
+    w86: n,
+    w87: n,
+    w88: n,
+    w89: n,
+    w90: n,
+    w91: n,
+    w92: n,
+    w93: n,
+    w94: n,
+    w95: n,
+    w96: n,
+    w97: n,
+    w98: n,
+    w99: n,
+    w100: n,
+    w101: n,
+    w102: n,
+    w103: n,
+    w104: n,
+    w105: n,
+    w106: n,
+    w107: n,
+    w108: n,
+    w109: n,
+    w110: n,
+    w111: n,
+    w112: n,
+    w113: n,
+    w114: n,
+    w115: n,
+    w116: n,
+    w117: n,
+    w118: n,
+    w119: n,
+    w120: n,
+    w121: n,
+    w122: n,
+    w123: n,
+    w124: n,
+    w125: n,
+    w126: n,
+    w127: n,
+    w128: n,
+    w129: n,
+    w130: n,
+    w131: n,
+    w132: n,
+    w133: n,
+    w134: n,
+    w135: n,
+    w136: n,
+    w137: n,
+    w138: n,
+    w139: n,
+  };
+}
+class Token {
+  name: string = "token";
+  left: shared<{ dropped: Atomic<boolean> }>;
+  constructor(left: shared<{ dropped: Atomic<boolean> }>) {
+    this.left = left;
+  }
+  [Symbol.dispose](): void {
+    this.left.dropped.store(true);
+  }
+}
+type Bag = {
+  a: shared<Token>;
+  b: string[];
+  d: Dyn<Bump>;
+  p: Pad;
+  z: shared<Token>;
+};
+type Whole = {
+  a: shared<Token>;
+  b: Dyn<Bump>;
+  c: Bag;
+  d: Map<string, shared<Token>>;
+  e: () => usize;
+  f: Dyn<Bump>;
+  g: Bag | null;
+  h: Dyn<Bump>;
+  i: shared<Token>;
+};
+function dyn(at: i64, bad: i64): Dyn<Bump> {
+  if (at === bad) return new Stuck();
+  return new Fine();
+}
+function bag(t: Ref<shared<Token>>, at: i64, bad: i64): Bag {
+  return {
+    a: t.clone(),
+    b: ["one".repeat(9), "two".repeat(9)],
+    d: dyn(at, bad),
+    p: pad(at),
+    z: t.clone(),
+  };
+}
+function whole(t: Ref<shared<Token>>, bad: i64): Whole {
+  const kept = t.clone();
+  return {
+    a: t.clone(),
+    b: dyn(0, bad),
+    c: bag(t, 1, bad),
+    d: new Map([["k", t.clone()]]),
+    e: () => kept.name.length,
+    f: dyn(2, bad),
+    g: bag(t, 3, bad),
+    h: dyn(4, bad),
+    i: t.clone(),
+  };
+}
+function sum(w: Ref<Whole>): usize {
+  const g =
+    w.g === null
+      ? 0
+      : w.g.a.name.length +
+        w.g.b[1]!.length +
+        w.g.z.name.length +
+        (w.g.p.w139 as usize);
+  return (
+    w.a.name.length +
+    w.c.a.name.length +
+    w.c.b[0]!.length +
+    w.c.z.name.length +
+    w.d.get("k")!.name.length +
+    w.e() +
+    g +
+    w.i.name.length
+  );
+}
+type Later = () => Promise<usize>;
+function one(w: Whole): Later {
+  return async () => {
+    await sleep(0);
+    return sum(w);
+  };
+}
+function many(ws: Whole[]): Later {
+  return async () => {
+    await sleep(0);
+    return sum(ws[0]!) + sum(ws[1]!) + sum(ws[2]!);
+  };
+}
+function pair(ws: FixedArray<Whole, 2>): Later {
+  return async () => {
+    await sleep(0);
+    return sum(ws[0]!) + sum(ws[1]!);
+  };
+}
+function mapped(ws: Map<string, Whole>): Later {
+  return async () => {
+    await sleep(0);
+    return sum(ws.get("x")!) + sum(ws.get("y")!);
+  };
+}
+function boxed(before: Later, inner: Later, after: Later, w: Whole): Later {
+  return async () => {
+    const all = [await before(), await inner(), await after()];
+    return all[0]! + all[1]! + all[2]! + sum(w);
+  };
+}
+async function called(f: Later): Promise<usize> {
+  const first = await f();
+  return first + (await f());
+}
+function release(_token: shared<Token>): void {}
+async function run(
+  name: string,
+  make: (t: Ref<shared<Token>>) => Later,
+): Promise<void> {
+  const left = shared({ dropped: new Atomic(false) });
+  const token = shared(new Token(left.clone()));
+  const h = spawn(called(make(token)));
+  let out = "panicked";
+  try {
+    out = `${await h.join()}`;
+  } catch (e) {}
+  const early = left.dropped.load();
+  release(token);
+  console.log(
+    name,
+    out,
+    early
+      ? "dropped early"
+      : left.dropped.load()
+        ? "all dropped"
+        : "still held",
+  );
+}
+async function main(): Promise<void> {
+  for (let bad = -1; bad < 5; bad++) {
+    console.log("stuck part", bad);
+    await run("one", (t) => one(whole(t, bad)));
+    await run("many", (t) => many([whole(t, -1), whole(t, bad), whole(t, -1)]));
+    await run("pair", (t) => pair([whole(t, -1), whole(t, bad)]));
+    await run("mapped", (t) =>
+      mapped(
+        new Map([
+          ["x", whole(t, -1)],
+          ["y", whole(t, bad)],
+          ["z", whole(t, -1)],
+        ]),
+      ),
+    );
+    await run("boxed", (t) =>
+      boxed(
+        one(whole(t, -1)),
+        one(whole(t, bad)),
+        one(whole(t, -1)),
+        whole(t, -1),
+      ),
+    );
+  }
+}

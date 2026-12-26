@@ -3905,6 +3905,20 @@ export class Statements<H extends CodegenHost> {
     return result;
   }
 
+  // Turns the bytes of a value at `at` into a copy of it there. A panic part way leaves nothing there
+  // to drop.
+  copiedAt(this: Mut<this>, at: string, type: Type): void {
+    if (this.host.needsDrop(type) && this.host.byPointerGlue(type)) {
+      const copy = this.host.helper("copy", this.glued(type));
+      this.transfers().unwinding(`call void ${copy}(ptr ${at})`);
+      return;
+    }
+    const [t, v] = [this.host.llvm(type), this.host.temp()];
+    this.host.emit(`${v} = load ${t}, ptr ${at}`);
+    const made = this.host.copied(v, type);
+    this.host.emit(`store ${t} ${made}, ptr ${at}`);
+  }
+
   // Gives up a value: releases a reference to everything it owns. Outside a landing pad, a
   // disposer or a Rust drop that panics in it unwinds through what is live here.
   dispose(this: Mut<this>, v: string, type: Type): void {

@@ -5429,6 +5429,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.statements().droppedAt(at, v, type);
   }
 
+  copiedAt(this: Mut<this>, at: string, type: Type): void {
+    this.statements().copiedAt(at, type);
+  }
+
   helper(
     this: Mut<this>,
     kind: "drop" | "copy",
