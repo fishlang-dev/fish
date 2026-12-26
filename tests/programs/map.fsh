@@ -536,3 +536,54 @@ function main() {
     pairs.set([i, i.wrappingMul(-7046029254386353131) ^ 12345], i);
   console.log(pairs.size, performance.now() - started < 1500);
 }
+// case: map_instance_keys_while_compiling
+@derive(Hash, Eq)
+class Key {
+  constructor(
+    public a: i64,
+    public b: string,
+  ) {}
+}
+function kept(a: i64, b: i64): i64 {
+  let seen = new Set<Key>()
+  seen.add(new Key(a, "x"))
+  seen.add(new Key(b, "x"))
+  return seen.size as i64
+}
+function found(a: string, b: string): string {
+  let m = new Map<Key, string>()
+  m.set(new Key(1, a), a)
+  m.set(new Key(1, b), b)
+  return m.get(new Key(1, a)) ?? "none"
+}
+const made = comptime kept(1, 2)
+function main() {
+  console.log(kept(1, 1), kept(1, 2), found("p", "q"), made)
+}
+// expect: 1 2 p 2
+// case: map_instance_keys_while_compiling_release
+// mode: release
+@derive(Hash, Eq)
+class Key {
+  constructor(
+    public a: i64,
+    public b: string,
+  ) {}
+}
+function kept(a: i64, b: i64): i64 {
+  let seen = new Set<Key>()
+  seen.add(new Key(a, "x"))
+  seen.add(new Key(b, "x"))
+  return seen.size as i64
+}
+function found(a: string, b: string): string {
+  let m = new Map<Key, string>()
+  m.set(new Key(1, a), a)
+  m.set(new Key(1, b), b)
+  return m.get(new Key(1, a)) ?? "none"
+}
+const made = comptime kept(1, 2)
+function main() {
+  console.log(kept(1, 1), kept(1, 2), found("p", "q"), made)
+}
+// expect: 1 2 p 2

@@ -5,7 +5,8 @@
 // `run(): string` that builds its output in `out` from i64 arithmetic, comparisons, `if`, counted
 // `for` loops and an `i64[]` it pushes to and indexes. Every loop is counted and nothing recurses,
 // so every program ends; overflow, division by zero and indexing out of bounds make some of them
-// panic, which both sides must agree on.
+// panic, which both sides must agree on. Some integers pass through an `i64 | null`, by `held`, and
+// some meet a float or an integer in an `unknown`, by `same`.
 
 const BIG = [
   "9223372036854775807",
@@ -14,6 +15,9 @@ const BIG = [
   "3037000500",
 ];
 const OPS = ["+", "-", "*", "/", "%", "+", "-"];
+const SHARED =
+  "function held(v: i64 | null): i64 { return v ?? 0; }\n" +
+  "function same(a: unknown, b: unknown): boolean { return a === b; }\n";
 const COMPARE = ["<", "<=", ">", ">=", "===", "!=="];
 
 export class Writer {
@@ -52,7 +56,7 @@ export class Writer {
   }
 
   int(this: Mut<this>, depth: i64): string {
-    const k = depth <= 0 ? this.roll(4) : this.roll(11);
+    const k = depth <= 0 ? this.roll(4) : this.roll(12);
     if (k === 1 && this.names.length > 0)
       return this.names[this.roll(this.names.length as i64) as usize]!;
     if (k === 2 && this.roll(6) === 0)
@@ -75,17 +79,30 @@ export class Writer {
       return `f${f}(${a}, ${this.int(depth - 1)})`;
     }
     if (k === 10 && this.inRun) return "(xs.length as i64)";
+    if (k === 11) {
+      const a = this.int(depth - 1);
+      return this.roll(2) === 0 ? `held(-${a})` : `held(${a} - 1)`;
+    }
     return this.literal();
   }
 
+  // Two values for `same`, the second often the first as another kind of number.
+  pair(this: Mut<this>, depth: i64): string {
+    const a = this.int(depth);
+    const b = this.roll(2) === 0 ? a : this.int(depth);
+    const [x, y] = [this.roll(2) === 0, this.roll(2) === 0];
+    return `${x ? `(${a} as f64)` : a}, ${y ? `(${b} as f64)` : b}`;
+  }
+
   bool(this: Mut<this>, depth: i64): string {
-    const k = depth <= 0 ? this.roll(2) : this.roll(6);
+    const k = depth <= 0 ? this.roll(2) : this.roll(7);
     if (k === 0) return this.roll(2) === 0 ? "true" : "false";
     if (k === 3 || k === 4) {
       const a = this.bool(depth - 1);
       return `(${a} ${k === 3 ? "&&" : "||"} ${this.bool(depth - 1)})`;
     }
     if (k === 5) return `(!${this.bool(depth - 1)})`;
+    if (k === 6) return `same(${this.pair(depth - 1)})`;
     const a = this.int(depth);
     const op = COMPARE[this.roll(COMPARE.length as i64) as usize]!;
     return `(${a} ${op} ${this.int(depth)})`;
@@ -177,7 +194,7 @@ export class Writer {
 // `comptime` in the comptime interpreter while compiling.
 export function program(seed: i64, comptime: boolean): string {
   let g = new Writer(seed);
-  let out = `// seed: ${seed}\n`;
+  let out = `// seed: ${seed}\n${SHARED}`;
   const helpers = g.roll(4);
   for (let i = 0; i < helpers; i++) out += g.helper();
   out += g.run();
