@@ -157,6 +157,7 @@ import {
   namesIn,
   newlinesOf,
   plain,
+  type Kept,
   pointerSymbol,
   quoted,
   rustGiven,
@@ -3091,12 +3092,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   // What a landing pad here drops: the statement's values `held`, then every scope's variables.
-  liveKey(held: Ref<{ slot: string; type: Type }[]>): string {
+  liveKey(held: Ref<Kept[]>): string {
     let parts: string[] = [];
     for (const h of held)
-      parts.push(`${h.slot} ${this.tables.typing.keyId(h.type)}`);
+      parts.push(`${h.slot} ${this.tables.typing.keyId(h.type)} ${h.at}`);
     for (const scope of this.scopes) {
-      parts.push("|");
+      const behind = scope.behind;
+      parts.push(behind === undefined ? "|" : `|${behind}`);
       for (const h of scope.held)
         parts.push(`${h.slot} ${this.tables.typing.keyId(h.type)}`);
     }

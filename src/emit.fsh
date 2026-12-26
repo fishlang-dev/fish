@@ -347,7 +347,7 @@ export interface CodegenHost extends PrintHost {
   isPromised(t: Type): boolean;
   resolved(node: Ref<Expr | Stmt | Param | ObjectProp>): LocalId;
   // What a landing pad here drops: the statement's values `held`, then every scope's variables.
-  liveKey(held: Ref<{ slot: string; type: Type }[]>): string;
+  liveKey(held: Ref<Kept[]>): string;
   // Whether a value of the type owns memory it gives back when dropped: a string, or anything
   // holding one by value.
   needsDrop(type: Type | undefined): boolean;
@@ -1517,12 +1517,20 @@ export type Emission = {
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which
 // ends with the expression, is transient: a C string's buffer goes to the block around it.
-// `loops` is the generator a `for...of` scope owns.
+// `loops` is the generator a `for...of` scope owns. `behind` is how many of the values pending are
+// older than what it owns, so are dropped after it on an unwind; a block's are its outer scope's.
 export type Scope = {
   transient: boolean;
+  behind?: usize;
   loops?: GeneratorType;
   held: { slot: string; type: Type }[];
 };
+
+// A pending value a landing pad reads from its slot, and its place in `pending`.
+export type Kept = { slot: string; type: Type; at: usize };
+
+// The `behind` of a scope for what an expression is building, which may refer to anything pending.
+export const NEWEST: usize = 4294967295;
 
 // A cleanup block landing pads share, and the slot each stores what it caught to.
 // Where a part of an assertion's condition keeps its value for the assertion's failure, and the

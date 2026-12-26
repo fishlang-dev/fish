@@ -429,3 +429,210 @@ function main(): void {
   }
   console.log(r[0]);
 }
+
+// case: unwinding_drops_the_match_subject_first
+// A throw or a panic drops what a match's subject was made from after the subject, as its end does.
+class Guard {
+  constructor(public name: string) {}
+  note(this: Ref<this>): Note {
+    return new Note(this.name);
+  }
+  [Symbol.dispose](): void {
+    console.log("guard", this.name);
+  }
+}
+class Note {
+  constructor(public name: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("note", this.name);
+  }
+}
+function guard(name: string): Guard {
+  return new Guard(name.repeat(3));
+}
+function read(n: Ref<Note>, k: i64): i64 {
+  return (n.name.length as i64) + k;
+}
+function leave(how: string): i64 throws Error {
+  if (how === "throw") throw new Error("thrown");
+  if (how === "panic") panic("stopped");
+  return 1;
+}
+function block(how: string): void throws Error {
+  match (guard("a").note()) {
+    case _ => {
+      using inner = guard("i");
+      read(guard("t").note(), leave(how));
+    },
+  };
+}
+function nested(how: string): i64 throws Error {
+  return read(
+    guard("a").note(),
+    match (guard("b").note()) {
+      case _ => leave(how),
+    },
+  );
+}
+function cases(how: string): void throws Error {
+  switch (read(guard("s").note(), 0)) {
+    case 4:
+      break;
+    case leave(how) + 2:
+      console.log("matched");
+  }
+}
+function region(how: string): void throws Error {
+  match (guard("a").note()) {
+    case _ => {
+      try {
+        match (guard("b").note()) {
+          case _ => leave(how),
+        };
+      } finally {
+        console.log("finally");
+      }
+    },
+  };
+}
+async function run(which: i64, how: string): Promise<void> throws Error {
+  if (which === 0) block(how);
+  else if (which === 1) nested(how);
+  else if (which === 2) cases(how);
+  else region(how);
+}
+async function main(): Promise<void> {
+  for (const which of [0, 1, 2, 3]) {
+    for (const how of ["return", "throw", "panic"]) {
+      console.log(which, how);
+      try {
+        await spawn(run(which, how)).join();
+      } catch (e) {
+        console.log("caught");
+      }
+    }
+  }
+}
+// expect: 0 return
+// expect: note ttt
+// expect: guard ttt
+// expect: guard iii
+// expect: note aaa
+// expect: guard aaa
+// expect: 0 throw
+// expect: note ttt
+// expect: guard ttt
+// expect: guard iii
+// expect: note aaa
+// expect: guard aaa
+// expect: caught
+// expect: 0 panic
+// expect: note ttt
+// expect: guard ttt
+// expect: guard iii
+// expect: note aaa
+// expect: guard aaa
+// expect: caught
+// expect: 1 return
+// expect: note bbb
+// expect: guard bbb
+// expect: note aaa
+// expect: guard aaa
+// expect: 1 throw
+// expect: note bbb
+// expect: guard bbb
+// expect: note aaa
+// expect: guard aaa
+// expect: caught
+// expect: 1 panic
+// expect: note bbb
+// expect: guard bbb
+// expect: note aaa
+// expect: guard aaa
+// expect: caught
+// expect: 2 return
+// expect: note sss
+// expect: guard sss
+// expect: matched
+// expect: 2 throw
+// expect: note sss
+// expect: guard sss
+// expect: caught
+// expect: 2 panic
+// expect: note sss
+// expect: guard sss
+// expect: caught
+// expect: 3 return
+// expect: note bbb
+// expect: guard bbb
+// expect: finally
+// expect: note aaa
+// expect: guard aaa
+// expect: 3 throw
+// expect: note bbb
+// expect: guard bbb
+// expect: finally
+// expect: note aaa
+// expect: guard aaa
+// expect: caught
+// expect: 3 panic
+// expect: note bbb
+// expect: guard bbb
+// expect: note aaa
+// expect: guard aaa
+// expect: caught
+
+// case: unwinding_past_a_disposer_that_panics
+// A disposer that panics on a throw's way out leaves nothing to be dropped twice.
+class Guard {
+  constructor(
+    public name: string,
+    public bad: boolean,
+  ) {}
+  note(this: Ref<this>): Note {
+    return new Note(this.name);
+  }
+  [Symbol.dispose](): void {
+    console.log("guard", this.name);
+    if (this.bad) panic("in a disposer");
+  }
+}
+class Note {
+  constructor(public name: Ref<string>) {}
+  [Symbol.dispose](): void {
+    console.log("note", this.name);
+  }
+}
+function guard(name: string, bad: boolean): Guard {
+  return new Guard(name.repeat(3), bad);
+}
+function read(n: Ref<Note>, k: i64): i64 {
+  return (n.name.length as i64) + k;
+}
+class Stop {
+  constructor(public code: i64) {}
+}
+function leave(): i64 throws Stop {
+  throw new Stop(1);
+}
+async function run(): Promise<void> throws Stop {
+  using own = guard("o", false);
+  match (guard("a", false).note()) {
+    case _ => {
+      read(guard("b", true).note(), leave());
+    },
+  };
+}
+async function main(): Promise<void> {
+  try {
+    await spawn(run()).join();
+  } catch (e) {
+    console.log("caught");
+  }
+}
+// expect: note bbb
+// expect: guard bbb
+// expect: note aaa
+// expect: guard aaa
+// expect: guard ooo
+// expect: caught

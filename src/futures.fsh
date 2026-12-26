@@ -392,11 +392,12 @@ export class Futures<H extends CodegenHost> {
     const depth = toRegion
       ? this.host.finallies[at]!.depth
       : (handler?.depth ?? 0);
-    // Taken off as each is dropped, since a drop after it that panics can't reach it, then put back
-    // for the code this way out skips.
+    // Taken off as each is dropped, so a disposer that panics leaves it be, then put back for the
+    // code this way out skips.
     const pending = this.host.pending.map((p) => ({ ...p }));
-    this.transfers().settle(kept);
-    this.transfers().drop(depth);
+    this.transfers().unwound(depth, kept, (cg, from, _to) =>
+      new Transfers(cg).settle(from),
+    );
     this.host.pending = pending;
     if (toRegion) {
       const kept = this.stash("error", to, error);
