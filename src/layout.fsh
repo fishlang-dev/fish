@@ -1394,12 +1394,9 @@ export class Conversions<H extends Slots> {
     }
     if (this.blockOf(bType) !== undefined && aType !== bType)
       return this.equals(b, bType, a, aType);
-    const bBase = this.host.tables.typing.plainOf(bType);
     if (this.isUnion(aType)) {
-      // An unknown holds JavaScript's numbers, which are equal across the kinds Fish has.
       const unknown =
         this.host.tables.typing.rec(aType as UnionType).unknown === true;
-      const other = literalOf(this.host.tables.typing, bType) ?? b;
       // Two values of one union are equal when they hold the same member, equal as that member.
       if (!unknown && aType === bType && this.apart(aType as UnionType))
         return this.sameMember(a, b, aType as UnionType);
@@ -1427,17 +1424,7 @@ export class Conversions<H extends Slots> {
       for (let i: usize = 0; i < u.members.length; i++) {
         const m = u.members[i]!;
         const part = this.arm(u, i, a, aType as UnionType);
-        const mBase = this.host.tables.typing.plainOf(m);
-        const numbers =
-          unknown && isNumeric(mBase) && isNumeric(bBase) && mBase !== bBase;
-        const made = numbers
-          ? this.sameNumber(
-              literalOf(this.host.tables.typing, m) ?? part,
-              mBase,
-              other,
-              bBase,
-            )
-          : this.equals(part, m, b, bType);
+        const made = this.equals(part, m, b, bType);
         this.armDone(u, "boolean", made);
       }
       return this.joined(u, "boolean");
@@ -1456,6 +1443,10 @@ export class Conversions<H extends Slots> {
     if (aLiteral !== undefined && bLiteral !== undefined)
       return String(this.sameLiteral(aType, bType));
     const aBase = this.host.tables.typing.plainOf(aType);
+    const bBase = this.host.tables.typing.plainOf(bType);
+    // Numbers of the different kinds Fish has are equal by value, as JavaScript's one kind is.
+    if (aBase !== bBase && isNumeric(aBase) && isNumeric(bBase))
+      return this.sameNumber(aLiteral ?? a, aBase, bLiteral ?? b, bBase);
     if (aBase === bBase && compound(this.host.tables.typing, aType))
       return this.host.deep(a, b, aType);
     if (aBase !== bBase || typeof aBase !== "string") return "false";
@@ -1509,9 +1500,19 @@ export class Conversions<H extends Slots> {
   }
 
   // Whether no value of one member of `union` can equal a value of another: no two literals hold
-  // one value, and no literal's base type is a member too.
+  // one value, no literal's base type is a member too, and its numbers are all of one kind.
   apart(u: UnionType): boolean {
     const members = this.membersOf(u);
+    let kinds = new Set<string>();
+    for (const m of members) {
+      // A member that holds itself may hold a number too.
+      const held = this.blockOf(m) ?? m;
+      for (const x of this.isUnion(held) ? this.membersOf(held) : [held]) {
+        const base = this.host.tables.typing.plainOf(x);
+        if (isNumeric(base)) kinds.add(base);
+      }
+    }
+    if (kinds.size > 1) return false;
     let seen: string[] = [];
     for (const m of members) {
       const text = literalOf(this.host.tables.typing, m);
@@ -1865,8 +1866,8 @@ export class Conversions<H extends Slots> {
   }
 
   // Two numbers of different kinds, equal by value: integers exactly, as i128, and through f64
-  // only when one is a float, as codegen's mixed comparisons do.
-  // ponytail: a u128 beside a signed type compares as i128, wrong past i128's range.
+  // only when one is a float. A u128 past i128's range has the bits of a negative i128, so beside
+  // a signed one it is equal only when that isn't negative.
   sameNumber(
     this: Mut<this>,
     a: string,
@@ -1879,9 +1880,17 @@ export class Conversions<H extends Slots> {
       const left = this.wide(a, aType);
       const right = this.wide(b, bType);
       this.host.emit(`${result} = icmp eq i128 ${left}, ${right}`);
+      const other = aType === "u128" ? bType : bType === "u128" ? aType : "u8";
+      if (integerInfo(other).signed) {
+        const [positive, both] = [this.host.temp(), this.host.temp()];
+        this.host.emit(`${positive} = icmp sge i128 ${left}, 0`);
+        this.host.emit(`${both} = and i1 ${result}, ${positive}`);
+        return both;
+      }
     } else {
       const left = this.asDouble(a, aType);
       const right = this.asDouble(b, bType);
+      if (this.host.sameValue) return this.sameFloat(left, right, "f64");
       this.host.emit(`${result} = fcmp oeq double ${left}, ${right}`);
     }
     return result;

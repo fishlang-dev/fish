@@ -587,3 +587,245 @@ function main() {
   console.log(kept(1, 1), kept(1, 2), found("p", "q"), made)
 }
 // expect: 1 2 p 2
+// case: map_keys_holding_equal_numbers
+@derive(Hash, Eq)
+class Key {
+  v: i64 | u8 | u128 | string | null
+  constructor(v: i64 | u8 | u128 | string | null) {
+    this.v = v
+  }
+}
+enum Low {
+  One = 1,
+}
+enum Other {
+  Uno = 1,
+}
+@derive(Hash, Eq)
+class Level {
+  v: Low | Other | null
+  constructor(v: Low | Other | null) {
+    this.v = v
+  }
+}
+type Tree = i64 | [Tree, Tree]
+@derive(Hash, Eq)
+class Holder {
+  v: u8 | Tree
+  constructor(v: u8 | Tree) {
+    this.v = v
+  }
+}
+function counted(): string {
+  const wide: i64 = 5
+  const narrow: u8 = 5
+  const widest: u128 = 5
+  let names = new Map<Key, string>()
+  names.set(new Key(wide), "wide")
+  names.set(new Key(narrow), "narrow")
+  names.set(new Key("5"), "text")
+  names.set(new Key(null), "none")
+  let levels = new Set<Level>()
+  levels.add(new Level(Low.One))
+  levels.add(new Level(Other.Uno))
+  levels.add(new Level(null))
+  const tree: Tree = wide
+  let trees = new Map<Holder, i64>()
+  trees.set(new Holder(tree), 1)
+  trees.set(new Holder(narrow), 2)
+  return `${trees.size} ${names.size} ${names.get(new Key(widest)) ?? "missing"} ${names.get(new Key("5")) ?? "missing"} ${levels.size}`
+}
+const made = comptime counted()
+function main() {
+  console.log(counted(), counted() === made)
+}
+// expect: 1 3 narrow text 2 true
+// case: map_keys_holding_equal_numbers_release
+// mode: release
+@derive(Hash, Eq)
+class Key {
+  v: i64 | u8 | u128 | string | null
+  constructor(v: i64 | u8 | u128 | string | null) {
+    this.v = v
+  }
+}
+enum Low {
+  One = 1,
+}
+enum Other {
+  Uno = 1,
+}
+@derive(Hash, Eq)
+class Level {
+  v: Low | Other | null
+  constructor(v: Low | Other | null) {
+    this.v = v
+  }
+}
+type Tree = i64 | [Tree, Tree]
+@derive(Hash, Eq)
+class Holder {
+  v: u8 | Tree
+  constructor(v: u8 | Tree) {
+    this.v = v
+  }
+}
+function counted(): string {
+  const wide: i64 = 5
+  const narrow: u8 = 5
+  const widest: u128 = 5
+  let names = new Map<Key, string>()
+  names.set(new Key(wide), "wide")
+  names.set(new Key(narrow), "narrow")
+  names.set(new Key("5"), "text")
+  names.set(new Key(null), "none")
+  let levels = new Set<Level>()
+  levels.add(new Level(Low.One))
+  levels.add(new Level(Other.Uno))
+  levels.add(new Level(null))
+  const tree: Tree = wide
+  let trees = new Map<Holder, i64>()
+  trees.set(new Holder(tree), 1)
+  trees.set(new Holder(narrow), 2)
+  return `${trees.size} ${names.size} ${names.get(new Key(widest)) ?? "missing"} ${names.get(new Key("5")) ?? "missing"} ${levels.size}`
+}
+const made = comptime counted()
+function main() {
+  console.log(counted(), counted() === made)
+}
+// expect: 1 3 narrow text 2 true
+// case: map_keys_of_classes_alike
+@derive(Hash, Eq)
+class UserId {
+  constructor(public id: i64) {}
+}
+@derive(Hash, Eq)
+class OrderId {
+  constructor(public id: i64) {}
+}
+@derive(Hash, Eq)
+class Base {
+  constructor(public n: i64) {}
+}
+@derive(Hash, Eq)
+class Derived extends Base {
+  constructor(n: i64) {
+    super(n)
+  }
+}
+@derive(Hash, Eq)
+class Of<T> {
+  constructor(public v: T) {}
+}
+@derive(Hash, Eq)
+class Holder {
+  constructor(public id: UserId | OrderId, public n: i64 | u8) {}
+}
+function users(): Map<UserId | OrderId, string> {
+  let names = new Map<UserId | OrderId, string>()
+  names.set(new UserId(1), "user")
+  names.set(new OrderId(1), "order")
+  return names
+}
+function sizes(): string {
+  const wide: i64 = 1
+  const narrow: u8 = 1
+  let bases = new Set<Base | Derived>()
+  bases.add(new Base(1))
+  bases.add(new Derived(1))
+  bases.add(new Derived(1))
+  let generic = new Set<Of<i64> | Of<u8>>()
+  generic.add(new Of(wide))
+  generic.add(new Of(narrow))
+  let nested = new Set<[UserId | OrderId, i64]>()
+  nested.add([new UserId(1), 2])
+  nested.add([new OrderId(1), 2])
+  let tuples = new Set<[i64, string] | [u8, string]>()
+  const first: [i64, string] = [wide, "k"]
+  const second: [u8, string] = [narrow, "k"]
+  tuples.add(first)
+  tuples.add(second)
+  let held = new Set<Holder>()
+  held.add(new Holder(new UserId(1), wide))
+  held.add(new Holder(new UserId(1), narrow))
+  held.add(new Holder(new OrderId(1), narrow))
+  const names = users()
+  const found = `${names.get(new UserId(1)) ?? "none"} ${names.get(new OrderId(1)) ?? "none"}`
+  return `${found} ${bases.size} ${generic.size} ${nested.size} ${tuples.size} ${held.size}`
+}
+const named = users()
+const made = comptime sizes()
+function main() {
+  console.log(sizes(), sizes() === made)
+  console.log(named.size, named.get(new UserId(1)) ?? "none", named.get(new OrderId(1)) ?? "none")
+}
+// expect: user order 2 2 2 2 2 true
+// expect: 2 user order
+// case: map_keys_of_classes_alike_release
+// mode: release
+@derive(Hash, Eq)
+class UserId {
+  constructor(public id: i64) {}
+}
+@derive(Hash, Eq)
+class OrderId {
+  constructor(public id: i64) {}
+}
+@derive(Hash, Eq)
+class Base {
+  constructor(public n: i64) {}
+}
+@derive(Hash, Eq)
+class Derived extends Base {
+  constructor(n: i64) {
+    super(n)
+  }
+}
+@derive(Hash, Eq)
+class Of<T> {
+  constructor(public v: T) {}
+}
+@derive(Hash, Eq)
+class Holder {
+  constructor(public id: UserId | OrderId, public n: i64 | u8) {}
+}
+function users(): Map<UserId | OrderId, string> {
+  let names = new Map<UserId | OrderId, string>()
+  names.set(new UserId(1), "user")
+  names.set(new OrderId(1), "order")
+  return names
+}
+function sizes(): string {
+  const wide: i64 = 1
+  const narrow: u8 = 1
+  let bases = new Set<Base | Derived>()
+  bases.add(new Base(1))
+  bases.add(new Derived(1))
+  bases.add(new Derived(1))
+  let generic = new Set<Of<i64> | Of<u8>>()
+  generic.add(new Of(wide))
+  generic.add(new Of(narrow))
+  let nested = new Set<[UserId | OrderId, i64]>()
+  nested.add([new UserId(1), 2])
+  nested.add([new OrderId(1), 2])
+  let tuples = new Set<[i64, string] | [u8, string]>()
+  const first: [i64, string] = [wide, "k"]
+  const second: [u8, string] = [narrow, "k"]
+  tuples.add(first)
+  tuples.add(second)
+  let held = new Set<Holder>()
+  held.add(new Holder(new UserId(1), wide))
+  held.add(new Holder(new UserId(1), narrow))
+  held.add(new Holder(new OrderId(1), narrow))
+  const names = users()
+  const found = `${names.get(new UserId(1)) ?? "none"} ${names.get(new OrderId(1)) ?? "none"}`
+  return `${found} ${bases.size} ${generic.size} ${nested.size} ${tuples.size} ${held.size}`
+}
+const named = users()
+const made = comptime sizes()
+function main() {
+  console.log(sizes(), sizes() === made)
+  console.log(named.size, named.get(new UserId(1)) ?? "none", named.get(new OrderId(1)) ?? "none")
+}
+// expect: user order 2 2 2 2 2 true
+// expect: 2 user order

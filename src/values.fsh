@@ -2031,6 +2031,17 @@ export class Expressions<C extends Context> implements Union<C> {
       this.value(e.args[0]!);
       return { type: "u64", what: "'__keyHash'" };
     }
+    // Whether a union of numbers holds a float, as 2 and 2.0 are equal: std's databases send each as
+    // it is held.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "__holdsFloat" &&
+      stdModuleAt(this.ctx.tables().files, e.start) !== undefined &&
+      e.args.length === 1
+    ) {
+      this.value(e.args[0]!);
+      return { type: "boolean", what: "'__holdsFloat'" };
+    }
     // Milliseconds on a clock that only goes forward, for the std HTTP server's deadlines.
     if (
       callee.kind === "ident" &&

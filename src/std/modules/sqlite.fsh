@@ -441,22 +441,10 @@ function bind(statement: i64, at: i64, p: Ref<SqlValue>): i64 {
     };
   }
   if (typeof p === "number") {
-    // A union says whether it holds an i64 or an f64 only by comparing equal to one, so the
-    // number's text is read back as an i64: a float is never equal to it.
-    const text = JSON.stringify(p);
-    const whole = parseInt(text);
-    if (whole !== null && p === whole)
-      return unsafe { fsh_rt_sqlite_bind_integer(statement, at, whole) };
-    const real = parseFloat(text);
-    if (real !== null)
-      return unsafe { fsh_rt_sqlite_bind_double(statement, at, real) };
-    // JSON has no text for an infinity or NaN; SQLite stores NaN as NULL.
-    const infinity: f64 = 1e300 * 1e300;
-    if (p === infinity)
-      return unsafe { fsh_rt_sqlite_bind_double(statement, at, infinity) };
-    if (p === -infinity)
-      return unsafe { fsh_rt_sqlite_bind_double(statement, at, -infinity) };
-    return unsafe { fsh_rt_sqlite_bind_null(statement, at) };
+    if (!__holdsFloat(p))
+      return unsafe { fsh_rt_sqlite_bind_integer(statement, at, p as i64) };
+    // SQLite stores NaN as NULL.
+    return unsafe { fsh_rt_sqlite_bind_double(statement, at, p as f64) };
   }
   const none: u8[] = [0 as u8];
   return p.length === 0

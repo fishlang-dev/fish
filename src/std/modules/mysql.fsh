@@ -667,22 +667,12 @@ function valueInto(out: Mut<u8[]>, p: Ref<SqlValue>): i64 {
     return VAR_STRING;
   }
   if (typeof p === "number") {
-    // A union says whether it holds an i64 or an f64 only by comparing equal to one, so the
-    // number's text is read back as an i64: a float is never equal to it.
-    const whole = parseInt(JSON.stringify(p));
-    if (whole !== null && p === whole) {
-      putLe(out, whole, 8);
+    if (!__holdsFloat(p)) {
+      putLe(out, p as i64, 8);
       return LONGLONG;
     }
-    const infinity: f64 = 1e300 * 1e300;
-    const real: f64 =
-      p === infinity
-        ? infinity
-        : p === -infinity
-          ? -infinity
-          : (parseFloat(JSON.stringify(p)) ?? 0.0 / 0.0);
     let view = new DataView(new ArrayBuffer(8));
-    view.setFloat64(0, real, true);
+    view.setFloat64(0, p as f64, true);
     for (let i: i64 = 0; i < 8; i++) out.push(view.getUint8(i));
     return DOUBLE;
   }

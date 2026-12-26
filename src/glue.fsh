@@ -553,8 +553,8 @@ export class Glue<H extends CodegenHost> {
     a: string,
     b: string,
   ): string {
-    // A literal, as a literal type argument is, compares by value, and two types of different
-    // bases, as an instance's argument and a value of its bound may have, are never equal.
+    // A literal, as a literal type argument is, compares by value, and so do numbers of different
+    // kinds, as an instance's argument and a value of its bound may be.
     const [lt, rt] = [
       this.host.tables.typing.lower(this.host.valueType(e.left)),
       this.host.tables.typing.lower(this.host.valueType(e.right)),
@@ -563,9 +563,7 @@ export class Glue<H extends CodegenHost> {
       (e.op === "===" || e.op === "!==") &&
       (lt !== rt || this.host.kindOf(lt) === "literal")
     ) {
-      const same =
-        this.numbers().mixedNumbers(a, lt, b, rt) ??
-        new Conversions(this.host).equals(a, lt, b, rt);
+      const same = new Conversions(this.host).equals(a, lt, b, rt);
       if (e.op === "===") return same;
       const differ = this.host.temp();
       this.host.emit(`${differ} = xor i1 ${same}, true`);
