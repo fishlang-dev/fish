@@ -37,6 +37,9 @@ import {
   isFloat,
   isInteger,
   literalText,
+  refinementWants,
+  type BrandType,
+  type Refinement,
   type ClassType,
   type Integer,
   type Type,
@@ -905,6 +908,8 @@ class JsEmitter {
       case "as":
       case "satisfies":
       case "assertion":
+        if (this.inst(this.current).refinedAs?.has(e) === true)
+          return this.refined(e, e.expr);
         return this.converted(e.expr, this.typeOf(e), {
           start: e.start,
           end: e.end,
@@ -946,6 +951,27 @@ class JsEmitter {
     if (isFloat(from!) && target === "f64") return text;
     if (same(from!) === "number" && target === "f64") return text;
     return `$fsh.cast(${text}, ${JSON.stringify(from)}, ${JSON.stringify(target)}, ${this.place(at)})`;
+  }
+
+  // `x as B & Range<1, 100>` and the like: x made its base, then checked, once, where the `as` is.
+  /** @throws {CompileError} */
+  refined(this: Mut<this>, e: Ref<Expr>, inner: Ref<Expr>): string {
+    const text = this.expr(inner);
+    const typing: Ref<Typing> = this.checked.tables.typing;
+    // Once the instance is lowered, only its spelled type still names the refinement.
+    const type = this.inst(this.current).spelled?.get(e) ?? this.typeOf(e)!;
+    const b = typing.rec(type as Exclude<Type, string> as BrandType);
+    const r: Ref<Refinement> = b.refine!;
+    const base = this.plain(b.base);
+    const to = typeof base === "string" ? base : "string";
+    const given = this.plain(
+      this.hir(this.current).coercionOf(inner.id) ?? this.typeOf(inner),
+    );
+    const from = typeof given === "string" ? given : to;
+    const bound = (n: bigint | undefined) =>
+      n === undefined ? "undefined" : `${n}n`;
+    const reason = `'as ${typing.show(type)}' failed: the value is not ${refinementWants(r, b.base)}`;
+    return `$fsh.refined(${text}, ${JSON.stringify(from)}, ${JSON.stringify(to)}, ${bound(r.range?.min ?? r.minLength)}, ${bound(r.range?.max ?? r.maxLength)}, ${JSON.stringify(reason)}, ${this.place({ start: e.start, end: e.end })})`;
   }
 
   /** @throws {CompileError} */

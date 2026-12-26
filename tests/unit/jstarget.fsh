@@ -337,7 +337,7 @@ test("division by zero, an index past the end and an empty unwrap panic under No
     ],
   ];
   const helpers =
-    "function div(a: i64, b: i64): i64 {\n  return a / b;\n}\n\nfunction pick(xs: i64[], i: i64): i64 {\n  return xs[i];\n}\n\n";
+    "export function div(a: i64, b: i64): i64 {\n  return a / b;\n}\n\nexport function pick(xs: i64[], i: usize): i64 {\n  return xs[i];\n}\n\n";
   for (const [body, reason] of cases) {
     const dir = builtJs(`${helpers}function main() {\n  ${body}\n}\n`, []);
     const ran = node(dir, "main.js");
@@ -391,4 +391,124 @@ function main() {
     `exited with ${ran.code}, stderr:\n${ran.err}`,
   );
   removed(dir);
+});
+
+const REFINED = `export type Code = string & MinLength<1> & MaxLength<3>;
+export type Digit = i64 & Range<0, 9>;
+export type Big = u64 & Range<1, 9>;
+export type Unit = f64 & Range<0, 1>;
+
+export function code(s: string): Code {
+  return s as Code;
+}
+
+export function digit(n: i64): Digit {
+  return n as Digit;
+}
+
+export function big(n: i64): Big {
+  return n as Big;
+}
+
+export function unit(x: f64): Unit {
+  return x as Unit;
+}
+
+export function read(): string {
+  console.log("read");
+  return "ab";
+}
+`;
+
+test("a js module checks an 'as' to a refinement where it stands, in every build", () => {
+  for (const release of [false, true]) {
+    const dir = builtJs(
+      `${REFINED}\nfunction main() {\n  const known: Digit = 4;\n  console.log(code("a"), digit(1), known as Digit, 5 as Digit);\n}\n`,
+      release ? ["--release"] : [],
+    );
+    const js = contents(join(dir, "main.js"));
+    assert(
+      js.includes(
+        `return $fsh.refined(s, "string", "string", 1n, 3n, "'as string & MinLength<1> & MaxLength<3>' failed: the value is not a string of 1 to 3 characters", "main.fsh:7:10");`,
+      ),
+      `the string's check in:\n${js}`,
+    );
+    assert(
+      js.split("$fsh.refined(").length === 5,
+      "a literal, or a value of the type already, isn't checked",
+    );
+    removed(dir);
+  }
+});
+
+test("a value outside its refinement panics as the native build does under Node", () => {
+  if (!nodeReady()) {
+    skip("running js modules needs FISH_TEST_NODE=1 and node");
+  }
+  const good = builtJs(
+    `${REFINED}
+function main() {
+  console.log(code("a"), code("\\u{1F389}b"), digit(0), digit(9), big(9), unit(0.0), unit(1.0));
+  console.log(read() as Code);
+}
+`,
+    [],
+  );
+  const fine = node(good, "main.js");
+  same(fine.err, "", "node's stderr");
+  same(
+    fine.out,
+    "a \u{1F389}b 0 9 9 0 1\nread\nab\n",
+    "values that hold, each made once",
+  );
+  removed(good);
+  const string =
+    "'as string & MinLength<1> & MaxLength<3>' failed: the value is not a string of 1 to 3 characters";
+  const cases: [string, string, string][] = [
+    ['code("")', "7:10", string],
+    ['code("abcd")', "7:10", string],
+    ['code("\\u{1F389}\\u{1F389}")', "7:10", string],
+    [
+      "digit(-1)",
+      "11:10",
+      "'as i64 & Range<0, 9>' failed: the value is not an integer from 0 to 9",
+    ],
+    [
+      "digit(10)",
+      "11:10",
+      "'as i64 & Range<0, 9>' failed: the value is not an integer from 0 to 9",
+    ],
+    [
+      "big(-1)",
+      "15:10",
+      "'as u64 & Range<1, 9>' failed: the value is not an integer from 1 to 9",
+    ],
+    [
+      "unit(1.5)",
+      "19:10",
+      "'as number & Range<0, 1>' failed: the value is not a number from 0 to 1",
+    ],
+    [
+      "unit(0.0 / 0.0)",
+      "19:10",
+      "'as number & Range<0, 1>' failed: the value is not a number from 0 to 1",
+    ],
+  ];
+  for (const release of [false, true]) {
+    for (const [call, at, reason] of cases) {
+      const dir = builtJs(
+        `${REFINED}\nfunction main() {\n  const v = ${call};\n  console.log("got", v);\n}\n`,
+        release ? ["--release"] : [],
+      );
+      const ran = node(dir, "main.js");
+      same(ran.out, "", `${call} prints nothing`);
+      same(
+        ran.err,
+        `panicked at main.fsh:${at}:\n${reason}\n`,
+        `${call}'s panic`,
+      );
+      assert(ran.code === 101, `${call} exited with ${ran.code}`);
+      removed(dir);
+    }
+  }
 });
