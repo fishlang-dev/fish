@@ -31,6 +31,79 @@ function main() {
 }
 // expect: 42
 // panic: 'as u8 & Range<0, 100>' failed: the value is not an integer from 0 to 100
+// case: refinement_as_checks_folded
+// A release build runs a call with literal arguments while compiling. One whose check fails is
+// left to the run, which panics where the `as` is written.
+// mode: release
+type Percent = u8 & Range<0, 100>
+type Unit = f64 & Range<0, 1>
+
+function percent(n: i64): Percent {
+  return n as Percent
+}
+function unit(n: f64): f64 {
+  return n as Unit
+}
+
+function main() {
+  console.log(percent(42), unit(0.5))
+  console.log(percent(101))
+}
+// expect: 42 0.5
+// panic: refinement_as_checks_folded.fsh:8:10:
+// panic: 'as u8 & Range<0, 100>' failed: the value is not an integer from 0 to 100
+// case: refinement_as_string_checks_folded
+// mode: release
+type Code = string & MinLength<1> & MaxLength<3>
+
+function units(s: string): i64 {
+  return (s as Code).length as i64
+}
+
+function main() {
+  console.log(units("abc"), units("\u{1F600}a"))
+  console.log(units("abcd"))
+}
+// expect: 3 3
+// panic: 'as string & MinLength<1> & MaxLength<3>' failed: the value is not a string of 1 to 3 characters
+// case: refinement_as_checks_comptime
+type Percent = u8 & Range<0, 100>
+
+function percent(n: i64): Percent {
+  return n as Percent
+}
+
+const HALF = percent(50)
+
+function main() {
+  // As at run time, the value is made a u8 before it is checked.
+  console.log(HALF, comptime percent(100), comptime percent(300))
+}
+// expect: 50 100 44
+// case: refinement_as_fails_in_comptime
+// error: 'as u8 & Range<0, 100>' failed: the value is not an integer from 0 to 100
+type Percent = u8 & Range<0, 100>
+
+function percent(n: i64): Percent {
+  return n as Percent
+}
+
+function main() {
+  console.log(comptime percent(101))
+}
+// case: refinement_as_fails_in_a_const
+// error: 'as i64 & Range<0, 9>' failed: the value is not an integer from 0 to 9
+type Digit = i64 & Range<0, 9>
+
+function digit(n: i64): Digit {
+  return n as Digit
+}
+
+const D = digit(12)
+
+function main() {
+  console.log(D)
+}
 // case: refinement_as_string_checks
 type Code = string & MaxLength<3>
 
@@ -364,3 +437,176 @@ function main(): void {
 // expect: 900
 // expect: refused
 // expect: 90
+// case: refinement_as_from_a_union_comptime
+// An `as` from a union to a refinement takes the member of its base, then checks it.
+// expect: 7 8 9
+type Percent = i64 & Range<0, 100>
+type Small = i64 & Range<0, 10>
+type Id = Brand<i64, "Id">
+
+function small(x: Percent | Small): i64 { return x as Small }
+function id(x: Percent | Id): i64 { return x as Percent }
+function whole(x: Percent | i64): i64 { return x as Percent }
+
+function main() {
+  console.log(comptime small(7 as Percent), comptime id(8 as Id), comptime whole(9))
+}
+// case: refinement_as_from_a_mixed_union_comptime
+// mode: llvm
+// ir: (i64 71)
+// ir: (i64 72)
+// ir: (i64 73)
+// ir: (i64 74)
+// ir: (i64 75)
+type Percent = i64 & Range<0, 100>
+
+function text(x: Percent | string): i64 { return x as Percent }
+function flag(x: Percent | boolean): i64 { return x as Percent }
+function float(x: Percent | f64): i64 { return x as Percent }
+function big(x: Percent | bigint): i64 { return x as Percent }
+function some(x: Percent | null): i64 { return x as Percent }
+function show(n: i64): void { console.log(n) }
+
+function main() {
+  show(comptime text(71 as Percent))
+  show(comptime flag(72 as Percent))
+  show(comptime float(73 as Percent))
+  show(comptime big(74 as Percent))
+  show(comptime some(75 as Percent))
+}
+// case: refinement_as_from_a_union_string
+// error: 'as i64 & Range<0, 100>' failed: union held another member
+type Percent = i64 & Range<0, 100>
+
+function taken(x: Percent | string): i64 {
+  return x as Percent
+}
+
+function main() {
+  console.log(comptime taken("7"))
+}
+// case: refinement_as_from_a_union_boolean
+// error: 'as i64 & Range<0, 100>' failed: union held another member
+type Percent = i64 & Range<0, 100>
+
+function taken(x: Percent | boolean): i64 {
+  return x as Percent
+}
+
+function main() {
+  console.log(comptime taken(true))
+}
+// case: refinement_as_from_a_union_float
+// error: 'as i64 & Range<0, 100>' failed: union held another member
+type Percent = i64 & Range<0, 100>
+
+function taken(x: Percent | f64): i64 {
+  return x as Percent
+}
+
+function main() {
+  console.log(comptime taken(0.5))
+}
+// case: refinement_as_from_a_union_unit
+// error: 'as i64 & Range<0, 100>' failed: union held another member
+type Percent = i64 & Range<0, 100>
+type Unit = f64 & Range<0, 1>
+
+function taken(x: Percent | Unit): i64 {
+  return x as Percent
+}
+
+function main() {
+  console.log(comptime taken(0.5 as Unit))
+}
+// case: refinement_as_from_a_union_bigint
+// error: 'as i64 & Range<0, 100>' failed: union held another member
+type Percent = i64 & Range<0, 100>
+
+function taken(x: Percent | bigint): i64 {
+  return x as Percent
+}
+
+function main() {
+  console.log(comptime taken(7n))
+}
+// case: refinement_as_from_a_union_whole
+// error: 'as number & Range<0, 1>' failed: union held another member
+type Unit = f64 & Range<0, 1>
+
+function taken(x: Unit | i64): f64 {
+  return x as Unit
+}
+
+function main() {
+  console.log(comptime taken(1))
+}
+// case: refinement_as_from_a_union_null
+// error: 'as i64 & Range<0, 100>' failed: union held another member
+type Percent = i64 & Range<0, 100>
+
+function taken(x: Percent | null): i64 {
+  return x as Percent
+}
+
+function main() {
+  console.log(comptime taken(null))
+}
+// case: refinement_as_from_a_union_number_as_text
+// error: 'as string & MaxLength<3>' failed: union held another member
+type Code = string & MaxLength<3>
+
+function taken(x: Code | i64): string {
+  return x as Code
+}
+
+function main() {
+  console.log(comptime taken(3))
+}
+// case: refinement_as_from_a_union_refined_number_as_text
+// error: 'as string & MaxLength<3>' failed: union held another member
+type Percent = i64 & Range<0, 100>
+type Code = string & MaxLength<3>
+
+function taken(x: Code | Percent): string {
+  return x as Code
+}
+
+function main() {
+  console.log(comptime taken(3 as Percent))
+}
+// case: refinement_as_from_a_union_null_as_text
+// error: 'as string & MaxLength<3>' failed: union held another member
+type Code = string & MaxLength<3>
+
+function taken(x: Code | null): string {
+  return x as Code
+}
+
+function main() {
+  console.log(comptime taken(null))
+}
+// case: refinement_as_from_a_union_out_of_range
+// error: 'as i64 & Range<0, 100>' failed: the value is not an integer from 0 to 100
+type Percent = i64 & Range<0, 100>
+
+function taken(x: Percent | i64): i64 {
+  return x as Percent
+}
+
+function main() {
+  console.log(comptime taken(101))
+}
+// case: brand_of_boolean_folded
+// mode: release
+// expect: 1 0
+type Flag = Brand<boolean, "Flag">
+
+function told(b: boolean): i64 {
+  const f = b as Flag
+  return f === true ? 1 : 0
+}
+
+function main() {
+  console.log(told(true), told(false))
+}

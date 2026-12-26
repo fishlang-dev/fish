@@ -61,6 +61,47 @@ export class Constants<H extends CodegenHost> {
     return new Cells(this.host);
   }
 
+  // A number's, boolean's, string's or empty value's constant, or undefined for any other value. One
+  // that isn't of `type` stops the build: written anyway, a number would be read as a pointer.
+  private scalar(
+    this: Mut<this>,
+    v: Ref<Value>,
+    type: Type,
+  ): string | undefined {
+    const kind = this.host.recOf(type)?.kind;
+    // A literal type, or the empty value, takes no space.
+    if (kind === "literal") return "zeroinitializer";
+    const fits =
+      v === null
+        ? type !== "string" &&
+          type !== "boolean" &&
+          type !== "bigint" &&
+          !isInteger(type) &&
+          !isFloat(type) &&
+          kind !== "array" &&
+          kind !== "map"
+        : typeof v === "string"
+          ? type === "string" || kind === "pattern"
+          : typeof v === "boolean"
+            ? type === "boolean"
+            : typeof v === "number"
+              ? isFloat(type)
+              : typeof v === "bigint"
+                ? type === "bigint" || isInteger(type)
+                : true;
+    assert(
+      fits,
+      `internal error: a comptime value isn't the '${this.host.tables.typing.keyOf(type)}' it is written as`,
+    );
+    if (v === null) return "zeroinitializer";
+    if (typeof v === "string") return this.host.text(v);
+    if (typeof v === "boolean") return String(v);
+    if (typeof v === "number") return floatConstant(v, type as "f32" | "f64");
+    if (typeof v === "bigint")
+      return type === "bigint" ? this.bigConstant(v) : String(v);
+    return undefined;
+  }
+
   // A value computed while compiling, built as a value of its type: scalars and strings as
   // constants, aggregates assembled from their baked parts.
   bake(this: Mut<this>, tagged: Ref<Value>, type: Type): string {
@@ -101,13 +142,8 @@ export class Constants<H extends CodegenHost> {
       return this.host.convert(bake2, held, type);
     }
     const v = plain(tagged);
-    // A literal type, or the empty value, takes no space.
-    if (r?.kind === "literal" || v === null) return "zeroinitializer";
-    if (typeof v === "string") return this.host.text(v);
-    if (typeof v === "boolean") return String(v);
-    if (typeof v === "number") return floatConstant(v, type as "f32" | "f64");
-    if (typeof v === "bigint" && type === "bigint") return this.bigConstant(v);
-    if (typeof v === "bigint") return String(v);
+    const scalar = this.scalar(v, type);
+    if (scalar !== undefined) return scalar;
     // An Atomic is its value; an atomic boolean a byte. A lock is its word, free, then its value.
     if (
       typeof v === "object" &&
@@ -144,10 +180,9 @@ export class Constants<H extends CodegenHost> {
       // Numbers are copied from constant data, so a large table is one copy, not a store each.
       if (v.items.length > 0 && (isInteger(r.element) || isFloat(r.element))) {
         const element = r.element;
-        const items = v.items.map((x) => {
-          const n = plain(x);
-          return `${t} ${typeof n === "number" ? floatConstant(n, element as "f32" | "f64") : typeof n === "bigint" ? String(n) : "0"}`;
-        });
+        let items: string[] = [];
+        for (const x of v.items)
+          items.push(`${t} ${this.scalar(plain(x), element)!}`);
         const contents = `[${n} x ${t}] [${items.join(", ")}]`;
         const table = `@.table.${this.host.stableId("table", contents, contents)}`;
         if (!this.host.emittedTables.has(table))
@@ -246,12 +281,8 @@ export class Constants<H extends CodegenHost> {
     )
       return undefined;
     const v = plain(tagged);
-    if (r?.kind === "literal" || v === null) return "zeroinitializer";
-    if (typeof v === "string") return this.host.text(v);
-    if (typeof v === "boolean") return String(v);
-    if (typeof v === "number") return floatConstant(v, type as "f32" | "f64");
-    if (typeof v === "bigint")
-      return type === "bigint" ? this.bigConstant(v) : String(v);
+    const scalar = this.scalar(v, type);
+    if (scalar !== undefined) return scalar;
     if (
       typeof v === "object" &&
       v.kind === "interior" &&
