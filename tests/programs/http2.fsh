@@ -1030,3 +1030,79 @@ async function main(): Promise<void> throws IoError | AbortError {
   }
   console.log("a client that stops reading:", ended);
 }
+
+// case: h2_stop_unread
+// expect: all of it: 300000
+// expect: stopped within its limit: true
+// A server that stops waits for a client still reading: closing while the client sends would reset
+// the connection, and lose what it hadn't read. One that reads nothing is cut at the limit.
+function frame(kind: u8, flags: u8, id: u8, payload: u8[]): u8[] {
+  return [0, 0, payload.length as u8, kind, flags, 0, 0, 0, id, ...payload];
+}
+
+function opening(): u8[] {
+  const wide: u8[] = [0, 4, 0, 255, 255, 255];
+  const ask: u8[] = [0x82, 0x86, 0x84, 0x01, 1, 104];
+  return [
+    ...new TextEncoder().encode("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"),
+    ...frame(4, 0, 0, wide),
+    ...frame(8, 0, 0, [0, 255, 255, 255]),
+    ...frame(1, 5, 1, ask),
+  ];
+}
+
+async function reading(port: i64, asked: shared<{ n: Atomic<i64> }>): Promise<i64> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(opening());
+  while (asked.n.load() < 2) await sleep(1);
+  await sleep(200);
+  let held: u8[] = [];
+  let got: i64 = 0;
+  while (true) {
+    await conn.write(frame(8, 0, 0, [0, 0, 0, 1]));
+    await sleep(5);
+    const some = await conn.read(16384);
+    if (some.length === 0) return got;
+    for (const b of some) held.push(b);
+    while (held.length >= 9) {
+      const n = ((held[0] as i64) << 16) | ((held[1] as i64) << 8) | (held[2] as i64);
+      if ((held.length as i64) < 9 + n) break;
+      const f = held.splice(0, 9 + n);
+      if (f[3] === 0) got += n;
+      if (f[3] === 6) await conn.write(frame(6, 1, 0, f.slice(9)));
+    }
+  }
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  for (const reads of [true, false]) {
+    const asked = shared({ n: new Atomic(0) });
+    const seen = asked.clone();
+    const server = await serve({ port: 0, hostname: "127.0.0.1", writeTimeout: 2000 }, async (_req) => {
+      seen.n.store(1);
+      return new Response("x".repeat(reads ? 300000 : 8000000));
+    });
+    if (reads) {
+      const got = spawn(reading(server.port, asked.clone()));
+      while (asked.n.load() === 0) await sleep(1);
+      await sleep(50);
+      server.stop();
+      asked.n.store(2);
+      try {
+        console.log("all of it:", await got);
+      } catch (e) {
+        console.log("cut:", e.message);
+      }
+      await server.finished;
+    } else {
+      const conn = await TcpStream.connect("127.0.0.1", server.port);
+      await conn.write(opening());
+      while (asked.n.load() === 0) await sleep(1);
+      const from = Date.now();
+      server.stop();
+      await server.finished;
+      const took = Date.now() - from;
+      console.log("stopped within its limit:", took > 500 && took < 8000);
+    }
+  }
+}
