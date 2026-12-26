@@ -276,7 +276,11 @@ static void fsh_run(fsh_task *t) {
   fsh_preempt_began = 0;
   fsh_preempted = 0;
   int64_t traced = fsh_tl_now();
+  // A drop an unwind runs may poll a task, which isn't unwinding itself; a panic ends with its poll.
+  int32_t unwinding = fsh_unwinding;
+  fsh_unwinding = 0;
   int32_t result = t->poll(t, t->memory, __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE));
+  fsh_unwinding = unwinding;
   int32_t stopped = t->stopped = fsh_preempted;
   fsh_preempt_ticks = ticks;
   fsh_preempt_batch = batch;

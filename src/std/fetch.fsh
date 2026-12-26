@@ -412,7 +412,7 @@ async function __fetchFollow(
       (to.secure ? "https " : "http ") + to.host + " " + String(to.port);
     const proxy =
       unix === null ? __fetchProxy(to.secure, to.host.clone(), to.port) : null;
-    let one = req.clone();
+    let one = req.__sharing();
     if (proxy !== null && !to.secure && proxy.auth.length > 0)
       one.headers.set("proxy-authorization", proxy.auth.clone());
     if (jar !== null) {

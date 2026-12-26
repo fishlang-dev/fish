@@ -1014,3 +1014,117 @@ async function main(): Promise<void> throws IoError | TypeError {
 // expect: first the generator broke
 // expect: second the generator broke
 // expect: answered an error
+// case: readable_stream_panic_reaches_every_reader
+// A generator that panics fails each reader of its stream: both branches of a tee read at once, and
+// what pipeTo writes into. Another future's panic beside a read leaves the stream as it was.
+async function* breaks(): AsyncGenerator<u8[]> {
+  yield new TextEncoder().encode("abc");
+  await sleep(2);
+  panic("the generator broke");
+}
+async function* quick(n: i64): AsyncGenerator<u8[]> {
+  for (let i = 0; i < n; i++) yield [1 as u8];
+  panic("the generator broke");
+}
+async function ended(s: ReadableStream<u8[]>): Promise<string> {
+  try {
+    const reader = s.getReader();
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) return "whole";
+    }
+  } catch (_e) {
+    return "failed";
+  }
+}
+async function pipe(s: ReadableStream<u8[]>, d: WritableStream<u8[]>): Promise<void> throws Error | TypeError {
+  await s.pipeTo(d);
+}
+async function* slow(): AsyncGenerator<u8[]> {
+  yield [1 as u8];
+  await sleep(20);
+  yield [2 as u8];
+}
+async function boom(): Promise<ReadableStreamReadResult<u8[]>> {
+  await sleep(3);
+  panic("another future broke");
+}
+async function beside(s: shared<{ s: ReadableStream<u8[]> }>): Promise<void> throws Error | TypeError {
+  let reader = s.s.getReader();
+  using _free = new Free(reader);
+  await _free.reader.read();
+  await Promise.race([_free.reader.read(), boom()]);
+}
+class Free {
+  constructor(public reader: ReadableStreamDefaultReader<u8[]>) {}
+  [Symbol.dispose](this: Mut<this>) {
+    this.reader.releaseLock();
+  }
+}
+async function main(): Promise<void> throws Error | TypeError {
+  let seen = new Map<string, i64>();
+  for (let i = 0; i < 200; i++) {
+    const [a, b] = ReadableStream.from(quick(i % 3)).tee();
+    const [x, y] = [spawn(ended(a)), spawn(ended(b))];
+    const k = (await x) + " " + (await y);
+    seen.set(k, (seen.get(k) ?? 0) + 1);
+  }
+  for (const [k, v] of seen) console.log("tee", k, v);
+  const c = new TextDecoderStream();
+  const out = c.readable;
+  const piping = spawn(pipe(ReadableStream.from(breaks()), c.writable));
+  try {
+    const reader = out.getReader();
+    while (true) {
+      const r = await reader.read();
+      if (r.done === true) break;
+      console.log("read", r.value);
+    }
+    console.log("whole");
+  } catch (e) {
+    console.log("pipeTo", e.message);
+  }
+  try { await piping.join(); } catch (e) { console.log("task", e.message); }
+  // One reader's panic beside a read isn't the stream's.
+  const s = shared({ s: ReadableStream.from(slow()) });
+  try { await spawn(beside(s.clone())).join(); } catch (e) { console.log("beside", e.message); }
+  const again = s.s.getReader();
+  const got = await again.read();
+  console.log("still", got.done === false, (await again.read()).done);
+}
+// expect: tee failed failed 200
+// expect: read abc
+// expect: pipeTo the generator broke
+// expect: task the generator broke
+// expect: beside another future broke
+// expect: still true true
+// case: readable_stream_ends_after_a_raced_reader
+// A read whose task another future's panic ended leaves the stream to the next reader, which finds
+// the end where the source ended as it should.
+async function* ends(): AsyncGenerator<u8[]> {
+  yield [1 as u8];
+  await sleep(20);
+}
+async function boom(): Promise<ReadableStreamReadResult<u8[]>> {
+  await sleep(3);
+  panic("another future broke");
+}
+class Free {
+  constructor(public reader: ReadableStreamDefaultReader<u8[]>) {}
+  [Symbol.dispose](this: Mut<this>) {
+    this.reader.releaseLock();
+  }
+}
+async function beside(s: shared<{ s: ReadableStream<u8[]> }>): Promise<void> throws Error | TypeError {
+  using free = new Free(s.s.getReader());
+  await free.reader.read();
+  await Promise.race([free.reader.read(), boom()]);
+}
+async function main(): Promise<void> throws Error | TypeError {
+  const s = shared({ s: ReadableStream.from(ends()) });
+  try { await spawn(beside(s.clone())).join(); } catch (e) { console.log("beside", e.message); }
+  const again = s.s.getReader();
+  console.log("ended", (await again.read()).done);
+}
+// expect: beside another future broke
+// expect: ended true

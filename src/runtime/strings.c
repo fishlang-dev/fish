@@ -534,6 +534,8 @@ static _Unwind_Reason_Code fsh_unwound(int version, _Unwind_Action actions, _Unw
 // thread takes a new token, so a task it runs next waits for them rather than seeing its own.
 static int32_t fsh_tokens = 0;
 static _Thread_local int32_t fsh_token = 0;
+// Whether this thread is unwinding a panic, so a drop knows it from an ordinary one.
+static _Thread_local int32_t fsh_unwinding = 0;
 
 // A debug build's shadow stack: a frame for each of the program's own functions that is running,
 // pushed on entry and popped on return by the program's IR, naming the function and the call it

@@ -225,7 +225,7 @@ export function compress(
       const source = res.body;
       if (source === null) return res;
       const origin = source.__origin();
-      res.__setBody(ReadableStream.__of(coded(coding, source), origin));
+      res.__setBody(ReadableStream.__made(coded(coding, source), origin));
       // A stream's ranges aren't served, as a file's are.
       res.headers.delete("accept-ranges");
     } else {
