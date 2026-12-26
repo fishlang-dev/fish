@@ -1237,12 +1237,6 @@ export function assignedWith(op: AssignOp): BinaryOp | "=" {
   }
 }
 
-// How a place is written: a variable, `this`, or a field read off one.
-export function placeName(x: Ref<Expr>): string {
-  if (x.kind === "member") return `${placeName(x.object)}.${x.name}`;
-  return x.kind === "ident" ? x.name : "this";
-}
-
 // The object a member or index expression reads from.
 // A comptime value without the union member it was made as.
 export function plain<A extends Lifetime>(v: Ref<Value, A>): Ref<Value, A> {
