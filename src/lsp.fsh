@@ -66,6 +66,7 @@ import {
   formatError,
   Lines,
   NOTE,
+  placeOf,
   said,
   shown,
   sourceOf,
@@ -1736,7 +1737,8 @@ function declaringText(loaded: Ref<Loaded>, name: string): string | undefined {
 }
 
 // The text now of the file holding the program's offset `at`.
-function textAt(loaded: Ref<Loaded>, at: usize): string | undefined {
+function textAt(loaded: Ref<Loaded>, offset: usize): string | undefined {
+  const at = placeOf(loaded.sources, offset);
   let found: i64 = -1;
   for (let i: usize = 0; i < loaded.modules.length; i++) {
     const base = loaded.modules[i]!.base;

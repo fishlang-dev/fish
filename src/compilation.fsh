@@ -11,6 +11,7 @@ import {
   type Marks,
 } from "./arenas.fsh";
 import {
+  copyMade,
   copyNames,
   type BorrowEvent,
   type CompileError,
@@ -35,7 +36,12 @@ import type {
 } from "./parser.fsh";
 import type { RegexTables } from "./regex.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
-import { FILE_SPAN, type Locking, type SourceFile } from "./program.fsh";
+import {
+  FILE_SPAN,
+  writtenAt,
+  type Locking,
+  type SourceFile,
+} from "./program.fsh";
 import type { TopKeys } from "./keys.fsh";
 import {
   TypeMap,
@@ -348,6 +354,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     upcasts: copied,
     files: c.files.map((f) => ({
       base: f.base,
+      made: f.made !== undefined ? copyMade(f.made!) : undefined,
       file: f.file,
       src: f.src,
       std: f.std,
@@ -458,8 +465,9 @@ export function readsFor(
 ): Reads | undefined {
   const all: Ref<ReadsAt | undefined> = tables.readsAt;
   if (all !== undefined) {
-    const found = all!.findLast((r) => offset >= r.base);
-    if (found !== undefined && offset - found!.base < (FILE_SPAN as usize))
+    const at = writtenAt(tables.files, offset);
+    const found = all!.findLast((r) => at >= r.base);
+    if (found !== undefined && at - found!.base < (FILE_SPAN as usize))
       return found!.reads === undefined ? undefined : found!.reads!.clone();
   }
   const entry: Ref<Reads | undefined> = tables.reads;

@@ -1,4 +1,4 @@
-import { stdModuleAt } from "./program.fsh";
+import { stdModuleAt, writtenSpan } from "./program.fsh";
 import { inherited, instantiated, isLifetime, shownName } from "./classes.fsh";
 import { openParam, collection } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
@@ -4185,8 +4185,12 @@ export class Expressions<C extends Context> implements Union<C> {
       : undefined;
     const toMutable =
       isRefType(this.typing(), to) && this.typing().rec(to).mutable;
+    const at = writtenSpan(this.ctx.view().files, {
+      start: e.start,
+      end: e.end,
+    });
     if (
-      this.ctx.view().upcasts.has(`${e.start}:${e.end}`) &&
+      this.ctx.view().upcasts.has(`${at.start}:${at.end}`) &&
       into !== undefined &&
       !toMutable &&
       from !== undefined &&

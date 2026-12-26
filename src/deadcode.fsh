@@ -1,7 +1,7 @@
 // Declarations nothing can reach: a file's functions, classes and types that it neither exports
 // nor names anywhere outside their own declaration, and `#x` and `private` members their class
 // never reads, as TypeScript's `noUnusedLocals` and Rust's `dead_code` report them.
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, placeOf, type Source } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
 import type { Generated } from "./nodes.fsh";
 import type { ClassNode, PropertyName, Stmt } from "./parser.fsh";
@@ -58,54 +58,61 @@ function head(name: string): string {
 export function usesIn(
   n: AnyNode,
   generated: Ref<Generated>,
+  sources: Ref<Source[]>,
   uses: Mut<Uses>,
 ): void {
   if (n.of === "expr") {
     const e = n.node;
     if (e.kind === "ident") {
       if (generated.hasId(e.id)) uses.free.add(e.name);
-      else note(uses.names, e.name, e.start);
+      else note(uses.names, e.name, placeOf(sources, e.start));
     } else if (e.kind === "member" || e.kind === "privateName")
-      note(uses.reads, e.name, e.start);
+      note(uses.reads, e.name, placeOf(sources, e.start));
     else if (e.kind === "index" && e.index.kind === "string")
-      note(uses.reads, e.index.value, e.start);
-    else if (e.kind === "class") privatesOf(e, uses);
+      note(uses.reads, e.index.value, placeOf(sources, e.start));
+    else if (e.kind === "class") privatesOf(e, sources, uses);
     else if (
       e.kind === "assign" &&
       e.op === "=" &&
       e.target.kind === "member"
     ) {
       // A plain assignment to a field writes it without reading it.
-      note(uses.writes, e.target.name, e.start);
-      usesIn({ of: "expr", node: e.target.object }, generated, uses);
-      usesIn({ of: "expr", node: e.value }, generated, uses);
+      note(uses.writes, e.target.name, placeOf(sources, e.start));
+      usesIn({ of: "expr", node: e.target.object }, generated, sources, uses);
+      usesIn({ of: "expr", node: e.value }, generated, sources, uses);
       return;
     }
   } else if (n.of === "typeNode") {
     const t = n.node;
     if (t.kind === "ref") {
       if (generated.hasId(t.id)) uses.free.add(head(t.name));
-      else note(uses.names, head(t.name), t.start);
+      else note(uses.names, head(t.name), placeOf(sources, t.start));
     }
   } else if (n.of === "pattern") {
     const p = n.node;
-    if (p.kind === "variant") note(uses.names, head(p.name), p.start);
+    if (p.kind === "variant")
+      note(uses.names, head(p.name), placeOf(sources, p.start));
   } else if (n.of === "patternProp") {
     if (typeof n.node.key === "string")
-      note(uses.reads, n.node.key, n.node.start);
+      note(uses.reads, n.node.key, placeOf(sources, n.node.start));
   } else if (n.of === "objectProp") {
     const o = n.node;
-    if (o.kind === "shorthand") note(uses.names, o.name, o.start);
+    if (o.kind === "shorthand")
+      note(uses.names, o.name, placeOf(sources, o.start));
   } else if (n.of === "stmt") {
     const s = n.node;
-    if (s.kind === "class") privatesOf(s, uses);
+    if (s.kind === "class") privatesOf(s, sources, uses);
   }
-  forEachChild(n, (c) => usesIn(c, generated, uses));
+  forEachChild(n, (c) => usesIn(c, generated, sources, uses));
 }
 
 // A class's `#x` and `private` members, parameter properties included. A class with a decorator
 // or a derive has its fields read by what those make, so it has none to warn about.
-function privatesOf(c: Ref<ClassNode>, uses: Mut<Uses>): void {
+function privatesOf(
+  c: Ref<ClassNode>,
+  sources: Ref<Source[]>,
+  uses: Mut<Uses>,
+): void {
   if (
     c.decorators.length > 0 ||
     (c.derives !== undefined && c.derives.length > 0)
@@ -118,12 +125,12 @@ function privatesOf(c: Ref<ClassNode>, uses: Mut<Uses>): void {
         if (p.modifiers.includes("private") && p.pattern.kind === "ident")
           uses.privates.push({
             name: p.pattern.name,
-            at: p.pattern.start,
+            at: placeOf(sources, p.pattern.start),
             field: true,
-            start: p.start,
-            end: p.end,
-            classStart: c.start,
-            classEnd: c.end,
+            start: placeOf(sources, p.start),
+            end: placeOf(sources, p.end),
+            classStart: placeOf(sources, c.start),
+            classEnd: placeOf(sources, c.end),
           });
       }
       continue;
@@ -141,12 +148,12 @@ function privatesOf(c: Ref<ClassNode>, uses: Mut<Uses>): void {
     if (!name.startsWith("#") && !m.modifiers.includes("private")) continue;
     uses.privates.push({
       name,
-      at: m.start,
+      at: placeOf(sources, m.start),
       field: m.kind === "field",
-      start: m.start,
-      end: m.end,
-      classStart: c.start,
-      classEnd: c.end,
+      start: placeOf(sources, m.start),
+      end: placeOf(sources, m.end),
+      classStart: placeOf(sources, c.start),
+      classEnd: placeOf(sources, c.end),
     });
   }
 }
@@ -237,6 +244,7 @@ function judged(s: Ref<Stmt>, generated: Ref<Generated>): boolean {
 export function unusedIn(
   m: Ref<Module>,
   generated: Ref<Generated>,
+  sources: Ref<Source[]>,
   uses: Ref<Uses>,
 ): CompileError[] {
   // Names the file exports, or declares in any other way, are never warned about.
@@ -248,7 +256,11 @@ export function unusedIn(
       let list: { start: usize; end: usize; what: string }[] = decls.has(d.name)
         ? decls.get(d.name)!
         : [];
-      list.push({ start: s.start, end: s.end, what: d.what });
+      list.push({
+        start: placeOf(sources, s.start),
+        end: placeOf(sources, s.end),
+        what: d.what,
+      });
       decls.set(d.name, list);
     } else if (d !== undefined) kept.add(d.name);
     else if (s.kind === "export" || s.kind === "declare") {

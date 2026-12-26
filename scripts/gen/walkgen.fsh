@@ -527,10 +527,9 @@ class Walkgen {
   rebuildMember(m: Ref<Ty>, k: string | undefined, type: string): string {
     if (k === "block" && ref(m, "Extract"))
       return [
-        `const list = r.currentList(n.id, "body");`,
-        `if (list !== undefined) n.body = list;`,
-        `rebuiltStmts(n.body, r);`,
-        `return n;`,
+        `const block = rebuiltStmt(n, r);`,
+        `if (block.kind !== "block") panic("internal error: a match arm's block became another statement");`,
+        `return block;`,
       ].join("\n      ");
     return `return rebuilt${owner(m)}(n, r) as ${type};`;
   }

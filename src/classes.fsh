@@ -306,8 +306,7 @@ export function declareClass(
   const late = [d.methods.get(DISPOSE), d.methods.get(ASYNC_DISPOSE)];
   if (
     late.some(
-      (m) =>
-        m !== undefined && tables.arenas.bodyOf(m).self?.mutable === true,
+      (m) => m !== undefined && tables.arenas.bodyOf(m).self?.mutable === true,
     )
   ) {
     let r = tables.typing.rec(type);
@@ -3272,4 +3271,12 @@ function jsonMarks(derives: Ref<string[]>): JsonAttributes[] {
     else out[at]!.fallback = argument;
   }
   return out;
+}
+
+// Whether `at` is inside the class `node`. A member a macro made is placed apart from its class.
+export function insideClass(node: Ref<ClassNode>, at: Ref<Span>): boolean {
+  if (at.start >= node.start && at.end <= node.end) return true;
+  for (const m of node.members)
+    if (at.start >= m.start && at.end <= m.end) return true;
+  return false;
 }

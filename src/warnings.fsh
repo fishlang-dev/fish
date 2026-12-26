@@ -27,7 +27,7 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
-import { stdModuleAt, textAt } from "./program.fsh";
+import { stdModuleAt, textAt, writtenAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
 import { isQueryCall } from "./taint.fsh";
 
@@ -713,10 +713,12 @@ export function refuseUnstable(
 function unstableUse(tables: Ref<Tables>, callee: InstanceId, at: Span): void {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
   if (b.unstable === undefined || inStd(tables, at.start)) return;
-  const user = tables.files.findLast((f) => at.start >= f.base);
+  const used = writtenAt(tables.files, at.start);
+  const declared = writtenAt(tables.files, b.start);
+  const user = tables.files.findLast((f) => used >= f.base);
   const owner = inStd(tables, b.start)
     ? undefined
-    : tables.files.findLast((f) => b.start >= f.base);
+    : tables.files.findLast((f) => declared >= f.base);
   if (user === undefined || (owner !== undefined && owner!.pkg === user!.pkg))
     return;
   const { name, feature, note } = b.unstable;

@@ -1,3 +1,4 @@
+import { ordered, restored } from "./placed.fsh";
 import { bodyOf, type InstanceId } from "./arenas.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Checked } from "./check.fsh";
@@ -18,7 +19,7 @@ import {
   type Hygiene,
   type Quote,
 } from "./compilation.fsh";
-import { catalogued, CompileError, noted } from "./diag.fsh";
+import { catalogued, CompileError, noted, placeOf } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { componentMark, importPackage, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
@@ -31,7 +32,7 @@ import {
   type MacroCode,
   refuseStdNames,
 } from "./modules.fsh";
-import { FILE_SPAN } from "./program.fsh";
+import { FILE_SPAN, writtenAt, writtenError } from "./program.fsh";
 import {
   parse,
   type ClassMember,
@@ -56,6 +57,7 @@ import {
   nodeIdOf,
   NodeMap,
   renumberStmts,
+  renumberTypeNode,
   respanClassMember,
   respanStmt,
   Rewrites,
@@ -209,7 +211,7 @@ export function expandMacros(
     );
     let files = [...(loaded.macroFiles ?? [])];
     for (const s of code) {
-      const file = s.start / (FILE_SPAN as usize);
+      const file = writtenAt(compilation.files, s.start) / (FILE_SPAN as usize);
       if (s.start < STD_BASE && !files.includes(file)) files.push(file);
     }
     loaded.macroFiles = files;
@@ -321,7 +323,9 @@ export function expandMacros(
         }
         count = count + out.length - 1;
         placeExpansion(
-          loaded.modules[site.module]!.statements,
+          compilation,
+          loaded,
+          site.module,
           (site.index as i64) + at,
           out,
         );
@@ -339,7 +343,7 @@ function refuseInternals(compilation: Ref<Compilation>, loaded: Ref<Loaded>) {
     try {
       refuseStdNames(m.statements, m.src, m.base, "expanded");
     } catch (e) {
-      let err = e as CompileError;
+      let err = writtenError(compilation.files, e as CompileError);
       for (const s of compilation.generated.sitesAt(err.start, err.end))
         err.notes.push(
           noted("macros.generatedHere", [s.macro], s.start, s.end),
@@ -520,13 +524,28 @@ function nodeIn(v: Ref<Value | undefined>): Ref<Value | undefined> {
 }
 
 // The expansion takes the decorated statement's place, its statements in order.
-function placeExpansion(statements: Mut<Stmt[]>, at: i64, out: Stmt[]) {
-  statements.splice(at, 1);
-  let j: i64 = 0;
-  while (out.length > 0) {
-    statements.splice(at + j, 0, out.shift()!);
-    j++;
+function placeExpansion(
+  compilation: Mut<Compilation>,
+  loaded: Mut<Loaded>,
+  module: usize,
+  index: i64,
+  out: Stmt[],
+) {
+  let at = index;
+  let next: Stmt[] = [];
+  loaded.modules[module]!.statements.reverse();
+  while (loaded.modules[module]!.statements.length > 0) {
+    const s = loaded.modules[module]!.statements.pop()!;
+    if ((next.length as i64) !== at) {
+      next.push(s);
+      continue;
+    }
+    while (out.length > 0)
+      next.push(ordered(out.shift()!, compilation.files, loaded.sources));
+    // Every statement after it is kept, though an empty expansion leaves as many as before.
+    at = -1;
   }
+  loaded.modules[module]!.statements = next;
 }
 
 // Whether a round's decorators are all the compiler's own, in a program with no macro function
@@ -596,7 +615,9 @@ function applyBuiltins(
       );
       count = count + out.length - 1;
       placeExpansion(
-        loaded.modules[site.module]!.statements,
+        compilation,
+        loaded,
+        site.module,
         (site.index as i64) + at,
         out,
       );
@@ -681,6 +702,21 @@ function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
 // with Eq, the `equals` comparing every field that `===` calls, unless the class has one.
 /** @throws {CompileError | Error} */
 function derived(
+  compilation: Mut<Compilation>,
+  given: Ref<Stmt>,
+  exported: boolean,
+  pending: Ref<Pending>,
+  file: Ref<Stmt[]>,
+): Stmt[] {
+  if (compilation.files.every((f) => f.made === undefined))
+    return derivedFrom(compilation, given, exported, pending, file);
+  // Some read their declaration's text by where it is written.
+  const d = restored(cloneStmt(given), compilation.files);
+  return derivedFrom(compilation, d, exported, pending, file);
+}
+
+/** @throws {CompileError | Error} */
+function derivedFrom(
   compilation: Mut<Compilation>,
   d: Ref<Stmt>,
   exported: boolean,
@@ -1556,18 +1592,21 @@ function defaultOf(
   t: Ref<TypeNode>,
   at: Ref<Span>,
 ): Expr {
+  let ids: Mut<Ids> = compilation.ids;
   const callee: Expr = {
-    id: nextId(compilation.ids),
+    id: nextId(ids),
     kind: "ident",
     name: "default of",
     start: at.start,
     end: at.end,
   };
+  // The type stands where it is written too, and a node standing twice has an id in each.
+  const own = renumberTypeNode(cloneTypeNode(t), () => nextId(ids));
   return {
-    id: nextId(compilation.ids),
+    id: nextId(ids),
     kind: "call",
     callee,
-    typeArgs: [cloneTypeNode(t)],
+    typeArgs: [own],
     args: [],
     optional: false,
     start: at.start,
@@ -3258,7 +3297,7 @@ function declares(v: Ref<Value>): boolean {
 // another package's.
 function homeOf(loaded: Ref<Loaded>, macro: Ref<Func>, site: usize): usize {
   const name = written(macro.name);
-  let home = macro.start / (FILE_SPAN as usize);
+  let home = placeOf(loaded.sources, macro.start) / (FILE_SPAN as usize);
   let found = false;
   for (let i: usize = 0; i < loaded.modules.length; i++) {
     const m: Ref<Module> = loaded.modules[i]!;
@@ -3395,7 +3434,9 @@ function offsetIn(v: Ref<Value | undefined>): i64 | undefined {
 function isOutside(v: Ref<Value | undefined>, loaded: Ref<Loaded>): boolean {
   const at = offsetIn(v);
   if (at === undefined) return false;
-  return at < 0 || ofStd(loaded, (at as usize) / (FILE_SPAN as usize));
+  if (at < 0) return true;
+  const place = placeOf(loaded.sources, at as usize);
+  return ofStd(loaded, place / (FILE_SPAN as usize));
 }
 
 const HINTS = new Set(["inlinehint", "alwaysinline", "noinline", "cold"]);

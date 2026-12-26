@@ -27,7 +27,7 @@ import {
   type Stmt,
   type TypeNode,
 } from "./parser.fsh";
-import type { SourceFile } from "./program.fsh";
+import { writtenAt, type SourceFile } from "./program.fsh";
 import {
   cloneClassMember,
   cloneExpr,
@@ -657,7 +657,7 @@ export function writtenNames(
   for (const top of program) {
     const s: Ref<Stmt> = top.kind === "export" ? top.body : top;
     if (s.kind !== "function") continue;
-    const at = s.start;
+    const at = writtenAt(files, s.start);
     const file = files.findLast((f) => at >= f.base);
     if (file === undefined) continue;
     const by = names.get(file.base);

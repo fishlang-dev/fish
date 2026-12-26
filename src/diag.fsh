@@ -133,12 +133,14 @@ export type BorrowEvent = {
 // A file of a program other than the one an error is rendered against, from `base` on. `moves`
 // is set once `fishc watch` checks it again from what it kept: the nodes it kept hold their
 // first positions, and each stretch of those, as its start, its end and its start in `src` now,
-// says where they are now.
+// says where they are now. `made` marks the one standing for the code macros made, whose `src` is
+// empty: where each of its offsets is written.
 export type Source = {
   base: usize;
   src: string;
   file: string;
   moves?: [usize, usize, usize][];
+  made?: Made;
 };
 
 // Where an offset into a source's file is in its text now.
@@ -150,6 +152,115 @@ export function movedOffset(s: Ref<Source>, offset: usize): usize {
   for (const [a, b, x] of s.moves!)
     if (offset === b && b > a) return offset - a + x;
   return offset;
+}
+
+// Where the code macros make is placed, past every file and before std's prelude. A quote's nodes
+// are all written at one place, and what is spliced among them at others, so the order they run in
+// can't be read off where they are written: src/placed.fsh gives each a place of its own here, in
+// order. A table, `made`, says where each of those offsets is written. The moves check keys loans by
+// offsets and fractions down to 1/65536, which an `f64` holds exactly only below 2 ** 37.
+export const MADE_BASE: usize = 2 ** 36;
+
+// Where the code macros make is written. `at` has a place for each offset from `MADE_BASE`. Nodes
+// that share an edge, as `f` and `f(x)` do, share its offset though they may be written apart:
+// `apart` has the span of each whose edges `at` gives another's place for, by `apartKey`.
+export type Made = { at: usize[]; apart: Map<usize, [usize, usize]> };
+
+export function apartKey(start: usize, end: usize): usize {
+  return (start - MADE_BASE) * 2 ** 27 + (end - start);
+}
+
+export function copyMade(made: Ref<Made>): Made {
+  let apart = new Map<usize, [usize, usize]>();
+  for (const [k, [start, end]] of made.apart) apart.set(k, [start, end]);
+  return { at: [...made.at], apart };
+}
+
+// Where the code at `offset` is written, in a program whose files are `sources`.
+export function placeOf(sources: Ref<Source[]>, offset: usize): usize {
+  if (offset < MADE_BASE || offset >= 2 * MADE_BASE) return offset;
+  const i = sources.findIndex((s) => s.made !== undefined);
+  return i < 0 ? offset : writtenIn(sources[i as usize]!.made!, offset);
+}
+
+// Where what stands from `start` to `end` starts as it is written.
+export function startOf(
+  sources: Ref<Source[]>,
+  start: usize,
+  end: usize,
+): usize {
+  if (start < MADE_BASE || start >= 2 * MADE_BASE) return start;
+  const i = sources.findIndex((s) => s.made !== undefined);
+  return i < 0 ? start : spanIn(sources[i as usize]!.made!, start, end)[0];
+}
+
+// Where the code at `offset` is written, through `made`. One no macro made, or past those made so far,
+// which only a macro's own node can claim, is given back.
+export function writtenIn(made: Ref<Made>, offset: usize): usize {
+  if (offset < MADE_BASE || offset - MADE_BASE >= made.at.length) return offset;
+  return made.at[offset - MADE_BASE]!;
+}
+
+// The span `start` to `end` as it is written, or just where it starts when its ends are written
+// apart, as those of an expression spliced from two places are.
+export function spanIn(
+  made: Ref<Made>,
+  start: usize,
+  end: usize,
+): [usize, usize] {
+  if (start >= MADE_BASE && start < 2 * MADE_BASE && end >= start) {
+    const own = made.apart.get(apartKey(start, end));
+    if (own !== undefined) return [own[0], own[1]];
+  }
+  const from = writtenIn(made, start);
+  const to = writtenIn(made, end);
+  return from !== start && (to < from || to - from >= 2 ** 24)
+    ? [from, from + 1]
+    : [from, to];
+}
+
+// `e`, each error it groups, and what they refer to, at the spans they are written at.
+export function errorIn(made: Ref<Made>, e: CompileError): CompileError {
+  let out = e;
+  placeIn(made, out);
+  for (let i: usize = 0; i < out.errors.length; i++)
+    placeIn(made, out.errors[i]!);
+  return out;
+}
+
+function placeIn(made: Ref<Made>, e: Mut<CompileError>): void {
+  const [start, end] = spanIn(made, e.start, e.end);
+  e.start = start;
+  e.end = end;
+  for (let i: usize = 0; i < e.notes.length; i++) {
+    const [from, to] = spanIn(made, e.notes[i]!.start, e.notes[i]!.end);
+    e.notes[i]!.start = from;
+    e.notes[i]!.end = to;
+  }
+  if (e.causedBy !== undefined) {
+    const [from, to] = spanIn(made, e.causedBy!.start, e.causedBy!.end);
+    e.causedBy!.start = from;
+    e.causedBy!.end = to;
+  }
+  for (let i: usize = 0; i < e.fixes.length; i++)
+    for (let j: usize = 0; j < e.fixes[i]!.edits.length; j++) {
+      const x: Ref<TextEdit> = e.fixes[i]!.edits[j]!;
+      const [from, to] = spanIn(made, x.start, x.end);
+      e.fixes[i]!.edits[j]!.start = from;
+      e.fixes[i]!.edits[j]!.end = to;
+    }
+  borrowsIn(made, e.borrows);
+}
+
+// The moves and loans logged, at the spans they are written at.
+export function borrowsIn(made: Ref<Made>, events: Mut<BorrowEvent[]>): void {
+  for (let i: usize = 0; i < events.length; i++) {
+    const [from, to] = spanIn(made, events[i]!.start, events[i]!.end);
+    events[i]!.start = from;
+    events[i]!.end = to;
+    if (events[i]!.until !== undefined)
+      events[i]!.until = writtenIn(made, events[i]!.until!);
+  }
 }
 
 // A user-facing compile error pointing at a [start, end) source range, with its code from
@@ -382,12 +493,18 @@ export function sourceOf(
 ): { src: string; file: string; offset: usize } {
   for (let i = sources.length; i > 0; i--) {
     const other: Ref<Source> = sources[i - 1]!;
-    if (offset >= other.base)
-      return {
-        src: other.src,
-        file: other.file,
-        offset: movedOffset(other, offset - other.base),
-      };
+    if (offset < other.base) continue;
+    if (other.made !== undefined) {
+      const at = writtenIn(other.made!, offset);
+      return at === offset
+        ? { src, file, offset: 0 }
+        : sourceOf(src, file, at, sources);
+    }
+    return {
+      src: other.src,
+      file: other.file,
+      offset: movedOffset(other, offset - other.base),
+    };
   }
   return { src, file, offset };
 }

@@ -6,6 +6,7 @@ import {
   embed,
   extend,
   implementAbstracts,
+  insideClass,
   markLive,
   memberStem,
 } from "./classes.fsh";
@@ -218,7 +219,7 @@ export class Registry<H extends RegistryHost> {
         made.accessOf !== undefined ? this.classIdOf(made.accessOf) : base;
       const declaring = this.host.tables.arenas.classNodeOf(at);
       const own = this.host.tables.arenas.classNodeOf(c);
-      if (own.start < declaring.start || own.end > declaring.end)
+      if (!insideClass(declaring, own))
         throw catalogued(
           "E0709",
           "registry.extendsPrivate",

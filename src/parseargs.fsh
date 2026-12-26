@@ -1,3 +1,4 @@
+import { writtenAt } from "./program.fsh";
 import type { Compilation, Declarations } from "./compilation.fsh";
 import { nextId, respanExpr, type Ids } from "./nodes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
@@ -383,7 +384,8 @@ function argKind(t: Ref<TypeNode>, optional: boolean): ArgKind {
 }
 
 // The doc comment written just before `at` in its file, as one line of help.
-function docBefore(files: Ref<Compilation["files"]>, at: usize): string {
+function docBefore(files: Ref<Compilation["files"]>, start: usize): string {
+  const at = writtenAt(files, start);
   const f = files.findLast((f) => at >= f.base);
   if (f === undefined) return "";
   const before = f.src.slice(0, (at - f.base) as i64).trimEnd();

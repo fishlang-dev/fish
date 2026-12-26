@@ -2,6 +2,7 @@ import {
   abstractIn,
   cloneSignature,
   inherited,
+  insideClass,
   instantiated,
   shownName,
 } from "./classes.fsh";
@@ -3659,8 +3660,7 @@ export class Expecting<C extends Context> {
     const access = body.access;
     if (access === undefined || access === "public") return;
     const declaring = body.accessOf ?? made;
-    const { start, end } = this.clsNode(declaring);
-    if (at.start >= start && at.end <= end) return;
+    if (insideClass(this.clsNode(declaring), at)) return;
     if (access === "protected" && this.extending(declaring)) return;
     throw catalogued(
       "E0709",

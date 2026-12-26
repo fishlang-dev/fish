@@ -1,5 +1,6 @@
 // `fishc expand`: a file's source as its macros, decorators and derives leave it, laid out by the
 // formatter, as `cargo expand` shows Rust's.
+import { restored } from "./placed.fsh";
 import { sourced } from "./analysis.fsh";
 import { stripBenches } from "./benches.fsh";
 import { check } from "./check.fsh";
@@ -61,6 +62,9 @@ export function expandFile(
     if (loaded.modules[i]!.base === 0) at = i;
   let taken = loaded.modules.splice(at as i64, 1);
   let entry = taken.shift()!;
+  entry.statements = entry.statements.map((s) =>
+    restored(cloneStmt(s), compilation.files),
+  );
   const text = respanned(entry.statements, entry.src);
   marked(compilation, entry.statements);
   let printed = printOnce(entry.statements, text, [], compilation.ids);

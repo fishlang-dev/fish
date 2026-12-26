@@ -29,6 +29,7 @@ import {
   CompileError,
   locate,
   sourceOf,
+  startOf,
   type Source,
 } from "./diag.fsh";
 import { stdModuleAt } from "./program.fsh";
@@ -3543,7 +3544,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // `file:line:col` of an expression, in the program or the std library.
   // `file:line:col` of `at`.
   placeOf(at: Ref<Span>): string {
-    const place = sourceOf(this.src, this.file, at.start, this.sources);
+    const start = startOf(this.sources, at.start, at.end);
+    const place = sourceOf(this.src, this.file, start, this.sources);
     const newlines = this.newlines.get(place.file);
     if (newlines === undefined) {
       const { line, col } = locate(place.src, place.offset);

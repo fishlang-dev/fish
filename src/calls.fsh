@@ -5,7 +5,7 @@ import {
   type Category,
 } from "./compilation.fsh";
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
-import { FILE_SPAN, stdModuleAt, textAt } from "./program.fsh";
+import { FILE_SPAN, stdModuleAt, textAt, writtenAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { cloneSignature, inheritedId } from "./classes.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
@@ -2516,8 +2516,9 @@ export class Calls<C extends Context> {
   // The directory of the package whose file holds the offset `at`, none for std's own code.
   private packageAt(at: usize): string | undefined {
     const files = this.ctx.view().files;
-    const f = files.findLast((x) => at >= x.base);
-    return f === undefined || f.std || at - f.base >= (FILE_SPAN as usize)
+    const place = writtenAt(files, at);
+    const f = files.findLast((x) => place >= x.base);
+    return f === undefined || f.std || place - f.base >= (FILE_SPAN as usize)
       ? undefined
       : f.pkg;
   }
