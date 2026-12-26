@@ -624,3 +624,70 @@ function main(): void {
     console.log(zs);
   }
 }
+// case: tested_name_kept_past_a_break
+// error: 's' doesn't live long enough: 'kept' still borrows it after its block ends
+type Item = { kind: "named"; name: string } | { kind: "none" };
+
+function item(): Item {
+  return { kind: "named", name: "value".repeat(9) };
+}
+
+function main(): void {
+  let kept: Ref<string>[] = [];
+  const held = item();
+  while (true) {
+    if (held matches { kind: "named", name: s }) {
+      kept.push(s);
+      break;
+    }
+  }
+  console.log(kept);
+}
+// case: tested_name_kept_past_a_continue
+// error: 's' doesn't live long enough: 'kept' still borrows it after its block ends
+type Item = { kind: "named"; name: string } | { kind: "none" };
+
+function item(): Item {
+  return { kind: "named", name: "value".repeat(9) };
+}
+
+function main(): void {
+  let kept: Ref<string>[] = [];
+  const held = item();
+  for (let i = 0; i < 2; i++) {
+    if (held matches { kind: "named", name: s }) {
+      kept.push(s);
+      continue;
+    }
+    console.log(i);
+  }
+  console.log(kept);
+}
+// case: tested_name_kept_past_a_cancelled_finally_that_breaks
+// error: 's' doesn't live long enough: 'kept' still borrows it after its block ends
+type Item = { kind: "named"; name: string } | { kind: "none" };
+
+function item(): Item {
+  return { kind: "named", name: "value".repeat(9) };
+}
+
+async function work(): Promise<void> {
+  let kept: Ref<string>[] = [];
+  const held = item();
+  while (true) {
+    if (held matches { kind: "named", name: s }) {
+      try {
+        kept.push(s);
+        await sleep(100);
+        kept = [];
+      } finally {
+        break;
+      }
+    }
+  }
+  console.log(kept);
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(10)]);
+}

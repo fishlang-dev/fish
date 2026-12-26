@@ -3704,11 +3704,15 @@ export class Statements<H extends CodegenHost> {
   // whether it did. Every way out of a function drops each place it holds, and clang takes a large
   // value read, emptied and dropped apart a scalar at a time: at the 1,600 exits of one async
   // function that was 16 GB and 22 minutes. A place on the stack that isn't so large is left to
-  // the optimizer, which finds most of them empty.
+  // the optimizer, which finds most of them empty. One whose drop may read the place goes through
+  // the helper whatever its size.
   cleared(this: Mut<this>, at: string, type: Type): boolean {
     if (!this.host.needsDrop(type)) return false;
     const size = byteSize(this.host.tables.typing, type);
-    if (size <= (this.host.framed.has(at) ? BY_POINTER : DROP_BY_POINTER))
+    if (
+      size <= (this.host.framed.has(at) ? BY_POINTER : DROP_BY_POINTER) &&
+      !this.host.tables.typing.droppedAtHome(type)
+    )
       return false;
     const held = this.glued(type);
     const sharing = this.host.padSharing;

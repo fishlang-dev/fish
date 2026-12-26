@@ -3131,6 +3131,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is borrowed mutably and shared in one value, which would let one change what the other reads",
   "moves.borrowedMutablyTwice":
     "'{0}' is borrowed mutably twice in one value, which would let one change what the other reads",
+  "moves.cancelledAt":
+    "a task cancelled at this 'await' leaves from here: what it holds is dropped, and each 'finally' around it runs",
   "moves.closureCopy":
     "this closure holds its own copy of '{0}', which a nested function it calls changes, so it wouldn't see the change; pass '{0}' as a parameter instead",
   "moves.conflictCall":
@@ -3174,6 +3176,8 @@ export const ENGLISH: Record<string, string> = {
   "moves.copyKeptAcrossRuns":
     "'{0}' would keep a reference to the copy this reads out of an Option or a union while an earlier run's is still used, and the copy is made anew in one place each run; check it with '!== undefined' and borrow the narrowed place, or keep an owned copy",
   "moves.declaredWithoutValue": "'{0}' is declared here without a value",
+  "moves.droppedAt":
+    "a generator dropped at this 'yield' leaves from here: what it holds is dropped, and each 'finally' around it runs",
   "moves.droppedAtBlockEnd":
     "'{0}' is dropped here, at the end of its block; declare it outside the block, or give {1} an owned value",
   "moves.interiorCopied":
@@ -3355,8 +3359,16 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' doesn't live long enough: {1} still borrow it after its block ends",
   "moves.readByAwaitedDisposer":
     "'{0}' is disposed after that, and its '[Symbol.asyncDispose]' may still read it; declare '{0}' after what it reads",
+  "moves.awaitedDisposerReads":
+    "'{0}' is disposed at the end of its block, and its '[Symbol.asyncDispose]' may still read '{1}'",
+  "moves.disposerReads":
+    "'{0}' is dropped at the end of its block, and its '[Symbol.dispose]' may still read '{1}'",
+  "moves.finallyReads":
+    "'{0}' is dropped at the end of its block, and a 'finally' in a generator it holds may still read '{1}'",
   "moves.readByDisposer":
     "'{0}' is dropped after that, and its '[Symbol.dispose]' may still read it; declare '{0}' after what it reads",
+  "moves.readByFinally":
+    "'{0}' is dropped after that, and a 'finally' in a generator it holds may still read it; declare '{0}' after what it reads",
   "moves.referenceAtYield":
     "a reference into '{0}' is still in use at this 'yield'; a generator's variables move with it between 'next()' calls, so let the reference end before the yield",
   "moves.referenceAtYieldStar":

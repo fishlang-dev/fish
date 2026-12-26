@@ -74,14 +74,17 @@ export class Glue<H extends CodegenHost> {
   }
 
   // The function that empties the place at an address, then drops what it held, so a disposer that
-  // panics leaves nothing there to drop again.
+  // panics leaves nothing there to drop again. What may read the place as it is dropped, through a
+  // frame's references into itself, is dropped first, and the place emptied then, a panic or not.
   clearer(this: Mut<this>, type: Exclude<Type, string>): string {
     const drop = this.helper("drop", type);
-    const known = this.host.glueByShape.get(`clear ${drop}`);
+    const home = this.host.tables.typing.droppedAtHome(type);
+    const shape = `clear ${home ? "after " : ""}${drop}`;
+    const known = this.host.glueByShape.get(shape);
     if (known !== undefined) return known;
     const described = this.host.tables.typing.described(type);
-    const name = `@fsh.clear.${this.host.stableId("clear", described, drop)}`;
-    this.host.glueByShape.set(`clear ${drop}`, name);
+    const name = `@fsh.clear.${this.host.stableId("clear", described, shape)}`;
+    this.host.glueByShape.set(shape, name);
     const t = this.host.llvm(type);
     let body: string[] = [];
     if (this.host.byPointerGlue(type)) {
@@ -104,6 +107,20 @@ export class Glue<H extends CodegenHost> {
         `  store ${t} zeroinitializer, ptr %at`,
         `  call void ${drop}(${t} %v)`,
       ];
+    if (home) {
+      const emptied = body.splice(-2, 1)[0]!;
+      if (this.host.panic !== "abort")
+        for (const line of [
+          `${body.pop()!.replace("call", "invoke")} to label %dropped unwind label %pad`,
+          "pad:",
+          "  %caught = landingpad { ptr, i32 } cleanup",
+          emptied,
+          "  resume { ptr, i32 } %caught",
+          "dropped:",
+        ])
+          body.push(line);
+      body.push(emptied);
+    }
     this.host.out.push(
       `define internal void ${name}(ptr %at) noinline ${this.host.unwinds} {`,
     );
