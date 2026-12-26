@@ -6877,7 +6877,7 @@ function main(): void {
   }
 }
 // case: dispose_changes_what_an_older_disposer_reads
-// error: while 'log' borrows 'zs' mutably and is used later
+// error: 'zs' can't stay borrowed by 'note', since a value dropped before that borrow ends may change it
 class Note {
   constructor(public text: Ref<string>) {}
   [Symbol.dispose](): void {
