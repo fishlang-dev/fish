@@ -5549,6 +5549,9 @@ export class Typing {
   // Whether such code, failing when read so, is being checked with a value the argument leaves
   // nothing of read as `never`.
   asNever = false;
+  // Whether a predicate has narrowed an `unknown` that may also be read as another type, so that
+  // the programs with none don't look for one at every value.
+  readsOthers = false;
   private foundAs = new TypeMap<ParamType, Type[]>();
 
   takesAs(this: Mut<this>, param: ParamType, as: Type): void {

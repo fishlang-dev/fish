@@ -716,6 +716,7 @@ function split<H extends GuardHost>(
     readOut !== undefined
   ) {
     const equal = byValue(host.tables().typing, members, test);
+    if (equal !== undefined) host.tables().typing.readsOthers = true;
     // What it reads may be held as another member, so a mutable reference can't point at it.
     const lent = ref !== undefined ? false : undefined;
     const said: Type =
