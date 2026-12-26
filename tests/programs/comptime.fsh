@@ -1748,3 +1748,102 @@ function main() {
   console.log(answers(), answers() === made)
 }
 // expect: false false true true false true false true
+// case: comptime_loop_over_nulls
+function isNull(v: Ref<string | null>): v is null {
+  return v === null
+}
+function answers(): string {
+  const o: { v: string | null } = { v: null }
+  const m = new Map<string, string | null>([["k", null]])
+  let l: (string | null)[] = [o.v.clone(), "on", m.get("k") ?? null, m.get("none") ?? null]
+  const last = l.pop()
+  l.push(last)
+  let nulls = 0
+  for (const x of l) if (isNull(x)) nulls++
+  let seen = ""
+  for (const { v } of [{ v: o.v.clone() }, { v: "b" }]) seen += v ?? "-"
+  const [first, second] = l
+  return `${nulls} ${seen} ${first === null} ${second === null}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: 3 -b true false true
+// case: comptime_loop_over_nulls_release
+// mode: release
+function isNull(v: Ref<string | null>): v is null {
+  return v === null
+}
+function answers(): string {
+  const o: { v: string | null } = { v: null }
+  const m = new Map<string, string | null>([["k", null]])
+  let l: (string | null)[] = [o.v.clone(), "on", m.get("k") ?? null, m.get("none") ?? null]
+  const last = l.pop()
+  l.push(last)
+  let nulls = 0
+  for (const x of l) if (isNull(x)) nulls++
+  let seen = ""
+  for (const { v } of [{ v: o.v.clone() }, { v: "b" }]) seen += v ?? "-"
+  const [first, second] = l
+  return `${nulls} ${seen} ${first === null} ${second === null}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: 3 -b true false true
+// case: comptime_optional_index_of_null
+type Row = { cells: (i64 | null)[] | null }
+function first(r: Ref<Row>): i64 {
+  return r.cells?.[0] ?? -1
+}
+const none = comptime first({ cells: null })
+const some = comptime first({ cells: [7, null] })
+function main() {
+  console.log(none, some, first({ cells: null }), first({ cells: [null] }))
+}
+// expect: -1 7 -1 -1
+// case: comptime_optional_index_of_null_release
+// mode: release
+type Row = { cells: (i64 | null)[] | null }
+function first(r: Ref<Row>): i64 {
+  return r.cells?.[0] ?? -1
+}
+const none = comptime first({ cells: null })
+const some = comptime first({ cells: [7, null] })
+function main() {
+  console.log(none, some, first({ cells: null }), first({ cells: [null] }))
+}
+// expect: -1 7 -1 -1
+// case: comptime_number_tests_on_union
+function kinds(v: i64 | number | string): string {
+  if (typeof v !== "number") return "text"
+  return `${Number.isInteger(v)} ${Number.isSafeInteger(v)} ${Number.isFinite(v)} ${Number.isNaN(v)}`
+}
+function answers(): string {
+  const most: i64 = 9223372036854775807
+  const three: i64 = 3
+  return `${kinds(three)}, ${kinds(most)}, ${kinds(2.5)}, ${kinds(0.0 / 0.0)}, ${kinds("a")}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: true true true false, true false true false, false false true false, false false false true, text true
+// case: comptime_number_tests_on_union_release
+// mode: release
+function kinds(v: i64 | number | string): string {
+  if (typeof v !== "number") return "text"
+  return `${Number.isInteger(v)} ${Number.isSafeInteger(v)} ${Number.isFinite(v)} ${Number.isNaN(v)}`
+}
+function answers(): string {
+  const most: i64 = 9223372036854775807
+  const three: i64 = 3
+  return `${kinds(three)}, ${kinds(most)}, ${kinds(2.5)}, ${kinds(0.0 / 0.0)}, ${kinds("a")}`
+}
+const made = comptime answers()
+function main() {
+  console.log(answers(), answers() === made)
+}
+// expect: true true true false, true false true false, false false true false, false false false true, text true
