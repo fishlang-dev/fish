@@ -300,6 +300,19 @@ export class Transfers<H extends CodegenHost> {
     if (this.host.pairOf(e) !== undefined) return this.host.value(e, false);
     const to = this.host.coercionAt(e);
     if (to !== undefined) this.partOfMember(e, this.host.typeAt(e)!, to);
+    // Nothing only moved is copied out of a reference.
+    if (
+      to !== undefined &&
+      !this.host.isRef(to) &&
+      this.host.isRef(this.host.typeAt(e)!) &&
+      this.host.moveOnly(to) &&
+      this.host.moveOnly(this.host.referent(this.host.typeAt(e)!))
+    ) {
+      this.host.deferred(
+        catalogued("E0202", "expr.moveOutOfReference", [], e.start, e.end),
+      );
+      return "zeroinitializer";
+    }
     // A value boxed into a Dyn: the block takes it, moved out of its place or made for it, or
     // else a copy of it. One boxed into a union's Dyn then goes into the union.
     // So is a stored callable held in one that throws more.

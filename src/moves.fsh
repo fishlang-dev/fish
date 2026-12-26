@@ -786,7 +786,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // `fromCall` of the place a value a call gave is read from, through its fields, elements and
-  // projections; and `hold` and `lentInto` of it.
+  // projections, or whether a reference a value made in place holds is on the way; and `hold` and
+  // `lentInto` of it.
   fromCallProjected(
     this: Mut<this>,
     cx: Mut<MoveCx<T, B, I>>,
@@ -804,10 +805,25 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       (e.kind === "member" && !cx.instance.calls.has(e)) ||
       e.kind === "index"
     )
-      return this.fromCallProjected(cx, e.object);
+      return this.fromCallProjected(cx, e.object) || this.readsHeldRef(cx, e);
     if (e.kind === "nonNull" || e.kind === "as")
       return this.fromCallProjected(cx, e.expr);
     return this.fromCall(cx, e);
+  }
+
+  // Whether a field or element read out of a value with no place, as a literal has none, is or
+  // holds a reference that value holds.
+  private readsHeldRef(
+    this: Mut<this>,
+    cx: Mut<MoveCx<T, B, I>>,
+    e: Ref<Extract<Expr, { kind: "member" | "index" }>>,
+  ): boolean {
+    if (this.key(cx, e) !== undefined) return false;
+    const whole = cx.instance.types.get(e.object);
+    if (whole === undefined || !cx.tables.typing.holdsRef(whole)) return false;
+    if (e.kind === "index" || e.optional) return true;
+    const stored = this.storedType(cx, e);
+    return stored !== undefined && cx.tables.typing.holdsRef(stored);
   }
 
   /** @throws {CompileError} */

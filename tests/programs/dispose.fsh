@@ -7846,7 +7846,7 @@ function main() {
 }
 // case: dispose_of_a_match_subject_changes_what_an_arm_borrows
 // error: error[E0203]: 'xs[...]' can't stay borrowed by 'r', since a value dropped before that borrow ends may change it
-// error: this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may change 'xs[...]'; clone what you need, borrow it after that, or give it only the part it changes
+// error: this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may change 'xs[...]'; keep it to the end of the block with 'using', as in 'using t = ...;', clone what you need, borrow it after that, or give it only the part it changes
 class Clear {
   constructor(public v: Mut<string[]>) {}
   [Symbol.dispose](this: Mut<this>): void {

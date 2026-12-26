@@ -3386,7 +3386,7 @@ export const ENGLISH: Record<string, string> = {
   "moves.loopChanges":
     "the generator this loop goes over is dropped as the loop ends, and what it runs then may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
   "moves.temporaryDisposerChanges":
-    "this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
+    "this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may change '{0}'; keep it to the end of the block with 'using', as in 'using t = ...;', clone what you need, borrow it after that, or give it only the part it changes",
   "moves.temporaryFinallyChanges":
     "this value is dropped at the end of the statement it is made in, and a 'finally' in a generator it holds may change '{0}'; clone what you need, borrow it after that, or give it only the part it changes",
   "moves.readByDisposer":

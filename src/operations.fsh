@@ -2056,6 +2056,13 @@ export class Operations<C extends Context> {
     const present = isRefType(this.typing(), inner)
       ? this.typing().rec(inner).to
       : inner;
+    // What is only moved can't be copied out of a reference, so a side lending one has no union.
+    for (const t of [inner, fallback])
+      if (
+        isRefType(this.typing(), t) &&
+        this.ctx.tables().typing.holdsMoveOnly(this.typing().rec(t).to)
+      )
+        return undefined;
     const given = this.coercion().loaded(e.right, fallback);
     for (const t of [present, given]) {
       const kind = this.ctx.tables().typing.kindOf(t);

@@ -3472,9 +3472,16 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerce(e.else, otherwise, option, "");
       return option;
     }
+    // A side that borrows can't give a copy of a value that is only moved, so the other is lent too.
+    const lent = this.lentBeside(e, then, otherwise);
+    if (lent !== undefined) {
+      this.coerce(e.then, then, lent, "");
+      this.coerce(e.else, otherwise, lent, "");
+      return lent;
+    }
     if (isRefType(this.typing(), then) || isRefType(this.typing(), otherwise)) {
-      then = this.coercion().loaded(e.then, then);
-      otherwise = this.coercion().loaded(e.else, otherwise);
+      then = this.coercion().copiedOut(e.then, then);
+      otherwise = this.coercion().copiedOut(e.else, otherwise);
     }
     if (then === otherwise) return then;
     // A tuple of literals, as `as const` writes one, beside a tuple it fits is that tuple, since a
@@ -3513,6 +3520,36 @@ export class Expressions<C extends Context> implements Union<C> {
       return holding;
     }
     return bothSides<C, Expressions<C>>(this, e, then, otherwise);
+  }
+
+  // The shared reference both sides of a `?:` are lent as, when one is a reference to a value that
+  // can't be copied and the other such a value. A loop reads one holding a `Cell` where it lives,
+  // keeping what a side makes, so that is lent only beside a place.
+  private lentBeside(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "conditional" }>>,
+    a: Type,
+    b: Type,
+  ): Type | undefined {
+    if (isRefType(this.typing(), a) === isRefType(this.typing(), b))
+      return undefined;
+    const [ref, other] = isRefType(this.typing(), a) ? [a, b] : [b, a];
+    const to = this.typing().rec(ref as RefType).to;
+    if (!this.ctx.tables().typing.holdsMoveOnly(to)) return undefined;
+    const beside: Ref<Expr> = isRefType(this.typing(), a) ? e.else : e.then;
+    if (
+      this.ctx.tables().typing.changesApart(to) &&
+      !this.builtins().rooted(beside)
+    )
+      return undefined;
+    const common = this.ctx.tables().typing.fits(other, to)
+      ? to
+      : this.ctx.tables().typing.fits(to, other)
+        ? other
+        : undefined;
+    return common !== undefined
+      ? this.ctx.tables().typing.refType(common, false)
+      : undefined;
   }
 
   // Whether a check left nothing of a value of a type parameter's, which reads as `never`.
