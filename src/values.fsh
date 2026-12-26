@@ -3972,6 +3972,7 @@ export class Expressions<C extends Context> implements Union<C> {
     type: Type,
     to: Type,
   ): Type | undefined {
+    if (!this.typing().readsOthers) return undefined;
     if (e.kind !== "ident" && e.kind !== "member") return undefined;
     if (isRefType(this.typing(), to) && this.typing().rec(to).mutable)
       return undefined;
@@ -4382,7 +4383,8 @@ export class Expressions<C extends Context> implements Union<C> {
     if (
       e.kind === "object" &&
       isObjectType(this.typing(), to) &&
-      (this.typing().holdsRef(to) || !this.ctx.tables().typing.fits(type, to))
+      (this.typing().holdsRef(to) ||
+        (this.typing().readsOthers && !this.ctx.tables().typing.fits(type, to)))
     )
       type = this.coercion().lendFields(e, to, message);
     const checking = this.ctx.checking();
