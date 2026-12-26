@@ -767,6 +767,438 @@ function main() {
   console.log(describe(new Sq(3)));
   console.log(describe(null));
 }
+// case: dyn_into_union_folded
+// A release build runs calls with literal arguments while compiling, where a value goes into the
+// union's Dyn as it does at run time.
+// mode: release
+// expect: 1 b
+// expect: object 3 string
+// expect: 2 2 1
+// expect: 105 5 21
+interface Get<T> {
+  get(): T;
+}
+class Held<T> {
+  constructor(public v: T) {}
+  get(): T {
+    return this.v.clone();
+  }
+}
+class Twice extends Held<i64> {
+  constructor(v: i64) {
+    super(v);
+  }
+  override get(): i64 {
+    return this.v * 2;
+  }
+}
+class Name {
+  constructor(public s: string) {}
+}
+type Any = Dyn<Get<i64>> | Name | string;
+class Holder {
+  held: Dyn<Get<i64>> | null = null;
+}
+function boxed<T>(v: T, d: T): T {
+  const g: Dyn<Get<T>> | undefined = new Held<T>(v);
+  return g !== undefined ? g.get() : d;
+}
+function made(n: i64): Any {
+  if (n === 0) return "s";
+  if (n === 1) return new Name("n");
+  return new Twice(n);
+}
+function kind(n: i64): string {
+  const a = made(n);
+  return typeof a;
+}
+function which(n: i64): i64 {
+  const a = made(n);
+  return typeof a === "string" ? 1 : a instanceof Name ? 2 : 3;
+}
+function field(n: i64): i64 {
+  let h = new Holder();
+  h.held = new Held<i64>(n);
+  return h.held === null ? 1 : 2;
+}
+function listed(n: i64): i64 {
+  const xs: (Dyn<Get<i64>> | null)[] = [new Held<i64>(n), null, new Twice(n)];
+  let k: i64 = 0;
+  for (const x of xs) if (x !== null) k += 1;
+  return k;
+}
+function mapped(n: i64): i64 {
+  let m = new Map<string, Dyn<Get<i64>> | null>();
+  m.set("a", new Held<i64>(n));
+  m.set("b", null);
+  return m.get("a") === null ? 2 : 1;
+}
+function preset(n: i64, g: Dyn<Get<i64>> | string = new Twice(9)): i64 {
+  return typeof g === "string" ? n : n + 100;
+}
+function filled(n: i64): i64 {
+  let g: Dyn<Get<i64>> | undefined = undefined;
+  g ??= new Twice(n);
+  return g === undefined ? 20 : 21;
+}
+function main(): void {
+  console.log(boxed<i64>(1, 2), boxed<string>("b", "c"));
+  console.log(kind(2), which(2), kind(0));
+  console.log(field(5), listed(5), mapped(5));
+  console.log(preset(5), preset(5, "s"), filled(5));
+}
+// case: dyn_into_union_comptime
+// expect: 3 2 1
+// expect: false
+interface Shape {
+  area(): i64;
+}
+class Sq {
+  constructor(public s: i64) {}
+  area(): i64 {
+    return this.s * this.s;
+  }
+}
+function made(n: i64): Dyn<Shape> | string | null {
+  if (n === 0) return null;
+  return n === 1 ? "s" : new Sq(n);
+}
+function which(n: i64): i64 {
+  const m = made(n);
+  return m === null ? 1 : typeof m === "string" ? 2 : 3;
+}
+const EMPTY = made(4) === null;
+function main(): void {
+  console.log(comptime which(2), comptime which(1), comptime which(0));
+  console.log(EMPTY);
+}
+// case: dyn_out_of_union_folded
+// A value read back out of an Option, or widened, while compiling is still in the Dyn it was
+// boxed into.
+// mode: release
+// expect: 332 3 33
+// expect: 3 3 9
+interface Named {
+  name(): string;
+}
+interface Sized {
+  size(): i64;
+}
+class K {
+  constructor(public s: string) {}
+  name(): string {
+    return this.s;
+  }
+}
+type One = Dyn<Named> | string;
+type Maybe = One | null;
+type Two = Dyn<Named> | Dyn<Sized> | string | null;
+function kind(v: Ref<Two>): i64 {
+  return v === null ? 1 : typeof v === "string" ? 2 : 3;
+}
+function short(v: Ref<One>): i64 {
+  return typeof v === "string" ? 2 : 3;
+}
+function made(n: i64): Maybe {
+  return n === 0 ? null : new K("a");
+}
+function bang(n: i64): i64 {
+  const xs: Maybe[] = [made(n), "s"];
+  return short(made(n)!) * 100 + short(xs[0]!) * 10 + short(xs[1]!);
+}
+function mapped(n: i64): i64 {
+  let m = new Map<string, One>();
+  m.set("a", made(n)!);
+  return short(m.get("a")!);
+}
+function widened(n: i64): i64 {
+  const a: One = made(n)!;
+  return kind(a as Maybe) * 10 + short(made(n) as One);
+}
+function two(n: i64): i64 {
+  const d: Dyn<Named> = new K("a");
+  const t: Two = d;
+  return n > 0 ? kind(t!) : 0;
+}
+function some(n: i64): i64 {
+  const m = made(n);
+  return match (m) {
+    case Some("x") => 5,
+    case Some(x) => short(x),
+    case None => 9,
+  };
+}
+function main(): void {
+  console.log(bang(1), mapped(1), widened(1));
+  console.log(two(1), some(1), some(0));
+}
+// case: dyn_out_of_union_comptime
+// expect: 332 3 33
+// expect: 3 3 9
+interface Named {
+  name(): string;
+}
+interface Sized {
+  size(): i64;
+}
+class K {
+  constructor(public s: string) {}
+  name(): string {
+    return this.s;
+  }
+}
+type One = Dyn<Named> | string;
+type Maybe = One | null;
+type Two = Dyn<Named> | Dyn<Sized> | string | null;
+function kind(v: Ref<Two>): i64 {
+  return v === null ? 1 : typeof v === "string" ? 2 : 3;
+}
+function short(v: Ref<One>): i64 {
+  return typeof v === "string" ? 2 : 3;
+}
+function made(n: i64): Maybe {
+  return n === 0 ? null : new K("a");
+}
+function bang(n: i64): i64 {
+  const xs: Maybe[] = [made(n), "s"];
+  return short(made(n)!) * 100 + short(xs[0]!) * 10 + short(xs[1]!);
+}
+function mapped(n: i64): i64 {
+  let m = new Map<string, One>();
+  m.set("a", made(n)!);
+  return short(m.get("a")!);
+}
+function widened(n: i64): i64 {
+  const a: One = made(n)!;
+  return kind(a as Maybe) * 10 + short(made(n) as One);
+}
+function two(n: i64): i64 {
+  const d: Dyn<Named> = new K("a");
+  const t: Two = d;
+  return n > 0 ? kind(t!) : 0;
+}
+function some(n: i64): i64 {
+  const m = made(n);
+  return match (m) {
+    case Some("x") => 5,
+    case Some(x) => short(x),
+    case None => 9,
+  };
+}
+function main(): void {
+  console.log(comptime bang(1), comptime mapped(1), comptime widened(1));
+  console.log(comptime two(1), comptime some(1), comptime some(0));
+}
+// case: union_member_kept_folded
+// A value keeps the member it went into a union as while a release build runs a call, through a
+// '?:' and an 'as', beside a class its Dyn holds.
+// mode: release
+// expect: 20 30 1
+// expect: 5
+// expect: n1 btrue nil bfalse
+interface Named {
+  name(): string;
+}
+interface Sized {
+  size(): i64;
+}
+class K {
+  constructor(public s: string) {}
+  name(): string {
+    return this.s;
+  }
+}
+class KS extends K {
+  constructor(s: string) {
+    super(s);
+  }
+  override name(): string {
+    return "ks";
+  }
+}
+type Beside = Dyn<Named> | K;
+type Two = Dyn<Named> | Dyn<Sized>;
+type Num = boolean | 1 | 2 | null;
+function beside(n: i64): i64 {
+  const u: Beside = new KS("b");
+  return u instanceof K ? n : 20;
+}
+function boxed(n: i64): i64 {
+  const d: Dyn<Named> = new K("b");
+  const u: Beside = d;
+  return u instanceof K ? n : 30;
+}
+function plain(n: i64): i64 {
+  const u: Beside = new K("b");
+  return u instanceof K ? n : 40;
+}
+function two(n: i64): Two {
+  const d: Dyn<Named> = new K("b");
+  return d;
+}
+function held(u: Ref<Two | null>): i64 {
+  return u === null ? 0 : 5;
+}
+function chosen(n: i64): i64 {
+  return held((n > 0 ? two(n) : two(0)) as Two | null);
+}
+function made(n: i64): Num {
+  if (n === 0) return 1;
+  if (n === 1) return true;
+  return n === 2 ? null : false;
+}
+function told(v: Ref<Num>): string {
+  if (v === null) return "nil";
+  return typeof v === "boolean" ? `b${v}` : `n${v}`;
+}
+function widened(n: i64): string {
+  return told((n >= 0 ? made(n) : made(0)) as Num);
+}
+function main(): void {
+  console.log(beside(1), boxed(1), plain(1));
+  console.log(chosen(1));
+  console.log(widened(0), widened(1), widened(2), widened(3));
+}
+// case: union_member_kept_comptime
+// expect: 20 30 1
+// expect: 5
+// expect: n1 btrue nil bfalse
+interface Named {
+  name(): string;
+}
+interface Sized {
+  size(): i64;
+}
+class K {
+  constructor(public s: string) {}
+  name(): string {
+    return this.s;
+  }
+}
+class KS extends K {
+  constructor(s: string) {
+    super(s);
+  }
+  override name(): string {
+    return "ks";
+  }
+}
+type Beside = Dyn<Named> | K;
+type Two = Dyn<Named> | Dyn<Sized>;
+type Num = boolean | 1 | 2 | null;
+function beside(n: i64): i64 {
+  const u: Beside = new KS("b");
+  return u instanceof K ? n : 20;
+}
+function boxed(n: i64): i64 {
+  const d: Dyn<Named> = new K("b");
+  const u: Beside = d;
+  return u instanceof K ? n : 30;
+}
+function plain(n: i64): i64 {
+  const u: Beside = new K("b");
+  return u instanceof K ? n : 40;
+}
+function two(n: i64): Two {
+  const d: Dyn<Named> = new K("b");
+  return d;
+}
+function held(u: Ref<Two | null>): i64 {
+  return u === null ? 0 : 5;
+}
+function chosen(n: i64): i64 {
+  return held((n > 0 ? two(n) : two(0)) as Two | null);
+}
+function made(n: i64): Num {
+  if (n === 0) return 1;
+  if (n === 1) return true;
+  return n === 2 ? null : false;
+}
+function told(v: Ref<Num>): string {
+  if (v === null) return "nil";
+  return typeof v === "boolean" ? `b${v}` : `n${v}`;
+}
+function widened(n: i64): string {
+  return told((n >= 0 ? made(n) : made(0)) as Num);
+}
+function main(): void {
+  console.log(comptime beside(1), comptime boxed(1), comptime plain(1));
+  console.log(comptime chosen(1));
+  console.log(comptime widened(0), comptime widened(1), comptime widened(2), comptime widened(3));
+}
+// case: union_member_asked_folded
+// Which fields a value has, and whether it is a literal member, is told by the member it is held as
+// while a release build runs a call.
+// mode: release
+// expect: ABB ABA true
+// expect: true nil true true
+type A = { x: i64 };
+type B = { x: i64; y: i64 | null };
+function which(u: Ref<A | B>): string {
+  return "y" in u ? "B" : "A";
+}
+function chosen(k: i64): string {
+  const a: A = { x: k };
+  const b: B = { x: k, y: null };
+  return which(a) + which(b) + which(k > 0 ? b : a);
+}
+function alone(k: i64): boolean {
+  const b: B = { x: k, y: null };
+  return "y" in b;
+}
+function told(k: i64): string {
+  const u: true | string | null = k > 0 ? true : null;
+  const v = u as true | null;
+  return v === null ? "nil" : `${v}`;
+}
+function only(k: i64): boolean {
+  const u: true | i64 = k > 0 ? true : 7;
+  return u as true;
+}
+function over(x: i64): true;
+function over(x: string): i64;
+function over(x: i64 | string): true | i64 {
+  return typeof x === "string" ? 5 : true;
+}
+function main(): void {
+  console.log(chosen(1), chosen(0), alone(1));
+  console.log(told(1), told(0), only(1), over(1));
+}
+// case: union_member_asked_comptime
+// expect: ABB ABA true
+// expect: true nil true true
+type A = { x: i64 };
+type B = { x: i64; y: i64 | null };
+function which(u: Ref<A | B>): string {
+  return "y" in u ? "B" : "A";
+}
+function chosen(k: i64): string {
+  const a: A = { x: k };
+  const b: B = { x: k, y: null };
+  return which(a) + which(b) + which(k > 0 ? b : a);
+}
+function alone(k: i64): boolean {
+  const b: B = { x: k, y: null };
+  return "y" in b;
+}
+function told(k: i64): string {
+  const u: true | string | null = k > 0 ? true : null;
+  const v = u as true | null;
+  return v === null ? "nil" : `${v}`;
+}
+function only(k: i64): boolean {
+  const u: true | i64 = k > 0 ? true : 7;
+  return u as true;
+}
+function over(x: i64): true;
+function over(x: string): i64;
+function over(x: i64 | string): true | i64 {
+  return typeof x === "string" ? 5 : true;
+}
+function main(): void {
+  console.log(comptime chosen(1), comptime chosen(0), comptime alone(1));
+  console.log(comptime told(1), comptime told(0), comptime only(1), comptime over(1));
+}
 // case: dyn_quoted_member_names
 // expect: 42
 // Interface member names with quotes, backslashes, and newlines are hex-escaped in LLVM IR (F-2439).

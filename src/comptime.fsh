@@ -1158,6 +1158,22 @@ class Interpreter<H extends ComptimeHost> {
     else this.frames[p.frame]!.temps.set(p.index, next);
   }
 
+  // Writes what an operator made of what a place held, in the union's member `tag` it was held as.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private rewrite(
+    this: Mut<this>,
+    p: Ref<Place>,
+    v: Value,
+    tag: Type | undefined,
+  ): void {
+    if (tag === undefined) {
+      this.write(p, v);
+      return;
+    }
+    const type = this.host.tables.typing.plainOf(tag);
+    this.write(p, { kind: "member", type, value: v });
+  }
+
   // A value without a union's tag, read through a `Mut`'s place.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private unwrap(this: Mut<this>, v: Value): Value {
@@ -1168,7 +1184,9 @@ class Interpreter<H extends ComptimeHost> {
     return isMember(v) ? this.unwrap(v.value) : v;
   }
 
-  // An expression's value without its union's tag.
+  // An expression's value without its union's tag, for what takes it as one member's type. What
+  // only passes a value on takes `expr`, whose tag tells apart members holding the same value, as
+  // an instance and a Dyn it is boxed in do.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private valueOf(this: Mut<this>, f: usize, e: Ref<Expr>): Value {
     const v = this.expr(f, e);
@@ -1235,6 +1253,22 @@ class Interpreter<H extends ComptimeHost> {
     if (kind === "literal")
       return this.host.tables.typing.baseOf(own as LiteralType);
     return own;
+  }
+
+  // Whether a value of type `from` is one of a union's members `kept`, a literal among them by its tag.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private among(
+    this: Mut<this>,
+    v: Ref<Value>,
+    from: Type | undefined,
+    kept: Ref<Type[]>,
+  ): boolean {
+    if (isMember(v) && kept.includes(v.type)) return true;
+    const own = this.memberType(v, from);
+    return (
+      own !== undefined &&
+      (kept.includes(own) || kept.includes(this.host.tables.typing.unfold(own)))
+    );
   }
 
   // `===` on two values of the types they are written as: a union compares its member, then the
@@ -1921,6 +1955,25 @@ class Interpreter<H extends ComptimeHost> {
         e,
       );
     }
+    // The check says which Dyn of a union a value is boxed into, as it fits no member as it is.
+    const boxed = this.inst(f).boxedMembers?.get(e);
+    if (boxed !== undefined)
+      return { kind: "member", type: boxed, value: this.unwrap(v) };
+    if (
+      !isMember(v) &&
+      kindOf(this.host.tables.typing, from) === "union" &&
+      this.host.tables.typing.optionRef(from) === undefined
+    ) {
+      const member = soleMember(this.host.tables.typing, v, from as UnionType);
+      if (member === undefined)
+        return this.unsupported("comptime.unsupportedExpression", e, [e.kind]);
+      const held: Value = {
+        kind: "member",
+        type: member,
+        value: v === undefined ? null : v,
+      };
+      return retag(this.host.tables.typing, held, from, to);
+    }
     return retag(this.host.tables.typing, v, from, to);
   }
 
@@ -2015,7 +2068,9 @@ class Interpreter<H extends ComptimeHost> {
       }
       case "update": {
         const at = this.place(f, e.operand);
-        const old = numberOf(this.readValue(at));
+        const held = this.read(at);
+        const tag = isMember(held) ? held.type : undefined;
+        const old = numberOf(this.unwrap(held));
         const one: bigint | f64 = typeof old === "bigint" ? 1n : 1.0;
         const next = this.numeric(
           e.op === "++" ? "+" : "-",
@@ -2024,7 +2079,7 @@ class Interpreter<H extends ComptimeHost> {
           this.ownType(f, e.operand),
           e,
         );
-        this.write(at, copyValue(next));
+        this.rewrite(at, copyValue(next), tag);
         return e.prefix ? next : old;
       }
       case "satisfies":
@@ -2039,8 +2094,7 @@ class Interpreter<H extends ComptimeHost> {
             kindOf(this.host.tables.typing, type) === "union"
               ? membersOf(this.host.tables.typing, type)
               : [type];
-          const actual = this.memberType(held, from);
-          if (actual === undefined || !kept.includes(actual))
+          if (!this.among(held, from, kept))
             this.panic(
               "the implementation returned a value this overload signature doesn't declare",
               e,
@@ -2048,8 +2102,8 @@ class Interpreter<H extends ComptimeHost> {
           return retag(this.host.tables.typing, held, from, type);
         }
         if (redundantBang(e)) return this.expr(f, e.expr);
-        const v = this.valueOf(f, e.expr);
-        if (v === null)
+        const v = this.expr(f, e.expr);
+        if (this.isNull(v))
           this.panic("called `Option::unwrap()` on a `None` value", e);
         return v;
       }
@@ -2077,7 +2131,9 @@ class Interpreter<H extends ComptimeHost> {
           if (x.kind === "spread") {
             const spread = this.valueOf(f, x.value);
             const parts = this.iterated(spread, x);
-            for (const v of parts) items.push(cloned(this.host.tables, v));
+            const from = this.typeOf(f, x.value);
+            for (const v of this.gathered(parts, from, type))
+              items.push(cloned(this.host.tables, v));
           } else items.push(this.expr(f, x));
         }
         return { kind: "array", items };
@@ -2223,8 +2279,10 @@ class Interpreter<H extends ComptimeHost> {
     this: Mut<this>,
     f: usize,
     e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
-    type: Type,
+    written: Type,
   ): Value {
+    // Where a value is lent, the check records a reference to the type written.
+    const type = deref(this.host.tables.typing, written)!;
     // A union of numbers is converted from whichever it holds.
     if (this.host.tables.numericAs.has(e)) {
       const held = this.valueOf(f, e.expr);
@@ -2244,16 +2302,16 @@ class Interpreter<H extends ComptimeHost> {
         kindOf(this.host.tables.typing, type) === "union"
           ? membersOf(this.host.tables.typing, type)
           : [type];
-      const actual = this.memberType(held, from);
-      if (
-        actual === undefined ||
-        (!kept.includes(actual) &&
-          !kept.includes(this.host.tables.typing.unfold(actual)))
-      )
-        return this.valuedAs(held, type, e);
+      if (!this.among(held, from, kept)) return this.valuedAs(held, type, e);
       return retag(this.host.tables.typing, held, from, type);
     }
-    const converted = this.valueOf(f, e.expr);
+    const held = this.expr(f, e.expr);
+    if (
+      kindOf(this.host.tables.typing, type) === "union" &&
+      (isMember(held) || this.host.tables.typing.fits(from, type))
+    )
+      return retag(this.host.tables.typing, held, from, type);
+    const converted = this.unwrap(held);
     // A brand beside literals of its base is held as that base, told from them by its value.
     if (
       (typeof from === "string"
@@ -2450,7 +2508,7 @@ class Interpreter<H extends ComptimeHost> {
       for (const a of e.args) {
         // The checker types no string literal it prints, since codegen folds it into the format.
         const t: Type = a.kind === "string" ? "string" : this.typeOf(f, a);
-        const v = this.valueOf(f, a);
+        const v = this.expr(f, a);
         // A spread prints each element as a value of its own.
         if (this.host.tables.spreadArgs.has(a) && isItems(v)) {
           const lowered = this.host.tables.typing.lower(t) as ArrayType;
@@ -2621,6 +2679,11 @@ class Interpreter<H extends ComptimeHost> {
           e,
         );
       }
+      if (callee.name === "clone") {
+        let whole = this.read(self);
+        while (isPlace(whole)) whole = this.read(whole);
+        return cloned(this.host.tables, whole);
+      }
       if (typeof held === "string") {
         // A regex is held as its text here, so a string method given one would read it as a string.
         for (const a of e.args)
@@ -2630,7 +2693,6 @@ class Interpreter<H extends ComptimeHost> {
         for (const a of e.args) args.push(this.valueOf(f, a));
         return this.stringMethod(callee.name, held, args, e);
       }
-      if (callee.name === "clone") return cloned(this.host.tables, held);
       if (isItems(held)) {
         // Growing or shrinking may move the buffer, so the pointers taken into it dangle.
         if (
@@ -2638,8 +2700,11 @@ class Interpreter<H extends ComptimeHost> {
           this.host.tables.spreadArgs.has(e.args[0]!)
         ) {
           const gathered = this.valueOf(f, e.args[0]!);
+          const from = this.typeOf(f, e.args[0]!);
+          const into = this.typeOf(f, callee.object);
           if (isItems(gathered))
-            for (const x of gathered.items) held.items.push(copyValue(x));
+            for (const x of this.gathered(gathered.items, from, into))
+              held.items.push(copyValue(x));
           held.storage = undefined;
           this.write(self, held, true);
           return undefined;
@@ -2837,6 +2902,31 @@ class Interpreter<H extends ComptimeHost> {
       return [copyValue(v.fields.get("0")), copyValue(v.fields.get("1"))];
     assert(false, "internal error: a Map's entry that isn't a pair");
     return [null, null];
+  }
+
+  // The items of a `from` as elements of an array of type `into`.
+  private gathered(
+    this: Mut<this>,
+    items: Ref<Value[]>,
+    from: Type,
+    into: Type,
+  ): Value[] {
+    const was = elementOf(
+      this.host.tables.typing,
+      deref(this.host.tables.typing, from),
+    );
+    const to = elementOf(
+      this.host.tables.typing,
+      deref(this.host.tables.typing, into),
+    );
+    let out: Value[] = [];
+    for (const x of items)
+      out.push(
+        was === undefined
+          ? copyValue(x)
+          : retag(this.host.tables.typing, copyValue(x), was, to),
+      );
+    return out;
   }
 
   // What looping over a value visits: a string's characters, an array's elements, a Set's
@@ -3102,22 +3192,29 @@ class Interpreter<H extends ComptimeHost> {
       return this.isNull(v) ? this.expr(f, e.right) : v;
     }
     if (e.op === "in") {
-      const v = this.valueOf(f, e.right);
+      // Told by the member or the type the value is held as: a record may carry its literal's own.
+      const given = this.expr(f, e.right);
+      const own = this.memberType(given, this.ownType(f, e.right));
+      const tests = this.host.tables.keyTests.get(e);
+      const said =
+        tests === undefined || own === undefined
+          ? undefined
+          : tests.get(this.host.tables.typing.unboxed(own));
+      if (said === "yes" || said === "no") return said === "yes";
+      const v = this.unwrap(given);
       if (!isRecord(v)) return false;
       const key = e.left.kind === "string" ? e.left.value : "";
-      // A literal's record may carry its own type rather than the member's, so a field it holds answers.
-      const tests = this.host.tables.keyTests.get(e);
-      const said = tests === undefined ? undefined : tests.get(v.type);
-      if (said === "yes" || said === "no") return said === "yes";
       const held = v.fields.get(key);
       return held !== undefined && !this.isNull(held);
     }
     if (e.op === "instanceof") {
-      const v = this.valueOf(f, e.left);
+      // Told by the member a value is held as, so an instance boxed in a Dyn is none.
+      const v = this.expr(f, e.left);
+      const held = this.memberType(v, this.ownType(f, e.left));
       return (
-        isRecord(v) &&
+        held !== undefined &&
         this.host.tables.typing.isSubclass(
-          v.type,
+          this.host.tables.typing.unboxed(held),
           this.inst(f).types.get(e.right)!,
         )
       );
@@ -3198,6 +3295,7 @@ class Interpreter<H extends ComptimeHost> {
       this.write(at, copyValue(v));
       return v;
     }
+    const tag = isMember(old) ? old.type : undefined;
     const x = this.unwrap(old);
     const y = this.valueOf(f, e.value);
     const v =
@@ -3210,7 +3308,7 @@ class Interpreter<H extends ComptimeHost> {
             this.ownType(f, e.target),
             e,
           );
-    this.write(at, copyValue(v));
+    this.rewrite(at, copyValue(v), tag);
     return v;
   }
 
@@ -3678,7 +3776,9 @@ class Interpreter<H extends ComptimeHost> {
         return v === null;
       case "some": {
         const arg = clonePattern(info.arg);
-        return v !== null && this.tests(f, arg, v);
+        const inner: Value =
+          tag !== undefined ? { kind: "member", type: tag, value: v } : v;
+        return !this.isNull(inner) && this.tests(f, arg, inner);
       }
       case "variant": {
         const variant = info.variant;
@@ -3785,11 +3885,12 @@ class Interpreter<H extends ComptimeHost> {
       }
       return;
     }
-    const v = this.unwrap(value);
     if (kind === "some" || kind === "typed") {
-      this.bind(f, subs[0]!, v);
+      const held = isPlace(value) ? this.read(value) : value;
+      this.bind(f, subs[0]!, held);
       return;
     }
+    const v = this.unwrap(value);
     if (kind === "variant" && isVariant(v))
       for (let i: usize = 0; i < subs.length; i++)
         this.bind(
@@ -4963,7 +5064,7 @@ function inspected(value: Ref<Value>, nested: boolean): string {
 
 // A value as `String(x)` and templates write it; an f32 as the shortest decimal naming it.
 export function display(value: Ref<Value>, type: Type | undefined): string {
-  if (isMember(value)) return display(payload(value), type);
+  if (isMember(value)) return display(payload(value), value.type);
   const v = value;
   if (typeof v === "number" && type === "f32") return shortestF32(v);
   if (typeof v === "number") return v === 0 ? "0" : String(v);
@@ -5081,6 +5182,44 @@ export function memberOf(
   }
   if (typeof v === "string") return "string";
   return "boolean";
+}
+
+// The member of a union an untagged value is, or undefined where it could be more than one.
+function soleMember(
+  typing: Mut<Typing>,
+  v: Ref<Value>,
+  union: UnionType,
+): Type | undefined {
+  if (v === null || v === undefined) return "null";
+  const members = membersOf(typing, union).filter((m) => m !== "null");
+  if (members.length === 1) return members[0]!;
+  const dyn = members.some((m) => kindOf(typing, m) === "dyn");
+  if ((isRecord(v) || isVariant(v)) && !dyn && members.includes(v.type))
+    return v.type;
+  const could = members.filter((m) => mayHold(typing, m, v));
+  return could.length === 1 ? could[0]! : undefined;
+}
+
+// Whether an untagged value could be one of `t`.
+function mayHold(typing: Mut<Typing>, t: Type, v: Ref<Value>): boolean {
+  const lowered = typing.lower(t);
+  const whole = typing.unfold(lowered);
+  const r = typing.recOf(whole);
+  if (r?.kind === "literal") return r.value === v;
+  const type = typing.plainOf(whole);
+  if (typeof type === "string") {
+    if (typeof v === "bigint") return isInteger(type) || type === "bigint";
+    if (typeof v === "number") return isFloat(type);
+    if (typeof v === "string") return type === "string";
+    return typeof v === "boolean" && type === "boolean";
+  }
+  const kind = kindOf(typing, type);
+  if (typeof v !== "object") return kind === "union";
+  if (isRecord(v)) return kind === "dyn" || typing.fits(v.type, type);
+  if (isVariant(v)) return typing.fits(v.type, type);
+  if (isItems(v)) return kind === "array" || kind === "fixed";
+  if (isTable(v)) return kind === "map";
+  return true;
 }
 
 // The number or string literal of `to` that `v` equals.
