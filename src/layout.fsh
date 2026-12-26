@@ -1130,7 +1130,7 @@ export const textOf = (e: Ref<Expr>): string =>
   e.kind === "string" ? e.value : "";
 
 // A literal type's value as text, or undefined for any other type.
-function literalOf(typing: Ref<Typing>, t: Type): string | undefined {
+export function literalOf(typing: Ref<Typing>, t: Type): string | undefined {
   if (typeof t === "string") return undefined;
   const r = typing.rec(t);
   return r.kind === "literal" ? literalText(r.value) : undefined;

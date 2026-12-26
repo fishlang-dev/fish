@@ -829,3 +829,155 @@ function main() {
 }
 // expect: user order 2 2 2 2 2 true
 // expect: 2 user order
+// case: map_keys_of_enums_sharing_a_value
+enum E {
+  A = 1,
+  B = 2,
+}
+enum F {
+  A = 1,
+  C = 3,
+}
+enum Z {
+  X = "x",
+  Y = "y",
+}
+function enums(): string {
+  let m = new Map<E | F, string>()
+  m.set(E.A, "first")
+  m.set(E.B, "b")
+  m.set(F.C, "c")
+  m.set(F.A, "second")
+  let out = `${m.size} ${m.get(E.A) ?? "-"} ${m.get(F.A) ?? "-"} ${m.get(E.B) ?? "-"}`
+  for (const [k, v] of m) out += ` ${k}=${v}`
+  const copy = m.clone()
+  return `${out} ${m.delete(E.A)} ${m.has(F.A)} ${m.size} ${copy.get(F.A) ?? "-"}`
+}
+function literals(): string {
+  const one: 1 = 1
+  let m = new Map<E | 1 | 7, i64>()
+  m.set(one, 1)
+  m.set(E.A, 2)
+  m.set(7, 3)
+  let t = new Map<Z | "x" | "w", i64>()
+  t.set("x", 1)
+  t.set(Z.X, 2)
+  t.set("w", 3)
+  return `${m.size} ${m.get(one) ?? 0} ${m.has(E.B)} ${t.size} ${t.get("x") ?? 0} ${t.has(Z.Y)}`
+}
+function sets(): string {
+  const a = new Set<E | F>([E.A, F.A, F.C])
+  const b = new Set<E | F>([F.A, E.B])
+  return `${a.size} ${a.union(b).size} ${a.intersection(b).size}`
+}
+function all(): string {
+  return `${enums()}; ${literals()}; ${sets()}`
+}
+const made = comptime all()
+function main() {
+  console.log(all())
+  console.log(all() === made)
+}
+// expect: 3 second second b 1=second 2=b 3=c true false 2 second; 2 2 false 2 2 false; 2 3 1
+// expect: true
+// case: map_keys_of_enums_sharing_a_value_release
+// mode: release
+enum E {
+  A = 1,
+  B = 2,
+}
+enum F {
+  A = 1,
+  C = 3,
+}
+enum Z {
+  X = "x",
+  Y = "y",
+}
+function enums(): string {
+  let m = new Map<E | F, string>()
+  m.set(E.A, "first")
+  m.set(E.B, "b")
+  m.set(F.C, "c")
+  m.set(F.A, "second")
+  let out = `${m.size} ${m.get(E.A) ?? "-"} ${m.get(F.A) ?? "-"} ${m.get(E.B) ?? "-"}`
+  for (const [k, v] of m) out += ` ${k}=${v}`
+  const copy = m.clone()
+  return `${out} ${m.delete(E.A)} ${m.has(F.A)} ${m.size} ${copy.get(F.A) ?? "-"}`
+}
+function literals(): string {
+  const one: 1 = 1
+  let m = new Map<E | 1 | 7, i64>()
+  m.set(one, 1)
+  m.set(E.A, 2)
+  m.set(7, 3)
+  let t = new Map<Z | "x" | "w", i64>()
+  t.set("x", 1)
+  t.set(Z.X, 2)
+  t.set("w", 3)
+  return `${m.size} ${m.get(one) ?? 0} ${m.has(E.B)} ${t.size} ${t.get("x") ?? 0} ${t.has(Z.Y)}`
+}
+function sets(): string {
+  const a = new Set<E | F>([E.A, F.A, F.C])
+  const b = new Set<E | F>([F.A, E.B])
+  return `${a.size} ${a.union(b).size} ${a.intersection(b).size}`
+}
+function all(): string {
+  return `${enums()}; ${literals()}; ${sets()}`
+}
+const made = comptime all()
+function main() {
+  console.log(all())
+  console.log(all() === made)
+}
+// expect: 3 second second b 1=second 2=b 3=c true false 2 second; 2 2 false 2 2 false; 2 3 1
+// expect: true
+// case: map_keys_of_enums_sharing_a_value_elsewhere
+import { PersistentMap } from "std:collections"
+enum E {
+  A = 1,
+  B = 2,
+}
+enum F {
+  A = 1,
+  C = 3,
+}
+function main() {
+  const p = new PersistentMap<E | F, i64>().set(E.A, 1).set(F.A, 2).set(F.C, 3)
+  console.log(p.size, p.get(E.A) ?? 0, p.has(E.B))
+  const c = new ConcurrentMap<E | F, i64>()
+  c.set(E.A, 1)
+  c.set(F.A, 2)
+  console.log(c.size, c.get(E.A) ?? 0)
+  const xs: (E | F)[] = [E.A, F.A, F.C]
+  const g = Map.groupBy(xs, (x) => x.clone())
+  console.log(g.size, g.get(F.A)?.length ?? 0, xs.lastIndexOf(E.A))
+}
+// expect: 2 2 false
+// expect: 1 2
+// expect: 2 2 1
+// case: map_keys_of_enums_sharing_a_value_elsewhere_release
+// mode: release
+import { PersistentMap } from "std:collections"
+enum E {
+  A = 1,
+  B = 2,
+}
+enum F {
+  A = 1,
+  C = 3,
+}
+function main() {
+  const p = new PersistentMap<E | F, i64>().set(E.A, 1).set(F.A, 2).set(F.C, 3)
+  console.log(p.size, p.get(E.A) ?? 0, p.has(E.B))
+  const c = new ConcurrentMap<E | F, i64>()
+  c.set(E.A, 1)
+  c.set(F.A, 2)
+  console.log(c.size, c.get(E.A) ?? 0)
+  const xs: (E | F)[] = [E.A, F.A, F.C]
+  const g = Map.groupBy(xs, (x) => x.clone())
+  console.log(g.size, g.get(F.A)?.length ?? 0, xs.lastIndexOf(E.A))
+}
+// expect: 2 2 false
+// expect: 1 2
+// expect: 2 2 1
