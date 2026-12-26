@@ -5,6 +5,7 @@ import { stdModuleAt } from "./program.fsh";
 import { crossed as rustCrossing, rustClassOf } from "./rust.fsh";
 import { catalogued } from "./diag.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
+import { Lowering } from "./arithmetic.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
@@ -23,6 +24,8 @@ import {
   isNumeric,
   integerInfo,
   type Integer,
+  type BrandType,
+  refinementWants,
   type Type,
 } from "./typing.fsh";
 import {
@@ -279,7 +282,11 @@ export class Transfers<H extends CodegenHost> {
     // A wrapper converting nothing, and a `!` the types made redundant, owns what its operand
     // would: a move, a fresh value or a copy.
     const handed = this.host.places().handedOver(e);
-    if (handed.id !== e.id) return this.owned(handed);
+    if (handed.id !== e.id) {
+      const v = this.owned(handed);
+      this.checkAlong(e, handed.id, v);
+      return v;
+    }
     // A redundant `!` converted where it stands owns that, then a move-only one converted as the
     // `!` is when the conversion keeps all of it.
     if (redundantBang(e)) {
@@ -491,6 +498,51 @@ export class Transfers<H extends CodegenHost> {
     return e.kind === "string"
       ? v
       : this.host.copied(v, this.host.valueType(e));
+  }
+
+  // Checks an owned `v` against each refinement an `as` between `e` and the operand `handed` gives
+  // it, the innermost first.
+  private checkAlong(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    handed: usize,
+    v: string,
+  ): void {
+    if (e.id === handed) return;
+    this.checkAlong(readsFrom(e), handed, v);
+    const refined = this.refinedAt(e);
+    if (refined !== undefined) this.checkRefined(e, refined, v, true);
+  }
+
+  // The refinement an `as` checks as the program runs, or undefined for any other expression.
+  refinedAt(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    return this.host.cur().refinedAs?.has(e) === true
+      ? this.host.cur().spelled?.get(e)
+      : undefined;
+  }
+
+  // Panics at the `as` `e` when `v`, made its base, doesn't hold to `refined`. One `owned` here is
+  // dropped by the panic.
+  checkRefined(
+    this: Mut<this>,
+    e: Ref<Expr>,
+    refined: Type,
+    v: string,
+    owned: boolean,
+  ): void {
+    const b = this.host.tables.typing.rec(
+      refined as Exclude<Type, string> as BrandType,
+    );
+    const held = owned && this.host.holding(v, b.base);
+    const holds = this.host.refinementHolds(v, b.base, b.refine!);
+    const fails = this.host.temp();
+    this.host.emit(`${fails} = xor i1 ${holds}, true`);
+    new Lowering(this.host).panicIf(
+      fails,
+      `'as ${this.host.tables.typing.show(refined)}' failed: the value is not ${refinementWants(b.refine!, b.base)}`,
+      { start: e.start, end: e.end },
+    );
+    this.host.letGo(v, held);
   }
 
   private copiesBlocks(
@@ -1993,6 +2045,7 @@ export class Transfers<H extends CodegenHost> {
         let revSteps: Type[] = [];
         while (this.host.places().wraps(inner)) {
           if (inner.kind === "as") {
+            if (this.refinedAt(inner) !== undefined) break;
             const curType = this.host.typeAt(inner);
             if (curType !== undefined && curType !== type) {
               const curMoveUnion =

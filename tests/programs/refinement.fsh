@@ -42,6 +42,88 @@ function main() {
 }
 // expect: abc
 // panic: 'as string & MaxLength<3>' failed: the value is not a string of at most 3 characters
+// case: refinement_as_checks_a_returned_string
+type Code = string & MaxLength<3>
+
+function code(s: string): Code {
+  return s as Code
+}
+
+function main() {
+  console.log(code("abcd".slice(0, 3)))
+  console.log(code("abcd".slice(0, 4)))
+}
+// expect: abc
+// panic: 'as string & MaxLength<3>' failed: the value is not a string of at most 3 characters
+// case: refinement_as_checks_wherever_the_string_goes
+type Code = string & MaxLength<3>
+type Some = string & MinLength<1>
+type Both = string & MinLength<1> & MaxLength<3>
+class Box {
+  constructor(public code: Code) {}
+}
+class Made {
+  code: Code
+  constructor(s: string) {
+    this.code = s as Code
+  }
+}
+class Holder<T> {
+  constructor(public v: T) {}
+  code(s: string): Code { return s as Code }
+}
+function fresh(s: string): string { return s + "" }
+function same<T>(x: T): T { return x }
+function maybe(s: string): Code | undefined { return s as Code }
+function* codes(s: string): Generator<Code> { yield s as Code }
+async function later(s: string): Promise<Code> {
+  await sleep(1)
+  return s as Code
+}
+
+// Each is a string's way into a place of its own, moved, made or copied there.
+async function into(n: i64, s: string): Promise<string> {
+  if (n === 0) { const v = s as Code; return v }
+  if (n === 1) { let v = "x" as Code; if (s !== "") v = s as Code; return v }
+  if (n === 2) return new Box(s as Code).code
+  if (n === 3) return new Made(s).code
+  if (n === 4) { const o = { ...{ code: s as Code }, n }; return o.code }
+  if (n === 5) { let xs: Code[] = []; xs.push(s as Code); return xs.pop()! }
+  if (n === 6) { const xs = [...[s as Code], "z" as Code]; return xs[0]! }
+  if (n === 7) { let m = new Map<string, Code>(); m.set("k", s as Code); return m.get("k") ?? "none" }
+  if (n === 8) { const f = () => s as Code; return f() }
+  if (n === 9) return maybe(s) ?? "none"
+  if (n === 10) { const v = n > 0 ? (s as Code) : ("z" as Code); return v }
+  if (n === 11) { const v = (n > 0 ? s : "z") as Code; return v }
+  if (n === 12) { const v = fresh(s) as Code; return v }
+  if (n === 13) return `${fresh(s) as Code}`
+  if (n === 14) { const v = (s as Some) as Both; return v }
+  if (n === 15) { const v = (s as Code) as string; return v }
+  if (n === 16) return same(s as Code)
+  if (n === 17) return new Holder<i64>(1).code(s)
+  if (n === 18) { const v: Code | i64 = s as Code; return typeof v === "string" ? v : "number" }
+  if (n === 19) { for (const c of codes(s)) return c; return "none" }
+  if (n === 20) return await later(s)
+  if (n === 21) { const o = { s }; const v = o.s as Code; return v + o.s.slice(3) }
+  const v = s as Code
+  await sleep(1)
+  return v
+}
+
+async function main(): Promise<void> {
+  let kept = 0
+  let panicked = 0
+  for (let n = 0; n <= 22; n++) {
+    if (await into(n, "abcd".slice(0, 3)) === "abc") kept++
+    try {
+      console.log(n, await spawn(into(n, "abcd".slice(0, 4))).join())
+    } catch (e) {
+      if (e.message.includes("'as string & ")) panicked++
+    }
+  }
+  console.log(kept, panicked)
+}
+// expect: 23 23
 // case: refinement_json
 type User = { name: string & MinLength<1> & MaxLength<8>; age: i64 & Range<0, 150> }
 
