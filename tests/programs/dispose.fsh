@@ -7365,3 +7365,398 @@ async function main(): Promise<void> {
   rest.abort();
   console.log("end");
 }
+// case: dispose_of_a_match_subject_reads_what_an_arm_replaces
+// error: error[E0203]: cannot change 'xs' while a temporary borrows 'xs[...]' and is used later
+// error: dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may still read 'xs[...]'
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  match (new Note(xs[0], "a")) {
+    case _ => {
+      xs = ["two"];
+    }
+  };
+}
+// case: dispose_reads_what_an_arm_replaces_for_a_field_of_a_subject
+// error: error[E0203]: cannot change 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  match (new Note(xs[0], "a").name) {
+    case _ => {
+      xs = ["two"];
+    }
+  };
+}
+// case: dispose_reads_what_an_arm_replaces_for_a_chosen_subject
+// error: error[E0203]: cannot change 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function main() {
+  let xs = ["one"];
+  match (xs.length > 0 ? new Note(xs[0], "a") : new Note(xs[0], "b")) {
+    case _ => {
+      xs = ["two"];
+    }
+  };
+}
+// case: dispose_of_a_match_subject_reads_what_a_guard_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  match (new Note(xs[0], "a")) {
+    case _ if empty(xs) === 0 => {},
+    case _ => {}
+  };
+}
+// case: dispose_of_a_match_subject_reads_what_a_finally_replaces
+// error: error[E0203]: cannot change 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+async function work(): Promise<void> {
+  let xs = ["one"];
+  match (new Note(xs[0], "a")) {
+    case _ => {
+      out: {
+        try {
+          while (true) await sleep(100);
+        } finally {
+          xs = ["two"];
+          break out;
+        }
+      }
+    }
+  };
+}
+
+async function main(): Promise<void> {
+  await Promise.race([work(), sleep(1)]);
+}
+// case: dispose_of_a_match_subject_reads_what_a_method_replaces
+// error: error[E0203]: cannot mutably lend 'this' while a temporary borrows 'this.xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+class Store {
+  xs: string[] = ["one"];
+  reset(this: Mut<this>): void {
+    this.xs = ["two"];
+  }
+  run(this: Mut<this>): void {
+    match (new Note(this.xs[0], "a")) {
+      case _ => {
+        this.reset();
+      }
+    };
+  }
+}
+
+function main() {
+  let s = new Store();
+  s.run();
+}
+// case: dispose_of_a_temporary_reads_what_a_later_operand_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(size(new Note(xs[0], "a")) + empty(xs));
+}
+// case: dispose_of_a_temporary_reads_what_a_later_argument_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(new Note(xs[0], "a").name, empty(xs));
+}
+// case: dispose_of_a_temporary_reads_what_a_later_branch_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(new Note(xs[0], "a").name === "a" ? empty(xs) : 1);
+}
+// case: dispose_of_a_temporary_reads_what_a_later_case_test_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  switch (new Note(xs[0], "a").name.length) {
+    case empty(xs):
+      break;
+    default:
+  }
+}
+// case: dispose_of_a_temporary_reads_what_a_later_pipe_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(new Note(xs[0], "a") |> size(%) + empty(xs));
+}
+// case: dispose_of_a_temporary_reads_what_a_chained_argument_empties
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function find(text: Ref<string>): Note | null {
+  return new Note(text, "a");
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(find(xs[0])?.name.at(empty(xs) as i64));
+}
+// case: dispose_of_a_temporary_reads_what_a_callback_replaces
+// error: error[E0203]: cannot mutably lend 'xs' while a temporary borrows 'xs[...]' and is used later
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function then(_n: usize, f: () => void): void {
+  f();
+}
+
+function main() {
+  let xs = ["one"];
+  then(size(new Note(xs[0], "a")), () => {
+    xs = ["two"];
+  });
+}
+// case: dispose_of_a_temporary_before_what_it_reads_changes
+// expect: closed side one
+// expect: 4
+// expect: closed if two
+// expect: closed switch three
+// expect: closed while four
+// expect: closed of five
+// expect: closed u six
+// expect: 1
+// expect: closed match six
+// expect: closed whole nine
+// expect: seven
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function size(n: Ref<Note>): usize {
+  return n.name.length;
+}
+
+function empty(xs: Mut<string[]>): usize {
+  xs.pop();
+  return 0;
+}
+
+function add(a: usize, b: usize): usize {
+  return a + b;
+}
+
+function main() {
+  let xs = ["one"];
+  console.log(add(xs.length > 0 ? size(new Note(xs[0], "side")) : 0, empty(xs)));
+  xs = ["two"];
+  if (new Note(xs[0], "if").name === "if") xs = ["three"];
+  switch (new Note(xs[0], "switch").name) {
+    case "switch":
+      xs = ["four"];
+  }
+  while (size(new Note(xs[0], "while")) > 0) {
+    xs = ["five"];
+    break;
+  }
+  for (const c of new Note(xs[0], "of").name) xs = [c];
+  for (let i: usize = 0; i < 1; i += size(new Note(xs[0], "u"))) xs = ["six"];
+  try {
+    match (new Note(xs[0], "match")) {
+      case _ => {
+        console.log(xs.length);
+        throw new Error("no");
+      }
+    };
+  } catch (_e) {
+    xs = ["seven"];
+  }
+  let whole = "eight";
+  match (new Note(whole, "whole")) {
+    case _ => {
+      whole = "nine";
+    }
+  };
+  console.log(xs[0]);
+}
+// case: dispose_of_a_match_subject_across_a_yield
+// expect: 2
+// expect: closed a oneone
+class Note {
+  constructor(public text: Ref<string>, public name: string) {}
+  [Symbol.dispose](): void {
+    console.log("closed", this.name, this.text);
+  }
+}
+
+function* steps(): Generator<i64> {
+  const text = "one".repeat(2);
+  match ([new Note(text, "a")]) {
+    case _ => {
+      yield 1;
+      yield 2;
+    }
+  };
+}
+
+function started(): Generator<i64> {
+  let g = steps();
+  g.next();
+  return g;
+}
+
+function main() {
+  const g = started();
+  for (const v of g) console.log(v);
+}

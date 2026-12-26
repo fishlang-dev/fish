@@ -3365,6 +3365,10 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is dropped at the end of its block, and its '[Symbol.dispose]' may still read '{1}'",
   "moves.finallyReads":
     "'{0}' is dropped at the end of its block, and a 'finally' in a generator it holds may still read '{1}'",
+  "moves.temporaryDisposerReads":
+    "this value is dropped at the end of the statement it is made in, and its '[Symbol.dispose]' may still read '{0}'",
+  "moves.temporaryFinallyReads":
+    "this value is dropped at the end of the statement it is made in, and a 'finally' in a generator it holds may still read '{0}'",
   "moves.readByDisposer":
     "'{0}' is dropped after that, and its '[Symbol.dispose]' may still read it; declare '{0}' after what it reads",
   "moves.readByFinally":
